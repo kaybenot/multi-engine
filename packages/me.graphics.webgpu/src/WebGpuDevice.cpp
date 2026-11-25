@@ -1820,12 +1820,23 @@ bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex)
         surfaceHeight_ = sc.height;
         surfaceDirty_ = false;
     }
+#ifndef __EMSCRIPTEN__
+    if (!acquireFrameTexture()) return false;
+#endif
+    f.commands.reset();
+    commands = &f.commands;
+    frameIndex = frameIndex_;
+    inFrame_ = true;
+    return true;
+}
+
+bool WebGpuDevice::acquireFrameTexture() {
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     {
         ME_PROFILE_WAIT("Acquire swapchain image");
-        const auto t0 = Clock::now();
+        const auto t0 = std::chrono::steady_clock::now();
         wgpuSurfaceGetCurrentTexture(surface_, &st);
-        frameTimes_.acquireMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        frameTimes_.acquireMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
@@ -1834,10 +1845,6 @@ bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex)
     }
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) surfaceDirty_ = true;
     frameTexture_ = st.texture;
-    f.commands.reset();
-    commands = &f.commands;
-    frameIndex = frameIndex_;
-    inFrame_ = true;
     return true;
 }
 
@@ -1851,20 +1858,30 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     }
     lastTranslateMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     frameTimes_.translateMs = lastTranslateMs_;
+#ifdef __EMSCRIPTEN__
+    // In a browser the canvas texture lives only until the task that took it ends, and every wait of the
+    // backend (immediate(), readbacks: wgpuInstanceWaitAny through Asyncify) ends the task. Recording may
+    // wait (targets made in the frame clear themselves with immediate()), so the texture is taken here,
+    // after recording and translating, and submitted without waiting; taken in beginFrame, a wait in the
+    // frame destroyed it and the whole frame's submit (e.g. the sky's tables, made once) was rejected.
+    acquireFrameTexture();  // without it: the frame's work without the UI (the canvas keeps its image)
+#endif
     // the UI on the swapchain image
-    WGPUTextureView target = wgpuTextureCreateView(frameTexture_, nullptr);
-    WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    color.view = target;
-    color.loadOp = WGPULoadOp_Clear;
-    color.storeOp = WGPUStoreOp_Store;
-    color.clearValue = {0.06, 0.06, 0.07, 1.0};
-    WGPURenderPassDescriptor rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-    rp.colorAttachmentCount = 1;
-    rp.colorAttachments = &color;
-    WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &rp);
-    if (ui) ui(pass);
-    wgpuRenderPassEncoderEnd(pass);
-    wgpuRenderPassEncoderRelease(pass);
+    WGPUTextureView target = frameTexture_ ? wgpuTextureCreateView(frameTexture_, nullptr) : nullptr;
+    if (target) {
+        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        color.view = target;
+        color.loadOp = WGPULoadOp_Clear;
+        color.storeOp = WGPUStoreOp_Store;
+        color.clearValue = {0.06, 0.06, 0.07, 1.0};
+        WGPURenderPassDescriptor rp = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        rp.colorAttachmentCount = 1;
+        rp.colorAttachments = &color;
+        WGPURenderPassEncoder pass = wgpuCommandEncoderBeginRenderPass(encoder, &rp);
+        if (ui) ui(pass);
+        wgpuRenderPassEncoderEnd(pass);
+        wgpuRenderPassEncoderRelease(pass);
+    }
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
     wgpuCommandEncoderRelease(encoder);
     const auto submitStart = std::chrono::steady_clock::now();
@@ -1884,8 +1901,8 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
         frameTimes_.presentMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - presentStart).count();
     }
 #endif
-    wgpuTextureViewRelease(target);
-    wgpuTextureRelease(frameTexture_);
+    if (target) wgpuTextureViewRelease(target);
+    if (frameTexture_) wgpuTextureRelease(frameTexture_);
     frameTexture_ = nullptr;
     ++frameNumber_;
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;

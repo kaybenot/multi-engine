@@ -333,6 +333,8 @@ private:
     bool surfaceDirty_ = true;
     SDL_Window* window_ = nullptr;
     WGPUTexture frameTexture_ = nullptr;
+    // The swapchain image of the frame: in beginFrame, in a browser in endFrame (see there).
+    bool acquireFrameTexture();
     bool float32Filterable_ = false;
     bool timestampQueries_ = false;
     bool depthClip_ = false;

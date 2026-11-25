@@ -25,6 +25,14 @@ const char* pipelinePhaseName(PipelinePhase phase) {
 
 namespace {
 
+// A browser build without pthreads (the web probe) has no pipeline threads: a queued job runs on the
+// thread that queues it. (The WebGPU backend queues none there: the browser compiles shaders itself.)
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+constexpr bool kPipelineThreads = false;
+#else
+constexpr bool kPipelineThreads = true;
+#endif
+
 // FNV-1a over raw bytes (keys only need to be stable between runs and well spread).
 uint64_t hashBytes(const void* data, size_t size, uint64_t h = 14695981039346656037ull) {
     const auto* p = static_cast<const uint8_t*>(data);
@@ -315,9 +323,13 @@ uint64_t Device::queuePipelineJob(std::function<PipelineJobResult()> fn) {
     auto job = std::make_shared<PipelineLibrary::Job>();
     job->fn = std::move(fn);
     job->event = lib.pendingEvent;
-    std::lock_guard lock(lib.jobMutex);
+    std::unique_lock lock(lib.jobMutex);
     job->id = lib.nextJob++;
     lib.jobs[job->id] = job;
+    if constexpr (!kPipelineThreads) {
+        lib.run(*this, job, lock, false);
+        return job->id;
+    }
     lib.queue.push_back(job);
     lib.startThreads();
     lib.jobWake.notify_one();
@@ -328,8 +340,12 @@ void Device::queuePipelineTask(std::function<void()> task) {
     PipelineLibrary& lib = *pipelines_;
     auto job = std::make_shared<PipelineLibrary::Job>();
     job->task = std::move(task);
-    std::lock_guard lock(lib.jobMutex);
+    std::unique_lock lock(lib.jobMutex);
     job->id = lib.nextJob++;
+    if constexpr (!kPipelineThreads) {
+        lib.run(*this, job, lock, false);
+        return;
+    }
     lib.queue.push_back(job);
     lib.startThreads();
     lib.jobWake.notify_one();

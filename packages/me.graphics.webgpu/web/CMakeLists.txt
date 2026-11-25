@@ -37,6 +37,7 @@ add_executable(me_web_probe
     ${ME_ROOT}/core/src/core/Log.cpp
     ${ME_ROOT}/core/src/core/InputControls.cpp
     ${ME_ROOT}/core/src/core/Profiler.cpp
+    ${ME_ROOT}/core/src/core/Performance.cpp
     ${ME_ROOT}/core/src/world/ComponentRegistry.cpp
     ${ME_ROOT}/core/src/world/World.cpp
     ${ME_ROOT}/core/src/world/EventBus.cpp
@@ -55,10 +56,15 @@ add_executable(me_web_probe
     ${P}/me.rendering/src/RenderingSettings.cpp
     ${P}/me.rendering/src/Environment.cpp
     ${P}/me.vfx/src/VfxEffect.cpp
-    # RHI and render graph (not the Vulkan backend)
+    # RHI (its object checks and names, the pipeline library), render graph and the Frame Debugger's
+    # capture (not the Vulkan backend, not the pipeline cache files, not the replays of FrameCaptureReplay)
     ${P}/me.graphics/src/Rhi.cpp
+    ${P}/me.graphics/src/RhiDebug.cpp
+    ${P}/me.graphics/src/PipelineLibrary.cpp
     ${P}/me.graphics/src/RenderGraph.cpp
-    # the renderer (not WorldView: worlds and replication, not ManagedFeatures: C#)
+    ${P}/me.graphics/src/FrameCapture.cpp
+    # the renderer (not WorldView: worlds and replication, not ManagedFeatures: C#, not the shader warm-up:
+    # SceneRendererWarmup / ShaderWarmup / GameWarmup, which the probe does not call)
     ${P}/me.render.universal/src/SceneRenderer.cpp
     ${P}/me.render.universal/src/ClusteredForward.cpp
     ${P}/me.render.universal/src/Shadows.cpp
@@ -68,6 +74,7 @@ add_executable(me_web_probe
     ${P}/me.render.universal/src/Fog.cpp
     ${P}/me.render.universal/src/Clouds.cpp
     ${P}/me.render.universal/src/ScreenEffects.cpp
+    ${P}/me.render.universal/src/ScreenSpaceGI.cpp
     ${P}/me.render.universal/src/Vfx.cpp
     ${P}/me.render.universal/src/RendererExtension.cpp
     # the WebGPU backend
