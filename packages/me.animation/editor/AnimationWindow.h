@@ -13,6 +13,7 @@
 #include "ClipPreview.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/ClipTools.h"
+#include "me/animation/PoseTools.h"
 #include "me/editor/AssetDocument.h"
 #include "me/editor/EditorPackage.h"
 
@@ -40,6 +41,21 @@ public:
     bool previewNow(EntityId entity, const std::filesystem::path& clip, float time, nlohmann::json& values, std::string* error);
     void stopPreview();
     float time() const { return time_; }
+
+    // ---- posing (AnimationWindowPose.cpp; the Pose Library window uses these)
+    // The clip's entity has bones the window can key now (a clip open, edit mode, a skinned model).
+    bool canPose() const;
+    const anim::Skeleton* skeleton() const { return preview_.skeleton(); }
+    const std::vector<anim::BoneTransform>& shownPose() const { return preview_.pose(); }
+    uint64_t poseModel() const;  // the model the clip is posed on (0: none)
+    int selectedBone() const { return selectedBone_; }
+    // The selected bone and the bones below it (empty: none selected).
+    std::vector<int> selectedBranch() const;
+    // A library pose keyed at the cursor, `weight` of the way from the pose shown (one undo step).
+    void insertPose(const anim::LibraryPose& pose, float weight, bool mirrored);
+    // Tools (animation_pose): the clip on an entity at a time, then one posing operation (mirror, IK, a bone moved
+    // or turned with pins kept, a library pose inserted or captured); saved unless args.save is false.
+    bool poseTool(EntityId entity, const std::filesystem::path& clip, const nlohmann::json& args, nlohmann::json& out, std::string& error);
 
 private:
     // ---- what a key of the selection is
@@ -94,6 +110,20 @@ private:
     bool baseBone(const std::string& bone, float time, anim::BoneTransform& out) const;
     void drawTrackSettings(int track);  // a correction layer's track: mode, weight, range
     void saveCopy();
+    // posing (AnimationWindowPose.cpp)
+    void drawPosePanel();
+    // Keys of `bones` at the cursor so the clip shows `pose` there (a bone whose value is as shown and that
+    // has no track gets none; a correction layer gets offsets from its base).
+    void keyBones(const std::vector<anim::BoneTransform>& pose, const std::vector<int>& bones);
+    void posed(const char* step);  // after keyBones: undo step, preview
+    bool poseByIk(int bone, Vec3 modelTarget);  // the bone's chain turned so it reaches the point
+    void applyPins(const std::vector<int>& moved);    // pinned bones back where they were pinned
+    std::vector<int> ikChain(int bone, int length) const;  // the bones that turn to move `bone`, top first
+    const std::vector<int>& mirrorBones();
+    void mirrorShownPose();
+    void mirrorClip();
+    void drawPoseOverlay(const SceneOverlay& view);  // onion skin, trajectory, pins
+    bool pickOnTrajectory(SceneToolInput& view);     // a click on the trajectory moves the time there
     float snapTime(float t) const;
     bool selected(const KeyRef& k) const;
     void sortKeys();  // after a drag that may have crossed keys: order restored, the selection follows
@@ -190,6 +220,22 @@ private:
         std::string stepEvent;
         std::string footReport;
     } tool_;
+    // posing
+    struct Pin {
+        int bone = -1;
+        Vec3 world;  // where it stays (world space)
+    };
+    std::vector<Pin> pins_;
+    bool ik_ = false;
+    int ikLength_ = 2;  // bones turned by IK (2: two-bone with a pole, more: FABRIK)
+    bool onion_ = false;
+    int onionCount_ = 2, onionStep_ = 4;  // ghosts on each side, frames apart
+    bool trajectory_ = false;
+    std::vector<Vec3> trajectoryPoints_;  // world space, one per frame
+    std::vector<float> trajectoryTimes_;
+    anim::LibraryPose poseClipboard_;
+    std::vector<int> mirrorMap_;
+    uint64_t mirrorModel_ = 0;
 };
 
 }  // namespace me::editor

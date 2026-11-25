@@ -12,6 +12,7 @@
 #include "AnimatorWindow.h"
 #include "InspectorPreview.h"
 #include "PreviewWindow.h"
+#include "PoseLibraryWindow.h"
 #include "RetargetWindow.h"
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
@@ -104,6 +105,10 @@ public:
             if (ImGui::MenuItem(tr("Blend Tree (2D)"))) create(folder, BlendTreeType::Freeform2D);
             if (ImGui::MenuItem(tr("Animator Controller"))) createController(folder);
             if (ImGui::MenuItem(tr("Animation Clip"))) createClip(folder);
+            if (ImGui::MenuItem(tr("Pose Library"))) {
+                const fs::path file = PoseLibraryWindow::create(folder);
+                if (!file.empty()) context_->refreshAssets(), context_->selectFile(file);
+            }
             ImGui::EndMenu();
         }
     }
@@ -118,8 +123,10 @@ public:
         previewWindow_ = std::make_unique<PreviewWindow>(context);
         inspectorPreview_ = std::make_unique<InspectorPreview>(context);
         retarget_ = std::make_unique<RetargetWindow>(context);
+        poseLibrary_ = std::make_unique<PoseLibraryWindow>(context, *animation_);
     }
     void detach() override {  // the edit world gets its own values back
+        poseLibrary_.reset();
         animation_.reset();
         previewWindow_.reset();
         inspectorPreview_.reset();
@@ -189,6 +196,12 @@ public:
             openClip(asset.path);
             return true;
         }
+        if (asset.path.extension() == ".poselib") {
+            poseLibrary_->open(asset.path);
+            context_->windowOpen("PoseLibrary") = true;
+            context_->focusWindow("PoseLibrary");
+            return true;
+        }
         if (asset.path.extension() == ".retarget") {
             retarget_->openProfile(asset.path);
             context_->windowOpen("Retarget") = true;
@@ -225,10 +238,13 @@ public:
         out.push_back({"Animation", tr("Animation"), tr("Animation")});
         out.push_back({"AnimationPreview", tr("Animation"), tr("Animation Preview")});
         out.push_back({"Retarget", tr("Animation"), tr("Retarget")});
+        out.push_back({"PoseLibrary", tr("Animation"), tr("Pose Library")});
     }
     void drawWindows() override {
         bool& open = context_->windowOpen("Animator");
         if (open) animator_.drawWindow(*context_, open);
+        bool& poses = context_->windowOpen("PoseLibrary");
+        if (poses) poseLibrary_->drawWindow(poses);
         bool& retarget = context_->windowOpen("Retarget");
         if (retarget) retarget_->drawWindow(retarget);
         bool& preview = context_->windowOpen("AnimationPreview");
@@ -346,6 +362,47 @@ public:
                          .string("previewClip", "With previewModel: a clip of the model (or of previewClipFile)")
                          .string("previewClipFile", "With previewModel: a .clip / .blendtree / model file (asset id) holding the clip"),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runPreviewTool(args); },
+        });
+        tools.add({
+            .name = "animation_pose",
+            .title = "Pose bones of a clip",
+            .description =
+                "Poses the skeleton of an entity's Model in a .clip at a time, the way the Animation window does (keys at that "
+                "time, one undo step of the window, then saved). op: 'bones' (only report), 'mirrorPose' (left <-> right at the time), "
+                "'mirrorClip' (the whole clip's bone motion mirrored), 'ik' (bone reaches target, a world point; chain = bones that "
+                "turn: 2 bends a limb, more uses FABRIK), 'move' (bone moved by offset, world), 'rotate' (bone's local rotation set to "
+                "euler degrees), 'insert' (a pose of a .poselib keyed with weight, mirrored if asked), 'capture' (the pose shown - every "
+                "bone, or bone and the bones below it - stored in a .poselib under pose). pins: bones that stay where they are while "
+                "the others move (their chains bend). Returns every bone's world position afterwards and its mirror partner.",
+            .input = ToolSchema()
+                         .integer("entity", "An entity of the open scene with a skinned Model", true)
+                         .string("path", "The .clip, e.g. 'Assets/Animations/Wave.clip'", true)
+                         .choice("op", "What to do (default bones)", {"bones", "mirrorPose", "mirrorClip", "ik", "move", "rotate", "insert", "capture"})
+                         .number("time", "Seconds into the clip (default 0)")
+                         .string("bone", "ik / move / rotate: the bone; capture: the top of the bones to store")
+                         .property("target", {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "ik: [x, y, z] world"}})
+                         .property("offset", {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "move: [x, y, z] world"}})
+                         .property("euler", {{"type", "array"}, {"items", {{"type", "number"}}}, {"description", "rotate: [pitch, yaw, roll] degrees"}})
+                         .integer("chain", "ik and pins: bones that turn (2..6, default 2)")
+                         .stringArray("pins", "Bones that keep their place (e.g. ['LeftFoot', 'RightFoot'] while the hips move down)")
+                         .string("library", "insert / capture: the .poselib, e.g. 'Assets/Animations/Hands.poselib' (capture creates it)")
+                         .string("pose", "insert / capture: the pose's name")
+                         .number("weight", "insert: 0..1 (default 1)")
+                         .boolean("mirrored", "insert: the pose mirrored")
+                         .boolean("save", "Write the .clip (default true)"),
+            .handler =
+                [this](const ToolArgs& args, ToolCall&) {
+                    const EntityId e = static_cast<EntityId>(args.integer("entity", 0));
+                    if (!context_->editWorld().alive(e)) throw ToolError("no entity " + std::to_string(e) + " in the open scene");
+                    const fs::path path = resolvePath(args.string("path"));
+                    if (path.extension() != ".clip" || !fs::exists(path)) throw ToolError("'" + args.string("path") + "' is not a .clip");
+                    context_->selectEntity(e);
+                    openClip(path);
+                    nlohmann::json out;
+                    std::string error;
+                    if (!animation_->poseTool(e, path, args.all(), out, error)) throw ToolError(error);
+                    return ToolResult::json(out);
+                },
         });
         tools.add({
             .name = "animation_blendtree",
@@ -888,6 +945,7 @@ private:
     std::unique_ptr<PreviewWindow> previewWindow_;
     std::unique_ptr<InspectorPreview> inspectorPreview_;
     std::unique_ptr<RetargetWindow> retarget_;
+    std::unique_ptr<PoseLibraryWindow> poseLibrary_;
     fs::path controllerPath_;
     fs::file_time_type controllerStamp_{};
     anim::AnimatorController controller_;

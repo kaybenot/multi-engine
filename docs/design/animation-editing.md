@@ -170,8 +170,11 @@ Flagi klipu: `kClipLoop`, `kClipAdditive`, `kClipRestoreAfter`. `readClips(path,
   "hipsScale": "legs", "footIk": true }
 ```
 ```json
-{ "version": 1, "skeleton": "<model id>", "poses": [ {"name": "Guard", "bones": {"Spine": {"r": [x,y,z,w]}}} ] }
+{ "version": 1, "skeleton": "<model id>",
+  "poses": [ {"name": "Guard", "bones": {"Spine": {"t": [x,y,z], "r": [x,y,z,w], "s": [x,y,z]}}} ] }
 ```
+Kości pozy są po nazwach (lokalne transformacje), więc poza pasuje do każdego modelu o tych samych nazwach;
+`skeleton` to model, na którym ją zrobiono (miniatury, gdy okno Animation nic nie pokazuje).
 Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": {...}`, `"chains": [...]`).
 
 ## 4. Adresowanie encji w klipie
@@ -253,6 +256,14 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 * Nagrywanie pól bez ścieżki porównuje co klatkę wszystkie animowalne pola drzewa encji (koszt edytora rośnie z liczbą
   części). Przy bardzo dużych drzewach (setki części) — propozycja: porównywać tylko encje, których dotknął Inspektor
   albo gizmo (zdarzenie edycji z edytora).
+
+* Onion skin i trajektorie rysują szkielet (linie), nie siatkę: półprzezroczysta siatka ze skinningiem wymaga trybu
+  „ghost” w rendererze (punkt wyżej). Miniatury biblioteki póz to szkielet rysowany w ImGui (zero kosztu GPU);
+  renderowane miniatury — razem z trybem „ghost” (jeden `PosePreview` na siatkę miniatur).
+* Piny okna Animation są stanem okna (nie klipu): znikają po zmianie klipu albo encji. IK celuje w pozycję końca
+  łańcucha; obrót końca (dłoń płasko na stole) zostaje, jaki był — propozycja: tryb „pozycja + obrót” pinu.
+* Lustro zakłada symetryczną pozę spoczynkową (lewa strona = odbicie prawej) i płaszczyznę YZ modelu; kości środka
+  bez pary odbijają swój obrót. Pola komponentów w „Odbij klip” zostają bez zmian (nie wiadomo, które są „stronne”).
 
 * Pola `double`: ścieżka `Float` pisze `double`, gdy pole ma 8 bajtów; mieszanie liczy w
   `float` (precyzja wystarcza dla animacji, nie dla pozycji w dużych światach — tych silnik i tak nie trzyma w double).
@@ -338,6 +349,27 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
   two-bone / FABRIK / CCD, łańcuch macki 6 → 9 (koniec obrócony o te same 60°, z IK w miejscu końca źródła), BVH
   (jednostki, kolejność kanałów, klatka spoczynkowa, błędy). Sprawdzone w edytorze: BVH → import → retarget łańcuchem
   na mackę z Waving Tentacles → podgląd.
-  Decyzje: wynik retargetu to pliki `.clip` (nie ustawienie importu pliku źródłowego) — prostsze, edytowalne w oknie
+  Decyzje (etap 5): wynik retargetu to pliki `.clip` (nie ustawienie importu pliku źródłowego) — prostsze, edytowalne w oknie
   Animation, działa także dla folderów klipów; BVH własnym parserem zamiast assimp — pełna kontrola kolejności kanałów
   i jednostek, testowalny bez plików z sieci.
+* Etap 6: zrobiony — `PoseTools.h`: pary lewo↔prawo (`mirrorMap`: z opisu humanoida, potem po nazwach
+  znormalizowanych, np. palce), `mirrorPose` (obrót partnera względem jego pozy spoczynkowej, odbity w płaszczyźnie YZ,
+  na pozie spoczynkowej kości — działa przy różnie zorientowanych kościach obu stron; ruch korzenia odbity), biblioteka
+  póz `.poselib` (`capturePose`, `blendPose` z wagą). Okno Animation, panel „Poza”: IK przy gizmo przesuwania (2 kości:
+  two-bone z biegunem w kierunku obecnego zgięcia, 3–6: FABRIK), piny (kość zostaje w miejscu świata, jej łańcuch
+  dopasowuje się po każdej zmianie innej kości; pin ustępuje, gdy użytkownik rusza jego własny łańcuch), kopiuj pozę /
+  kości (gałąź zaznaczonej kości), wklej / wklej odbitą, odbij pozę, odbij klip (każda klatka odbita, klucze
+  zredukowane, markery i eventy `Left`/`Right`, `FootL`/`FootR` zamieniają strony), onion skin (szkielety ±N klatek),
+  trajektoria kości z kluczami (kliknięcie → czas). Klucze z pozy: tylko kości, które się zmieniły albo mają już
+  ścieżkę; w warstwie poprawek przesunięcia względem bazy. Każda operacja to jeden krok undo okna. Okno Pose Library
+  (dokument z undo / Ctrl+S, siatka miniatur, dodaj pozę / zaznaczone kości, wstaw z wagą, odbitą, zmiana nazwy,
+  zastąpienie, usunięcie; Create > Animation > Pose Library). MCP `animation_pose` (bones, mirrorPose, mirrorClip, ik,
+  move, rotate z pinami, insert, capture). `ClipPreview::poseAt` (próbki klipu w innym czasie bez ruszania podglądu),
+  szkielet podglądu odświeżany po ponownym imporcie modelu.
+  Testy: pary i odbicie na dwóch konwencjach nazw (każdy staw w odbiciu partnera, błąd 0,00000 m; podwójne odbicie =
+  poza), biblioteka (JSON w obie strony, mieszanie z wagą, kości spoza pozy nietknięte). Sprawdzone w edytorze (MCP,
+  proceduralny manekin glTF z nazwami Mixamo): IK dłoni do punktu (błąd 0, długości kości zachowane), biodra w dół
+  z przypiętymi stopami (stopy w miejscu, kolana zgięte do przodu), odbicie pozy i klipu (dłoń w lustrzanym punkcie),
+  zapis i wstawianie póz biblioteki.
+  Decyzje: IK i piny tylko w edytorze (klucze w klipie; IK w czasie gry poza zakresem — solvery wspólne); pozy
+  biblioteki po nazwach kości, nie indeksach (przenoszą się między modelami).

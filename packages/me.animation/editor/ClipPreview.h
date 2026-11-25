@@ -46,6 +46,9 @@ public:
     // A bone in world space as shown now (false: no such bone).
     bool boneWorld(int bone, anim::Mat34& out) const;
     anim::Mat34 rootMatrix() const;  // the root's Transform as a matrix (no scale on rotation axes)
+    // The clip's bones at another time (onion skin, trajectories, mirroring a clip); false: no skeleton or clip.
+    bool poseAt(float time, std::vector<anim::BoneTransform>& out);
+    float clipLength() const;
 
     // A field the user changed while it was shown (the clip's value was overwritten).
     struct Edit {
@@ -76,6 +79,7 @@ private:
     std::shared_ptr<anim::AnimationClipSet> clip_;
     std::shared_ptr<const anim::Skeleton> skeleton_;
     uint64_t mesh_ = 0;
+    uint64_t generation_ = 0;  // AnimationAssets' when the skeleton was looked up
     std::vector<int> boneMap_;
     std::vector<anim::BoneTransform> pose_;
     anim::EntityProperties props_;

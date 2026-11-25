@@ -121,6 +121,7 @@ void AnimationWindow::load(const fs::path& file) {
     selection_.clear();
     selectedTracks_.clear();
     selectedEvent_ = selectedMarker_ = -1;
+    pins_.clear();
     rowsDirty_ = true;
     fitCurves_ = true;
     time_ = std::clamp(time_, 0.0f, loaded_ ? clip_.length : 0.0f);
@@ -255,6 +256,7 @@ void AnimationWindow::draw() {
         root_ = selected;
         rowsDirty_ = true;
         selectedBone_ = -1;
+        pins_.clear();
         // a target with its own clip: open it when no clip is open yet
         if (root_ != kInvalidEntity && !loaded_) {
             const auto clips = clipsOfTarget();
@@ -1662,6 +1664,8 @@ void AnimationWindow::drawSidePanel() {
         preview_.setClip(clip_);
         rowsDirty_ = true;
     }
+    ImGui::Spacing();
+    drawPosePanel();
 }
 
 // ============================================================================ Add Property
@@ -1834,6 +1838,7 @@ void AnimationWindow::sceneOverlay(const SceneOverlay& view) {
         ImVec2 sp;
         if (view.project(p, sp)) view.draw->AddCircleFilled(sp, sel ? 5.0f : 3.0f, sel ? IM_COL32(255, 210, 90, 255) : IM_COL32(170, 220, 255, 230));
     }
+    drawPoseOverlay(view);
 }
 
 void AnimationWindow::sceneTool(SceneToolInput& view) {
@@ -1844,6 +1849,7 @@ void AnimationWindow::sceneTool(SceneToolInput& view) {
     std::vector<Mat34> model;
     localToModel(*s, preview_.pose(), model);
     const Mat34 root = preview_.rootMatrix();
+    if (!ImGuizmo::IsOver() && pickOnTrajectory(view)) return;
     // a click near a joint picks the bone
     if (view.hovered && !view.flying && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGuizmo::IsOver()) {
         int best = -1;
@@ -1872,7 +1878,17 @@ void AnimationWindow::sceneTool(SceneToolInput& view) {
     const bool changedNow = ImGuizmo::Manipulate(&view.view.m[0][0], &view.projectionGL.m[0][0], op, ImGuizmo::LOCAL, &gizmoMatrix_.m[0][0]);
     const bool using_ = ImGuizmo::IsUsing();
     if (using_ || ImGuizmo::IsOver()) view.captureMouse = true;
-    if (changedNow && using_) {
+    if (changedNow && using_ && op == ImGuizmo::TRANSLATE && ik_ && bone.parent >= 0) {
+        // IK: the bone goes where the gizmo is, the bones above it turn
+        std::vector<int> moved = ikChain(selectedBone_, ikLength_);
+        if (poseByIk(selectedBone_, inverse(root).point(toMat34(gizmoMatrix_).translation()))) {
+            preview_.setClip(clip_);
+            preview_.show(time_);
+            moved.push_back(selectedBone_);
+            applyPins(moved);
+            posed("IK");
+        }
+    } else if (changedNow && using_) {
         // the bone's new local transform: relative to its parent as shown now
         const int parent = bone.parent;
         const Mat34 parentWorld = parent >= 0 ? root * model[static_cast<size_t>(parent)] : root;
@@ -1901,10 +1917,10 @@ void AnimationWindow::sceneTool(SceneToolInput& view) {
             const float v[3] = {local.scale.x, local.scale.y, local.scale.z};
             setKeyAtTime(t, v, 3);
         }
-        doc_.changed(tr("Pose Bone"));
-        rowsDirty_ = true;
         preview_.setClip(clip_);
         preview_.show(time_);
+        applyPins({selectedBone_});
+        posed("Pose Bone");
     }
     gizmoActive_ = using_;
     // the bone's name next to it

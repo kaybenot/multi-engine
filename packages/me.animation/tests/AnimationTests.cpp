@@ -325,6 +325,7 @@ void testStateMachine() {
 #include "RetargetTests.cpp"
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed (which test)
     testBlendTrees();
     testStateMachine();
     testMath();

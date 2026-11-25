@@ -82,8 +82,10 @@ void ClipPreview::show(float time) {
     const ComponentId modelId = world.registry().idOf(kModelName);
     const auto* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, root_)) : nullptr;
     const uint64_t mesh = model ? model->mesh : 0;
-    if (mesh != mesh_) {
+    const uint64_t generation = AnimationAssets::instance().generation();
+    if (mesh != mesh_ || generation != generation_) {  // another model, or its file imported again
         mesh_ = mesh;
+        generation_ = generation;
         skeleton_ = mesh ? AnimationAssets::instance().skeleton(mesh) : nullptr;
         if (skeleton_ && skeleton_->bones.empty()) skeleton_.reset();
         boneMap_.clear();
@@ -122,6 +124,16 @@ void ClipPreview::writeFields() {
         pose_.clear();
     }
 }
+
+bool ClipPreview::poseAt(float time, std::vector<BoneTransform>& out) {
+    const AnimationClip* clip = clip_ && !clip_->clips.empty() ? &clip_->clips.front() : nullptr;
+    if (!skeleton_ || !clip) return false;
+    if (boneMap_.size() != clip->tracks.size()) boneMap_ = mapTracks(*clip, *skeleton_);
+    sampleClip(*clip, boneMap_, *skeleton_, time, false, out);
+    return true;
+}
+
+float ClipPreview::clipLength() const { return clip_ && !clip_->clips.empty() ? clip_->clips.front().duration : 0.0f; }
 
 void ClipPreview::detectEdits() {
     if (hidden_) return;

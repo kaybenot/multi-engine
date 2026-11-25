@@ -2,6 +2,7 @@
 // with a license are needed. Included by AnimationTests.cpp (one test program).
 #include "me/animation/Bvh.h"
 #include "me/animation/IkSolvers.h"
+#include "me/animation/PoseTools.h"
 #include "me/animation/Retarget.h"
 
 namespace retarget {
@@ -291,12 +292,73 @@ Frame Time: 0.5
     CHECK(error.find("fewer values") != std::string::npos);
 }
 
+bool nearQ(Quat a, Quat b, float eps) { return 1.0f - std::abs(dot(a, b)) < eps; }
+
+void testPoseTools() {
+    std::printf("poses: mirror, library\n");
+    for (bool suffix : {false, true}) {
+        const Skeleton s = makeHuman(suffix ? kUnreal : kMixamo, 30, 1.0f, suffix);
+        const Names& n = suffix ? kUnreal : kMixamo;
+        auto side = [&](const char* base, bool left) { return suffix ? std::string(base) + (left ? "_l" : "_r") : std::string(left ? "Left" : "Right") + base; };
+        // partners by names alone and by a humanoid description
+        const Humanoid h = detectHumanoid(s);
+        for (const Humanoid* hp : {static_cast<const Humanoid*>(nullptr), &h}) {
+            const std::vector<int> map = mirrorMap(s, hp);
+            CHECK(map[static_cast<size_t>(s.find(side(n.upperArm, true)))] == s.find(side(n.upperArm, false)));
+            CHECK(map[static_cast<size_t>(s.find(side(n.foot, false)))] == s.find(side(n.foot, true)));
+            CHECK(map[static_cast<size_t>(s.find(n.spine))] == s.find(n.spine));
+        }
+        const std::vector<int> map = mirrorMap(s, &h);
+        std::vector<BoneTransform> pose(s.bones.size());
+        for (size_t i = 0; i < pose.size(); ++i) pose[i] = s.bones[i].rest;
+        // the left arm raised forward, the spine turned, the hips moved to the left
+        const size_t la = static_cast<size_t>(s.find(side(n.upperArm, true))), sp = static_cast<size_t>(s.find(n.spine));
+        pose[la].rotation = normalize(s.bones[la].rest.rotation * axisAngle({0, 1, 0}, 50 * kDeg));
+        pose[sp].rotation = axisAngle({0, 1, 0}, 20 * kDeg);
+        pose[0].translation = pose[0].translation + Vec3{0.3f, 0, 0.1f};
+        std::vector<BoneTransform> mirrored, back;
+        mirrorPose(s, map, pose, mirrored);
+        std::vector<Mat34> m, mm;
+        localToModel(s, pose, m);
+        localToModel(s, mirrored, mm);
+        // every joint lands where its partner's mirror image is
+        float worst = 0.0f;
+        for (size_t b = 0; b < s.bones.size(); ++b) {
+            const Vec3 p = m[static_cast<size_t>(map[b])].translation();
+            const Vec3 q = mm[b].translation();
+            worst = std::max(worst, std::sqrt(distanceSq(q, Vec3{-p.x, p.y, p.z})));
+        }
+        std::printf("  %s: joints off their mirror image by %.5f m\n", suffix ? "_l/_r" : "Left/Right", worst);
+        CHECK(worst < 1e-4f);
+        // twice: the pose again
+        mirrorPose(s, map, mirrored, back);
+        float diff = 0.0f;
+        for (size_t b = 0; b < s.bones.size(); ++b) diff = std::max(diff, 1.0f - std::abs(dot(back[b].rotation, pose[b].rotation)));
+        CHECK(diff < 1e-5f && near(back[0].translation, pose[0].translation, 1e-5f));
+        // a library: captured, written, read, blended half way
+        PoseLibrary lib;
+        lib.skeleton = 42;
+        lib.poses.push_back(capturePose("Reach", s, pose));
+        lib.poses.push_back(capturePose("Arm only", s, pose, {static_cast<int>(la)}));
+        PoseLibrary read;
+        CHECK(PoseLibrary::fromJson(lib.toJson(), read) && read.skeleton == 42 && read.poses.size() == 2 && read.poses[1].bones.size() == 1);
+        std::vector<BoneTransform> blended(s.bones.size());
+        for (size_t i = 0; i < blended.size(); ++i) blended[i] = s.bones[i].rest;
+        blendPose(s, read.poses[1], 0.5f, blended);
+        CHECK(nearQ(blended[la].rotation, slerp(s.bones[la].rest.rotation, pose[la].rotation, 0.5f), 1e-6f));
+        CHECK(nearQ(blended[sp].rotation, s.bones[sp].rest.rotation, 1e-7f));  // not in the pose: untouched
+        blendPose(s, read.poses[0], 1.0f, blended);
+        CHECK(near(blended[0].translation, pose[0].translation, 1e-5f));
+    }
+}
+
 void run() {
     testNames();
     testPoses();
     testIk();
     testChains();
     testBvh();
+    testPoseTools();
 }
 
 }  // namespace retarget
