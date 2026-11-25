@@ -1,0 +1,98 @@
+{
+  "additive": false,
+  "afterEnd": "keep",
+  "eventWeight": 0.5,
+  "events": [
+    {
+      "name": "WaveTop",
+      "server": true,
+      "t": 0.0
+    }
+  ],
+  "length": 1.0,
+  "loop": true,
+  "markers": [],
+  "name": "Wave",
+  "sampleRate": 30.0,
+  "tracks": [
+    {
+      "bone": "RightArm",
+      "curves": [
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": -60.0
+            },
+            {
+              "t": 0.5,
+              "v": -80.0
+            },
+            {
+              "t": 1.0,
+              "v": -60.0
+            }
+          ]
+        }
+      ],
+      "property": "rotation",
+      "rotation": "euler"
+    },
+    {
+      "bone": "RightForeArm",
+      "curves": [
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 40.0
+            },
+            {
+              "t": 0.5,
+              "v": -10.0
+            },
+            {
+              "t": 1.0,
+              "v": 40.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        }
+      ],
+      "property": "rotation",
+      "rotation": "euler"
+    }
+  ],
+  "version": 1
+}

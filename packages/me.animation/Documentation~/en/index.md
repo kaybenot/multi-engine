@@ -1,12 +1,13 @@
 # Animation
 
-Skeletal animation: models with a skeleton (characters, monsters, tentacles, machinery) imported with their clips and played by the [AnimationPlayer](api:AnimationPlayer) component. Every client poses the models itself and the GPU deforms the mesh. Only which clip plays goes over the network: a few bytes, and only when the clip changes.
+Skeletal animation and animation of component fields: models with a skeleton (characters, monsters, tentacles, machinery) imported with their clips, your own clips made in the editor (the **Animation** window: keys of bones and of any field, such as a door's rotation or a lamp's intensity), fixes of animations from files and motion capture, retargeting between skeletons, state machines with layers. Clips are played by the [AnimationPlayer](api:AnimationPlayer) or [Animator](api:Animator) component. Every client poses the models itself and the GPU deforms the mesh. Only which clip plays goes over the network: a few bytes, and only when the clip changes.
 
 | Where | What happens |
 |---|---|
 | import (editor) | FBX / glTF with bones or animated nodes → `.mesh` with weights, `.skel` (skeleton) and `.anim` (clips, sampled 30 times a second) |
 | server | sets `AnimationPlayer` (which clip, speed, looping) and knows clip lengths ([Animation.ClipLength](api:Animation.ClipLength)), but never computes poses |
 | client | plays the clip every frame, cross-fades to a new one, computes the bone matrices and the model's bounds |
+| both sides | fields of components from clips (`Transform`, lights, the game's fields) are computed by the sides that have them: nothing goes over the network while they move |
 | GPU | one compute pass deforms the mesh; every pass (camera, shadows, renderer features) draws the result like a static mesh |
 
 ## Example
@@ -44,7 +45,13 @@ if (Animation.TryGetBone(guard, "mixamorig:RightHand", out var position, out var
 }
 ```
 
-The **Waving Tentacles** sample has a glTF model with two clips, a server system that switches clips and a client system that attaches lights to the tentacles' tips.
+The package's samples (Package Manager → Animation → Samples):
+
+- **Waving Tentacles**: a glTF model with two clips, a server system that switches clips and a client system that attaches lights to the tentacles' tips.
+- **Doors and Lights**: clips made in the Animation window that animate fields of components: doors on hinges with a lamp (a part of the door's tree), gameplay events at the end of the clips and a sign swung by a track only clients compute.
+- **Retargeted Mocap**: a walk from a BVH file moved onto a character with another skeleton (a `.retarget` profile) and a controller with an upper-body wave layer and breathing.
+
+Step by step: the tutorial [Your first animation](first-animation.md).
 
 ## Models and clips
 
@@ -128,6 +135,103 @@ Over the network: the **server** runs the state machine (without poses: it only 
 
 The MCP tool `animation_controller` creates or changes a whole controller from JSON (states with a model and clip or a `.blendtree`, transitions, parameters, events).
 
+## Animator layers
+
+A controller can have up to three **layers** over the base layer (tabs in the Animator window; **+** adds a layer with an "Empty" state). Each layer is a state machine of its own on the same parameters:
+
+- **Blend *Override***: the layer's pose replaces the bones of its mask, by its weight. Bones of the mask the layer's clip does not move keep what the layers under it set, and a state that plays nothing (such as "Empty") changes nothing. Typically: attacking, aiming, waving with the upper body while the legs walk.
+- **Blend *Additive***: the change of the layer's clips from their first frame is added to what plays under it (breathing, leaning, a flinch when hit). A clip saved as additive (the Animation window → clip settings → **Additive**, with a reference pose: its first frame or a model's clip at a time) already is a change.
+- **Mask**: a preset part of a humanoid (upper / lower body, head, arms, left / right arm, legs; bones found by Mixamo, UE, Rigify, VRM names) and/or a list of bones (each with the bones below it), and bones left out. An empty mask is the whole skeleton.
+- **Weight**: a number 0..1, optionally times a parameter (*Weight parameter*, e.g. `Aim` set with `Animation.SetFloat`), and from game code [Animation.SetLayerWeight](api:Animation.SetLayerWeight) (by index or name; a value below 0 goes back to the controller's weight).
+
+```csharp
+// server: an upper-body attack while walking
+Animation.SetTrigger(hero, "Attack");                        // a transition in layer "UpperBody"
+Animation.SetLayerWeight(hero, "UpperBody", wounded ? 0.5f : 1f);
+if (Animation.IsInState(hero, "Attack", layer: 1)) { /* ... */ }
+```
+
+The server runs the machines of every layer: their gameplay events arrive on the server (only from layers that weigh more than 0), and the layers' states go to clients in the [AnimatorLayers](api:AnimatorLayers) component (a few bytes when a state or a weight changes). Clients blend the poses. An override layer costs a client about what a cross-fade does (≈ 1 µs per character with 60 bones), an additive one ≈ 2 µs.
+
+## Your own clips: the Animation window
+
+**Window → Animation → Animation** makes and edits `.clip` clips of the selected entity. A clip can animate the model's bones and **any field of a component**: a door's `Transform`, a light's intensity, a material's color, fields of the game's C# components (numbers, `bool`, vectors, rotations, enums, `AssetRef`).
+
+- **New Clip** (the **+** in the toolbar) writes the file and gives the entity an `AnimationPlayer` that plays it. The list next to it switches between the entity's clips.
+- **Record** (the red dot): a field changed in the Inspector or with a gizmo becomes a key at the time cursor; a field without a track gets one. The **+** at the tracks adds a track by hand (a field of the entity, of one of its parts, or a bone).
+- **Dopesheet and curves** (**Tab**): box selection, moving, scaling in time (Alt + drag), copy / paste, interpolation (constant, linear, curve) and tangents (clamped, auto, free, broken), handles in the curve view. **K** inserts keys with the values at the cursor.
+- **Events and markers**: right-click the bar above the tracks. An event has a name, a number and a text; with *Gameplay (server)* ticked it arrives on the server, unticked (cosmetic) on clients. Game code: `[Handler] void OnAnimation(in AnimationEvent e)` (`e.Name`, `e.Value`, `e.Text`, `e.Clip`).
+- **Preview in the scene**: the clip shows on the entity in the Scene view, but the scene does not change. Saving the scene, the scene's Ctrl+Z, a prefab made of the entity and play mode see the fields' own values. Scrubbing is not an undo step; edits of the clip are (Ctrl+Z in the window).
+- **Clip settings** (the right panel, nothing selected): length, 30 / 60 frames, loop, *After end* (keep the last values or go back to the values from before the clip), the events' weight when clips are mixed, *Additive*.
+- **In play mode** the window shows (read-only) what plays on the selected entity: the clip or the Animator's state, the time, blend tree and fade weights, on a client and on the server.
+
+`Animation.Play(entity, clipAsset)` plays a `.clip` file with its settings (looping as the clip says); a `.clip` can also be the motion of an Animator state or of a blend tree.
+
+### Parts of the tree and AnimationTarget
+
+A clip made for an entity also animates its **parts**: entities attached to it (`Attachment`), such as a door's leaf and the lamp above it. While a clip is open, selecting one of its parts keeps the window on the clip, so the part's fields are recorded into it. A part's track does not name it by its name or entity id but by an [AnimationTarget](api:AnimationTarget) component with a random id, which the window adds to the part with its first track. So one clip plays on every copy of a prefab, and a duplicated part gets a new id. A track without a matching part (yellow in the list) waits to be assigned: right-click → *Assign target* or *Assign by name*.
+
+### Network: who computes a field
+
+A clip plays on the server and on clients from the same tick (`AnimationPlayer` carries the start tick), so a player who joins in the middle sees the same phase. Who computes a field is chosen in the track's menu → **Computed on**:
+
+| setting | who computes it | what goes over the network |
+|---|---|---|
+| **Auto** (default) | replicated fields: both sides; the others: clients | nothing while it moves (the field is "driven"); the final value once after the end |
+| **Server** | the server only | the field's changes by ordinary replication (e.g. a field clients do not have) |
+| **Clients only** | clients | nothing (a cosmetic effect) |
+| **Both** | both | nothing while it moves |
+
+A door opened by a clip costs one start message, not a stream of `Transform` (measured: 0 B/s instead of ≈ 800 B/s at 20 Hz). Gameplay events are emitted by the server only, cosmetic ones by clients only, each once per pass of the clip.
+
+## Posing bones
+
+A clip of an entity whose model has a skeleton shows the bones in the Scene view: clicking a joint selects the bone, and the gizmo (rotate, move, scale) while recording writes keys. The **Pose** panel (the Animation window's right panel):
+
+- **IK**: moving a bone with the move gizmo turns the bones above it (2: a limb bends at its middle joint; more: a chain of a spine or a tail).
+- **Pin**: a bone stays where it is in the world while you move others (feet on the ground while crouching); its chain follows by itself.
+- **Copy Pose / Bones**, **Paste**, **Paste Mirrored**, **Mirror Pose**, **Mirror Clip** (the whole bone motion from left to right; markers and events named `Left`/`Right`, `FootL`/`FootR` swap). Bone pairs come from the model's humanoid description or from their names.
+- **Onion skin** (the skeleton a few frames before and after the cursor) and the selected bone's **Trajectory** (clicking the path sets the time).
+- **Pose library** (Window → Animation → Pose Library, a `.poselib` file): poses with thumbnails, inserted into the clip with a weight or mirrored.
+
+## Animations from files: correction layers and tools
+
+A clip from an FBX or BVH file is not edited in place: importing the file again would overwrite it. The model's Inspector → *Animation* offers for every clip:
+
+- **Edit (correction layer)**: a `.clip` file with a `base` (the model and the clip) that holds only your corrections: additive or overriding tracks, with a weight, a time range and blending. A new import of the file keeps the corrections and applies them to the new version.
+- **Extract as clip**: a copy of the whole clip as a `.clip`, to edit freely.
+
+Tools of the Animation window (the tools button; on the selected tracks or all of them, each one undo step): **key reduction** with a preview of what it saves and the largest error, **smoothing** (motion-capture noise), **loop repair**, **trimming** and **retiming** a range, **foot contacts** (markers `FootL` / `FootR` and a step event), **save baked** (a correction layer and its base as a plain clip).
+
+## Retargeting
+
+**Window → Animation → Retarget** moves clips of one skeleton onto another and writes them as `.clip` files (the game plays ordinary clips; there is no retargeting while the game runs):
+
+- **Names**: the same bones after normalizing their names (prefixes like `mixamorig:`, `DEF-`, sides `Left` / `_l` / `.L`).
+- **Humanoid**: the 22 bones of a person found by name (Mixamo, UE Mannequin, Rigify, VRM, CMU BVH), rest poses aligned (a T-pose and an A-pose give the same motion), the hips' motion scaled by the legs' length, optional foot IK.
+- **Chains**: any creature: chains of bones of the source and the target (a different bone count spreads the turn along the chain), relative / copied rotation, translation, IK of the chain's end.
+
+The window shows the source and the target side by side, playing the same clip. The settings can be saved as a `.retarget` profile, and a model's humanoid description and chains go into its `.meta`. **BVH** files (motion capture) import like models with one clip (units to meters, *Rest frame* in the import settings).
+
+## Previews
+
+- **Window → Animation → Animation Preview**: a model with a clip, a blend tree or a state on a floor, with scrubbing, speed, bones, footprints and two motions compared side by side.
+- The **Inspector** of a file with clips, a `.clip`, a `.blendtree` and a model shows a small preview (with sliders for a tree's parameters).
+- Previews render only while they are visible (a hidden window costs nothing): ≈ 0.03–0.05 ms of CPU per render.
+
+## Editor API (C#) and AI tools
+
+Editor code in C# (windows, menus, `[EditorTool]`) has [AnimationClips](api:Editor.AnimationClips) (create a clip, keys of bones and fields, events, reading, key reduction) and [Retargeting](api:Editor.Retargeting) (retargeting models, finding a humanoid):
+
+```csharp
+AnimationClips.Create("Assets/Animations/Spin.clip", length: 2f);
+AnimationClips.SetFieldKeys("Assets/Animations/Spin.clip", fan, "MultiEngine.Transform", "rotation",
+    new[] { new ClipKey(0, 0), new ClipKey(2, 360) }, axis: 1);
+var files = Retargeting.Retarget(EditorAssets.Find("Assets/Mocap/walk.bvh"), EditorAssets.Find("Assets/Hero.fbx"));
+```
+
+AI assistants (MCP) have `animation_clip` (clips, tracks, events, tools), `animation_pose` (poses, IK, mirroring, the pose library), `animation_controller` (a controller with layers), `animation_blendtree`, `animation_retarget` and `animation_preview`.
+
 ## Shader Graph
 
 The mesh is deformed before the shader runs, so graphs get the skinned positions and normals and work unchanged, Vertex offsets included. Two nodes give the mesh *before* skinning: **Bind Pose Position** and **Bind Pose Normal**, for procedural or triplanar textures that should stick to the skin instead of sliding while the model moves.
@@ -137,11 +241,15 @@ The mesh is deformed before the shader runs, so graphs get the skinned positions
 - On the client a character costs a few microseconds: two keys and one interpolation per bone, then the matrices. The model's bounds come from per-bone boxes, not from vertices.
 - Skinning is one dispatch per character and frame, however many passes draw it (shadow cascades, the atlas, features). Skinned characters are not instanced: each is a draw call of its own.
 - An animated character always redraws the shadow tile of a local light it stands in.
+- Field clips: ≈ 0.09 µs per entity with four animated fields on a client (10,000 entities: 0.9 ms a frame), about the same on the server per tick. Animator layers: override ≈ 1 µs, additive ≈ 2 µs per character with 60 bones.
 
 ## In C++
 
-- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimationEvent` (the same layouts as in C#).
-- `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: the `.animator` format and the state machine without poses (`stepMachine`, `enterState`); `AnimatorServerSystem` in `AnimationSystem.h` runs it on the server.
+- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimatorLayers`, `AnimationTarget`, `AnimationEvent` (the same layouts as in C#).
+- `me/animation/ClipSource.h`, `me/animation/ClipTools.h`: the `.clip` source (curves, tracks, events), compiling to `.anim` v3, correction layers, additive clips, reduction / smoothing / loops / trimming / retiming / foot contacts.
+- `me/animation/PropertyAnimation.h`: tracks of component fields (addresses, mixing, who computes a field).
+- `me/animation/Retarget.h`, `me/animation/Bvh.h`, `me/animation/IkSolvers.h`, `me/animation/PoseTools.h`: retargeting, BVH, IK (two-bone, FABRIK, CCD), mirroring and pose libraries.
+- `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: the `.animator` format (with layers and masks) and the state machine without poses (`stepMachine`, `enterState`); `AnimatorServerSystem` in `AnimationSystem.h` runs the machines of every layer on the server.
 - `me/animation/AnimationSystem.h`: the client system (a `me::HostSystem` from package me.netcode), `AnimationSystem::forWorld(world)->boneMatrix(entity, "bone", m)`; `AnimationAssets` (loaded skeletons and clips).
 - `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: the `.skel` / `.anim` formats, `sampleClip`, `localToModel`, `posedBounds`.
 - The renderer does not depend on this package: it asks `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`) for an entity's bone palette, so another package (a ragdoll, say) can provide poses the same way.

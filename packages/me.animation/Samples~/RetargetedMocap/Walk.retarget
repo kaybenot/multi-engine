@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "mode": "humanoid",
+  "source": "3a2e0c4b00000002",
+  "target": "3a2e0c4b00000001",
+  "names": [],
+  "sourceHumanoid": {},
+  "targetHumanoid": {},
+  "sourceChains": [],
+  "targetChains": [],
+  "chains": [],
+  "scaleHips": true,
+  "footIk": true
+}

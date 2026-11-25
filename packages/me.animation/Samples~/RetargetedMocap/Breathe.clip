@@ -1,0 +1,53 @@
+{
+  "additive": true,
+  "afterEnd": "keep",
+  "eventWeight": 0.5,
+  "events": [],
+  "length": 2.0,
+  "loop": true,
+  "markers": [],
+  "name": "Breathe",
+  "sampleRate": 30.0,
+  "tracks": [
+    {
+      "bone": "Spine1",
+      "curves": [
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            },
+            {
+              "t": 1.0,
+              "v": 12.0
+            },
+            {
+              "t": 2.0,
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        }
+      ],
+      "property": "rotation",
+      "rotation": "euler"
+    }
+  ],
+  "version": 1
+}

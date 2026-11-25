@@ -268,6 +268,14 @@ Bez `layers` plik jest taki jak w 0.4. Klip addytywny: `"additive": true` i opcj
   części). Przy bardzo dużych drzewach (setki części) — propozycja: porównywać tylko encje, których dotknął Inspektor
   albo gizmo (zdarzenie edycji z edytora).
 
+* Poza zakresem tej pracy (zgodnie z założeniami), do osobnych zadań: Timeline / Sequencer (wiele encji i klipów na
+  jednej osi czasu, przerywniki); kompresja klipów (ACL albo podobna: dziś próbki 30/60 Hz bez kompresji); nadpisania
+  parametrów materiałów jako ścieżki klipu (pola komponentów tak, parametry `.mat` nie); pakiet IK w czasie gry
+  (solvery w `IkSolvers.h` są gotowe, brakuje systemu i komponentów: look-at, stopy na podłożu, ręce na broni).
+* Ścieżki pól mają w oknie Animation wybór „Liczona na” (auto / serwer / klienci / obie); pole z `SyncMode::None`
+  przy „Auto” liczą tylko klienci. Wybór per pole w klipie, nie per encja: dwa klipy na tym samym polu z różnymi
+  stronami mieszają się po stronie, która liczy oba.
+
 * Warstwy Animatora i pola komponentów: warstwa nadpisująca miesza pola z wagą (pole, którego warstwy niżej nie
   animują, dostaje wartość warstwy); pola w warstwie addytywnej też są nadpisywane, nie dodawane (który typ pola
   „dodaje się” — liczba tak, kolor, asset nie — wymaga decyzji per pole). Maski dotyczą tylko kości.
@@ -420,3 +428,41 @@ Bez `layers` plik jest taki jak w 0.4. Klip addytywny: `"additive": true` i opcj
   warstwy, lewa zostaje z chodu, `AnimatorLayers` na serwerze i u klienta.
   Decyzje: stan warstw w osobnym komponencie (nie w `Animator`): animatory bez warstw nie płacą za nie ani pamięcią,
   ani schematem; waga gry nadpisuje wagę kontrolera (ujemna = kontrolera), parametr wagi ją mnoży.
+* Etap 8: zrobiony — API edytora w C#: `MultiEngine.Editor.AnimationClips` (utwórz klip, klucze kości i pól części
+  drzewa, eventy, odczyt, redukcja kluczy) i `Retargeting` (retarget modeli do `.clip`, wykrywanie humanoida); jedno
+  wejście natywne `meAnimationEditorCall` w DLL edytora pakietu uruchamia na wątku głównym te same narzędzia, co MCP
+  (`animation_clip`, `animation_retarget`, ...), więc logika nie jest zdublowana, a błędy przychodzą jako
+  `InvalidOperationException`. Okno Animation: menu ścieżki „Liczona na” (strona ścieżki była dotąd tylko w JSON-ie);
+  zaznaczenie części drzewa otwartego klipu zostawia okno przy korzeniu (pola lampy nagrywają się do klipu drzwi).
+  Przykłady pakietu: **Doors and Lights** (klipy z okna Animation: zawias, lampa jako część z `AnimationTarget`,
+  eventy rozgrywki, szyld liczony tylko przez klientów) i **Retargeted Mocap** (chód BVH przeniesiony na manekina,
+  profil `.retarget`, kontroler z warstwą machania i oddechem, `SetLayerWeight`); manekin glTF i BVH są wygenerowane
+  skryptem (bez licencji), klipy i kontroler zapisał edytor. Dokumentacja pakietu PL/EN (okno Animation, adresowanie,
+  sieć, pozowanie, warstwa poprawek i narzędzia, retargeting, podglądy, warstwy, API edytora), samouczek
+  „Pierwsza własna animacja: od klucza do gry” (PL/EN, kod kompilowany testem samouczków), README. Wersja pakietu
+  0.5.0 (me.modelimport.assimp zależy od `^0.5.0`). Sprawdzone w edytorze (MCP): narzędzie `[EditorTool]` w projekcie
+  woła `AnimationClips` i `Retargeting` (klip, ścieżki, event zastąpiony, humanoid 22 kości, `Walk.clip`, błąd jako
+  wyjątek), import obu przykładów, kompilacja ich skryptów i tryb gry (eventy drzwi, fale z warstwy, zrzut ekranu).
+
+## 11. Podsumowanie
+
+**Zrobione** (etapy 0–8, każdy osobnym commitem): klipy `.clip` z kluczami kości i dowolnych pól komponentów
+(adresowanie części drzewa przez `AnimationTarget`), kompilacja do `.anim` v3, odtwarzanie od ticku startu z
+eventami serwera i klientów, pola liczone po obu stronach bez ruchu w sieci; okno Animation (arkusz kluczy, krzywe,
+nagrywanie, podgląd bez zmiany sceny, widok trybu gry, pozowanie kości z IK i pinami, lustro, biblioteka póz, onion
+skin, trajektorie), okno Animation Preview i podglądy w Inspektorze; warstwy poprawek i narzędzia dla klipów z plików
+i motion capture; retargeting (nazwy, humanoid, łańcuchy) z BVH i oknem Retarget; klipy addytywne i warstwy
+Animatora z maskami i wagami; API C# (gra: `SetLayerWeight`, `IsInState` warstw, `ClipEventTime`, ...; edytor:
+`AnimationClips`, `Retargeting`), narzędzia MCP, dokumentacja, przykłady, samouczek.
+
+**Pomiary** (`animation-editing-benchmark.md`): 10 000 encji z 4 ścieżkami pól na kliencie 0,86–0,92 ms na klatkę
+(cel < ~1 ms), serwer 0,76–0,83 ms na tick; koszt kości bez zmian (1000 postaci, jeden klip: 2,18 ms przed, 2,00 ms
+po); drzwi sterowane klipem 0 B/s w trakcie ruchu (zamiast ≈ 800 B/s); podgląd 0,03–0,05 ms CPU na render i 0, gdy
+ukryty; warstwa nadpisująca ≈ 1 µs, addytywna ≈ 2 µs na postać z 60 kośćmi.
+
+**Odstępstwa od planu**: retargeting działa offline do plików `.clip` (nie jako ustawienie importu); BVH ma własny
+parser (nie assimp); presety masek szukają kości humanoida po nazwach w czasie gry (opis z `.meta` jest w edytorze);
+stan warstw jest w osobnym komponencie `AnimatorLayers` (animatory bez warstw nic nie płacą); pliki testowe z
+licencją (CC0, CMU) nie zostały pobrane — testy i przykłady używają szkieletów, modelu i ruchu wygenerowanych kodem.
+
+**Otwarte sprawy**: punkt 9.

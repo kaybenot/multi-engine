@@ -395,6 +395,12 @@
     "Arms": "Ręce",
     "Left arm": "Lewa ręka",
     "Right arm": "Prawa ręka",
-    "Legs": "Nogi"
+    "Legs": "Nogi",
+    "Computed on": "Liczona na",
+    "Auto (both, nothing sent while it plays)": "Auto (obie strony, nic nie leci w trakcie)",
+    "Server (sent to clients)": "Serwer (wysyła klientom)",
+    "Clients only (cosmetic)": "Tylko klienci (kosmetyczne)",
+    "Both": "Obie strony",
+    "Track Side": "Strona ścieżki"
   }
 }

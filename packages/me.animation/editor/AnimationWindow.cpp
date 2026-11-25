@@ -251,7 +251,13 @@ void AnimationWindow::draw() {
         drawPlayMode();
         return;
     }
-    const EntityId selected = target();
+    EntityId selected = target();
+    // a part of the tree the open clip plays on (a door's lamp): the window stays on the root, so the part's fields
+    // recorded in the Inspector become tracks of this clip
+    if (selected != root_ && selected != kInvalidEntity && root_ != kInvalidEntity && loaded_ && context_.editWorld().alive(root_)) {
+        const std::vector<EntityId> tree = entityTree(context_.editWorld(), root_);
+        if (std::find(tree.begin(), tree.end(), selected) != tree.end()) selected = root_;
+    }
     if (selected != root_) {
         root_ = selected;
         rowsDirty_ = true;
@@ -1087,6 +1093,17 @@ void AnimationWindow::drawRows(float width) {
                         changed("Assign Target");
                     }
                 }
+                ImGui::EndMenu();
+            }
+            if (!track.isBone() && ImGui::BeginMenu(tr("Computed on"))) {
+                // who computes the field: both sides with nothing sent while it plays (auto, for replicated fields), the
+                // server only (sent like any change), the clients only (cosmetic)
+                static const std::pair<TrackSide, const char*> kSides[] = {{TrackSide::Auto, "Auto (both, nothing sent while it plays)"},
+                                                                           {TrackSide::Server, "Server (sent to clients)"},
+                                                                           {TrackSide::Client, "Clients only (cosmetic)"},
+                                                                           {TrackSide::Both, "Both"}};
+                for (const auto& [side, label] : kSides)
+                    if (ImGui::MenuItem(tr(label), nullptr, track.side == side)) track.side = side, changed("Track Side");
                 ImGui::EndMenu();
             }
             ImGui::Separator();

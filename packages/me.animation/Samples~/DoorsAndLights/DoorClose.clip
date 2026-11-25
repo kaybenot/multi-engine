@@ -1,0 +1,84 @@
+{
+  "additive": false,
+  "afterEnd": "keep",
+  "eventWeight": 0.5,
+  "events": [
+    {
+      "name": "Closed",
+      "server": true,
+      "t": 1.2000000476837158
+    }
+  ],
+  "length": 1.2000000476837158,
+  "loop": false,
+  "markers": [],
+  "name": "DoorClose",
+  "sampleRate": 30.0,
+  "tracks": [
+    {
+      "component": "MultiEngine.Transform",
+      "curves": [
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "tangent": "auto",
+              "v": 95.0
+            },
+            {
+              "t": 1.2000000476837158,
+              "tangent": "auto",
+              "v": 0.0
+            }
+          ]
+        },
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 0.0
+            }
+          ]
+        }
+      ],
+      "field": "rotation",
+      "rotation": "euler",
+      "target": "self",
+      "type": "quat"
+    },
+    {
+      "component": "MultiEngine.PointLight",
+      "curves": [
+        {
+          "keys": [
+            {
+              "t": 0.0,
+              "v": 2500.0
+            },
+            {
+              "t": 0.6000000238418579,
+              "v": 2500.0
+            },
+            {
+              "t": 1.2000000476837158,
+              "v": 0.0
+            }
+          ]
+        }
+      ],
+      "field": "intensity",
+      "label": "Lamp",
+      "target": "1a3700000000d001",
+      "type": "float"
+    }
+  ],
+  "version": 1
+}

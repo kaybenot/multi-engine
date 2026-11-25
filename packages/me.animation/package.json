@@ -1,10 +1,10 @@
 {
   "id": "me.animation",
   "displayName": "Animation",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "engine": "0.4.0",
   "category": "Animation",
-  "description": "Skeletal animation: skinned models imported with their skeleton and clips, the AnimationPlayer component (clips and blend trees with cross-fades, replicated as a few bytes), blend trees (.blendtree: clips mixed by parameters set with Animation.SetFloat), poses computed on each client and deformed on the GPU by the render pipeline, bones readable from C# (Animation.TryGetBone) for attaching things to hands and heads.",
+  "description": "Skeletal and property animation: skinned models imported with their skeleton and clips; clips made in the editor (.clip: keys of bones and of any component field, events, markers) in the Animation window with record, curves, IK, mirroring and a pose library; correction layers and clean-up tools for imported and motion-capture clips; retargeting between skeletons (bone names, humanoid, chains; BVH); the AnimationPlayer component and animator controllers (.animator) with layers, masks and additive clips, replicated as a few bytes, with fields both sides compute sending nothing while they move; blend trees; previews; poses computed on each client and deformed on the GPU.",
   "author": "Multi Engine",
   "dependencies": {
     "me.rendering": "^0.4.0",
@@ -28,6 +28,16 @@
       "displayName": "Waving Tentacles",
       "description": "A skinned model with two clips (Wave, Curl) imported from glTF, and a server system that places a few of them and switches their clips with Animation.Play every few seconds.",
       "path": "Samples~/WavingTentacles"
+    },
+    {
+      "displayName": "Doors and Lights",
+      "description": "Clips made in the Animation window that animate fields of components: doors turning on their hinges with the lamp hanging on them brightening (a part of the door's tree, addressed by its AnimationTarget), gameplay events at the end of each clip, and a sign swinging as a client-only cosmetic track.",
+      "path": "Samples~/DoorsAndLights"
+    },
+    {
+      "displayName": "Retargeted Mocap",
+      "description": "A BVH motion-capture walk retargeted onto a character with another skeleton (Humanoid mode, the .retarget profile included), and an animator controller with an upper-body wave layer and additive breathing, switched with Animation.SetLayerWeight.",
+      "path": "Samples~/RetargetedMocap"
     }
   ]
 }

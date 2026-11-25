@@ -1,12 +1,13 @@
 # Animacja
 
-Animacja szkieletowa: modele ze szkieletem (postacie, potwory, macki, mechanizmy) importowane razem z klipami i odtwarzane przez komponent [AnimationPlayer](api:AnimationPlayer). Pozę liczy każdy klient osobno, a mesh deformuje GPU. Przez sieć leci tylko to, który klip gra: kilka bajtów, i to tylko wtedy, gdy klip się zmienia.
+Animacja szkieletowa i animacja pól komponentów: modele ze szkieletem (postacie, potwory, macki, mechanizmy) importowane razem z klipami, własne klipy robione w edytorze (okno **Animation**: klucze kości i dowolnych pól, np. obrót drzwi czy jasność lampy), poprawki animacji z plików i motion capture, retargeting między szkieletami, maszyny stanów z warstwami. Klipy odtwarza komponent [AnimationPlayer](api:AnimationPlayer) albo [Animator](api:Animator). Pozę liczy każdy klient osobno, a mesh deformuje GPU. Przez sieć leci tylko to, który klip gra: kilka bajtów, i to tylko wtedy, gdy klip się zmienia.
 
 | Gdzie | Co się dzieje |
 |---|---|
 | import (edytor) | FBX / glTF z kośćmi albo z animowanymi węzłami → `.mesh` z wagami, `.skel` (szkielet) i `.anim` (klipy, próbkowane 30 razy na sekundę) |
 | serwer | ustawia `AnimationPlayer` (który klip, prędkość, zapętlenie), zna długości klipów ([Animation.ClipLength](api:Animation.ClipLength)), ale nie liczy póz |
 | klient | co klatkę odtwarza klip, płynnie przechodzi do nowego (cross-fade), liczy macierze kości i granice modelu |
+| obie strony | pola komponentów z klipów (`Transform`, światła, pola gry) liczą te strony, które je mają: nic nie leci przez sieć w trakcie ruchu |
 | GPU | jeden pass compute deformuje mesh, a wszystkie passy (kamera, cienie, renderer features) rysują wynik jak zwykły mesh |
 
 ## Przykład użycia
@@ -44,7 +45,13 @@ if (Animation.TryGetBone(guard, "mixamorig:RightHand", out var position, out var
 }
 ```
 
-Przykład **Waving Tentacles** ma gotowy model glTF z dwoma klipami, system serwera, który zmienia klipy, i system klienta, który przypina światełka do końców macek.
+Przykłady pakietu (Menedżer pakietów → Animacja → Przykłady):
+
+- **Waving Tentacles**: model glTF z dwoma klipami, system serwera, który zmienia klipy, i system klienta, który przypina światełka do końców macek.
+- **Doors and Lights**: klipy zrobione w oknie Animation, które animują pola komponentów: drzwi na zawiasach z lampą (część drzewa drzwi), eventy rozgrywki na końcu klipów i szyld kołysany ścieżką liczoną tylko przez klientów.
+- **Retargeted Mocap**: chód z pliku BVH przeniesiony na postać o innym szkielecie (profil `.retarget`) i kontroler z warstwą machania górną połową ciała oraz oddechem.
+
+Krok po kroku: samouczek [Pierwsza własna animacja](first-animation.md).
 
 ## Modele i klipy
 
@@ -128,6 +135,103 @@ Jak to działa w sieci: maszynę stanów liczy **serwer** (bez póz: zna tylko d
 
 Narzędzie MCP `animation_controller` tworzy albo zmienia cały kontroler z JSON-a (stany z modelem i klipem albo plikiem `.blendtree`, przejścia, parametry, eventy).
 
+## Warstwy Animatora
+
+Kontroler może mieć do trzech **warstw** nad warstwą bazową (zakładki w oknie Animator, **+** dodaje warstwę ze stanem „Empty”). Każda warstwa to osobna maszyna stanów na tych samych parametrach:
+
+- **Mieszanie *Nadpisuje***: poza warstwy zastępuje kości z jej maski, w miarę wagi. Kości maski, których klip warstwy nie rusza, zostają takie, jak ustawiły je warstwy niżej, a stan bez ruchu (np. „Empty”) niczego nie zmienia. Typowo: atak, celowanie, machanie górną połową ciała, gdy nogi chodzą.
+- **Mieszanie *Addytywna***: zmiana klipów warstwy względem ich pierwszej klatki dodaje się do tego, co gra pod nią (oddech, pochylenie, wzdrygnięcie po trafieniu). Klip zapisany jako addytywny (okno Animation → ustawienia klipu → **Additive**, z pozą odniesienia: jego pierwsza klatka albo klip modelu w danym czasie) jest już zmianą.
+- **Maska**: preset części humanoida (górna / dolna połowa, głowa, ręce, lewa / prawa ręka, nogi; kości rozpoznane po nazwach Mixamo, UE, Rigify, VRM) i/lub lista kości (każda z kośćmi pod nią) oraz kości wyłączone. Pusta maska to cały szkielet.
+- **Waga**: liczba 0..1, opcjonalnie razy parametr (*Parametr wagi*, np. `Aim` ustawiany przez `Animation.SetFloat`), a z kodu gry [Animation.SetLayerWeight](api:Animation.SetLayerWeight) (po indeksie albo nazwie; ujemna wartość wraca do wagi z kontrolera).
+
+```csharp
+// serwer: atak górną połową ciała w trakcie chodu
+Animation.SetTrigger(hero, "Attack");                        // przejście w warstwie "UpperBody"
+Animation.SetLayerWeight(hero, "UpperBody", wounded ? 0.5f : 1f);
+if (Animation.IsInState(hero, "Attack", layer: 1)) { /* ... */ }
+```
+
+Serwer liczy maszyny wszystkich warstw: ich eventy rozgrywki przychodzą na serwerze (tylko z warstw o wadze większej od zera), a stan warstw leci do klientów w komponencie [AnimatorLayers](api:AnimatorLayers) (kilka bajtów przy zmianie stanu albo wagi). Klienci mieszają pozy. Warstwa nadpisująca kosztuje klienta tyle co cross-fade (≈ 1 µs na postać z 60 kośćmi), addytywna ≈ 2 µs.
+
+## Własne klipy: okno Animation
+
+**Okno → Animacja → Animation** tworzy i edytuje klipy `.clip` zaznaczonej encji. Klip może animować kości modelu i **dowolne pole komponentu**: `Transform` drzwi, jasność światła, kolor materiału, pola komponentów C# gry (liczby, `bool`, wektory, obroty, enumy, `AssetRef`).
+
+- **Nowy klip** (przycisk **+** w pasku) zapisuje plik i daje encji `AnimationPlayer`, który go gra. Lista obok przełącza klipy encji.
+- **Nagrywaj** (czerwona kropka): zmiana pola w Inspektorze albo gizmo staje się kluczem w miejscu kursora czasu; pole bez ścieżki dostaje nową. **+** przy ścieżkach dodaje ścieżkę ręcznie (pole encji, jej części albo kość).
+- **Arkusz kluczy i krzywe** (**Tab**): zaznaczanie prostokątem, przesuwanie, skalowanie w czasie (Alt + przeciąganie), kopiuj / wklej, interpolacja (stała, liniowa, krzywa) i styczne (ograniczone, auto, wolne, złamane), uchwyty w widoku krzywych. **K** wstawia klucze z wartościami w miejscu kursora.
+- **Eventy i markery**: prawy klik na pasku nad ścieżkami. Event ma nazwę, liczbę i tekst; zaznaczona *Rozgrywka (serwer)* przychodzi na serwerze, odznaczona (kosmetyczna) na klientach. Kod gry: `[Handler] void OnAnimation(in AnimationEvent e)` (`e.Name`, `e.Value`, `e.Text`, `e.Clip`).
+- **Podgląd w scenie**: klip pokazuje się na encji w widoku sceny, ale scena się nie zmienia. Zapis sceny, Ctrl+Z sceny, prefab z encji i tryb gry widzą własne wartości pól. Przewijanie czasu nie jest krokiem undo; edycje klipu są (Ctrl+Z w oknie).
+- **Ustawienia klipu** (prawy panel, nic nie zaznaczone): długość, 30 / 60 klatek, pętla, *Po końcu* (zostaw ostatnie wartości albo wróć do wartości sprzed klipu), waga eventów przy mieszaniu, *Additive*.
+- **W trybie gry** okno pokazuje (tylko do odczytu), co gra na zaznaczonej encji: klip albo stan Animatora, czas, wagi blend tree i przenikania, osobno u klienta i na serwerze.
+
+`Animation.Play(entity, clipAsset)` gra plik `.clip` z jego ustawieniami (pętla z klipu); `.clip` może też być ruchem stanu Animatora albo blend tree.
+
+### Części drzewa i AnimationTarget
+
+Klip zapisany dla encji animuje też jej **części**: encje przyczepione do niej (`Attachment`), np. skrzydło drzwi i lampę nad nimi. Gdy klip jest otwarty, zaznaczenie jego części zostawia okno przy klipie, więc pola części nagrywają się do niego. Ścieżka części nie wskazuje jej po nazwie ani id encji, tylko po komponencie [AnimationTarget](api:AnimationTarget) z losowym id, który okno dodaje części przy pierwszej ścieżce. Dzięki temu jeden klip gra na każdej kopii prefabu, a duplikat części dostaje nowe id. Ścieżka bez pasującej części (żółta na liście) czeka na przypisanie: prawy klik → *Przypisz cel* albo *Przypisz po nazwie*.
+
+### Sieć: kto liczy pole
+
+Klip gra na serwerze i u klientów od tego samego ticku (`AnimationPlayer` niesie tick startu), więc gracz, który dołączy w trakcie, widzi tę samą fazę. Kto liczy pole, wybierasz w menu ścieżki → **Liczona na**:
+
+| ustawienie | kto liczy | co leci przez sieć |
+|---|---|---|
+| **Auto** (domyślne) | pola replikowane: obie strony; pozostałe: klienci | nic w trakcie ruchu (pole jest „sterowane”); po końcu raz wartość końcowa |
+| **Serwer** | tylko serwer | zmiany pola zwykłą replikacją (np. pole, którego klienci nie mają) |
+| **Tylko klienci** | klienci | nic (efekt kosmetyczny) |
+| **Obie strony** | obie | nic w trakcie ruchu |
+
+Drzwi otwierane klipem kosztują więc tylko jedną wiadomość startu, a nie strumień `Transform` (pomiar: 0 B/s zamiast ≈ 800 B/s przy 20 Hz). Eventy rozgrywki emituje tylko serwer, kosmetyczne tylko klienci, każdy raz na przejście klipu.
+
+## Pozowanie kości
+
+Klip encji z modelem ze szkieletem pokazuje w widoku sceny kości: kliknięcie stawu zaznacza kość, a gizmo (obrót, przesunięcie, skala) w trybie Nagrywaj zapisuje klucze. Panel **Poza** (prawy panel okna Animation):
+
+- **IK**: przesunięcie kości gizmo przesuwania obraca kości nad nią (2: kończyna zgina się w środkowym stawie, więcej: łańcuch kręgosłupa czy ogona).
+- **Przypnij**: kość zostaje w swoim miejscu w świecie, gdy ruszasz inne (stopy na ziemi przy kucaniu); jej łańcuch dopasowuje się sam.
+- **Kopiuj pozę / kości**, **Wklej**, **Wklej odbitą**, **Odbij pozę**, **Odbij klip** (cały ruch kości z lewej na prawą; markery i eventy `Left`/`Right`, `FootL`/`FootR` zamieniają się). Pary kości bierze z opisu humanoida modelu albo z nazw.
+- **Onion skin** (szkielet kilka klatek przed i po kursorze) i **Trajektoria** zaznaczonej kości (kliknięcie drogi ustawia czas).
+- **Biblioteka póz** (Okno → Animacja → Pose Library, plik `.poselib`): pozy z miniaturami, wstawiane do klipu z wagą albo odbite.
+
+## Animacje z plików: warstwa poprawek i narzędzia
+
+Klipu z FBX czy BVH nie edytuje się w miejscu, bo ponowny import by go nadpisał. Inspektor modelu → *Animation* daje dla każdego klipu:
+
+- **Edytuj (warstwa poprawek)**: plik `.clip` z polem `base` (model i klip), w którym zapisujesz tylko poprawki: ścieżki addytywne albo nadpisujące, z wagą, zakresem czasu i przenikaniem. Nowy import pliku zostawia poprawki i nakłada je na nową wersję.
+- **Wyodrębnij jako klip**: kopia całego klipu jako `.clip` do dowolnej edycji.
+
+Narzędzia okna Animation (przycisk narzędzi; na zaznaczonych ścieżkach albo wszystkich, każde jako jeden krok undo): **redukcja kluczy** z podglądem oszczędności i największego błędu, **wygładzanie** (szum motion capture), **naprawa pętli**, **przycięcie** i **zmiana tempa** zakresu, **kontakty stóp** (markery `FootL` / `FootR` i event kroku), **zapis wypalony** (warstwa poprawek + baza jako zwykły klip).
+
+## Retargeting
+
+**Okno → Animacja → Retarget** przenosi klipy jednego szkieletu na drugi i zapisuje je jako pliki `.clip` (gra odtwarza zwykłe klipy; nie ma retargetingu w trakcie gry):
+
+- **Nazwy**: te same kości po znormalizowaniu nazw (prefiksy `mixamorig:`, `DEF-`, strony `Left` / `_l` / `.L`).
+- **Humanoid**: 22 kości człowieka rozpoznane po nazwach (Mixamo, UE Mannequin, Rigify, VRM, CMU BVH), pozy spoczynkowe wyrównane (T-poza i A-poza dają ten sam ruch), ruch bioder skalowany długością nóg, opcjonalne IK stóp.
+- **Łańcuchy**: dowolne stworzenia: łańcuchy kości źródła i celu (różna liczba kości rozkłada obrót po długości), obrót względny / kopiowany, translacja, IK końca.
+
+Okno pokazuje źródło i cel obok siebie grające ten sam klip. Ustawienia można zapisać jako profil `.retarget`, a opis humanoida i łańcuchy modelu trafiają do jego `.meta`. Pliki **BVH** (motion capture) importują się jak modele z jednym klipem (jednostki na metry, *Klatka spoczynkowa* w ustawieniach importu).
+
+## Podglądy
+
+- **Okno → Animacja → Podgląd animacji**: model z klipem, blend tree albo stanem na podłodze, z przewijaniem, prędkością, kośćmi, śladami stóp i porównaniem dwóch ruchów obok siebie.
+- **Inspektor** pliku z klipami, `.clip`, `.blendtree` i modelu pokazuje mały podgląd (z suwakami parametrów drzewa).
+- Podglądy renderują się tylko wtedy, gdy są widoczne (ukryte okno nic nie kosztuje): ≈ 0,03–0,05 ms CPU na render.
+
+## API edytora (C#) i narzędzia AI
+
+Kod edytora w C# (okna, menu, `[EditorTool]`) ma [AnimationClips](api:Editor.AnimationClips) (utwórz klip, klucze kości i pól, eventy, odczyt, redukcja kluczy) i [Retargeting](api:Editor.Retargeting) (retarget modeli, wykrywanie humanoida):
+
+```csharp
+AnimationClips.Create("Assets/Animations/Spin.clip", length: 2f);
+AnimationClips.SetFieldKeys("Assets/Animations/Spin.clip", fan, "MultiEngine.Transform", "rotation",
+    new[] { new ClipKey(0, 0), new ClipKey(2, 360) }, axis: 1);
+var files = Retargeting.Retarget(EditorAssets.Find("Assets/Mocap/walk.bvh"), EditorAssets.Find("Assets/Hero.fbx"));
+```
+
+Asystenci AI (MCP) mają `animation_clip` (klipy, ścieżki, eventy, narzędzia), `animation_pose` (pozy, IK, lustro, biblioteka póz), `animation_controller` (kontroler z warstwami), `animation_blendtree`, `animation_retarget` i `animation_preview`.
+
 ## Shader Graph
 
 Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po skinningu i działają bez zmian, łącznie z przesuwaniem wierzchołków w wejściu Vertex. Dwa node'y dają mesh *przed* skinningiem: **Bind Pose Position** i **Bind Pose Normal**. Użyj ich, gdy tekstura proceduralna albo triplanar ma się trzymać skóry zamiast „pływać” podczas ruchu.
@@ -137,11 +241,15 @@ Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po
 - Na kliencie animacja to kilka mikrosekund na postać: dwa klucze i jedna interpolacja na kość, potem macierze. Granice modelu liczą się z prostopadłościanów kości, a nie z wierzchołków.
 - Skinning to jeden dispatch na postać na klatkę, niezależnie od liczby passów, które ją rysują (kaskady cieni, atlas, features). Postaci ze skinningiem nie są instancjonowane: każda to osobny draw call.
 - Animowana postać zawsze unieważnia kafelek cienia światła lokalnego, w którego zasięgu stoi.
+- Klipy pól: ≈ 0,09 µs na encję z czterema animowanymi polami na kliencie (10 000 encji: 0,9 ms na klatkę), podobnie na serwerze na tick. Warstwy Animatora: nadpisująca ≈ 1 µs, addytywna ≈ 2 µs na postać z 60 kośćmi.
 
 ## W C++
 
-- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimationEvent` (ten sam układ co w C#).
-- `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: format `.animator` i maszyna stanów bez póz (`stepMachine`, `enterState`); `AnimatorServerSystem` w `AnimationSystem.h` liczy ją na serwerze.
+- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimatorLayers`, `AnimationTarget`, `AnimationEvent` (ten sam układ co w C#).
+- `me/animation/ClipSource.h`, `me/animation/ClipTools.h`: źródło `.clip` (krzywe, ścieżki, eventy), kompilacja do `.anim` v3, warstwy poprawek, klipy addytywne, redukcja / wygładzanie / pętla / przycięcie / tempo / kontakty stóp.
+- `me/animation/PropertyAnimation.h`: ścieżki pól komponentów (adresy, mieszanie, kto liczy pole).
+- `me/animation/Retarget.h`, `me/animation/Bvh.h`, `me/animation/IkSolvers.h`, `me/animation/PoseTools.h`: retargeting, BVH, IK (two-bone, FABRIK, CCD), lustro i biblioteka póz.
+- `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: format `.animator` (z warstwami i maskami) i maszyna stanów bez póz (`stepMachine`, `enterState`); `AnimatorServerSystem` w `AnimationSystem.h` liczy maszyny wszystkich warstw na serwerze.
 - `me/animation/AnimationSystem.h`: system klienta (`me::HostSystem` z pakietu me.netcode), `AnimationSystem::forWorld(world)->boneMatrix(entity, "bone", m)`; `AnimationAssets` (wczytane szkielety i klipy).
 - `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: formaty `.skel` / `.anim`, `sampleClip`, `localToModel`, `posedBounds`.
 - Renderer nie zależy od tego pakietu: pyta `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`) o paletę kości encji. Inny pakiet (np. ragdoll) może podawać pozy tą samą drogą.

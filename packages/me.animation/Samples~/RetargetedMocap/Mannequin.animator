@@ -1,0 +1,102 @@
+{
+  "defaultState": "Walk",
+  "layers": [
+    {
+      "blend": "override",
+      "defaultState": "Empty",
+      "mask": {
+        "preset": "upperBody"
+      },
+      "name": "UpperBody",
+      "states": [
+        {
+          "loop": true,
+          "motion": "0000000000000000",
+          "name": "Empty",
+          "position": [
+            -300.0,
+            0.0
+          ],
+          "speed": 1.0
+        },
+        {
+          "loop": true,
+          "motion": "3a2e0c4b00000004",
+          "name": "Wave",
+          "position": [
+            -100.0,
+            0.0
+          ],
+          "speed": 1.0
+        }
+      ],
+      "transitions": [
+        {
+          "conditions": [
+            {
+              "op": "true",
+              "parameter": "Wave"
+            }
+          ],
+          "duration": 0.30000001192092896,
+          "exitTime": -1.0,
+          "from": "Empty",
+          "to": "Wave"
+        },
+        {
+          "conditions": [
+            {
+              "op": "false",
+              "parameter": "Wave"
+            }
+          ],
+          "duration": 0.30000001192092896,
+          "exitTime": -1.0,
+          "from": "Wave",
+          "to": "Empty"
+        }
+      ],
+      "weight": 1.0
+    },
+    {
+      "blend": "additive",
+      "defaultState": "Breathe",
+      "name": "Breath",
+      "states": [
+        {
+          "loop": true,
+          "motion": "3a2e0c4b00000005",
+          "name": "Breathe",
+          "position": [
+            -300.0,
+            0.0
+          ],
+          "speed": 1.0
+        }
+      ],
+      "transitions": [],
+      "weight": 1.0
+    }
+  ],
+  "parameters": [
+    {
+      "default": 1.0,
+      "name": "Wave",
+      "type": "bool"
+    }
+  ],
+  "states": [
+    {
+      "name": "Walk",
+      "motion": "3a2e0c4b00000003",
+      "speed": 1.0,
+      "loop": true,
+      "position": [
+        -100.0,
+        0.0
+      ]
+    }
+  ],
+  "transitions": [],
+  "version": 1
+}

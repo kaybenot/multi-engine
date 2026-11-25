@@ -32,6 +32,7 @@
 
 namespace me::editor {
 namespace fs = std::filesystem;
+void setAnimationEditorContext(EditorContext* context);  // AnimationEditorApi.cpp: the C# editor API's tools
 using anim::BlendMotion;
 using anim::BlendTree;
 using anim::BlendTreeType;
@@ -119,6 +120,7 @@ public:
 
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
+        setAnimationEditorContext(&context);
         animation_ = std::make_unique<AnimationWindow>(context);
         previewWindow_ = std::make_unique<PreviewWindow>(context);
         inspectorPreview_ = std::make_unique<InspectorPreview>(context);
@@ -126,6 +128,7 @@ public:
         poseLibrary_ = std::make_unique<PoseLibraryWindow>(context, *animation_);
     }
     void detach() override {  // the edit world gets its own values back
+        setAnimationEditorContext(nullptr);
         poseLibrary_.reset();
         animation_.reset();
         previewWindow_.reset();
