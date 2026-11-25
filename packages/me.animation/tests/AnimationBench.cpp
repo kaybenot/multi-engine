@@ -7,6 +7,8 @@
 //   bones/N         N skinned characters (60 bones) playing one clip
 //   bones-fade/N    the same, cross-fading between two clips the whole time
 //   bones-tree/N    the same, a 1D blend tree of two clips
+//   animator/N      the same through an animator controller: the base layer only, then with an override
+//                   layer on half the bones and an additive layer on all of them
 //   properties/N    N entities without a skeleton playing a .clip with 4 float tracks (client and server)
 //   curves          evaluating source curves (Hermite) against sampled tracks, per channel
 // Run it in Release (build\Release\bin\animation_bench.exe).
@@ -22,6 +24,7 @@
 #include "me/animation/AnimationClip.h"
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/AnimationSystem.h"
+#include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/Skeleton.h"
@@ -109,7 +112,7 @@ ClipSource lightClip() {
 struct Project {
     fs::path root;
     AssetDatabase db;
-    AssetId tree = 0, flicker = 0;
+    AssetId tree = 0, flicker = 0, base = 0, layered = 0, overrideOnly = 0, additiveOnly = 0;
     bool open() {
         root = fs::temp_directory_path() / "me_animation_bench";
         std::error_code ec;
@@ -127,8 +130,43 @@ struct Project {
         importOutdatedClips(db, true);
         AnimationClipSet set;
         set.clips = {makeClip("Walk", 1.0f), makeClip("Run", 2.0f)};
+        // controllers: walking alone, and walking with an override layer (bones 30.. and below) and an additive one
+        auto state = [](const char* name, const char* clip) {
+            AnimatorStateDef s;
+            s.name = name;
+            s.hash = nameHash(name);
+            s.motion = kCharacter;
+            s.clip = clip;
+            return s;
+        };
+        AnimatorController c;
+        c.states.push_back(state("Walk", "Walk"));
+        if (!writeAnimatorController(root / "Assets" / "Base.animator", c)) return false;
+        AnimatorLayer upper;
+        upper.name = "Upper";
+        upper.mask.bones = {"bone6", "bone18", "bone30"};
+        upper.machine.states.push_back(state("Run", "Run"));
+        AnimatorLayer add;
+        add.name = "Breath";
+        add.blend = LayerBlend::Additive;
+        add.weight = 0.5f;
+        add.machine.states.push_back(state("Run", "Run"));
+        c.layers = {upper};
+        c.shareParameters();
+        if (!writeAnimatorController(root / "Assets" / "Override.animator", c)) return false;
+        c.layers = {add};
+        c.shareParameters();
+        if (!writeAnimatorController(root / "Assets" / "Additive.animator", c)) return false;
+        c.layers = {upper, add};
+        c.shareParameters();
+        if (!writeAnimatorController(root / "Assets" / "Layered.animator", c)) return false;
+        db.refresh();
+        if (const AssetInfo* info = db.findByPath(root / "Assets" / "Override.animator")) overrideOnly = info->id;
+        if (const AssetInfo* info = db.findByPath(root / "Assets" / "Additive.animator")) additiveOnly = info->id;
+        if (const AssetInfo* info = db.findByPath(root / "Assets" / "Base.animator")) base = info->id;
+        if (const AssetInfo* info = db.findByPath(root / "Assets" / "Layered.animator")) layered = info->id;
         return writeSkeleton(db.importedPath(kCharacter, ".skel"), makeSkeleton()) && writeClips(db.importedPath(kCharacter, ".anim"), set) && tree != 0 &&
-               flicker != 0;
+               flicker != 0 && base != 0 && layered != 0;
     }
     ~Project() {
         setActiveAssets(nullptr);
@@ -268,6 +306,16 @@ int main(int argc, char** argv) {
                 params->value0 = 0.5f;
             },
             none));
+        for (const auto& [label, controller] : {std::pair{"bones (animator, base layer)", project.base}, std::pair{"bones (animator, + override layer, 1/2 of bones)", project.overrideOnly},
+              std::pair{"bones (animator, + additive layer)", project.additiveOnly}, std::pair{"bones (animator, + both layers)", project.layered}})
+            results.push_back(runClient(
+                label, n, frames,
+                [controller](World& w, EntityId e, int) {
+                    auto* model = static_cast<Model*>(w.add(w.registry().idOf(kModelName), e));
+                    model->mesh = kCharacter;
+                    static_cast<Animator*>(w.add(w.registry().idOf(kAnimatorName), e))->controller = controller;
+                },
+                none));
     }
     // property clips: entities without a skeleton (a light flickering), client per frame and server per tick
     const AssetId flicker = project.flicker;

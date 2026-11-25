@@ -152,8 +152,20 @@ ClipFrame clipFrame(const AnimationClip& clip, float time, bool loop);
 
 // The local pose of a clip at `time` (seconds; wrapped for looping, clamped otherwise). Bones the
 // clip does not drive get the skeleton's rest transform. `pose` is resized to the bone count.
+// An additive clip (kClipAdditive) comes out added to the rest pose, or with `asDelta` as its changes
+// (bones it does not drive: no change) for an additive layer to add (addPose).
 void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, const Skeleton& skeleton, float time, bool loop,
-                std::vector<BoneTransform>& pose);
+                std::vector<BoneTransform>& pose, bool asDelta = false);
+
+// Like sampleClip, over a pose already there: only the channels the clip has are written (an override layer:
+// bones of its mask its clip does not move keep what the layers under it set). Not for additive clips.
+void sampleClipOver(const AnimationClip& clip, const std::vector<int>& trackToBone, float time, bool loop, std::vector<BoneTransform>& pose);
+
+// A change (an additive clip's sample) added to a pose with a weight: rotation base * slerp(1, d, w),
+// translation base + d * w, scale base * lerp(1, d, w).
+BoneTransform addPose(const BoneTransform& base, const BoneTransform& delta, float weight);
+// The change from `reference` to `pose` (what addPose adds back).
+BoneTransform poseDelta(const BoneTransform& reference, const BoneTransform& pose);
 
 // A continuous property track at a frame position: floatsOf(type) floats into `out` (Quat: normalized).
 void sampleProperty(const PropertyTrack& track, const ClipFrame& frame, float* out);

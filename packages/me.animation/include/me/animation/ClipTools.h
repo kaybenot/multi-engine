@@ -21,7 +21,13 @@ BaseResolver projectBaseResolver();
 // Compiles a clip with a base: the base clip resampled at the clip's rate, every layer track applied
 // over it (additive: added to the base, override: replaces it with its weight and ramps), the
 // layer's fields and events added. A clip without a base compiles as compileClip().
+// An additive source (ClipSource::additive) comes out as changes from its reference (makeAdditive).
 bool compileLayered(const ClipSource& source, const BaseResolver& resolve, AnimationClip& out, std::string* error = nullptr);
+
+// A compiled clip's bones as their change from a reference pose (kClipAdditive set): rotation conj(ref) * q,
+// translation p - ref, scale s / ref. The reference: `reference` at `time`, for the bones it has, else the
+// clip's own first frame.
+void makeAdditive(AnimationClip& clip, const AnimationClip* reference, float time);
 
 // A compiled clip (from an import, or a layered one) as a standalone source: a key per frame on every
 // animated channel (Euler rotations unwrapped), the clip's events and markers kept. reduce() thins it.

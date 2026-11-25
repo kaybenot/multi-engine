@@ -36,6 +36,53 @@ public partial struct Animator : IComponent
 }
 
 /// <summary>
+/// The layers 1..3 of an <see cref="Animator"/>'s controller (layer 0 is the Animator's own <see cref="Animator.State"/>):
+/// the states the server's machines entered, and the weights game code set with
+/// <see cref="Animation.SetLayerWeight(EntityId, int, float)"/>. The server adds it to animators whose controller has
+/// layers; game code reads it through <see cref="Animation.IsInState(EntityId, string, int)"/>.
+/// C++: me::AnimatorLayers, same name and layout.
+/// </summary>
+[Component("MultiEngine.AnimatorLayers")]
+public partial struct AnimatorLayers : IComponent
+{
+    /// <summary>How many layers it holds (layers 1..3).</summary>
+    public const int Layers = 3;
+    /// <summary>Hash of the state layer 1's machine entered last (0 = not started).</summary>
+    [Sync(SyncMode.Reliable)] public uint State1;
+    /// <summary>Hash of the state layer 2's machine entered last.</summary>
+    [Sync(SyncMode.Reliable)] public uint State2;
+    /// <summary>Hash of the state layer 3's machine entered last.</summary>
+    [Sync(SyncMode.Reliable)] public uint State3;
+    /// <summary>Counts layer 1's state entries.</summary>
+    [Sync(SyncMode.Reliable)] public uint Sequence1;
+    /// <summary>Counts layer 2's state entries.</summary>
+    [Sync(SyncMode.Reliable)] public uint Sequence2;
+    /// <summary>Counts layer 3's state entries.</summary>
+    [Sync(SyncMode.Reliable)] public uint Sequence3;
+    /// <summary>The server tick layer 1's state was entered on (written by the engine).</summary>
+    [Sync(SyncMode.Reliable)] public uint StartTick1;
+    /// <summary>The server tick layer 2's state was entered on.</summary>
+    [Sync(SyncMode.Reliable)] public uint StartTick2;
+    /// <summary>The server tick layer 3's state was entered on.</summary>
+    [Sync(SyncMode.Reliable)] public uint StartTick3;
+    /// <summary>Layer 1's weight set by game code, 0..1 (below 0: the controller's).</summary>
+    [Sync(SyncMode.Reliable)] public float Weight1;
+    /// <summary>Layer 2's weight set by game code (below 0: the controller's).</summary>
+    [Sync(SyncMode.Reliable)] public float Weight2;
+    /// <summary>Layer 3's weight set by game code (below 0: the controller's).</summary>
+    [Sync(SyncMode.Reliable)] public float Weight3;
+
+    /// <summary>No states yet, the controller's weights.</summary>
+    public AnimatorLayers()
+    {
+        State1 = State2 = State3 = 0;
+        Sequence1 = Sequence2 = Sequence3 = 0;
+        StartTick1 = StartTick2 = StartTick3 = 0;
+        Weight1 = Weight2 = Weight3 = -1f;
+    }
+}
+
+/// <summary>
 /// Marks a part of an entity tree (entities hanging on it through <c>Attachment</c>) that animation clips address: a
 /// door's leaf, a lamp's bulb. The Animation window adds it to the parts a clip animates; the id is random and stays
 /// the same in the scene and the prefab, so one clip plays on every instance of a prefab. A duplicated entity gets a

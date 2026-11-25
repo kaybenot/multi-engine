@@ -323,6 +323,7 @@ void testStateMachine() {
 #include "PropertyTests.cpp"
 #include "ToolTests.cpp"
 #include "RetargetTests.cpp"
+#include "LayerTests.cpp"
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed (which test)
@@ -334,6 +335,7 @@ int main() {
     props::run();
     tools::run();
     retarget::run();
+    layers::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

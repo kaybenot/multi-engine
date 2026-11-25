@@ -60,6 +60,26 @@ struct Animator {
     float speed = 1.0f;       // playback speed of the whole machine
     uint32_t startTick = 0;   // the server tick the state was entered at (clients start it on that tick)
 };
+// The layers 1..3 of an Animator's controller (layer 0 is the Animator's own state): what the server's
+// machines entered, like Animator.state / sequence / startTick, and the weights the game set
+// (Animation.SetLayerWeight; < 0: the controller's). The server adds it to animators whose controller
+// has layers.
+struct AnimatorLayers {
+    static constexpr int kLayers = 3;
+    uint32_t state1 = 0, state2 = 0, state3 = 0;
+    uint32_t sequence1 = 0, sequence2 = 0, sequence3 = 0;
+    uint32_t startTick1 = 0, startTick2 = 0, startTick3 = 0;
+    float weight1 = -1.0f, weight2 = -1.0f, weight3 = -1.0f;
+    // layer 1..3
+    uint32_t& state(int layer) { return (&state1)[layer - 1]; }
+    uint32_t& sequence(int layer) { return (&sequence1)[layer - 1]; }
+    uint32_t& startTick(int layer) { return (&startTick1)[layer - 1]; }
+    float& weight(int layer) { return (&weight1)[layer - 1]; }
+    uint32_t state(int layer) const { return (&state1)[layer - 1]; }
+    uint32_t sequence(int layer) const { return (&sequence1)[layer - 1]; }
+    uint32_t startTick(int layer) const { return (&startTick1)[layer - 1]; }
+    float weight(int layer) const { return (&weight1)[layer - 1]; }
+};
 
 // Marks a part of an entity tree (Attachment) that clips address: a door's leaf, a lamp's bulb. The
 // id is random, given once by the editor, kept in scenes and prefabs; a duplicated entity gets a new
@@ -86,6 +106,7 @@ inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
 inline constexpr const char* kAnimationEventName = "MultiEngine.AnimationEvent";
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
 inline constexpr const char* kAnimationParametersName = "MultiEngine.AnimationParameters";
+inline constexpr const char* kAnimatorLayersName = "MultiEngine.AnimatorLayers";
 inline constexpr const char* kAnimationTargetName = "MultiEngine.AnimationTarget";
 
 void registerAnimationComponents(ComponentRegistry& registry);

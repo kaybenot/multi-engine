@@ -94,3 +94,27 @@ Edytor Release, RTX 3070, okno Preview 760×560 z macką (Waving Tentacles, 8 ko
 
 Renderer okna rysuje tylko w klatce, w której okno wywołało `draw()` (wzór z podglądu VFX), więc zasłonięte okno nic
 nie kosztuje. To samo dotyczy małego podglądu w Inspektorze (rysuje się tylko, gdy zaznaczony jest plik z klipami).
+
+## Etap 7: warstwy Animatora
+
+`animation_bench` (Release, ta sama maszyna co etap 1), klient, postacie z 60 kośćmi, Animator z kontrolerem:
+
+| przypadek | 100 postaci, ms / klatkę | 1000 postaci, ms / klatkę | µs / postać |
+|---|---:|---:|---:|
+| `AnimationPlayer`, jeden klip (dla porównania) | 0,205 | 2,004 | 2,0 |
+| Animator, tylko warstwa bazowa | 0,221 | 2,231 | 2,2 |
+| + warstwa nadpisująca (maska: połowa kości) | 0,313 | 3,261 | 3,3 |
+| + warstwa addytywna (waga 0,5, zwykły klip: zmiana względem jego klatki 0) | 0,417 | 4,439 | 4,4 |
+| + obie warstwy | 0,508 | 5,304 | 5,3 |
+
+Koszt kości bez warstw się nie zmienił (jeden klip 2,00 ms / 1000 postaci, etap 1: 2,02 ms). Warstwa nadpisująca
+kosztuje tyle co cross-fade (jedno próbkowanie klipu + mieszanie kości z maski); addytywna — próbkowanie, zmiana
+względem pozy odniesienia (odwrotność liczona raz na ruch) i dodanie z wagą (nlerp, bez slerp). Pierwsza wersja
+(slerp w dodawaniu, `poseDelta` z normalizacją) kosztowała 3,2 µs zamiast 2,2 µs na postać za warstwę addytywną.
+Serwer warstw nie pozuje: liczy ich maszyny stanów (koszt jak dla warstwy bazowej) i ścieżki pól.
+
+Test sieciowy (`animation_tests`, „layers in a game”): 2 klientów, 40 ± 10 ms. Atak górnej połowy ciała na
+wyzwalacz: event gameplay `Hit` raz na serwerze 6 ticków po wyzwalaczu (0,25 s klipu przy 20 Hz), event kosmetyczny
+`Whoosh` raz na każdym kliencie, ręka w pozie warstwy (60,0°), nogi z chodu (maska), oddech dodany (10,0°); po
+`SetLayerWeight(..., 0)` drugi atak gra w maszynie serwera, ale bez eventów i bez wpływu na pozę (ręka 70,0° z chodu).
+

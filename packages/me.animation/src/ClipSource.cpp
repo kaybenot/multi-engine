@@ -279,6 +279,8 @@ json ClipSource::toJson() const {
            {"tracks", std::move(tracksJson)},
            {"events", std::move(eventsJson)},
            {"markers", std::move(markersJson)}};
+    if (additive && additiveReference.valid())
+        j["additiveReference"] = {{"model", AssetDatabase::idToString(additiveReference.model)}, {"clip", additiveReference.clip}, {"time", additiveTime}};
     if (!base.valid()) j.erase("base");
     return j;
 }
@@ -294,6 +296,11 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
     out.sampleRate = j.value("sampleRate", 30.0f);
     out.loop = j.value("loop", true);
     out.additive = j.value("additive", false);
+    if (const auto ref = j.find("additiveReference"); ref != j.end() && ref->is_object()) {
+        out.additiveReference.model = AssetDatabase::idFromString(ref->value("model", std::string()));
+        out.additiveReference.clip = ref->value("clip", std::string());
+        out.additiveTime = std::max(0.0f, ref->value("time", 0.0f));
+    }
     out.restoreAfter = j.value("afterEnd", std::string("keep")) == "restore";
     out.eventWeight = j.value("eventWeight", 0.5f);
     if (const auto b = j.find("base"); b != j.end() && b->is_object()) {
@@ -501,7 +508,8 @@ bool compileClip(const ClipSource& source, AnimationClip& out, std::string* erro
     const float wanted = source.sampleRate >= 60.0f ? 60.0f : 30.0f;
     out.frameCount = std::max<uint32_t>(2, static_cast<uint32_t>(std::ceil(source.length * wanted - 1e-3f)) + 1);
     out.sampleRate = static_cast<float>(out.frameCount - 1) / source.length;
-    out.flags = (source.loop ? kClipLoop : 0u) | (source.additive ? kClipAdditive : 0u) | (source.restoreAfter ? kClipRestoreAfter : 0u);
+    // additive: compileLayered turns the bones into changes and sets kClipAdditive (it can resolve another reference clip)
+    out.flags = (source.loop ? kClipLoop : 0u) | (source.restoreAfter ? kClipRestoreAfter : 0u);
     out.eventWeight = std::clamp(source.eventWeight, 0.0f, 1.0f);
     out.events = source.events;
     for (ClipEvent& e : out.events) e.nameHash = nameHash(e.name), e.time = std::clamp(e.time, 0.0f, source.length);
@@ -607,11 +615,14 @@ std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
         std::error_code ec;
         bool outdated = force || !std::filesystem::exists(anim, ec) || clipFileVersion(anim) < kClipFileVersion;
         if (!outdated) outdated = std::filesystem::last_write_time(info->path, ec) > std::filesystem::last_write_time(anim, ec);
-        if (!outdated) {  // a correction layer: its base was imported again (the corrections are applied to the new one)
+        if (!outdated) {  // a correction layer's base or an additive clip's reference was imported again
             ClipSource source;
-            if (readClipSource(info->path, source) && source.base.valid()) {
-                const std::filesystem::path base = assets.importedPath(source.base.model, ".anim");
-                outdated = std::filesystem::exists(base, ec) && std::filesystem::last_write_time(base, ec) > std::filesystem::last_write_time(anim, ec);
+            if (readClipSource(info->path, source)) {
+                for (const ClipBase& from : {source.base, source.additive ? source.additiveReference : ClipBase{}}) {
+                    if (!from.valid() || outdated) continue;
+                    const std::filesystem::path other = assets.importedPath(from.model, ".anim");
+                    outdated = std::filesystem::exists(other, ec) && std::filesystem::last_write_time(other, ec) > std::filesystem::last_write_time(anim, ec);
+                }
             }
         }
         if (!outdated) continue;

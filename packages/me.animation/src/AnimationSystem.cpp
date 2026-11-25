@@ -502,6 +502,7 @@ AnimationSystem::AnimationSystem(World& world, ClientHost* client) : world_(worl
     animatorId_ = reg.idOf(kAnimatorName);
     paramsId_ = reg.idOf(kAnimationParametersName);
     transformId_ = reg.idOf(kTransformName);
+    layersId_ = reg.idOf(kAnimatorLayersName);
     // parts of Transform a clip drives here are taken from the component, not interpolated
     if (client_)
         driven_ = [client = client_, transform = transformId_](EntityId e, ComponentId c, uint64_t mask) {
@@ -562,6 +563,10 @@ bool AnimationSystem::refreshModel(World& world, Instance& inst) {
         remapBones(inst.current, inst.skeleton.get());
         remapBones(inst.previous, inst.skeleton.get());
         for (Motion& m : inst.stateMotions) remapBones(m, inst.skeleton.get());
+        for (Instance::Layer& l : inst.layers) {
+            for (Motion& m : l.stateMotions) remapBones(m, inst.skeleton.get()), m.reference.clear();
+            l.mask.clear();
+        }
         inst.posed = false;
     }
     return inst.skeleton != nullptr;
@@ -772,11 +777,13 @@ void AnimationSystem::finishPose(Instance& inst) {
     }
 }
 
-Motion& AnimationSystem::stateMotion(Instance& inst, int state) {
-    if (inst.stateMotions.size() != inst.controller->states.size()) inst.stateMotions.assign(inst.controller->states.size(), Motion{});
-    Motion& m = inst.stateMotions[static_cast<size_t>(state)];
+Motion& AnimationSystem::stateMotion(Instance& inst, int layer, int state) {
+    const AnimatorController& c = inst.controller->layerMachine(layer);
+    std::vector<Motion>& motions = layer == 0 ? inst.stateMotions : inst.layers[static_cast<size_t>(layer) - 1].stateMotions;
+    if (motions.size() != c.states.size()) motions.assign(c.states.size(), Motion{});
+    Motion& m = motions[static_cast<size_t>(state)];
     if (m.valid() || m.asset == ~uint64_t{0}) return m;
-    const AnimatorStateDef& s = inst.controller->states[static_cast<size_t>(state)];
+    const AnimatorStateDef& s = c.states[static_cast<size_t>(state)];
     m = makeMotion(s.motion, s.clip.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::All, false);
     if (!m.valid() && !s.clip.empty()) m = makeMotion(s.motion ? s.motion : inst.mesh, s.clip.c_str(), inst.mesh, inst.skeleton.get(), ClipLoad::All);
     if (!m.valid() && s.clip.empty()) {  // a model state without a clip name: its first clip
@@ -787,6 +794,109 @@ Motion& AnimationSystem::stateMotion(Instance& inst, int state) {
     m.loop = s.loop;
     if (!m.valid()) m.asset = ~uint64_t{0};  // nothing to play: do not look it up every frame
     return m;
+}
+
+bool AnimationSystem::stepLayer(World& world, Instance& inst, int layer, uint32_t state, uint32_t sequence, uint32_t startTick, float speed,
+                                float dt, const AnimationParameters* params, bool local, float weight, LayerFrame& out) {
+    const AnimatorController& c = inst.controller->layerMachine(layer);
+    if (c.states.empty()) return false;
+    MachineState& machine = layer == 0 ? inst.machine : inst.layers[static_cast<size_t>(layer) - 1].machine;
+    uint32_t& seenSequence = layer == 0 ? inst.seenSequence : inst.layers[static_cast<size_t>(layer) - 1].seenSequence;
+    const bool timed = !local && startTick != 0;
+    const double renderTick = timed ? client_->renderTick() : 0.0;
+    if (!local && sequence != seenSequence && (!timed || machine.state < 0 || renderTick >= startTick)) {
+        seenSequence = sequence;
+        const int target = c.findStateHash(state);
+        if (target >= 0) {
+            if (machine.state < 0) {  // first seen (a late join): at the phase the server is in
+                machine.state = target;
+                machine.next = -1;
+                const double elapsed = timed ? (renderTick - static_cast<double>(startTick)) / std::max<uint32_t>(client_->tickRate(), 1) : 0.0;
+                machine.time = static_cast<float>(std::max(0.0, elapsed) * speed * c.states[static_cast<size_t>(target)].speed / animatorStateLength(c, target, params));
+            } else {
+                enterState(c, machine, target);
+            }
+            stateMotion(inst, layer, target).eventsStarted = false;
+        }
+    }
+    if (!local && machine.state < 0 && state == 0) return false;  // the server has not started it yet
+    MachineStep step;
+    const int before = machine.state, beforeNext = machine.next;
+    stepMachine(c, params, machine, dt * speed, [&](int s) { return animatorStateLength(c, s, params); }, local, step);
+    if (weight > 0.0f)
+        for (const MachineStep::Event& ev : step.events)  // cosmetic events here; a local machine has no server: all of them
+            if (local || !c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server)
+                emitAnimationEvent(world, eventType_, inst.entity, c, ev.state, ev.event);
+
+    const MachineState& m = machine;
+    if (m.state < 0) return false;
+    if (m.state != before && m.state != beforeNext) stateMotion(inst, layer, m.state).eventsStarted = false;
+    if (m.next >= 0 && m.next != beforeNext) stateMotion(inst, layer, m.next).eventsStarted = false;
+    Motion& cur = stateMotion(inst, layer, m.state);
+    setStateTime(cur, m.time);
+    if (cur.tree) treeCycle(cur, params);
+    out = LayerFrame{&cur, nullptr, 0.0f};
+    if (m.next >= 0 && m.fadeDuration > 0.0f) {
+        out.next = &stateMotion(inst, layer, m.next);
+        setStateTime(*out.next, m.nextTime);
+        if (out.next->tree) treeCycle(*out.next, params);
+        out.w = smooth(std::clamp(m.fade / m.fadeDuration, 0.0f, 1.0f));
+    }
+    // clip events of the states' clips (a layer's weigh its weight)
+    auto emitFor = [&](const AnimatorStateDef& def) {
+        return [&, name = def.name.c_str()](const AnimationClip& clip, const ClipEvent& ev) {
+            if (local || !ev.server) emitClipEvent(world, eventType_, inst.entity, clip, ev, name);
+        };
+    };
+    motionEvents(cur, weight * (1.0f - out.w), emitFor(c.states[static_cast<size_t>(m.state)]));
+    if (out.next) motionEvents(*out.next, weight * out.w, emitFor(c.states[static_cast<size_t>(m.next)]));
+    return true;
+}
+
+void AnimationSystem::sampleLayer(Instance& inst, const LayerFrame& frame, bool additive, const std::vector<BoneTransform>& under,
+                                  std::vector<BoneTransform>& out) {
+    const Skeleton& skeleton = *inst.skeleton;
+    auto one = [&](Motion* m, std::vector<BoneTransform>& pose) {
+        const size_t n = skeleton.bones.size();
+        if (!m || !m->valid()) {  // a state that plays nothing ("Empty"): no change to what is under the layer
+            if (additive) pose.assign(n, BoneTransform{});
+            else pose = under;
+            return;
+        }
+        const bool additiveClip = m->single.clip && (m->single.clip->flags & kClipAdditive);
+        if (additive && additiveClip) {
+            sampleClip(*m->single.clip, m->single.map, skeleton, static_cast<float>(m->time), m->loop, pose, true);
+            return;
+        }
+        if (!additive && m->single.clip && !additiveClip) {  // bones its clip does not move keep what is under the layer
+            pose = under;
+            sampleClipOver(*m->single.clip, m->single.map, static_cast<float>(m->time), m->loop, pose);
+            return;
+        }
+        sampleMotion(*m, skeleton, pose, inst.scratch);
+        if (!additive) return;
+        if (m->reference.size() != n) {  // its pose at its start: what it changes from
+            const double t = m->time;
+            m->time = 0.0;
+            sampleMotion(*m, skeleton, m->reference, inst.scratch);
+            m->time = t;
+            for (BoneTransform& r : m->reference)
+                r.rotation = conjugate(normalize(r.rotation)),
+                r.scale = {r.scale.x != 0 ? 1.0f / r.scale.x : 1.0f, r.scale.y != 0 ? 1.0f / r.scale.y : 1.0f, r.scale.z != 0 ? 1.0f / r.scale.z : 1.0f};
+        }
+        for (size_t b = 0; b < n; ++b) {  // poseDelta with the inverse ready
+            const BoneTransform& r = m->reference[b];
+            BoneTransform& p = pose[b];
+            p.rotation = r.rotation * p.rotation;
+            p.translation = p.translation - r.translation;
+            p.scale = {p.scale.x * r.scale.x, p.scale.y * r.scale.y, p.scale.z * r.scale.z};
+        }
+    };
+    one(frame.cur, out);
+    if (frame.next) {
+        one(frame.next, inst.layerNext);
+        for (size_t b = 0; b < out.size(); ++b) out[b] = blend(out[b], inst.layerNext[b], frame.w);
+    }
 }
 
 bool AnimationSystem::updateAnimator(World& world, Instance& inst, const Animator& animator, float dt) {
@@ -801,84 +911,89 @@ bool AnimationSystem::updateAnimator(World& world, Instance& inst, const Animato
         if (!sameAsset) {
             inst.machine = MachineState{};
             inst.seenSequence = 0;
+            inst.layers.clear();
         }
+        inst.layers.resize(controller->layers.size());
+        for (Instance::Layer& l : inst.layers) l.stateMotions.clear(), l.mask.clear();
     }
     const AnimationParameters* params = lookup<AnimationParameters>(world, paramsId_, inst.entity, inst.paramsRef);
     const AnimatorController& c = *controller;
     const bool local = inst.entity >= kFirstLocalEntity || !client_;  // no server runs its machine: this client does
-    const bool timed = !local && animator.startTick != 0;
-    const double renderTick = timed ? client_->renderTick() : 0.0;
-    if (!local && animator.sequence != inst.seenSequence && (!timed || inst.machine.state < 0 || renderTick >= animator.startTick)) {
-        inst.seenSequence = animator.sequence;
-        const int target = c.findStateHash(animator.state);
-        if (target >= 0) {
-            if (inst.machine.state < 0) {  // first seen (a late join): at the phase the server is in
-                inst.machine.state = target;
-                inst.machine.next = -1;
-                const double elapsed = timed ? (renderTick - static_cast<double>(animator.startTick)) / std::max<uint32_t>(client_->tickRate(), 1) : 0.0;
-                inst.machine.time = static_cast<float>(std::max(0.0, elapsed) * animator.speed * c.states[static_cast<size_t>(target)].speed /
-                                                       animatorStateLength(c, target, params));
-            } else {
-                enterState(c, inst.machine, target);
-            }
-            stateMotion(inst, target).eventsStarted = false;
-        }
-    }
-    if (!local && inst.machine.state < 0 && animator.state == 0) return false;  // the server has not started it yet
-    MachineStep step;
-    const int before = inst.machine.state, beforeNext = inst.machine.next;
-    stepMachine(c, params, inst.machine, dt * animator.speed, [&](int s) { return animatorStateLength(c, s, params); }, local, step);
-    for (const MachineStep::Event& ev : step.events)  // cosmetic events here; a local machine has no server: all of them
-        if (local || !c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server)
-            emitAnimationEvent(world, eventType_, inst.entity, c, ev.state, ev.event);
+    LayerFrame base;
+    if (!stepLayer(world, inst, 0, animator.state, animator.sequence, animator.startTick, animator.speed, dt, params, local, 1.0f, base)) return false;
 
-    const MachineState& m = inst.machine;
-    if (m.state < 0) return false;
-    if (m.state != before && m.state != beforeNext) stateMotion(inst, m.state).eventsStarted = false;
-    if (m.next >= 0 && m.next != beforeNext) stateMotion(inst, m.next).eventsStarted = false;
-    Motion& cur = stateMotion(inst, m.state);
-    setStateTime(cur, m.time);
-    if (cur.tree) treeCycle(cur, params);
-    Motion* next = nullptr;
-    float w = 0.0f;
-    if (m.next >= 0 && m.fadeDuration > 0.0f) {
-        next = &stateMotion(inst, m.next);
-        setStateTime(*next, m.nextTime);
-        if (next->tree) treeCycle(*next, params);
-        w = smooth(std::clamp(m.fade / m.fadeDuration, 0.0f, 1.0f));
+    // the other layers: their machines, weights and what they play
+    const AnimatorLayers* layerState = c.layers.empty() ? nullptr : lookup<AnimatorLayers>(world, layersId_, inst.entity, inst.layersRef);
+    LayerFrame frames[AnimatorController::kMaxLayers];
+    float weights[AnimatorController::kMaxLayers] = {};
+    const int count = std::min(c.layerCount(), AnimatorController::kMaxLayers);
+    for (int l = 1; l < count; ++l) {
+        const float set = layerState ? layerState->weight(l) : -1.0f;
+        weights[l] = layerWeight(c, l, set, params);
+        // local entities run every layer; the others follow what the server sent (nothing yet: the layer waits)
+        const uint32_t state = layerState ? layerState->state(l) : 0, sequence = layerState ? layerState->sequence(l) : 0;
+        const uint32_t startTick = layerState ? layerState->startTick(l) : 0;
+        if (!stepLayer(world, inst, l, state, sequence, startTick, animator.speed, dt, params, local, weights[l], frames[l])) weights[l] = 0.0f;
     }
-    // clip events of the states' clips
-    const AnimatorStateDef& stateDef = c.states[static_cast<size_t>(m.state)];
-    auto emitFor = [&](const AnimatorStateDef& def) {
-        return [&, name = def.name.c_str()](const AnimationClip& clip, const ClipEvent& ev) {
-            if (local || !ev.server) emitClipEvent(world, eventType_, inst.entity, clip, ev, name);
-        };
-    };
-    motionEvents(cur, 1.0f - w, emitFor(stateDef));
-    if (next) motionEvents(*next, w, emitFor(c.states[static_cast<size_t>(m.next)]));
 
     if (inst.skeleton) {
         const Skeleton& skeleton = *inst.skeleton;
-        auto restPose = [&](std::vector<BoneTransform>& pose) {
-            pose.resize(skeleton.bones.size());
-            for (size_t i = 0; i < pose.size(); ++i) pose[i] = skeleton.bones[i].rest;
-        };
-        if (cur.valid()) sampleMotion(cur, skeleton, inst.local, inst.scratch);
-        else restPose(inst.local);
-        if (next) {
-            if (next->valid()) sampleMotion(*next, skeleton, inst.blendFrom, inst.scratch);
-            else restPose(inst.blendFrom);
-            for (size_t i = 0; i < inst.local.size(); ++i) inst.local[i] = blend(inst.local[i], inst.blendFrom[i], w);
+        inst.blendFrom.resize(skeleton.bones.size());  // under the base: the rest pose
+        for (size_t b = 0; b < inst.blendFrom.size(); ++b) inst.blendFrom[b] = skeleton.bones[b].rest;
+        sampleLayer(inst, base, false, inst.blendFrom, inst.local);
+        for (int l = 1; l < count; ++l) {
+            if (weights[l] <= 0.0f) continue;
+            Instance::Layer& layer = inst.layers[static_cast<size_t>(l) - 1];
+            if (layer.mask.size() != skeleton.bones.size()) layer.mask = resolveMask(c.layers[static_cast<size_t>(l) - 1].mask, skeleton);
+            const bool additive = c.layers[static_cast<size_t>(l) - 1].blend == LayerBlend::Additive;
+            sampleLayer(inst, frames[l], additive, inst.local, inst.layerPose);
+            for (size_t b = 0; b < inst.local.size(); ++b) {
+                const float w = weights[l] * layer.mask[b];
+                if (w <= 0.0f) continue;
+                inst.local[b] = additive ? addPose(inst.local[b], inst.layerPose[b], w) : blend(inst.local[b], inst.layerPose[b], w);
+            }
         }
     }
-    if (cur.properties || (next && next->properties) || !inst.properties.idle())
-        applyProperties(world, inst, cur.valid() ? &cur : nullptr, 1.0f - w, next && next->valid() ? next : nullptr, w, params);
+    // property tracks: the base, then each layer over what is under it (its weight of the way)
+    Motion* cur = base.cur && base.cur->valid() ? base.cur : nullptr;
+    Motion* next = base.next && base.next->valid() ? base.next : nullptr;
+    bool anyLayer = false;
+    for (int l = 1; l < count; ++l)
+        anyLayer |= weights[l] > 0.0f && ((frames[l].cur && frames[l].cur->properties) || (frames[l].next && frames[l].next->properties));
+    if (!anyLayer) {
+        if ((cur && cur->properties) || (next && next->properties) || !inst.properties.idle())
+            applyProperties(world, inst, cur, 1.0f - base.w, next, base.w, params);
+    } else {
+        mix_.clear();
+        if (cur) mix_.emplace_back(cur, 1.0f - base.w);
+        if (next) mix_.emplace_back(next, base.w);
+        float total = 1.0f;
+        for (int l = 1; l < count; ++l) {
+            if (weights[l] <= 0.0f) continue;
+            // over what is under it: a field both drive ends `w` of the way to the layer's value
+            const float w = std::min(weights[l], 0.999f);
+            const float share = total * w / (1.0f - w);
+            if (frames[l].cur && frames[l].cur->valid()) mix_.emplace_back(frames[l].cur, share * (1.0f - frames[l].w));
+            if (frames[l].next && frames[l].next->valid()) mix_.emplace_back(frames[l].next, share * frames[l].w);
+            total += share;
+        }
+        EntityProperties& props = inst.properties;
+        props.begin();
+        for (auto& [m, w] : mix_) addProperties(*m, w, props);
+        PropertySide side;
+        side.server = false;
+        side.local = inst.entity >= kFirstLocalEntity || !client_;
+        props.apply(world, inst.entity, side, tree_, frame_, driven_);
+    }
     return inst.skeleton != nullptr;
 }
 
-const MachineState* AnimationSystem::machine(EntityId entity) const {
+const MachineState* AnimationSystem::machine(EntityId entity, int layer) const {
     auto it = index_.find(entity);
-    return it == index_.end() || !instances_[it->second].controller ? nullptr : &instances_[it->second].machine;
+    if (it == index_.end() || !instances_[it->second].controller) return nullptr;
+    const Instance& inst = instances_[it->second];
+    if (layer == 0) return &inst.machine;
+    return layer > 0 && static_cast<size_t>(layer) <= inst.layers.size() ? &inst.layers[static_cast<size_t>(layer) - 1].machine : nullptr;
 }
 
 bool AnimationSystem::pose(EntityId entity, SkinPose& out) const {
@@ -961,6 +1076,7 @@ AnimationServerSystem::AnimationServerSystem(World& world, MapInstance* instance
     playerId_ = reg.idOf(kAnimationPlayerName);
     animatorId_ = reg.idOf(kAnimatorName);
     paramsId_ = reg.idOf(kAnimationParametersName);
+    layersId_ = reg.idOf(kAnimatorLayersName);
     // fields both sides compute are not sent while a clip drives them
     if (instance_) driven_ = [instance = instance_](EntityId e, ComponentId c, uint64_t mask) { instance->setDrivenFields(e, c, mask); };
 }
@@ -1118,11 +1234,13 @@ void AnimationServerSystem::updatePlayer(World& world, Entry& entry, AnimationPl
     }
 }
 
-Motion& AnimationServerSystem::stateMotion(Entry& entry, int state) {
-    if (entry.stateMotions.size() != entry.controller->states.size()) entry.stateMotions.assign(entry.controller->states.size(), Motion{});
-    Motion& m = entry.stateMotions[static_cast<size_t>(state)];
+Motion& AnimationServerSystem::stateMotion(Entry& entry, int layer, int state) {
+    const AnimatorController& c = entry.controller->layerMachine(layer);
+    std::vector<Motion>& motions = layer == 0 ? entry.stateMotions : entry.layers[static_cast<size_t>(layer) - 1].stateMotions;
+    if (motions.size() != c.states.size()) motions.assign(c.states.size(), Motion{});
+    Motion& m = motions[static_cast<size_t>(state)];
     if (m.valid() || m.asset == ~uint64_t{0}) return m;
-    const AnimatorStateDef& s = entry.controller->states[static_cast<size_t>(state)];
+    const AnimatorStateDef& s = c.states[static_cast<size_t>(state)];
     if (s.motion) {
         m = makeMotion(s.motion, s.clip.c_str(), 0, nullptr, ClipLoad::Properties, false);
         if (!m.valid() && s.clip.empty())
@@ -1141,59 +1259,114 @@ void AnimationServerSystem::updateAnimator(World& world, Entry& entry, Animator&
         if (!controller || controller->states.empty()) return;
         if (entry.asset != animator.controller) {
             entry.machine = MachineState{};
+            entry.layers.clear();
             entry.asset = animator.controller;
         }
         entry.controller = std::move(controller);  // edited while playing: the state stays
         entry.stateMotions.clear();
+        entry.layers.resize(entry.controller->layers.size());
+        for (Entry::Layer& l : entry.layers) l.stateMotions.clear();
         entry.generation = generation_;
     }
     const EntityId e = entry.entity;
     const AnimationParameters* params = paramsId_ != kInvalidComponent ? static_cast<const AnimationParameters*>(world.get(paramsId_, e)) : nullptr;
-    const AnimatorController& c = *entry.controller;
-    MachineStep step;
-    stepMachine(c, params, entry.machine, dt * animator.speed, [&](int s) { return animatorStateLength(c, s, params); }, true, step);
-    if (step.entered) {
-        animator.state = c.states[static_cast<size_t>(step.enteredState)].hash;
-        ++animator.sequence;
-        if (instance_) animator.startTick = instance_->currentTick() + 1;
-        stateMotion(entry, step.enteredState).eventsStarted = false;
+    const AnimatorController& controller = *entry.controller;
+    // the layers' states go to clients through AnimatorLayers (added when the controller has layers)
+    AnimatorLayers* layerState = nullptr;
+    if (!controller.layers.empty() && layersId_ != kInvalidComponent) {
+        layerState = static_cast<AnimatorLayers*>(world.get(layersId_, e));
+        if (!layerState) layerState = static_cast<AnimatorLayers*>(world.add(layersId_, e));
     }
-    for (const MachineStep::Event& ev : step.events)
-        if (c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server) emitAnimationEvent(world, eventType_, e, c, ev.state, ev.event);
-    const MachineState& m = entry.machine;
-    if (m.state < 0) return;
-    Motion& cur = stateMotion(entry, m.state);
-    Motion* next = m.next >= 0 && m.fadeDuration > 0.0f ? &stateMotion(entry, m.next) : nullptr;
-    if (!cur.properties && !cur.events && !(next && (next->properties || next->events)) && entry.properties.idle()) return;
-    setStateTime(cur, m.time);
-    if (cur.tree) treeCycle(cur, params);
-    float w = 0.0f;
-    if (next) {
-        setStateTime(*next, m.nextTime);
-        if (next->tree) treeCycle(*next, params);
-        w = smooth(std::clamp(m.fade / m.fadeDuration, 0.0f, 1.0f));
-    }
-    auto emitFor = [&](const AnimatorStateDef& def) {
-        return [&, name = def.name.c_str()](const AnimationClip& clip, const ClipEvent& ev) {
-            if (ev.server) emitClipEvent(world, eventType_, e, clip, ev, name);
-        };
+    const int count = std::min(controller.layerCount(), AnimatorController::kMaxLayers);
+    struct Frame {
+        Motion* cur = nullptr;
+        Motion* next = nullptr;
+        float w = 0.0f, weight = 0.0f;
+        const AnimatorController* machine = nullptr;
     };
-    motionEvents(cur, 1.0f - w, emitFor(c.states[static_cast<size_t>(m.state)]));
-    if (next) motionEvents(*next, w, emitFor(c.states[static_cast<size_t>(m.next)]));
-    if (cur.properties || (next && next->properties) || !entry.properties.idle()) {
-        EntityProperties& props = entry.properties;
-        props.begin();
-        if (cur.valid()) addProperties(cur, 1.0f - w, props);
-        if (next && next->valid()) addProperties(*next, w, props);
-        PropertySide side;
-        side.server = true;
-        props.apply(world, e, side, tree_, frame_, driven_);
+    Frame frames[AnimatorController::kMaxLayers];
+    bool anyProperties = !entry.properties.idle();
+    for (int l = 0; l < count; ++l) {
+        const AnimatorController& c = controller.layerMachine(l);
+        if (c.states.empty()) continue;
+        MachineState& machine = l == 0 ? entry.machine : entry.layers[static_cast<size_t>(l) - 1].machine;
+        const float weight = l == 0 ? 1.0f : layerWeight(controller, l, layerState ? layerState->weight(l) : -1.0f, params);
+        MachineStep step;
+        stepMachine(c, params, machine, dt * animator.speed, [&](int s) { return animatorStateLength(c, s, params); }, true, step);
+        if (step.entered) {
+            const uint32_t tick = instance_ ? instance_->currentTick() + 1 : 0;
+            if (l == 0) {
+                animator.state = c.states[static_cast<size_t>(step.enteredState)].hash;
+                ++animator.sequence;
+                if (instance_) animator.startTick = tick;
+            } else if (layerState) {
+                layerState->state(l) = c.states[static_cast<size_t>(step.enteredState)].hash;
+                ++layerState->sequence(l);
+                if (instance_) layerState->startTick(l) = tick;
+            }
+            stateMotion(entry, l, step.enteredState).eventsStarted = false;
+        }
+        // gameplay events of a layer that weighs nothing do not happen (it is not playing)
+        if (weight > 0.0f)
+            for (const MachineStep::Event& ev : step.events)
+                if (c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server) emitAnimationEvent(world, eventType_, e, c, ev.state, ev.event);
+        const MachineState& m = machine;
+        if (m.state < 0) continue;
+        Frame& f = frames[l];
+        f.machine = &c;
+        f.weight = weight;
+        f.cur = &stateMotion(entry, l, m.state);
+        f.next = m.next >= 0 && m.fadeDuration > 0.0f ? &stateMotion(entry, l, m.next) : nullptr;
+        if (!f.cur->properties && !f.cur->events && !(f.next && (f.next->properties || f.next->events))) {
+            f.cur = f.next = nullptr;  // nothing here for the server
+            continue;
+        }
+        setStateTime(*f.cur, m.time);
+        if (f.cur->tree) treeCycle(*f.cur, params);
+        if (f.next) {
+            setStateTime(*f.next, m.nextTime);
+            if (f.next->tree) treeCycle(*f.next, params);
+            f.w = smooth(std::clamp(m.fade / m.fadeDuration, 0.0f, 1.0f));
+        }
+        auto emitFor = [&](const AnimatorStateDef& def) {
+            return [&, name = def.name.c_str()](const AnimationClip& clip, const ClipEvent& ev) {
+                if (ev.server) emitClipEvent(world, eventType_, e, clip, ev, name);
+            };
+        };
+        motionEvents(*f.cur, weight * (1.0f - f.w), emitFor(c.states[static_cast<size_t>(m.state)]));
+        if (f.next) motionEvents(*f.next, weight * f.w, emitFor(c.states[static_cast<size_t>(m.next)]));
+        anyProperties |= f.cur->properties || (f.next && f.next->properties);
     }
+    if (!anyProperties) return;
+    // property tracks: the base, then each layer over what is under it (as on clients)
+    mix_.clear();
+    float total = 1.0f;
+    for (int l = 0; l < count; ++l) {
+        const Frame& f = frames[l];
+        if (!f.cur || (l > 0 && f.weight <= 0.0f)) continue;
+        float share = 1.0f;
+        if (l > 0) {
+            const float w = std::min(f.weight, 0.999f);
+            share = total * w / (1.0f - w);
+            total += share;
+        }
+        if (f.cur->valid()) mix_.emplace_back(f.cur, share * (1.0f - f.w));
+        if (f.next && f.next->valid()) mix_.emplace_back(f.next, share * f.w);
+    }
+    EntityProperties& props = entry.properties;
+    props.begin();
+    for (auto& [m, w] : mix_) addProperties(*m, w, props);
+    PropertySide side;
+    side.server = true;
+    props.apply(world, e, side, tree_, frame_, driven_);
 }
 
-const MachineState* AnimationServerSystem::machine(EntityId entity) const {
+const MachineState* AnimationServerSystem::machine(EntityId entity, int layer) const {
     auto it = index_.find(entity);
-    return it == index_.end() || !entries_[it->second].controller ? nullptr : &entries_[it->second].machine;
+    if (it == index_.end() || !entries_[it->second].controller) return nullptr;
+    const Entry& entry = entries_[it->second];
+    if (layer == 0) return &entry.machine;
+    return layer > 0 && static_cast<size_t>(layer) <= entry.layers.size() ? &entry.layers[static_cast<size_t>(layer) - 1].machine : nullptr;
 }
 
 const AnimatorController* AnimationServerSystem::controller(EntityId entity) const {

@@ -1,7 +1,8 @@
 #pragma once
 // The Animator window: edits an animator controller (.animator) as a graph of states with
-// transition arrows, its parameters, and the selected state's / transition's settings. In play
-// mode it shows the state the selected entity is in.
+// transition arrows, its parameters, and the selected state's / transition's settings. Layers are
+// tabs: each has a graph of its own over the same parameters, and its settings (blend, weight,
+// weight parameter, bone mask). In play mode it shows the state the selected entity is in.
 #include <filesystem>
 #include <string>
 
@@ -27,6 +28,10 @@ private:
     void load(const std::filesystem::path& file);
     void draw(EditorContext& context);
     void drawParameters();
+    void drawLayerTabs();
+    void drawLayerSettings();
+    // The machine the graph shows: the base layer (the controller) or a layer's.
+    anim::AnimatorController& m() { return layer_ == 0 ? c_ : c_.layers[static_cast<size_t>(layer_) - 1].machine; }
     void drawGraph(EditorContext& context);
     void drawSelection(EditorContext& context);
     bool drawMotionPicker(EditorContext& context, anim::AnimatorStateDef& state);
@@ -37,6 +42,8 @@ private:
     anim::AnimatorController c_;
     bool loaded_ = false;
     std::string error_;
+    int layer_ = 0;  // the layer shown (0: base)
+    bool layerForced_ = false;
     int selectedState_ = -1;
     int selectedTransition_ = -1;
     int linkingFrom_ = -2;  // >= -1: drawing a transition from this state (-1 = Any State)

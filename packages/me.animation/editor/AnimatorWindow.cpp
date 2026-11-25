@@ -47,6 +47,8 @@ AnimatorWindow::AnimatorWindow() {
         .snapshot = [this] { return c_.toJson(); },
         .restore = [this](const nlohmann::json& j) {
             AnimatorController::fromJson(j, c_);
+            layer_ = std::min(layer_, static_cast<int>(c_.layers.size()));
+            layerForced_ = true;
             selectedState_ = selectedTransition_ = -1;
         },
         .save = [this](std::string* error) { return writeAnimatorController(path_, c_, error); },
@@ -79,12 +81,13 @@ void AnimatorWindow::load(const fs::path& file) {
     std::string error;
     loaded_ = readAnimatorController(path_, c_, &error);
     error_ = error;
+    layer_ = 0;
     selectedState_ = selectedTransition_ = -1;
     linkingFrom_ = dragging_ = -2;
     // "Any State" above the states, the view centered on all of them
     float minX = 0, minY = 0, maxX = 0, maxY = 0;
-    for (size_t i = 0; i < c_.states.size(); ++i) {
-        const AnimatorStateDef& st = c_.states[i];
+    for (size_t i = 0; i < m().states.size(); ++i) {
+        const AnimatorStateDef& st = m().states[i];
         minX = i ? std::min(minX, st.x) : st.x;
         maxX = i ? std::max(maxX, st.x) : st.x;
         minY = i ? std::min(minY, st.y) : st.y;
@@ -103,26 +106,26 @@ void AnimatorWindow::reloadIfShowing(const fs::path& file) {
 
 int AnimatorWindow::addState(const std::string& base, float x, float y) {
     std::string name = base;
-    for (int i = 2; c_.findState(name) >= 0; ++i) name = base + " " + std::to_string(i);
+    for (int i = 2; m().findState(name) >= 0; ++i) name = base + " " + std::to_string(i);
     AnimatorStateDef s;
     s.name = name;
     s.hash = nameHash(name);
     s.x = x;
     s.y = y;
-    c_.states.push_back(std::move(s));
-    return static_cast<int>(c_.states.size()) - 1;
+    m().states.push_back(std::move(s));
+    return static_cast<int>(m().states.size()) - 1;
 }
 
 void AnimatorWindow::removeState(int index) {
-    c_.transitions.erase(std::remove_if(c_.transitions.begin(), c_.transitions.end(), [&](const AnimatorTransition& t) { return t.from == index || t.to == index; }),
-                         c_.transitions.end());
-    for (AnimatorTransition& t : c_.transitions) {
+    m().transitions.erase(std::remove_if(m().transitions.begin(), m().transitions.end(), [&](const AnimatorTransition& t) { return t.from == index || t.to == index; }),
+                         m().transitions.end());
+    for (AnimatorTransition& t : m().transitions) {
         if (t.from > index) --t.from;
         if (t.to > index) --t.to;
     }
-    c_.states.erase(c_.states.begin() + index);
-    if (c_.defaultState == index) c_.defaultState = 0;
-    else if (c_.defaultState > index) --c_.defaultState;
+    m().states.erase(m().states.begin() + index);
+    if (m().defaultState == index) m().defaultState = 0;
+    else if (m().defaultState > index) --m().defaultState;
     selectedState_ = selectedTransition_ = -1;
 }
 
@@ -138,9 +141,11 @@ void AnimatorWindow::draw(EditorContext& context) {
     ImGui::TextUnformatted(pathToUtf8(path_.filename()).c_str());
     ImGui::SameLine();
     ::me::editor::ui::hint(tr("(right-click the graph: new state; right-click a state: transition, default, delete)"));
+    drawLayerTabs();
     const float side = 300.0f;
     ImGui::BeginChild("##left", ImVec2(side, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
     drawParameters();
+    if (layer_ > 0) drawLayerSettings();
     ImGui::Spacing();
     drawSelection(context);
     ImGui::EndChild();
@@ -148,6 +153,120 @@ void AnimatorWindow::draw(EditorContext& context) {
     ImGui::BeginChild("##graph", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     drawGraph(context);
     ImGui::EndChild();
+}
+
+namespace {
+const char* presetLabel(const std::string& preset) {  // what the mask menu shows (translated by the caller)
+    static const std::pair<const char*, const char*> kLabels[] = {{"upperBody", "Upper body"}, {"lowerBody", "Lower body"}, {"head", "Head"},
+                                                                 {"arms", "Arms"},           {"leftArm", "Left arm"},     {"rightArm", "Right arm"},
+                                                                 {"legs", "Legs"}};
+    for (const auto& [id, label] : kLabels)
+        if (preset == id) return label;
+    return preset.c_str();
+}
+}  // namespace
+
+void AnimatorWindow::drawLayerTabs() {
+    if (!ImGui::BeginTabBar("##layers")) return;
+    for (int l = 0; l < c_.layerCount(); ++l) {
+        const std::string label = (l == 0 ? std::string(tr("Base")) : c_.layers[static_cast<size_t>(l) - 1].name) + "###layer" + std::to_string(l);
+        // a tab chosen by code (a new layer, undo) is selected once; afterwards clicks decide
+        const bool force = layerForced_ && l == layer_;
+        if (ImGui::BeginTabItem(label.c_str(), nullptr, force ? ImGuiTabItemFlags_SetSelected : 0)) {
+            if (!layerForced_ && layer_ != l) layer_ = l, selectedState_ = selectedTransition_ = -1, linkingFrom_ = -2;
+            ImGui::EndTabItem();
+        }
+    }
+    layerForced_ = false;
+    if (c_.layerCount() < AnimatorController::kMaxLayers && ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing)) {
+        AnimatorLayer layer;
+        layer.name = "Layer " + std::to_string(c_.layers.size() + 1);
+        for (int i = 2; c_.findLayer(layer.name) >= 0; ++i) layer.name = "Layer " + std::to_string(c_.layers.size() + i);
+        AnimatorStateDef empty;  // a layer starts in a state that plays nothing (its weight then does nothing)
+        empty.name = "Empty";
+        empty.hash = nameHash(empty.name);
+        layer.machine.states.push_back(empty);
+        c_.layers.push_back(std::move(layer));
+        c_.shareParameters();
+        layer_ = c_.layerCount() - 1;
+        layerForced_ = true;
+        selectedState_ = selectedTransition_ = -1;
+        doc_.changed(tr("Add Layer"));
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A layer: a state machine of its own over the base (an upper-body attack while walking, breathing on top)."));
+    ImGui::EndTabBar();
+}
+
+void AnimatorWindow::drawLayerSettings() {
+    AnimatorLayer& l = c_.layers[static_cast<size_t>(layer_) - 1];
+    ImGui::SeparatorText(tr("Layer"));
+    bool changed = false;
+    ImGui::SetNextItemWidth(160);
+    if (inputString(tr("Name"), l.name)) changed = true;
+    int blend = static_cast<int>(l.blend);
+    const char* blends[] = {tr("Override"), tr("Additive")};
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::Combo(tr("Blend"), &blend, blends, 2)) l.blend = static_cast<LayerBlend>(blend), changed = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Override: the layer's pose replaces the bones of its mask (by its weight). Additive: its clips' change from their first frame (or additive clips) is added to what plays under it."));
+    ImGui::SetNextItemWidth(160);
+    ImGui::SliderFloat(tr("Weight"), &l.weight, 0.0f, 1.0f, "%.2f");
+    changed |= ImGui::IsItemDeactivatedAfterEdit();
+    // the weight parameter: none or one of the controller's
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::BeginCombo(tr("Weight parameter"), l.weightParameter.empty() ? tr("(none)") : l.weightParameter.c_str())) {
+        if (ImGui::Selectable(tr("(none)"), l.weightParameter.empty())) l.weightParameter.clear(), changed = true;
+        for (const AnimatorParameter& p : c_.parameters)
+            if (p.type == ParameterType::Float && ImGui::Selectable(p.name.c_str(), p.name == l.weightParameter)) l.weightParameter = p.name, changed = true;
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("The weight times this parameter (Animation.SetFloat): the layer fades in and out with it. Animation.SetLayerWeight sets the weight itself."));
+    // the mask
+    size_t presetCount = 0;
+    const char* const* presets = boneMaskPresets(presetCount);
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::BeginCombo(tr("Mask"), l.mask.preset.empty() ? tr("(all bones)") : tr(presetLabel(l.mask.preset)))) {
+        if (ImGui::Selectable(tr("(all bones)"), l.mask.preset.empty())) l.mask.preset.clear(), changed = true;
+        for (size_t i = 0; i < presetCount; ++i)
+            if (ImGui::Selectable(tr(presetLabel(presets[i])), l.mask.preset == presets[i])) l.mask.preset = presets[i], changed = true;
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("A part of a humanoid (bones found by name: Mixamo, UE, Rigify, VRM, ...); add bones below for other skeletons."));
+    auto boneList = [&](const char* label, std::vector<std::string>& bones) {
+        std::string joined;
+        for (const std::string& b : bones) joined += (joined.empty() ? "" : ", ") + b;
+        ImGui::SetNextItemWidth(160);
+        if (inputString(label, joined)) {
+            bones.clear();
+            size_t at = 0;
+            while (at <= joined.size()) {
+                size_t end = joined.find(',', at);
+                if (end == std::string::npos) end = joined.size();
+                std::string b = joined.substr(at, end - at);
+                b.erase(0, b.find_first_not_of(' '));
+                b.erase(b.find_last_not_of(' ') + 1);
+                if (!b.empty()) bones.push_back(b);
+                at = end + 1;
+            }
+            changed = true;
+        }
+    };
+    boneList(tr("Bones"), l.mask.bones);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bone names (comma separated), each with the bones below it."));
+    boneList(tr("Except"), l.mask.exclude);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bones (with the bones below them) the layer leaves alone."));
+    if (ImGui::Button(tr("Delete Layer"))) {
+        c_.layers.erase(c_.layers.begin() + (layer_ - 1));
+        layer_ = std::min(layer_, static_cast<int>(c_.layers.size()));
+        layerForced_ = true;
+        selectedState_ = selectedTransition_ = -1;
+        doc_.changed(tr("Delete Layer"));
+        return;
+    }
+    ::me::editor::ui::hint(tr("Game code: Animation.SetLayerWeight(entity, \"Name\", weight), Animation.IsInState(entity, \"State\", layer)."));
+    if (changed) c_.shareParameters(), doc_.changed();
 }
 
 void AnimatorWindow::drawParameters() {
@@ -193,7 +312,7 @@ void AnimatorWindow::drawParameters() {
     }
     if (c_.parameters.size() > static_cast<size_t>(me::AnimationParameters::kSlots))
         ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", tr("An entity holds at most 8 parameters."));
-    if (changed) doc_.changed();
+    if (changed) c_.shareParameters(), doc_.changed();
 }
 
 bool AnimatorWindow::drawMotionPicker(EditorContext& context, AnimatorStateDef& s) {
@@ -240,11 +359,11 @@ bool AnimatorWindow::drawMotionPicker(EditorContext& context, AnimatorStateDef& 
 
 void AnimatorWindow::drawSelection(EditorContext& context) {
     bool changed = false;
-    if (selectedState_ >= 0 && static_cast<size_t>(selectedState_) < c_.states.size()) {
-        AnimatorStateDef& s = c_.states[static_cast<size_t>(selectedState_)];
+    if (selectedState_ >= 0 && static_cast<size_t>(selectedState_) < m().states.size()) {
+        AnimatorStateDef& s = m().states[static_cast<size_t>(selectedState_)];
         ImGui::SeparatorText(tr("State"));
         std::string name = s.name;
-        if (inputString(tr("Name"), name) && !name.empty() && c_.findState(name) < 0) {
+        if (inputString(tr("Name"), name) && !name.empty() && m().findState(name) < 0) {
             s.name = name;
             s.hash = nameHash(name);
             changed = true;
@@ -253,7 +372,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         ImGui::DragFloat(tr("Speed"), &s.speed, 0.01f, -4.0f, 4.0f, "%.2f");
         changed |= ImGui::IsItemDeactivatedAfterEdit();
         changed |= ImGui::Checkbox(tr("Loop"), &s.loop);
-        if (c_.defaultState != selectedState_ && ImGui::Button(tr("Set as default state"))) c_.defaultState = selectedState_, changed = true;
+        if (m().defaultState != selectedState_ && ImGui::Button(tr("Set as default state"))) m().defaultState = selectedState_, changed = true;
         ImGui::SeparatorText(tr("Events"));
         int remove = -1;
         for (size_t i = 0; i < s.events.size(); ++i) {
@@ -275,10 +394,10 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         }
         if (remove >= 0) s.events.erase(s.events.begin() + remove), changed = true;
         if (ImGui::SmallButton(tr("+ Event"))) s.events.push_back({"Event", 0.5f, true}), changed = true;
-    } else if (selectedTransition_ >= 0 && static_cast<size_t>(selectedTransition_) < c_.transitions.size()) {
-        AnimatorTransition& t = c_.transitions[static_cast<size_t>(selectedTransition_)];
+    } else if (selectedTransition_ >= 0 && static_cast<size_t>(selectedTransition_) < m().transitions.size()) {
+        AnimatorTransition& t = m().transitions[static_cast<size_t>(selectedTransition_)];
         ImGui::SeparatorText(tr("Transition"));
-        ImGui::Text("%s -> %s", t.from < 0 ? tr("Any State") : c_.states[static_cast<size_t>(t.from)].name.c_str(), c_.states[static_cast<size_t>(t.to)].name.c_str());
+        ImGui::Text("%s -> %s", t.from < 0 ? tr("Any State") : m().states[static_cast<size_t>(t.from)].name.c_str(), m().states[static_cast<size_t>(t.to)].name.c_str());
         bool hasExit = t.exitTime >= 0.0f;
         if (ImGui::Checkbox(tr("Exit time"), &hasExit)) t.exitTime = hasExit ? 1.0f : -1.0f, changed = true;
         if (hasExit) {
@@ -330,7 +449,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         if (t.conditions.empty() && t.exitTime < 0.0f) ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", tr("No condition and no exit time: it is never taken."));
         ImGui::Spacing();
         if (ImGui::Button(tr("Delete transition"))) {
-            c_.transitions.erase(c_.transitions.begin() + selectedTransition_);
+            m().transitions.erase(m().transitions.begin() + selectedTransition_);
             selectedTransition_ = -1;
             changed = true;
         }
@@ -370,12 +489,18 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
         const AssetInfo* info = a ? context.assets().find(a->controller) : nullptr;
         if (info && info->path == path_)
             if (const AnimationSystem* sys = AnimationSystem::forWorld(*world))
-                if (const MachineState* m = sys->machine(e)) liveState = m->state, liveNext = m->next, liveTime = m->time;
-        if (info && info->path == path_ && liveState < 0) liveState = c_.findStateHash(a->state);  // e.g. the server world: its replicated state
+                if (const MachineState* ms = sys->machine(e, layer_)) liveState = ms->state, liveNext = ms->next, liveTime = ms->time;
+        if (info && info->path == path_ && liveState < 0) {  // e.g. the server world: its replicated state
+            if (layer_ == 0) {
+                liveState = m().findStateHash(a->state);
+            } else if (const ComponentId lid = world->registry().idOf(kAnimatorLayersName); lid != kInvalidComponent) {
+                if (const auto* l = static_cast<const AnimatorLayers*>(world->get(lid, e))) liveState = m().findStateHash(l->state(layer_));
+            }
+        }
     }
 
     auto rectOf = [&](int s) {
-        const ImVec2 p = s < 0 ? toScreen(anyX_, anyY_) : toScreen(c_.states[static_cast<size_t>(s)].x, c_.states[static_cast<size_t>(s)].y);
+        const ImVec2 p = s < 0 ? toScreen(anyX_, anyY_) : toScreen(m().states[static_cast<size_t>(s)].x, m().states[static_cast<size_t>(s)].y);
         return std::pair{ImVec2(p.x - kStateW * 0.5f, p.y - kStateH * 0.5f), ImVec2(p.x + kStateW * 0.5f, p.y + kStateH * 0.5f)};
     };
     auto centerOf = [&](int s) {
@@ -389,8 +514,8 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
 
     // transitions
     int hoveredTransition = -1;
-    for (size_t i = 0; i < c_.transitions.size(); ++i) {
-        const AnimatorTransition& t = c_.transitions[i];
+    for (size_t i = 0; i < m().transitions.size(); ++i) {
+        const AnimatorTransition& t = m().transitions[i];
         ImVec2 a = centerOf(t.from), b = centerOf(t.to);
         // two arrows between the same states: side by side
         const float dx = b.x - a.x, dy = b.y - a.y, len = std::max(std::sqrt(dx * dx + dy * dy), 1.0f);
@@ -409,9 +534,9 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
 
     // states (+ "Any State")
     int hoveredState = -2;
-    for (int s = -1; s < static_cast<int>(c_.states.size()); ++s) {
+    for (int s = -1; s < static_cast<int>(m().states.size()); ++s) {
         auto [a, b] = rectOf(s);
-        const bool isDefault = s == c_.defaultState;
+        const bool isDefault = s == m().defaultState;
         const bool selected = s >= 0 && s == selectedState_;
         const bool fadingTo = s >= 0 && s == liveNext;
         if (canvasHovered && hit(s)) hoveredState = s;
@@ -420,11 +545,11 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
         dl->AddRectFilled(a, b, fill, ::me::editor::ui::rounding(::me::editor::ui::Shape::Node));
         dl->AddRect(a, b, selected ? IM_COL32(255, 200, 90, 255) : fadingTo ? IM_COL32(120, 220, 140, 255) : IM_COL32(25, 25, 28, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node),
                     selected || fadingTo ? 2.5f : 1.0f);
-        const char* text = s < 0 ? tr("Any State") : c_.states[static_cast<size_t>(s)].name.c_str();
+        const char* text = s < 0 ? tr("Any State") : m().states[static_cast<size_t>(s)].name.c_str();
         const ImVec2 ts = ImGui::CalcTextSize(text);
         dl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f - (s >= 0 ? 6 : 0)), IM_COL32(240, 240, 240, 255), text);
         if (s >= 0) {
-            const AnimatorStateDef& st = c_.states[static_cast<size_t>(s)];
+            const AnimatorStateDef& st = m().states[static_cast<size_t>(s)];
             const std::string motion = st.motion ? (st.clip.empty() ? context.assets().displayName(st.motion) : st.clip) : std::string("-");
             const ImVec2 ms = ImGui::CalcTextSize(motion.c_str());
             dl->AddText(ImVec2((a.x + b.x - ms.x) * 0.5f, (a.y + b.y) * 0.5f + 3), IM_COL32(190, 190, 195, 255), motion.c_str());
@@ -444,8 +569,8 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
                 t.from = linkingFrom_;
                 t.to = hoveredState;
                 t.exitTime = linkingFrom_ >= 0 ? 1.0f : -1.0f;
-                c_.transitions.push_back(t);
-                selectedTransition_ = static_cast<int>(c_.transitions.size()) - 1;
+                m().transitions.push_back(t);
+                selectedTransition_ = static_cast<int>(m().transitions.size()) - 1;
                 selectedState_ = -1;
                 changed = true;
             }
@@ -464,7 +589,7 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
     if (dragging_ >= -1 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
         const ImVec2 d = ImGui::GetIO().MouseDelta;
         if (dragging_ < 0) anyX_ += d.x, anyY_ += d.y;
-        else c_.states[static_cast<size_t>(dragging_)].x += d.x, c_.states[static_cast<size_t>(dragging_)].y += d.y;
+        else m().states[static_cast<size_t>(dragging_)].x += d.x, m().states[static_cast<size_t>(dragging_)].y += d.y;
     }
     if (dragging_ >= -1 && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
         if (dragging_ >= 0) changed = true;  // moved: keep the layout
@@ -486,7 +611,7 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
         if (menuState >= -1) {
             if (ImGui::MenuItem(tr("Make transition"))) linkingFrom_ = menuState;
             if (menuState >= 0) {
-                if (ImGui::MenuItem(tr("Set as default state"))) c_.defaultState = menuState, changed = true;
+                if (ImGui::MenuItem(tr("Set as default state"))) m().defaultState = menuState, changed = true;
                 if (ImGui::MenuItem(tr("Delete state"))) removeState(menuState), changed = true;
             }
         } else {

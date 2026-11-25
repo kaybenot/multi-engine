@@ -109,3 +109,9 @@ extern "C" ME_EXPORT int32_t meAnimationClipLoops(uint64_t asset, const char* cl
     const AnimationClip* clip = findClip(set.get(), clipUtf8);
     return clip ? (clip->loops() ? 1 : 0) : -1;
 }
+
+// A layer of a controller by name (0: "Base"; -1: none).
+extern "C" ME_EXPORT int32_t meAnimationLayerIndex(uint64_t controller, const char* nameUtf8) {
+    auto c = AnimationAssets::instance().controller(controller);
+    return c && nameUtf8 ? c->findLayer(nameUtf8) : -1;
+}

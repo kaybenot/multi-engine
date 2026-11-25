@@ -437,15 +437,21 @@ public:
                 "[{name, type: float|bool|trigger, default}], states [{name, motion: a model file (+ clip) or a .blendtree, speed, loop, "
                 "position: [x, y] in the graph, events: [{name, time: 0..1 of the state, server: true = gameplay event on the server, false = "
                 "cosmetic on clients}]}], defaultState, transitions [{from: state or 'Any', to, conditions: [{parameter, op: > < == != true "
-                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade)}]. Omitted parts are kept from the "
-                "existing file. Game code: Animation.UseController(entity, controller) on the server (component Animator), "
-                "Animation.SetFloat / SetBool / SetTrigger, Animation.IsInState; events arrive as AnimationEvent on the EventBus.",
+                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade)}]. layers: up to 3 more state "
+                "machines over the base, on the same parameters [{name, blend: override|additive, weight 0..1, weightParameter (a float "
+                "parameter multiplying it), mask: {preset: upperBody|lowerBody|head|arms|leftArm|rightArm|legs, bones: [names, each with "
+                "the bones below], exclude: [...]}, states, transitions, defaultState}] - e.g. an upper-body attack layer over walking. "
+                "Omitted parts are kept from the existing file. Game code: Animation.UseController(entity, controller) on the server "
+                "(component Animator), Animation.SetFloat / SetBool / SetTrigger, Animation.IsInState(entity, state[, layer]), "
+                "Animation.SetLayerWeight(entity, layer, weight); events arrive as AnimationEvent on the EventBus (gameplay events of "
+                "every layer on the server).",
             .input = ToolSchema()
                          .string("path", "The .animator, e.g. 'Assets/Models/Player/Player.animator' (created if missing)", true)
                          .property("parameters", {{"type", "array"}, {"description", "Replaces the parameters"}, {"items", {{"type", "object"}}}})
                          .property("states", {{"type", "array"}, {"description", "Replaces the states (motion: an asset path or id)"}, {"items", {{"type", "object"}}}})
                          .property("transitions", {{"type", "array"}, {"description", "Replaces the transitions"}, {"items", {{"type", "object"}}}})
                          .string("defaultState", "The state an entity starts in (default: the first one)")
+                         .property("layers", {{"type", "array"}, {"description", "Replaces the layers (each with its own states and transitions)"}, {"items", {{"type", "object"}}}})
                          .boolean("open", "Show it in the editor's Animator window"),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runControllerTool(args); },
         });
@@ -551,39 +557,57 @@ private:
         if (args.has("parameters")) j["parameters"] = args.get("parameters");
         if (args.has("transitions")) j["transitions"] = args.get("transitions");
         if (args.has("defaultState")) j["defaultState"] = args.string("defaultState");
-        if (args.has("states")) {
-            nlohmann::json states = args.get("states");
+        // motions given as paths -> ids (a model's first clip when none is named); new states laid out in rows
+        auto resolveStates = [&](nlohmann::json& states) {
             if (!states.is_array()) throw ToolError("states must be an array.");
-            for (nlohmann::json& sj : states) {
+            for (size_t i = 0; i < states.size(); ++i) {
+                nlohmann::json& sj = states[i];
                 if (!sj.is_object()) throw ToolError("Every state is an object: {\"name\", \"motion\", ...}.");
+                if (!sj.contains("position")) sj["position"] = {static_cast<float>(i % 4) * 200.0f - 300.0f, static_cast<float>(i / 4) * 110.0f};
                 const std::string ref = sj.value("motion", std::string());
                 if (ref.empty() || AssetDatabase::idFromString(ref)) continue;
                 const AssetInfo* info = assets.findByPath(resolvePath(ref));
-                if (!info || (info->type != AssetType::Model && info->path.extension() != ".blendtree"))
-                    throw ToolError("'" + ref + "' is not a model or a blend tree.");
+                if (!info || (info->type != AssetType::Model && info->path.extension() != ".blendtree" && info->path.extension() != ".clip"))
+                    throw ToolError("'" + ref + "' is not a model, a .clip or a blend tree.");
                 sj["motion"] = AssetDatabase::idToString(info->id);
                 if (info->type == AssetType::Model && !sj.contains("clip"))
                     if (auto set = clipsOf(info->id); set && !set->clips.empty()) sj["clip"] = set->clips.front().name;
             }
+        };
+        if (args.has("states")) {
+            nlohmann::json states = args.get("states");
+            resolveStates(states);
             j["states"] = states;
             if (!j.contains("defaultState") && !states.empty()) j["defaultState"] = states.front().value("name", std::string());
         }
-        // a new state without a position: laid out in rows
-        if (j.contains("states") && j["states"].is_array())
-            for (size_t i = 0; i < j["states"].size(); ++i)
-                if (!j["states"][i].contains("position")) j["states"][i]["position"] = {static_cast<float>(i % 4) * 200.0f - 300.0f, static_cast<float>(i / 4) * 110.0f};
+        if (args.has("layers")) {
+            nlohmann::json layers = args.get("layers");
+            if (!layers.is_array()) throw ToolError("layers must be an array.");
+            if (layers.size() > static_cast<size_t>(anim::AnimatorController::kMaxLayers - 1)) throw ToolError("at most 3 layers (and the base)");
+            for (nlohmann::json& lj : layers) {
+                if (!lj.is_object()) throw ToolError("Every layer is an object: {\"name\", \"states\", ...}.");
+                if (lj.contains("states")) {
+                    resolveStates(lj["states"]);
+                    if (!lj.contains("defaultState") && !lj["states"].empty()) lj["defaultState"] = lj["states"].front().value("name", std::string());
+                }
+            }
+            j["layers"] = layers;
+        }
         j["version"] = 1;
         anim::AnimatorController controller;
         std::string error;
         std::vector<std::string> warnings;
         if (!anim::AnimatorController::fromJson(j, controller, &error, &warnings)) throw ToolError(error);
-        for (const anim::AnimatorStateDef& s : controller.states) {
-            if (!s.motion) warnings.push_back("state '" + s.name + "' has no motion (bind pose)");
-            else if (const AssetInfo* info = assets.find(s.motion); info && info->type == AssetType::Model) {
-                auto set = clipsOf(s.motion);
-                if (!set || !set->find(s.clip)) warnings.push_back("state '" + s.name + "': no clip '" + s.clip + "' in " + info->relative);
+        for (int l = 0; l < controller.layerCount(); ++l)
+            for (const anim::AnimatorStateDef& s : controller.layerMachine(l).states) {
+                const std::string where = l == 0 ? std::string() : "layer " + controller.layers[static_cast<size_t>(l) - 1].name + ": ";
+                if (!s.motion) {
+                    if (l == 0) warnings.push_back("state '" + s.name + "' has no motion (bind pose)");  // a layer's empty state is normal
+                } else if (const AssetInfo* info = assets.find(s.motion); info && info->type == AssetType::Model) {
+                    auto set = clipsOf(s.motion);
+                    if (!set || !set->find(s.clip)) warnings.push_back(where + "state '" + s.name + "': no clip '" + s.clip + "' in " + info->relative);
+                }
             }
-        }
         if (controller.parameters.size() > static_cast<size_t>(me::AnimationParameters::kSlots))
             warnings.push_back("more than 8 parameters: an entity holds only 8");
         fs::create_directories(path.parent_path(), ec);
@@ -593,8 +617,13 @@ private:
         if (args.boolean("open", false)) openController(path);
         const AssetInfo* info = assets.findByPath(path);
         nlohmann::json out = controller.toJson();
-        for (nlohmann::json& sj : out["states"])  // motions as paths, for the reader
-            if (const AssetInfo* m = assets.find(AssetDatabase::idFromString(sj.value("motion", std::string())))) sj["motion"] = m->relative;
+        auto readable = [&](nlohmann::json& states) {  // motions as paths, for the reader
+            for (nlohmann::json& sj : states)
+                if (const AssetInfo* m = assets.find(AssetDatabase::idFromString(sj.value("motion", std::string())))) sj["motion"] = m->relative;
+        };
+        readable(out["states"]);
+        if (out.contains("layers"))
+            for (nlohmann::json& lj : out["layers"]) readable(lj["states"]);
         out["path"] = info ? info->relative : pathToUtf8(path);
         out["assetId"] = info ? AssetDatabase::idToString(info->id) : "";
         if (!warnings.empty()) out["warnings"] = warnings;

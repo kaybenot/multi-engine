@@ -193,7 +193,8 @@ ToolDesc clipTool(EditorContext*& contextRef) {
                   .number("length", "Seconds")
                   .integer("sampleRate", "30 (default) or 60")
                   .boolean("loop", "Repeat (default true)")
-                  .boolean("additive", "Adds to what plays under it")
+                  .boolean("additive", "Adds to what plays under it: the bones become their change from a reference pose (an additive Animator layer adds it)")
+                  .object("additiveReference", "additive: the pose the change is from, {\"model\": a model file or .clip, \"clip\": name, \"time\": seconds} (default: the clip's first frame; null clears it)")
                   .choice("afterEnd", "keep (default) or restore: fields go back to their values from before the clip", {"keep", "restore"})
                   .property("tracks", {{"type", "array"}, {"description", "Replaces every track"}, {"items", {{"type", "object"}}}})
                   .property("addTracks", {{"type", "array"}, {"description", "Adds tracks, replacing ones with the same address"}, {"items", {{"type", "object"}}}})
@@ -338,6 +339,22 @@ ToolDesc clipTool(EditorContext*& contextRef) {
                     model = info->id;
                 }
                 j["base"] = {{"model", AssetDatabase::idToString(model)}, {"clip", b.value("clip", std::string())}};
+            }
+        }
+        if (args.has("additiveReference")) {
+            const json& r = args.get("additiveReference");
+            if (r.is_null()) {
+                j.erase("additiveReference");
+            } else {
+                if (!r.is_object()) throw ToolError("additiveReference is {\"model\": ..., \"clip\": ..., \"time\": ...}");
+                const std::string ref = r.value("model", std::string());
+                AssetId model = AssetDatabase::idFromString(ref);
+                if (!model || !assets.find(model)) {
+                    const AssetInfo* info = assets.findByPath(resolvePath(context, ref));
+                    if (!info || (info->type != AssetType::Model && info->path.extension() != ".clip")) throw ToolError("'" + ref + "' is not a model file or a .clip");
+                    model = info->id;
+                }
+                j["additiveReference"] = {{"model", AssetDatabase::idToString(model)}, {"clip", r.value("clip", std::string())}, {"time", r.value("time", 0.0)}};
             }
         }
         bool sceneChanged = false;

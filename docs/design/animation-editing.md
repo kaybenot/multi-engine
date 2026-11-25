@@ -177,6 +177,17 @@ Kości pozy są po nazwach (lokalne transformacje), więc poza pasuje do każdeg
 `skeleton` to model, na którym ją zrobiono (miniatury, gdy okno Animation nic nie pokazuje).
 Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": {...}`, `"chains": [...]`).
 
+### 3.4 Warstwy w `.animator` i klip addytywny (etap 7)
+
+```json
+{ "version": 1, "parameters": [...], "states": [...], "transitions": [...], "defaultState": "Walk",
+  "layers": [ { "name": "UpperBody", "blend": "override", "weight": 1, "weightParameter": "Aim",
+                "mask": {"preset": "upperBody", "bones": ["Spine2"], "exclude": ["Neck"]},
+                "states": [...], "transitions": [...], "defaultState": "Empty" } ] }
+```
+Bez `layers` plik jest taki jak w 0.4. Klip addytywny: `"additive": true` i opcjonalnie
+`"additiveReference": {"model": "<id modelu albo .clip>", "clip": "Idle", "time": 0}` (bez niego: pierwsza klatka).
+
 ## 4. Adresowanie encji w klipie
 
 * Komponent `AnimationTarget { uint64_t id; }` (pakiet, pole `Reliable` z flagą `kFieldUniqueOnCopy`). Dodaje
@@ -256,6 +267,19 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 * Nagrywanie pól bez ścieżki porównuje co klatkę wszystkie animowalne pola drzewa encji (koszt edytora rośnie z liczbą
   części). Przy bardzo dużych drzewach (setki części) — propozycja: porównywać tylko encje, których dotknął Inspektor
   albo gizmo (zdarzenie edycji z edytora).
+
+* Warstwy Animatora i pola komponentów: warstwa nadpisująca miesza pola z wagą (pole, którego warstwy niżej nie
+  animują, dostaje wartość warstwy); pola w warstwie addytywnej też są nadpisywane, nie dodawane (który typ pola
+  „dodaje się” — liczba tak, kolor, asset nie — wymaga decyzji per pole). Maski dotyczą tylko kości.
+* Presety masek (górna połowa, ręce, ...) szukają kości humanoida po nazwach w czasie gry (`detectHumanoid`); opis
+  humanoida z `.meta` modelu (okno Retarget) jest tylko w edytorze. Propozycja: import modelu zapisuje opis
+  humanoida obok szkieletu (`.skel` v2), wtedy presety działają też dla nietypowych nazw.
+* Wyzwalacz (`SetTrigger`) zużywa każda warstwa osobno: dwie warstwy czekające na ten sam wyzwalacz przejdą obie.
+  Tak jest prościej i przewidywalnie; gdyby gra chciała „pierwsza bierze”, potrzebna kolejność warstw przy zużyciu.
+* Warstwa addytywna z drzewem blendów (nie klipem addytywnym): pozą odniesienia jest drzewo w fazie 0 z wagami z
+  chwili, gdy ruch został pierwszy raz użyty. Przy zmianie parametrów drzewa odniesienie się nie zmienia.
+* Najwyżej 3 warstwy ponad bazową (komponent `AnimatorLayers` ma stałe pola; replikacja per pole). Więcej warstw =
+  drugi komponent albo tablica w komponencie (brak tablic w polach replikacji).
 
 * Onion skin i trajektorie rysują szkielet (linie), nie siatkę: półprzezroczysta siatka ze skinningiem wymaga trybu
   „ghost” w rendererze (punkt wyżej). Miniatury biblioteki póz to szkielet rysowany w ImGui (zero kosztu GPU);
@@ -373,3 +397,26 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
   zapis i wstawianie póz biblioteki.
   Decyzje: IK i piny tylko w edytorze (klucze w klipie; IK w czasie gry poza zakresem — solvery wspólne); pozy
   biblioteki po nazwach kości, nie indeksach (przenoszą się między modelami).
+* Etap 7: zrobiony — klipy addytywne: `.clip` z `additive` kompiluje kości jako zmianę względem pozy odniesienia
+  (pierwsza klatka albo inny klip w danym czasie: `additiveReference`), flaga `kClipAdditive`; `sampleClip` pokazuje
+  taki klip sam na pozie spoczynkowej, a dla warstwy daje surowe zmiany (`asDelta`); `addPose` / `poseDelta`. Okno
+  Animation: przełącznik Additive (dotąd wyłączony) z wyborem odniesienia; edytuje się pozy z kluczy (podgląd bez
+  zamiany na zmianę). Warstwy Animatora: `.animator` zyskuje `layers` (stare pliki bez zmian; warstwa = nazwa,
+  `blend` override/additive, `weight`, opcjonalny `weightParameter`, maska `preset`/`bones`/`exclude`, własne stany,
+  przejścia i stan domyślny na wspólnych parametrach). Serwer liczy maszyny wszystkich warstw (eventy gameplay
+  warstw o wadze > 0, ścieżki pól), stan warstw 1..3 idzie do klientów w komponencie `AnimatorLayers` (stan,
+  sekwencja, tick startu jak `Animator`; waga ustawiona przez grę). Klient: warstwa bazowa, potem każda warstwa po
+  kolei — nadpisująca miesza kości maski (kości maski, których jej klip nie rusza, zostają z warstw niżej; stan bez
+  ruchu, np. „Empty”, nic nie zmienia), addytywna dodaje zmianę (klip addytywny albo zmiana zwykłego klipu względem
+  jego klatki 0). C#: `AnimatorLayers`, `Animation.SetLayerWeight(entity, layer | name, weight)`,
+  `GetLayerWeight`, `LayerIndex`, `IsInState(entity, state, layer)`; eksport `meAnimationLayerIndex`. Okno Animator:
+  zakładki warstw („+” dodaje warstwę ze stanem „Empty”), ustawienia warstwy (mieszanie, waga, parametr wagi, maska z
+  presetami i listami kości), stan na żywo w trybie gry per warstwa. MCP `animation_controller` z `layers`.
+  Pomiary: `animation-editing-benchmark.md`, etap 7. Testy: format z warstwami (stare pliki identyczne, limit 3
+  warstw), wagi (kontroler, gra, parametr), maski presetów na proceduralnym człowieku, kompilacja i próbkowanie
+  klipów addytywnych (własna klatka, inny klip, brak odniesienia = błąd), gra: chód + atak górnej połowy + oddech
+  (eventy serwera i klientów, poza ręki, maska nóg, kość spoza klipu warstwy, waga 0). Sprawdzone w edytorze (MCP,
+  manekin): kontroler z dwiema warstwami przez `animation_controller`, tryb gry — nogi idą, prawa ręka macha z
+  warstwy, lewa zostaje z chodu, `AnimatorLayers` na serwerze i u klienta.
+  Decyzje: stan warstw w osobnym komponencie (nie w `Animator`): animatory bez warstw nie płacą za nie ani pamięcią,
+  ani schematem; waga gry nadpisuje wagę kontrolera (ujemna = kontrolera), parametr wagi ją mnoży.

@@ -1624,9 +1624,31 @@ void AnimationWindow::drawSidePanel() {
             ImGui::SetTooltip("%s", tr("What fields the clip drove do when it stops: keep its last values, or go back to their own."));
         edited |= ImGui::SliderFloat(tr("Event weight"), &clip_.eventWeight, 0.0f, 1.0f, "%.2f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("When clips are mixed, this clip's events come only while it weighs at least this much."));
-        ImGui::BeginDisabled();
-        ImGui::Checkbox(tr("Additive"), &clip_.additive);
+        ImGui::BeginDisabled(clip_.base.valid());  // a correction layer is a whole clip
+        edited |= ImGui::Checkbox(tr("Additive"), &clip_.additive);
         ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("The clip's bones become their change from a reference pose: an additive layer of an Animator adds it to what plays under it (breathing, leaning, a flinch)."));
+        if (clip_.additive) {
+            // the reference: the clip's own first frame, or a clip of the entity's model at a time
+            const uint64_t model = poseModel();
+            std::string current = clip_.additiveReference.valid() ? clip_.additiveReference.clip : std::string(tr("(its first frame)"));
+            ImGui::SetNextItemWidth(170);
+            if (ImGui::BeginCombo(tr("Reference"), current.c_str())) {
+                if (ImGui::Selectable(tr("(its first frame)"), !clip_.additiveReference.valid())) clip_.additiveReference = {}, edited = true;
+                if (auto set = model ? AnimationAssets::instance().clips(model, ClipLoad::Metadata) : nullptr)
+                    for (const AnimationClip& c : set->clips)
+                        if (ImGui::Selectable(c.name.c_str(), clip_.additiveReference.model == model && clip_.additiveReference.clip == c.name))
+                            clip_.additiveReference = {model, c.name}, edited = true;
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The pose the change is measured from: usually the idle the layer plays over."));
+            if (clip_.additiveReference.valid()) {
+                ImGui::SetNextItemWidth(170);
+                ImGui::DragFloat(tr("Reference time (s)"), &clip_.additiveTime, 0.01f, 0.0f, 600.0f, "%.2f");
+                edited |= ImGui::IsItemDeactivatedAfterEdit();
+            }
+        }
         ImGui::Spacing();
         ImGui::TextDisabled("%s: %zu   %s: %zu", tr("Tracks"), clip_.tracks.size(), tr("Events"), clip_.events.size());
         // tracks whose part this entity's tree does not have

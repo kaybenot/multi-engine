@@ -42,6 +42,16 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Animator, speed, Float, Reliable),
                                               transient(ME_FIELD(Animator, startTick, UInt, Reliable)),
                                           });
+    std::vector<FieldDesc> layers;
+    for (int i = 1; i <= AnimatorLayers::kLayers; ++i) {
+        const std::string n = std::to_string(i);
+        const uint32_t step = static_cast<uint32_t>((i - 1) * 4);
+        layers.push_back({"state" + n, static_cast<uint32_t>(offsetof(AnimatorLayers, state1)) + step, 4, FieldKind::UInt, SyncMode::Reliable});
+        layers.push_back({"sequence" + n, static_cast<uint32_t>(offsetof(AnimatorLayers, sequence1)) + step, 4, FieldKind::UInt, SyncMode::Reliable});
+        layers.push_back(transient({"startTick" + n, static_cast<uint32_t>(offsetof(AnimatorLayers, startTick1)) + step, 4, FieldKind::UInt, SyncMode::Reliable}));
+        layers.push_back({"weight" + n, static_cast<uint32_t>(offsetof(AnimatorLayers, weight1)) + step, 4, FieldKind::Float, SyncMode::Reliable});
+    }
+    registry.add<AnimatorLayers>(kAnimatorLayersName, std::move(layers));
     FieldDesc target = ME_FIELD(AnimationTarget, id, UInt, Reliable);
     target.flags = kFieldUniqueOnCopy;  // a duplicated part is another part
     registry.add<AnimationTarget>(kAnimationTargetName, {target});
@@ -49,6 +59,7 @@ void registerAnimationComponents(ComponentRegistry& registry) {
     registry.setCategory(kAnimationPlayerName, "Animation");
     registry.setCategory(kAnimationParametersName, "Animation");
     registry.setCategory(kAnimatorName, "Animation");
+    registry.setCategory(kAnimatorLayersName, "Animation");
     registry.setCategory(kAnimationTargetName, "Animation");
 }
 

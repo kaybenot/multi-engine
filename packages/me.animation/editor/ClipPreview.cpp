@@ -51,7 +51,10 @@ void ClipPreview::end() {
     hidden_ = false;
 }
 
-void ClipPreview::setClip(const ClipSource& source) {
+void ClipPreview::setClip(const ClipSource& given) {
+    // an additive clip is edited as the poses its keys hold (its change from the reference matters only in a layer)
+    ClipSource source = given;
+    source.additive = false;
     auto set = std::make_shared<AnimationClipSet>();
     set->clips.emplace_back();
     std::string error;

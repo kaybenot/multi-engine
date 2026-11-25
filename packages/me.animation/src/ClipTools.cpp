@@ -61,7 +61,56 @@ BaseResolver projectBaseResolver() {
     };
 }
 
+void makeAdditive(AnimationClip& clip, const AnimationClip* reference, float time) {
+    for (AnimationTrack& t : clip.tracks) {
+        const AnimationTrack* r = nullptr;
+        if (reference)
+            for (const AnimationTrack& rt : reference->tracks)
+                if (rt.boneHash == t.boneHash) r = &rt;
+        const ClipFrame f = reference ? clipFrame(*reference, time, false) : ClipFrame{};
+        auto ref = [&](const auto& own, const auto& theirs, auto mix) {
+            return r && !theirs.empty() ? channelAt(theirs, f, mix) : own.front();
+        };
+        if (!t.rotations.empty()) {
+            const Quat q0 = normalize(ref(t.rotations, r ? r->rotations : t.rotations, mixQuat));
+            for (Quat& q : t.rotations) q = normalize(conjugate(q0) * q);
+        }
+        if (!t.translations.empty()) {
+            const Vec3 p0 = ref(t.translations, r ? r->translations : t.translations, mixVec);
+            for (Vec3& p : t.translations) p = p - p0;
+        }
+        if (!t.scales.empty()) {
+            const Vec3 s0 = ref(t.scales, r ? r->scales : t.scales, mixVec);
+            for (Vec3& s : t.scales) s = {s0.x != 0 ? s.x / s0.x : 1.0f, s0.y != 0 ? s.y / s0.y : 1.0f, s0.z != 0 ? s.z / s0.z : 1.0f};
+        }
+    }
+    clip.flags |= kClipAdditive;
+    clip.rootVelocity = {};  // a change does not move the character
+}
+
+namespace {
+bool compileLayeredAbsolute(const ClipSource& source, const BaseResolver& resolve, AnimationClip& out, std::string* error);
+}
+
 bool compileLayered(const ClipSource& source, const BaseResolver& resolve, AnimationClip& out, std::string* error) {
+    if (!compileLayeredAbsolute(source, resolve, out, error)) return false;
+    if (!source.additive) return true;
+    const AnimationClip* reference = nullptr;
+    if (source.additiveReference.valid()) {
+        reference = resolve ? resolve(source.additiveReference.model, source.additiveReference.clip) : nullptr;
+        if (!reference) {
+            if (error)
+                *error = "the additive reference '" + source.additiveReference.clip + "' of " + AssetDatabase::idToString(source.additiveReference.model) +
+                         " is not there (import it first)";
+            return false;
+        }
+    }
+    makeAdditive(out, reference, source.additiveTime);
+    return true;
+}
+
+namespace {
+bool compileLayeredAbsolute(const ClipSource& source, const BaseResolver& resolve, AnimationClip& out, std::string* error) {
     if (!source.base.valid()) return compileClip(source, out, error);
     const AnimationClip* base = resolve ? resolve(source.base.model, source.base.clip) : nullptr;
     if (!base) {
@@ -138,6 +187,7 @@ bool compileLayered(const ClipSource& source, const BaseResolver& resolve, Anima
     }
     return true;
 }
+}  // namespace
 
 ClipSource sourceFromClip(const AnimationClip& clip) {
     ClipSource s;

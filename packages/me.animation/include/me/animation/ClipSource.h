@@ -109,7 +109,12 @@ struct ClipSource {
     float length = 1.0f;      // seconds
     float sampleRate = 30.0f; // what the compiled clip is sampled at: 30 or 60
     bool loop = true;
+    // Additive: the clip's bones are compiled as their change from a reference pose (layers add it to what plays
+    // under them: breathing, leaning, a flinch). The reference is the clip's own first frame, or another clip
+    // (a model's or a .clip) at a time.
     bool additive = false;
+    ClipBase additiveReference;
+    float additiveTime = 0.0f;
     bool restoreAfter = false;  // "afterEnd": "restore" (default "keep")
     float eventWeight = 0.5f;
     std::vector<SourceTrack> tracks;

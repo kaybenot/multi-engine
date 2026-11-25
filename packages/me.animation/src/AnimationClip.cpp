@@ -284,11 +284,53 @@ ClipFrame clipFrame(const AnimationClip& clip, float time, bool loop) {
     return f;
 }
 
+void sampleClipOver(const AnimationClip& clip, const std::vector<int>& trackToBone, float time, bool loop, std::vector<BoneTransform>& pose) {
+    if (clip.frameCount == 0) return;
+    const ClipFrame f = clipFrame(clip, time, loop);
+    const size_t tracks = std::min(clip.tracks.size(), trackToBone.size());
+    for (size_t k = 0; k < tracks; ++k) {
+        const int bone = trackToBone[k];
+        if (bone < 0 || static_cast<size_t>(bone) >= pose.size()) continue;
+        const AnimationTrack& tr = clip.tracks[k];
+        BoneTransform& out = pose[static_cast<size_t>(bone)];
+        if (!tr.translations.empty()) out.translation = lerp(key(tr.translations, f.i0), key(tr.translations, f.i1), f.a);
+        if (!tr.rotations.empty()) out.rotation = nlerp(key(tr.rotations, f.i0), key(tr.rotations, f.i1), f.a);
+        if (!tr.scales.empty()) out.scale = lerp(key(tr.scales, f.i0), key(tr.scales, f.i1), f.a);
+    }
+}
+
+BoneTransform addPose(const BoneTransform& base, const BoneTransform& d, float w) {
+    BoneTransform out;
+    // the part `w` of the change: nlerp from no turn (the change is small, as the shorter way round)
+    Quat part = d.rotation;
+    if (w < 1.0f) {
+        const float s = part.w < 0.0f ? -1.0f : 1.0f;
+        part = normalize(Quat{part.x * s * w, part.y * s * w, part.z * s * w, 1.0f + (part.w * s - 1.0f) * w});
+    }
+    out.rotation = base.rotation * part;  // unit times unit: no normalizing needed (the pose is new every frame)
+    out.translation = base.translation + d.translation * w;
+    out.scale = {base.scale.x * (1.0f + (d.scale.x - 1.0f) * w), base.scale.y * (1.0f + (d.scale.y - 1.0f) * w), base.scale.z * (1.0f + (d.scale.z - 1.0f) * w)};
+    return out;
+}
+
+BoneTransform poseDelta(const BoneTransform& r, const BoneTransform& p) {
+    BoneTransform d;
+    d.rotation = normalize(conjugate(r.rotation) * p.rotation);
+    d.translation = p.translation - r.translation;
+    d.scale = {r.scale.x != 0 ? p.scale.x / r.scale.x : 1.0f, r.scale.y != 0 ? p.scale.y / r.scale.y : 1.0f, r.scale.z != 0 ? p.scale.z / r.scale.z : 1.0f};
+    return d;
+}
+
 void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, const Skeleton& skeleton, float time, bool loop,
-                std::vector<BoneTransform>& pose) {
+                std::vector<BoneTransform>& pose, bool asDelta) {
     const size_t n = skeleton.bones.size();
     pose.resize(n);
-    for (size_t i = 0; i < n; ++i) pose[i] = skeleton.bones[i].rest;
+    const bool additive = (clip.flags & kClipAdditive) != 0;
+    if (additive) {
+        for (size_t i = 0; i < n; ++i) pose[i] = BoneTransform{};  // no change
+    } else {
+        for (size_t i = 0; i < n; ++i) pose[i] = skeleton.bones[i].rest;
+    }
     if (clip.frameCount == 0) return;
     const ClipFrame f = clipFrame(clip, time, loop);
     const uint32_t i0 = f.i0, i1 = f.i1;
@@ -304,6 +346,8 @@ void sampleClip(const AnimationClip& clip, const std::vector<int>& trackToBone, 
         if (!tr.rotations.empty()) out.rotation = nlerp(key(tr.rotations, i0), key(tr.rotations, i1), a);
         if (!tr.scales.empty()) out.scale = lerp(key(tr.scales, i0), key(tr.scales, i1), a);
     }
+    if (additive && !asDelta)  // shown on its own: on the rest pose
+        for (size_t i = 0; i < n; ++i) pose[i] = addPose(skeleton.bones[i].rest, pose[i], 1.0f);
 }
 
 void sampleProperty(const PropertyTrack& track, const ClipFrame& f, float* out) {

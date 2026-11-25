@@ -135,6 +135,9 @@ struct Motion {
     bool events = false;      // any of its clips has events
     double eventsAt = 0.0;    // `time` events were emitted up to
     bool eventsStarted = false;
+    // An additive layer's motion that is no additive clip: its pose at time 0, inverted (rotation conjugated, scale
+    // 1 / scale; translation as it is) so the change is two multiplications a bone.
+    std::vector<BoneTransform> reference;
     bool valid() const { return single.clip || tree; }
 };
 
@@ -154,8 +157,8 @@ public:
     // A bone in the model's space (before the entity's Transform), false when the entity is not
     // posed or has no such bone.
     bool boneMatrix(EntityId entity, std::string_view bone, Mat34& out) const;
-    // The animator machine of an entity as this client runs it (null: no Animator).
-    const MachineState* machine(EntityId entity) const;
+    // The animator machine of an entity's layer as this client runs it (null: no Animator / no such layer).
+    const MachineState* machine(EntityId entity, int layer = 0) const;
     size_t posedCount() const;
     // What plays on an entity now (the editor's read-only view in play mode): clip / tree, its time, the
     // fade's weight (1 = no fade). False: nothing.
@@ -201,6 +204,16 @@ private:
         MachineState machine;
         uint32_t seenSequence = 0;
         std::vector<Motion> stateMotions;  // per state: its clip / tree, resolved on first use
+        // the controller's layers 1.. (layers[0] is layer 1)
+        struct Layer {
+            MachineState machine;
+            uint32_t seenSequence = 0;
+            std::vector<Motion> stateMotions;
+            std::vector<float> mask;  // per bone of the skeleton (empty: not resolved yet)
+        };
+        std::vector<Layer> layers;
+        DenseRef layersRef;
+        std::vector<BoneTransform> layerPose, layerNext;
         // property tracks
         EntityProperties properties;
     };
@@ -209,8 +222,21 @@ private:
     const T* lookup(World& world, ComponentId c, EntityId e, DenseRef& ref) const;
     void updatePlayer(World& world, Instance& inst, const AnimationPlayer& player, float dt);
     bool updateAnimator(World& world, Instance& inst, const Animator& animator, float dt);
+    // One layer's machine this frame: follows the server's state (or runs here for a local entity), its events
+    // (`weight`: the layer's), and what it plays now.
+    struct LayerFrame {
+        Motion* cur = nullptr;
+        Motion* next = nullptr;
+        float w = 0.0f;  // the fade to `next`
+    };
+    bool stepLayer(World& world, Instance& inst, int layer, uint32_t state, uint32_t sequence, uint32_t startTick, float speed, float dt,
+                   const me::AnimationParameters* params, bool local, float weight, LayerFrame& out);
+    // A layer's pose (its fade mixed); additive: as changes from its motions' references. A state that plays
+    // nothing leaves `under` (the pose under the layer) as it is.
+    void sampleLayer(Instance& inst, const LayerFrame& frame, bool additive, const std::vector<BoneTransform>& under, std::vector<BoneTransform>& out);
     void start(Instance& inst, const AnimationPlayer& player, double initialTime);
-    Motion& stateMotion(Instance& inst, int state);
+    Motion& stateMotion(Instance& inst, int state) { return stateMotion(inst, 0, state); }
+    Motion& stateMotion(Instance& inst, int layer, int state);
     bool refreshModel(World& world, Instance& inst);
     void finishPose(Instance& inst);
     void applyProperties(World& world, Instance& inst, const Motion* a, float wa, const Motion* b, float wb, const me::AnimationParameters* params);
@@ -226,9 +252,10 @@ private:
     uint64_t generation_ = 0;
     int32_t eventType_ = -1;
     ComponentId modelId_ = kInvalidComponent, playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent,
-                transformId_ = kInvalidComponent;
+                transformId_ = kInvalidComponent, layersId_ = kInvalidComponent;
     AttachmentIndex tree_;
     EntityProperties::DrivenChanged driven_;
+    std::vector<std::pair<Motion*, float>> mix_;  // property tracks of the layers this frame
 };
 
 // The server's system (one per map instance, added by the package): animator state machines (the
@@ -239,8 +266,8 @@ public:
     explicit AnimationServerSystem(World& world, MapInstance* instance = nullptr);
     ~AnimationServerSystem() override;
     void update(World& world, float dt) override;
-    // The machine of an entity (null when it has no Animator or it has not run yet).
-    const MachineState* machine(EntityId entity) const;
+    // The machine of an entity's layer (null when it has no Animator, no such layer or it has not run yet).
+    const MachineState* machine(EntityId entity, int layer = 0) const;
     const AnimatorController* controller(EntityId entity) const;
     // The time of the clip an entity's AnimationPlayer plays, as the server counts it (-1: none).
     double clipTime(EntityId entity) const;
@@ -255,6 +282,11 @@ private:
         uint64_t asset = 0;
         MachineState machine;
         std::vector<Motion> stateMotions;
+        struct Layer {  // the controller's layers 1.. (layers[0] is layer 1)
+            MachineState machine;
+            std::vector<Motion> stateMotions;
+        };
+        std::vector<Layer> layers;
         // AnimationPlayer
         char clipName[64] = {};
         uint64_t clipsAsset = 0;
@@ -269,7 +301,8 @@ private:
     Entry& entryAt(std::vector<uint32_t>& cache, size_t i, EntityId e);
     void updatePlayer(World& world, Entry& entry, AnimationPlayer& player, float dt);
     void updateAnimator(World& world, Entry& entry, Animator& animator, float dt);
-    Motion& stateMotion(Entry& entry, int state);
+    Motion& stateMotion(Entry& entry, int state) { return stateMotion(entry, 0, state); }
+    Motion& stateMotion(Entry& entry, int layer, int state);
     void removeEntry(World& world, size_t index);
 
     World& world_;
@@ -280,9 +313,10 @@ private:
     int32_t eventType_ = -1;
     uint64_t frame_ = 0;
     uint64_t generation_ = 0;
-    ComponentId playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent;
+    ComponentId playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent, layersId_ = kInvalidComponent;
     AttachmentIndex tree_;
     EntityProperties::DrivenChanged driven_;
+    std::vector<std::pair<Motion*, float>> mix_;
 };
 using AnimatorServerSystem = AnimationServerSystem;  // the name before property tracks (C++ API of 0.4)
 

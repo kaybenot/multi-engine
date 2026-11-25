@@ -39,6 +39,9 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationClipLoops")]
     private static extern int NativeClipLoops(ulong asset, byte* clip);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationLayerIndex")]
+    private static extern int NativeLayerIndex(ulong controller, byte* name);
+
     /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
@@ -175,6 +178,73 @@ public static unsafe class Animation
     /// <param name="state">The state's name.</param>
     public static bool IsInState(EntityId entity, string state) =>
         CurrentWorld.World.TryGet<Animator>(entity, out var a) && a.State == AnimationParameters.Hash(state);
+
+    /// <summary>Whether a layer of the entity's animator is in a state (layer 0 is the base layer: the same as
+    /// <see cref="IsInState(EntityId, string)"/>).</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    /// <param name="state">The state's name in that layer.</param>
+    /// <param name="layer">0 (base) to <see cref="AnimatorLayers.Layers"/>.</param>
+    public static bool IsInState(EntityId entity, string state, int layer)
+    {
+        if (layer == 0) return IsInState(entity, state);
+        if (layer < 1 || layer > AnimatorLayers.Layers || !CurrentWorld.World.TryGet<AnimatorLayers>(entity, out var l)) return false;
+        uint hash = AnimationParameters.Hash(state);
+        return (layer == 1 ? l.State1 : layer == 2 ? l.State2 : l.State3) == hash;
+    }
+
+    /// <summary>Sets the weight of a layer of the entity's animator controller: 0 turns it off, 1 is full (an upper-body
+    /// attack over walking at 1, a wounded limp at 0.4). Replaces the weight the controller gives it (its weight
+    /// parameter, if it has one, still multiplies it). Set it on the server: clients get it. A value below 0 gives the
+    /// layer the controller's weight back.</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    /// <param name="layer">1 to <see cref="AnimatorLayers.Layers"/> (the base layer always weighs 1).</param>
+    /// <param name="weight">0..1, or below 0 for the controller's weight.</param>
+    /// <exception cref="ArgumentOutOfRangeException">The layer is not 1..3.</exception>
+    public static void SetLayerWeight(EntityId entity, int layer, float weight)
+    {
+        if (layer < 1 || layer > AnimatorLayers.Layers)
+            throw new ArgumentOutOfRangeException(nameof(layer), "Animation.SetLayerWeight: layer " + layer + " is not 1.." + AnimatorLayers.Layers + ".");
+        var world = CurrentWorld.World;
+        ref var l = ref world.Has<AnimatorLayers>(entity) ? ref world.Get<AnimatorLayers>(entity) : ref world.Add(entity, new AnimatorLayers());
+        float w = weight < 0f ? -1f : Math.Min(weight, 1f);
+        if (layer == 1) { if (l.Weight1 != w) l.Weight1 = w; }
+        else if (layer == 2) { if (l.Weight2 != w) l.Weight2 = w; }
+        else if (l.Weight3 != w) l.Weight3 = w;
+    }
+
+    /// <summary>Sets the weight of a layer by its name in the entity's animator controller (see
+    /// <see cref="SetLayerWeight(EntityId, int, float)"/>).</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    /// <param name="layer">The layer's name, as in the Animator window.</param>
+    /// <param name="weight">0..1, or below 0 for the controller's weight.</param>
+    /// <exception cref="ArgumentException">The controller has no such layer.</exception>
+    public static void SetLayerWeight(EntityId entity, string layer, float weight) => SetLayerWeight(entity, LayerIndex(entity, layer), weight);
+
+    /// <summary>The weight game code set for a layer (below 0: none set, the controller's applies).</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    /// <param name="layer">1 to <see cref="AnimatorLayers.Layers"/>.</param>
+    public static float GetLayerWeight(EntityId entity, int layer)
+    {
+        if (layer < 1 || layer > AnimatorLayers.Layers || !CurrentWorld.World.TryGet<AnimatorLayers>(entity, out var l)) return -1f;
+        return layer == 1 ? l.Weight1 : layer == 2 ? l.Weight2 : l.Weight3;
+    }
+
+    /// <summary>The index of a layer of the entity's animator controller by its name (0: "Base").</summary>
+    /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
+    /// <param name="layer">The layer's name.</param>
+    /// <exception cref="ArgumentException">The entity has no animator, or its controller no such layer.</exception>
+    public static int LayerIndex(EntityId entity, string layer)
+    {
+        if (!CurrentWorld.World.TryGet<Animator>(entity, out var a) || a.Controller.Id == 0)
+            throw new ArgumentException("Animation.LayerIndex: entity " + entity + " has no animator controller.");
+        int n = Encoding.UTF8.GetByteCount(layer);
+        byte* buf = stackalloc byte[n + 1];
+        fixed (char* c = layer) Encoding.UTF8.GetBytes(c, layer.Length, buf, n);
+        buf[n] = 0;
+        int index = NativeLayerIndex(a.Controller.Id, buf);
+        if (index < 0) throw new ArgumentException("Animation.LayerIndex: the controller has no layer '" + layer + "'.");
+        return index;
+    }
 
     /// <summary>Normalized time of the entity's current animator state (0 = start, 1 = end of the first cycle, 2.5 =
     /// halfway through the third), -1 when it has none. Server: its authoritative machine; client: its own.</summary>
