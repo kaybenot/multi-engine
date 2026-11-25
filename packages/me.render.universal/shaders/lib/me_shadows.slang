@@ -216,7 +216,8 @@ float meCascadeShadow(uint c, float3 positionWS, float3 n, float sinL, float tan
 
 // How much of the main light reaches a point: 1 = lit, 0 = in shadow (strength applied).
 // Both shader stages; normalWS moves the lookup off the surface (normal bias). Over the last 15% of a cascade's
-// slice the shadow blends into the next cascade's (two lookups there only), so the seams do not show.
+// slice the shadow blends into the next cascade's (two lookups there only), so the seams do not show; not into a
+// cascade many times coarser (docs/design/shadows-gi.md §3.7).
 float meMainLightShadow(float3 positionWS, float3 normalWS)
 {
     uint count = uint(meFrame.shadowMain.x);
@@ -249,12 +250,17 @@ float meMainLightShadow(float3 positionWS, float3 normalWS)
         float end = meFrame.cascadeSplits[c];
         float band = 0.15 * max(end - start, 1e-3);
         float t = saturate((viewDepth - (end - band)) / band);
-        if (t > 0.0)
+        // only into a cascade of similar detail (fully up to 4x the texel, not at all from 6x): one many times
+        // coarser (Compat's 2 cascades, 7x apart) would put its blocky shadow, which loses small casters' shadows to
+        // its bias, over the whole band instead of the sharp one
+        float ratio = meFrame.cascadeTexel[c + 1] / max(meFrame.cascadeTexel[c], 1e-6);
+        float w = t * t * (3.0 - 2.0 * t) * saturate(3.0 - 0.5 * ratio);
+        if (w > 0.0)
         {
             bool nextCovered;
             float next = meCascadeShadow(c + 1, positionWS, n, sinL, tanL, noise, nextCovered);
             if (nextCovered)
-                s = lerp(s, next, t * t * (3.0 - 2.0 * t));
+                s = lerp(s, next, w);
         }
     }
     float fade = saturate((meFrame.shadowFade.x - viewDepth) * meFrame.shadowFade.y);
