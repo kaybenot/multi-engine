@@ -236,6 +236,12 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
 
 ## 9. Otwarte sprawy
 
+* Okno Animation pokazuje klip tylko na encji zaznaczonej w świecie edycji; podgląd na wielu encjach naraz (np.
+  wszystkie drzwi z tym klipem) nie jest zrobiony. Propozycja: lista encji sesji podglądu w `ClipPreview`.
+* Nagrywanie pól bez ścieżki porównuje co klatkę wszystkie animowalne pola drzewa encji (koszt edytora rośnie z liczbą
+  części). Przy bardzo dużych drzewach (setki części) — propozycja: porównywać tylko encje, których dotknął Inspektor
+  albo gizmo (zdarzenie edycji z edytora).
+
 * Pola `double`: ścieżka `Float` pisze `double`, gdy pole ma 8 bajtów; mieszanie liczy w
   `float` (precyzja wystarcza dla animacji, nie dla pozycji w dużych światach — tych silnik i tak nie trzyma w double).
 * Długie klipy właściwości z rzadkimi kluczami zajmują w próbkach więcej niż w segmentach (benchmark): propozycja —
@@ -264,3 +270,19 @@ Opis humanoida i łańcuchy kości szkieletu są w `.meta` modelu (`"humanoid": 
   pauzie; pola startu są `Transient` (zapis gry zaczyna klipy od nowa); kolejność krzywych Eulera `x pitch, y yaw,
   z roll`; pusta krzywa kanału kości = wartość 0 (pozycja, Euler) albo 1 (skala) — okno Animation zawsze wypełnia
   wszystkie krzywe kanału kluczami z pozy spoczynkowej.
+* Etap 2: zrobiony — okno Animation (`AnimationWindow`): linijka (sekundy / klatki), przewijanie, zakres pętli
+  podglądu, zoom (Ctrl+kółko), play / pauza / klatka ±, prędkość; lista ścieżek jako drzewo encja → komponent →
+  pole i kości w kolejności szkieletu, wyszukiwarka, ukrywanie / blokada / wyciszanie, „Dodaj właściwość” (pola encji
+  i jej części, osie `Vec3`, kości); dopesheet (zaznaczanie prostokątem, przesuwanie, skalowanie czasu z Alt,
+  kopiuj / wklej / duplikuj, usuwanie, przyciąganie do klatek); krzywe (styczne, wagi, interpolacja, tryby stycznych,
+  dopasowanie widoku, normalizacja); Record (zmiany pól z Inspektora / gizma — także pól bez ścieżki — i pozowanie
+  kości stają się kluczami), K; eventy i markery (pas nad ścieżkami, edycja w panelu bocznym); pozowanie kości w
+  scenie (kości jako bryły, klik wybiera, gizmo z paska narzędzi sceny); „Nowy klip” dodaje encji `AnimationPlayer`,
+  „Zapisz kopię”; brakujące cele na żółto, „Przypisz cel” i „Przypisz po nazwie”; widok trybu gry tylko do odczytu
+  (`AnimationSystem::playing`). Podgląd w świecie edycji (`ClipPreview`) przez nowy hak edytora
+  `EditorContext::setScenePreview` (ukrywa wartości podglądu w `EditScene::save()` / `saveEntity()`: undo, zapis,
+  Play, prefab z encji). MCP `animation_preview`. Samotest edytora (`--self-test undo`): dokument `.clip` (Ctrl+Z /
+  Ctrl+Y) i sprawdzenie, że scena po podglądzie jest identyczna jak przed nim.
+  Zmiany względem planu: zmiana pola podglądanego bez nagrywania staje się jego własną wartością (scena ją zapisze),
+  bo inaczej edycja w Inspektorze byłaby gubiona przy następnym kroku undo; pozowanie kości zawsze wstawia klucze
+  (kości nie mają „własnej” wartości w scenie).

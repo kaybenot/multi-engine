@@ -128,6 +128,10 @@ public:
     // Data outside the scene that undo / redo follow too (EditorContext::addUndoParticipant).
     void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture, std::function<void(const nlohmann::json&)> restore);
     void removeUndoParticipant(const std::string& key);
+    // Values shown in the world that are not part of the scene (EditorContext::setScenePreview): hidden while the
+    // scene is read (save(), saveEntity()).
+    void setPreview(const std::string& key, std::function<void()> hide, std::function<void()> show);
+    void removePreview(const std::string& key);
 
 private:
     std::unique_ptr<ComponentRegistry> registry_;
@@ -154,6 +158,17 @@ private:
         std::function<void(const nlohmann::json&)> restore;
     };
     std::unordered_map<std::string, Participant> participants_;
+    struct Preview {
+        std::function<void()> hide, show;
+    };
+    std::unordered_map<std::string, Preview> previews_;
+    mutable int previewsHidden_ = 0;  // nesting of save() / saveEntity()
+    // Hides the previews for as long as it lives (the outermost one does the work).
+    struct HidePreviews {
+        explicit HidePreviews(const EditScene& s);
+        ~HidePreviews();
+        const EditScene& scene;
+    };
     std::vector<std::string> undoExtras_, redoExtras_;
     std::vector<std::string> undoNames_, redoNames_;  // parallel to undo_ / redo_
     std::string pendingName_;

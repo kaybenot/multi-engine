@@ -439,6 +439,10 @@ private:
         edit_.addUndoParticipant(key, std::move(capture), std::move(restore));
     }
     void removeUndoParticipant(const std::string& key) override { edit_.removeUndoParticipant(key); }
+    void setScenePreview(const std::string& key, std::function<void()> hide, std::function<void()> show) override {
+        edit_.setPreview(key, std::move(hide), std::move(show));
+    }
+    void removeScenePreview(const std::string& key) override { edit_.removePreview(key); }
     void holdUndoStep(bool hold) override { undoHeld_ = hold; }
     void clickSelect(EntityId e, bool ctrl, bool shift, const std::vector<EntityId>* order = nullptr);
     void deleteSelection();

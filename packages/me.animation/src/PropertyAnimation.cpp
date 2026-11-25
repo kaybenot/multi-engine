@@ -319,7 +319,7 @@ void EntityProperties::apply(World& world, EntityId root, const PropertySide& si
         uint8_t* p = memory(world, s);
         if (!p) continue;
         if (s.weight <= 0.0f) {  // no motion has it any more
-            if (s.active && s.restore) std::memcpy(p, infos_[i].original, s.size);
+            if (s.active && (s.restore || restoreAll_)) std::memcpy(p, infos_[i].original, s.size);
             s.active = false;
             continue;
         }
@@ -366,6 +366,33 @@ void EntityProperties::release(World& world, const DrivenChanged& driven) {
     }
     ready_ = false;
     reportDriven(driven);
+}
+
+void EntityProperties::restoreAll(World& world) {
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        Slot& s = slots_[i];
+        if (s.active && s.bound)
+            if (uint8_t* p = memory(world, s)) std::memcpy(p, infos_[i].original, s.size);
+        s.active = false;
+    }
+    ready_ = false;
+}
+
+void EntityProperties::writeOriginals(World& world) {
+    for (size_t i = 0; i < slots_.size(); ++i) {
+        Slot& s = slots_[i];
+        if (s.active && s.bound)
+            if (uint8_t* p = memory(world, s)) std::memcpy(p, infos_[i].original, s.size);
+    }
+}
+
+uint8_t* EntityProperties::fieldMemory(World& world, size_t slot) {
+    if (slot >= slots_.size() || !slots_[slot].bound) return nullptr;
+    return memory(world, slots_[slot]);
+}
+
+void EntityProperties::setOriginal(size_t slot, const uint8_t* bytes) {
+    if (slot < slots_.size()) std::memcpy(infos_[slot].original, bytes, std::min<size_t>(slots_[slot].size, 16));
 }
 
 void EntityProperties::reportDriven(const DrivenChanged& driven) {

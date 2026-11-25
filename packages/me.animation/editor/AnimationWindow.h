@@ -1,0 +1,176 @@
+#pragma once
+// The Animation window: makes and edits clips (.clip) of the selected entity. A time line with a ruler,
+// the clip's tracks (the entity's and its parts' fields, bones as the skeleton's tree), keys as a
+// dopesheet or as curves, events and markers, Record (changes in the Inspector or a gizmo become keys),
+// bones posed in the Scene view. The clip shows on the entity in the edit world while the window
+// edits it (ClipPreview: the scene does not change). In play mode it shows, read-only, what plays on the
+// selected entity. Edits are kept until saved (Ctrl+S); undo / redo as in every document window.
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "ClipPreview.h"
+#include "me/animation/ClipSource.h"
+#include "me/editor/AssetDocument.h"
+#include "me/editor/EditorPackage.h"
+
+namespace me::editor {
+
+class EditorContext;
+
+class AnimationWindow {
+public:
+    explicit AnimationWindow(EditorContext& context);
+    ~AnimationWindow();
+
+    void drawWindow(bool& open);
+    // Opens a .clip (asks first when the current one has unsaved changes).
+    void open(const std::filesystem::path& file);
+    const std::filesystem::path& file() const { return path_; }
+    void reloadIfShowing(const std::filesystem::path& file);
+    void sceneOverlay(const SceneOverlay& view);
+    void sceneTool(SceneToolInput& view);
+    void onPlayStarted();
+    void onPlayStopped();
+    void onSceneSaved();
+    bool visible() const { return visible_; }
+    // Tools (animation_preview): the clip on an entity at a time, now (values the tracks show into `values`).
+    bool previewNow(EntityId entity, const std::filesystem::path& clip, float time, nlohmann::json& values, std::string* error);
+    void stopPreview();
+    float time() const { return time_; }
+
+private:
+    // ---- what a key of the selection is
+    struct KeyRef {
+        int track = -1, curve = -1, key = -1;
+        bool operator==(const KeyRef& o) const { return track == o.track && curve == o.curve && key == o.key; }
+    };
+    enum class Drag { None, Scrub, MoveKeys, ScaleKeys, Box, Event, Marker, CurveKey, TangentIn, TangentOut, Pan, LoopStart, LoopEnd };
+    enum class View { Dopesheet, Curves };
+    struct Row {
+        int track = -1;
+        int curve = -1;  // -1: the track's row (all its curves)
+        int depth = 0;
+        std::string label;
+        bool header = false;  // a group (an entity, a component, a bone without its own channels)
+        std::string group;    // its key in expanded_
+    };
+
+    void load(const std::filesystem::path& file);
+    void draw();
+    void drawPlayMode();
+    void drawToolbar();
+    void drawTimeline(float height);
+    void drawRuler(ImDrawList* dl, ImVec2 origin, float width);
+    void drawLanes(ImDrawList* dl, ImVec2 origin, float width);
+    void drawRows(float width);
+    void drawCurves(ImVec2 origin, ImVec2 size);
+    void drawSidePanel();
+    void drawAddProperty();
+    void buildRows();
+    void handleKeyboard();
+    void advance();
+    void updatePreview();
+    void applyRecordedEdits();
+    void recordUntracked();  // Record: a field without a track that changed gets one
+
+    // ---- editing
+    void changed(const char* step);  // the clip changed: undo step, preview
+    void selectKeysAt(int track, float time, bool add);
+    void deleteSelection();
+    void copySelection();
+    void pasteAtTime();
+    void insertKeys(bool selectedOnly);  // K: keys at the cursor with the curves' values there
+    void setKeyAtTime(int track, const float* values, uint32_t count, uint64_t raw = 0);
+    int addFieldTrack(EntityId part, const std::string& component, const std::string& field, int axis, anim::PropertyType type);
+    int addBoneTrack(const std::string& bone, anim::BoneChannel channel);
+    void createClipForTarget();
+    void saveCopy();
+    float snapTime(float t) const;
+    bool selected(const KeyRef& k) const;
+    void sortKeys();  // after a drag that may have crossed keys: order restored, the selection follows
+
+    // ---- coordinates
+    float timeToX(float t) const { return timelineX_ + (t - scroll_) * pxPerSecond_; }
+    float xToTime(float x) const { return scroll_ + (x - timelineX_) / pxPerSecond_; }
+    float valueToY(float v) const;
+    float yToValue(float y) const;
+
+    // ---- the target
+    EntityId target() const;
+    std::vector<std::filesystem::path> clipsOfTarget() const;
+
+    EditorContext& context_;
+    ClipPreview preview_;
+    std::filesystem::path path_;
+    anim::ClipSource clip_;
+    bool loaded_ = false;
+    std::string error_;
+    AssetDocument doc_;
+    EntityId root_ = kInvalidEntity;  // the entity the clip plays on
+    bool follow_ = true;              // play mode: follow the selection
+    EntityId followed_ = kInvalidEntity;
+    bool visible_ = false;
+    bool playMode_ = false;
+
+    // playback
+    float time_ = 0.0f;
+    bool playing_ = false;
+    float speed_ = 1.0f;
+    bool loopPreview_ = true;
+    float loopStart_ = 0.0f, loopEnd_ = -1.0f;  // -1: the clip's length
+    double lastFrame_ = -1.0;
+    bool recording_ = false;
+    bool previewInScene_ = true;  // the clip shows on the entity in the Scene view
+    bool showBones_ = true;
+    // Record: the animatable fields of the entity's tree as they were last frame (fields without a track)
+    struct FieldShot {
+        EntityId entity = kInvalidEntity;
+        std::string component, field;
+        anim::PropertyType type = anim::PropertyType::Float;
+        uint32_t size = 0;
+        uint8_t bytes[16] = {};
+    };
+    std::vector<FieldShot> shots_;
+    EntityId shotsRoot_ = kInvalidEntity;
+    bool frames_ = false;  // the ruler in frames (else seconds)
+    bool snap_ = true;
+
+    // view
+    View view_ = View::Dopesheet;
+    float pxPerSecond_ = 160.0f;
+    float scroll_ = -0.1f;  // seconds at the timeline's left edge
+    float timelineX_ = 0.0f, timelineWidth_ = 1.0f;
+    float curveMin_ = -1.0f, curveMax_ = 1.0f;  // the curve view's value range
+    ImVec2 curveOrigin_{}, curveSize_{};
+    bool normalize_ = false;
+    bool fitCurves_ = true;
+    std::string search_;
+    std::vector<std::string> expanded_;  // groups and tracks shown open
+    std::vector<Row> rows_;
+    bool rowsDirty_ = true;
+    float nameWidth_ = 230.0f;
+
+    // selection and dragging
+    std::vector<KeyRef> selection_;
+    std::vector<int> selectedTracks_;
+    int selectedEvent_ = -1, selectedMarker_ = -1;
+    Drag drag_ = Drag::None;
+    ImVec2 dragStart_{};
+    float dragTime_ = 0.0f;
+    std::vector<anim::CurveKey> dragOriginal_;  // the selection's keys when the drag began
+    KeyRef dragKey_;
+    struct Clip {  // copied keys: relative to the earliest
+        std::string track;
+        int curve = 0;
+        anim::CurveKey key;
+    };
+    std::vector<Clip> clipboard_;
+    int selectedBone_ = -1;
+    bool gizmoActive_ = false;
+    Mat4 gizmoMatrix_ = Mat4::identity();
+    bool addPropertyOpen_ = false;
+};
+
+}  // namespace me::editor

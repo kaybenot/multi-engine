@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "AnimationWindow.h"
 #include "AnimatorWindow.h"
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
@@ -106,14 +107,26 @@ public:
     bool importsFile(const fs::path& file) const override { return file.extension() == ".clip"; }
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override { return anim::importOutdatedClips(assets, force); }
 
+    void attach(EditorContext& context) override {
+        EditorPackage::attach(context);
+        animation_ = std::make_unique<AnimationWindow>(context);
+    }
+    void detach() override { animation_.reset(); }  // the edit world gets its own values back
+
     bool openAsset(const AssetInfo& asset) override {
-        if (asset.type != AssetType::Animation || asset.path.extension() != ".animator") return false;
+        if (asset.type != AssetType::Animation) return false;
+        if (asset.path.extension() == ".clip") {
+            openClip(asset.path);
+            return true;
+        }
+        if (asset.path.extension() != ".animator") return false;
         openController(asset.path);
         return true;
     }
 
     void drawFileContextMenu(const AssetInfo& asset) override {
         if (asset.type == AssetType::Animation && asset.path.extension() == ".animator" && ImGui::MenuItem(tr("Open Animator"))) openController(asset.path);
+        if (asset.type == AssetType::Animation && asset.path.extension() == ".clip" && ImGui::MenuItem(tr("Open in the Animation window"))) openClip(asset.path);
     }
 
     // the start ticks are the engine's (written while a game runs): not edited in the Inspector
@@ -131,11 +144,21 @@ public:
         return false;
     }
 
-    void windows(std::vector<WindowEntry>& out) const override { out.push_back({"Animator", tr("Animation"), tr("Animator")}); }
+    void windows(std::vector<WindowEntry>& out) const override {
+        out.push_back({"Animator", tr("Animation"), tr("Animator")});
+        out.push_back({"Animation", tr("Animation"), tr("Animation")});
+    }
     void drawWindows() override {
         bool& open = context_->windowOpen("Animator");
         if (open) animator_.drawWindow(*context_, open);
+        bool& clips = context_->windowOpen("Animation");
+        if (clips) animation_->drawWindow(clips);
+        else animation_->stopPreview();  // closed: the scene shows its own values
     }
+    void drawSceneOverlay(const SceneOverlay& view) override { animation_->sceneOverlay(view); }
+    void sceneTool(SceneToolInput& view) override { animation_->sceneTool(view); }
+    void onPlayStarted() override { animation_->onPlayStarted(); }
+    void onPlayStopped() override { animation_->onPlayStopped(); }
 
     bool drawAssetInspector(const AssetInfo& info) override {
         if (info.type != AssetType::Animation) return false;
@@ -191,6 +214,21 @@ public:
     void registerTools(ToolRegistry& tools) override {
         tools.add(clipTool(context_));
         tools.add({
+            .name = "animation_preview",
+            .title = "Preview a clip on an entity",
+            .description =
+                "Shows a .clip on an entity of the open scene at a time, in the editor's Scene view (the Animation window's "
+                "preview): the fields its tracks drive take the clip's values and bones are posed, but the scene does not change "
+                "(saving, undo and play mode see the scene's own values). stop: true ends the preview. Returns the values the "
+                "tracks show (the next frame shows them in the view).",
+            .input = ToolSchema()
+                         .integer("entity", "An entity of the open scene (the clip's self)")
+                         .string("path", "The .clip, e.g. 'Assets/Animations/Door.clip'")
+                         .number("time", "Seconds into the clip")
+                         .boolean("stop", "End the preview (the fields get their own values back)"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runPreviewTool(args); },
+        });
+        tools.add({
             .name = "animation_blendtree",
             .title = "Create / change a blend tree",
             .description =
@@ -242,6 +280,23 @@ private:
         fs::path path = pathFromUtf8(p);
         if (path.is_relative()) path = context_->project().root / path;
         return path.lexically_normal();
+    }
+
+    ToolResult runPreviewTool(const ToolArgs& args) {
+        if (args.boolean("stop", false)) {
+            animation_->stopPreview();
+            return ToolResult::json(nlohmann::json{{"stopped", true}});
+        }
+        const EntityId e = static_cast<EntityId>(args.integer("entity", 0));
+        if (!context_->editWorld().alive(e)) throw ToolError("no entity " + std::to_string(e) + " in the open scene");
+        const fs::path path = resolvePath(args.string("path"));
+        if (path.extension() != ".clip" || !fs::exists(path)) throw ToolError("'" + args.string("path") + "' is not a .clip");
+        context_->selectEntity(e);
+        openClip(path);
+        std::string error;
+        nlohmann::json values;
+        if (!animation_->previewNow(e, path, static_cast<float>(args.number("time", 0.0)), values, &error)) throw ToolError(error);
+        return ToolResult::json(nlohmann::json{{"entity", e}, {"time", args.number("time", 0.0)}, {"values", values}});
     }
 
     ToolResult runControllerTool(const ToolArgs& args) {
@@ -309,6 +364,12 @@ private:
         out["assetId"] = info ? AssetDatabase::idToString(info->id) : "";
         if (!warnings.empty()) out["warnings"] = warnings;
         return ToolResult::json(out);
+    }
+
+    void openClip(const fs::path& path) {
+        animation_->open(path);
+        context_->windowOpen("Animation") = true;
+        context_->focusWindow("Animation");
     }
 
     void openController(const fs::path& path) {
@@ -611,6 +672,7 @@ private:
     std::string error_;
     float previewX_ = 0, previewY_ = 0;
     AnimatorWindow animator_;
+    std::unique_ptr<AnimationWindow> animation_;
     fs::path controllerPath_;
     fs::file_time_type controllerStamp_{};
     anim::AnimatorController controller_;

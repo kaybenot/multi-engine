@@ -1007,6 +1007,7 @@ void EditorApp::drawAssetInspector() {
             ImGui::SameLine();
             if (ImGui::Button(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
             ui::hint(tr("Tip: drag the model into the view to place it."));
+            forEachPackage("drawAssetInspectorExtras", [&](EditorPackage& m) { m.drawAssetInspectorExtras(*info); });
             break;
         }
         case AssetType::Material:

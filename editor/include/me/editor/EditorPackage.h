@@ -181,6 +181,9 @@ public:
     virtual bool drawComponentExtras(World& /*world*/, EntityId /*entity*/, const ComponentDesc& /*component*/) { return false; }
     // Inspector for a selected file the package owns (e.g. a model's import settings). Return true if handled.
     virtual bool drawAssetInspector(const AssetInfo& /*asset*/) { return false; }
+    // Extra UI below the Inspector of a model, under the importer's settings (e.g. an animation preview of its
+    // clips). Every package is asked.
+    virtual void drawAssetInspectorExtras(const AssetInfo& /*asset*/) {}
     // A badge next to a file in the content browser (e.g. git status). 0 = none.
     virtual char fileBadge(const std::filesystem::path& /*file*/, ImU32& /*color*/, const char*& /*tooltip*/) const { return 0; }
 

@@ -104,6 +104,14 @@ public:
     const std::vector<Slot>& slots() const { return slots_; }
     const std::vector<SlotInfo>& slotInfo() const { return infos_; }
 
+    // ---- the editor's preview (ClipPreview): every field goes back to its own value when no track drives it,
+    // the own values can be put back (and changed) while the preview stays
+    void setRestoreAll(bool on) { restoreAll_ = on; }
+    void restoreAll(World& world);      // the fields' own values back, nothing driven any more
+    void writeOriginals(World& world);  // the own values into the fields (the slots stay as they are)
+    uint8_t* fieldMemory(World& world, size_t slot);  // where a slot writes (null: not bound)
+    void setOriginal(size_t slot, const uint8_t* bytes);
+
 private:
     int16_t slotFor(const PropertyTrack& track, const AnimationClip& clip);
     bool resolve(World& world, EntityId root, const PropertySide& side, AttachmentIndex& tree, size_t index);
@@ -128,6 +136,7 @@ private:
     uint64_t nextCheck_ = 0;  // frame of the next re-check of targets in the tree
     bool needsResolve_ = false;
     bool ready_ = false;  // writeDirect may be used
+    bool restoreAll_ = false;
 };
 
 }  // namespace me::anim

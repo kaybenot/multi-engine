@@ -72,6 +72,11 @@ public:
     // While held, finished edits are not turned into undo steps yet (a drag in the scene view
     // that is not an ImGui widget): the step is made when the hold ends.
     virtual void holdUndoStep(bool hold) = 0;
+    // Values a package shows in the edit world that are not part of the scene (a clip previewed by the Animation
+    // window): whenever the editor reads the scene (undo steps, saving, play mode, a prefab made of an entity) it calls
+    // `hide` first (the scene's own values back) and `show` after. One preview per key; remove it when it ends.
+    virtual void setScenePreview(const std::string& key, std::function<void()> hide, std::function<void()> show) = 0;
+    virtual void removeScenePreview(const std::string& key) = 0;
     virtual bool sceneDirty() const = 0;
     virtual std::filesystem::path sceneFile() const = 0;  // empty: not saved yet
     virtual bool saveScene() = 0;

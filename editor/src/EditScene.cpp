@@ -174,6 +174,7 @@ bool EditScene::saveFile(const fs::path& file, std::string* error) {
 }
 
 json EditScene::saveEntity(EntityId e) const {
+    const HidePreviews hidden(*this);
     json data = scene::saveEntity(*world_, e, true);
     if (auto it = missing_.find(e); it != missing_.end())
         for (const auto& [name, fields] : it->second.items()) data["components"][name] = fields;
@@ -250,7 +251,26 @@ void EditScene::removeFolder(const std::string& pathArg) {
     markChanged();
 }
 
+EditScene::HidePreviews::HidePreviews(const EditScene& s) : scene(s) {
+    if (scene.previewsHidden_++ == 0)
+        for (const auto& [key, p] : scene.previews_)
+            if (p.hide) p.hide();
+}
+
+EditScene::HidePreviews::~HidePreviews() {
+    if (--scene.previewsHidden_ == 0)
+        for (const auto& [key, p] : scene.previews_)
+            if (p.show) p.show();
+}
+
+void EditScene::setPreview(const std::string& key, std::function<void()> hide, std::function<void()> show) {
+    previews_[key] = {std::move(hide), std::move(show)};
+}
+
+void EditScene::removePreview(const std::string& key) { previews_.erase(key); }
+
 json EditScene::save() const {
+    const HidePreviews hidden(*this);  // the scene's own values, not a package's preview
     std::vector<EntityId> ids;
     world_->forEachEntity([&](EntityId e) { ids.push_back(e); });
     std::sort(ids.begin(), ids.end());

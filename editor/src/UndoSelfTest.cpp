@@ -6,7 +6,8 @@
 // input queue. A window passes when the edit made an undo step that Ctrl+Z takes back and Ctrl+Y brings again, when it
 // says it edits nothing undo follows (bindNone), or when it has nothing to edit in its current state. It fails when
 // a value changed without an undo stack, when the edit made no step, or when Ctrl+Z / Ctrl+Y did not restore the
-// data. Then the Project window's file operations (rename, delete) are undone and redone.
+// data. Then the Project window's file operations (rename, delete) are undone and redone, and (with package
+// me.animation) a clip previewed in the edit world is checked to leave the scene as it was.
 //
 // The report is JSON (--report, or Library/undo-selftest.json of the project); the editor quits with exit code 0
 // when everything passed, 1 otherwise. build.bat test runs it on a new project made from the template.
@@ -14,12 +15,14 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <fstream>
 
 #include "EditorApp.h"
 #include "ProjectTools.h"
 #include "me/core/Log.h"
+#include "me/world/Builtins.h"
 
 namespace me::editor {
 
@@ -86,7 +89,7 @@ void pressChord(ImGuiKey key, bool shift, bool down) {
 }  // namespace
 
 struct EditorApp::UndoSelfTest {
-    enum class Phase { WaitProject, Prepare, Open, Opened, Edit, Edited, Undone, Redone, Files, Finish };
+    enum class Phase { WaitProject, Prepare, Open, Opened, Edit, Edited, Undone, Redone, Files, Preview, Finish };
     struct Target {
         enum class Kind { Window, Managed, Document } kind = Kind::Window;
         std::string id;      // window id (after ###), C# menu path, or the document's file
@@ -117,6 +120,13 @@ struct EditorApp::UndoSelfTest {
     fs::path file;
     json results = json::array();
     json files = json::array();
+    // the animation preview (package me.animation)
+    EntityId entity = kInvalidEntity;
+    int previewStep = 0;
+    std::string sceneBefore;
+    size_t undoBefore = 0;
+    Vec3 positionBefore;
+    json preview = json::array();
     int failures = 0;
 };
 
@@ -196,7 +206,7 @@ void EditorApp::undoSelfTestFrame() {
         }
         case UndoSelfTest::Phase::Prepare: {
             // an entity for the Inspector, documents for the packages' editors
-            createEntity("Undo test");
+            t.entity = createEntity("Undo test");
             edit_.commit();
             auto tool = [&](const char* name, json args) {
                 tools_.call(name, std::move(args), "self-test", [name](ToolResult r) {
@@ -205,6 +215,16 @@ void EditorApp::undoSelfTestFrame() {
             };
             if (tools_.find("shadergraph_create")) tool("shadergraph_create", {{"path", "Assets/UndoTest/Test.shadergraph"}});
             if (tools_.find("vfx_create")) tool("vfx_create", {{"path", "Assets/UndoTest/Test.vfx"}, {"template", "Fire"}});
+            // a clip moving the test entity: 0 -> 2 m along x in 1 s (the Animation window's document and preview)
+            if (tools_.find("animation_clip"))
+                tool("animation_clip", {{"path", "Assets/UndoTest/Test.clip"},
+                                        {"entity", t.entity},
+                                        {"length", 1.0},
+                                        {"loop", false},
+                                        {"tracks", json::array({{{"component", kTransformName},
+                                                                 {"field", "position"},
+                                                                 {"curves", json::array({json::array({json::array({0, 0}), json::array({1, 2})}),
+                                                                                         json::array({json::array({0, 0})}), json::array({json::array({0, 0})})})}}})}});
             std::vector<UndoSelfTest::Target>& targets = t.targets;
             for (const char* id : kEditorWindows) targets.push_back({UndoSelfTest::Target::Kind::Window, id, {}});
             std::vector<WindowEntry> entries;
@@ -212,7 +232,7 @@ void EditorApp::undoSelfTestFrame() {
             for (const WindowEntry& w : entries) targets.push_back({UndoSelfTest::Target::Kind::Window, w.id, {}});
             for (const ManagedMenuItem& m : managedMenus_)
                 if (m.window) targets.push_back({UndoSelfTest::Target::Kind::Managed, m.path, {}});
-            for (const char* f : {"Assets/UndoTest/Test.shadergraph", "Assets/UndoTest/Test.vfx", "Scripts/Shared/UndoTestScript.cs"})
+            for (const char* f : {"Assets/UndoTest/Test.shadergraph", "Assets/UndoTest/Test.vfx", "Assets/UndoTest/Test.clip", "Scripts/Shared/UndoTestScript.cs"})
                 targets.push_back({UndoSelfTest::Target::Kind::Document, f, project_.root / f});
             t.phase = UndoSelfTest::Phase::Open;
             t.wait = 20;
@@ -421,7 +441,55 @@ void EditorApp::undoSelfTestFrame() {
                 case 4: check("Ctrl+Z after delete", fs::exists(original, ec)); keys(ImGuiKey_Y); return;
                 case 5: check("Ctrl+Y after delete", !fs::exists(original, ec)); keys(ImGuiKey_Z); return;
                 case 6: check("Ctrl+Z after delete (again)", fs::exists(original, ec)); return;
-                default: t.phase = UndoSelfTest::Phase::Finish; return;
+                default: t.phase = UndoSelfTest::Phase::Preview; return;
+            }
+        }
+        case UndoSelfTest::Phase::Preview: {
+            // a clip previewed on an entity of the edit world (the Animation window): it shows, the scene stays as it was
+            auto check = [&](const char* what, bool ok) {
+                t.preview.push_back({{"check", what}, {"status", ok ? "ok" : "FAIL"}});
+                if (!ok) {
+                    ++t.failures;
+                    logError("self-test undo: animation preview - {}", what);
+                }
+            };
+            const Transform* tr = edit_.world().alive(t.entity) ? edit_.world().get<Transform>(t.entity) : nullptr;
+            if (!tools_.find("animation_preview") || !tr || !fs::exists(project_.assetsDir() / "UndoTest" / "Test.clip")) {
+                t.phase = UndoSelfTest::Phase::Finish;
+                return;
+            }
+            auto call = [&](json args) {
+                tools_.call("animation_preview", std::move(args), "self-test", [](ToolResult r) {
+                    if (r.isError) logWarn("self-test undo: animation_preview failed: {}", r.joinedText());
+                });
+            };
+            switch (t.previewStep++) {
+                case 0:  // the Animation window may still preview the clip opened as a document above: the scene's own values first
+                    call({{"stop", true}});
+                    t.wait = 5;
+                    return;
+                case 1:
+                    edit_.commit();
+                    t.sceneBefore = edit_.save().dump();
+                    t.undoBefore = edit_.undoCount();
+                    t.positionBefore = tr->position;
+                    call({{"entity", t.entity}, {"path", "Assets/UndoTest/Test.clip"}, {"time", 0.5}});
+                    t.wait = 10;
+                    return;
+                case 2:
+                    check("the clip shows in the edit world", std::fabs(tr->position.x - 1.0f) < 0.05f);
+                    check("saving the scene sees its own values", edit_.save().dump() == t.sceneBefore);
+                    edit_.commit();
+                    check("no undo step", edit_.undoCount() == t.undoBefore);
+                    check("the preview shows again after the scene was read", std::fabs(tr->position.x - 1.0f) < 0.05f);
+                    call({{"stop", true}});
+                    t.wait = 5;
+                    return;
+                default:
+                    check("the entity's own values back after the preview", distanceSq(tr->position, t.positionBefore) < 1e-10f);
+                    check("the scene after the preview is the scene before it", edit_.save().dump() == t.sceneBefore);
+                    t.phase = UndoSelfTest::Phase::Finish;
+                    return;
             }
         }
         case UndoSelfTest::Phase::Finish: {
@@ -432,7 +500,7 @@ void EditorApp::undoSelfTestFrame() {
                     warnings.push_back(w->name);
                     ++t.failures;
                 }
-            json report{{"windows", t.results}, {"files", t.files}, {"windowsEditingWithoutUndo", warnings}, {"failures", t.failures}};
+            json report{{"windows", t.results}, {"files", t.files}, {"animationPreview", t.preview}, {"windowsEditingWithoutUndo", warnings}, {"failures", t.failures}};
             std::error_code ec;
             fs::create_directories(options_.selfTestReport.parent_path(), ec);
             std::ofstream(options_.selfTestReport, std::ios::binary) << report.dump(2) << "\n";

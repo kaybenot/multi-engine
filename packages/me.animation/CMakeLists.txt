@@ -16,7 +16,7 @@ me_add_package(
         src/AnimationPackage.cpp
     RUNTIME_FACTORY createAnimationPackage
     EDITOR_TARGET me_animation_editor
-    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp
+    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/AnimationWindow.cpp
     EDITOR_FACTORY createAnimationEditor)
 
 if(ME_BUILD_TESTS)
