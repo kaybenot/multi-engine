@@ -17,6 +17,16 @@ add_custom_target(me_check_dependencies ALL
     COMMENT "Package manifests against #include (tests/dependency_tests.cpp)"
     VERBATIM)
 
+# The editor's style (editor_style_tests.cpp): colors typed in as IM_COL32 and raw ImGui buttons in editor code may
+# not grow in number (tests/editor_style_baseline.txt). It runs at every build, like the dependency check.
+add_executable(editor_style_tests editor_style_tests.cpp)
+me_warnings(editor_style_tests)
+add_test(NAME editor_style_tests COMMAND editor_style_tests ${PROJECT_SOURCE_DIR})
+add_custom_target(me_check_editor_style ALL
+    COMMAND editor_style_tests ${PROJECT_SOURCE_DIR}
+    COMMENT "Editor style: typed-in colors and raw buttons (tests/editor_style_tests.cpp)"
+    VERBATIM)
+
 # Engine tests: the core, netcode, physics and the profiler as a dedicated server has them
 # (packages found in packages/ and loaded from the build's bin folder, like the editor does).
 add_executable(engine_tests engine_tests.cpp)

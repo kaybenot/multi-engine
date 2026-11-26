@@ -1,0 +1,115 @@
+# Audyt architektury: etapy 3–7 (fundamenty)
+
+Dokument projektowy i dziennik prac etapów 3–7 planu z audytu architektury (listopad 2026). Etapy 0–2 (zabezpieczenia, dźwięk) opisuje [audio-engine.md](audio-engine.md); magazyn encji i jego pomiary ma własny dokument: [ecs.md](ecs.md).
+
+Każdy etap kończył się pełnym `build.bat test` (17 zestawów testów C++, testy edytora w trybie agenta i cofania, testy C#, przykłady z dokumentacji) i osobnym commitem. Sekcja 6 mówi wprost, czego z planu **nie** zrobiono.
+
+## 1. Etap 3: runtime poza `me.netcode`
+
+**Problem.** Pakiety, które nie mają nic wspólnego z siecią (dźwięk, woda, efekty, teren), zależały od `me.netcode`, bo tam mieszkały `ClientHost`, `MapInstance`, `HostSystem` i punkty zaczepienia pakietów. Interfejs fizyki należał do pakietu, który ją implementuje.
+
+**Rozwiązanie.**
+
+- `core/include/me/runtime/WorldHost.h`: `WorldHost` to świat, który działa (jego `World`, czas, pauza, transformacje do rysowania, fizyka, systemy). `ClientHost` i `MapInstance` go implementują; pakiety spoza sieci widzą tylko ten interfejs. `WorldHooks` to odpowiednik `NetcodeHooks` dla takich pakietów (świat serwera / klienta powstał, znika).
+- `core/include/me/runtime/HostSystem.h`: `HostSystem` ma fazę (`Input`, `PrePhysics`, `Gameplay`, `PostPhysics`, `Animation`, `Audio`, `PreRender`), nazwę i listę systemów, po których ma działać. `SystemSchedule` układa je: faza, potem kolejność dodania, z uwzględnieniem `after()`.
+- Interfejs fizyki (`PhysicsWorld.h`, komponenty, formaty plików kolizji) jest w `core/include/me/physics`. Pakiet `me.physics` został implementacją na Jolt.
+- `package.json` ma nowe pole `editorDependencies`: pakiety potrzebne tylko kodowi edytora danego pakietu. Czyta je CMake (`cmake/Packages.cmake`), `PackageManifest` i test zależności.
+- Kolejność ładowania pakietów znosi wzajemne zależności opcjonalne (dwa pakiety, z których każdy używa drugiego, gdy jest włączony).
+
+**Wynik.** `me.audio`, `me.water`, `me.vfx`, `me.terrain` nie zależą od `me.netcode`. Lista znanych naruszeń w `tests/dependency_exceptions.txt` skurczyła się z 20 pozycji do jednej (cykl renderer ↔ `me.vfx`), a po etapie 5 jest pusta.
+
+## 2. Etap 4: usługi wspólne
+
+### 2.1 `JobSystem` (`core/include/me/core/JobSystem.h`)
+
+Jedna pula wątków procesu. Wątek roboczy ma własną kolejkę (bierze najnowsze zadanie, bezczynne wątki kradną najstarsze od innych), do tego kolejki zadań oddanych z innych wątków, według priorytetu.
+
+- `run()` + `wait()`: zadanie wykonane później; czekający wątek pomaga przy innych zadaniach.
+- `parallelFor(count, grain, fn, maxThreads)`: stałe zakresy po `grain` elementów, więc wynik nie zależy od liczby wątków. `worker` przekazywany do `fn` jest unikalny wśród wątków jednego wywołania (indeks pamięci roboczej).
+- Priorytet `Background` (ładowanie, dekodowanie): tylko bezczynne wątki robocze, nigdy wątek, który na coś czeka. Klatka nie zaczyna długiego ładowania dlatego, że czekała na krótkie zadanie.
+
+Klienci puli:
+
+| Kto | Przedtem | Teraz |
+|---|---|---|
+| `WorkerPool` serwera (`me.netcode`) | własne wątki na serwer | limit wątków nad wspólną pulą; API bez zmian |
+| pula grafu terenu (edytor) | własne wątki | `JobSystem::parallelFor` |
+| `SoundCache` (`me.audio`) | wątek ładujący | zadania `Background`, kilka dźwięków naraz |
+| ładowarka siatek i tekstur renderera | wątek „Asset loader" | jedno zadanie `Background` naraz, w kolejności zgłoszeń |
+| budowanie siatki nawigacji | wątki tworzone na każde budowanie | zadania puli |
+| `AssetManager` | – | zadania `Background` |
+
+### 2.2 `AssetManager` (`core/include/me/assets/AssetManager.h`)
+
+- Pakiet rejestruje loader typu C++ (`registerLoader<T>`), kod prosi o zasób po identyfikatorze: `load<T>(id)` wraca od razu z `AssetRef<T>` (stan: ładowany / gotowy / błąd), `get<T>(id)` czyta przed powrotem, `preload<T>(ids)` zaczyna wiele naraz.
+- Zasób proszony dwa razy czyta się raz; żyje, dopóki ktoś go trzyma, `trim()` zwalnia nieużywane.
+- **Jedno miejsce decyzji o plikach.** Hot reload jest domyślnie włączony (edytor, narzędzia, testy): `pollChanges()` kilka razy na sekundę sprawdza pliki załadowanych zasobów. Zbudowana gra (`GameRuntime::load`) go wyłącza i od tej chwili żaden cache nie pyta dysku o czas pliku.
+- Cache pakietów, które nie są jeszcze `AssetRef` (prefaby, akcje, animacje, UI, kształty kolizji, foliage, profile objętości, eventy dźwięku, siatki nawigacji), pytają `AssetManager::hotReload()` przed sprawdzeniem pliku i biorą czas pliku z `AssetManager::fileStamp()`. W kodzie runtime nie ma już ani jednego `last_write_time` poza `AssetManager.cpp`.
+
+### 2.3 Wspólna klatka widoku gry (`me/render/GameFrame.h`)
+
+Kroki, które osobno składały `runtime/client/main.cpp`, `GameView.cpp` i `EditorViewport.cpp`: `buildGameView` (kamera, światła, środowisko, czas), `applyGameQuality` / `applyProjectQuality` (poziom jakości wybrany przez grę i opcje cieni gracza), `renderGameView` (rysowanie z klatką rozgrzewki shaderów). Build i tryb Play w edytorze używają tych samych funkcji.
+
+## 3. Etap 5: renderer
+
+- **Cykl renderer ↔ `me.vfx` usunięty.** Format skompilowanego efektu (`VfxEffect.h/.cpp`) i interfejs usług (`VfxRenderServices.h`) przeszły do `me.rendering` (`me/rendering/…`): to format zasobu renderowania, jak siatka czy materiał. Renderer nie wymienia już `me.vfx` w manifeście, `me.vfx` opcjonalnie używa renderera. Lista wyjątków testu zależności jest pusta.
+- **`SceneRenderer.cpp` (3941 linii) podzielony tematycznie**, bez zmiany klasy i zachowania:
+
+| Plik | Zawartość |
+|---|---|
+| `SceneRenderer.cpp` | klatka (`render`, `renderView`), `shutdown` |
+| `SceneRendererInit.cpp` | `init`: układy, wbudowane potoki i zasoby |
+| `SceneRendererPipelines.cpp` | potoki i ich warianty (materiały, cienie, prepass) |
+| `SceneRendererAssets.cpp` | bufory, siatki, tekstury, shadery i materiały, ładowanie w tle |
+| `SceneRendererTargets.cpp` | cele renderowania, mapy cieni, zestawy zasobów klatki, limity jakości |
+| `SceneRendererDraw.cpp` | rysowanie zakresów, wektory ruchu, skinning GPU, rozszerzenia, siatka edytora |
+| `SceneRendererShadows.cpp` | planowanie i nagrywanie przebiegu cieni |
+| `SceneRendererInternal.h` | wspólne nagłówki, małe funkcje pomocnicze, ładowarka w tle |
+
+  Największy plik renderera ma teraz 1486 linii (`Vfx.cpp`); `SceneRenderer.cpp` 1370.
+- Nagłówki `PostProcess.h`, `Shadows.h`, `ScreenEffects.h` są publiczne (`me/render/…`), a `RendererExtension::collect` dostaje `WorldHost` (etap 3): rozszerzenia renderera nie sięgają do katalogu `src/` ani do `me.netcode`.
+
+Testy obrazów (`render_tests`, `frame_capture_tests`, `pipeline_cache_tests`) przechodzą bez zmian obrazów referencyjnych.
+
+## 4. Etap 6: edytor
+
+Zrobione: **blokada regresji stylu**. `tests/editor_style_tests.cpp` liczy w kodzie edytora (`editor/`, `packages/*/editor/`) kolory wpisane jako `IM_COL32(...)` i surowe `ImGui::Button` / `SmallButton`. Stan na dziś jest w `tests/editor_style_baseline.txt`; plik, który ma więcej niż jego wiersz (albo nowy plik z jakimkolwiek), psuje build. Liczby mogą tylko maleć (`editor_style_tests <katalog> --update` po migracji pliku). Wspólne widgety (`Timeline`, `CurveEditor`, `ui::color(Role)`, `LevelMeter`, `Fader`) powstały w etapie 2 i używa ich edytor dźwięku.
+
+Reszta etapu 6 jest w sekcji 6.
+
+## 5. Etap 7: ECS
+
+Opis i pomiary: [ecs.md](ecs.md). W skrócie: indeks puli komponentów i tabela encji to teraz stronicowana tablica rzadka (bez haszowania), `registry.id<T>()` czyta tablicę zamiast mapy po `typeid`, wyszukiwanie po nazwie nie alokuje, C++ dostał `ComponentHandle<T>` i `World::view<A, B>()`.
+
+## 6. Czego nie zrobiono
+
+Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości.
+
+**Etap 4**
+
+- Singletony zasobów pakietów (`AnimationAssets`, `ActionLibrary`, `UiAssets`, `VolumeProfileCache`, `TerrainStore`, `VfxRuntime`, `NavMeshLibrary`, cache eventów w `AudioEngine`, siatki / tekstury / materiały w `SceneRenderer`) **nie zostały przeniesione na `AssetRef`**. Mają wspólną politykę plików (2.2), ale dalej są osobnymi cache'ami. `AssetManager` ma na razie tylko testowego klienta.
+- Brak budżetów pamięci per typ zasobu i formatu paczek w buildzie.
+- `std::thread` zostały poza pulą w: wątku sterowania dźwiękiem, wątku odbić Steam Audio, `PipelineLibrary` (kompilacja potoków), `NavMeshStreamer`, `CellStreamer`, `HttpServer`, próbniku profilera, konsoli serwera i w kodzie edytora (zadania edytora, Git, LSP, kompilatory shaderów). Kryterium „`std::thread` tylko w `JobSystem` i wątkach urządzeń" nie jest spełnione.
+- Animacja i culling klienta nie korzystają jeszcze z `parallelFor`.
+- Jedna klasa `ClientFrame` / `GameLoop` z pełną pętlą (zdarzenia, wejście, sesja, `AudioEngine::update`) nie powstała: wspólne są kroki budowania i rysowania widoku gry (2.3), reszta pętli klienta i edytora jest nadal osobna.
+
+**Etap 5**
+
+- Klasa `SceneRenderer` jest nadal jedną klasą (nagłówek 893 linie); podział dotyczy plików, nie odpowiedzialności. `GpuResources`, `MaterialSystem`, `PipelineCache`, `VisibilitySystem` jako osobne klasy nie powstały.
+- Symulacja i rysowanie cząstek (`Vfx.cpp`) zostały w rendererze. „VFX jako pełne rozszerzenie" oznaczałoby przeniesienie ich do `me.vfx` za `RendererExtension`; zrobiony jest tylko krok, który usuwa cykl zależności.
+
+**Etap 6**
+
+- `EditorApp` nie został rozbity na usługi (`SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService`).
+- 587 kolorów `IM_COL32` i 391 surowych przycisków ImGui (77 plików) nie zostało zmigrowanych do motywu: jest tylko blokada przed nowymi. Kryterium „zmiana motywu zmienia każdy panel" nie jest spełnione.
+- Edytory animacji i akcji mają nadal własne osie czasu; `AssetDocument` i `NodeCanvas` nie są jeszcze używane we wszystkich edytorach zasobów (Shader Graph, Terrain Graph, VFX, UI Builder, Actions).
+
+**Etap 7**
+
+- Wywołania `idOf("nazwa")` w kodzie runtime (ok. 114) nie zostały zamienione na uchwyty; są tańsze (bez alokacji), ale dalej są wyszukiwaniem po nazwie.
+- Kolejność `forEachEntity` została taka jak przedtem (mapa), więc tabela encji ma dwa indeksy: mapę (kolejność, własność rekordów) i tablicę rzadką (wyszukiwanie).
+
+**Ogólne**
+
+- Workflow CI (`.github/workflows/ci.yml`) nigdy nie został uruchomiony na GitHubie; Linux buduje w nim tylko serwer.
+- Wydajności serwera po przejściu `WorkerPool` na wspólną pulę nie mierzono ponownie w Release (`realtime_bench`, `navigation_bench`); testy poprawności przechodzą.

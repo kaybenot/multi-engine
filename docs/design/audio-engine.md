@@ -8,7 +8,7 @@ Format eventów (`.audioevent`), interfejs `Spatializer` i API gry zostały zach
 
 | # | Problem | Rozwiązanie |
 |---|---|---|
-| A1 | Dekodowanie pliku na wątku gry przy każdym one-shocie po przerwie, bez pamięci podręcznej. | `SoundCache`: dekodowanie na wątku ładującym, budżet pamięci, preload (§3). |
+| A1 | Dekodowanie pliku na wątku gry przy każdym one-shocie po przerwie, bez pamięci podręcznej. | `SoundCache`: dekodowanie w tle (od etapu 4: zadania `Background` wspólnego `JobSystem`), budżet pamięci, preload (§3). |
 | A2 | `maxVoices` liczyło instancje; po przekroczeniu nowy dźwięk nie startował. Brak priorytetów i odcinania po słyszalności. | Głosy rzeczywiste i wirtualne, ranking po słyszalności i priorytecie (§2). |
 | A3 | Oś czasu, parametry i automatyka krokowane raz na klatkę gry. | Wątek sterujący z własnym taktem 5 ms (§4). |
 | A4 | `AudioEngine::update()` wołane przez każdy świat klienta i przez edytor. | `update()` robi tylko to, co zależy od klatki gry (pozycje dla spatializera), i jest odporne na wielokrotne wywołanie (§4). |
@@ -40,7 +40,7 @@ Uczynienie głosu rzeczywistym w dowolnej późniejszej chwili (`realizeVoice`) 
 ## 3. Pamięć podręczna dźwięków (`SoundCache`)
 
 - Każdy niestrumieniowany plik jest dekodowany raz (float 32, kanały pliku, częstotliwość silnika) i trzymany. Głos odtwarza go przez `ma_audio_buffer_ref`, bez kopii.
-- Dekoduje wątek ładujący; `get()` zwraca null, dopóki dźwięku nie ma, a głos czeka (`waiting`) i startuje z przesunięciem. Tryb synchroniczny jest dla testów i miksowania offline (`Loading::Sync`; `Auto` = asynchronicznie z urządzeniem, synchronicznie bez).
+- Dekodują zadania w tle (początkowo własny wątek ładujący, od etapu 4 zadania `Background` puli `JobSystem`, kilka dźwięków naraz); `get()` zwraca null, dopóki dźwięku nie ma, a głos czeka (`waiting`) i startuje z przesunięciem. Tryb synchroniczny jest dla testów i miksowania offline (`Loading::Sync`; `Auto` = asynchronicznie z urządzeniem, synchronicznie bez).
 - Budżet `cacheMb` (domyślnie 256): ponad nim wypadają dźwięki najdawniej grane, których nic nie gra i nic nie przypięło. Długość dźwięku zostaje znana po wyrzuceniu próbek (głosy wirtualne jej potrzebują).
 - **Polityka eventu:** `"load": "preload"` (dekodowany przy starcie silnika), `"onDemand"` (przy pierwszym odtworzeniu, w tle), `"stream"` jak dotąd. `"late": "skip"` porzuca one-shot, który doszedł za późno (ponad 50 ms), `"offset"` (domyślnie) gra go od miejsca, w którym byłby.
 - API: `AudioEngine::preload / unload / loaded`, C#: `Audio.Preload / Unload / IsLoaded`.
