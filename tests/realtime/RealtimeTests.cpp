@@ -1,8 +1,10 @@
 // Scenario tests of fast networked interactions (docs/design/realtime-interactions.md). Run: realtime_tests
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
@@ -1217,9 +1219,12 @@ void testProjectilePaths() {
             const auto* cp = client ? client->pool().find(id) : nullptr;
             if (!sp || !cp) continue;
             ++known;
+            const auto& a = sp->segments[0];
+            const auto& b = cp->segments[0];  // field by field: the struct has padding
+            const bool same = a.start == b.start && a.owner == b.owner && std::memcmp(&a.origin, &b.origin, sizeof(Vec3)) == 0 &&
+                              std::memcmp(&a.velocity, &b.velocity, sizeof(Vec3)) == 0;
             for (NetTime t = sp->segments[0].start; t < sp->end; t += 77'777)
-                if (std::memcmp(&sp->segments[0], &cp->segments[0], sizeof(me::projectiles::Segment)) != 0 || sp->position(t).x != cp->position(t).x ||
-                    sp->position(t).y != cp->position(t).y)
+                if (!same || sp->position(t).x != cp->position(t).x || sp->position(t).y != cp->position(t).y || sp->position(t).z != cp->position(t).z)
                     ++differ;
         }
     }
@@ -1577,6 +1582,161 @@ void testInputRateAndValidator() {
     SC_CHECK(refusedSeen == 0 && inRange == 0);
 }
 
+// ---------------------------------------------------------------- determinism: the number of threads
+
+// Four players, each in a map instance of their own (Personal), each attacked by an AI swordsman (TargetView: the
+// player judges, pressing block at moments drawn from its own seed) and shot at by an archer. The same run with the
+// instances ticked on one thread and on four: every resolution (outcome, judge's moment, completeness of its inputs),
+// every projectile's path and every recorded state of the history must be identical, bit for bit.
+struct DeterminismRun {
+    std::vector<std::string> resolutions;  // per instance (by its player), in order
+    std::vector<uint64_t> paths;            // a hash of every projectile's positions over its flight
+    std::vector<uint64_t> history;          // a hash of the recorded states
+    uint32_t threads = 0;
+};
+
+DeterminismRun runFights(uint32_t threads) {
+    DeterminismRun out;
+    ArenaModule game;
+    game.spawnAt = [](ClientId) { return Vec3{0.0f, 0.0f, 0.0f}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) {
+        s.world().add<NetFidelity>(e)->reach = 2.5f;
+        s.world().add<HistoryShape>(e)->radius = 0.4f;
+    };
+    struct Fight {
+        EntityId attacker = kInvalidEntity, archer = kInvalidEntity;
+        std::vector<std::pair<EntityId, NetTime>> blows;
+        NetTime nextBlow = 0, nextArrow = 0;
+    };
+    std::mutex mutex;
+    std::unordered_map<const MapInstance*, Fight> fights;
+    auto fightOf = [&](const MapInstance& s) -> Fight& {
+        std::lock_guard lock(mutex);
+        return fights[&s];
+    };
+    game.serverStart = [&](MapInstance& s) {
+        Fight& f = fightOf(s);
+        World& w = s.world();
+        f.attacker = w.create();
+        w.add<Transform>(f.attacker)->position = {0, 0, 1.5f};
+        w.add<NetFidelity>(f.attacker)->reach = 6.0f;
+        f.archer = w.create();
+        w.add<Transform>(f.archer)->position = {0, 0, -20};
+        installRule(s);
+    };
+    game.serverTick = [&](MapInstance& s, float) {
+        auto* judge = me::interactions::InteractionsServer::of(s);
+        auto* projectiles = me::projectiles::ProjectilesServer::of(s);
+        if (!judge || !projectiles || s.clients().empty()) return;
+        Fight& f = fightOf(s);
+        const EntityId player = s.viewerOf(s.clients()[0]);
+        if (player == kInvalidEntity) return;
+        const NetTime now = s.netNow();
+        if (now >= f.nextBlow) {
+            f.nextBlow = now + 450 * kNetMillisecond;
+            f.blows.push_back({player, now + 300 * kNetMillisecond});
+        }
+        for (auto& [target, contact] : f.blows)
+            if (contact != 0 && now >= contact) {
+                judge->request(f.attacker, target, kHitType, contact);
+                contact = 0;
+            }
+        if (now >= f.nextArrow) {
+            f.nextArrow = now + 700 * kNetMillisecond;
+            me::projectiles::BallisticSpec spec;
+            spec.origin = {0, 1, -20};
+            spec.velocity = {0.3f, 2.0f, 30.0f};
+            spec.gravity = {0, -9.81f, 0};
+            spec.drag = 0.05f;
+            spec.radius = 0.1f;
+            spec.maxLifetime = 1.5f;
+            spec.owner = f.archer;
+            spec.interaction = kHitType;
+            projectiles->spawn(spec);
+        }
+    };
+    // each player presses block at moments drawn from its own seed (the client frames run in one order)
+    std::vector<std::mt19937> rngs;
+    std::vector<double> nextPress;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        const double t = c.clientTime();
+        if (t < nextPress[static_cast<size_t>(index)]) return;
+        std::uniform_real_distribution<double> gap(0.15, 0.6);
+        nextPress[static_cast<size_t>(index)] = t + gap(rngs[static_cast<size_t>(index)]);
+        const uint32_t v = 1;
+        c.recordInput(kBlockChannel, &v, 4);
+    };
+    for (int i = 0; i < 4; ++i) {
+        rngs.emplace_back(1000u + static_cast<uint32_t>(i));
+        nextPress.push_back(3.0);
+    }
+    PlayMap arena = PlayMap::fromScene("Arena", R"({"entities": []})");
+    arena.map.policy = InstancingPolicy::Personal;  // an instance per player: four at once
+    Scenario sc(game, {.clients = 4, .tickRate = 60, .network = {.latencyMs = 40}, .project = projectilesProject(), .instanceThreads = threads,
+                       .maps = {arena}});
+    SC_CHECK(sc.start());
+    for (int i = 0; i < 4; ++i) {
+        sc.setNet(i, {.latencyMs = 10.0 + 25.0 * i});  // 20, 70, 120, 170 ms ping (no jitter or loss: the order of packets is fixed)
+        installRule(sc.client(i));
+    }
+    for (int i = 0; i < 60 * 12; ++i) {
+        sc.step();
+        out.threads = std::max(out.threads, sc.server().tickThreads());
+    }
+    // what each instance decided, by its player (instances are created in the order the players arrive)
+    for (int i = 0; i < 4; ++i) {
+        MapInstance* s = sc.server().instance(sc.client(i).instanceId());
+        if (!s) continue;
+        std::string text;
+        if (const auto* judge = me::interactions::InteractionsServer::of(*s)) {
+            std::vector<const me::interactions::LogEntry*> entries;
+            for (const auto& e : judge->log()) entries.push_back(&e);
+            std::sort(entries.begin(), entries.end(), [](auto* a, auto* b) { return a->context.id < b->context.id; });
+            for (const auto* e : entries)
+                text += std::to_string(e->context.id) + ":" + std::to_string(e->result.outcome) + "@" + std::to_string(e->context.judgeTime) + "/" +
+                        std::to_string(e->context.contact) + (e->context.inputsComplete ? "c" : "l") + " ";
+        }
+        out.resolutions.push_back(text);
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&h](const void* p, size_t n) {
+            for (size_t k = 0; k < n; ++k) h = (h ^ static_cast<const uint8_t*>(p)[k]) * 1099511628211ull;
+        };
+        if (const auto* projectiles = me::projectiles::ProjectilesServer::of(*s))
+            for (const auto& p : projectiles->pool().all())
+                for (NetTime t = p.segments[0].start; t <= std::min(p.end, p.segments[0].start + kNetSecond); t += 10 * kNetMillisecond) {
+                    const Vec3 v = p.position(t);
+                    mix(&v, sizeof(v));
+                }
+        out.paths.push_back(h);
+        h = 1469598103934665603ull;
+        const NetTime now = s->netNow();
+        std::vector<EntityId> recorded;
+        s->history().forEachEntity([&](EntityId e) { recorded.push_back(e); });
+        std::sort(recorded.begin(), recorded.end());
+        for (EntityId e : recorded)
+            for (NetTime t = now - 500 * kNetMillisecond; t <= now; t += 5 * kNetMillisecond) {
+                HistoryState st;
+                if (s->history().tryGet(e, t, HistoryAxis::Server, st)) mix(&st.position, sizeof(st.position));
+            }
+        out.history.push_back(h);
+    }
+    return out;
+}
+
+void testThreadCountDeterminism() {
+    std::printf("determinism: the same fights on 1 and on 4 threads\n");
+    const DeterminismRun one = runFights(1), four = runFights(4);
+    size_t resolutions = 0;
+    for (const std::string& r : one.resolutions) resolutions += static_cast<size_t>(std::count(r.begin(), r.end(), ' '));
+    std::printf("  threads %u / %u; %zu resolutions in 4 instances; identical: resolutions %d, projectile paths %d, history %d\n", one.threads,
+                four.threads, resolutions, one.resolutions == four.resolutions, one.paths == four.paths, one.history == four.history);
+    SC_CHECK(one.threads == 1 && four.threads == 4);
+    SC_CHECK(one.resolutions.size() == 4 && resolutions > 80);
+    SC_CHECK(one.resolutions == four.resolutions);
+    SC_CHECK(one.paths == four.paths);
+    SC_CHECK(one.history == four.history);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1613,6 +1773,7 @@ int main(int argc, char** argv) {
         {"testBackdatedInputs", testBackdatedInputs},
         {"testFastClockDetected", testFastClockDetected},
         {"testInputRateAndValidator", testInputRateAndValidator},
+        {"testThreadCountDeterminism", testThreadCountDeterminism},
     };
     for (const Test& t : tests)
         if (argc < 2 || std::strstr(t.name, argv[1])) t.run();

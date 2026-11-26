@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -323,6 +324,133 @@ void projectilesLoad(int count) {
                 static_cast<unsigned long long>(srv->stats().bytes - bytesBefore));
 }
 
+
+// Stage 7-9: what a client pays and gets in a fight. 8 players at 20..170 ms ping (jitter 15 ms, loss 2 %), each next
+// to an AI that swings every 450 ms (TargetView: the player judges, pressing block at random moments; its client
+// predicts), 200 arrows in the air. Per frame: the whole step's wall time minus the server's tick, split over the
+// clients (receive, group views, interpolation, judging, projectiles); bytes a second per client; the judges'
+// predictions that matched the server's result.
+void clientFrame() {
+    ProjectSettings project;
+    project.packages.enabled["me.interactions"] = true;
+    project.packages.enabled["me.projectiles"] = true;
+    me::interactions::InteractionsSettings is;
+    is.types.push_back({"Hit", me::interactions::JudgePolicy::TargetView, 200.0f, 0, 500.0f});
+    project.set(is);
+    constexpr int kClients = 8;
+    constexpr uint16_t kBlock = 5;
+    auto rule = [](const me::interactions::InteractionContext& c, auto&& inputs) {
+        me::interactions::InteractionResult r;
+        bool blocked = false;
+        if (c.judge != kNoClient)
+            inputs(c.judgeTime - 150 * kNetMillisecond, c.judgeTime, [&](const InputEvent& e) {
+                if (e.channel == kBlock) blocked = true;
+            });
+        r.outcome = blocked ? 2 : 1;
+        return r;
+    };
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{20.0f * static_cast<float>(c), 0.0f, 0.0f}; };
+    game.playerSpawned = [](MapInstance& m, ClientId, EntityId e) {
+        m.world().add<NetFidelity>(e)->reach = 2.5f;
+        *m.world().add<HistoryShape>(e) = HistoryShape{};
+    };
+    std::vector<std::pair<EntityId, EntityId>> duels;  // AI, player
+    std::vector<std::pair<EntityId, NetTime>> blows;
+    NetTime nextRound = 0;
+    bool fighting = false;
+    game.serverStart = [&](MapInstance& m) {
+        if (auto* srv = me::interactions::InteractionsServer::of(m))
+            srv->setResolver(0, [&m, rule](const me::interactions::InteractionContext& c) {
+                return rule(c, [&](NetTime from, NetTime to, const std::function<void(const InputEvent&)>& f) {
+                    if (const InputBuffer* in = m.inputs(c.judge)) in->forEachInRange(from, to, f);
+                });
+            });
+    };
+    std::mt19937 rng(5);
+    game.serverTick = [&](MapInstance& m, float) {
+        if (!fighting) return;
+        if (duels.empty())
+            for (const auto& [client, player] : game.players) {
+                const EntityId ai = m.world().create();
+                m.world().add<Transform>(ai)->position = m.world().get<Transform>(player)->position + Vec3{0, 0, 1.5f};
+                m.world().add<NetFidelity>(ai)->reach = 3.0f;
+                duels.push_back({ai, player});
+            }
+        auto* judge = me::interactions::InteractionsServer::of(m);
+        auto* projectiles = me::projectiles::ProjectilesServer::of(m);
+        const NetTime now = m.netNow();
+        if (now >= nextRound) {
+            nextRound = now + 450 * kNetMillisecond;
+            for (const auto& [ai, player] : duels) blows.push_back({ai, now + 300 * kNetMillisecond});
+        }
+        for (auto& [ai, contact] : blows)
+            if (contact != 0 && now >= contact) {
+                for (const auto& d : duels)
+                    if (d.first == ai) judge->request(ai, d.second, 0, contact);
+                contact = 0;
+            }
+        std::erase_if(blows, [](const auto& b) { return b.second == 0; });
+        while (projectiles->pool().size() < 200) {
+            me::projectiles::BallisticSpec spec;
+            spec.origin = {static_cast<float>(rng() % 160), 20.0f, -40.0f};
+            spec.velocity = {0.0f, 4.0f, 25.0f};
+            spec.maxLifetime = 3.0f;
+            projectiles->spawn(spec);
+        }
+    };
+    std::vector<double> nextPress(kClients, 0.0);
+    std::mt19937 presses(7);
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (!fighting || c.clientTime() < nextPress[static_cast<size_t>(index)]) return;
+        nextPress[static_cast<size_t>(index)] = c.clientTime() + 0.1 + static_cast<double>(presses() % 500) * 1e-3;
+        const uint32_t v = 1;
+        c.recordInput(kBlock, &v, 4);
+    };
+    Scenario sc(game, {.clients = kClients, .tickRate = 60, .network = {.latencyMs = 40, .jitterMs = 15, .lossPercent = 2}, .interestRadius = 400.0f,
+                       .project = project});
+    if (!sc.start()) return;
+    for (int i = 0; i < kClients; ++i) {
+        sc.setNet(i, {.latencyMs = 10.0 + 10.0 * i, .jitterMs = 15, .lossPercent = 2});  // 20 .. 160 ms ping
+        if (auto* ic = me::interactions::InteractionsClient::of(sc.client(i))) {
+            ClientHost* c = &sc.client(i);
+            ic->setResolver(0, [c, rule](const me::interactions::InteractionContext& ctx) {
+                return rule(ctx, [&](NetTime from, NetTime to, const std::function<void(const InputEvent&)>& f) { c->inputStream().forEachInRange(from, to, f); });
+            });
+        }
+    }
+    sc.run(3.0);
+    fighting = true;
+    sc.run(3.0);
+    const uint64_t bytesBefore = sc.session().network().stats().bytesToClients;
+    double clientMs = 0.0, worst = 0.0;
+    const int frames = 60 * 10;
+    for (int i = 0; i < frames; ++i) {
+        const auto started = std::chrono::steady_clock::now();
+        sc.step();
+        const double stepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+        const double perClient = std::max(0.0, stepMs - static_cast<double>(sc.instance().stats().tickMs)) / kClients;
+        clientMs += perClient;
+        worst = std::max(worst, perClient);
+    }
+    const double bytes = static_cast<double>(sc.session().network().stats().bytesToClients - bytesBefore);
+    // the results of the last predictions are still on their way: stop the fight and let them come
+    fighting = false;
+    sc.run(1.0);
+    uint64_t predicted = 0, matched = 0, corrected = 0;
+    for (int i = 0; i < kClients; ++i)
+        if (const auto* ic = me::interactions::InteractionsClient::of(sc.client(i))) {
+            predicted += ic->stats().predicted;
+            matched += ic->stats().matched;
+            corrected += ic->stats().corrected;
+        }
+    (void)predicted;
+    std::printf("| client | %d players, %zu in groups, 200 arrows | %.3f (worst %.3f) | %.0f | %.1f %% (%llu of %llu) |\n", kClients,
+                static_cast<size_t>(sc.instance().stats().groupMembers), clientMs / frames, worst, bytes / 10.0 / kClients,
+                matched + corrected ? 100.0 * static_cast<double>(matched) / static_cast<double>(matched + corrected) : 0.0,
+                static_cast<unsigned long long>(matched), static_cast<unsigned long long>(matched + corrected));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -368,6 +496,10 @@ int main(int argc, char** argv) {
         std::printf("\n| section | count | ms of projectiles / tick | ms / server tick | traffic |\n|---|---|---|---|---|\n");
         projectilesLoad(2000);
         projectilesLoad(10000);
+    }
+    if (section == "all" || section == "client") {
+        std::printf("\n| section | load | client ms / frame | B/s per client | judges' predictions matched |\n|---|---|---|---|---|\n");
+        clientFrame();
     }
     return 0;
 }

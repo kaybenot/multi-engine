@@ -20,6 +20,7 @@ Silnik z architekturą klient–serwer do gier wieloosobowych (aż po MMO) i jed
 │ (Vulkan, render graph) · me.render.universal (forward+,    │
 │ renderer features) · me.audio (+ Steam Audio) ·            │
 │ me.ui (UI gry) · me.navigation (navmesh, agenci) ·         │
+│ me.actions · me.interactions · me.projectiles (walka) ·    │
 │ me.database · me.profiler ·                                │
 │ edytor: me.shadergraph · me.modelimport.assimp · git       │
 ├────────────── rdzeń (core/, me.core.dll) ──────────────────┤
@@ -551,13 +552,26 @@ Bez predykcji klient wysyła „chcę iść w prawo”, serwer przesuwa postać 
 
 Inni gracze i NPC są nadal interpolowani ze snapshotów, bez predykcji, więc nie ma ryzyka ich „przewidzenia” w złym miejscu. Panel Sieć w edytorze pokazuje dla każdego klienta liczbę korekt i niepotwierdzonych komend. Test `character prediction and correction` sprawdza całość przy 80 ms lagu, jitterze i 5% utraty pakietów. Postać rusza się od razu, po zatrzymaniu zgadza się z serwerem z dokładnością do 1 cm, nie ma ani jednej korekty, a teleport z serwera jest poprawiony.
 
+## Szybkie interakcje w sieci (blok, unik, parowanie, pociski)
+
+Do walki, w której liczą się milisekundy, silnik daje mechanizmy, a nie mechanikę: nie ma w nim parowania, postawy ani zdrowia, jest za to wspólna oś czasu i informacja, kto co widział i kiedy (projekt: `docs/design/realtime-interactions.md`, podręcznik: „Co widzi źródło, cel i widz”, samouczek 10).
+
+- **Czas sieciowy i strumień wejść** (`me.netcode`): `NetTime.Now` w mikrosekundach na serwerze i u klientów, akcje wejścia „Sieć” idą na serwer z chwilą odczytu urządzeń; serwer przycina czasy do zakresu wynikającego ze zmierzonego opóźnienia.
+- **Akcje czasowe** (`me.actions`): pliki `.action` z oknami (`Actions.IsInWindow(encja, ActionTags.Guard, czas)` daje tę samą odpowiedź wszędzie), start od chwili wciśnięcia, jedna wiadomość na akcję.
+- **Grupy wysokiej wierności** (`NetFidelity`): encje blisko siebie każdy klient pokazuje z jednym, małym opóźnieniem; serwer zna to opóźnienie i trzyma historię ich stanów.
+- **Interakcje** (`me.interactions`): `Interactions.Request` w chwili kontaktu, rozstrzygane przez `[InteractionResolver]` gry tak, jak widział cel (`TargetView`), źródło (`SourceView`) albo serwer; klient sędziego zna wynik od razu, widzowie dostają kontakt i zatrzymanie elastyczne.
+- **Pociski** (`me.projectiles`): tor liczony z czasu, start wysyłany raz, trafienia oceniane w osi celu.
+- **Bezpieczeństwo i telemetria**: limity zdarzeń na kanał, `[InputValidator]`, wykrywanie szybkiego zegara, `NetTelemetry` (eksport JSON, narzędzie MCP `net_telemetry`).
+
+Gra, która tego nie używa, nie płaci nic: bez akcji sieciowych i bez `NetFidelity` nie ma dodatkowych wiadomości ani pracy w ticku.
+
 ## Pakiety
 
 Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, zdarzenia, zasoby i sceny, ustawienia projektu, makra profilera i system pakietów) oraz **pakiety** w `packages/<id>/`. Każdy pakiet to folder z `package.json` i bibliotekami współdzielonymi ładowanymi w trakcie działania: `<id>.dll` (runtime: serwer, klient, tryb Play) i `<id>.editor.dll` (edytor), plus opcjonalnie assembly C#. Każdy plik wykonywalny ładuje tylko pakiety swojego kontekstu: serwer dedykowany nie ma renderera, a pakiety edytorowe nie trafiają do buildów.
 
 | Pakiet | Gdzie | Co daje | C# |
 |---|---|---|---|
-| `me.netcode` | serwer, klient, edytor | replikacja z AOI, RPC, predykcja, sieć w pamięci, sesja Play | (w rdzeniu C#: `Net`, `[Sync]`, `[ServerRpc]`) |
+| `me.netcode` | serwer, klient, edytor | replikacja z AOI, RPC, predykcja, sieć w pamięci, sesja Play; czas sieciowy, strumień wejść z dokładnym czasem, predykcja własnych komponentów, grupy wysokiej wierności z historią i poziomami widoku, zatrzymanie elastyczne, limity i walidatory wejść, telemetria graczy | (w rdzeniu C#: `Net`, `[Sync]`, `[ServerRpc]`, `NetTime`, `Inputs`, `NetGroups`, `History`, `NetTelemetry`) |
 | `me.net.enet` | serwer, klient | transport UDP (ENet) dla buildów | |
 | `me.scripting.dotnet` | wszędzie | hosting .NET, ABI z C# (`NativeApi.h`), assembly pakietów | |
 | `me.physics` | wszędzie | Jolt: `Collider`, `RigidBody`, `CharacterController`, strefy (`TriggerEntered` / `TriggerExited`), warstwy kolizji, zapytania (raycast, sphere cast, overlap), predykcja ruchu; narzędzia w edytorze | `MultiEngine.Physics` |
@@ -573,6 +587,9 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.audio` | wszędzie | dźwięk jako projekt dźwiękowy w projekcie gry: folder `Audio/`, eventy dźwiękowe (oś czasu, parametry, automatyka), Audio Designer, mikser ze snapshotami, `AudioEmitter` / `AudioParameters` / `AudioListener`, miniaudio (gra tylko klient) | `MultiEngine.Audio` |
 | `me.audio.steamaudio` | klient, edytor | Steam Audio jako spatializer: HRTF (binauralnie), panorama, odległość, pochłanianie przez powietrze, okluzja i transmisja przez `AcousticGeometry`, pogłos pomieszczenia | |
 | `me.ui` | klient, edytor | UI gry: dokumenty `.meui` (kotwice, kontenery, skalowanie), style i arkusze `.meuss`, bindingi do komponentów, zdarzenia UI na EventBus, reakcje, nawigacja padem, okno Kreator UI, `UiDocument` (ekran / świat 3D) | `MultiEngine.UI` |
+| `me.actions` | wszędzie | akcje czasowe (`.action`): oś czasu z nazwanymi oknami (atak, blok, anulowanie), zdarzenia, root motion, wolumeny; jedna zmiana w sieci na akcję, te same odpowiedzi `IsInWindow` na serwerze i klientach, przewidywany start; okno Akcja | `MultiEngine.Actions` |
+| `me.interactions` | wszędzie | rozstrzyganie szybkich interakcji tak, jak widziała je jedna ze stron (`TargetView` / `SourceView` / `ServerTime`), limity kompensacji, resolvery gry (`[InteractionResolver]`), predykcja wyniku u sędziego, kontakt u widzów, Interaction Debugger, przykład Interaction Sandbox | `MultiEngine.Interactions` |
+| `me.projectiles` | wszędzie | pociski na znanym torze: start wysyłany raz, zero ruchu w sieci w locie, odcinki (odbicie, przejęcie), trafienia oceniane w osi celu, przewidywany wystrzał | `MultiEngine.Projectiles` |
 | `me.database` | serwer, edytor | `Db` (SQLite / PostgreSQL / MySQL), okno Baza danych | `MultiEngine.Database` |
 | `me.auth` | wszędzie | konta i logowanie: weryfikacja graczy w handshake, `player.Account`, dostawcy (dev, gość, bilety sesji, własni), bany, reguły wejścia, `Auth.LoginAsync` dla ekranu logowania, bezpieczny magazyn tokenów, Project Settings → Auth | `MultiEngine.Auth` |
 | `me.auth.ticket` | wszędzie | własne konta gry: bilety JWT ES256 z usługi kont (`templates/services/AccountService`) | `MultiEngine.Auth.Ticket` |
@@ -586,7 +603,7 @@ Silnik to mały **rdzeń** (`core/`, biblioteka `me.core`: świat i komponenty, 
 | `me.modeler` | edytor | modelowanie i graybox w edytorze: kształty rysowane w widoku sceny, edycja punktów / krawędzi / ścian, operacje boolowskie, edytowalne kopie zaimportowanych modeli; pliki `.polymesh` kompilowane do `.mesh` i siatek kolizji `.col` | |
 | `me.versioncontrol.git` | edytor | okno Kontrola wersji | |
 
-Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Zones and Queries, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes, Login Screen).
+Każdy pakiet ma w dokumentacji własną stronę z przykładem użycia (`packages/<id>/Documentation~`) i, gdzie to ma sens, przykłady do zaimportowania (`Samples~`: Falling Boxes, Zones and Queries, Orbiting Lights, Renderer Features (C#), Visit Counter, Chat, Effect Nodes, Login Screen, Interaction Sandbox).
 
 ```jsonc
 // packages/<id>/package.json (tak samo w Packages/<id>/ projektu)

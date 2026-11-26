@@ -44,7 +44,7 @@ foreach (string tutorials in Directory.GetDirectories(Path.Combine(engine, "docs
 
 // The C# of package samples (packages/<id>/Samples~/<sample>/Scripts) that need nothing but the engine's
 // C#: copied into a game project as the Package Manager imports them.
-foreach (string package in new[] { "me.netcode", "me.physics", "me.render.universal", "me.navigation" })
+foreach (string package in new[] { "me.netcode", "me.physics", "me.render.universal", "me.navigation", "me.interactions" })
 {
     string project = NewProject("samples-" + package);
     int files = 0;
@@ -117,6 +117,12 @@ string NewProject(string name)
     var input = JsonNode.Parse(File.ReadAllText(inputFile))!;
     var player = input["maps"]!.AsArray().First(m => (string?)m!["name"] == "Player")!;
     player["actions"]!.AsArray().Add(JsonNode.Parse("""{ "name": "Interact", "type": "button", "bindings": [ { "path": "Keyboard/E" } ] }"""));
+    // 11-fast-interactions: network actions, action tags, interaction and projectile types
+    player["actions"]!.AsArray().Add(JsonNode.Parse("""{ "name": "Attack", "type": "button", "network": true, "bindings": [ { "path": "Keyboard/Q" } ] }"""));
+    player["actions"]!.AsArray().Add(JsonNode.Parse("""{ "name": "Guard", "type": "button", "network": true, "bindings": [ { "path": "Keyboard/F" } ] }"""));
+    File.WriteAllText(Path.Combine(project, "ProjectSettings", "Actions.json"), """{ "tags": ["Attack", "Guard", "Cancel"] }""");
+    File.WriteAllText(Path.Combine(project, "ProjectSettings", "Interactions.json"),
+        """{ "types": [ { "name": "Slash", "policy": "TargetView", "compensationMs": 200 }, { "name": "Arrow", "policy": "TargetView", "compensationMs": 200 } ], "projectileTypes": ["Arrow"] }""");
     File.WriteAllText(inputFile, input.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
     // Library/Engine.props as the editor writes it: the packages' C# assemblies, and the files the
@@ -129,6 +135,8 @@ string NewProject(string name)
         "  <ItemGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Shared'\">\n" +
         "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../ProjectSettings/Input.json\" />\n" +
         "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../ProjectSettings/Physics.json\" />\n" +
+        "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../ProjectSettings/Actions.json\" />\n" +
+        "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../ProjectSettings/Interactions.json\" />\n" +
         "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)../Assets/**/*.map\" />\n" +
         "  </ItemGroup>\n</Project>\n");
 

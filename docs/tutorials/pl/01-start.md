@@ -12,6 +12,8 @@ Te tutoriale prowadzą od pustego projektu do małej gry sieciowej: kilku graczy
 | [6. Gra jednoosobowa](singleplayer.md) | serwer lokalny, menu główne (`Session`), pauza, zapis w slotach, powrót do gry wieloosobowej |
 | [7. Pierwszy NPC chodzący po navmeshu](first-npc.md) | navmesh (bake), agent `NavAgent`, `Navigation.SetDestination`, debug agentów w trybie gry |
 | [8. Własna nakładka wydajności w grze](performance-overlay.md) | `Performance` (FPS, czas klatki, ping, własne metryki), `DebugHud`, `Chart` w dokumencie UI, gotowa nakładka, `--benchmark` |
+| [9. Pierwsza własna animacja](first-animation.md) | klip z kluczami w edytorze, ścieżki pól i kości, eventy klipu, ten sam ruch u wszystkich klientów bez ruchu w sieci |
+| [10. Szybkie interakcje w sieci](fast-interactions.md) | akcje z oknami (`.action`), wejścia z czasem, interakcja oceniana tak, jak widział ją cel, predykcja wyniku, zatrzymanie elastyczne |
 
 ## Zanim zaczniesz
 

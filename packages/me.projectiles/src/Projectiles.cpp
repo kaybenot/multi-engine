@@ -73,14 +73,14 @@ void emitEnded(World& world, int32_t type, const Projectile& p, NetTime t, Vec3 
 
 // The static world between two points: a ray from a to b; characters and grouped entities are not static (the server
 // has their bodies, clients do not): the cast goes on past them.
-bool castWorld(const PhysicsWorld* physics, const World& world, Vec3 a, Vec3 b, EntityId ignore, Vec3& at, float& fraction) {
+// character, fidelity: the ids of CharacterController and NetFidelity (looked up once by the caller)
+bool castWorld(const PhysicsWorld* physics, const World& world, ComponentId character, ComponentId fidelity, Vec3 a, Vec3 b, EntityId ignore, Vec3& at,
+               float& fraction) {
     if (!physics) return false;
     Vec3 d = b - a;
     const float length = std::sqrt(dot(d, d));
     if (length < 1e-6f) return false;
     d = d * (1.0f / length);
-    const ComponentId character = world.registry().idOf("MultiEngine.CharacterController");
-    const ComponentId fidelity = world.registry().idOf(kNetFidelityName);
     float travelled = 0.0f;
     Vec3 from = a;
     for (int i = 0; i < 4; ++i) {
@@ -272,15 +272,42 @@ void ProjectilesServer::end(World& world, Projectile& p, NetTime t, Vec3 at, Ent
 
 bool ProjectilesServer::hitsWorld(const Projectile& p, Vec3 a, Vec3 b, Vec3& at) const {
     float fraction = 0.0f;
-    return castWorld(instance_.physics(), instance_.world(), a, b, p.segments[p.segmentCount - 1].owner, at, fraction);
+    return castWorld(instance_.physics(), instance_.world(), characterId_, fidelityId_, a, b, p.segments[p.segmentCount - 1].owner, at, fraction);
 }
 
 void ProjectilesServer::update(World& world, float) {
     const auto started = std::chrono::steady_clock::now();
+    if (!idsResolved_) {
+        characterId_ = world.registry().idOf("MultiEngine.CharacterController");
+        fidelityId_ = world.registry().idOf(kNetFidelityName);
+        idsResolved_ = true;
+    }
     const NetTime now = instance_.netNow();
-    const NetTime from = lastNow_ == kNoNetTime ? now - tickToTime(1, instance_.tickRate()) : lastNow_;
+    const NetTime step = tickToTime(1, instance_.tickRate());
+    const NetTime from = lastNow_ == kNoNetTime ? now - step : lastNow_;
     auto* judge = interactions::InteractionsServer::of(instance_);
     const StateHistory& history = instance_.history();
+    // the targets of this tick: what does not depend on the projectile, once
+    targets_.clear();
+    if (judge && !pool_.all().empty())
+        history.forEachEntity([&](EntityId e) {
+            const auto* t = world.get<Transform>(e);
+            if (!t) return;
+            Target target{e, world.owner(e), t->position, HistoryAxis::Server, kNoNetTime, 0, ~0u, 0};
+            if (target.player != kNoClient) {
+                // its own place is known up to its last command (no movement commands: its inputs' watermark)
+                target.own = instance_.commandTime(target.player);
+                target.axis = target.own != kNoNetTime ? HistoryAxis::Owner : HistoryAxis::Server;
+                if (target.own == kNoNetTime)
+                    if (const InputBuffer* in = instance_.inputs(target.player)) target.own = in->watermark();
+                if (target.own == kNoNetTime) return;
+                target.delay0 = instance_.viewOffset(target.player, 0, target.own);
+            }
+            targets_.push_back(target);
+        });
+    // how far back a player's axis may be: its inputs' lag (at most the input age limit, 500 ms by default) and its
+    // view delay (at most ~400 ms Observing): a generous bound for the distance test and for a pair's first check
+    constexpr NetTime lookback = 1200 * kNetMillisecond;
     for (Projectile& p : pool_.all()) {
         if (p.ended) continue;
         const NetTime t0 = std::max(from, p.segments[p.segmentCount - 1].start);
@@ -297,48 +324,50 @@ void ProjectilesServer::update(World& world, float) {
             end(world, p, p.end, p.position(p.end), kInvalidEntity, 3);
             continue;
         }
-        if (!judge) continue;
-        // entities with a history shape: on the target's time axis when a player moves it (what it saw: the
-        // projectile at its view time, itself at its own time), on the server's otherwise
+        if (targets_.empty()) continue;
         const EntityId owner = p.segments[p.segmentCount - 1].owner;
         const uint32_t ownerGroup = owner != kInvalidEntity ? instance_.groupOf(owner) : 0;
+        const NetTime segmentStart = p.segments[p.segmentCount - 1].start;
+        // the part of the path a target may still be checked against: this tick for the server's axis, up to
+        // `lookback` before it for a player's; a target farther than that part (plus how far it can move) is skipped
+        const Vec3 pNow = p.position(t1);
+        const Vec3 pBack = p.position(std::max(segmentStart, t1 - lookback));
+        const Vec3 pTick = p.position(t0);
         bool hitSomething = false;
-        history.forEachEntity([&](EntityId e) {
-            if (hitSomething || e == owner) return;
-            const ClientId player = world.owner(e);
-            // a cheap test first: far from the projectile's part of the path this tick, nothing to do
-            if (const auto* t = world.get<Transform>(e)) {
-                const Vec3 mid = p.position((t0 + t1) / 2);
-                const Vec3 d = t->position - mid;
-                const Vec3 span = p.position(t1) - p.position(t0);
-                const float reach = std::sqrt(dot(span, span)) + 5.0f;  // the step, a capsule, the time axes apart
-                if (dot(d, d) > reach * reach && player == kNoClient) return;
+        for (Target& target : targets_) {
+            if (hitSomething) break;
+            const EntityId e = target.entity;
+            if (e == owner) continue;
+            const bool player = target.player != kNoClient;
+            {
+                const Vec3 a = player ? pBack : pTick;
+                const float reach = p.radius + 3.0f + (player ? 8.0f * netTimeToSeconds(lookback) : 0.0f);  // a capsule, moving at most 8 m/s
+                if (segmentDistance(target.position, target.position, a, pNow) > reach) continue;
             }
-            // the first check of the pair: from the start of the course (a player's axis is behind the server's)
-            NetTime checkedTo = player != kNoClient ? p.segments[p.segmentCount - 1].start : t0;
-            auto it = checked_.find(pairKey(p.id, e));
-            if (it != checked_.end()) checkedTo = it->second;
             NetTime upTo = t1;  // projectile time
             NetTime delay = 0;
-            HistoryAxis axis = HistoryAxis::Server;
-            if (player != kNoClient) {
-                // the player saw the projectile `delay` behind its own clock; its own place is known up to its last command
-                // (no movement commands: its inputs' watermark is how far its own time is known)
-                NetTime own = instance_.commandTime(player);
-                axis = own != kNoNetTime ? HistoryAxis::Owner : HistoryAxis::Server;
-                if (own == kNoNetTime)
-                    if (const InputBuffer* in = instance_.inputs(player)) own = in->watermark();
-                if (own == kNoNetTime) return;
-                delay = instance_.viewOffset(player, ownerGroup, own);
-                upTo = std::min(t1, own - delay);
+            if (player) {
+                if (ownerGroup == 0) delay = target.delay0;
+                else {
+                    if (target.cachedGroup != ownerGroup) {
+                        target.cachedGroup = ownerGroup;
+                        target.cachedDelay = instance_.viewOffset(target.player, ownerGroup, target.own);
+                    }
+                    delay = target.cachedDelay;
+                }
+                upTo = std::min(t1, target.own - delay);
             }
-            if (upTo <= checkedTo) return;
+            // the first check of a near pair: from the start of the course, at most `lookback` back
+            NetTime checkedTo = player ? std::max(segmentStart, t1 - lookback) : t0;
+            const uint64_t key = pairKey(p.id, e);
+            auto it = checked_.find(key);
+            if (it != checked_.end()) checkedTo = it->second;
+            if (upTo <= checkedTo) continue;
             // in steps of a tick: the projectile's segment against the target's capsule at the end of the step
-            const NetTime step = tickToTime(1, instance_.tickRate());
             for (NetTime a = checkedTo; a < upTo && !hitSomething; a += step) {
                 const NetTime b = std::min(upTo, a + step);
                 HistoryCapsule cap;
-                if (!history.capsuleAt(e, b + delay, axis, cap)) continue;
+                if (!history.capsuleAt(e, b + delay, target.axis, cap)) continue;
                 const Vec3 pa = p.position(a), pb = p.position(b);
                 if (segmentDistance(pa, pb, cap.a, cap.b) > p.radius + cap.radius) continue;
                 // the contact: the projectile's time (the server's axis); the judge's moment follows from it
@@ -349,8 +378,9 @@ void ProjectilesServer::update(World& world, float) {
                 // the game decides in its resolver / handler: end it, deflect it (Redirect), let it pass; it stops
                 // checking this target either way
             }
-            checked_[pairKey(p.id, e)] = upTo;
-        });
+            if (it != checked_.end()) it->second = upTo;
+            else checked_.emplace(key, upTo);
+        }
     }
     // ended ones go (their end went out)
     bool removed = false;
@@ -543,6 +573,11 @@ void ProjectilesClient::update(World& world, float dt) {
     std::erase_if(offsets_, [](const Offset& o) { return o.lag == 0 && dot(o.offset, o.offset) < 1e-8f; });
     // the static world on this side too (an end shown without waiting for the server's)
     const PhysicsWorld* physics = client_.physics();
+    if (!idsResolved_) {
+        characterId_ = world.registry().idOf("MultiEngine.CharacterController");
+        fidelityId_ = world.registry().idOf(kNetFidelityName);
+        idsResolved_ = true;
+    }
     for (Projectile& p : pool_.all()) {
         if (p.ended) continue;
         const NetTime view = viewTime(p);
@@ -553,7 +588,8 @@ void ProjectilesClient::update(World& world, float dt) {
         Vec3 at;
         float fraction;
         const NetTime prev = std::max(view - secondsToNetTime(dt), p.segments[p.segmentCount - 1].start);
-        if (view > prev && castWorld(physics, world, p.position(prev), p.position(view), p.segments[p.segmentCount - 1].owner, at, fraction))
+        if (view > prev && castWorld(physics, world, characterId_, fidelityId_, p.position(prev), p.position(view), p.segments[p.segmentCount - 1].owner, at,
+                                     fraction))
             p.ended = true;  // shown stopped; the server's end follows
     }
     // gone a second after they ended (late events of their end still find them)

@@ -100,6 +100,16 @@ Każdy etap to osobny commit („Interakcje sieciowe, etap N: …”). Status: [
 14. **Kształty w historii są proste** (kapsuła z komponentu `HistoryShape`: promień, wysokość, przesunięcie).
     Zapytania w przeszłości liczy matematyka kapsuł/sfer/odcinków, bez fizyki. Hitboxy na kościach w runtime: poza
     zakresem (wypiekane wolumeny akcji je zastępują).
+15. **Zmiana kursu pocisku u klienta: opóźnienie czasowe zamiast skoku.** Odbity pocisk przechodzi na oś nowego
+    właściciela (u odbijającego gracza: „teraz”), więc pozycja na nowym torze w chwili pokazania jest daleko przed
+    punktem kontaktu (7,8 m przy 150 ms). Zamiast przesuwać go przestrzennie, klient pokazuje go z opóźnieniem
+    względem nowej osi i odrabia je tempem 1,25× (najwyżej 400 ms); do wyniku pocisk czeka w punkcie kontaktu.
+16. **Walidatory wejść w C# działają raz na tick, na początku ticku instancji**, przed predykcją serwera, systemami
+    gry i sędziami (§9.4), zamiast wywołania zwrotnego z wątku odbioru: kod gry nie musi być wielowątkowy, a
+    wszystko, co czyta wejścia, i tak robi to później w tym samym ticku.
+17. **Przykład Interaction Sandbox nie ma własnego panelu symulatora sieci.** C# gry nie ma dostępu do symulowanej
+    sieci trybu Play (to narzędzie edytora), więc przykład korzysta z panelu Ustawienia gry → Symulowana sieć
+    (per klient), narzędzia MCP `net_simulate` i okna Interaction Debugger (§9.6).
 
 ## 3. Model czasu
 
@@ -137,17 +147,18 @@ widz S (D_S)     ───────────┼─────────
 
 Konteksty wszystkich: server, client, editor.
 
-### 4.2 Protokół (wersja 6)
+### 4.2 Protokół (wersja 7)
 
 | Wiadomość | Kierunek, kanał | Treść |
 |---|---|---|
 | `TimeRequest = 9` | k→s, zawodny | `t0` (µs zegara klienta) |
-| `InputStream = 10` | k→s, zawodny | `coveredUntil` (NetTime), `firstSeq`, zdarzenia od najstarszego niepotwierdzonego: `Δt`, kanał, flagi, ładunek (≤ 16 B) |
-| `Extension = 11` | k→s | `[id][len][bajty]` |
+| `InputStream = 10` | k→s, zawodny | `coveredUntil` (NetTime), `firstSeq`, zdarzenia od najstarszego niepotwierdzonego: `Δt`, kanał, ładunek (≤ 16 B) |
+| `ExtensionToServer = 11` | k→s | `[id pakietu][len][bajty]` |
 | `TimeResponse = 29` | s→k, zawodny | `t0`, czas serwera |
 | `InputAck = 30` | s→k, zawodny | najwyższy ciągły numer zdarzenia |
-| `Groups = 31` | s→k, niezawodny | zmiany grup widzianych przez gracza: id, poziom, członkowie |
-| `Extension = 32` | s→k | `[id][len][bajty]` |
+| `PredictionAck = 31` | s→k | stan przewidywanych komponentów po kroku, zdarzenia potwierdzone / odrzucone |
+| `Groups = 32` | s→k, niezawodny | grupy widziane przez gracza: id, poziom, członkowie |
+| `Extension = 33` | s→k | `[id pakietu][len][bajty]` (me.actions, me.interactions, me.projectiles) |
 | `Input` (ruch) | k→s | jak było + znacznik czasu komendy |
 
 ### 4.3 Formaty
@@ -177,6 +188,10 @@ Wynik nie może zależeć od liczby wątków: brak globalnego stanu, sortowanie 
 priorytet typu, id źródła, id celu, numer żądania). Klient i serwer liczą to samo na liczbach całkowitych:
 fazy akcji, przedziały, `D(t)` jako funkcja schodkowa, tory pocisków jako funkcje czasu (`p(t) = p0 + v·t + ½g·t²`
 z oporem w postaci zamkniętej, w `double`, ten sam kod).
+
+Sprawdzone testem `testThreadCountDeterminism`: 4 graczy, każdy we własnej instancji (Personal), w każdej AI z ciosami
+(`TargetView`, gracze wciskają blok w chwilach z własnego ziarna) i łucznik; ten sam przebieg na 1 i na 4 wątkach
+daje identyczne 230 rozstrzygnięć (wynik, chwila sędziego, komplet wejść), tory pocisków i stany historii co do bitu.
 
 ### 4.6 Grupy i poziomy widoku
 
@@ -259,6 +274,11 @@ benchmark (`realtime_bench`, Release).
    kanałami sieciowymi, która chce osobnych limitów, potrzebowałaby większej tablicy.
 5. **Szybki zegar jest tylko zgłaszany.** Jego wejścia i tak są przycinane do `now + inputFutureMs`, więc nie daje
    przewagi; co zrobić z graczem (ostrzeżenie, wyrzucenie), decyduje gra z `NetTelemetry`.
+6. **Panel symulatora sieci w grze.** Przykład Interaction Sandbox korzysta z panelu edytora (Ustawienia gry →
+   Symulowana sieć) i `net_simulate`. Panel w samej grze wymagałby API C# do warunków sieci trybu Play (np.
+   `PlaySession.SetNetwork(klient, warunki)` dostępnego tylko w edytorze, przez `EditorNative`).
+7. **Okno Instances pokazuje liczby grup, nie ich listę.** Lista grup z członkami i D u każdego klienta jest w
+   nakładce sceny i w `net_simulate`; osobne okno „Groups” można dodać, gdy będzie potrzebne.
 
 ## 10. Poza zakresem
 
@@ -425,6 +445,9 @@ benchmark (`realtime_bench`, Release).
   przestrzeni wygasza offset (~12/s). Trafienie czekające na wynik: pocisk stoi w punkcie kontaktu do wyniku (i do
   100 ms po nim — zmiana kursu z kodu gry może przyjść tick później). Świat statyczny też po stronie klienta (koniec
   pokazany od razu).
+* Koszt (po pomiarze Release): cele trafień (encje z historią, z osią i opóźnieniem widoku gracza) liczone raz na
+  tick, test odległości dla każdej pary (gracz: część toru z ostatnich 1,2 s, ruch do 8 m/s), stan sprawdzenia w mapie
+  tylko dla par blisko, identyfikatory komponentów raz — 2000 pocisków: 0,24 ms / tick (wcześniej 2,74 ms).
 
 ### Etap 7: prezentacja
 
@@ -510,3 +533,10 @@ benchmark (`realtime_bench`, Release).
   poprzednim wejściem); zegar 1,3× wykryty (zmierzone 1,23×, 3 okna), klienci przy 20/80/150 ms z jitterem 15 ms i
   utratą 2 % — 0 fałszywych alarmów przez 22 s; kanał 10/s (2 naraz): 21 ze 120 zdarzeń, 99 ponad limit; walidator
   odrzucił 60 z 60 złych, żadne nie trafiło do ticku ani do zakresu czytanego przez sędziego.
+* **Etap 9** — dokumentacja: strony pakietów `me.actions`, `me.interactions`, `me.projectiles` i nowe sekcje
+  `me.netcode` (grupy, zatrzymanie elastyczne, bezpieczeństwo i telemetria) po polsku i angielsku; samouczek 10
+  „Szybkie interakcje w sieci”; strona podręcznika „Co widzi źródło, cel i widz” z diagramem osi czasu; README
+  (sekcja i tabela pakietów); przykład **Interaction Sandbox** pakietu `me.interactions` (gracz, AI z mieczem, AI
+  łucznik, akcja ataku z oknem obrony, odbijalna strzała; reguły tylko w kodzie przykładu), kompilowany razem z kodem
+  samouczków w `build.bat test`. Test `testThreadCountDeterminism` (§4.5). Pomiary Release:
+  [realtime-interactions-benchmark.md](realtime-interactions-benchmark.md).

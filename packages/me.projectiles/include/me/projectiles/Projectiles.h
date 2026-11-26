@@ -22,6 +22,7 @@
 
 #include "me/core/Math.h"
 #include "me/netcode/NetTime.h"
+#include "me/netcode/StateHistory.h"
 #include "me/replication/HostSystem.h"
 #include "me/world/World.h"
 
@@ -148,8 +149,22 @@ private:
     NetTime lastNow_ = kNoNetTime;
     // the last time each projectile was checked against each target on the target's axis
     static uint64_t pairKey(uint32_t projectile, EntityId target) { return (uint64_t{projectile} << 32) | target; }
-    std::unordered_map<uint64_t, NetTime> checked_;  // (projectile, target) -> checked up to this projectile time
+    std::unordered_map<uint64_t, NetTime> checked_;  // (projectile, target) -> checked up to this projectile time (near pairs only)
     std::vector<EntityId> nearby_;
+    // the targets of this tick (entities with a history), with what does not depend on the projectile: computed once
+    struct Target {
+        EntityId entity;
+        ClientId player;   // kNoClient: moved by the server
+        Vec3 position;     // now
+        HistoryAxis axis;
+        NetTime own;       // a player's own time known up to (its last command, or its inputs' watermark)
+        NetTime delay0;    // its view delay of entities outside groups (most shooters)
+        uint32_t cachedGroup;
+        NetTime cachedDelay;
+    };
+    std::vector<Target> targets_;
+    ComponentId characterId_ = kInvalidComponent, fidelityId_ = kInvalidComponent;
+    bool idsResolved_ = false;
     Stats stats_;
 };
 
@@ -180,6 +195,8 @@ public:
 
 private:
     void onMessage(BitReader& r);
+    ComponentId characterId_ = kInvalidComponent, fidelityId_ = kInvalidComponent;
+    bool idsResolved_ = false;
     ClientHost& client_;
     ProjectilePool pool_;
     uint32_t nextLocal_ = 0x80000000u;

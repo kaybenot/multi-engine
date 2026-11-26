@@ -60,3 +60,26 @@ Liczy się to, co widział sędziujący. Jeśli trzecia encja przerwała akcję 
 ## Narzędzia
 
 Narzędzie MCP `interaction_log` zwraca ostatnie rozstrzygnięcia z powodami (typ, polityka, sędziujący, chwila zobaczenia kontaktu, opóźnienie widoku, czy wejścia były kompletne, wynik i kod powodu gry, ile serwer czekał). Okno Instances pokazuje oczekujące, rozstrzygnięte, rozstrzygnięte na limicie i koszt na tick.
+
+
+## Widzowie i zatrzymanie elastyczne
+
+Każdy klient, który widzi którąś ze stron, dostaje zdarzenie [InteractionContact](api:InteractionContact), gdy kontakt pokazuje się na jego ekranie (jego widok źródła doszedł do chwili kontaktu; sędzia: w chwili, w której go zobaczył). To moment na neutralny efekt i na [Presentation.HitStop](api:Presentation.HitStop) z numerem interakcji: strony stoją, aż przyjdzie wynik, i nikt nie widzi zmiany wyniku. Wynik przychodzi jako [InteractionResolved](api:InteractionResolved) (u sędziego wcześniej [InteractionPredicted](api:InteractionPredicted)).
+
+```csharp
+[Handler] void OnContact(in InteractionContact c)
+{
+    Span<EntityId> parties = stackalloc EntityId[] { c.Source, c.Target };
+    Presentation.HitStop(parties, 50, 220, c.Id);  // co najmniej 50 ms, do wyniku, najwyżej 220 ms
+}
+```
+
+## Narzędzia
+
+- **Okno → Network → Interaction Debugger**: oś czasu rozstrzygnięć (kontakt na osi serwera, chwila, w której sędzia go zobaczył, opóźnienie jego widoku, jego wejścia i watermark), tabela z powodami i predykcje każdego sędziego; nagrywanie w trybie gry i zapis sesji do `Saved/InteractionSessions` do odtworzenia później.
+- **Gizmos → Pokaż grupy wysokiej wierności / Pokaż ostatnie interakcje**: grupy i strony ostatnich interakcji w widoku sceny.
+- Narzędzia MCP: `interaction_log`, `net_simulate` (warunki sieci per klient), `net_telemetry`.
+
+## Przykład
+
+**Interaction Sandbox** (Okno → Pakiety → Interactions → Import): Twoja postać, szermierz AI i łucznik AI, cios z oknem obrony i strzała, którą można odbić. Reguły walki są w kodzie przykładu (`SandboxRules.cs`). Opis tego, kto co widzi: podręcznik „Co widzi źródło, cel i widz”, krok po kroku: samouczek „Szybkie interakcje w sieci”.

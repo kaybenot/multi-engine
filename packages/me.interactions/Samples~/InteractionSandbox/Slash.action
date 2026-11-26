@@ -1,0 +1,8 @@
+{
+  "length": 0.7,
+  "priority": 1,
+  "tracks": [
+    { "tag": "Attack", "ranges": [[0.30, 0.38]] },
+    { "tag": "Cancel", "ranges": [[0.50, 0.70]] }
+  ]
+}

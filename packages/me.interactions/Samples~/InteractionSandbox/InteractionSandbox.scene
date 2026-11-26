@@ -1,0 +1,124 @@
+{
+  "entities": [
+    {
+      "components": {
+        "MultiEngine.Camera": {
+          "clearColor": 4280557340,
+          "farClip": 2000,
+          "fieldOfView": 60,
+          "nearClip": 0.1,
+          "orthographicSize": 5,
+          "priority": 0,
+          "projection": 0
+        },
+        "MultiEngine.ClientOnly": {},
+        "MultiEngine.Name": {
+          "text": "Main Camera"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            2,
+            9,
+            13
+          ],
+          "rotation": [
+            -0.35836794954530027,
+            0,
+            0,
+            0.9335804264972017
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        }
+      },
+      "id": 1
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Floor"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            -1,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            32,
+            1,
+            32
+          ]
+        },
+        "MultiEngine.Model": {
+          "flags": 0,
+          "layers": 1,
+          "material": "0000000000000000",
+          "mesh": "0000000000000000",
+          "tint": 4286741624
+        },
+        "MultiEngine.Collider": {
+          "center": [
+            0,
+            0.5,
+            0
+          ],
+          "height": 2,
+          "layer": 0,
+          "mesh": "0000000000000000",
+          "radius": 0.5,
+          "shape": 0,
+          "size": [
+            1,
+            1,
+            1
+          ],
+          "trigger": 0
+        },
+        "MultiEngine.Static": {}
+      },
+      "id": 2
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Sandbox"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.ServerOnly": {},
+        "Samples.InteractionSandbox.SandboxSetup": {
+          "slash": "1a7e5a0d00000001",
+          "guard": "1a7e5a0d00000002"
+        }
+      },
+      "id": 3
+    }
+  ],
+  "version": 3
+}

@@ -60,3 +60,26 @@ What the judge saw counts. If a third entity interrupted the source's action **b
 ## Tools
 
 The MCP tool `interaction_log` returns the newest resolutions with their reasons (type, policy, judge, when it saw the contact, its view delay, whether its inputs were complete, the outcome and the game's reason code, how long the server waited). The Instances window shows waiting, resolved, resolved at the limit and the cost per tick.
+
+
+## Watchers and the elastic stop
+
+Every client that sees one of the parties gets the [InteractionContact](api:InteractionContact) event when the contact shows on its screen (its view of the source reached the moment of contact; the judge: at the moment it saw it). That is the moment for a neutral effect and for [Presentation.HitStop](api:Presentation.HitStop) with the interaction's number: the parties stand still until the result comes, and nobody sees a result change. The result comes as [InteractionResolved](api:InteractionResolved) (at the judge [InteractionPredicted](api:InteractionPredicted) first).
+
+```csharp
+[Handler] void OnContact(in InteractionContact c)
+{
+    Span<EntityId> parties = stackalloc EntityId[] { c.Source, c.Target };
+    Presentation.HitStop(parties, 50, 220, c.Id);  // at least 50 ms, until the result, at most 220 ms
+}
+```
+
+## Tools
+
+- **Window → Network → Interaction Debugger**: a timeline of resolutions (the contact on the server's axis, the moment the judge saw it, its view delay, its inputs and their watermark), a table with the reasons and every judge's predictions; recording in play mode and saving a session to `Saved/InteractionSessions` to replay later.
+- **Gizmos → Show high-fidelity groups / Show recent interactions**: groups and the parties of recent interactions in the Scene view.
+- MCP tools: `interaction_log`, `net_simulate` (network conditions per client), `net_telemetry`.
+
+## Sample
+
+**Interaction Sandbox** (Window → Packages → Interactions → Import): your fighter, an AI swordsman and an AI archer, a blow with a defence window and an arrow you can deflect. The rules of the fight are the sample's code (`SandboxRules.cs`). Who sees what: the manual page "What the source, the target and a watcher see"; step by step: the tutorial "Fast interactions over the network".

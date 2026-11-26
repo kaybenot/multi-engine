@@ -24,5 +24,12 @@
   ],
   "managed": [
     "MultiEngine.Interactions"
+  ],
+  "samples": [
+    {
+      "displayName": "Interaction Sandbox",
+      "description": "A small fight judged as the target saw it: your fighter, a duelist (AI) that swings every 1.6 s and an archer (AI) that shoots arrows you can deflect. Guard in time on your own screen and the blow is blocked, whatever your ping; the contact stops both fighters elastically until the result. The rules are the sample's own code (SandboxRules.cs). Needs packages me.actions and me.projectiles. Before Play: Project Settings > Actions: tags Attack, Guard, Cancel; Interactions: types Slash and Arrow (TargetView), projectile type Arrow; Input: button actions Attack and Guard in the Player map with Network on. Open InteractionSandbox.scene and press Play; try Play settings > Simulated network per client and Window > Network > Interaction Debugger.",
+      "path": "Samples~/InteractionSandbox"
+    }
   ]
 }

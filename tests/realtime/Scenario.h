@@ -18,6 +18,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <mutex>
+
 #include "me/net/LoopbackTransport.h"
 #include "me/packages/Package.h"
 #include "me/replication/ClientHost.h"
@@ -77,7 +79,10 @@ public:
             t->position = game.spawnAt(c);
             w.setOwner(e, c);
             s.setViewer(c, e);
-            game.players[c] = e;
+            {
+                std::lock_guard lock(game.playersMutex);  // instances may tick on several threads
+                game.players[c] = e;
+            }
             if (game.playerSpawned) game.playerSpawned(s, c, e);
         }
         void onTick(float dt) override {
@@ -100,6 +105,7 @@ public:
     }
 
     std::unordered_map<ClientId, EntityId> players;  // the server's entity of every player
+    std::mutex playersMutex;
 };
 
 // ---------------------------------------------------------------- the scenario
@@ -119,6 +125,8 @@ struct Settings {
     float interestRadius = 120.0f;
     bool loadPackages = true;  // the engine's packages a default project has (physics, ...)
     ProjectSettings project;   // what the packages are configured with
+    uint32_t instanceThreads = 1;  // threads that tick map instances side by side
+    std::vector<PlayMap> maps;     // empty: one default map
 };
 
 class Scenario {
@@ -154,7 +162,8 @@ public:
         ps.server.tickRate = settings_.tickRate;
         ps.server.interestRadius = settings_.interestRadius;
         ps.server.snapshotBudgetBytes = 0;
-        ps.server.instanceThreads = 1;
+        ps.server.instanceThreads = settings_.instanceThreads;
+        if (!settings_.maps.empty()) ps.maps = settings_.maps;
         session_ = std::make_unique<PlaySession>(game_, ps, settings_.loadPackages ? &packages_ : nullptr);
         if (!session_->start()) return false;
         // the clients connect in their first frame: their links get these conditions
