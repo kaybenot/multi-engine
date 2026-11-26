@@ -1,5 +1,6 @@
 #include "me/world/ComponentRegistry.h"
 
+#include <mutex>
 #include <algorithm>
 #include <cstring>
 
@@ -7,6 +8,15 @@
 #include "me/core/Log.h"
 
 namespace me {
+
+uint32_t detail::nativeTypeSlot(std::type_index type) {
+    // Never destroyed: asked for from static initializers and destructors of any library.
+    static std::mutex* mutex = new std::mutex();
+    static auto* slots = new std::unordered_map<std::type_index, uint32_t>();
+    std::lock_guard lock(*mutex);
+    return slots->try_emplace(type, static_cast<uint32_t>(slots->size())).first->second;
+}
+
 
 namespace {
 bool validateField(const ComponentDesc& c, const FieldDesc& f) {
@@ -171,14 +181,20 @@ void ComponentRegistry::finalize() {
             if (f.flags) h = hashCombine(h, f.flags);
         }
     }
-    for (auto& [type, name] : nativeTypes_) nativeIds_[type] = byName_[name];
+    for (auto& [type, name] : nativeTypes_) {
+        const ComponentId id = byName_[name];
+        nativeIds_[type] = id;
+        const uint32_t slot = detail::nativeTypeSlot(type);
+        if (slot >= nativeBySlot_.size()) nativeBySlot_.resize(size_t{slot} + 1, kInvalidComponent);
+        nativeBySlot_[slot] = id;
+    }
     schemaHash_ = h;
     finalized_ = true;
 }
 
 const ComponentDesc* ComponentRegistry::find(std::string_view name) const {
     if (!finalized_) return nullptr;
-    auto it = byName_.find(std::string(name));
+    auto it = byName_.find(name);
     return it == byName_.end() ? nullptr : &components_[it->second];
 }
 

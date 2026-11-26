@@ -11,6 +11,21 @@
 
 namespace me {
 
+namespace detail {
+// A small number for a C++ type, the same in every library of the process (ComponentRegistry::id<T>()
+// asks once per type and library, then reads an array).
+uint32_t nativeTypeSlot(std::type_index type);
+// Looks names up by string_view (no std::string made for a lookup).
+struct NameHash {
+    using is_transparent = void;
+    size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
+};
+struct NameEqual {
+    using is_transparent = void;
+    bool operator()(std::string_view a, std::string_view b) const { return a == b; }
+};
+}  // namespace detail
+
 // How a field is encoded on the wire. Values must match MultiEngine.FieldKind in C#.
 enum class FieldKind : uint8_t {
     Raw = 0,    // bytes copied as-is (any POD struct)
@@ -145,17 +160,33 @@ public:
     // For components registered from C++ with add<T>().
     template <class T>
     ComponentId id() const {
-        auto it = nativeIds_.find(std::type_index(typeid(T)));
-        return it == nativeIds_.end() ? kInvalidComponent : it->second;
+        static const uint32_t slot = detail::nativeTypeSlot(std::type_index(typeid(T)));
+        return slot < nativeBySlot_.size() ? nativeBySlot_[slot] : kInvalidComponent;
     }
 
 private:
     std::vector<ComponentDesc> components_;
-    std::unordered_map<std::string, ComponentId> byName_;
+    std::unordered_map<std::string, ComponentId, detail::NameHash, detail::NameEqual> byName_;
     std::unordered_map<std::type_index, std::string> nativeTypes_;
     std::unordered_map<std::type_index, ComponentId> nativeIds_;
+    std::vector<ComponentId> nativeBySlot_;  // by detail::nativeTypeSlot (kInvalidComponent: not registered here)
     uint64_t schemaHash_ = 0;
     bool finalized_ = false;
+};
+
+// A component type resolved once: code that runs every frame keeps one instead of asking the registry by type
+// or by name each time (World::get(handle, e), World::view(handles...)).
+//
+//   const ComponentHandle<Transform> transform(registry);              // registered from C++ (add<T>())
+//   const ComponentHandle<Light> light(registry, "MultiEngine.Light");   // by name (also C# components)
+template <class T>
+struct ComponentHandle {
+    ComponentId id = kInvalidComponent;
+    ComponentHandle() = default;
+    explicit ComponentHandle(const ComponentRegistry& registry) : id(registry.id<T>()) {}
+    ComponentHandle(const ComponentRegistry& registry, std::string_view name) : id(registry.idOf(name)) {}
+    bool valid() const { return id != kInvalidComponent; }
+    explicit operator bool() const { return valid(); }
 };
 
 }  // namespace me

@@ -67,6 +67,151 @@
 
 using namespace me;
 
+// ---------------------------------------------------------------- the world's storage
+
+// Lookups go through sparse pages (both id ranges, pages come and go), handles resolve a component once,
+// views join components.
+static void testWorldStorage() {
+    struct EcsA {
+        int value = 7;
+    };
+    struct EcsB {
+        float x = 1.5f;
+    };
+    struct EcsC {
+        uint8_t flag = 1;
+    };
+    ComponentRegistry reg;
+    reg.add<EcsA>("Ecs.A", {});
+    reg.add<EcsB>("Ecs.B", {});
+    reg.add<EcsC>("Ecs.C", {});
+    reg.finalize();
+    CHECK(reg.id<EcsA>() == reg.idOf("Ecs.A") && reg.id<EcsA>() != kInvalidComponent);
+    CHECK(reg.id<EcsB>() == reg.idOf("Ecs.B") && reg.id<EcsC>() == reg.idOf("Ecs.C"));
+    CHECK(reg.id<int>() == kInvalidComponent);  // not a component
+    {  // another registry that does not know the type
+        ComponentRegistry other;
+        other.add<EcsB>("Other.B", {});
+        other.finalize();
+        CHECK(other.id<EcsA>() == kInvalidComponent);
+        CHECK(other.id<EcsB>() == other.idOf("Other.B"));
+    }
+    const ComponentHandle<EcsA> a(reg);
+    const ComponentHandle<EcsB> b(reg, "Ecs.B");
+    const ComponentHandle<EcsC> c(reg);
+    CHECK(a && b && c && a.id == reg.id<EcsA>() && b.id == reg.id<EcsB>());
+    CHECK(!ComponentHandle<EcsA>() && !ComponentHandle<EcsA>(reg, "Ecs.Missing"));
+
+    World w(reg);
+    // ids of both ranges, far apart (several pages), with defaults
+    std::vector<EntityId> ids;
+    for (int i = 0; i < 5000; ++i) ids.push_back(w.create());
+    CHECK(w.createWithId(1000000));
+    CHECK(!w.createWithId(1000000) && !w.createWithId(kInvalidEntity));
+    CHECK(w.createWithId(kFirstLocalEntity + 5));
+    CHECK(w.createWithId((kFirstLocalEntity + 3000000u)));
+    ids.push_back(1000000);
+    ids.push_back(kFirstLocalEntity + 5);
+    ids.push_back((kFirstLocalEntity + 3000000u));
+    CHECK(w.entityCount() == ids.size());
+    CHECK(w.alive(1) && w.alive(5000) && !w.alive(5001) && w.alive(1000000) && !w.alive(999999) && w.alive((kFirstLocalEntity + 3000000u)) && !w.alive(kFirstLocalEntity));
+    for (size_t i = 0; i < ids.size(); ++i) {
+        EcsA* pa = w.add(a, ids[i]);
+        CHECK(pa && pa->value == 7);
+        if (pa) pa->value = static_cast<int>(i);
+        if (i % 2 == 0) w.add(b, ids[i])->x = static_cast<float>(i);
+        if (i % 5 == 0) w.add(c, ids[i]);
+    }
+    bool same = true;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const EcsA* pa = w.get(a, ids[i]);
+        same = same && pa && pa->value == static_cast<int>(i) && pa == w.get<EcsA>(ids[i]) && pa == w.get(a.id, ids[i]);
+        same = same && w.has(b, ids[i]) == (i % 2 == 0) && w.has(c, ids[i]) == (i % 5 == 0);
+        same = same && w.denseIndex(a.id, ids[i]) == static_cast<int64_t>(i);
+    }
+    CHECK(same);
+    CHECK(!w.get(a, 5001) && !w.get(a, kInvalidEntity) && !w.get(a, 0x90000000u) && !w.add(a, 5001));
+    CHECK(w.get(ComponentHandle<EcsA>(), 1) == nullptr);  // an invalid handle finds nothing
+    CHECK(w.add(a, 1) == w.get(a, 1));                    // adding again returns the one that is there
+
+    // views: every entity that has all of the components, once
+    {
+        size_t n = 0;
+        bool right = true;
+        w.view(a, b).each([&](EntityId e, EcsA& va, EcsB& vb) {
+            ++n;
+            right = right && &va == w.get(a, e) && &vb == w.get(b, e) && static_cast<float>(va.value) == vb.x;
+        });
+        CHECK(n == (ids.size() + 1) / 2 && right);
+        CHECK(w.view(a, b).sizeHint() == n);
+        size_t three = 0;
+        w.view(a, b, c).each([&](EntityId, EcsA& va, EcsB&, EcsC& vc) {
+            ++three;
+            right = right && va.value % 10 == 0 && vc.flag == 1;
+        });
+        CHECK(three == (ids.size() + 9) / 10 && right);
+        size_t one = 0;
+        w.view(c).each([&](EntityId, EcsC&) { ++one; });
+        CHECK(one == (ids.size() + 4) / 5);
+        // a view writes
+        w.view(b).each([](EntityId, EcsB& vb) { vb.x += 1.0f; });
+        CHECK(w.get(b, ids[0])->x == 1.0f && w.get(b, ids[2])->x == 3.0f);
+        // const worlds read
+        const World& cw = w;
+        size_t constCount = 0;
+        cw.view(a, c).each([&](EntityId, const EcsA&, const EcsC&) { ++constCount; });
+        CHECK(constCount == one);
+        // a component nobody has, an invalid handle: nothing
+        size_t none = 0;
+        w.view(a, ComponentHandle<EcsB>()).each([&](EntityId, EcsA&, EcsB&) { ++none; });
+        CHECK(none == 0);
+    }
+
+    // removing keeps the rest reachable (swap-remove moves the last one), pages are freed and made again
+    const size_t bytesFull = w.approximateBytes();
+    for (size_t i = 0; i < ids.size(); i += 2) w.remove(b, ids[i]);
+    CHECK(w.entitiesWith(b.id).empty() && !w.has(b, ids[0]));
+    for (size_t i = 1; i < ids.size(); i += 3) w.remove(a, ids[i]);
+    same = true;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const EcsA* pa = w.get(a, ids[i]);
+        same = same && (i % 3 == 1 ? pa == nullptr : (pa && pa->value == static_cast<int>(i)));
+    }
+    CHECK(same);
+    for (size_t i = 0; i < 4096; ++i) w.destroy(ids[i]);  // the first four pages of ids empty out
+    CHECK(!w.alive(1) && !w.alive(4096) && w.alive(4097) && w.entityCount() == ids.size() - 4096);
+    CHECK(!w.get(a, 1) && w.get(a, ids[4097]) && w.owner(1) == kNoClient && !w.componentsOf(1));
+    CHECK(w.approximateBytes() < bytesFull);
+    w.destroy(1);  // (again: nothing)
+    // ids are not reused, new entities get new pages
+    const EntityId next = w.create();
+    CHECK(next == 5001 && w.alive(next));
+    w.add(a, next)->value = 42;
+    CHECK(w.get(a, next)->value == 42);
+    CHECK(w.createWithId(3) && w.alive(3) && !w.has(a, 3));  // a client may be told about an old id again
+    w.add(b, 3)->x = 9.0f;
+    CHECK(w.get(b, 3)->x == 9.0f && w.entitiesWith(b.id).size() == 1);
+    // owners and structural changes go through the same lookups
+    w.setOwner(next, 4);
+    CHECK(w.owner(next) == 4 && w.owner(0x90000000u) == kNoClient);
+    w.trackStructuralChanges(true);
+    w.add(c, next);
+    w.destroy(3);
+    const std::vector<EntityId> changed = w.takeStructuralChanges();
+    CHECK(changed.size() == 2 && changed[0] == next && changed[1] == 3);
+    // local ids (clients)
+    World local(reg);
+    local.useLocalIdRange();
+    const EntityId l1 = local.create(), l2 = local.create();
+    CHECK(l1 == kFirstLocalEntity && l2 == kFirstLocalEntity + 1);
+    CHECK(local.createWithId(17));
+    local.add(a, l2)->value = 5;
+    local.add(a, 17)->value = 6;
+    int sum = 0;
+    local.view(a).each([&](EntityId, EcsA& va) { sum += va.value; });
+    CHECK(sum == 11 && local.get(a, l2)->value == 5 && !local.get(a, l1));
+}
+
 // ---------------------------------------------------------------- the job system and the asset manager
 
 // Jobs run, wait() helps, parallelFor covers every item once with distinct worker values, Background jobs
@@ -4749,6 +4894,7 @@ int main(int argc, char** argv) {
         {"NPCs in sleeping cells", testSleepingCells},
         {"input controls", testInputControls},
         {"system schedule (phases, order)", testSystemSchedule},
+        {"world storage (sparse pages, handles, views)", testWorldStorage},
         {"job system (jobs, parallelFor, worker pool)", testJobSystem},
         {"asset manager (loading, hot reload, memory)", testAssetManager},
         {"package built against the SDK", [&] {

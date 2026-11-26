@@ -14,7 +14,7 @@ inline constexpr const char* kEngineVersion = "0.4.0";
 // built for another value is refused at load time (it must be rebuilt against this engine's
 // SDK). Raised whenever a change breaks compiled packages: a changed class layout, a removed
 // or changed virtual function, a changed entry point.
-inline constexpr uint32_t kPackageAbiVersion = 10;  // 10: packages in game builds (EditorPackage::buildContent), audio (AudioEmitter::playedAt, AcousticGeometry shapes); 9: animation editing (EditorContext::setScenePreview, EditorPackage::drawAssetInspectorExtras); 8: pipeline cache and warm-up (rhi::Device, RendererExtension::prewarm); 7: undo service (EditorContext::undo); 6: import on a worker (EditorPackage::importsOnWorker); 5: map instances
+inline constexpr uint32_t kPackageAbiVersion = 11;  // 11: world hosts and system phases (me/runtime), the job system, World storage (sparse pages, views); 10: packages in game builds (EditorPackage::buildContent), audio (AudioEmitter::playedAt, AcousticGeometry shapes); 9: animation editing (EditorContext::setScenePreview, EditorPackage::drawAssetInspectorExtras); 8: pipeline cache and warm-up (rhi::Device, RendererExtension::prewarm); 7: undo service (EditorContext::undo); 6: import on a worker (EditorPackage::importsOnWorker); 5: map instances
 
 // major.minor.patch (anything after a '-' or '+' is ignored: "1.2.0-preview" == 1.2.0).
 struct Version {
