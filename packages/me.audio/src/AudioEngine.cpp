@@ -25,6 +25,7 @@
 // Threads: the engine's state is guarded by one recursive lock. The control thread ticks every kTick seconds
 // (it only tries the lock: a caller that holds it for long delays a tick, never blocks the thread); the audio
 // thread (miniaudio's device callback) never takes it. The engine's clock is the frames mixed so far.
+#include "me/assets/AssetManager.h"
 #include "me/audio/AudioEngine.h"
 
 #include <algorithm>
@@ -272,7 +273,7 @@ struct Instance {
 
 struct CachedEvent {
     std::shared_ptr<const AudioEventDesc> desc;
-    fs::file_time_type stamp{};
+    FileStamp stamp = 0;
     double checkedAt = -1e9;
 };
 
@@ -368,8 +369,8 @@ struct AudioEngine::Impl {
     std::unordered_map<std::string, Param> globals;
     std::map<std::string, ActiveSnapshot> snapshots;
     std::set<AssetId> warnedMissing;
-    std::unordered_map<AssetId, std::pair<fs::file_time_type, float>> soundLengths;
-    std::unordered_map<AssetId, fs::file_time_type> soundStamps;  // hot reload
+    std::unordered_map<AssetId, std::pair<FileStamp, float>> soundLengths;
+    std::unordered_map<AssetId, FileStamp> soundStamps;  // hot reload
     std::unordered_map<AssetId, std::vector<AssetId>> preloaded;  // event -> the sounds it pinned
     Owner focus = nullptr;
     Spatializer* startedSpatializer = nullptr;  // the one start() succeeded with
@@ -1036,8 +1037,7 @@ struct AudioEngine::Impl {
         const double t = now();
         if (c.desc && t - c.checkedAt < 0.5) return c.desc;
         c.checkedAt = t;
-        std::error_code ec;
-        const auto stamp = fs::last_write_time(info->path, ec);
+        const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
         if (c.desc && stamp == c.stamp) return c.desc;
         auto desc = std::make_shared<AudioEventDesc>();
         std::string error;
@@ -1062,8 +1062,7 @@ struct AudioEngine::Impl {
             }
             out.emplace(sound, source->path);
             if (hotReload) {  // the editor: a sound file that changed is decoded again
-                std::error_code ec;
-                const auto stamp = fs::last_write_time(source->path, ec);
+                const FileStamp stamp = AssetManager::instance().fileStamp(source->path);
                 auto [it, added] = soundStamps.try_emplace(sound, stamp);
                 if (!added && it->second != stamp) {
                     it->second = stamp;
@@ -2251,8 +2250,7 @@ float AudioEngine::soundLength(AssetId sound) {
     if (!info || info->type != AssetType::Audio) return 0.0f;
     auto it = impl_->soundLengths.find(sound);
     if (it != impl_->soundLengths.end() && !impl_->hotReload) return it->second.second;
-    std::error_code ec;
-    const auto stamp = fs::last_write_time(info->path, ec);
+    const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
     if (it != impl_->soundLengths.end() && it->second.first == stamp) return it->second.second;
     float seconds = 0.0f;
     ma_decoder decoder;

@@ -1,3 +1,4 @@
+#include "me/assets/AssetManager.h"
 #include "me/animation/ClipSource.h"
 
 #include <algorithm>
@@ -614,14 +615,14 @@ std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
         const std::filesystem::path anim = assets.importedPath(info->id, ".anim");
         std::error_code ec;
         bool outdated = force || !std::filesystem::exists(anim, ec) || clipFileVersion(anim) < kClipFileVersion;
-        if (!outdated) outdated = std::filesystem::last_write_time(info->path, ec) > std::filesystem::last_write_time(anim, ec);
+        if (!outdated) outdated = AssetManager::instance().fileStamp(info->path) > AssetManager::instance().fileStamp(anim);
         if (!outdated) {  // a correction layer's base or an additive clip's reference was imported again
             ClipSource source;
             if (readClipSource(info->path, source)) {
                 for (const ClipBase& from : {source.base, source.additive ? source.additiveReference : ClipBase{}}) {
                     if (!from.valid() || outdated) continue;
                     const std::filesystem::path other = assets.importedPath(from.model, ".anim");
-                    outdated = std::filesystem::exists(other, ec) && std::filesystem::last_write_time(other, ec) > std::filesystem::last_write_time(anim, ec);
+                    outdated = AssetManager::instance().fileStamp(other) > AssetManager::instance().fileStamp(anim);  // (0: no such file)
                 }
             }
         }

@@ -8,6 +8,12 @@ me_add_package(
     TARGET me_render
     SOURCES
         src/SceneRenderer.cpp
+        src/SceneRendererInit.cpp
+        src/SceneRendererPipelines.cpp
+        src/SceneRendererAssets.cpp
+        src/SceneRendererTargets.cpp
+        src/SceneRendererDraw.cpp
+        src/SceneRendererShadows.cpp
         src/SceneRendererWarmup.cpp
         src/ShaderWarmup.cpp
         src/GameWarmup.cpp
@@ -25,8 +31,7 @@ me_add_package(
         src/ScreenSpaceGI.cpp
         src/Vfx.cpp
         src/RendererExtension.cpp
-        src/TexturePreview.cpp
-    PRIVATE_LINK me_vfx_effect)  # the effect format of package me.vfx (data only; the package itself is optional)
+        src/TexturePreview.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too).

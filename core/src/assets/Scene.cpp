@@ -364,7 +364,7 @@ void setPrefabSpawnObserver(PrefabSpawnObserver observer) { g_spawnObserver.stor
 
 EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
     struct Cached {
-        fs::file_time_type stamp;
+        FileStamp stamp = 0;
         json data;
     };
     static std::mutex mutex;
@@ -381,8 +381,7 @@ EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, 
         auto it = cache.find(prefab);
         // a built game reads a prefab's file once (me/assets/AssetManager.h)
         if (it == cache.end() || AssetManager::instance().hotReload()) {
-            std::error_code ec;
-            const auto stamp = fs::last_write_time(info->path, ec);
+            const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
             if (it == cache.end() || it->second.stamp != stamp) {
                 json j;
                 if (!readJson(info->path, j, error)) return kInvalidEntity;

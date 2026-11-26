@@ -4,7 +4,3 @@
 #   cycle <package> <package> ...    packages that depend on each other (optional dependencies count)
 # A new violation fails the build, and so does a line that matches nothing any more: fix the code or the
 # manifest and delete the line. Do not add lines: the list only shrinks.
-#
-# The renderer simulates and draws visual effects itself (src/Vfx.cpp) from the effect types of me.vfx, and
-# me.vfx registers with the renderer. It goes when visual effects become a renderer extension of their own.
-cycle me.render.universal me.vfx

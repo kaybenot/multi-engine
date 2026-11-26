@@ -16,6 +16,7 @@
 //
 // Poses are data the system owns (not components): they are rebuilt every frame, never replicated
 // and do not survive a hot reload of the world - like GPU buffers.
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -67,7 +68,7 @@ private:
     struct Entry {
         std::shared_ptr<const T> value;  // null: the asset has none
         std::filesystem::path path;
-        std::filesystem::file_time_type stamp{};
+        int64_t stamp = 0;  // AssetManager::fileStamp() when it was read
         bool loaded = false;
     };
     template <class T, class Read>

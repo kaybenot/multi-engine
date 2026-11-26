@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <filesystem>
 
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 #include "me/vfx/VfxRuntime.h"
 #include "me/testing/Check.h"
 

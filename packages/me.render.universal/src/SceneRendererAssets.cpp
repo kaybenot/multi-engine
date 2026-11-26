@@ -1,0 +1,575 @@
+#include "SceneRendererInternal.h"
+
+namespace me::render {
+
+// ================================================================================== buffers & meshes
+
+bool SceneRenderer::createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+    out = Buffer{};
+    out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly, name});
+    if (!out.buffer) return false;
+    out.mapped = ctx_->mapped(out.buffer);
+    out.capacity = bytes;
+    return true;
+}
+
+void SceneRenderer::destroyBufferLater(Buffer& buffer) {
+    if (!buffer.buffer) return;
+    ctx_->destroyBuffer(buffer.buffer);
+    buffer = Buffer{};
+}
+
+MeshHandle SceneRenderer::upload(const MeshData& mesh) {
+    GpuMesh gpu;
+    const bool skinned = mesh.skinned() && skinPipeline_;
+    const size_t vbytes = mesh.vertices.size() * sizeof(MeshVertex);
+    const size_t ibytes = mesh.indices.size() * sizeof(uint32_t);
+    const size_t sbytes = skinned ? mesh.skin.size() * sizeof(SkinVertex) : 0;
+    // skinned meshes: the compute pass reads the vertices as a storage buffer
+    // device addresses: visual effects read vertices / indices directly (Position: Mesh); the Compat
+    // tier has none, effects bind the buffers as storage buffers instead
+    const bool compat = ctx_->caps().tier == rhi::Tier::Compat;
+    const rhi::BufferUsage vertexUsage = rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+                                           (skinned || compat ? rhi::buffer_usage::Storage : 0u);
+    const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
+                                          (compat ? rhi::buffer_usage::Storage : 0u);
+    Buffer staging;
+    if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false) ||
+        !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false) ||
+        (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
+        !createBuffer(staging, "Upload staging", vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
+        logError("mesh upload failed ({} vertices)", mesh.vertices.size());
+        destroyBufferLater(gpu.vertices);
+        destroyBufferLater(gpu.indices);
+        destroyBufferLater(gpu.skin);
+        destroyBufferLater(staging);
+        return 0;
+    }
+    std::memcpy(staging.mapped, mesh.vertices.data(), vbytes);
+    std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes, mesh.indices.data(), ibytes);
+    if (skinned) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), sbytes);
+    ctx_->flush(staging.buffer, 0, vbytes + ibytes + sbytes);
+    rhi::Buffer src = staging.buffer, vb = gpu.vertices.buffer, ib = gpu.indices.buffer, sb = gpu.skin.buffer;
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::BufferCopy v{0, 0, vbytes};
+        rhi::BufferCopy i{vbytes, 0, ibytes};
+        cmd.copyBuffer(src, vb, std::span<const rhi::BufferCopy>(&v, 1));
+        cmd.copyBuffer(src, ib, std::span<const rhi::BufferCopy>(&i, 1));
+        if (sbytes) {
+            rhi::BufferCopy w{vbytes + ibytes, 0, sbytes};
+            cmd.copyBuffer(src, sb, std::span<const rhi::BufferCopy>(&w, 1));
+        }
+    });
+    destroyBufferLater(staging);
+    gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
+    gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+    gpu.submeshes = mesh.submeshes;
+    if (skinned) {
+        gpu.skinSet = ctx_->allocateSet(skinMeshPool_, skinMeshLayout_);
+        if (gpu.skinSet) {
+            rhi::ResourceWrite writes[2]{};
+            for (uint32_t i = 0; i < 2; ++i) {
+                writes[i].binding = i;
+                writes[i].type = rhi::ResourceType::StorageBuffer;
+                writes[i].buffer = i == 0 ? gpu.vertices.buffer : gpu.skin.buffer;
+            }
+            ctx_->updateSet(gpu.skinSet, writes);
+            gpu.boneCount = mesh.boneCount;
+        } else {
+            gpu.skinSet = {};
+            logWarn("skinned mesh: out of skinning descriptor sets, drawn in its bind pose");
+        }
+    }
+    gpu.boundsMin = mesh.boundsMin;
+    gpu.boundsMax = mesh.boundsMax;
+    meshes_.push_back(gpu);
+    return static_cast<MeshHandle>(meshes_.size() - 1);
+}
+
+MeshHandle SceneRenderer::addMesh(const MeshData& mesh) { return upload(mesh); }
+
+// ================================================================================== loading in the background
+
+void SceneRenderer::setAsyncLoading(bool on) {
+    if (on == (async_ != nullptr)) return;
+    if (on) async_ = std::make_unique<AsyncLoads>();
+    else async_.reset();
+}
+
+size_t SceneRenderer::loadingAssets() const { return async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0; }
+
+void SceneRenderer::applyAsyncLoads() {
+    ME_PROFILE_SCOPE("Assets: upload loaded");
+    static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
+    perf::Measure measure(uploads);
+    if (!async_ || (async_->meshTickets.empty() && async_->textureTickets.empty())) return;
+    ME_PROFILE_SCOPE("Renderer: background loads");
+    const auto start = std::chrono::steady_clock::now();
+    const auto budget = std::chrono::milliseconds(4);  // uploads per call (the scene view and the game view each call)
+    bool meshes = false, textures = false;
+    for (;;) {
+        AsyncLoads::Done d;
+        {
+            std::lock_guard lock(async_->mutex);
+            if (async_->done.empty()) break;
+            d = std::move(async_->done.front());
+            async_->done.pop_front();
+        }
+        auto& tickets = d.texture ? async_->textureTickets : async_->meshTickets;
+        auto it = tickets.find(d.id);
+        if (it == tickets.end() || it->second != d.ticket) continue;  // invalidated meanwhile
+        tickets.erase(it);
+        if (d.texture) {
+            texturesByAsset_[d.id] = d.ok ? storeTexture(d.tex, d.id) : 0;
+            textures = true;
+        } else {
+            MeshHandle handle = d.ok ? upload(d.mesh) : 0;
+            if (handle) meshes_[handle].asset = d.id;
+            else handle = meshFailed(d.id);
+            byAsset_[d.id] = handle;
+            meshes = true;
+        }
+        if (std::chrono::steady_clock::now() - start > budget) break;
+    }
+    if (meshes) shadowPlanner_->clearCache();  // cached shadows were drawn without the new meshes
+    if (textures)
+        for (GpuMaterial& m : materials_)
+            if (m.alive) m.dirty = true;  // their texture sets point at the defaults until now
+}
+
+MeshHandle SceneRenderer::meshFailed(uint64_t assetId) {
+    auto [it, inserted] = meshErrors_.try_emplace(assetId, "the model is not imported or its mesh file cannot be read");
+    if (inserted) logWarn("mesh {}: {} (drawn as the error mesh)", AssetDatabase::idToString(assetId), it->second);
+    return errorMesh_;
+}
+
+std::string SceneRenderer::meshError(uint64_t assetId) const {
+    if (assetId == 0) return "no mesh";
+    auto it = meshErrors_.find(assetId);
+    return it == meshErrors_.end() ? std::string() : it->second;
+}
+
+MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
+    if (assetId == 0) return kMeshNone;  // "none": nothing is drawn
+    auto it = byAsset_.find(assetId);
+    if (it != byAsset_.end()) return it->second;
+    MeshHandle handle = 0;
+    MeshData data;
+    if (async_ && loader_ && !builtinMesh(assetId, data)) {
+        async_->request(false, assetId, loader_, {});
+        return kMeshLoading;
+    }
+    if (builtinMesh(assetId, data) || (loader_ && loader_(assetId, data) && !data.indices.empty())) handle = upload(data);
+    if (handle) meshes_[handle].asset = assetId;
+    else handle = meshFailed(assetId);
+    byAsset_[assetId] = handle;  // the error mesh is cached too: no retry every frame until invalidated
+    return handle;
+}
+
+void SceneRenderer::invalidateMesh(uint64_t assetId) {
+    if (async_) async_->meshTickets.erase(assetId);  // a read on its way is dropped
+    meshErrors_.erase(assetId);
+    auto it = byAsset_.find(assetId);
+    if (it == byAsset_.end()) return;
+    if (it->second != 0 && it->second != errorMesh_) {
+        GpuMesh& m = meshes_[it->second];
+        destroyBufferLater(m.vertices);
+        destroyBufferLater(m.indices);
+        destroyBufferLater(m.skin);
+        if (m.skinSet) {
+            std::shared_ptr<rhi::ResourceSetPool> pool = skinPoolRef_;
+            rhi::Device* device = ctx_;
+            rhi::ResourceSet set = m.skinSet;
+            ctx_->defer([pool, device, set] {
+                if (pool && *pool) device->freeSet(*pool, set);
+            });
+            m.skinSet = {};
+        }
+        m.indexCount = 0;
+        m.boneCount = 0;
+    }
+    byAsset_.erase(it);
+}
+
+void SceneRenderer::invalidateAllMeshes() {
+    std::vector<uint64_t> ids;
+    for (auto& [id, h] : byAsset_) ids.push_back(id);
+    for (uint64_t id : ids) invalidateMesh(id);
+}
+
+const std::vector<SubMesh>& SceneRenderer::submeshes(MeshHandle mesh) const {
+    static const std::vector<SubMesh> none;
+    return mesh < meshes_.size() && meshes_[mesh].indexCount ? meshes_[mesh].submeshes : none;
+}
+
+void SceneRenderer::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
+    if (mesh >= meshes_.size()) mesh = 0;
+    mn = meshes_.empty() ? Vec3{-0.5f, 0, -0.5f} : meshes_[mesh].boundsMin;
+    mx = meshes_.empty() ? Vec3{0.5f, 1, 0.5f} : meshes_[mesh].boundsMax;
+}
+
+// ================================================================================== textures
+
+TextureHandle SceneRenderer::uploadTexture(const TextureData& data, uint64_t asset) {
+    GpuTexture tex;
+    tex.width = data.width;
+    tex.height = data.height;
+    tex.asset = asset;
+    const uint32_t mips = static_cast<uint32_t>(data.mips.size());
+    const rhi::Format format = data.srgb ? rhi::Format::RGBA8Srgb : rhi::Format::RGBA8Unorm;
+    size_t total = 0;
+    for (const auto& m : data.mips) total += m.size();
+    Buffer staging;
+    if (mips == 0 || !createImage(tex.image, "Texture", format, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
+                                  data.width, data.height, mips) ||
+        !createBuffer(staging, "Upload staging", total, rhi::buffer_usage::TransferSrc, true)) {
+        logError("texture upload failed ({}x{})", data.width, data.height);
+        destroyImageLater(tex.image);
+        destroyBufferLater(staging);
+        return 0;
+    }
+    std::vector<rhi::BufferTextureCopy> copies;
+    size_t offset = 0;
+    uint32_t w = data.width, h = data.height;
+    for (uint32_t i = 0; i < mips; ++i) {
+        std::memcpy(static_cast<uint8_t*>(staging.mapped) + offset, data.mips[i].data(), data.mips[i].size());
+        rhi::BufferTextureCopy c{};
+        c.bufferOffset = offset;
+        c.texture.mip = i;
+        c.texture.width = w;
+        c.texture.height = h;
+        copies.push_back(c);
+        offset += data.mips[i].size();
+        w = std::max(1u, w / 2);
+        h = std::max(1u, h / 2);
+    }
+    ctx_->flush(staging.buffer, 0, total);
+    rhi::Texture image = tex.image.image;
+    rhi::Buffer src = staging.buffer;
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        rhi::TextureBarrier b;
+        b.texture = image;
+        b.srcStages = rhi::stage::None;
+        b.dstStages = rhi::stage::AllTransfer;
+        b.dstAccess = rhi::access::TransferWrite;
+        b.oldLayout = rhi::Layout::Undefined;
+        b.newLayout = rhi::Layout::TransferDst;
+        b.mipCount = mips;
+        b.layerCount = 1;
+        cmd.barrier(b);
+        cmd.copyBufferToTexture(src, image, rhi::Layout::TransferDst, copies);
+        b.srcStages = rhi::stage::AllTransfer;
+        b.srcAccess = rhi::access::TransferWrite;
+        b.dstStages = rhi::stage::FragmentShader | rhi::stage::VertexShader;
+        b.dstAccess = rhi::access::ShaderSampledRead;
+        b.oldLayout = rhi::Layout::TransferDst;
+        b.newLayout = rhi::Layout::ShaderReadOnly;
+        cmd.barrier(b);
+    });
+    destroyBufferLater(staging);
+    textures_.push_back(tex);
+    return static_cast<TextureHandle>(textures_.size() - 1);
+}
+
+void SceneRenderer::destroyTexture(GpuTexture& texture) {
+    destroyImageLater(texture.image);
+    texture = GpuTexture{};
+}
+
+TextureHandle SceneRenderer::storeTexture(const TextureData& data, uint64_t assetId) {
+    // reuse a free slot (a texture dropped after re-import)
+    for (TextureHandle i = 4; i < textures_.size(); ++i)
+        if (!textures_[i].image.image) {
+            TextureHandle fresh = uploadTexture(data, assetId);
+            if (!fresh) return 0;
+            textures_[i] = textures_[fresh];
+            textures_.pop_back();
+            return i;
+        }
+    return uploadTexture(data, assetId);
+}
+
+TextureHandle SceneRenderer::textureFor(uint64_t assetId) {
+    if (assetId == 0) return 0;
+    auto it = texturesByAsset_.find(assetId);
+    if (it != texturesByAsset_.end()) return it->second;
+    if (async_ && assetLoader_.texture) {  // read in the background: the default until it is there
+        async_->request(true, assetId, {}, assetLoader_.texture);
+        return 0;
+    }
+    TextureHandle handle = 0;
+    TextureData data;
+    if (assetLoader_.texture && assetLoader_.texture(assetId, data) && !data.mips.empty()) handle = storeTexture(data, assetId);
+    texturesByAsset_[assetId] = handle;
+    return handle;
+}
+
+rhi::TextureView SceneRenderer::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {
+    const TextureHandle t = textureFor(assetId);
+    if (t == 0 || t >= textures_.size()) return {};
+    if (width) *width = textures_[t].width;
+    if (height) *height = textures_[t].height;
+    return textures_[t].image.view;
+}
+
+rhi::Sampler SceneRenderer::samplerFor(SamplerFilter filter, SamplerWrap wrap) const {
+    return samplers_[std::min<int>(static_cast<int>(filter), 2)][std::min<int>(static_cast<int>(wrap), 2)];
+}
+
+// ================================================================================== shaders & materials
+
+ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error, bool background) {
+    auto it = shadersByAsset_.find(assetId);
+    if (it != shadersByAsset_.end()) return it->second;
+    auto meta = std::make_shared<CompiledShader>();
+    ShaderHandle handle = 0;
+    if (!assetLoader_.shader || !assetLoader_.shader(assetId, *meta)) {
+        if (error) *error = "the shader graph is not compiled (open it and fix its errors, or reimport it)";
+    } else if (ctx_->caps().backend == rhi::Backend::WebGPU && !meta->useWebGpuStages()) {
+        if (error) *error = "the shader graph was compiled without its WebGPU stages (reimport it)";
+    } else if (ctx_->caps().backend != rhi::Backend::WebGPU && ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
+        if (error) *error = "the shader graph was compiled without the Compat tier's stages (reimport it)";
+    } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error, kNoShader, assetId, background)) {
+        GpuShader s;
+        s.meta = meta;
+        s.pipeline = pipeline;
+        s.asset = assetId;
+        s.alive = true;
+        recordRecipe(s, PipelineRecipe::Kind::Main, kHdrFormat, kDepthFormat, -1, -1, -1, 1);
+        handle = static_cast<ShaderHandle>(shaders_.size());
+        for (ShaderHandle i = 1; i < shaders_.size(); ++i)
+            if (!shaders_[i].alive && !shaders_[i].pipeline) {
+                handle = i;
+                break;
+            }
+        if (handle == shaders_.size()) shaders_.push_back(s);
+        else shaders_[handle] = s;
+    }
+    shadersByAsset_[assetId] = handle;  // 0 = failed (cached until invalidated)
+    return handle;
+}
+
+ShaderHandle SceneRenderer::createShader(const CompiledShader& source, std::string* error) {
+    // the stages of this device's tier (a visual effect's shaders arrive with them chosen already)
+    auto meta = std::make_shared<CompiledShader>(source);
+    if (ctx_->caps().backend == rhi::Backend::WebGPU) {
+        if (!meta->wgslVertex.empty()) meta->useWebGpuStages();
+    } else if (ctx_->caps().tier == rhi::Tier::Compat && !meta->compatVertexSpirv.empty()) {
+        meta->useCompatStages();
+    }
+    rhi::Pipeline pipeline = createShaderPipeline(*meta, error);
+    if (!pipeline) return 0;
+    GpuShader s;
+    s.meta = std::move(meta);
+    s.pipeline = pipeline;
+    s.alive = true;
+    for (ShaderHandle i = 1; i < shaders_.size(); ++i)
+        if (!shaders_[i].alive && !shaders_[i].pipeline) {
+            shaders_[i] = s;
+            return i;
+        }
+    shaders_.push_back(s);
+    return static_cast<ShaderHandle>(shaders_.size() - 1);
+}
+
+void SceneRenderer::destroyShader(ShaderHandle handle) {
+    if (handle == 0 || handle >= shaders_.size() || !shaders_[handle].alive) return;
+    GpuShader& s = shaders_[handle];
+    rhi::Device& device = *ctx_;
+    rhi::Pipeline pipeline = s.pipeline;
+    if (pipeline) device.destroyPipeline(pipeline);
+    rhi::Pipeline shadowPipeline = s.shadowPipeline;
+    if (shadowPipeline) device.destroyPipeline(shadowPipeline);
+    for (rhi::Pipeline prepassPipeline : s.prepassPipeline)
+        if (prepassPipeline) device.destroyPipeline(prepassPipeline);
+    for (const PipelineVariant& v : s.variants)
+        if (rhi::Pipeline p = v.pipeline) device.destroyPipeline(p);
+    s = GpuShader{};
+    // materials still pointing at it fall back to the default shader
+    for (GpuMaterial& m : materials_)
+        if (m.alive && m.shader == handle) {
+            m.shader = 0;
+            m.dirty = true;
+        }
+}
+
+MaterialHandle SceneRenderer::allocMaterial() {
+    for (MaterialHandle i = 1; i < materials_.size(); ++i)
+        if (!materials_[i].alive && !materials_[i].textures) return i;
+    materials_.emplace_back();
+    return static_cast<MaterialHandle>(materials_.size() - 1);
+}
+
+MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
+    if (!ctx_) return 0;
+    if (assetId == static_cast<uint64_t>(BuiltinMaterial::DefaultLit)) return 0;  // the default material (its parts: their own)
+    if (assetId == 0) return errorMaterial_;                                       // "none": visibly so
+    auto it = materialsByAsset_.find(assetId);
+    if (it != materialsByAsset_.end()) return it->second;
+    MaterialHandle handle = 0;
+    std::string error;
+    MaterialFile file;
+    if (!assetLoader_.material || !assetLoader_.material(assetId, file)) {
+        error = "not a material or shader graph";
+    } else if (file.shader == 0) {
+        error = "the material has no shader graph";
+    } else if (ShaderHandle shader = shaderFor(file.shader, &error,
+                                              ctx_->pipelinePhase() == rhi::PipelinePhase::Gameplay &&
+                                                  (file.missingPipeline == 2 || (file.missingPipeline == 0 && missingPolicy_ == MissingPipelinePolicy::SkipUntilReady)))) {
+        handle = allocMaterial();
+        GpuMaterial& m = materials_[handle];
+        m = GpuMaterial{};
+        m.shader = shader;
+        m.missingPipeline = file.missingPipeline;
+        m.values = std::move(file);
+        m.asset = assetId;
+        m.alive = true;
+    }
+    if (handle == 0) {
+        auto [entry, inserted] = materialErrors_.insert_or_assign(assetId, error);
+        if (inserted) logWarn("material {}: {} (drawn with the error material)", AssetDatabase::idToString(assetId), error);
+        handle = errorMaterial_;  // a broken material shows, it is never replaced by a default silently
+    } else {
+        materialErrors_.erase(assetId);
+    }
+    materialsByAsset_[assetId] = handle;
+    return handle;
+}
+
+std::string SceneRenderer::materialError(uint64_t assetId) const {
+    if (assetId == 0) return "no material";
+    auto it = materialErrors_.find(assetId);
+    return it == materialErrors_.end() ? std::string() : it->second;
+}
+
+MaterialHandle SceneRenderer::createMaterial(ShaderHandle shader, const MaterialFile& values) {
+    MaterialHandle handle = allocMaterial();
+    GpuMaterial& m = materials_[handle];
+    m = GpuMaterial{};
+    m.shader = shader < shaders_.size() && shaders_[shader].alive ? shader : 0;
+    m.values = values;
+    m.alive = true;
+    return handle;
+}
+
+void SceneRenderer::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
+    if (handle == 0 || handle == errorMaterial_ || handle >= materials_.size() || !materials_[handle].alive) return;  // shared: never edited
+    materials_[handle].values = values;
+    materials_[handle].dirty = true;
+}
+
+void SceneRenderer::freeSetLater(rhi::ResourceSet set) {
+    if (!set) return;
+    // The pool may be gone by the time this runs (shutdown): the shared handle says so.
+    rhi::Device* device = ctx_;
+    std::shared_ptr<rhi::ResourceSetPool> pool = poolRef_;
+    ctx_->defer([device, pool, set] {
+        if (*pool) device->freeSet(*pool, set);
+    });
+}
+
+MaterialHandle SceneRenderer::createMaterialFrom(uint64_t assetId) {
+    const MaterialHandle shared = materialFor(assetId);
+    if (shared == 0 && assetId != 0) return 0;
+    return createMaterial(materials_[shared].shader, materials_[shared].values);
+}
+
+void SceneRenderer::setMaterialValue(MaterialHandle handle, const std::string& reference, std::array<float, 4> value) {
+    if (handle >= materials_.size() || !materials_[handle].alive) return;
+    MaterialFile values = materials_[handle].values;
+    values.values[reference] = value;
+    updateMaterial(handle, values);
+}
+
+void SceneRenderer::destroyMaterial(MaterialHandle handle) {
+    if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
+    GpuMaterial& m = materials_[handle];
+    freeSetLater(m.textures);
+    m = GpuMaterial{};
+}
+
+void SceneRenderer::dropAssetMaterials() {
+    for (MaterialHandle i = 1; i < materials_.size(); ++i) {
+        if (!materials_[i].alive) continue;
+        if (materials_[i].asset) destroyMaterial(i);
+        else materials_[i].dirty = true;  // previews: re-resolve their textures
+    }
+    materialsByAsset_.clear();
+    materialErrors_.clear();
+}
+
+void SceneRenderer::invalidateAsset(uint64_t assetId) {
+    if (!ctx_ || assetId == 0) return;
+    shadowPlanner_->clearCache();  // handles of meshes / shaders may be reused for different content
+    if (async_) async_->textureTickets.erase(assetId);
+    invalidateMesh(assetId);
+    if (auto it = texturesByAsset_.find(assetId); it != texturesByAsset_.end()) {
+        if (it->second >= 4) destroyTexture(textures_[it->second]);
+        texturesByAsset_.erase(it);
+    }
+    if (auto it = shadersByAsset_.find(assetId); it != shadersByAsset_.end()) {
+        if (it->second) destroyShader(it->second);
+        shadersByAsset_.erase(it);
+    }
+    if (vfx_) vfx_->invalidate(assetId);
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(assetId);
+    dropAssetMaterials();
+}
+
+void SceneRenderer::invalidateAllAssets() {
+    if (!ctx_) return;
+    if (async_) async_->drain();  // the loaders may read the project that is about to close
+    shadowPlanner_->clearCache();
+    invalidateAllMeshes();
+    for (auto& [id, h] : texturesByAsset_)
+        if (h >= 4) destroyTexture(textures_[h]);
+    texturesByAsset_.clear();
+    for (auto& [id, h] : shadersByAsset_)
+        if (h) destroyShader(h);
+    shadersByAsset_.clear();
+    if (vfx_) vfx_->invalidateAll();
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(0);
+    dropAssetMaterials();
+}
+
+void SceneRenderer::prepareMaterial(GpuMaterial& m) {
+    if (!m.dirty) return;
+    m.dirty = false;
+    const CompiledShader& shader = *shaders_[m.shader].meta;
+    buildMaterialBlock(shader, &m.values, m.block);
+    std::vector<AssetId> ids;
+    materialTextures(shader, &m.values, ids);
+
+    rhi::ResourceWrite images[kMaxMaterialTextures];
+    for (uint32_t i = 0; i < kMaxMaterialTextures; ++i) {
+        images[i].binding = i;
+        images[i].type = rhi::ResourceType::CombinedTextureSampler;
+        images[i].sampler = samplers_[1][0];
+        images[i].view = textures_[0].image.view;
+    }
+    for (const ShaderProperty& p : shader.properties) {
+        if (p.type != ShaderPropertyType::Texture2D || p.slot < 0 || p.slot >= static_cast<int32_t>(kMaxMaterialTextures)) continue;
+        const AssetId id = static_cast<size_t>(p.slot) < ids.size() ? ids[static_cast<size_t>(p.slot)] : 0;
+        TextureHandle t = textureFor(id);
+        if (t == 0 || !textures_[t].image.view) t = static_cast<TextureHandle>(p.textureDefault);  // built-in 0..3
+        const GpuTexture& tex = textures_[t];
+        images[p.slot].sampler = samplerFor(p.filter, p.wrap);
+        images[p.slot].view = tex.image.view;
+        if (p.offset + 16 <= m.block.size()) {
+            const float texel[4] = {1.0f / static_cast<float>(tex.width), 1.0f / static_cast<float>(tex.height), static_cast<float>(tex.width),
+                                    static_cast<float>(tex.height)};
+            std::memcpy(m.block.data() + p.offset, texel, sizeof(texel));
+        }
+    }
+
+    // A set in use by a frame in flight must not change: always write a fresh one.
+    freeSetLater(m.textures);
+    m.textures = ctx_->allocateSet(descriptorPool_, textureSetLayout_);
+    if (!m.textures) {
+        logError("out of material descriptor sets");
+        return;
+    }
+    ctx_->updateSet(m.textures, images);
+}
+
+}  // namespace me::render

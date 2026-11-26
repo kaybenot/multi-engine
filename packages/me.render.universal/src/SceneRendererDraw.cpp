@@ -1,0 +1,453 @@
+#include "SceneRendererInternal.h"
+
+namespace me::render {
+
+// ================================================================================== visual effects
+
+SceneRenderer::EffectStats SceneRenderer::effectStats() const {
+    EffectStats s;
+    if (!vfx_) return s;
+    const Vfx::Stats& v = vfx_->stats();
+    s.effects = v.instances;
+    s.systems = v.systems;
+    s.particles = v.particles;
+    s.lights = v.lights;
+    s.parked = v.parked;
+    s.reused = v.reused;
+    s.budgetScale = v.budgetScale;
+    return s;
+}
+
+std::string SceneRenderer::effectError(uint64_t assetId) const {
+    if (!vfx_) return "visual effects are unavailable on this device";
+    return vfx_->effectError(assetId);
+}
+
+// ================================================================================== motion vectors
+
+bool SceneRenderer::createMotionPipeline(const std::string& shaderDirectory) {
+    rhi::Device& device = *ctx_;
+    std::string error;
+    const std::vector<uint32_t> vsCode = readSpirv(shaderDirectory + "/motion.vsMotion" + rhi::shaderFileSuffix(device.caps()), &error);
+    const std::vector<uint32_t> psCode = readSpirv(shaderDirectory + "/motion.psMotion" + rhi::shaderFileSuffix(device.caps()), &error);
+    rhi::ShaderModule vs = createModule(device, vsCode, "motion.vsObjectMotion"), ps = createModule(device, psCode, "motion.psObjectMotion");
+    if (!vs || !ps) {
+        if (vs) device.destroyShader(vs);
+        if (ps) device.destroyShader(ps);
+        return false;
+    }
+    static const rhi::VertexBufferLayout bindings[3] = {
+        {0, sizeof(MeshVertex), rhi::VertexRate::Vertex},
+        {1, sizeof(SceneInstance), rhi::VertexRate::Instance},
+        {3, sizeof(SceneInstance), rhi::VertexRate::Instance},  // last frame's transform
+    };
+    static const rhi::VertexAttribute attributes[7] = {
+        {0, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
+        {4, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, position)},
+        {5, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, scale)},
+        {7, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, roll)},
+        {10, 3, rhi::Format::RGBA32Float, offsetof(SceneInstance, position)},
+        {11, 3, rhi::Format::RGBA32Float, offsetof(SceneInstance, scale)},
+        {13, 3, rhi::Format::RGBA32Float, offsetof(SceneInstance, roll)},
+    };
+    rhi::GraphicsPipelineDesc p;
+    p.vertex = vs;
+    p.vertexEntry = "vsMotion";
+    p.fragment = ps;
+    p.fragmentEntry = "psMotion";
+    p.layout = layout_;
+    p.vertexBuffers = bindings;
+    p.vertexAttributes = attributes;
+    p.cull = rhi::CullMode::None;
+    p.depthTest = true;
+    p.depthWrite = false;
+    p.depthCompare = rhi::CompareOp::LessOrEqual;
+    const rhi::Format colorFormat = kHdrFormat;  // the motion vector texture (RGBA16F, xy used)
+    rhi::BlendState blend;
+    blend.writeMask = 0x3;  // r, g
+    p.colorFormats = std::span<const rhi::Format>(&colorFormat, 1);
+    p.blend = std::span<const rhi::BlendState>(&blend, 1);
+    p.depthFormat = kDepthFormat;
+    p.name = "object motion";
+    motionPipeline_ = device.createGraphicsPipeline(p);
+    const bool ok = static_cast<bool>(motionPipeline_);
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    if (!ok) motionPipeline_ = {};
+    return ok;
+}
+
+void SceneRenderer::drawObjectMotion(RGContext& c) {
+    if (!motionPipeline_ || movingItems_.empty()) return;
+    rhi::CommandList& cmd = c.cmd;
+    cmd.bindPipeline(rhi::BindPoint::Graphics, motionPipeline_);
+    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), 0};
+    cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&build_.frameSet, 1), std::span<const uint32_t>(dynamicOffsets, 2));
+    for (size_t k = 0; k < movingItems_.size(); ++k) {
+        const uint32_t i = movingItems_[k];
+        const DrawItem& item = sorted_[i];
+        const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const bool part = h == item.mesh && item.indexCount > 0 && uint64_t{item.firstIndex} + item.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? item.indexCount : mesh.indexCount, firstIndex = part ? item.firstIndex : 0;
+        const uint64_t current = build_.instanceOffset + uint64_t{i} * sizeof(SceneInstance);
+        const uint64_t previous = prevInstanceOffset_ + uint64_t{k} * sizeof(SceneInstance);
+        cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&current, 1));
+        cmd.bindVertexBuffers(3, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&previous, 1));
+        bindMeshVertices(cmd, i, mesh);
+        cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+        cmd.drawIndexed(indexCount, 1, firstIndex, 0, 0);
+    }
+}
+
+// ================================================================================== GPU skinning
+
+bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
+    rhi::Device& device = *ctx_;
+    std::string error;
+    const std::vector<uint32_t> code = readSpirv(shaderDirectory + "/skinning.csSkin" + rhi::shaderFileSuffix(device.caps()), &error);
+    if (code.empty()) return false;
+    rhi::ResourceBinding b[2]{};
+    for (uint32_t i = 0; i < 2; ++i) b[i] = {i, rhi::ResourceType::StorageBuffer, 1, rhi::shader_stage::Compute, {}};
+    skinFrameLayout_ = device.createSetLayout(b);
+    skinMeshLayout_ = device.createSetLayout(b);
+    if (!skinFrameLayout_ || !skinMeshLayout_) return false;
+    const rhi::PushConstantRange range{rhi::shader_stage::Compute, 0, 16};
+    const rhi::ResourceSetLayout sets[2] = {skinFrameLayout_, skinMeshLayout_};
+    skinLayout_ = device.createPipelineLayout({sets, std::span<const rhi::PushConstantRange>(&range, 1)});
+    if (!skinLayout_) return false;
+    // one set per skinned mesh asset that is loaded
+    constexpr uint32_t kMaxSkinnedMeshes = 4096;
+    const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kMaxSkinnedMeshes * 2};
+    skinMeshPool_ = device.createSetPool(kMaxSkinnedMeshes, std::span<const rhi::PoolSize>(&size, 1), true);
+    if (!skinMeshPool_) return false;
+    skinPoolRef_ = std::make_shared<rhi::ResourceSetPool>(skinMeshPool_);
+    rhi::ShaderModule module = createModule(device, code, "skin.csSkin");
+    if (!module) return false;
+    skinPipeline_ = device.createComputePipeline({module, "csSkin", skinLayout_, "skinning"});
+    device.destroyShader(module);
+    return static_cast<bool>(skinPipeline_);
+}
+
+void SceneRenderer::planSkinning(uint32_t frameIndex) {
+    skinJobs_.clear();
+    skinnedOffset_.assign(sorted_.size(), kNotSkinned);
+    skinPaletteBytes_ = 0;
+    if (!skinPipeline_) return;
+    uint32_t rows = 0;
+    size_t outBytes = 0;
+    // the parts of one posed mesh (several materials) share its palette: skinned once
+    std::unordered_map<const float*, size_t> jobOfPalette;
+    std::vector<std::pair<uint32_t, size_t>> sharing;  // item, job
+    for (size_t i = 0; i < sorted_.size(); ++i) {
+        const DrawItem& item = sorted_[i];
+        if (!item.bones || item.boneCount == 0 || item.mesh >= meshes_.size()) continue;
+        const GpuMesh& mesh = meshes_[item.mesh];
+        if (!mesh.skinSet || !mesh.indexCount || mesh.boneCount != item.boneCount) continue;
+        auto shared = jobOfPalette.find(item.bones);
+        if (shared != jobOfPalette.end() && skinJobs_[shared->second].mesh == item.mesh) {
+            sharing.push_back({static_cast<uint32_t>(i), shared->second});
+            continue;
+        }
+        jobOfPalette[item.bones] = skinJobs_.size();
+        skinJobs_.push_back({static_cast<uint32_t>(i), item.mesh, rows, static_cast<uint32_t>(outBytes)});
+        rows += item.boneCount * 3;
+        outBytes += size_t{mesh.vertexCount} * sizeof(MeshVertex);
+    }
+    if (skinJobs_.empty()) return;
+    // the output lives in a per-frame-slot buffer (render() may run several times per frame: each
+    // call appends; a buffer that grows is replaced, earlier calls keep the old one alive)
+    FrameRing& ring = rings_[frameIndex];
+    if (!ring.skinned.buffer || ring.skinnedUsed + outBytes > ring.skinned.capacity) {
+        size_t capacity = std::max<size_t>(ring.skinned.capacity * 2, 4u << 20);
+        while (capacity < outBytes) capacity *= 2;
+        destroyBufferLater(ring.skinned);
+        if (!createBuffer(ring.skinned, "Skinned vertices", capacity, rhi::buffer_usage::Vertex | rhi::buffer_usage::Storage | rhi::buffer_usage::DeviceAddress, false)) {
+            logError("skinning buffer allocation failed ({} bytes)", capacity);
+            ring.skinned = Buffer{};
+            skinJobs_.clear();
+            return;
+        }
+        ring.skinnedUsed = 0;
+    }
+    const size_t start = ring.skinnedUsed;
+    ring.skinnedUsed += outBytes;
+    for (SkinJob& job : skinJobs_) {
+        job.outByte += static_cast<uint32_t>(start);
+        skinnedOffset_[job.item] = job.outByte;
+        ++stats_.skinnedMeshes;
+        stats_.skinnedVertices += meshes_[job.mesh].vertexCount;
+    }
+    for (const auto& [item, job] : sharing) skinnedOffset_[item] = skinJobs_[job].outByte;
+    skinPaletteBytes_ = size_t{rows} * 16;
+}
+
+void SceneRenderer::tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items) {
+    if (!cmd.capturing()) return;
+    tagEntities_.clear();
+    for (size_t i = first; i < last; ++i) {
+        const DrawItem& d = sorted_[items ? items[i] : i];
+        if (d.entity) tagEntities_.push_back(d.entity);
+    }
+    const uint64_t meshAsset = mesh < meshes_.size() ? meshes_[mesh].asset : 0;
+    const uint64_t materialAsset = material < materials_.size() ? materials_[material].asset : 0;
+    cmd.objectTag(meshAsset, materialAsset, tagEntities_);
+}
+
+void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
+    if (skinJobs_.empty() || !build_.skinFrameSet) return;
+    // earlier draws of this frame may still read the buffer (another render() call): wait for them
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::VertexAttributeInput, 0, rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite});
+
+    cmd.bindPipeline(rhi::BindPoint::Compute, skinPipeline_);
+    cmd.bindSets(rhi::BindPoint::Compute, skinLayout_, 0, std::span<const rhi::ResourceSet>(&build_.skinFrameSet, 1));
+    for (const SkinJob& job : skinJobs_) {
+        const GpuMesh& mesh = meshes_[job.mesh];
+        cmd.bindSets(rhi::BindPoint::Compute, skinLayout_, 1, std::span<const rhi::ResourceSet>(&mesh.skinSet, 1));
+        if (cmd.capturing()) cmd.objectTag(mesh.asset, 0, {}, "skinned mesh");
+        const uint32_t push[4] = {mesh.vertexCount, job.paletteRow, job.outByte, 0};
+        cmd.pushConstants(skinLayout_, rhi::shader_stage::Compute, 0, sizeof(push), push);
+        cmd.dispatch((mesh.vertexCount + 63) / 64, 1, 1);
+    }
+
+    cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::VertexAttributeInput,
+                                   rhi::access::VertexAttributeRead});
+}
+
+bool SceneRenderer::sameDraw(size_t a, size_t b) const {
+    const DrawItem& x = sorted_[a];
+    const DrawItem& y = sorted_[b];
+    return !skinnedItem(a) && !skinnedItem(b) && x.mesh == y.mesh && x.material == y.material && x.firstIndex == y.firstIndex &&
+           x.indexCount == y.indexCount;
+}
+
+void SceneRenderer::bindMeshVertices(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh) const {
+    const uint64_t zero = 0;
+    if (skinnedItem(item) && build_.skinnedBuffer) {
+        const uint64_t offset = skinnedOffset_[item];
+        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&build_.skinnedBuffer, 1), std::span<const uint64_t>(&offset, 1));
+    } else {
+        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&mesh.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));
+    }
+    cmd.bindVertexBuffers(2, std::span<const rhi::Buffer>(&mesh.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));  // the bind pose
+}
+
+void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass) {
+    if (begin >= end) return;
+    rhi::CommandList& cmd = c.cmd;
+    const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
+    const rhi::Buffer instanceBuffer = build_.ringBuffer;
+    const uint64_t instanceOffset = build_.instanceOffset;
+    rhi::Pipeline boundPipeline = {};
+    MaterialHandle boundMaterial = UINT32_MAX;
+    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
+    size_t first = begin;
+    while (first < end) {
+        size_t last = first;
+        // skinned items have vertices of their own: never instanced together
+        if (skinnedItem(first)) ++last;
+        else
+            while (last < end && sameDraw(first, last)) ++last;
+        const MaterialHandle mat = sorted_[first].material;
+        MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const uint32_t count = static_cast<uint32_t>(last - first);
+        const DrawItem& head = sorted_[first];
+        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        (void)transparentPass;
+        if (materials_[mat].textures) {
+            const rhi::Pipeline pipeline = pipelineFor(mat, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
+            // SkipUntilReady: not drawn while its pipeline compiles (one atomic load, only for such materials)
+            if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
+                if (pipeline != boundPipeline) {
+                    cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+                    boundPipeline = pipeline;
+                    boundMaterial = UINT32_MAX;
+                }
+                if (mat != boundMaterial) {
+                    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+                    rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
+                    cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                    boundMaterial = mat;
+                }
+                bindMeshVertices(cmd, first, mesh);
+                cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+                if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
+                cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+                stats_.instances += count;
+                stats_.triangles += uint64_t{indexCount / 3} * count;
+            }
+        }
+        ++stats_.drawCalls;
+        first = last;
+    }
+}
+
+void SceneRenderer::syncExtensions() {
+    const RendererExtensionRegistry& registry = RendererExtensionRegistry::instance();
+    if (extensionsVersion_ == registry.version()) return;
+    extensionsVersion_ = registry.version();
+    shutdownExtensions();  // a package came or went: build the list again
+    ExtensionInit init;
+    init.device = ctx_;
+    init.post = post_.get();
+    init.frameSetLayout = frameSetLayout_;
+    for (const ExtensionType& type : registry.types()) {
+        if (!type.create) continue;
+        if (type.tier == rhi::Tier::Full && ctx_->caps().tier == rhi::Tier::Compat) {
+            logInfo("{} is not drawn: it needs the Full renderer tier, this device runs the Compat tier", type.id);
+            continue;
+        }
+        std::unique_ptr<RendererExtension> extension = type.create();
+        std::string error;
+        if (!extension || !extension->init(*this, init, &error)) {
+            if (extension) extension->shutdown();
+            if (post_) logWarn("{} cannot draw ({})", type.id, error);
+            continue;
+        }
+        extensions_.push_back({type.id, std::move(extension), false});
+    }
+}
+
+void SceneRenderer::shutdownExtensions() {
+    if (extensions_.empty()) return;
+    if (ctx_) ctx_->waitIdle();
+    for (auto it = extensions_.rbegin(); it != extensions_.rend(); ++it) it->extension->shutdown();
+    extensions_.clear();
+}
+
+ExtensionDraw SceneRenderer::extensionDraw() const {
+    const size_t material = materialOffsets_.empty() || materialOffsets_[0] == SIZE_MAX ? 0 : materialOffsets_[0];
+    return {build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material)};
+}
+
+void SceneRenderer::drawExtensionsOpaque(RGContext& c) {
+    const ExtensionDraw d = extensionDraw();
+    for (ExtensionSlot& s : extensions_)
+        if (s.active) {
+            rhi::ScopedLabel label(c.cmd, s.id);
+            s.extension->drawOpaque(c, d);
+        }
+}
+
+void SceneRenderer::drawExtensionsPrepass(RGContext& c) {
+    const ExtensionDraw d = extensionDraw();
+    for (ExtensionSlot& s : extensions_)
+        if (s.active) {
+            rhi::ScopedLabel label(c.cmd, s.id);
+            s.extension->drawPrepass(c, d);
+        }
+}
+
+void SceneRenderer::drawGrid(RGContext& c) {
+    const SceneView& view = *build_.view;
+    {
+        PushData push{};
+        // the frame's (jittered) view-projection: the grid's plane gets the same depth as a mesh lying in it
+        const Mat4& viewProj = frameViewProj_;
+        for (int col = 0; col < 4; ++col) {
+            float* dst = col == 0 ? push.c0 : col == 1 ? push.c1 : col == 2 ? push.c2 : push.c3;
+            for (int r = 0; r < 4; ++r) dst[r] = viewProj.m[col][r];
+        }
+        push.cameraPos[0] = view.cameraPosition.x;
+        push.cameraPos[1] = view.cameraPosition.y;
+        push.cameraPos[2] = view.cameraPosition.z;
+        push.cameraPos[3] = view.gridExtent;
+        c.cmd.bindPipeline( rhi::BindPoint::Graphics, gridPipeline_);
+        c.cmd.pushConstants(layout_, rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(push), &push);
+        c.cmd.draw(6, 1, 0, 0);
+    }
+    ++stats_.drawCalls;
+}
+
+void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSettings& settings) {
+    rhi::CommandList& cmd = c.cmd;
+    const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
+    const bool overridden = settings.overrideMaterial != kNoMaterial && settings.overrideMaterial < materials_.size() &&
+                            materials_[settings.overrideMaterial].alive;
+    size_t begin = 0, end = sorted_.size();
+    if (settings.queue == RenderQueue::Opaque) end = build_.opaqueCount;
+    else if (settings.queue == RenderQueue::Transparent) begin = build_.opaqueCount;
+    const rhi::Buffer instanceBuffer = build_.ringBuffer;
+    const uint64_t instanceOffset = build_.instanceOffset;
+    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
+    rhi::Pipeline boundPipeline = {};
+    MaterialHandle boundMaterial = UINT32_MAX;
+    auto passes = [&](const DrawItem& d) { return (d.layers & settings.layerMask) != 0; };
+    size_t first = begin;
+    while (first < end) {
+        if (!passes(sorted_[first])) {
+            ++first;
+            continue;
+        }
+        const MaterialHandle mat = overridden ? settings.overrideMaterial : sorted_[first].material;
+        size_t last = first + 1;
+        while (!skinnedItem(first) && last < end && !skinnedItem(last) && passes(sorted_[last]) && sorted_[last].mesh == sorted_[first].mesh &&
+               sorted_[last].firstIndex == sorted_[first].firstIndex && sorted_[last].indexCount == sorted_[first].indexCount &&
+               (overridden || sorted_[last].material == sorted_[first].material))
+            ++last;
+        const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const rhi::Pipeline pipeline = materials_[mat].textures && materialOffsets_[mat] != SIZE_MAX
+                                        ? pipelineFor(mat, colorFormat, c.depthFormat, settings.depthTest, settings.depthWrite, settings.cull, c.samples)
+                                        : rhi::Pipeline{};
+        if (pipeline) {
+            if (pipeline != boundPipeline) {
+                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+                boundPipeline = pipeline;
+                boundMaterial = UINT32_MAX;
+            }
+            if (mat != boundMaterial) {
+                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+                rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
+                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                boundMaterial = mat;
+            }
+            const DrawItem& head = sorted_[first];
+            const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+            const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+            bindMeshVertices(cmd, first, mesh);
+            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+            cmd.drawIndexed(indexCount, static_cast<uint32_t>(last - first), firstIndex, 0, static_cast<uint32_t>(first));
+            ++stats_.drawCalls;
+            stats_.instances += static_cast<uint32_t>(last - first);
+            stats_.triangles += uint64_t{indexCount / 3} * (last - first);
+        }
+        first = last;
+    }
+}
+
+bool SceneRenderer::isFullScreen(MaterialHandle m) const {
+    if (m >= materials_.size() || !materials_[m].alive) return false;
+    const ShaderHandle s = materials_[m].shader;
+    return s < shaders_.size() && shaders_[s].alive && shaders_[s].meta && shaders_[s].meta->state.fullScreen;
+}
+
+bool SceneRenderer::isTransparent(MaterialHandle m) const {
+    if (m >= materials_.size() || !materials_[m].alive) return false;
+    const ShaderHandle s = materials_[m].shader;
+    return s < shaders_.size() && shaders_[s].alive && shaders_[s].meta && shaders_[s].meta->state.transparent;
+}
+
+void SceneRenderer::recordFullScreen(RGContext& c, MaterialHandle material, RGTexture source, RGTexture depth) {
+    if (!isFullScreen(material) || !materials_[material].textures || materialOffsets_[material] == SIZE_MAX) return;
+    const rhi::Pipeline pipeline = pipelineFor(material, c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined, rhi::Format::Undefined, -1, -1, -1, c.samples);
+    rhi::ResourceSet inputs = allocateInputSet(c.frameIndex);
+    if (!pipeline || !inputs) return;
+    const rhi::ResourceWrite writes[2] = {
+        rhi::textureWrite(0, rhi::ResourceType::CombinedTextureSampler, source ? c.view(source) : textures_[0].image.view, rhi::Layout::ShaderReadOnly,
+                          samplers_[1][1]),
+        rhi::textureWrite(1, rhi::ResourceType::CombinedTextureSampler, depth ? c.view(depth) : shadowMaps_.dummy.view, rhi::Layout::ShaderReadOnly,
+                          samplers_[0][1]),
+    };
+    ctx_->updateSet(inputs, writes);
+    c.cmd.bindPipeline( rhi::BindPoint::Graphics, pipeline);
+    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[material])};
+    rhi::ResourceSet sets[3] = {build_.frameSet, materials_[material].textures, inputs};
+    c.cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 3), std::span<const uint32_t>(dynamicOffsets, 2));
+    c.cmd.draw(3, 1, 0, 0);
+    ++stats_.drawCalls;
+}
+
+}  // namespace me::render

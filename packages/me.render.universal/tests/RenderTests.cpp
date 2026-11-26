@@ -36,7 +36,7 @@
 #endif
 #include "me/render/WorldView.h"
 #include "me/rendering/RenderComponents.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 #include "me/world/Builtins.h"
 #include "me/testing/Check.h"
 

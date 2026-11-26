@@ -4,19 +4,11 @@
 # simulates and draws them on the GPU (packages/me.render.universal/src/Vfx.cpp); render/ is the
 # renderer extension "me.vfx" that hands it the effects and this package's functions. The editor
 # library is the VFX Graph window: graphs, their blocks and operators, compilation to Slang.
-# The compiled effect format and the CPU half of spawning (data only, no state): linked statically by
-# this package and by the Universal Render Pipeline, which simulates the particles without linking
-# the package (a project can turn visual effects off).
-add_library(me_vfx_effect STATIC src/VfxEffect.cpp)
-target_include_directories(me_vfx_effect PUBLIC include)
-target_link_libraries(me_vfx_effect PUBLIC me_rendering)
-set_target_properties(me_vfx_effect PROPERTIES POSITION_INDEPENDENT_CODE ON)
-me_warnings(me_vfx_effect)
-
+# The compiled effect format and the CPU half of spawning are in package me.rendering
+# (me/rendering/VfxEffect.h): the Universal Render Pipeline simulates the particles without this package.
 me_add_package(
     TARGET me_vfx
     SOURCES src/VfxComponents.cpp src/VfxRuntime.cpp src/VfxExports.cpp src/VfxPackage.cpp
-    LINK me_vfx_effect  # public: users of the package get the format too (stateless code, a copy per library)
     RUNTIME_FACTORY createVfxPackage
     EDITOR_TARGET me_vfx_editor
     EDITOR_SOURCES

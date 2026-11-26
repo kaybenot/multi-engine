@@ -79,7 +79,7 @@
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Math.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 #include "me/render/RenderGraph.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/RendererFeature.h"

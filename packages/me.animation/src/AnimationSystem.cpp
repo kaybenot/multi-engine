@@ -72,9 +72,8 @@ std::shared_ptr<const T> AnimationAssets::load(std::unordered_map<uint64_t, Entr
         if (!info || info->type != AssetType::Animation || info->path.extension() != extension) return nullptr;
         e.path = info->path;
     }
-    std::error_code ec;
-    e.stamp = std::filesystem::last_write_time(e.path, ec);
-    if (ec) return nullptr;
+    e.stamp = AssetManager::instance().fileStamp(e.path);
+    if (e.stamp == 0) return nullptr;
     auto value = std::make_shared<T>();
     std::string error;
     if (!read(e.path, *value, &error)) {
@@ -89,9 +88,8 @@ template <class T, class Read>
 void AnimationAssets::recheck(std::unordered_map<uint64_t, Entry<T>>& map, Read read) {
     for (auto& [id, e] : map) {
         if (!e.loaded || e.path.empty()) continue;
-        std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(e.path, ec);
-        if (ec) {
+        const FileStamp stamp = AssetManager::instance().fileStamp(e.path);
+        if (stamp == 0) {
             if (e.value) e.value = nullptr, ++generation_;
             continue;
         }

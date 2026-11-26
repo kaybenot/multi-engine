@@ -7,7 +7,7 @@
 #include <imgui.h>
 
 #include "me/render/SceneRenderer.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 
 namespace me::vfxgraph {
 

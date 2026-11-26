@@ -1,0 +1,355 @@
+#include "SceneRendererInternal.h"
+
+namespace me::render {
+
+// ================================================================================== pipelines
+
+rhi::Pipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
+    const bool shadow = desc.shadow;
+    const ShaderRenderState& state = desc.state;
+    static const rhi::VertexBufferLayout bindings[3] = {
+        {0, sizeof(MeshVertex), rhi::VertexRate::Vertex},
+        {1, sizeof(SceneInstance), rhi::VertexRate::Instance},
+        {2, sizeof(MeshVertex), rhi::VertexRate::Vertex},  // bind pose (skinned meshes: the stored vertices)
+    };
+    static const rhi::VertexAttribute attributes[10] = {
+        {0, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
+        {1, 0, rhi::Format::RGB32Float, offsetof(MeshVertex, normal)},
+        {2, 0, rhi::Format::RGBA8Unorm, offsetof(MeshVertex, color)},
+        {3, 0, rhi::Format::RG32Float, offsetof(MeshVertex, uv)},
+        {4, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, position)},
+        {5, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, scale)},
+        {6, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, color)},
+        {7, 1, rhi::Format::RGBA32Float, offsetof(SceneInstance, roll)},
+        {8, 2, rhi::Format::RGB32Float, offsetof(MeshVertex, position)},
+        {9, 2, rhi::Format::RGB32Float, offsetof(MeshVertex, normal)},
+    };
+    rhi::GraphicsPipelineDesc p;
+    p.vertex = desc.vs;
+    p.vertexEntry = desc.vsEntry;
+    p.fragment = desc.ps;  // shadow casters without alpha clip: depth only, no fragment stage
+    p.fragmentEntry = desc.psEntry;
+    const auto source = static_cast<ShaderVertexSource>(desc.vertexSource);
+    if (source == ShaderVertexSource::ParticleMesh) {  // a mesh per particle: its vertices only (the particle is the instance)
+        p.vertexBuffers = std::span<const rhi::VertexBufferLayout>(bindings, 1);
+        p.vertexAttributes = std::span<const rhi::VertexAttribute>(attributes, 4);
+    } else if (source == ShaderVertexSource::ParticleQuad || source == ShaderVertexSource::ParticleStrip) {
+        // no vertex buffers: quads and trail ribbons come from the particle buffers
+    } else if (desc.meshes) {
+        p.vertexBuffers = bindings;
+        p.vertexAttributes = attributes;
+    }
+    p.topology = rhi::Topology::TriangleList;
+    const CullMode cull = desc.cull >= 0 ? static_cast<CullMode>(desc.cull) : state.cull;
+    p.cull = cull == CullMode::Back ? rhi::CullMode::Back : cull == CullMode::Front ? rhi::CullMode::Front : rhi::CullMode::None;
+    p.frontFace = rhi::FrontFace::CounterClockwise;
+    // shadow maps: casters in front of a cascade's near plane are clamped to it instead of clipped
+    p.depthClamp = shadow && depthClamp_;
+    p.samples = std::max(1u, desc.samples);
+    const bool hasDepth = desc.depth != rhi::Format::Undefined;
+    const bool depthWrite = desc.depthWrite >= 0 ? desc.depthWrite == 1 : state.depthWrite;
+    p.depthTest = hasDepth;
+    p.depthWrite = hasDepth && (shadow || depthWrite);
+    p.depthCompare = shadow ? rhi::CompareOp::LessOrEqual : compareOp(desc.depthTest >= 0 ? static_cast<DepthTest>(desc.depthTest) : state.depthTest);
+    rhi::BlendState blendState;
+    blendState.writeMask = desc.writeColor ? rhi::kColorAll : 0;
+    if (state.transparent) {
+        blendState.enable = true;
+        blendState.colorOp = rhi::BlendOp::Add;
+        blendState.alphaOp = rhi::BlendOp::Add;
+        blendState.srcAlpha = rhi::BlendFactor::One;
+        blendState.dstAlpha = rhi::BlendFactor::OneMinusSrcAlpha;
+        switch (state.blend) {
+            case BlendMode::Premultiply:
+                blendState.srcColor = rhi::BlendFactor::One;
+                blendState.dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
+                break;
+            case BlendMode::Additive:
+                blendState.srcColor = rhi::BlendFactor::SrcAlpha;
+                blendState.dstColor = rhi::BlendFactor::One;
+                blendState.srcAlpha = rhi::BlendFactor::Zero;
+                blendState.dstAlpha = rhi::BlendFactor::One;
+                break;
+            case BlendMode::Multiply:
+                blendState.srcColor = rhi::BlendFactor::DstColor;
+                blendState.dstColor = rhi::BlendFactor::Zero;
+                blendState.srcAlpha = rhi::BlendFactor::Zero;
+                blendState.dstAlpha = rhi::BlendFactor::One;
+                break;
+            default:
+                blendState.srcColor = rhi::BlendFactor::SrcAlpha;
+                blendState.dstColor = rhi::BlendFactor::OneMinusSrcAlpha;
+                break;
+        }
+    }
+    const bool hasColor = desc.color != rhi::Format::Undefined;
+    const rhi::Format colorFormat = desc.color;
+    if (hasColor) {
+        p.colorFormats = std::span<const rhi::Format>(&colorFormat, 1);
+        p.blend = std::span<const rhi::BlendState>(&blendState, 1);
+    }
+    p.depthFormat = desc.depth;
+    p.layout = source != ShaderVertexSource::Mesh && vfx_ ? vfx_->pipelineLayout() : layout_;
+    if (source != ShaderVertexSource::Mesh && !vfx_) return {};
+    p.name = desc.name.empty() ? nullptr : desc.name.c_str();
+    p.asset = desc.asset;
+    p.mode = desc.mode;
+    return ctx_->createGraphicsPipeline(p);
+}
+
+rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle, uint64_t asset, bool background) {
+    rhi::Device& device = *ctx_;
+    rhi::ShaderModule vs = createModule(device, shader.vertexSpirv, shader.name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, shader.fragmentSpirv, shader.name + " (fragment)");
+    rhi::Pipeline pipeline = {};
+    PipelineDesc d;
+    d.name = shader.name;
+    d.asset = handle != kNoShader && handle < shaders_.size() ? shaders_[handle].asset : asset;
+    d.vs = vs;
+    d.ps = ps;
+    if (handle != kNoShader && handle < shaders_.size()) {
+        d.vsEntry = shaders_[handle].vsEntry;
+        d.psEntry = shaders_[handle].psEntry;
+    }
+    d.state = shader.state;
+    d.vertexSource = shader.state.vertexSource;
+    if (background) d.mode = rhi::PipelineMode::Background;
+    if (shader.state.fullScreen) {
+        d.meshes = false;
+        d.depth = rhi::Format::Undefined;
+    }
+    if (vs && ps) pipeline = createPipeline(d);
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    if (!pipeline && error) *error = "cannot create the pipeline of shader '" + shader.name + "' (invalid SPIR-V?)";
+    return pipeline;
+}
+
+rhi::Pipeline SceneRenderer::pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples) {
+    if (material >= materials_.size() || !materials_[material].alive) material = 0;
+    return variantFor(materials_[material].shader, color, depth, depthTest, depthWrite, cull, samples, backgroundFor(material));
+}
+
+bool SceneRenderer::backgroundFor(MaterialHandle material) const {
+    return ctx_->pipelinePhase() == rhi::PipelinePhase::Gameplay && material < materials_.size() && skipsMissing(material);
+}
+
+void SceneRenderer::recordRecipe(const GpuShader& s, PipelineRecipe::Kind kind, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite,
+                                 int cull, uint32_t samples) {
+    if (!recipeRecorder_ || !s.asset || ctx_->pipelinePhase() != rhi::PipelinePhase::Gameplay) return;
+    PipelineRecipe r;
+    r.shader = s.asset;
+    r.kind = kind;
+    r.color = color;
+    r.depth = depth;
+    r.depthTest = depthTest;
+    r.depthWrite = depthWrite;
+    r.cull = cull;
+    r.samples = samples;
+    recipeRecorder_(r);
+}
+
+rhi::Pipeline SceneRenderer::variantFor(ShaderHandle handle, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
+                                        bool background) {
+    samples = std::max(1u, samples);
+    if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
+    GpuShader& s = shaders_[handle];
+    const bool fullScreen = s.meta->state.fullScreen;
+    if (fullScreen) depth = rhi::Format::Undefined, depthTest = depthWrite = cull = -1;
+    if (color == kHdrFormat && (depth == kDepthFormat || fullScreen) && depthTest < 0 && depthWrite < 0 && cull < 0 && samples == 1) return s.pipeline;
+    for (const PipelineVariant& v : s.variants)
+        if (v.color == color && v.depth == depth && v.depthTest == depthTest && v.depthWrite == depthWrite && v.cull == cull && v.samples == samples)
+            return v.failed ? rhi::Pipeline{} : v.pipeline;
+    rhi::Device& device = *ctx_;
+    PipelineVariant v;
+    v.color = color;
+    v.depth = depth;
+    v.depthTest = depthTest;
+    v.depthWrite = depthWrite;
+    v.cull = cull;
+    v.samples = samples;
+    rhi::ShaderModule vs = createModule(device, s.meta->vertexSpirv, s.meta->name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, s.meta->fragmentSpirv, s.meta->name + " (fragment)");
+    if (vs && ps) {
+        PipelineDesc d;
+        d.name = s.meta->name + " (variant)";
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = s.psEntry;
+        d.meshes = !fullScreen;
+        d.state = s.meta->state;
+        d.vertexSource = s.meta->state.vertexSource;
+        d.color = color;
+        d.depth = depth;
+        d.depthTest = depthTest;
+        d.depthWrite = depthWrite;
+        d.cull = cull;
+        d.samples = samples;
+        if (background) d.mode = rhi::PipelineMode::Background;
+        v.pipeline = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    v.failed = !v.pipeline;
+    if (v.failed) logWarn("shader '{}': no pipeline for these targets", s.meta->name);
+    else recordRecipe(s, PipelineRecipe::Kind::Variant, color, depth, depthTest, depthWrite, cull, samples);
+    s.variants.push_back(v);
+    return v.pipeline;
+}
+
+rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle, bool background) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
+    GpuShader& s = shaders_[handle];
+    // particles: only mesh particles cast shadows (quads and trails do not)
+    const uint8_t source = s.meta->state.vertexSource;
+    if (source != 0 && (source != static_cast<uint8_t>(ShaderVertexSource::ParticleMesh) || s.meta->state.transparent || !vfx_))
+        return {};
+    const rhi::Format format = shadowMaps_.format;
+    if (s.shadowPipeline && s.shadowFormat == format) return s.shadowPipeline;
+    if (s.shadowFailed && s.shadowFormat == format) return {};
+    rhi::Device& device = *ctx_;
+    if (s.shadowPipeline) {
+        rhi::Pipeline old = s.shadowPipeline;
+        device.destroyPipeline(old);
+        s.shadowPipeline = {};
+    }
+    s.shadowFormat = format;
+    const CompiledShader& meta = *s.meta;
+    // alpha clip needs the graph's fragment stage (psShadow); everything else is depth only
+    const bool clip = meta.state.alphaClip && !meta.shadowSpirv.empty();
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : rhi::ShaderModule{};
+    PipelineDesc d;
+    d.name = meta.name + " (shadow)";
+    d.asset = s.asset;
+    d.vs = vs;
+    d.ps = ps;
+    d.psEntry = "psShadow";
+    d.state = meta.state;
+    d.color = rhi::Format::Undefined;
+    d.depth = format;
+    d.shadow = true;
+    d.vertexSource = source;
+    if (background) d.mode = rhi::PipelineMode::Background;
+    if (vs && (ps || !clip)) s.shadowPipeline = createPipeline(d);
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    s.shadowFailed = !s.shadowPipeline;
+    if (s.shadowFailed) logWarn("shader '{}': no shadow pipeline (it casts no shadows)", meta.name);
+    else recordRecipe(s, PipelineRecipe::Kind::Shadow, rhi::Format::Undefined, format, -1, -1, -1, 1);
+    return s.shadowPipeline;
+}
+
+// The depth + normals prepass of a shader: its own vertex stage, the prepass fragment stage. None
+// for transparent, full-screen and alpha-clipped shaders (they are not in the prepass).
+uint32_t SceneRenderer::msaaSamples() const {
+    const uint32_t wanted = me::msaaSamples(quality_.antiAliasing);
+    if (wanted <= 1) return 1;
+    // the largest supported count up to the wanted one, else the smallest above it
+    for (uint32_t n = wanted; n >= 2; n /= 2)
+        if (msaaSupported_ & n) return n;
+    for (uint32_t n = wanted * 2; n <= 8; n *= 2)
+        if (msaaSupported_ & n) return n;
+    return 1;
+}
+
+rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return {};
+    GpuShader& s = shaders_[handle];
+    // alpha-clipped shaders only when screen-space global illumination asks for them (docs/design/ssgi.md
+    // §2.2): depth only, through the graph's psShadow (the same clip as the shadow maps); no normal is
+    // written there (the effects rebuild it from the depth)
+    const bool clip = s.meta->state.alphaClip;
+    if (clip && !prepassAlphaClip_) return {};
+    const uint32_t slot = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+    if (s.prepassPipeline[slot] || s.prepassFailed[slot]) return s.prepassPipeline[slot];
+    const CompiledShader& meta = *s.meta;
+    if (meta.state.transparent || meta.state.fullScreen || meta.state.vertexSource != 0 || (clip && meta.shadowSpirv.empty())) {
+        s.prepassFailed[slot] = true;
+        return {};
+    }
+    rhi::Device& device = *ctx_;
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = clip ? createModule(device, meta.shadowSpirv, meta.name + " (shadow)") : createModule(device, prepassSpirv_, "prepass.psPrepass");
+    if (vs && ps) {
+        PipelineDesc d;
+        d.name = meta.name + " (prepass)";
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = clip ? "psShadow" : "psPrepass";
+        d.state = meta.state;
+        d.color = ScreenEffects::kNormalFormat;
+        d.writeColor = !clip;
+        d.depth = kDepthFormat;
+        d.depthWrite = 1;
+        d.samples = 1u << slot;
+        if (background) d.mode = rhi::PipelineMode::Background;
+        s.prepassPipeline[slot] = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    s.prepassFailed[slot] = !s.prepassPipeline[slot];
+    if (s.prepassPipeline[slot]) recordRecipe(s, PipelineRecipe::Kind::Prepass, ScreenEffects::kNormalFormat, kDepthFormat, -1, 1, -1, 1u << slot);
+    return s.prepassPipeline[slot];
+}
+
+void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
+    if (begin >= end) return;
+    rhi::CommandList& cmd = c.cmd;
+    const rhi::Buffer instanceBuffer = build_.ringBuffer;
+    const uint64_t instanceOffset = build_.instanceOffset;
+    rhi::Pipeline boundPipeline = {};
+    MaterialHandle boundMaterial = UINT32_MAX;
+    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
+    size_t first = begin;
+    while (first < end) {
+        size_t last = first;
+        if (skinnedItem(first)) ++last;
+        else
+            while (last < end && sameDraw(first, last)) ++last;
+        const MaterialHandle mat = sorted_[first].material;
+        const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const uint32_t count = static_cast<uint32_t>(last - first);
+        const DrawItem& head = sorted_[first];
+        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        const rhi::Pipeline pipeline = materials_[mat].textures ? prepassPipelineFor(materials_[mat].shader, c.samples, backgroundFor(mat)) : rhi::Pipeline{};
+        if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
+            if (pipeline != boundPipeline) {
+                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+                boundPipeline = pipeline;
+                boundMaterial = UINT32_MAX;
+            }
+            if (mat != boundMaterial) {
+                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+                rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
+                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                boundMaterial = mat;
+            }
+            bindMeshVertices(cmd, first, mesh);
+            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+            cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+        }
+        first = last;
+    }
+}
+
+void SceneRenderer::destroyShadowPipelines() {
+    rhi::Device& device = *ctx_;
+    for (GpuShader& s : shaders_) {
+        if (s.shadowPipeline) {
+            rhi::Pipeline old = s.shadowPipeline;
+            device.destroyPipeline(old);
+        }
+        s.shadowPipeline = {};
+        s.shadowFormat = rhi::Format::Undefined;
+        s.shadowFailed = false;
+    }
+}
+
+}  // namespace me::render

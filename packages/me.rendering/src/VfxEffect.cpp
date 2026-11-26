@@ -1,4 +1,4 @@
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 
 #include <algorithm>
 #include <charconv>

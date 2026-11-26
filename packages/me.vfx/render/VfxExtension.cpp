@@ -12,7 +12,7 @@
 #include "me/render/SceneRenderer.h"
 #include "me/runtime/WorldHost.h"
 #include "me/vfx/VfxComponents.h"
-#include "me/vfx/VfxRenderServices.h"
+#include "me/rendering/VfxRenderServices.h"
 #include "me/vfx/VfxRuntime.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"

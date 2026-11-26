@@ -10,7 +10,7 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/render/RendererExtension.h"
-#include "me/vfx/VfxRenderServices.h"
+#include "me/rendering/VfxRenderServices.h"
 
 namespace me::render {
 namespace {

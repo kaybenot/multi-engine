@@ -42,7 +42,7 @@
 #include "me/rendering/RenderingSettings.h"
 #include "me/rhi/Debug.h"
 #include "me/terrain/TerrainStore.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
 #include "me/testing/Check.h"

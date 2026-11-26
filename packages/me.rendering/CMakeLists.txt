@@ -5,6 +5,7 @@ me_add_package(
     SOURCES
         src/Mesh.cpp
         src/Foliage.cpp
+        src/VfxEffect.cpp
         src/Material.cpp
         src/RenderComponents.cpp
         src/SkinnedPose.cpp

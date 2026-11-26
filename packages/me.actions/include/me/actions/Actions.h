@@ -130,7 +130,7 @@ private:
     struct Entry {
         std::shared_ptr<const ActionDef> def;
         std::filesystem::path path;
-        std::filesystem::file_time_type stamp{};
+        int64_t stamp = 0;  // AssetManager::fileStamp() when it was read
         bool loaded = false;
         bool manual = false;
     };

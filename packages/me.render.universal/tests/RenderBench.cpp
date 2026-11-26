@@ -48,7 +48,7 @@
 #endif
 #include "me/render/SceneRenderer.h"
 #include "me/terrain/TerrainStore.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 
 using namespace me;
 using namespace me::render;

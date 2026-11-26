@@ -29,7 +29,7 @@
 
 #include "me/render/RenderGraph.h"
 #include "me/render/SceneRenderer.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 
 namespace me::render {
 

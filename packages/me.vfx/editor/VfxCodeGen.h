@@ -16,7 +16,7 @@
 
 #include "CodeGen.h"
 #include "VfxGraph.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 
 namespace me::vfxgraph {
 

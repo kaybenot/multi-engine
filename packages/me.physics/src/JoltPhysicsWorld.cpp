@@ -203,7 +203,7 @@ float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
 // shared by every body using that model and every physics world of the process; made again when
 // the file changes (the model was edited or reimported).
 struct CachedMeshShape {
-    std::filesystem::file_time_type stamp{};
+    FileStamp stamp = 0;
     JPH::RefConst<JPH::Shape> mesh, hull;
 };
 std::mutex g_meshShapesMutex;
@@ -217,11 +217,10 @@ JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
     const std::filesystem::path file = assets->importedPath(asset, ".col");
     std::lock_guard lock(g_meshShapesMutex);
     const auto known = g_meshShapes.find(asset);
-    auto stamp = known != g_meshShapes.end() ? known->second.stamp : std::filesystem::file_time_type{};
+    FileStamp stamp = known != g_meshShapes.end() ? known->second.stamp : 0;
     if (known == g_meshShapes.end() || AssetManager::instance().hotReload()) {  // a built game looks at the file once
-        std::error_code ec;
-        stamp = std::filesystem::last_write_time(file, ec);
-        if (ec) return nullptr;
+        stamp = AssetManager::instance().fileStamp(file);
+        if (stamp == 0) return nullptr;
     }
     CachedMeshShape& cached = g_meshShapes[asset];
     if (cached.stamp != stamp) cached = {stamp, nullptr, nullptr};
@@ -265,7 +264,7 @@ JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
 // (Library/Imported/<id>.hcol, written by the editor), shared like mesh shapes and made again
 // when the file changes (the terrain was sculpted and saved).
 struct CachedHeightField {
-    std::filesystem::file_time_type stamp{};
+    FileStamp stamp = 0;
     JPH::RefConst<JPH::Shape> shape;
     bool failed = false;
 };
@@ -278,13 +277,12 @@ JPH::RefConst<JPH::Shape> heightFieldShape(uint64_t asset, uint64_t& version) {
     const std::filesystem::path file = assets->importedPath(asset, ".hcol");
     std::lock_guard lock(g_heightFieldsMutex);
     const auto known = g_heightFields.find(asset);
-    auto stamp = known != g_heightFields.end() ? known->second.stamp : std::filesystem::file_time_type{};
+    FileStamp stamp = known != g_heightFields.end() ? known->second.stamp : 0;
     if (known == g_heightFields.end() || AssetManager::instance().hotReload()) {  // a built game looks at the file once
-        std::error_code ec;
-        stamp = std::filesystem::last_write_time(file, ec);
-        if (ec) return nullptr;
+        stamp = AssetManager::instance().fileStamp(file);
+        if (stamp == 0) return nullptr;
     }
-    version = static_cast<uint64_t>(stamp.time_since_epoch().count());
+    version = static_cast<uint64_t>(stamp);
     CachedHeightField& cached = g_heightFields[asset];
     if (cached.stamp != stamp) cached = {stamp, nullptr, false};
     if (cached.shape || cached.failed) return cached.shape;

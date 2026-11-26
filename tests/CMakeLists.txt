@@ -34,6 +34,11 @@ target_compile_definitions(realtime_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOU
 add_dependencies(realtime_tests me_packages)
 me_warnings(realtime_tests)
 add_test(NAME realtime_tests COMMAND realtime_tests)
+# The entity/component store's benchmark (run it in Release; numbers in docs/design/ecs.md).
+add_executable(ecs_bench ecs_bench.cpp)
+target_link_libraries(ecs_bench PRIVATE me_core)
+me_warnings(ecs_bench)
+
 add_executable(realtime_bench realtime/RealtimeBench.cpp)
 target_link_libraries(realtime_bench PRIVATE me_core me_netcode me_actions me_interactions me_projectiles)
 target_compile_definitions(realtime_bench PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")

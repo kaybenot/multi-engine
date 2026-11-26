@@ -187,9 +187,8 @@ std::shared_ptr<const ActionDef> ActionLibrary::get(uint64_t asset) {
     const AssetDatabase* db = activeAssets();
     if (!db) return nullptr;
     e.path = db->importedPath(asset, ".action");
-    std::error_code ec;
-    e.stamp = std::filesystem::last_write_time(e.path, ec);
-    if (ec) return nullptr;
+    e.stamp = AssetManager::instance().fileStamp(e.path);
+    if (e.stamp == 0) return nullptr;
     auto def = std::make_shared<ActionDef>();
     std::string error;
     if (!readActionFile(e.path, *def, &error)) {
@@ -244,9 +243,8 @@ void ActionLibrary::poll() {
     polledAt_ = t;
     for (auto& [id, e] : entries_) {
         if (e.manual || !e.loaded || e.path.empty()) continue;
-        std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(e.path, ec);
-        if (ec || stamp == e.stamp) continue;
+        const FileStamp stamp = AssetManager::instance().fileStamp(e.path);
+        if (stamp == 0 || stamp == e.stamp) continue;
         auto def = std::make_shared<ActionDef>();
         std::string error;
         e.stamp = stamp;

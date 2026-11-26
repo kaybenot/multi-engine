@@ -1,4 +1,5 @@
 // Navigation mesh files of a map: navmesh.json and the tile containers (see NavMeshFiles.h).
+#include "me/assets/AssetManager.h"
 #include "me/navigation/NavMeshFiles.h"
 
 #include <algorithm>
@@ -170,9 +171,7 @@ bool readTileFile(const fs::path& file, std::vector<TileData>& tiles, bool layer
 }
 
 int64_t navMeshStamp(const fs::path& folder) {
-    std::error_code ec;
-    const auto stamp = fs::last_write_time(folder / kNavMeshIndexFile, ec);
-    return ec ? 0 : static_cast<int64_t>(stamp.time_since_epoch().count());
+    return AssetManager::instance().fileStamp(folder / kNavMeshIndexFile);  // 0: no such file
 }
 
 bool writeNavMeshFolder(const fs::path& folder, const NavMeshBake& bake, std::string* error) {

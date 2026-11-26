@@ -24,7 +24,7 @@ namespace {
 // .foliage files: read once, again when they change on disk (checked about once a second).
 const std::vector<FoliageInstance>* foliageInstances(uint64_t id) {
     struct Cached {
-        std::filesystem::file_time_type stamp{};
+        FileStamp stamp = 0;
         std::chrono::steady_clock::time_point checked{};
         std::vector<FoliageInstance> instances;
     };
@@ -38,9 +38,8 @@ const std::vector<FoliageInstance>* foliageInstances(uint64_t id) {
     const bool first = c.checked == std::chrono::steady_clock::time_point{};
     if ((first || AssetManager::instance().hotReload()) && now - c.checked > std::chrono::seconds(1)) {
         c.checked = now;
-        std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(info->path, ec);
-        if (!ec && stamp != c.stamp) {
+        const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
+        if (stamp != 0 && stamp != c.stamp) {
             c.stamp = stamp;
             if (!readFoliage(info->path, c.instances)) c.instances.clear();
         }

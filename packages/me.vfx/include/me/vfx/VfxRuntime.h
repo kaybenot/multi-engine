@@ -20,7 +20,7 @@
 
 #include "me/core/Math.h"
 #include "me/core/Types.h"
-#include "me/vfx/VfxEffect.h"
+#include "me/rendering/VfxEffect.h"
 
 namespace me {
 class World;

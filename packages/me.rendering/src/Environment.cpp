@@ -583,7 +583,7 @@ struct VolumeProfileCache::Entry {
     VolumeProfile file;     // as read
     VolumeProfile profile;  // + runtime overrides
     std::vector<VolumeProfile::Override> runtime;
-    std::filesystem::file_time_type stamp{};
+    FileStamp stamp = 0;
     std::chrono::steady_clock::time_point checked{};
     bool valid = false;
 };
@@ -620,8 +620,7 @@ const VolumeProfile* VolumeProfileCache::get(uint64_t assetId) {
         e->valid = false;
         return nullptr;
     }
-    std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(info->path, ec);
+    const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
     if (!e->valid || stamp != e->stamp) {
         VolumeProfile p;
         std::string error;
@@ -655,8 +654,7 @@ void VolumeProfileCache::put(uint64_t assetId, const VolumeProfile& profile) {
     e->checked = std::chrono::steady_clock::now() + std::chrono::seconds(2);  // the file is written when the mouse lets go
     if (AssetDatabase* assets = activeAssets())
         if (const AssetInfo* info = assets->find(assetId)) {
-            std::error_code ec;
-            e->stamp = std::filesystem::last_write_time(info->path, ec);
+            e->stamp = AssetManager::instance().fileStamp(info->path);
         }
     ++version_;
 }

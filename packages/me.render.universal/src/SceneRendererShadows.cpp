@@ -1,0 +1,295 @@
+#include "SceneRendererInternal.h"
+
+namespace me::render {
+
+// ================================================================================== shadow pass
+
+void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool cut) {
+    ME_PROFILE_SCOPE("Render: shadow planning");
+    shadowDraws_.clear();
+    shadowCasters_.clear();
+    ShadowPlanner& planner = *shadowPlanner_;
+    ShadowSettings settings = shadowSettings_;
+    const bool on = ensureShadowMaps();
+    if (!on) settings.enabled = false;  // the planner then plans nothing
+
+    // what wants shadows: the main light, and the visible local lights that cast them
+    const SceneLighting& lighting = view.lighting;
+    const bool sun = lighting.sunCastShadows && lighting.sunIntensity > 0.0f && lighting.sunShadowStrength > 0.0f;
+    // the sun direction of the shadows: the real one, or one following it in steps (edges stand still between them)
+    const Vec3 realSun = normalize(lighting.sunDirection);
+    if (settings.sunDirectionStep <= 0.0f || dot(shadowSun_, shadowSun_) < 0.5f || cut ||
+        dot(shadowSun_, realSun) < std::cos(settings.sunDirectionStep * kPi / 180.0f))
+        shadowSun_ = realSun;
+    // the depth range the camera saw a couple of frames ago (cascades fitted to it); forgotten on cuts
+    CascadeFitState& fit = planner.fitState(current_);
+    DepthFit measured;
+    if (cut || !settings.fitToDepth) {
+        fit.reset();
+        if (effects_) effects_->resetDepthRange(current_);
+    } else if (effects_) {
+        measured = effects_->depthRange(current_, build_.frameIndex);
+    }
+    planner.planCascades(view, settings, sun ? shadowSun_ : Vec3{0, 0, 0}, &fit, measured, view.deltaTime);
+    planner.scheduleCascades(settings.cascadeUpdate, current_, view.renderOrigin, cut);
+    ClusteredLights& cl = *clusters_;
+    std::vector<ShadowPlanner::Candidate> candidates;
+    if (on)
+        for (uint32_t i = cl.globalCount(); i < cl.lights().size(); ++i) {
+            const SceneLight* l = cl.sources()[i];
+            if (l->castShadows && l->shadowStrength > 0.0f && l->type != LightType::Directional) candidates.push_back({l, i});
+        }
+    planner.planLocal(view, settings, candidates);
+    for (const ShadowedLight& s : planner.lights()) {
+        GpuLight& g = cl.lights()[s.gpuLight];
+        g.up[3] = static_cast<float>(s.firstView + 1);
+        g.right[3] = s.strength;
+    }
+    stats_.shadowLights = static_cast<uint32_t>(planner.lights().size());
+    if (planner.cascades().empty() && planner.views().empty()) {
+        planner.resolveCache(false);  // forget tiles: nothing keeps them this frame
+        return;
+    }
+
+    // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
+    casterCenter_.resize(opaqueCount);
+    casterRadius_.resize(opaqueCount);
+    for (size_t i = 0; i < opaqueCount; ++i) {
+        const DrawItem& item = sorted_[i];
+        const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
+        if (!item.castShadows || !meshes_[h].indexCount) {
+            casterRadius_[i] = -1.0f;
+            continue;
+        }
+        const bool posed = skinnedItem(i);  // a skinned item's bounds follow its pose
+        const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : meshes_[h].boundsMin, posed ? item.boundsMax : meshes_[h].boundsMax);
+        casterCenter_[i] = s.center;
+        casterRadius_[i] = s.radius;
+    }
+
+    // Moving casters (skinned poses, entities whose transform changed this frame) big on screen: a cascade kept from
+    // an earlier frame (staggered updates) that holds one is drawn again now. (Otherwise the shadow map shows them
+    // where they were one or two frames ago: a character running away from the sun was shadowed by its own earlier
+    // body, a black shadow on its back. docs/design/shadows-gi.md §3.2.) Far, small ones keep the stagger: their lag
+    // is a pixel or two.
+    if (!view.orthographic && !planner.cascades().empty()) {
+        casterMoving_.assign(opaqueCount, 0);
+        for (const uint32_t i : movingItems_)
+            if (i < opaqueCount) casterMoving_[i] = 1;
+        const float tanHalf = std::tan(view.fovY * 0.5f);
+        const Mat4& v = view.view;
+        for (size_t c = 0; c < planner.cascades().size(); ++c) {
+            if (planner.cascades()[c].render) continue;
+            const ShadowCascade& cascade = planner.cascades()[c];
+            for (size_t i = 0; i < opaqueCount; ++i) {
+                const float radius = casterRadius_[i];
+                if (radius < 0.0f || !(casterMoving_[i] || skinnedItem(i))) continue;
+                const Vec3 p = casterCenter_[i];
+                const float depth = -(v.m[0][2] * p.x + v.m[1][2] * p.y + v.m[2][2] * p.z + v.m[3][2]);
+                if (depth < -radius) continue;  // behind the camera
+                if (radius < 0.05f * std::max(depth, 0.1f) * tanHalf) continue;  // under 5% of the screen's height
+                if (!cascade.frustum.intersects({p, radius}, true)) continue;
+                planner.redrawCascade(c);
+                break;
+            }
+        }
+    }
+
+    // cascades: always drawn (they follow the camera); casters behind the near plane count (depth clamp)
+    for (size_t c = 0; c < planner.cascades().size(); ++c) {
+        const ShadowCascade& cascade = planner.cascades()[c];
+        if (!cascade.render) {  // kept from an earlier frame (staggered updates)
+            ++stats_.shadowCascadesCached;
+            continue;
+        }
+        ShadowDraw d;
+        d.layer = static_cast<int>(c);
+        d.size = shadowMaps_.cascadeResolution;
+        d.first = static_cast<uint32_t>(shadowCasters_.size());
+        for (size_t i = 0; i < opaqueCount; ++i)
+            if (casterRadius_[i] >= 0.0f && cascade.frustum.intersects({casterCenter_[i], casterRadius_[i]}, true))
+                shadowCasters_.push_back(static_cast<uint32_t>(i));
+        d.count = static_cast<uint32_t>(shadowCasters_.size()) - d.first;
+        shadowDraws_.push_back(d);
+        ++stats_.shadowCascades;
+    }
+
+    // atlas tiles: hash what each one shows; unchanged tiles are kept from earlier frames
+    std::vector<ShadowView>& views = shadowPlanner_->views();
+    localCasters_.clear();
+    std::vector<std::pair<uint32_t, uint32_t>> ranges(views.size());
+    for (size_t v = 0; v < views.size(); ++v) {
+        ShadowView& sv = views[v];
+        Hasher h;
+        h.value(sv.x);
+        h.value(sv.y);
+        h.value(sv.size);
+        h.bytes(&sv.viewProj, sizeof(Mat4));
+        h.value(settings.depthBias);
+        h.value(shadowMaps_.format);
+        bool animated = false;
+        const uint32_t first = static_cast<uint32_t>(localCasters_.size());
+        for (size_t i = 0; i < opaqueCount; ++i) {
+            if (casterRadius_[i] < 0.0f) continue;
+            const Sphere s{casterCenter_[i], casterRadius_[i]};
+            const Vec3 d = s.center - sv.reach.center;
+            const float reach = sv.reach.radius + s.radius;
+            if (dot(d, d) > reach * reach || !sv.frustum.intersects(s, true)) continue;
+            localCasters_.push_back(static_cast<uint32_t>(i));
+            const DrawItem& item = sorted_[i];
+            const ShaderHandle shader = materials_[item.material].shader;
+            h.value(item.mesh);
+            h.value(item.material);
+            h.value(shader);
+            h.bytes(&item.instance, offsetof(SceneInstance, roll) + sizeof(float));  // all but the editor highlight
+            if (shaders_[shader].meta->state.vertexOffset || skinnedItem(i)) animated = true;
+        }
+        if (animated) h.value(ctx_->frameNumber());  // moving vertices: never trust the cached tile
+        sv.hash = h.h;
+        ranges[v] = {first, static_cast<uint32_t>(localCasters_.size()) - first};
+    }
+    planner.resolveCache(settings.cacheLocalShadows);
+    for (size_t v = 0; v < views.size(); ++v) {
+        const ShadowView& sv = views[v];
+        if (!sv.render) {
+            ++stats_.shadowViewsCached;
+            continue;
+        }
+        ShadowDraw d;
+        d.layer = -1;
+        d.view = static_cast<uint32_t>(v);
+        d.x = sv.x;
+        d.y = sv.y;
+        d.size = sv.size;
+        d.first = static_cast<uint32_t>(shadowCasters_.size());
+        shadowCasters_.insert(shadowCasters_.end(), localCasters_.begin() + ranges[v].first,
+                              localCasters_.begin() + ranges[v].first + ranges[v].second);
+        d.count = ranges[v].second;
+        shadowDraws_.push_back(d);
+        ++stats_.shadowViews;
+    }
+}
+
+void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset) {
+    ME_PROFILE_SCOPE("Render: shadow pass");
+    // The render graph moved both maps to DEPTH_STENCIL_ATTACHMENT_OPTIMAL before this pass and
+    // makes them readable again after it.
+
+    // The casters of one view, instanced like the camera pass: one draw per (material, mesh) run.
+    auto drawCasters = [&](const ShadowDraw& d) {
+        if (d.count == 0) return;
+        cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
+        rhi::Pipeline bound = {};
+        MaterialHandle boundMaterial = UINT32_MAX;
+        uint32_t k = d.first;
+        const uint32_t end = d.first + d.count;
+        while (k < end) {
+            const DrawItem& head = sorted_[shadowCasters_[k]];
+            uint32_t last = k + 1;
+            while (!skinnedItem(shadowCasters_[k]) && last < end && sameDraw(shadowCasters_[k], shadowCasters_[last])) ++last;
+            const MaterialHandle mat = head.material;
+            const GpuMaterial& material = materials_[mat];
+            const rhi::Pipeline pipeline = material.textures ? shadowPipelineFor(material.shader, backgroundFor(mat)) : rhi::Pipeline{};
+            if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
+                if (pipeline != bound) {
+                    cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+                    bound = pipeline;
+                    boundMaterial = UINT32_MAX;
+                }
+                if (mat != boundMaterial) {
+                    const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(d.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+                    rhi::ResourceSet sets[2] = {casterSet, material.textures};
+                    cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                    boundMaterial = mat;
+                }
+                const MeshHandle h = head.mesh < meshes_.size() && meshes_[head.mesh].indexCount ? head.mesh : 0;
+                const GpuMesh& mesh = meshes_[h];
+                const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+                const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+                bindMeshVertices(cmd, shadowCasters_[k], mesh);
+                cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+                if (cmd.capturing()) tagDraw(cmd, h, mat, k, last, shadowCasters_.data());
+                cmd.drawIndexed(indexCount, last - k, firstIndex, 0, k);
+                ++stats_.shadowDrawCalls;
+                stats_.shadowTriangles += uint64_t{indexCount / 3} * (last - k);
+            }
+            k = last;
+        }
+    };
+    auto viewport = [&](uint32_t x, uint32_t y, uint32_t size) {
+        rhi::Viewport vp{static_cast<float>(x), static_cast<float>(y), static_cast<float>(size), static_cast<float>(size), 0.0f, 1.0f};
+        cmd.setViewport(vp);
+        cmd.setScissor({static_cast<int32_t>(x), static_cast<int32_t>(y), size, size});
+    };
+    bool anyCascade = false, anyTile = false;
+    for (const ShadowDraw& d : shadowDraws_) (d.layer >= 0 ? anyCascade : anyTile) = true;
+
+    // --- main light cascades: every layer cleared and redrawn
+    if (anyCascade) {
+        for (const ShadowDraw& d : shadowDraws_) {
+            if (d.layer < 0) continue;
+            rhi::RenderingInfo ri;
+            ri.width = ri.height = d.size;
+            ri.hasDepth = true;
+            ri.depth.view = shadowMaps_.cascadeLayers[static_cast<size_t>(d.layer)];
+            ri.depth.layout = rhi::Layout::DepthStencilAttachment;
+            ri.depth.load = rhi::LoadOp::Clear;
+            ri.depth.store = rhi::StoreOp::Store;
+            ri.depth.clearDepth = 1.0f;
+            ri.depthFormat = shadowMaps_.format;
+            cmd.beginLabel("Cascade", static_cast<uint32_t>(d.layer), 0u);
+            cmd.beginRendering(ri);
+            viewport(0, 0, d.size);
+            drawCasters(d);
+            if (vfx_) {
+                rhi::ScopedLabel label(cmd, "VFX mesh particles");
+                vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
+            }
+            for (ExtensionSlot& s : extensions_) {  // terrains: main light only
+                if (!s.active) continue;
+                rhi::ScopedLabel label(cmd, s.id);
+                ExtensionShadowDraw sd;
+                sd.cmd = &cmd;
+                sd.casterSet = casterSet;
+                sd.frameOffset = static_cast<uint32_t>(d.frameOffset);
+                sd.materialOffset = static_cast<uint32_t>(materialOffsets_.empty() ? 0 : materialOffsets_[0]);
+                sd.cascade = d.layer;
+                sd.depthFormat = shadowMaps_.format;
+                sd.depthClamp = depthClamp_;
+                s.extension->drawShadows(sd);
+            }
+            cmd.endRendering();
+            cmd.endLabel();
+        }
+    }
+
+    // --- local light atlas: only the tiles that changed; the rest keep what earlier frames drew
+    if (anyTile) {
+        rhi::RenderingInfo ri;
+        ri.width = ri.height = shadowMaps_.atlasSize;
+        ri.hasDepth = true;
+        ri.depth.view = shadowMaps_.atlas.view;
+        ri.depth.layout = rhi::Layout::DepthStencilAttachment;
+        ri.depth.load = rhi::LoadOp::Load;
+        ri.depth.store = rhi::StoreOp::Store;
+        ri.depthFormat = shadowMaps_.format;
+        cmd.beginLabel("Atlas tiles");
+        cmd.beginRendering(ri);
+        uint32_t tile = 0;
+        for (const ShadowDraw& d : shadowDraws_) {
+            if (d.layer >= 0) continue;
+            rhi::ScopedLabel label(cmd, "Atlas tile", tile++, 0u);
+            viewport(d.x, d.y, d.size);
+            rhi::ClearAttachment clear;
+            clear.aspect = rhi::aspect::Depth;
+            clear.depth = 1.0f;
+            const rhi::ClearRect rect{{static_cast<int32_t>(d.x), static_cast<int32_t>(d.y), d.size, d.size}, 0, 1};
+            cmd.clearAttachments(std::span<const rhi::ClearAttachment>(&clear, 1), std::span<const rhi::ClearRect>(&rect, 1));
+            drawCasters(d);
+        }
+        cmd.endRendering();
+        cmd.endLabel();
+    }
+}
+
+}  // namespace me::render

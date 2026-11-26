@@ -1,5 +1,6 @@
 // Baking navigation meshes with Recast: what a world is made of (gatherBakeInput) and the tiles of
 // every agent type (bakeNavMesh), in parallel and incrementally (input hash per tile).
+#include "me/core/JobSystem.h"
 #include "me/navigation/NavMeshBuild.h"
 
 #include <algorithm>
@@ -1065,11 +1066,18 @@ bool bakeNavMesh(const BakeInput& in, const NavMeshBake* previous, NavMeshBake& 
     };
     unsigned threads = options.threads ? options.threads : std::max(1u, std::thread::hardware_concurrency());
     threads = static_cast<unsigned>(std::min<size_t>(threads, std::max<size_t>(1, jobs.size())));
-    std::vector<std::thread> pool;
-    for (unsigned t = 1; t < threads; ++t) pool.emplace_back(worker);
+    // On the process's job system (me/core/JobSystem.h): `threads` - 1 jobs besides this thread. Its threads
+    // live on, so each gives back what Recast allocated on it when its part is done.
+    JobSystem& jobSystem = JobSystem::instance();
+    std::vector<JobSystem::Handle> helpers;
+    for (unsigned t = 1; t < threads; ++t)
+        helpers.push_back(jobSystem.run([&worker] {
+            worker();
+            RecastBlocks::local().trim();
+        }, JobSystem::Priority::High));
     worker();
-    for (std::thread& t : pool) t.join();
-    RecastBlocks::local().trim();  // (the worker threads freed theirs when they ended)
+    for (const JobSystem::Handle& helper : helpers) jobSystem.wait(helper);
+    RecastBlocks::local().trim();
     if (progress && progress->cancel) return false;
     for (size_t i = 0; i < jobs.size(); ++i)
         if (present[i]) out.agents[jobs[i].agent].tiles.push_back(std::move(results[i]));

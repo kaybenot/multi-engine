@@ -52,7 +52,7 @@ public:
 private:
     struct Entry {
         std::filesystem::path path;
-        std::filesystem::file_time_type time{};
+        int64_t time = 0;  // AssetManager::fileStamp() when it was read
         std::shared_ptr<const DocumentDesc> doc;
         std::shared_ptr<const StyleSheetDesc> sheet;
         std::vector<std::string> warnings;

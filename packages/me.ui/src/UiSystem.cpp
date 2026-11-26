@@ -213,8 +213,7 @@ UiAssets::Entry* UiAssets::load(AssetId id, bool sheet) {
     const AssetInfo* info = db ? db->find(id) : nullptr;
     if (!info) return nullptr;
     e.path = info->path;
-    std::error_code ec;
-    e.time = fs::last_write_time(e.path, ec);
+    e.time = AssetManager::instance().fileStamp(e.path);
     e.warnings.clear();
     std::string error;
     if (sheet) {
@@ -253,9 +252,8 @@ void UiAssets::poll() {
     lastPoll_ = now;
     for (auto& [id, e] : entries_) {
         if (!e.loaded) continue;
-        std::error_code ec;
-        const auto t = fs::last_write_time(e.path, ec);
-        if (ec || t == e.time) continue;
+        const FileStamp t = AssetManager::instance().fileStamp(e.path);
+        if (t == 0 || t == e.time) continue;
         const bool sheet = e.sheet != nullptr;
         e.loaded = false;
         e.doc.reset();
