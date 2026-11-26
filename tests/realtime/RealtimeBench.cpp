@@ -10,6 +10,9 @@
 
 #include "Scenario.h"
 #include "me/actions/Actions.h"
+#include "me/interactions/Interactions.h"
+#include "me/projectiles/Projectiles.h"
+#include "me/netcode/StateHistory.h"
 #include "me/netcode/NetGroups.h"
 #include <cmath>
 #include <nlohmann/json.hpp>
@@ -226,6 +229,100 @@ void groupsAndHistory(int inGroups, int outside, uint32_t tickRate) {
                 st.groupMembers, st.historyEntities, tickMs / ticks, groupsMs / ticks, historyMs / ticks, bytes / 5.0 / 4.0);
 }
 
+// Stage 5: judging. `perSecond` interactions requested a second between AI entities and players (TargetView: waiting
+// for the players' inputs), resolved by a trivial resolver: the cost of the queue, the contexts (history lookups) and
+// applying the results per tick, without the game's rules.
+void interactionsLoad(int perSecond) {
+    ProjectSettings project;
+    project.packages.enabled["me.interactions"] = true;
+    me::interactions::InteractionsSettings s;
+    s.types.push_back({"Hit", me::interactions::JudgePolicy::TargetView, 200.0f, 0, 500.0f});
+    project.set(s);
+    ArenaModule game;
+    game.playerSpawned = [](MapInstance& m, ClientId, EntityId e) { m.world().add<NetFidelity>(e)->reach = 2.5f; };
+    std::vector<EntityId> npcs;
+    double carry = 0.0;
+    game.serverStart = [&](MapInstance& m) {
+        for (int i = 0; i < 16; ++i) {
+            const EntityId e = m.world().create();
+            m.world().add<Transform>(e)->position = {static_cast<float>(i % 4), 0.0f, static_cast<float>(i / 4)};
+            m.world().add<NetFidelity>(e)->reach = 6.0f;
+            npcs.push_back(e);
+        }
+        if (auto* srv = me::interactions::InteractionsServer::of(m))
+            srv->setResolver(0, [](const me::interactions::InteractionContext& c) {
+                me::interactions::InteractionResult r;
+                r.outcome = c.inputsComplete ? 1 : 2;
+                return r;
+            });
+    };
+    bool load = false;
+    game.serverTick = [&](MapInstance& m, float dt) {
+        if (!load) return;
+        auto* srv = me::interactions::InteractionsServer::of(m);
+        carry += perSecond * dt;
+        size_t i = 0;
+        for (; carry >= 1.0; carry -= 1.0, ++i) {
+            const EntityId npc = npcs[i % npcs.size()];
+            auto it = game.players.begin();
+            std::advance(it, static_cast<long>(i % game.players.size()));
+            srv->request(npc, it->second, 0, m.netNow());
+        }
+    };
+    Scenario sc(game, {.clients = 8, .tickRate = 60, .network = {.latencyMs = 40, .jitterMs = 10}, .project = project});
+    if (!sc.start()) return;
+    sc.run(3.0);
+    load = true;
+    sc.run(1.0);
+    auto* srv = me::interactions::InteractionsServer::of(sc.instance());
+    const uint64_t resolvedBefore = srv->stats().resolved;
+    double ms = 0.0, tickMs = 0.0;
+    const int ticks = 60 * 5;
+    for (int i = 0; i < ticks; ++i) {
+        sc.step();
+        ms += srv->stats().ms;
+        tickMs += sc.instance().stats().tickMs;
+    }
+    std::printf("| interactions | %d / s requested | %.0f / s resolved | %.4f | %.3f | waiting %zu |\n", perSecond,
+                static_cast<double>(srv->stats().resolved - resolvedBefore) / 5.0, ms / ticks, tickMs / ticks, srv->pending());
+}
+
+// Stage 6: projectiles. `count` ballistic projectiles flying (respawned as they end) with 4 players around: the cost
+// of their paths, world checks and hit checks per tick, and the bytes per tick while nothing starts or ends.
+void projectilesLoad(int count) {
+    ProjectSettings project;
+    project.packages.enabled["me.interactions"] = true;
+    project.packages.enabled["me.projectiles"] = true;
+    ArenaModule game;
+    game.playerSpawned = [](MapInstance& m, ClientId, EntityId e) {
+        m.world().add<NetFidelity>(e)->reach = 2.5f;
+        *m.world().add<HistoryShape>(e) = HistoryShape{};
+    };
+    Scenario sc(game, {.clients = 4, .tickRate = 60, .network = {.latencyMs = 40}, .project = project});
+    if (!sc.start()) return;
+    sc.run(2.0);
+    auto* srv = me::projectiles::ProjectilesServer::of(sc.instance());
+    std::mt19937 rng(9);
+    for (int i = 0; i < count; ++i) {
+        me::projectiles::BallisticSpec s;
+        s.origin = {static_cast<float>(rng() % 200) - 100.0f, 30.0f, static_cast<float>(rng() % 200) - 100.0f};
+        s.velocity = {static_cast<float>(rng() % 40) - 20.0f, 5.0f, static_cast<float>(rng() % 40) - 20.0f};
+        s.maxLifetime = 20.0f;
+        srv->spawn(s);
+    }
+    sc.run(0.5);
+    const uint64_t bytesBefore = srv->stats().bytes;
+    double ms = 0.0, tickMs = 0.0;
+    const int ticks = 60 * 3;
+    for (int i = 0; i < ticks; ++i) {
+        sc.step();
+        ms += srv->stats().ms;
+        tickMs += sc.instance().stats().tickMs;
+    }
+    std::printf("| projectiles | %d flying | %.4f | %.3f | %llu bytes in 3 s of flight |\n", count, ms / ticks, tickMs / ticks,
+                static_cast<unsigned long long>(srv->stats().bytes - bytesBefore));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -261,6 +358,16 @@ int main(int argc, char** argv) {
         groupsAndHistory(500, 0, 60);
         groupsAndHistory(500, 500, 20);
         groupsAndHistory(500, 500, 60);
+    }
+    if (section == "all" || section == "interactions") {
+        std::printf("\n| section | load | resolved | ms of the queue / tick | ms / server tick | |\n|---|---|---|---|---|---|\n");
+        interactionsLoad(1000);
+        interactionsLoad(4000);
+    }
+    if (section == "all" || section == "projectiles") {
+        std::printf("\n| section | count | ms of projectiles / tick | ms / server tick | traffic |\n|---|---|---|---|---|\n");
+        projectilesLoad(2000);
+        projectilesLoad(10000);
     }
     return 0;
 }

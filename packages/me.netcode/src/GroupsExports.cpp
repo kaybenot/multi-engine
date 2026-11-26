@@ -119,3 +119,10 @@ extern "C" ME_EXPORT int32_t meNetHistorySweep(void* host, const float* from3, c
 extern "C" ME_EXPORT void meNetHistoryEvent(void* host, uint32_t entity, int64_t time, uint32_t kind, uint64_t data) {
     if (host) static_cast<MapInstance*>(host)->history().addEvent(entity, time, kind, data);
 }
+
+// An elastic stop of an entity on this client's screen (Presentation.HitStop): at least `minimum`, at most `maximum`
+// us; with a token (an interaction's number) until releaseHold(token) after the minimum. On the server: nothing.
+extern "C" ME_EXPORT void meNetHold(void* host, uint32_t entity, int64_t minimum, int64_t maximum, uint64_t token) {
+    if (!host) return;
+    static_cast<ClientHost*>(host)->holdEntity(entity, minimum, maximum, token);
+}

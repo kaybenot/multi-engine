@@ -733,6 +733,12 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                 if (!r.ok()) return;
                 break;
             }
+            case Msg::ExtensionToServer: {
+                const ClientId from = c.id;
+                in->handleExtension(from, r);
+                if (!r.ok() || !connectionOf(from)) return;  // a handler may have kicked the player
+                break;
+            }
             case Msg::RpcToServer: {
                 RpcId id = r.readU32();
                 auto payload = r.readBlob(64 * 1024);

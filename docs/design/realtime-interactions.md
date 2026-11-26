@@ -344,6 +344,89 @@ benchmark (`realtime_bench`, Release).
 * C#: `MultiEngine.Actions` (`Actions.Start/Interrupt/RunAt/IsInWindow/ViewTime/Length/NextWindow/RootMotion/Sweep`,
   `ActionState`, `ActionEvent`, `ActionRun`).
 
+### Etap 4: grupy, historia, poziomy widoku
+
+* `NetFidelity { reach }` i `HistoryShape { radius, height, offset }` (me.netcode, pola `None`: tylko serwer, bez zmiany
+  schematu). Grupy (`NetGroups`, co tick, tylko gdy istnieje encja z `NetFidelity`): kandydaci w gęstej tablicy, siatka
+  na ziemi o boku najdłuższego dystansu pary, union-find (korzeń = mniejszy indeks: deterministycznie), para razem przy
+  `d ≤ reachA + reachB + margin`, a już razem do `× hysteresis` (1,25); podpowiedzi (`hint`, z czasem wygaśnięcia; gra:
+  namierzenie, me.interactions: czekająca interakcja). Stabilne id: składowa dostaje najstarsze (najmniejsze) id
+  poprzednich grup swoich członków; przy podziale id zostaje przy części z członkiem najdłużej w grupie. Bufory
+  robocze są polami (bez alokacji w ticku po rozgrzaniu).
+* Historia (`StateHistory`): pierścień na encję (pojemność = tickrate × `historySeconds` + 2), gęste próbki
+  `{czas serwera, czas właściciela, pozycja, rotacja, flagi}`, zdarzenia osi czasu (16 na encję), kształty.
+  `tryGet` — wyszukiwanie binarne i interpolacja (pozycja liniowo, rotacja nlerp) na osi serwera albo właściciela
+  (czas ostatniej komendy ruchu: komendy niosą teraz `NetTime` klienta, protokół v7). Nagrywanie: członkowie grup
+  i encje do `lingerSeconds` po opuszczeniu grupy; `overlap`, `sweep` (kapsuły, segmentDistance), wynik posortowany.
+* Poziomy widoku (`writeGroups`): klient dostaje listę grup, które widzi (zna członka), z poziomem: `Engaged`, gdy jego
+  encja jest w grupie albo bliżej niż `approach` od członka; `Observing` w pozostałych. Wiadomość tylko przy zmianie.
+* Klient (`GroupViews`): jedno `D` na grupę. `Engaged`: wiek najnowszego stanu (mierzony na snapshotach, a z dołu
+  ograniczony połową najlepszego RTT zegara i pół tickiem — bez ruchu nie ma snapshotów) + 2·odchylenie + tick
+  + 2 ms; `Observing`: + `observingExtraMs` (100 ms). `D` maleje graniem szybciej (do 1,25×), rośnie graniem wolniej
+  (do 0,8×) tylko bez otwartego okna akcji w grupie (`ClientHost::setGroupBusy`, ustawia me.actions). Encja zmieniająca
+  grupę (dołączenie, łączenie, wyjście) zachowuje pokazywane opóźnienie jako offset, który dryfuje z tymi samymi
+  ograniczeniami: bez skoków obrazu. `viewTime(e)` i interpolacja (`viewTick(e)`) członków grup idą po `now − D`.
+  Raport: zmiana `D` o ≥ 1 ms → zdarzenie strumienia wejść (`kInputChannelViewOffset`: grupa, D w µs).
+* Serwer: raporty jako funkcja schodkowa na osi klienta, przycinane do `maxViewOffset(tier)` (zmierzone opóźnienie
+  wejść gracza + tick + 4·jitter + 50 ms, `Observing` + extra); `judgeTime(gracz, grupa, chwila)` — pierwsze `j`
+  z `j − D(j) ≥ chwila` po krokach funkcji. Członkowie grup są pierwsi w budżecie snapshotu.
+* Warianty częstotliwości (§2.12): zmierzone w benchmarku (20 Hz vs 60 Hz instancji z 500 encjami w grupach i 500
+  poza nimi).
+
+### Etap 5: rozstrzyganie interakcji (me.interactions)
+
+* Rozszerzenia protokołu (me.netcode): `Msg::Extension` / `ExtensionToServer` = `[u32 id][blob]`, obsługa per pakiet
+  (`MapInstance::setExtensionHandler`, `ClientHost::setExtensionHandler`), nieznane id pomijane; rekordy niezawodne
+  idą w kolejce RPC gracza (po spawnach tego ticku). `ClientHost::sampleTransformAt(e, czas)`.
+* `InteractionsSettings` (`ProjectSettings/Interactions.json`): typy (nazwa, polityka, limit kompensacji, priorytet,
+  okno wejść), typy pocisków; generator C# `InteractionTypes.*`, `ProjectileTypes.*`.
+* `InteractionsServer::request`: sędziujący = właściciel celu (`TargetView`) / źródła (`SourceView`), strona bez
+  właściciela → `ServerTime`; grupa drugiej strony; `judgeTime` z `MapInstance::judgeTime` (funkcja schodkowa
+  zgłoszonych opóźnień); termin = `judgeTime + limit`; podpowiedź grupy dla pary na czas oczekiwania; kontekst od razu
+  do klienta sędziującego. Gotowe: watermark sędziującego ≥ `judgeTime`, termin minął albo gracz wyszedł; `ServerTime`
+  — gdy kontakt ≤ teraz. Uzupełnienie przy rozstrzyganiu: kompletność wejść, stany stron z historii (sędziujący na osi
+  właściciela w `judgeTime`, druga strona na osi serwera w chwili kontaktu; bez historii — stan bieżący), przerwanie
+  akcji źródła (me.actions, opcjonalnie: `startedBy(źródło, kontakt)`, `przerwane po` = koniec przebiegu > kontakt).
+* Resolvery: C# `[InteractionResolver(typ)]` (system C# pakietu na końcu ticku zabiera gotowe, `submit`), C++
+  `setResolver` (testy, pakiety); pozostałe gotowe rozstrzyga `update` (resolver C++ albo wynik 0). Stosowanie:
+  sortowanie (judgeTime, −priorytet, źródło, cel, numer), zdarzenie `InteractionResolved` na serwerze, rekord do
+  sędziującego i każdego gracza, który zna źródło albo cel, log (pierścień `logSize`).
+* Klient sędziującego: w pierwszej klatce z `netNow ≥ judgeTime` uzupełnia kontekst swoimi danymi (własna encja
+  teraz, druga strona z próbek interpolacji w chwili kontaktu), liczy ten sam resolver na swoich wejściach (te same co
+  na serwerze) i emituje `InteractionPredicted`; wynik serwera porównuje (zgodny / korekta → `Corrected`).
+* MCP `interaction_log` (narzędzie edytora), strona Ustawienia projektu → Interactions.
+
+### Etap 6: pociski (me.projectiles)
+
+* Tor: `positionAt(odcinek, g, opór, t)` w postaci zamkniętej (`double`, opór liniowy: `p0 + (v0 − g/k)(1 − e^{−kτ})/k
+  + (g/k)τ`), odcinki do 8 (najstarszy wypada). `ProjectilePool`: gęsta tablica + indeks po id.
+* Serwer co tick: świat statyczny raycastem od pozycji z poprzedniego ticku do bieżącej (postacie i encje z
+  `NetFidelity` pomijane: klienci ich ciał nie mają), koniec czasu życia; encje z historią: dla encji gracza oś jego
+  czasu (do czasu ostatniej komendy albo watermarku wejść, minus jego opóźnienie grupy właściciela pocisku), dla
+  pozostałych oś serwera; odcinek toru z kroku ticku kontra kapsuła celu; trafienie → `Interactions.Request(właściciel,
+  cel, typ interakcji pocisku, chwila kontaktu na torze, id pocisku)`. Gra rozstrzyga (koniec, odbicie, przejęcie).
+* Sieć: rekordy rozszerzenia (start, odcinek, koniec) niezawodne, do graczy w zasięgu widzenia; w locie nic.
+* Klient: tor na osi widoku właściciela (`viewTime(właściciel)`: własne strzały teraz), przewidywany wystrzał
+  zastępowany startem serwera (dopasowanie po typie, właścicielu i czasie startu; inny start → offset wygasający),
+  spóźniony odcinek → pocisk idzie dalej z pokazanego miejsca, z opóźnieniem czasowym względem osi nowego właściciela
+  (odbity w stronę gracza przechodzi na jego oś „teraz”), odrabianym tempem 1,25× (najwyżej 400 ms); resztę w
+  przestrzeni wygasza offset (~12/s). Trafienie czekające na wynik: pocisk stoi w punkcie kontaktu do wyniku (i do
+  100 ms po nim — zmiana kursu z kodu gry może przyjść tick później). Świat statyczny też po stronie klienta (koniec
+  pokazany od razu).
+
+### Etap 7: prezentacja (w toku)
+
+* Zatrzymanie elastyczne: `GroupViews::hold/release` — encja stoi na osi widoku od chwili zatrzymania co najmniej
+  `minimum`, najwyżej `maximum`, a z tokenem (numer interakcji) do jego zwolnienia; potem dogania tempem jak przy
+  zmianie D. `ClientHost::holdEntity/releaseHold`, C# `Presentation.HitStop`. Własne encje nie stoją (oś „teraz”).
+* Kontakt na ekranie: serwer wysyła wiadomość o oczekującej interakcji sędziemu i każdemu, kto widzi którąś stronę;
+  klient emituje `InteractionContact`, gdy jego widok źródła dojdzie do chwili kontaktu (sędzia: w swojej chwili),
+  i liczy, czy wynik był już przed kontaktem, czy przyszedł w czasie zatrzymania. `stopUntilResolved` zatrzymuje
+  strony do wyniku; wynik zwalnia zatrzymanie.
+* Interaction Debugger (okno edytora, Window → Network): nagrywanie w trybie gry (także przy zamkniętym oknie),
+  oś czasu rozstrzygnięć z chwilami kontaktu, sędziego i wyniku, tabela z powodem, predykcje sędziów; zapis sesji
+  do `Saved/InteractionSessions` i odtwarzanie.
+
 ## 12. Postęp
 
 * **Etap 0** — rozpoznanie (§1), decyzje (§2), model czasu (§3), projekt (§4–7), środowisko testów scenariuszowych
@@ -364,3 +447,25 @@ benchmark (`realtime_bench`, Release).
   przewidziany start przy 150 ms (widoczny w tej samej klatce, potwierdzony bez korekty; niedozwolony — odrzucony),
   klip od chwili startu akcji (spóźniony start o 120 ms wchodzi we właściwej fazie), zdarzenia raz (serwer: tylko
   serwerowe, klienci: wszystkie).
+* **Etap 4** — grupy, historia, poziomy widoku (§11). Testy: tworzenie, łączenie (starsze id zostaje), histereza,
+  podział, podpowiedzi; historia (interpolacja na obu osiach, kształty w przeszłości); u każdego klienta jedno
+  opóźnienie dla wszystkich członków grupy (Engaged: 42 ms przy 20 ms pingu, 68 ms przy 80 ms; Observing: 208 ms przy
+  150 ms), serwer zna zgłoszone opóźnienie z dokładnością do 1 ms; widz podchodzi do grupy: Observing → Engaged,
+  trzecia encja dołącza do grupy (to samo id), tempo między 0,95× a 1,25× (bez skoku); gra bez `NetFidelity`: brak
+  grup, historii i wiadomości.
+* **Etap 5** — pakiet `me.interactions` i rozszerzenia protokołu (§11). Testy: `TargetView` przy 20/80/150 ms (jitter
+  15 ms, utrata 2 %), 402 rozstrzygnięcia: wynik zgodny z tym, co gracz widział na ekranie w 100 % (przypadki w
+  3 ms od krawędzi okna pominięte), predykcja klienta sędziującego zgodna z serwerem w 100 % (133/133 na każdym
+  pingu; po 1 rozstrzygnięciu na klienta przyszło przed predykcją — pierwsze, zanim klient zsynchronizował grupę);
+  lag switch (pakiety wstrzymane 0,6 s) → rozstrzygnięcie na limicie bez wejść, blok się nie liczy; 1v1v1 —
+  przerwanie źródła 30 ms przed kontaktem unieważnia cios, 30 ms po — cios się liczy; strona AI → `ServerTime`
+  w tym samym ticku.
+* **Etap 6** — pakiet `me.projectiles` (§11). Testy: 2000 pocisków w locie, 0 B przez 1,5 s lotu, tory identyczne co do
+  bitu na serwerze i 2 klientach (4000 porównań); pocisk lecący w gracza, który odbija go na swoim ekranie: kontakt
+  wykryty w osi celu (−8 ms od chwili, w której tor dotarł do celu), cel zobaczył go 62 ms później (jego opóźnienie
+  grupy), wynik „odbity”, nowy odcinek z nowym właścicielem u obu klientów od chwili kontaktu; pocisk rusza z miejsca
+  kontaktu bez skoku (0,00 m; wcześniej 7,8 m), 179 / 109 ms za osią nowego właściciela, odrobione tempem 1,25×.
+* **Etap 7 (w toku)** — zatrzymanie elastyczne, `InteractionContact`, Interaction Debugger (§11). Test: widzowie walki
+  (3 graczy sędziujących przy 20/80/150 ms, jitter 15 ms, utrata 2 %): widz Engaged (80 ms, D 69 ms) — 267 kontaktów,
+  wynik przed kontaktem 42 %, w czasie zatrzymania (≤ 250 ms) 100 %, średnio 68 ms czekania; widz Observing (150 ms,
+  D 200 ms) — wynik przed kontaktem 62 %, w czasie zatrzymania 98,9 %; żaden widz nie zobaczył poprawionego wyniku.

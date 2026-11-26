@@ -1,0 +1,24 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Judging fast interactions between entities as one of the parties saw them: types with policies (TargetView, SourceView, ServerTime) and compensation limits, a deferred queue that waits for the judge's inputs covering the moment it saw the contact, resolvers written by the game (pure functions of a context with the parties as the judge saw them), results applied in a fixed order and sent to everyone who sees a party, the judge's client predicting the result the moment it sees the contact, corrections, a log of resolutions with their reasons. No combat rules in the engine.": "Rozstrzyganie szybkich interakcji między encjami tak, jak widziała je jedna ze stron: typy z politykami (TargetView, SourceView, ServerTime) i limitami kompensacji, odroczona kolejka czekająca na wejścia sędziującego do chwili, w której zobaczył kontakt, resolvery pisane przez grę (czyste funkcje kontekstu ze stronami takimi, jakie widział sędziujący), wyniki stosowane w stałej kolejności i rozsyłane do wszystkich, którzy widzą stronę, klient sędziującego przewidujący wynik w chwili zobaczenia kontaktu, korekty, log rozstrzygnięć z powodami. Bez reguł walki w silniku.",
+    "Types of interactions between entities and how they are judged. TargetView: as the target saw it (its delay of the group, its inputs up to that moment); SourceView: as the source saw it (aiming); ServerTime: on the server's time (AI, the environment). C#: InteractionTypes.<Name>, resolvers: [InteractionResolver].": "Typy interakcji między encjami i sposób ich oceny. TargetView: tak, jak widział cel (jego opóźnienie grupy, jego wejścia do tej chwili); SourceView: tak, jak widziało źródło (celowanie); ServerTime: na czasie serwera (AI, otoczenie). C#: InteractionTypes.<Nazwa>, resolvery: [InteractionResolver].",
+    "(unnamed)": "(bez nazwy)",
+    "Name": "Nazwa",
+    "Judged": "Ocena",
+    "Compensation limit": "Limit kompensacji",
+    "How late the judge's inputs may come after it saw the contact; then it is resolved without the missing ones.": "Jak późno mogą przyjść wejścia sędziującego po tym, jak zobaczył kontakt; potem rozstrzygnięcie zapada bez brakujących.",
+    "Priority": "Priorytet",
+    "Input window": "Okno wejść",
+    "The judge's inputs the resolver gets: from this long before the moment it saw the contact.": "Wejścia sędziującego, które dostaje resolver: od tylu przed chwilą, w której zobaczył kontakt.",
+    "Remove type": "Usuń typ",
+    "+ interaction type": "+ typ interakcji",
+    "Projectile types": "Typy pocisków",
+    "Kinds of projectiles (package me.projectiles): ProjectileTypes.<Name>.": "Rodzaje pocisków (pakiet me.projectiles): ProjectileTypes.<Nazwa>.",
+    "+ projectile type": "+ typ pocisku",
+    "The newest interactions and why they ended so": "Ostatnie interakcje i dlaczego tak się skończyły",
+    "Interactions": "Interakcje"
+  }
+}

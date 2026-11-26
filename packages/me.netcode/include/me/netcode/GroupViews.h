@@ -47,6 +47,13 @@ public:
     const std::vector<ClientGroup>& groups() const { return groups_; }
     double playbackRate(uint32_t group) const;  // 1 = real time; >1 catching up, <1 falling behind
 
+    // An elastic stop (hit-stop): the entity stands still on screen at least `minimum`, at most `maximum` (us), until
+    // release(token) after the minimum; then it catches up (plays faster) like any change of delay. classicDelay: the
+    // delay it has now when it is in no group.
+    void hold(EntityId e, NetTime minimum, NetTime maximum, uint64_t token, NetTime classicDelay);
+    void release(uint64_t token);
+    bool held(EntityId e) const;
+
     // The groups whose D changed by a millisecond or more since it was last reported (the client sends them in its
     // input stream: the server judges with them).
     template <class F>
@@ -71,6 +78,10 @@ private:
     struct Member {
         uint32_t group = 0;    // 0: left its group, drifting back to the classic delay
         double offset = 0.0;   // us on top of its group's (or the classic) delay, fading to 0
+        // an elastic stop: its view stands still (the offset grows) while held
+        bool held = false, released = false;
+        double heldFor = 0.0, holdMin = 0.0, holdMax = 0.0;
+        uint64_t token = 0;
     };
     GroupState* state(uint32_t id);
     const GroupState* state(uint32_t id) const;

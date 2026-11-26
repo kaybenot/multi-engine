@@ -313,8 +313,34 @@ internal sealed unsafe class PredictionRunner
 /// }
 /// </code>
 /// </example>
-public static class Presentation
+public static unsafe class Presentation
 {
+    [DllImport("me.netcode", EntryPoint = "meNetHold")]
+    private static extern void NativeHold(nint host, uint entity, long minimum, long maximum, ulong token);
+
+    /// <summary>
+    /// An elastic stop (hit-stop) of entities on this client's screen: they stand still for at least
+    /// <paramref name="minMs"/>, at most <paramref name="maxMs"/>, and with <paramref name="untilResolved"/> (an
+    /// interaction's number, package me.interactions) until its result arrives after the minimum; then they catch up
+    /// by playing faster. It absorbs the wait for a result at the source and for watchers. The own entities are not
+    /// stopped (they show the present). On the server nothing happens.
+    /// </summary>
+    /// <param name="entities">What stops (the attacker, the target).</param>
+    /// <param name="minMs">At least this long.</param>
+    /// <param name="maxMs">At most this long.</param>
+    /// <param name="untilResolved">The interaction whose result ends it (0: stops for maxMs).</param>
+    /// <example>
+    /// <code>
+    /// [Handler] void OnContact(in InteractionContact c) =&gt; Presentation.HitStop(new[] { c.Source, c.Target }, 60, 250, c.Id);
+    /// </code>
+    /// </example>
+    public static void HitStop(ReadOnlySpan<EntityId> entities, float minMs, float maxMs, ulong untilResolved = 0)
+    {
+        if (CurrentWorld.IsServer || CurrentWorld.NativeHost == 0) return;
+        foreach (var e in entities)
+            NativeHold(CurrentWorld.NativeHost, e.Value, NetTime.FromMilliseconds(minMs), NetTime.FromMilliseconds(maxMs), untilResolved);
+    }
+
     private sealed class Tracked
     {
         public readonly Dictionary<PredictionKey, (Action? Rejected, Action? Confirmed)> Effects = new();

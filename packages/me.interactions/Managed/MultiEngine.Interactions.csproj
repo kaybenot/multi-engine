@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- C# part of package me.interactions: Interactions.Request, [InteractionResolver], InteractionContext, InteractionResolved. -->
+  <PropertyGroup>
+    <RootNamespace>MultiEngine</RootNamespace>
+    <AssemblyName>MultiEngine.Interactions</AssemblyName>
+    <!-- every public type and member needs a /// comment: the package's API documentation comes from them -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <WarningsAsErrors>$(WarningsAsErrors);CS1591;CS1573;CS1572;CS1574</WarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\..\..\managed\Engine.Managed\Engine.Managed.csproj" Private="false" />
+  </ItemGroup>
+</Project>

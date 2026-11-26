@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -275,6 +276,15 @@ public:
     NetTime maxViewOffset(ClientId client, ViewTier tier) const;
     // The owner's time of a player's last movement command the server processed (kNoNetTime: none).
     NetTime commandTime(ClientId client) const;
+
+    // --- packages' own messages (Msg::Extension): a record of a package (id: fnv1a32 of its id), queued with the
+    // player's RPCs (after the replication of this tick: an entity spawned in it is known when the record arrives).
+    void sendExtension(ClientId client, uint32_t extension, std::span<const uint8_t> data, bool reliable = true);
+    // To every player that knows the entity (sees it).
+    void sendExtensionNearby(EntityId entity, uint32_t extension, std::span<const uint8_t> data, bool reliable = true);
+    using ExtensionHandler = std::function<void(ClientId from, BitReader& data)>;
+    void setExtensionHandler(uint32_t extension, ExtensionHandler handler);
+    void handleExtension(ClientId client, BitReader& r);  // ServerHost: a record from a player
     void handleRpc(ClientId from, RpcId id, std::span<const uint8_t> payload);
 
     // --- gameplay API
@@ -389,6 +399,7 @@ private:
     void updateGroups();                   // the groups after this tick, and the history of their members
     void writeGroups(Member& m, BitWriter& reliable);  // the groups this player sees, when they changed
     void readViewOffsets(Member& m);       // the delays it reported (input stream)
+    std::unordered_map<uint32_t, ExtensionHandler> extensionHandlers_;
     std::unique_ptr<NetGroups> groups_;
     StateHistory history_;
     std::unordered_map<EntityId, Tick> historyUntil_;  // recording until this tick (members, and a while after)

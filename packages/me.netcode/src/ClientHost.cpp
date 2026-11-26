@@ -50,6 +50,7 @@ std::atomic<ClientHost*> g_perfClient{nullptr};
 
 ClientHost::~ClientHost() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics
+    systems_.clear();   // then the packages' systems, while everything they unhook from (handlers, hooks) is still there
     ClientHost* self = this;
     g_perfClient.compare_exchange_strong(self, nullptr);
 }
@@ -395,7 +396,7 @@ void ClientHost::update(float dt) {
     if (!serverPaused_) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
-    if (!views_.groups().empty() || stateAgeKnown_) updateViews(dt);
+    updateViews(dt);  // groups, elastic stops (nothing to do without them)
 
     if (streamer_) {  // the map's cells around the camera, before game code looks at the world
         lastCenter_ = streamingCenter();
@@ -580,6 +581,16 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
             }
             case Msg::PredictionAck: readPredictionAck(r); break;
             case Msg::Groups: readGroups(r); break;
+            case Msg::Extension: {
+                const uint32_t extension = r.readU32();
+                const std::span<const uint8_t> data = r.readBlob(proto::kMaxExtensionBytes);
+                if (!r.ok()) break;
+                if (auto it = extensionHandlers_.find(extension); it != extensionHandlers_.end()) {
+                    BitReader inner(data);
+                    it->second(inner);
+                }
+                break;
+            }
             case Msg::InputAck: {
                 const uint32_t next = static_cast<uint32_t>(r.readVarUInt());
                 if (!r.ok()) break;
@@ -885,6 +896,28 @@ void ClientHost::setTransformDriven(EntityId e, uint8_t parts) {
 uint8_t ClientHost::transformDriven(EntityId e) const {
     auto it = drivenTransform_.find(e);
     return it == drivenTransform_.end() ? 0 : it->second;
+}
+
+bool ClientHost::sampleTransformAt(EntityId e, NetTime time, Transform& out) const {
+    if (owns(e)) return sampleTransform(e, out);  // its own entities are shown now: that is where they are
+    auto it = history_.find(e);
+    if (it == history_.end() || it->second.empty()) return sampleTransform(e, out);
+    const auto& h = it->second;
+    const double rt = static_cast<double>(time) * static_cast<double>(tickRate_) / 1e6;
+    if (rt <= h.front().tick) {
+        out = h.front().transform;
+        return true;
+    }
+    for (size_t i = 0; i + 1 < h.size(); ++i)
+        if (rt >= h[i].tick && rt < h[i + 1].tick) {
+            const float f = static_cast<float>((rt - h[i].tick) / static_cast<double>(h[i + 1].tick - h[i].tick));
+            out = h[i].transform;
+            out.position = lerp(h[i].transform.position, h[i + 1].transform.position, f);
+            out.rotation = slerp(h[i].transform.rotation, h[i + 1].transform.rotation, f);
+            return true;
+        }
+    out = h.back().transform;
+    return true;
 }
 
 bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {

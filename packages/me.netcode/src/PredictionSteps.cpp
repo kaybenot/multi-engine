@@ -278,13 +278,26 @@ NetTime ClientHost::viewTime(EntityId e) const {
     return static_cast<NetTime>(renderTick_ * 1e6 / static_cast<double>(tickRate_ ? tickRate_ : 1));
 }
 
+void ClientHost::sendExtension(uint32_t extension, std::span<const uint8_t> data, bool reliable) {
+    if (!connected_ || data.size() > proto::kMaxExtensionBytes) return;
+    BitWriter& w = reliable ? outReliable_ : outUnreliable_;
+    proto::writeMsg(w, Msg::ExtensionToServer);
+    w.writeU32(extension);
+    w.writeBlob(data);
+}
+
+void ClientHost::holdEntity(EntityId e, NetTime minimum, NetTime maximum, uint64_t token) {
+    if (e == kInvalidEntity || owns(e)) return;
+    views_.hold(e, minimum, maximum, token, classicDelay());
+}
+
 NetTime ClientHost::classicDelay() const {
     return netNow_ - static_cast<NetTime>(renderTick_ * 1e6 / static_cast<double>(tickRate_ ? tickRate_ : 1));
 }
 
 double ClientHost::viewTick(EntityId e) const {
     NetTime delay;
-    if (!clock_.synced() || views_.groups().empty() || !views_.delayOf(e, classicDelay(), delay)) return renderTick_;
+    if (!clock_.synced() || !views_.delayOf(e, classicDelay(), delay)) return renderTick_;
     return static_cast<double>(netNow_ - delay) * static_cast<double>(tickRate_) / 1e6;
 }
 

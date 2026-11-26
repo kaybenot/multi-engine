@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Projectiles on known paths for fast networked gameplay: a ballistic projectile is sent once when it starts (origin, velocity, gravity, drag, seed, time, owner, type) and every machine computes it as a function of time, with no traffic while it flies. Changes of course (a deflection, a capture) add a segment from a time; late clients catch the new path up smoothly. The static world is hit on every machine, entities on the server as interaction requests judged as the target saw the projectile. The shooter sees its shot at once (predicted, back-dated on the server to its input). Thousands in dense arrays.": "Pociski na znanym torze do szybkiej rozgrywki w sieci: pocisk balistyczny idzie siecią raz, przy starcie (pozycja, prędkość, grawitacja, opór, seed, czas, właściciel, typ), a każda maszyna liczy go jako funkcję czasu, bez ruchu sieciowego w locie. Zmiany kursu (odbicie, przejęcie) dodają odcinek od pewnej chwili; spóźnieni klienci płynnie doganiają nowy tor. Świat statyczny trafiają wszystkie maszyny, encje serwer, jako żądania interakcji oceniane tak, jak cel widział pocisk. Strzelający widzi strzał od razu (przewidywany, na serwerze cofnięty do jego wejścia). Tysiące w gęstych tablicach."
+  }
+}

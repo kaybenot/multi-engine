@@ -198,14 +198,28 @@ public:
     // them is predicted and shows at once), everything else behind, on the interpolation time (renderTime). Packages
     // that show things in step with an entity (actions, the clips they start) use it.
     NetTime viewTime(EntityId e) const;
+    // The entity's transform as this client showed it at network time `time` (its own predicted entity: now).
+    bool sampleTransformAt(EntityId e, NetTime time, Transform& out) const;
     // High-fidelity groups as this client shows them (me/netcode/GroupViews.h): one delay per group, its tier.
     const GroupViews& groupViews() const { return views_; }
     // Whether a window of an action is open in a group (package me.actions sets it): the group is not slowed down then.
     using GroupBusy = std::function<bool(uint32_t group, std::span<const EntityId> members)>;
     void setGroupBusy(GroupBusy busy) { groupBusy_ = std::move(busy); }
+    // An elastic stop of an entity on this client's screen (hit-stop): it stands still for at least `minimum`, at most
+    // `maximum`, until releaseHold(token) after the minimum, then catches up. Not the own entities (they show now).
+    void holdEntity(EntityId e, NetTime minimum, NetTime maximum, uint64_t token);
+    void releaseHold(uint64_t token) { views_.release(token); }
     // How old the newest state is when it arrives (us, smoothed) and how much that varies.
     double stateAge() const { return stateAge_; }
     double stateAgeDeviation() const { return stateAgeDev_; }
+
+    // ---- packages' own messages (Msg::Extension; MapInstance::sendExtension)
+    using ExtensionHandler = std::function<void(BitReader& data)>;
+    void setExtensionHandler(uint32_t extension, ExtensionHandler handler) {
+        if (handler) extensionHandlers_[extension] = std::move(handler);
+        else extensionHandlers_.erase(extension);
+    }
+    void sendExtension(uint32_t extension, std::span<const uint8_t> data, bool reliable = true);
 
     // ---- predicted game code (me/netcode/PredictedState.h)
     // The steps to run this frame, in order: after a correction the steps since the server's state again (replay),
@@ -469,6 +483,7 @@ private:
         Vec3 offset;  // the visible remainder of corrections
         bool seen = false;
     };
+    std::unordered_map<uint32_t, ExtensionHandler> extensionHandlers_;
     // ---- high-fidelity groups
     GroupViews views_;
     GroupBusy groupBusy_;

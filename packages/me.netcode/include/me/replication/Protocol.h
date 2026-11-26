@@ -37,6 +37,7 @@ enum class Msg : uint8_t {
     PauseRequest = 6,  // reliable: u8 paused: the player asks to pause / resume the server
     TimeRequest = 9,   // unreliable: varint t0 (the client's clock, us): answered at once with TimeResponse
     InputStream = 10,  // unreliable: the input stream (me/netcode/InputStream.h ClientInputStream::write)
+    ExtensionToServer = 11,  // either: a package's own record: u32 extension id, blob (MapInstance::setExtensionHandler)
 
     // both ways
     Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to (not a message type
@@ -61,7 +62,11 @@ enum class Msg : uint8_t {
     InputAck = 30,         // unreliable: varuint every input event before this number arrived
     PredictionAck = 31,    // unreliable: entity, varint step, the predicted state after it (PredictedComponents::write)
     Groups = 32,           // reliable: the high-fidelity groups this client sees: count, then id, tier, members (on change)
+    Extension = 33,        // either: a package's own record: u32 extension id, blob (ClientHost::setExtensionHandler)
 };
+
+// Extension ids of packages: fnv1a32 of the package id ("me.interactions"). Unknown ids are skipped.
+inline constexpr size_t kMaxExtensionBytes = 64 * 1024;
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both
 // sides, so the client predicts with exactly the values the server will use.

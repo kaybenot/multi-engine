@@ -169,6 +169,35 @@ NetTime MapInstance::judgeTime(ClientId client, uint32_t group, NetTime moment) 
     return best;
 }
 
+void MapInstance::sendExtension(ClientId client, uint32_t extension, std::span<const uint8_t> data, bool reliable) {
+    Member* m = member(client);
+    if (!m || data.size() > proto::kMaxExtensionBytes) return;
+    BitWriter& w = reliable ? m->reliableRpcs : m->unreliableRpcs;
+    proto::writeMsg(w, Msg::Extension);
+    w.writeU32(extension);
+    w.writeBlob(data);
+}
+
+void MapInstance::sendExtensionNearby(EntityId entity, uint32_t extension, std::span<const uint8_t> data, bool reliable) {
+    for (auto& [id, m] : members_)
+        if (m.known.count(entity) || m.viewer == entity) sendExtension(id, extension, data, reliable);
+}
+
+void MapInstance::setExtensionHandler(uint32_t extension, ExtensionHandler handler) {
+    if (handler) extensionHandlers_[extension] = std::move(handler);
+    else extensionHandlers_.erase(extension);
+}
+
+void MapInstance::handleExtension(ClientId client, BitReader& r) {
+    const uint32_t extension = r.readU32();
+    const std::span<const uint8_t> data = r.readBlob(proto::kMaxExtensionBytes);
+    if (!r.ok()) return;
+    auto it = extensionHandlers_.find(extension);
+    if (it == extensionHandlers_.end()) return;  // a package this server does not have: skipped
+    BitReader inner(data);
+    it->second(client, inner);
+}
+
 NetTime MapInstance::commandTime(ClientId client) const {
     auto it = members_.find(client);
     return it == members_.end() ? kNoNetTime : it->second.lastCommandTime;

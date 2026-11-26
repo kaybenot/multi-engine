@@ -140,8 +140,9 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
         }
     } else {
         double t = now_ + randomDelay(cond);
-        // A "lost" reliable packet arrives later, after a simulated resend (~1 RTT + timeout).
-        while (roll(cond.lossPercent)) t += 2.0 * cond.latencyMs / 1000.0 + 0.03;
+        // A "lost" reliable packet arrives later, after a simulated resend (~1 RTT + timeout); at most 64 resends
+        // (100 % loss: the link is cut for a while, the packet comes once it is back... or after them).
+        for (int resend = 0; resend < 64 && roll(cond.lossPercent); ++resend) t += 2.0 * cond.latencyMs / 1000.0 + 0.03;
         double& last = toServer ? link.lastReliableToServer : link.lastReliableToClient;
         deliverAt = std::max(t, last);  // reliable stays in order
         last = deliverAt;

@@ -8,7 +8,12 @@
 #include <vector>
 
 #include "Scenario.h"
+#include "../../packages/me.navigation/tests/CrashReport.h"
 #include "me/actions/Actions.h"
+#include "me/interactions/Interactions.h"
+#include "me/projectiles/Projectiles.h"
+#include <random>
+#include <unordered_map>
 #include "me/animation/AnimationComponents.h"
 #include "me/core/Hash.h"
 #include <nlohmann/json.hpp>
@@ -876,23 +881,566 @@ void testNoGroupsNoCost() {
     SC_CHECK(sc.client(0).groupViews().groups().empty());
 }
 
+// ---------------------------------------------------------------- stage 5: judging interactions
+
+constexpr uint32_t kHitType = 0;
+constexpr uint32_t kOutcomeHit = 1, kOutcomeBlocked = 2, kOutcomeNothing = 3;
+constexpr uint16_t kBlockChannel = 5;
+constexpr NetTime kBlockWindow = 150 * kNetMillisecond;
+
+ProjectSettings interactionsProject() {
+    ProjectSettings p = actionsProject();
+    p.packages.enabled["me.interactions"] = true;
+    me::interactions::InteractionsSettings s;
+    s.types.push_back({"Hit", me::interactions::JudgePolicy::TargetView, 200.0f, 0, 500.0f});
+    p.set(s);
+    return p;
+}
+
+// The game's rule (both sides): blocked when the judge pressed block within 150 ms before it saw the contact; nothing
+// when the source's action was interrupted before the contact in the judge's view.
+me::interactions::InteractionResult blockRule(const me::interactions::InteractionContext& c, const std::function<void(NetTime, NetTime, const std::function<void(const InputEvent&)>&)>& inputs) {
+    me::interactions::InteractionResult r;
+    if (c.sourceInterrupted && !c.sourceInterruptedAfterView) {
+        r.outcome = kOutcomeNothing;
+        return r;
+    }
+    bool blocked = false;
+    if (c.judge != kNoClient)
+        inputs(c.judgeTime - kBlockWindow, c.judgeTime, [&](const InputEvent& e) {
+            if (e.channel == kBlockChannel) blocked = true;
+        });
+    r.outcome = blocked ? kOutcomeBlocked : kOutcomeHit;
+    return r;
+}
+
+void installRule(MapInstance& s) {
+    auto* server = me::interactions::InteractionsServer::of(s);
+    if (!server) return;
+    server->setResolver(kHitType, [&s](const me::interactions::InteractionContext& c) {
+        return blockRule(c, [&](NetTime from, NetTime to, const std::function<void(const InputEvent&)>& f) {
+            if (const InputBuffer* in = s.inputs(c.judge)) in->forEachInRange(from, to, f);
+        });
+    });
+}
+void installRule(ClientHost& client) {
+    auto* system = me::interactions::InteractionsClient::of(client);
+    if (!system) return;
+    system->setResolver(kHitType, [&client](const me::interactions::InteractionContext& c) {
+        return blockRule(c, [&](NetTime from, NetTime to, const std::function<void(const InputEvent&)>& f) { client.inputStream().forEachInRange(from, to, f); });
+    });
+}
+
+// TargetView at 20, 80 and 150 ms ping (jitter 15 ms, loss 2 %): an AI attacker swings at three players; each presses
+// block at a random moment around when it sees the blow land. The block counts exactly when it was within the window on
+// the player's own screen; the player's client predicts the same result at once.
+void testTargetViewJudging() {
+    std::printf("interactions: TargetView at 20/80/150 ms, the judge's prediction\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{4.0f * static_cast<float>(c), 0.0f, 0.0f}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { s.world().add<NetFidelity>(e)->reach = 2.5f; };
+    EntityId attacker = kInvalidEntity;
+    struct Attack {
+        EntityId target;
+        NetTime contact;
+        bool requested = false;
+    };
+    std::vector<Attack> attacks;
+    std::mt19937 rng(11);
+    NetTime nextRound = 0;
+    bool attacking = false;
+    game.serverStart = [&](MapInstance& s) {
+        attacker = s.world().create();
+        s.world().add<Transform>(attacker)->position = {6, 0, 2};
+        s.world().add<NetFidelity>(attacker)->reach = 6.0f;  // reaches everyone: one group
+        installRule(s);
+    };
+    game.serverTick = [&](MapInstance& s, float) {
+        const NetTime now = s.netNow();
+        if (attacking && now >= nextRound) {
+            nextRound = now + 450 * kNetMillisecond;
+            for (auto [c, e] : game.players) attacks.push_back({e, now + 300 * kNetMillisecond});
+        }
+        auto* judge = me::interactions::InteractionsServer::of(s);
+        if (!judge) return;
+        for (Attack& a : attacks)
+            if (!a.requested && now >= a.contact) {
+                a.requested = true;
+                judge->request(attacker, a.target, kHitType, a.contact);
+            }
+    };
+    // the players: each presses block once per attack, at the moment its own view of the attacker reaches the contact
+    // plus an offset (-280..+80 ms, not within 4 ms of the window's edges)
+    struct Press {
+        size_t attack;
+        NetTime offset;
+        bool done = false;
+        NetTime pressedAt = 0, sawAt = 0;
+    };
+    std::vector<std::vector<Press>> presses(3);
+    std::vector<size_t> seenAttacks(3, 0);
+    std::vector<std::unordered_map<uint64_t, uint32_t>> serverOutcome(3);
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        auto& mine = presses[static_cast<size_t>(index)];
+        const EntityId own = game.players.count(c.id()) ? game.players[c.id()] : kInvalidEntity;
+        size_t& seen = seenAttacks[static_cast<size_t>(index)];
+        for (size_t i = seen; i < attacks.size(); ++i, ++seen)
+            if (attacks[i].target == own) {
+                NetTime offset;
+                do offset = static_cast<NetTime>(static_cast<int64_t>(rng() % 360'000) - 280'000);
+                while (std::llabs(offset) < 4'000 || std::llabs(offset + kBlockWindow) < 4'000);
+                mine.push_back({i, offset});
+            }
+        const NetTime view = c.viewTime(attacker);
+        for (Press& p : mine) {
+            if (p.done) continue;
+            const NetTime contact = attacks[p.attack].contact;
+            // the moment this client sees the contact: its view of the attacker reaching it (now - delay)
+            const NetTime sees = c.netNow() + (contact - view);
+            if (c.netNow() >= sees + p.offset) {
+                const uint32_t v = 1;
+                c.recordInput(kBlockChannel, &v, 4);
+                p.done = true;
+                p.pressedAt = c.netNow();
+                p.sawAt = sees;
+            }
+        }
+    };
+    Scenario sc(game, {.clients = 3, .tickRate = 60, .project = interactionsProject()});
+    sc.setNet(0, {.latencyMs = 10, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(2, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    SC_CHECK(me::interactions::InteractionsServer::of(sc.instance()) != nullptr);
+    if (!me::interactions::InteractionsServer::of(sc.instance())) return;
+    for (int i = 0; i < 3; ++i) installRule(sc.client(i));
+    // the server's results, by interaction
+    int32_t type = sc.instance().world().events().find(me::interactions::kInteractionResolvedName);
+    std::vector<me::interactions::InteractionResolved> results;
+    if (type >= 0)
+        sc.instance().world().events().subscribe(static_cast<uint32_t>(type), [&](const void* d) {
+            results.push_back(*static_cast<const me::interactions::InteractionResolved*>(d));
+        }, "test");
+    sc.run(4.0);  // connected, grouped, delays settled
+    attacking = true;
+    sc.run(60.0);
+    attacking = false;
+    sc.run(2.0);
+    // what each player should have got: blocked when its press was within the window before it saw the contact
+    int expectedOk = 0, total = 0, atLimit = 0;
+    for (const auto& r : results) {
+        if (!r.inputsComplete) ++atLimit;
+        for (int i = 0; i < 3; ++i) {
+            const EntityId own = game.players[sc.client(i).id()];
+            if (r.target != own) continue;
+            for (const Press& p : presses[static_cast<size_t>(i)])
+                if (attacks[p.attack].target == own && attacks[p.attack].contact == r.contact && p.done) {
+                    // where the press really was on the player's screen (the frame after the planned moment)
+                    const NetTime pressed = p.pressedAt - p.sawAt;
+                    if (std::llabs(pressed) < 3'000 || std::llabs(pressed + kBlockWindow) < 3'000) continue;  // too close to an edge to tell
+                    const bool shouldBlock = pressed <= 0 && pressed >= -kBlockWindow;
+                    ++total;
+                    if ((r.outcome == kOutcomeBlocked) == shouldBlock) ++expectedOk;
+                    else
+                        std::printf("    client %d: offset %+.1f ms, saw at %+.1f ms of the server's judge time, pressed %+.1f ms of it, outcome %u\n", i,
+                                    p.offset * 1e-3, (p.sawAt - r.judgeTime) * 1e-3, (p.pressedAt - r.judgeTime) * 1e-3, r.outcome);
+                }
+        }
+    }
+    std::printf("  %zu resolved (%d at the limit); as the players saw them: %d of %d (%.2f %%)\n", results.size(), atLimit, expectedOk, total,
+                total ? 100.0 * expectedOk / total : 0.0);
+    for (int i = 0; i < 3; ++i) {
+        const auto& s = me::interactions::InteractionsClient::of(sc.client(i))->stats();
+        const double match = s.predicted ? 100.0 * static_cast<double>(s.matched) / static_cast<double>(s.predicted) : 0.0;
+        std::printf("  client %d (%s ping): judged %llu, predicted %llu, matched %llu (%.2f %%), corrected %llu, late %llu\n", i,
+                    i == 0 ? "20 ms" : i == 1 ? "80 ms" : "150 ms", static_cast<unsigned long long>(s.judged), static_cast<unsigned long long>(s.predicted),
+                    static_cast<unsigned long long>(s.matched), match, static_cast<unsigned long long>(s.corrected), static_cast<unsigned long long>(s.late));
+        SC_CHECK(s.judged > 100);
+        SC_CHECK(match >= 99.0);
+        SC_CHECK(s.late * 100 <= s.judged * 5);  // predicted before the server's result nearly always
+    }
+    SC_CHECK(total > 300);
+    SC_CHECK(expectedOk * 100 >= total * 99);
+}
+
+// A lag switch: the target's packets are held back past the compensation limit. The interaction is resolved at the
+// limit without its inputs: the block does not count.
+void testLagSwitchJudging() {
+    std::printf("interactions: inputs held back past the limit do not count\n");
+    ArenaModule game;
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { s.world().add<NetFidelity>(e)->reach = 2.5f; };
+    EntityId attacker = kInvalidEntity;
+    std::vector<me::interactions::InteractionResolved> results;
+    game.serverStart = [&](MapInstance& s) {
+        attacker = s.world().create();
+        s.world().add<Transform>(attacker)->position = {4, 0, 2};
+        s.world().add<NetFidelity>(attacker)->reach = 6.0f;
+        installRule(s);
+    };
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .project = interactionsProject()});
+    sc.setNet(0, {.latencyMs = 30});
+    SC_CHECK(sc.start());
+    installRule(sc.client(0));
+    const int32_t type = sc.instance().world().events().find(me::interactions::kInteractionResolvedName);
+    sc.instance().world().events().subscribe(static_cast<uint32_t>(type), [&](const void* d) {
+        results.push_back(*static_cast<const me::interactions::InteractionResolved*>(d));
+    }, "test");
+    sc.run(3.0);
+    const EntityId target = game.players[sc.client(0).id()];
+    // the player blocks in time on its screen, but its packets do not leave for 600 ms
+    const NetTime contact = sc.instance().netNow();
+    me::interactions::InteractionsServer::of(sc.instance())->request(attacker, target, kHitType, contact);
+    sc.setNet(0, {.latencyMs = 30, .lossPercent = 100});
+    sc.run(0.05);
+    const uint32_t v = 1;
+    sc.client(0).recordInput(kBlockChannel, &v, 4);
+    sc.run(0.55);
+    sc.setNet(0, {.latencyMs = 30});
+    sc.run(0.5);
+    SC_CHECK(results.size() == 1);
+    if (!results.empty()) {
+        std::printf("  outcome %u (1 hit, 2 blocked), inputs complete %d\n", results[0].outcome, results[0].inputsComplete);
+        SC_CHECK(results[0].outcome == kOutcomeHit && results[0].inputsComplete == 0);
+    }
+}
+
+// 1v1v1: A swings at B; C interrupts A. The interruption counts against the blow only when it came before the moment
+// of contact (in B's view, the same order as on the server's axis); after it, the blow lands (a trade).
+void testThreeWayCausality() {
+    std::printf("interactions: 1v1v1, an interruption before or after the contact\n");
+    addTestActions();
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{3.0f * static_cast<float>(c), 0.0f, 0.0f}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { s.world().add<NetFidelity>(e)->reach = 2.5f; };
+    game.serverStart = [&](MapInstance& s) { installRule(s); };
+    std::vector<me::interactions::InteractionResolved> results;
+    Scenario sc(game, {.clients = 3, .tickRate = 60, .project = interactionsProject()});
+    sc.setNet(0, {.latencyMs = 40, .jitterMs = 10});
+    sc.setNet(1, {.latencyMs = 75, .jitterMs = 15});
+    sc.setNet(2, {.latencyMs = 10, .jitterMs = 5});
+    SC_CHECK(sc.start());
+    for (int i = 0; i < 3; ++i) installRule(sc.client(i));
+    const int32_t type = sc.instance().world().events().find(me::interactions::kInteractionResolvedName);
+    sc.instance().world().events().subscribe(static_cast<uint32_t>(type), [&](const void* d) {
+        results.push_back(*static_cast<const me::interactions::InteractionResolved*>(d));
+    }, "test");
+    sc.run(3.0);
+    const EntityId a = game.players[sc.client(0).id()], b = game.players[sc.client(1).id()];
+    auto* actions = me::actions::ActionsServerSystem::of(sc.instance());
+    auto* judge = me::interactions::InteractionsServer::of(sc.instance());
+    for (int round = 0; round < 2; ++round) {
+        // A's slash lands 250 ms after it starts; the server requests the hit at that moment
+        const NetTime start = actions->start(a, kSlash);
+        sc.run(0.25);
+        const NetTime contact = start + 250 * kNetMillisecond;
+        judge->request(a, b, kHitType, contact);
+        // C's interruption of A, judged (as C saw it) to have happened 30 ms before or after the contact
+        sc.run(0.02);
+        actions->interrupt(a, 7, contact + (round == 0 ? -30 : 30) * kNetMillisecond);
+        sc.run(1.0);
+    }
+    SC_CHECK(results.size() == 2);
+    if (results.size() == 2) {
+        std::printf("  interrupted 30 ms before the contact: outcome %u; 30 ms after: outcome %u\n", results[0].outcome, results[1].outcome);
+        SC_CHECK(results[0].outcome == kOutcomeNothing);  // never landed in B's view
+        SC_CHECK(results[1].outcome == kOutcomeHit);      // landed first: it counts
+    }
+}
+
+// An AI target (no client): TargetView becomes ServerTime: resolved at once, nothing waited for.
+void testAiServerTime() {
+    std::printf("interactions: an AI party is judged on the server's time\n");
+    ArenaModule game;
+    EntityId npc = kInvalidEntity;
+    game.serverStart = [&](MapInstance& s) {
+        npc = s.world().create();
+        s.world().add<Transform>(npc)->position = {2, 0, 0};
+        installRule(s);
+    };
+    std::vector<me::interactions::InteractionResolved> results;
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .project = interactionsProject()});
+    SC_CHECK(sc.start());
+    const int32_t type = sc.instance().world().events().find(me::interactions::kInteractionResolvedName);
+    sc.instance().world().events().subscribe(static_cast<uint32_t>(type), [&](const void* d) {
+        results.push_back(*static_cast<const me::interactions::InteractionResolved*>(d));
+    }, "test");
+    sc.run(1.0);
+    const EntityId player = game.players[sc.client(0).id()];
+    me::interactions::InteractionsServer::of(sc.instance())->request(player, npc, kHitType, sc.instance().netNow() - kNetMillisecond);
+    sc.step();
+    SC_CHECK(results.size() == 1);
+    if (!results.empty()) SC_CHECK(results[0].policy == static_cast<uint8_t>(me::interactions::JudgePolicy::ServerTime) && results[0].judge == 0);
+}
+
+// ---------------------------------------------------------------- stage 6: projectiles
+
+ProjectSettings projectilesProject() {
+    ProjectSettings p = interactionsProject();
+    p.packages.enabled["me.projectiles"] = true;
+    return p;
+}
+
+// The path is a function of time: every client computes the server's positions exactly, with no traffic while it flies.
+void testProjectilePaths() {
+    std::printf("projectiles: the same path everywhere, nothing sent while they fly\n");
+    ArenaModule game;
+    Scenario sc(game, {.clients = 2, .tickRate = 60, .project = projectilesProject()});
+    sc.setNet(0, {.latencyMs = 10});
+    sc.setNet(1, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    auto* server = me::projectiles::ProjectilesServer::of(sc.instance());
+    SC_CHECK(server != nullptr);
+    if (!server) return;
+    std::vector<uint32_t> ids;
+    std::mt19937 rng(5);
+    for (int i = 0; i < 2000; ++i) {
+        me::projectiles::BallisticSpec s;
+        s.origin = {static_cast<float>(rng() % 100) - 50.0f, 50.0f, static_cast<float>(rng() % 100) - 50.0f};
+        s.velocity = {static_cast<float>(rng() % 20) - 10.0f, static_cast<float>(rng() % 10), static_cast<float>(rng() % 20) - 10.0f};
+        s.drag = (i % 2) ? 0.3f : 0.0f;
+        s.maxLifetime = 3.0f;
+        ids.push_back(server->spawn(s));
+    }
+    sc.run(0.5);  // the starts arrive
+    const uint64_t bytesBefore = server->stats().bytes;
+    const uint64_t reliableBefore = sc.instance().stats().reliableBytes;
+    sc.run(1.5);
+    const uint64_t sentWhileFlying = server->stats().bytes - bytesBefore;
+    const uint64_t reliableWhileFlying = sc.instance().stats().reliableBytes - reliableBefore;
+    // the same positions on every machine (the same function of the same numbers)
+    int differ = 0, known = 0;
+    for (int c = 0; c < 2; ++c) {
+        const auto* client = me::projectiles::ProjectilesClient::of(sc.client(c));
+        for (uint32_t id : ids) {
+            const auto* sp = server->pool().find(id);
+            const auto* cp = client ? client->pool().find(id) : nullptr;
+            if (!sp || !cp) continue;
+            ++known;
+            for (NetTime t = sp->segments[0].start; t < sp->end; t += 77'777)
+                if (std::memcmp(&sp->segments[0], &cp->segments[0], sizeof(me::projectiles::Segment)) != 0 || sp->position(t).x != cp->position(t).x ||
+                    sp->position(t).y != cp->position(t).y)
+                    ++differ;
+        }
+    }
+    std::printf("  2000 flying: %llu bytes sent in 1.5 s of flight (reliable stream %llu); %d paths compared, %d positions differ\n",
+                static_cast<unsigned long long>(sentWhileFlying), static_cast<unsigned long long>(reliableWhileFlying), known, differ);
+    SC_CHECK(sentWhileFlying == 0);
+    SC_CHECK(known > 3000);
+    SC_CHECK(differ == 0);
+}
+
+// A projectile flies at a player who deflects it on its own screen: the hit is judged as the player saw the projectile
+// (its place on the player's time axis, from the path), the deflection (a new course, the player its new owner)
+// reaches every client, and a client that hears of it late catches the new course up smoothly.
+void testProjectileDeflect() {
+    std::printf("projectiles: deflected as the target saw it, a new owner everywhere\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{0.0f, 0.0f, 10.0f * static_cast<float>(c)}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) {
+        s.world().add<NetFidelity>(e)->reach = 2.5f;
+        *s.world().add<HistoryShape>(e) = HistoryShape{};
+    };
+    EntityId shooter = kInvalidEntity;
+    game.serverStart = [&](MapInstance& s) {
+        shooter = s.world().create();
+        s.world().add<Transform>(shooter)->position = {20, 0, 10};
+        s.world().add<NetFidelity>(shooter)->reach = 25.0f;  // one group with the players
+        auto* judge = me::interactions::InteractionsServer::of(s);
+        judge->setResolver(kHitType, [&s](const me::interactions::InteractionContext& c) {
+            me::interactions::InteractionResult r;
+            r.outcome = kOutcomeHit;
+            if (const InputBuffer* in = s.inputs(c.judge))
+                in->forEachInRange(c.judgeTime - 300 * kNetMillisecond, c.judgeTime, [&](const InputEvent& e) {
+                    if (e.channel == kBlockChannel) r.outcome = kOutcomeBlocked;  // deflected
+                });
+            return r;
+        });
+    };
+    std::vector<me::interactions::InteractionResolved> results;
+    Scenario sc(game, {.clients = 2, .tickRate = 60, .project = projectilesProject()});
+    sc.setNet(0, {.latencyMs = 40, .jitterMs = 10});
+    sc.setNet(1, {.latencyMs = 75, .jitterMs = 15});
+    SC_CHECK(sc.start());
+    MapInstance& s = sc.instance();
+    const int32_t type = s.world().events().find(me::interactions::kInteractionResolvedName);
+    auto* projectiles = me::projectiles::ProjectilesServer::of(s);
+    s.world().events().subscribe(static_cast<uint32_t>(type), [&](const void* d) {
+        const auto& r = *static_cast<const me::interactions::InteractionResolved*>(d);
+        results.push_back(r);
+        const uint32_t id = static_cast<uint32_t>(r.data[0]) | 0;  // (the request's payload is not in the result)
+        (void)id;
+    }, "test");
+    sc.run(3.0);
+    const EntityId target = game.players[sc.client(0).id()];
+    // the target presses deflect 100 ms before the projectile reaches it on its screen (~0.5 s of flight at 40 m/s)
+    me::projectiles::BallisticSpec spec;
+    spec.origin = {20, 1, 10};
+    spec.velocity = {-40, 0, 0};
+    spec.gravity = {0, 0, 0};
+    spec.radius = 0.1f;
+    spec.maxLifetime = 2.0f;
+    spec.owner = shooter;
+    spec.interaction = kHitType;
+    const uint32_t id = projectiles->spawn(spec);
+    const NetTime arrives = projectiles->pool().find(id)->segments[0].start + 500 * kNetMillisecond;  // x = 0
+    bool pressed = false;
+    for (int i = 0; i < 120 && results.empty(); ++i) {
+        ClientHost& c = sc.client(0);
+        const NetTime sees = c.netNow() + (arrives - c.viewTime(shooter));
+        if (!pressed && c.netNow() >= sees - 100 * kNetMillisecond) {
+            const uint32_t v = 1;
+            c.recordInput(kBlockChannel, &v, 4);
+            pressed = true;
+        }
+        sc.step();
+    }
+    SC_CHECK(results.size() == 1);
+    if (results.empty()) return;
+    const auto r = results[0];  // a copy: the deflected projectile may hit the shooter later (more results)
+    std::printf("  contact at %+.1f ms of the path's 0.5 s, the target saw it %.1f ms later; outcome %u (2: deflected)\n",
+                (r.contact - arrives) * 1e-3, (r.judgeTime - r.contact) * 1e-3, r.outcome);
+    SC_CHECK(r.outcome == kOutcomeBlocked);
+    SC_CHECK(std::llabs(r.contact - arrives) < 40 * kNetMillisecond);  // where the path met the target, not where it was later
+    // the game deflects it: a new course from the contact, the target its owner
+    SC_CHECK(projectiles->redirect(id, {40, 0, 0}, target, r.contact));
+    sc.run(0.5);
+    for (int i = 0; i < 2; ++i) {
+        const auto* cp = me::projectiles::ProjectilesClient::of(sc.client(i))->pool().find(id);
+        if (cp)
+            std::printf("  client %d: %d segments, the last from %+.1f ms of the contact, owner %u (target %u)\n", i, cp->segmentCount,
+                        (cp->segments[cp->segmentCount - 1].start - r.contact) * 1e-3, cp->segments[cp->segmentCount - 1].owner, target);
+        SC_CHECK(cp && cp->segmentCount == 2 && cp->segments[1].owner == target && cp->segments[1].start == r.contact);
+        const auto& ps = me::projectiles::ProjectilesClient::of(sc.client(i))->stats();
+        std::printf("  client %d: went on from %.2f m away, %.0f ms behind its new axis (made up at 1.25x)\n", i, ps.lastCatchUp, ps.lastLagMs);
+        SC_CHECK(ps.lastCatchUp < 1.0f);
+    }
+}
+
+// ---------------------------------------------------------------- stage 7: presentation
+
+// Watchers of a fight: three players at 20/80/150 ms are attacked and judge (TargetView); a fourth player stands close
+// (Engaged) and a fifth watches from afar (Observing). Every client stops the two parties elastically from the moment
+// the contact shows until the result (50..250 ms). The Engaged watcher gets the result before the stop ends nearly
+// always; the Observing one mostly before the contact even shows, and neither ever sees a corrected result (they do
+// not predict).
+void testWatchersSeeResults() {
+    std::printf("presentation: watchers get the result within the elastic stop\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) {
+        if (c == 4) return Vec3{6.0f, 0.0f, 9.0f};    // close: Engaged
+        if (c == 5) return Vec3{6.0f, 0.0f, 60.0f};   // far: Observing
+        return Vec3{4.0f * static_cast<float>(c), 0.0f, 0.0f};
+    };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { s.world().add<NetFidelity>(e)->reach = 2.5f; };
+    EntityId attacker = kInvalidEntity;
+    std::vector<std::pair<EntityId, NetTime>> attacks;
+    bool attacking = false;
+    NetTime nextRound = 0;
+    game.serverStart = [&](MapInstance& s) {
+        attacker = s.world().create();
+        s.world().add<Transform>(attacker)->position = {6, 0, 2};
+        s.world().add<NetFidelity>(attacker)->reach = 6.0f;
+        installRule(s);
+    };
+    game.serverTick = [&](MapInstance& s, float) {
+        auto* judge = me::interactions::InteractionsServer::of(s);
+        if (!judge) return;
+        const NetTime now = s.netNow();
+        if (attacking && now >= nextRound) {
+            nextRound = now + 450 * kNetMillisecond;
+            for (int i = 1; i <= 3; ++i) attacks.push_back({game.players[static_cast<ClientId>(i)], now + 300 * kNetMillisecond});
+        }
+        for (auto& [target, contact] : attacks)
+            if (contact != 0 && now >= contact) {
+                judge->request(attacker, target, kHitType, contact);
+                contact = 0;
+            }
+    };
+    Scenario sc(game, {.clients = 5, .tickRate = 60, .project = interactionsProject()});
+    sc.setNet(0, {.latencyMs = 10, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(2, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(3, {.latencyMs = 40, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(4, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    // every client: an elastic stop of the parties from the contact until the result
+    std::vector<uint64_t> corrected(5, 0);
+    for (int i = 0; i < 5; ++i) {
+        ClientHost& c = sc.client(i);
+        installRule(c);
+        auto* ic = me::interactions::InteractionsClient::of(c);
+        World& w = c.world();
+        const int32_t contact = w.events().find(me::interactions::kInteractionContactName);
+        w.events().subscribe(static_cast<uint32_t>(contact), [ic](const void* d) {
+            const auto& e = *static_cast<const me::interactions::InteractionContact*>(d);
+            const EntityId parties[2] = {e.source, e.target};
+            ic->stopUntilResolved(parties, 50 * kNetMillisecond, 250 * kNetMillisecond, e.id);
+        }, "test");
+        const int32_t resolved = w.events().find(me::interactions::kInteractionResolvedName);
+        w.events().subscribe(static_cast<uint32_t>(resolved), [&corrected, i](const void* d) {
+            if (static_cast<const me::interactions::InteractionResolved*>(d)->corrected) ++corrected[static_cast<size_t>(i)];
+        }, "test");
+    }
+    sc.run(4.0);
+    const EntityId p1 = game.players[1];
+    const uint32_t group = sc.instance().groupOf(p1);
+    SC_CHECK(sc.instance().viewTier(sc.client(3).id(), group) == ViewTier::Engaged);
+    SC_CHECK(sc.instance().viewTier(sc.client(4).id(), group) == ViewTier::Observing);
+    attacking = true;
+    sc.run(40.0);
+    attacking = false;
+    sc.run(2.0);
+    for (int i = 3; i < 5; ++i) {
+        const auto& s = me::interactions::InteractionsClient::of(sc.client(i))->stats();
+        const double covered = s.contactsShown ? 100.0 * static_cast<double>(s.resultBeforeContact + s.resultWithinStop) / static_cast<double>(s.contactsShown) : 0.0;
+        const double before = s.contactsShown ? 100.0 * static_cast<double>(s.resultBeforeContact) / static_cast<double>(s.contactsShown) : 0.0;
+        const uint64_t later = s.contactsShown - s.resultBeforeContact;
+        std::printf("  %s watcher (%s ping, delay %.0f ms): %llu contacts shown; result before the contact %.1f %%, within the stop %.1f %% "
+                    "(average wait %.0f ms); corrections seen %llu\n",
+                    i == 3 ? "Engaged" : "Observing", i == 3 ? "80 ms" : "150 ms", sc.client(i).groupViews().groupDelay(group) * 1e-3,
+                    static_cast<unsigned long long>(s.contactsShown), before, covered, later ? s.waitedMs / static_cast<double>(later) : 0.0,
+                    static_cast<unsigned long long>(corrected[static_cast<size_t>(i)]));
+        SC_CHECK(s.contactsShown > 200);
+        SC_CHECK(corrected[static_cast<size_t>(i)] == 0);
+        if (i == 3) SC_CHECK(covered >= 95.0);
+    }
+}
+
 }  // namespace
 
-int main() {
-    testPerClientNetwork();
-    testClockConvergence();
-    testInputStreamWatermark();
-    testInputTimeLimits();
-    testPredictedComponent();
-    testPredictionCorrection();
-    testCharacterAt150();
-    testActionEvaluation();
-    testActionReplication();
-    testPredictedActionStart();
-    testActionClipAndEvents();
-    testGroupsFormMergeSplit();
-    testStateHistory();
-    testGroupViews();
-    testNoGroupsNoCost();
+int main(int argc, char** argv) {
+    me::navtest::installCrashReport();  // a crash prints its stack
+    // realtime_tests [part of a test's name]: only those
+    struct Test {
+        const char* name;
+        void (*run)();
+    };
+    static const Test tests[] = {
+        {"testPerClientNetwork", testPerClientNetwork},
+        {"testClockConvergence", testClockConvergence},
+        {"testInputStreamWatermark", testInputStreamWatermark},
+        {"testInputTimeLimits", testInputTimeLimits},
+        {"testPredictedComponent", testPredictedComponent},
+        {"testPredictionCorrection", testPredictionCorrection},
+        {"testCharacterAt150", testCharacterAt150},
+        {"testActionEvaluation", testActionEvaluation},
+        {"testActionReplication", testActionReplication},
+        {"testPredictedActionStart", testPredictedActionStart},
+        {"testActionClipAndEvents", testActionClipAndEvents},
+        {"testGroupsFormMergeSplit", testGroupsFormMergeSplit},
+        {"testStateHistory", testStateHistory},
+        {"testGroupViews", testGroupViews},
+        {"testNoGroupsNoCost", testNoGroupsNoCost},
+        {"testTargetViewJudging", testTargetViewJudging},
+        {"testLagSwitchJudging", testLagSwitchJudging},
+        {"testThreeWayCausality", testThreeWayCausality},
+        {"testAiServerTime", testAiServerTime},
+        {"testProjectilePaths", testProjectilePaths},
+        {"testProjectileDeflect", testProjectileDeflect},
+        {"testWatchersSeeResults", testWatchersSeeResults},
+    };
+    for (const Test& t : tests)
+        if (argc < 2 || std::strstr(t.name, argv[1])) t.run();
     return report("realtime_tests");
 }

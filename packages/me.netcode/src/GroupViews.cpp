@@ -89,15 +89,43 @@ void GroupViews::update(float dt, NetTime classicDelay, double stateAge, double 
         }
         g.rate = step > 0.0 ? 1.0 - (g.delay - before) / step : 1.0;
     }
-    // members drift to their group's delay (or the classic one) the same way
+    // members drift to their group's delay (or the classic one) the same way; a held one stands still
     for (auto it = members_.begin(); it != members_.end();) {
         Member& m = it->second;
+        if (m.held) {
+            m.heldFor += step;
+            m.offset += step;  // the view time of the entity does not move
+            if ((m.released && m.heldFor >= m.holdMin) || m.heldFor >= m.holdMax) m.held = false;
+            ++it;
+            continue;
+        }
         if (m.offset > 0.0) m.offset = std::max(0.0, m.offset - faster);
         else if (m.offset < 0.0) m.offset = std::min(0.0, m.offset + slower);
         if (m.group == 0 && m.offset == 0.0) it = members_.erase(it);  // back on the classic delay
         else ++it;
     }
     (void)classicDelay;
+}
+
+void GroupViews::hold(EntityId e, NetTime minimum, NetTime maximum, uint64_t token, NetTime classicDelay) {
+    (void)classicDelay;
+    Member& m = members_[e];  // a new one (no group): on the classic delay, offset 0
+    m.held = true;
+    m.released = false;
+    m.heldFor = 0.0;
+    m.holdMin = static_cast<double>(std::max<NetTime>(0, minimum));
+    m.holdMax = static_cast<double>(std::max(minimum, maximum));
+    m.token = token;
+}
+
+void GroupViews::release(uint64_t token) {
+    for (auto& [e, m] : members_)
+        if (m.held && m.token == token) m.released = true;
+}
+
+bool GroupViews::held(EntityId e) const {
+    auto it = members_.find(e);
+    return it != members_.end() && it->second.held;
 }
 
 bool GroupViews::delayOf(EntityId e, NetTime classicDelay, NetTime& out) const {
