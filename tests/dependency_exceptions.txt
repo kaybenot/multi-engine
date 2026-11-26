@@ -1,0 +1,26 @@
+# Known violations of the package manifests (tests/dependency_tests.cpp), one per line:
+#   <package> -> <package>           includes a header of a package its package.json does not name
+#   private <package> -> <package>   includes a private header (src/) of another package
+#   cycle <package> <package> ...    packages that depend on each other (optional dependencies count)
+# A new violation fails the build, and so does a line that matches nothing any more: fix the code or the
+# manifest and delete the line. Do not add lines: the list only shrinks.
+cycle me.netcode me.physics
+me.animation -> me.graphics
+me.animation -> me.render.universal
+me.graphics.webgpu -> me.render.universal
+me.modeler -> me.render.universal
+me.modelimport.assimp -> me.render.universal
+me.physics -> me.render.universal
+me.physics -> me.rendering
+me.profiler -> me.graphics
+me.profiler -> me.netcode
+me.profiler -> me.render.universal
+me.terrain -> me.graphics
+me.terrain -> me.render.universal
+me.vfx -> me.graphics
+me.vfx -> me.render.universal
+me.water -> me.graphics
+me.water -> me.render.universal
+me.water -> me.rendering
+private me.terrain -> me.render.universal
+private me.water -> me.render.universal

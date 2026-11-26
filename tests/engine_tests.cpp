@@ -58,19 +58,9 @@
 #include "me/runtime/SaveGames.h"
 #include "me/world/Builtins.h"
 #include "me/world/EventBus.h"
+#include "me/testing/Check.h"
 
 using namespace me;
-
-static int g_failures = 0;
-static int g_checks = 0;
-#define CHECK(cond)                                                                   \
-    do {                                                                              \
-        ++g_checks;                                                                   \
-        if (!(cond)) {                                                                \
-            ++g_failures;                                                             \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);           \
-        }                                                                             \
-    } while (0)
 
 // ---------------------------------------------------------------- bitstream
 

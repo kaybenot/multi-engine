@@ -7,20 +7,12 @@
 
 #include "PolyMesh.h"
 #include "PolyOps.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 using namespace me::modeler;
 
 namespace {
-int g_failures = 0, g_checks = 0;
-#define CHECK(cond)                                                         \
-    do {                                                                    \
-        ++g_checks;                                                         \
-        if (!(cond)) {                                                      \
-            ++g_failures;                                                   \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                   \
-    } while (0)
 
 bool near(float a, float b, float eps = 1e-3f) { return std::abs(a - b) <= eps; }
 

@@ -5,6 +5,18 @@ target_include_directories(me_native_demo PUBLIC native_demo)
 target_link_libraries(me_native_demo PUBLIC me_core me_netcode)
 me_warnings(me_native_demo)
 
+# Package manifests against the code (dependency_tests.cpp): every header a package includes belongs to the core
+# or to a package its package.json names. It runs at every build, so a new undeclared dependency fails the build;
+# the violations known today are listed in dependency_exceptions.txt.
+add_executable(dependency_tests dependency_tests.cpp)
+target_link_libraries(dependency_tests PRIVATE nlohmann_json::nlohmann_json)
+me_warnings(dependency_tests)
+add_test(NAME dependency_tests COMMAND dependency_tests ${PROJECT_SOURCE_DIR})
+add_custom_target(me_check_dependencies ALL
+    COMMAND dependency_tests ${PROJECT_SOURCE_DIR}
+    COMMENT "Package manifests against #include (tests/dependency_tests.cpp)"
+    VERBATIM)
+
 # Engine tests: the core, netcode, physics and the profiler as a dedicated server has them
 # (packages found in packages/ and loaded from the build's bin folder, like the editor does).
 add_executable(engine_tests engine_tests.cpp)

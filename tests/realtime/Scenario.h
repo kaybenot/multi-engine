@@ -28,22 +28,17 @@
 #include "me/runtime/GameModule.h"
 #include "me/runtime/PlaySession.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/testing/Check.h"
 #include "me/world/Builtins.h"
 
 namespace me::scenario {
 
 // ---------------------------------------------------------------- checks
 
-inline int g_failures = 0;
-inline int g_checks = 0;
-#define SC_CHECK(cond)                                                              \
-    do {                                                                            \
-        ++::me::scenario::g_checks;                                                 \
-        if (!(cond)) {                                                              \
-            ++::me::scenario::g_failures;                                           \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
-        }                                                                           \
-    } while (0)
+// The engine's CHECK and its counters (me/testing/Check.h) under the names the scenarios use.
+using me::testing::g_checks;
+using me::testing::g_failures;
+#define SC_CHECK(cond) CHECK(cond)
 
 // ---------------------------------------------------------------- the game
 

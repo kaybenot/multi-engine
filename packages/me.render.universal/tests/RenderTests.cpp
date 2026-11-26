@@ -38,23 +38,12 @@
 #include "me/rendering/RenderComponents.h"
 #include "me/vfx/VfxEffect.h"
 #include "me/world/Builtins.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 using namespace me::render;
 
 namespace {
-
-int g_failures = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 void project(const Mat4& m, Vec3 p, float out[4]) {
     for (int r = 0; r < 4; ++r) out[r] = m.m[0][r] * p.x + m.m[1][r] * p.y + m.m[2][r] * p.z + m.m[3][r];

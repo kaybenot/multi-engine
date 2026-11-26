@@ -13,20 +13,12 @@
 #include "me/core/Hash.h"
 #include "me/terrain/TerrainMaterial.h"
 #include "me/terrain/TerrainVolumes.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 using namespace me::terraingraph;
 
 namespace {
-int g_failures = 0, g_checks = 0;
-#define CHECK(cond)                                                                 \
-    do {                                                                            \
-        ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
-            ++g_failures;                                                           \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
-        }                                                                           \
-    } while (0)
 
 uint64_t hashOf(const EvalResult& r) {
     uint64_t h = fnv1a64(std::string_view(reinterpret_cast<const char*>(r.heights.data()), r.heights.size() * sizeof(float)));

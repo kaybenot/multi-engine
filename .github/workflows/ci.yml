@@ -1,0 +1,71 @@
+# Every commit is built and tested.
+#   windows: build.bat test without the parts that need a GPU and a desktop (the editor's self-tests, the Frame
+#            Debugger coverage). The build itself checks package manifests against #include (tests/dependency_tests.cpp).
+#   linux:   the dedicated server alone, without the graphics libraries (./build.sh server).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      ME_TEST_SKIP_EDITOR: "1"
+      ME_TEST_SKIP_GPU: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      # Third-party sources and prebuilt libraries CMake downloads (cmake/Dependencies*.cmake pin the versions).
+      - uses: actions/cache@v4
+        with:
+          path: build/Debug/_deps
+          key: deps-windows-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - name: Build and test
+        shell: cmd
+        run: build.bat test > build-test.log 2>&1
+      - name: Log
+        if: always()
+        shell: pwsh
+        run: Get-Content build-test.log
+      # build.bat can end with exit code 0 after a test that failed or crashed without a word, so the log decides:
+      # no failed check, and the run reached its last step.
+      - name: Verify the log
+        shell: pwsh
+        run: |
+          $log = Get-Content build-test.log
+          $bad = $log | Select-String -Pattern '^\s*FAILED ', '^\[ FAIL \]', 'BLAD:', 'checks, [1-9]\d* (failed|failures)'
+          if ($bad) { $bad | ForEach-Object { Write-Host "::error::$($_.Line)" }; exit 1 }
+          if (-not ($log | Select-String -SimpleMatch 'tutorial snippets: ok')) {
+            Write-Host '::error::the test run did not reach its last step (tutorial snippets)'; exit 1
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-build-log
+          path: build-test.log
+
+  linux-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - uses: actions/cache@v4
+        with:
+          path: build/linux-release/_deps
+          key: deps-linux-server-${{ hashFiles('cmake/DependenciesCore.cmake', 'packages/*/CMakeLists.txt') }}
+      - name: Build the dedicated server
+        run: ./build.sh release server

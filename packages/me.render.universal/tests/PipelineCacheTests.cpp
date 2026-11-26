@@ -43,6 +43,7 @@
 #include "me/terrain/TerrainStore.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
+#include "me/testing/Check.h"
 #endif
 
 using namespace me;
@@ -54,16 +55,6 @@ namespace {
 
 constexpr uint32_t W = 320, H = 180;
 #include "BenchScenes.inl"
-
-int g_failures = 0, g_checks = 0;
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 int g_warnings = 0;
 void sink(LogLevel level, std::string_view message) {

@@ -33,18 +33,9 @@
 #include "me/render/AppWindow.h"
 #include "me/render/WebGpuBackend.h"
 #include "me/rendering/RenderingSettings.h"
+#include "me/testing/Check.h"
 
 namespace {
-
-int g_checks = 0, g_failures = 0;
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 std::string text(WGPUStringView s) {
     if (!s.data) return {};

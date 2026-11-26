@@ -6,23 +6,12 @@
 
 #include "me/vfx/VfxEffect.h"
 #include "me/vfx/VfxRuntime.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 using namespace me::vfx;
 
 namespace {
-
-int g_failures = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 EffectValue constant(float v) {
     EffectValue e;

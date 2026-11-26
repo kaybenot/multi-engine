@@ -45,6 +45,7 @@
 #include "me/vfx/VfxEffect.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
+#include "me/testing/Check.h"
 #endif
 
 using namespace me;
@@ -54,18 +55,9 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint32_t W = 640, H = 360;
-int g_failures = 0;
 int g_apiErrors = 0;
 int g_graphErrors = 0;  // "render graph: ..." errors (an unclosed group)
 bool g_webgpu = false;
-
-#define CHECK(cond)                                                                 \
-    do {                                                                            \
-        if (!(cond)) {                                                              \
-            ++g_failures;                                                           \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
-        }                                                                           \
-    } while (0)
 
 void sink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))

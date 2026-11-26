@@ -19,23 +19,12 @@
 #include "me/ui/UiExpression.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiModel.h"
+#include "me/testing/Check.h"
 
 using namespace me::ui;
 using ojson = nlohmann::ordered_json;
 
 namespace {
-
-int g_failures = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 bool near(float a, float b, float eps = 0.01f) { return std::fabs(a - b) <= eps; }
 

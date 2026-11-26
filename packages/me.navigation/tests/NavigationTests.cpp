@@ -29,20 +29,12 @@
 #include "me/world/Builtins.h"
 #include "me/world/ComponentRegistry.h"
 #include "me/world/World.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 namespace fs = std::filesystem;
 
 namespace {
-int g_failures = 0, g_checks = 0;
-#define CHECK(cond)                                                                 \
-    do {                                                                            \
-        ++g_checks;                                                                 \
-        if (!(cond)) {                                                              \
-            ++g_failures;                                                           \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);         \
-        }                                                                           \
-    } while (0)
 
 float length(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 

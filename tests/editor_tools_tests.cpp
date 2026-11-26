@@ -31,21 +31,11 @@
 #include "me/assets/Scene.h"
 #include "me/editor/Platform.h"
 #include "me/editor/I18n.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 using namespace me::editor;
 using nlohmann::json;
-
-static int g_failures = 0;
-static int g_checks = 0;
-#define CHECK(cond)                                                                   \
-    do {                                                                              \
-        ++g_checks;                                                                   \
-        if (!(cond)) {                                                                \
-            ++g_failures;                                                             \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);           \
-        }                                                                             \
-    } while (0)
 
 namespace {
 

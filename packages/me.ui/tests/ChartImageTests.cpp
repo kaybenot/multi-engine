@@ -19,23 +19,13 @@
 
 #include "me/core/Performance.h"
 #include "me/ui/UiChartDraw.h"
+#include "me/testing/Check.h"
 
 using namespace me::ui;
 
 namespace {
 
-int g_failures = 0;
-int g_checks = 0;
 std::string g_images;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 constexpr int W = 320, H = 160;
 
