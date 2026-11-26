@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-#include "ScreenEffects.h"
+#include "me/render/ScreenEffects.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"

@@ -20,7 +20,7 @@ add_custom_target(me_check_dependencies ALL
 # Engine tests: the core, netcode, physics and the profiler as a dedicated server has them
 # (packages found in packages/ and loaded from the build's bin folder, like the editor does).
 add_executable(engine_tests engine_tests.cpp)
-target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler me_net_enet)
+target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler me_net_enet $<$<PLATFORM_ID:Windows>:dbghelp>)
 target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
 add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)

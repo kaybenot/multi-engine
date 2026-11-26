@@ -18,6 +18,7 @@
 #include "me/netcode/NetTime.h"
 #include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/runtime/WorldHost.h"
 #include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
 #include "me/replication/Protocol.h"
@@ -82,7 +83,7 @@ public:
 //
 //   Offline --credential--> Connecting --transport up--> Authenticating --Welcome--> Connected
 //                                                                       --Reject---> Closed
-class ClientHost {
+class ClientHost : public WorldHost {
 public:
     // Connects at once (the transport is already connecting); the credential is asked for when the
     // connection is up.
@@ -115,6 +116,16 @@ public:
     const std::string& rejectCode() const { return rejectCode_; }
     const std::string& closeReason() const { return closeReason_; }
     World& world() { return world_; }
+    // ---- WorldHost (me/runtime/WorldHost.h): what packages that are not about networking use of a client
+    World& hostWorld() override { return world_; }
+    const World& hostWorld() const override { return world_; }
+    bool hostIsServer() const override { return false; }
+    double hostTime() const override { return renderTime(); }
+    bool hostPaused() const override { return serverPaused_; }
+    bool hostTransform(EntityId e, Transform& out) const override;
+    PhysicsWorld* hostPhysics() const override { return physics_.get(); }
+    void addHostSystem(std::unique_ptr<HostSystem> system) override { systems_.add(std::move(system)); }
+    const SystemSchedule& hostSystems() const override { return systems_; }
     bool owns(EntityId e) const { return id_ != kNoClient && world_.owner(e) == id_; }
 
     // ---- maps
@@ -247,12 +258,10 @@ public:
     PhysicsWorld* physics() { return physics_.get(); }
     void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
     // Native per-frame systems of packages (HostSystem.h): run every frame after the C# systems.
-    void addSystem(std::unique_ptr<HostSystem> system) { systems_.push_back(std::move(system)); }
+    void addSystem(std::unique_ptr<HostSystem> system) { systems_.add(std::move(system)); }
     template <class T>
     T* findSystem() const {
-        for (const auto& s : systems_)
-            if (T* t = dynamic_cast<T*>(s.get())) return t;
-        return nullptr;
+        return systems_.find<T>();
     }
     struct PredictionStats {
         uint64_t commandsSent = 0;
@@ -433,7 +442,7 @@ private:
         bool pending = false;
     };
     std::unique_ptr<PhysicsWorld> physics_;
-    std::vector<std::unique_ptr<HostSystem>> systems_;
+    SystemSchedule systems_;  // by phase, then in the order added (me/runtime/HostSystem.h)
     ComponentId characterId_ = kInvalidComponent;
     EntityId predicted_ = kInvalidEntity;
     std::deque<PredictedStep> steps_;  // not yet confirmed by the server

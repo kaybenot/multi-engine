@@ -1,6 +1,7 @@
 // Package manifests against the code: every header a package includes must belong to the core, to the package
 // itself or to a package its package.json names in "dependencies" / "optionalDependencies" (dependencies of
-// those count too). Run at every build (target me_check_dependencies) and as a test.
+// those count too); files of its editor/ folder may also include what "editorDependencies" names. Run at every
+// build (target me_check_dependencies) and as a test.
 //
 // Checked:
 //   - #include "me/..." in packages/<id>/ (not in tests/, Samples~, Documentation~): the header's owner must be
@@ -8,7 +9,8 @@
 //   - an include of another package's private header (a file of its src/ folder, reached through an extra
 //     include directory): reported as "private".
 //   - the core includes nothing but the core.
-//   - cycles in the graph of dependencies and optional dependencies together: reported as "cycle".
+//   - cycles in the graph of dependencies and optional dependencies together: reported as "cycle"
+//     (editor dependencies do not count: an editor library may use packages its runtime library does not).
 //
 // Known violations live in tests/dependency_exceptions.txt, one per line. A violation that is not on the list
 // fails the build; so does a line of the list that no longer matches anything (delete it: the list only shrinks).
@@ -34,7 +36,7 @@ namespace {
 struct PackageInfo {
     std::string id;
     fs::path dir;
-    std::set<std::string> deps, optional;
+    std::set<std::string> deps, optional, editor;
 };
 
 struct Use {
@@ -89,11 +91,13 @@ std::vector<Include> includesOf(const fs::path& file) {
     return out;
 }
 
-// Packages reachable from `from` through dependencies; `from`'s own optional dependencies count as a start too.
-std::set<std::string> allowedOf(const std::map<std::string, PackageInfo>& packages, const PackageInfo& from) {
+// Packages reachable from `from` through dependencies; `from`'s own optional dependencies count as a start too
+// (and, for its editor code, its editor dependencies).
+std::set<std::string> allowedOf(const std::map<std::string, PackageInfo>& packages, const PackageInfo& from, bool editorCode) {
     std::set<std::string> seen{from.id};
     std::vector<std::string> todo(from.deps.begin(), from.deps.end());
     todo.insert(todo.end(), from.optional.begin(), from.optional.end());
+    if (editorCode) todo.insert(todo.end(), from.editor.begin(), from.editor.end());
     while (!todo.empty()) {
         const std::string id = todo.back();
         todo.pop_back();
@@ -174,6 +178,8 @@ int main(int argc, char** argv) {
             for (const auto& [k, v] : j["dependencies"].items()) p.deps.insert(k);
         if (j.contains("optionalDependencies") && j["optionalDependencies"].is_object())
             for (const auto& [k, v] : j["optionalDependencies"].items()) p.optional.insert(k);
+        if (j.contains("editorDependencies") && j["editorDependencies"].is_object())
+            for (const auto& [k, v] : j["editorDependencies"].items()) p.editor.insert(k);
         packages[p.id] = std::move(p);
     }
     if (packages.empty()) {
@@ -200,13 +206,14 @@ int main(int argc, char** argv) {
     std::map<std::string, std::vector<Use>> violations;
 
     for (const auto& [id, p] : packages) {
-        const std::set<std::string> allowed = allowedOf(packages, p);
+        const std::set<std::string> allowedRuntime = allowedOf(packages, p, false), allowedEditor = allowedOf(packages, p, true);
         std::set<std::string> own;
         for (const fs::path& f : files[id]) own.insert(slashes(f));
         for (const fs::path& rel : files[id]) {
             const std::string first = rel.begin()->string();
             if (first == "tests") continue;
             const bool editorCode = first == "editor";
+            const std::set<std::string>& allowed = editorCode ? allowedEditor : allowedRuntime;
             const fs::path file = p.dir / rel;
             for (const Include& inc : includesOf(file)) {
                 const Use use{slashes(fs::relative(file, root)), inc.line, inc.path};

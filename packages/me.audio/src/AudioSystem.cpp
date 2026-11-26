@@ -11,8 +11,6 @@
 #include "me/core/Math.h"
 #include "me/physics/CollisionMesh.h"
 #include "me/physics/HeightFieldCollision.h"
-#include "me/replication/ClientHost.h"
-#include "me/replication/MapInstance.h"
 
 namespace me::audio {
 
@@ -106,7 +104,7 @@ AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t) {
     return box;
 }
 
-AudioSystem::AudioSystem(ClientHost& client) : client_(client), world_(client.world()) {
+AudioSystem::AudioSystem(WorldHost& client) : client_(client), world_(client.hostWorld()) {
     AudioEngine::instance().addWorld(owner());
     const ComponentRegistry& registry = world_.registry();
     listenerId_ = registry.idOf(kAudioListenerName);
@@ -127,13 +125,9 @@ AudioSystem::~AudioSystem() {
     AudioEngine::instance().removeWorld(owner());  // its sounds stop, and everything the engine kept for it goes
 }
 
-bool AudioSystem::worldPose(World& world, EntityId e, Vec3& position, Vec3& forward, Vec3* up) const {
+bool AudioSystem::worldPose(World& /*world*/, EntityId e, Vec3& position, Vec3& forward, Vec3* up) const {
     Transform t;
-    if (!client_.sampleTransform(e, t)) {
-        const auto* stored = transformId_ != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId_, e)) : nullptr;
-        if (!stored) return false;
-        t = *stored;
-    }
+    if (!client_.hostTransform(e, t)) return false;  // where it is shown (interpolated), else its component
     Vec3 u;
     axesOf(t, forward, u);
     position = t.position;
@@ -223,7 +217,7 @@ void AudioSystem::updateEmitters(World& world) {
                 s.event = em->event;
                 if ((em->flags & kAudioEmitterPlayOnStart) && !stopped && em->event) {
                     // how old the sound is for this client (0: just played, or a local entity)
-                    const float age = em->playedAt > 0.0f ? static_cast<float>(std::max(0.0, client_.renderTime() - static_cast<double>(em->playedAt))) : 0.0f;
+                    const float age = em->playedAt > 0.0f ? static_cast<float>(std::max(0.0, client_.hostTime() - static_cast<double>(em->playedAt))) : 0.0f;
                     const auto desc = engine.event(em->event);
                     if (age < 0.25f || (desc && desc->loops())) start(0.0f);  // fresh, or a state that goes on: from its start
                     else if (age < eventLength(em->event)) start(age);  // a one-shot under way: what is left of it
@@ -295,11 +289,7 @@ void AudioSystem::updateGeometry(World& world) {
         for (EntityId e : world.entitiesWith(geometryId)) {
             const auto* g = static_cast<const AcousticGeometry*>(world.get(geometryId, e));
             Transform t;
-            if (!client_.sampleTransform(e, t)) {
-                const auto* stored = static_cast<const Transform*>(world.get(transformId, e));
-                if (!stored) continue;
-                t = *stored;
-            }
+            if (!client_.hostTransform(e, t)) continue;
             const auto shape = static_cast<AcousticShape>(g->shape);
             if (shape == AcousticShape::Box) {
                 boxes_.push_back(acousticBoxOf(*g, t));
@@ -362,8 +352,8 @@ void AudioSystem::update(World& world, float /*dt*/) {
         perf::set(voices3d, st.voices3d);
     }
     // a paused server: the world stands still, and so do its sounds
-    if (client_.serverPaused() != paused_) {
-        paused_ = client_.serverPaused();
+    if (client_.hostPaused() != paused_) {
+        paused_ = client_.hostPaused();
         engine.setOwnerPaused(owner(), paused_);
     }
     updateListener(world);
@@ -388,7 +378,7 @@ void AudioEmitterClock::update(World& world, float /*dt*/) {
     const ComponentId emitterId = world.registry().idOf(kAudioEmitterName);
     if (emitterId == kInvalidComponent) return;
     // never 0: that means "not stamped"
-    const float t = std::max(1e-3f, static_cast<float>(instance_.time()));
+    const float t = std::max(1e-3f, static_cast<float>(instance_.hostTime()));
     ++pass_;
     world.forEachWith(emitterId, [&](EntityId e, void* data) {
         auto* em = static_cast<AudioEmitter*>(data);

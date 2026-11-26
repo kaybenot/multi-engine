@@ -10,7 +10,7 @@
 
 #include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
-#include "me/replication/ClientHost.h"
+#include "me/runtime/WorldHost.h"
 #include "me/vfx/VfxComponents.h"
 #include "me/vfx/VfxRenderServices.h"
 #include "me/vfx/VfxRuntime.h"
@@ -22,7 +22,7 @@ namespace {
 
 // VisualEffect components, then the one-shots game code played; events and property values game
 // code set wait in vfx::VfxRuntime for the world's next view.
-void collect(const World& world, const ClientHost* client, SceneLighting& out, std::shared_ptr<void>&) {
+void collect(const World& world, const WorldHost* client, SceneLighting& out, std::shared_ptr<void>&) {
     const ComponentRegistry& reg = world.registry();
     const ComponentId transformId = reg.idOf(kTransformName);
     vfx::VfxRuntime::WorldRequests requests = vfx::VfxRuntime::instance().take(&world);
@@ -30,7 +30,7 @@ void collect(const World& world, const ClientHost* client, SceneLighting& out, s
         const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
         if (!stored) return false;
         Transform t = *stored;
-        if (client) client->sampleTransform(e, t);
+        if (client) client->hostTransform(e, t);
         se.position = t.position;
         toYawPitchRoll(t.rotation, se.yaw, se.pitch, se.roll);
         se.scale = t.scale;

@@ -12,6 +12,9 @@
   "optionalDependencies": {
     "me.physics": "^0.4.0"
   },
+  "editorDependencies": {
+    "me.render.universal": "^0.4.0"
+  },
   "contexts": [
     "editor"
   ],

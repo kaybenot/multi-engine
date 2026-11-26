@@ -9,6 +9,9 @@
   "dependencies": {
     "me.graphics": "^0.4.0"
   },
+  "optionalDependencies": {
+    "me.render.universal": "^0.4.0"
+  },
   "contexts": ["client", "editor"],
   "enabledByDefault": false,
   "native": ["runtime"],

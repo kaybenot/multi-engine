@@ -2,12 +2,10 @@
 // (bodies with Buoyancy float on the same waves the clients draw).
 #include <algorithm>
 
-#include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/physics/PhysicsWorld.h"
-#include "me/replication/HostSystem.h"
-#include "me/replication/MapInstance.h"
+#include "me/runtime/WorldHost.h"
 #include "me/water/WaterSimulation.h"
 #include "me/world/Builtins.h"
 #ifdef ME_WATER_RENDERING
@@ -21,13 +19,15 @@ constexpr float kWaterDensity = 1000.0f;  // kg/m³
 
 class BuoyancySystem final : public HostSystem {
 public:
-    explicit BuoyancySystem(MapInstance& instance) : instance_(instance) {}
+    explicit BuoyancySystem(WorldHost& instance) : instance_(instance) {}
+    // forces for the simulation of this tick
+    SystemPhase phase() const override { return SystemPhase::PrePhysics; }
     void update(World& world, float dt) override {
-        PhysicsWorld* physics = instance_.physics();
+        PhysicsWorld* physics = instance_.hostPhysics();
         const ComponentRegistry& reg = world.registry();
         const ComponentId buoyancyId = reg.idOf(kBuoyancyName), transformId = reg.idOf(kTransformName), bodyId = reg.idOf(kRigidBodyName);
         if (!physics || buoyancyId == kInvalidComponent || transformId == kInvalidComponent || bodyId == kInvalidComponent) return;
-        const double time = instance_.time();
+        const double time = instance_.hostTime();
         for (EntityId e : world.entitiesWith(buoyancyId)) {
             const auto* b = static_cast<const Buoyancy*>(world.get(buoyancyId, e));
             const auto* t = static_cast<const Transform*>(world.get(transformId, e));
@@ -46,17 +46,17 @@ public:
     }
 
 private:
-    MapInstance& instance_;
+    WorldHost& instance_;
 };
 
-class WaterPackage final : public Package, public NetcodeHooks {
+class WaterPackage final : public Package, public WorldHooks {
 public:
 #ifdef ME_WATER_RENDERING
     WaterPackage() { render::registerWaterRendering(); }  // the renderer draws the surfaces while the package is on
     ~WaterPackage() override { render::unregisterWaterRendering(); }
 #endif
     void registerComponents(ComponentRegistry& registry) override { registerWaterComponents(registry); }
-    void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<BuoyancySystem>(instance)); }
+    void onServerWorldCreated(WorldHost& instance) override { instance.addHostSystem(std::make_unique<BuoyancySystem>(instance)); }
 };
 
 }  // namespace

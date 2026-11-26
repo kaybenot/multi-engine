@@ -32,6 +32,7 @@
 namespace me {
 class World;
 class ClientHost;
+class WorldHost;
 struct QualityLevel;
 }  // namespace me
 
@@ -128,8 +129,9 @@ struct ExtensionType {
     int order = 0;   // lower runs first (prepare, draws)
     std::function<std::unique_ptr<RendererExtension>()> create;  // nullptr: data only (collect / services)
     // Fills `out` (the extension's own data, created on first use) from the world for one view.
-    // `client`: the client world's host (interpolated transforms, the server's clock) or nullptr.
-    std::function<void(const World& world, const ClientHost* client, SceneLighting& lighting, std::shared_ptr<void>& out)> collect;
+    // `client`: the client world's host (interpolated transforms, the server's clock: me/runtime/WorldHost.h)
+    // or nullptr. An extension needs nothing of the network to place what it draws.
+    std::function<void(const World& world, const WorldHost* client, SceneLighting& lighting, std::shared_ptr<void>& out)> collect;
     // Functions of the package the renderer calls (a type the two agree on, e.g. vfx::RenderServices).
     std::shared_ptr<const void> services;
     /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full

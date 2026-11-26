@@ -16,7 +16,7 @@ struct AudioEmitter {
     float pitch = 1.0f;     // multiplies the event's pitch (2 = an octave up)
     uint32_t flags = 1;     // AudioEmitterFlags (default: kAudioEmitterPlayOnStart)
     uint32_t sequence = 0;  // bumped by Audio.Play: plays the event (again)
-    // The server's time (seconds, MapInstance::time()) the emitter was last played at: set by the server when
+    // The server's time (seconds, WorldHost::hostTime()) the emitter was last played at: set by the server when
     // the emitter appears and whenever `sequence` changes. A client that gets the entity later knows how old
     // the sound is: a loop plays, a one-shot plays only what is left of it (nothing, once it is over).
     // 0 = not stamped (a client's local entity): it plays from its start.

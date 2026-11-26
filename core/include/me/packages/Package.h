@@ -64,6 +64,9 @@ struct PackageDependency {
     std::string id;
     std::string version;    // range, see versionMatches() ("^0.4.0", ">=1.0.0", "*", ...)
     bool optional = false;  // used when present, not switched on by this package
+    // "editorDependencies": only the package's editor library uses it (its runtime library does not link it
+    // and works without it). Like an optional one for everything but the editor library's build.
+    bool editorOnly = false;
 };
 
 struct PackageSample {

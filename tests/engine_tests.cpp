@@ -48,6 +48,7 @@
 #include "me/assets/Mesh.h"
 #include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/runtime/HostSystem.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/replication/InterestGrid.h"
 #include "me/replication/Protocol.h"
@@ -59,8 +60,60 @@
 #include "me/world/Builtins.h"
 #include "me/world/EventBus.h"
 #include "me/testing/Check.h"
+#include "../packages/me.navigation/tests/CrashReport.h"
 
 using namespace me;
+
+// ---------------------------------------------------------------- systems of a world host
+
+// Systems run by phase, then in the order they were added, unless one names a system it runs after.
+static void testSystemSchedule() {
+    static std::string ran;
+    struct Named final : HostSystem {
+        Named(char id, SystemPhase phase, std::string_view name = {}, std::vector<std::string_view> after = {})
+            : id_(id), phase_(phase), name_(name), after_(std::move(after)) {}
+        void update(World&, float) override { ran += id_; }
+        SystemPhase phase() const override { return phase_; }
+        std::string_view name() const override { return name_; }
+        std::vector<std::string_view> after() const override { return after_; }
+        char id_;
+        SystemPhase phase_;
+        std::string_view name_;
+        std::vector<std::string_view> after_;
+    };
+    ComponentRegistry registry;
+    World world(registry);
+    auto order = [&](SystemSchedule& s) {
+        ran.clear();
+        s.each([&](HostSystem& system) { system.update(world, 0.0f); });
+        return ran;
+    };
+    {
+        SystemSchedule s;
+        s.add(std::make_unique<Named>('a', SystemPhase::Audio));
+        s.add(std::make_unique<Named>('g', SystemPhase::Gameplay));
+        s.add(std::make_unique<Named>('p', SystemPhase::PrePhysics));
+        s.add(std::make_unique<Named>('h', SystemPhase::Gameplay));
+        s.add(std::make_unique<Named>('i', SystemPhase::Input));
+        CHECK(order(s) == "ipgha");  // phases in their order; within Gameplay as added
+        CHECK(s.size() == 5 && s.find<Named>() != nullptr);
+    }
+    {
+        SystemSchedule s;
+        s.add(std::make_unique<Named>('x', SystemPhase::Gameplay, "x", std::vector<std::string_view>{"z"}));  // after one added later
+        s.add(std::make_unique<Named>('y', SystemPhase::Gameplay, "y"));
+        s.add(std::make_unique<Named>('z', SystemPhase::Gameplay, "z"));
+        s.add(std::make_unique<Named>('w', SystemPhase::Gameplay, "w", std::vector<std::string_view>{"missing"}));  // a name nobody has
+        CHECK(order(s) == "yzxw");
+    }
+    {
+        SystemSchedule s;  // two that name each other: the order added, no endless loop
+        s.add(std::make_unique<Named>('a', SystemPhase::Gameplay, "a", std::vector<std::string_view>{"b"}));
+        s.add(std::make_unique<Named>('b', SystemPhase::Gameplay, "b", std::vector<std::string_view>{"a"}));
+        const std::string o = order(s);
+        CHECK(o.size() == 2 && o.find('a') != std::string::npos && o.find('b') != std::string::npos);
+    }
+}
 
 // ---------------------------------------------------------------- bitstream
 
@@ -4317,6 +4370,7 @@ static void testSdkPackage(const std::filesystem::path& project) {
 }
 
 int main(int argc, char** argv) {
+    me::navtest::installCrashReport();  // a crash prints its stack
     std::filesystem::path sdkProject;
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string_view(argv[i]) == "--sdk-project") sdkProject = argv[i + 1];
@@ -4377,6 +4431,7 @@ int main(int argc, char** argv) {
         {"per-entity view distance (Relevance)", testRelevance},
         {"NPCs in sleeping cells", testSleepingCells},
         {"input controls", testInputControls},
+        {"system schedule (phases, order)", testSystemSchedule},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

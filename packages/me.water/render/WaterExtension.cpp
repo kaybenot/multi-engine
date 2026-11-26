@@ -4,7 +4,7 @@
 
 #include "WaterRenderer.h"
 #include "me/render/RendererExtension.h"
-#include "me/replication/ClientHost.h"
+#include "me/runtime/WorldHost.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
@@ -55,11 +55,11 @@ private:
     std::vector<SceneWater> local_;
 };
 
-void collect(const World& world, const ClientHost* client, SceneLighting&, std::shared_ptr<void>& out) {
+void collect(const World& world, const WorldHost* client, SceneLighting&, std::shared_ptr<void>& out) {
     if (!out) out = std::make_shared<SceneWaters>();
     auto& found = *static_cast<SceneWaters*>(out.get());
     found.waters.clear();
-    found.time = client ? client->renderTime() : -1.0;
+    found.time = client ? client->hostTime() : -1.0;
     const ComponentRegistry& reg = world.registry();
     const ComponentId id = reg.idOf(kWaterSurfaceName), transformId = reg.idOf(kTransformName);
     if (id == kInvalidComponent) return;
@@ -69,7 +69,7 @@ void collect(const World& world, const ClientHost* client, SceneLighting&, std::
         sw.surface = *w;
         if (const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr) {
             Transform t = *stored;
-            if (client) client->sampleTransform(e, t);
+            if (client) client->hostTransform(e, t);
             sw.position = t.position;
             sw.yaw = yawOf(t.rotation);
         }

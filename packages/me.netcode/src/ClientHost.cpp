@@ -55,6 +55,13 @@ ClientHost::~ClientHost() {
     g_perfClient.compare_exchange_strong(self, nullptr);
 }
 
+bool ClientHost::hostTransform(EntityId e, Transform& out) const {
+    if (sampleTransform(e, out)) return true;
+    const auto* stored = transformId_ != kInvalidComponent ? static_cast<const Transform*>(world_.get(transformId_, e)) : nullptr;
+    if (stored) out = *stored;
+    return stored != nullptr;
+}
+
 void ClientHost::reportPerformance() {
     ClientHost* none = nullptr;
     if (g_perfClient.load(std::memory_order_relaxed) != this && !g_perfClient.compare_exchange_strong(none, this)) return;
@@ -153,12 +160,12 @@ void ClientHost::sendHello() {
 void ClientHost::runOffline(float dt) {
     // The game's code without a server: a login screen in the start map's ClientOnly entities.
     world_.events().dispatch();
-    for (const auto& system : systems_) system->preUpdate(world_, dt);
+    systems_.each([&](HostSystem& system) { system.preUpdate(world_, dt); });
     if (listener_) {
         ME_PROFILE_SCOPE("Gameplay (client, offline)");
         listener_->onTick(dt);
     }
-    for (const auto& system : systems_) system->update(world_, dt);
+    systems_.each([&](HostSystem& system) { system.update(world_, dt); });
     if (world_.events().pending()) world_.events().dispatch();
 }
 
@@ -403,12 +410,12 @@ void ClientHost::update(float dt) {
         streamer_->update(world_, lastCenter_);
     }
     showPredicted();  // snapshots may have overwritten the own character with older server state
-    for (const auto& system : systems_) system->preUpdate(world_, dt);  // e.g. the UI takes its clicks first
+    systems_.each([&](HostSystem& system) { system.preUpdate(world_, dt); });  // e.g. the UI takes its clicks first
     if (listener_) {
         ME_PROFILE_SCOPE("Gameplay (client)");
         listener_->onTick(dt);
     }
-    for (const auto& system : systems_) system->update(world_, dt);
+    systems_.each([&](HostSystem& system) { system.update(world_, dt); });
     if (world_.events().pending()) {
         ME_PROFILE_SCOPE("Events");
         world_.events().dispatch();

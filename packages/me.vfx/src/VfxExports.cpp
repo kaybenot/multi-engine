@@ -1,11 +1,11 @@
 // The C functions the package's C# assembly (MultiEngine.Vfx) calls with [DllImport("me.vfx")].
-// host: the ClientHost* of the calling world (isServer == 0). Effects only exist on clients:
+// host: the WorldHost of the calling world (a client's when isServer == 0). Effects only exist on clients:
 // on the server these do nothing (C# sends the request to the clients instead).
 #include <array>
 #include <cstring>
 
 #include "me/core/Export.h"
-#include "me/replication/ClientHost.h"
+#include "me/runtime/WorldHost.h"
 #include "me/vfx/VfxRuntime.h"
 
 using namespace me;
@@ -15,7 +15,7 @@ namespace {
 
 const World* worldOf(void* host, int32_t isServer) {
     if (!host || isServer) return nullptr;
-    return &static_cast<ClientHost*>(host)->world();
+    return &worldHostOf(host)->hostWorld();
 }
 
 EffectEvent makeEvent(const char* name, const float* position3, const float* color4, const float* velocity3, uint32_t count) {

@@ -1,5 +1,5 @@
 // The C functions the package's C# assembly (MultiEngine.Audio) calls with [DllImport("me.audio")].
-// host: the ClientHost* of the calling world (isServer == 0) or the MapInstance*: the server plays
+// host: the WorldHost of the calling world (a client's when isServer == 0): the server plays
 // nothing, so its calls do nothing (the AudioEmitter component replicates instead).
 #include <algorithm>
 #include <cstring>
@@ -9,7 +9,7 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioSystem.h"
 #include "me/core/Export.h"
-#include "me/replication/ClientHost.h"
+#include "me/runtime/WorldHost.h"
 
 using namespace me;
 using namespace me::audio;
@@ -17,7 +17,7 @@ using namespace me::audio;
 namespace {
 AudioSystem* systemOf(void* host, int32_t isServer) {
     if (!host || isServer) return nullptr;
-    return static_cast<ClientHost*>(host)->findSystem<AudioSystem>();
+    return worldHostOf(host)->findHostSystem<AudioSystem>();
 }
 }  // namespace
 

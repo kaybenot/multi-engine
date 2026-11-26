@@ -89,6 +89,14 @@ MapInstance::~MapInstance() {
     worldMaps().erase(&world_);
 }
 
+bool MapInstance::hostPaused() const { return host_.paused(); }
+
+bool MapInstance::hostTransform(EntityId e, Transform& out) const {
+    const auto* stored = transformId_ != kInvalidComponent ? static_cast<const Transform*>(world_.get(transformId_, e)) : nullptr;
+    if (stored) out = *stored;
+    return stored != nullptr;
+}
+
 std::string MapInstance::name() const { return (map_.empty() ? std::string("Instance") : map_) + "#" + std::to_string(id_); }
 
 void MapInstance::tick() {
@@ -131,10 +139,10 @@ void MapInstance::tick() {
         ME_PROFILE_SCOPE("Gameplay (server)");
         listener_->onTick(dt);
     }
-    for (const auto& system : systems_) {
+    systems_.each([&](HostSystem& system) {
         ME_PROFILE_SCOPE("Package systems (server)");
-        system->update(world_, dt);
-    }
+        system.update(world_, dt);
+    });
     if (events.pending()) {
         ME_PROFILE_SCOPE("Events");
         events.dispatch();  // before physics and replication see the world

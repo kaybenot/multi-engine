@@ -21,6 +21,7 @@
 #include "me/netcode/NetTime.h"
 #include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/runtime/WorldHost.h"
 #include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
 #include "me/replication/InterestGrid.h"
@@ -165,7 +166,7 @@ public:
 //   4. replicates: for every player in the instance, figures out which entities it should see
 //      (AOI) and sends only what changed since the player last confirmed it, plus the state of
 //      its own character after its last command (for prediction).
-class MapInstance {
+class MapInstance : public WorldHost {
 public:
     MapInstance(IInstanceHost& host, MapInstanceId id, std::string map, const ComponentRegistry& components, const ServerSettings& settings);
     ~MapInstance();
@@ -195,22 +196,30 @@ public:
 
     World& world() { return world_; }
     const World& world() const { return world_; }
+    // ---- WorldHost (me/runtime/WorldHost.h): what packages that are not about networking use of an instance
+    World& hostWorld() override { return world_; }
+    const World& hostWorld() const override { return world_; }
+    bool hostIsServer() const override { return true; }
+    double hostTime() const override { return time(); }
+    bool hostPaused() const override;
+    bool hostTransform(EntityId e, Transform& out) const override;
+    PhysicsWorld* hostPhysics() const override { return physics_.get(); }
+    void addHostSystem(std::unique_ptr<HostSystem> system) override { systems_.add(std::move(system)); }
+    const SystemSchedule& hostSystems() const override { return systems_; }
     // Physics comes from the physics package (null when the project does not use it). Install it
     // before the first tick (NetcodeHooks::onInstanceCreated).
     PhysicsWorld* physics() { return physics_.get(); }
     void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
     // Native per-tick systems of packages (HostSystem.h): run every tick after the C# systems.
-    void addSystem(std::unique_ptr<HostSystem> system) { systems_.push_back(std::move(system)); }
+    void addSystem(std::unique_ptr<HostSystem> system) { systems_.add(std::move(system)); }
     template <class T>
     T* findSystem() const {
-        for (const auto& s : systems_)
-            if (T* t = dynamic_cast<T*>(s.get())) return t;
-        return nullptr;
+        return systems_.find<T>();
     }
     // The statistics of every system (HostSystem::describe) into `out`, a JSON object.
     void describeSystems(nlohmann::json& out) const {
         describeRealtime(out);  // high-fidelity groups and the history (nothing without NetFidelity entities)
-        for (const auto& s : systems_) s->describe(out);
+        systems_.each([&](HostSystem& s) { s.describe(out); });
     }
     void describeRealtime(nlohmann::json& out) const;
     const ServerSettings& settings() const { return settings_; }
@@ -469,7 +478,7 @@ private:
     ServerSettings settings_;
     World world_;
     std::unique_ptr<PhysicsWorld> physics_;
-    std::vector<std::unique_ptr<HostSystem>> systems_;
+    SystemSchedule systems_;  // by phase, then in the order added (me/runtime/HostSystem.h)
     std::unique_ptr<IServerListener> listener_;
     InterestGrid grid_;
     SimulationCells simulation_;

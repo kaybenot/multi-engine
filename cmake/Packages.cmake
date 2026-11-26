@@ -19,7 +19,10 @@
 # automatically: the runtime library links the runtime libraries of the packages it depends
 # on (MultiEngine::<id>), the editor library also links their editor libraries and the editor
 # API (MultiEngine::editor). Optional dependencies only add their headers (no link: they may
-# be missing at run time).
+# be missing at run time). "editorDependencies" are what only the editor library uses: it links
+# them (and their editor libraries); the runtime library knows nothing of them.
+#
+# tests/dependency_tests.cpp checks at every build that the code includes only what these lists name.
 #
 # The same function works inside the engine and in the SDK (find_package(MultiEngine)), so a
 # package builds the same way in both: in the engine every library has an alias with the SDK's
@@ -50,8 +53,8 @@ function(me_write_generated path content)
     configure_file(${path}.tmp ${path} COPYONLY)
 endfunction()
 
-# Reads the parts of a package.json CMake needs: id, dependencies, optional dependencies,
-# native libraries. Sets <prefix>_ID, <prefix>_DEPS, <prefix>_OPTIONAL_DEPS, <prefix>_NATIVE.
+# Reads the parts of a package.json CMake needs: id, dependencies, optional and editor dependencies,
+# native libraries. Sets <prefix>_ID, <prefix>_DEPS, <prefix>_OPTIONAL_DEPS, <prefix>_EDITOR_DEPS, <prefix>_NATIVE.
 function(me_read_package_json file prefix)
     file(READ ${file} manifest)
     string(JSON id ERROR_VARIABLE err GET "${manifest}" id)
@@ -60,7 +63,8 @@ function(me_read_package_json file prefix)
     endif()
     set(deps "")
     set(optional "")
-    foreach(kind dependencies optionalDependencies)
+    set(editor_deps "")
+    foreach(kind dependencies optionalDependencies editorDependencies)
         string(JSON type ERROR_VARIABLE err TYPE "${manifest}" ${kind})
         if(NOT err AND type STREQUAL "OBJECT")
             string(JSON n LENGTH "${manifest}" ${kind})
@@ -70,8 +74,10 @@ function(me_read_package_json file prefix)
                     string(JSON dep MEMBER "${manifest}" ${kind} ${i})
                     if(kind STREQUAL "dependencies")
                         list(APPEND deps ${dep})
-                    else()
+                    elseif(kind STREQUAL "optionalDependencies")
                         list(APPEND optional ${dep})
+                    else()
+                        list(APPEND editor_deps ${dep})
                     endif()
                 endforeach()
             endif()
@@ -92,6 +98,7 @@ function(me_read_package_json file prefix)
     set(${prefix}_ID "${id}" PARENT_SCOPE)
     set(${prefix}_DEPS "${deps}" PARENT_SCOPE)
     set(${prefix}_OPTIONAL_DEPS "${optional}" PARENT_SCOPE)
+    set(${prefix}_EDITOR_DEPS "${editor_deps}" PARENT_SCOPE)
     set(${prefix}_NATIVE "${native}" PARENT_SCOPE)
     set(${prefix}_MANIFEST "${manifest}" PARENT_SCOPE)
 endfunction()
@@ -215,6 +222,12 @@ extern \"C\" ME_EXPORT const me::editor::EditorPackageEntry* mePackageEditorEntr
             if(TARGET MultiEngine::${dep}.editor)
                 target_link_libraries(${P_EDITOR_TARGET} PUBLIC MultiEngine::${dep}.editor)
             endif()
+        endforeach()
+        # what only the editor library uses (package.json "editorDependencies"). A package later in the build is
+        # not a target yet: the names are resolved when the build files are generated.
+        foreach(dep IN LISTS PKG_EDITOR_DEPS)
+            target_link_libraries(${P_EDITOR_TARGET} PRIVATE
+                $<TARGET_NAME_IF_EXISTS:MultiEngine::${dep}> $<TARGET_NAME_IF_EXISTS:MultiEngine::${dep}.editor>)
         endforeach()
         if(P_EDITOR_LINK)
             target_link_libraries(${P_EDITOR_TARGET} PRIVATE ${P_EDITOR_LINK})

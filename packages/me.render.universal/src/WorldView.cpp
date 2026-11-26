@@ -283,7 +283,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
     for (auto it = out.extensions.begin(); it != out.extensions.end();)
         it = extensions.find(it->first) ? std::next(it) : out.extensions.erase(it);  // its package is gone
     for (const ExtensionType& type : extensions.types())
-        if (type.collect) type.collect(world, client, out, out.extensions[type.id]);
+        if (type.collect) type.collect(world, static_cast<const WorldHost*>(client), out, out.extensions[type.id]);
 }
 
 void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint64_t defaultProfile, EnvironmentSettings& out,

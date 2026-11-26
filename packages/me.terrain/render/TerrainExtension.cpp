@@ -54,7 +54,7 @@ private:
     std::vector<SceneTerrain> local_;
 };
 
-void collect(const World& world, const ClientHost*, SceneLighting&, std::shared_ptr<void>& out) {
+void collect(const World& world, const WorldHost*, SceneLighting&, std::shared_ptr<void>& out) {
     if (!out) out = std::make_shared<std::vector<SceneTerrain>>();
     auto& terrains = *static_cast<std::vector<SceneTerrain>*>(out.get());
     terrains.clear();

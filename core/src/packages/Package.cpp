@@ -130,6 +130,8 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
     }
     if (auto it = j.find("optionalDependencies"); it != j.end() && it->is_object())
         for (const auto& [id, range] : it->items()) out.dependencies.push_back({id, range.is_string() ? range.get<std::string>() : "", true});
+    if (auto it = j.find("editorDependencies"); it != j.end() && it->is_object())
+        for (const auto& [id, range] : it->items()) out.dependencies.push_back({id, range.is_string() ? range.get<std::string>() : "", true, true});
     // packages without "contexts" (C# packages of engine 0.3) run everywhere
     out.contexts = j.contains("contexts") ? parseContexts(j["contexts"]) : (kContextServer | kContextClient | kContextEditor);
     if (auto it = j.find("native"); it != j.end() && it->is_array())
@@ -161,8 +163,8 @@ json PackageManifest::toJson() const {
     if (contexts & kContextServer) contextsJson.push_back("server");
     if (contexts & kContextClient) contextsJson.push_back("client");
     if (contexts & kContextEditor) contextsJson.push_back("editor");
-    json deps = json::object(), optional = json::object();
-    for (const PackageDependency& d : dependencies) (d.optional ? optional : deps)[d.id] = d.version;
+    json deps = json::object(), optional = json::object(), editorOnly = json::object();
+    for (const PackageDependency& d : dependencies) (d.editorOnly ? editorOnly : d.optional ? optional : deps)[d.id] = d.version;
     json nativeJson = json::array();
     if (nativeRuntime) nativeJson.push_back("runtime");
     if (nativeEditor) nativeJson.push_back("editor");
@@ -185,6 +187,7 @@ json PackageManifest::toJson() const {
            {"libraries", libraries},
            {"samples", samplesJson}};
     if (!optional.empty()) j["optionalDependencies"] = optional;
+    if (!editorOnly.empty()) j["editorDependencies"] = editorOnly;
     return j;
 }
 
@@ -507,8 +510,11 @@ std::vector<std::string> resolveEnabledPackages(const PackageCatalog& catalog, c
     auto isWanted = [&](const std::string& id) {
         return std::any_of(wanted.begin(), wanted.end(), [&](const PackageManifest* w) { return w->id == id; });
     };
+    // Two packages may each use the other when it is there (a renderer that draws a package's effects, whose
+    // drawing code uses the renderer): the one reached second does not wait for the first.
+    std::unordered_set<std::string> ordering;
     std::function<void(const PackageManifest*)> visitWithOptional = [&](const PackageManifest* m) {
-        if (done.count(m->id) || visiting.count(m->id)) return;
+        if (done.count(m->id) || visiting.count(m->id) || !ordering.insert(m->id).second) return;
         for (const PackageDependency& dep : m->dependencies)
             if (dep.optional && isWanted(dep.id))
                 if (const PackageManifest* d = catalog.find(dep.id)) visitWithOptional(d);

@@ -1,7 +1,11 @@
 #pragma once
 // Physics of one World, as the rest of the engine sees it. The implementation comes from a
 // package (packages/me.physics, on top of Jolt Physics); with the physics package switched off a
-// server / client simply has no PhysicsWorld (MapInstance::physics() returns nullptr).
+// server / client simply has no PhysicsWorld (WorldHost::hostPhysics() returns nullptr).
+//
+// The interface, the components and the collision file formats (CollisionMesh.h, HeightFieldCollision.h)
+// are in the core so that hosts and packages (water, terrain, navigation, sound) use physics without
+// depending on the package that implements it.
 //
 // ECS stays the source of truth: entities describe what they are with components (Collider,
 // RigidBody, CharacterController) and Transform; sync() creates, updates and removes bodies

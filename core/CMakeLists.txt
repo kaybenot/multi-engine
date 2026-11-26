@@ -12,6 +12,7 @@ add_library(me_core SHARED
     src/world/Builtins.cpp
     src/runtime/Project.cpp
     src/runtime/ProjectSettings.cpp
+    src/runtime/WorldHost.cpp
     src/packages/Package.cpp
     src/assets/AssetDatabase.cpp
     src/assets/Scene.cpp

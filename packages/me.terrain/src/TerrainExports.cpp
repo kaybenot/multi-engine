@@ -4,8 +4,7 @@
 #include <cstring>
 
 #include "me/core/Export.h"
-#include "me/replication/ClientHost.h"
-#include "me/replication/MapInstance.h"
+#include "me/runtime/WorldHost.h"
 #include "me/terrain/TerrainStore.h"
 
 using namespace me;
@@ -13,7 +12,8 @@ using namespace me;
 namespace {
 World* worldOf(void* host, int32_t isServer) {
     if (!host) return nullptr;
-    return isServer ? &static_cast<MapInstance*>(host)->world() : &static_cast<ClientHost*>(host)->world();
+    (void)isServer;
+    return &worldHostOf(host)->hostWorld();
 }
 }  // namespace
 

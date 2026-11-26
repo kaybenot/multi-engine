@@ -1,5 +1,5 @@
 #pragma once
-// Plays the audio of a client world (one system per ClientHost, added by the package). Every frame:
+// Plays the audio of a client world (one system per client WorldHost, added by the package). Every frame:
 //   - the listener: the AudioListener entity with the highest priority, else the camera that draws;
 //   - AudioEmitter components: plays their event whenever Audio.Play bumps `sequence`, and when a client
 //     first has the entity (PlayOnStart) what is still to be heard of it: a loop, or the rest of a one-shot
@@ -17,13 +17,8 @@
 
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
-#include "me/replication/HostSystem.h"
+#include "me/runtime/WorldHost.h"
 #include "me/world/Builtins.h"
-
-namespace me {
-class ClientHost;
-class MapInstance;
-}
 
 namespace me::audio {
 
@@ -33,7 +28,10 @@ AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t);
 
 class AudioSystem final : public HostSystem {
 public:
-    explicit AudioSystem(ClientHost& client);
+    explicit AudioSystem(WorldHost& client);
+    // After animation and physics put things where they are this frame.
+    SystemPhase phase() const override { return SystemPhase::Audio; }
+    std::string_view name() const override { return "me.audio"; }
     ~AudioSystem() override;
     void update(World& world, float dt) override;
 
@@ -57,7 +55,7 @@ private:
     void updateGeometry(World& world);
     float eventLength(AssetId event);
 
-    ClientHost& client_;
+    WorldHost& client_;
     World& world_;
     Listener listener_;
     std::unordered_map<EntityId, EmitterState> emitters_;
@@ -89,11 +87,12 @@ private:
 // Server: stamps AudioEmitter::playedAt (see AudioComponents.h).
 class AudioEmitterClock final : public HostSystem {
 public:
-    explicit AudioEmitterClock(MapInstance& instance) : instance_(instance) {}
+    explicit AudioEmitterClock(WorldHost& instance) : instance_(instance) {}
+    SystemPhase phase() const override { return SystemPhase::Audio; }
     void update(World& world, float dt) override;
 
 private:
-    MapInstance& instance_;
+    WorldHost& instance_;
     std::unordered_map<EntityId, uint32_t> sequences_;
     uint64_t pass_ = 0;
     std::unordered_map<EntityId, uint64_t> seen_;
