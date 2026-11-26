@@ -1,6 +1,9 @@
 // The C functions the package's C# assembly (MultiEngine.Audio) calls with [DllImport("me.audio")].
 // host: the ClientHost* of the calling world (isServer == 0) or the MapInstance*: the server plays
 // nothing, so its calls do nothing (the AudioEmitter component replicates instead).
+#include <algorithm>
+#include <cstring>
+#include <string>
 #include <string_view>
 
 #include "me/audio/AudioEngine.h"
@@ -19,15 +22,16 @@ AudioSystem* systemOf(void* host, int32_t isServer) {
 }  // namespace
 
 // Plays an audio event. position3: where (null = at the listener, 2D); attach: an entity the sound
-// follows (0 = none); names / values: start values of local parameters (count of them). Returns the
-// sound's id (0: nothing plays).
+// follows (0 = none); names / values: start values of local parameters (count of them); startTime: seconds
+// of the event's timeline to start from. Returns the sound's id (0: nothing plays).
 extern "C" ME_EXPORT uint64_t meAudioPlay(void* host, int32_t isServer, uint64_t event, const float* position3, uint32_t attach, float volume,
-                                          float pitch, const char* const* names, const float* values, int32_t count) {
+                                          float pitch, const char* const* names, const float* values, int32_t count, float startTime) {
     AudioSystem* system = systemOf(host, isServer);
     if (!system) return 0;
     PlayParams p;
     p.volume = volume;
     p.pitch = pitch;
+    p.startTime = startTime;
     for (int32_t i = 0; names && values && i < count; ++i)
         if (names[i]) p.parameters.emplace_back(names[i], values[i]);
     if (position3) {
@@ -87,3 +91,45 @@ extern "C" ME_EXPORT void meAudioStopSnapshot(void* host, int32_t isServer, cons
     if (!isServer && name) AudioEngine::instance().stopSnapshot(name);
 }
 extern "C" ME_EXPORT float meAudioSnapshotIntensity(const char* name) { return name ? AudioEngine::instance().snapshotIntensity(name) : 0.0f; }
+
+// ---- sounds in memory, pause, seek, the output device (client)
+extern "C" ME_EXPORT void meAudioPreload(uint64_t event) { AudioEngine::instance().preload(event); }
+extern "C" ME_EXPORT void meAudioUnload(uint64_t event) { AudioEngine::instance().unload(event); }
+extern "C" ME_EXPORT int32_t meAudioIsLoaded(uint64_t event) { return AudioEngine::instance().loaded(event) ? 1 : 0; }
+extern "C" ME_EXPORT void meAudioPause(uint64_t id, int32_t paused) { AudioEngine::instance().pause(id, paused != 0); }
+extern "C" ME_EXPORT int32_t meAudioIsPaused(uint64_t id) { return AudioEngine::instance().paused(id) ? 1 : 0; }
+extern "C" ME_EXPORT void meAudioSeek(uint64_t id, float seconds) { AudioEngine::instance().seek(id, seconds); }
+extern "C" ME_EXPORT void meAudioSetBusPaused(void* host, int32_t isServer, const char* bus, int32_t paused) {
+    (void)host;
+    if (!isServer) AudioEngine::instance().setBusPaused(bus ? std::string_view(bus) : std::string_view(), paused != 0);
+}
+extern "C" ME_EXPORT void meAudioSetBusMute(void* host, int32_t isServer, const char* bus, int32_t mute) {
+    (void)host;
+    if (!isServer) AudioEngine::instance().setBusMute(bus ? std::string_view(bus) : std::string_view(), mute != 0);
+}
+// The names of the output devices, separated by '\n', into `buffer` (cut to `capacity`); returns the length needed.
+extern "C" ME_EXPORT uint32_t meAudioDevices(char* buffer, uint32_t capacity) {
+    std::string all;
+    for (const std::string& name : AudioEngine::instance().devices()) {
+        if (!all.empty()) all += '\n';
+        all += name;
+    }
+    if (buffer && capacity) {
+        const uint32_t n = std::min<uint32_t>(capacity - 1, static_cast<uint32_t>(all.size()));
+        std::memcpy(buffer, all.data(), n);
+        buffer[n] = 0;
+    }
+    return static_cast<uint32_t>(all.size());
+}
+extern "C" ME_EXPORT int32_t meAudioSetDevice(const char* name) { return AudioEngine::instance().setDevice(name ? std::string_view(name) : std::string_view()) ? 1 : 0; }
+// The device sounds play on now ("" while there is none).
+extern "C" ME_EXPORT uint32_t meAudioDevice(char* buffer, uint32_t capacity) {
+    const AudioStats st = AudioEngine::instance().stats();
+    const std::string name = st.running && !st.silent && st.device != "-" ? st.device : std::string();
+    if (buffer && capacity) {
+        const uint32_t n = std::min<uint32_t>(capacity - 1, static_cast<uint32_t>(name.size()));
+        std::memcpy(buffer, name.data(), n);
+        buffer[n] = 0;
+    }
+    return static_cast<uint32_t>(name.size());
+}

@@ -11,6 +11,7 @@
 // of the session and the error is shown in the console (the editor keeps running).
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -241,6 +242,19 @@ public:
     // do, e.g. "git_commit", "db_query". Called once after attach(); the tools are removed when
     // the package is switched off. Handlers run on the main thread unless they ask for a worker.
     virtual void registerTools(ToolRegistry& /*tools*/) {}
+
+    // A game build: what the package puts into the content of one side. Called for the client's and the
+    // server's folder (dedicated: one each; a local server: one for both) after the project's Content/ was
+    // copied, on the thread that builds. `content` is <build>/<side>/Content. False: the build fails with `error`.
+    struct BuildContent {
+        std::filesystem::path projectRoot;
+        std::filesystem::path content;
+        bool client = false;  // this side shows and plays the game
+        bool server = false;  // this side simulates it
+        std::function<void(const std::string&)> log;  // a line of the build's log
+        int files = 0;        // add what the package copied (the build reports the total)
+    };
+    virtual bool buildContent(BuildContent& /*build*/, std::string* /*error*/) { return true; }
 
 protected:
     EditorContext* context_ = nullptr;

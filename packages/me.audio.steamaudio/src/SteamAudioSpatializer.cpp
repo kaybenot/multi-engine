@@ -7,13 +7,19 @@
 //   input (1-2 ch) -> direct effect (distance attenuation, air absorption, occlusion, transmission)
 //                  -> binaural effect (HRTF, headphones)      -> stereo
 //                     or panning effect (speakers, mono in)  -> stereo
-//   input (mono)   -> reflection effect (parametric reverb)  -> added to both ears
+//   input (mono)   -> the room's reverb, shared by every voice (below)
+//
+// The reverb is one reflection effect for all voices (the listener's room has one reverb): each voice adds
+// its send, sample by sample, to a shared ring (SharedReverb), and the engine mixes the effect's output once
+// per block through Spatializer::processReverb(). A voice costs its direct path only, however many play, and
+// a sound's tail rings on after the sound (and its voice) are gone.
 //
 // The engine may ask for any number of frames, so a voice collects input until a whole block is
 // there and plays its output one block later (frameSize samples of latency, ~11 ms at 512 / 48 kHz).
 //
-// Acoustics (Acoustics below): the AcousticGeometry boxes of the world heard become an IPLScene with
-// one static mesh (Steam Audio's materials). Every 3D sound has an IPLSource; each frame the main
+// Acoustics (Acoustics below): the acoustic geometry of the world heard becomes an IPLScene: one static mesh
+// for all AcousticGeometry boxes and one per triangle mesh (collision meshes of models, terrain), each rebuilt
+// only when it changed (Steam Audio's materials). Every 3D sound has an IPLSource; each frame the main
 // thread sets their inputs, runs the direct simulation (occlusion: volumetric or raycast,
 // transmission through the materials) and hands the results to the voices. A thread of its own runs
 // the reflection simulation of a source at the listener a few times a second: the room's reverb
@@ -34,6 +40,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -89,9 +96,16 @@ struct Acoustics {
     IPLAudioSettings audio{};
     IPLSimulator simulator = nullptr;
     IPLScene scene = nullptr;
-    IPLStaticMesh mesh = nullptr;
+    IPLStaticMesh mesh = nullptr;  // the boxes
+    struct BuiltMesh {
+        uint64_t revision = 0;
+        IPLStaticMesh mesh = nullptr;
+        int triangles = 0;
+    };
+    std::unordered_map<uint64_t, BuiltMesh> meshes;  // AcousticMesh::id -> what is in the scene
     IPLSource listenerSource = nullptr;
     int boxes = 0;
+    int triangles = 0;  // of the meshes
     std::atomic<bool> hasGeometry{false};
 
     // structural changes vs. the reflection thread
@@ -100,6 +114,7 @@ struct Acoustics {
     std::vector<IPLSource> pendingRemove;
     bool pendingGeometry = false;
     std::vector<AcousticBox> geometry;
+    std::vector<AcousticMesh> geometryMeshes;
     std::set<SteamAudioVoice*> voices;  // added to the simulator
 
     // the reflection thread and its results (read by voices on the audio thread)
@@ -110,6 +125,26 @@ struct Acoustics {
     AcousticListener listener;  // guarded by wake
     std::atomic<float> reverbTimes[3]{0.0f, 0.0f, 0.0f};
     std::atomic<bool> reverbValid{false};
+
+    // ---- the reverb every voice shares (audio thread only)
+    // Voices add their sends to `send` at `cursor + i` while a block is mixed; the engine's call to
+    // processReverb() takes what was written before `cursor`, runs the effect in blocks of the frame size and
+    // moves the cursor on. A voice mixed after that call in the same block is heard one block later: nothing
+    // for a reverb.
+    struct SharedReverb {
+        IPLReflectionEffect effect = nullptr;
+        IPLint32 irSize = 0;
+        std::vector<float> send;      // a ring of mono samples
+        uint64_t cursor = 0;          // where this block's sends begin
+        uint64_t taken = 0;           // sends before here went into the effect
+        std::vector<float> in, out;   // one block
+        uint32_t inFill = 0;
+        std::vector<float> ready;     // the effect's output waiting to be mixed (a ring)
+        size_t readyRead = 0, readyCount = 0;
+        uint64_t silentFrames = 0;    // since a send was last audible
+        bool ringing = false;
+    } shared;
+    std::atomic<int> reverbVoices{0};  // statistics: voices that feed the shared reverb
 };
 
 class SteamAudioVoice final : public SpatialVoice {
@@ -119,7 +154,7 @@ public:
         : context_(context), hrtf_(hrtf), settings_(settings), interpolation_(interpolation), channels_(channels == 2 ? 2u : 1u),
           acoustics_(std::move(acoustics)) {
         const size_t frame = static_cast<size_t>(settings_.frameSize);
-        for (auto* b : {&in_[0], &in_[1], &mono_, &out_[0], &out_[1], &reverbIn_, &reverbOut_}) b->assign(frame, 0.0f);
+        for (auto* b : {&in_[0], &in_[1], &mono_, &out_[0], &out_[1]}) b->assign(frame, 0.0f);
         ring_.assign(frame * 2 * 2, 0.0f);  // 2 blocks of stereo frames
         ringCount_ = frame;                 // one block of silence: the latency that lets blocks fill up
 
@@ -139,14 +174,6 @@ public:
         ss.flags = IPL_SIMULATIONFLAGS_DIRECT;
         if (iplSourceCreate(a->simulator, &ss, &source_) != IPL_STATUS_SUCCESS) source_ = nullptr;
         else a->pendingAdd.push_back(this);
-        if (a->reverb) {
-            reverbIrSize_ = static_cast<IPLint32>(a->reverbDuration * static_cast<float>(settings_.samplingRate));
-            IPLReflectionEffectSettings rs{};
-            rs.type = IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
-            rs.irSize = reverbIrSize_;
-            rs.numChannels = 1;
-            if (iplReflectionEffectCreate(context_, &settings_, &rs, &reverb_) != IPL_STATUS_SUCCESS) reverb_ = nullptr;
-        }
     }
 
     ~SteamAudioVoice() override {
@@ -158,7 +185,6 @@ public:
         if (direct_) iplDirectEffectRelease(&direct_);
         if (binaural_) iplBinauralEffectRelease(&binaural_);
         if (panning_) iplPanningEffectRelease(&panning_);
-        if (reverb_) iplReflectionEffectRelease(&reverb_);
     }
 
     bool ok() const { return ok_; }
@@ -192,10 +218,29 @@ public:
     }
     void clearResults() { simulated_.store(false, std::memory_order_release); }
 
-    bool ringing() const override { return ringing_.load(std::memory_order_relaxed); }
-
     void process(const SpatialParams& params, const float* in, float* out, uint32_t frames) override {
         const uint32_t frame = static_cast<uint32_t>(settings_.frameSize);
+        // the room's reverb takes the sound before the walls between it and the listener: mono, a little
+        // louder than the direct sound far away (reverb fills the room). Into the ring all voices share.
+        if (Acoustics* a = acoustics_.get(); a && a->shared.effect && params.reverb && params.spatialBlend > 0.0f &&
+                                             a->reverbValid.load(std::memory_order_acquire)) {
+            Acoustics::SharedReverb& s = a->shared;
+            const float send = std::sqrt(std::max(0.0f, params.distanceGain)) * a->reverbGain * std::clamp(params.spatialBlend, 0.0f, 1.0f);
+            const size_t size = s.send.size();
+            const uint32_t n = static_cast<uint32_t>(std::min<size_t>(frames, size / 2));
+            size_t at = static_cast<size_t>(s.cursor % size);
+            if (channels_ == 2) {
+                for (uint32_t i = 0; i < n; ++i) {
+                    s.send[at] += send * 0.5f * (in[i * 2] + in[i * 2 + 1]);
+                    if (++at == size) at = 0;
+                }
+            } else {
+                for (uint32_t i = 0; i < n; ++i) {
+                    s.send[at] += send * in[i];
+                    if (++at == size) at = 0;
+                }
+            }
+        }
         uint32_t done = 0;
         while (done < frames) {
             // take input up to the end of the block
@@ -229,18 +274,7 @@ private:
         IPLAudioBuffer inBuf{static_cast<IPLint32>(channels_), static_cast<IPLint32>(frame), inPtr};
         IPLAudioBuffer outBuf{2, static_cast<IPLint32>(frame), outPtr};
 
-        // the room's reverb takes the sound before the walls between it and the listener: mono, a
-        // little louder than the direct sound far away (reverb fills the room)
         const Acoustics* a = acoustics_.get();
-        const bool reverb = reverb_ && p.reverb && a && a->reverbValid.load(std::memory_order_acquire) && blend > 0.0f;
-        float inputPeak = 0.0f;
-        for (uint32_t c = 0; c < channels_; ++c)
-            for (uint32_t i = 0; i < frame; ++i) inputPeak = std::max(inputPeak, std::fabs(in_[c][i]));
-        silentFrames_ = inputPeak > 1e-5f ? 0 : silentFrames_ + frame;
-        if (reverb) {
-            const float send = std::sqrt(std::max(0.0f, p.distanceGain)) * a->reverbGain * blend;
-            for (uint32_t i = 0; i < frame; ++i) reverbIn_[i] = send * (channels_ == 2 ? 0.5f * (in_[0][i] + in_[1][i]) : in_[0][i]);
-        }
 
         // distance attenuation (the event's curve), air absorption, occlusion and transmission, in place
         IPLDirectEffectParams direct{};
@@ -284,28 +318,6 @@ private:
                     out_[1][i] = out_[1][i] * blend + in_[channels_ - 1][i] * (1.0f - blend);
                 }
         }
-        if (reverb) {
-            IPLReflectionEffectParams rp{};
-            rp.type = IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
-            for (int b = 0; b < IPL_NUM_BANDS; ++b) rp.reverbTimes[b] = a->reverbTimes[b].load(std::memory_order_relaxed);
-            rp.numChannels = 1;
-            rp.irSize = reverbIrSize_;
-            float* rin[1] = {reverbIn_.data()};
-            float* rout[1] = {reverbOut_.data()};
-            IPLAudioBuffer rinBuf{1, static_cast<IPLint32>(frame), rin};
-            IPLAudioBuffer routBuf{1, static_cast<IPLint32>(frame), rout};
-            iplReflectionEffectApply(reverb_, &rp, &rinBuf, &routBuf, nullptr);
-            float reverbPeak = 0.0f;
-            for (uint32_t i = 0; i < frame; ++i) {
-                out_[0][i] += reverbOut_[i];
-                out_[1][i] += reverbOut_[i];
-                reverbPeak = std::max(reverbPeak, std::fabs(reverbOut_[i]));
-            }
-            // the tail rings until it is inaudible (at most the reverb's length after the input stopped)
-            ringing_.store(reverbPeak > 1e-4f && silentFrames_ < static_cast<uint64_t>(reverbIrSize_) + frame, std::memory_order_relaxed);
-        } else {
-            ringing_.store(false, std::memory_order_relaxed);
-        }
         // into the ring, interleaved
         size_t write = (ringRead_ + ringCount_) % ringFrames();
         for (uint32_t i = 0; i < frame; ++i) {
@@ -327,14 +339,10 @@ private:
     bool ok_ = false;
     std::shared_ptr<Acoustics> acoustics_;
     IPLSource source_ = nullptr;
-    IPLReflectionEffect reverb_ = nullptr;
-    IPLint32 reverbIrSize_ = 0;
     std::atomic<float> occlusion_{1.0f};
     std::atomic<float> transmission_[3]{1.0f, 1.0f, 1.0f};
     std::atomic<bool> simulated_{false};
-    std::atomic<bool> ringing_{false};
-    uint64_t silentFrames_ = 0;  // audio thread: frames since the input was last audible
-    std::vector<float> in_[2], mono_, out_[2], reverbIn_, reverbOut_;  // one block, deinterleaved
+    std::vector<float> in_[2], mono_, out_[2];  // one block, deinterleaved
     uint32_t inFill_ = 0;
     std::vector<float> ring_;  // output waiting to be played, interleaved stereo
     size_t ringRead_ = 0;
@@ -454,6 +462,22 @@ public:
                 iplSourceAdd(a->listenerSource, a->simulator);
                 iplSimulatorCommit(a->simulator);
                 a->thread = std::thread([raw = a.get()] { reflectionThread(*raw); });
+                // the one reverb of the listener's room
+                Acoustics::SharedReverb& s = a->shared;
+                s.irSize = static_cast<IPLint32>(a->reverbDuration * static_cast<float>(settings_.samplingRate));
+                IPLReflectionEffectSettings rs{};
+                rs.type = IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
+                rs.irSize = s.irSize;
+                rs.numChannels = 1;
+                if (iplReflectionEffectCreate(context_, &settings_, &rs, &s.effect) == IPL_STATUS_SUCCESS) {
+                    const size_t frame = static_cast<size_t>(settings_.frameSize);
+                    s.send.assign(std::max<size_t>(frame * 16, 16384), 0.0f);
+                    s.in.assign(frame, 0.0f);
+                    s.out.assign(frame, 0.0f);
+                    s.ready.assign(std::max<size_t>(frame * 16, 16384), 0.0f);
+                } else {
+                    s.effect = nullptr;
+                }
             } else {
                 a->listenerSource = nullptr;
                 a->reverb = false;
@@ -477,7 +501,11 @@ public:
             iplSourceRelease(&s);
         }
         a->pendingRemove.clear();
+        if (a->shared.effect) iplReflectionEffectRelease(&a->shared.effect);  // the engine took its reverb node away before stop()
         if (a->listenerSource) iplSourceRelease(&a->listenerSource);
+        for (auto& [id, built] : a->meshes)
+            if (built.mesh) iplStaticMeshRelease(&built.mesh);
+        a->meshes.clear();
         if (a->mesh) iplStaticMeshRelease(&a->mesh);
         if (a->scene) iplSceneRelease(&a->scene);
         if (a->simulator) iplSimulatorRelease(&a->simulator);
@@ -526,74 +554,201 @@ public:
         }
     }
 
-    // A new scene of the boxes (the simulator must be idle).
+    static std::vector<IPLMaterial> materials() {
+        std::vector<IPLMaterial> out;
+        for (uint32_t i = 0; i < acousticMaterialCount(); ++i) {
+            const AcousticMaterial& m = acousticMaterial(i);
+            out.push_back({{m.absorption[0], m.absorption[1], m.absorption[2]}, m.scattering, {m.transmission[0], m.transmission[1], m.transmission[2]}});
+        }
+        return out;
+    }
+
+    // The scene after a change of the geometry (the simulator must be idle): the boxes' mesh is made again, and
+    // of the triangle meshes only those that are new or changed.
     void applyGeometry(Acoustics& a) {
+        if (!a.scene) {
+            IPLSceneSettings sc{};
+            sc.type = IPL_SCENETYPE_DEFAULT;
+            if (iplSceneCreate(a.context, &sc, &a.scene) != IPL_STATUS_SUCCESS) {
+                a.scene = nullptr;
+                return;
+            }
+            iplSimulatorSetScene(a.simulator, a.scene);
+        }
+        const std::vector<IPLMaterial> mats = materials();
+        // ---- boxes
         if (a.mesh) {
             iplStaticMeshRemove(a.mesh, a.scene);
             iplStaticMeshRelease(&a.mesh);
         }
-        if (a.scene) iplSceneRelease(&a.scene);
         a.boxes = static_cast<int>(a.geometry.size());
         if (!a.geometry.empty()) {
-            IPLSceneSettings sc{};
-            sc.type = IPL_SCENETYPE_DEFAULT;
-            if (iplSceneCreate(a.context, &sc, &a.scene) == IPL_STATUS_SUCCESS) {
-                std::vector<IPLVector3> vertices;
-                std::vector<IPLTriangle> triangles;
-                std::vector<IPLint32> materialIndices;
-                std::vector<IPLMaterial> materials;
-                for (uint32_t i = 0; i < acousticMaterialCount(); ++i) {
-                    const AcousticMaterial& m = acousticMaterial(i);
-                    materials.push_back({{m.absorption[0], m.absorption[1], m.absorption[2]}, m.scattering,
-                                         {m.transmission[0], m.transmission[1], m.transmission[2]}});
+            std::vector<IPLVector3> vertices;
+            std::vector<IPLTriangle> triangles;
+            std::vector<IPLint32> materialIndices;
+            // the 12 triangles of each box, wound outwards
+            static const int kFaces[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+            for (const AcousticBox& b : a.geometry) {
+                const IPLint32 base = static_cast<IPLint32>(vertices.size());
+                for (int c = 0; c < 8; ++c) {
+                    const float sx = (c & 1) ? 1.0f : -1.0f, sy = (c & 2) ? 1.0f : -1.0f, sz = (c & 4) ? 1.0f : -1.0f;
+                    vertices.push_back(ipl(b.center + b.axes[0] * sx + b.axes[1] * sy + b.axes[2] * sz));
                 }
-                // the 12 triangles of each box, wound outwards
-                static const int kFaces[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
-                for (const AcousticBox& b : a.geometry) {
-                    const IPLint32 base = static_cast<IPLint32>(vertices.size());
-                    for (int c = 0; c < 8; ++c) {
-                        const float sx = (c & 1) ? 1.0f : -1.0f, sy = (c & 2) ? 1.0f : -1.0f, sz = (c & 4) ? 1.0f : -1.0f;
-                        vertices.push_back(ipl(b.center + b.axes[0] * sx + b.axes[1] * sy + b.axes[2] * sz));
-                    }
-                    const IPLint32 material = static_cast<IPLint32>(b.material < acousticMaterialCount() ? b.material : 0);
-                    for (const auto& f : kFaces) {
-                        triangles.push_back({{base + f[0], base + f[1], base + f[2]}});
-                        triangles.push_back({{base + f[0], base + f[2], base + f[3]}});
-                        materialIndices.push_back(material);
-                        materialIndices.push_back(material);
-                    }
+                const IPLint32 material = static_cast<IPLint32>(b.material < acousticMaterialCount() ? b.material : 0);
+                for (const auto& f : kFaces) {
+                    triangles.push_back({{base + f[0], base + f[1], base + f[2]}});
+                    triangles.push_back({{base + f[0], base + f[2], base + f[3]}});
+                    materialIndices.push_back(material);
+                    materialIndices.push_back(material);
                 }
-                IPLStaticMeshSettings ms{};
-                ms.numVertices = static_cast<IPLint32>(vertices.size());
-                ms.numTriangles = static_cast<IPLint32>(triangles.size());
-                ms.numMaterials = static_cast<IPLint32>(materials.size());
-                ms.vertices = vertices.data();
-                ms.triangles = triangles.data();
-                ms.materialIndices = materialIndices.data();
-                ms.materials = materials.data();
-                if (iplStaticMeshCreate(a.scene, &ms, &a.mesh) == IPL_STATUS_SUCCESS) {
-                    iplStaticMeshAdd(a.mesh, a.scene);
-                    iplSceneCommit(a.scene);
-                } else {
-                    a.mesh = nullptr;
-                    iplSceneRelease(&a.scene);
-                }
+            }
+            IPLStaticMeshSettings ms{};
+            ms.numVertices = static_cast<IPLint32>(vertices.size());
+            ms.numTriangles = static_cast<IPLint32>(triangles.size());
+            ms.numMaterials = static_cast<IPLint32>(mats.size());
+            ms.vertices = vertices.data();
+            ms.triangles = triangles.data();
+            ms.materialIndices = materialIndices.data();
+            ms.materials = const_cast<IPLMaterial*>(mats.data());
+            if (iplStaticMeshCreate(a.scene, &ms, &a.mesh) == IPL_STATUS_SUCCESS) iplStaticMeshAdd(a.mesh, a.scene);
+            else a.mesh = nullptr;
+        }
+        // ---- triangle meshes: gone ones leave, new and changed ones are built
+        std::set<uint64_t> wanted;
+        for (const AcousticMesh& m : a.geometryMeshes) wanted.insert(m.id);
+        for (auto it = a.meshes.begin(); it != a.meshes.end();) {
+            if (wanted.count(it->first)) {
+                ++it;
+                continue;
+            }
+            if (it->second.mesh) {
+                iplStaticMeshRemove(it->second.mesh, a.scene);
+                iplStaticMeshRelease(&it->second.mesh);
+            }
+            it = a.meshes.erase(it);
+        }
+        for (const AcousticMesh& m : a.geometryMeshes) {
+            Acoustics::BuiltMesh& built = a.meshes[m.id];
+            if (built.mesh && built.revision == m.revision) continue;
+            if (built.mesh) {
+                iplStaticMeshRemove(built.mesh, a.scene);
+                iplStaticMeshRelease(&built.mesh);
+            }
+            built.revision = m.revision;
+            built.triangles = 0;
+            const size_t count = m.indices.size() / 3;
+            if (count == 0 || m.vertices.empty()) continue;
+            std::vector<IPLVector3> vertices;
+            vertices.reserve(m.vertices.size());
+            for (const Vec3& v : m.vertices) vertices.push_back(ipl(v));
+            std::vector<IPLTriangle> triangles;
+            triangles.reserve(count);
+            const auto limit = static_cast<uint32_t>(m.vertices.size());
+            for (size_t i = 0; i < count; ++i) {
+                const uint32_t i0 = m.indices[i * 3], i1 = m.indices[i * 3 + 1], i2 = m.indices[i * 3 + 2];
+                if (i0 >= limit || i1 >= limit || i2 >= limit) continue;
+                triangles.push_back({{static_cast<IPLint32>(i0), static_cast<IPLint32>(i1), static_cast<IPLint32>(i2)}});
+            }
+            if (triangles.empty()) continue;
+            std::vector<IPLint32> materialIndices(triangles.size(), static_cast<IPLint32>(m.material < acousticMaterialCount() ? m.material : 0));
+            IPLStaticMeshSettings ms{};
+            ms.numVertices = static_cast<IPLint32>(vertices.size());
+            ms.numTriangles = static_cast<IPLint32>(triangles.size());
+            ms.numMaterials = static_cast<IPLint32>(mats.size());
+            ms.vertices = vertices.data();
+            ms.triangles = triangles.data();
+            ms.materialIndices = materialIndices.data();
+            ms.materials = const_cast<IPLMaterial*>(mats.data());
+            if (iplStaticMeshCreate(a.scene, &ms, &built.mesh) == IPL_STATUS_SUCCESS) {
+                iplStaticMeshAdd(built.mesh, a.scene);
+                built.triangles = static_cast<int>(triangles.size());
             } else {
-                a.scene = nullptr;
+                built.mesh = nullptr;
             }
         }
-        iplSimulatorSetScene(a.simulator, a.scene);
-        a.hasGeometry.store(a.scene != nullptr);
-        if (!a.scene) {
+        a.triangles = 0;
+        bool any = a.mesh != nullptr;
+        for (const auto& [id, built] : a.meshes) {
+            a.triangles += built.triangles;
+            any = any || built.mesh;
+        }
+        iplSceneCommit(a.scene);
+        a.hasGeometry.store(any);
+        if (!any) {
             a.reverbValid.store(false);
             for (SteamAudioVoice* v : a.voices) v->clearResults();
         }
     }
 
-    void setGeometry(const std::vector<AcousticBox>& boxes) override {
+    void setGeometry(const std::vector<AcousticBox>& boxes) override { setGeometry(boxes, {}); }
+
+    void setGeometry(const std::vector<AcousticBox>& boxes, const std::vector<AcousticMesh>& meshes) override {
         if (!acoustics_) return;
         acoustics_->geometry = boxes;
+        acoustics_->geometryMeshes = meshes;
         acoustics_->pendingGeometry = true;
+    }
+
+    // Audio thread, once per block: what the voices sent since the last call goes through the one reflection
+    // effect; its output, a block of the frame size at a time, is handed out as it is asked for.
+    bool processReverb(float* out, uint32_t frames) override {
+        Acoustics* a = acoustics_.get();
+        if (!a || !a->shared.effect) return false;
+        Acoustics::SharedReverb& s = a->shared;
+        const uint32_t frame = static_cast<uint32_t>(settings_.frameSize);
+        const size_t sendSize = s.send.size(), readySize = s.ready.size();
+        // sends written before the cursor are complete: into the effect, block by block
+        if (s.cursor - s.taken > sendSize) s.taken = s.cursor - sendSize;  // never read (a stall): dropped
+        while (s.taken < s.cursor) {
+            const size_t at = static_cast<size_t>(s.taken % sendSize);
+            const float v = s.send[at];
+            s.send[at] = 0.0f;
+            ++s.taken;
+            s.silentFrames = std::fabs(v) > 1e-5f ? 0 : s.silentFrames + 1;
+            s.in[s.inFill++] = v;
+            if (s.inFill < frame) continue;
+            s.inFill = 0;
+            // a silent room is not computed: after its tail (the reverb's length) nothing more comes out
+            const bool active = s.silentFrames < static_cast<uint64_t>(s.irSize) + frame * 2;
+            if (active) {
+                IPLReflectionEffectParams rp{};
+                rp.type = IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
+                for (int b = 0; b < IPL_NUM_BANDS; ++b) rp.reverbTimes[b] = a->reverbTimes[b].load(std::memory_order_relaxed);
+                rp.numChannels = 1;
+                rp.irSize = s.irSize;
+                float* rin[1] = {s.in.data()};
+                float* rout[1] = {s.out.data()};
+                IPLAudioBuffer rinBuf{1, static_cast<IPLint32>(frame), rin};
+                IPLAudioBuffer routBuf{1, static_cast<IPLint32>(frame), rout};
+                iplReflectionEffectApply(s.effect, &rp, &rinBuf, &routBuf, nullptr);
+            } else {
+                std::fill(s.out.begin(), s.out.end(), 0.0f);
+            }
+            s.ringing = active;
+            if (s.readyCount + frame > readySize) {  // nobody takes the output (cannot happen while the engine mixes)
+                s.readyRead = 0;
+                s.readyCount = 0;
+            }
+            size_t write = (s.readyRead + s.readyCount) % readySize;
+            for (uint32_t i = 0; i < frame; ++i) {
+                s.ready[write] = s.out[i];
+                if (++write == readySize) write = 0;
+            }
+            s.readyCount += frame;
+        }
+        s.cursor += frames;  // this block's sends begin here
+        if (!s.ringing && s.readyCount == 0) return false;
+        for (uint32_t i = 0; i < frames; ++i) {
+            float v = 0.0f;
+            if (s.readyCount > 0) {
+                v = s.ready[s.readyRead];
+                if (++s.readyRead == readySize) s.readyRead = 0;
+                --s.readyCount;
+            }
+            out[i * 2] = v;
+            out[i * 2 + 1] = v;
+        }
+        return true;
     }
 
     void update(const AcousticListener& listener) override {
@@ -639,6 +794,7 @@ public:
         if (!a || !a->simulator) return "acoustics off";
         if (!a->hasGeometry.load()) return "no acoustic geometry (open air)";
         std::string s = std::to_string(a->boxes) + (a->boxes == 1 ? " box" : " boxes");
+        if (!a->meshes.empty()) s += ", " + std::to_string(a->meshes.size()) + (a->meshes.size() == 1 ? " mesh (" : " meshes (") + std::to_string(a->triangles) + " triangles)";
         if (a->reverbValid.load()) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), ", reverb %.2f / %.2f / %.2f s", a->reverbTimes[0].load(), a->reverbTimes[1].load(), a->reverbTimes[2].load());

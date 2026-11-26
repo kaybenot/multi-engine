@@ -1,14 +1,29 @@
 #pragma once
-// The audio engine of a process: one output device, the mixer (Master + the buses of Mixer.json, with
-// snapshots) and every event that plays. A playing event (an instance) runs its timeline: it starts
-// the instruments its playhead reaches (sample-accurately, a little ahead of time), jumps back in its
-// loop region, evaluates its parameters' automation and trigger conditions. Worlds share it: each client world (AudioSystem) and the editor's
-// previews play through it, and each has its own listener. It starts on the first sound (a
-// process that never plays one - the dedicated server, tests - never opens a device) and reads the
-// project's Audio/ folder through the active AssetDatabase.
+// The audio engine of a process: one output device, the mixer (the bus tree of Mixer.json with effects, sends,
+// snapshots and meters) and every event that plays.
 //
-// Main thread only (the game loop, C# systems, the editor). Mixing runs on miniaudio's audio
-// thread; 3D sounds go through a SpatialVoice (Spatializer.h) there.
+// A playing event (an instance) is logic: it runs its timeline (starts the instruments its playhead reaches,
+// sample-accurately, a little ahead of time; jumps back in its loop region), its parameters with their
+// automation and trigger conditions. What is mixed are its voices, and only while the instance is real: the
+// engine ranks instances by how loud they are heard (volume x distance attenuation, weighted by the event's
+// priority) and keeps at most `maxVoices` voices of the most audible ones. The others are virtual: their time
+// goes on, nothing is decoded or mixed, and they come back, at the right place, when they are heard again.
+//
+// Sound files are decoded once into a cache with a memory budget (SoundCache), on a loader thread: playing
+// never reads or decodes a file on the caller's thread. Events marked "preload" are decoded when the engine
+// starts (or with preload()), the others at their first play.
+//
+// Time does not depend on the game's frames: a control thread ticks every few milliseconds (timelines,
+// parameters, automation, voices, snapshots), so a long frame of the game (loading a map) delays nothing.
+// The calls below are safe from any thread (one lock; the control thread holds it for a tick at a time);
+// update() once a frame only refreshes what follows the game: 3D positions for the spatializer and its
+// acoustics. Without a device (StartOptions::noDevice: tests, offline mixing) there is no control thread:
+// update() ticks, and readFrames() is the clock.
+//
+// Worlds share the engine: each client world (AudioSystem) and the editor's previews play through it, and each
+// has its own listener. It starts on the first sound (a process that never plays one - the dedicated server,
+// tests - never opens a device) and reads the project's Audio/ folder through the active AssetDatabase. When
+// no device can be opened, or the device goes away, the engine keeps running silently and tries again.
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -42,25 +57,87 @@ struct PlayParams {
     Vec3 forward{0, 0, -1};
     float volume = 1.0f;  // multiplies the event's volume
     float pitch = 1.0f;   // multiplies the event's pitch
+    float startTime = 0.0f;  // seconds of the event's timeline to start from
+    bool paused = false;     // starts paused (pause(id, false) lets it go)
     std::vector<std::pair<std::string, float>> parameters;  // start values of local parameters
 };
+
+// When sound files are decoded: on the loader thread (Async), inside the call that needs them (Sync), or
+// Auto: Async with a device, Sync without one (tests mix deterministically).
+enum class Loading : uint8_t { Auto, Sync, Async };
 
 struct StartOptions {
     bool noDevice = false;  // tests: mix into readFrames() instead of a device
     std::filesystem::path audioDir;  // empty: <active AssetDatabase>/Audio
+    Loading loading = Loading::Auto;
+    std::string device;  // the output device by name; empty: the project's (audio.project.json), else the default
+    // With noDevice: run the control thread anyway (the caller only mixes with readFrames(), like a device
+    // would; update() does not tick). Tests of the engine's timing.
+    bool controlThread = false;
 };
 
 struct AudioStats {
     bool running = false;
+    bool silent = false;      // no output device could be opened: sounds play into nothing until one appears
     std::string device;
     std::string spatializer;  // "Steam Audio", or "built-in panner"
     uint32_t sampleRate = 0;
     uint32_t frameSize = 0;
-    int instances = 0;
-    int voices3d = 0;
-    int sounds = 0;  // instruments playing (an instance can play several)
+    int instances = 0;         // events playing, real and virtual
+    int virtualInstances = 0;  // of those, not mixed now
+    int voices = 0;            // instruments being mixed (never more than maxVoices)
+    int maxVoices = 0;
+    int voices3d = 0;          // real 3D instances
+    int spatialVoices = 0;     // of those, through the spatializer (never more than maxSpatialVoices)
+    int waiting = 0;           // voices waiting for their file to be decoded
+    // the cache of decoded sounds
+    size_t cacheBytes = 0;
+    size_t cacheBudget = 0;
+    int cachedSounds = 0;
+    int loadingSounds = 0;
+    uint64_t decoded = 0;          // files decoded since the engine started
+    uint64_t decodedByCaller = 0;  // of those, on a thread that called the engine (0 with asynchronous loading)
+    // the mixing callback: milliseconds of the last block, the worst one of the last second, and of the block's length
+    float mixMs = 0.0f;
+    float mixPeakMs = 0.0f;
+    float blockMs = 0.0f;
     std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
     std::string acoustics;  // the spatializer's acoustics now (Spatializer::status())
+};
+
+// One playing event, for tools (the profiler's Audio module, the scene overlay).
+struct InstanceInfo {
+    InstanceId id = 0;
+    AssetId event = 0;
+    Owner owner = nullptr;
+    bool positioned = false;
+    Vec3 position;
+    float distance = 0.0f;    // to its owner's listener
+    float audibility = 0.0f;  // linear loudness it is heard with (volume x distance attenuation)
+    float minDistance = 0.0f, maxDistance = 0.0f, cullDistance = 0.0f;
+    int priority = 50;
+    bool virtualized = false;
+    bool paused = false;
+    bool stopping = false;
+    bool spatialized = false;  // through the spatializer (not the panner)
+    int voices = 0;
+    float timeline = 0.0f;  // seconds
+    std::string bus;
+};
+
+// A bus as the engine runs it.
+struct BusInfo {
+    std::string name;
+    std::string parent;  // "" for Master
+    float volume = 1.0f;  // setBusVolume
+    bool mute = false;    // setBusMute or Mixer.json
+    bool solo = false;
+    bool paused = false;
+    bool audible = true;  // not muted, and not silenced by another bus's solo
+    float peak[2] = {0, 0};  // linear, 1 = full scale
+    float rms[2] = {0, 0};
+    bool clipped = false;    // went over full scale since the last busInfos()
+    float gainReductionDb = 0.0f;  // of its compressors / limiter now
 };
 
 class AudioEngine {
@@ -69,11 +146,28 @@ public:
 
     // Opens the output device with the project's settings (Audio/audio.project.json). play() starts
     // the engine by itself; call this to choose options (tests) or to restart with new settings.
+    // Every sound stops. False: no engine at all (`error` says why); without a usable device the engine
+    // still starts, silent (stats().silent).
     bool start(const StartOptions& options = {}, std::string* error = nullptr);
     void shutdown();  // stops every sound and closes the device
     bool running() const;
 
-    // Plays an audio event. 0 when it cannot (no such event, a voice limit, the cooldown, no device).
+    // ---- devices
+    // Names of the output devices of this machine.
+    std::vector<std::string> devices() const;
+    // Moves the output to another device ("" = the system's default) without stopping what plays.
+    bool setDevice(std::string_view name);
+
+    // ---- sounds in memory
+    // Decodes the event's sound files in the background and keeps them until unload(): the first play does
+    // not wait. Events marked "load": "preload" are preloaded when the engine starts.
+    void preload(AssetId event);
+    void unload(AssetId event);
+    // True when every sound of the event is decoded (a streaming event: always).
+    bool loaded(AssetId event);
+
+    // Plays an audio event. 0 when it cannot (no such event, the cooldown, a one-shot nobody would hear:
+    // out of range or less audible than everything that fills the voice budget).
     InstanceId play(AssetId event, const PlayParams& params);
     // Plays an event description that is not (yet) a file, e.g. the editor's preview of what it edits.
     // `key` stands for the event in voice limits and playlists.
@@ -90,6 +184,21 @@ public:
     // Lets an event play to its end: its loop region stops looping, looping instruments end after
     // their current round.
     void release(InstanceId id);
+
+    // ---- pause and seek
+    // A paused instance keeps its place: its timeline, parameters and sounds stand still.
+    void pause(InstanceId id, bool paused);
+    bool paused(InstanceId id) const;
+    // Every instance that plays into the bus (or a bus under it), now and later, until resumed.
+    void setBusPaused(std::string_view bus, bool paused);
+    // Every instance of an owner (a world: the game's pause; the editor's paused play mode).
+    void setOwnerPaused(Owner owner, bool paused);
+    // The whole engine: nothing is mixed, time stands still.
+    void setPaused(bool paused);
+    bool paused() const;
+    // Moves the instance's playhead to `seconds` of the event's timeline: what would sound there sounds, from
+    // the right place.
+    void seek(InstanceId id, float seconds);
 
     // ---- parameters: local ones of an instance (the event's own) and global ones (audio.project.json)
     void setParameter(InstanceId id, std::string_view name, float value, bool immediate = false);
@@ -108,9 +217,12 @@ public:
     // Owners that are game worlds (AudioSystem registers its client world): setFocus mutes the other
     // worlds, never editor previews.
     void addWorld(Owner owner);
-    // The acoustic geometry of a world (AudioSystem: its AcousticGeometry boxes, every frame; only
-    // changes are passed on). The spatializer simulates with the geometry of the world heard.
+    // The acoustic geometry of a world (AudioSystem: its AcousticGeometry boxes and the triangle meshes of
+    // AcousticMesh entities; only changes are passed on). The spatializer simulates with the geometry of the
+    // world heard.
     void setGeometry(Owner world, const std::vector<AcousticBox>& boxes);
+    void setGeometry(Owner world, const std::vector<AcousticBox>& boxes, const std::vector<AcousticMesh>& meshes);
+    // Forgets a world: its sounds stop at once, and its listener, geometry, playlists and cooldowns go.
     void removeWorld(Owner owner);
     // Only this world's sounds are heard (the editor: the client in the Game view). Null: all.
     void setFocus(Owner owner);
@@ -121,23 +233,35 @@ public:
     void setMuted(bool muted);
     bool muted() const;
 
-    // Mixer: volumes of the buses of Mixer.json (linear, 1 = as designed). "" or "Master" = master.
-    void setBusVolume(std::string_view bus, float volume);
+    // ---- mixer: the buses of Mixer.json. "" or "Master" = master.
+    void setBusVolume(std::string_view bus, float volume);  // linear, 1 = as designed
     float busVolume(std::string_view bus) const;
+    void setBusMute(std::string_view bus, bool mute);
+    void setBusSolo(std::string_view bus, bool solo);  // while any bus is soloed, only soloed buses (and what plays into them) are heard
     std::vector<std::string> buses() const;
+    // Every bus with its state and meters (Master first).
+    std::vector<BusInfo> busInfos();
+    // A mixer that is not (yet) Mixer.json: the editor's Audio Mixer while it is edited. Null: back to the file.
+    void setMixerOverride(const MixerDesc* mixer);
 
-    // Every frame (main thread): removes finished sounds, hands new positions to the audio thread.
+    // Once a frame (any thread, usually the game's): hands 3D positions to the spatializer and runs its
+    // acoustics. Without a control thread (noDevice) it also ticks the engine.
     void update();
 
-    // Seconds of a sound file (decoded once and cached; 0 when it cannot be read). Editors draw with it.
+    // Seconds of a sound file (read once and remembered; 0 when it cannot be read). Editors draw with it.
     float soundLength(AssetId sound);
 
-    // The event's description (cached; reloaded when its file changes). Null if missing or broken.
+    // The event's description (cached). Null if missing or broken.
     std::shared_ptr<const AudioEventDesc> event(AssetId id);
-    // Reread Mixer.json / events after an edit (the editor calls it).
+    // Reread Mixer.json / events / sound files after an edit (the editor calls it).
     void reloadProject();
+    // The editor: events and sounds are checked for changes on disk (twice a second) and reread. A built
+    // game never looks at its files again.
+    void setHotReload(bool enabled);
 
     AudioStats stats() const;
+    // Every playing event (tools: the Audio Profiler, the scene overlay).
+    std::vector<InstanceInfo> instanceInfos() const;
 
     // setSpatializer() calls it: stops every sound and moves to the new spatializer.
     void spatializerChanged();

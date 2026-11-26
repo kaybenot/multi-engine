@@ -340,6 +340,9 @@ const abi::NativeApi& nativeApi() {
             return status;
         };
         a.serverRestored = [](void* s) -> int32_t { return static_cast<MapInstance*>(s)->restored() ? 1 : 0; };
+        a.serverSendAround = [](void* s, const float* p, float radius, uint32_t rpc, const uint8_t* data, uint32_t len, int32_t rel) {
+            if (p) static_cast<MapInstance*>(s)->sendRpcAround(Vec3{p[0], p[1], p[2]}, radius, rpc, bytes(data, len), rel != 0);
+        };
         a.componentSetPredicted = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setPredicted(name ? name : "") ? 1 : 0;
         };

@@ -11,7 +11,8 @@
 // Acoustics: the audio engine hands the spatializer the geometry sounds meet (AcousticGeometry boxes
 // of the world being heard) and the listener every frame; a spatializer that simulates sound
 // propagation (Steam Audio) muffles occluded sounds, lets some through walls (transmission) and adds
-// the room's reverb from it.
+// the room's reverb from it. Geometry is boxes (AcousticGeometry) and triangle meshes (the collision
+// meshes of models, terrain height fields).
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -44,6 +45,17 @@ struct SpatialParams {
 struct AcousticBox {
     Vec3 center;
     Vec3 axes[3] = {{0.5f, 0, 0}, {0, 0.5f, 0}, {0, 0, 0.5f}};
+    uint32_t material = 0;
+};
+
+// A triangle mesh of acoustic geometry, world space: the collision shape of a model or a patch of terrain.
+// `id` tells meshes apart and `revision` changes when its triangles do, so a spatializer rebuilds only what
+// changed.
+struct AcousticMesh {
+    uint64_t id = 0;
+    uint64_t revision = 0;
+    std::vector<Vec3> vertices;
+    std::vector<uint32_t> indices;  // three per triangle
     uint32_t material = 0;
 };
 
@@ -108,9 +120,16 @@ public:
     virtual std::unique_ptr<SpatialVoice> createVoice(uint32_t inputChannels) = 0;
     // Main thread, when the geometry of the world being heard changes (empty: open air, no walls).
     virtual void setGeometry(const std::vector<AcousticBox>& /*boxes*/) {}
+    // The same with triangle meshes (models, terrain). A spatializer that knows only boxes keeps the default.
+    virtual void setGeometry(const std::vector<AcousticBox>& boxes, const std::vector<AcousticMesh>& /*meshes*/) { setGeometry(boxes); }
     // Main thread, every frame after the voices' update(): simulations (occlusion, reverb) run here
     // or start on threads of their own.
     virtual void update(const AcousticListener& /*listener*/) {}
+    // The reverb all voices share (one effect for the room instead of one per voice): voices feed it inside
+    // their process(), and the engine mixes its output once per block (into the bus named "Reverb" of
+    // Mixer.json when there is one, else into Master). Audio thread. `out`: `frames` interleaved stereo
+    // frames to fill. False: nothing to add (no shared reverb, or silence): `out` is not used.
+    virtual bool processReverb(float* /*out*/, uint32_t /*frames*/) { return false; }
     // A line for the editor (Audio Mixer): what the acoustics do now, e.g. "12 boxes, reverb 1.4 s".
     virtual std::string status() const { return {}; }
 };

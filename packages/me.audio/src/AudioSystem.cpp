@@ -6,9 +6,13 @@
 #include <cmath>
 #include <cstring>
 
+#include "me/assets/AssetDatabase.h"
 #include "me/audio/AudioComponents.h"
 #include "me/core/Math.h"
+#include "me/physics/CollisionMesh.h"
+#include "me/physics/HeightFieldCollision.h"
 #include "me/replication/ClientHost.h"
+#include "me/replication/MapInstance.h"
 
 namespace me::audio {
 
@@ -28,6 +32,53 @@ bool readIntField(const World& world, ComponentId id, EntityId e, const FieldDes
     if (!data || !field || field->size != 4) return false;
     std::memcpy(&out, data + field->offset, 4);
     return true;
+}
+
+// A uint64 field (an asset id) of a component known by name only (Model.mesh, Terrain.data).
+uint64_t readAssetField(const World& world, ComponentId id, EntityId e, const FieldDesc* field) {
+    const auto* data = id != kInvalidComponent ? static_cast<const uint8_t*>(world.get(id, e)) : nullptr;
+    if (!data || !field || field->size != 8) return 0;
+    uint64_t value = 0;
+    std::memcpy(&value, data + field->offset, 8);
+    return value;
+}
+
+uint64_t hashBytes(const void* data, size_t size, uint64_t h) {
+    for (size_t i = 0; i < size; ++i) h = (h ^ static_cast<const uint8_t*>(data)[i]) * 1099511628211ull;
+    return h;
+}
+
+Vec3 transformPoint(const Transform& t, const float r[3][3], Vec3 p) {
+    const Vec3 s{p.x * t.scale.x, p.y * t.scale.y, p.z * t.scale.z};
+    return {t.position.x + r[0][0] * s.x + r[0][1] * s.y + r[0][2] * s.z, t.position.y + r[1][0] * s.x + r[1][1] * s.y + r[1][2] * s.z,
+            t.position.z + r[2][0] * s.x + r[2][1] * s.y + r[2][2] * s.z};
+}
+
+// The triangles of a height field for sound: every `step`-th sample (holes leave their cells out).
+void heightFieldTriangles(const HeightFieldCollision& hf, const Transform& t, AcousticMesh& out) {
+    constexpr uint32_t kSide = 96;  // samples per side sound gets at most
+    const uint32_t step = std::max<uint32_t>(1, (hf.samples + kSide - 2) / (kSide - 1));
+    const uint32_t n = (hf.samples - 1) / step + 1;
+    float r[3][3];
+    rotationMatrix(t.rotation, r);
+    std::vector<uint8_t> hole(static_cast<size_t>(n) * n, 0);
+    out.vertices.reserve(static_cast<size_t>(n) * n);
+    for (uint32_t z = 0; z < n; ++z)
+        for (uint32_t x = 0; x < n; ++x) {
+            const uint32_t sx = std::min(x * step, hf.samples - 1), sz = std::min(z * step, hf.samples - 1);
+            float h = hf.heights[static_cast<size_t>(sz) * hf.samples + sx];
+            if (h == kHeightFieldHole) {
+                hole[static_cast<size_t>(z) * n + x] = 1;
+                h = 0.0f;
+            }
+            out.vertices.push_back(transformPoint(t, r, {static_cast<float>(sx) * hf.cellSize, h, static_cast<float>(sz) * hf.cellSize}));
+        }
+    for (uint32_t z = 0; z + 1 < n; ++z)
+        for (uint32_t x = 0; x + 1 < n; ++x) {
+            const uint32_t a = z * n + x, b = a + 1, c = a + n, d = c + 1;
+            if (hole[a] || hole[b] || hole[c] || hole[d]) continue;
+            out.indices.insert(out.indices.end(), {a, c, b, b, c, d});
+        }
 }
 
 const FieldDesc* fieldOf(const ComponentRegistry& registry, ComponentId id, const char* name) {
@@ -55,18 +106,31 @@ AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t) {
     return box;
 }
 
-AudioSystem::AudioSystem(ClientHost& client) : client_(client), world_(client.world()) { AudioEngine::instance().addWorld(owner()); }
+AudioSystem::AudioSystem(ClientHost& client) : client_(client), world_(client.world()) {
+    AudioEngine::instance().addWorld(owner());
+    const ComponentRegistry& registry = world_.registry();
+    listenerId_ = registry.idOf(kAudioListenerName);
+    cameraId_ = registry.idOf("MultiEngine.Camera");  // package me.rendering, when it is there
+    emitterId_ = registry.idOf(kAudioEmitterName);
+    paramsId_ = registry.idOf(kAudioParametersName);
+    geometryId_ = registry.idOf(kAcousticGeometryName);
+    transformId_ = registry.idOf(kTransformName);
+    modelId_ = registry.idOf("MultiEngine.Model");      // package me.rendering
+    terrainId_ = registry.idOf("MultiEngine.Terrain");  // package me.terrain
+    modelMesh_ = fieldOf(registry, modelId_, "mesh");
+    terrainData_ = fieldOf(registry, terrainId_, "data");
+    listenerPriority_ = fieldOf(registry, listenerId_, "priority");
+    cameraPriority_ = fieldOf(registry, cameraId_, "priority");
+}
 
 AudioSystem::~AudioSystem() {
-    AudioEngine::instance().stopOwner(owner(), true);
-    AudioEngine::instance().removeWorld(owner());
+    AudioEngine::instance().removeWorld(owner());  // its sounds stop, and everything the engine kept for it goes
 }
 
 bool AudioSystem::worldPose(World& world, EntityId e, Vec3& position, Vec3& forward, Vec3* up) const {
     Transform t;
     if (!client_.sampleTransform(e, t)) {
-        const ComponentId id = world.registry().idOf(kTransformName);
-        const auto* stored = id != kInvalidComponent ? static_cast<const Transform*>(world.get(id, e)) : nullptr;
+        const auto* stored = transformId_ != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId_, e)) : nullptr;
         if (!stored) return false;
         t = *stored;
     }
@@ -90,7 +154,6 @@ InstanceId AudioSystem::play(AssetId event, const PlayParams& params, EntityId a
 }
 
 void AudioSystem::updateListener(World& world) {
-    const ComponentRegistry& registry = world.registry();
     EntityId best = kInvalidEntity;
     int32_t bestPriority = 0;
     auto consider = [&](ComponentId id, const FieldDesc* priorityField) {
@@ -104,12 +167,8 @@ void AudioSystem::updateListener(World& world) {
             }
         }
     };
-    const ComponentId listenerId = registry.idOf(kAudioListenerName);
-    consider(listenerId, fieldOf(registry, listenerId, "priority"));
-    if (best == kInvalidEntity) {  // no AudioListener: hear from the camera that draws
-        const ComponentId cameraId = registry.idOf("MultiEngine.Camera");
-        consider(cameraId, fieldOf(registry, cameraId, "priority"));
-    }
+    consider(listenerId_, listenerPriority_);
+    if (best == kInvalidEntity) consider(cameraId_, cameraPriority_);  // no AudioListener: hear from the camera that draws
     Listener l;
     if (best != kInvalidEntity) worldPose(world, best, l.position, l.forward, &l.up);
     listener_ = l;
@@ -118,8 +177,8 @@ void AudioSystem::updateListener(World& world) {
 
 void AudioSystem::updateEmitters(World& world) {
     AudioEngine& engine = AudioEngine::instance();
-    const ComponentId emitterId = world.registry().idOf(kAudioEmitterName);
-    const ComponentId paramsId = world.registry().idOf(kAudioParametersName);
+    const ComponentId emitterId = emitterId_;
+    const ComponentId paramsId = paramsId_;
     // the event's local parameters found in the entity's AudioParameters
     auto forEachParameter = [&](EntityId e, AssetId event, auto&& fn) {
         const auto* params = paramsId != kInvalidComponent ? static_cast<const AudioParameters*>(world.get(paramsId, e)) : nullptr;
@@ -140,7 +199,7 @@ void AudioSystem::updateEmitters(World& world) {
             const bool stopped = (em->flags & kAudioEmitterStopped) != 0;
             Vec3 position, forward{0, 0, -1};
             const bool posed = worldPose(world, e, position, forward);
-            auto start = [&] {
+            auto start = [&](float from) {
                 if (!em->event) return;
                 const auto desc = engine.event(em->event);
                 if (desc && desc->loops()) {  // a looping event restarts; one-shots may overlap
@@ -154,6 +213,7 @@ void AudioSystem::updateEmitters(World& world) {
                 p.forward = forward;
                 p.volume = em->volume;
                 p.pitch = em->pitch;
+                p.startTime = from;
                 forEachParameter(e, em->event, [&](const std::string& name, float value) { p.parameters.emplace_back(name, value); });
                 if (InstanceId id = engine.play(em->event, p)) s.instances.push_back(id);
             };
@@ -161,7 +221,14 @@ void AudioSystem::updateEmitters(World& world) {
                 s.started = true;
                 s.sequence = em->sequence;
                 s.event = em->event;
-                if ((em->flags & kAudioEmitterPlayOnStart) && !stopped) start();
+                if ((em->flags & kAudioEmitterPlayOnStart) && !stopped && em->event) {
+                    // how old the sound is for this client (0: just played, or a local entity)
+                    const float age = em->playedAt > 0.0f ? static_cast<float>(std::max(0.0, client_.renderTime() - static_cast<double>(em->playedAt))) : 0.0f;
+                    const auto desc = engine.event(em->event);
+                    if (age < 0.25f || (desc && desc->loops())) start(0.0f);  // fresh, or a state that goes on: from its start
+                    else if (age < eventLength(em->event)) start(age);  // a one-shot under way: what is left of it
+                    // else: a one-shot that is over is not played again for those who come late
+                }
             } else if (em->sequence != s.sequence || em->event != s.event) {
                 const bool replay = em->sequence != s.sequence;
                 s.sequence = em->sequence;
@@ -170,7 +237,7 @@ void AudioSystem::updateEmitters(World& world) {
                     s.instances.clear();
                     s.event = em->event;
                 }
-                if (!stopped && (replay || (em->flags & kAudioEmitterPlayOnStart))) start();
+                if (!stopped && (replay || (em->flags & kAudioEmitterPlayOnStart))) start(0.0f);
             }
             if (stopped && !s.instances.empty()) {
                 for (InstanceId id : s.instances) engine.stop(id);
@@ -199,12 +266,32 @@ void AudioSystem::updateEmitters(World& world) {
     }
 }
 
-// AcousticGeometry boxes, world space (the engine passes them on only when they change).
+// Seconds of an event's timeline with its longest sound (remembered: the lengths come from the files).
+float AudioSystem::eventLength(AssetId event) {
+    if (const auto it = eventLengths_.find(event); it != eventLengths_.end()) return it->second;
+    AudioEngine& engine = AudioEngine::instance();
+    float length = 0.0f;
+    if (const auto desc = engine.event(event)) {
+        float longest = 0.0f;
+        for (AssetId sound : desc->allSounds()) longest = std::max(longest, engine.soundLength(sound));
+        length = desc->timelineLength(longest) / std::max(0.05f, semitonesToPitch(desc->pitchSemitones));
+    }
+    eventLengths_[event] = length;
+    return length;
+}
+
+// AcousticGeometry of the world: boxes, and the triangles of collision meshes and terrain (the engine passes
+// them on only when they change; an entity's triangles are read and transformed again only when its asset or
+// Transform changed).
 void AudioSystem::updateGeometry(World& world) {
-    const ComponentId geometryId = world.registry().idOf(kAcousticGeometryName);
-    const ComponentId transformId = world.registry().idOf(kTransformName);
+    const ComponentId geometryId = geometryId_;
+    const ComponentId transformId = transformId_;
     boxes_.clear();
+    ++geometryPass_;
+    bool changed = meshesChanged_;
+    meshesChanged_ = false;
     if (geometryId != kInvalidComponent && transformId != kInvalidComponent) {
+        AssetDatabase* assets = activeAssets();
         for (EntityId e : world.entitiesWith(geometryId)) {
             const auto* g = static_cast<const AcousticGeometry*>(world.get(geometryId, e));
             Transform t;
@@ -213,10 +300,50 @@ void AudioSystem::updateGeometry(World& world) {
                 if (!stored) continue;
                 t = *stored;
             }
-            boxes_.push_back(acousticBoxOf(*g, t));
+            const auto shape = static_cast<AcousticShape>(g->shape);
+            if (shape == AcousticShape::Box) {
+                boxes_.push_back(acousticBoxOf(*g, t));
+                continue;
+            }
+            const uint64_t asset = shape == AcousticShape::Terrain ? readAssetField(world, terrainId_, e, terrainData_)
+                                                                    : (g->mesh ? g->mesh : readAssetField(world, modelId_, e, modelMesh_));
+            if (!asset || !assets) continue;
+            uint64_t revision = hashBytes(&asset, sizeof(asset), 1469598103934665603ull);
+            revision = hashBytes(&t, sizeof(Transform), revision);
+            revision = hashBytes(&g->shape, sizeof(g->shape), revision);
+            MeshSource& source = meshSources_[e];
+            source.seen = geometryPass_;
+            source.mesh.material = g->material;
+            if (source.revision == revision) continue;
+            source.revision = revision;
+            source.mesh.id = e;
+            source.mesh.revision = revision;
+            source.mesh.vertices.clear();
+            source.mesh.indices.clear();
+            changed = true;
+            if (shape == AcousticShape::Terrain) {
+                HeightFieldCollision hf;
+                if (readHeightFieldCollision(assets->importedPath(asset, ".hcol"), hf) && hf.samples >= 2) heightFieldTriangles(hf, t, source.mesh);
+            } else {
+                CollisionMesh col;
+                if (readCollisionMesh(assets->importedPath(asset, ".col"), col)) {
+                    float r[3][3];
+                    rotationMatrix(t.rotation, r);
+                    source.mesh.vertices.reserve(col.vertices.size());
+                    for (const Vec3& v : col.vertices) source.mesh.vertices.push_back(transformPoint(t, r, v));
+                    source.mesh.indices = std::move(col.indices);
+                }
+            }
         }
     }
-    AudioEngine::instance().setGeometry(owner(), boxes_);
+    if (std::erase_if(meshSources_, [&](const auto& entry) { return entry.second.seen != geometryPass_; }) > 0) changed = true;
+    if (changed) {
+        meshes_.clear();
+        for (const auto& [e, source] : meshSources_)
+            if (!source.mesh.indices.empty()) meshes_.push_back(source.mesh);
+        std::sort(meshes_.begin(), meshes_.end(), [](const AcousticMesh& x, const AcousticMesh& y) { return x.id < y.id; });
+    }
+    AudioEngine::instance().setGeometry(owner(), boxes_, meshes_);
 }
 
 void AudioSystem::update(World& world, float /*dt*/) {
@@ -225,12 +352,19 @@ void AudioSystem::update(World& world, float /*dt*/) {
     AudioEngine& engine = AudioEngine::instance();
     if (frame_ % 15 == 0) {  // the profiler's Audio module and the performance statistics
         static const perf::MetricId instances = perf::metric("Audio: events playing", perf::Unit::Count, perf::Kind::Value, "Audio");
-        static const perf::MetricId sounds = perf::metric("Audio: sounds", perf::Unit::Count, perf::Kind::Value, "Audio");
+        static const perf::MetricId sounds = perf::metric("Audio: voices", perf::Unit::Count, perf::Kind::Value, "Audio");
+        static const perf::MetricId virtualEvents = perf::metric("Audio: virtual events", perf::Unit::Count, perf::Kind::Value, "Audio");
         static const perf::MetricId voices3d = perf::metric("Audio: 3D voices", perf::Unit::Count, perf::Kind::Value, "Audio");
         const AudioStats st = engine.stats();
         perf::set(instances, st.instances);
-        perf::set(sounds, st.sounds);
+        perf::set(sounds, st.voices);
+        perf::set(virtualEvents, st.virtualInstances);
         perf::set(voices3d, st.voices3d);
+    }
+    // a paused server: the world stands still, and so do its sounds
+    if (client_.serverPaused() != paused_) {
+        paused_ = client_.serverPaused();
+        engine.setOwnerPaused(owner(), paused_);
     }
     updateListener(world);
     updateEmitters(world);
@@ -248,6 +382,29 @@ void AudioSystem::update(World& world, float /*dt*/) {
         }
     }
     engine.update();
+}
+
+void AudioEmitterClock::update(World& world, float /*dt*/) {
+    const ComponentId emitterId = world.registry().idOf(kAudioEmitterName);
+    if (emitterId == kInvalidComponent) return;
+    // never 0: that means "not stamped"
+    const float t = std::max(1e-3f, static_cast<float>(instance_.time()));
+    ++pass_;
+    world.forEachWith(emitterId, [&](EntityId e, void* data) {
+        auto* em = static_cast<AudioEmitter*>(data);
+        seen_[e] = pass_;
+        const auto [it, added] = sequences_.try_emplace(e, em->sequence);
+        if (added) {
+            if (em->playedAt == 0.0f) em->playedAt = t;  // it appeared: played now (a loaded saved game keeps its stamp)
+        } else if (it->second != em->sequence) {
+            it->second = em->sequence;
+            em->playedAt = t;  // Audio.Play
+        }
+    });
+    if (sequences_.size() != world.entitiesWith(emitterId).size()) {  // some went away
+        std::erase_if(sequences_, [&](const auto& entry) { return seen_[entry.first] != pass_; });
+        std::erase_if(seen_, [&](const auto& entry) { return entry.second != pass_; });
+    }
 }
 
 }  // namespace me::audio

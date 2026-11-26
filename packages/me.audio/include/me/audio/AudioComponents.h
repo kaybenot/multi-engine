@@ -16,6 +16,11 @@ struct AudioEmitter {
     float pitch = 1.0f;     // multiplies the event's pitch (2 = an octave up)
     uint32_t flags = 1;     // AudioEmitterFlags (default: kAudioEmitterPlayOnStart)
     uint32_t sequence = 0;  // bumped by Audio.Play: plays the event (again)
+    // The server's time (seconds, MapInstance::time()) the emitter was last played at: set by the server when
+    // the emitter appears and whenever `sequence` changes. A client that gets the entity later knows how old
+    // the sound is: a loop plays, a one-shot plays only what is left of it (nothing, once it is over).
+    // 0 = not stamped (a client's local entity): it plays from its start.
+    float playedAt = 0.0f;
 };
 
 enum AudioEmitterFlags : uint32_t {
@@ -50,7 +55,7 @@ struct AudioListener {
     int32_t priority = 0;
 };
 
-// Something sound meets: a wall, a floor, a rock, a door. A box at the entity (its Transform's
+// Something sound meets: a wall, a floor, a rock, a door. By default a box at the entity (its Transform's
 // position and rotation, moved by `center`) of `size` meters times the Transform's scale, of a material
 // (acousticMaterial(): 0 Generic, 1 Brick, 2 Concrete, 3 Ceramic, 4 Gravel, 5 Carpet, 6 Glass,
 // 7 Plaster, 8 Wood, 9 Metal, 10 Rock). With a spatializer that simulates acoustics (Steam Audio)
@@ -62,7 +67,14 @@ struct AcousticGeometry {
     uint32_t material = 0;
     Vec3 center{0.0f, 0.0f, 0.0f};  // the box's center in the entity's space, before scale: {0, h/2, 0} for a
                                     // wall or a door whose model stands on its origin (Modeler shapes, imported models)
+    // AcousticShape. Mesh: the triangles of a model's collision mesh (Library/Imported/<id>.col, what a Mesh
+    // collider collides with) at the entity's Transform: buildings, rocks, anything a box does not describe.
+    // Terrain: the entity's terrain (its height field, thinned to what sound needs).
+    uint32_t shape = 0;
+    uint64_t mesh = 0;  // Mesh: AssetId of the model (0 = the entity's Model)
 };
+
+enum class AcousticShape : uint32_t { Box = 0, Mesh = 1, Terrain = 2 };
 
 inline constexpr const char* kAudioEmitterName = "MultiEngine.AudioEmitter";
 inline constexpr const char* kAudioListenerName = "MultiEngine.AudioListener";

@@ -481,6 +481,18 @@ void MapInstance::sendRpcNearby(EntityId center, RpcId id, std::span<const uint8
         if (c.known.count(center) || c.viewer == center) queueRpc(c, id, payload, reliable);
 }
 
+void MapInstance::sendRpcAround(Vec3 position, float radius, RpcId id, std::span<const uint8_t> payload, bool reliable) {
+    const float r = radius > 0.0f ? radius : settings_.interestRadius;
+    for (auto& [cid, c] : members_) {
+        const auto* t = c.viewer != kInvalidEntity && transformId_ != kInvalidComponent ? static_cast<const Transform*>(world_.get(transformId_, c.viewer)) : nullptr;
+        if (t) {
+            const float dx = t->position.x - position.x, dz = t->position.z - position.z;
+            if (dx * dx + dz * dz > r * r) continue;
+        }
+        queueRpc(c, id, payload, reliable);
+    }
+}
+
 void MapInstance::broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool reliable) {
     for (auto& [cid, c] : members_) queueRpc(c, id, payload, reliable);
 }

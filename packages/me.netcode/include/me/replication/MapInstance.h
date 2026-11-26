@@ -328,6 +328,10 @@ public:
     // To every player that currently sees `center` (including its owner).
     void sendRpcNearby(EntityId center, RpcId id, std::span<const uint8_t> payload, bool reliable = true);
     void broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool reliable = true);  // every player in this instance
+    // To every player whose viewer is within `radius` meters of `position` (on the ground plane, like the
+    // interest management; radius <= 0: the instance's interest radius). Players without a viewer get it too:
+    // they see everything. For things that happen at a place and are no entity: a sound, an effect.
+    void sendRpcAround(Vec3 position, float radius, RpcId id, std::span<const uint8_t> payload, bool reliable = true);
     void kick(ClientId client, std::string_view reason) { host_.kick(client, reason); }
     IInstanceHost& host() { return host_; }  // the process: moving players, other instances
     std::vector<ClientId> clients() const;  // the players in this instance, sorted

@@ -215,6 +215,23 @@ const AudioParameterDesc* AudioEventDesc::findParameter(const std::string& name)
     return nullptr;
 }
 
+float AudioEventDesc::effectiveCullDistance() const {
+    if (!spatial || rolloff == Rolloff::None) return 0.0f;
+    if (cullDistance > 0.0f) return std::max(cullDistance, minDistance);
+    return rolloff == Rolloff::Linear ? maxDistance : maxDistance * 1.5f;
+}
+
+float AudioEventDesc::gainAt(float distance) const {
+    const float g = distanceGain(rolloff, distance, minDistance, maxDistance);
+    const float cull = effectiveCullDistance();
+    if (cull <= 0.0f) return g;
+    if (distance >= cull) return 0.0f;
+    if (rolloff == Rolloff::Linear && cull >= maxDistance) return g;  // already silent at maxDistance
+    const float fadeFrom = std::min(maxDistance, cull * 0.8f);  // the last stretch fades to silence
+    if (distance <= fadeFrom) return g;
+    return g * (cull - distance) / std::max(1e-4f, cull - fadeFrom);
+}
+
 std::vector<AssetId> AudioEventDesc::allSounds() const {
     std::vector<AssetId> out;
     for (const AudioTrack& t : tracks)
@@ -248,6 +265,11 @@ json AudioEventDesc::toJson() const {
         {"pitchSemitones", pitchSemitones},
         {"pitchRandomSemitones", pitchRandomSemitones},
         {"stream", stream},
+        {"load", load == LoadPolicy::Preload ? "preload" : "onDemand"},
+        {"late", late == LatePolicy::Skip ? "skip" : "offset"},
+        {"lossless", lossless},
+        {"priority", priority},
+        {"cullDistance", cullDistance},
         {"bus", bus},
         {"spatial", spatial},
         {"spatialBlend", spatialBlend},
@@ -298,6 +320,11 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     jsonRead(j, "pitchSemitones", d.pitchSemitones);
     jsonRead(j, "pitchRandomSemitones", d.pitchRandomSemitones);
     jsonRead(j, "stream", d.stream);
+    d.load = readValue<std::string>(j, "load", "onDemand") == "preload" ? LoadPolicy::Preload : LoadPolicy::OnDemand;
+    d.late = readValue<std::string>(j, "late", "offset") == "skip" ? LatePolicy::Skip : LatePolicy::Offset;
+    jsonRead(j, "lossless", d.lossless);
+    jsonRead(j, "priority", d.priority);
+    jsonRead(j, "cullDistance", d.cullDistance);
     jsonRead(j, "bus", d.bus);
     jsonRead(j, "spatial", d.spatial);
     jsonRead(j, "spatialBlend", d.spatialBlend);
@@ -323,6 +350,8 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     d.minDistance = std::max(0.01f, d.minDistance);
     d.maxDistance = std::max(d.minDistance, d.maxDistance);
     d.maxInstances = std::max(0, d.maxInstances);
+    d.priority = std::clamp(d.priority, 0, 100);
+    d.cullDistance = std::max(0.0f, d.cullDistance);
     d.cooldown = std::max(0.0f, d.cooldown);
     d.fadeIn = std::max(0.0f, d.fadeIn);
     d.fadeOut = std::max(0.0f, d.fadeOut);
@@ -356,6 +385,200 @@ uint32_t parameterHash(std::string_view name) { return fnv1a32(name); }
 
 // ------------------------------------------------------------------------------------ mixer
 
+namespace {
+struct EffectName {
+    EffectType type;
+    const char* name;
+};
+constexpr EffectName kEffectNames[] = {
+    {EffectType::Lowpass, "lowpass"},   {EffectType::Highpass, "highpass"},   {EffectType::Peak, "peak"},
+    {EffectType::LowShelf, "lowShelf"}, {EffectType::HighShelf, "highShelf"}, {EffectType::Compressor, "compressor"},
+    {EffectType::Limiter, "limiter"},   {EffectType::Reverb, "reverb"},       {EffectType::Delay, "delay"},
+};
+
+json effectsToJson(const std::vector<EffectDesc>& effects) {
+    json out = json::array();
+    for (const EffectDesc& e : effects) out.push_back(e.toJson());
+    return out;
+}
+
+std::vector<EffectDesc> effectsFromJson(const json& arr) {
+    std::vector<EffectDesc> out;
+    for (const json& ej : arr)
+        if (ej.is_object()) out.push_back(EffectDesc::fromJson(ej));
+    return out;
+}
+}  // namespace
+
+const char* EffectDesc::typeName(EffectType type) {
+    for (const EffectName& n : kEffectNames)
+        if (n.type == type) return n.name;
+    return "lowpass";
+}
+
+EffectDesc EffectDesc::make(EffectType type) {
+    EffectDesc e;
+    e.type = type;
+    switch (type) {
+        case EffectType::Lowpass: e.frequency = 8000.0f; break;
+        case EffectType::Highpass: e.frequency = 120.0f; break;
+        case EffectType::LowShelf: e.frequency = 200.0f; break;
+        case EffectType::HighShelf: e.frequency = 6000.0f; break;
+        case EffectType::Limiter:
+            e.thresholdDb = -0.3f;
+            e.release = 0.1f;
+            break;
+        default: break;
+    }
+    return e;
+}
+
+json EffectDesc::toJson() const {
+    json j{{"type", typeName(type)}};
+    if (bypass) j["bypass"] = true;
+    switch (type) {
+        case EffectType::Lowpass:
+        case EffectType::Highpass:
+            j["frequency"] = frequency;
+            j["q"] = q;
+            break;
+        case EffectType::Peak:
+        case EffectType::LowShelf:
+        case EffectType::HighShelf:
+            j["frequency"] = frequency;
+            j["q"] = q;
+            j["gainDb"] = gainDb;
+            break;
+        case EffectType::Compressor:
+            j["thresholdDb"] = thresholdDb;
+            j["ratio"] = ratio;
+            j["attack"] = attack;
+            j["release"] = release;
+            j["makeupDb"] = makeupDb;
+            if (!sidechain.empty()) j["sidechain"] = sidechain;
+            break;
+        case EffectType::Limiter:
+            j["thresholdDb"] = thresholdDb;
+            j["release"] = release;
+            break;
+        case EffectType::Reverb:
+            j["decay"] = decay;
+            j["damping"] = damping;
+            j["mix"] = mix;
+            break;
+        case EffectType::Delay:
+            j["time"] = time;
+            j["feedback"] = feedback;
+            j["mix"] = mix;
+            break;
+    }
+    return j;
+}
+
+EffectDesc EffectDesc::fromJson(const json& j) {
+    const std::string type = readValue<std::string>(j, "type", "lowpass");
+    EffectType kind = EffectType::Lowpass;
+    for (const EffectName& n : kEffectNames)
+        if (type == n.name) kind = n.type;
+    EffectDesc e = make(kind);
+    jsonRead(j, "bypass", e.bypass);
+    jsonRead(j, "frequency", e.frequency);
+    jsonRead(j, "q", e.q);
+    jsonRead(j, "gainDb", e.gainDb);
+    jsonRead(j, "thresholdDb", e.thresholdDb);
+    jsonRead(j, "ratio", e.ratio);
+    jsonRead(j, "attack", e.attack);
+    jsonRead(j, "release", e.release);
+    jsonRead(j, "makeupDb", e.makeupDb);
+    jsonRead(j, "sidechain", e.sidechain);
+    jsonRead(j, "decay", e.decay);
+    jsonRead(j, "damping", e.damping);
+    jsonRead(j, "time", e.time);
+    jsonRead(j, "feedback", e.feedback);
+    jsonRead(j, "mix", e.mix);
+    e.frequency = std::clamp(e.frequency, 10.0f, 22000.0f);
+    e.q = std::clamp(e.q, 0.1f, 20.0f);
+    e.gainDb = std::clamp(e.gainDb, -36.0f, 36.0f);
+    e.thresholdDb = std::clamp(e.thresholdDb, -80.0f, 0.0f);
+    e.ratio = std::clamp(e.ratio, 1.0f, 100.0f);
+    e.attack = std::clamp(e.attack, 0.0f, 2.0f);
+    e.release = std::clamp(e.release, 0.001f, 5.0f);
+    e.makeupDb = std::clamp(e.makeupDb, -24.0f, 24.0f);
+    e.decay = std::clamp(e.decay, 0.1f, 20.0f);
+    e.damping = std::clamp(e.damping, 0.0f, 1.0f);
+    e.time = std::clamp(e.time, 0.001f, 4.0f);
+    e.feedback = std::clamp(e.feedback, 0.0f, 0.95f);
+    e.mix = std::clamp(e.mix, 0.0f, 1.0f);
+    return e;
+}
+
+const BusDesc* MixerDesc::findBus(const std::string& name) const {
+    for (const BusDesc& b : buses)
+        if (b.name == name) return &b;
+    return nullptr;
+}
+
+bool MixerDesc::isUnder(const std::string& bus, const std::string& ancestor) const {
+    if (ancestor.empty() || ancestor == "Master") return true;
+    const BusDesc* b = findBus(bus);
+    for (size_t guard = 0; b && guard <= buses.size(); ++guard) {
+        if (b->parent == ancestor) return true;
+        b = b->parent.empty() ? nullptr : findBus(b->parent);
+    }
+    return false;
+}
+
+void MixerDesc::sanitize() {
+    for (EffectDesc& e : masterEffects) e.sidechain.clear();
+    for (BusDesc& b : buses) {
+        if (b.parent == "Master") b.parent.clear();
+        if (!b.parent.empty() && (!findBus(b.parent) || b.parent == b.name)) b.parent.clear();
+    }
+    for (BusDesc& b : buses) {  // a parent chain that comes back to the bus: the bus goes to Master
+        const BusDesc* p = b.parent.empty() ? nullptr : findBus(b.parent);
+        for (size_t guard = 0; p; ++guard) {
+            if (p == &b || guard > buses.size()) {
+                b.parent.clear();
+                break;
+            }
+            p = p->parent.empty() ? nullptr : findBus(p->parent);
+        }
+    }
+    // signal edges: bus -> parent, bus -> send target, sidechain source -> bus. A send or a sidechain is kept only
+    // if its target does not already reach its source.
+    std::vector<std::pair<std::string, std::string>> edges;
+    for (const BusDesc& b : buses) edges.emplace_back(b.name, b.parent.empty() ? "Master" : b.parent);
+    auto reaches = [&](const std::string& from, const std::string& to) {
+        std::vector<std::string> todo{from}, seen;
+        while (!todo.empty()) {
+            const std::string at = todo.back();
+            todo.pop_back();
+            if (at == to) return true;
+            if (std::find(seen.begin(), seen.end(), at) != seen.end()) continue;
+            seen.push_back(at);
+            for (const auto& [a, b2] : edges)
+                if (a == at) todo.push_back(b2);
+        }
+        return false;
+    };
+    for (BusDesc& b : buses) {
+        std::erase_if(b.sends, [&](const SendDesc& s) {
+            if (s.bus.empty() || s.bus == b.name || s.bus == "Master" || !findBus(s.bus)) return true;
+            if (reaches(s.bus, b.name)) return true;
+            edges.emplace_back(b.name, s.bus);
+            return false;
+        });
+        for (EffectDesc& e : b.effects) {
+            if (e.sidechain.empty()) continue;
+            if (e.type != EffectType::Compressor || e.sidechain == b.name || !findBus(e.sidechain) || reaches(b.name, e.sidechain)) {
+                e.sidechain.clear();
+                continue;
+            }
+            edges.emplace_back(e.sidechain, b.name);
+        }
+    }
+}
+
 const SnapshotDesc* MixerDesc::findSnapshot(const std::string& name) const {
     for (const SnapshotDesc& s : snapshots)
         if (s.name == name) return &s;
@@ -364,7 +587,18 @@ const SnapshotDesc* MixerDesc::findSnapshot(const std::string& name) const {
 
 json MixerDesc::toJson() const {
     json busesJson = json::array();
-    for (const BusDesc& b : buses) busesJson.push_back({{"name", b.name}, {"volumeDb", b.volumeDb}});
+    for (const BusDesc& b : buses) {
+        json bj{{"name", b.name}, {"volumeDb", b.volumeDb}};
+        if (!b.parent.empty()) bj["parent"] = b.parent;
+        if (b.mute) bj["mute"] = true;
+        if (!b.effects.empty()) bj["effects"] = effectsToJson(b.effects);
+        if (!b.sends.empty()) {
+            json sends = json::array();
+            for (const SendDesc& s : b.sends) sends.push_back({{"bus", s.bus}, {"levelDb", s.levelDb}});
+            bj["sends"] = sends;
+        }
+        busesJson.push_back(std::move(bj));
+    }
     json snapshotsJson = json::array();
     for (const SnapshotDesc& s : snapshots) {
         json sb = json::array();
@@ -375,20 +609,37 @@ json MixerDesc::toJson() const {
         }
         snapshotsJson.push_back({{"name", s.name}, {"fadeIn", s.fadeIn}, {"fadeOut", s.fadeOut}, {"buses", sb}});
     }
-    return json{{"version", 2}, {"masterVolumeDb", masterVolumeDb}, {"buses", busesJson}, {"snapshots", snapshotsJson}};
+    json j{{"version", 3},        {"masterVolumeDb", masterVolumeDb}, {"limiter", limiter}, {"limiterCeilingDb", limiterCeilingDb},
+           {"buses", busesJson}, {"snapshots", snapshotsJson}};
+    if (!masterEffects.empty()) j["masterEffects"] = effectsToJson(masterEffects);
+    return j;
 }
 
 MixerDesc MixerDesc::fromJson(const json& j) {
     MixerDesc m;
     jsonRead(j, "masterVolumeDb", m.masterVolumeDb);
+    jsonRead(j, "limiter", m.limiter);
+    jsonRead(j, "limiterCeilingDb", m.limiterCeilingDb);
+    m.limiterCeilingDb = std::clamp(m.limiterCeilingDb, -24.0f, 0.0f);
+    m.masterEffects = effectsFromJson(arrayOf(j, "masterEffects"));
     for (const json& bj : arrayOf(j, "buses")) {
         BusDesc b;
         jsonRead(bj, "name", b.name);
         jsonRead(bj, "volumeDb", b.volumeDb);
+        jsonRead(bj, "parent", b.parent);
+        jsonRead(bj, "mute", b.mute);
+        b.effects = effectsFromJson(arrayOf(bj, "effects"));
+        for (const json& sj : arrayOf(bj, "sends")) {
+            SendDesc s;
+            jsonRead(sj, "bus", s.bus);
+            jsonRead(sj, "levelDb", s.levelDb);
+            b.sends.push_back(std::move(s));
+        }
         if (b.name.empty() || b.name == "Master") continue;
         if (std::any_of(m.buses.begin(), m.buses.end(), [&](const BusDesc& o) { return o.name == b.name; })) continue;
         m.buses.push_back(std::move(b));
     }
+    m.sanitize();
     for (const json& sj : arrayOf(j, "snapshots")) {
         SnapshotDesc s;
         jsonRead(sj, "name", s.name);
@@ -413,14 +664,26 @@ MixerDesc MixerDesc::fromJson(const json& j) {
 
 MixerDesc MixerDesc::defaults() {
     MixerDesc m;
-    m.buses = {{"Music", 0.0f}, {"SFX", 0.0f}, {"Ambience", 0.0f}, {"UI", 0.0f}};
+    for (const char* name : {"Music", "SFX", "Ambience", "UI"}) {
+        BusDesc b;
+        b.name = name;
+        m.buses.push_back(std::move(b));
+    }
     return m;
 }
 
 // ------------------------------------------------------------------------------------ project
 
 json AudioProjectSettings::toJson() const {
-    json j{{"version", 2}, {"sampleRate", sampleRate}, {"frameSize", frameSize}, {"maxVoices", maxVoices}};
+    json j{{"version", 3},
+           {"sampleRate", sampleRate},
+           {"frameSize", frameSize},
+           {"maxVoices", maxVoices},
+           {"maxSpatialVoices", maxSpatialVoices},
+           {"virtualBelowDb", virtualBelowDb},
+           {"cacheMb", cacheMb},
+           {"device", device},
+           {"compressInBuilds", compressInBuilds}};
     j["parameters"] = parametersToJson(globalParameters);
     j["spatializer"] = spatializer.is_object() ? spatializer : json::object();
     return j;
@@ -431,6 +694,14 @@ AudioProjectSettings AudioProjectSettings::fromJson(const json& j) {
     jsonRead(j, "sampleRate", s.sampleRate);
     jsonRead(j, "frameSize", s.frameSize);
     jsonRead(j, "maxVoices", s.maxVoices);
+    jsonRead(j, "maxSpatialVoices", s.maxSpatialVoices);
+    jsonRead(j, "virtualBelowDb", s.virtualBelowDb);
+    jsonRead(j, "cacheMb", s.cacheMb);
+    jsonRead(j, "device", s.device);
+    jsonRead(j, "compressInBuilds", s.compressInBuilds);
+    s.maxSpatialVoices = std::clamp(s.maxSpatialVoices, 0, 1024);
+    s.virtualBelowDb = std::clamp(s.virtualBelowDb, -120.0f, -20.0f);
+    s.cacheMb = std::clamp(s.cacheMb, 8, 65536);
     s.globalParameters = parametersFromJson(arrayOf(j, "parameters"));
     if (j.is_object())
         if (auto it = j.find("spatializer"); it != j.end() && it->is_object()) s.spatializer = *it;

@@ -61,6 +61,9 @@ struct GameBuildInput {
     // Asks the C# part of a package (ManagedModule::packageRequest; null: C# is not loaded). Used for
     // what packages decide per side (me.auth: settings without the server's secrets, the Steam library).
     std::function<std::string(const std::string& package, const std::string& json)> packageRequest;
+    // The editor packages' part of a side's content (EditorPackage::buildContent of every loaded package;
+    // null: none). content: <build>/<side>/Content. Adds to `files`. False: the build fails.
+    std::function<bool(const std::filesystem::path& content, bool client, bool server, int& files, std::string* error)> packageContent;
 };
 
 struct GameBuildOutput {

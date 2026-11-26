@@ -74,6 +74,32 @@ public sealed unsafe class ServerNet
         finally { w.Dispose(); }
     }
 
+    /// <summary>To every player whose viewer (<see cref="SetViewer"/>, usually their character) is within
+    /// <paramref name="radius"/> meters of a position, measured on the ground plane like the interest management.
+    /// Players without a viewer get it too: they see everything. For things that happen at a place and are no
+    /// entity: a sound, an effect.</summary>
+    /// <param name="position">Where it happens (world space).</param>
+    /// <param name="radius">Meters; 0 or less = the map's interest radius (what players see entities within).</param>
+    /// <param name="message">A [ClientRpc] message.</param>
+    /// <example>
+    /// <code>
+    /// Net.SendAround(explosion, 80f, new ScreenShake(0.6f));
+    /// </code>
+    /// </example>
+    public void SendAround<T>(System.Numerics.Vector3 position, float radius, T message) where T : IRpcMessage<T>
+    {
+        RpcChecks.Expect<T>(RpcDirection.ToClient);
+        var w = new NetWriter(64);
+        try
+        {
+            message.Write(ref w);
+            float* xyz = stackalloc float[3] { position.X, position.Y, position.Z };
+            fixed (byte* p = w.WrittenSpan)
+                Native.Api->ServerSendAround(_server, xyz, radius, T.RpcId, p, (uint)w.Length, T.RpcReliable ? 1 : 0);
+        }
+        finally { w.Dispose(); }
+    }
+
     /// <summary>Sends a [ClientRpc] message to every player in this map instance (every player of the game: <see cref="GlobalNet"/>).</summary>
     /// <param name="message">A [ClientRpc] message.</param>
     public void Broadcast<T>(T message) where T : IRpcMessage<T>

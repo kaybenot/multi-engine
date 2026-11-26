@@ -13,6 +13,7 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/Spatializer.h"
 #include "me/packages/Package.h"
+#include "me/testing/Check.h"
 
 namespace me {
 std::unique_ptr<Package> createSteamAudioPackage();
@@ -23,18 +24,6 @@ using namespace me::audio;
 namespace fs = std::filesystem;
 
 namespace {
-
-int g_failures = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 void writeTone(const fs::path& file) {
     const uint32_t rate = 48000, frames = rate * 2;
@@ -170,6 +159,30 @@ int main() {
         engine.update();
         listen(ev, {0, 0, 2}, frontL, frontR);
         CHECK(std::fabs(l - frontL) < frontL * 0.2);
+        // the same wall as triangles (the collision mesh of a model): occluded too, and only that mesh is rebuilt
+        {
+            AcousticMesh mesh;
+            mesh.id = 77;
+            mesh.revision = 1;
+            mesh.material = 2;
+            mesh.vertices = {{-6, -6, -3}, {6, -6, -3}, {6, 6, -3}, {-6, 6, -3}};
+            mesh.indices = {0, 1, 2, 0, 2, 3};
+            engine.setGeometry(&g_owner, {}, {mesh});
+            engine.update();
+            double ml = 0, mr = 0;
+            listen(ev, {0, 0, -6}, ml, mr);
+            std::printf("  mesh wall: behind it %.2f (%s)\n", ml, engine.stats().acoustics.c_str());
+            CHECK(ml < openL * 0.1);
+            CHECK(engine.stats().acoustics.find("0 boxes, 1 mesh (2 triangles)") == 0);
+            mesh.revision = 2;  // it moved away: sound passes again
+            for (Vec3& v : mesh.vertices) v.z = -40.0f;
+            engine.setGeometry(&g_owner, {}, {mesh});
+            engine.update();
+            listen(ev, {0, 0, -6}, ml, mr);
+            CHECK(std::fabs(ml - openL) < openL * 0.2);
+            engine.setGeometry(&g_owner, {});
+            engine.update();
+        }
         // a closed concrete room around the listener: reverb
         std::vector<AcousticBox> room;
         auto slab = [&](Vec3 c, Vec3 x, Vec3 y, Vec3 z) {
@@ -196,7 +209,7 @@ int main() {
         }
         std::printf("  room: %s\n", engine.stats().acoustics.c_str());
         CHECK(reverb);
-        // a short sound (0.3 s): in the room its reverb rings on after it (the sound stays alive for it)
+        // a short sound (0.3 s): in the room its reverb rings on after it
         AudioEventDesc shortDesc;
         shortDesc.simpleInstrument().sounds = {{tone, 1.0f}};
         shortDesc.simpleInstrument().length = 0.3f;
@@ -229,7 +242,8 @@ int main() {
         std::printf("  tail at 0.5 s: dry %.6f, in the room %.6f (sound at 0.1 s: %.1f)\n", dry[10], inRoom[10], dry[2]);
         CHECK(dry[2] > 1.0 && inRoom[2] > 1.0);
         CHECK(dry[10] < 1e-6 && !dryPlaying);   // dry: over when the sound is
-        CHECK(inRoom[10] > dry[2] * 1e-4 && roomPlaying);  // the room rings on
+        // the room rings on after the sound, and its voice, are gone: the reverb is one for all voices
+        CHECK(inRoom[10] > dry[2] * 1e-4 && !roomPlaying);
         engine.removeWorld(&g_owner);
         engine.shutdown();
     }

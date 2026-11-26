@@ -1,16 +1,30 @@
-// The audio engine on miniaudio: one ma_engine (device + node graph), a sound group per bus (with a
-// low-pass filter for snapshots), and per playing event (instance) a sound group its instruments
-// play into. 3D instances go through a node of ours that hands their mix to a SpatialVoice
-// (Spatializer.h):
+// The audio engine on miniaudio: one ma_engine (device + node graph), the mixer's buses, and per real
+// instance a sound group its voices play into. 3D instances go through a node of ours that hands their mix to a
+// SpatialVoice (Spatializer.h):
 //
-//   instrument sounds -> instance group -> VoiceNode (SpatialVoice: stereo -> stereo) -> bus group -> bus LPF -> Master -> endpoint
-//   instrument sounds -> instance group (2D) ------------------------------------------> bus group -> ...
+//   voices -> instance group -> VoiceNode (SpatialVoice: mono / stereo -> stereo) -> bus group -> ...
+//   voices -> instance group (2D) -----------------------------------------------> bus group -> ...
 //
-// The timeline: every update the engine looks a little ahead (kLookahead) and starts the
-// instruments the playhead will reach, at the exact sample (ma_sound_set_start_time_in_pcm_frames).
-// A loop region makes passes: pass 0 plays the timeline up to loopEnd, every further pass plays
-// [loopStart, loopEnd) again, until the instance is released (the last pass then continues past
-// loopEnd) or stopped.
+// A bus: its group (the fader), then a node of ours running its BusStrip (effects, snapshot low-pass, meter),
+// then its parent's group; a bus with sends or one that keys another bus's compressor goes through a splitter:
+//
+//   bus group -> StripNode -> [splitter] -> parent group        (Master: -> endpoint)
+//                                       \-> send target group / sidechain input of another StripNode
+//
+// Instances and voices. An Instance is the logic of a playing event; its Voices are instruments its timeline
+// started, each with the engine frame its first sample belongs to. A voice is real when it has a ma_sound
+// (and its instance a group): then it is mixed. Making a voice real at any later time seeks into the sound by
+// the time that passed, so virtual instances, paused ones, sounds whose file arrives late and seek() are one
+// mechanism (realizeVoice).
+//
+// The timeline: every tick the engine looks a little ahead (kLookahead) and starts the instruments the
+// playhead will reach, at the exact sample (ma_sound_set_start_time_in_pcm_frames). A loop region makes
+// passes: pass 0 plays the timeline up to loopEnd, every further pass plays [loopStart, loopEnd) again, until
+// the instance is released (the last pass then continues past loopEnd) or stopped.
+//
+// Threads: the engine's state is guarded by one recursive lock. The control thread ticks every kTick seconds
+// (it only tries the lock: a caller that holds it for long delays a tick, never blocks the thread); the audio
+// thread (miniaudio's device callback) never takes it. The engine's clock is the frames mixed so far.
 #include "me/audio/AudioEngine.h"
 
 #include <algorithm>
@@ -21,14 +35,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <random>
 #include <set>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 
 #include <miniaudio.h>
 #include <nlohmann/json.hpp>
 
+#include "BusStrip.h"
+#include "SoundCache.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/Log.h"
 
@@ -37,16 +55,46 @@ namespace fs = std::filesystem;
 
 namespace {
 
+using Frame = int64_t;  // engine frames; negative: before the engine's time 0 (a seek far into a timeline)
+
 constexpr double kLookahead = 0.1;  // seconds of timeline scheduled ahead of the playhead
+constexpr double kTick = 0.005;     // seconds between ticks of the control thread
 constexpr float kMaxCutoff = 20000.0f;
+constexpr float kRealBonus = 1.25f;  // what plays keeps its voice against a slightly louder newcomer
 
 double now() {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-// A voice's parameters, written by the main thread and read by the audio thread. The audio thread
-// never waits: if the main thread is writing, it keeps the previous block's values.
+// ---- what the audio thread tells the engine
+std::atomic<float> g_mixMs{0.0f};
+std::atomic<float> g_mixPeakMs{0.0f};
+std::atomic<bool> g_deviceStopped{false};
+std::atomic<bool> g_expectStop{false};
+
+void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint32 frameCount) {
+    static float windowPeak = 0.0f;  // audio thread only
+    static uint32_t windowFrames = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    ma_engine_read_pcm_frames(static_cast<ma_engine*>(device->pUserData), output, frameCount, nullptr);
+    const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    g_mixMs.store(ms, std::memory_order_relaxed);
+    windowPeak = std::max(windowPeak, ms);
+    windowFrames += frameCount;
+    if (windowFrames >= device->sampleRate) {  // the worst block of the last second
+        g_mixPeakMs.store(windowPeak, std::memory_order_relaxed);
+        windowPeak = 0.0f;
+        windowFrames = 0;
+    }
+}
+
+void deviceNotification(const ma_device_notification* n) {
+    if (n->type == ma_device_notification_type_stopped && !g_expectStop.load()) g_deviceStopped.store(true);
+}
+
+// A voice's parameters, written by the engine and read by the audio thread. The audio thread
+// never waits: if the engine is writing, it keeps the previous block's values.
 struct VoiceState {
     std::unique_ptr<SpatialVoice> voice;
     std::atomic_flag lock = ATOMIC_FLAG_INIT;
@@ -81,15 +129,63 @@ void voiceNodeProcess(ma_node* node, const float** framesIn, ma_uint32* frameCou
 
 ma_node_vtable g_voiceNodeVtable = {voiceNodeProcess, nullptr, 1, 1, 0};
 
+// A miniaudio node around a BusStrip: input 0 is the bus, the others are its compressors' sidechains.
+struct StripNode {
+    ma_node_base base;
+    BusStrip* strip;
+    ma_uint32 inputs;
+};
+
+void stripNodeProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
+    StripNode* n = reinterpret_cast<StripNode*>(node);
+    const ma_uint32 frames = frameCountIn ? std::min(*frameCountIn, *frameCountOut) : *frameCountOut;
+    if (framesIn && framesIn[0]) std::memcpy(framesOut[0], framesIn[0], sizeof(float) * 2 * frames);
+    else std::memset(framesOut[0], 0, sizeof(float) * 2 * frames);
+    const float* side[BusStrip::kMaxEffects] = {};
+    for (ma_uint32 i = 1; i < n->inputs && i <= BusStrip::kMaxEffects; ++i) side[i - 1] = framesIn ? framesIn[i] : nullptr;
+    n->strip->process(framesOut[0], side, frames);
+    if (frameCountIn) *frameCountIn = frames;
+    *frameCountOut = frames;
+}
+
+// always processed: reverb tails ring out and meters fall back when nothing plays into the bus
+ma_node_vtable g_stripNodeVtable = {stripNodeProcess, nullptr, MA_NODE_BUS_COUNT_UNKNOWN, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING};
+
+// The spatializer's shared reverb as a source of the node graph (no inputs: voices feed the spatializer directly).
+struct ReverbNode {
+    ma_node_base base;
+    Spatializer* spatializer;
+};
+
+void reverbNodeProcess(ma_node* node, const float** /*framesIn*/, ma_uint32* /*frameCountIn*/, float** framesOut, ma_uint32* frameCountOut) {
+    ReverbNode* n = reinterpret_cast<ReverbNode*>(node);
+    if (!n->spatializer->processReverb(framesOut[0], *frameCountOut)) std::memset(framesOut[0], 0, sizeof(float) * 2 * *frameCountOut);
+}
+
+ma_node_vtable g_reverbNodeVtable = {reverbNodeProcess, nullptr, 0, 1, 0};
+
+// What the game set on a bus: kept by name across reloads of the mixer.
+struct BusUser {
+    float gain = 1.0f;
+    bool mute = false;
+    bool solo = false;
+    bool paused = false;
+};
+
 struct Bus {
     std::string name;
+    std::string parent;  // "" for Master and for buses directly under it
     std::unique_ptr<ma_sound_group> group;
-    std::unique_ptr<ma_lpf_node> lpf;
+    std::unique_ptr<BusStrip> strip;
+    std::unique_ptr<StripNode> node;
+    std::unique_ptr<ma_splitter_node> splitter;
+    std::vector<std::pair<std::string, int>> sendOutputs;  // send target -> the splitter's output
     float designGain = 1.0f;  // Mixer.json
-    float userGain = 1.0f;    // setBusVolume
+    bool designMute = false;
     float snapshotDb = 0.0f;  // active snapshots
     float cutoff = kMaxCutoff;
     float appliedGain = -1.0f, appliedCutoff = -1.0f;
+    bool audible = true;
 };
 
 struct Param {
@@ -102,25 +198,37 @@ struct Param {
             current = target;
             return;
         }
-        if (dt <= 0.0f) return;  // no time passed (two updates within one mixing block)
+        if (dt <= 0.0f) return;  // no time passed (two ticks within one mixing block)
         const float d = target - current, maxStep = seekSpeed * dt;
         current = std::fabs(d) <= maxStep ? target : current + (d > 0 ? maxStep : -maxStep);
     }
 };
 
-// One instrument playing.
+// One instrument playing: logic always, a ma_sound while it is real.
 struct Voice {
-    std::unique_ptr<ma_sound> sound;
     int track = 0;
+    int instrument = 0;
+    int pass = 0;
+    AssetId source = 0;
+    const fs::path* file = nullptr;  // in its instance's `files`
     float gain = 1.0f;   // the instrument's volume (randomized once)
     float pitch = 1.0f;  // the instrument's pitch (randomized once)
-    ma_uint64 startFrame = 0;
-    int pass = 0;
-    bool loopCut = false;            // scheduled to stop at the end of its loop pass
-    ma_uint64 lengthStop = 0;        // stop of its own length (0 = none)
-    ma_uint64 pendingStop = 0;       // a stop with fade-out still to schedule (after the fade-in)
-    ma_uint64 pendingFadeFrames = 0;
-    ma_uint64 fadeInEnd = 0;
+    Frame startFrame = 0;    // the engine frame of its first sample
+    Frame lengthStop = 0;    // stop of its own length (0 = none)
+    Frame stopFrame = 0;     // where it stops: its length or the end of its loop pass (0 = when the sound ends)
+    Frame fadeInFrames = 0;
+    Frame fadeOutFrames = 0;
+    bool loopCut = false;  // stopFrame is the end of its loop pass
+    bool loop = false;
+    bool stream = false;
+    // ---- real
+    std::shared_ptr<const SoundData> data;
+    std::unique_ptr<ma_audio_buffer_ref> ref;
+    std::unique_ptr<ma_sound> sound;
+    bool waiting = false;        // its file is being decoded
+    Frame fadeInEnd = 0;
+    Frame pendingStop = 0;       // a stop with fade-out still to schedule (after the fade-in)
+    Frame pendingFadeFrames = 0;
 };
 
 struct Instance {
@@ -128,9 +236,7 @@ struct Instance {
     AssetId event = 0;
     Owner owner = nullptr;
     std::shared_ptr<const AudioEventDesc> desc;
-    std::unique_ptr<ma_sound_group> group;
-    std::unique_ptr<VoiceNode> node;
-    std::unique_ptr<VoiceState> voice;
+    std::unordered_map<AssetId, fs::path> files;  // the event's sounds (resolved when it started)
     std::vector<std::unique_ptr<Voice>> voices;
     std::vector<std::vector<int>> triggeredPass;  // [track][instrument]: the last pass it was reached in
     std::unordered_map<std::string, Param> params;
@@ -138,13 +244,30 @@ struct Instance {
     Vec3 position, forward{0, 0, -1};
     float baseGain = 1.0f, basePitch = 1.0f;  // the event's (randomized once)
     float userGain = 1.0f, userPitch = 1.0f;
-    ma_uint64 baseFrame = 0;  // engine frame of timeline 0
+    Frame baseFrame = 0;  // engine frame of timeline 0
     int releasedPass = INT_MAX;
     double startedAt = 0.0;
     bool stopping = false;
-    double stopAt = 0.0;  // wall time the fade-out ends
-    bool muted = false;   // not the focused owner
+    Frame stopAt = 0;    // the frame the fade-out ends
+    bool muted = false;  // not the focused owner
+    bool pending = true;  // the timeline has more to start
+    // pause
+    bool userPaused = false;
+    bool paused = false;  // effective: its own, its owner's or its bus's
+    Frame pausedAt = 0;
+    // audibility (last tick)
+    float distance = 0.0f;
+    float audibility = 1.0f;
+    float key = 1.0f;  // audibility weighted by priority
+    // ---- real: mixed now
+    bool real = false;
+    bool spatialized = false;  // through the spatializer's voice (else the panner's)
+    bool wantSpatial = false;
+    std::unique_ptr<ma_sound_group> group;
+    std::unique_ptr<VoiceNode> node;
+    std::unique_ptr<VoiceState> voice;
     float appliedGain = -1.0f, appliedPitch = -1.0f;
+    bool faded = false;  // the event's fade-in was applied
 };
 
 struct CachedEvent {
@@ -169,9 +292,36 @@ std::string toUtf8(const fs::path& p) {
     return std::string(s.begin(), s.end());
 }
 
+float gainToDb(float gain) { return gain <= 1e-6f ? -120.0f : 20.0f * std::log10(gain); }
+
+std::string mixerSignature(const MixerDesc& m) {
+    std::string s = m.limiter ? "L|" : "-|";
+    auto effects = [&](const std::vector<EffectDesc>& list) {
+        for (const EffectDesc& e : list) {
+            s += EffectDesc::typeName(e.type);
+            s += ':';
+            s += e.sidechain;
+            s += ',';
+        }
+        s += ';';
+    };
+    effects(m.masterEffects);
+    for (const BusDesc& b : m.buses) {
+        s += b.name + '>' + b.parent + '{';
+        effects(b.effects);
+        for (const SendDesc& send : b.sends) s += send.bus + ',';
+        s += '}';
+    }
+    return s;
+}
+
 }  // namespace
 
 struct AudioEngine::Impl {
+    std::recursive_mutex mutex;
+    std::thread control;
+    std::atomic<bool> controlQuit{false};
+
     bool running = false;
     // setMuted: the engine's output volume is 0. A process started for an AI assistant in the background (ME_BACKGROUND=1:
     // the editor with --background and the games it starts) begins silent.
@@ -179,24 +329,38 @@ struct AudioEngine::Impl {
         const char* background = std::getenv("ME_BACKGROUND");
         return background && background[0] == '1';
     }();
-    bool noDevice = false;
+    bool noDevice = false;  // StartOptions: the caller mixes with readFrames()
+    bool threaded = false;  // the control thread ticks (else update() does)
+    bool silent = false;    // no device could be opened: the control thread mixes into nothing
+    bool enginePaused = false;
+    bool hotReload = false;
     ma_engine engine{};
+    ma_context context{};
+    bool haveContext = false;
     ma_uint32 rate = 48000;
     AudioProjectSettings settings;
-    MixerDesc mixer;
+    StartOptions options;
+    MixerDesc mixer;                 // Mixer.json
+    std::unique_ptr<MixerDesc> mixerOverride;  // the editor's
+    std::string builtSignature;
     fs::path audioDir;
     std::vector<std::unique_ptr<Bus>> buses;  // [0] = Master
+    std::unique_ptr<ReverbNode> reverbNode;   // the spatializer's shared reverb (into "Reverb" or Master)
+    std::unordered_map<std::string, BusUser> busUsers;
     std::unordered_map<InstanceId, std::unique_ptr<Instance>> instances;
     InstanceId nextId = 1;
+    int realVoices = 0;
     std::unordered_map<AssetId, CachedEvent> events;
     std::map<std::tuple<AssetId, Owner, int, int>, PlaylistState> playlists;
     std::map<std::pair<AssetId, Owner>, double> lastPlayed;
     std::unordered_map<Owner, Listener> listeners;
     std::set<Owner> worlds;
+    std::set<Owner> pausedOwners;
     // acoustic geometry per world (AudioSystem), the spatializer gets the one of the world heard
     struct Geometry {
         uint64_t hash = 0;
         std::vector<AcousticBox> boxes;
+        std::vector<AcousticMesh> meshes;
     };
     std::unordered_map<Owner, Geometry> geometry;
     Owner appliedGeometryOwner = nullptr;
@@ -205,18 +369,30 @@ struct AudioEngine::Impl {
     std::map<std::string, ActiveSnapshot> snapshots;
     std::set<AssetId> warnedMissing;
     std::unordered_map<AssetId, std::pair<fs::file_time_type, float>> soundLengths;
+    std::unordered_map<AssetId, fs::file_time_type> soundStamps;  // hot reload
+    std::unordered_map<AssetId, std::vector<AssetId>> preloaded;  // event -> the sounds it pinned
     Owner focus = nullptr;
     Spatializer* startedSpatializer = nullptr;  // the one start() succeeded with
     std::mt19937 rng{std::random_device{}()};
     std::string device;
-    double lastUpdate = 0.0;
+    SoundCache cache;
+    double lastTick = 0.0;
+    double lastSpatial = -1.0;
+    double pumpFrom = 0.0;      // silent: wall time the pumping started at
+    uint64_t pumped = 0;        //         frames mixed into nothing since then
+    double lastDeviceTry = 0.0;
+    std::vector<float> scratch;
+    int tickCount = 0;
 
     float random01() { return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng); }
-    ma_uint64 frames(double seconds) const { return static_cast<ma_uint64>(std::max(0.0, seconds) * rate + 0.5); }
-    ma_uint64 engineTime() { return ma_engine_get_time_in_pcm_frames(&engine); }
-    // Seconds for fades, cooldowns and parameter seeking: the wall clock, or without a device (tests,
-    // offline mixing) the frames mixed so far, so results do not depend on how fast the mixing runs.
-    double clock() { return noDevice && rate ? static_cast<double>(engineTime()) / rate : now(); }
+    Frame frames(double seconds) const { return static_cast<Frame>(std::llround(seconds * rate)); }
+    Frame engineTime() { return static_cast<Frame>(ma_engine_get_time_in_pcm_frames(&engine)); }
+    // Seconds for fades, cooldowns and parameter seeking: the frames mixed so far, so nothing depends on how the
+    // caller's frames fall (and results of offline mixing do not depend on how fast it runs).
+    double clock() { return rate ? static_cast<double>(engineTime()) / rate : 0.0; }
+    static ma_uint64 clampFrame(Frame f) { return f < 0 ? 0 : static_cast<ma_uint64>(f); }
+
+    const MixerDesc& activeMixer() const { return mixerOverride ? *mixerOverride : mixer; }
 
     Bus* findBus(std::string_view name) {
         if (buses.empty()) return nullptr;
@@ -226,32 +402,250 @@ struct AudioEngine::Impl {
         return nullptr;
     }
 
-    // ---- mixer
-    bool createBus(Bus& b, ma_node* output) {
-        b.group = std::make_unique<ma_sound_group>();
-        ma_sound_group_config gc = ma_sound_group_config_init_2(&engine);
-        gc.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
-        if (ma_sound_group_init_ex(&engine, &gc, b.group.get()) != MA_SUCCESS) {
-            b.group.reset();
+    // ------------------------------------------------------------------ the device
+    bool initEngine(bool wantDevice, const std::string& deviceName, std::string* error) {
+        ma_engine_config config = ma_engine_config_init();
+        config.channels = 2;
+        config.sampleRate = settings.sampleRate;
+        config.periodSizeInFrames = settings.frameSize;
+        config.listenerCount = 1;
+        config.noDevice = wantDevice ? MA_FALSE : MA_TRUE;
+        ma_device_id deviceId{};
+        if (wantDevice) {
+            if (!haveContext) haveContext = ma_context_init(nullptr, 0, nullptr, &context) == MA_SUCCESS;
+            if (haveContext) {
+                config.pContext = &context;
+                if (!deviceName.empty()) {
+                    ma_device_info* infos = nullptr;
+                    ma_uint32 count = 0;
+                    bool found = false;
+                    if (ma_context_get_devices(&context, &infos, &count, nullptr, nullptr) == MA_SUCCESS)
+                        for (ma_uint32 i = 0; i < count && !found; ++i)
+                            if (deviceName == infos[i].name) {
+                                deviceId = infos[i].id;
+                                config.pPlaybackDeviceID = &deviceId;
+                                found = true;
+                            }
+                    if (!found) logWarn("audio: no output device '{}': using the default one", deviceName);
+                }
+            }
+            config.dataCallback = deviceData;
+            config.notificationCallback = deviceNotification;
+        }
+        g_expectStop.store(false);
+        const ma_result r = ma_engine_init(&config, &engine);
+        if (r != MA_SUCCESS) {
+            if (error) *error = std::string("cannot open the audio device (") + ma_result_description(r) + ")";
             return false;
         }
-        b.lpf = std::make_unique<ma_lpf_node>();
-        const ma_lpf_node_config lc = ma_lpf_node_config_init(2, rate, std::min(kMaxCutoff, rate * 0.45f), 2);
-        if (ma_lpf_node_init(ma_engine_get_node_graph(&engine), &lc, nullptr, b.lpf.get()) != MA_SUCCESS) {
-            b.lpf.reset();
-            ma_node_attach_output_bus(b.group.get(), 0, output, 0);
-            return true;
-        }
-        ma_node_attach_output_bus(b.lpf.get(), 0, output, 0);
-        ma_node_attach_output_bus(b.group.get(), 0, b.lpf.get(), 0);
+        g_deviceStopped.store(false);
+        rate = ma_engine_get_sample_rate(&engine);
+        device = "-";
+        if (wantDevice)
+            if (ma_device* d = ma_engine_get_device(&engine)) device = d->playback.name;
+        if (muted) ma_engine_set_volume(&engine, 0.0f);
         return true;
     }
 
-    void destroyBus(Bus& b) {
-        if (b.group) ma_sound_group_uninit(b.group.get());
-        if (b.lpf) ma_lpf_node_uninit(b.lpf.get(), nullptr);
-        b.group.reset();
-        b.lpf.reset();
+    // Opens the device (or, without one, a silent engine the control thread drives).
+    bool openOutput(std::string* error) {
+        silent = false;
+        if (noDevice) return initEngine(false, {}, error);
+        const std::string name = !options.device.empty() ? options.device : settings.device;
+        std::string why;
+        if (initEngine(true, name, &why)) return true;
+        logWarn("audio: {}: sounds play into nothing until a device appears", why);
+        if (!initEngine(false, {}, error)) return false;
+        silent = true;
+        pumpFrom = now();
+        pumped = 0;
+        lastDeviceTry = pumpFrom;
+        return true;
+    }
+
+    void closeOutput() {
+        g_expectStop.store(true);
+        ma_engine_uninit(&engine);
+    }
+
+    // Another device (or the same after it was lost) under everything that plays: instances keep their places.
+    bool reopenOutput() {
+        const Frame before = engineTime();
+        for (auto& [id, inst] : instances) unrealize(*inst);
+        destroyBuses();
+        closeOutput();
+        std::string error;
+        if (!openOutput(&error)) {
+            logError("audio: {}", error);
+            running = false;
+            destroyAll();
+            return false;
+        }
+        const Frame shift = engineTime() - before;
+        for (auto& [id, inst] : instances) shiftInstance(*inst, shift);
+        for (auto& [k, t] : lastPlayed) t += static_cast<double>(shift) / rate;
+        lastTick = clock();
+        buildMixer();
+        if (!silent) logInfo("audio: output on '{}'", device);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ mixer
+    void destroyBuses() {
+        if (reverbNode) ma_node_uninit(&reverbNode->base, nullptr);
+        reverbNode.reset();
+        for (auto& b : buses) {
+            if (b->splitter) ma_splitter_node_uninit(b->splitter.get(), nullptr);
+            if (b->node) ma_node_uninit(&b->node->base, nullptr);
+            if (b->group) ma_sound_group_uninit(b->group.get());
+        }
+        buses.clear();
+        builtSignature.clear();
+    }
+
+    std::unique_ptr<Bus> createBus(const std::string& name, const std::string& parent, const std::vector<EffectDesc>& effects, float limiterCeilingDb) {
+        auto b = std::make_unique<Bus>();
+        b->name = name;
+        b->parent = parent;
+        b->group = std::make_unique<ma_sound_group>();
+        ma_sound_group_config gc = ma_sound_group_config_init_2(&engine);
+        gc.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT | MA_SOUND_FLAG_NO_PITCH;
+        if (ma_sound_group_init_ex(&engine, &gc, b->group.get()) != MA_SUCCESS) {
+            b->group.reset();
+            return nullptr;
+        }
+        b->strip = std::make_unique<BusStrip>(effects, rate, limiterCeilingDb);
+        b->node = std::make_unique<StripNode>();
+        b->node->strip = b->strip.get();
+        b->node->inputs = 1 + static_cast<ma_uint32>(b->strip->sidechainCount());
+        std::vector<ma_uint32> inChannels(b->node->inputs, 2);
+        const ma_uint32 outChannels = 2;
+        ma_node_config nc = ma_node_config_init();
+        nc.vtable = &g_stripNodeVtable;
+        nc.inputBusCount = b->node->inputs;
+        nc.pInputChannels = inChannels.data();
+        nc.pOutputChannels = &outChannels;
+        if (ma_node_init(ma_engine_get_node_graph(&engine), &nc, nullptr, &b->node->base) != MA_SUCCESS) {
+            ma_sound_group_uninit(b->group.get());
+            return nullptr;
+        }
+        ma_node_attach_output_bus(b->group.get(), 0, &b->node->base, 0);
+        return b;
+    }
+
+    // The node graph of the active mixer. Nothing may be attached to the old buses: instances are unrealized
+    // first (the next tick makes them real again, where they would be by then).
+    void buildMixer() {
+        const MixerDesc& m = activeMixer();
+        const std::string signature = mixerSignature(m) + (startedSpatializer ? "|spatializer" : "");
+        if (!buses.empty() && signature == builtSignature) {
+            applyDesign();
+            return;
+        }
+        for (auto& [id, inst] : instances) unrealize(*inst);
+        destroyBuses();
+        auto master = createBus("Master", "", m.masterEffects, m.limiter ? m.limiterCeilingDb : 1.0f);
+        if (!master) {
+            logWarn("audio: cannot create the Master bus");
+            return;
+        }
+        buses.push_back(std::move(master));
+        for (const BusDesc& d : m.buses) {
+            auto b = createBus(d.name, d.parent, d.effects, 1.0f);
+            if (!b) {
+                logWarn("audio: cannot create bus {}", d.name);
+                continue;
+            }
+            buses.push_back(std::move(b));
+        }
+        // where each bus's output goes: its parent, its sends, the compressors it keys
+        struct Output {
+            ma_node* node;
+            ma_uint32 input;
+            std::string send;  // the send it is (its level is set by applyDesign)
+        };
+        std::unordered_map<std::string, std::vector<Output>> outputs;
+        for (size_t i = 1; i < buses.size(); ++i) {
+            Bus& b = *buses[i];
+            Bus* parent = findBus(b.parent);
+            outputs[b.name].push_back({reinterpret_cast<ma_node*>(parent ? parent->group.get() : buses[0]->group.get()), 0, {}});
+        }
+        for (const BusDesc& d : m.buses) {
+            if (!findBus(d.name) || findBus(d.name) == buses[0].get()) continue;
+            for (const SendDesc& send : d.sends)
+                if (Bus* target = findBus(send.bus); target && target != buses[0].get())
+                    outputs[d.name].push_back({reinterpret_cast<ma_node*>(target->group.get()), 0, send.bus});
+            int sidechain = 0;
+            for (size_t e = 0; e < d.effects.size() && e < BusStrip::kMaxEffects; ++e) {
+                if (d.effects[e].type != EffectType::Compressor || d.effects[e].sidechain.empty()) continue;
+                Bus* keyed = findBus(d.name);
+                Bus* source = findBus(d.effects[e].sidechain);
+                ++sidechain;
+                if (source && source != buses[0].get() && static_cast<ma_uint32>(sidechain) < keyed->node->inputs)
+                    outputs[source->name].push_back({&keyed->node->base, static_cast<ma_uint32>(sidechain), {}});
+            }
+        }
+        ma_node_attach_output_bus(&buses[0]->node->base, 0, ma_engine_get_endpoint(&engine), 0);
+        for (size_t i = 1; i < buses.size(); ++i) {
+            Bus& b = *buses[i];
+            const std::vector<Output>& out = outputs[b.name];
+            if (out.size() == 1) {
+                ma_node_attach_output_bus(&b.node->base, 0, out[0].node, out[0].input);
+                continue;
+            }
+            b.splitter = std::make_unique<ma_splitter_node>();
+            ma_splitter_node_config sc = ma_splitter_node_config_init(2);
+            sc.outputBusCount = static_cast<ma_uint32>(out.size());
+            if (ma_splitter_node_init(ma_engine_get_node_graph(&engine), &sc, nullptr, b.splitter.get()) != MA_SUCCESS) {
+                b.splitter.reset();
+                ma_node_attach_output_bus(&b.node->base, 0, out[0].node, out[0].input);
+                continue;
+            }
+            ma_node_attach_output_bus(&b.node->base, 0, b.splitter.get(), 0);
+            for (size_t k = 0; k < out.size(); ++k) {
+                ma_node_attach_output_bus(b.splitter.get(), static_cast<ma_uint32>(k), out[k].node, out[k].input);
+                if (!out[k].send.empty()) b.sendOutputs.emplace_back(out[k].send, static_cast<int>(k));
+            }
+        }
+        // the spatializer's shared reverb: a bus named "Reverb" takes it (so its level and color are the mixer's)
+        if (startedSpatializer) {
+            reverbNode = std::make_unique<ReverbNode>();
+            reverbNode->spatializer = startedSpatializer;
+            const ma_uint32 outChannels = 2;
+            ma_node_config nc = ma_node_config_init();
+            nc.vtable = &g_reverbNodeVtable;
+            nc.pOutputChannels = &outChannels;
+            if (ma_node_init(ma_engine_get_node_graph(&engine), &nc, nullptr, &reverbNode->base) == MA_SUCCESS) {
+                Bus* target = findBus("Reverb");
+                if (!target) target = buses[0].get();
+                ma_node_attach_output_bus(&reverbNode->base, 0, target->group.get(), 0);
+            } else {
+                reverbNode.reset();
+            }
+        }
+        builtSignature = signature;
+        applyDesign();
+    }
+
+    // The values of the active mixer on the graph that is built: faders, mutes, effect parameters, send levels.
+    void applyDesign() {
+        const MixerDesc& m = activeMixer();
+        if (buses.empty()) return;
+        buses[0]->designGain = dbToGain(m.masterVolumeDb);
+        buses[0]->designMute = false;
+        buses[0]->strip->setEffects(m.masterEffects, m.limiter ? m.limiterCeilingDb : 1.0f);
+        for (const BusDesc& d : m.buses) {
+            Bus* b = findBus(d.name);
+            if (!b || b == buses[0].get()) continue;
+            b->designGain = dbToGain(d.volumeDb);
+            b->designMute = d.mute;
+            b->strip->setEffects(d.effects, 1.0f);
+            if (b->splitter)
+                for (const auto& [target, output] : b->sendOutputs)
+                    for (const SendDesc& send : d.sends)
+                        if (send.bus == target) ma_node_set_output_bus_volume(b->splitter.get(), static_cast<ma_uint32>(output), dbToGain(send.levelDb));
+        }
+        applyMixer();
     }
 
     void loadMixer() {
@@ -263,38 +657,27 @@ struct AudioEngine::Impl {
             if (readJsonFile(audioDir / "Mixer.json", j, &error)) mixer = MixerDesc::fromJson(j);
             else logWarn("audio: {}", error);
         }
-        if (buses.empty()) {
-            auto master = std::make_unique<Bus>();
-            master->name = "Master";
-            if (!createBus(*master, ma_engine_get_endpoint(&engine))) logWarn("audio: cannot create the Master bus");
-            buses.push_back(std::move(master));
-        }
-        buses[0]->designGain = dbToGain(mixer.masterVolumeDb);
-        for (const BusDesc& d : mixer.buses) {
-            Bus* bus = findBus(d.name);
-            if (!bus) {
-                auto b = std::make_unique<Bus>();
-                b->name = d.name;
-                if (!buses[0]->group || !createBus(*b, reinterpret_cast<ma_node*>(buses[0]->group.get()))) {
-                    logWarn("audio: cannot create bus {}", d.name);
-                    continue;
-                }
-                buses.push_back(std::move(b));
-                bus = buses.back().get();
-            }
-            bus->designGain = dbToGain(d.volumeDb);
-        }
-        applyMixer();
+        buildMixer();
     }
 
-    // Bus volumes and filters from the design, the game's volumes and the active snapshots.
+    bool busPaused(std::string_view name) {
+        if (busUsers.empty()) return false;
+        const MixerDesc& m = activeMixer();
+        const std::string bus = name.empty() ? std::string("Master") : std::string(name);
+        for (const auto& [paused, user] : busUsers)
+            if (user.paused && (paused == bus || paused == "Master" || m.isUnder(bus, paused))) return true;
+        return false;
+    }
+
+    // Bus volumes and filters from the design, the game's volumes, mute / solo and the active snapshots.
     void applyMixer() {
+        const MixerDesc& m = activeMixer();
         for (auto& b : buses) {
             b->snapshotDb = 0.0f;
             b->cutoff = kMaxCutoff;
         }
         for (const auto& [name, active] : snapshots) {
-            const SnapshotDesc* s = mixer.findSnapshot(name);
+            const SnapshotDesc* s = m.findSnapshot(name);
             if (!s || active.current <= 0.0f) continue;
             for (const SnapshotBus& sb : s->buses) {
                 Bus* b = findBus(sb.bus);
@@ -306,17 +689,34 @@ struct AudioEngine::Impl {
                 }
             }
         }
+        bool anySolo = false;
+        for (const auto& [name, user] : busUsers) anySolo = anySolo || (user.solo && findBus(name));
+        auto user = [&](const Bus& b) -> BusUser {
+            const auto it = busUsers.find(b.name);
+            return it != busUsers.end() ? it->second : BusUser{};
+        };
         for (auto& b : buses) {
             if (!b->group) continue;
-            const float gain = b->designGain * b->userGain * dbToGain(b->snapshotDb);
+            const BusUser u = user(*b);
+            b->audible = !(b->designMute || u.mute);
+            if (b->audible && anySolo && b.get() != buses[0].get()) {
+                // heard while soloed itself, under a soloed bus, or on the way from a soloed bus to Master
+                bool passes = u.solo;
+                for (const auto& [name, other] : busUsers) {
+                    if (passes) break;
+                    if (!other.solo || !findBus(name)) continue;
+                    passes = m.isUnder(b->name, name) && name != "Master" ? true : m.isUnder(name, b->name);
+                }
+                b->audible = passes;
+            }
+            const float gain = b->audible ? b->designGain * u.gain * dbToGain(b->snapshotDb) : 0.0f;
             if (std::fabs(gain - b->appliedGain) > 1e-5f) {
                 ma_sound_group_set_volume(b->group.get(), gain);
                 b->appliedGain = gain;
             }
             const float cutoff = std::min(b->cutoff, rate * 0.45f);
-            if (b->lpf && std::fabs(cutoff - b->appliedCutoff) > b->appliedCutoff * 0.01f) {
-                const ma_lpf_config lc = ma_lpf_config_init(ma_format_f32, 2, rate, cutoff, 2);
-                ma_lpf_node_reinit(&lc, b->lpf.get());
+            if (std::fabs(cutoff - b->appliedCutoff) > b->appliedCutoff * 0.01f) {
+                b->strip->setLowpass(b->cutoff >= kMaxCutoff ? kMaxCutoff : cutoff);
                 b->appliedCutoff = cutoff;
             }
         }
@@ -335,7 +735,7 @@ struct AudioEngine::Impl {
         }
     }
 
-    // ---- spatializer
+    // ------------------------------------------------------------------ spatializer
     void startSpatializer() {
         Spatializer* s = spatializer();
         if (!running || !s || startedSpatializer == s) return;
@@ -359,32 +759,280 @@ struct AudioEngine::Impl {
         startedSpatializer = nullptr;
     }
 
-    // ---- instances
-    void destroyVoice(Voice& v) {
-        if (v.sound) ma_sound_uninit(v.sound.get());
+    // ------------------------------------------------------------------ voices: real and not
+    void unrealizeVoice(Voice& v) {
+        if (v.sound) {
+            ma_sound_uninit(v.sound.get());
+            --realVoices;
+        }
         v.sound.reset();
+        if (v.ref) ma_audio_buffer_ref_uninit(v.ref.get());
+        v.ref.reset();
+        v.data.reset();
+        v.waiting = false;
+        v.pendingStop = 0;
+        v.fadeInEnd = 0;
     }
 
-    void destroy(Instance& inst) {
-        for (auto& v : inst.voices) destroyVoice(*v);  // detached first: the audio thread no longer reads them
-        inst.voices.clear();
+    // Drops what is mixed of an instance; its logic goes on.
+    void unrealize(Instance& inst) {
+        for (auto& v : inst.voices) unrealizeVoice(*v);  // detached first: the audio thread no longer reads them
         if (inst.group) ma_sound_group_uninit(inst.group.get());
         if (inst.node) ma_node_uninit(&inst.node->base, nullptr);
         inst.group.reset();
         inst.node.reset();
         inst.voice.reset();
+        inst.real = false;
+        inst.spatialized = false;
+        inst.appliedGain = inst.appliedPitch = -1.0f;
+    }
+
+    void destroy(Instance& inst) {
+        unrealize(inst);
+        inst.voices.clear();
     }
 
     void destroyAll() {
         for (auto& [id, inst] : instances) destroy(*inst);
         instances.clear();
+        realVoices = 0;
     }
 
+    void shiftInstance(Instance& inst, Frame shift) {
+        inst.baseFrame += shift;
+        if (inst.stopping) inst.stopAt += shift;
+        if (inst.paused) inst.pausedAt += shift;
+        for (auto& v : inst.voices) {
+            v->startFrame += shift;
+            if (v->lengthStop) v->lengthStop += shift;
+            if (v->stopFrame) v->stopFrame += shift;
+        }
+    }
+
+    float trackPitch(const Instance& inst, const Voice& v) const {
+        const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
+        float semitones = 0.0f;
+        for (const AutomationCurve& c : track.automation)
+            if (c.target == AutomationTarget::Pitch) semitones += c.evaluate(paramValue(inst, c.parameter));
+        return semitonesToPitch(semitones) * v.pitch;
+    }
+
+    // Source frames a voice has played per engine frame: its pitch now.
+    double playRate(const Instance& inst, const Voice& v) const { return static_cast<double>(trackPitch(inst, v)) * inst.basePitch * inst.userPitch; }
+
+    // The weakest real instance other than `keep` that is less audible than `key` gives up its voices.
+    bool makeRoom(const Instance* keep, float key) {
+        while (realVoices >= settings.maxVoices) {
+            Instance* weakest = nullptr;
+            for (auto& [id, other] : instances) {
+                if (other.get() == keep || !other->real) continue;
+                bool any = false;
+                for (auto& v : other->voices) any = any || v->sound;
+                if (!any) continue;
+                if (!weakest || other->key < weakest->key) weakest = other.get();
+            }
+            if (!weakest || weakest->key * kRealBonus >= key) return false;
+            unrealize(*weakest);
+        }
+        return true;
+    }
+
+    enum class Realized { Yes, Waiting, Over, NoRoom };
+
+    // Gives a voice its ma_sound, at the place it would be by `nowFrame`.
+    Realized realizeVoice(Instance& inst, Voice& v, Frame nowFrame) {
+        if (v.sound) return Realized::Yes;
+        if (v.stopFrame && v.stopFrame <= nowFrame) return Realized::Over;
+        const Frame elapsed = std::max<Frame>(0, nowFrame - v.startFrame);
+        const double played = static_cast<double>(elapsed) * playRate(inst, v);  // source frames at the engine's rate
+        auto sound = std::make_unique<ma_sound>();
+        std::unique_ptr<ma_audio_buffer_ref> ref;
+        std::shared_ptr<const SoundData> data;
+        const ma_uint32 flags = static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION) | (v.loop ? static_cast<ma_uint32>(MA_SOUND_FLAG_LOOPING) : 0u);
+        if (v.stream) {
+            if (realVoices >= settings.maxVoices && !makeRoom(&inst, inst.key)) return Realized::NoRoom;
+            ma_sound_config sc = ma_sound_config_init_2(&engine);
+#ifdef _WIN32
+            sc.pFilePathW = v.file->c_str();
+#else
+            const std::string file = v.file->string();
+            sc.pFilePath = file.c_str();
+#endif
+            // the file opens on miniaudio's job thread unless the engine loads synchronously (tests)
+            sc.flags = flags | static_cast<ma_uint32>(MA_SOUND_FLAG_STREAM) | (cache.async() ? static_cast<ma_uint32>(MA_SOUND_FLAG_ASYNC) : 0u);
+            sc.pInitialAttachment = reinterpret_cast<ma_node*>(inst.group.get());
+            const ma_result r = ma_sound_init_ex(&engine, &sc, sound.get());
+            if (r != MA_SUCCESS) {
+                if (warnedMissing.insert(v.source).second) logWarn("audio: cannot play {}: {}", toUtf8(*v.file), ma_result_description(r));
+                return Realized::Over;
+            }
+            if (played >= 1.0) {
+                double seconds = played / rate;
+                float length = 0.0f;
+                if (ma_sound_get_length_in_seconds(sound.get(), &length) == MA_SUCCESS && length > 0.0f) {
+                    if (v.loop) seconds = std::fmod(seconds, static_cast<double>(length));
+                    else if (seconds >= length) {
+                        ma_sound_uninit(sound.get());
+                        return Realized::Over;
+                    }
+                }
+                ma_sound_seek_to_second(sound.get(), static_cast<float>(seconds));
+            }
+        } else {
+            data = cache.get(v.source, *v.file);
+            if (!data) {
+                if (cache.failed(v.source)) {
+                    if (warnedMissing.insert(v.source).second) logWarn("audio: cannot read {}", toUtf8(*v.file));
+                    return Realized::Over;
+                }
+                v.waiting = true;
+                return Realized::Waiting;
+            }
+            // it comes late (its file was being decoded): a one-shot that asked not to be played late is dropped
+            if (v.waiting && !v.loop && inst.desc->late == LatePolicy::Skip && elapsed > frames(0.05)) return Realized::Over;
+            uint64_t offset = static_cast<uint64_t>(played);
+            if (v.loop) offset %= std::max<uint64_t>(1, data->frames);
+            else if (offset >= data->frames) return Realized::Over;
+            if (realVoices >= settings.maxVoices && !makeRoom(&inst, inst.key)) return Realized::NoRoom;
+            ref = std::make_unique<ma_audio_buffer_ref>();
+            ma_audio_buffer_ref_init(ma_format_f32, data->channels, data->samples.data(), data->frames, ref.get());
+            ref->sampleRate = data->sampleRate;
+            const ma_result r = ma_sound_init_from_data_source(&engine, ref.get(), flags, inst.group.get(), sound.get());
+            if (r != MA_SUCCESS) {
+                ma_audio_buffer_ref_uninit(ref.get());
+                return Realized::Over;
+            }
+            if (offset) ma_sound_seek_to_pcm_frame(sound.get(), offset);
+        }
+        v.waiting = false;
+        v.sound = std::move(sound);
+        v.ref = std::move(ref);
+        v.data = std::move(data);
+        ++realVoices;
+        const Frame startAt = std::max(v.startFrame, nowFrame);
+        if (v.startFrame > nowFrame) ma_sound_set_start_time_in_pcm_frames(v.sound.get(), clampFrame(v.startFrame));
+        v.fadeInEnd = 0;
+        if (v.fadeInFrames > 0 && elapsed < v.fadeInFrames) {
+            const float from = static_cast<float>(elapsed) / static_cast<float>(v.fadeInFrames);
+            ma_sound_set_fade_start_in_pcm_frames(v.sound.get(), from, 1.0f, clampFrame(v.fadeInFrames - elapsed), clampFrame(startAt));
+            v.fadeInEnd = startAt + (v.fadeInFrames - elapsed);
+        } else if (elapsed > 0) {  // it starts inside the sound: a few milliseconds of fade, no click
+            const Frame fade = frames(0.008);
+            ma_sound_set_fade_start_in_pcm_frames(v.sound.get(), 0.0f, 1.0f, clampFrame(fade), clampFrame(startAt));
+            v.fadeInEnd = startAt + fade;
+        }
+        if (v.stopFrame) {
+            const Frame fade = v.loopCut ? frames(0.005) : std::min(v.fadeOutFrames, v.stopFrame - std::min(v.stopFrame, startAt));
+            if (v.fadeInEnd > nowFrame) {  // one fade at a time in miniaudio: the fade-out is scheduled when the fade-in is over
+                v.pendingStop = v.stopFrame;
+                v.pendingFadeFrames = fade;
+            } else {
+                ma_sound_set_stop_time_with_fade_in_pcm_frames(v.sound.get(), clampFrame(v.stopFrame), clampFrame(fade));
+            }
+        }
+        applyVoice(inst, v);
+        ma_sound_start(v.sound.get());
+        return Realized::Yes;
+    }
+
+    // Whether a 3D instance can go through a mono graph: every sound of its voices is known and mono.
+    // False with `wait`: a sound's format is not known yet (its file is being decoded).
+    bool monoGraph(Instance& inst, bool& wait) {
+        wait = false;
+        if (!inst.positioned || inst.voices.empty()) return false;
+        bool mono = true;
+        for (auto& v : inst.voices) {
+            if (v->stream) return false;
+            uint64_t length = 0;
+            uint32_t channels = 0;
+            if (cache.info(v->source, length, channels)) {
+                mono = mono && channels == 1;
+            } else if (!cache.failed(v->source)) {
+                cache.request(v->source, *v->file);
+                if (!cache.info(v->source, length, channels) && !cache.failed(v->source)) wait = true;
+                else mono = mono && channels == 1;
+            }
+        }
+        return mono && !wait;
+    }
+
+    // Makes an instance real: its group, its spatial voice, and its voices where they are by now. False: not
+    // yet (a file is still being decoded).
+    bool realize(Instance& inst, Frame nowFrame) {
+        if (inst.real) return true;
+        bool wait = false;
+        const bool mono = monoGraph(inst, wait);
+        if (wait) return false;
+        const AudioEventDesc& d = *inst.desc;
+        Bus* bus = findBus(d.bus);
+        if (!bus) bus = findBus("");
+        ma_node* busNode = bus && bus->group ? reinterpret_cast<ma_node*>(bus->group.get()) : ma_engine_get_endpoint(&engine);
+        const ma_uint32 channels = mono ? 1u : 2u;
+
+        // the instance's group: what its voices play into
+        inst.group = std::make_unique<ma_sound_group>();
+        ma_sound_group_config gc = ma_sound_group_config_init_2(&engine);
+        gc.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT | MA_SOUND_FLAG_NO_PITCH;
+        if (inst.positioned) gc.channelsOut = channels;
+        if (ma_sound_group_init_ex(&engine, &gc, inst.group.get()) != MA_SUCCESS) {
+            inst.group.reset();
+            return false;
+        }
+        if (inst.positioned) {
+            inst.voice = std::make_unique<VoiceState>();
+            inst.spatialized = false;
+            if (startedSpatializer && inst.wantSpatial) {
+                inst.voice->voice = startedSpatializer->createVoice(channels);
+                inst.spatialized = inst.voice->voice != nullptr;
+            }
+            if (!inst.voice->voice) inst.voice->voice = createPannerVoice(channels);
+            inst.node = std::make_unique<VoiceNode>();
+            inst.node->state = inst.voice.get();
+            ma_node_config nc = ma_node_config_init();
+            const ma_uint32 inChannels = channels, outChannels = 2;
+            nc.vtable = &g_voiceNodeVtable;
+            nc.pInputChannels = &inChannels;
+            nc.pOutputChannels = &outChannels;
+            if (ma_node_init(ma_engine_get_node_graph(&engine), &nc, nullptr, &inst.node->base) != MA_SUCCESS) {
+                inst.node.reset();
+                unrealize(inst);
+                return false;
+            }
+            pushParams(inst, true);
+            inst.voice->audio = inst.voice->shared;  // the first block already has the right position
+            ma_node_attach_output_bus(&inst.node->base, 0, busNode, 0);
+            ma_node_attach_output_bus(inst.group.get(), 0, &inst.node->base, 0);
+        } else {
+            ma_node_attach_output_bus(inst.group.get(), 0, busNode, 0);
+        }
+        inst.real = true;
+        inst.appliedGain = inst.appliedPitch = -1.0f;
+        applyInstance(inst);
+        // the event's fade-in where the instance is in it; coming back later: a short fade, no click
+        const Frame since = std::max<Frame>(0, nowFrame - inst.baseFrame);
+        const Frame fadeIn = frames(d.fadeIn);
+        if (inst.stopping) {
+            const Frame left = std::max<Frame>(1, inst.stopAt - nowFrame);
+            ma_sound_group_set_fade_in_pcm_frames(inst.group.get(), 1.0f, 0.0f, clampFrame(left));
+        } else if (!inst.faded && fadeIn > 0 && since < fadeIn) {
+            ma_sound_group_set_fade_in_pcm_frames(inst.group.get(), static_cast<float>(since) / static_cast<float>(fadeIn), 1.0f, clampFrame(fadeIn - since));
+        } else if (inst.faded) {
+            ma_sound_group_set_fade_in_pcm_frames(inst.group.get(), 0.0f, 1.0f, clampFrame(frames(0.01)));
+        }
+        inst.faded = true;
+        for (auto& v : inst.voices)
+            if (realizeVoice(inst, *v, nowFrame) == Realized::Over) v->instrument = -1;  // over
+        std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
+        return true;
+    }
+
+    // ------------------------------------------------------------------ events and sounds
     std::shared_ptr<const AudioEventDesc> event(AssetId id) {
         AssetDatabase* assets = activeAssets();
         const AssetInfo* info = assets ? assets->find(id) : nullptr;
         if (!info || info->type != AssetType::AudioEvent) return nullptr;
         CachedEvent& c = events[id];
+        if (c.desc && !hotReload) return c.desc;  // a game never looks at its files again
         const double t = now();
         if (c.desc && t - c.checkedAt < 0.5) return c.desc;
         c.checkedAt = t;
@@ -400,6 +1048,29 @@ struct AudioEngine::Impl {
         c.desc = std::move(desc);
         c.stamp = stamp;
         return c.desc;
+    }
+
+    // The files of an event's sounds (the caller's thread: the asset database is not the control thread's).
+    void resolveFiles(AssetId eventId, const AudioEventDesc& d, std::unordered_map<AssetId, fs::path>& out) {
+        AssetDatabase* assets = activeAssets();
+        for (AssetId sound : d.allSounds()) {
+            const AssetInfo* source = assets ? assets->find(sound) : nullptr;
+            if (!source || source->type != AssetType::Audio) {
+                if (warnedMissing.insert(sound).second)
+                    logWarn("audio: event {}: sound {} is missing", assets ? assets->displayName(eventId) : std::string("?"), AssetDatabase::idToString(sound));
+                continue;
+            }
+            out.emplace(sound, source->path);
+            if (hotReload) {  // the editor: a sound file that changed is decoded again
+                std::error_code ec;
+                const auto stamp = fs::last_write_time(source->path, ec);
+                auto [it, added] = soundStamps.try_emplace(sound, stamp);
+                if (!added && it->second != stamp) {
+                    it->second = stamp;
+                    cache.invalidate(sound);
+                }
+            }
+        }
     }
 
     // Which sound of an instrument plays this time (-1: none).
@@ -451,7 +1122,7 @@ struct AudioEngine::Impl {
         return 0.0f;
     }
 
-    // ---- the timeline
+    // ------------------------------------------------------------------ the timeline
     // Seconds since timeline 0 at which timeline time `t` of pass `k` plays.
     static double linearTime(const AudioEventDesc& d, double t, int k) {
         if (!d.loopRegion || k == 0) return t;
@@ -473,75 +1144,54 @@ struct AudioEngine::Impl {
         if (k == 0) return in.start < d.loopEnd || last;
         return in.start >= d.loopStart && (in.start < d.loopEnd || last);
     }
+    // Where an instance's time is: now, or where it was paused.
+    Frame instanceNow(const Instance& inst, Frame nowFrame) const { return inst.paused ? inst.pausedAt : nowFrame; }
+    double tauOf(const Instance& inst, Frame nowFrame) const {
+        const Frame at = instanceNow(inst, nowFrame);
+        return at >= inst.baseFrame ? static_cast<double>(at - inst.baseFrame) / rate : 0.0;
+    }
 
-    void startVoice(Instance& inst, int t, int i, int pass, ma_uint64 frame, ma_uint64 nowFrame) {
+    // The playhead reached an instrument: a voice, real at once when its instance is.
+    void startVoice(Instance& inst, int t, int i, int pass, Frame frame, Frame nowFrame) {
         const AudioEventDesc& d = *inst.desc;
         const AudioInstrument& in = d.tracks[static_cast<size_t>(t)].instruments[static_cast<size_t>(i)];
         const int pick = pickSound(inst.event, inst.owner, t, i, in);
         if (pick < 0) return;
-        AssetDatabase* assets = activeAssets();
         const AssetId sourceId = in.sounds[static_cast<size_t>(pick)].source;
-        const AssetInfo* source = assets ? assets->find(sourceId) : nullptr;
-        if (!source || source->type != AssetType::Audio) {
-            if (warnedMissing.insert(sourceId).second)
-                logWarn("audio: event {}: sound {} is missing", assets ? assets->displayName(inst.event) : std::string("?"), AssetDatabase::idToString(sourceId));
-            return;
-        }
+        const auto file = inst.files.find(sourceId);
+        if (file == inst.files.end()) return;  // missing (warned when the event started)
         auto v = std::make_unique<Voice>();
-        v->sound = std::make_unique<ma_sound>();
-        ma_sound_config sc = ma_sound_config_init_2(&engine);
-#ifdef _WIN32
-        sc.pFilePathW = source->path.c_str();
-#else
-        const std::string file = source->path.string();
-        sc.pFilePath = file.c_str();
-#endif
-        sc.flags = static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION) | static_cast<ma_uint32>(d.stream ? MA_SOUND_FLAG_STREAM : MA_SOUND_FLAG_DECODE) |
-                   (in.loop ? static_cast<ma_uint32>(MA_SOUND_FLAG_LOOPING) : 0u);
-        sc.pInitialAttachment = reinterpret_cast<ma_node*>(inst.group.get());
-        const ma_result r = ma_sound_init_ex(&engine, &sc, v->sound.get());
-        if (r != MA_SUCCESS) {
-            if (warnedMissing.insert(sourceId).second) logWarn("audio: cannot play {}: {}", source->relative, ma_result_description(r));
-            return;
-        }
         v->track = t;
+        v->instrument = i;
         v->pass = pass;
+        v->source = sourceId;
+        v->file = &file->second;
+        v->loop = in.loop;
+        v->stream = d.stream;
         v->gain = dbToGain(in.volumeDb - random01() * in.volumeRandomDb);
         v->pitch = semitonesToPitch(in.pitchSemitones + (random01() * 2.0f - 1.0f) * in.pitchRandomSemitones);
-        v->startFrame = std::max(frame, nowFrame);
-        ma_sound_set_start_time_in_pcm_frames(v->sound.get(), v->startFrame);
-        if (in.fadeIn > 0.0f) {
-            ma_sound_set_fade_start_in_pcm_frames(v->sound.get(), 0.0f, 1.0f, frames(in.fadeIn), v->startFrame);
-            v->fadeInEnd = v->startFrame + frames(in.fadeIn);
-        }
+        v->startFrame = frame;
+        v->fadeInFrames = frames(in.fadeIn);
+        v->fadeOutFrames = frames(in.fadeOut);
         // where it ends: its length, and the end of the loop pass when the playhead will jump back
-        ma_uint64 stop = 0;
         if (in.length > 0.0f) {
             v->lengthStop = frame + frames(in.length);
-            stop = v->lengthStop;
+            v->stopFrame = v->lengthStop;
         }
         if (d.loopRegion && pass < inst.releasedPass && in.start < d.loopEnd && (in.length <= 0.0f || in.end() > d.loopEnd)) {
-            const ma_uint64 cut = inst.baseFrame + frames(linearTime(d, d.loopEnd, pass));
-            if (!stop || cut < stop) {
-                stop = cut;
+            const Frame cut = inst.baseFrame + frames(linearTime(d, d.loopEnd, pass));
+            if (!v->stopFrame || cut < v->stopFrame) {
+                v->stopFrame = cut;
                 v->loopCut = true;
             }
         }
-        if (stop) {
-            const ma_uint64 fade = v->loopCut ? frames(0.005) : std::min(frames(in.fadeOut), stop - std::min(stop, v->startFrame));
-            if (v->fadeInEnd > nowFrame) {  // one fade at a time in miniaudio: the fade-out is scheduled when the fade-in is over
-                v->pendingStop = stop;
-                v->pendingFadeFrames = fade;
-            } else {
-                ma_sound_set_stop_time_with_fade_in_pcm_frames(v->sound.get(), stop, fade);
-            }
-        }
-        applyVoice(inst, *v);
-        ma_sound_start(v->sound.get());
+        if (v->stopFrame && v->stopFrame <= nowFrame) return;  // already over (a seek past it)
+        if (inst.real && realizeVoice(inst, *v, nowFrame) == Realized::Over) return;
         inst.voices.push_back(std::move(v));
     }
 
     void applyVoice(const Instance& inst, Voice& v) {
+        if (!v.sound) return;
         const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
         float db = track.volumeDb, semitones = 0.0f;
         for (const AutomationCurve& c : track.automation) {
@@ -550,13 +1200,16 @@ struct AudioEngine::Impl {
             else semitones += y;
         }
         ma_sound_set_volume(v.sound.get(), track.mute ? 0.0f : dbToGain(db) * v.gain);
-        ma_sound_set_pitch(v.sound.get(), semitonesToPitch(semitones) * v.pitch);
+        // the instance's pitch is applied here, on each voice: groups do not resample (a group's resampler would
+        // keep the last sample of what played into it and let it out, as a click, when the next sound starts)
+        ma_sound_set_pitch(v.sound.get(), semitonesToPitch(semitones) * v.pitch * inst.basePitch * inst.userPitch);
     }
 
-    // Starts what the playhead reaches soon; returns true while anything is still to come.
-    bool schedule(Instance& inst, ma_uint64 nowFrame) {
+    // Starts what the playhead reaches soon (and, after a seek, what it is already inside of); returns true
+    // while anything is still to come.
+    bool schedule(Instance& inst, Frame nowFrame) {
         const AudioEventDesc& d = *inst.desc;
-        const ma_uint64 horizon = nowFrame + frames(kLookahead);
+        const Frame horizon = nowFrame + frames(kLookahead);
         const double tau = nowFrame >= inst.baseFrame ? static_cast<double>(nowFrame - inst.baseFrame) / rate : 0.0;
         const int current = timelineAt(d, tau, inst.releasedPass).first;
         const int lastPass = !d.loopRegion ? 0 : std::min(current + 1, inst.releasedPass);
@@ -568,7 +1221,7 @@ struct AudioEngine::Impl {
                     const AudioInstrument& in = track.instruments[i];
                     int& done = inst.triggeredPass[t][i];
                     if (done >= k || !eligible(d, in, k, inst.releasedPass)) continue;
-                    const ma_uint64 frame = inst.baseFrame + frames(linearTime(d, in.start, k));
+                    const Frame frame = inst.baseFrame + frames(linearTime(d, in.start, k));
                     if (frame > horizon) {
                         pending = true;
                         continue;
@@ -587,10 +1240,14 @@ struct AudioEngine::Impl {
         return pending;
     }
 
-    void pushParams(Instance& inst) {
+    Listener listenerOf(Owner owner) const {
+        const auto it = listeners.find(owner);
+        return it != listeners.end() ? it->second : Listener{};
+    }
+
+    void pushParams(Instance& inst, bool updateVoice) {
         if (!inst.voice) return;
-        const auto it = listeners.find(inst.owner);
-        const Listener l = it != listeners.end() ? it->second : Listener{};
+        const Listener l = listenerOf(inst.owner);
         const AudioEventDesc& d = *inst.desc;
         SpatialParams p;
         p.source = inst.position;
@@ -598,13 +1255,13 @@ struct AudioEngine::Impl {
         p.listener = l.position;
         p.listenerForward = l.forward;
         p.listenerUp = l.up;
-        p.distanceGain = distanceGain(d.rolloff, std::sqrt(distanceSq(inst.position, l.position)), d.minDistance, d.maxDistance);
+        p.distanceGain = d.gainAt(std::sqrt(distanceSq(inst.position, l.position)));
         p.spatialBlend = d.spatialBlend;
         p.hrtf = d.hrtf;
         p.airAbsorption = d.airAbsorption;
         p.occlusion = d.occlusion;
         p.reverb = d.reverb;
-        if (inst.voice->voice) inst.voice->voice->update(p);
+        if (updateVoice && inst.voice->voice) inst.voice->voice->update(p);
         inst.voice->write(p);
     }
 
@@ -617,35 +1274,266 @@ struct AudioEngine::Impl {
         }
         const float pitch = inst.basePitch * inst.userPitch;
         if (pitch != inst.appliedPitch) {
-            ma_sound_group_set_pitch(inst.group.get(), pitch);
             inst.appliedPitch = pitch;
+            for (auto& v : inst.voices) applyVoice(inst, *v);
         }
     }
 
-    // One instance, every frame. False when it is over.
-    bool updateInstance(Instance& inst, ma_uint64 nowFrame, float dt, double wall) {
+    // How loud an instance is heard (linear), and its rank against the others.
+    void rate_(Instance& inst) {
+        const AudioEventDesc& d = *inst.desc;
+        float a = inst.muted ? 0.0f : inst.baseGain * inst.userGain;
+        inst.distance = 0.0f;
+        if (inst.positioned) {
+            const Listener l = listenerOf(inst.owner);
+            inst.distance = std::sqrt(distanceSq(inst.position, l.position));
+            // what is not spatialized of it (spatialBlend < 1) is heard at any distance
+            a *= d.spatialBlend * d.gainAt(inst.distance) + (1.0f - d.spatialBlend);
+        }
+        inst.audibility = a;
+        inst.key = a * std::pow(10.0f, static_cast<float>(d.priority - 50) / 25.0f);
+    }
+
+    float threshold() const { return dbToGain(settings.virtualBelowDb); }
+
+    // A virtual voice that would have ended by now.
+    bool virtualVoiceOver(Instance& inst, Voice& v, Frame at) {
+        if (v.stopFrame && at >= v.stopFrame) return true;
+        if (v.loop) return false;
+        uint64_t length = 0;
+        uint32_t channels = 0;
+        if (v.stream) return false;  // its length is not known without opening it: it ends when it is heard again
+        if (!cache.info(v.source, length, channels)) {
+            if (cache.failed(v.source)) return true;
+            cache.request(v.source, *v.file);  // to learn its length
+            return false;
+        }
+        return at > v.startFrame && static_cast<double>(at - v.startFrame) * playRate(inst, v) >= static_cast<double>(length);
+    }
+
+    // One instance, every tick. False when it is over.
+    bool tickInstance(Instance& inst, Frame nowFrame, float dt) {
+        // pause: its own, its owner's, its bus's
+        const bool wantPaused = inst.userPaused || pausedOwners.count(inst.owner) || busPaused(inst.desc->bus);
+        if (wantPaused && !inst.paused) {
+            unrealize(inst);
+            inst.paused = true;
+            inst.pausedAt = nowFrame;
+        } else if (!wantPaused && inst.paused) {
+            const Frame shift = nowFrame - inst.pausedAt;
+            inst.paused = false;
+            shiftInstance(inst, shift);
+        }
+        if (inst.paused) return true;
         const bool ringing = inst.voice && inst.voice->voice && inst.voice->voice->ringing();  // a reverb tail
-        if (inst.stopping) return wall < inst.stopAt || ringing;
+        if (inst.stopping) return inst.real && (nowFrame < inst.stopAt || ringing);
         for (auto& [name, p] : inst.params) p.step(dt);
-        const bool pending = schedule(inst, nowFrame);
-        bool alive = false;
+        inst.pending = schedule(inst, nowFrame);
         for (auto& v : inst.voices) {
-            if (!v->sound) continue;
-            if (v->pendingStop && nowFrame >= v->fadeInEnd) {
-                ma_sound_set_stop_time_with_fade_in_pcm_frames(v->sound.get(), v->pendingStop, v->pendingFadeFrames);
-                v->pendingStop = 0;
+            bool over = false;
+            if (v->sound) {
+                if (v->pendingStop && nowFrame >= v->fadeInEnd) {
+                    ma_sound_set_stop_time_with_fade_in_pcm_frames(v->sound.get(), clampFrame(v->pendingStop), clampFrame(v->pendingFadeFrames));
+                    v->pendingStop = 0;
+                }
+                if (!ma_sound_is_playing(v->sound.get()) && nowFrame >= v->startFrame) over = true;
+                else applyVoice(inst, *v);
+            } else if (inst.real) {
+                over = realizeVoice(inst, *v, nowFrame) == Realized::Over;  // waiting for its file, or for room
+            } else {
+                over = virtualVoiceOver(inst, *v, nowFrame);
             }
-            if (!ma_sound_is_playing(v->sound.get()) && nowFrame >= v->startFrame) {
-                destroyVoice(*v);
+            if (over) {
+                unrealizeVoice(*v);
+                v->instrument = -1;
+            }
+        }
+        std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
+        applyInstance(inst);
+        return !inst.voices.empty() || inst.pending || ringing;
+    }
+
+    // Who is mixed: the most audible instances within the voice budget; of the 3D ones, the most audible go
+    // through the spatializer.
+    void selectVoices(Frame nowFrame) {
+        struct Rank {
+            Instance* inst;
+            float key;
+            int cost;
+        };
+        std::vector<Rank> ranks;
+        ranks.reserve(instances.size());
+        const float limit = threshold();
+        for (auto& [id, inst] : instances) {
+            rate_(*inst);
+            if (inst->paused) continue;
+            if (inst->stopping) {  // fading out: it keeps what it has
+                if (inst->real) ranks.push_back({inst.get(), 1e30f, std::max(1, static_cast<int>(inst->voices.size()))});
                 continue;
             }
-            applyVoice(inst, *v);
-            alive = true;
+            if (inst->audibility < limit) {
+                if (inst->real) unrealize(*inst);
+                continue;
+            }
+            ranks.push_back({inst.get(), inst->key * (inst->real ? kRealBonus : 1.0f), std::max(1, static_cast<int>(inst->voices.size()))});
         }
-        std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return !v->sound; });
-        if (inst.positioned) pushParams(inst);
-        applyInstance(inst);
-        return alive || pending || ringing;
+        std::sort(ranks.begin(), ranks.end(), [](const Rank& a, const Rank& b) { return a.key != b.key ? a.key > b.key : a.inst->id < b.inst->id; });
+        int used = 0;
+        size_t firstOut = ranks.size();
+        for (size_t i = 0; i < ranks.size(); ++i) {
+            if (used + ranks[i].cost > settings.maxVoices) {
+                firstOut = i;
+                break;
+            }
+            used += ranks[i].cost;
+        }
+        for (size_t i = firstOut; i < ranks.size(); ++i)
+            if (ranks[i].inst->real) unrealize(*ranks[i].inst);
+        // the spatializer's voices: the most audible 3D events that ask for them
+        int spatial = 0;
+        for (size_t i = 0; i < firstOut; ++i) {
+            Instance& inst = *ranks[i].inst;
+            const bool wants = startedSpatializer && inst.positioned && spatial < settings.maxSpatialVoices;
+            if (wants) ++spatial;
+            if (inst.real && inst.positioned && inst.wantSpatial != wants && !inst.stopping) {
+                inst.wantSpatial = wants;
+                unrealize(inst);  // another kind of voice: made again below
+            }
+            inst.wantSpatial = wants;
+        }
+        for (size_t i = 0; i < firstOut; ++i)
+            if (!ranks[i].inst->real) realize(*ranks[i].inst, nowFrame);
+    }
+
+    void tick() {
+        if (!running) return;
+        if (!noDevice && !enginePaused) {
+            if (silent) {  // no device: mix into nothing in real time, and look for a device now and then
+                const double t = now();
+                const uint64_t due = static_cast<uint64_t>(std::max(0.0, t - pumpFrom) * rate);
+                uint64_t todo = due > pumped ? due - pumped : 0;
+                if (todo > rate) {  // a long stall: do not mix a second at once
+                    pumpFrom = t;
+                    pumped = 0;
+                    todo = settings.frameSize;
+                }
+                scratch.resize(static_cast<size_t>(settings.frameSize) * 2);
+                while (todo >= settings.frameSize) {
+                    ma_engine_read_pcm_frames(&engine, scratch.data(), settings.frameSize, nullptr);
+                    todo -= settings.frameSize;
+                    pumped += settings.frameSize;
+                }
+                if (t - lastDeviceTry > 3.0) {
+                    lastDeviceTry = t;
+                    ma_engine probe{};
+                    ma_engine_config pc = ma_engine_config_init();
+                    pc.noAutoStart = MA_TRUE;
+                    if (ma_engine_init(&pc, &probe) == MA_SUCCESS) {  // a device is there again
+                        ma_engine_uninit(&probe);
+                        reopenOutput();
+                    }
+                }
+            } else if (g_deviceStopped.exchange(false)) {
+                logWarn("audio: the output device '{}' stopped: opening another one", device);
+                options.device.clear();
+                if (!reopenOutput()) return;
+            }
+        }
+        const double t = clock();
+        const float dt = static_cast<float>(std::clamp(t - lastTick, 0.0, 0.25));
+        lastTick = t;
+        ++tickCount;
+        cache.ready();
+        for (auto& [name, g] : globals) g.step(dt);
+        // snapshots fade in / out
+        bool mixerChanged = false;
+        const MixerDesc& m = activeMixer();
+        for (auto it = snapshots.begin(); it != snapshots.end();) {
+            ActiveSnapshot& s = it->second;
+            const SnapshotDesc* desc = m.findSnapshot(it->first);
+            if (s.current != s.target) {
+                const float fade = desc ? (s.target > s.current ? desc->fadeIn : desc->fadeOut) : 0.0f;
+                const float step = fade > 0.0f ? dt / fade : 1.0f;
+                s.current = s.target > s.current ? std::min(s.target, s.current + step) : std::max(s.target, s.current - step);
+                mixerChanged = true;
+            }
+            if (s.current <= 0.0f && s.target <= 0.0f) it = snapshots.erase(it);
+            else ++it;
+        }
+        if (mixerChanged) applyMixer();
+        // instances: the timeline, finished ones go
+        const Frame nowFrame = engineTime();
+        std::vector<InstanceId> done;
+        for (auto& [id, inst] : instances)
+            if (!tickInstance(*inst, nowFrame, dt)) done.push_back(id);
+        for (InstanceId id : done) {
+            auto it = instances.find(id);
+            destroy(*it->second);
+            instances.erase(it);
+        }
+        selectVoices(nowFrame);
+        if (tickCount % 64 == 0) cache.trim();
+    }
+
+    // What follows the game's frames: positions for the spatializer's voices, its geometry and listener.
+    void spatial() {
+        for (auto& [id, inst] : instances)
+            if (inst->real && inst->positioned && !inst->stopping) pushParams(*inst, true);
+        if (Spatializer* sp = startedSpatializer) {
+            const Owner heard = focus ? focus : (worlds.empty() ? nullptr : *worlds.begin());
+            const auto g = geometry.find(heard);
+            const uint64_t hash = g != geometry.end() ? g->second.hash : 0;
+            if (heard != appliedGeometryOwner || hash != appliedGeometryHash) {
+                static const std::vector<AcousticBox> noBoxes;
+                static const std::vector<AcousticMesh> noMeshes;
+                sp->setGeometry(g != geometry.end() ? g->second.boxes : noBoxes, g != geometry.end() ? g->second.meshes : noMeshes);
+                appliedGeometryOwner = heard;
+                appliedGeometryHash = hash;
+            }
+            const Listener listener = listenerOf(heard);
+            sp->update(AcousticListener{listener.position, listener.forward, listener.up});
+        }
+    }
+
+    void startControl() {
+        if (!threaded || control.joinable()) return;
+        controlQuit.store(false);
+        control = std::thread([this] {
+            while (!controlQuit.load()) {
+                if (mutex.try_lock()) {
+                    tick();
+                    mutex.unlock();
+                }
+                std::this_thread::sleep_for(std::chrono::duration<double>(kTick));
+            }
+        });
+    }
+
+    // Joins the control thread. Safe while holding the lock: the thread only tries it.
+    void stopControl() {
+        if (!control.joinable()) return;
+        controlQuit.store(true);
+        if (control.get_id() != std::this_thread::get_id()) control.join();
+        else control.detach();
+    }
+
+    void unpinEvent(AssetId eventId) {
+        const auto it = preloaded.find(eventId);
+        if (it == preloaded.end()) return;
+        for (AssetId sound : it->second) cache.unpin(sound);
+        preloaded.erase(it);
+    }
+
+    void preloadEvent(AssetId eventId, const AudioEventDesc& d) {
+        if (d.stream || preloaded.count(eventId)) return;
+        std::unordered_map<AssetId, fs::path> files;
+        resolveFiles(eventId, d, files);
+        std::vector<AssetId>& pinned = preloaded[eventId];
+        for (const auto& [sound, file] : files) {
+            cache.pin(sound);
+            cache.request(sound, file);
+            pinned.push_back(sound);
+        }
     }
 };
 
@@ -658,11 +1546,16 @@ AudioEngine& AudioEngine::instance() {
 AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
 AudioEngine::~AudioEngine() = default;
 
-bool AudioEngine::running() const { return impl_->running; }
+bool AudioEngine::running() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->running;
+}
 
 bool AudioEngine::start(const StartOptions& options, std::string* error) {
-    shutdown();
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    shutdown();
+    m.options = options;
     m.audioDir = options.audioDir;
     if (m.audioDir.empty())
         if (AssetDatabase* assets = activeAssets()) m.audioDir = assets->audioDir();
@@ -674,70 +1567,88 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         if (readJsonFile(m.audioDir / "audio.project.json", j, &readError)) m.settings = AudioProjectSettings::fromJson(j);
         else logWarn("audio: {}", readError);
     }
-
-    ma_engine_config config = ma_engine_config_init();
-    config.channels = 2;
-    config.sampleRate = m.settings.sampleRate;
-    config.periodSizeInFrames = m.settings.frameSize;
-    config.listenerCount = 1;
-    config.noDevice = options.noDevice ? MA_TRUE : MA_FALSE;
-    const ma_result r = ma_engine_init(&config, &m.engine);
-    if (r != MA_SUCCESS) {
-        const std::string why = std::string("cannot open the audio device (") + ma_result_description(r) + ")";
+    m.noDevice = options.noDevice;
+    m.threaded = !options.noDevice || options.controlThread;
+    m.enginePaused = false;
+    std::string why;
+    if (!m.openOutput(&why)) {
         if (error) *error = why;
         logWarn("audio: {}: the game stays silent", why);
         return false;
     }
     m.running = true;
-    m.noDevice = options.noDevice;
-    if (m.muted) ma_engine_set_volume(&m.engine, 0.0f);
-    m.rate = ma_engine_get_sample_rate(&m.engine);
-    m.device = "-";
-    if (!options.noDevice)
-        if (ma_device* d = ma_engine_get_device(&m.engine)) m.device = d->playback.name;
-    m.lastUpdate = m.clock();
+    m.realVoices = 0;
+    m.lastTick = m.clock();
+    const bool async = options.loading == Loading::Async || (options.loading == Loading::Auto && !options.noDevice);
+    m.cache.start(m.rate, static_cast<size_t>(m.settings.cacheMb) * 1024u * 1024u, async);
+    m.startSpatializer();  // before the mixer: its shared reverb is part of the graph
     m.loadMixer();
     m.loadGlobals();
-    m.startSpatializer();
-    logInfo("audio: {} Hz, blocks of {} samples, device '{}'", m.rate, m.settings.frameSize, m.device);
+    logInfo("audio: {} Hz, blocks of {} samples, device '{}'", m.rate, m.settings.frameSize, m.silent ? "none" : m.device);
+    // events that ask for it are decoded now, in the background
+    if (AssetDatabase* assets = activeAssets())
+        for (const AssetInfo* info : assets->all()) {
+            if (info->type != AssetType::AudioEvent) continue;
+            const auto desc = m.event(info->id);
+            if (desc && desc->load == LoadPolicy::Preload) m.preloadEvent(info->id, *desc);
+        }
+    m.startControl();
     return true;
 }
 
 void AudioEngine::setMuted(bool muted) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     if (m.muted == muted) return;
     m.muted = muted;
     if (m.running) ma_engine_set_volume(&m.engine, muted ? 0.0f : 1.0f);
 }
 
-bool AudioEngine::muted() const { return impl_->muted; }
+bool AudioEngine::muted() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->muted;
+}
 
 void AudioEngine::shutdown() {
     Impl& m = *impl_;
+    m.stopControl();
+    std::lock_guard lock(m.mutex);
     if (!m.running) return;
     m.destroyAll();
+    m.destroyBuses();
     m.stopSpatializer();
-    for (auto it = m.buses.rbegin(); it != m.buses.rend(); ++it) m.destroyBus(**it);  // children before Master
-    m.buses.clear();
-    ma_engine_uninit(&m.engine);
+    m.closeOutput();
+    if (m.haveContext) {
+        ma_context_uninit(&m.context);
+        m.haveContext = false;
+    }
+    m.cache.stop();
     m.running = false;
+    m.silent = false;
     m.events.clear();
     m.playlists.clear();
     m.lastPlayed.clear();
     m.warnedMissing.clear();
     m.snapshots.clear();
+    m.preloaded.clear();
+    m.soundStamps.clear();
+    m.pausedOwners.clear();
+    for (auto& [name, user] : m.busUsers) user.paused = false;
 }
 
 void AudioEngine::spatializerChanged() {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     if (!m.running) return;
     m.destroyAll();  // their voices belong to the old spatializer
+    m.destroyBuses();  // and so does the shared reverb in the graph
     m.stopSpatializer();
     m.startSpatializer();
+    m.buildMixer();
 }
 
 namespace {
-// A missing device is not retried every frame.
+// An engine that cannot start at all is not retried every frame.
 bool ensureRunning(AudioEngine& engine) {
     if (engine.running()) return true;
     static double lastTry = -1e9;
@@ -747,7 +1658,55 @@ bool ensureRunning(AudioEngine& engine) {
 }
 }  // namespace
 
+std::vector<std::string> AudioEngine::devices() const {
+    std::vector<std::string> out;
+    ma_context context;
+    if (ma_context_init(nullptr, 0, nullptr, &context) != MA_SUCCESS) return out;
+    ma_device_info* infos = nullptr;
+    ma_uint32 count = 0;
+    if (ma_context_get_devices(&context, &infos, &count, nullptr, nullptr) == MA_SUCCESS)
+        for (ma_uint32 i = 0; i < count; ++i) out.emplace_back(infos[i].name);
+    ma_context_uninit(&context);
+    return out;
+}
+
+bool AudioEngine::setDevice(std::string_view name) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    m.options.device = std::string(name);
+    m.settings.device = std::string(name);
+    if (!m.running || m.noDevice) return m.running;
+    return m.reopenOutput() && !m.silent;
+}
+
+void AudioEngine::preload(AssetId eventId) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (!ensureRunning(*this)) return;
+    if (const auto desc = m.event(eventId)) m.preloadEvent(eventId, *desc);
+}
+
+void AudioEngine::unload(AssetId eventId) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->unpinEvent(eventId);
+    impl_->cache.trim();
+}
+
+bool AudioEngine::loaded(AssetId eventId) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (!m.running) return false;
+    const auto desc = m.event(eventId);
+    if (!desc) return false;
+    if (desc->stream) return true;
+    m.cache.ready();
+    for (AssetId sound : desc->allSounds())
+        if (!m.cache.loaded(sound) && !m.cache.failed(sound)) return false;
+    return true;
+}
+
 InstanceId AudioEngine::play(AssetId eventId, const PlayParams& params) {
+    std::lock_guard lock(impl_->mutex);
     if (!ensureRunning(*this)) return 0;
     std::shared_ptr<const AudioEventDesc> desc = impl_->event(eventId);
     if (!desc) {
@@ -768,11 +1727,12 @@ InstanceId AudioEngine::playSound(AssetId sound, const PlayParams& params) {
 
 InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDesc> desc, const PlayParams& params) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     if (!desc || !ensureRunning(*this)) return 0;
     const AudioEventDesc& d = *desc;
     if (d.allSounds().empty()) return 0;
     const double t = m.clock();
-    // cooldown and voice limits
+    // cooldown and instance limits
     if (d.cooldown > 0.0f) {
         auto [last, first] = m.lastPlayed.try_emplace({eventId, params.owner}, t);
         if (!first && t - last->second < d.cooldown) return 0;
@@ -788,10 +1748,8 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
             stop(oldest->id);
         }
     }
-    if (static_cast<int>(m.instances.size()) >= m.settings.maxVoices) return 0;
 
     auto inst = std::make_unique<Instance>();
-    inst->id = m.nextId++;
     inst->event = eventId;
     inst->owner = params.owner;
     inst->desc = desc;
@@ -804,6 +1762,17 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     inst->basePitch = semitonesToPitch(d.pitchSemitones + (m.random01() * 2.0f - 1.0f) * d.pitchRandomSemitones);
     inst->startedAt = t;
     inst->muted = m.focus && params.owner != m.focus && m.worlds.count(params.owner);
+    inst->userPaused = params.paused;
+    m.rate_(*inst);
+    const bool wantPaused = inst->userPaused || m.pausedOwners.count(inst->owner) || m.busPaused(d.bus);
+    const bool loops = d.loops();
+    // a one-shot nobody would hear does not start: out of range, or less audible than everything that plays
+    // when the voice budget is full
+    if (!loops && !wantPaused && !inst->muted) {
+        if (inst->audibility < m.threshold()) return 0;
+        if (m.realVoices >= m.settings.maxVoices && !m.makeRoom(nullptr, inst->key)) return 0;
+    }
+    inst->id = m.nextId++;
     for (const AudioTrack& track : d.tracks) inst->triggeredPass.emplace_back(track.instruments.size(), -1);
     for (const AudioParameterDesc& p : d.parameters) {
         Param& v = inst->params[p.name];
@@ -814,47 +1783,35 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     }
     for (const auto& [name, value] : params.parameters)
         if (auto it = inst->params.find(name); it != inst->params.end()) it->second.current = it->second.target = std::clamp(value, it->second.min, it->second.max);
+    if (!m.findBus(d.bus)) logWarn("audio: bus '{}' is not in Mixer.json: the event plays on Master", d.bus);
+    m.resolveFiles(eventId, d, inst->files);
+    // decoded in the background from now, unless nobody hears it yet (a loop out of range decodes nothing)
+    if (!d.stream && !wantPaused && inst->audibility >= m.threshold())
+        for (const auto& [sound, file] : inst->files) m.cache.request(sound, file);
 
-    Bus* bus = m.findBus(d.bus);
-    if (!bus) {
-        logWarn("audio: bus '{}' is not in Mixer.json: the event plays on Master", d.bus);
-        bus = m.findBus("");
+    const Frame nowFrame = m.engineTime();
+    const double startTime = std::max(0.0f, params.startTime);
+    double tau = startTime;
+    if (d.loopRegion && startTime >= d.loopEnd) {  // inside the loop: its second pass
+        const double r = d.loopEnd - d.loopStart;
+        tau = Impl::linearTime(d, d.loopStart + std::fmod(startTime - d.loopStart, r), 1);
     }
-    ma_node* busNode = bus && bus->group ? reinterpret_cast<ma_node*>(bus->group.get()) : ma_engine_get_endpoint(&m.engine);
-
-    // the instance's group: what its instruments play into
-    inst->group = std::make_unique<ma_sound_group>();
-    ma_sound_group_config gc = ma_sound_group_config_init_2(&m.engine);
-    gc.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
-    if (ma_sound_group_init_ex(&m.engine, &gc, inst->group.get()) != MA_SUCCESS) return 0;
-    if (inst->positioned) {
-        inst->voice = std::make_unique<VoiceState>();
-        if (m.startedSpatializer) inst->voice->voice = m.startedSpatializer->createVoice(2);
-        if (!inst->voice->voice) inst->voice->voice = createPannerVoice(2);
-        inst->node = std::make_unique<VoiceNode>();
-        inst->node->state = inst->voice.get();
-        ma_node_config nc = ma_node_config_init();
-        const ma_uint32 inChannels = 2, outChannels = 2;
-        nc.vtable = &g_voiceNodeVtable;
-        nc.pInputChannels = &inChannels;
-        nc.pOutputChannels = &outChannels;
-        if (ma_node_init(ma_engine_get_node_graph(&m.engine), &nc, nullptr, &inst->node->base) != MA_SUCCESS) {
-            inst->node.reset();
-            m.destroy(*inst);
-            return 0;
-        }
-        m.pushParams(*inst);
-        inst->voice->audio = inst->voice->shared;  // the first block already has the right position
-        ma_node_attach_output_bus(&inst->node->base, 0, busNode, 0);
-        ma_node_attach_output_bus(inst->group.get(), 0, &inst->node->base, 0);
+    inst->baseFrame = nowFrame - m.frames(tau);
+    if (tau > 0.0) inst->faded = true;  // no event fade-in in the middle of it
+    if (wantPaused) {
+        inst->paused = true;
+        inst->pausedAt = nowFrame;
     } else {
-        ma_node_attach_output_bus(inst->group.get(), 0, busNode, 0);
+        // real at once when it is heard and there is room; else the next tick decides
+        inst->wantSpatial = m.startedSpatializer && inst->positioned;
+        if (inst->wantSpatial) {
+            int spatial = 0;
+            for (auto& [id, other] : m.instances) spatial += other->real && other->spatialized ? 1 : 0;
+            inst->wantSpatial = spatial < m.settings.maxSpatialVoices;
+        }
+        inst->pending = m.schedule(*inst, nowFrame);  // what starts at 0 s starts now
+        if (inst->audibility >= m.threshold() && (m.realVoices < m.settings.maxVoices || m.makeRoom(inst.get(), inst->key))) m.realize(*inst, nowFrame);
     }
-    m.applyInstance(*inst);
-    if (d.fadeIn > 0.0f) ma_sound_group_set_fade_in_milliseconds(inst->group.get(), 0.0f, 1.0f, static_cast<ma_uint64>(d.fadeIn * 1000.0f));
-    const ma_uint64 nowFrame = m.engineTime();
-    inst->baseFrame = nowFrame;
-    m.schedule(*inst, nowFrame);  // what starts at 0 s starts now
     const InstanceId id = inst->id;
     m.instances.emplace(id, std::move(inst));
     return id;
@@ -862,23 +1819,25 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
 
 void AudioEngine::stop(InstanceId id, bool immediate) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     auto it = m.instances.find(id);
     if (it == m.instances.end()) return;
     Instance& inst = *it->second;
     const float fade = inst.desc ? inst.desc->fadeOut : 0.0f;
-    if (immediate || fade <= 0.0f || !inst.group) {
+    if (immediate || fade <= 0.0f || !inst.real || inst.paused) {  // nothing of it is heard: no fade to wait for
         m.destroy(inst);
         m.instances.erase(it);
         return;
     }
     if (!inst.stopping) {
         inst.stopping = true;
-        inst.stopAt = m.clock() + fade + 0.02;
+        inst.stopAt = m.engineTime() + m.frames(fade + 0.02);
         ma_sound_group_set_fade_in_milliseconds(inst.group.get(), -1.0f, 0.0f, static_cast<ma_uint64>(fade * 1000.0f));
     }
 }
 
 void AudioEngine::stopOwner(Owner owner, bool immediate) {
+    std::lock_guard lock(impl_->mutex);
     std::vector<InstanceId> ids;
     for (auto& [id, inst] : impl_->instances)
         if (inst->owner == owner) ids.push_back(id);
@@ -887,17 +1846,20 @@ void AudioEngine::stopOwner(Owner owner, bool immediate) {
 }
 
 void AudioEngine::stopAll(bool immediate) {
+    std::lock_guard lock(impl_->mutex);
     std::vector<InstanceId> ids;
     for (auto& [id, inst] : impl_->instances) ids.push_back(id);
     for (InstanceId id : ids) stop(id, immediate);
 }
 
 bool AudioEngine::playing(InstanceId id) const {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     return it != impl_->instances.end() && !it->second->stopping;
 }
 
 void AudioEngine::setPosition(InstanceId id, Vec3 position, Vec3 forward) {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end()) return;
     it->second->position = position;
@@ -905,6 +1867,7 @@ void AudioEngine::setPosition(InstanceId id, Vec3 position, Vec3 forward) {
 }
 
 void AudioEngine::setVolume(InstanceId id, float volume) {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end()) return;
     it->second->userGain = std::max(0.0f, volume);
@@ -912,6 +1875,7 @@ void AudioEngine::setVolume(InstanceId id, float volume) {
 }
 
 void AudioEngine::setPitch(InstanceId id, float pitch) {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end()) return;
     it->second->userPitch = std::max(0.01f, pitch);
@@ -920,36 +1884,129 @@ void AudioEngine::setPitch(InstanceId id, float pitch) {
 
 void AudioEngine::release(InstanceId id) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     auto it = m.instances.find(id);
     if (it == m.instances.end() || !m.running) return;
     Instance& inst = *it->second;
     const AudioEventDesc& d = *inst.desc;
-    const ma_uint64 nowFrame = m.engineTime();
+    const Frame nowFrame = m.instanceNow(inst, m.engineTime());
     if (d.loopRegion && inst.releasedPass == INT_MAX) {
-        const double tau = nowFrame >= inst.baseFrame ? static_cast<double>(nowFrame - inst.baseFrame) / m.rate : 0.0;
-        inst.releasedPass = Impl::timelineAt(d, tau, INT_MAX).first;
+        inst.releasedPass = Impl::timelineAt(d, m.tauOf(inst, nowFrame), INT_MAX).first;
         // what was scheduled for the next pass will not play; what this pass cut at loopEnd plays on
         for (auto& v : inst.voices) {
-            if (!v->sound) continue;
             if (v->pass > inst.releasedPass && v->startFrame > nowFrame) {
-                m.destroyVoice(*v);
+                m.unrealizeVoice(*v);
+                v->instrument = -1;
                 continue;
             }
             if (v->loopCut) {
-                ma_sound_reset_stop_time_and_fade(v->sound.get());
-                if (v->lengthStop) ma_sound_set_stop_time_in_pcm_frames(v->sound.get(), v->lengthStop);
                 v->loopCut = false;
+                v->stopFrame = v->lengthStop;
+                v->pendingStop = 0;
+                if (v->sound) {
+                    ma_sound_reset_stop_time_and_fade(v->sound.get());
+                    if (v->lengthStop) ma_sound_set_stop_time_in_pcm_frames(v->sound.get(), Impl::clampFrame(v->lengthStop));
+                }
             }
         }
-        std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return !v->sound; });
+        std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
         for (auto& passes : inst.triggeredPass)
             for (int& p : passes) p = std::min(p, inst.releasedPass);
     }
-    for (auto& v : inst.voices)
-        if (v->sound) ma_sound_set_looping(v->sound.get(), MA_FALSE);
+    // looping instruments end after their current round
+    for (auto& v : inst.voices) {
+        if (!v->loop) continue;
+        v->loop = false;
+        if (v->sound) {
+            ma_sound_set_looping(v->sound.get(), MA_FALSE);
+            continue;
+        }
+        // not mixed now: as if it had started at the beginning of the round it is in
+        uint64_t length = 0;
+        uint32_t channels = 0;
+        const double speed = m.playRate(inst, *v);
+        if (!v->stream && m.cache.info(v->source, length, channels) && length > 0 && speed > 0.0 && nowFrame > v->startFrame) {
+            const double played = static_cast<double>(nowFrame - v->startFrame) * speed;
+            const double rounds = std::floor(played / static_cast<double>(length));
+            v->startFrame += static_cast<Frame>(rounds * static_cast<double>(length) / speed);
+        }
+    }
+}
+
+void AudioEngine::pause(InstanceId id, bool paused) {
+    std::lock_guard lock(impl_->mutex);
+    auto it = impl_->instances.find(id);
+    if (it != impl_->instances.end()) it->second->userPaused = paused;
+}
+
+bool AudioEngine::paused(InstanceId id) const {
+    std::lock_guard lock(impl_->mutex);
+    auto it = impl_->instances.find(id);
+    return it != impl_->instances.end() && (it->second->paused || it->second->userPaused);
+}
+
+void AudioEngine::setBusPaused(std::string_view bus, bool paused) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->busUsers[bus.empty() ? std::string("Master") : std::string(bus)].paused = paused;
+}
+
+void AudioEngine::setOwnerPaused(Owner owner, bool paused) {
+    std::lock_guard lock(impl_->mutex);
+    if (paused) impl_->pausedOwners.insert(owner);
+    else impl_->pausedOwners.erase(owner);
+}
+
+void AudioEngine::setPaused(bool paused) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (m.enginePaused == paused) return;
+    m.enginePaused = paused;
+    if (!m.running) return;
+    if (!m.noDevice && !m.silent) {
+        if (paused) {
+            g_expectStop.store(true);
+            ma_engine_stop(&m.engine);
+        } else {
+            ma_engine_start(&m.engine);
+            g_expectStop.store(false);
+            g_deviceStopped.store(false);
+        }
+    } else if (!paused) {
+        m.pumpFrom = now();
+        m.pumped = 0;
+    }
+}
+
+bool AudioEngine::paused() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->enginePaused;
+}
+
+void AudioEngine::seek(InstanceId id, float seconds) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    auto it = m.instances.find(id);
+    if (it == m.instances.end() || !m.running) return;
+    Instance& inst = *it->second;
+    const AudioEventDesc& d = *inst.desc;
+    const Frame nowFrame = m.instanceNow(inst, m.engineTime());
+    for (auto& v : inst.voices) m.unrealizeVoice(*v);
+    inst.voices.clear();
+    double tau = std::max(0.0f, seconds);
+    if (d.loopRegion && tau >= d.loopEnd && inst.releasedPass == INT_MAX) {
+        const double r = d.loopEnd - d.loopStart;
+        tau = Impl::linearTime(d, d.loopStart + std::fmod(tau - d.loopStart, r), 1);
+    }
+    inst.baseFrame = nowFrame - m.frames(tau);
+    inst.faded = true;
+    for (auto& passes : inst.triggeredPass)
+        for (int& p : passes) p = -1;
+    inst.pending = true;
+    if (!inst.paused) inst.pending = m.schedule(inst, nowFrame);  // what the playhead is inside of starts, from the right place
 }
 
 void AudioEngine::setParameter(InstanceId id, std::string_view name, float value, bool immediate) {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end()) return;
     auto p = it->second->params.find(std::string(name));
@@ -962,12 +2019,14 @@ void AudioEngine::setParameter(InstanceId id, std::string_view name, float value
 }
 
 float AudioEngine::parameter(InstanceId id, std::string_view name) const {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end()) return globalParameter(name);
     return impl_->paramValue(*it->second, std::string(name));
 }
 
 void AudioEngine::setGlobalParameter(std::string_view name, float value, bool immediate) {
+    std::lock_guard lock(impl_->mutex);
     auto [it, added] = impl_->globals.try_emplace(std::string(name));
     Param& p = it->second;
     if (added) {  // not declared in audio.project.json: no range
@@ -979,24 +2038,25 @@ void AudioEngine::setGlobalParameter(std::string_view name, float value, bool im
 }
 
 float AudioEngine::globalParameter(std::string_view name) const {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->globals.find(std::string(name));
     return it != impl_->globals.end() ? it->second.current : 0.0f;
 }
 
 float AudioEngine::timelinePosition(InstanceId id) const {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     auto it = m.instances.find(id);
     if (it == m.instances.end() || !m.running) return -1.0f;
     const Instance& inst = *it->second;
-    const ma_uint64 nowFrame = m.engineTime();
-    const double tau = nowFrame >= inst.baseFrame ? static_cast<double>(nowFrame - inst.baseFrame) / m.rate : 0.0;
-    return static_cast<float>(Impl::timelineAt(*inst.desc, tau, inst.releasedPass).second);
+    return static_cast<float>(Impl::timelineAt(*inst.desc, m.tauOf(inst, m.engineTime()), inst.releasedPass).second);
 }
 
 void AudioEngine::startSnapshot(std::string_view name, float intensity) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     if (!m.running) start();
-    if (!m.mixer.findSnapshot(std::string(name))) {
+    if (!m.activeMixer().findSnapshot(std::string(name))) {
         logWarn("audio: no snapshot '{}' in Mixer.json", std::string(name));
         return;
     }
@@ -1004,19 +2064,25 @@ void AudioEngine::startSnapshot(std::string_view name, float intensity) {
 }
 
 void AudioEngine::stopSnapshot(std::string_view name) {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->snapshots.find(std::string(name));
     if (it != impl_->snapshots.end()) it->second.target = 0.0f;
 }
 
 float AudioEngine::snapshotIntensity(std::string_view name) const {
+    std::lock_guard lock(impl_->mutex);
     auto it = impl_->snapshots.find(std::string(name));
     return it != impl_->snapshots.end() ? it->second.current : 0.0f;
 }
 
-void AudioEngine::setListener(Owner owner, const Listener& listener) { impl_->listeners[owner] = listener; }
+void AudioEngine::setListener(Owner owner, const Listener& listener) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->listeners[owner] = listener;
+}
 
 void AudioEngine::setFocus(Owner owner) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     if (m.focus == owner) return;
     m.focus = owner;
     for (auto& [id, inst] : m.instances) {
@@ -1025,92 +2091,134 @@ void AudioEngine::setFocus(Owner owner) {
     }
 }
 
-void AudioEngine::addWorld(Owner owner) { impl_->worlds.insert(owner); }
-void AudioEngine::removeWorld(Owner owner) {
-    impl_->worlds.erase(owner);
-    impl_->geometry.erase(owner);
+void AudioEngine::addWorld(Owner owner) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->worlds.insert(owner);
 }
 
-Owner AudioEngine::focus() const { return impl_->focus; }
+void AudioEngine::removeWorld(Owner owner) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    // everything the world had: a new world at the same address starts clean
+    stopOwner(owner, true);
+    m.worlds.erase(owner);
+    m.geometry.erase(owner);
+    m.listeners.erase(owner);
+    m.pausedOwners.erase(owner);
+    std::erase_if(m.playlists, [&](const auto& entry) { return std::get<1>(entry.first) == owner; });
+    std::erase_if(m.lastPlayed, [&](const auto& entry) { return entry.first.second == owner; });
+    if (m.appliedGeometryOwner == owner) m.appliedGeometryHash = ~0ull;
+}
+
+Owner AudioEngine::focus() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->focus;
+}
 
 void AudioEngine::setBusVolume(std::string_view name, float volume) {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     if (!m.running) start();
     Bus* bus = m.findBus(name);
     if (!bus) {
         logWarn("audio: no bus '{}' in Mixer.json", std::string(name));
         return;
     }
-    bus->userGain = std::max(0.0f, volume);
+    m.busUsers[bus->name].gain = std::max(0.0f, volume);
     m.applyMixer();
 }
 
 float AudioEngine::busVolume(std::string_view name) const {
-    Bus* bus = impl_->findBus(name);
-    return bus ? bus->userGain : 1.0f;
+    std::lock_guard lock(impl_->mutex);
+    const auto it = impl_->busUsers.find(name.empty() ? std::string("Master") : std::string(name));
+    return it != impl_->busUsers.end() ? it->second.gain : 1.0f;
+}
+
+void AudioEngine::setBusMute(std::string_view name, bool mute) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    m.busUsers[name.empty() ? std::string("Master") : std::string(name)].mute = mute;
+    if (m.running) m.applyMixer();
+}
+
+void AudioEngine::setBusSolo(std::string_view name, bool solo) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    m.busUsers[name.empty() ? std::string("Master") : std::string(name)].solo = solo;
+    if (m.running) m.applyMixer();
 }
 
 std::vector<std::string> AudioEngine::buses() const {
+    std::lock_guard lock(impl_->mutex);
     std::vector<std::string> out;
     for (const auto& b : impl_->buses) out.push_back(b->name);
     return out;
 }
 
-void AudioEngine::update() {
+std::vector<BusInfo> AudioEngine::busInfos() {
     Impl& m = *impl_;
-    if (!m.running) return;
-    const double wall = m.clock();
-    const float dt = static_cast<float>(std::clamp(wall - m.lastUpdate, 0.0, 0.25));
-    m.lastUpdate = wall;
-    for (auto& [name, g] : m.globals) g.step(dt);
-    // snapshots fade in / out
-    bool mixerChanged = false;
-    for (auto it = m.snapshots.begin(); it != m.snapshots.end();) {
-        ActiveSnapshot& s = it->second;
-        const SnapshotDesc* desc = m.mixer.findSnapshot(it->first);
-        if (s.current != s.target) {
-            const float fade = desc ? (s.target > s.current ? desc->fadeIn : desc->fadeOut) : 0.0f;
-            const float step = fade > 0.0f ? dt / fade : 1.0f;
-            s.current = s.target > s.current ? std::min(s.target, s.current + step) : std::max(s.target, s.current - step);
-            mixerChanged = true;
+    std::lock_guard lock(m.mutex);
+    std::vector<BusInfo> out;
+    for (size_t i = 0; i < m.buses.size(); ++i) {
+        Bus& b = *m.buses[i];
+        BusInfo info;
+        info.name = b.name;
+        info.parent = i == 0 ? std::string() : (b.parent.empty() ? std::string("Master") : b.parent);
+        if (const auto it = m.busUsers.find(b.name); it != m.busUsers.end()) {
+            info.volume = it->second.gain;
+            info.mute = it->second.mute;
+            info.solo = it->second.solo;
+            info.paused = it->second.paused;
         }
-        if (s.current <= 0.0f && s.target <= 0.0f) it = m.snapshots.erase(it);
-        else ++it;
-    }
-    if (mixerChanged) m.applyMixer();
-    // instances: the timeline, finished ones go (the spatializer's voices get their update() here)
-    const ma_uint64 nowFrame = m.engineTime();
-    std::vector<InstanceId> done;
-    for (auto& [id, inst] : m.instances)
-        if (!m.updateInstance(*inst, nowFrame, dt, wall)) done.push_back(id);
-    for (InstanceId id : done) {
-        auto it = m.instances.find(id);
-        m.destroy(*it->second);
-        m.instances.erase(it);
-    }
-    // acoustics: the geometry and the listener of the world heard (the focus, else the first world)
-    if (Spatializer* sp = m.startedSpatializer) {
-        const Owner heard = m.focus ? m.focus : (m.worlds.empty() ? nullptr : *m.worlds.begin());
-        const auto g = m.geometry.find(heard);
-        const uint64_t hash = g != m.geometry.end() ? g->second.hash : 0;
-        if (heard != m.appliedGeometryOwner || hash != m.appliedGeometryHash) {
-            sp->setGeometry(g != m.geometry.end() ? g->second.boxes : std::vector<AcousticBox>{});
-            m.appliedGeometryOwner = heard;
-            m.appliedGeometryHash = hash;
+        info.mute = info.mute || b.designMute;
+        info.audible = b.audible;
+        const MeterLevels levels = b.strip->levels();
+        for (int c = 0; c < 2; ++c) {
+            info.peak[c] = levels.peak[c];
+            info.rms[c] = levels.rms[c];
         }
-        const auto l = m.listeners.find(heard);
-        const Listener listener = l != m.listeners.end() ? l->second : Listener{};
-        sp->update(AcousticListener{listener.position, listener.forward, listener.up});
+        info.clipped = levels.clipped;
+        info.gainReductionDb = b.strip->gainReductionDb();
+        out.push_back(std::move(info));
     }
+    return out;
 }
 
-void AudioEngine::setGeometry(Owner world, const std::vector<AcousticBox>& boxes) {
+void AudioEngine::setMixerOverride(const MixerDesc* mixer) {
     Impl& m = *impl_;
-    if (boxes.empty()) {
+    std::lock_guard lock(m.mutex);
+    if (mixer) {
+        m.mixerOverride = std::make_unique<MixerDesc>(*mixer);
+        m.mixerOverride->sanitize();
+    } else {
+        if (!m.mixerOverride) return;
+        m.mixerOverride.reset();
+    }
+    if (m.running) m.buildMixer();
+}
+
+void AudioEngine::update() {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (!m.running) return;
+    if (!m.threaded) m.tick();
+    // several callers a frame (every client world, the editor): the acoustics run once
+    const double t = now();
+    if (m.threaded && t - m.lastSpatial < 0.002) return;
+    m.lastSpatial = t;
+    m.spatial();
+}
+
+void AudioEngine::setGeometry(Owner world, const std::vector<AcousticBox>& boxes) { setGeometry(world, boxes, {}); }
+
+void AudioEngine::setGeometry(Owner world, const std::vector<AcousticBox>& boxes, const std::vector<AcousticMesh>& meshes) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (boxes.empty() && meshes.empty()) {
         m.geometry.erase(world);
         return;
     }
-    uint64_t hash = 1469598103934665603ull;  // FNV-1a over the boxes
+    uint64_t hash = 1469598103934665603ull;  // FNV-1a over the boxes and the meshes' identities
     auto mix = [&](const void* data, size_t size) {
         for (size_t i = 0; i < size; ++i) hash = (hash ^ static_cast<const uint8_t*>(data)[i]) * 1099511628211ull;
     };
@@ -1119,21 +2227,32 @@ void AudioEngine::setGeometry(Owner world, const std::vector<AcousticBox>& boxes
         mix(b.axes, sizeof(b.axes));
         mix(&b.material, sizeof(b.material));
     }
+    for (const AcousticMesh& mesh : meshes) {
+        mix(&mesh.id, sizeof(mesh.id));
+        mix(&mesh.revision, sizeof(mesh.revision));
+        mix(&mesh.material, sizeof(mesh.material));
+    }
     Impl::Geometry& g = m.geometry[world];
-    if (g.hash == hash && g.boxes.size() == boxes.size()) return;
+    if (g.hash == hash && g.boxes.size() == boxes.size() && g.meshes.size() == meshes.size()) return;
     g.hash = hash;
     g.boxes = boxes;
+    g.meshes = meshes;
 }
 
-std::shared_ptr<const AudioEventDesc> AudioEngine::event(AssetId id) { return impl_->event(id); }
+std::shared_ptr<const AudioEventDesc> AudioEngine::event(AssetId id) {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->event(id);
+}
 
 float AudioEngine::soundLength(AssetId sound) {
+    std::lock_guard lock(impl_->mutex);
     AssetDatabase* assets = activeAssets();
     const AssetInfo* info = assets ? assets->find(sound) : nullptr;
     if (!info || info->type != AssetType::Audio) return 0.0f;
+    auto it = impl_->soundLengths.find(sound);
+    if (it != impl_->soundLengths.end() && !impl_->hotReload) return it->second.second;
     std::error_code ec;
     const auto stamp = fs::last_write_time(info->path, ec);
-    auto it = impl_->soundLengths.find(sound);
     if (it != impl_->soundLengths.end() && it->second.first == stamp) return it->second.second;
     float seconds = 0.0f;
     ma_decoder decoder;
@@ -1160,37 +2279,112 @@ float AudioEngine::soundLength(AssetId sound) {
 
 void AudioEngine::reloadProject() {
     Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     m.events.clear();
+    m.warnedMissing.clear();
     if (!m.running) return;
+    if (!m.hotReload) {
+        // sound files may have changed: what plays keeps its samples, the next play decodes again. With hot
+        // reload (the editor) every sound is checked by its file's time when it plays: nothing to throw away.
+        const auto pinned = m.preloaded;
+        for (const auto& [eventId, sounds] : pinned) m.unpinEvent(eventId);
+        m.cache.clear();
+        for (const auto& [eventId, sounds] : pinned)
+            if (const auto desc = m.event(eventId)) m.preloadEvent(eventId, *desc);
+    }
     m.loadMixer();
     nlohmann::json j;
     if (!m.audioDir.empty() && readJsonFile(m.audioDir / "audio.project.json", j)) {
-        m.settings.globalParameters = AudioProjectSettings::fromJson(j).globalParameters;
+        const AudioProjectSettings fresh = AudioProjectSettings::fromJson(j);
+        m.settings.globalParameters = fresh.globalParameters;
+        m.settings.maxVoices = fresh.maxVoices;
+        m.settings.maxSpatialVoices = fresh.maxSpatialVoices;
+        m.settings.virtualBelowDb = fresh.virtualBelowDb;
         m.loadGlobals();
     }
 }
 
+void AudioEngine::setHotReload(bool enabled) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->hotReload = enabled;
+}
+
 AudioStats AudioEngine::stats() const {
-    const Impl& m = *impl_;
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
     AudioStats s;
     s.running = m.running;
+    s.silent = m.silent;
     s.device = m.device;
     s.spatializer = m.startedSpatializer ? m.startedSpatializer->name() : "built-in panner";
     if (m.running) s.sampleRate = m.rate;
     s.frameSize = m.settings.frameSize;
+    s.maxVoices = m.settings.maxVoices;
     s.instances = static_cast<int>(m.instances.size());
     for (const auto& [id, inst] : m.instances) {
-        s.voices3d += inst->voice ? 1 : 0;
-        s.sounds += static_cast<int>(inst->voices.size());
+        if (!inst->real) ++s.virtualInstances;
+        s.voices3d += inst->real && inst->voice ? 1 : 0;
+        s.spatialVoices += inst->real && inst->spatialized ? 1 : 0;
+        for (const auto& v : inst->voices) {
+            s.voices += v->sound ? 1 : 0;
+            s.waiting += v->waiting ? 1 : 0;
+        }
     }
+    const SoundCache::Stats c = m.cache.stats();
+    s.cacheBytes = c.bytes;
+    s.cacheBudget = c.budget;
+    s.cachedSounds = c.sounds;
+    s.loadingSounds = c.loading;
+    s.decoded = c.decoded;
+    s.decodedByCaller = c.decodedByCaller;
+    if (m.running && !m.noDevice && !m.silent) {
+        s.mixMs = g_mixMs.load(std::memory_order_relaxed);
+        s.mixPeakMs = g_mixPeakMs.load(std::memory_order_relaxed);
+    }
+    s.blockMs = m.rate ? 1000.0f * static_cast<float>(m.settings.frameSize) / static_cast<float>(m.rate) : 0.0f;
     for (const auto& [name, snap] : m.snapshots) s.snapshots.emplace_back(name, snap.current);
     if (m.startedSpatializer) s.acoustics = m.startedSpatializer->status();
     return s;
 }
 
+std::vector<InstanceInfo> AudioEngine::instanceInfos() const {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    std::vector<InstanceInfo> out;
+    if (!m.running) return out;
+    const Frame nowFrame = m.engineTime();
+    out.reserve(m.instances.size());
+    for (const auto& [id, inst] : m.instances) {
+        const AudioEventDesc& d = *inst->desc;
+        InstanceInfo info;
+        info.id = id;
+        info.event = inst->event;
+        info.owner = inst->owner;
+        info.positioned = inst->positioned;
+        info.position = inst->position;
+        info.distance = inst->distance;
+        info.audibility = inst->audibility;
+        info.minDistance = d.minDistance;
+        info.maxDistance = d.maxDistance;
+        info.cullDistance = d.effectiveCullDistance();
+        info.priority = d.priority;
+        info.virtualized = !inst->real;
+        info.paused = inst->paused;
+        info.stopping = inst->stopping;
+        info.spatialized = inst->spatialized;
+        for (const auto& v : inst->voices) info.voices += v->sound ? 1 : 0;
+        info.timeline = static_cast<float>(Impl::timelineAt(d, m.tauOf(*inst, nowFrame), inst->releasedPass).second);
+        info.bus = d.bus.empty() ? "Master" : d.bus;
+        out.push_back(std::move(info));
+    }
+    std::sort(out.begin(), out.end(), [](const InstanceInfo& a, const InstanceInfo& b) { return a.id < b.id; });
+    return out;
+}
+
 uint32_t AudioEngine::readFrames(float* out, uint32_t frameCount) {
     Impl& m = *impl_;
-    if (!m.running || !m.noDevice) {
+    std::lock_guard lock(m.mutex);
+    if (!m.running || !m.noDevice || m.enginePaused) {
         std::memset(out, 0, sizeof(float) * frameCount * 2);
         return 0;
     }

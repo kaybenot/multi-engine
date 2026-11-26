@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 22;
+inline constexpr uint32_t kApiVersion = 23;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -219,6 +219,8 @@ struct NativeApi {
     void (*processSendServerStats)(void* process, uint32_t client, float interval);
     // v22: C# [Predicted] on a component (registration only; docs/design/realtime-interactions.md)
     int32_t (*componentSetPredicted)(void* components, const char* name);
+    // v23: a message to the players around a position (MapInstance::sendRpcAround)
+    void (*serverSendAround)(void* server, const float* position3, float radius, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

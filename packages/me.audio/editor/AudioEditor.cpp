@@ -17,6 +17,7 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
+#include "me/audio/SoundFile.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/editor/EditorContext.h"
@@ -46,6 +47,8 @@ class AudioEditor final : public EditorPackage {
 public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
+        // events and sounds edited outside (or by the editor's own windows) are heard at the next play
+        AudioEngine::instance().setHotReload(true);
         // The sound project of the game: Audio/ next to Assets/.
         if (ensureAudioProject(context.project().audioDir())) {
             logInfo("{}", tr("Created the project's Audio/ folder: sounds go into Audio/Sources, audio events into Audio/Events."));
@@ -70,6 +73,23 @@ public:
         if (preview_ && engine.playing(preview_) && previewIn3d_) engine.setPosition(preview_, previewPosition(), {0, 0, -1});
         if (!context_->windowOpen("AudioDesigner")) designer_.stopPreview();
         engine.update();
+    }
+
+    // A game build: the client's Audio/ folder. Sounds are written as ADPCM at the project's sample rate unless
+    // their events stream them or keep them lossless (me/audio/SoundFile.h); the server plays nothing and gets
+    // nothing.
+    bool buildContent(BuildContent& build, std::string* error) override {
+        if (!build.client) return true;
+        AudioBuildReport report;
+        bool compress = true;
+        nlohmann::json j;
+        if (readJsonFile(build.projectRoot / "Audio" / "audio.project.json", j) && j.is_object()) compress = j.value("compressInBuilds", true);
+        if (!buildAudioFolder(build.projectRoot / "Audio", build.content / "Audio", compress, report, error)) return false;
+        build.files += report.files;
+        if (report.compressed > 0 && build.log)
+            build.log("build:   audio: " + std::to_string(report.compressed) + " sounds compressed, " + std::to_string(report.bytesBefore / 1024) + " kB -> " +
+                      std::to_string(report.bytesAfter / 1024) + " kB");
+        return true;
     }
 
     void onEvent(EditorEvent event) override {

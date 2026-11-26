@@ -43,7 +43,40 @@ public static unsafe class Audio
 {
     [DllImport("me.audio", EntryPoint = "meAudioPlay")]
     private static extern ulong NativePlay(void* host, int isServer, ulong audioEvent, float* position3, uint attach, float volume, float pitch,
-                                           byte** names, float* values, int count);
+                                           byte** names, float* values, int count, float startTime);
+
+    [DllImport("me.audio", EntryPoint = "meAudioPreload")]
+    private static extern void NativePreload(ulong audioEvent);
+
+    [DllImport("me.audio", EntryPoint = "meAudioUnload")]
+    private static extern void NativeUnload(ulong audioEvent);
+
+    [DllImport("me.audio", EntryPoint = "meAudioIsLoaded")]
+    private static extern int NativeIsLoaded(ulong audioEvent);
+
+    [DllImport("me.audio", EntryPoint = "meAudioPause")]
+    internal static extern void NativePause(ulong id, int paused);
+
+    [DllImport("me.audio", EntryPoint = "meAudioIsPaused")]
+    internal static extern int NativeIsPaused(ulong id);
+
+    [DllImport("me.audio", EntryPoint = "meAudioSeek")]
+    internal static extern void NativeSeek(ulong id, float seconds);
+
+    [DllImport("me.audio", EntryPoint = "meAudioSetBusPaused")]
+    private static extern void NativeSetBusPaused(void* host, int isServer, byte* bus, int paused);
+
+    [DllImport("me.audio", EntryPoint = "meAudioSetBusMute")]
+    private static extern void NativeSetBusMute(void* host, int isServer, byte* bus, int mute);
+
+    [DllImport("me.audio", EntryPoint = "meAudioDevices")]
+    private static extern uint NativeDevices(byte* buffer, uint capacity);
+
+    [DllImport("me.audio", EntryPoint = "meAudioDevice")]
+    private static extern uint NativeDevice(byte* buffer, uint capacity);
+
+    [DllImport("me.audio", EntryPoint = "meAudioSetDevice")]
+    private static extern int NativeSetDevice(byte* name);
 
     [DllImport("me.audio", EntryPoint = "meAudioStop")]
     internal static extern void NativeStop(ulong id, int immediate);
@@ -122,7 +155,7 @@ public static unsafe class Audio
             float* xyz = stackalloc float[3];
             if (position is Vector3 p) { xyz[0] = p.X; xyz[1] = p.Y; xyz[2] = p.Z; }
             return new AudioInstance(NativePlay((void*)CurrentWorld.NativeHost, 0, audioEvent.Id, position.HasValue ? xyz : null, follow.Value,
-                                                volume, pitch, names, values, count));
+                                                volume, pitch, names, values, count, 0f));
         }
         finally
         {
@@ -138,9 +171,11 @@ public static unsafe class Audio
     /// then sends it to every player.</param>
     /// <param name="volume">Multiplies the event's volume.</param>
     /// <param name="pitch">Multiplies the event's pitch.</param>
-    /// <param name="range">Server only: meters around the position within which players get the sound.</param>
+    /// <param name="range">Server only: meters around the position within which players get the sound (measured from
+    /// each player's viewer, like what they see; 0 or less = the map's interest radius).</param>
     /// <param name="parameters">Start values of the event's parameters: <c>("Size", 2f)</c>.</param>
-    /// <returns>The sound (invalid on the server, or when nothing plays: a voice limit, the cooldown, no audio device).</returns>
+    /// <returns>The sound (invalid on the server, or when nothing plays: the event's instance limit or cooldown, or a
+    /// sound nobody would hear: out of range, or quieter than everything that fills the project's voices).</returns>
     public static AudioInstance PlayOneShot(AssetRef audioEvent, Vector3? position = null, float volume = 1f, float pitch = 1f, float range = 60f,
                                             params (string Name, float Value)[] parameters)
     {
@@ -179,22 +214,9 @@ public static unsafe class Audio
     {
         var state = CurrentWorld.Service<AudioServerState>();
         if (state.Net is not { } net) return;
-        if (position is not Vector3 at)
-        {
-            net.Broadcast(message);
-            return;
-        }
-        var world = CurrentWorld.World;
-        float range2 = range * range;
-        foreach (var player in state.Players)
-        {
-            var viewer = net.ViewerOf(player);
-            // players without a viewer see everything: they get every sound
-            if (viewer.IsValid && world.IsAlive(viewer) && world.Has<Transform>(viewer) &&
-                Vector3.DistanceSquared(world.Get<Transform>(viewer).Position, at) > range2)
-                continue;
-            net.Send(player, message);
-        }
+        // who hears it is the netcode's question (viewers, map instances), like who sees an entity
+        if (position is Vector3 at) net.SendAround(at, range, message);
+        else net.Broadcast(message);
     }
 
     /// <summary>Plays an entity's <see cref="AudioEmitter"/> (adding one if needed): on the server it replicates
@@ -289,6 +311,101 @@ public static unsafe class Audio
         finally { Marshal.FreeHGlobal((nint)n); }
     }
 
+    /// <summary>Pauses or resumes everything that plays into a bus of Audio/Mixer.json or a bus under it (client):
+    /// the sounds stand still and go on from the same place. Sounds started on a paused bus wait. Typical: pause
+    /// "SFX" and "Ambience" with the game, leave "Music" and "UI" running.</summary>
+    /// <param name="bus">"Music", "SFX", ... or "Master" (everything).</param>
+    /// <param name="paused">True to pause, false to resume.</param>
+    public static void SetBusPaused(string bus, bool paused)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer) return;
+        byte* n = Utf8(bus);
+        try { NativeSetBusPaused((void*)CurrentWorld.NativeHost, 0, n, paused ? 1 : 0); }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>Mutes or unmutes a bus of Audio/Mixer.json (client). Unlike <see cref="SetBusPaused"/> the sounds go
+    /// on, unheard.</summary>
+    /// <param name="bus">"Music", "SFX", ... or "Master".</param>
+    /// <param name="mute">True to mute.</param>
+    public static void SetBusMute(string bus, bool mute)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer) return;
+        byte* n = Utf8(bus);
+        try { NativeSetBusMute((void*)CurrentWorld.NativeHost, 0, n, mute ? 1 : 0); }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>Decodes an event's sound files in the background and keeps them in memory until
+    /// <see cref="Unload"/>, so its first play starts at once (client). Without it a sound is decoded when it first
+    /// plays, also in the background: it starts a moment late. Events marked "preload" in the Audio Designer are
+    /// preloaded when the audio engine starts.</summary>
+    /// <param name="audioEvent">An .audioevent (Audio/Events).</param>
+    /// <example>
+    /// <code>
+    /// // entering the boss arena
+    /// Audio.Preload(AudioEvents.Boss.Roar);
+    /// </code>
+    /// </example>
+    public static void Preload(AssetRef audioEvent)
+    {
+        if (CurrentWorld.Exists && !CurrentWorld.IsServer && audioEvent.IsValid) NativePreload(audioEvent.Id);
+    }
+
+    /// <summary>Lets go of what <see cref="Preload"/> kept: the sounds stay in memory only while they fit the
+    /// project's cache budget.</summary>
+    /// <param name="audioEvent">An .audioevent.</param>
+    public static void Unload(AssetRef audioEvent)
+    {
+        if (CurrentWorld.Exists && !CurrentWorld.IsServer && audioEvent.IsValid) NativeUnload(audioEvent.Id);
+    }
+
+    /// <summary>True when every sound of the event is decoded and it would start at once (client).</summary>
+    /// <param name="audioEvent">An .audioevent.</param>
+    /// <returns>Whether it is ready; a streaming event always is.</returns>
+    public static bool IsLoaded(AssetRef audioEvent) =>
+        CurrentWorld.Exists && !CurrentWorld.IsServer && audioEvent.IsValid && NativeIsLoaded(audioEvent.Id) != 0;
+
+    private static string ReadText(delegate*<byte*, uint, uint> read)
+    {
+        uint n = read(null, 0);
+        if (n == 0) return "";
+        byte* buffer = (byte*)Marshal.AllocHGlobal((int)n + 1);
+        try
+        {
+            read(buffer, n + 1);
+            return Encoding.UTF8.GetString(buffer, (int)n);
+        }
+        finally { Marshal.FreeHGlobal((nint)buffer); }
+    }
+    private static uint ReadDevices(byte* buffer, uint capacity) => NativeDevices(buffer, capacity);
+    private static uint ReadDevice(byte* buffer, uint capacity) => NativeDevice(buffer, capacity);
+
+    /// <summary>The names of this machine's output devices (client), for an options menu.</summary>
+    /// <returns>The names; empty when there is none.</returns>
+    public static string[] Devices
+    {
+        get
+        {
+            string all = ReadText(&ReadDevices);
+            return all.Length == 0 ? Array.Empty<string>() : all.Split('\n');
+        }
+    }
+
+    /// <summary>The device sounds play on now ("" while there is none: the engine keeps running, silent, and takes
+    /// a device when one appears).</summary>
+    public static string Device => ReadText(&ReadDevice);
+
+    /// <summary>Moves the output to another device without stopping what plays (client).</summary>
+    /// <param name="name">One of <see cref="Devices"/>; "" = the system's default device.</param>
+    /// <returns>False when the device could not be opened (sounds then play into nothing until one can).</returns>
+    public static bool SetDevice(string name)
+    {
+        byte* n = Utf8(name);
+        try { return NativeSetDevice(n) != 0; }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
     /// <summary>Blends in a snapshot of Audio/Mixer.json (client): its bus volumes and filters, over its fade-in.</summary>
     /// <param name="name">"Underwater", "Pause", ...</param>
     /// <param name="intensity">0..1: how much of it (e.g. how deep under water).</param>
@@ -342,6 +459,18 @@ public readonly record struct AudioInstance(ulong Id)
     public bool IsPlaying => Id != 0 && Audio.NativeIsPlaying(Id) != 0;
     /// <summary>Where its playhead is on the event's timeline, in seconds (-1 when it is not playing).</summary>
     public float TimelinePosition => Id != 0 ? Audio.NativeTimelinePosition(Id) : -1f;
+
+    /// <summary>True while it is paused: by <see cref="Pause"/>, or because its bus or the game is paused.</summary>
+    public bool IsPaused => Id != 0 && Audio.NativeIsPaused(Id) != 0;
+
+    /// <summary>Pauses it: its timeline, parameters and sounds stand still until <see cref="Resume"/>.</summary>
+    public void Pause() { if (Id != 0) Audio.NativePause(Id, 1); }
+    /// <summary>Lets a paused sound go on from where it stood.</summary>
+    public void Resume() { if (Id != 0) Audio.NativePause(Id, 0); }
+    /// <summary>Moves the playhead to a time of the event's timeline: what sounds there is heard, from the right
+    /// place (music: jump to a section; a long ambience: start in the middle).</summary>
+    /// <param name="seconds">Seconds from the start of the timeline.</param>
+    public void Seek(float seconds) { if (Id != 0) Audio.NativeSeek(Id, seconds); }
 
     /// <summary>Stops it with the event's fade-out.</summary>
     /// <param name="immediate">True: at once, without the fade.</param>

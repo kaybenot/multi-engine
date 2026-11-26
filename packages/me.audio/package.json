@@ -10,6 +10,9 @@
   "dependencies": {
     "me.netcode": "^0.4.0"
   },
+  "optionalDependencies": {
+    "me.physics": "^0.4.0"
+  },
   "contexts": [
     "server",
     "client",

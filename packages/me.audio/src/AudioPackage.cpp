@@ -6,6 +6,7 @@
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
 #include "me/replication/ClientHost.h"
+#include "me/replication/MapInstance.h"
 
 namespace me {
 
@@ -20,6 +21,8 @@ public:
 
     // Clients play; the server only keeps and replicates AudioEmitter components.
     void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<audio::AudioSystem>(client)); }
+    // The server stamps emitters with the time they were played at (for clients that come later).
+    void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<audio::AudioEmitterClock>(instance)); }
 };
 
 }  // namespace

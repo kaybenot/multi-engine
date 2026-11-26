@@ -23,6 +23,10 @@ public partial struct AudioEmitter : IComponent
     /// <summary>Changed by <see cref="Audio.Play(EntityId, AssetRef, float)"/> each time, so playing again restarts (looping
     /// events) or adds another sound (one-shots).</summary>
     [Sync(SyncMode.Reliable)] public uint Sequence;
+    /// <summary>The server's time (seconds) the emitter was last played at; the server sets it. A client that gets
+    /// the entity later plays what is left of the sound: a loop, or the rest of a one-shot that is still under way
+    /// (a one-shot that is over is not played again). 0 = not stamped: plays from its start.</summary>
+    [Sync(SyncMode.Reliable)] public float PlayedAt;
 
     /// <summary>Flags bit: plays as soon as a client has the entity (scene load, spawn).</summary>
     public const uint FlagPlayOnStart = 1u << 0;
@@ -39,6 +43,7 @@ public partial struct AudioEmitter : IComponent
         Pitch = 1f;
         Flags = FlagPlayOnStart;
         Sequence = 0;
+        PlayedAt = 0f;
     }
 }
 

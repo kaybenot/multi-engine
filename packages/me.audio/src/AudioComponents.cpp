@@ -16,6 +16,7 @@ void registerAudioComponents(ComponentRegistry& registry) {
                                                       ME_FIELD(AudioEmitter, pitch, Float, Reliable),
                                                       ME_FIELD(AudioEmitter, flags, UInt, Reliable),
                                                       ME_FIELD(AudioEmitter, sequence, UInt, Reliable),
+                                                      ME_FIELD(AudioEmitter, playedAt, Float, Reliable),
                                                   });
     registry.add<AudioListener>(kAudioListenerName, {ME_FIELD(AudioListener, priority, Int, None)});
     std::vector<FieldDesc> parameters;
@@ -30,6 +31,8 @@ void registerAudioComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(AcousticGeometry, size, Vec3, Reliable),
                                                               ME_FIELD(AcousticGeometry, material, UInt, Reliable),
                                                               ME_FIELD(AcousticGeometry, center, Vec3, Reliable),
+                                                              ME_FIELD(AcousticGeometry, shape, UInt, Reliable),
+                                                              ME_FIELD_ASSET(AcousticGeometry, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                                           });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAudioEmitterName, "Audio");

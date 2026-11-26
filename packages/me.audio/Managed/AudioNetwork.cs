@@ -13,31 +13,22 @@ namespace MultiEngine;
 [ClientRpc(Reliable = false)]
 public partial record AudioPlayMessage(AssetRef Event, Vector3 Position, EntityId Follow, float Volume, float Pitch, bool Positioned);
 
-/// <summary>Per server world: who is connected (for sounds sent to players in range) and the server's
-/// networking, captured by <see cref="AudioServerSystem"/>.</summary>
+/// <summary>Per server world: the server's networking, captured by <see cref="AudioServerSystem"/>. Who hears a
+/// sound is decided by the netcode (<see cref="ServerNet.SendAround"/>, <see cref="ServerNet.SendNearby"/>).</summary>
 internal sealed class AudioServerState
 {
     public ServerNet? Net;
-    public readonly List<Player> Players = new();
 }
 
-/// <summary>The server half of <see cref="Audio.PlayOneShot"/>: keeps the list of players so sounds reach only
-/// those in range. Added by the package; nothing to do in game code.</summary>
+/// <summary>The server half of <see cref="Audio.PlayOneShot"/>: hands the server's networking to the Audio class.
+/// Added by the package; nothing to do in game code.</summary>
 public sealed class AudioServerSystem : ServerSystem
 {
     /// <inheritdoc/>
     public override void OnStart() => CurrentWorld.Service<AudioServerState>().Net = Net;
 
     /// <inheritdoc/>
-    public override void OnPlayerConnected(Player player)
-    {
-        var state = CurrentWorld.Service<AudioServerState>();
-        state.Net = Net;
-        if (!state.Players.Contains(player)) state.Players.Add(player);
-    }
-
-    /// <inheritdoc/>
-    public override void OnPlayerDisconnected(Player player) => CurrentWorld.Service<AudioServerState>().Players.Remove(player);
+    public override void OnPlayerConnected(Player player) => CurrentWorld.Service<AudioServerState>().Net = Net;
 }
 
 /// <summary>The client half of <see cref="Audio.PlayOneShot"/>: plays what the server sent. Added by the

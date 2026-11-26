@@ -39,6 +39,13 @@ enum class Rolloff : uint8_t { Inverse, Linear, None };
 // What happens when an event is already playing maxInstances times: the oldest one stops, or the
 // new one does not play.
 enum class Stealing : uint8_t { Oldest, None };
+// When the event's sound files are decoded: with the engine (Preload: no wait at the first play), in the
+// background at the first play (OnDemand), or never as a whole (`stream`: read while playing).
+enum class LoadPolicy : uint8_t { OnDemand, Preload };
+// What a sound does whose file is still being decoded when it should start: it starts as soon as the file
+// is there, from where it would be by then (Offset), or not at all (Skip: short one-shots that make no
+// sense late). Looping sounds always start.
+enum class LatePolicy : uint8_t { Offset, Skip };
 
 struct AudioEventSound {
     AssetId source = 0;   // a sound file under Audio/
@@ -115,18 +122,31 @@ struct AudioEventDesc {
     float pitchSemitones = 0.0f;        // 12 = an octave up
     float pitchRandomSemitones = 0.0f;  // each play: +/- this much
     bool stream = false;  // read the files while playing (music, long ambiences) instead of decoding them first
+    LoadPolicy load = LoadPolicy::OnDemand;
+    LatePolicy late = LatePolicy::Offset;
+    // A game build keeps the event's sound files as they are instead of compressing them (SoundFile.h): for
+    // sounds where a faint hiss would be heard (quiet, pure tones; music that is not streamed).
+    bool lossless = false;
     std::string bus;      // a bus of Mixer.json ("" = Master)
     // 3D
     bool spatial = true;  // false: 2D (UI, music): same volume everywhere, no panning
     float spatialBlend = 1.0f;  // 0 = 2D .. 1 = fully 3D
     float minDistance = 1.0f;   // meters: full volume up to here
     float maxDistance = 40.0f;  // meters: Inverse holds its level from here on, Linear is silent
+    // Meters beyond which the event is not heard at all (and costs nothing: a one-shot does not start, a loop
+    // waits as a virtual voice). 0 = automatic: maxDistance for Linear, 1.5 x maxDistance for Inverse (the held
+    // level fades out between maxDistance and there), never for Rolloff::None.
+    float cullDistance = 0.0f;
     Rolloff rolloff = Rolloff::Inverse;
     bool hrtf = true;           // spatializer: binaural (HRTF) for headphones; false: speaker panning
     bool airAbsorption = true;  // spatializer: far sounds lose their highs
     bool occlusion = true;      // spatializer: walls between the sound and the listener muffle it
     bool reverb = true;         // spatializer: the room's reverb (AcousticGeometry around the listener)
     // voices
+    // 0..100: who keeps playing when more sounds want to play than the project's maxVoices. The engine ranks
+    // sounds by how loud they are heard (volume x distance attenuation), weighted by priority (50 = neutral,
+    // every 25 points count as 20 dB): dialogue and music high, footsteps low.
+    int priority = 50;
     int maxInstances = 0;  // 0 = unlimited
     Stealing stealing = Stealing::Oldest;
     float cooldown = 0.0f;  // seconds: plays closer together than this are skipped
@@ -145,6 +165,10 @@ struct AudioEventDesc {
     const AudioParameterDesc* findParameter(const std::string& name) const;
     // Every sound the event can play.
     std::vector<AssetId> allSounds() const;
+    // Meters beyond which the event is not heard (cullDistance, or its automatic value); 0 = never culled.
+    float effectiveCullDistance() const;
+    // Loudness (0..1) at `distance`: distanceGain() of the event's rolloff, faded to 0 at the cull distance.
+    float gainAt(float distance) const;
 
     nlohmann::json toJson() const;
     static AudioEventDesc fromJson(const nlohmann::json& j);
@@ -163,9 +187,50 @@ inline float dbToGain(float db) { return db <= -80.0f ? 0.0f : std::pow(10.0f, d
 inline float semitonesToPitch(float semitones) { return std::pow(2.0f, semitones / 12.0f); }
 
 // ---- Mixer.json
+// An effect in a bus's chain. Which fields count depends on the type; the others keep their defaults.
+enum class EffectType : uint8_t { Lowpass, Highpass, Peak, LowShelf, HighShelf, Compressor, Limiter, Reverb, Delay };
+struct EffectDesc {
+    EffectType type = EffectType::Lowpass;
+    bool bypass = false;
+    // filters and EQ bands (Lowpass, Highpass, Peak, LowShelf, HighShelf)
+    float frequency = 1000.0f;  // Hz
+    float q = 0.707f;
+    float gainDb = 0.0f;  // Peak and shelves
+    // Compressor (and Limiter: thresholdDb is its ceiling, release)
+    float thresholdDb = -18.0f;
+    float ratio = 4.0f;
+    float attack = 0.01f;   // seconds
+    float release = 0.2f;   // seconds
+    float makeupDb = 0.0f;
+    // Compressor: the bus whose level drives it instead of its own input (ducking: music under dialogue). "" = itself.
+    std::string sidechain;
+    // Reverb (decay: seconds to -60 dB; damping 0..1: how fast highs die) and Delay (time, feedback 0..0.95)
+    float decay = 1.5f;
+    float damping = 0.5f;
+    float time = 0.3f;
+    float feedback = 0.3f;
+    float mix = 0.25f;  // Reverb, Delay: 0 = dry .. 1 = only the effect (use 1 on a send bus)
+
+    nlohmann::json toJson() const;
+    static EffectDesc fromJson(const nlohmann::json& j);
+    static const char* typeName(EffectType type);  // "lowpass", "compressor", ...
+    // A new effect of a type with that type's usual values (the editor's "add effect").
+    static EffectDesc make(EffectType type);
+};
+
+// A copy of a bus's output (after its fader and effects) mixed into another bus: a shared reverb.
+struct SendDesc {
+    std::string bus;
+    float levelDb = 0.0f;
+};
+
 struct BusDesc {
     std::string name;
     float volumeDb = 0.0f;
+    std::string parent;  // the bus it plays into ("" = Master)
+    bool mute = false;
+    std::vector<EffectDesc> effects;  // in order, after the fader
+    std::vector<SendDesc> sends;
 };
 
 // A mixer state that blends in on top of the designed one: e.g. "Underwater" (everything quieter and
@@ -184,10 +249,20 @@ struct SnapshotDesc {
 
 struct MixerDesc {
     float masterVolumeDb = 0.0f;
-    std::vector<BusDesc> buses;  // all under Master
+    std::vector<EffectDesc> masterEffects;
+    // A limiter at the very end of Master (after masterEffects): many loud sounds at once do not clip.
+    bool limiter = true;
+    float limiterCeilingDb = -0.3f;
+    std::vector<BusDesc> buses;  // a tree under Master (BusDesc::parent)
     std::vector<SnapshotDesc> snapshots;
 
     const SnapshotDesc* findSnapshot(const std::string& name) const;
+    const BusDesc* findBus(const std::string& name) const;
+    // True if `bus` plays into `ancestor` (directly or through parents); every bus is under "Master".
+    bool isUnder(const std::string& bus, const std::string& ancestor) const;
+    // Makes the routing valid: parents form a tree, sends and sidechains close no loop, names are known.
+    // fromJson() calls it; editors call it after an edit.
+    void sanitize();
     nlohmann::json toJson() const;
     static MixerDesc fromJson(const nlohmann::json& j);
     // Music, SFX, UI, Ambience: what a new project starts with.
@@ -198,7 +273,14 @@ struct MixerDesc {
 struct AudioProjectSettings {
     uint32_t sampleRate = 48000;
     uint32_t frameSize = 512;  // samples per processing block (and spatializer frame): latency vs CPU
-    int maxVoices = 128;       // sounds playing at once; more are not started
+    // Sounds mixed at once (instruments playing). When more want to play, the least audible ones become
+    // virtual: their time goes on, nothing is mixed, and they come back when there is room.
+    int maxVoices = 128;
+    int maxSpatialVoices = 32;  // of those, how many 3D events go through the spatializer (HRTF); the rest are panned
+    float virtualBelowDb = -60.0f;  // a sound heard quieter than this is virtual
+    int cacheMb = 256;  // memory for decoded sounds; the least recently played ones are dropped beyond it
+    std::string device;  // the output device by name ("" = the system's default)
+    bool compressInBuilds = true;  // game builds write sounds as ADPCM at `sampleRate` (me/audio/SoundFile.h)
     std::vector<AudioParameterDesc> globalParameters;  // e.g. "TimeOfDay": every event can use them
     nlohmann::json spatializer;  // settings of the spatializer package (e.g. Steam Audio: HRTF file)
 

@@ -26,6 +26,9 @@ me_add_package(
         src/AudioComponents.cpp
         src/AudioEvent.cpp
         src/AudioEngine.cpp
+        src/SoundCache.cpp
+        src/SoundFile.cpp
+        src/BusStrip.cpp
         src/Panner.cpp
         src/AudioSystem.cpp
         src/AudioExports.cpp

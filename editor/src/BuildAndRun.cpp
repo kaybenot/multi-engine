@@ -113,6 +113,24 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         input.outputDir = project_.buildsDir();
         input.startScene = startupScenePath();
         input.packageRequest = [this](const std::string& package, const std::string& json) { return packageRequest(package, json); };
+        // the packages loaded now take part (their list does not change while a game builds)
+        std::vector<EditorPackage*> builders;
+        for (ActivePackage& m : editorPackages_)
+            if (!m.faulted && m.module) builders.push_back(m.module.get());
+        const std::filesystem::path projectRoot = project_.root;
+        input.packageContent = [builders, projectRoot](const std::filesystem::path& content, bool client, bool server, int& files, std::string* error) {
+            for (EditorPackage* package : builders) {
+                EditorPackage::BuildContent build;
+                build.projectRoot = projectRoot;
+                build.content = content;
+                build.client = client;
+                build.server = server;
+                build.log = [](const std::string& line) { logInfo("{}", line); };
+                if (!package->buildContent(build, error)) return false;
+                files += build.files;
+            }
+            return true;
+        };
         runAfterBuild_ = runAfter;
         gameBuildState_ = 1;
         gameBuildError_.clear();

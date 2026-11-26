@@ -8,7 +8,11 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <atomic>
+#include <chrono>
 #include <memory>
+#include <random>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -17,25 +21,15 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
+#include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
+#include "me/testing/Check.h"
 
 using namespace me;
 using namespace me::audio;
 namespace fs = std::filesystem;
 
 namespace {
-
-int g_failures = 0;
-int g_checks = 0;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        ++g_checks;                                                          \
-        if (!(cond)) {                                                       \
-            ++g_failures;                                                    \
-            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); \
-        }                                                                    \
-    } while (0)
 
 bool near(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
 
@@ -568,6 +562,8 @@ void testAcoustics(AssetId toneId) {
     setSpatializer(nullptr);
 }
 
+#include "EngineTests.inl"
+
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
     std::error_code ec;
@@ -684,6 +680,7 @@ void testEngine() {
     testParameters(shortId);
     testSnapshots(toneId, highId);
     testAcoustics(toneId);
+    testVoicesAndMixer(root, toneId, shortId, highId, ev->id);
 
     engine.shutdown();
     CHECK(!engine.running());
