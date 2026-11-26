@@ -133,6 +133,16 @@ bool ComponentRegistry::setTransient(std::string_view name) {
     return false;
 }
 
+bool ComponentRegistry::setPredicted(std::string_view name) {
+    if (finalized_) return false;
+    for (ComponentDesc& c : components_)
+        if (c.name == name) {
+            c.predicted = true;
+            return true;
+        }
+    return false;
+}
+
 void ComponentRegistry::finalize() {
     if (finalized_) return;
     // Replicated components first (sorted by name), then server/local-only ones. Wire ids are

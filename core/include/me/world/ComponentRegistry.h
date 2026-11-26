@@ -79,6 +79,9 @@ struct ComponentDesc {
     bool serverStatic = false;
     // Not part of a saved game (C# [Transient] on the struct): set with ComponentRegistry::setTransient().
     bool transient = false;
+    // Computed by predicted game code on both sides (C# [Predicted]; package me.netcode, PredictedState.h): the
+    // owner's client computes it itself and gets it only through the server's confirmations. setPredicted().
+    bool predicted = false;
     // Where the editor lists it (Add Component, the Component menu): a group path like "Rendering/Lights" or
     // "Combat/Weapons" (C# [Component(Category = ...)]); empty = "Other". Editor metadata only: not part of the
     // schema hash, the network or saved scenes.
@@ -123,6 +126,7 @@ public:
     bool setServerStatic(std::string_view name);
     // Marks a registered component as one saved games leave out (see ComponentDesc). Before finalize().
     bool setTransient(std::string_view name);
+    bool setPredicted(std::string_view name);  // before finalize()
     // The editor's group of a registered component (see ComponentDesc::category). Any time: it changes nothing
     // but where the editor lists it.
     bool setCategory(std::string_view name, std::string category);

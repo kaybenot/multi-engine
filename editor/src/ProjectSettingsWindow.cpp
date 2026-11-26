@@ -340,6 +340,17 @@ void EditorApp::drawProjectSettings() {
         }
         help(tr("An instance without players ticks every Nth tick: its time runs N times slower until a player comes."));
         if (networked) {
+        ImGui::SeparatorText(tr("Network time and input stream"));
+        changed |= ImGui::Checkbox(tr("Always on"), &n.realtime.enabled);
+        help(tr("Clients synchronize their clock with the server and send the input stream (input actions marked Network, with exact times) "
+                "from the start. Off: only when a package or game code uses them (NetTime, Inputs, actions, interactions)."));
+        changed |= ui::sliderFloat(tr("Input packets per second"), &n.realtime.inputSendRate, 30.0f, 240.0f, "%.0f", 10.0f, 500.0f, 1.0f);
+        help(tr("At most this many input stream packets a second (one per frame below that). Each repeats what the server has not confirmed."));
+        changed |= ui::sliderFloat(tr("Max input age"), &n.realtime.maxInputAgeMs, 100.0f, 1000.0f, "%.0f ms", 50.0f, 5000.0f, 1.0f);
+        help(tr("An input may be at most this much older than the server's time when it arrives (less for players with a steady connection: "
+                "their measured lag plus a margin). An older one is moved up: holding packets back gives no advantage."));
+        changed |= ui::sliderFloat(tr("Input future tolerance"), &n.realtime.inputFutureMs, 0.0f, 200.0f, "%.0f ms", 0.0f, 1000.0f, 1.0f);
+        help(tr("An input from later than the server's time by more than this (a client clock running fast) is moved back."));
         ImGui::SeparatorText(tr("Handshake"));
         changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
         help(tr("A new connection that sends no Hello in this time is dropped."));

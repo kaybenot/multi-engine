@@ -79,6 +79,51 @@ Mapa ma też punkty startowe, informację, czy jej puste instancje zostają otwa
 
 **Otwarte światy.** Mapa z włączonym streamingiem jest dzielona na kwadratowe komórki (Ustawienia projektu → Mapy → Otwarty świat): jej encje leżą per komórka obok pliku mapy (`Assets/Maps/<mapa>.cells/`), edytor edytuje wszystkie albo region (mapa komórek w ustawieniach mapy) i zapisuje każdą komórkę z powrotem. Serwer wczytuje wszystkie komórki; klient wczytuje w tle komórki wokół kamery: bliskie z kolizjami, dalsze bez, dalekie jako wypieczony HLOD (jeden połączony, uproszczony mesh na komórkę: **Zbuduj HLOD**); horyzont pokrywa teren. F3 w kliencie gry (w edytorze Play Settings → Nakładka streamingu) pokazuje wczytane komórki, ich pamięć i czasy wczytywania.
 
+## Czas sieciowy i strumień wejść
+
+Do szybkich interakcji (blok, unik, parowanie oceniane tak, jak widział je gracz) silnik daje wspólną oś czasu i wejścia z dokładnym czasem (projekt: `docs/design/realtime-interactions.md`):
+
+- [NetTime.Now](api:NetTime.Now): czas sieciowy w mikrosekundach (`long`) od startu instancji mapy. Na serwerze to czas ticku, na kliencie szacunek czasu serwera: klient synchronizuje zegar (kilka próbek na sekundę, wybierana lepsza połowa okna, zegar dogania cel płynnie i nigdy się nie cofa). [NetTime.TickToTime](api:NetTime.TickToTime) i [TimeToTick](api:NetTime.TimeToTick) przeliczają ticki.
+- **Strumień wejść**: akcje wejścia z zaznaczonym polem **Sieć (strumień wejść)** w oknie Akcje wejścia trafiają na serwer jako zdarzenia z czasem odczytu urządzeń (każde wciśnięcie, puszczenie i zmiana wartości), powtarzane w każdym pakiecie, dopóki serwer ich nie potwierdzi. Precyzja nie zależy od tickrate serwera.
+- Na serwerze [Inputs.ThisTick](api:Inputs.ThisTick) daje wejścia gracza, które dotarły w tym ticku, [Inputs.Range](api:Inputs.Range) wejścia z przedziału czasu, a [Inputs.Watermark](api:Inputs.Watermark) czas, do którego serwer ma komplet wejść gracza. Kanał akcji: [Inputs.Channel](api:Inputs.Channel) (raz, w `OnStart`).
+
+```csharp
+public sealed class BlockSystem : ServerSystem
+{
+    readonly List<Player> _players = new();
+    int _block;
+    public override void OnStart() => _block = Inputs.Channel(InputActions.Player.Block);
+    public override void OnPlayerConnected(Player player) => _players.Add(player);
+    public override void OnPlayerDisconnected(Player player) => _players.Remove(player);
+    public override void OnTick(float dt)
+    {
+        foreach (var player in _players)
+            foreach (var e in Inputs.ThisTick(player))
+                if (e.Channel == _block && e.Pressed) Log.Info($"{player} blocked at {e.Time} (now {NetTime.Now})");
+    }
+}
+```
+
+Serwer przycina czas wejść do wiarygodnego zakresu (wejście z przyszłości albo przetrzymane dłużej niż zmierzone opóźnienie gracza plus zapas jest przesuwane i oznaczone [Clamped](api:InputEvent.Clamped)); zdarzenia, których klient nie zdążył powtórzyć, są dziurą ([AfterGap](api:InputEvent.AfterGap), licznik w [Inputs.Lag](api:Inputs.Lag)). Gra bez akcji sieciowych i bez pakietów, które tego potrzebują, nie wysyła nic dodatkowego; **Ustawienia projektu → Network → Czas sieciowy i strumień wejść** włącza je od startu i ustawia limity.
+
+**Predykcja własnych komponentów.** Komponent oznaczony [Predicted](api:PredictedAttribute) na encji gracza liczą obie strony tym samym kodem: metody [PredictedStep](api:PredictedStepAttribute) (`static void Step(in PredictStep step)` w Scripts/Shared) w stałych krokach 60 Hz z wejść gracza z tego kroku. Klient gracza liczy krok od razu (wciśnięcie działa w tej samej klatce), serwer liczy ten sam krok, gdy ma komplet wejść, i odsyła stan; różnica to korekta: stan serwera, ponowne przeliczenie kolejnych kroków, skok pozycji wygładzony. Zdarzenia z kroku ([PredictStep.Emit](api:PredictStep.Emit)) idą raz; zdarzenie, którego serwer nie potwierdził, jest odrzucone ([PredictionRejected](api:PredictionRejected)), a efekt podpięty przez [Presentation.Predicted](api:Presentation.Predicted) (dźwięk, cząsteczki, animacja reakcji) się cofa.
+
+```csharp
+[Component, Predicted] public partial struct Stamina { [Sync] public float Value; }
+
+public static class StaminaRules
+{
+    [PredictedStep]
+    static void Step(in PredictStep step)
+    {
+        ref var stamina = ref step.World.Get<Stamina>(step.Entity);
+        stamina.Value = MathF.Min(100, stamina.Value + 5 * step.Dt);
+    }
+}
+```
+
+W trybie Play okno **Ustawienia gry → Symulowana sieć** ma presety (LAN, dobra, średnia, słaba, zła) oraz opóźnienie, jitter, utratę, duplikaty i przestawianie kolejności, wspólne albo **per klient** (np. 1v1v1 z trzema różnymi pingami).
+
 ## Ustawienia
 
 Ustawienia projektu → **Network**: port UDP, częstotliwość ticków (domyślnie 20 Hz), zasięg widzenia, maksymalna liczba graczy, budżet snapshotu (bajty na klienta na tick), opóźnienie interpolacji klientów i uśpione komórki (rozmiar komórki, jak długo komórka nie śpi po wyjściu ostatniego gracza, co który tick działają dalekie komórki). Ustawienia projektu → **Prediction**: kiedy i jak płynnie klient poprawia przewidzianą postać.

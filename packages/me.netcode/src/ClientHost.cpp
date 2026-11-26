@@ -24,6 +24,9 @@ ClientHost::ClientHost(std::unique_ptr<ITransport> transport, const ComponentReg
       settings_(settings),
       world_(components) {
     world_.useLocalIdRange();
+    realtime_ = settings_.realtime;
+    predictedComponents_.init(components);
+    if (predictedComponents_.any()) realtime_ = true;  // predicted game code lives on the network time axis
     // Field names and kinds as C# describes MultiEngine.MapChanged.
     mapChangedEvent_ = world_.events().registerType<MapChanged>(kMapChangedName, {
         FieldDesc{"Map", offsetof(MapChanged, map), sizeof(MapChanged::map), FieldKind::String},
@@ -309,6 +312,7 @@ void ClientHost::releaseSimulated(const std::string& action) {
 
 void ClientHost::update(float dt) {
     time_ += dt;
+    frameDt_ = dt;
     advanceSimulatedDevices();  // the simulated mouse / keyboard: this frame's step
     struct Report {  // on every path out
         ClientHost& host;
@@ -382,6 +386,7 @@ void ClientHost::update(float dt) {
 
     world_.events().dispatch();  // what spawn / change / RPC handlers emitted
     if (!connected_) return;
+    updateClock();
 
     // Render time follows an estimate of the server clock (advanced locally, pulled forward by
     // every tick we hear about), a fixed delay behind it, so there are (almost) always two
@@ -409,12 +414,14 @@ void ClientHost::update(float dt) {
     {
         ME_PROFILE_SCOPE("Prediction");
         predict(dt);
+        if (!predictedEntities_.empty()) decayPredictionOffsets(dt);
     }
     ME_PROFILE_SCOPE("Network: send");
     flush();
 }
 
 void ClientHost::flush() {
+    if (realtime_ && connected_) writeRealtime();
     if (ackDirty_) {
         proto::writeMsg(outUnreliable_, Msg::Ack);
         outUnreliable_.writeU32(ackNewest_);
@@ -475,6 +482,7 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 const float scale = r.readFloat();
                 const Tick tick = r.readU32();
                 if (!r.ok()) break;
+                if (paused != serverPaused_) clock_.clearSamples();  // the offset changes on purpose
                 serverPaused_ = paused;
                 serverTimeScale_ = scale;
                 // the clock goes on from where the server stopped (it did not tick meanwhile)
@@ -561,6 +569,21 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
             }
             case Msg::Snapshot: applySnapshot(r); break;
             case Msg::CharacterAck: readCharacterAck(r); break;
+            case Msg::TimeResponse: {
+                const int64_t t0 = r.readVarInt();
+                const NetTime serverTime = r.readVarInt();
+                if (!r.ok()) break;
+                // read once a frame: the answer came at some moment of the last frame, on average half a frame ago
+                clock_.addSample(t0, serverTime, localMicros() - static_cast<int64_t>(frameDt_ * 0.5e6));
+                break;
+            }
+            case Msg::PredictionAck: readPredictionAck(r); break;
+            case Msg::InputAck: {
+                const uint32_t next = static_cast<uint32_t>(r.readVarUInt());
+                if (!r.ok()) break;
+                inputStream_.acknowledge(next);
+                break;
+            }
             case Msg::RpcToClient: {
                 RpcId id = r.readU32();
                 auto payload = r.readBlob();
@@ -697,6 +720,7 @@ void ClientHost::changeMap(BitReader& r) {
     ackDirty_ = false;
     outUnreliable_.clear();  // acks and commands of the old instance
     resetPrediction();
+    resetRealtime();
     latestTick_ = tick;
     serverTickEstimate_ = tick;
     renderTick_ = tick - settings_.interpolationDelay * tickRate_;
@@ -859,6 +883,16 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
         out = predictedPose_;
         return true;
     }
+    if (!predictedEntities_.empty()) {  // computed by predicted game code: the live state, plus a fading correction
+        Vec3 offset;
+        if (predictionOffset(e, offset)) {
+            const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
+            if (!t) return false;
+            out = *t;
+            out.position = out.position + offset;
+            return true;
+        }
+    }
     if (const auto* a = attachmentId_ != kInvalidComponent ? static_cast<const Attachment*>(world_.get(attachmentId_, e)) : nullptr;
         a && a->parent != e && depth < kMaxAttachmentDepth && world_.alive(a->parent)) {
         Transform parent;
@@ -917,6 +951,57 @@ void ClientHost::forgetEntity(EntityId e) {
         baseline_.erase(key(e, c));
         pending_.erase(key(e, c));
     }
+}
+
+
+
+// ---------------------------------------------------------------- network time and the input stream
+
+void ClientHost::enableRealtime() {
+    if (realtime_) return;
+    realtime_ = true;
+    nextTimeRequestAt_ = time_;
+}
+
+void ClientHost::updateClock() {
+    if (clock_.synced() || clock_.samples() > 0) {
+        // never backwards, also when the first sample replaces the estimate below
+        netNow_ = std::max(netNow_, clock_.update(localMicros(), serverPaused_));
+        return;
+    }
+    // not synchronized yet: the newest tick heard about (late by the one-way latency)
+    netNow_ = std::max(netNow_, tickToTime(static_cast<Tick>(std::max(0.0, serverTickEstimate_)), tickRate_));
+}
+
+bool ClientHost::recordInput(uint16_t channel, const void* data, uint8_t size) {
+    enableRealtime();
+    return inputStream_.record(netNow_, channel, data, size);
+}
+
+void ClientHost::writeRealtime() {
+    // the clock: often while it settles, then a few times a second (the window keeps the best of 16)
+    if (time_ >= nextTimeRequestAt_) {
+        proto::writeMsg(outUnreliable_, Msg::TimeRequest);
+        outUnreliable_.writeVarInt(localMicros());
+        nextTimeRequestAt_ = time_ + (clock_.samples() < ClockSync::kWindow ? 0.05 : 0.25);
+    }
+    // the input stream: every frame (at most inputSendRate a second) once the clock is known, so the server's
+    // watermark follows the client's time even when nothing is pressed
+    if (!clock_.synced()) return;
+    const double interval = settings_.inputSendRate > 0.0f ? 1.0 / settings_.inputSendRate : 0.0;
+    if (lastStreamAt_ >= 0.0 && time_ - lastStreamAt_ < interval * 0.999) return;
+    lastStreamAt_ = time_;
+    proto::writeMsg(outUnreliable_, Msg::InputStream);
+    inputStream_.write(outUnreliable_, netNow_);
+}
+
+void ClientHost::resetRealtime() {
+    predictedEntities_.clear();
+    clock_.reset();
+    inputStream_.reset();
+    netNow_ = 0;
+    lastStreamAt_ = -1.0;
+    nextTimeRequestAt_ = time_;
 }
 
 }  // namespace me

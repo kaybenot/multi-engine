@@ -8,6 +8,7 @@
 //             { "composite": "2DVector", "parts": { "up": "Keyboard/W", "down": "Keyboard/S", "left": "Keyboard/A", "right": "Keyboard/D" } },
 //             { "path": "Gamepad/LeftStick" } ] },
 //         { "name": "Jump", "type": "button", "interaction": "press", "bindings": [ { "path": "Keyboard/Space" } ] } ] } ] }
+//   an action may have "network": true (sent to the server in the input stream with exact times)
 //
 // Changes are saved when an edit is finished and reach running play mode at once.
 #include <algorithm>
@@ -410,6 +411,16 @@ void EditorApp::drawInputActionsWindow() {
                 ImGui::TextDisabled("%s", t == 2 ? tr("Read Input.Action(...).Vector (X right, Y up). Several bindings: the strongest wins.")
                                                  : tr("Read Input.Action(...).Value. Several bindings: the strongest wins."));
             }
+            bool network = action.contains("network") && action["network"].is_boolean() && action["network"].get<bool>();
+            if (ImGui::Checkbox(tr("Network (input stream)"), &network)) {
+                if (network) action["network"] = true;
+                else action.erase("network");
+                changed = true;
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("%s", tr("Every press, release and change of value goes to the server with its exact time, repeated against "
+                                           "loss (C# Inputs on the server: ThisTick, Range, Watermark). For fast interactions: blocks, dodges, "
+                                           "attacks judged as the player saw them."));
             ImGui::Spacing();
             ImGui::TextDisabled("%s", trf("C#: Input.Action(\"{}\")", text(action, "name")).c_str());
         } else {

@@ -79,6 +79,51 @@ A map also has spawn points, whether its instances stay open when empty (persist
 
 **Open worlds.** A map with streaming on is split into square cells (Project Settings → Maps → Open world): its entities are kept per cell next to the map file (`Assets/Maps/<map>.cells/`), the editor edits all of them or a region (the cell map in the map's settings) and saves every cell back. The server loads every cell; a client loads the cells around its camera in the background: near ones with colliders, farther ones without, far ones as a baked HLOD (one merged, simplified mesh per cell: **Build HLODs**); the terrain covers the horizon. F3 in the game client (Play Settings → Streaming overlay in the editor) shows the loaded cells, their memory and loading times.
 
+## Network time and the input stream
+
+For fast interactions (a block, a dodge, a parry judged as the player saw it) the engine gives a shared time axis and inputs with exact times (design: `docs/design/realtime-interactions.md`):
+
+- [NetTime.Now](api:NetTime.Now): network time in microseconds (`long`) since the map instance started. On the server it is the tick's time, on a client an estimate of the server's: the client synchronizes its clock (a few samples a second, the better half of a window is used, the clock catches up smoothly and never goes backwards). [NetTime.TickToTime](api:NetTime.TickToTime) and [TimeToTick](api:NetTime.TimeToTick) convert ticks.
+- **The input stream**: input actions with **Network (input stream)** checked in the Input Actions window reach the server as events with the time the devices were read (every press, release and change of value), repeated in every packet until the server confirms them. The precision does not depend on the server's tick rate.
+- On the server [Inputs.ThisTick](api:Inputs.ThisTick) gives a player's inputs that arrived in this tick, [Inputs.Range](api:Inputs.Range) the inputs of a span of time, and [Inputs.Watermark](api:Inputs.Watermark) the time up to which the server has all of a player's inputs. An action's channel: [Inputs.Channel](api:Inputs.Channel) (once, in `OnStart`).
+
+```csharp
+public sealed class BlockSystem : ServerSystem
+{
+    readonly List<Player> _players = new();
+    int _block;
+    public override void OnStart() => _block = Inputs.Channel(InputActions.Player.Block);
+    public override void OnPlayerConnected(Player player) => _players.Add(player);
+    public override void OnPlayerDisconnected(Player player) => _players.Remove(player);
+    public override void OnTick(float dt)
+    {
+        foreach (var player in _players)
+            foreach (var e in Inputs.ThisTick(player))
+                if (e.Channel == _block && e.Pressed) Log.Info($"{player} blocked at {e.Time} (now {NetTime.Now})");
+    }
+}
+```
+
+The server keeps input times plausible (an input from the future, or held back longer than the player's measured lag plus a margin, is moved and marked [Clamped](api:InputEvent.Clamped)); events the client could not repeat any more are a gap ([AfterGap](api:InputEvent.AfterGap), counted by [Inputs.Lag](api:Inputs.Lag)). A game without network actions and without packages that need them sends nothing extra; **Project Settings → Network → Network time and input stream** turns them on from the start and sets the limits.
+
+**Predicting your own components.** A component marked [Predicted](api:PredictedAttribute) on a player's entity is computed by both sides with the same code: [PredictedStep](api:PredictedStepAttribute) methods (`static void Step(in PredictStep step)` in Scripts/Shared) in fixed 60 Hz steps from the player's inputs of that step. The player's client computes a step at once (a press works in the same frame), the server computes the same step once it has all the inputs and sends its state back; a difference is a correction: the server's state, the following steps computed again, the jump of the position blended out. Events of a step ([PredictStep.Emit](api:PredictStep.Emit)) go out once; one the server did not confirm is rejected ([PredictionRejected](api:PredictionRejected)), and the effect tied to it with [Presentation.Predicted](api:Presentation.Predicted) (a sound, particles, a reaction's animation) goes back.
+
+```csharp
+[Component, Predicted] public partial struct Stamina { [Sync] public float Value; }
+
+public static class StaminaRules
+{
+    [PredictedStep]
+    static void Step(in PredictStep step)
+    {
+        ref var stamina = ref step.World.Get<Stamina>(step.Entity);
+        stamina.Value = MathF.Min(100, stamina.Value + 5 * step.Dt);
+    }
+}
+```
+
+In play mode, **Play settings → Simulated network** has presets (LAN, good, average, poor, bad) and latency, jitter, loss, duplicates and reordering, for everyone or **per client** (a 1v1v1 with three different pings).
+
 ## Settings
 
 Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.

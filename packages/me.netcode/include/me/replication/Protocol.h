@@ -10,8 +10,9 @@ namespace me::proto {
 
 // 3: map changes (ChangeMap / Ready / Epoch); 4: authentication (Hello carries a credential,
 // Welcome the account, Reject a code) - see me/replication/Auth.h; 5: pause and time scale
-// (PauseRequest / SimulationState)
-inline constexpr uint32_t kVersion = 5;
+// (PauseRequest / SimulationState); 6: network time and the input stream (TimeRequest / TimeResponse,
+// InputStream / InputAck; docs/design/realtime-interactions.md)
+inline constexpr uint32_t kVersion = 6;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -32,9 +33,12 @@ enum class Msg : uint8_t {
     Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss)
     Ready = 5,      // reliable:   epoch: the client loaded the map of ChangeMap
     PauseRequest = 6,  // reliable: u8 paused: the player asks to pause / resume the server
+    TimeRequest = 9,   // unreliable: varint t0 (the client's clock, us): answered at once with TimeResponse
+    InputStream = 10,  // unreliable: the input stream (me/netcode/InputStream.h ClientInputStream::write)
 
     // both ways
-    Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to
+    Epoch = 8,      // first record of every unreliable message: the map epoch it belongs to (not a message type
+                    // of its own: client -> server types continue at 9)
 
     // server -> client
     Welcome = 16,          // reliable: client id, tick rate, account id, display name, provider, session ticket
@@ -51,6 +55,9 @@ enum class Msg : uint8_t {
     SimulationState = 27,  // reliable: u8 paused, f32 time scale, u32 the server's tick (on change and after Welcome)
     ServerStats = 28,      // reliable: f32 tick ms, f32 ticks in the last second, f32 target rate, u32 entities, u32 players,
                            // f32 bytes per second per client (only to clients the game chose: IInstanceHost::sendServerStats)
+    TimeResponse = 29,     // unreliable: varint t0 (as the request had it), varint the instance's network time
+    InputAck = 30,         // unreliable: varuint every input event before this number arrived
+    PredictionAck = 31,    // unreliable: entity, varint step, the predicted state after it (PredictedComponents::write)
 };
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both

@@ -39,6 +39,7 @@ public sealed unsafe class Input
     private InputControls.Shaping _shaping = new(0.15f, 0.5f);
     private JsonObject? _settings;
     private bool _settingsRead;
+    private bool _hasNetworkActions;
     private readonly HashSet<string> _reportedMissing = new();
     private const string OverridesKey = "input.bindings";
 
@@ -194,6 +195,23 @@ public sealed unsafe class Input
         bool focused = s->Focused != 0 || s->SimulatedDevices != 0;
         PressedControl = focused ? InputControls.FirstPressed(s) : null;
         Evaluate(s, dt, focused);
+        if (_hasNetworkActions) StreamNetworkActions();
+    }
+
+    // Input actions marked Network: every press, release and change of value into the input stream, at the moment
+    // the devices were read (this frame's network time).
+    private void StreamNetworkActions()
+    {
+        foreach (var map in _maps)
+            foreach (var action in map.ActionList)
+            {
+                if (action.NetworkChannel < 0) continue;
+                byte edges = (byte)((action.WasPressed ? 1 : 0) | (action.WasReleased ? 2 : 0));
+                var value = action.Type == InputActionType.Vector2 ? action.Vector : new Vector2(action.Value, 0);
+                if (edges == 0 && value == action.NetworkSent) continue;
+                action.NetworkSent = value;
+                Inputs.RecordNative((nint)_client, action.NetworkChannel, value.X, value.Y, edges);
+            }
     }
 
     internal void Evaluate(NativeInput* s, float dt, bool focused)
@@ -223,6 +241,14 @@ public sealed unsafe class Input
         _settingsRead = true;
         _shaping = InputSettingsReader.Shaping(section);
         _maps = InputSettingsReader.Maps(this, section);
+        _hasNetworkActions = false;
+        foreach (var map in _maps)
+            foreach (var action in map.ActionList)
+                if (action.Network)
+                {
+                    action.NetworkChannel = NetworkActions.ChannelOf($"{map.Name}/{action.Name}");
+                    _hasNetworkActions |= action.NetworkChannel >= 0 && _client != null;
+                }
         foreach (var map in _maps)
         {
             if (enabled.TryGetValue(map.Name, out bool on)) map.Enabled = on;

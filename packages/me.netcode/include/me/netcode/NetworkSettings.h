@@ -35,6 +35,14 @@ struct NetworkSettings {
     uint32_t maxPendingConnections = 64;
     // A local game (gameType singleplayer / both: the client runs the server in its own process, the
     // network is in memory, so there is no bandwidth and no lag to hide). JSON: "local": {...}.
+    // Network time and the input stream (docs/design/realtime-interactions.md). JSON: "realtime": {...}.
+    struct Realtime {
+        bool enabled = false;          // every client synchronizes its clock and sends the input stream from the start
+                                       // (packages and game code that need them turn them on anyway)
+        float inputSendRate = 120.0f;  // input stream packets per second at most
+        float maxInputAgeMs = 500.0f;  // an input older than this when it arrives is moved up to it
+        float inputFutureMs = 30.0f;   // an input later than the server's time by more than this is moved back
+    } realtime;
     struct Local {
         uint32_t tickRate = 60;             // Hz
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)

@@ -55,6 +55,7 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     for (size_t i = 0; i < components.count(); ++i)
         if (components.get(static_cast<ComponentId>(i)).alwaysRelevant) globalComponents_.push_back(static_cast<ComponentId>(i));
     characterId_ = components.idOf(kCharacterControllerName);
+    predicted_.init(components);
     logName_ = name();
     profileName_ = profiling::intern("[" + logName_ + "] tick");
     if (settings_.tickRate == 0) settings_.tickRate = 20;
@@ -100,6 +101,11 @@ void MapInstance::tick() {
         }
     } timer{*this, started};
     EventBus& events = world_.events();
+    for (auto& [id, m] : members_) {  // the inputs that arrived for this tick (game code reads them in its tick)
+        if (!m.inputs) continue;
+        const std::vector<InputEvent>& fresh = m.inputs->takeNew();
+        m.newInputs.assign(fresh.begin(), fresh.end());
+    }
     events.dispatch();  // what connect / RPC handlers emitted
     // The server's time scale (Simulation.TimeScale): game code, package systems and physics; players'
     // characters move by their commands in real time (their clients predict them at normal speed).
@@ -245,12 +251,82 @@ void MapInstance::handleInput(ClientId client, BitReader& r) {
         cmd.z = static_cast<int8_t>(r.readU8());
         cmd.buttons = r.readU8();
         if (!r.ok()) return;
-        if (cmd.sequence <= c.lastQueuedCommand) continue;  // already have it (commands are sent several times)
-        c.lastQueuedCommand = cmd.sequence;
-        c.commands.push_back(cmd);
+        // Commands are sent several times; packets may arrive out of order: keep each one once, in order, also when
+        // an older packet comes after a newer one (it fills a gap the newer one left).
+        if (cmd.sequence <= c.lastProcessedCommand) continue;
+        auto at = std::lower_bound(c.commands.begin(), c.commands.end(), cmd.sequence,
+                                   [](const proto::MoveCommand& q, uint32_t s) { return q.sequence < s; });
+        if (at != c.commands.end() && at->sequence == cmd.sequence) continue;
+        c.commands.insert(at, cmd);
+        c.lastQueuedCommand = std::max(c.lastQueuedCommand, cmd.sequence);
     }
     // A client cannot bank commands to move faster later: keep only the newest ones.
     while (c.commands.size() > 32) c.commands.pop_front();
+}
+
+void MapInstance::handleTimeRequest(ClientId client, BitReader& r) {
+    const int64_t t0 = r.readVarInt();
+    Member* m = member(client);
+    if (!r.ok() || !m) return;
+    BitWriter& w = m->unreliableRpcs;  // goes out at the end of this tick, the same moment in the instance's time
+    proto::writeMsg(w, Msg::TimeResponse);
+    w.writeVarInt(t0);
+    w.writeVarInt(netNow());
+}
+
+void MapInstance::handleInputStream(ClientId client, BitReader& r) {
+    Member* m = member(client);
+    if (!m) {
+        r.fail();
+        return;
+    }
+    if (!m->inputs) m->inputs = std::make_unique<InputBuffer>();
+    const NetTime now = netNow();
+    // How late the packet is: the server's time minus the time it covers (the client's estimate of the server's
+    // time when it sent it). Read without consuming: the buffer reads the record itself.
+    BitReader peek = r;
+    const NetTime covered = peek.readVarInt();
+    if (!m->inputs->read(r, now, inputLimits(client))) return;
+    m->inputAckDue = true;
+    if (peek.ok()) {
+        const float lagMs = static_cast<float>(now - covered) * 1e-3f;
+        InputLag& lag = m->lag;
+        if (lag.samples == 0) lag.ms = lagMs;
+        // smoothed over ~30 packets; jitter = mean deviation
+        lag.jitterMs += (std::abs(lagMs - lag.ms) - lag.jitterMs) * 0.05f;
+        lag.ms += (lagMs - lag.ms) * 0.05f;
+        ++lag.samples;
+    }
+}
+
+const InputBuffer* MapInstance::inputs(ClientId client) const {
+    auto it = members_.find(client);
+    return it != members_.end() ? it->second.inputs.get() : nullptr;
+}
+
+std::span<const InputEvent> MapInstance::newInputs(ClientId client) const {
+    auto it = members_.find(client);
+    if (it == members_.end()) return {};
+    return it->second.newInputs;
+}
+
+MapInstance::InputLag MapInstance::inputLag(ClientId client) const {
+    auto it = members_.find(client);
+    return it != members_.end() ? it->second.lag : InputLag{};
+}
+
+InputTimeLimits MapInstance::inputLimits(ClientId client) const {
+    InputTimeLimits limits;
+    const NetTime maxAge = msToNetTime(settings_.maxInputAgeMs);
+    limits.future = msToNetTime(settings_.inputFutureMs);
+    limits.maxAge = maxAge;
+    auto it = members_.find(client);
+    if (it == members_.end() || it->second.lag.samples < 8) return limits;
+    // the measured lag of its inputs, its variation and a margin: an input older than that was held back
+    const InputLag& lag = it->second.lag;
+    const NetTime expected = msToNetTime(std::max(0.0f, lag.ms) + 4.0f * lag.jitterMs + 50.0f);
+    limits.maxAge = std::clamp<NetTime>(expected, 100 * kNetMillisecond, maxAge);
+    return limits;
 }
 
 EntityId MapInstance::controlledCharacter(const Member& c) {
@@ -273,7 +349,11 @@ void MapInstance::moveCharacters() {
             continue;
         }
         playerControlled.push_back(e);
+        size_t processed = 0;
         for (size_t n = 0; n < perTick && !c.commands.empty(); ++n) {
+            // A command missing in front (its packets were overtaken): the next packets repeat it, wait a little;
+            // with more queued than that (it is lost for good), go on without it.
+            if (c.lastProcessedCommand != 0 && c.commands.front().sequence != c.lastProcessedCommand + 1 && c.commands.size() < 6) break;
             proto::MoveCommand cmd = c.commands.front();
             c.commands.pop_front();
             const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
@@ -281,8 +361,11 @@ void MapInstance::moveCharacters() {
             CharacterState state = physics_->moveCharacter(e, *cc, intent, kCommandDt);
             physics_->writeCharacter(world_, e, state, Vec3{intent.x, 0.0f, intent.z});
             c.lastProcessedCommand = cmd.sequence;
+            ++processed;
         }
-        // Where the character is after the last command: the client compares it with its prediction.
+        // Where the character is after the last command: the client compares it with its prediction. Only right
+        // after a command: in a tick without one (its packets late) the state is not "after command N" any more.
+        if (processed == 0) continue;
         CharacterState s = physics_->characterState(e);
         BitWriter& w = c.unreliableRpcs;
         proto::writeMsg(w, Msg::CharacterAck);
@@ -630,6 +713,8 @@ void MapInstance::replicate() {
                     s.ackedTick = tick_;
                     continue;
                 }
+                // computed by the owner itself (predicted game code): it gets the server's state in PredictionAck
+                if (isOwner && predicted_.any() && predicted_.takesPart(world_, e, id)) continue;
                 CompShadow& shadow = shadowIt->second;
                 const uint64_t driven = drivenFields(e, id);  // computed by both sides: not sent
                 uint64_t reliableFields = (desc.reliableMask | (isOwner ? desc.ownerOnlyMask : 0)) & ~driven;
@@ -697,6 +782,12 @@ void MapInstance::replicate() {
             if (truncated) ++stats_.snapshotsTruncated;
         }
 
+        if (!c.predicted.empty()) writePredictionAcks(c, unreliable);
+        if (c.inputAckDue && c.inputs) {  // the input stream: what the client may stop repeating
+            proto::writeMsg(unreliable, Msg::InputAck);
+            unreliable.writeVarUInt(c.inputs->next());
+            c.inputAckDue = false;
+        }
         // --- RPCs go after state, so handlers see up-to-date components
         reliable.append(c.reliableRpcs);
         unreliable.append(c.unreliableRpcs);

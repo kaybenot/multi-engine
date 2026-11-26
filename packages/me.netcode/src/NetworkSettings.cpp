@@ -27,6 +27,11 @@ json NetworkSettings::write() const {
             {"helloTimeout", helloTimeout},
             {"authTimeout", authTimeout},
             {"maxPendingConnections", maxPendingConnections},
+            {"realtime",
+             {{"enabled", realtime.enabled},
+              {"inputSendRate", realtime.inputSendRate},
+              {"maxInputAgeMs", realtime.maxInputAgeMs},
+              {"inputFutureMs", realtime.inputFutureMs}}},
             {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
@@ -46,6 +51,15 @@ void NetworkSettings::read(const json& j) {
     jsonRead(j, "helloTimeout", helloTimeout);
     jsonRead(j, "authTimeout", authTimeout);
     jsonRead(j, "maxPendingConnections", maxPendingConnections);
+    if (auto it = j.find("realtime"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "enabled", realtime.enabled);
+        jsonRead(*it, "inputSendRate", realtime.inputSendRate);
+        jsonRead(*it, "maxInputAgeMs", realtime.maxInputAgeMs);
+        jsonRead(*it, "inputFutureMs", realtime.inputFutureMs);
+    }
+    realtime.inputSendRate = std::clamp(realtime.inputSendRate, 10.0f, 500.0f);
+    realtime.maxInputAgeMs = std::clamp(realtime.maxInputAgeMs, 50.0f, 5000.0f);
+    realtime.inputFutureMs = std::clamp(realtime.inputFutureMs, 0.0f, 1000.0f);
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
@@ -103,6 +117,8 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.helloTimeout = network.helloTimeout;
     s.authTimeout = network.authTimeout;
     s.maxPendingConnections = network.maxPendingConnections;
+    s.maxInputAgeMs = network.realtime.maxInputAgeMs;
+    s.inputFutureMs = network.realtime.inputFutureMs;
     return s;
 }
 
@@ -115,6 +131,8 @@ ClientSettings clientSettings(const ProjectSettings& settings, bool local) {
     c.correctionThreshold = prediction.correctionThreshold;
     c.correctionSmoothing = prediction.correctionSmoothing;
     c.snapDistance = prediction.snapDistance;
+    c.realtime = network.realtime.enabled;
+    c.inputSendRate = network.realtime.inputSendRate;
     return c;
 }
 

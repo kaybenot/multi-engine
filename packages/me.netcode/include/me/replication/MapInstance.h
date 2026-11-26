@@ -13,6 +13,9 @@
 
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
+#include "me/netcode/InputStream.h"
+#include "me/netcode/NetTime.h"
+#include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
@@ -46,6 +49,10 @@ struct ServerSettings {
     float helloTimeout = 10.0f;
     float authTimeout = 15.0f;
     uint32_t maxPendingConnections = 64;
+    // The input stream (docs/design/realtime-interactions.md): an input may be at most this much older than the
+    // server's time when it arrives (its time is moved up to that), and at most inputFutureMs later.
+    float maxInputAgeMs = 500.0f;
+    float inputFutureMs = 30.0f;
 };
 
 // Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge
@@ -212,6 +219,38 @@ public:
     bool hasMember(ClientId client) const { return members_.count(client) != 0; }
     void handleAck(ClientId client, Tick newest, uint32_t bits);
     void handleInput(ClientId client, BitReader& r);  // fails the reader on malformed input
+    void handleTimeRequest(ClientId client, BitReader& r);  // answers at once (TimeResponse)
+    void handleInputStream(ClientId client, BitReader& r);  // fails the reader on malformed input
+
+    // --- network time and the input stream (docs/design/realtime-interactions.md)
+    // The instance's network time "now": the time of the tick being simulated (and, between ticks, of the next one):
+    // tickToTime(currentTick() + 1). The state the tick produces goes out with that number.
+    NetTime netNow() const { return tickToTime(tick_ + 1, settings_.tickRate); }
+    uint32_t tickRate() const { return settings_.tickRate; }
+    // A player's inputs (null until it sent its first input stream packet).
+    const InputBuffer* inputs(ClientId client) const;
+    // The input events that became complete in this tick's receive (in order); empty without any.
+    std::span<const InputEvent> newInputs(ClientId client) const;
+    // How late a player's inputs arrive: the server's time minus the time the packet covers (smoothed), and its
+    // variation. 0 until measured.
+    struct InputLag {
+        float ms = 0.0f;
+        float jitterMs = 0.0f;
+        uint64_t samples = 0;
+    };
+    InputLag inputLag(ClientId client) const;
+    // The plausible range of a player's input times, from its measured lag (section 5 of the design).
+    InputTimeLimits inputLimits(ClientId client) const;
+
+    // --- predicted game code (me/netcode/PredictedState.h)
+    // The steps to run in this tick, in order (per entity, ascending): every step of a player's predicted entity
+    // whose inputs are all here (or waited for too long). The runner (C# [PredictedStep], C++ tests) runs each one and
+    // calls predictionStepDone; the owner gets the state after it with the next replication.
+    void predictionSteps(std::vector<PredictionStep>& out);
+    void predictionStepDone(const PredictionStep& step);
+    const PredictedComponents& predictedComponents() const { return predicted_; }
+    // A component the owner computes itself (not replicated to it after the spawn).
+    bool predictedFor(ClientId client, EntityId e, ComponentId c) const;
     void handleRpc(ClientId from, RpcId id, std::span<const uint8_t> payload);
 
     // --- gameplay API
@@ -273,6 +312,11 @@ private:
     };
     static constexpr size_t kSnapshotHistory = 64;
 
+    struct ServerPredicted {
+        EntityId entity = kInvalidEntity;
+        int64_t lastStep = -1;  // the last step run
+        bool ackDue = false;    // the owner gets the state after it
+    };
     // A player in this instance and what it was sent.
     struct Member {
         ClientId id = kNoClient;
@@ -285,6 +329,12 @@ private:
         std::deque<proto::MoveCommand> commands;
         uint32_t lastQueuedCommand = 0;
         uint32_t lastProcessedCommand = 0;
+        // the input stream (created by the first packet: a game that does not use it pays nothing)
+        std::unique_ptr<InputBuffer> inputs;
+        std::vector<InputEvent> newInputs;  // completed in this tick's receive
+        bool inputAckDue = false;
+        InputLag lag;
+        std::vector<ServerPredicted> predicted;  // its entities computed by predicted game code
     };
 
     void moveCharacters();
@@ -296,6 +346,9 @@ private:
     EntityId controlledCharacter(const Member& m);
     void applyAck(Member& m, Tick tick);
     void replicate();
+    void writePredictionAcks(Member& m, BitWriter& w);
+    PredictedComponents predicted_;
+    std::vector<uint8_t> predictionScratch_;
     double simulationTime_ = 0.0;
     bool restored_ = false;
     const nlohmann::json* restoredWorld_ = nullptr;

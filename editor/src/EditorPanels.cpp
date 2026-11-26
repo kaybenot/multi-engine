@@ -173,6 +173,48 @@ bool staticCandidate(const World& world, EntityId e) {
 
 // ============================================================================ play settings
 
+// The simulated network of play mode: presets and the conditions (both directions). True when they changed.
+bool EditorApp::drawNetConditions(const char* id, NetConditions& c) {
+    ImGui::PushID(id);
+    struct Preset {
+        const char* name;
+        NetConditions c;
+    };
+    static const Preset kPresets[] = {
+        {"LAN", {.latencyMs = 1, .jitterMs = 0, .lossPercent = 0}},
+        {"Good (20 ms ping)", {.latencyMs = 10, .jitterMs = 3, .lossPercent = 0}},
+        {"Average (80 ms ping)", {.latencyMs = 40, .jitterMs = 10, .lossPercent = 1}},
+        {"Poor (150 ms ping)", {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2}},
+        {"Bad (250 ms ping)", {.latencyMs = 125, .jitterMs = 40, .lossPercent = 5, .duplicatePercent = 1, .reorderPercent = 5}},
+    };
+    bool changed = false;
+    if (ImGui::BeginCombo(tr("Preset"), tr("choose..."))) {
+        for (const Preset& p : kPresets)
+            if (ImGui::Selectable(tr(p.name))) {
+                c = p.c;
+                changed = true;
+            }
+        ImGui::EndCombo();
+    }
+    float latency = static_cast<float>(c.latencyMs), jitter = static_cast<float>(c.jitterMs), loss = static_cast<float>(c.lossPercent);
+    float duplicate = static_cast<float>(c.duplicatePercent), reorder = static_cast<float>(c.reorderPercent);
+    bool edited = ui::sliderFloat(tr("Latency"), &latency, 0, 500, "%.0f ms", 0, 60000, 1.0f);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("One way: the ping is twice this."));
+    edited |= ui::sliderFloat("Jitter", &jitter, 0, 200, "%.0f ms", 0, 10000, 1.0f);
+    edited |= ui::sliderFloat(tr("Packet loss"), &loss, 0, 50, "%.1f %%", 0, 100, 0.1f);
+    edited |= ui::sliderFloat(tr("Duplicates"), &duplicate, 0, 50, "%.1f %%", 0, 100, 0.1f);
+    edited |= ui::sliderFloat(tr("Reordering"), &reorder, 0, 50, "%.1f %%", 0, 100, 0.1f);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+        ImGui::SetTooltip("%s", tr("Unreliable packets held back by one more latency, so later ones overtake them."));
+    if (edited) {
+        c = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss, .duplicatePercent = duplicate, .reorderPercent = reorder};
+        changed = true;
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+
 void EditorApp::drawPlaySettings() {
     if (!ImGui::Begin(windowTitle("Play settings", "PlaySettings").c_str())) {
         ImGui::End();
@@ -207,15 +249,31 @@ void EditorApp::drawPlaySettings() {
     ImGui::EndDisabled();
 
     ImGui::SeparatorText(tr("Simulated network (live)"));
-    float latency = static_cast<float>(playSettings_.network.latencyMs);
-    float jitter = static_cast<float>(playSettings_.network.jitterMs);
-    float loss = static_cast<float>(playSettings_.network.lossPercent);
-    bool changed = ui::sliderFloat(tr("Latency"), &latency, 0, 500, "%.0f ms", 0, 60000, 1.0f);
-    changed |= ui::sliderFloat("Jitter", &jitter, 0, 200, "%.0f ms", 0, 10000, 1.0f);
-    changed |= ui::sliderFloat(tr("Packet loss"), &loss, 0, 50, "%.1f %%", 0, 100, 0.1f);
-    if (changed) {
-        playSettings_.network = {.latencyMs = latency, .jitterMs = jitter, .lossPercent = loss};
-        if (session_) session_->setNetworkConditions(playSettings_.network);
+    if (drawNetConditions("all", playSettings_.network) && session_) session_->setNetworkConditions(playSettings_.network);
+    if (session_ && session_->clientCount() > 0 && ImGui::TreeNode(tr("Per client"))) {
+        // a client of its own network: a 1v1v1 with three different pings
+        for (int i = 0; i < session_->clientCount(); ++i) {
+            ImGui::PushID(i);
+            NetConditions own;
+            bool custom = session_->clientNetworkConditions(i, own);
+            ClientHost& client = session_->client(i);
+            const std::string label = trf("Client {}", i + 1);
+            if (ImGui::Checkbox(label.c_str(), &custom)) {
+                if (custom) session_->setClientNetworkConditions(i, playSettings_.network);
+                else session_->clearClientNetworkConditions(i);
+            }
+            if (client.clockSynced()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", trf("clock: rtt {:.0f} ms, jitter {:.1f} ms", client.clock().rttMs(), client.clock().jitterMs()).c_str());
+            }
+            if (custom) {
+                ImGui::Indent();
+                if (drawNetConditions(label.c_str(), own)) session_->setClientNetworkConditions(i, own);
+                ImGui::Unindent();
+            }
+            ImGui::PopID();
+        }
+        ImGui::TreePop();
     }
     }  // advanced
     ui::sliderFloat(tr("Time scale"), &timeScale_, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f);

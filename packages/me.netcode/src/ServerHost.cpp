@@ -723,6 +723,16 @@ void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_
                 if (!r.ok()) return;
                 break;
             }
+            case Msg::TimeRequest: {
+                in->handleTimeRequest(c.id, r);
+                if (!r.ok()) return;
+                break;
+            }
+            case Msg::InputStream: {
+                in->handleInputStream(c.id, r);
+                if (!r.ok()) return;
+                break;
+            }
             case Msg::RpcToServer: {
                 RpcId id = r.readU32();
                 auto payload = r.readBlob(64 * 1024);

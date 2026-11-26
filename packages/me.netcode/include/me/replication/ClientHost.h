@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -12,6 +13,9 @@
 #include "me/maps/CellStreamer.h"
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
+#include "me/netcode/InputStream.h"
+#include "me/netcode/NetTime.h"
+#include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/replication/Auth.h"
 #include "me/replication/HostSystem.h"
@@ -38,6 +42,10 @@ struct ClientSettings {
     float correctionThreshold = 0.02f;  // m: server/prediction difference that triggers a correction
     float correctionSmoothing = 12.0f;  // 1/s: how fast a corrected position is blended in visually
     float snapDistance = 3.0f;          // m: bigger corrections (teleports) are not blended
+    // Network time and the input stream (docs/design/realtime-interactions.md) from the start; packages and game
+    // code that need them turn them on anyway (ClientHost::enableRealtime). Off: nothing extra is sent.
+    bool realtime = false;
+    float inputSendRate = 120.0f;       // input stream packets per second at most (one per frame below that)
 };
 
 class IClientListener {
@@ -168,6 +176,45 @@ public:
     };
     const Stats& stats() const { return stats_; }
 
+    // ---- network time and the input stream (docs/design/realtime-interactions.md)
+    // Starts synchronizing the clock with the server and sending the input stream (idempotent). Packages that need
+    // them call it when the client is created; game code when it first asks for the network time or records input.
+    void enableRealtime();
+    bool realtime() const { return realtime_; }
+    // The estimate of the server's network time (the instance this client is in), updated once a frame after the
+    // network was received. Before the clock is synchronized: the time of the newest tick heard about.
+    NetTime netNow() const { return netNow_; }
+    bool clockSynced() const { return clock_.synced(); }
+    const ClockSync& clock() const { return clock_; }
+    // The client's own clock in microseconds (what ClockSync converts).
+    int64_t localMicros() const { return static_cast<int64_t>(time_ * 1e6); }
+    // Records an input event at netNow() (enables the stream). False: more unconfirmed events than the buffer holds
+    // (the oldest was dropped).
+    bool recordInput(uint16_t channel, const void* data, uint8_t size);
+    const ClientInputStream& inputStream() const { return inputStream_; }
+
+    // The network time this client shows an entity at: its own predicted entities (the character, entities computed
+    // by predicted game code) now (netNow), everything else behind, on the interpolation time (renderTime). Packages
+    // that show things in step with an entity (animation, actions) use it.
+    NetTime viewTime(EntityId e) const;
+
+    // ---- predicted game code (me/netcode/PredictedState.h)
+    // The steps to run this frame, in order: after a correction the steps since the server's state again (replay),
+    // then the steps whose time has passed (final), then the step in progress with the inputs so far (provisional:
+    // run again next frame). The runner (C# [PredictedStep], C++ tests) runs each and calls predictionStepDone.
+    void predictionSteps(std::vector<PredictionStep>& out);
+    void predictionStepDone(const PredictionStep& step);
+    const PredictedComponents& predictedComponents() const { return predictedComponents_; }
+    // The newest step of a predicted entity the server confirmed (-1: none).
+    int64_t predictionConfirmed(EntityId e) const;
+    // The blend of a correction still shown on a predicted entity (added to its Transform when drawn).
+    bool predictionOffset(EntityId e, Vec3& out) const;
+    // Predicted game code emits an event while running a step: true the first time (send it), false when an earlier
+    // run of the step already did. Events of a step that its final run (or a run after a correction) no longer
+    // emits are rejected; events of steps the server confirmed are confirmed (takePredictionEffects).
+    bool predictionEvent(const PredictionKey& key);
+    void takePredictionEffects(std::vector<PredictionKey>& rejected, std::vector<PredictionKey>& confirmed);
+
     // ---- prediction
     // Where the player wants to go (ground direction, length 0..1, world space) and whether to
     // jump. Call every frame (game code: from keys / gamepad); jump is kept until the next step.
@@ -190,6 +237,13 @@ public:
         float lastError = 0.0f;     // m, size of the last correction
         uint32_t unacknowledged = 0;  // commands the server has not confirmed yet (~ RTT * 60)
         float roundTripMs = 0.0f;     // command sent -> the server confirmed it (smoothed; 0 = not measured yet)
+        // predicted game code (steps)
+        uint64_t stepsRun = 0;        // final steps run
+        uint64_t stepsReplayed = 0;   // steps run again after a correction
+        uint64_t stepsConfirmed = 0;  // confirmations equal to the prediction
+        uint64_t stepCorrections = 0; // confirmations that differed
+        uint64_t eventsRejected = 0;  // predicted events a final run no longer emitted
+        uint64_t eventsConfirmed = 0;
     };
     const PredictionStats& predictionStats() const { return predictionStats_; }
 
@@ -371,6 +425,54 @@ private:
     bool jumpRequested_ = false;
     CharacterAck ack_;
     PredictionStats predictionStats_;
+
+    // ---- network time and the input stream
+    bool realtime_ = false;
+    ClockSync clock_;
+    NetTime netNow_ = 0;
+    double nextTimeRequestAt_ = 0.0;
+    float frameDt_ = 0.0f;  // the current frame's dt (the network is read once a frame)
+    double lastStreamAt_ = -1.0;
+    ClientInputStream inputStream_;
+    void updateClock();      // after the network was received
+    void writeRealtime();    // flush(): time requests and the input stream
+    void resetRealtime();    // a map change: another instance, another clock
+
+    // ---- predicted game code
+    struct ClientPredicted {
+        static constexpr int64_t kRing = 128;  // ~2 s of steps
+        struct Record {
+            int64_t index = -1;
+            std::vector<uint8_t> state;
+        };
+        EntityId entity = kInvalidEntity;
+        int64_t lastFinal = -1;  // the last step run with complete inputs
+        int64_t confirmed = -1;
+        std::vector<uint8_t> finalState;  // the state after lastFinal
+        bool provisional = false;         // the step in progress was applied on top of finalState
+        std::array<Record, kRing> ring;
+        bool ackPending = false;
+        int64_t ackStep = -1;
+        std::vector<uint8_t> ackState;
+        bool correctionPending = false;  // a replay is on its way to correctionStep: blend from correctionPre
+        int64_t correctionStep = -1;
+        Vec3 correctionPre;
+        Vec3 offset;  // the visible remainder of corrections
+        bool seen = false;
+    };
+    PredictedComponents predictedComponents_;
+    std::vector<ClientPredicted> predictedEntities_;
+    struct PredictedEvent {
+        PredictionKey key;
+        bool seen = false;  // emitted by the current run of its step
+    };
+    std::vector<PredictedEvent> predictedEvents_;
+    std::vector<PredictionKey> rejectedEvents_, confirmedEvents_;
+    std::vector<uint8_t> predictionScratch_;
+    void readPredictionAck(BitReader& r);
+    void notePredictionJump(ClientPredicted& p, std::span<const uint8_t> before, std::span<const uint8_t> after);
+    void addPredictionOffset(ClientPredicted& p, Vec3 jump);
+    void decayPredictionOffsets(float dt);
 };
 
 }  // namespace me

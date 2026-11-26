@@ -664,6 +664,7 @@ private:
     void registerProjectTools();
     void registerPlayTools();
     void applyNetworkArgs(const ToolArgs& args);  // play_start / play_control: latencyMs, jitterMs, lossPercent
+    bool drawNetConditions(const char* id, NetConditions& c);  // play settings: presets and sliders
     void registerManagedTools();  // [EditorTool] methods of C# (after every script build)
     void requireProject() const;  // throws ToolError when no project is open
     void requireEditMode() const;  // ... and when play mode runs

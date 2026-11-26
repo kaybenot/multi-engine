@@ -17,7 +17,7 @@ add_test(NAME engine_tests COMMAND engine_tests)
 # Fast networked interactions (docs/design/realtime-interactions.md): scenario tests with a simulated network
 # per client, and the benchmark (run it in Release).
 add_executable(realtime_tests realtime/RealtimeTests.cpp)
-target_link_libraries(realtime_tests PRIVATE me_core me_netcode)
+target_link_libraries(realtime_tests PRIVATE me_core me_netcode me_physics)
 target_compile_definitions(realtime_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
 add_dependencies(realtime_tests me_packages)
 me_warnings(realtime_tests)

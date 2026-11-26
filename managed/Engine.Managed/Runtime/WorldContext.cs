@@ -71,6 +71,9 @@ internal abstract unsafe class WorldContext
     /// <summary>Whether a system runs right now (client: [OnMaps] and the map the client is in).</summary>
     internal virtual bool IsActive(GameSystem system) => true;
 
+    /// <summary>The [PredictedStep] methods of the game (null: none).</summary>
+    internal PredictionRunner? Prediction;
+
     /// <summary>Instantiates every system of this side and binds its [Handler] methods.</summary>
     /// <param name="allTypes">Every type of the game assemblies.</param>
     /// <param name="reloading">Hot reload: event readers start after what the old systems already saw.</param>
@@ -83,6 +86,8 @@ internal abstract unsafe class WorldContext
         _byType.Clear();
         Events.Reset();
         EventTypes.RegisterAll(Events, allTypes);
+        // predicted game code ([PredictedStep]) of a map instance or a client
+        Prediction = this is ServerContext or ClientContext ? PredictionRunner.Create(NativeHost, this is ServerContext, World, this, allTypes) : null;
         var types = allTypes
             .Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(SystemBase) && t.GetConstructor(Type.EmptyTypes) != null && Accepts(t))
             .OrderBy(t => t.GetCustomAttribute<UpdateOrderAttribute>()?.Order ?? 0)

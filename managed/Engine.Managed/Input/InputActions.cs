@@ -130,6 +130,12 @@ public sealed class InputAction
     public float TapGap { get; internal set; } = 0.3f;
     /// <summary>MultiTap: how many taps (2 = double tap).</summary>
     public int TapCount { get; internal set; } = 2;
+    /// <summary>Marked Network in Project Settings &gt; Input: every press, release and change of value goes to the server
+    /// in the input stream with its exact time (<see cref="Inputs"/>).</summary>
+    public bool Network { get; internal set; }
+    /// <summary>Its channel in the input stream (<see cref="Inputs.Channel"/>); -1 when it is not a network action.</summary>
+    public int NetworkChannel { get; internal set; } = -1;
+    internal Vector2 NetworkSent;  // the value the stream last carried
     /// <summary>The bindings (with the player's own changes, see <see cref="SetBinding"/>).</summary>
     public IReadOnlyList<InputBinding> Bindings => BindingList;
     internal readonly List<InputBinding> BindingList = new();
@@ -428,6 +434,7 @@ internal static class InputSettingsReader
                         _ => InputInteraction.Press,
                     },
                 };
+                if (actionNode["network"] is System.Text.Json.Nodes.JsonValue net && net.TryGetValue(out bool isNetwork)) action.Network = isNetwork;
                 if (EngineEnvironment.Number(actionNode["holdTime"]) is { } hold) action.HoldTime = Math.Max(0, (float)hold);
                 if (EngineEnvironment.Number(actionNode["tapTime"]) is { } tap) action.TapTime = Math.Max(0, (float)tap);
                 if (EngineEnvironment.Number(actionNode["tapGap"]) is { } gap) action.TapGap = Math.Max(0, (float)gap);

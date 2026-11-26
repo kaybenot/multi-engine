@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 21;
+inline constexpr uint32_t kApiVersion = 22;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -217,6 +217,8 @@ struct NativeApi {
     void (*perfStartBenchmark)(double seconds, const char* file);
     int32_t (*perfBenchmarkState)();  // 0 none, 1 running, 2 finished
     void (*processSendServerStats)(void* process, uint32_t client, float interval);
+    // v22: C# [Predicted] on a component (registration only; docs/design/realtime-interactions.md)
+    int32_t (*componentSetPredicted)(void* components, const char* name);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

@@ -38,12 +38,13 @@ Każdy etap to osobny commit („Interakcje sieciowe, etap N: …”). Status: [
    ticku `T→T+1` to `TickToTime(T+1)`: dokładnie ta chwila zegara procesu, w której tick się wykonuje (patrz
    `LocalServer`), i ten sam numer, z którym stan wyjdzie do klientów. Mapowanie jest więc spójne z `renderTick()`.
    Po zmianie mapy (nowa epoka) klient synchronizuje zegar od nowa (inna instancja = inny zegar).
-2. **Synchronizacja zegara jest nowa** (nie było jej): klient wysyła `TimeRequest(t0)` (zawodnie, 20 razy na sekundę
-   przez pierwszą sekundę, potem 4 razy), serwer odpowiada `TimeResponse(t0, ts)` przy odbiorze (ts = „teraz”
-   instancji gracza). Klient bierze z okna ostatnich 16 próbek próbkę o najmniejszym RTT (najmniej kolejkowania)
-   jako cel przesunięcia; widoczny zegar dogania cel zmianą tempa (najwyżej ±5 %), nigdy nie cofa się (jedyny skok:
-   pierwsza próbka). Błąd systematyczny: serwer odbiera wiadomości tylko na granicy ticku, więc próbka zawiera
-   kolejkowanie do pół ticku; okno min-RTT to tłumi. Zmierzone w etapie 1 (dokument pomiarów).
+2. **Synchronizacja zegara jest nowa** (nie było jej): klient wysyła `TimeRequest(t0)` (zawodnie, 20 razy na sekundę,
+   dopóki nie ma 32 próbek, potem 4 razy), serwer odpowiada `TimeResponse(t0, ts)` przy odbiorze (ts = „teraz”
+   instancji gracza), w tym samym ticku. Klient uśrednia przesunięcia **lepszej połowy** okna 32 próbek (po RTT);
+   widoczny zegar dogania cel zmianą tempa (najwyżej ±5 %) i nigdy się nie cofa (jedyny skok: pierwsza próbka).
+   Zmiana względem pierwszej wersji (jedna próbka o najmniejszym RTT): przy jitterze ±15 ms na każdą stronę taka
+   próbka bywa niesymetryczna (błąd do 15 ms); średnia z kilkunastu najlepszych ma błąd ~2–3 ms. Klient czyta sieć raz
+   na klatkę, więc `t3` jest spóźnione średnio o pół klatki: odejmuje je (bez tej poprawki stały błąd −6,6 ms).
 3. **Dotychczasowa interpolacja zostaje bez zmian** dla encji spoza grup (oś `renderTick()`, oparta na odebranych
    tickach). Encje w grupach wysokiej wierności klient pokazuje na osi `view_time = NetTime.Now − D`, gdzie `Now` to
    zsynchronizowany czas serwera. `D` musi pokryć jednostronne opóźnienie + interwał wysyłania + jitter, więc dla
@@ -239,7 +240,13 @@ benchmark (`realtime_bench`, Release).
 
 ## 9. Otwarte sprawy
 
-(uzupełniane w kolejnych etapach)
+1. **Znaczniki wejść z dokładnością klatki.** Czas wejścia to chwila, w której klatka klienta odczytała urządzenia
+   (60–240 Hz). Dokładniejsze byłyby znaczniki zdarzeń SDL (`SDL_Event::timestamp`) przeliczone na czas sieciowy:
+   wymaga przeniesienia znacznika z okna do `InputState` (czas per zdarzenie klawisza / przycisku) i do akcji wejścia
+   w C#. Propozycja: `InputState` dostaje kolejkę (kod, czas) ostatnich zmian; `Input.Update` bierze czas zmiany
+   zamiast czasu klatki.
+2. **Kroki predykcji mają stałe 60 Hz.** Gra z inną częstotliwością logiki przewidywanej potrzebuje ustawienia
+   projektu (Prediction > Step rate) przekazywanego klientowi w `Welcome`, bo obie strony muszą liczyć te same kroki.
 
 ## 10. Poza zakresem
 
@@ -250,9 +257,71 @@ benchmark (`realtime_bench`, Release).
 
 ## 11. Jak to jest zrobione
 
-(uzupełniane w kolejnych etapach)
+### Etap 1: czas i wejścia
+
+* `me/netcode/NetTime.h`: `NetTime` (µs, `int64`), `tickToTime` / `timeToTick` (dzielenie całkowite), `ClockSync`
+  (okno 32 próbek, średnia lepszej połowy, zmiana tempa ±5 %, nigdy wstecz, skok tylko przy pierwszej próbce i przy
+  błędzie > 250 ms do przodu; po pauzie serwera okno jest czyszczone).
+* `MapInstance::netNow() = tickToTime(currentTick() + 1)`; `TimeRequest` → `TimeResponse` w kolejce zawodnej gracza
+  (wychodzi na końcu tego samego ticku).
+* `me/netcode/InputStream.h`: `ClientInputStream` (pierścień 256 zdarzeń po 32 B, pakiet = `covered` + najnowsze
+  niepotwierdzone, najwyżej 32; czasy jako różnice od `covered`, varint) i `InputBuffer` (pierścień 1024 po numerze,
+  `next` = wszystko przed nim jest, watermark = `covered` pakietu, którego wszystkie zdarzenia są; dziura, gdy pakiet
+  zaczyna się za `next`; przycinanie czasu do `[now − maxAge, now + future]`; czasy rosnące). `InputAck` raz na tick,
+  w którym przyszedł pakiet.
+* Limity: `maxAge = clamp(lag + 4·jitter + 50 ms, 100 ms, maxInputAgeMs)`, gdzie `lag` = wygładzone `now − covered`
+  z pakietów gracza (serwer mierzy sam, bez ufania klientowi); `future = inputFutureMs` (30 ms).
+* Klient wysyła strumień co klatkę (najwyżej `inputSendRate`, 120/s), gdy zegar jest zsynchronizowany. Włączenie:
+  `ClientHost::enableRealtime()` (pakiety, `NetTime.Now` w C#, `Inputs.Record`, ustawienie projektu, komponent
+  przewidywany). Gra bez tego nie wysyła nic nowego.
+* C#: `NetTime` (`Now`, `TickToTime`, `TimeToTick`, `Synced`, `RoundTripMs`, `JitterMs`), `Inputs` (`Channel`,
+  `ThisTick`, `Range`, `Watermark`, `Lag`, `Record`), `InputEvent`; akcje wejścia z `"network": true` w `Input.json`
+  (pole wyboru w oknie Akcje wejścia) są wysyłane same z `Input.Update` (wciśnięcie, puszczenie, zmiana wartości).
+  Kanał = numer akcji sieciowej w kolejności ustawień (te same mapy i akcje, które czyta `InputSettingsReader`).
+* Symulator sieci: warunki per połączenie (`LoopbackNetwork::setLinkConditions`), duplikacja, przestawianie;
+  `PlaySession::setClientNetworkConditions` / `setClientClockRate`; okno Ustawienia gry: presety i sekcja „Per klient”
+  z RTT i jitterem zegara każdego klienta.
+
+### Etap 2: predykcja encji własnej
+
+* Komponent oznaczony `[Predicted]` (C#) / `ComponentRegistry::setPredicted` (C++, `ComponentDesc::predicted`) na
+  encji, której właścicielem jest gracz: liczą go metody `[PredictedStep] static void Step(in PredictStep step)`
+  (kod wspólny, Scripts/Shared) w **stałych krokach 60 Hz** na osi czasu sieciowego. Krok `k` = czas
+  `[k·h, (k+1)·h)` i wejścia gracza z tego przedziału — te same po obu stronach.
+* Serwer (`MapInstance::predictionSteps`): krok `k`, gdy watermark wejść gracza ≥ koniec kroku (albo czekanie
+  przekroczyłoby `maxInputAgeMs`), nigdy przed własnym czasem; najwyżej 16 kroków na tick. Po kroku stan (Transform,
+  jeśli encja nie ma `CharacterController`, i komponenty przewidywane) idzie do właściciela w `PredictionAck`
+  (zawodnie, pełne wartości, raz na tick). Właściciel nie dostaje tych komponentów w snapshotach (zmienia je sam);
+  pozostali gracze dostają je zwykłą replikacją.
+* Klient (`ClientHost::predictionSteps`): po potwierdzeniu porównuje stan serwera z kopią po tym kroku (pierścień
+  128 kroków); różnica → stan serwera i ponowne przeliczenie kroków po nim (replay). Potem kroki, których czas minął
+  (końcowe), i **krok bieżący z dotychczasowymi wejściami** (tymczasowy: pokazany od razu, cofnięty i policzony
+  ponownie w następnej klatce). Wciśnięcie działa więc w tej samej klatce, a nie dopiero po końcu kroku.
+* Wygładzanie: skok pozycji przy korekcie (porównanie tej samej chwili przed i po korekcie, nie ruchu między
+  klatkami) jest offsetem prezentacji wygasającym z `correctionSmoothing`; `sampleTransform` go dodaje. Większy niż
+  `snapDistance` = teleport bez wygładzania.
+* Zdarzenia z kroków: `PredictStep.Emit` — serwer zawsze, klient raz na klucz (encja, krok, typ, numer); zdarzenie,
+  którego nie wyemitowało końcowe przeliczenie kroku (albo replay po korekcie), jest **odrzucone**
+  (`PredictionRejected`; `Presentation.Predicted(key, onRejected, onConfirmed)` cofa podpięty efekt: VFX, dźwięk,
+  animację reakcji); zdarzenia kroków potwierdzonych przez serwer są potwierdzone. Śledzenie kluczy jest w C++
+  (`ClientHost::predictionEvent`, `takePredictionEffects`), C# tylko je czyta.
+* Poprawki istniejącej predykcji ruchu (`CharacterController`), wykryte testem przy 150 ms pingu z jitterem: (1)
+  serwer odrzucał komendy ruchu z pakietu, który przyszedł po nowszym (przestawienie kolejności), więc pomijał krok;
+  teraz komendy są wstawiane w kolejności numerów, a brakująca na przodzie czeka, dopóki w kolejce jest mniej niż 6;
+  (2) serwer wysyłał `CharacterAck` także w ticku bez przetworzonej komendy (stan już nie był „po komendzie N”);
+  teraz tylko po komendzie. Wynik: przy pingu 150 ms, jitterze ±15 ms i utracie 2 % 0 korekt (wcześniej 31 w 3 s).
 
 ## 12. Postęp
 
 * **Etap 0** — rozpoznanie (§1), decyzje (§2), model czasu (§3), projekt (§4–7), środowisko testów scenariuszowych
   (§8), szkielet benchmarku.
+* **Etap 1** — czas sieciowy, synchronizacja zegara, strumień wejść z watermarkiem, dziury, przycinanie, symulator
+  sieci per klient, C# `NetTime` / `Inputs`, akcje sieciowe w Input.json, ustawienia projektu (§11). Testy:
+  zbieżność zegara (20/80/150 ms, jitter ±15 ms: średni błąd 2–3 ms, najgorszy 6 ms), watermark przy utracie 10 %,
+  przestawianiu 10 % i duplikatach 5 % (wszystkie zdarzenia raz, w kolejności, z czasem klienta), wejścia z
+  przyszłości (zegar klienta 1,3×) i zbyt stare (lag switch 1,2 s) przycięte, dziura wykryta.
+* **Etap 2** — kroki predykcji (`[Predicted]`, `[PredictedStep]`, potwierdzenia, replay, krok tymczasowy,
+  wygładzanie, zdarzenia raz / odrzucone / potwierdzone, `Presentation.Predicted`), poprawki predykcji ruchu (§11).
+  Testy przy 150 ms: wciśnięcie widoczne w tej samej klatce, ~200 kroków potwierdzonych bez korekty; korekta po
+  zmianie stanu przez serwer: replay, skok 0,4 m wygładzony (najgorszy widoczny krok 0,09 m), przewidziane zdarzenie
+  odrzucone; ruch postaci: 0,2 m po 50 ms (serwer 0), 0 korekt od jittera, pchnięcie 0,5 m wygładzone.

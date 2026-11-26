@@ -340,6 +340,9 @@ const abi::NativeApi& nativeApi() {
             return status;
         };
         a.serverRestored = [](void* s) -> int32_t { return static_cast<MapInstance*>(s)->restored() ? 1 : 0; };
+        a.componentSetPredicted = [](void* reg, const char* name) -> int32_t {
+            return static_cast<ComponentRegistry*>(reg)->setPredicted(name ? name : "") ? 1 : 0;
+        };
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
         };
