@@ -14,6 +14,20 @@ add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)
 
+# Fast networked interactions (docs/design/realtime-interactions.md): scenario tests with a simulated network
+# per client, and the benchmark (run it in Release).
+add_executable(realtime_tests realtime/RealtimeTests.cpp)
+target_link_libraries(realtime_tests PRIVATE me_core me_netcode)
+target_compile_definitions(realtime_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
+add_dependencies(realtime_tests me_packages)
+me_warnings(realtime_tests)
+add_test(NAME realtime_tests COMMAND realtime_tests)
+add_executable(realtime_bench realtime/RealtimeBench.cpp)
+target_link_libraries(realtime_bench PRIVATE me_core me_netcode)
+target_compile_definitions(realtime_bench PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
+add_dependencies(realtime_bench me_packages)
+me_warnings(realtime_bench)
+
 # Accounts with .NET: package me.auth's C# behind the netcode (needs the engine's C#: bin/managed).
 if(TARGET me_scripting)
     add_executable(managed_auth_tests managed_auth_tests.cpp)

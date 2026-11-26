@@ -94,7 +94,16 @@ public:
     void removeClient(int index);
 
     LoopbackNetwork& network() { return local_->network(); }
+    // Every client without conditions of its own.
     void setNetworkConditions(const NetConditions& c) { local_->setNetworkConditions(c); }
+    // One client's network (by its position, as client(index)); kept when it reconnects. The network simulator of
+    // the editor's Game settings window, scenario tests.
+    void setClientNetworkConditions(int index, const NetConditions& c);
+    void clearClientNetworkConditions(int index);
+    bool clientNetworkConditions(int index, NetConditions& out) const;
+    // A client's clock runs `rate` times as fast as the server's (tests of clock synchronization and of a client
+    // that speeds its clock up): its frames see dt * rate.
+    void setClientClockRate(int index, double rate);
     double time() const { return local_ ? local_->time() : 0.0; }
     const ComponentRegistry& components() const { return components_; }
     const RpcRegistry& rpcs() const { return rpcs_; }
@@ -130,6 +139,9 @@ private:
     std::unordered_map<std::string, std::vector<nlohmann::json>> scenes_;  // map name -> its scenes, parsed (+ its cells, last)
     std::unordered_map<std::string, std::shared_ptr<const CellSplit>> cells_;  // streaming maps: their cells
     std::unordered_map<ConnectionId, int> clientOfLink_;  // loopback link -> test client index
+    std::unordered_map<int, NetConditions> clientNets_;    // test client index -> its own network
+    std::unordered_map<int, double> clockRates_;           // test client index -> clock rate
+    ConnectionId linkOfIndex(int clientIndex) const;
     ConnectionId linksMade_ = 0;
     // The start of a test client: clientStartMaps[index] ("Map" / "Map#2"), else startMap.
     std::string startOf(int clientIndex) const;

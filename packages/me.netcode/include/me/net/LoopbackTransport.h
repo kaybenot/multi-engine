@@ -16,6 +16,8 @@ struct NetConditions {
     double latencyMs = 0.0;    // one-way
     double jitterMs = 0.0;     // +/- random on top of latency (can reorder unreliable packets)
     double lossPercent = 0.0;  // unreliable: dropped; reliable: delayed by a simulated resend
+    double duplicatePercent = 0.0;  // unreliable: delivered twice (the copy a little later)
+    double reorderPercent = 0.0;    // unreliable: held back by one more latency (arrives after later packets)
 };
 
 // In-memory network: one server endpoint + any number of client endpoints, all in one
@@ -33,8 +35,13 @@ public:
 
     void setTime(double seconds) { now_ = seconds; }
     double time() const { return now_; }
+    // Conditions of every link without its own (setLinkConditions).
     void setConditions(const NetConditions& c) { conditions_ = c; }
     const NetConditions& conditions() const { return conditions_; }
+    // One client's link (both directions): play mode's network simulator per client, scenario tests.
+    void setLinkConditions(ConnectionId link, const NetConditions& c);
+    void clearLinkConditions(ConnectionId link);
+    const NetConditions& conditionsOf(ConnectionId link) const;
 
     ITransport& server();
     std::unique_ptr<ITransport> connect();
@@ -42,6 +49,7 @@ public:
     struct Stats {
         uint64_t packetsSent = 0;
         uint64_t packetsDropped = 0;
+        uint64_t packetsDuplicated = 0;
         uint64_t bytesToClients = 0;
         uint64_t bytesToServer = 0;
     };
@@ -71,6 +79,8 @@ private:
         double lastReliableToServer = 0.0;
         double lastReliableToClient = 0.0;
         uint64_t bytesToServer = 0, bytesToClient = 0;
+        bool custom = false;  // conditions below instead of the network's
+        NetConditions conditions;
     };
     bool linkStats(ConnectionId link, TransportStats& out) const;
 
@@ -79,7 +89,7 @@ private:
     void deliverDue();
     void closeFromClient(ConnectionId link);
     void closeFromServer(ConnectionId link);
-    double randomDelay();
+    double randomDelay(const NetConditions& c);
     bool roll(double percent);
 
     double now_ = 0.0;

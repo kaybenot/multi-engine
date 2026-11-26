@@ -82,10 +82,27 @@ std::unique_ptr<ITransport> LoopbackNetwork::connect() {
     return endpoint;
 }
 
-double LoopbackNetwork::randomDelay() {
+double LoopbackNetwork::randomDelay(const NetConditions& c) {
     std::uniform_real_distribution<double> jitter(-1.0, 1.0);
-    double ms = conditions_.latencyMs + conditions_.jitterMs * jitter(rng_);
+    double ms = c.latencyMs + c.jitterMs * jitter(rng_);
     return std::max(0.0, ms) / 1000.0;
+}
+
+void LoopbackNetwork::setLinkConditions(ConnectionId linkId, const NetConditions& c) {
+    auto it = links_.find(linkId);
+    if (it == links_.end()) return;
+    it->second.custom = true;
+    it->second.conditions = c;
+}
+
+void LoopbackNetwork::clearLinkConditions(ConnectionId linkId) {
+    auto it = links_.find(linkId);
+    if (it != links_.end()) it->second.custom = false;
+}
+
+const NetConditions& LoopbackNetwork::conditionsOf(ConnectionId linkId) const {
+    auto it = links_.find(linkId);
+    return it != links_.end() && it->second.custom ? it->second.conditions : conditions_;
 }
 
 bool LoopbackNetwork::roll(double percent) {
@@ -98,6 +115,7 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
     auto it = links_.find(linkId);
     if (it == links_.end() || !it->second.open) return;
     Link& link = it->second;
+    const NetConditions& cond = link.custom ? link.conditions : conditions_;
 
     ++stats_.packetsSent;
     (toServer ? stats_.bytesToServer : stats_.bytesToClients) += data.size();
@@ -105,15 +123,25 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
 
     double deliverAt;
     if (channel == Channel::Unreliable) {
-        if (roll(conditions_.lossPercent)) {
+        if (roll(cond.lossPercent)) {
             ++stats_.packetsDropped;
             return;
         }
-        deliverAt = now_ + randomDelay();  // independent delays => may reorder
+        deliverAt = now_ + randomDelay(cond);  // independent delays => may reorder
+        if (roll(cond.reorderPercent)) deliverAt += std::max(0.001, cond.latencyMs / 1000.0);
+        if (roll(cond.duplicatePercent)) {
+            NetEvent copy;
+            copy.type = NetEvent::Type::Message;
+            copy.connection = toServer ? linkId : 1;
+            copy.channel = channel;
+            copy.data.assign(data.begin(), data.end());
+            ++stats_.packetsDuplicated;
+            inFlight_.push(InFlight{now_ + randomDelay(cond) + 0.001, seq_++, linkId, toServer, std::move(copy)});
+        }
     } else {
-        double t = now_ + randomDelay();
+        double t = now_ + randomDelay(cond);
         // A "lost" reliable packet arrives later, after a simulated resend (~1 RTT + timeout).
-        while (roll(conditions_.lossPercent)) t += 2.0 * conditions_.latencyMs / 1000.0 + 0.03;
+        while (roll(cond.lossPercent)) t += 2.0 * cond.latencyMs / 1000.0 + 0.03;
         double& last = toServer ? link.lastReliableToServer : link.lastReliableToClient;
         deliverAt = std::max(t, last);  // reliable stays in order
         last = deliverAt;
@@ -131,9 +159,10 @@ bool LoopbackNetwork::linkStats(ConnectionId linkId, TransportStats& out) const 
     auto it = links_.find(linkId);
     if (it == links_.end() || !it->second.open) return false;
     // the simulated conditions are what a real network would measure
-    out.roundTripMs = static_cast<float>(conditions_.latencyMs * 2.0);
-    out.jitterMs = static_cast<float>(conditions_.jitterMs);
-    out.lossPercent = static_cast<float>(conditions_.lossPercent);
+    const NetConditions& c = it->second.custom ? it->second.conditions : conditions_;
+    out.roundTripMs = static_cast<float>(c.latencyMs * 2.0);
+    out.jitterMs = static_cast<float>(c.jitterMs);
+    out.lossPercent = static_cast<float>(c.lossPercent);
     out.bytesIn = it->second.bytesToClient;
     out.bytesOut = it->second.bytesToServer;
     return true;
@@ -173,7 +202,7 @@ void LoopbackNetwork::closeFromClient(ConnectionId linkId) {
     auto it = links_.find(linkId);
     if (it == links_.end() || !it->second.open) return;
     // Stop accepting new traffic; the server is told after the usual delay (in order).
-    transmitControl(linkId, true, NetEvent::Type::Disconnected, conditions_.latencyMs / 1000.0);
+    transmitControl(linkId, true, NetEvent::Type::Disconnected, conditionsOf(linkId).latencyMs / 1000.0);
     it->second.open = false;
     it->second.client = nullptr;
 }
@@ -182,7 +211,7 @@ void LoopbackNetwork::closeFromServer(ConnectionId linkId) {
     auto it = links_.find(linkId);
     if (it == links_.end()) return;
     if (it->second.client) {
-        transmitControl(linkId, false, NetEvent::Type::Disconnected, conditions_.latencyMs / 1000.0);
+        transmitControl(linkId, false, NetEvent::Type::Disconnected, conditionsOf(linkId).latencyMs / 1000.0);
     }
     it->second.open = false;
     // The server gets its own Disconnected right away, so it has a single cleanup path.

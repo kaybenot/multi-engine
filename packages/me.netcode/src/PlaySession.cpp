@@ -131,7 +131,9 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
     // order they connect, which is the order clients get their credentials.
     auto connect = [this, index](std::string*) -> std::unique_ptr<ITransport> {
         clientOfLink_[++linksMade_] = index;
-        return local_->connect();
+        auto transport = local_->connect();
+        if (auto it = clientNets_.find(index); it != clientNets_.end()) local_->network().setLinkConditions(linksMade_, it->second);
+        return transport;
     };
     auto client = std::make_unique<ClientHost>(ClientHost::TransportFactory(connect), components_, rpcs_, settings_.client);
     notifyClientCreated(modules_, *client);
@@ -293,10 +295,49 @@ void PlaySession::update(float dt) {
             logError("play: cannot load saved game {}: {}", slot, error.empty() && !warnings.empty() ? warnings.front() : error);
     }
     local_->update(dt);  // the server first: clients see this frame's ticks
-    for (auto& c : clients_) {
+    for (size_t i = 0; i < clients_.size(); ++i) {
         ME_PROFILE_SCOPE("Client update");
-        c->update(dt);
+        float clientDt = dt;
+        if (!clockRates_.empty())
+            if (auto it = clockRates_.find(states_[i].index); it != clockRates_.end()) clientDt = static_cast<float>(dt * it->second);
+        clients_[i]->update(clientDt);
     }
+}
+
+ConnectionId PlaySession::linkOfIndex(int clientIndex) const {
+    ConnectionId link = 0;  // the newest link of that test client (it may have reconnected)
+    for (const auto& [l, index] : clientOfLink_)
+        if (index == clientIndex && l > link) link = l;
+    return link;
+}
+
+void PlaySession::setClientNetworkConditions(int position, const NetConditions& c) {
+    if (position < 0 || position >= clientCount()) return;
+    const int index = states_[static_cast<size_t>(position)].index;
+    clientNets_[index] = c;
+    if (const ConnectionId link = linkOfIndex(index)) local_->network().setLinkConditions(link, c);
+}
+
+void PlaySession::clearClientNetworkConditions(int position) {
+    if (position < 0 || position >= clientCount()) return;
+    const int index = states_[static_cast<size_t>(position)].index;
+    clientNets_.erase(index);
+    if (const ConnectionId link = linkOfIndex(index)) local_->network().clearLinkConditions(link);
+}
+
+bool PlaySession::clientNetworkConditions(int position, NetConditions& out) const {
+    if (position < 0 || position >= clientCount()) return false;
+    auto it = clientNets_.find(states_[static_cast<size_t>(position)].index);
+    if (it == clientNets_.end()) return false;
+    out = it->second;
+    return true;
+}
+
+void PlaySession::setClientClockRate(int position, double rate) {
+    if (position < 0 || position >= clientCount() || !(rate > 0.0)) return;
+    const int index = states_[static_cast<size_t>(position)].index;
+    if (rate == 1.0) clockRates_.erase(index);
+    else clockRates_[index] = rate;
 }
 
 }  // namespace me
