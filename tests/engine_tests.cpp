@@ -60,9 +60,326 @@
 #include "me/world/Builtins.h"
 #include "me/world/EventBus.h"
 #include "me/testing/Check.h"
+#include "me/assets/AssetManager.h"
+#include "me/core/JobSystem.h"
+#include "me/replication/WorkerPool.h"
 #include "../packages/me.navigation/tests/CrashReport.h"
 
 using namespace me;
+
+// ---------------------------------------------------------------- the job system and the asset manager
+
+// Jobs run, wait() helps, parallelFor covers every item once with distinct worker values, Background jobs
+// never run on a thread that waits.
+static void testJobSystem() {
+    JobSystem& jobs = JobSystem::instance();
+    jobs.ensureWorkers(3);
+    CHECK(jobs.workers() >= 3);
+    CHECK(jobs.workerSlots() == jobs.workers() + 1);
+    CHECK(jobs.currentWorker() == jobs.workers());  // this thread is not a worker
+
+    {  // run + wait
+        std::atomic<int> ran{0};
+        std::vector<JobSystem::Handle> handles;
+        for (int i = 0; i < 200; ++i) handles.push_back(jobs.run([&] { ran.fetch_add(1); }));
+        for (const auto& h : handles) jobs.wait(h);
+        CHECK(ran.load() == 200);
+        CHECK(handles.front().valid() && handles.front().done());
+        CHECK(!JobSystem::Handle().valid() && JobSystem::Handle().done());
+    }
+    {  // jobs that start jobs (a worker's own queue, others steal from it)
+        std::atomic<int> ran{0};
+        std::vector<JobSystem::Handle> inner(64);
+        std::mutex mutex;
+        JobSystem::Handle outer = jobs.run([&] {
+            for (int i = 0; i < 64; ++i) {
+                JobSystem::Handle h = jobs.run([&] { ran.fetch_add(1); });
+                std::lock_guard lock(mutex);
+                inner[static_cast<size_t>(i)] = h;
+            }
+        });
+        jobs.wait(outer);
+        for (int i = 0; i < 64; ++i) {
+            JobSystem::Handle h;
+            {
+                std::lock_guard lock(mutex);
+                h = inner[static_cast<size_t>(i)];
+            }
+            jobs.wait(h);
+        }
+        CHECK(ran.load() == 64);
+    }
+    {  // parallelFor: every item once, chunks are fixed ranges, worker values are in range and not shared
+        const size_t count = 10007;
+        std::vector<std::atomic<int>> hits(count);
+        std::vector<std::atomic<int>> busy(jobs.workerSlots());
+        std::atomic<bool> shared{false}, badRange{false}, badWorker{false};
+        jobs.parallelFor(count, 64, [&](size_t begin, size_t end, unsigned worker) {
+            if (worker >= busy.size()) {
+                badWorker = true;
+                return;
+            }
+            if (busy[worker].fetch_add(1) != 0) shared = true;
+            if (begin % 64 != 0 || end > count || end - begin > 64) badRange = true;
+            for (size_t i = begin; i < end; ++i) hits[i].fetch_add(1);
+            busy[worker].fetch_sub(1);
+        });
+        bool once = true;
+        for (auto& h : hits) once = once && h.load() == 1;
+        CHECK(once);
+        CHECK(!shared.load());
+        CHECK(!badRange.load());
+        CHECK(!badWorker.load());
+    }
+    {  // maxThreads 1 and a nested parallelFor run on the calling thread as one range
+        int calls = 0;
+        jobs.parallelFor(1000, 10, [&](size_t begin, size_t end, unsigned) {
+            ++calls;
+            CHECK(begin == 0 && end == 1000);
+        }, 1);
+        CHECK(calls == 1);
+        std::atomic<int> nestedRanges{0}, items{0};
+        std::atomic<bool> outside{false};
+        jobs.parallelFor(8, 1, [&](size_t begin, size_t end, unsigned) {
+            if (!JobSystem::insideParallelFor()) outside = true;
+            for (size_t i = begin; i < end; ++i)
+                jobs.parallelFor(100, 10, [&](size_t b, size_t e, unsigned) {
+                    nestedRanges.fetch_add(1);
+                    items.fetch_add(static_cast<int>(e - b));
+                });
+        });
+        CHECK(nestedRanges.load() == 8);
+        CHECK(!outside.load());
+        CHECK(items.load() == 800);
+        CHECK(!JobSystem::insideParallelFor());
+    }
+    {  // a Background job does not run on the thread that waits for something else
+        const std::thread::id self = std::this_thread::get_id();
+        std::atomic<bool> onWaiter{false};
+        std::atomic<int> background{0};
+        std::vector<JobSystem::Handle> slow;
+        for (int i = 0; i < 16; ++i)
+            slow.push_back(jobs.run([&] {
+                if (std::this_thread::get_id() == self) onWaiter = true;
+                background.fetch_add(1);
+            }, JobSystem::Priority::Background));
+        std::vector<JobSystem::Handle> quick;
+        for (int i = 0; i < 64; ++i) quick.push_back(jobs.run([] {}));
+        for (const auto& h : quick) jobs.wait(h);
+        CHECK(!onWaiter.load());
+        // waiting for a Background job itself does not run it here either: a worker does
+        for (const auto& h : slow) jobs.wait(h);
+        CHECK(background.load() == 16);
+        CHECK(!onWaiter.load());
+    }
+    {  // the server's worker pool on top of it: jobs of a batch, parallelFor inside them
+        WorkerPool pool(2);
+        CHECK(pool.workers() == 2);
+        std::vector<std::atomic<int>> ran(5);
+        std::atomic<int> items{0};
+        std::atomic<bool> badWorker{false};
+        pool.run(5, [&](size_t job) {
+            ran[job].fetch_add(1);
+            const unsigned slots = WorkerPool::maxWorkers();  // (of the thread that calls parallelFor)
+            if (slots < 2) badWorker = true;
+            WorkerPool::parallelFor(300, 16, [&, slots](size_t begin, size_t end, unsigned worker) {
+                if (worker >= slots) badWorker = true;
+                items.fetch_add(static_cast<int>(end - begin));
+            });
+        });
+        bool once = true;
+        for (auto& r : ran) once = once && r.load() == 1;
+        CHECK(once);
+        CHECK(items.load() == 5 * 300);
+        CHECK(!badWorker.load());
+        // without a pool: on this thread, as one range
+        CHECK(WorkerPool::maxWorkers() == 1);
+        int calls = 0;
+        WorkerPool::parallelFor(100, 10, [&](size_t begin, size_t end, unsigned worker) {
+            ++calls;
+            CHECK(begin == 0 && end == 100 && worker == 0);
+        });
+        CHECK(calls == 1);
+        {
+            WorkerPool::Scope scope(&pool);
+            CHECK(WorkerPool::maxWorkers() >= 3);
+            std::atomic<int> scoped{0};
+            WorkerPool::parallelFor(1000, 10, [&](size_t begin, size_t end, unsigned) { scoped.fetch_add(static_cast<int>(end - begin)); });
+            CHECK(scoped.load() == 1000);
+        }
+        CHECK(WorkerPool::maxWorkers() == 1);
+    }
+    const JobSystem::Stats stats = jobs.stats();
+    CHECK(stats.jobs >= 200 + 64 + 16 + 64);
+    CHECK(stats.parallelFors >= 2);
+    std::printf("  %u workers, %llu jobs (%llu stolen), %llu parallelFors\n", jobs.workers(), static_cast<unsigned long long>(stats.jobs),
+                static_cast<unsigned long long>(stats.stolen), static_cast<unsigned long long>(stats.parallelFors));
+    // shutdown joins the workers; the next use starts them again
+    jobs.shutdown();
+    CHECK(jobs.workers() == 0);
+    std::atomic<int> again{0};
+    jobs.wait(jobs.run([&] { again = 1; }));
+    CHECK(again.load() == 1 && jobs.workers() >= 1);
+}
+
+// Assets are loaded once, shared, loaded in the background, read again when their file changes (hot reload
+// on) and never looked at again when it is off (a built game).
+static void testAssetManager() {
+    namespace fs = std::filesystem;
+    struct Note {
+        std::string text;
+    };
+    fs::path root = fs::temp_directory_path() / "me_test_asset_manager";
+    fs::remove_all(root);
+    fs::create_directories(root / "Assets");
+    const fs::path file = root / "Assets" / "a.txt", other = root / "Assets" / "b.txt", broken = root / "Assets" / "broken.txt";
+    std::ofstream(file) << "one";
+    std::ofstream(other) << "two";
+    std::ofstream(broken) << "!";
+    AssetDatabase db;
+    CHECK(db.open(root));
+    AssetDatabase* previous = activeAssets();
+    setActiveAssets(&db);
+    const AssetId a = db.ensure(file), b = db.ensure(other), bad = db.ensure(broken);
+    CHECK(a != 0 && b != 0 && bad != 0);
+
+    AssetManager& manager = AssetManager::instance();
+    const bool hotReloadBefore = manager.hotReload();
+    manager.setHotReload(true);
+    std::atomic<int> reads{0};
+    manager.registerLoader<Note>(
+        [&reads](const fs::path& path, std::string* error) -> std::shared_ptr<Note> {
+            reads.fetch_add(1);
+            std::ifstream in(path);
+            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (text == "!") {
+                if (error) *error = "broken note";
+                return nullptr;
+            }
+            auto note = std::make_shared<Note>();
+            note->text = text;
+            return note;
+        },
+        [](const Note& n) { return n.text.size(); });
+
+    // in the background: a reference at once, the asset a little later; asked twice, loaded once
+    AssetRef<Note> ref = manager.load<Note>(a);
+    AssetRef<Note> same = manager.load<Note>(a);
+    CHECK(ref && ref.id() == a);
+    manager.waitIdle();
+    CHECK(ref.ready() && same.ready());
+    CHECK(ref.get() && ref.get()->text == "one");
+    CHECK(ref.get().get() == same.get().get());
+    CHECK(reads.load() == 1);
+    const uint64_t firstVersion = ref.version();
+    // now: loaded before it returns
+    auto two = manager.get<Note>(b);
+    CHECK(two && two->text == "two");
+    CHECK(reads.load() == 2);
+    CHECK(manager.get<Note>(b).get() == two.get());
+    CHECK(reads.load() == 2);
+    // preload
+    std::vector<AssetRef<Note>> refs = manager.preload<Note>({a, b});
+    manager.waitIdle();
+    CHECK(refs.size() == 2 && refs[0].ready() && refs[1].ready());
+    CHECK(reads.load() == 2);
+    // what cannot be loaded says why
+    AssetRef<Note> failed = manager.load<Note>(bad);
+    manager.waitIdle();
+    CHECK(failed.state() == AssetState::Failed && !failed.get());
+    CHECK(failed.error() == "broken note");
+    AssetRef<Note> missing = manager.load<Note>(0x1234567812345678ull);
+    CHECK(missing.state() == AssetState::Failed && !missing.error().empty());
+    CHECK(!manager.get<int>(a));  // no loader for this type
+    {
+        const AssetManager::Stats s = manager.stats();
+        CHECK(s.assets == 2 && s.bytes == 6 && s.loading == 0 && s.failed >= 2);
+    }
+
+    // a file that changed is read again (hot reload on); holders keep what they have until they ask again
+    auto rewrite = [&](const fs::path& path, const char* text, int secondsAhead) {
+        std::ofstream(path, std::ios::trunc) << text;
+        std::error_code ec;
+        fs::last_write_time(path, fs::file_time_type::clock::now() + std::chrono::seconds(secondsAhead), ec);
+    };
+    auto pollUntil = [&](const std::function<bool()>& done) {
+        for (int i = 0; i < 300 && !done(); ++i) {
+            manager.pollChanges();
+            manager.waitIdle();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return done();
+    };
+    std::shared_ptr<const Note> held = ref.get();
+    manager.pollChanges();  // takes the files' times
+    rewrite(file, "three", 5);
+    CHECK(pollUntil([&] { return ref.version() != firstVersion; }));
+    CHECK(ref.get() && ref.get()->text == "three");
+    CHECK(held->text == "one");
+    CHECK(manager.stats().reloads >= 1);
+    // a file that broke keeps its last good version
+    const uint64_t goodVersion = ref.version();
+    rewrite(file, "!", 10);
+    CHECK(pollUntil([&] { return ref.version() != goodVersion; }));
+    CHECK(ref.get() && ref.get()->text == "three");
+    CHECK(ref.error() == "broken note");
+
+    // fileChanged(): for code that keeps its own data of a file
+    FileStamp stamp = 0;
+    CHECK(!manager.fileChanged(other, stamp));  // takes the time
+    CHECK(stamp != 0);
+    rewrite(other, "four", 5);
+    bool changed = false;
+    for (int i = 0; i < 100 && !changed; ++i) {
+        changed = manager.fileChanged(other, stamp);
+        if (!changed) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(changed);
+    CHECK(!manager.fileChanged(other, stamp));
+
+    // hot reload off (a built game): nothing is looked at again
+    manager.setHotReload(false);
+    const int readsBefore = reads.load();
+    const uint64_t versionBefore = ref.version();
+    rewrite(file, "five", 20);
+    rewrite(other, "six", 20);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    manager.pollChanges();
+    manager.waitIdle();
+    CHECK(reads.load() == readsBefore && ref.version() == versionBefore);
+    CHECK(!manager.fileChanged(other, stamp));
+    // ... until somebody says so
+    manager.invalidate(a);
+    CHECK(manager.get<Note>(a) && manager.get<Note>(a)->text == "five");
+    CHECK(ref.get()->text == "three");  // the old reference keeps the old asset
+
+    // memory: what nobody holds goes away at trim()
+    ref = {};
+    same = {};
+    refs.clear();
+    failed = {};
+    missing = {};
+    held.reset();
+    two.reset();
+    manager.trim();
+    CHECK(manager.stats().assets == 0);
+    AssetRef<Note> kept = manager.load<Note>(b);
+    manager.waitIdle();
+    manager.trim();
+    CHECK(manager.stats().assets == 1);  // held
+    CHECK(kept.get() && kept.get()->text == "six");
+    kept = {};
+    manager.trim(2);
+    CHECK(manager.stats().assets == 1);  // used a moment ago
+    manager.trim(2);
+    manager.trim(2);
+    CHECK(manager.stats().assets == 0);
+
+    manager.unregisterLoader<Note>();
+    manager.setHotReload(hotReloadBefore);
+    setActiveAssets(previous);
+    fs::remove_all(root);
+}
 
 // ---------------------------------------------------------------- systems of a world host
 
@@ -4432,6 +4749,8 @@ int main(int argc, char** argv) {
         {"NPCs in sleeping cells", testSleepingCells},
         {"input controls", testInputControls},
         {"system schedule (phases, order)", testSystemSchedule},
+        {"job system (jobs, parallelFor, worker pool)", testJobSystem},
+        {"asset manager (loading, hot reload, memory)", testAssetManager},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

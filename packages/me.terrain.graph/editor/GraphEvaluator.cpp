@@ -3,77 +3,33 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <thread>
 
 #include "me/core/Hash.h"
+#include "me/core/JobSystem.h"
 
 namespace me::terraingraph {
 
 // ================================================================================ worker pool
 
-namespace {
-thread_local bool tInPool = false;  // nested parallelFor runs inline
-}
-
-WorkerPool::WorkerPool(unsigned threads) {
-    if (threads == 0) threads = std::max(1u, std::thread::hardware_concurrency());
-    for (unsigned i = 1; i < threads; ++i) workers_.emplace_back([this] { work(); });
-}
-
-WorkerPool::~WorkerPool() {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_ = true;
-    }
-    wake_.notify_all();
-    for (std::thread& t : workers_) t.join();
+WorkerPool::WorkerPool(unsigned threads) : threads_(threads) {
+    if (threads_ == 0) threads_ = std::max(1u, std::thread::hardware_concurrency());
+    if (threads_ > 1) JobSystem::instance().ensureWorkers(1);  // (starts the pool; it has the machine's threads)
 }
 
 void WorkerPool::parallelFor(int count, const std::function<void(int)>& fn) {
     if (count <= 0) return;
-    if (workers_.empty() || count == 1 || tInPool) {
+    if (threads_ <= 1 || count == 1) {
         for (int i = 0; i < count; ++i) fn(i);
         return;
     }
-    std::unique_lock<std::mutex> lock(mutex_);
-    job_ = &fn;
-    count_ = count;
-    next_ = 0;
-    running_ = 0;
-    ++generation_;
-    wake_.notify_all();
-    tInPool = true;
-    while (next_ < count_) {
-        const int i = next_++;
-        ++running_;
-        lock.unlock();
-        fn(i);
-        lock.lock();
-        --running_;
-    }
-    tInPool = false;
-    done_.wait(lock, [&] { return next_ >= count_ && running_ == 0; });
-    job_ = nullptr;
-}
-
-void WorkerPool::work() {
-    tInPool = true;
-    uint64_t seen = 0;
-    std::unique_lock<std::mutex> lock(mutex_);
-    for (;;) {
-        wake_.wait(lock, [&] { return stop_ || (job_ && generation_ != seen); });
-        if (stop_) return;
-        seen = generation_;
-        while (job_ && next_ < count_) {
-            const int i = next_++;
-            ++running_;
-            const std::function<void(int)>* job = job_;
-            lock.unlock();
-            (*job)(i);
-            lock.lock();
-            --running_;
-        }
-        done_.notify_all();
-    }
+    // nested calls run on the calling thread (JobSystem::parallelFor)
+    JobSystem::instance().parallelFor(
+        static_cast<size_t>(count), 1,
+        [&](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) fn(static_cast<int>(i));
+        },
+        threads_);
 }
 
 // ================================================================================ graph order

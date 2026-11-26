@@ -4,6 +4,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetManager.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/scripting/ManagedModule.h"
@@ -65,6 +66,7 @@ bool GameConfig::save(const fs::path& file, std::string* error) const {
 
 GameRuntime::GameRuntime() = default;
 GameRuntime::~GameRuntime() {
+    if (loaded_) AssetManager::instance().setHotReload(hotReloadBefore_);
     if (activeAssets() == &assets_) setActiveAssets(nullptr);
 }
 
@@ -112,6 +114,10 @@ int GameRuntime::managedArgCount(int argc, char** argv, int i) {
 bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* error, const nlohmann::json& managedArgs) {
     dir_ = gameDir;
     if (!config_.load(gameDir / "game.json", error)) return false;
+    // A build: its files do not change while it runs, so nothing checks them again (me/assets/AssetManager.h).
+    if (!loaded_) hotReloadBefore_ = AssetManager::instance().hotReload();
+    loaded_ = true;
+    AssetManager::instance().setHotReload(false);
     // A client of a game with a local server (gameType singleplayer / both) runs the server too: the
     // packages' server parts and Game.Server.dll (in the build's Managed/) are loaded as well.
     if ((context & kContextClient) && config_.settings.player.hasLocalServer()) context |= kContextServer;

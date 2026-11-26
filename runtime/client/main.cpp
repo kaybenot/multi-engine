@@ -81,6 +81,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetManager.h"
+#include "me/render/GameFrame.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/Input.h"
@@ -416,6 +418,7 @@ int main(int argc, char** argv) {
         if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
         perf::frame();  // performance statistics: the frame that ended goes into the ring
         ME_PROFILE_FRAME("Client");
+        AssetManager::instance().pollChanges();  // nothing in a build (its files do not change)
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
         last = now;
@@ -524,26 +527,22 @@ int main(int argc, char** argv) {
         render::SceneView view;
         view.drawGrid = false;
         view.clearColor[0] = view.clearColor[1] = view.clearColor[2] = 0.0f;
-        bool hasCamera = false;
-        if (host) {
-            World& world = host->world();
-            const float aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
-            hasCamera = render::cameraView(world, render::findActiveCamera(world), aspect, view, host);
-            if (hasCamera) {
-                render::collectDrawItems(world, renderer, host, items);
-                render::collectLighting(world, view.lighting, host);
-                render::collectEnvironment(world, render::findActiveCamera(world), view.cameraPosition, rendering.defaultVolumeProfile,
-                                           view.environment, host);
-            }
-        }
+        // (the frame's steps are shared with the editor's Game view: me/render/GameFrame.h)
+        render::GameViewParams viewParams;
+        viewParams.world = host ? &host->world() : nullptr;
+        viewParams.client = host;
+        viewParams.aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
+        viewParams.defaultVolumeProfile = rendering.defaultVolumeProfile;
+        viewParams.time = static_cast<float>(time);
+        viewParams.deltaTime = dt;
+        const bool hasCamera = render::buildGameView(viewParams, view);
+        if (hasCamera) render::collectDrawItems(host->world(), renderer, host, items);
         if (!hasCamera && host && host->connected()) {
             const char* text = "No camera";
             const ImVec2 size = ImGui::CalcTextSize(text);
             ImGui::GetForegroundDrawList()->AddText(ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
                                                     IM_COL32(200, 200, 200, 255), text);
         }
-        view.time = static_cast<float>(time);
-        view.deltaTime = dt;
         view.cut = viewCuts.update(host, hasCamera);
         // --- the game's UI (package me.ui) and other overlays of packages, over the scene
         if (host) {
@@ -562,21 +561,14 @@ int main(int argc, char** argv) {
             render::drawViewOverlays(game.packages(), overlay);
         }
         // graphics options: the game picks a quality level (C#: GraphicsSettings.QualityLevel)
-        renderer.setQuality(withQualityOverrides(rendering.quality(activeQualityLevel() >= 0 ? static_cast<uint32_t>(activeQualityLevel()) : rendering.defaultQuality)));
-        renderer.setShadowSettings(withShadowOverrides(rendering.shadows));  // C#: GraphicsSettings.ContactShadows, ...
+        render::applyGameQuality(renderer, rendering);  // also C#: GraphicsSettings.ContactShadows, ...
         // the shader warm-up: steps within a time budget; while it blocks, the scene is not drawn except for its
         // warm-up frame (every pipeline that frame needs compiles side by side, docs/design/pipeline-cache.md)
         warmup.update(host, hasCamera);
         const bool warmupFrame = warmup.wantsWarmupFrame();
         const bool drawScene = !warmup.blocking() || warmupFrame;
         app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) {
-            if (!drawScene) return;
-            if (warmupFrame) {
-                rhi::AsyncPipelines async(app.device());
-                renderer.render(cmd, frame, view, items);
-            } else {
-                renderer.render(cmd, frame, view, items);
-            }
+            if (drawScene) render::renderGameView(renderer, cmd, frame, view, items, warmupFrame);
         });
         if (warmupFrame) warmup.warmupFrameDone();
         if (automation.running()) automation.afterFrame(app);  // screenshots read this frame

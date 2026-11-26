@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "me/core/JobSystem.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/SoundFile.h"
 
@@ -83,19 +84,20 @@ private:
         int pins = 0;
         uint64_t generation = 0;  // results of an older request are thrown away
     };
-    struct Job {
-        AssetId id;
-        std::filesystem::path file;
-        uint64_t generation;
-    };
     struct Result {
         AssetId id;
         uint64_t generation;
         std::shared_ptr<SoundData> data;
     };
+    // Where the decoding jobs (Background jobs of the process's job system, me/core/JobSystem.h) leave their
+    // results. Shared with the jobs: one that starts after stop() finds it closed and does nothing.
+    struct Inbox {
+        std::mutex mutex;
+        std::vector<Result> results;
+        std::atomic<bool> closed{false};
+    };
     void queue(AssetId id, const std::filesystem::path& file, Entry& e);
     void finish(Entry& e, std::shared_ptr<SoundData> data);
-    void loaderMain();
 
     uint32_t rate_ = 48000;
     size_t budget_ = 0;
@@ -107,12 +109,8 @@ private:
     Stats counters_;
     int loading_ = 0;
 
-    std::thread loader_;
-    std::mutex mutex_;  // jobs_, results_, quit_
-    std::condition_variable wake_;
-    std::deque<Job> jobs_;
-    std::vector<Result> results_;
-    bool quit_ = false;
+    std::shared_ptr<Inbox> inbox_;
+    std::vector<JobSystem::Handle> pending_;  // jobs that may still run (stop() waits for them)
 };
 
 }  // namespace me::audio

@@ -10,6 +10,7 @@
 // clang-format on
 
 #include "EditorApp.h"
+#include "me/render/GameFrame.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Profiler.h"
@@ -882,28 +883,19 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         // the game's own choice (C#: GraphicsSettings.QualityLevel, the game's settings menu) while it plays,
         // as in a build; the Scene view keeps Project Settings > Rendering > Quality (default)
         const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
-        const bool gameQuality = session_ && activeQualityLevel() >= 0;
-        if (gameQuality) scene_->setQuality(withQualityOverrides(rs.quality(static_cast<uint32_t>(activeQualityLevel()))));
-        if (session_) scene_->setShadowSettings(withShadowOverrides(rs.shadows));  // the player's shadow options (C#), as in a build
+        if (session_) render::applyGameQuality(*scene_, rs);  // quality level and the player's shadow options (C#), as in a build
         scene_->setTarget(gameTarget_);
         scene_->setLabel("Game view");
         // pipelines made while the game is played count as gameplay (warnings, recorded keys); the
         // warm-up frame of a map compiles everything it needs side by side (docs/design/pipeline-cache.md)
         rhi::Device& device = scene_->device();
         device.setPipelinePhase(playWarmup_ ? playWarmup_->phase() : rhi::PipelinePhase::Editing);
-        if (playWarmup_ && playWarmup_->wantsWarmupFrame()) {
-            {
-                rhi::AsyncPipelines async(device);
-                scene_->render(cmd, frameIndex, game, gameItems_);
-            }
-            playWarmup_->warmupFrameDone();
-        } else {
-            scene_->render(cmd, frameIndex, game, gameItems_);
-        }
+        const bool warmupFrame = playWarmup_ && playWarmup_->wantsWarmupFrame();
+        render::renderGameView(*scene_, cmd, frameIndex, game, gameItems_, warmupFrame);
+        if (warmupFrame) playWarmup_->warmupFrameDone();
         device.setPipelinePhase(rhi::PipelinePhase::Editing);
         scene_->setTarget(0);
-        if (gameQuality) scene_->setQuality(rs.quality(rs.defaultQuality));
-        if (session_) scene_->setShadowSettings(rs.shadows);
+        if (session_) render::applyProjectQuality(*scene_, rs);
     }
     const render::RenderStats& stats = scene_->stats();
     setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame (both views)

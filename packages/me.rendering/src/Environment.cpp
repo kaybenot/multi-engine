@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 
 namespace me {
@@ -610,7 +611,8 @@ const VolumeProfile* VolumeProfileCache::get(uint64_t assetId) {
     std::lock_guard lock(g_profileMutex);
     Entry* e = entry(assetId, true);
     const auto now = std::chrono::steady_clock::now();
-    if (e->valid && now - e->checked < std::chrono::milliseconds(500)) return &e->profile;
+    // a built game reads a profile's file once (me/assets/AssetManager.h)
+    if (e->valid && (!AssetManager::instance().hotReload() || now - e->checked < std::chrono::milliseconds(500))) return &e->profile;
     e->checked = now;
     AssetDatabase* assets = activeAssets();
     const AssetInfo* info = assets ? assets->find(assetId) : nullptr;

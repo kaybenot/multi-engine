@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/world/Builtins.h"
@@ -374,16 +375,19 @@ EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, 
         if (error) *error = "prefab " + AssetDatabase::idToString(prefab) + " not found";
         return kInvalidEntity;
     }
-    std::error_code ec;
-    auto stamp = fs::last_write_time(info->path, ec);
     const json* data = nullptr;
     {
         std::lock_guard lock(mutex);
         auto it = cache.find(prefab);
-        if (it == cache.end() || it->second.stamp != stamp) {
-            json j;
-            if (!readJson(info->path, j, error)) return kInvalidEntity;
-            it = cache.insert_or_assign(prefab, Cached{stamp, std::move(j)}).first;
+        // a built game reads a prefab's file once (me/assets/AssetManager.h)
+        if (it == cache.end() || AssetManager::instance().hotReload()) {
+            std::error_code ec;
+            const auto stamp = fs::last_write_time(info->path, ec);
+            if (it == cache.end() || it->second.stamp != stamp) {
+                json j;
+                if (!readJson(info->path, j, error)) return kInvalidEntity;
+                it = cache.insert_or_assign(prefab, Cached{stamp, std::move(j)}).first;
+            }
         }
         data = &it->second.data;
     }

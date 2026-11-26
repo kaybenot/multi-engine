@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/physics/CollisionMesh.h"
@@ -214,10 +215,14 @@ JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
     AssetDatabase* assets = activeAssets();
     if (!assets || !asset) return nullptr;
     const std::filesystem::path file = assets->importedPath(asset, ".col");
-    std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(file, ec);
-    if (ec) return nullptr;
     std::lock_guard lock(g_meshShapesMutex);
+    const auto known = g_meshShapes.find(asset);
+    auto stamp = known != g_meshShapes.end() ? known->second.stamp : std::filesystem::file_time_type{};
+    if (known == g_meshShapes.end() || AssetManager::instance().hotReload()) {  // a built game looks at the file once
+        std::error_code ec;
+        stamp = std::filesystem::last_write_time(file, ec);
+        if (ec) return nullptr;
+    }
     CachedMeshShape& cached = g_meshShapes[asset];
     if (cached.stamp != stamp) cached = {stamp, nullptr, nullptr};
     JPH::RefConst<JPH::Shape>& slot = hull ? cached.hull : cached.mesh;
@@ -271,11 +276,15 @@ JPH::RefConst<JPH::Shape> heightFieldShape(uint64_t asset, uint64_t& version) {
     AssetDatabase* assets = activeAssets();
     if (!assets || !asset) return nullptr;
     const std::filesystem::path file = assets->importedPath(asset, ".hcol");
-    std::error_code ec;
-    const auto stamp = std::filesystem::last_write_time(file, ec);
-    if (ec) return nullptr;
-    version = static_cast<uint64_t>(stamp.time_since_epoch().count());
     std::lock_guard lock(g_heightFieldsMutex);
+    const auto known = g_heightFields.find(asset);
+    auto stamp = known != g_heightFields.end() ? known->second.stamp : std::filesystem::file_time_type{};
+    if (known == g_heightFields.end() || AssetManager::instance().hotReload()) {  // a built game looks at the file once
+        std::error_code ec;
+        stamp = std::filesystem::last_write_time(file, ec);
+        if (ec) return nullptr;
+    }
+    version = static_cast<uint64_t>(stamp.time_since_epoch().count());
     CachedHeightField& cached = g_heightFields[asset];
     if (cached.stamp != stamp) cached = {stamp, nullptr, false};
     if (cached.shape || cached.failed) return cached.shape;

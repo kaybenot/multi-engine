@@ -13,42 +13,20 @@ void SoundCache::start(uint32_t sampleRate, size_t budgetBytes, bool async) {
     budget_ = budgetBytes;
     async_ = async;
     counters_ = {};
-    if (async_) {
-        quit_ = false;
-        loader_ = std::thread([this] { loaderMain(); });
-    }
+    if (async_) inbox_ = std::make_shared<Inbox>();
 }
 
 void SoundCache::stop() {
-    if (loader_.joinable()) {
-        {
-            std::lock_guard lock(mutex_);
-            quit_ = true;
-        }
-        wake_.notify_all();
-        loader_.join();
+    if (inbox_) {
+        // jobs that did not start yet end at once; the ones decoding finish (their code is this library's)
+        inbox_->closed.store(true, std::memory_order_release);
+        for (const JobSystem::Handle& job : pending_) JobSystem::instance().wait(job);
     }
-    jobs_.clear();
-    results_.clear();
+    pending_.clear();
+    inbox_.reset();
     entries_.clear();
     bytes_ = 0;
     loading_ = 0;
-}
-
-void SoundCache::loaderMain() {
-    for (;;) {
-        Job job;
-        {
-            std::unique_lock lock(mutex_);
-            wake_.wait(lock, [this] { return quit_ || !jobs_.empty(); });
-            if (quit_) return;
-            job = std::move(jobs_.front());
-            jobs_.pop_front();
-        }
-        std::shared_ptr<SoundData> data = decodeSoundFile(job.file, rate_);
-        std::lock_guard lock(mutex_);
-        results_.push_back({job.id, job.generation, std::move(data)});
-    }
 }
 
 void SoundCache::finish(Entry& e, std::shared_ptr<SoundData> data) {
@@ -76,11 +54,16 @@ void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
         return;
     }
     ++loading_;
-    {
-        std::lock_guard lock(mutex_);
-        jobs_.push_back({id, file, e.generation});
-    }
-    wake_.notify_one();
+    // Decoded by a Background job: on a worker that has nothing else to do, several sounds side by side.
+    std::erase_if(pending_, [](const JobSystem::Handle& job) { return job.done(); });
+    pending_.push_back(JobSystem::instance().run(
+        [inbox = inbox_, id, file, generation = e.generation, rate = rate_] {
+            if (inbox->closed.load(std::memory_order_acquire)) return;
+            std::shared_ptr<SoundData> data = decodeSoundFile(file, rate);
+            std::lock_guard lock(inbox->mutex);
+            inbox->results.push_back({id, generation, std::move(data)});
+        },
+        JobSystem::Priority::Background));
 }
 
 std::shared_ptr<const SoundData> SoundCache::get(AssetId id, const fs::path& file) {
@@ -141,11 +124,11 @@ void SoundCache::clear() {
 
 std::vector<AssetId> SoundCache::ready() {
     std::vector<AssetId> out;
-    if (!async_) return out;
+    if (!async_ || !inbox_) return out;
     std::vector<Result> results;
     {
-        std::lock_guard lock(mutex_);
-        results.swap(results_);
+        std::lock_guard lock(inbox_->mutex);
+        results.swap(inbox_->results);
     }
     for (Result& r : results) {
         const auto it = entries_.find(r.id);

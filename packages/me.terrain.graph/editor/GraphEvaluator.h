@@ -29,26 +29,19 @@
 
 namespace me::terraingraph {
 
-// A fixed set of threads; parallelFor splits [0, count) into chunks that never depend on the
-// number of threads (results are the same with 1 thread or 32).
+// How many threads a graph is evaluated on. The threads are the process's job system (me/core/JobSystem.h);
+// parallelFor splits [0, count) into items that never depend on the number of threads (results are the same
+// with 1 thread or 32).
 class WorkerPool {
 public:
     explicit WorkerPool(unsigned threads = 0);  // 0: the machine's hardware threads
-    ~WorkerPool();
     WorkerPool(const WorkerPool&) = delete;
     WorkerPool& operator=(const WorkerPool&) = delete;
-    unsigned threads() const { return static_cast<unsigned>(workers_.size()) + 1; }
+    unsigned threads() const { return threads_; }
     void parallelFor(int count, const std::function<void(int index)>& fn);
 
 private:
-    void work();
-    std::vector<std::thread> workers_;
-    std::mutex mutex_;
-    std::condition_variable wake_, done_;
-    const std::function<void(int)>* job_ = nullptr;
-    int count_ = 0, next_ = 0, running_ = 0;
-    uint64_t generation_ = 0;
-    bool stop_ = false;
+    unsigned threads_ = 1;
 };
 
 struct EvalRequest {

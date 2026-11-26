@@ -7,6 +7,7 @@
 
 #include "me/animation/AnimationComponents.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/rendering/RenderComponents.h"
@@ -141,6 +142,7 @@ bool AnimationAssets::isClipFile(uint64_t asset) {
 }
 
 void AnimationAssets::poll() {
+    if (!AssetManager::instance().hotReload()) return;  // a built game: its files do not change
     const double t = now();
     std::lock_guard lock(mutex_);
     if (t - polledAt_ < kRecheckSeconds) return;

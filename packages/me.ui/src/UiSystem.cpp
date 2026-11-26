@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/core/Input.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
@@ -246,6 +247,7 @@ uint64_t UiAssets::version(AssetId id) {
 }
 
 void UiAssets::poll() {
+    if (!AssetManager::instance().hotReload()) return;  // a built game: its files do not change
     const double now = nowSeconds();
     if (lastPoll_ >= 0.0 && now - lastPoll_ < 0.5) return;
     lastPoll_ = now;

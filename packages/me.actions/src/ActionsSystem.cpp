@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/core/Json.h"
 #include "me/core/Log.h"
 #include "me/replication/ClientHost.h"
@@ -236,6 +237,7 @@ void ActionLibrary::clear() {
 }
 
 void ActionLibrary::poll() {
+    if (!AssetManager::instance().hotReload()) return;  // a built game: its files do not change
     const double t = secondsNow();
     std::lock_guard lock(mutex_);
     if (t - polledAt_ < 1.0) return;

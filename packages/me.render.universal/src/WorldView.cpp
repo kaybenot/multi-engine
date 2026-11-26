@@ -12,6 +12,7 @@
 
 #include "me/netcode/NetComponents.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
 #include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
@@ -33,7 +34,9 @@ const std::vector<FoliageInstance>* foliageInstances(uint64_t id) {
     if (!info) return nullptr;
     Cached& c = cache[id];
     const auto now = std::chrono::steady_clock::now();
-    if (now - c.checked > std::chrono::seconds(1)) {
+    // (a built game reads the file once: me/assets/AssetManager.h)
+    const bool first = c.checked == std::chrono::steady_clock::time_point{};
+    if ((first || AssetManager::instance().hotReload()) && now - c.checked > std::chrono::seconds(1)) {
         c.checked = now;
         std::error_code ec;
         const auto stamp = std::filesystem::last_write_time(info->path, ec);

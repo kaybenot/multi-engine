@@ -29,6 +29,7 @@
 #include "EditorApp.h"
 #include "EditorSettings.h"
 #include "LogBuffer.h"
+#include "me/assets/AssetManager.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 #include "me/editor/Platform.h"
@@ -205,6 +206,7 @@ int main(int argc, char** argv) {
 
         perf::frame();  // performance statistics: the frame that ended goes into the ring
         ME_PROFILE_FRAME("Editor");
+        AssetManager::instance().pollChanges();  // files of loaded assets that changed are read again
         auto now = std::chrono::steady_clock::now();
         float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
         last = now;

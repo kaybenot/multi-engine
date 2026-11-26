@@ -80,6 +80,7 @@ private:
     std::filesystem::path dir_;
     GameConfig config_;
     uint32_t context_ = 0;
+    bool loaded_ = false, hotReloadBefore_ = true;  // (AssetManager::hotReload: off while a build runs)
     AssetDatabase assets_;
     PackageSet packages_;
     std::unique_ptr<ManagedModule> module_;

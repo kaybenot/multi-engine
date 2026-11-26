@@ -1,25 +1,21 @@
 #pragma once
-// Threads that run work side by side (package me.netcode): the server's map instances (ServerHost::tick
-// runs every due instance as one job of a batch) and, inside them, parallelFor of their systems (navigation
-// agents, ...). One pool per process, no threads per instance and no oversubscription: while a batch runs,
-// the threads that have no instance left to tick help with the parallelFor work of the instances that are
-// still ticking; when every thread is busy with an instance, parallelFor simply runs on the calling thread.
+// How a server runs work side by side: its map instances (ServerHost::tick runs every due instance as one job
+// of a batch) and, inside them, parallelFor of their systems (navigation agents, ...). The threads are the
+// process's job system (me/core/JobSystem.h); a WorkerPool only says how many of them one server may use, so
+// there are no threads per server or per instance and no oversubscription: while a batch runs, workers that
+// have no instance to tick help with the parallelFor work of the instances that are still ticking.
 //
 //   WorkerPool::parallelFor(agents.size(), 64, [&](size_t begin, size_t end, unsigned worker) {
 //       for (size_t i = begin; i < end; ++i) steer(agents[i], scratch[worker]);
 //   });
 //
-// `worker` is 0..maxWorkers()-1, unique among the threads running chunks of one parallelFor at a time:
+// `worker` is below maxWorkers(), unique among the threads running chunks of one parallelFor at a time:
 // index per-thread scratch with it. Chunks are fixed ranges of `grain` items, so what a chunk computes does
 // not depend on how many threads there are (determinism is the caller's: chunks must not depend on each
 // other's results). Chunks may run on threads that are not ticking their instance: they must not call into
 // the process (sending, transfers): only compute.
-#include <condition_variable>
 #include <cstddef>
 #include <functional>
-#include <mutex>
-#include <thread>
-#include <vector>
 
 namespace me {
 
@@ -30,11 +26,11 @@ public:
 
     // `workers` threads besides the ones that call run() (0: everything runs on the caller).
     explicit WorkerPool(unsigned workers);
-    ~WorkerPool();
+    ~WorkerPool() = default;
     WorkerPool(const WorkerPool&) = delete;
     WorkerPool& operator=(const WorkerPool&) = delete;
 
-    unsigned workers() const { return static_cast<unsigned>(threads_.size()); }
+    unsigned workers() const { return workers_; }
 
     // job(0..count-1) on the workers and the calling thread; returns when every job is done. While it runs,
     // parallelFor called from a job uses this pool.
@@ -54,22 +50,11 @@ public:
         ~Scope();
 
     private:
-        WorkerPool* previous_;
-        unsigned previousIndex_;
+        unsigned previous_;
     };
 
 private:
-    struct Group;
-    void loop(unsigned index);
-    bool takeWork(std::unique_lock<std::mutex>& lock, unsigned index);  // runs one job or chunk (unlocks while running)
-
-    std::vector<std::thread> threads_;
-    std::mutex mutex_;
-    std::condition_variable wake_, done_;
-    const Job* job_ = nullptr;
-    size_t count_ = 0, next_ = 0, finished_ = 0;
-    std::vector<Group*> groups_;
-    bool quit_ = false;
+    unsigned workers_ = 0;
 };
 
 }  // namespace me

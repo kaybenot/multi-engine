@@ -6,6 +6,7 @@ add_library(me_core SHARED
     src/core/InputControls.cpp
     src/core/Profiler.cpp
     src/core/Performance.cpp
+    src/core/JobSystem.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp
     src/world/EventBus.cpp
@@ -15,6 +16,7 @@ add_library(me_core SHARED
     src/runtime/WorldHost.cpp
     src/packages/Package.cpp
     src/assets/AssetDatabase.cpp
+    src/assets/AssetManager.cpp
     src/assets/Scene.cpp
 )
 add_library(MultiEngine::core ALIAS me_core)

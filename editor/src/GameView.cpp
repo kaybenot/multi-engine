@@ -7,6 +7,7 @@
 
 #include <SDL3/SDL_events.h>
 #include <imgui.h>
+#include "me/render/GameFrame.h"
 #include "me/render/AppWindow.h"
 
 #include "EditorApp.h"
@@ -141,16 +142,15 @@ void EditorApp::drawGameView() {
     gameHasCamera_ = false;
     if (World* world = gameWorld()) {
         ClientHost* client = session_ ? gameClient() : nullptr;
-        const float aspect = size.y > 0 ? size.x / size.y : 1.0f;
-        gameHasCamera_ = render::cameraView(*world, render::findActiveCamera(*world), aspect, gameView_, client && interpolate_ ? client : nullptr);
-        if (gameHasCamera_) {
-            render::collectLighting(*world, gameView_.lighting, client && interpolate_ ? client : nullptr);
-            render::collectEnvironment(*world, render::findActiveCamera(*world), gameView_.cameraPosition,
-                                       project_.settings.get<RenderingSettings>().defaultVolumeProfile, gameView_.environment,
-                                       client && interpolate_ ? client : nullptr);
-            gameView_.time = static_cast<float>(editorTime_);
-            gameView_.deltaTime = ImGui::GetIO().DeltaTime;
-        }
+        // (the frame's steps are shared with a built client: me/render/GameFrame.h)
+        render::GameViewParams params;
+        params.world = world;
+        params.client = client && interpolate_ ? client : nullptr;
+        params.aspect = size.y > 0 ? size.x / size.y : 1.0f;
+        params.defaultVolumeProfile = project_.settings.get<RenderingSettings>().defaultVolumeProfile;
+        params.time = static_cast<float>(editorTime_);
+        params.deltaTime = ImGui::GetIO().DeltaTime;
+        gameHasCamera_ = render::buildGameView(params, gameView_);
         // play mode starting, another map: the picture starts over (exposure at once, no TAA history)
         gameView_.cut = gameCuts_.update(client, gameHasCamera_);
         if (playWarmup_) playWarmup_->update(client, gameHasCamera_);  // the map's shader warm-up (docs/design/pipeline-cache.md)
