@@ -112,4 +112,4 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 **Ogólne**
 
 - Workflow CI (`.github/workflows/ci.yml`) nigdy nie został uruchomiony na GitHubie; Linux buduje w nim tylko serwer.
-- Wydajności serwera po przejściu `WorkerPool` na wspólną pulę nie mierzono ponownie w Release (`realtime_bench`, `navigation_bench`); testy poprawności przechodzą.
+- Wydajność serwera po przejściu `WorkerPool` na wspólną pulę zmierzono raz (Release, ta sama maszyna, drzewo commita `a0757dc` obok bieżącego): `navigation_bench --scene open1k --agents 1000,2000,5000 --threads 1,8 --ticks 600` daje np. 5000 agentów / 8 wątków 2,08 → 2,02 ms na tick, 1000 / 8 wątków 0,50 → 0,41 ms; `realtime_bench` mieści się w ±8 % we wszystkich sekcjach (np. 500 + 500 encji w grupach przy 60 Hz: 2,61 → 2,39 ms; 10 000 pocisków: 1,17 → 1,19 ms), a ruch sieciowy (B/s na klienta) jest identyczny. Regresji nie widać; pomiaru nie powtarzano na innej maszynie ani pod obciążeniem wielu instancji map.
