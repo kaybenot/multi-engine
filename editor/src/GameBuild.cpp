@@ -522,7 +522,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         // collision meshes (Mesh colliders) and terrain height fields (.hcol): both simulate them
         for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
             const fs::path ext = entry.path().extension();
-            if (ext != ".anim" && ext != ".col" && ext != ".hcol") continue;
+            if (ext != ".anim" && ext != ".col" && ext != ".hcol" && ext != ".action") continue;  // .action: package me.actions
             if (!copyFile(entry.path(), side.dir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++files;
         }

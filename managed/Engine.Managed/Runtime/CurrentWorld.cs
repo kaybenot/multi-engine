@@ -42,6 +42,9 @@ public static unsafe class CurrentWorld
     public static World World => Context.World;
     /// <summary>The map instance ("Dungeon#2"), "global" or "client 0", "client 1", ... (for log messages).</summary>
     public static string Name => Context.Name;
+    /// <summary>Every type of the game's code this world runs (Game.*.dll and the packages' C#), as loaded now (after a
+    /// hot reload: the new ones). For packages that find the game's methods by attribute (resolvers, rules).</summary>
+    public static IReadOnlyList<Type> GameTypes => Context.Types;
     /// <summary>The native host of the world for packages' C++ code: <c>me::MapInstance*</c> on the server (one running copy of a map), <c>me::ClientHost*</c> on a client, 0 in global code.</summary>
     public static nint NativeHost => Context.NativeHost;
 

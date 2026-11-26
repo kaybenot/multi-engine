@@ -8,8 +8,13 @@
 #include <vector>
 
 #include "Scenario.h"
+#include "me/actions/Actions.h"
+#include "me/animation/AnimationComponents.h"
 #include "me/core/Hash.h"
+#include <nlohmann/json.hpp>
 #include "me/netcode/NetComponents.h"
+#include "me/netcode/NetGroups.h"
+#include "me/netcode/StateHistory.h"
 #include "me/physics/PhysicsComponents.h"
 
 using namespace me;
@@ -496,6 +501,381 @@ void testCharacterAt150() {
     SC_CHECK(worst < 0.2f);  // blended over several frames, not 0.5 m at once
 }
 
+// ---------------------------------------------------------------- stage 3: timed actions
+
+constexpr uint64_t kSlash = 0x5A5A000000000001ull;  // test actions (no files: ActionLibrary::add)
+constexpr uint64_t kBlock = 0x5A5A000000000002ull;
+
+void addTestActions() {
+    using namespace me::actions;
+    ActionLibrary::instance().setTags({"window_a", "cancel", "block"});
+    ActionDef slash, block;
+    std::string error;
+    parseActionJson(nlohmann::json::parse(R"({
+        "length": 0.6,
+        "tracks": [ {"tag": "window_a", "ranges": [[0.20, 0.35]]}, {"tag": "cancel", "ranges": [[0.45, 0.6]]} ],
+        "events": [ {"time": 0.25, "name": "hit", "server": true}, {"time": 0.05, "name": "whoosh"} ],
+        "rootMotion": {"source": "manual", "keys": [[0, 0,0,0, 0], [0.6, 0,0,1.2, 0]]},
+        "volumes": [ {"name": "blade", "radius": 0.1, "samples": [[0, 0,1,0.2, 0,1,1.0], [0.3, 0.5,1,0.2, 0.8,1,0.8], [0.6, 1,1,0, 1.4,1,0]]} ]
+    })"), slash, &error);
+    parseActionJson(nlohmann::json::parse(R"({ "length": 0.4, "tracks": [ {"tag": "block", "ranges": [[0.0, 0.15]]} ] })"), block, &error);
+    ActionLibrary::instance().add(kSlash, slash);
+    ActionLibrary::instance().add(kBlock, block);
+}
+
+ProjectSettings actionsProject() {
+    ProjectSettings p;
+    p.packages.enabled["me.actions"] = true;
+    me::actions::ActionsSettings a;
+    a.tags = {"window_a", "cancel", "block"};
+    p.set(a);
+    return p;
+}
+
+// The evaluation: ranges (begin inclusive, end exclusive), root motion, sweeps, the compiled file the same.
+void testActionEvaluation() {
+    std::printf("actions: evaluation and the compiled file\n");
+    using namespace me::actions;
+    addTestActions();
+    auto def = ActionLibrary::instance().get(kSlash);
+    SC_CHECK(def != nullptr);
+    if (!def) return;
+    const int window = ActionLibrary::instance().tagIndex("window_a");
+    SC_CHECK(window == 0);
+    SC_CHECK(!def->inWindow(window, 199'999) && def->inWindow(window, 200'000) && def->inWindow(window, 349'999) && !def->inWindow(window, 350'000));
+    SC_CHECK(!def->inWindow(window, -1) && !def->inWindow(window, 600'000));
+    Vec3 d;
+    float yaw;
+    def->rootMotionDelta(0, 300'000, d, yaw);
+    SC_CHECK(std::abs(d.z - 0.6f) < 1e-5f);
+    std::vector<Capsule> caps;
+    SC_CHECK(def->sweep(fnv1a32("blade"), 100'000, 400'000, caps));
+    SC_CHECK(caps.size() == 3);  // the two ends and the sample at 0.3 s
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "me_realtime_test.action";
+    std::string error;
+    SC_CHECK(writeActionFile(file, *def, &error));
+    ActionDef back;
+    SC_CHECK(readActionFile(file, back, &error));
+    back.resolveTags(ActionLibrary::instance().tags());
+    bool same = back.length == def->length && back.tracks.size() == def->tracks.size() && back.events.size() == def->events.size();
+    for (NetTime p = 0; same && p <= def->length; p += 1000) same = back.inWindow(window, p) == def->inWindow(window, p);
+    SC_CHECK(same);
+    std::filesystem::remove(file);
+}
+
+// One reliable change per start, nothing while it runs; every client knows the same run (start, end) and answers
+// IsInWindow the same as the server for the same times; a late joiner gets the run that is going on.
+void testActionReplication() {
+    std::printf("actions: replicated as one change, the same answers everywhere, late join\n");
+    addTestActions();
+    ArenaModule game;
+    Scenario sc(game, {.clients = 3, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 10, .jitterMs = 15});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 15});
+    sc.setNet(2, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    auto* server = me::actions::ActionsServerSystem::of(sc.instance());
+    SC_CHECK(server != nullptr);
+    if (!server) return;
+    const EntityId hero = game.players[sc.client(0).id()];
+    const uint64_t before = sc.instance().stats().reliableBytes;
+    const NetTime started = server->start(hero, kSlash);
+    SC_CHECK(started != kNoNetTime);
+    sc.run(0.05);
+    const uint64_t afterStart = sc.instance().stats().reliableBytes;
+    sc.run(1.0);
+    const uint64_t afterRun = sc.instance().stats().reliableBytes;
+    std::printf("  reliable bytes: start %llu, during 1 s of the action %llu\n", static_cast<unsigned long long>(afterStart - before),
+                static_cast<unsigned long long>(afterRun - afterStart));
+    SC_CHECK(afterRun == afterStart);  // nothing per tick
+    const int window = me::actions::ActionLibrary::instance().tagIndex("window_a");
+    int mismatches = 0;
+    for (int i = 0; i < 3; ++i) {
+        auto* client = me::actions::ActionsClientSystem::of(sc.client(i));
+        SC_CHECK(client != nullptr);
+        if (!client) return;
+        const auto* run = client->timeline().startedBy(hero, started + 1);
+        SC_CHECK(run && run->start == started);
+        for (NetTime t = started - 10'000; t < started + 700'000; t += 997)
+            if (me::actions::isInWindow(client->timeline(), hero, window, t) != me::actions::isInWindow(server->timeline(), hero, window, t)) ++mismatches;
+    }
+    SC_CHECK(mismatches == 0);
+    // a long action (the slash again, interrupted later): a player joining meanwhile gets it
+    const NetTime second = server->start(hero, kSlash);
+    sc.run(0.1);
+    const int late = sc.session().addClient();
+    sc.run(1.0);
+    auto* lateSystem = me::actions::ActionsClientSystem::of(sc.client(late));
+    const auto* lateRun = lateSystem ? lateSystem->timeline().startedBy(hero, second + 1) : nullptr;
+    SC_CHECK(lateRun && lateRun->start == second);
+}
+
+// The owner starts an action at the time of its input (predicted, at once); the server starts it from that input:
+// the same start, confirmed. One the server does not allow is rejected after a round trip.
+void testPredictedActionStart() {
+    std::printf("actions: predicted start at 150 ms ping, confirmed and rejected\n");
+    addTestActions();
+    ArenaModule game;
+    bool busy = false;
+    int serverStarts = 0;
+    game.serverTick = [&](MapInstance& s, float) {
+        auto* actions = me::actions::ActionsServerSystem::of(s);
+        for (ClientId c : s.clients())
+            for (const InputEvent& e : s.newInputs(c)) {
+                if (e.channel != 4 || busy) continue;
+                actions->start(game.players[c], kBlock, e.time);
+                ++serverStarts;
+            }
+    };
+    bool press = false;
+    NetTime predicted = kNoNetTime;
+    bool startedAtOnce = false;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (index != 0 || !press) return;
+        press = false;
+        const uint32_t v = 1;
+        c.recordInput(4, &v, 4);
+        const EntityId own = game.players[c.id()];
+        auto* actions = me::actions::ActionsClientSystem::of(c);
+        predicted = actions->predictStart(own, kBlock, c.netNow());
+        // the block window is open in this very frame on the owner's screen
+        startedAtOnce = me::actions::isInWindow(actions->timeline(), own, me::actions::ActionLibrary::instance().tagIndex("block"), c.viewTime(own));
+    };
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    press = true;
+    sc.run(1.0);
+    auto* actions = me::actions::ActionsClientSystem::of(sc.client(0));
+    auto* server = me::actions::ActionsServerSystem::of(sc.instance());
+    const EntityId own = game.players[sc.client(0).id()];
+    const auto* serverRun = server->timeline().startedBy(own, predicted);
+    SC_CHECK(startedAtOnce);
+    SC_CHECK(serverRun && serverRun->start == predicted);  // the server started it at the input's time
+    SC_CHECK(actions->stats().confirmed == 1 && actions->stats().corrected == 0);
+    busy = true;  // the next one the server does not allow
+    press = true;
+    sc.run(1.0);
+    std::printf("  predicted %llu, confirmed %llu, corrected %llu, rejected %llu (server starts %d)\n",
+                static_cast<unsigned long long>(actions->stats().predicted), static_cast<unsigned long long>(actions->stats().confirmed),
+                static_cast<unsigned long long>(actions->stats().corrected), static_cast<unsigned long long>(actions->stats().rejected), serverStarts);
+    SC_CHECK(actions->stats().rejected == 1);
+    SC_CHECK(serverStarts == 1);
+}
+
+// The action's clip starts with the action (its time from the action's start on every machine, a start that came
+// late enters at the right phase), and the action's events go out once: the server its gameplay events, every
+// client all of them.
+void testActionClipAndEvents() {
+    std::printf("actions: the clip from the action's start, events once\n");
+    using namespace me::actions;
+    addTestActions();
+    ActionDef withClip = *ActionLibrary::instance().get(kSlash);
+    withClip.clip = 0x1234;
+    withClip.clipName = "Attack";
+    withClip.clipSpeed = 1.5f;
+    constexpr uint64_t kClipped = 0x5A5A000000000003ull;
+    ActionLibrary::instance().add(kClipped, withClip);
+    ArenaModule game;
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) {
+        const ComponentId player = s.world().registry().idOf("MultiEngine.AnimationPlayer");
+        if (player != kInvalidComponent) s.world().add(player, e);
+    };
+    Scenario sc(game, {.clients = 2, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 10});
+    sc.setNet(1, {.latencyMs = 75, .jitterMs = 15});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    const ComponentId playerId = sc.instance().world().registry().idOf("MultiEngine.AnimationPlayer");
+    SC_CHECK(playerId != kInvalidComponent);
+    if (playerId == kInvalidComponent) return;
+    // events: count them in every world
+    struct Count {
+        int hit = 0, whoosh = 0;
+    };
+    Count server, clients[2];
+    auto subscribe = [](World& w, Count& c) {
+        const int32_t type = w.events().find(kActionEventName);
+        if (type < 0) return;
+        w.events().subscribe(static_cast<uint32_t>(type), [&c](const void* data) {
+            const auto* ev = static_cast<const ActionEvent*>(data);
+            if (std::strcmp(ev->name, "hit") == 0) ++c.hit;
+            if (std::strcmp(ev->name, "whoosh") == 0) ++c.whoosh;
+        }, "test");
+    };
+    subscribe(sc.instance().world(), server);
+    for (int i = 0; i < 2; ++i) subscribe(sc.client(i).world(), clients[i]);
+    auto* actions = ActionsServerSystem::of(sc.instance());
+    const EntityId hero = game.players[sc.client(0).id()];
+    // started 120 ms in the past (an input that arrived late): the clip is already 120 ms * 1.5 in
+    const NetTime start = actions->start(hero, kClipped, sc.instance().netNow() - 120 * kNetMillisecond);
+    sc.run(1.5);
+    const uint32_t rate = sc.instance().tickRate();
+    auto clipTimeAt = [&](const AnimationPlayer& p, Tick t) { return p.startTime + static_cast<double>(t - p.startTick) / rate * p.speed; };
+    const auto* sp = static_cast<const AnimationPlayer*>(sc.instance().world().get(playerId, hero));
+    SC_CHECK(sp && (sp->flags & kAnimationExplicitStart) && std::string(sp->clip) == "Attack");
+    if (sp) {
+        const Tick t = sp->startTick + 10;
+        const double expected = netTimeToSeconds(tickToTime(t, rate) - start) * 1.5;
+        SC_CHECK(std::abs(clipTimeAt(*sp, t) - expected) < 1e-4);
+        for (int i = 0; i < 2; ++i) {
+            const auto* cp = static_cast<const AnimationPlayer*>(sc.client(i).world().get(playerId, hero));
+            SC_CHECK(cp && cp->startTick == sp->startTick && cp->startTime == sp->startTime);
+        }
+    }
+    std::printf("  events: server hit %d whoosh %d; client 0 hit %d whoosh %d; client 1 hit %d whoosh %d\n", server.hit, server.whoosh, clients[0].hit,
+                clients[0].whoosh, clients[1].hit, clients[1].whoosh);
+    SC_CHECK(server.hit == 1 && server.whoosh == 0);  // the server: gameplay events only
+    // the owner shows its entity now: the start arrived late, a short way back is still played (150 ms)
+    SC_CHECK(clients[0].hit == 1 && clients[0].whoosh == 1);
+    // the other client shows it behind: everything at its moment
+    SC_CHECK(clients[1].hit == 1 && clients[1].whoosh == 1);
+}
+
+// ---------------------------------------------------------------- stage 4: groups, history, view tiers
+
+// Groups form from reach, merge (the older id stays), split (the part with the longest member keeps the id), and
+// hints keep a pair together; entities without NetFidelity are never in one.
+void testGroupsFormMergeSplit() {
+    std::printf("groups: forming, merging, splitting, hints\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    reg.finalize();
+    World w(reg);
+    auto add = [&](Vec3 p, bool fidelity) {
+        const EntityId e = w.create();
+        w.add<Transform>(e)->position = p;
+        if (fidelity) w.add<NetFidelity>(e)->reach = 2.5f;
+        return e;
+    };
+    const EntityId a = add({0, 0, 0}, true), b = add({4, 0, 0}, true), c = add({30, 0, 0}, true), d = add({1, 0, 0}, false);
+    NetGroups groups;
+    const ComponentId fid = reg.idOf(kNetFidelityName), tr = reg.idOf(kTransformName);
+    Tick tick = 1;
+    groups.update(w, fid, tr, tick++);
+    const uint32_t ab = groups.groupOf(a);
+    SC_CHECK(ab != 0 && groups.groupOf(b) == ab && groups.groupOf(c) == 0 && groups.groupOf(d) == 0);
+    // c comes close: one group, the older id
+    w.get<Transform>(c)->position = {9, 0, 0};
+    groups.update(w, fid, tr, tick++);
+    SC_CHECK(groups.groupOf(c) == ab && groups.groups().size() == 1);
+    // hysteresis: 9.5 m from b is past 8 m (2.5 + 2.5 + 3) but within 8 * 1.25: still together
+    w.get<Transform>(c)->position = {13.5f, 0, 0};
+    groups.update(w, fid, tr, tick++);
+    SC_CHECK(groups.groupOf(c) == ab);
+    // a goes far away: a and the rest split; the part with the longest members (a and b were first) keeps the id: b's
+    w.get<Transform>(a)->position = {-50, 0, 0};
+    groups.update(w, fid, tr, tick++);
+    SC_CHECK(groups.groupOf(a) == 0 && groups.groupOf(b) == ab && groups.groupOf(c) == ab);
+    // a hint brings a back for a while
+    groups.hint(a, b, tick + 2);
+    groups.update(w, fid, tr, tick++);
+    SC_CHECK(groups.groupOf(a) == ab);
+    tick += 5;
+    groups.update(w, fid, tr, tick++);
+    SC_CHECK(groups.groupOf(a) == 0);
+    std::printf("  merges %llu, splits %llu, groups made %llu\n", static_cast<unsigned long long>(groups.stats().merges),
+                static_cast<unsigned long long>(groups.stats().splits), static_cast<unsigned long long>(groups.stats().created));
+}
+
+// The history: interpolation on the server's axis, the owner's axis, shapes in the past (overlap, sweep).
+void testStateHistory() {
+    std::printf("history: states and shapes in the past\n");
+    StateHistory h(64);
+    const EntityId e = 7, f = 8;
+    for (int i = 0; i < 100; ++i) {  // 60 Hz, moving 1 m/s along x; the owner's commands 80 ms ahead of the server
+        const NetTime t = i * 16'667;
+        h.record(e, t, t + 80'000, {static_cast<float>(i) / 60.0f, 0, 0}, Quat{}, 0);
+        h.record(f, t, kNoNetTime, {5, 0, 0}, Quat{}, 0);
+    }
+    h.setShape(e, HistoryShape{});
+    h.setShape(f, HistoryShape{});
+    HistoryState s;
+    SC_CHECK(h.tryGet(e, 50 * 16'667 + 8'333, HistoryAxis::Server, s));
+    SC_CHECK(std::abs(s.position.x - 50.5f / 60.0f) < 1e-3f);
+    SC_CHECK(h.tryGet(e, 50 * 16'667 + 80'000, HistoryAxis::Owner, s) && std::abs(s.position.x - 50.0f / 60.0f) < 1e-3f);
+    NetTime oldest, newest;
+    SC_CHECK(h.span(e, oldest, newest) && newest - oldest == 63 * 16'667);  // 64 kept
+    std::vector<EntityId> hits;
+    h.overlap({{5, 1, 0}, {5, 1, 0}, 0.2f}, 90 * 16'667, HistoryAxis::Server, hits);
+    SC_CHECK(hits.size() == 1 && hits[0] == f);
+    EntityId hit = kInvalidEntity;
+    float t = 0.0f;
+    SC_CHECK(h.sweep({10, 1, 0}, {0, 1, 0}, 0.1f, 90 * 16'667, HistoryAxis::Server, hit, t) && hit == f && t > 0.4f && t < 0.6f);
+}
+
+// Every client shows all members of a group with one delay; a watcher far away sees it Observing (a bigger delay);
+// it comes close and the group becomes Engaged for it: its delay shrinks by playing faster, never jumping. The server
+// knows the delays clients reported.
+void testGroupViews() {
+    std::printf("view tiers: one delay per group, Observing -> Engaged without jumps\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{c == 3 ? 40.0f : 4.0f * static_cast<float>(c - 1), 0.0f, 0.0f}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { s.world().add<NetFidelity>(e)->reach = 2.5f; };
+    Scenario sc(game, {.clients = 3, .tickRate = 60});  // the packages: me.netcode registers NetFidelity
+    sc.setNet(0, {.latencyMs = 10, .jitterMs = 15});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 15});
+    sc.setNet(2, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(4.0);
+    const EntityId p0 = game.players[sc.client(0).id()], p1 = game.players[sc.client(1).id()], p2 = game.players[sc.client(2).id()];
+    const uint32_t group = sc.instance().groupOf(p0);
+    SC_CHECK(group != 0 && sc.instance().groupOf(p1) == group && sc.instance().groupOf(p2) == 0);
+    // client 2 watches from 40 m: Observing; the players in the group: Engaged
+    SC_CHECK(sc.instance().viewTier(sc.client(2).id(), group) == ViewTier::Observing);
+    SC_CHECK(sc.instance().viewTier(sc.client(0).id(), group) == ViewTier::Engaged);
+    const GroupViews& watcher = sc.client(2).groupViews();
+    const NetTime observing = watcher.groupDelay(group);
+    NetTime d0 = 0, d1 = 0;
+    SC_CHECK(watcher.delayOf(p0, 0, d0) && watcher.delayOf(p1, 0, d1) && d0 == d1);
+    // the server has what client 2 reported (to the millisecond)
+    const NetTime reported = sc.instance().viewOffset(sc.client(2).id(), group, sc.client(2).netNow());
+    std::printf("  watcher (150 ms): Observing delay %.1f ms (target %.1f), reported %.1f ms\n", observing * 1e-3, watcher.targetDelay(group) * 1e-3,
+                reported * 1e-3);
+    SC_CHECK(std::llabs(reported - observing) <= 1'500);
+    for (int i = 0; i < 2; ++i) {
+        const GroupViews& v = sc.client(i).groupViews();
+        std::printf("  client %d (Engaged): delay %.1f ms (target %.1f)\n", i, v.groupDelay(group) * 1e-3, v.targetDelay(group) * 1e-3);
+        SC_CHECK(v.groupDelay(group) > 0 && v.groupDelay(group) < observing);
+    }
+    // the watcher walks up to the group: Engaged; its view of the group moves faster for a while, never jumps
+    sc.instance().world().get<Transform>(p2)->position = {12, 0, 0};
+    double worstRate = 1.0, bestRate = 1.0;
+    NetTime lastView = sc.client(2).viewTime(p0);
+    double lastTime = sc.time();
+    for (int i = 0; i < 120; ++i) {
+        sc.step();
+        const NetTime view = sc.client(2).viewTime(p0);
+        const double rate = static_cast<double>(view - lastView) / ((sc.time() - lastTime) * 1e6);
+        worstRate = std::max(worstRate, rate);
+        bestRate = std::min(bestRate, rate);
+        lastView = view;
+        lastTime = sc.time();
+    }
+    const uint32_t merged = sc.instance().groupOf(p2);
+    std::printf("  after walking up: tier %d, delay %.1f ms; playback between %.2fx and %.2fx\n",
+                static_cast<int>(sc.instance().viewTier(sc.client(2).id(), group)), watcher.groupDelay(group) * 1e-3, bestRate, worstRate);
+    SC_CHECK(sc.instance().viewTier(sc.client(2).id(), group) == ViewTier::Engaged);
+    SC_CHECK(merged == group);  // within reach now: the third entity joined the group, which kept its id
+    SC_CHECK(worstRate <= 1.25 + 0.05 && bestRate >= 0.8 - 0.05);  // never a jump
+    SC_CHECK(watcher.groupDelay(group) < observing);
+}
+
+// Entities without NetFidelity cost nothing: no groups, no history, nothing sent.
+void testNoGroupsNoCost() {
+    std::printf("groups: nothing for a game without NetFidelity\n");
+    ArenaModule game;
+    Scenario sc(game, {.clients = 2, .tickRate = 60, .loadPackages = false});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    SC_CHECK(sc.instance().groups() == nullptr);
+    SC_CHECK(sc.instance().history().entities() == 0);
+    SC_CHECK(sc.client(0).groupViews().groups().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -506,5 +886,13 @@ int main() {
     testPredictedComponent();
     testPredictionCorrection();
     testCharacterAt150();
+    testActionEvaluation();
+    testActionReplication();
+    testPredictedActionStart();
+    testActionClipAndEvents();
+    testGroupsFormMergeSplit();
+    testStateHistory();
+    testGroupViews();
+    testNoGroupsNoCost();
     return report("realtime_tests");
 }

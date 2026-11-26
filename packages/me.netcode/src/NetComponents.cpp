@@ -1,4 +1,6 @@
 #include "me/netcode/NetComponents.h"
+#include "me/netcode/NetGroups.h"
+#include "me/netcode/StateHistory.h"
 
 #include <nlohmann/json.hpp>
 
@@ -21,6 +23,12 @@ void registerNetComponents(ComponentRegistry& registry) {
     registry.setCategory(kStaticName, "Network");
     registry.setCategory(kRelevanceName, "Network");
     registry.setCategory(kAlwaysRelevantName, "Network");
+    // fast interactions (docs/design/realtime-interactions.md): server only, never sent (no schema change)
+    registry.add<NetFidelity>(kNetFidelityName, {ME_FIELD(NetFidelity, reach, Float, None)});
+    registry.add<HistoryShape>(kHistoryShapeName, {ME_FIELD(HistoryShape, radius, Float, None), ME_FIELD(HistoryShape, height, Float, None),
+                                                   ME_FIELD(HistoryShape, offset, Vec3, None)});
+    registry.setCategory(kNetFidelityName, "Network");
+    registry.setCategory(kHistoryShapeName, "Network");
 }
 
 namespace {

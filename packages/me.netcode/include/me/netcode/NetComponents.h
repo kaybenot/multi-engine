@@ -52,7 +52,7 @@ inline constexpr const char* kClientOnlyName = "MultiEngine.ClientOnly";
 inline constexpr const char* kStaticName = "MultiEngine.Static";
 inline constexpr const char* kRelevanceName = "MultiEngine.Relevance";
 
-void registerNetComponents(ComponentRegistry& registry);
+void registerNetComponents(ComponentRegistry& registry);  // + NetFidelity, HistoryShape (NetGroups.h, StateHistory.h)
 
 // Where an entity of a scene file lives in a networked game.
 enum class SceneLayer : uint8_t {

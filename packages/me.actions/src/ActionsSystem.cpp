@@ -1,0 +1,513 @@
+#include "me/actions/Actions.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+#include <nlohmann/json.hpp>
+
+#include "me/assets/AssetDatabase.h"
+#include "me/core/Json.h"
+#include "me/core/Log.h"
+#include "me/replication/ClientHost.h"
+#include "me/replication/MapInstance.h"
+#include "me/world/Builtins.h"
+
+#if __has_include("me/animation/AnimationComponents.h")
+#include "me/animation/AnimationComponents.h"
+#define ME_ACTIONS_ANIMATION 1
+#endif
+
+namespace me::actions {
+
+using nlohmann::json;
+
+// ---------------------------------------------------------------- settings, components
+
+void ActionsSettings::read(const json& j) {
+    tags.clear();
+    if (auto t = j.find("tags"); t != j.end() && t->is_array())
+        for (const json& n : *t)
+            if (n.is_string() && !n.get<std::string>().empty() && tags.size() < static_cast<size_t>(kMaxTags)) tags.push_back(n.get<std::string>());
+    jsonRead(j, "maxBackdateMs", maxBackdateMs);
+    maxBackdateMs = std::clamp(maxBackdateMs, 0.0f, 2000.0f);
+}
+
+json ActionsSettings::write() const { return {{"tags", tags}, {"maxBackdateMs", maxBackdateMs}}; }
+
+void registerActionComponents(ComponentRegistry& r) {
+    r.add<ActionState>(kActionStateName, {
+                                             ME_FIELD_ASSET(ActionState, action, Reliable, 0),
+                                             ME_FIELD(ActionState, start, Int, Reliable),
+                                             ME_FIELD(ActionState, end, Int, Reliable),
+                                             ME_FIELD(ActionState, origin, Vec3, Reliable),
+                                             ME_FIELD(ActionState, yaw, Float, Reliable),
+                                             ME_FIELD(ActionState, seed, UInt, Reliable),
+                                             ME_FIELD(ActionState, param, UInt, Reliable),
+                                             ME_FIELD(ActionState, sequence, UInt, Reliable),
+                                             ME_FIELD(ActionState, interrupted, UInt, Reliable),
+                                             ME_FIELD(ActionState, flags, UInt, Reliable),
+                                         });
+    r.setCategory(kActionStateName, "Gameplay/Actions");
+}
+
+namespace {
+
+int32_t registerEvent(World& world) {
+    return world.events().registerType<ActionEvent>(kActionEventName, {
+                                                                          FieldDesc{"Entity", offsetof(ActionEvent, entity), 4, FieldKind::UInt},
+                                                                          FieldDesc{"Action", offsetof(ActionEvent, action), 8, FieldKind::Asset},
+                                                                          FieldDesc{"NameHash", offsetof(ActionEvent, nameHash), 4, FieldKind::UInt},
+                                                                          FieldDesc{"Name", offsetof(ActionEvent, name), 64, FieldKind::String},
+                                                                          FieldDesc{"Time", offsetof(ActionEvent, time), 8, FieldKind::Int},
+                                                                          FieldDesc{"Seed", offsetof(ActionEvent, seed), 4, FieldKind::UInt},
+                                                                          FieldDesc{"Param", offsetof(ActionEvent, param), 4, FieldKind::UInt},
+                                                                          FieldDesc{"Server", offsetof(ActionEvent, server), 1, FieldKind::UInt},
+                                                                          FieldDesc{"Predicted", offsetof(ActionEvent, predicted), 1, FieldKind::UInt},
+                                                                      });
+}
+
+void emitEvent(World& world, int32_t type, EntityId e, const ActionState& s, const ActionEventDef& def, bool predicted) {
+    if (type < 0) return;
+    ActionEvent ev;
+    ev.entity = e;
+    ev.action = s.action;
+    ev.nameHash = def.nameHash;
+    std::strncpy(ev.name, def.name.c_str(), sizeof(ev.name) - 1);
+    ev.time = s.start + def.time;
+    ev.seed = s.seed;
+    ev.param = s.param;
+    ev.server = def.server ? 1 : 0;
+    ev.predicted = predicted ? 1 : 0;
+    world.events().emit(type, &ev);
+}
+
+float yawOfRotation(const Quat& q) { return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.y * q.y + q.x * q.x)); }
+
+double secondsNow() {
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+#ifdef ME_ACTIONS_ANIMATION
+// Plays the action's clip with the action's start (both sides compute the clip's time from it).
+void playClip(World& world, ComponentId playerId, EntityId e, const ActionState& s, const ActionDef& def, uint32_t tickRate) {
+    if (playerId == kInvalidComponent || !def.clip) return;
+    auto* p = static_cast<me::AnimationPlayer*>(world.get(playerId, e));
+    if (!p) return;
+    std::memset(p->clip, 0, sizeof(p->clip));
+    std::strncpy(p->clip, def.clipName.c_str(), sizeof(p->clip) - 1);
+    p->clips = def.clip;
+    p->speed = def.clipSpeed;
+    p->flags = (p->flags & ~me::kAnimationPaused) | me::kAnimationOnce | me::kAnimationExplicitStart;
+    ++p->sequence;
+    // the clip's time at tick T is startTime + (T - startTick) / rate * speed: from the action's start
+    const Tick startTick = timeToTick(s.start, tickRate) + 1;
+    p->startTick = startTick;
+    p->startTime = static_cast<float>(netTimeToSeconds(tickToTime(startTick, tickRate) - s.start) * def.clipSpeed);
+}
+#endif
+
+}  // namespace
+
+// ---------------------------------------------------------------- timeline
+
+void ActionTimeline::record(EntityId e, const ActionState& s) {
+    Ring& ring = entities_[e];
+    // the same run again (an interruption, a correction of the start): replace it
+    if (ring.count > 0) {
+        ActionRecord& last = ring.runs[(ring.count - 1) % kPerEntity];
+        if (last.sequence == s.sequence && last.action == s.action) {
+            if (!last.def) last.def = ActionLibrary::instance().get(s.action);
+            last.start = s.start;
+            last.end = s.end;
+            last.interrupted = s.interrupted;
+            last.seed = s.seed;
+            last.param = s.param;
+            return;
+        }
+    }
+    ActionRecord& r = ring.runs[ring.count % kPerEntity];
+    r = {s.action, s.start, s.end, s.seed, s.param, s.sequence, s.interrupted, s.origin, s.yaw, ActionLibrary::instance().get(s.action)};
+    ++ring.count;
+}
+
+void ActionTimeline::erase(EntityId e, NetTime start, uint64_t action) {
+    auto it = entities_.find(e);
+    if (it == entities_.end()) return;
+    for (ActionRecord& r : it->second.runs)
+        if (r.action == action && r.start == start) r.action = 0;
+}
+
+const ActionRecord* ActionTimeline::at(EntityId e, NetTime time) const {
+    auto it = entities_.find(e);
+    if (it == entities_.end()) return nullptr;
+    const Ring& ring = it->second;
+    const uint32_t n = std::min<uint32_t>(ring.count, kPerEntity);
+    for (uint32_t i = 0; i < n; ++i) {  // newest first: a newer run cuts an older one short
+        const ActionRecord& r = ring.runs[(ring.count - 1 - i) % kPerEntity];
+        if (r.action == 0 || time < r.start) continue;
+        return time < r.end ? &r : nullptr;
+    }
+    return nullptr;
+}
+
+const ActionRecord* ActionTimeline::startedBy(EntityId e, NetTime time) const {
+    auto it = entities_.find(e);
+    if (it == entities_.end()) return nullptr;
+    const Ring& ring = it->second;
+    const uint32_t n = std::min<uint32_t>(ring.count, kPerEntity);
+    for (uint32_t i = 0; i < n; ++i) {
+        const ActionRecord& r = ring.runs[(ring.count - 1 - i) % kPerEntity];
+        if (r.action != 0 && r.start <= time) return &r;
+    }
+    return nullptr;
+}
+
+bool isInWindow(const ActionTimeline& timeline, EntityId e, int tagIndex, NetTime time) {
+    const ActionRecord* r = timeline.at(e, time);
+    return r && r->def && r->def->inWindow(tagIndex, time - r->start);
+}
+
+// ---------------------------------------------------------------- library
+
+ActionLibrary& ActionLibrary::instance() {
+    static ActionLibrary library;
+    return library;
+}
+
+std::shared_ptr<const ActionDef> ActionLibrary::get(uint64_t asset) {
+    if (asset == 0) return nullptr;
+    std::lock_guard lock(mutex_);
+    Entry& e = entries_[asset];
+    if (e.loaded) return e.def;
+    e.loaded = true;
+    const AssetDatabase* db = activeAssets();
+    if (!db) return nullptr;
+    e.path = db->importedPath(asset, ".action");
+    std::error_code ec;
+    e.stamp = std::filesystem::last_write_time(e.path, ec);
+    if (ec) return nullptr;
+    auto def = std::make_shared<ActionDef>();
+    std::string error;
+    if (!readActionFile(e.path, *def, &error)) {
+        logWarn("actions: {}", error);
+        return nullptr;
+    }
+    def->resolveTags(tags_);
+    e.def = std::move(def);
+    return e.def;
+}
+
+void ActionLibrary::add(uint64_t asset, ActionDef def) {
+    std::lock_guard lock(mutex_);
+    def.resolveTags(tags_);
+    Entry& e = entries_[asset];
+    e.def = std::make_shared<ActionDef>(std::move(def));
+    e.loaded = true;
+    e.manual = true;
+    ++generation_;
+}
+
+void ActionLibrary::setTags(std::vector<std::string> tags) {
+    std::lock_guard lock(mutex_);
+    if (tags == tags_) return;
+    tags_ = std::move(tags);
+    for (auto& [id, e] : entries_)
+        if (e.def) {
+            auto copy = std::make_shared<ActionDef>(*e.def);
+            copy->resolveTags(tags_);
+            e.def = std::move(copy);
+        }
+    ++generation_;
+}
+
+int ActionLibrary::tagIndex(std::string_view name) const {
+    for (size_t i = 0; i < tags_.size(); ++i)
+        if (tags_[i] == name) return static_cast<int>(i);
+    return -1;
+}
+
+void ActionLibrary::clear() {
+    std::lock_guard lock(mutex_);
+    std::erase_if(entries_, [](const auto& kv) { return !kv.second.manual; });
+    ++generation_;
+}
+
+void ActionLibrary::poll() {
+    const double t = secondsNow();
+    std::lock_guard lock(mutex_);
+    if (t - polledAt_ < 1.0) return;
+    polledAt_ = t;
+    for (auto& [id, e] : entries_) {
+        if (e.manual || !e.loaded || e.path.empty()) continue;
+        std::error_code ec;
+        const auto stamp = std::filesystem::last_write_time(e.path, ec);
+        if (ec || stamp == e.stamp) continue;
+        auto def = std::make_shared<ActionDef>();
+        std::string error;
+        e.stamp = stamp;
+        if (!readActionFile(e.path, *def, &error)) {
+            logWarn("actions: {}", error);
+            continue;
+        }
+        def->resolveTags(tags_);
+        e.def = std::move(def);
+        ++generation_;
+    }
+}
+
+// ---------------------------------------------------------------- server
+
+ActionsServerSystem::ActionsServerSystem(MapInstance& instance, const ActionsSettings& settings) : instance_(instance), settings_(settings) {
+    const ComponentRegistry& r = instance.world().registry();
+    stateId_ = r.idOf(kActionStateName);
+    transformId_ = r.idOf(kTransformName);
+    playerId_ = r.idOf("MultiEngine.AnimationPlayer");
+    eventType_ = registerEvent(instance.world());
+}
+
+ActionsServerSystem* ActionsServerSystem::of(MapInstance& instance) { return instance.findSystem<ActionsServerSystem>(); }
+
+NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param) {
+    World& world = instance_.world();
+    if (stateId_ == kInvalidComponent || !world.alive(e)) return kNoNetTime;
+    auto def = ActionLibrary::instance().get(action);
+    if (!def) return kNoNetTime;
+    const NetTime now = instance_.netNow();
+    const NetTime earliest = now - msToNetTime(settings_.maxBackdateMs);
+    const NetTime when = at == kNoNetTime ? now : std::clamp(at, earliest, now);
+    auto* s = static_cast<ActionState*>(world.add(stateId_, e));
+    s->action = action;
+    s->start = when;
+    s->end = when + def->length;
+    s->seed = seed;
+    s->param = param;
+    s->interrupted = 0;
+    ++s->sequence;
+    if (const auto* t = static_cast<const Transform*>(world.get(transformId_, e))) {
+        s->origin = t->position;
+        s->yaw = yawOfRotation(t->rotation);
+    }
+    timeline_.record(e, *s);
+    seen_[e] = {s->sequence, s->end, true};
+    ++starts_;
+    driveAnimation(world, e, *s, def.get());
+    return when;
+}
+
+bool ActionsServerSystem::interrupt(EntityId e, uint8_t reason, NetTime at) {
+    World& world = instance_.world();
+    auto* s = stateId_ != kInvalidComponent ? static_cast<ActionState*>(world.get(stateId_, e)) : nullptr;
+    const NetTime now = instance_.netNow();
+    if (!s || s->action == 0 || now >= s->end) return false;
+    const NetTime when = at == kNoNetTime ? now : std::clamp(at, s->start, now);
+    s->end = when;
+    s->interrupted = reason ? reason : 1;
+    timeline_.record(e, *s);
+    seen_[e] = {s->sequence, s->end, true};
+    ++interrupts_;
+    return true;
+}
+
+void ActionsServerSystem::driveAnimation(World& world, EntityId e, const ActionState& s, const ActionDef* def) {
+#ifdef ME_ACTIONS_ANIMATION
+    if (def) playClip(world, playerId_, e, s, *def, instance_.tickRate());
+#else
+    (void)world, (void)e, (void)s, (void)def;
+#endif
+}
+
+void ActionsServerSystem::update(World& world, float) {
+    if (stateId_ == kInvalidComponent) return;
+    const auto started = std::chrono::steady_clock::now();
+    const NetTime now = instance_.netNow();
+    ActionLibrary& library = ActionLibrary::instance();
+    library.poll();
+    world.forEachWith(stateId_, [&](EntityId e, void* data) {
+        auto& s = *static_cast<ActionState*>(data);
+        Seen& seen = seen_[e];
+        if (!seen.known || seen.sequence != s.sequence || seen.end != s.end) {
+            // game code wrote the component itself: the timeline (and the clip) follow
+            const bool started = !seen.known || seen.sequence != s.sequence;
+            seen = {s.sequence, s.end, true};
+            timeline_.record(e, s);
+            if (started && s.action) driveAnimation(world, e, s, library.get(s.action).get());
+        }
+        if (s.action == 0) return;
+        // server events whose moment passed in this tick (a back-dated start: the ones already behind, at once)
+        const NetTime from = lastNow_ == kNoNetTime ? s.start - 1 : std::max(lastNow_, s.start - 1);
+        const NetTime to = std::min(now, s.end);
+        if (to <= from) return;
+        auto def = library.get(s.action);
+        if (!def) return;
+        def->eventsBetween(from - s.start, to - s.start, [&](const ActionEventDef& ev) {
+            if (!ev.server) return;
+            emitEvent(world, eventType_, e, s, ev, false);
+            ++events_;
+        });
+    });
+    if (seen_.size() > world.entitiesWith(stateId_).size() + 64)
+        std::erase_if(seen_, [&](const auto& kv) {
+            if (world.has(stateId_, kv.first)) return false;
+            timeline_.forget(kv.first);
+            return true;
+        });
+    lastNow_ = now;
+    ms_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
+}
+
+void ActionsServerSystem::describe(json& out) const {
+    out["actions"] = {{"title", "Actions"},
+                      {"values",
+                       {{"entities with actions", timeline_.size()},
+                        {"starts", starts_},
+                        {"interruptions", interrupts_},
+                        {"server events", events_},
+                        {"ms per tick", ms_}}}};
+}
+
+// ---------------------------------------------------------------- client
+
+ActionsClientSystem::ActionsClientSystem(ClientHost& client) : client_(client) {
+    const ComponentRegistry& r = client.world().registry();
+    stateId_ = r.idOf(kActionStateName);
+    playerId_ = r.idOf("MultiEngine.AnimationPlayer");
+    eventType_ = registerEvent(client.world());
+    client.enableRealtime();
+    // a group whose member is in a window of its action is not slowed down (the window would stretch on screen)
+    client.setGroupBusy([this](uint32_t, std::span<const EntityId> members) {
+        for (EntityId e : members) {
+            const NetTime view = client_.viewTime(e);
+            const ActionRecord* r = timeline_.at(e, view);
+            if (r && r->def && r->def->anyWindow(view - r->start)) return true;
+        }
+        return false;
+    });
+}
+
+ActionsClientSystem::~ActionsClientSystem() { client_.setGroupBusy({}); }
+
+ActionsClientSystem* ActionsClientSystem::of(ClientHost& client) { return client.findSystem<ActionsClientSystem>(); }
+
+NetTime ActionsClientSystem::viewTime(EntityId e) const { return client_.viewTime(e); }
+
+NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param) {
+    World& world = client_.world();
+    auto def = ActionLibrary::instance().get(action);
+    if (!def || !world.alive(e)) return kNoNetTime;
+    const NetTime when = at == kNoNetTime ? client_.netNow() : at;
+    Prediction p;
+    p.entity = e;
+    // based on what the server sent last (or the previous prediction)
+    for (const Prediction& q : predictions_)
+        if (q.entity == e) p.state = q.state;
+    if (p.state.action == 0)
+        if (const auto* s = stateId_ != kInvalidComponent ? static_cast<const ActionState*>(world.get(stateId_, e)) : nullptr) p.state = *s;
+    p.state.action = action;
+    p.state.start = when;
+    p.state.end = when + def->length;
+    p.state.seed = seed;
+    p.state.param = param;
+    p.state.interrupted = 0;
+    ++p.state.sequence;
+    if (const auto* t = world.get<Transform>(e)) {
+        p.state.origin = t->position;
+        p.state.yaw = yawOfRotation(t->rotation);
+    }
+    p.madeAt = client_.clientTime();
+    std::erase_if(predictions_, [&](const Prediction& q) { return q.entity == e; });
+    predictions_.push_back(p);
+    ++stats_.predicted;
+    applyState(world, e, p.state, true);
+    return when;
+}
+
+void ActionsClientSystem::predictInterrupt(EntityId e, uint8_t reason, NetTime at) {
+    for (Prediction& p : predictions_)
+        if (p.entity == e && at < p.state.end) {
+            p.state.end = std::max(at, p.state.start);
+            p.state.interrupted = reason ? reason : 1;
+            timeline_.record(e, p.state);
+        }
+}
+
+void ActionsClientSystem::applyState(World& world, EntityId e, const ActionState& s, bool predicted) {
+    timeline_.record(e, s);
+    Seen& seen = seen_[e];
+    const bool sameRun = seen.action == s.action && seen.start == s.start;
+    // events: from the moment this client learned of the run, at most a short while back (a late start enters at the
+    // right phase; what is long past is not played any more)
+    if (!sameRun) seen.evaluatedTo = std::max(s.start - 1, viewTime(e) - 150 * kNetMillisecond);
+    seen.sequence = s.sequence;
+    seen.action = s.action;
+    seen.start = s.start;
+    seen.end = s.end;
+    seen.predicted = predicted;
+#ifdef ME_ACTIONS_ANIMATION
+    if (!sameRun && predicted)
+        if (auto def = ActionLibrary::instance().get(s.action)) playClip(world, playerId_, e, s, *def, client_.tickRate());
+#else
+    (void)world;
+#endif
+}
+
+void ActionsClientSystem::update(World& world, float) {
+    if (stateId_ == kInvalidComponent) return;
+    ActionLibrary::instance().poll();
+    // the server's state: confirms or replaces the owner's predictions
+    const double rtt = client_.clockSynced() ? client_.clock().rttMs() * 1e-3 : 0.3;
+    world.forEachWith(stateId_, [&](EntityId e, const void* data) {
+        const auto& s = *static_cast<const ActionState*>(data);
+        auto pred = std::find_if(predictions_.begin(), predictions_.end(), [&](const Prediction& p) { return p.entity == e; });
+        if (pred != predictions_.end()) {
+            if (s.action == pred->state.action && s.start == pred->state.start) {
+                ++stats_.confirmed;
+                predictions_.erase(pred);
+            } else if (s.action == pred->state.action && s.sequence >= pred->state.sequence && std::llabs(s.start - pred->state.start) < kNetSecond) {
+                ++stats_.corrected;  // the server moved the start (clamped): its phase from now on
+                predictions_.erase(pred);
+            } else if (client_.clientTime() - pred->madeAt > rtt * 1.5 + 0.15) {
+                ++stats_.rejected;  // the server did not start it: what it has stands
+                timeline_.erase(e, pred->state.start, pred->state.action);
+                predictions_.erase(pred);
+                seen_[e] = Seen{};
+            } else {
+                return;  // still waiting: the prediction stands
+            }
+        }
+        const Seen& seen = seen_[e];
+        if (seen.action != s.action || seen.start != s.start || seen.end != s.end || seen.sequence != s.sequence) applyState(world, e, s, false);
+    });
+    // events on the time axis each entity is shown on
+    ActionLibrary& library = ActionLibrary::instance();
+    for (auto& [e, seen] : seen_) {
+        if (seen.action == 0) continue;
+        const NetTime view = viewTime(e);
+        const NetTime to = std::min(view, seen.end);
+        if (to <= seen.evaluatedTo) continue;
+        auto def = library.get(seen.action);
+        if (def) {
+            ActionState s;
+            s.action = seen.action;
+            s.start = seen.start;
+            const ActionState* live = stateId_ != kInvalidComponent ? static_cast<const ActionState*>(world.get(stateId_, e)) : nullptr;
+            for (const Prediction& p : predictions_)
+                if (p.entity == e) live = &p.state;
+            if (live) s = *live;
+            def->eventsBetween(seen.evaluatedTo - seen.start, to - seen.start, [&](const ActionEventDef& ev) {
+                emitEvent(world, eventType_, e, s, ev, seen.predicted);
+                ++stats_.events;
+            });
+        }
+        seen.evaluatedTo = to;
+    }
+    std::erase_if(seen_, [&](const auto& kv) {
+        if (world.alive(kv.first)) return false;
+        timeline_.forget(kv.first);
+        return true;
+    });
+}
+
+}  // namespace me::actions

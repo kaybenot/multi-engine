@@ -38,6 +38,9 @@ public partial struct AnimationPlayer : IComponent
     public const uint FlagPaused = 1u << 1;
     /// <summary>Flags bit: loop as the clip says (a .clip's Loop setting) instead of by <see cref="FlagOnce"/>.</summary>
     public const uint FlagLoopFromClip = 1u << 2;
+    /// <summary>Flags bit: <see cref="StartTick"/> and <see cref="StartTime"/> were set by whoever started the clip
+    /// (package me.actions: an action's clip starts when the action started); the server keeps them.</summary>
+    public const uint FlagExplicitStart = 1u << 3;
 
     /// <summary>No clip (bind pose), normal speed, 0.2 s cross-fades.</summary>
     public AnimationPlayer()

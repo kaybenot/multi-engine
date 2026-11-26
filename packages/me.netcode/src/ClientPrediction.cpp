@@ -107,6 +107,7 @@ void ClientHost::predict(float dt) {
         cmd.x = proto::quantizeAxis(intentX_);
         cmd.z = proto::quantizeAxis(intentZ_);
         cmd.buttons = jumpRequested_ ? proto::kButtonJump : 0;
+        cmd.time = clock_.synced() ? netNow_ : 0;
         jumpRequested_ = false;
         previous_ = current_;
         current_ = physics_->moveCharacter(predicted_, *params, intentOf(cmd), kCommandDt);
@@ -128,6 +129,7 @@ void ClientHost::predict(float dt) {
             outUnreliable_.writeU8(static_cast<uint8_t>(steps_[i].command.x));
             outUnreliable_.writeU8(static_cast<uint8_t>(steps_[i].command.z));
             outUnreliable_.writeU8(steps_[i].command.buttons);
+            outUnreliable_.writeVarInt(steps_[i].command.time);
         }
         predictionStats_.commandsSent += static_cast<uint64_t>(stepsNow);
     }

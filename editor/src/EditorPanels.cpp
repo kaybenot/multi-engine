@@ -134,6 +134,7 @@ const char* assetTypeLabel(AssetType type) {
         case AssetType::TerrainMaterial: return tr("Terrain Material");
         case AssetType::Map: return tr("Map");
         case AssetType::Foliage: return tr("Foliage");
+        case AssetType::Action: return tr("Action");
         case AssetType::Folder: return tr("Folder");
         default: return tr("File");
     }

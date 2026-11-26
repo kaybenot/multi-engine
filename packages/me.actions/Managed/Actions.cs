@@ -1,0 +1,268 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace MultiEngine;
+
+/// <summary>
+/// The action an entity runs (package me.actions): which .action, when it started and ends (network time), with which
+/// seed and parameter. Replicated as one reliable change when an action starts or is interrupted; every machine
+/// evaluates the action from its start. Set through <see cref="Actions.Start"/> / <see cref="Actions.Interrupt"/>.
+/// C++: me::actions::ActionState, same name and layout.
+/// </summary>
+[Component("MultiEngine.ActionState")]
+public partial struct ActionState : IComponent
+{
+    /// <summary>The .action asset (none: no action).</summary>
+    [Sync(SyncMode.Reliable)] public AssetRef Action;
+    /// <summary>Network time it started (<see cref="NetTime"/>).</summary>
+    [Sync(SyncMode.Reliable)] public long Start;
+    /// <summary>Network time it ends: start + length, or when it was interrupted.</summary>
+    [Sync(SyncMode.Reliable)] public long End;
+    /// <summary>Where the entity was at the start (volumes and root motion are relative to it).</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 Origin;
+    /// <summary>The entity's rotation around +Y at the start (radians).</summary>
+    [Sync(SyncMode.Reliable)] public float Yaw;
+    /// <summary>The seed given to the start (randomness both sides agree on).</summary>
+    [Sync(SyncMode.Reliable)] public uint Seed;
+    /// <summary>Game data given to the start.</summary>
+    [Sync(SyncMode.Reliable)] public uint Param;
+    /// <summary>Grows with every start.</summary>
+    [Sync(SyncMode.Reliable)] public ushort Sequence;
+    /// <summary>0: runs to its end; else the reason it was interrupted (game codes, 1 by default).</summary>
+    [Sync(SyncMode.Reliable)] public byte Interrupted;
+    /// <summary>Reserved.</summary>
+    [Sync(SyncMode.Reliable)] public byte Flags;
+}
+
+/// <summary>
+/// An event of an action (its events track in the Action window) as the action's time passes it. The server emits the
+/// events marked server (gameplay); clients emit every event, on the time they show the entity at (cosmetic: sounds,
+/// particles). Handle it like any event: <c>[Handler] void OnAction(in ActionEvent e)</c>.
+/// </summary>
+[Event("MultiEngine.ActionEvent")]
+public partial struct ActionEvent : IEvent
+{
+    /// <summary>The entity running the action.</summary>
+    public EntityId Entity;
+    /// <summary>The .action.</summary>
+    public AssetRef Action;
+    /// <summary>Hash of <see cref="Name"/> (FNV-1a 32).</summary>
+    public uint NameHash;
+    /// <summary>The event's name.</summary>
+    public FixedString64 Name;
+    /// <summary>Network time of the event (the action's start + the event's place in it).</summary>
+    public long Time;
+    /// <summary>The seed of the run.</summary>
+    public uint Seed;
+    /// <summary>The parameter of the run.</summary>
+    public uint Param;
+    /// <summary>1: a gameplay event (the server emits it).</summary>
+    public byte Server;
+    /// <summary>1: emitted by the owner's client for a start the server has not confirmed yet.</summary>
+    public byte Predicted;
+}
+
+/// <summary>One run of an action on an entity, as the timeline keeps it (<see cref="Actions.RunAt"/>).</summary>
+[StructLayout(LayoutKind.Sequential, Size = 56)]
+public struct ActionRun
+{
+    /// <summary>The .action.</summary>
+    public AssetRef Action;
+    /// <summary>Network time it started.</summary>
+    public long Start;
+    /// <summary>Network time it ends (or ended: interrupted).</summary>
+    public long End;
+    /// <summary>Where the entity was at the start.</summary>
+    public Vector3 Origin;
+    /// <summary>Its rotation around +Y at the start (radians).</summary>
+    public float Yaw;
+    /// <summary>The seed.</summary>
+    public uint Seed;
+    /// <summary>The parameter.</summary>
+    public uint Param;
+    /// <summary>The start's number.</summary>
+    public ushort Sequence;
+    /// <summary>0: runs to its end; else why it was interrupted.</summary>
+    public byte Interrupted;
+    /// <summary>The phase (time since the start) at <paramref name="time"/>.</summary>
+    /// <param name="time">Network time.</param>
+    public readonly long PhaseAt(long time) => time - Start;
+}
+
+/// <summary>A capsule (segment a-b with a radius) of a swept volume (<see cref="Actions.Sweep"/>).</summary>
+/// <param name="A">One end.</param>
+/// <param name="B">The other end.</param>
+/// <param name="Radius">Radius.</param>
+public readonly record struct ActionCapsule(Vector3 A, Vector3 B, float Radius);
+
+/// <summary>
+/// Timed actions (package me.actions): .action assets with a length, ranges of the project's tags (Project Settings &gt;
+/// Actions, <c>ActionTags.*</c>), events, root motion and swept volumes, evaluated from the action's start time the
+/// same way on the server and on every client. An action is sent once when it starts (and when it is interrupted),
+/// not every tick.
+/// </summary>
+/// <remarks>
+/// <para>Start actions on the server from the input that caused them, at that input's time
+/// (<c>Actions.Start(e, a, at: input.Time)</c>): the start is back-dated to the moment the player pressed (at most
+/// Project Settings &gt; Actions &gt; Max back-dating). On the owner's client the same call predicts the start at once
+/// (call it with the time of the input it records); the server's start confirms it, or it goes back after a round trip.</para>
+/// <para>Ask the time a client shows an entity at with <see cref="ViewTime"/>: its own entities now, the others somewhat
+/// behind. <see cref="IsInWindow(EntityId, int, long)"/> at that time is what the player sees.</para>
+/// </remarks>
+/// <example>
+/// <code>
+/// // shared: is the defender's block window open at the moment the attack lands (in the defender's view)?
+/// bool blocked = Actions.IsInWindow(defender, ActionTags.Block, contactTime);
+///
+/// // server: start the attack from the input, at the time it was pressed
+/// foreach (var e in Inputs.ThisTick(player))
+///     if (e.Channel == _attack &amp;&amp; e.Pressed) Actions.Start(hero, World.Get&lt;Hero&gt;(hero).Slash, at: e.Time);
+/// </code>
+/// </example>
+public static unsafe class Actions
+{
+    [DllImport("me.actions", EntryPoint = "meActionsStart")]
+    private static extern long NativeStart(nint host, int isServer, uint entity, ulong action, long at, uint seed, uint param);
+    [DllImport("me.actions", EntryPoint = "meActionsInterrupt")]
+    private static extern int NativeInterrupt(nint host, int isServer, uint entity, uint reason, long at);
+    [DllImport("me.actions", EntryPoint = "meActionsRunAt")]
+    private static extern int NativeRunAt(nint host, int isServer, uint entity, long time, ActionRun* run);
+    [DllImport("me.actions", EntryPoint = "meActionsIsInWindow")]
+    private static extern int NativeIsInWindow(nint host, int isServer, uint entity, int tag, long time);
+    [DllImport("me.actions", EntryPoint = "meActionsViewTime")]
+    private static extern long NativeViewTime(nint host, int isServer, uint entity);
+    [DllImport("me.actions", EntryPoint = "meActionsTagIndex")]
+    private static extern int NativeTagIndex(byte* name);
+    [DllImport("me.actions", EntryPoint = "meActionsLength")]
+    private static extern long NativeLength(ulong action);
+    [DllImport("me.actions", EntryPoint = "meActionsInWindowAt")]
+    private static extern int NativeInWindowAt(ulong action, int tag, long phase);
+    [DllImport("me.actions", EntryPoint = "meActionsNextWindow")]
+    private static extern int NativeNextWindow(ulong action, int tag, long phase, long* out2);
+    [DllImport("me.actions", EntryPoint = "meActionsRootMotion")]
+    private static extern int NativeRootMotion(ulong action, long p0, long p1, float* out4);
+    [DllImport("me.actions", EntryPoint = "meActionsSweep")]
+    private static extern uint NativeSweep(ulong action, byte* volume, long p0, long p1, float* out7, uint max);
+
+    private static nint Host => CurrentWorld.NativeHost;
+    private static int Side => CurrentWorld.IsServer ? 1 : 0;
+
+    /// <summary>Starts an action. Server: at <paramref name="at"/> (the time of the input that caused it; omitted: now),
+    /// back-dated at most by the project's limit. Owner's client: predicted at once (the server's start confirms it).
+    /// Other clients: nothing.</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="action">The .action asset.</param>
+    /// <param name="at">Network time of the start (<see cref="NetTime.None"/>: now).</param>
+    /// <param name="seed">Randomness both sides agree on.</param>
+    /// <param name="param">Game data.</param>
+    /// <returns>The start time used, or <see cref="NetTime.None"/> (no such action, not the owner).</returns>
+    public static long Start(EntityId entity, AssetRef action, long at = NetTime.None, uint seed = 0, uint param = 0) =>
+        Host == 0 ? NetTime.None : NativeStart(Host, Side, entity.Value, action.Id, at, seed, param);
+
+    /// <summary>Interrupts the entity's action at <paramref name="at"/> (omitted: now). Server: authoritative; owner's
+    /// client: predicted.</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="reason">Game code: why (1..255).</param>
+    /// <param name="at">Network time (<see cref="NetTime.None"/>: now).</param>
+    /// <returns>False when nothing runs.</returns>
+    public static bool Interrupt(EntityId entity, byte reason = 1, long at = NetTime.None) =>
+        Host != 0 && NativeInterrupt(Host, Side, entity.Value, reason, at) != 0;
+
+    /// <summary>The run active on the entity at <paramref name="time"/> (also in the recent past: the timeline keeps the
+    /// last runs).</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="time">Network time.</param>
+    /// <param name="run">The run.</param>
+    /// <returns>False: no action ran at that time.</returns>
+    public static bool RunAt(EntityId entity, long time, out ActionRun run)
+    {
+        run = default;
+        if (Host == 0) return false;
+        fixed (ActionRun* r = &run) return NativeRunAt(Host, Side, entity.Value, time, r) != 0;
+    }
+
+    /// <summary>Is the entity's action at <paramref name="time"/> in a range of the tag?</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="tag">The tag's number (<c>ActionTags.*</c>).</param>
+    /// <param name="time">Network time (<see cref="ViewTime"/> for what a client shows now).</param>
+    public static bool IsInWindow(EntityId entity, int tag, long time) => Host != 0 && NativeIsInWindow(Host, Side, entity.Value, tag, time) != 0;
+
+    /// <summary>The time a client shows the entity at: its own entities now, others behind (server: now).</summary>
+    /// <param name="entity">The entity.</param>
+    public static long ViewTime(EntityId entity) => Host == 0 ? 0 : NativeViewTime(Host, Side, entity.Value);
+
+    /// <summary>A tag's number by name (<c>ActionTags.*</c> is the same without a lookup); -1: no such tag.</summary>
+    /// <param name="name">The tag's name in Project Settings &gt; Actions.</param>
+    public static int Tag(string name)
+    {
+        var bytes = Encoding.UTF8.GetBytes(name + "\0");
+        fixed (byte* p = bytes) return NativeTagIndex(p);
+    }
+
+    /// <summary>The action's length in network time (microseconds); -1: no such action.</summary>
+    /// <param name="action">The .action.</param>
+    public static long Length(AssetRef action) => NativeLength(action.Id);
+
+    /// <summary>Is the action, <paramref name="phase"/> microseconds after its start, in a range of the tag?</summary>
+    /// <param name="action">The .action.</param>
+    /// <param name="tag">The tag's number.</param>
+    /// <param name="phase">Time since the action's start.</param>
+    public static bool IsInWindowAt(AssetRef action, int tag, long phase) => NativeInWindowAt(action.Id, tag, phase) != 0;
+
+    /// <summary>The next range of a tag that ends after <paramref name="phase"/> (phases: time since the start).</summary>
+    /// <param name="action">The .action.</param>
+    /// <param name="tag">The tag's number.</param>
+    /// <param name="phase">Time since the start.</param>
+    /// <param name="begin">Where the range starts.</param>
+    /// <param name="end">Where it ends (exclusive).</param>
+    public static bool NextWindow(AssetRef action, int tag, long phase, out long begin, out long end)
+    {
+        long* r = stackalloc long[2];
+        bool found = NativeNextWindow(action.Id, tag, phase, r) != 0;
+        begin = r[0];
+        end = r[1];
+        return found;
+    }
+
+    /// <summary>How the action moves the entity from phase <paramref name="from"/> to <paramref name="to"/>: position and
+    /// yaw, in the entity's space at the start (rotate by <see cref="ActionRun.Yaw"/> for world space).</summary>
+    /// <param name="action">The .action.</param>
+    /// <param name="from">Phase.</param>
+    /// <param name="to">Phase.</param>
+    /// <param name="yaw">Radians around +Y.</param>
+    public static Vector3 RootMotion(AssetRef action, long from, long to, out float yaw)
+    {
+        float* v = stackalloc float[4];
+        if (NativeRootMotion(action.Id, from, to, v) == 0)
+        {
+            yaw = 0;
+            return Vector3.Zero;
+        }
+        yaw = v[3];
+        return new Vector3(v[0], v[1], v[2]);
+    }
+
+    /// <summary>The capsules a volume of the action sweeps from phase <paramref name="from"/> to <paramref name="to"/>, in the
+    /// entity's space at the start (consecutive capsules form the swept volume). Baked from the clip: no poses needed.</summary>
+    /// <param name="action">The .action.</param>
+    /// <param name="volume">The volume's name.</param>
+    /// <param name="from">Phase.</param>
+    /// <param name="to">Phase.</param>
+    /// <param name="output">Where to write them.</param>
+    /// <returns>How many there are (may be more than fit).</returns>
+    public static int Sweep(AssetRef action, string volume, long from, long to, Span<ActionCapsule> output)
+    {
+        var name = Encoding.UTF8.GetBytes(volume + "\0");
+        float* values = stackalloc float[7 * 32];
+        uint max = (uint)Math.Min(output.Length, 32);
+        uint n;
+        fixed (byte* v = name) n = NativeSweep(action.Id, v, from, to, values, max);
+        for (int i = 0; i < Math.Min((int)n, (int)max); i++)
+        {
+            float* c = values + i * 7;
+            output[i] = new ActionCapsule(new Vector3(c[0], c[1], c[2]), new Vector3(c[3], c[4], c[5]), c[6]);
+        }
+        return (int)n;
+    }
+}

@@ -11,8 +11,9 @@ namespace me::proto {
 // 3: map changes (ChangeMap / Ready / Epoch); 4: authentication (Hello carries a credential,
 // Welcome the account, Reject a code) - see me/replication/Auth.h; 5: pause and time scale
 // (PauseRequest / SimulationState); 6: network time and the input stream (TimeRequest / TimeResponse,
-// InputStream / InputAck; docs/design/realtime-interactions.md)
-inline constexpr uint32_t kVersion = 6;
+// InputStream / InputAck; docs/design/realtime-interactions.md); 7: predicted steps (PredictionAck), high-fidelity
+// groups (Groups), the time of every movement command
+inline constexpr uint32_t kVersion = 7;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -30,7 +31,8 @@ enum class Msg : uint8_t {
     Hello = 1,      // reliable:   version, schema hash, provider, credential
     Ack = 2,        // unreliable: newest snapshot tick + bitfield of the 32 before it
     RpcToServer = 3,
-    Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss)
+    Input = 4,      // unreliable: newest movement commands (each one repeated a few times against loss), with the
+                    // client's network time of each (the owner's time axis of the history)
     Ready = 5,      // reliable:   epoch: the client loaded the map of ChangeMap
     PauseRequest = 6,  // reliable: u8 paused: the player asks to pause / resume the server
     TimeRequest = 9,   // unreliable: varint t0 (the client's clock, us): answered at once with TimeResponse
@@ -58,12 +60,14 @@ enum class Msg : uint8_t {
     TimeResponse = 29,     // unreliable: varint t0 (as the request had it), varint the instance's network time
     InputAck = 30,         // unreliable: varuint every input event before this number arrived
     PredictionAck = 31,    // unreliable: entity, varint step, the predicted state after it (PredictedComponents::write)
+    Groups = 32,           // reliable: the high-fidelity groups this client sees: count, then id, tier, members (on change)
 };
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both
 // sides, so the client predicts with exactly the values the server will use.
 struct MoveCommand {
     uint32_t sequence = 0;
+    int64_t time = 0;  // the client's network time when it made the command (0: not synchronized yet)
     int8_t x = 0;  // wanted direction on the ground, -127..127 = -1..1
     int8_t z = 0;
     uint8_t buttons = 0;

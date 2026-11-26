@@ -311,6 +311,39 @@ benchmark (`realtime_bench`, Release).
   (2) serwer wysyłał `CharacterAck` także w ticku bez przetworzonej komendy (stan już nie był „po komendzie N”);
   teraz tylko po komendzie. Wynik: przy pingu 150 ms, jitterze ±15 ms i utracie 2 % 0 korekt (wcześniej 31 w 3 s).
 
+### Etap 3: akcje czasowe (me.actions)
+
+* `ActionAsset.h`: `ActionDef` (długość, klip, priorytet, ścieżki tagów z posortowanymi, scalonymi przedziałami w µs,
+  zdarzenia, root motion, wolumeny jako próbki odcinków w przestrzeni encji na starcie). Ewaluacja to czyste funkcje
+  fazy (`inWindow` — początek włącznie, koniec wyłącznie, `nextWindow`, `rootMotionAt/Delta`, `sweep`,
+  `eventsBetween`); interpolacja liczy ułamek z liczb całkowitych jednym dzieleniem. Plik źródłowy JSON (sekundy) i
+  skompilowany binarny `MEAC` (wersja 1, nazwy tagów, indeksy rozwiązywane przy wczytaniu względem ustawień projektu).
+* `ActionState` (komponent, wszystkie pola `Reliable`): akcja, start, koniec, origin, yaw, seed, parametr, numer
+  startu, powód przerwania. To jest „zdarzenie” startu / przerwania: wychodzi raz, niezawodnie, w kolejności; spawn
+  daje późnemu graczowi bieżący przebieg. Test: start = 141 B, przez 1 s akcji 0 B.
+* `ActionTimeline`: 8 ostatnich przebiegów na encję (start, koniec, definicja), `at(e, t)` — przebieg aktywny w
+  chwili `t` (nowszy ucina starszy). Zapytania `isInWindow` nie dotykają biblioteki (rekord trzyma wskaźnik na
+  definicję).
+* Serwer (`ActionsServerSystem`): `start` cofa czas do wejścia (najwyżej `maxBackdateMs`, domyślnie 250 ms),
+  `interrupt`, zdarzenia serwerowe emitowane, gdy czas instancji je mija (cofnięty start: od razu te, które już
+  minęły), klip akcji przez `AnimationPlayer` z `kAnimationExplicitStart` (nowa flaga me.animation: serwer nie
+  nadpisuje `startTick/startTime`; czas klipu = czas od startu akcji × prędkość, także dla spóźnionego startu).
+* Klient (`ActionsClientSystem`): przewidywany start u właściciela (`predictStart`, od razu w osi czasu i klipie),
+  potwierdzenie, gdy serwer ma tę samą akcję z tym samym startem, korekta przy innym starcie (przycięty), odrzucenie
+  po `1,5·RTT + 150 ms` bez startu po stronie serwera (przebieg usuwany z osi czasu). Zdarzenia na osi czasu, na
+  której klient pokazuje encję (`ClientHost::viewTime`: własne encje teraz, cudze na czasie interpolacji, w etapie 4
+  — grupy); start, który przyszedł po czasie, odtwarza zdarzenia z ostatnich 150 ms, starsze pomija.
+* Zmiana w me.animation: klip z `kAnimationExplicitStart` gra na `viewTime(e)` zamiast `renderTick()` (własna encja:
+  teraz). Pozostałe klipy bez zmian.
+* Edytor: typ assetu `Action` (rdzeń), importer (kompilacja + wypiekanie root motion z `rootVelocity` klipu i
+  wolumenów z trajektorii kości 60 razy na sekundę, ponownie po imporcie klipu), okno Action (oś czasu tagów i
+  zdarzeń, właściwości, wolumeny, podgląd z boku, poza encji zaznaczonej w scenie przez `PoseOverrides`, nakładka
+  w scenie: wolumeny i ścieżka root motion; undo przez `SnapshotUndo`), Ustawienia projektu → Actions (tagi,
+  maksymalne cofnięcie), Inspektor pliku `.action`, narzędzie MCP `action_asset`. Build gry kopiuje skompilowane
+  akcje. Generator C# `ActionTags.*` z `ProjectSettings/Actions.json`.
+* C#: `MultiEngine.Actions` (`Actions.Start/Interrupt/RunAt/IsInWindow/ViewTime/Length/NextWindow/RootMotion/Sweep`,
+  `ActionState`, `ActionEvent`, `ActionRun`).
+
 ## 12. Postęp
 
 * **Etap 0** — rozpoznanie (§1), decyzje (§2), model czasu (§3), projekt (§4–7), środowisko testów scenariuszowych
@@ -325,3 +358,9 @@ benchmark (`realtime_bench`, Release).
   Testy przy 150 ms: wciśnięcie widoczne w tej samej klatce, ~200 kroków potwierdzonych bez korekty; korekta po
   zmianie stanu przez serwer: replay, skok 0,4 m wygładzony (najgorszy widoczny krok 0,09 m), przewidziane zdarzenie
   odrzucone; ruch postaci: 0,2 m po 50 ms (serwer 0), 0 korekt od jittera, pchnięcie 0,5 m wygładzone.
+* **Etap 3** — pakiet `me.actions` (§11). Testy: ewaluacja i plik skompilowany (granice przedziałów, root motion,
+  sweep, ten sam wynik po zapisie i odczycie), replikacja jedną zmianą (0 B w trakcie akcji), identyczne odpowiedzi
+  `IsInWindow` serwera i 3 klientów (20/80/150 ms, jitter) dla ~700 chwil, późne dołączenie w trakcie akcji,
+  przewidziany start przy 150 ms (widoczny w tej samej klatce, potwierdzony bez korekty; niedozwolony — odrzucony),
+  klip od chwili startu akcji (spóźniony start o 120 ms wchodzi we właściwej fazie), zdarzenia raz (serwer: tylko
+  serwerowe, klienci: wszystkie).

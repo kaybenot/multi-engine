@@ -13,6 +13,7 @@
 #include "me/maps/CellStreamer.h"
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
+#include "me/netcode/GroupViews.h"
 #include "me/netcode/InputStream.h"
 #include "me/netcode/NetTime.h"
 #include "me/netcode/PredictedState.h"
@@ -193,10 +194,18 @@ public:
     bool recordInput(uint16_t channel, const void* data, uint8_t size);
     const ClientInputStream& inputStream() const { return inputStream_; }
 
-    // The network time this client shows an entity at: its own predicted entities (the character, entities computed
-    // by predicted game code) now (netNow), everything else behind, on the interpolation time (renderTime). Packages
-    // that show things in step with an entity (animation, actions) use it.
+    // The network time this client shows an entity at: entities this client owns now (netNow: what the player does with
+    // them is predicted and shows at once), everything else behind, on the interpolation time (renderTime). Packages
+    // that show things in step with an entity (actions, the clips they start) use it.
     NetTime viewTime(EntityId e) const;
+    // High-fidelity groups as this client shows them (me/netcode/GroupViews.h): one delay per group, its tier.
+    const GroupViews& groupViews() const { return views_; }
+    // Whether a window of an action is open in a group (package me.actions sets it): the group is not slowed down then.
+    using GroupBusy = std::function<bool(uint32_t group, std::span<const EntityId> members)>;
+    void setGroupBusy(GroupBusy busy) { groupBusy_ = std::move(busy); }
+    // How old the newest state is when it arrives (us, smoothed) and how much that varies.
+    double stateAge() const { return stateAge_; }
+    double stateAgeDeviation() const { return stateAgeDev_; }
 
     // ---- predicted game code (me/netcode/PredictedState.h)
     // The steps to run this frame, in order: after a correction the steps since the server's state again (replay),
@@ -460,6 +469,16 @@ private:
         Vec3 offset;  // the visible remainder of corrections
         bool seen = false;
     };
+    // ---- high-fidelity groups
+    GroupViews views_;
+    GroupBusy groupBusy_;
+    double stateAge_ = 0.0, stateAgeDev_ = 0.0;
+    bool stateAgeKnown_ = false;
+    NetTime classicDelay() const;  // the delay of entities outside groups (the interpolation time)
+    double viewTick(EntityId e) const;  // the tick this client shows an entity at
+    void readGroups(BitReader& r);
+    void updateViews(float dt);
+
     PredictedComponents predictedComponents_;
     std::vector<ClientPredicted> predictedEntities_;
     struct PredictedEvent {

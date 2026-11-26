@@ -272,12 +272,52 @@ void ClientHost::takePredictionEffects(std::vector<PredictionKey>& rejected, std
 }
 
 NetTime ClientHost::viewTime(EntityId e) const {
-    if (e != kInvalidEntity && owns(e)) {
-        if (e == predicted_) return netNow_;
-        for (const ClientPredicted& p : predictedEntities_)
-            if (p.entity == e) return netNow_;
-    }
+    if (e != kInvalidEntity && owns(e)) return netNow_;  // what the player does with its own entities shows at once
+    NetTime delay;
+    if (clock_.synced() && views_.delayOf(e, classicDelay(), delay)) return netNow_ - delay;  // its group's delay
     return static_cast<NetTime>(renderTick_ * 1e6 / static_cast<double>(tickRate_ ? tickRate_ : 1));
+}
+
+NetTime ClientHost::classicDelay() const {
+    return netNow_ - static_cast<NetTime>(renderTick_ * 1e6 / static_cast<double>(tickRate_ ? tickRate_ : 1));
+}
+
+double ClientHost::viewTick(EntityId e) const {
+    NetTime delay;
+    if (!clock_.synced() || views_.groups().empty() || !views_.delayOf(e, classicDelay(), delay)) return renderTick_;
+    return static_cast<double>(netNow_ - delay) * static_cast<double>(tickRate_) / 1e6;
+}
+
+void ClientHost::readGroups(BitReader& r) {
+    const uint32_t count = static_cast<uint32_t>(r.readVarUInt());
+    if (!r.ok() || count > 4096) return r.fail();
+    std::vector<ClientGroup> groups(count);
+    for (ClientGroup& g : groups) {
+        g.id = static_cast<uint32_t>(r.readVarUInt());
+        g.tier = static_cast<ViewTier>(r.readU8());
+        const uint32_t n = static_cast<uint32_t>(r.readVarUInt());
+        if (!r.ok() || n > 65536) return r.fail();
+        g.members.resize(n);
+        for (EntityId& e : g.members) e = static_cast<EntityId>(r.readVarUInt());
+    }
+    if (!r.ok()) return;
+    enableRealtime();  // the server judges with the delays this client reports
+    views_.apply(groups, classicDelay());
+}
+
+void ClientHost::updateViews(float dt) {
+    if (!clock_.synced()) return;
+    // how old the newest state is when it comes: measured on snapshots; without them (nothing moved) and never below
+    // it, half the clock's round trip and half a tick (a state waits for the end of its tick on average)
+    const NetTime tick = tickToTime(1, tickRate_);
+    const double floor = clock_.minRttMs() * 500.0 + static_cast<double>(tick) * 0.5;
+    const double age = stateAgeKnown_ ? std::max(stateAge_, floor) : floor;
+    const double dev = std::max(stateAgeDev_, clock_.jitterMs() * 500.0);
+    views_.update(dt, classicDelay(), age, dev, tick, groupBusy_);
+    views_.takeReports([&](uint32_t group, NetTime delay) {
+        uint32_t data[2] = {group, static_cast<uint32_t>(std::max<NetTime>(0, delay))};
+        recordInput(kInputChannelViewOffset, data, sizeof(data));
+    });
 }
 
 int64_t ClientHost::predictionConfirmed(EntityId e) const {

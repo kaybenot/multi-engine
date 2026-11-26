@@ -13,7 +13,10 @@
 
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
+#include "me/netcode/GroupViews.h"
 #include "me/netcode/InputStream.h"
+#include "me/netcode/NetGroups.h"
+#include "me/netcode/StateHistory.h"
 #include "me/netcode/NetTime.h"
 #include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
@@ -53,6 +56,7 @@ struct ServerSettings {
     // server's time when it arrives (its time is moved up to that), and at most inputFutureMs later.
     float maxInputAgeMs = 500.0f;
     float inputFutureMs = 30.0f;
+    GroupSettings groups;  // high-fidelity groups, their history and view tiers
 };
 
 // Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge
@@ -251,6 +255,26 @@ public:
     const PredictedComponents& predictedComponents() const { return predicted_; }
     // A component the owner computes itself (not replicated to it after the spawn).
     bool predictedFor(ClientId client, EntityId e, ComponentId c) const;
+
+    // --- high-fidelity groups, history and view tiers (me/netcode/NetGroups.h, StateHistory.h)
+    // Null while no entity has NetFidelity (nothing is grouped, recorded or sent).
+    const NetGroups* groups() const { return groups_.get(); }
+    uint32_t groupOf(EntityId e) const { return groups_ ? groups_->groupOf(e) : 0; }
+    // a and b belong to one group for `seconds` (a target lock, an interaction waiting to be judged).
+    void hintGroup(EntityId a, EntityId b, float seconds);
+    const StateHistory& history() const { return history_; }
+    StateHistory& history() { return history_; }
+    // How a player sees a group (the server decides; ViewTier::None: it does not see it).
+    ViewTier viewTier(ClientId client, uint32_t group) const;
+    // The delay the player showed the group with at its network time `clientTime` (what it reported in its input
+    // stream, clamped to what its tier allows; before any report: the server's estimate).
+    NetTime viewOffset(ClientId client, uint32_t group, NetTime clientTime) const;
+    // When the player saw a moment of the group: the first time j of its clock with j - D(j) >= `moment`.
+    NetTime judgeTime(ClientId client, uint32_t group, NetTime moment) const;
+    // The range of delays a player's tier allows (security: a bigger report is clamped).
+    NetTime maxViewOffset(ClientId client, ViewTier tier) const;
+    // The owner's time of a player's last movement command the server processed (kNoNetTime: none).
+    NetTime commandTime(ClientId client) const;
     void handleRpc(ClientId from, RpcId id, std::span<const uint8_t> payload);
 
     // --- gameplay API
@@ -284,6 +308,12 @@ public:
         uint64_t snapshotsTruncated = 0;  // budget ran out; the rest goes next tick
         float tickMs = 0.0f;         // how long the last tick took
         float tickMsAverage = 0.0f;  // smoothed over about a second
+        // high-fidelity groups (0 without NetFidelity entities)
+        uint32_t groups = 0;
+        uint32_t groupMembers = 0;
+        uint32_t historyEntities = 0;
+        float groupsMs = 0.0f;   // building the groups, last tick
+        float historyMs = 0.0f;  // recording the history, last tick
     };
     const Stats& stats() const { return stats_; }
 
@@ -335,6 +365,15 @@ private:
         bool inputAckDue = false;
         InputLag lag;
         std::vector<ServerPredicted> predicted;  // its entities computed by predicted game code
+        NetTime lastCommandTime = kNoNetTime;     // the owner's time of the last movement command processed
+        // high-fidelity groups: what it was told, and the delays it reported (time order)
+        std::vector<ClientGroup> sentGroups;
+        struct ReportedOffset {
+            NetTime time;
+            uint32_t group;
+            NetTime delay;
+        };
+        std::vector<ReportedOffset> viewOffsets;
     };
 
     void moveCharacters();
@@ -347,6 +386,14 @@ private:
     void applyAck(Member& m, Tick tick);
     void replicate();
     void writePredictionAcks(Member& m, BitWriter& w);
+    void updateGroups();                   // the groups after this tick, and the history of their members
+    void writeGroups(Member& m, BitWriter& reliable);  // the groups this player sees, when they changed
+    void readViewOffsets(Member& m);       // the delays it reported (input stream)
+    std::unique_ptr<NetGroups> groups_;
+    StateHistory history_;
+    std::unordered_map<EntityId, Tick> historyUntil_;  // recording until this tick (members, and a while after)
+    ComponentId fidelityId_ = kInvalidComponent;
+    ComponentId historyShapeId_ = kInvalidComponent;
     PredictedComponents predicted_;
     std::vector<uint8_t> predictionScratch_;
     double simulationTime_ = 0.0;

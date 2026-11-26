@@ -41,6 +41,8 @@ public enum AssetKind
     Map = 20,
     /// <summary>Foliage (.foliage: instances of one mesh drawn without entities; package me.rendering).</summary>
     Foliage = 21,
+    /// <summary>Timed action (.action: ranges, events, root motion, volumes; package me.actions).</summary>
+    Action = 22,
 }
 
 /// <summary>

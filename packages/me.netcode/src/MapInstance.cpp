@@ -56,6 +56,9 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
         if (components.get(static_cast<ComponentId>(i)).alwaysRelevant) globalComponents_.push_back(static_cast<ComponentId>(i));
     characterId_ = components.idOf(kCharacterControllerName);
     predicted_.init(components);
+    fidelityId_ = components.idOf(kNetFidelityName);
+    historyShapeId_ = components.idOf(kHistoryShapeName);
+    history_.setCapacity(static_cast<uint32_t>(std::ceil(settings.tickRate * std::max(0.1f, settings.groups.historySeconds))) + 2);
     logName_ = name();
     profileName_ = profiling::intern("[" + logName_ + "] tick");
     if (settings_.tickRate == 0) settings_.tickRate = 20;
@@ -105,6 +108,7 @@ void MapInstance::tick() {
         if (!m.inputs) continue;
         const std::vector<InputEvent>& fresh = m.inputs->takeNew();
         m.newInputs.assign(fresh.begin(), fresh.end());
+        readViewOffsets(m);
     }
     events.dispatch();  // what connect / RPC handlers emitted
     // The server's time scale (Simulation.TimeScale): game code, package systems and physics; players'
@@ -147,6 +151,10 @@ void MapInstance::tick() {
         events.endFrame();  // delivers what physics emitted; events older than a tick are dropped
     }
     updateAttachments(world_);  // attached entities follow their parents (as the tick left them)
+    if (fidelityId_ != kInvalidComponent && (groups_ || !world_.entitiesWith(fidelityId_).empty())) {
+        ME_PROFILE_SCOPE("Groups and history");
+        updateGroups();
+    }
     ++tick_;
     {
         ME_PROFILE_SCOPE("Replication");
@@ -250,6 +258,7 @@ void MapInstance::handleInput(ClientId client, BitReader& r) {
         cmd.x = static_cast<int8_t>(r.readU8());
         cmd.z = static_cast<int8_t>(r.readU8());
         cmd.buttons = r.readU8();
+        cmd.time = r.readVarInt();
         if (!r.ok()) return;
         // Commands are sent several times; packets may arrive out of order: keep each one once, in order, also when
         // an older packet comes after a newer one (it fills a gap the newer one left).
@@ -361,6 +370,7 @@ void MapInstance::moveCharacters() {
             CharacterState state = physics_->moveCharacter(e, *cc, intent, kCommandDt);
             physics_->writeCharacter(world_, e, state, Vec3{intent.x, 0.0f, intent.z});
             c.lastProcessedCommand = cmd.sequence;
+            if (cmd.time != 0) c.lastCommandTime = cmd.time;
             ++processed;
         }
         // Where the character is after the last command: the client compares it with its prediction. Only right
@@ -733,9 +743,15 @@ void MapInstance::replicate() {
         }
 
         // --- unreliable snapshot: most starved first, then closest, until the budget is used
+        if (groups_) {  // members of high-fidelity groups first (their positions matter most), then as before
+            for (Candidate& cand : candidates)
+                if (groups_->groupOf(cand.entity) != 0) cand.starvation += 1u << 20;
+        }
         std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
             return a.starvation != b.starvation ? a.starvation > b.starvation : a.distSq < b.distSq;
         });
+        if (groups_)
+            for (Candidate& cand : candidates) cand.starvation &= (1u << 20) - 1;
 
         BitWriter unreliable;
         SentSnapshot& record = c.history[tick_ % kSnapshotHistory];
@@ -783,6 +799,7 @@ void MapInstance::replicate() {
         }
 
         if (!c.predicted.empty()) writePredictionAcks(c, unreliable);
+        if (groups_) writeGroups(c, reliable);
         if (c.inputAckDue && c.inputs) {  // the input stream: what the client may stop repeating
             proto::writeMsg(unreliable, Msg::InputAck);
             unreliable.writeVarUInt(c.inputs->next());

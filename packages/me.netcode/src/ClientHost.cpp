@@ -395,6 +395,7 @@ void ClientHost::update(float dt) {
     if (!serverPaused_) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
+    if (!views_.groups().empty() || stateAgeKnown_) updateViews(dt);
 
     if (streamer_) {  // the map's cells around the camera, before game code looks at the world
         lastCenter_ = streamingCenter();
@@ -578,6 +579,7 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
                 break;
             }
             case Msg::PredictionAck: readPredictionAck(r); break;
+            case Msg::Groups: readGroups(r); break;
             case Msg::InputAck: {
                 const uint32_t next = static_cast<uint32_t>(r.readVarUInt());
                 if (!r.ok()) break;
@@ -760,6 +762,12 @@ bool ClientHost::applySnapshot(BitReader& r) {
     // Snapshots can arrive out of order. An older one carries nothing the newer one did not
     // (the server always sends every field the client has not confirmed), so it is skipped.
     const bool apply = tick > ackNewest_;
+    if (apply && clock_.synced()) {  // how old the newest state is when it comes (the Engaged delay of groups)
+        const double age = static_cast<double>(netNow_ - tickToTime(tick, tickRate_));
+        if (!stateAgeKnown_) stateAge_ = age, stateAgeKnown_ = true;
+        stateAgeDev_ += (std::abs(age - stateAge_) - stateAgeDev_) * 0.05;
+        stateAge_ += (age - stateAge_) * 0.05;
+    }
 
     struct Changed {
         EntityId e;
@@ -852,7 +860,8 @@ void ClientHost::recordTransform(EntityId e, Tick tick) {
         if (h.back().tick + 1 < tick) h.push_back({tick - 1, h.back().transform});
     }
     h.push_back({tick, *t});
-    while (h.size() > 2 && h[1].tick <= renderTick_) h.pop_front();
+    const double keepFrom = std::min(renderTick_, viewTick(e));  // a group may show it behind the interpolation time
+    while (h.size() > 2 && h[1].tick <= keepFrom) h.pop_front();
     while (h.size() > 64) h.pop_front();
 }
 
@@ -918,7 +927,7 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
         return true;
     }
     const auto& h = it->second;
-    const double rt = renderTick_;
+    const double rt = viewTick(e);
     if (rt <= h.front().tick) {
         out = h.front().transform;
         applyDrivenTransform(e, out);

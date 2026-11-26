@@ -73,6 +73,8 @@ internal abstract unsafe class WorldContext
 
     /// <summary>The [PredictedStep] methods of the game (null: none).</summary>
     internal PredictionRunner? Prediction;
+    /// <summary>Every type of the game's assemblies (and packages' C#) this world was built from.</summary>
+    internal IReadOnlyList<Type> Types = Array.Empty<Type>();
 
     /// <summary>Instantiates every system of this side and binds its [Handler] methods.</summary>
     /// <param name="allTypes">Every type of the game assemblies.</param>
@@ -88,6 +90,7 @@ internal abstract unsafe class WorldContext
         EventTypes.RegisterAll(Events, allTypes);
         // predicted game code ([PredictedStep]) of a map instance or a client
         Prediction = this is ServerContext or ClientContext ? PredictionRunner.Create(NativeHost, this is ServerContext, World, this, allTypes) : null;
+        Types = allTypes;
         var types = allTypes
             .Where(t => t.IsClass && !t.IsAbstract && t.IsSubclassOf(SystemBase) && t.GetConstructor(Type.EmptyTypes) != null && Accepts(t))
             .OrderBy(t => t.GetCustomAttribute<UpdateOrderAttribute>()?.Order ?? 0)

@@ -605,8 +605,12 @@ void AnimationSystem::updatePlayer(World& world, Instance& inst, const Animation
     }
     const AnimationParameters* params = lookup<AnimationParameters>(world, paramsId_, inst.entity, inst.paramsRef);
     const bool timed = client_ && inst.entity < kFirstLocalEntity && player.startTick != 0;
-    const double renderTick = timed ? client_->renderTick() : 0.0;
     const double tickRate = client_ ? std::max<uint32_t>(client_->tickRate(), 1) : 1;
+    // A clip started with its own start time (an action's: kAnimationExplicitStart) plays on the time this client shows
+    // the entity at (its own predicted entity: now; others: behind; ClientHost::viewTime); others on the interpolation time.
+    const double renderTick = !timed ? 0.0
+                              : (player.flags & kAnimationExplicitStart) ? static_cast<double>(client_->viewTime(inst.entity)) * tickRate / 1e6
+                                                                          : client_->renderTick();
     const bool paused = (player.flags & kAnimationPaused) != 0;
     // the clip's time from its start tick, on this client's interpolation time
     const double elapsed = timed ? (renderTick - static_cast<double>(player.startTick)) / tickRate : 0.0;
@@ -1168,7 +1172,7 @@ void AnimationServerSystem::updatePlayer(World& world, Entry& entry, AnimationPl
         entry.current = makeMotion(player.clips, entry.clipName, 0, nullptr, ClipLoad::Properties, false);
         entry.speed = player.speed;
         entry.paused = paused;
-        if (stamp) {
+        if (stamp && !(player.flags & kAnimationExplicitStart)) {
             player.startTick = stamp;
             player.startTime = 0.0f;
         }

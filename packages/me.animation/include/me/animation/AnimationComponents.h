@@ -30,6 +30,9 @@ enum AnimationPlayerFlags : uint32_t {
     kAnimationOnce = 1u << 0,          // play once and hold the last frame (default: loop)
     kAnimationPaused = 1u << 1,        // keep the current frame
     kAnimationLoopFromClip = 1u << 2,  // loop as the clip says (a .clip's Loop setting), not by kAnimationOnce
+    // startTick / startTime were set by whoever started the clip (package me.actions: the clip of an action starts
+    // when the action started, possibly before this tick): the server's animation system keeps them
+    kAnimationExplicitStart = 1u << 3,
 };
 
 // Named float values blend trees read ("Speed", "X", "Y"): set on the server with
