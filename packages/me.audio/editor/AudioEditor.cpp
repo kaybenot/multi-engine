@@ -12,6 +12,8 @@
 #include <nlohmann/json.hpp>
 
 #include "AudioDesigner.h"
+#include "AudioMixerWindow.h"
+#include "AudioProfilerWindow.h"
 #include "AudioUi.h"
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
@@ -20,6 +22,7 @@
 #include "me/audio/SoundFile.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
@@ -59,6 +62,7 @@ public:
     void detach() override {
         AudioEngine::instance().stopOwner(previewOwner(), true);
         designer_.stopPreview();
+        mixerWindow_.close();
         AudioEngine::instance().setFocus(nullptr);
     }
 
@@ -96,9 +100,9 @@ public:
         if (event != EditorEvent::FilesChanged) return;
         AudioEngine::instance().reloadProject();
         designer_.reloadIfChanged(*context_, designer_.file());
-        reloadInspectedIfChanged();
+        designer_.filesChanged();
+        mixerWindow_.filesChanged(*context_);
         settingsLoaded_ = false;
-        mixerLoaded_ = false;
     }
 
     // ---- files
@@ -201,6 +205,7 @@ public:
     void windows(std::vector<WindowEntry>& out) const override {
         out.push_back({"AudioDesigner", tr("Audio"), tr("Audio Designer")});
         out.push_back({"AudioMixer", tr("Audio"), tr("Audio Mixer")});
+        out.push_back({"AudioProfiler", tr("Audio"), tr("Audio Profiler")});
     }
     void drawMenu(Menu menu) override {
         if (menu == Menu::Entity && ImGui::BeginMenu(tr("Audio"))) {
@@ -218,18 +223,15 @@ public:
             designer_.drawWindow(*context_, open, focusDesigner_);
             focusDesigner_ = false;
         }
-        if (bool& open = context_->windowOpen("AudioMixer"); open) {
-            ImGui::SetNextWindowSize(ImVec2(460, 520), ImGuiCond_FirstUseEver);
-            if (ImGui::Begin(windowTitle("Audio Mixer", "AudioMixer").c_str(), &open)) {
-                ::me::editor::undoService().bind(mixerUndo_);  // Mixer.json: Ctrl+Z / Ctrl+Y here
-                drawMixer();
-            }
-            ImGui::End();
-        }
+        if (bool& open = context_->windowOpen("AudioMixer"); open) mixerWindow_.drawWindow(*context_, open);
+        if (bool& open = context_->windowOpen("AudioProfiler"); open) profiler_.drawWindow(*context_, open);
     }
 
     // Min / max distance of the selected emitter's event: circles on the ground plane.
     void drawSceneOverlay(const SceneOverlay& view) override {
+        // the Audio Profiler's overlay: every playing 3D sound of the world in the view
+        if (view.world && view.playing && profiler_.overlay() && context_->windowOpen("AudioProfiler"))
+            profiler_.drawOverlay(*context_, view, static_cast<Owner>(view.world));
         if (!view.world || view.selected == kInvalidEntity) return;
         const ComponentRegistry& reg = view.world->registry();
         const ComponentId emitterId = reg.idOf(kAudioEmitterName), transformId = reg.idOf(kTransformName);
@@ -249,8 +251,9 @@ public:
                           t->position + Vec3{std::cos(a1) * radius, 0, std::sin(a1) * radius}, color, 1.5f);
             }
         };
-        circle(desc->minDistance, IM_COL32(250, 170, 90, 230));
-        circle(desc->maxDistance, IM_COL32(250, 120, 90, 140));
+        circle(desc->minDistance, ui::color(ui::Role::Loop, 0.9f));
+        circle(desc->maxDistance, ui::color(ui::Role::Loop, 0.55f));
+        if (desc->effectiveCullDistance() > desc->maxDistance) circle(desc->effectiveCullDistance(), ui::color(ui::Role::TextDim, 0.5f));
     }
 
     // The selected AcousticGeometry box: its 12 edges.
@@ -266,7 +269,7 @@ public:
             for (int a = 0; a < 3; ++a) p = p + box.axes[a] * (((c >> a) & 1) ? 1.0f : -1.0f);
             corner[c] = p;
         }
-        const ImU32 color = IM_COL32(120, 200, 255, 220);
+        const ImU32 color = ui::color(ui::Role::Accent, 0.85f);
         for (int c = 0; c < 8; ++c)
             for (int a = 0; a < 3; ++a)
                 if (!((c >> a) & 1)) view.line(corner[c], corner[c | (1 << a)], color, 1.5f);
@@ -303,6 +306,23 @@ public:
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Samples mixed (and spatialized) at once. Smaller: less delay, more CPU. 512 at 48 kHz is about 11 ms."));
         changed |= ui::sliderInt(tr("Max voices"), &settings_.maxVoices, 16, 512, "%d", 1, 4096);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Sounds mixed at once. When more want to play, the least audible ones become virtual: their time goes on, nothing is mixed, and they come back when there is room."));
+        changed |= ui::sliderInt(tr("Max 3D voices through the spatializer"), &settings_.maxSpatialVoices, 0, 128, "%d", 0, 1024);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many 3D events get HRTF and occlusion (Steam Audio); the others are panned."));
+        changed |= ui::sliderFloat(tr("Virtual below (dB)"), &settings_.virtualBelowDb, -90.0f, -30.0f, "%.0f", -120.0f, -20.0f);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A sound heard quieter than this is not mixed."));
+        changed |= ui::sliderInt(tr("Decoded sounds (MB)"), &settings_.cacheMb, 32, 1024, "%d", 8, 65536);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Memory for decoded sounds; beyond it the ones played longest ago are dropped."));
+        if (ImGui::BeginCombo(tr("Output device"), settings_.device.empty() ? tr("Default device") : settings_.device.c_str())) {
+            if (ImGui::Selectable(tr("Default device"), settings_.device.empty())) settings_.device.clear(), changed = true;
+            for (const std::string& name : AudioEngine::instance().devices())
+                if (ImGui::Selectable(name.c_str(), name == settings_.device)) settings_.device = name, changed = true;
+            ImGui::EndCombo();
+        }
+        changed |= ImGui::Checkbox(tr("Compress sounds in game builds"), &settings_.compressInBuilds);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Builds write .wav and .flac sounds as ADPCM at the project's sample rate (about a quarter of the size). Streamed, looping and lossless events keep their files."));
         changed |= drawGlobalParameters();
         if (context_->packages().enabled("me.audio.steamaudio")) {
             ImGui::SeparatorText("Steam Audio");
@@ -404,15 +424,6 @@ private:
         designer_.open(*context_, file);
     }
 
-    // The inspected event changed on disk (the Audio Designer, a tool): show what is there now.
-    void reloadInspectedIfChanged() {
-        if (path_.empty()) return;
-        AudioEventDesc disk;
-        std::string error;
-        if (!readAudioEvent(path_, disk, &error)) return;
-        if (!loaded_ || disk.toJson() != event_.toJson()) event_ = std::move(disk), loaded_ = true;
-    }
-
     // Steam Audio's acoustics: occlusion / transmission and reverb from AcousticGeometry.
     bool drawAcousticsSettings(nlohmann::json& s) {
         ImGui::SeparatorText(tr("Acoustics"));
@@ -511,17 +522,6 @@ private:
         if (!preview_ && !engine.running()) logWarn("{}", tr("No sound: the audio device could not be opened (see the console)."));
     }
 
-    // Preview of the event being edited (its unsaved state too).
-    void playEditedPreview() {
-        AudioEngine& engine = AudioEngine::instance();
-        engine.stop(preview_, true);
-        PlayParams p;
-        p.owner = previewOwner();
-        p.positioned = previewIn3d_;
-        p.position = previewPosition();
-        preview_ = engine.play(eventAsset_, std::make_shared<AudioEventDesc>(event_), p);
-    }
-
     void createEntityWith(const char* name, const char* component) {
         const EntityId e = context_->createEntity(tr(name));
         World& world = context_->editWorld();
@@ -557,6 +557,16 @@ private:
         if (!isUnder(info.path, context_->project().audioDir()))
             ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Sounds belong in Audio/Sources: move it there (Tools > Check Project Layout)."));
         drawTransport(info);
+        // its shape
+        if (const Waveform* wave = designer_.waveforms().get(*context_, info.id)) {
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            const ImVec2 size(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 5.0f);
+            ImGui::Dummy(size);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), ImGui::GetColorU32(ImGuiCol_FrameBg), ui::rounding(ui::Shape::Frame));
+            WaveformCache::draw(dl, *wave, p0, ImVec2(p0.x + size.x, p0.y + size.y), 0.0f, wave->seconds, ui::color(ui::Role::Waveform));
+            ImGui::TextDisabled("%s", trf("{:.2f} s, {} Hz, {}", wave->seconds, wave->sampleRate, wave->channels == 1 ? tr("mono") : tr("stereo")).c_str());
+        }
         if (ui::button(tr("Create Audio Event"))) createEvent(context_->project().audioDir() / "Events", {info.id});
         ui::hint(tr("Game code plays audio events, not sound files: an event names the sounds and how they play."));
         return true;
@@ -567,219 +577,16 @@ private:
         const bool playing = preview_ && engine.playing(preview_);
         if (ui::button(playing ? tr("Stop") : tr("Play"), playing ? ui::Icon::Stop : ui::Icon::Play)) {
             if (playing) engine.stop(preview_);
-            else if (info.type == AssetType::AudioEvent && info.id == eventAsset_ && loaded_) playEditedPreview();
             else playPreview(info);
         }
     }
 
+    // An audio event in the Inspector: the Audio Designer's document (one place an event is written from).
     bool drawEventInspector(const AssetInfo& info) {
-        if (path_ != info.path) {  // another file: (re)load it
-            path_ = info.path;
-            eventAsset_ = info.id;
-            std::string error;
-            loaded_ = readAudioEvent(path_, event_, &error);
-            error_ = error;
-            reloadBuses();
-        }
-        if (!loaded_) {
-            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", error_.c_str());
-            return true;
-        }
-        AudioEventDesc& d = event_;
-        bool changed = false;
-
-        // ---- preview
-        ImGui::SeparatorText(tr("Preview"));
-        drawTransport(info);
-        ImGui::SameLine();
-        ImGui::Checkbox(tr("3D"), &previewIn3d_);
-        if (previewIn3d_) {
-            ui::sliderFloat(tr("Direction (degrees)"), &previewAngle_, -180.0f, 180.0f, "%.0f", -180.0f, 180.0f);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Where the sound is around you: 0 = ahead, 90 = right, -90 = left, 180 = behind."));
-            ui::sliderFloat(tr("Distance (m)"), &previewDistance_, 0.0f, std::max(10.0f, d.maxDistance * 1.2f), "%.1f", 0.0f, 10000.0f);
-        }
-
-        if (ui::button(tr("Open in Audio Designer"))) openDesigner(info.path);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The timeline: tracks, instruments in time, parameters, automation, a loop region."));
-
-        // ---- sounds: a simple event here, a timeline in the Audio Designer
-        ImGui::SeparatorText(tr("Sounds"));
-        if (d.isSimple()) {
-            AudioInstrument& in = d.simpleInstrument();
-            changed |= audioui::soundsList(*context_, in, [](void* self, AssetId id) {
-                auto* editor = static_cast<AudioEditor*>(self);
-                if (const AssetInfo* s = editor->context_->assets().find(id)) editor->playPreview(*s);
-            }, this);
-            changed |= ImGui::Checkbox(tr("Loop"), &in.loop);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays again and again until stopped (Audio.Stop, the entity goes away)."));
-        } else {
-            size_t instruments = 0;
-            for (const AudioTrack& t : d.tracks) instruments += t.instruments.size();
-            ImGui::TextDisabled("%s", trf("Timeline: {} tracks, {} instruments, {} parameters{}", d.tracks.size(), instruments, d.parameters.size(),
-                                          d.loopRegion ? tr(", loop region") : "").c_str());
-            ui::hint(tr("This event is a timeline: edit its sounds in the Audio Designer."));
-        }
-        for (const AudioParameterDesc& p : d.parameters) ImGui::BulletText("%s  (%g .. %g)", p.name.c_str(), p.min, p.max);
-
-        changed |= audioui::eventMacros(*context_, d);
-
-        ui::hint(tr("Game code: Audio.PlayOneShot(event, position), Audio.Start(event, entity), or the AudioEmitter component."));
-        if (changed) {
-            std::string error;
-            if (!writeAudioEvent(path_, d, &error)) logError("{}", error);
-            AudioEngine::instance().reloadProject();
-        }
-        return true;
+        const fs::path file = info.path;
+        return designer_.drawInspector(*context_, info, [this, file] { openDesigner(file); });
     }
 
-    void reloadBuses() {
-        buses_.clear();
-        mixer_ = MixerDesc::defaults();
-        nlohmann::json j;
-        if (readJsonFile(context_->project().audioDir() / "Mixer.json", j)) mixer_ = MixerDesc::fromJson(j);
-        for (const BusDesc& b : mixer_.buses) buses_.push_back(b.name);
-    }
-
-    // ---- Audio Mixer window: the buses of Mixer.json and the engine's state
-    void drawMixer() {
-        if (!mixerLoaded_) {
-            reloadBuses();
-            mixerLoaded_ = true;
-            mixerUndo_.reset();  // the history starts with the file as loaded
-        }
-        AudioEngine& engine = AudioEngine::instance();
-        const AudioStats st = engine.stats();
-        if (st.running)
-            ImGui::TextDisabled("%s", trf("{} Hz, blocks of {} - {} - {} sounds playing ({} in 3D)", st.sampleRate, st.frameSize, st.spatializer,
-                                          st.instances, st.voices3d).c_str());
-        else ImGui::TextDisabled("%s", tr("Audio is off: it starts with the first sound."));
-        if (st.running && !st.device.empty() && st.device != "-") ImGui::TextDisabled("%s", trf("Device: {}", st.device).c_str());
-        if (st.running && !st.acoustics.empty()) ImGui::TextDisabled("%s", trf("Acoustics: {}", st.acoustics).c_str());
-        ImGui::SeparatorText(tr("Buses (Audio/Mixer.json)"));
-        bool changed = ui::sliderFloat("Master (dB)", &mixer_.masterVolumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
-        int remove = -1;
-        for (size_t i = 0; i < mixer_.buses.size(); ++i) {
-            BusDesc& b = mixer_.buses[i];
-            ImGui::PushID(static_cast<int>(i));
-            changed |= ui::sliderFloat((b.name + " (dB)").c_str(), &b.volumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
-            ImGui::SameLine();
-            if (ui::iconButton("remove", ui::Icon::Close, tr("Remove the bus (its events play on Master)"))) remove = static_cast<int>(i);
-            ImGui::PopID();
-        }
-        if (remove >= 0) {
-            mixer_.buses.erase(mixer_.buses.begin() + remove);
-            changed = true;
-        }
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-        {
-            ::me::editor::UndoService::Ignore notData;  // the name of a bus to add
-            inputText("##newbus", newBus_);
-        }
-        ImGui::SameLine();
-        ImGui::BeginDisabled(newBus_.empty() || newBus_ == "Master" ||
-                             std::any_of(mixer_.buses.begin(), mixer_.buses.end(), [&](const BusDesc& b) { return b.name == newBus_; }));
-        if (ImGui::Button(tr("Add bus"))) {
-            mixer_.buses.push_back({newBus_, 0.0f});
-            newBus_.clear();
-            changed = true;
-        }
-        ImGui::EndDisabled();
-        ui::hint(tr("Events choose their bus; game code changes bus volumes with Audio.SetBusVolume(\"Music\", 0.5f) (e.g. options menus)."));
-        changed |= drawSnapshots();
-        if (changed) {
-            std::string error;
-            if (!writeJsonFile(context_->project().audioDir() / "Mixer.json", mixer_.toJson(), &error)) logError("{}", error);
-            buses_.clear();
-            for (const BusDesc& b : mixer_.buses) buses_.push_back(b.name);
-            engine.reloadProject();
-        }
-    }
-
-    // Snapshots: mixer states that blend in on top (underwater, pause menu). Game code:
-    // Audio.StartSnapshot("Underwater") / Audio.StopSnapshot("Underwater").
-    bool drawSnapshots() {
-        AudioEngine& engine = AudioEngine::instance();
-        ImGui::SeparatorText(tr("Snapshots"));
-        bool changed = false;
-        int remove = -1;
-        std::vector<std::string> targets{"Master"};
-        for (const BusDesc& b : mixer_.buses) targets.push_back(b.name);
-        for (size_t i = 0; i < mixer_.snapshots.size(); ++i) {
-            SnapshotDesc& s = mixer_.snapshots[i];
-            ImGui::PushID(static_cast<int>(i));
-            const float intensity = engine.snapshotIntensity(s.name);
-            const bool on = intensity > 0.0f;
-            if (ui::iconButton("preview", on ? ui::Icon::Stop : ui::Icon::Play, on ? tr("Stop the snapshot") : tr("Start the snapshot (hear it with a preview)"), on)) {
-                if (on) engine.stopSnapshot(s.name);
-                else engine.startSnapshot(s.name);
-            }
-            ImGui::SameLine();
-            const bool open = ImGui::TreeNodeEx("snapshot", ImGuiTreeNodeFlags_SpanAvailWidth, "%s%s", s.name.c_str(),
-                                                on ? trf("  ({:.0f}%)", intensity * 100).c_str() : "");
-            if (open) {
-                std::string name = s.name;
-                if (inputText(tr("Name"), name) && !name.empty() && !mixer_.findSnapshot(name)) {
-                    engine.stopSnapshot(s.name);
-                    s.name = name, changed = true;
-                }
-                changed |= ui::sliderFloat(tr("Fade in (s)"), &s.fadeIn, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
-                changed |= ui::sliderFloat(tr("Fade out (s)"), &s.fadeOut, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
-                int removeBus = -1;
-                for (size_t b = 0; b < s.buses.size(); ++b) {
-                    SnapshotBus& sb = s.buses[b];
-                    ImGui::PushID(static_cast<int>(b));
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
-                    if (ImGui::BeginCombo("##bus", sb.bus.empty() ? "Master" : sb.bus.c_str())) {
-                        for (const std::string& t : targets)
-                            if (ImGui::Selectable(t.c_str(), t == sb.bus)) sb.bus = t, changed = true;
-                        ImGui::EndCombo();
-                    }
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7);
-                    changed |= ImGui::SliderFloat("##db", &sb.volumeDb, -40.0f, 12.0f, tr("%.1f dB"));
-                    ImGui::SameLine();
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
-                    changed |= ImGui::SliderFloat("##lp", &sb.lowpassHz, 0.0f, 20000.0f, sb.lowpassHz > 0.0f ? tr("lowpass %.0f Hz") : tr("no lowpass"),
-                                                  ImGuiSliderFlags_Logarithmic);
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Muffles the bus down to this frequency (underwater, behind a door). 0 = off."));
-                    ImGui::SameLine();
-                    if (ui::iconButton("remove", ui::Icon::Close, tr("Remove"))) removeBus = static_cast<int>(b);
-                    ImGui::PopID();
-                }
-                if (removeBus >= 0) s.buses.erase(s.buses.begin() + removeBus), changed = true;
-                if (ui::button(tr("+ Bus"))) {
-                    s.buses.push_back({"Master", -6.0f, 0.0f});
-                    changed = true;
-                }
-                ImGui::SameLine();
-                if (ui::button(tr("Delete snapshot"), ui::Icon::Close)) remove = static_cast<int>(i);
-                ImGui::TreePop();
-            }
-            ImGui::PopID();
-        }
-        if (remove >= 0) {
-            engine.stopSnapshot(mixer_.snapshots[static_cast<size_t>(remove)].name);
-            mixer_.snapshots.erase(mixer_.snapshots.begin() + remove);
-            changed = true;
-        }
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-        inputText("##newsnapshot", newSnapshot_);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(newSnapshot_.empty() || mixer_.findSnapshot(newSnapshot_));
-        if (ui::button(tr("Add snapshot"))) {
-            SnapshotDesc s;
-            s.name = newSnapshot_;
-            s.buses.push_back({"Master", -6.0f, 0.0f});
-            mixer_.snapshots.push_back(s);
-            newSnapshot_.clear();
-            changed = true;
-        }
-        ImGui::EndDisabled();
-        ui::hint(tr("A snapshot blends a mixer state in on top: e.g. Underwater (quieter, muffled), Pause (only music and UI). Game code: Audio.StartSnapshot(\"Underwater\")."));
-        return changed;
-    }
-
-    // ---- tools
     fs::path resolvePath(const std::string& p) const {
         fs::path path = pathFromUtf8(p);
         if (path.is_relative()) path = context_->project().root / path;
@@ -854,21 +661,27 @@ private:
         nlohmann::json out = d.toJson();
         if (info) out["assetId"] = AssetDatabase::idToString(info->id);
         if (info && args.boolean("preview", false)) playPreview(*info);
-        if (std::find(buses_.begin(), buses_.end(), d.bus) == buses_.end() && !d.bus.empty()) {
-            reloadBuses();
-            if (std::find(buses_.begin(), buses_.end(), d.bus) == buses_.end())
+        if (!d.bus.empty() && d.bus != "Master") {
+            const std::vector<std::string> buses = audioui::busNames(*context_);
+            if (std::find(buses.begin(), buses.end(), d.bus) == buses.end())
                 out["warning"] = "bus '" + d.bus + "' is not in Audio/Mixer.json: the event plays on Master";
         }
-        if (path == path_) path_.clear();  // the inspector reloads it
         designer_.reloadIfChanged(*context_, path);
+        designer_.filesChanged();
         return ToolResult::json(out);
     }
 
     ToolResult runStatusTool() {
         const AudioStats st = AudioEngine::instance().stats();
-        reloadBuses();
+        const MixerDesc& mixer = mixerWindow_.mixer(*context_);
         nlohmann::json snapshots = nlohmann::json::array();
-        for (const SnapshotDesc& s : mixer_.snapshots) snapshots.push_back(s.name);
+        for (const SnapshotDesc& s : mixer.snapshots) snapshots.push_back(s.name);
+        nlohmann::json buses = nlohmann::json::array();
+        for (const BusDesc& b : mixer.buses) {
+            nlohmann::json effects = nlohmann::json::array();
+            for (const EffectDesc& e : b.effects) effects.push_back(EffectDesc::typeName(e.type));
+            buses.push_back({{"name", b.name}, {"parent", b.parent.empty() ? "Master" : b.parent}, {"volumeDb", b.volumeDb}, {"effects", effects}});
+        }
         nlohmann::json globals = nlohmann::json::array();
         for (const AudioParameterDesc& g : audioui::parametersOf(*context_, AudioEventDesc{})) globals.push_back(g.name);
         nlohmann::json events = nlohmann::json::array();
@@ -898,38 +711,22 @@ private:
                                  {"spatializer", st.spatializer},
                                  {"acoustics", st.acoustics},
                                  {"playing", st.instances},
-                                 {"buses", buses_},
+                                 {"voices", st.voices},
+                                 {"maxVoices", st.maxVoices},
+                                 {"virtual", st.virtualInstances},
+                                 {"buses", buses},
                                  {"snapshots", snapshots},
                                  {"globalParameters", globals},
                                  {"events", events}});
     }
 
-    // the event in the inspector
-    fs::path path_;
-    AssetId eventAsset_ = 0;
-    AudioEventDesc event_;
-    bool loaded_ = false;
-    std::string error_;
-    // previews
+    // previews of the Inspector (sound files, the Play item of the file menu)
     InstanceId preview_ = 0;
     bool previewIn3d_ = false;
     float previewAngle_ = 60.0f;
     float previewDistance_ = 3.0f;
-    // mixer
-    MixerDesc mixer_;
-    // Mixer.json as it was: undo writes it back and the engine reloads it
-    ::me::editor::SnapshotUndo mixerUndo_{tr("Audio Mixer"), [this] { return mixer_.toJson(); }, [this](const nlohmann::json& j) {
-        mixer_ = MixerDesc::fromJson(j);
-        std::string error;
-        if (!writeJsonFile(context_->project().audioDir() / "Mixer.json", mixer_.toJson(), &error)) logError("{}", error);
-        buses_.clear();
-        for (const BusDesc& b : mixer_.buses) buses_.push_back(b.name);
-        AudioEngine::instance().reloadProject();
-    }};
-    std::vector<std::string> buses_;
-    bool mixerLoaded_ = false;
-    std::string newBus_;
-    std::string newSnapshot_;
+    AudioMixerWindow mixerWindow_;
+    AudioProfilerWindow profiler_;
     // the Audio Designer window
     AudioDesigner designer_;
     bool focusDesigner_ = false;

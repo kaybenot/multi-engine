@@ -55,6 +55,9 @@ add_library(me_editor SHARED
     src/CrashHandler.cpp
     src/Thumbnails.cpp
     src/NodeCanvas.cpp
+    src/Colors.cpp
+    src/Timeline.cpp
+    src/CurveEditor.cpp
     src/AssetDocument.cpp
     src/code/CodeDocument.cpp
     src/code/CodeEditor.cpp

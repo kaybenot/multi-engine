@@ -118,7 +118,28 @@ Release, MSVC, `steamaudio_bench`, zamknięty betonowy pokój 12 × 5 × 12 m, p
 
 `testTiming` miksuje w czasie rzeczywistym na własnym wątku; jeśli ten wątek zatnie się na ponad 80 ms (zajęta maszyna), test się pomija i to wypisuje.
 
-## 11. Czego nie ma
+## 11. GUI (etap 2)
+
+Wspólne widgety w bibliotece edytora (`editor/include/me/editor/`), do użycia przez każdy pakiet:
+
+| Nagłówek | Co daje |
+|---|---|
+| `Colors.h` | `ui::color(Role)` i `ui::seriesColor(n)`: kolory według znaczenia (głowica, pętla, zaznaczenie, miernik, fala), liczone z motywu. Nowy kod dźwięku nie ma ani jednego `IM_COL32`. |
+| `Timeline.h` | `TimelineView`: czas ↔ piksele, zoom w miejscu kursora (Ctrl + kółko), przesuwanie (środkowy przycisk), linijka, siatka, głowica, przyciąganie do siatki i krawędzi, pasek przewijania; `BoxSelect`. |
+| `CurveEditor.h` | `ui::curveEditor` (krzywa z punktów), `ui::levelMeter` (RMS, szczyt, lampka przesterowania, redukcja), `ui::fader` (tłumik w dB ze skalą konsolety). |
+
+Okna pakietu `me.audio`:
+
+- **Audio Mixer** (`AudioMixerWindow`): paski kanałów, efekty, wysyłki, drzewo szyn, mute / solo, mierniki na żywo, tryb snapshotów na tych samych tłumikach z odsłuchem. Dokument przez `AssetDocument` (Ctrl+S, cofanie); edycja jest słyszalna przed zapisem (`setMixerOverride`).
+- **Audio Designer** (`AudioDesigner`): fale na klipach (`WaveformCache`: szczyty liczone na wątku roboczym i trzymane w `Library/AudioPeaks/`), głowica ustawiana w linijce i przewijanie w trakcie odtwarzania (`seek`), zaznaczanie wielu klipów i ramką, kopiuj / wklej / duplikuj, przenoszenie między ścieżkami, uchwyty fade'ów, solo ścieżek w podglądzie, automatyka w pasie pod ścieżką, podgląd 3D z góry, odsłuch i znaczniki błędów w przeglądarce, „Znajdź użycia”.
+- **Inspektor eventu** edytuje dokument Designera (`AudioDesigner::drawInspector`): jedna ścieżka zapisu pliku.
+- **Audio Profiler** (`AudioProfilerWindow`): wykresy czasu bloku miksu, głosów i pamięci, poziomy szyn w czasie, tabela grających eventów, nakładka w widoku sceny.
+
+Odstępstwa od planu: profiler jest oknem pakietu `me.audio`, nie zakładką `me.profiler` (ten nie zależy od dźwięku, a profiler nie ma jeszcze API rozszerzeń dla pakietów). Oś czasu animacji, akcji i profilera nie korzysta jeszcze z `TimelineView` (etap 6 planu).
+
+Sprawdzone w działającym edytorze (tryb tła, narzędzia MCP `editor_screenshot` / `editor_ui_action`): wszystkie trzy okna rysują się i reagują; autotest `--self-test undo` potwierdza cofanie w mikserze.
+
+## 12. Czego nie ma
 
 - Kolejki komend bez blokad (§4) i banków (§9).
 - Mierników na ścieżkach eventu: miernik jest na szynach.

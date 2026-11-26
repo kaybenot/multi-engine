@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
@@ -210,8 +211,8 @@ bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, Aud
 
 void rolloffCurve(const AudioEventDesc& d) {
     float values[64];
-    const float range = d.maxDistance * 1.25f;
-    for (int i = 0; i < 64; ++i) values[i] = distanceGain(d.rolloff, range * static_cast<float>(i) / 63.0f, d.minDistance, d.maxDistance);
+    const float range = std::max(d.maxDistance * 1.25f, d.effectiveCullDistance() * 1.05f);
+    for (int i = 0; i < 64; ++i) values[i] = d.gainAt(range * static_cast<float>(i) / 63.0f);
     ImGui::PlotLines("##rolloff", values, 64, 0, trf("0 .. {:.0f} m", range).c_str(), 0.0f, 1.05f, ImVec2(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 4));
 }
 
@@ -225,6 +226,21 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
     changed |= ui::sliderFloat(tr("Random pitch (semitones)"), &d.pitchRandomSemitones, 0.0f, 6.0f, "%.2f", 0.0f, 24.0f);
     changed |= ImGui::Checkbox(tr("Stream"), &d.stream);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Read the file while it plays (music, long ambiences) instead of decoding it all first."));
+    if (!d.stream) {
+        bool preload = d.load == LoadPolicy::Preload;
+        if (ImGui::Checkbox(tr("Preload"), &preload)) d.load = preload ? LoadPolicy::Preload : LoadPolicy::OnDemand, changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Decode its sounds when the audio starts, so the first play does not wait. Off: decoded in the background at the first play."));
+        ImGui::SameLine();
+        bool skip = d.late == LatePolicy::Skip;
+        if (ImGui::Checkbox(tr("Skip when late"), &skip)) d.late = skip ? LatePolicy::Skip : LatePolicy::Offset, changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("When its sound is still being decoded as it should start: off = it starts a moment later from where it would be; on = it is not played at all (short sounds that make no sense late)."));
+        ImGui::SameLine();
+        changed |= ImGui::Checkbox(tr("Lossless in builds"), &d.lossless);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("A game build keeps its sound files as they are instead of compressing them (quiet, pure sounds where a faint hiss would be heard)."));
+    }
     const auto buses = busNames(context);
     if (ImGui::BeginCombo(tr("Bus"), d.bus.empty() ? "Master" : d.bus.c_str())) {
         if (ImGui::Selectable("Master", d.bus.empty())) d.bus.clear(), changed = true;
@@ -240,6 +256,10 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
         changed |= ui::sliderFloat(tr("Spatial blend"), &d.spatialBlend, 0.0f, 1.0f, "%.2f", 0.0f, 1.0f);
         changed |= ui::sliderFloat(tr("Min distance (m)"), &d.minDistance, 0.1f, 20.0f, "%.1f", 0.01f, 10000.0f);
         changed |= ui::sliderFloat(tr("Max distance (m)"), &d.maxDistance, 1.0f, 200.0f, "%.1f", d.minDistance, 100000.0f);
+        changed |= ui::sliderFloat(tr("Reach (m)"), &d.cullDistance, 0.0f, 400.0f, d.cullDistance > 0.0f ? "%.1f" : "auto", 0.0f, 100000.0f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", trf("Beyond this the event is not heard and costs nothing: a one-shot does not start, a loop waits. 0 = automatic ({:.0f} m here).",
+                                        d.effectiveCullDistance()).c_str());
         int rolloff = static_cast<int>(d.rolloff);
         if (combo(tr("Rolloff"), rolloff, kRolloffs, 3)) d.rolloff = static_cast<Rolloff>(rolloff), changed = true;
         rolloffCurve(d);
@@ -258,6 +278,9 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
     }
 
     ImGui::SeparatorText(tr("Voices"));
+    changed |= ui::sliderInt(tr("Priority"), &d.priority, 0, 100, "%d", 0, 100);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("Who keeps playing when more sounds want to play than the project has voices: the loudest heard win, and 25 points here count as 20 dB. Dialogue and music high, footsteps low."));
     changed |= ui::sliderInt(tr("Max instances"), &d.maxInstances, 0, 32, "%d", 0, 1024);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many times this event may play at once (per client). 0 = unlimited."));
     if (d.maxInstances > 0) {
@@ -271,93 +294,12 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
 }
 
 bool curveEditor(const char* id, AutomationCurve& curve, float xMin, float xMax, float yMin, float yMax, float marker, ImVec2 size) {
-    ImGui::PushID(id);
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    if (size.x <= 0) size.x = ImGui::GetContentRegionAvail().x;
-    ImGui::InvisibleButton("##canvas", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
-    if (xMax <= xMin) xMax = xMin + 1.0f;
-    auto toScreen = [&](float x, float y) {
-        return ImVec2(p0.x + (x - xMin) / (xMax - xMin) * size.x, p1.y - (std::clamp(y, yMin, yMax) - yMin) / (yMax - yMin) * size.y);
-    };
-    auto fromScreen = [&](ImVec2 s, float& x, float& y) {
-        x = std::clamp(xMin + (s.x - p0.x) / size.x * (xMax - xMin), xMin, xMax);
-        y = std::clamp(yMin + (p1.y - s.y) / size.y * (yMax - yMin), yMin, yMax);
-    };
-    // the zero line (0 dB / 0 semitones)
-    if (yMin < 0 && yMax > 0) dl->AddLine(toScreen(xMin, 0), toScreen(xMax, 0), ImGui::GetColorU32(ImGuiCol_Border));
-    // the curve
-    const ImU32 lineColor = ui::accentColor();
-    if (curve.points.empty()) {
-        dl->AddLine(toScreen(xMin, 0), toScreen(xMax, 0), lineColor, 2.0f);
-    } else {
-        ImVec2 prev = toScreen(xMin, curve.points.front().second);
-        for (const auto& [x, y] : curve.points) {
-            const ImVec2 s = toScreen(x, y);
-            dl->AddLine(prev, s, lineColor, 2.0f);
-            prev = s;
-        }
-        dl->AddLine(prev, toScreen(xMax, curve.points.back().second), lineColor, 2.0f);
-    }
-    if (!std::isnan(marker)) {
-        const ImVec2 a = toScreen(marker, yMin), b = toScreen(marker, yMax);
-        dl->AddLine(ImVec2(a.x, p0.y), ImVec2(b.x, p1.y), IM_COL32(255, 200, 80, 200), 1.5f);
-    }
-    // points: drag, right-click to delete, click empty space to add
-    bool changed = false;
-    static int dragging = -1;
-    static ImGuiID dragOwner = 0;
-    const ImGuiID self = ImGui::GetItemID();
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    int hoveredPoint = -1;
-    for (size_t i = 0; i < curve.points.size(); ++i) {
-        const ImVec2 s = toScreen(curve.points[i].first, curve.points[i].second);
-        const bool near = std::fabs(mouse.x - s.x) < 6 && std::fabs(mouse.y - s.y) < 6;
-        if (near && hovered) hoveredPoint = static_cast<int>(i);
-        dl->AddCircleFilled(s, near ? 5.5f : 4.0f, near || (dragOwner == self && dragging == static_cast<int>(i)) ? IM_COL32(255, 255, 255, 255) : lineColor);
-    }
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        if (hoveredPoint >= 0) {
-            dragging = hoveredPoint;
-        } else {
-            float x, y;
-            fromScreen(mouse, x, y);
-            curve.points.emplace_back(x, y);
-            curve.sort();
-            for (size_t i = 0; i < curve.points.size(); ++i)
-                if (curve.points[i].first == x && curve.points[i].second == y) dragging = static_cast<int>(i);
-            changed = true;
-        }
-        dragOwner = self;
-    }
-    if (dragOwner == self && dragging >= 0 && dragging < static_cast<int>(curve.points.size())) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            float x, y;
-            fromScreen(mouse, x, y);
-            if (x != curve.points[static_cast<size_t>(dragging)].first || y != curve.points[static_cast<size_t>(dragging)].second) {
-                curve.points[static_cast<size_t>(dragging)] = {x, y};
-                // keep the order without losing the dragged point
-                while (dragging > 0 && curve.points[static_cast<size_t>(dragging - 1)].first > x) std::swap(curve.points[static_cast<size_t>(dragging)], curve.points[static_cast<size_t>(dragging - 1)]), --dragging;
-                while (dragging + 1 < static_cast<int>(curve.points.size()) && curve.points[static_cast<size_t>(dragging + 1)].first < x)
-                    std::swap(curve.points[static_cast<size_t>(dragging)], curve.points[static_cast<size_t>(dragging + 1)]), ++dragging;
-                changed = true;
-            }
-            ImGui::SetTooltip("%.2f -> %.1f", curve.points[static_cast<size_t>(dragging)].first, curve.points[static_cast<size_t>(dragging)].second);
-        } else {
-            dragging = -1;
-            dragOwner = 0;
-        }
-    }
-    if (hovered && hoveredPoint >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        curve.points.erase(curve.points.begin() + hoveredPoint);
-        changed = true;
-    }
-    if (hovered && hoveredPoint < 0 && dragging < 0) ImGui::SetTooltip("%s", tr("Click: add a point. Drag: move it. Right-click a point: delete it."));
-    ImGui::PopID();
-    return changed;
+    ui::CurveRange range;
+    range.xMin = xMin;
+    range.xMax = xMax;
+    range.yMin = yMin;
+    range.yMax = yMax;
+    return ui::curveEditor(id, curve.points, range, marker, size);
 }
 
 }  // namespace me::editor::audioui

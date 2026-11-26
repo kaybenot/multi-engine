@@ -25,16 +25,17 @@ Dźwięki poza `Audio/` (np. w `Assets/`) są w złym miejscu. Pokazuje to Tools
 
 ## Projektant dźwięku (Audio Designer)
 
-Okno → **Projektant dźwięku** (albo podwójny klik na evencie). Po lewej eventy z `Audio/Events` z wyszukiwarką i przyciskiem *Nowy event*; można je stąd przeciągać na pole emitera. Po prawej otwarty event:
+Okno → **Projektant dźwięku** (albo podwójny klik na evencie). Po lewej eventy z `Audio/Events` z wyszukiwarką i przyciskiem *Nowy event*. Przycisk ▶ przy evencie odtwarza go jednym kliknięciem, trójkąt ostrzegawczy oznacza problem (brak pliku dźwięku, szyna, której nie ma w mikserze), a prawy klik → *Znajdź użycia* pokazuje sceny i prefaby, które go używają. Eventy można stąd przeciągać na pole emitera. Po prawej otwarty event:
 
-- **Transport**: *Graj* / *Stop* (Spacja) odtwarza to, co widać, *Zwolnij pętlę* pozwala eventowi wyjść z regionu pętli i się skończyć (jak `AudioInstance.Release`). Z *3D* ustawiasz kierunek i odległość źródła wokół siebie. *Przyciągaj* przesuwa instrumenty co 0,05 s (Shift = swobodnie).
+- **Transport**: *Graj* / *Stop* (Spacja) odtwarza to, co widać, **od głowicy**. Klik albo przeciągnięcie w linijce przestawia głowicę; w trakcie odtwarzania dźwięk przewija się razem z nią. *Zwolnij pętlę* pozwala eventowi wyjść z regionu pętli i się skończyć (jak `AudioInstance.Release`). Przycisk *3D* otwiera podgląd z góry: przeciągasz źródło wokół słuchacza, a okręgi pokazują pełną głośność i zasięg eventu.
 - **Parametry**: suwaki parametrów eventu sterują podglądem na żywo. Koło zębate: nazwa, zakres, wartość domyślna i *szybkość dochodzenia* (np. obroty silnika rosną płynnie, choć kod gry ustawia je skokowo). Obok suwaki parametrów globalnych.
-- **Oś czasu**: ścieżki z instrumentami. Instrument przeciągasz, prawą krawędzią ustawiasz długość, podwójny klik albo upuszczenie pliku dźwiękowego dodaje nowy, prawy klik: *Duplikuj*, *Długość dźwięku*, *Usuń* (też klawisz Delete). Pomarańczowy pasek na linijce to **region pętli**: przeciągasz jego końce albo środek. Czerwona głowica pokazuje, gdzie gra podgląd.
-- **Instrument**: dźwięki z playlistą (*Losowo* z wagami i bez powtórki z rzędu, *Tasowanie*, *Po kolei*), początek, długość (0 = długość dźwięku), pętla, głośność i wysokość z losowaniem, wejście i wyciszenie, **prawdopodobieństwo** i **warunek** (gra tylko, gdy parametr jest w zakresie w chwili, gdy dojdzie do niego głowica).
-- **Ścieżka**: nazwa, głośność, wyciszenie i **automatyka**: krzywe głośności (dB) lub wysokości (półtony) względem parametru. Klik dodaje punkt, przeciąganie go przesuwa, prawy klik usuwa. Pionowa linia pokazuje bieżącą wartość parametru.
-- **Event**: makra całego eventu, czyli głośność i wysokość z losowaniem, *Strumień* (muzyka, długie ambienty), szyna, 3D (min / maks. odległość, krzywa spadku, *Mieszanie przestrzenne*, **HRTF**, pochłanianie przez powietrze, okluzja), głosy (maks. instancji, co gdy pełno, odstęp), wejście i wyciszenie przy zatrzymaniu.
+- **Oś czasu**: ścieżki z klipami (instrumentami). Klip pokazuje **kształt fali** swojego dźwięku. Przeciągasz go, żeby go przesunąć (także na inną ścieżkę), prawą krawędzią ustawiasz długość, a uchwytami w górnych rogach **wejście i wyciszenie**. Przeciągnięcie po pustym miejscu zaznacza ramką, Ctrl / Shift + klik dodaje do zaznaczenia. Ctrl+C / Ctrl+V / Ctrl+D: kopiuj, wklej przy głowicy, duplikuj; Delete usuwa. Klipy przyciągają się do siatki, do krawędzi innych klipów i do głowicy (Shift: swobodnie). Podwójny klik albo upuszczenie pliku dźwiękowego dodaje klip. Pomarańczowy pasek na linijce to **region pętli**: przeciągasz jego końce albo środek.
+- **Widok**: Ctrl + kółko przybliża w miejscu kursora, środkowy przycisk myszy przesuwa, *Dopasuj* (F) pokazuje cały event.
+- **Nagłówek ścieżki**: *M* wycisza (zapisywane z eventem), *S* to solo (tylko do odsłuchu), pole głośności, a *A* rozwija **automatykę** w pasie pod ścieżką: krzywe głośności (dB) lub wysokości (półtony) względem parametru. Klik dodaje punkt, przeciąganie go przesuwa, prawy klik usuwa. Pionowa linia pokazuje bieżącą wartość parametru.
+- **Klip**: dźwięki z playlistą (*Losowo* z wagami i bez powtórki z rzędu, *Tasowanie*, *Po kolei*), początek, długość (0 = długość dźwięku), pętla, głośność i wysokość z losowaniem, **prawdopodobieństwo** i **warunek** (gra tylko, gdy parametr jest w zakresie w chwili, gdy dojdzie do niego głowica).
+- **Event**: makra całego eventu, czyli głośność i wysokość z losowaniem, *Strumień* (muzyka, długie ambienty), *Wczytaj z góry*, szyna, 3D (min / maks. odległość, **zasięg**, krzywa spadku, *Mieszanie przestrzenne*, **HRTF**, pochłanianie przez powietrze, okluzja), głosy (**priorytet**, maks. instancji, co gdy pełno, odstęp), wejście i wyciszenie przy zatrzymaniu.
 
-Każda zmiana zapisuje się od razu. Prosty event (jedna ścieżka, jeden instrument od 0 s) da się też edytować w inspektorze, bez otwierania okna.
+Zmiany zostają w oknie do zapisania (**Ctrl+S**); działa cofanie i ponawianie, tytuł okna pokazuje gwiazdkę przy niezapisanych zmianach, a przed ich utratą edytor pyta. Inspektor eventu pokazuje podgląd, podsumowanie i makra i edytuje **ten sam dokument** co Projektant: event jest zapisywany z jednego miejsca.
 
 ### Jak to gra
 
@@ -49,7 +50,25 @@ Przykład silnika samochodu: ścieżka *Idle* z zapętlonym dźwiękiem i automa
 
 ## Mikser i snapshoty
 
-Okno → **Mikser audio**: stan silnika audio, głośności szyn z `Mixer.json` i **snapshoty**. Snapshot nakłada na mikser zmiany szyn (głośność w dB i filtr dolnoprzepustowy) z czasem wejścia i wyjścia, np. *Underwater* (wszystko ciszej i przytłumione) albo *Pause* (zostaje muzyka i UI). Przycisk ▶ przy snapshocie włącza go w edytorze, żeby było słychać, co robi. Kilka snapshotów naraz się sumuje. Kod gry: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
+Okno → **Mikser audio**: `Mixer.json` jako konsoleta. Każda szyna ma pasek kanału: nazwę, szynę, do której gra, **efekty** (filtry, pasma EQ, kompresor, limiter, pogłos, delay), **wysyłki** do innych szyn, *M* (wyciszenie) i *S* (solo, tylko do odsłuchu), **miernik** (słupek RMS, kreska szczytu, lampka przesterowania, redukcja kompresora) i **tłumik** w dB. Master jest ostatni i ma domyślnie włączony **limiter**, więc wiele głośnych dźwięków naraz nie przesterowuje.
+
+- **Drzewo szyn**: szyna może grać do innej szyny (np. *Footsteps* do *SFX*); tłumik rodzica działa na wszystko pod nim.
+- **Ducking**: kompresor na szynie *Music* z polem *Sterowany przez* = *Dialogue* ścisza muzykę, gdy ktoś mówi.
+- **Wspólny pogłos**: szyna z efektem *Pogłos* (Miks = 1) i wysyłki do niej z innych szyn. Szyna o nazwie `Reverb` dostaje też pogłos pomieszczenia ze Steam Audio.
+- **Snapshoty**: w pasku narzędzi wybierasz snapshot i te same tłumiki pokazują to, co snapshot dodaje każdej szynie (0 dB = nie rusza jej), a pod nazwą ustawiasz filtr dolnoprzepustowy. *Odsłuch* włącza snapshot z wybraną intensywnością, żeby było słychać, co edytujesz. Przykłady: *Underwater* (wszystko ciszej i przytłumione), *Pause* (zostaje muzyka i UI). Kod gry: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
+
+To, co widać, słychać od razu, także przed zapisaniem; **Ctrl+S** zapisuje `Mixer.json`, działa cofanie. Kod gry: `Audio.SetBusVolume`, `Audio.SetBusMute`, `Audio.SetBusPaused`.
+
+## Głosy, pamięć i pauza
+
+- **Głosy.** Projekt ma budżet miksowanych głosów (Project Settings → Audio → *Maks. głosów*). Gdy chce grać więcej dźwięków, silnik miksuje te słyszane najgłośniej (głośność × tłumienie odległości), ważone **priorytetem** eventu (0–100; dialogi i muzyka wysoko, kroki nisko). Pozostałe stają się **wirtualne**: ich czas płynie, nic nie jest miksowane, a gdy zwolni się miejsce albo podejdziesz bliżej, wracają we właściwym miejscu. One-shot, którego nikt by nie usłyszał (poza *zasięgiem* albo cichszy niż wszystko, co gra), nie startuje wcale.
+- **Pamięć.** Pliki są dekodowane w tle i trzymane w pamięci podręcznej z budżetem (*Zdekodowane dźwięki (MB)*). Event z *Wczytaj z góry* jest dekodowany przy starcie silnika; pozostałe przy pierwszym odtworzeniu, bez zatrzymywania gry (dźwięk startuje chwilę później, od miejsca, w którym by był, albo wcale przy *Pomiń, gdy spóźniony*). Z kodu: `Audio.Preload(AudioEvents.Boss.Roar)`, `Audio.Unload`, `Audio.IsLoaded`.
+- **Pauza i przewijanie.** `instance.Pause()` / `Resume()`, `instance.Seek(sekundy)`, `Audio.SetBusPaused("SFX", true)`. Gdy serwer jest wstrzymany, dźwięki świata stoją i wracają w tym samym miejscu.
+- **Urządzenia.** `Audio.Devices`, `Audio.SetDevice(nazwa)`, `Audio.Device`. Bez urządzenia (albo po jego odłączeniu) silnik działa dalej po cichu i sam wraca do grania, gdy urządzenie się pojawi.
+
+## Profiler dźwięku
+
+Okno → **Profiler dźwięku**: czas wątku audio na blok (czerwona linia to długość bloku), liczba miksowanych i wirtualnych głosów, pamięć zdekodowanych dźwięków, poziomy szyn w czasie i tabela grających eventów (stan, na ile dB jest słyszany, odległość, priorytet, głosy, szyna, pozycja na osi czasu). *Pokaż w scenie* rysuje w widokach Scene i Game każdy grający dźwięk 3D z jego zasięgiem.
 
 ## Kod gry
 
@@ -86,7 +105,7 @@ Pliki są w JSON, więc dobrze wyglądają w diffach gita, a narzędzia MCP `aud
 
 ## Akustyka
 
-Ściany, podłogi i przeszkody to encje z komponentem [AcousticGeometry](api:AcousticGeometry) (Entity → Audio → *Geometria akustyczna*): prostopadłościan z materiałem (beton, drewno, szkło, dywan...). Ze Steam Audio dźwięki za ścianą cichną i tracą wysokie tony (okluzja, transmisja przez materiał), a pomieszczenia dostają pogłos policzony z geometrii wokół słuchacza. Event może to wyłączyć (*Okluzja*, *Pogłos* w sekcji 3D). Szczegóły: [Steam Audio](../../../me.audio.steamaudio/Documentation~/pl/index.md).
+Ściany, podłogi i przeszkody to encje z komponentem [AcousticGeometry](api:AcousticGeometry) (Entity → Audio → *Geometria akustyczna*) z materiałem (beton, drewno, szkło, dywan...). Kształt to prostopadłościan, **siatka kolizji modelu** (`Shape = Mesh`: budynki, skały) albo **teren** encji (`Shape = Terrain`). Ze Steam Audio dźwięki za ścianą cichną i tracą wysokie tony (okluzja, transmisja przez materiał), a pomieszczenia dostają pogłos policzony z geometrii wokół słuchacza. Event może to wyłączyć (*Okluzja*, *Pogłos* w sekcji 3D). Szczegóły: [Steam Audio](../../../me.audio.steamaudio/Documentation~/pl/index.md).
 
 ## Tryb Play i kilku klientów
 
@@ -94,6 +113,7 @@ W trybie Play słychać tylko klienta pokazanego w widoku Game (przełącznik *C
 
 ## Ograniczenia tej wersji
 
-- Pliki są dekodowane przy pierwszym odtworzeniu (krótka przerwa przy dużych plikach). Muzykę i długie ambienty oznacz jako *Strumień*.
-- Automatyka steruje głośnością i wysokością ścieżek. Efekty na ścieżkach (filtry, pogłos) i instrumenty zagnieżdżone (event w evencie) to następny etap, podobnie jak banki w buildzie.
-- Geometria akustyczna to prostopadłościany. Siatki modeli, bake'owane sondy i pathing to następny etap.
+- Automatyka steruje głośnością i wysokością ścieżek. Efekty są na szynach miksera, nie na ścieżkach eventu; instrumenty zagnieżdżone (event w evencie) to następny etap.
+- Mierniki są na szynach, nie na ścieżkach eventu.
+- Build gry zapisuje dźwięki `.wav` i `.flac` jako ADPCM (ok. 1/4 rozmiaru; Project Settings → Audio → *Kompresuj dźwięki w buildach gry*). Eventy strumieniowane, zapętlone i oznaczone *Bezstratnie w buildach* zachowują swoje pliki. Banków (jeden plik na mapę) jeszcze nie ma.
+- Bake'owane sondy akustyczne i pathing to następny etap.

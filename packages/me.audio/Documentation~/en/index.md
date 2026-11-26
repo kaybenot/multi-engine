@@ -25,16 +25,17 @@ Sounds outside `Audio/` (e.g. in `Assets/`) are in the wrong place: Tools → Ch
 
 ## Audio Designer
 
-Window → **Audio Designer** (or double-click an event). On the left the events of `Audio/Events` with a search field and *New event*; drag them from here onto an emitter's field. On the right the open event:
+Window → **Audio Designer** (or double-click an event). On the left the events of `Audio/Events` with a search field and *New event*. The ▶ button of an event plays it with one click, a warning triangle marks a problem (a missing sound file, a bus that is not in the mixer), and right-click → *Find uses* lists the scenes and prefabs that use it. Drag events from here onto an emitter's field. On the right the open event:
 
-- **Transport**: *Play* / *Stop* (Space) plays what is on screen, *Release loop* lets the event leave its loop region and end (like `AudioInstance.Release`). With *3D* you set the direction and distance of the source around you. *Snap* moves instruments in steps of 0.05 s (Shift = freely).
+- **Transport**: *Play* / *Stop* (Space) plays what is on screen **from the playhead**. Click or drag in the ruler to move the playhead; while it plays, the sound follows. *Release loop* lets the event leave its loop region and end (like `AudioInstance.Release`). The *3D* button opens a view from above: drag the source around the listener; the circles show full volume and the event's reach.
 - **Parameters**: sliders of the event's parameters drive the preview live. The gear: name, range, default and *seek speed* (e.g. engine RPM rises smoothly even when game code sets it in jumps). Next to them sliders of the global parameters.
-- **Timeline**: tracks of instruments. Drag an instrument to move it, its right edge to set a length; double-click or drop a sound file to add one; right-click: *Duplicate*, *Length of the sound*, *Delete* (the Delete key too). The orange bar on the ruler is the **loop region**: drag its ends or its middle. The red playhead shows where the preview is.
-- **Instrument**: sounds with a playlist (*Random* with weights and no repeat in a row, *Shuffle*, *Sequential*), start, length (0 = the sound's own), loop, volume and pitch with randomization, fade in and out, **probability** and a **condition** (plays only if a parameter is in a range when the playhead reaches it).
-- **Track**: name, volume, mute and **automation**: curves of volume (dB) or pitch (semitones) against a parameter. Click adds a point, drag moves it, right-click deletes it. A vertical line shows the parameter's value now.
-- **Event**: the event's macros: volume and pitch with randomization, *Stream* (music, long ambiences), the bus, 3D (min / max distance, rolloff, *Spatial blend*, **HRTF**, air absorption, occlusion), voices (max instances, what happens when full, cooldown), fade in and the fade-out when stopped.
+- **Timeline**: tracks of clips (the instruments). A clip shows the **waveform** of its sound. Drag it to move it (to another track too), its right edge for its length, the handles at its top corners for its **fade in and out**. Drag over empty space to select with a box, Ctrl / Shift + click to add to the selection. Ctrl+C / Ctrl+V / Ctrl+D: copy, paste at the playhead, duplicate; Delete removes. Clips snap to the grid, to each other's edges and to the playhead (Shift: freely). Double-click or drop a sound file to add a clip. The orange bar on the ruler is the **loop region**: drag its ends or its middle.
+- **View**: Ctrl + wheel zooms at the cursor, the middle mouse button pans, *Fit* (F) shows the whole event.
+- **Track header**: *M* mutes (saved with the event), *S* is solo (for listening only), a volume field, and *A* opens the track's **automation** in a lane under it: curves of volume (dB) or pitch (semitones) against a parameter. Click adds a point, drag moves it, right-click deletes it. A vertical line shows the parameter's value now.
+- **Clip**: sounds with a playlist (*Random* with weights and no repeat in a row, *Shuffle*, *Sequential*), start, length (0 = the sound's own), loop, volume and pitch with randomization, **probability** and a **condition** (plays only if a parameter is in a range when the playhead reaches it).
+- **Event**: the event's macros: volume and pitch with randomization, *Stream* (music, long ambiences), *Preload*, the bus, 3D (min / max distance, **reach**, rolloff, *Spatial blend*, **HRTF**, air absorption, occlusion), voices (**priority**, max instances, what happens when full, cooldown), fade in and the fade-out when stopped.
 
-Every change is saved at once. A simple event (one track, one instrument at 0 s) can also be edited in the inspector, without opening the window.
+Changes stay in the window until saved (**Ctrl+S**); undo and redo work, the window's title shows a star while there are unsaved changes, and the editor asks before they are lost. The Inspector's view of an event shows a preview, a summary and the macros and edits **the same document** as the Designer: an event is written from one place.
 
 ### How it plays
 
@@ -49,7 +50,25 @@ A car engine, for example: an *Idle* track with a looping sound and volume autom
 
 ## Mixer and snapshots
 
-Window → **Audio Mixer**: the audio engine's state, the volumes of the buses of `Mixer.json`, and **snapshots**. A snapshot blends changes of buses (volume in dB and a lowpass filter) into the mixer with fade-in and fade-out times, e.g. *Underwater* (everything quieter and muffled) or *Pause* (only music and UI remain). The ▶ button of a snapshot turns it on in the editor so you hear what it does. Several snapshots at once add up. Game code: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
+Window → **Audio Mixer**: `Mixer.json` as a console. Every bus has a channel strip: its name, the bus it plays into, **effects** (filters, EQ bands, compressor, limiter, reverb, delay), **sends** to other buses, *M* (mute) and *S* (solo, for listening only), a **meter** (an RMS bar, a peak line, a clip lamp, the compressor's gain reduction) and a **fader** in dB. Master comes last and has a **limiter** on by default, so many loud sounds at once do not clip.
+
+- **Bus tree**: a bus can play into another bus (e.g. *Footsteps* into *SFX*); the parent's fader acts on everything under it.
+- **Ducking**: a compressor on *Music* with *Driven by* = *Dialogue* turns the music down while someone speaks.
+- **A shared reverb**: a bus with a *Reverb* effect (Mix = 1) and sends to it from other buses. A bus named `Reverb` also gets the room reverb of Steam Audio.
+- **Snapshots**: pick a snapshot in the toolbar and the same faders show what it adds to each bus (0 dB = it leaves the bus alone); below the name you set its low-pass. *Audition* blends it in at the chosen intensity so you hear what you edit. Examples: *Underwater* (everything quieter and muffled), *Pause* (only music and UI remain). Game code: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
+
+What is on screen is heard at once, before it is saved too; **Ctrl+S** writes `Mixer.json`, and undo works. Game code: `Audio.SetBusVolume`, `Audio.SetBusMute`, `Audio.SetBusPaused`.
+
+## Voices, memory and pause
+
+- **Voices.** A project has a budget of mixed voices (Project Settings → Audio → *Max voices*). When more sounds want to play, the engine mixes the ones heard loudest (volume × distance attenuation), weighted by the event's **priority** (0–100; dialogue and music high, footsteps low). The others become **virtual**: their time goes on, nothing is mixed, and when there is room or you come closer they return at the right place. A one-shot nobody would hear (beyond its *reach*, or quieter than everything that plays) does not start at all.
+- **Memory.** Files are decoded in the background and kept in a cache with a budget (*Decoded sounds (MB)*). An event with *Preload* is decoded when the engine starts; the others at their first play, without stopping the game (the sound starts a moment later, from where it would be, or not at all with *Skip when late*). From code: `Audio.Preload(AudioEvents.Boss.Roar)`, `Audio.Unload`, `Audio.IsLoaded`.
+- **Pause and seek.** `instance.Pause()` / `Resume()`, `instance.Seek(seconds)`, `Audio.SetBusPaused("SFX", true)`. While the server is paused the world's sounds stand still and go on from the same place.
+- **Devices.** `Audio.Devices`, `Audio.SetDevice(name)`, `Audio.Device`. Without a device (or after it is unplugged) the engine keeps running silently and plays again by itself when a device appears.
+
+## Audio Profiler
+
+Window → **Audio Profiler**: the audio thread's time per block (the red line is the block's length), mixed and virtual voices, the memory of decoded sounds, bus levels over time and a table of the playing events (state, how many dB it is heard at, distance, priority, voices, bus, timeline position). *Show in the scene* draws every playing 3D sound with its reach in the Scene and Game views.
 
 ## Game code
 
@@ -86,7 +105,7 @@ The files are JSON, so they read well in git diffs, and the MCP tools `audio_eve
 
 ## Acoustics
 
-Walls, floors and obstacles are entities with the [AcousticGeometry](api:AcousticGeometry) component (Entity → Audio → *Acoustic Geometry*): a box with a material (concrete, wood, glass, carpet...). With Steam Audio sounds behind a wall get quieter and lose their highs (occlusion, transmission through the material), and rooms get a reverb worked out from the geometry around the listener. An event can turn this off (*Occlusion*, *Reverb* in its 3D section). Details: [Steam Audio](../../../me.audio.steamaudio/Documentation~/en/index.md).
+Walls, floors and obstacles are entities with the [AcousticGeometry](api:AcousticGeometry) component (Entity → Audio → *Acoustic Geometry*) with a material (concrete, wood, glass, carpet...). Its shape is a box, the **collision mesh of a model** (`Shape = Mesh`: buildings, rocks) or the entity's **terrain** (`Shape = Terrain`). With Steam Audio sounds behind a wall get quieter and lose their highs (occlusion, transmission through the material), and rooms get a reverb worked out from the geometry around the listener. An event can turn this off (*Occlusion*, *Reverb* in its 3D section). Details: [Steam Audio](../../../me.audio.steamaudio/Documentation~/en/index.md).
 
 ## Play mode and several clients
 
@@ -94,6 +113,7 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
 
 ## Limits of this version
 
-- Files are decoded when first played (a short pause for large files). Mark music and long ambiences as *Stream*.
-- Automation drives the volume and pitch of tracks. Effects on tracks (filters, reverb) and nested instruments (an event inside an event) are a later stage, like banks in builds.
-- Acoustic geometry is boxes. Model meshes, baked probes and pathing are a later stage.
+- Automation drives the volume and pitch of tracks. Effects are on the mixer's buses, not on an event's tracks; nested instruments (an event inside an event) are a later stage.
+- Meters are on buses, not on an event's tracks.
+- A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. There are no banks (one file per map) yet.
+- Baked acoustic probes and pathing are a later stage.

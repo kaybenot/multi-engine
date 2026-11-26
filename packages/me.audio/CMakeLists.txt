@@ -36,7 +36,13 @@ me_add_package(
     PRIVATE_LINK me_miniaudio
     RUNTIME_FACTORY createAudioPackage
     EDITOR_TARGET me_audio_editor
-    EDITOR_SOURCES editor/AudioEditor.cpp editor/AudioUi.cpp editor/AudioDesigner.cpp
+    EDITOR_SOURCES
+        editor/AudioEditor.cpp
+        editor/AudioUi.cpp
+        editor/AudioDesigner.cpp
+        editor/AudioMixerWindow.cpp
+        editor/AudioProfilerWindow.cpp
+        editor/Waveforms.cpp
     EDITOR_FACTORY createAudioEditor)
 
 if(ME_BUILD_TESTS)
