@@ -4,6 +4,7 @@
 // them with a watermark: "I have every input of this player up to time X". Inputs are events on channels: the
 // input actions marked "network" in Project Settings > Input (channel = their number), and the engine's own
 // channels (kInputChannelEngine and above: the view offset of a group, ...).
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -40,6 +41,7 @@ struct InputEvent {
 };
 inline constexpr uint8_t kInputEventClamped = 1u << 0;  // the server moved its time into the plausible range
 inline constexpr uint8_t kInputEventAfterGap = 1u << 1;  // inputs before it were lost for good
+inline constexpr uint8_t kInputEventRejected = 1u << 2;  // over its channel's rate, or refused by a validator: not used
 
 // ---------------------------------------------------------------- client
 
@@ -123,6 +125,43 @@ private:
 struct InputTimeLimits {
     NetTime maxAge = 400 * kNetMillisecond;   // an input older than now - maxAge is moved to that time
     NetTime future = 30 * kNetMillisecond;    // an input later than now + future is moved to that time
+    // events per second of one game channel at most (0: no limit), with a burst of `rateBurst`; measured on the
+    // events' own times (which only grow and stay within the range above), so a client cannot get more by lying
+    float ratePerSecond = 0.0f;
+    float rateBurst = 8.0f;
+};
+
+// The rate of a client's clock against the server's: the time its input packets cover, against the server's time,
+// over windows of a few seconds. A clock that runs faster (a speed hack) is clamped anyway (inputs never get later
+// than now + future), but is reported: telemetry, and the game may act on it.
+struct ClockRateCheck {
+    static constexpr NetTime kWindow = 3 * kNetSecond;
+    static constexpr double kTolerance = 0.03;  // the clock sync slews at most 5 % and only briefly
+    double rate = 1.0;         // the last window's rate (1: as fast as the server)
+    uint32_t fastWindows = 0;  // windows faster than 1 + kTolerance
+    uint32_t inARow = 0;
+    bool suspected = false;    // two windows in a row were fast
+
+    void observe(NetTime now, NetTime covered) {
+        if (startNow_ == kNoNetTime) {
+            startNow_ = now;
+            startCovered_ = covered;
+            return;
+        }
+        if (now - startNow_ < kWindow) return;
+        rate = static_cast<double>(covered - startCovered_) / static_cast<double>(now - startNow_);
+        if (rate > 1.0 + kTolerance) {
+            ++fastWindows;
+            if (++inARow >= 2) suspected = true;
+        } else {
+            inARow = 0;
+        }
+        startNow_ = now;
+        startCovered_ = covered;
+    }
+
+private:
+    NetTime startNow_ = kNoNetTime, startCovered_ = 0;
 };
 
 // The inputs of one player on the server, in a ring, by number. Every packet repeats what the server has not
@@ -140,6 +179,9 @@ public:
         uint64_t clamped = 0;      // events whose time was moved into the plausible range
         uint64_t packets = 0;
         uint64_t stalePackets = 0;  // older than one already applied (reordered): only their events count
+        uint64_t rateLimited = 0;   // over their channel's rate: not used
+        uint64_t rejected = 0;      // refused by the game's validators
+        NetTime maxAhead = 0;       // the furthest a packet claimed to be ahead of the server (before clamping)
     };
 
     // Reads one InputStream record. now: the server's time; limits: how far the client's times may be from it.
@@ -153,6 +195,9 @@ public:
             return false;
         }
         ++stats_.packets;
+        limits_ = limits;
+        clock_.observe(now, covered);
+        if (covered - now > stats_.maxAhead) stats_.maxAhead = covered - now;
         const NetTime lo = now - limits.maxAge, hi = now + limits.future;
         if (first > next_) {  // the client dropped events it could not send any more: a gap
             stats_.gaps += 1;
@@ -215,6 +260,25 @@ public:
     uint32_t next() const { return next_; }
     bool started() const { return watermark_ != kNoNetTime; }
     const Stats& stats() const { return stats_; }
+    const ClockRateCheck& clockRate() const { return clock_; }
+
+    // A game channel's own rate (events per second, 0: no limit; burst: how many at once); otherwise the limits'.
+    void setChannelRate(uint16_t channel, float perSecond, float burst) {
+        if (channel >= kInputChannelEngine) return;
+        Bucket& b = buckets_[channel & (kBuckets - 1)];
+        b.custom = true;
+        b.rate = perSecond;
+        b.burst = burst;
+    }
+    // Refuses an event already handed out in takeNew (a validator said no): ranges and judges no longer see it.
+    bool reject(uint32_t seq) {
+        if (seq >= next_ || (next_ > kCapacity && seq < next_ - kCapacity)) return false;
+        Slot& slot = ring_[static_cast<size_t>(seq % kCapacity)];
+        if (!slot.present || slot.event.seq != seq || (slot.event.flags & kInputEventRejected)) return false;
+        slot.event.flags |= kInputEventRejected;
+        ++stats_.rejected;
+        return true;
+    }
 
     // Events that became complete since the last call to takeNew (in order): what game code reads every tick.
     // Valid until the next read().
@@ -231,7 +295,7 @@ public:
             const Slot& slot = ring_[static_cast<size_t>(s % kCapacity)];
             if (!slot.present || slot.event.seq != s) continue;
             if (slot.event.time > to) break;
-            if (slot.event.time >= from) f(slot.event);
+            if (slot.event.time >= from && !(slot.event.flags & kInputEventRejected)) f(slot.event);
         }
     }
 
@@ -253,8 +317,34 @@ private:
                 gapPending_ = false;
             }
             ++next_;
+            if (!withinRate(slot.event)) {
+                slot.event.flags |= kInputEventRejected;
+                ++stats_.rateLimited;
+                continue;
+            }
             fresh_.push_back(slot.event);
         }
+    }
+    // A token bucket per game channel on the events' times (a channel shares its bucket with channels 64 apart).
+    struct Bucket {
+        bool custom = false;
+        float rate = 0.0f, burst = 0.0f;
+        double tokens = -1.0;  // < 0: full
+        NetTime last = 0;
+    };
+    static constexpr uint32_t kBuckets = 64;
+    bool withinRate(const InputEvent& e) {
+        if (e.channel >= kInputChannelEngine) return true;
+        Bucket& b = buckets_[e.channel & (kBuckets - 1)];
+        const float rate = b.custom ? b.rate : limits_.ratePerSecond;
+        if (rate <= 0.0f) return true;
+        const double burst = std::max(1.0, static_cast<double>(b.custom ? b.burst : limits_.rateBurst));
+        if (b.tokens < 0.0) b.tokens = burst;
+        else b.tokens = std::min(burst, b.tokens + static_cast<double>(e.time - b.last) * 1e-6 * rate);
+        b.last = e.time;
+        if (b.tokens < 1.0) return false;
+        b.tokens -= 1.0;
+        return true;
     }
 
     std::array<Slot, kCapacity> ring_{};
@@ -264,6 +354,9 @@ private:
     NetTime lastEventTime_ = kNoNetTime;
     std::vector<InputEvent> fresh_, freshOut_;
     Stats stats_;
+    InputTimeLimits limits_;
+    ClockRateCheck clock_;
+    std::array<Bucket, kBuckets> buckets_{};
 };
 
 }  // namespace me

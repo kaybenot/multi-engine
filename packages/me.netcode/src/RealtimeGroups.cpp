@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 
+#include <nlohmann/json.hpp>
+
 #include "me/replication/MapInstance.h"
 #include "me/world/Builtins.h"
 
@@ -17,6 +19,22 @@ void MapInstance::hintGroup(EntityId a, EntityId b, float seconds) {
         groups_->setSettings(settings_.groups);
     }
     groups_->hint(a, b, tick_ + static_cast<Tick>(std::ceil(std::max(0.0f, seconds) * static_cast<float>(settings_.tickRate))));
+}
+
+void MapInstance::describeRealtime(nlohmann::json& out) const {
+    if (!groups_ && history_.entities() == 0) return;
+    nlohmann::json values = nlohmann::json::array();
+    values.push_back({"groups", stats_.groups});
+    values.push_back({"members", stats_.groupMembers});
+    values.push_back({"history entities", stats_.historyEntities});
+    values.push_back({"history KB", std::round(static_cast<double>(history_.bytes()) / 10.24) / 100.0});
+    if (groups_) {
+        values.push_back({"merges", groups_->stats().merges});
+        values.push_back({"splits", groups_->stats().splits});
+    }
+    values.push_back({"groups ms per tick", std::round(stats_.groupsMs * 1000.0f) / 1000.0f});
+    values.push_back({"history ms per tick", std::round(stats_.historyMs * 1000.0f) / 1000.0f});
+    out["groups"] = {{"title", "High-fidelity groups"}, {"values", std::move(values)}};
 }
 
 void MapInstance::updateGroups() {
@@ -120,7 +138,9 @@ void MapInstance::readViewOffsets(Member& m) {
         ViewTier tier = ViewTier::Engaged;
         for (const ClientGroup& g : m.sentGroups)
             if (g.id == group) tier = g.tier;
-        const NetTime delay = std::clamp<NetTime>(static_cast<NetTime>(e.u(1)), 0, maxViewOffset(m.id, tier));
+        const NetTime most = maxViewOffset(m.id, tier);
+        if (static_cast<NetTime>(e.u(1)) > most) ++m.offsetsLimited;  // claims to see later than its lag allows
+        const NetTime delay = std::clamp<NetTime>(static_cast<NetTime>(e.u(1)), 0, most);
         m.viewOffsets.push_back({e.time, group, delay});
     }
     // keep about two seconds of reports per player (and the last one of every group)

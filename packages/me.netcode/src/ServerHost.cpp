@@ -325,6 +325,11 @@ void ServerHost::arrive(Connection& c) {
     to->arrive(c.id, entity);
 }
 
+bool ServerHost::transportStats(ClientId client, TransportStats& out) const {
+    auto it = clientConnections_.find(client);
+    return it != clientConnections_.end() && transport_.stats(it->second, out);
+}
+
 uint32_t ServerHost::epochOf(ClientId client) const {
     auto it = clientConnections_.find(client);
     if (it == clientConnections_.end()) return 0;

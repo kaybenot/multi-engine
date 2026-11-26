@@ -57,6 +57,9 @@ struct ServerSettings {
     // server's time when it arrives (its time is moved up to that), and at most inputFutureMs later.
     float maxInputAgeMs = 500.0f;
     float inputFutureMs = 30.0f;
+    // events per second of one game channel at most (0: no limit; MapInstance::setInputRate per channel), burst
+    float inputRatePerSecond = 0.0f;
+    float inputRateBurst = 8.0f;
     GroupSettings groups;  // high-fidelity groups, their history and view tiers
 };
 
@@ -113,6 +116,8 @@ public:
     virtual void send(ClientId client, Channel channel, std::span<const uint8_t> data) = 0;
     virtual void kick(ClientId client, std::string_view reason) = 0;
     virtual uint32_t epochOf(ClientId client) const = 0;  // the map epoch of the player (protocol)
+    // What the transport measures of the player's connection (round trip, loss); false: nothing known.
+    virtual bool transportStats(ClientId /*client*/, TransportStats& /*out*/) const { return false; }
     // Who the player is (me/replication/Auth.h); null for a server without an authenticator.
     // Thread-safe while the instances tick (accounts only change between ticks).
     virtual const PlayerAccount* accountOf(ClientId /*client*/) const { return nullptr; }
@@ -204,8 +209,10 @@ public:
     }
     // The statistics of every system (HostSystem::describe) into `out`, a JSON object.
     void describeSystems(nlohmann::json& out) const {
+        describeRealtime(out);  // high-fidelity groups and the history (nothing without NetFidelity entities)
         for (const auto& s : systems_) s->describe(out);
     }
+    void describeRealtime(nlohmann::json& out) const;
     const ServerSettings& settings() const { return settings_; }
     float tickInterval() const { return 1.0f / static_cast<float>(settings_.tickRate); }
     Tick currentTick() const { return tick_; }
@@ -246,6 +253,33 @@ public:
     InputLag inputLag(ClientId client) const;
     // The plausible range of a player's input times, from its measured lag (section 5 of the design).
     InputTimeLimits inputLimits(ClientId client) const;
+    // A game channel's own rate limit for every player (events per second, 0: none; burst: how many at once).
+    void setInputRate(uint16_t channel, float perSecond, float burst);
+    // Refuses an input of this tick (a validator of the game said no): ThisTick, ranges and judges no longer see it.
+    bool rejectInput(ClientId client, uint32_t seq);
+
+    // --- telemetry (docs/design/realtime-interactions.md, stage 8): what the server measured of each player
+    struct PlayerTelemetry {
+        ClientId client = kNoClient;
+        float rttMs = 0.0f, rttJitterMs = 0.0f, lossPercent = 0.0f;  // the transport's
+        float inputLagMs = 0.0f, inputJitterMs = 0.0f;               // how late its inputs arrive
+        uint64_t inputs = 0, duplicates = 0, gaps = 0, lostInputs = 0;
+        uint64_t clamped = 0;       // input times moved into the plausible range (too old / from the future)
+        uint64_t rateLimited = 0;   // over a channel's rate
+        uint64_t rejected = 0;      // refused by the game's validators
+        uint64_t offsetsLimited = 0;  // reported view delays bigger than its lag allows (cut down)
+        double clockRate = 1.0;     // its clock against the server's (last window)
+        uint32_t fastClockWindows = 0;
+        bool fastClock = false;     // suspected: two windows in a row more than 3 % fast
+        float maxAheadMs = 0.0f;    // the furthest its inputs claimed to be ahead of the server
+        uint64_t judged = 0, judgedAtLimit = 0;  // interactions it judged; resolved at the limit without its inputs
+    };
+    bool telemetry(ClientId client, PlayerTelemetry& out) const;
+    void forEachTelemetry(const std::function<void(const PlayerTelemetry&)>& f) const;
+    // Every player and the aggregates of the instance (means, 95th percentiles, sums, suspects) as JSON.
+    nlohmann::json telemetryJson() const;
+    // Packages that judge interactions count them per judge here (telemetry).
+    void countJudged(ClientId client, bool atLimit);
 
     // --- predicted game code (me/netcode/PredictedState.h)
     // The steps to run in this tick, in order (per entity, ascending): every step of a player's predicted entity
@@ -384,7 +418,13 @@ private:
             NetTime delay;
         };
         std::vector<ReportedOffset> viewOffsets;
+        uint64_t offsetsLimited = 0, judged = 0, judgedAtLimit = 0;
     };
+    struct ChannelRate {
+        uint16_t channel;
+        float perSecond, burst;
+    };
+    std::vector<ChannelRate> channelRates_;
 
     void moveCharacters();
     void updateSimulation();

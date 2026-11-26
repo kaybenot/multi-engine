@@ -264,6 +264,7 @@ public static unsafe class Bootstrap
                 client.Input.Update(dt);  // input actions: once, before every system
                 client.CheckSession();    // SessionChanged
             }
+            context.Validators?.Run();  // the game's [InputValidator]s: before anything reads this tick's inputs
             context.Prediction?.Run();  // predicted game code: the steps due (after the inputs were recorded)
             context.ForEach<GameSystem>(nameof(GameSystem.OnTick), s => s.OnTick(dt));
         }

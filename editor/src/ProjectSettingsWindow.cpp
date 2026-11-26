@@ -351,6 +351,11 @@ void EditorApp::drawProjectSettings() {
                 "their measured lag plus a margin). An older one is moved up: holding packets back gives no advantage."));
         changed |= ui::sliderFloat(tr("Input future tolerance"), &n.realtime.inputFutureMs, 0.0f, 200.0f, "%.0f ms", 0.0f, 1000.0f, 1.0f);
         help(tr("An input from later than the server's time by more than this (a client clock running fast) is moved back."));
+        changed |= ui::sliderFloat(tr("Input events per second"), &n.realtime.inputRatePerSecond, 0.0f, 240.0f, "%.0f", 0.0f, 10000.0f, 1.0f);
+        help(tr("The most events of one input channel a second (measured on their own times), more are not used and are counted in the "
+                "telemetry. 0: no limit. Game code can set a channel's own rate (Inputs.SetRate)."));
+        changed |= ui::sliderFloat(tr("Input events at once"), &n.realtime.inputRateBurst, 1.0f, 64.0f, "%.0f", 1.0f, 1000.0f, 1.0f);
+        help(tr("How many events of a channel may come at once before the rate applies."));
         ImGui::SeparatorText(tr("Handshake"));
         changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
         help(tr("A new connection that sends no Hello in this time is dropped."));

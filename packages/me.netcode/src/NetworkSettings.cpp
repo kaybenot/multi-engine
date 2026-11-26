@@ -31,7 +31,9 @@ json NetworkSettings::write() const {
              {{"enabled", realtime.enabled},
               {"inputSendRate", realtime.inputSendRate},
               {"maxInputAgeMs", realtime.maxInputAgeMs},
-              {"inputFutureMs", realtime.inputFutureMs}}},
+              {"inputFutureMs", realtime.inputFutureMs},
+              {"inputRatePerSecond", realtime.inputRatePerSecond},
+              {"inputRateBurst", realtime.inputRateBurst}}},
             {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
@@ -56,10 +58,14 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "inputSendRate", realtime.inputSendRate);
         jsonRead(*it, "maxInputAgeMs", realtime.maxInputAgeMs);
         jsonRead(*it, "inputFutureMs", realtime.inputFutureMs);
+        jsonRead(*it, "inputRatePerSecond", realtime.inputRatePerSecond);
+        jsonRead(*it, "inputRateBurst", realtime.inputRateBurst);
     }
     realtime.inputSendRate = std::clamp(realtime.inputSendRate, 10.0f, 500.0f);
     realtime.maxInputAgeMs = std::clamp(realtime.maxInputAgeMs, 50.0f, 5000.0f);
     realtime.inputFutureMs = std::clamp(realtime.inputFutureMs, 0.0f, 1000.0f);
+    realtime.inputRatePerSecond = std::clamp(realtime.inputRatePerSecond, 0.0f, 10000.0f);
+    realtime.inputRateBurst = std::clamp(realtime.inputRateBurst, 1.0f, 1000.0f);
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
@@ -119,6 +125,8 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.maxPendingConnections = network.maxPendingConnections;
     s.maxInputAgeMs = network.realtime.maxInputAgeMs;
     s.inputFutureMs = network.realtime.inputFutureMs;
+    s.inputRatePerSecond = network.realtime.inputRatePerSecond;
+    s.inputRateBurst = network.realtime.inputRateBurst;
     return s;
 }
 

@@ -19,6 +19,7 @@
 #include "ProjectLayout.h"
 #include "LogBuffer.h"
 #include "me/core/Log.h"
+#include "me/replication/ClientHost.h"
 #include "me/world/Builtins.h"
 
 #ifdef ME_WITH_DOTNET
@@ -1178,6 +1179,114 @@ void EditorApp::registerPlayTools() {
                     gameClient_ = static_cast<int>(client);
                 }
                 return ToolResult::json(playStatus());
+            },
+    });
+
+    tools_.add({
+        .name = "net_simulate",
+        .title = "Simulated network per client",
+        .description =
+            "Play mode's simulated network (docs/design/realtime-interactions.md): sets the conditions between the server and "
+            "every client, or one client (`client`), from a preset or values; `clear` gives a client back the shared ones. "
+            "Returns each client's conditions and what it measures: round trip, its jitter, clock sync, and the delay D of "
+            "every high-fidelity group it sees (Engaged / Observing).",
+        .input = ToolSchema()
+                     .integer("client", "Only this client (0, 1, ...); left out: everyone")
+                     .string("preset", "lan | good (20 ms ping) | average (80 ms) | poor (150 ms) | bad (250 ms, duplicates, reordering)")
+                     .number("latencyMs", "One-way delay in ms")
+                     .number("jitterMs", "Random extra delay, +/- ms")
+                     .number("lossPercent", "Packets lost, 0 to 100")
+                     .number("duplicatePercent", "Packets delivered twice, 0 to 100")
+                     .number("reorderPercent", "Packets held back behind later ones, 0 to 100")
+                     .boolean("clear", "With `client`: back to the shared conditions"),
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireProject();
+                if (!session_) throw ToolError("Play mode is not running (play_start).");
+                const int count = session_->clientCount();
+                const int only = args.has("client") ? static_cast<int>(args.integer("client")) : -1;
+                if (args.has("client") && (only < 0 || only >= count)) throw ToolError("client must be 0.." + std::to_string(count - 1));
+                NetConditions c = playSettings_.network;
+                if (only >= 0) session_->clientNetworkConditions(only, c);
+                if (args.has("preset")) {
+                    const std::string p = args.string("preset");
+                    if (p == "lan") c = {.latencyMs = 1};
+                    else if (p == "good") c = {.latencyMs = 10, .jitterMs = 3};
+                    else if (p == "average") c = {.latencyMs = 40, .jitterMs = 10, .lossPercent = 1};
+                    else if (p == "poor") c = {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2};
+                    else if (p == "bad") c = {.latencyMs = 125, .jitterMs = 40, .lossPercent = 5, .duplicatePercent = 1, .reorderPercent = 5};
+                    else throw ToolError("preset must be lan, good, average, poor or bad");
+                }
+                if (args.has("latencyMs")) c.latencyMs = std::clamp(args.number("latencyMs"), 0.0, 2000.0);
+                if (args.has("jitterMs")) c.jitterMs = std::clamp(args.number("jitterMs"), 0.0, 1000.0);
+                if (args.has("lossPercent")) c.lossPercent = std::clamp(args.number("lossPercent"), 0.0, 100.0);
+                if (args.has("duplicatePercent")) c.duplicatePercent = std::clamp(args.number("duplicatePercent"), 0.0, 100.0);
+                if (args.has("reorderPercent")) c.reorderPercent = std::clamp(args.number("reorderPercent"), 0.0, 100.0);
+                const bool change = args.has("preset") || args.has("latencyMs") || args.has("jitterMs") || args.has("lossPercent") ||
+                                    args.has("duplicatePercent") || args.has("reorderPercent");
+                if (only >= 0 && args.boolean("clear", false)) session_->clearClientNetworkConditions(only);
+                else if (only >= 0 && change) session_->setClientNetworkConditions(only, c);
+                else if (change) {
+                    playSettings_.network = c;
+                    session_->setNetworkConditions(c);
+                    for (int i = 0; i < count; ++i) session_->clearClientNetworkConditions(i);
+                }
+                json clients = json::array();
+                for (int i = 0; i < count; ++i) {
+                    NetConditions n = playSettings_.network;
+                    const bool own = session_->clientNetworkConditions(i, n);
+                    ClientHost& client = session_->client(i);
+                    json groups = json::array();
+                    for (const ClientGroup& g : client.groupViews().groups())
+                        groups.push_back({{"group", g.id},
+                                          {"tier", g.tier == ViewTier::Engaged ? "Engaged" : "Observing"},
+                                          {"delayMs", static_cast<double>(client.groupViews().groupDelay(g.id)) * 1e-3}});
+                    clients.push_back({{"client", i},
+                                       {"own", own},
+                                       {"latencyMs", n.latencyMs},
+                                       {"jitterMs", n.jitterMs},
+                                       {"lossPercent", n.lossPercent},
+                                       {"duplicatePercent", n.duplicatePercent},
+                                       {"reorderPercent", n.reorderPercent},
+                                       {"measuredRttMs", client.clock().rttMs()},
+                                       {"measuredJitterMs", client.clock().jitterMs()},
+                                       {"clockSynced", client.clock().synced()},
+                                       {"groups", std::move(groups)}});
+                }
+                return ToolResult::json({{"clients", std::move(clients)}});
+            },
+    });
+
+    tools_.add({
+        .name = "net_telemetry",
+        .title = "What the server measured of each player",
+        .description =
+            "In play mode: per player of a map instance, what the server measured (docs/design/realtime-interactions.md, stage 8): "
+            "round trip, loss, how late its inputs arrive, inputs clamped (too old / from the future), over a channel's rate, "
+            "refused by the game's validators, view delays cut down to what its lag allows, its clock's rate and whether it is "
+            "suspected of running fast, interactions it judged and how many at the limit; and the instance's aggregates "
+            "(means, 95th percentiles, sums, suspects). `file` also writes it there (JSON).",
+        .input = ToolSchema()
+                     .integer("instance", "The map instance's id (default: the first)")
+                     .string("file", "Also write the JSON to this file (relative to the project)"),
+        .readOnly = false,
+        .handler =
+            [this](const ToolArgs& args, ToolCall&) {
+                requireProject();
+                if (!session_) throw ToolError("Play mode is not running (play_start).");
+                MapInstance* instance = session_->server().defaultInstance();
+                if (args.has("instance")) instance = session_->server().instance(static_cast<MapInstanceId>(args.integer("instance")));
+                if (!instance) throw ToolError("No such map instance (list_instances).");
+                json out = instance->telemetryJson();
+                if (args.has("file")) {
+                    const std::filesystem::path file = project_.root / std::filesystem::path(args.string("file"));
+                    std::error_code ec;
+                    std::filesystem::create_directories(file.parent_path(), ec);
+                    std::ofstream f(file, std::ios::binary);
+                    if (!f) throw ToolError("Cannot write " + args.string("file"));
+                    f << out.dump(2);
+                }
+                return ToolResult::json(out);
             },
     });
 

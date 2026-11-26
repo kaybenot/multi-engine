@@ -1404,6 +1404,10 @@
     "Reordering": "Przestawianie kolejności",
     "Unreliable packets held back by one more latency, so later ones overtake them.": "Pakiety zawodne wstrzymane o jeszcze jedno opóźnienie, więc późniejsze je wyprzedzają.",
     "Network (input stream)": "Sieć (strumień wejść)",
-    "Every press, release and change of value goes to the server with its exact time, repeated against loss (C# Inputs on the server: ThisTick, Range, Watermark). For fast interactions: blocks, dodges, attacks judged as the player saw them.": "Każde wciśnięcie, puszczenie i zmiana wartości trafia na serwer z dokładnym czasem, powtarzane na wypadek utraty (C# Inputs na serwerze: ThisTick, Range, Watermark). Do szybkich interakcji: bloków, uników, ataków ocenianych tak, jak widział je gracz."
+    "Every press, release and change of value goes to the server with its exact time, repeated against loss (C# Inputs on the server: ThisTick, Range, Watermark). For fast interactions: blocks, dodges, attacks judged as the player saw them.": "Każde wciśnięcie, puszczenie i zmiana wartości trafia na serwer z dokładnym czasem, powtarzane na wypadek utraty (C# Inputs na serwerze: ThisTick, Range, Watermark). Do szybkich interakcji: bloków, uników, ataków ocenianych tak, jak widział je gracz.",
+    "Input events per second": "Zdarzenia wejścia na sekundę",
+    "The most events of one input channel a second (measured on their own times), more are not used and are counted in the telemetry. 0: no limit. Game code can set a channel's own rate (Inputs.SetRate).": "Najwięcej zdarzeń jednego kanału wejścia na sekundę (mierzone na ich własnych czasach); nadmiarowe nie są używane i trafiają do telemetrii. 0: bez limitu. Kod gry może ustawić kanałowi własny limit (Inputs.SetRate).",
+    "Input events at once": "Zdarzenia wejścia naraz",
+    "How many events of a channel may come at once before the rate applies.": "Ile zdarzeń kanału może przyjść naraz, zanim zacznie działać limit."
   }
 }

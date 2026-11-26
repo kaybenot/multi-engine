@@ -367,14 +367,14 @@ void ProjectilesServer::update(World& world, float) {
 }
 
 void ProjectilesServer::describe(nlohmann::json& out) const {
-    out["projectiles"] = {{"title", "Projectiles"},
-                          {"values",
-                           {{"flying", pool_.size()},
-                            {"spawned", stats_.spawned},
-                            {"course changes", stats_.redirected},
-                            {"hit the world", stats_.hitWorld},
-                            {"hit entities", stats_.hitEntities},
-                            {"ms per tick", stats_.ms}}}};
+    nlohmann::json values = nlohmann::json::array();
+    values.push_back({"flying", pool_.size()});
+    values.push_back({"spawned", stats_.spawned});
+    values.push_back({"course changes", stats_.redirected});
+    values.push_back({"hit the world", stats_.hitWorld});
+    values.push_back({"hit entities", stats_.hitEntities});
+    values.push_back({"ms per tick", stats_.ms});
+    out["projectiles"] = {{"title", "Projectiles"}, {"values", std::move(values)}};
 }
 
 // ================================================================ client

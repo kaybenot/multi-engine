@@ -122,6 +122,37 @@ public static class StaminaRules
 }
 ```
 
+**Grupy wysokiej wierności i historia.** Encja z komponentem [NetFidelity](api:NetFidelity) (gracze, przeciwnicy, pociski symulowane na serwerze) wchodzi w grupę z encjami w zasięgu `Reach`: serwer nagrywa ich stany do historii ([History.TryGetState](api:History.TryGetState), [History.Sweep](api:History.Sweep), [History.Overlap](api:History.Overlap) — kształt z [HistoryShape](api:HistoryShape)) i każdy klient pokazuje wszystkich członków grupy z **jednym** opóźnieniem: małym, gdy gracz może za chwilę wejść w interakcję (`Engaged`), większym, gdy tylko patrzy (`Observing`; wyniki przychodzą wtedy przed kontaktem). Serwer zna opóźnienie, z którym gracz widział grupę ([NetView.JudgeTime](api:NetView.JudgeTime)), więc może ocenić, co gracz widział w chwili decyzji. Gra bez `NetFidelity` nie ma grup, historii ani dodatkowych wiadomości.
+
+**Zatrzymanie elastyczne.** [Presentation.HitStop](api:Presentation.HitStop) zatrzymuje encje na ekranie klienta na co najmniej `minMs`, najwyżej `maxMs` (z numerem interakcji: do jej wyniku), potem doganiają, grając szybciej. Wypełnia czekanie na wynik u źródła i u widzów.
+
+```csharp
+public sealed class Impacts : ClientSystem
+{
+    public void Show(EntityId attacker, EntityId target) => Presentation.HitStop(new[] { attacker, target }, 60, 150);
+}
+```
+
+**Bezpieczeństwo i telemetria.** Serwer nie ufa czasom klienta: przycina je do zakresu wynikającego ze zmierzonego opóźnienia, zgłoszone opóźnienie widoku grupy obcina do tego, na co pozwala opóźnienie gracza, a zegar klienta, który chodzi szybciej niż serwer, wykrywa (dwa okna po 3 s z rzędu szybciej o ponad 3 %). Limit zdarzeń na kanał: **Ustawienia projektu → Network → Zdarzenia wejścia na sekundę** albo [Inputs.SetRate](api:Inputs.SetRate) dla jednego kanału. Własne reguły gry: statyczna metoda z [InputValidator](api:InputValidatorAttribute) dostaje każde wejście, zanim zobaczy je kod gry; `false` odrzuca je (nie ma go w `Inputs.ThisTick`, `Inputs.Range` ani w tym, co nacisnął sędzia interakcji). Co serwer zmierzył: [NetTelemetry.Of](api:NetTelemetry.Of) (ping, utrata, opóźnienie wejść, przycięte, ponad limit, odrzucone, obcięte opóźnienia, tempo zegara, sędziowane interakcje) i [NetTelemetry.ExportJson](api:NetTelemetry.ExportJson) (wszyscy gracze i agregaty instancji). Silnik tylko mierzy: co zrobić z podejrzanym, decyduje gra.
+
+```csharp
+public static class AimRules
+{
+    // kierunek celowania musi być wektorem jednostkowym
+    [InputValidator("Player/Aim")]
+    static bool Aim(Player player, in InputEvent e) => MathF.Abs(e.X * e.X + e.Y * e.Y - 1f) < 0.01f;
+}
+
+public sealed class Watchdog : ServerSystem
+{
+    public override void OnPlayerDisconnected(Player player)
+    {
+        var t = NetTelemetry.Of(player);
+        if (t.FastClock || t.Rejected > 0) Log.Warn($"{player}: zegar {t.ClockRate:F2}x, odrzucone {t.Rejected}");
+    }
+}
+```
+
 W trybie Play okno **Ustawienia gry → Symulowana sieć** ma presety (LAN, dobra, średnia, słaba, zła) oraz opóźnienie, jitter, utratę, duplikaty i przestawianie kolejności, wspólne albo **per klient** (np. 1v1v1 z trzema różnymi pingami).
 
 ## Ustawienia

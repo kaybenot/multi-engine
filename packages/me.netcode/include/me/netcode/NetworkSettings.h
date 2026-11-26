@@ -42,6 +42,8 @@ struct NetworkSettings {
         float inputSendRate = 120.0f;  // input stream packets per second at most
         float maxInputAgeMs = 500.0f;  // an input older than this when it arrives is moved up to it
         float inputFutureMs = 30.0f;   // an input later than the server's time by more than this is moved back
+        float inputRatePerSecond = 0.0f;  // events of one game channel per second at most (0: no limit)
+        float inputRateBurst = 8.0f;      // ...and at once
     } realtime;
     struct Local {
         uint32_t tickRate = 60;             // Hz

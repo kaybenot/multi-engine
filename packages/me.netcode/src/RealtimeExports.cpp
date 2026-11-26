@@ -101,6 +101,64 @@ extern "C" ME_EXPORT uint32_t meNetInputRange(void* host, uint32_t client, int64
     return n;
 }
 
+// Servers: the players with inputs in this tick, into out (at most max); returns how many there are.
+extern "C" ME_EXPORT uint32_t meNetInputPlayers(void* host, uint32_t* out, uint32_t max) {
+    if (!host) return 0;
+    MapInstance* instance = static_cast<MapInstance*>(host);
+    uint32_t n = 0;
+    for (ClientId c : instance->clients())
+        if (!instance->newInputs(c).empty()) {
+            if (n < max) out[n] = c;
+            ++n;
+        }
+    return n;
+}
+
+// Servers: refuses an input of this tick (a validator of the game said no). 1: refused.
+extern "C" ME_EXPORT int32_t meNetInputReject(void* host, uint32_t client, uint32_t seq) {
+    return host && static_cast<MapInstance*>(host)->rejectInput(client, seq) ? 1 : 0;
+}
+
+// Servers: a game channel's own rate limit for every player (events per second, 0: none).
+extern "C" ME_EXPORT void meNetInputRate(void* host, uint32_t channel, float perSecond, float burst) {
+    if (host && channel < kInputChannelEngine) static_cast<MapInstance*>(host)->setInputRate(static_cast<uint16_t>(channel), perSecond, burst);
+}
+
+// The layout C# mirrors (MultiEngine.PlayerTelemetry).
+struct NativeTelemetry {
+    uint32_t client;
+    float rttMs, rttJitterMs, lossPercent, inputLagMs, inputJitterMs;
+    uint64_t inputs, duplicates, gaps, lostInputs, clamped, rateLimited, rejected, offsetsLimited;
+    double clockRate;
+    uint32_t fastClockWindows;
+    int32_t fastClock;
+    float maxAheadMs;
+    uint32_t pad;
+    uint64_t judged, judgedAtLimit;
+};
+static_assert(sizeof(NativeTelemetry) == 128, "mirrored in C# (PlayerTelemetry)");
+
+// Servers: what the server measured of a player. 1: known.
+extern "C" ME_EXPORT int32_t meNetTelemetry(void* host, uint32_t client, NativeTelemetry* out) {
+    if (!host || !out) return 0;
+    MapInstance::PlayerTelemetry t;
+    if (!static_cast<MapInstance*>(host)->telemetry(client, t)) return 0;
+    *out = NativeTelemetry{t.client, t.rttMs, t.rttJitterMs, t.lossPercent, t.inputLagMs, t.inputJitterMs, t.inputs, t.duplicates, t.gaps,
+                           t.lostInputs, t.clamped, t.rateLimited, t.rejected, t.offsetsLimited, t.clockRate, t.fastClockWindows,
+                           t.fastClock ? 1 : 0, t.maxAheadMs, 0, t.judged, t.judgedAtLimit};
+    return 1;
+}
+
+// Servers: every player and the instance's aggregates as JSON, into buffer (UTF-8, ends with 0); returns the bytes
+// needed with the 0 (more than capacity: call again with a bigger buffer).
+extern "C" ME_EXPORT uint32_t meNetTelemetryJson(void* host, char* buffer, uint32_t capacity) {
+    if (!host) return 0;
+    const std::string text = static_cast<MapInstance*>(host)->telemetryJson().dump();
+    const uint32_t need = static_cast<uint32_t>(text.size() + 1);
+    if (buffer && capacity >= need) std::memcpy(buffer, text.c_str(), need);
+    return need;
+}
+
 // Servers: how late a player's inputs arrive. out3 = lag ms, jitter ms, gaps so far.
 extern "C" ME_EXPORT void meNetInputLag(void* host, uint32_t client, float* out3) {
     if (!host || !out3) return;

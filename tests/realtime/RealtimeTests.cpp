@@ -1407,6 +1407,176 @@ void testWatchersSeeResults() {
     }
 }
 
+// ---------------------------------------------------------------- stage 8: security and telemetry
+
+// A client that claims to see its group later than it does (a view delay of 800 ms: "I had not seen the blow yet")
+// gets at most what its measured lag allows; an honest client's reports are taken as they are. Telemetry counts it.
+void testInflatedViewOffset() {
+    std::printf("security: an inflated view delay is cut down to what the lag allows\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{4.0f * static_cast<float>(c - 1), 0.0f, 0.0f}; };
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { s.world().add<NetFidelity>(e)->reach = 2.5f; };
+    uint32_t fakeGroup = 0;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (index != 0 || fakeGroup == 0) return;
+        const uint32_t report[2] = {fakeGroup, 800'000};  // the engine's report: group, delay in us
+        c.recordInput(kInputChannelViewOffset, report, 8);
+    };
+    Scenario sc(game, {.clients = 2, .tickRate = 60});
+    sc.setNet(0, {.latencyMs = 40, .jitterMs = 10});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 10});
+    SC_CHECK(sc.start());
+    sc.run(4.0);
+    const ClientId cheater = sc.client(0).id(), honest = sc.client(1).id();
+    const uint32_t group = sc.instance().groupOf(game.players[cheater]);
+    SC_CHECK(group != 0 && sc.instance().groupOf(game.players[honest]) == group);
+    fakeGroup = group;
+    sc.run(3.0);
+    MapInstance& s = sc.instance();
+    const NetTime most = s.maxViewOffset(cheater, ViewTier::Engaged);
+    const NetTime claimed = s.viewOffset(cheater, group, sc.client(0).netNow());
+    const NetTime moment = s.netNow() - 200 * kNetMillisecond;
+    const NetTime judged = s.judgeTime(cheater, group, moment) - moment;
+    MapInstance::PlayerTelemetry tc, th;
+    SC_CHECK(s.telemetry(cheater, tc) && s.telemetry(honest, th));
+    std::printf("  claimed 800 ms, taken %.1f ms (its lag allows %.1f ms); a judge's view %.1f ms after the moment; "
+                "reports cut down: cheater %llu, honest %llu\n",
+                claimed * 1e-3, most * 1e-3, judged * 1e-3, static_cast<unsigned long long>(tc.offsetsLimited),
+                static_cast<unsigned long long>(th.offsetsLimited));
+    SC_CHECK(claimed <= most && judged <= most);
+    SC_CHECK(most < 250 * kNetMillisecond);
+    SC_CHECK(tc.offsetsLimited > 100 && th.offsetsLimited == 0);
+}
+
+// Inputs back-dated by a modified client (a block "pressed" 400 ms ago, sent after the blow was seen): the server
+// moves the time up to what the player's lag allows (and never before an input it already has), so the block lands
+// after the judged moment. Unit level: the input buffer reading a hand-made packet.
+void testBackdatedInputs() {
+    std::printf("security: back-dated inputs are moved up to the plausible range\n");
+    InputBuffer buffer;
+    InputTimeLimits limits;
+    limits.maxAge = 150 * kNetMillisecond;  // the player's measured lag + 4 x jitter + 50 ms
+    limits.future = 30 * kNetMillisecond;
+    auto packet = [](NetTime covered, uint32_t first, std::initializer_list<NetTime> backs) {
+        BitWriter w;
+        w.writeVarInt(covered);
+        w.writeVarUInt(first);
+        w.writeVarUInt(static_cast<uint32_t>(backs.size()));
+        for (NetTime back : backs) {
+            w.writeVarUInt(static_cast<uint64_t>(back));
+            w.writeVarUInt(5);  // the block channel
+            w.writeU8(4);
+            const uint32_t v = 1;
+            w.writeBytes(&v, 4);
+        }
+        return w;
+    };
+    const NetTime now = 10 * kNetSecond;
+    // an honest input 20 ms old, then the cheat: covered now, the event claims 400 ms ago
+    BitWriter a = packet(now, 0, {20 * kNetMillisecond});
+    BitReader ra(a.bytes());
+    SC_CHECK(buffer.read(ra, now, limits));
+    BitWriter b = packet(now + 100 * kNetMillisecond, 1, {400 * kNetMillisecond});
+    BitReader rb(b.bytes());
+    SC_CHECK(buffer.read(rb, now + 100 * kNetMillisecond, limits));
+    const auto& fresh = buffer.takeNew();
+    SC_CHECK(fresh.size() == 2);
+    if (fresh.size() != 2) return;
+    const NetTime claimed = now + 100 * kNetMillisecond - 400 * kNetMillisecond;
+    std::printf("  claimed %+.0f ms, taken %+.0f ms (now %+.0f ms; the limit 150 ms), clamped flag %d\n", (claimed - now) * 1e-3,
+                (fresh[1].time - now) * 1e-3, 100.0, (fresh[1].flags & kInputEventClamped) != 0);
+    SC_CHECK((fresh[1].flags & kInputEventClamped) != 0);
+    SC_CHECK(fresh[1].time >= now + 100 * kNetMillisecond - limits.maxAge);
+    SC_CHECK(fresh[1].time >= fresh[0].time);
+    SC_CHECK(buffer.stats().clamped == 1);
+}
+
+// A client whose clock runs 30 % fast (a speed hack): its inputs never get later than now + 30 ms anyway; the server
+// reports it (two windows of 3 s in a row more than 3 % fast). Clients with an honest clock and a poor connection
+// (jitter 15 ms, loss 2 %) are never suspected.
+void testFastClockDetected() {
+    std::printf("security: a fast clock is detected, a poor connection is not\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{4.0f * static_cast<float>(c), 0.0f, 0.0f}; };
+    Scenario sc(game, {.clients = 3, .tickRate = 60, .loadPackages = false});
+    sc.setNet(0, {.latencyMs = 10, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(2, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    for (int i = 0; i < 3; ++i) sc.client(i).enableRealtime();
+    sc.run(12.0);
+    MapInstance::PlayerTelemetry t;
+    for (int i = 0; i < 3; ++i) {
+        SC_CHECK(sc.instance().telemetry(sc.client(i).id(), t));
+        SC_CHECK(!t.fastClock && t.fastClockWindows == 0);
+    }
+    sc.setClockRate(1, 1.3);
+    sc.run(10.0);
+    for (int i = 0; i < 3; ++i) {
+        SC_CHECK(sc.instance().telemetry(sc.client(i).id(), t));
+        std::printf("  client %d: clock %.3fx, fast windows %u, suspected %d, furthest ahead %.0f ms\n", i, t.clockRate, t.fastClockWindows,
+                    t.fastClock ? 1 : 0, t.maxAheadMs);
+        SC_CHECK(t.fastClock == (i == 1));
+    }
+    std::printf("  %s\n", sc.instance().telemetryJson()["aggregate"].dump().c_str());
+}
+
+// The rate of a channel (10 a second, 2 at once) and a validator of the game (refuses the value 666): what is over
+// the rate or refused is in no tick's inputs, in no range a judge reads, and counted in the telemetry.
+void testInputRateAndValidator() {
+    std::printf("security: a channel's rate and the game's validator\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId c) { return Vec3{4.0f * static_cast<float>(c), 0.0f, 0.0f}; };
+    std::map<uint16_t, int> kept;
+    int refusedSeen = 0;
+    std::vector<uint32_t> refuse;
+    game.serverStart = [](MapInstance& s) { s.setInputRate(3, 10.0f, 2.0f); };
+    game.serverTick = [&](MapInstance& s, float) {
+        for (ClientId c : s.clients()) {
+            refuse.clear();
+            for (const InputEvent& e : s.newInputs(c))
+                if (e.channel == 4 && e.u(0) == 666) refuse.push_back(e.seq);  // the game's validator
+            for (uint32_t seq : refuse) SC_CHECK(s.rejectInput(c, seq));
+            for (const InputEvent& e : s.newInputs(c)) {
+                ++kept[e.channel];
+                if (e.channel == 4 && e.u(0) == 666) ++refusedSeen;
+            }
+        }
+    };
+    bool recording = false;
+    int frame = 0, sentBad = 0;
+    game.clientTick = [&](ClientHost& c, int, float) {
+        if (!recording) return;
+        const uint32_t one = 1, bad = 666, v = (++frame & 1) ? bad : one;
+        if (v == bad) ++sentBad;
+        c.recordInput(3, &one, 4);  // 60 a second
+        c.recordInput(4, &v, 4);    // every other one refused
+    };
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .loadPackages = false});
+    sc.setNet(0, {.latencyMs = 40, .jitterMs = 10, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.client(0).enableRealtime();
+    sc.run(1.0);
+    recording = true;
+    sc.run(2.0);
+    recording = false;
+    sc.run(0.5);
+    const ClientId c = sc.client(0).id();
+    int inRange = 0;
+    sc.instance().inputs(c)->forEachInRange(0, INT64_MAX, [&](const InputEvent& e) {
+        if (e.channel == 4 && e.u(0) == 666) ++inRange;
+    });
+    MapInstance::PlayerTelemetry t;
+    SC_CHECK(sc.instance().telemetry(c, t));
+    std::printf("  channel 3 (10/s, 2 at once): %d of %d kept, %llu over the rate; channel 4: %d kept, %llu refused, %d refused in a "
+                "tick or a range\n",
+                kept[3], frame, static_cast<unsigned long long>(t.rateLimited), kept[4], static_cast<unsigned long long>(t.rejected), refusedSeen + inRange);
+    SC_CHECK(kept[3] >= 20 && kept[3] <= 25);  // 2 at once + 10 a second over 2 s
+    SC_CHECK(kept[3] + static_cast<int>(t.rateLimited) == frame);
+    SC_CHECK(kept[4] == frame - sentBad && t.rejected == static_cast<uint64_t>(sentBad));
+    SC_CHECK(refusedSeen == 0 && inRange == 0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1439,6 +1609,10 @@ int main(int argc, char** argv) {
         {"testProjectilePaths", testProjectilePaths},
         {"testProjectileDeflect", testProjectileDeflect},
         {"testWatchersSeeResults", testWatchersSeeResults},
+        {"testInflatedViewOffset", testInflatedViewOffset},
+        {"testBackdatedInputs", testBackdatedInputs},
+        {"testFastClockDetected", testFastClockDetected},
+        {"testInputRateAndValidator", testInputRateAndValidator},
     };
     for (const Test& t : tests)
         if (argc < 2 || std::strstr(t.name, argv[1])) t.run();

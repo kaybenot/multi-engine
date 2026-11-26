@@ -247,6 +247,18 @@ benchmark (`realtime_bench`, Release).
    zamiast czasu klatki.
 2. **Kroki predykcji mają stałe 60 Hz.** Gra z inną częstotliwością logiki przewidywanej potrzebuje ustawienia
    projektu (Prediction > Step rate) przekazywanego klientowi w `Welcome`, bo obie strony muszą liczyć te same kroki.
+3. **Opóźnienie Observing nie zależy od sędziów grupy.** Widz Observing dostaje wynik przed pokazaniem kontaktu w ok.
+   60 % przypadków (reszta w czasie zatrzymania elastycznego, 98,9 % ≤ 250 ms). Pewność bliską 100 % dałoby D grupy u
+   widza ≥ najdłuższe oczekiwanie serwera na sędziów tej grupy (opóźnienie ich wejść + limit kompensacji). Propozycja:
+   serwer dołącza do listy grup (`Groups`) dla widzów Observing najdłuższe zmierzone opóźnienie wejść członków-graczy;
+   klient bierze `max(obecne D, to + zapas)` z limitem z ustawień.
+4. **Walidatory C# działają po odbiorze, raz na tick.** `[InputValidator]` widzi wejścia tego ticku przed kodem gry,
+   krokami predykcji serwera i sędziami (wszystko to czyta wejścia później w ticku), ale nie przed kodem natywnym
+   pakietów czytającym kanały silnika (`0xFF00+`: zgłoszenia opóźnienia widoku są sprawdzane osobno, limitem z lagu).
+   Kanały gry dzielą kubełek limitu z kanałami odległymi o 64 (stała tablica, bez alokacji) — gra z więcej niż 64
+   kanałami sieciowymi, która chce osobnych limitów, potrzebowałaby większej tablicy.
+5. **Szybki zegar jest tylko zgłaszany.** Jego wejścia i tak są przycinane do `now + inputFutureMs`, więc nie daje
+   przewagi; co zrobić z graczem (ostrzeżenie, wyrzucenie), decyduje gra z `NetTelemetry`.
 
 ## 10. Poza zakresem
 
@@ -414,7 +426,7 @@ benchmark (`realtime_bench`, Release).
   100 ms po nim — zmiana kursu z kodu gry może przyjść tick później). Świat statyczny też po stronie klienta (koniec
   pokazany od razu).
 
-### Etap 7: prezentacja (w toku)
+### Etap 7: prezentacja
 
 * Zatrzymanie elastyczne: `GroupViews::hold/release` — encja stoi na osi widoku od chwili zatrzymania co najmniej
   `minimum`, najwyżej `maximum`, a z tokenem (numer interakcji) do jego zwolnienia; potem dogania tempem jak przy
@@ -426,6 +438,28 @@ benchmark (`realtime_bench`, Release).
 * Interaction Debugger (okno edytora, Window → Network): nagrywanie w trybie gry (także przy zamkniętym oknie),
   oś czasu rozstrzygnięć z chwilami kontaktu, sędziego i wyniku, tabela z powodem, predykcje sędziów; zapis sesji
   do `Saved/InteractionSessions` i odtwarzanie.
+* Nakładki w widoku sceny (menu Gizmos): grupy (serwer: członkowie i ich historia z ostatnich 0,5 s; klient: grupy
+  tak, jak je pokazuje, Engaged / Observing i D), ostatnie interakcje (strony w miejscu kontaktu z historii, kolor
+  wyniku), tory pocisków (sekunda naprzód).
+* Okno Instances: statystyki grup i historii (`MapInstance::describeRealtime`: grupy, członkowie, encje w historii,
+  KB, połączenia, podziały, ms na tick). Przy okazji naprawione: `me.actions`, `me.interactions` i `me.projectiles`
+  podawały wartości jako obiekt JSON zamiast par `[nazwa, liczba]`, więc okno ich nie pokazywało.
+* MCP: `net_simulate` (warunki sieci wspólne albo jednego klienta, presety, zmierzony RTT i D grup u każdego klienta),
+  `interaction_log`.
+
+### Etap 8: bezpieczeństwo i telemetria
+
+* `InputBuffer`: limit zdarzeń kanału gry (kubełek żetonów na czasach zdarzeń — rosnących i przyciętych, więc
+  kłamstwo w czasie nic nie daje; domyślny z ustawień, własny z `setChannelRate`), odrzucenie zdarzenia
+  (`kInputEventRejected`: nie ma go w `takeNew`, `forEachInRange`), `ClockRateCheck` (tempo `covered` względem czasu
+  serwera w oknach 3 s; podejrzany po dwóch oknach z rzędu > 1,03), najdalsze „wyprzedzenie”.
+* `MapInstance`: `setInputRate`, `rejectInput` (usuwa też z wejść ticku), licznik obciętych zgłoszeń opóźnienia
+  widoku, `countJudged` (me.interactions liczy sędziowane i na limicie), `telemetry` / `telemetryJson` (gracze +
+  agregaty: średnia, p95, maksimum RTT i opóźnienia wejść, sumy, podejrzani); RTT i utrata z transportu przez
+  `IInstanceHost::transportStats`.
+* C#: `[InputValidator]` (runner przed predykcją i systemami gry w ticku instancji), `Inputs.SetRate`,
+  `NetTelemetry.Of` / `ExportJson`, `PlayerTelemetry`. MCP: `net_telemetry` (z zapisem do pliku). Ustawienia:
+  Network → Zdarzenia wejścia na sekundę / naraz.
 
 ## 12. Postęp
 
@@ -465,7 +499,14 @@ benchmark (`realtime_bench`, Release).
   wykryty w osi celu (−8 ms od chwili, w której tor dotarł do celu), cel zobaczył go 62 ms później (jego opóźnienie
   grupy), wynik „odbity”, nowy odcinek z nowym właścicielem u obu klientów od chwili kontaktu; pocisk rusza z miejsca
   kontaktu bez skoku (0,00 m; wcześniej 7,8 m), 179 / 109 ms za osią nowego właściciela, odrobione tempem 1,25×.
-* **Etap 7 (w toku)** — zatrzymanie elastyczne, `InteractionContact`, Interaction Debugger (§11). Test: widzowie walki
+* **Etap 7** — zatrzymanie elastyczne, `InteractionContact`, Interaction Debugger, nakładki, statystyki w Instances,
+  `net_simulate` (§11). Test: widzowie walki
   (3 graczy sędziujących przy 20/80/150 ms, jitter 15 ms, utrata 2 %): widz Engaged (80 ms, D 69 ms) — 267 kontaktów,
   wynik przed kontaktem 42 %, w czasie zatrzymania (≤ 250 ms) 100 %, średnio 68 ms czekania; widz Observing (150 ms,
   D 200 ms) — wynik przed kontaktem 62 %, w czasie zatrzymania 98,9 %; żaden widz nie zobaczył poprawionego wyniku.
+* **Etap 8** — limity, walidatory, wykrywanie szybkiego zegara, telemetria (§11). Testy: zawyżone opóźnienie widoku
+  (zgłoszone 800 ms) przyjęte jako 123 ms (tyle pozwala lag gracza przy 80 ms pingu), 178 zgłoszeń obciętych, uczciwy
+  klient 0; wejście cofnięte o 400 ms przesunięte do −20 ms względem chwili wysłania (limit 150 ms, nigdy przed
+  poprzednim wejściem); zegar 1,3× wykryty (zmierzone 1,23×, 3 okna), klienci przy 20/80/150 ms z jitterem 15 ms i
+  utratą 2 % — 0 fałszywych alarmów przez 22 s; kanał 10/s (2 naraz): 21 ze 120 zdarzeń, 99 ponad limit; walidator
+  odrzucił 60 z 60 złych, żadne nie trafiło do ticku ani do zakresu czytanego przez sędziego.

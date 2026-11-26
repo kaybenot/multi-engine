@@ -359,13 +359,13 @@ void ActionsServerSystem::update(World& world, float) {
 }
 
 void ActionsServerSystem::describe(json& out) const {
-    out["actions"] = {{"title", "Actions"},
-                      {"values",
-                       {{"entities with actions", timeline_.size()},
-                        {"starts", starts_},
-                        {"interruptions", interrupts_},
-                        {"server events", events_},
-                        {"ms per tick", ms_}}}};
+    nlohmann::json values = nlohmann::json::array();
+    values.push_back({"entities with actions", timeline_.size()});
+    values.push_back({"starts", starts_});
+    values.push_back({"interruptions", interrupts_});
+    values.push_back({"server events", events_});
+    values.push_back({"ms per tick", ms_});
+    out["actions"] = {{"title", "Actions"}, {"values", std::move(values)}};
 }
 
 // ---------------------------------------------------------------- client

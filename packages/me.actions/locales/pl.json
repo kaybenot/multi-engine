@@ -61,6 +61,10 @@
     "{} at {:.3f} s{}": "{} w {:.3f} s{}",
     "event {} at {:.3f} s{}": "zdarzenie {} w {:.3f} s{}",
     "volume {} ({} samples)": "wolumen {} ({} próbek)",
-    "Create or change an .action": "Utwórz albo zmień .action"
+    "Create or change an .action": "Utwórz albo zmień .action",
+    "entities with actions": "encje z akcjami",
+    "starts": "starty",
+    "interruptions": "przerwania",
+    "server events": "zdarzenia serwera"
   }
 }

@@ -122,6 +122,37 @@ public static class StaminaRules
 }
 ```
 
+**High-fidelity groups and the history.** An entity with the [NetFidelity](api:NetFidelity) component (players, enemies, projectiles simulated on the server) joins a group with the entities within its `Reach`: the server records their states into the history ([History.TryGetState](api:History.TryGetState), [History.Sweep](api:History.Sweep), [History.Overlap](api:History.Overlap) — the shape from [HistoryShape](api:HistoryShape)) and every client shows all members of a group with **one** delay: a small one when the player may interact with them soon (`Engaged`), a bigger one when it only watches (`Observing`; results then arrive before the contact shows). The server knows the delay a player saw a group with ([NetView.JudgeTime](api:NetView.JudgeTime)), so it can judge what the player saw at the moment it decided. A game without `NetFidelity` has no groups, no history and no extra messages.
+
+**Elastic stop.** [Presentation.HitStop](api:Presentation.HitStop) stops entities on a client's screen for at least `minMs`, at most `maxMs` (with an interaction's number: until its result), then they catch up by playing faster. It fills the wait for a result at the source and for watchers.
+
+```csharp
+public sealed class Impacts : ClientSystem
+{
+    public void Show(EntityId attacker, EntityId target) => Presentation.HitStop(new[] { attacker, target }, 60, 150);
+}
+```
+
+**Security and telemetry.** The server does not trust a client's times: it clamps them to the range its measured lag allows, cuts a reported view delay of a group down to what the player's lag allows, and detects a client clock that runs faster than the server's (two windows of 3 s in a row more than 3 % fast). A limit of events per channel: **Project Settings → Network → Input events per second**, or [Inputs.SetRate](api:Inputs.SetRate) for one channel. The game's own rules: a static method with [InputValidator](api:InputValidatorAttribute) gets every input before game code sees it; `false` refuses it (it is not in `Inputs.ThisTick`, `Inputs.Range`, nor in what an interaction's judge pressed). What the server measured: [NetTelemetry.Of](api:NetTelemetry.Of) (ping, loss, input lag, clamped, over the rate, refused, cut-down delays, clock rate, judged interactions) and [NetTelemetry.ExportJson](api:NetTelemetry.ExportJson) (every player and the instance's aggregates). The engine only measures: what to do with a suspect is the game's decision.
+
+```csharp
+public static class AimRules
+{
+    // an aim direction must be a unit vector
+    [InputValidator("Player/Aim")]
+    static bool Aim(Player player, in InputEvent e) => MathF.Abs(e.X * e.X + e.Y * e.Y - 1f) < 0.01f;
+}
+
+public sealed class Watchdog : ServerSystem
+{
+    public override void OnPlayerDisconnected(Player player)
+    {
+        var t = NetTelemetry.Of(player);
+        if (t.FastClock || t.Rejected > 0) Log.Warn($"{player}: clock {t.ClockRate:F2}x, refused {t.Rejected}");
+    }
+}
+```
+
 In play mode, **Play settings → Simulated network** has presets (LAN, good, average, poor, bad) and latency, jitter, loss, duplicates and reordering, for everyone or **per client** (a 1v1v1 with three different pings).
 
 ## Settings

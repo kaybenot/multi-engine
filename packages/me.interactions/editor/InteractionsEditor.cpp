@@ -14,7 +14,9 @@
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
 #include "me/interactions/Interactions.h"
+#include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
+#include "me/world/Builtins.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/PlaySession.h"
 #include "me/runtime/ProjectSettings.h"
@@ -68,6 +70,99 @@ public:
     void drawWindows() override {
         bool& open = context_->windowOpen("InteractionDebugger");
         if (open && debugger_) debugger_->drawWindow(open);
+    }
+
+    // ---------------------------------------------------------------- overlays (Gizmos menu)
+    void drawMenu(Menu menu) override {
+        if (menu != Menu::Gizmos) return;
+        bool groups = pref("showGroups"), recent = pref("showInteractions");
+        if (ImGui::MenuItem(tr("Show high-fidelity groups"), nullptr, &groups)) setPref("showGroups", groups);
+        if (ImGui::MenuItem(tr("Show recent interactions"), nullptr, &recent)) setPref("showInteractions", recent);
+    }
+
+    // In play mode, on the world the Scene view shows: the groups (server: their members and the history of the last
+    // half second; a client: the groups as it shows them, Engaged / Observing and their delay D), and the interactions
+    // of the last two seconds (server: the parties where they were at the contact on the history, by outcome).
+    void drawSceneOverlay(const SceneOverlay& view) override {
+        if (!view.playing || !view.world) return;
+        PlaySession* session = context_->playSession();
+        if (!session) return;
+        const bool groups = pref("showGroups"), recent = pref("showInteractions");
+        if (!groups && !recent) return;
+        auto positionOf = [&](EntityId e, Vec3& out) {
+            const auto* t = view.world->get<Transform>(e);
+            if (t) out = t->position;
+            return t != nullptr;
+        };
+        auto label = [&](Vec3 p, ImU32 color, const std::string& text) {
+            ImVec2 at;
+            if (view.project(p + Vec3{0, 2.2f, 0}, at)) view.draw->AddText(at, color, text.c_str());
+        };
+        for (const auto& instance : session->server().instances()) {
+            if (&instance->world() != view.world) continue;
+            const NetTime now = instance->netNow();
+            const StateHistory& history = instance->history();
+            if (groups && instance->groups())
+                for (const NetGroup& g : instance->groups()->groups()) {
+                    const ImU32 color = groupColor(g.id);
+                    Vec3 first, prev;
+                    bool any = false;
+                    for (EntityId e : g.members) {
+                        Vec3 p;
+                        if (!positionOf(e, p)) continue;
+                        if (any) view.line(prev, p, color, 1.0f);
+                        else first = p;
+                        prev = p;
+                        any = true;
+                        // its recorded states of the last half second
+                        HistoryState a, b;
+                        for (NetTime t = now - 500 * kNetMillisecond; t + 50 * kNetMillisecond <= now; t += 50 * kNetMillisecond)
+                            if (history.tryGet(e, t, HistoryAxis::Server, a) && history.tryGet(e, t + 50 * kNetMillisecond, HistoryAxis::Server, b))
+                                view.line(a.position, b.position, (color & 0x00FFFFFFu) | 0x70000000u, 2.0f);
+                    }
+                    if (any) label(first, color, "G" + std::to_string(g.id) + " (" + std::to_string(g.members.size()) + ")");
+                }
+            if (recent)
+                if (const InteractionsServer* judge = InteractionsServer::of(*instance)) {
+                    const auto& log = judge->log();
+                    for (const LogEntry& e : log) {  // a ring: every entry, the last two seconds
+                        if (e.context.id == 0 || now - e.resolvedAt > 2 * kNetSecond) continue;
+                        HistoryState s, t;
+                        Vec3 a, b;
+                        const bool hasA = history.tryGet(e.context.source, e.context.contact, HistoryAxis::Server, s) ? (a = s.position, true) : positionOf(e.context.source, a);
+                        const bool hasB = history.tryGet(e.context.target, e.context.contact, HistoryAxis::Server, t) ? (b = t.position, true) : positionOf(e.context.target, b);
+                        if (!hasA || !hasB) continue;
+                        const ImU32 color = groupColor(e.result.outcome * 7919u + 3u);
+                        const Vec3 up{0, 1.0f, 0};
+                        view.line(a + up, b + up, color, 2.5f);
+                        label(b, color, "#" + std::to_string(e.context.id) + " -> " + std::to_string(e.result.outcome));
+                    }
+                }
+            return;
+        }
+        if (!groups) return;
+        for (int i = 0; i < session->clientCount(); ++i) {
+            ClientHost& client = session->client(i);
+            if (&client.world() != view.world) continue;
+            for (const ClientGroup& g : client.groupViews().groups()) {
+                const bool engaged = g.tier == ViewTier::Engaged;
+                const ImU32 color = engaged ? IM_COL32(255, 150, 60, 230) : IM_COL32(90, 170, 255, 230);
+                Vec3 first, prev;
+                bool any = false;
+                for (EntityId e : g.members) {
+                    Vec3 p;
+                    if (!positionOf(e, p)) continue;
+                    if (any) view.line(prev, p, color, 1.0f);
+                    else first = p;
+                    prev = p;
+                    any = true;
+                }
+                char text[96];
+                std::snprintf(text, sizeof(text), "G%u %s D=%.0f ms", g.id, engaged ? "Engaged" : "Observing",
+                              static_cast<double>(client.groupViews().groupDelay(g.id)) * 1e-3);
+                if (any) label(first, color, text);
+            }
+        }
     }
 
     std::vector<std::string> settingsPages() const override { return {"Interactions"}; }
@@ -141,6 +236,18 @@ public:
     }
 
 private:
+    static ImU32 groupColor(uint32_t id) {
+        const uint32_t h = id * 2654435761u;
+        return IM_COL32(110 + (h & 0x7F), 110 + ((h >> 8) & 0x7F), 110 + ((h >> 16) & 0x7F), 230);
+    }
+    bool pref(const char* key) const {
+        const auto& s = context_->packageSettings("me.interactions");
+        return s.is_object() ? s.value(key, true) : true;
+    }
+    void setPref(const char* key, bool value) {
+        context_->packageSettings("me.interactions")[key] = value;
+        context_->saveEditorSettings();
+    }
     std::unique_ptr<InteractionDebugger> debugger_;
 };
 

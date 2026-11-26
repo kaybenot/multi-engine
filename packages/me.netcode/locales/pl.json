@@ -4,6 +4,15 @@
   "englishName": "Polish",
   "strings": {
     "Client to server and server to clients messages: a [ServerRpc] the server validates and a [ClientRpc] it broadcasts. Press T in a game view during Play.": "Wiadomości od klienta do serwera i od serwera do klientów: [ServerRpc], który serwer sprawdza, i [ClientRpc], który rozsyła. W trybie Play naciśnij T w widoku gry.",
-    "The game's own code decides where the game is played (Session) and keeps it in a slot (SaveGames): a new local game (the server runs inside the client), continuing the newest saved game, joining a server, saving, pausing, and leaving back to the menu. Set Player > Start mode to menu and press N, C, J, K, P or Q in a game view during Play.": "Kod gry sam decyduje, gdzie toczy się gra (Session), i trzyma ją w slocie (SaveGames): nowa gra lokalna (serwer działa w kliencie), kontynuacja najnowszego zapisu, dołączenie do serwera, zapis, pauza i wyjście do menu. Ustaw Player > Tryb startu na menu i w trybie Play naciśnij N, C, J, K, P albo Q w widoku gry."
+    "The game's own code decides where the game is played (Session) and keeps it in a slot (SaveGames): a new local game (the server runs inside the client), continuing the newest saved game, joining a server, saving, pausing, and leaving back to the menu. Set Player > Start mode to menu and press N, C, J, K, P or Q in a game view during Play.": "Kod gry sam decyduje, gdzie toczy się gra (Session), i trzyma ją w slocie (SaveGames): nowa gra lokalna (serwer działa w kliencie), kontynuacja najnowszego zapisu, dołączenie do serwera, zapis, pauza i wyjście do menu. Ustaw Player > Tryb startu na menu i w trybie Play naciśnij N, C, J, K, P albo Q w widoku gry.",
+    "High-fidelity groups": "Grupy wysokiej wierności",
+    "groups": "grupy",
+    "members": "członkowie",
+    "history entities": "encje w historii",
+    "history KB": "historia KB",
+    "merges": "połączenia",
+    "splits": "podziały",
+    "groups ms per tick": "grupy ms na tick",
+    "history ms per tick": "historia ms na tick"
   }
 }

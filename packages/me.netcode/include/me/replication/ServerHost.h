@@ -180,6 +180,7 @@ public:
     // ---- for map instances (IInstanceHost)
     void send(ClientId client, Channel channel, std::span<const uint8_t> data) override;
     uint32_t epochOf(ClientId client) const override;
+    bool transportStats(ClientId client, TransportStats& out) const override;
 
 private:
     enum class AuthStage : uint8_t { WaitingHello, Verifying, Done };

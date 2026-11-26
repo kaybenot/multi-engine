@@ -34,6 +34,7 @@ me_add_package(
         src/GroupViews.cpp
         src/StateHistory.cpp
         src/RealtimeGroups.cpp
+        src/Telemetry.cpp
         src/GroupsExports.cpp
     PRIVATE_LINK $<$<PLATFORM_ID:Windows>:ws2_32>  # HTTP (admin channel, the editor's MCP server)
     RUNTIME_FACTORY createNetcodePackage)

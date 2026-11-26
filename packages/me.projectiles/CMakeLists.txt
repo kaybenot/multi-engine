@@ -7,4 +7,7 @@ me_add_package(
         src/Projectiles.cpp
         src/ProjectilesExports.cpp
         src/ProjectilesPackage.cpp
-    RUNTIME_FACTORY createProjectilesPackage)
+    RUNTIME_FACTORY createProjectilesPackage
+    EDITOR_TARGET me_projectiles_editor
+    EDITOR_SOURCES editor/ProjectilesEditor.cpp
+    EDITOR_FACTORY createProjectilesEditor)

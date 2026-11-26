@@ -289,7 +289,10 @@ void MapInstance::handleInputStream(ClientId client, BitReader& r) {
         r.fail();
         return;
     }
-    if (!m->inputs) m->inputs = std::make_unique<InputBuffer>();
+    if (!m->inputs) {
+        m->inputs = std::make_unique<InputBuffer>();
+        for (const ChannelRate& c : channelRates_) m->inputs->setChannelRate(c.channel, c.perSecond, c.burst);
+    }
     const NetTime now = netNow();
     // How late the packet is: the server's time minus the time it covers (the client's estimate of the server's
     // time when it sent it). Read without consuming: the buffer reads the record itself.
@@ -329,6 +332,8 @@ InputTimeLimits MapInstance::inputLimits(ClientId client) const {
     const NetTime maxAge = msToNetTime(settings_.maxInputAgeMs);
     limits.future = msToNetTime(settings_.inputFutureMs);
     limits.maxAge = maxAge;
+    limits.ratePerSecond = settings_.inputRatePerSecond;
+    limits.rateBurst = settings_.inputRateBurst;
     auto it = members_.find(client);
     if (it == members_.end() || it->second.lag.samples < 8) return limits;
     // the measured lag of its inputs, its variation and a margin: an input older than that was held back

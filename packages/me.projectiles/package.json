@@ -20,7 +20,8 @@
   ],
   "enabledByDefault": false,
   "native": [
-    "runtime"
+    "runtime",
+    "editor"
   ],
   "managed": [
     "MultiEngine.Projectiles"

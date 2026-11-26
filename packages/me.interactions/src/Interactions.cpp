@@ -338,18 +338,19 @@ void InteractionsServer::apply(World& world) {
         logNext_ = (logNext_ + 1) % settings_.logSize;
         ++stats_.resolved;
         if (!d.ctx.inputsComplete) ++stats_.atLimit;
+        if (d.ctx.judge != kNoClient) instance_.countJudged(d.ctx.judge, !d.ctx.inputsComplete);
     }
     done_.clear();
 }
 
 void InteractionsServer::describe(json& out) const {
-    out["interactions"] = {{"title", "Interactions"},
-                           {"values",
-                            {{"waiting", pending_.size()},
-                             {"requested", stats_.requested},
-                             {"resolved", stats_.resolved},
-                             {"resolved at the limit", stats_.atLimit},
-                             {"ms per tick", stats_.ms}}}};
+    nlohmann::json values = nlohmann::json::array();
+    values.push_back({"waiting", pending_.size()});
+    values.push_back({"requested", stats_.requested});
+    values.push_back({"resolved", stats_.resolved});
+    values.push_back({"resolved at the limit", stats_.atLimit});
+    values.push_back({"ms per tick", stats_.ms});
+    out["interactions"] = {{"title", "Interactions"}, {"values", std::move(values)}};
 }
 
 // ================================================================ client

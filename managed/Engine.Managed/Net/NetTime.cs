@@ -195,6 +195,8 @@ public static unsafe class Inputs
     private static extern uint NativeNew(nint host, uint client, InputEvent* outEvents, uint max);
     [DllImport("me.netcode", EntryPoint = "meNetInputRange")]
     private static extern uint NativeRange(nint host, uint client, long from, long to, InputEvent* outEvents, uint max);
+    [DllImport("me.netcode", EntryPoint = "meNetInputRate")]
+    private static extern void NativeRate(nint host, uint channel, float perSecond, float burst);
     [DllImport("me.netcode", EntryPoint = "meNetInputLag")]
     private static extern void NativeLag(nint host, uint client, float* out3);
 
@@ -266,6 +268,18 @@ public static unsafe class Inputs
     public static int Range(Player player, long from, long to, Span<InputEvent> output)
     {
         fixed (InputEvent* o = output) return (int)NativeRange(ServerHost, player.Id, from, to, o, (uint)output.Length);
+    }
+
+    /// <summary>Server: the most events of a channel a second for every player of this map instance (measured on the
+    /// events' own times; more are not used and are counted in <see cref="NetTelemetry"/>). Replaces Project Settings &gt;
+    /// Network &gt; Input events per second for this channel.</summary>
+    /// <param name="channel">The channel (<see cref="Channel"/>).</param>
+    /// <param name="perSecond">Events per second (0: no limit).</param>
+    /// <param name="burst">How many may come at once.</param>
+    public static void SetRate(int channel, float perSecond, float burst = 8f)
+    {
+        if ((uint)channel >= EngineChannels) throw new ArgumentOutOfRangeException(nameof(channel));
+        NativeRate(ServerHost, (uint)channel, perSecond, burst);
     }
 
     /// <summary>Server: how late the player's inputs arrive (the server's time minus the time they cover, smoothed),
