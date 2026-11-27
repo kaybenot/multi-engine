@@ -249,6 +249,58 @@ Zostało 17 (blokada stylu: `tests/editor_style_baseline.txt`): 3 w samych widż
 
 Skutek widoczny na zrzutach: w jasnym motywie ostrzeżenia w oknie Version control i Build Settings były żółte na białym i nieczytelne; teraz biorą `Role::Warn`, które motyw przyciemnia. Zrzuty przed i po, oba motywy: [jasny przed](architecture-audit/etap6a-przed-jasny.png), [jasny po](architecture-audit/etap6a-po-jasny.png), [ciemny przed](architecture-audit/etap6a-przed-ciemny.png), [ciemny po](architecture-audit/etap6a-po-ciemny.png). Przyciski wyglądają tak samo jak przed zmianą (ten sam rozmiar i położenie); sprawdzone w działającym edytorze przez tryb agenta: drzewo UI widzi je jako przyciski z etykietami, kliknięcia działają („Project Settings…" otwiera okno, „all" / „none" i „Refresh" w Version control).
 
+### 4.2 Kolory z motywu (dokończenie)
+
+**Stan.** Blokada stylu liczy 5 kolorów `IM_COL32` w 5 plikach (było 569 w 41) i wszystkie pięć to dane, nie kolory motywu:
+
+| Plik | Co to jest |
+|---|---|
+| `editor/src/EditorViewport.cpp` | barwa światła (ikona światła powierzchniowego w widoku sceny) |
+| `packages/me.modeler/editor/ModelerScene.cpp` | kolor materiału ściany pod kursorem |
+| `packages/me.modeler/editor/ModelerPanels.cpp` | próbka koloru materiału prototypowego |
+| `packages/me.terrain/editor/TerrainInspector.cpp` | podgląd maski pędzla (odcień szarości z wartości maski) |
+| `packages/me.vfx/editor/VfxGraphWidgets.cpp` | kolory kluczy gradientu efektu |
+
+Poza tym, czego blokada nie liczy: ok. 140 kolorów tekstu wpisanych jako `ImVec4(...)` w `TextColored` / `PushStyleColor` (błędy, ostrzeżenia, stany „działa") bierze teraz `Role::Bad` / `Warn` / `Good` / `Info`. W kodzie edytora nie ma już `ImVec4` z wpisaną barwą poza definicjami motywów w `EditorUi.cpp` i przezroczystym `ImVec4(0, 0, 0, 0)`. Zmiana dotknęła 64 plików w trzech commitach (rdzeń edytora; grafy i animacja; pozostałe pakiety), każdy po pełnym `build.bat test`.
+
+**Paleta (`me/editor/Colors.h`).** 387 różnych wartości nie dało się sprowadzić do samych ról, więc paleta ma cztery warstwy; komentarz na górze nagłówka mówi, której użyć:
+
+| Czego dotyczy | Wywołanie | Jak reaguje na motyw |
+|---|---|---|
+| znaczenie wspólne wielu oknom | `ui::color(Role)`; nowe role: `Info`, `Highlight` (zaznaczony klucz, ramka węzła, ciągnięte połączenie), `Canvas`, `Paper` (tło kodu), `NodeBack`, `NodePart`, `NodePartHead`, `Outline`, `Shadow`, `Shade` (obszar poza zakresem), `OnFill`, `OnSignal` | liczone z tła, tekstu i akcentu motywu; sygnały ciemnieją w jasnych motywach |
+| rodzina rozróżniana kolorem z nazwą (typ zasobu, rodzaj encji, kategoria węzła, stan agenta) | `ui::Hue` (18 odcieni) przez `ui::hueColor` (linie, ikony, tekst na tle motywu) albo `ui::hueFill` (wypełnienie pod tekst `Role::OnFill`: nagłówek węzła, stan w Animatorze, baner) | `hueColor` ciemnieje i nasyca się w jasnych motywach; `hueFill` jest stonowany w obu |
+| to, co leży na obrazie gry (gizma w widoku sceny, szkielet w podglądzie, kolidery, pędzel terenu) | `ui::overlayColor(Hue)`, `ui::overlaySeriesColor(n)`, role `PictureMark`, `PictureShade`, `Stage` / `StageDeep` (tło-atrapa gry w UI Builderze), `Checker` / `CheckerAlt` (szachownica pod przezroczystym kolorem) | celowo nie reaguje: obraz gry nie zależy od motywu edytora |
+| typ danych portu grafu, token kodu | `ui::portColor(Port)`, `ui::syntaxColor(Syntax)` | porty ciemnieją w jasnych motywach; składnia ma osobną tabelę dla jasnych |
+
+`ui::assetColor(typ)` zostało i zwraca `hueColor` odcienia przypisanego typowi zasobu, więc ikony w oknie Project, w polach zasobów i chipy w Inspektorze zmieniają się razem.
+
+**Co zmieniło wygląd w ciemnym motywie** (reszta jest w granicach kilku jednostek RGB; świadome ujednolicenia, nie pomyłki):
+
+- Okno Animation i okno Action: głowica czasu jest czerwona (`Role::Playhead`), zakres pętli pomarańczowy (`Role::Loop`), ramka zaznaczania w kolorze akcentu, linijka ma tło nagłówka tabeli. Tak wygląda wspólna oś czasu edytora dźwięku (`Timeline.cpp`); wcześniej oba okna miały własne barwy (bursztynowa głowica, niebieska pętla).
+- Tekst drugorzędny rysowany ręcznie (etykiety opcji węzłów, podpisy linijek, podpowiedzi na płótnach) bierze `Role::TextDim`, czyli kolor `TextDisabled` motywu: jest o ton ciemniejszy niż dawne szarości 150–180.
+- Barwy ikon typów zasobów i rodzajów encji są przyciągnięte do 18 odcieni (np. foldery są nieco bardziej nasycone); typy dotąd rozróżniane tylko odcieniem tej samej barwy mogą mieć teraz tę samą.
+- Edytor krzywych w VFX: krzywa w kolorze akcentu, klucze w `Role::Handle`, jak `CurveEditor` edytora dźwięku.
+- Okno Action: zdarzenia serwera zostały czerwone, klienta niebieskie (tak mówi podpis w oknie).
+- `ContentBrowser.cpp` miał tabelę 25 kolorów kafelków, których nic nie rysowało (kafelki biorą `ui::assetColor`): usunięta.
+
+**Co zmienia jasny motyw.** Przed zmianą płótna grafów, edytor kodu, osie czasu, podglądy krzywych i karty podglądu były ciemne w każdym motywie, a część tekstu rysowanego kolorem motywu (ciemnym) lądowała na ciemnym tle („Main Preview" w Shader Graph). Teraz płótno, węzły, siatka, linijki i tło kodu idą za motywem; nagłówki węzłów zostają barwne z jasnym tytułem, a obraz gry i to, co na nim leży, zostaje bez zmian.
+
+Zrzuty (edytor w tle na kopii projektu MultiShowcase, 1920 × 1080; „przed" to commit `d8373d5`):
+
+| Okno | Ciemny przed | Ciemny po | Jasny przed | Jasny po |
+|---|---|---|---|---|
+| Edytor: Hierarchy, Scene, Project, Inspector | [przed](architecture-audit/etap6b-edytor-przed-ciemny.png) | [po](architecture-audit/etap6b-edytor-po-ciemny.png) | [przed](architecture-audit/etap6b-edytor-przed-jasny.png) | [po](architecture-audit/etap6b-edytor-po-jasny.png) |
+| Shader Graph (`NodeCanvas`) | [przed](architecture-audit/etap6b-shadergraph-przed-ciemny.png) | [po](architecture-audit/etap6b-shadergraph-po-ciemny.png) | [przed](architecture-audit/etap6b-shadergraph-przed-jasny.png) | [po](architecture-audit/etap6b-shadergraph-po-jasny.png) |
+| VFX Graph | [przed](architecture-audit/etap6b-vfx-przed-ciemny.png) | [po](architecture-audit/etap6b-vfx-po-ciemny.png) | [przed](architecture-audit/etap6b-vfx-przed-jasny.png) | [po](architecture-audit/etap6b-vfx-po-jasny.png) |
+| Animation (na zrzutach „po" ścieżki są rozwinięte) | [przed](architecture-audit/etap6b-animacja-przed-ciemny.png) | [po](architecture-audit/etap6b-animacja-po-ciemny.png) | [przed](architecture-audit/etap6b-animacja-przed-jasny.png) | [po](architecture-audit/etap6b-animacja-po-jasny.png) |
+| Edytor kodu | | [po](architecture-audit/etap6b-kod-po-ciemny.png) | | [po](architecture-audit/etap6b-kod-po-jasny.png) |
+| UI Builder | | [po](architecture-audit/etap6b-uibuilder-po-ciemny.png) | | [po](architecture-audit/etap6b-uibuilder-po-jasny.png) |
+| Action | | [po](architecture-audit/etap6b-akcje-po-ciemny.png) | | [po](architecture-audit/etap6b-akcje-po-jasny.png) |
+
+Dla edytora kodu, UI Buildera w jasnym motywie i okna Action nie ma zrzutu „przed" (skrypt zrzutów nie trafił wtedy w te okna); przed zmianą miały ciemne tło w obu motywach, jak płótna na zrzutach obok.
+
+**Obejrzane w działającym edytorze w motywach Dark i Light:** główne okna (Hierarchy z ikonami rodzajów encji, widok sceny z ikonami świateł i kamer oraz koliderami, Project, Inspector z chipami, Console), edytor kodu z plikiem C#, Shader Graph, Terrain Graph, VFX Graph z podglądem, Animator, drzewo mieszania 2D w Inspektorze, Animation (dopesheet z kluczami i widok krzywych), Animation Preview, Retarget, Pose Library, Action, UI Builder, Profiler z nagraniem, Frame Debugger, Events, Maps, Input Actions, AI Assistants, Version control; w jasnym motywie także siatka Modelera w trybie krawędzi na scenie. **Nie obejrzane z danymi** (zbudowane i przetestowane, zmiana to te same wywołania `overlayColor` co w obejrzanych nakładkach): nakładki nawigacji (siatka, agenci, ścieżki), pędzel i krzywe terenu, objętości wody i renderingu, tory pocisków, grupy interakcji w trybie Play; Interaction Debugger obejrzany pusty (wypełnia się w trybie Play). Motywy Graphite, Midnight, High Contrast i Classic liczą role z tych samych wzorów co Dark i nie były oglądane osobno.
+
 Reszta etapu 6 jest w sekcji 6.
 
 ## 5. Etap 7: ECS
@@ -289,7 +341,7 @@ Wniosek: w skali całego ticka zysk jest poniżej szumu pomiaru (kilkanaście wy
 
 ## 6. Czego nie zrobiono
 
-Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy bez przeniesienia cząstek, z etapu 6 zrobione są przyciski i początek kolorów.
+Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy bez przeniesienia cząstek, z etapu 6 zrobione są przyciski i kolory z motywu (4.1, 4.2).
 
 **Etap 4**
 
@@ -308,7 +360,11 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Etap 6**
 
-- **Kolory: 569 z 587 `IM_COL32` zostało** (41 plików; 4.1). To 387 różnych wartości, z których większość ma znaczenie widoczne dopiero w kontekście (składnia w edytorze kodu: 84, oś czasu animacji: 51, płótno VFX: 44 + 26, ikony i gizma). Nie da się ich zmapować skryptem bez „mapowania na siłę"; każdy plik wymaga dobrania ról (część nowych: kolory składni, kolory portów grafów, kategorie węzłów) i obejrzenia okna w obu motywach. Kolory, które są danymi i mają zostać: `IM_COL32(c & 255, …)` z kolorów zapisanych w zasobach (odcienie komponentów, kolory z plików) i biel jako neutralny odcień obrazów. Kryterium „zmiana motywu zmienia każdy panel" nie jest jeszcze spełnione. Kolejność, która daje najwięcej: `EditorUi.cpp` (27, w tym ikony zasobów), `ContentBrowser.cpp` (26), `Hierarchy.cpp` (11), `EditorViewport.cpp` (18), potem edytory pakietów.
+- **Kolory są z motywu (4.2); zostało pięć `IM_COL32`, wszystkie to dane.** Czego ta zmiana nie obejmuje:
+  - Paleta odcieni (`ui::Hue`), portów i składni jest tabelą w `Colors.cpp` z wariantem dla jasnych motywów (flaga `light` motywu) i nie ma jej w pliku JSON motywu: własny motyw użytkownika zmienia tło, tekst, akcent i wszystko, co z nich liczone, ale nie przestawi np. koloru słów kluczowych. Dopisanie do `Theme` sekcji `palette` (odcienie, porty, składnia) z edycją w Ustawieniach to osobna praca: format pliku motywu, okno Wygląd, migracja zapisanych motywów.
+  - Motywy Graphite, Midnight, High Contrast i Classic nie były oglądane okno po oknie; High Contrast może wymagać mocniejszych `Grid` / `Outline`, niż dają wspólne wzory.
+  - Nakładki na scenie pakietów nawigacji, terenu, wody, renderingu, pocisków i interakcji nie były oglądane z danymi (lista w 4.2).
+  - Kolory stref profilera liczone z nazwy (`ProfilerWindow.cpp`, HSV z własnym wariantem dla jasnego motywu) zostały, jak były: nie są wpisaną wartością, ale też nie idą przez `Colors.h`.
 - **Przyciski: 17 z 391 zostało** (4.1): wymagają decyzji o wyglądzie (ikona zamiast litery, przycisk o własnej wysokości), nie mechanicznej zamiany.
 - **Wspólna oś czasu i `CurveEditor` w edytorach animacji i akcji (6b) nie są zrobione.** `AnimationWindow.cpp` (ok. 51 kolorów, własna oś, klucze, krzywe, szkielet) i `ActionWindow.cpp` mają własne osie z własnymi skrótami; wspólne widżety `Timeline` / `CurveEditor` z etapu 2 używa dziś tylko edytor dźwięku. Podmiana zmienia zachowanie okien, w których powstaje zawartość gry (zaznaczanie kluczy, przeciąganie zakresów, skróty), a testy edytora sprawdzają w nich tylko cofanie; bez przejścia każdego scenariusza ręcznie w obu oknach ryzyko regresji jest duże. Do zrobienia okno po oknie: najpierw `ActionWindow` (mniejsze), ze spisem skrótów przed i po.
 - **`AssetDocument` i `NodeCanvas` we wszystkich edytorach zasobów (6c) nie są zrobione.** Shader Graph, Terrain Graph i VFX mają własne płótna (VFX: `VfxGraphCanvas.cpp` z blokami w kontekstach, czego `NodeCanvas` nie modeluje), UI Builder i Actions własne zapisywanie. Wymaga to rozszerzenia `NodeCanvas` (węzły-kontenery, porty z typami i kolorami z motywu) i przeniesienia czterech edytorów; każdy to osobna praca z oglądaniem okna.
