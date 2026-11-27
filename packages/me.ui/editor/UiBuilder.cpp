@@ -102,6 +102,12 @@ UiBuilder::UiBuilder(EditorContext& context)
     : context_(context), resources_(std::make_unique<WorldResources>()), sheetResources_(std::make_unique<SheetResources>()) {
     resources_->fonts = &ImGuiResources::instance();
     sheetResources_->base = resources_.get();
+    document_.bind({.snapshot = [this] { return nlohmann::json(snapshot()); },
+                    .restore =
+                        [this](const nlohmann::json& j) {
+                            if (j.is_string()) restore(j.get<std::string>());
+                        },
+                    .save = [this](std::string* error) { return write(error); }});
 }
 
 UiBuilder::~UiBuilder() = default;
@@ -110,8 +116,7 @@ UiBuilder::~UiBuilder() = default;
 
 void UiBuilder::open(const fs::path& file) {
     if (file == file_ && mode_ != Mode::None) return;
-    if (dirty_ && mode_ != Mode::None) save();  // never lose work when switching files
-    load(file);
+    document_.guard([this, file] { load(file); });  // unsaved changes of the file shown: asked about first
 }
 
 void UiBuilder::load(const fs::path& file) {
@@ -142,22 +147,18 @@ void UiBuilder::load(const fs::path& file) {
     asset_ = context_.assets().ensure(file);
     std::error_code ec;
     fileTime_ = fs::last_write_time(file, ec);
-    dirty_ = false;
-    undo_.reset();
+    document_.opened();
     markChanged();
 }
 
-bool UiBuilder::save() {
+bool UiBuilder::save() { return mode_ != Mode::None && !file_.empty() && document_.save(); }
+
+bool UiBuilder::write(std::string* error) {
     if (mode_ == Mode::None || file_.empty()) return false;
-    std::string error;
-    const bool ok = mode_ == Mode::Document ? writeDocument(file_, doc_, &error) : writeStyleSheet(file_, sheet_, &error);
-    if (!ok) {
-        logError("{}", error);
-        return false;
-    }
+    const bool ok = mode_ == Mode::Document ? writeDocument(file_, doc_, error) : writeStyleSheet(file_, sheet_, error);
+    if (!ok) return false;
     std::error_code ec;
     fileTime_ = fs::last_write_time(file_, ec);
-    dirty_ = false;
     UiAssets::instance().invalidate(asset_);  // everything showing it (also play mode) reloads
     return true;
 }
@@ -171,7 +172,7 @@ void UiBuilder::onFilesChanged() {
         return;
     }
     const auto t = fs::last_write_time(file_, ec);
-    if (!ec && t != fileTime_ && !dirty_) load(file_);  // changed outside (git, a text editor, an AI tool)
+    if (!ec && t != fileTime_ && !document_.dirty()) load(file_);  // changed outside (git, a text editor, an AI tool)
 }
 
 std::string UiBuilder::snapshot() const { return mode_ == Mode::StyleSheet ? toJson(sheet_).dump() : toJson(doc_).dump(); }
@@ -181,7 +182,6 @@ void UiBuilder::restore(const std::string& text) {
     if (j.is_discarded()) return;
     if (mode_ == Mode::StyleSheet) fromJson(j, sheet_);
     else fromJson(j, doc_);
-    dirty_ = true;
     if (!element(selection_)) selection_.clear();
     markChanged();
 }
@@ -190,15 +190,13 @@ void UiBuilder::commitIfChanged() {
     // one undo step per finished edit (a drag, a field), not per frame of it
     if (ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left) || dragging_) return;
     // (the builder's edits are found by comparing the file's text, not reported one by one)
-    const uint64_t before = undo_.revision();
-    undo_.changed();
-    undo_.commit();
-    if (undo_.revision() != before) dirty_ = true;
+    document_.changed();
+    document_.undoStack().commit();
 }
 
-void UiBuilder::undo() { undo_.undo(); }
+void UiBuilder::undo() { document_.undo(); }
 
-void UiBuilder::redo() { undo_.redo(); }
+void UiBuilder::redo() { document_.redo(); }
 
 // ============================================================================ elements
 
@@ -443,16 +441,16 @@ int UiBuilder::pickNode(Vec2 p) const {
 void UiBuilder::draw(bool& visible) {
     ImGui::SetNextWindowSize(ImVec2(1300, 800), ImGuiCond_FirstUseEver);
     std::string title = windowTitle("UI Builder", "UiBuilder");
-    if (mode_ != Mode::None) title = std::string(tr("UI Builder")) + " - " + pathToUtf8(file_.filename()) + (dirty_ ? "*" : "") + "###UiBuilder";
+    if (mode_ != Mode::None) title = document_.title((std::string(tr("UI Builder")) + " - " + pathToUtf8(file_.filename())).c_str(), "UiBuilder");
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     const bool open = ImGui::Begin(title.c_str(), &visible, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
-    if (mode_ != Mode::None) undo_.setTitle(std::string(tr("UI Builder")) + ": " + pathToUtf8(file_.filename()));
-    if (mode_ != Mode::None) editor::undoService().bind(undo_);
+    if (mode_ != Mode::None) document_.handleShortcuts();  // the file's undo stack for this window, Ctrl+S
     else editor::undoService().bindNone();  // no file open: picking one
     focused_ = open && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     if (!open) {
         ImGui::End();
+        document_.drawGuard();
         return;
     }
     render::SceneRenderer& renderer = context_.renderer();
@@ -494,13 +492,13 @@ void UiBuilder::draw(bool& visible) {
     drawProblems();
     commitIfChanged();
     ImGui::End();
+    document_.drawGuard();  // the question before unsaved changes are lost (another file is opened)
 }
 
 void UiBuilder::handleShortcuts() {
     if (!focused_ || ImGui::GetIO().WantTextInput) return;
     const bool ctrl = ImGui::GetIO().KeyCtrl, shift = ImGui::GetIO().KeyShift;
-    if (ctrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
-    // (Ctrl+Z / Ctrl+Y: the editor's undo service, to undo_)
+    // (Ctrl+S, Ctrl+Z / Ctrl+Y: the document's, AssetDocument::handleShortcuts)
     if (mode_ != Mode::Document || interactive_) return;
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelected();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelected();
@@ -525,10 +523,10 @@ void UiBuilder::drawToolbar() {
     using ui::Icon;
     if (!ui::beginToolbar("##uiBuilderToolbar")) return;
     if (ui::toolbarButton("save", Icon::Check, tr("Save"), tr("Save the file (Ctrl+S): every view showing it reloads, also in play mode"))) save();
-    ImGui::BeginDisabled(!undo_.canUndo());
+    ImGui::BeginDisabled(!document_.canUndo());
     if (ui::toolbarButton("undo", Icon::Up, nullptr, tr("Undo (Ctrl+Z)"))) undo();
     ImGui::EndDisabled();
-    ImGui::BeginDisabled(!undo_.canRedo());
+    ImGui::BeginDisabled(!document_.canRedo());
     if (ui::toolbarButton("redo", Icon::Refresh, nullptr, tr("Redo (Ctrl+Y)"))) redo();
     ImGui::EndDisabled();
     ui::toolbarSeparator();

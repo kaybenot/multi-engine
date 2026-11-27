@@ -30,6 +30,9 @@ constexpr const char* kClipboardTag = "MultiEngineVfxGraph:";
 // ==================================================================================== lifetime
 
 VfxGraphEditor::VfxGraphEditor(editor::EditorContext& context, AssetId asset) : context_(context), asset_(asset) {
+    document_.bind({.snapshot = [this] { return toJson(doc_); },
+                    .restore = [this](const nlohmann::json& j) { restoreSnapshot(j); },
+                    .save = [this](std::string* error) { return write(error); }});
     if (const AssetInfo* info = context_.assets().find(asset)) {
         path_ = info->path;
         name_ = editor::pathToUtf8(info->path.stem());
@@ -42,21 +45,21 @@ VfxGraphEditor::~VfxGraphEditor() { preview_.shutdown(); }
 
 bool VfxGraphEditor::load(std::string* error) {
     if (!loadDocument(path_, doc_, error)) return false;
-    undo_.reset();
-    revision_ = savedRevision_ = 1;
+    document_.opened();
+    revision_ = 1;
     requestCompile();
     compileAt_ = 0;
     return true;
 }
 
-bool VfxGraphEditor::save() {
-    commitUndo();
-    std::string error;
-    if (!saveDocument(path_, doc_, &error)) {
-        logError("{}", trf("Cannot save {}: {}", name_, error));
+bool VfxGraphEditor::save() { return document_.save(); }
+
+bool VfxGraphEditor::write(std::string* error) {
+    std::string why;
+    if (!saveDocument(path_, doc_, &why)) {
+        if (error) *error = trf("Cannot save {}: {}", name_, why);
         return false;
     }
-    savedRevision_ = revision_;
     if (const AssetInfo* info = context_.assets().find(asset_)) {
         if (importEffect(context_.assets(), *info)) logInfo("{}", trf("Visual effect saved: {}", name_));
         else logWarn("{}", trf("{} is saved but has errors: the scene keeps playing the last working version.", name_));
@@ -71,7 +74,7 @@ void VfxGraphEditor::onAssetsChanged() { requestCompile(); }
 
 void VfxGraphEditor::changed() {
     ++revision_;
-    undo_.changed();
+    document_.changed();
     requestCompile();
 }
 
@@ -84,12 +87,12 @@ vfx::PropertyOverrides VfxGraphEditor::propertyValues() const {
 
 void VfxGraphEditor::valuesChanged() {
     ++revision_;
-    undo_.changed();
+    document_.changed();
     // the compiled effect has a slot for every property: the preview takes the values at once
     preview_.setOverrides(propertyValues());
 }
 
-void VfxGraphEditor::commitUndo() { undo_.commit(); }
+void VfxGraphEditor::commitUndo() { document_.undoStack().commit(); }
 
 void VfxGraphEditor::restoreSnapshot(const json& doc) {
     const float vx = graph().viewX, vy = graph().viewY, zoom = graph().zoom;
@@ -100,9 +103,9 @@ void VfxGraphEditor::restoreSnapshot(const json& doc) {
     requestCompile();
 }
 
-void VfxGraphEditor::undo() { undo_.undo(); }
+void VfxGraphEditor::undo() { document_.undo(); }
 
-void VfxGraphEditor::redo() { undo_.redo(); }
+void VfxGraphEditor::redo() { document_.redo(); }
 
 // ==================================================================================== actions
 
@@ -339,16 +342,12 @@ bool VfxGraphEditor::draw() {
         ImGui::SetNextWindowFocus();
         focusRequested_ = false;
     }
-    const std::string title = std::string(tr("VFX Graph")) + ": " + name_ + (dirty() ? " *" : "") + windowId_;
+    const std::string title = document_.title((std::string(tr("VFX Graph")) + ": " + name_).c_str(), windowId_.c_str() + 3);  // (windowId_: "###...")
     bool open = true;
     const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    undo_.setTitle(std::string(tr("VFX Graph")) + ": " + name_);
-    editor::undoService().bind(undo_);
+    document_.handleShortcuts();  // the graph's undo stack for this window (Ctrl+Z / Ctrl+Y), Ctrl+S
     focused_ = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (!open) {
-        if (dirty()) closePrompt_ = true;
-        else open_ = false;
-    }
+    if (!open) document_.guard([this] { open_ = false; });  // unsaved changes: asked about first
     if (visible) {
         drawToolbar();
         ImGui::BeginChild("side", ImVec2(290, 0), ImGuiChildFlags_ResizeX | ImGuiChildFlags_Borders);
@@ -362,19 +361,19 @@ bool VfxGraphEditor::draw() {
     drawSearchPopup();
     drawBlockMenu();
     drawCodeWindow();
-    drawClosePrompt();
-    if (undo_.pending() && !ImGui::IsAnyItemActive() && drag_ == Drag::None) commitUndo();
+    document_.drawGuard();
+    if (document_.undoStack().pending() && !ImGui::IsAnyItemActive() && drag_ == Drag::None) commitUndo();
     return open_;
 }
 
 void VfxGraphEditor::drawToolbar() {
     if (me::editor::ui::button(tr("Save"))) save();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!undo_.canUndo());
+    ImGui::BeginDisabled(!document_.canUndo());
     if (me::editor::ui::button(tr("Undo"))) undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!undo_.canRedo());
+    ImGui::BeginDisabled(!document_.canRedo());
     if (me::editor::ui::button(tr("Redo"))) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();

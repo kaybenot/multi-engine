@@ -828,7 +828,7 @@ void VfxGraphEditor::drawCanvas() {
                 n->y += io.MouseDelta.y / graph().zoom;
             }
         if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            undo_.changed();
+            document_.changed();
             ++revision_;
         }
     }
@@ -837,7 +837,7 @@ void VfxGraphEditor::drawCanvas() {
         n.x += io.MouseDelta.x / graph().zoom;
         n.y += io.MouseDelta.y / graph().zoom;
         if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            undo_.changed();
+            document_.changed();
             ++revision_;
         }
     }
@@ -1019,8 +1019,7 @@ void VfxGraphEditor::drawCanvas() {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
             for (const Node& n : graph().nodes)
                 if (!isBlock(n.type)) selection_.insert(n.id);
-        // (Ctrl+Z / Ctrl+Y: the editor's undo service, to undo_)
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
+        // (Ctrl+Z / Ctrl+Y and Ctrl+S: the document's, AssetDocument::handleShortcuts)
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) frameNodes(!selection_.empty());
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !openBlockMenu_) {
             openSearch_ = true;

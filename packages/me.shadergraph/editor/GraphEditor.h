@@ -24,6 +24,7 @@
 #include "Preview.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/NodeCanvas.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/Undo.h"
 
 namespace me::editor {
@@ -42,11 +43,11 @@ public:
     bool draw();
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time);
     void focus() { focusRequested_ = true; }
-    bool save();
+    bool save();  // the document's save (false and logged when the file could not be written)
     void onAssetsChanged();  // textures / custom node files changed: recompile the preview
 
     AssetId asset() const { return asset_; }
-    bool dirty() const { return revision_ != savedRevision_; }
+    bool dirty() const { return document_.dirty(); }
     bool focused() const { return focused_; }
     const std::string& title() const { return name_; }
 
@@ -66,6 +67,7 @@ private:
     // the new values at once when the value has a live slot, otherwise this is changed().
     void valueChanged(const std::string& reference);
     void commitUndo();
+    bool write(std::string* error);  // the file, then what follows a save (import, preview)
     void restore(nlohmann::json doc);  // an undo / redo snapshot (the view stays)
     void undo();
     void redo();
@@ -88,7 +90,7 @@ private:
     std::set<editor::CanvasNodeId> paste(float x, float y) override;
     void requestUndo() override { undo(); }
     void requestRedo() override { redo(); }
-    void requestSave() override { save(); }
+    void requestSave() override {}  // Ctrl+S is the document's, in the whole window (AssetDocument::handleShortcuts)
     void openSearch(float x, float y, editor::CanvasPin pin) override { search_.open(x, y, pin); }
     void nodeClicked(editor::CanvasNodeId node, bool doubleClick) override;
     void nodeMenu(const std::set<editor::CanvasNodeId>& selection) override;
@@ -108,7 +110,6 @@ private:
     void drawSearchPopup();
     void drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax);
     void drawCodeWindow();
-    void drawClosePrompt();
     bool texturePicker(const char* id, uint64_t& texture);
     bool slangFilePicker(const char* id, std::string& hexId);
     std::vector<PortDef> visibleInputs(const Node& node, std::vector<bool>& visible) const;
@@ -124,13 +125,13 @@ private:
     std::string name_;
     std::string windowId_;
     Graph graph_;
-    uint64_t revision_ = 0, savedRevision_ = 0;
+    uint64_t revision_ = 0;  // grows with every change of the graph (what the preview is made of)
     bool open_ = true;
     bool focusRequested_ = true;
     bool focused_ = false;
-    bool closePrompt_ = false;
     // the graph's history: Ctrl+Z / Ctrl+Y while the window has the focus (the editor's undo service)
-    editor::SnapshotUndo undo_{"Shader Graph", [this] { return toJson(graph_); }, [this](const nlohmann::json& j) { restore(j); }};
+    // undo of the graph, the unsaved marker, Ctrl+S, the question before unsaved changes are lost
+    editor::AssetDocument document_;
 
     // canvas
     editor::NodeCanvas canvas_;

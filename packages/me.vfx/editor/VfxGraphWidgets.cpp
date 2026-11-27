@@ -455,27 +455,4 @@ void VfxGraphEditor::drawCodeWindow() {
     ImGui::End();
 }
 
-void VfxGraphEditor::drawClosePrompt() {
-    const std::string id = std::string(tr("Unsaved visual effect")) + windowId_ + "close";
-    if (closePrompt_) {
-        ImGui::OpenPopup(id.c_str());
-        closePrompt_ = false;
-    }
-    if (ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(trf("Save the changes to {}?", name_).c_str());
-        if (me::editor::ui::button(tr("Save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
-            if (save()) open_ = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (me::editor::ui::button(tr("Don't save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
-            open_ = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (me::editor::ui::button(tr("Cancel"), me::editor::ui::Icon::None, nullptr, false, 110)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-}
-
 }  // namespace me::vfxgraph

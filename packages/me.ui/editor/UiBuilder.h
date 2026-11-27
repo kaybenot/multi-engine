@@ -18,6 +18,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiModel.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/Undo.h"
 #include "me/ui/UiSystem.h"
 
@@ -43,10 +44,10 @@ public:
     void open(const std::filesystem::path& file);
     void draw(bool& visible);
     void onFilesChanged();
-    bool dirty() const { return dirty_; }
+    bool dirty() const { return document_.dirty(); }
     bool focused() const { return focused_; }  // handles Ctrl+S / Ctrl+Z itself
     const std::filesystem::path& file() const { return file_; }
-    bool save();
+    bool save();  // the document's save (false and logged when the file could not be written)
 
     // The element at a path of child indices (root = empty), nullptr if gone.
     me::ui::ElementDesc* element(const std::vector<int>& path);
@@ -99,13 +100,10 @@ private:
     me::ui::DocumentDesc doc_;
     me::ui::StyleSheetDesc sheet_;
     std::vector<std::string> loadWarnings_;
-    bool dirty_ = false;
     bool focused_ = false;
-    // the file's history (its JSON text): Ctrl+Z / Ctrl+Y while the window has the focus (the editor's undo service)
-    editor::SnapshotUndo undo_{"UI Builder", [this] { return nlohmann::json(snapshot()); },
-                               [this](const nlohmann::json& j) {
-                                   if (j.is_string()) restore(j.get<std::string>());
-                               }};
+    // the file's history (its JSON text), the unsaved marker, Ctrl+S, the question before unsaved changes are lost
+    editor::AssetDocument document_;
+    bool write(std::string* error);  // the file, then every view showing it reloads
     uint64_t editVersion_ = 1, previewVersion_ = 0;
     std::filesystem::file_time_type fileTime_{};
 

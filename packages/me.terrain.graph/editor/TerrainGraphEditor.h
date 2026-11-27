@@ -26,6 +26,7 @@
 #include "TerrainGraph.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/NodeCanvas.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/Undo.h"
 
 namespace me::editor {
@@ -42,18 +43,19 @@ public:
     bool load(std::string* error);
     bool draw();  // false once closed
     void focus() { focusRequested_ = true; }
-    bool save();
+    bool save();  // the document's save (false and logged when the file could not be written)
     void filesChanged();  // heightmap files may have changed
 
     AssetId asset() const { return asset_; }
     const Graph& graph() const { return graph_; }
-    bool dirty() const { return revision_ != savedRevision_; }
+    bool dirty() const { return document_.dirty(); }
     const std::string& title() const { return name_; }
 
 private:
     // ---- edits
     void changed();  // the graph changed: undo step, previews again
     void commitUndo();
+    bool write(std::string* error);  // the file, then what follows a save (import, preview)
     void restore(nlohmann::json doc);
     NodeId addNode(const std::string& type, ImVec2 at);
     editor::CanvasView view() const { return {graph_.viewX, graph_.viewY, graph_.zoom}; }
@@ -74,7 +76,7 @@ private:
     std::set<editor::CanvasNodeId> paste(float x, float y) override;
     void requestUndo() override;
     void requestRedo() override;
-    void requestSave() override { save(); }
+    void requestSave() override {}  // Ctrl+S is the document's, in the whole window (AssetDocument::handleShortcuts)
     void openSearch(float x, float y, editor::CanvasPin pin) override { search_.open(x, y, pin); }
     void nodeMenu(const std::set<editor::CanvasNodeId>& selection) override;
 
@@ -84,7 +86,6 @@ private:
     void drawNodeSettings(Node& node);
     bool drawCurve(Curve& curve);
     void drawSearchPopup();
-    void drawClosePrompt();
 
     // ---- previews
     struct Target {  // what the previews are computed for
@@ -104,10 +105,11 @@ private:
     std::filesystem::path path_;
     std::string name_, windowId_;
     Graph graph_;
-    uint64_t revision_ = 0, savedRevision_ = 0;
-    bool open_ = true, focusRequested_ = true, focused_ = false, closePrompt_ = false;
+    uint64_t revision_ = 0;  // grows with every change of the graph (what the preview is made of)
+    bool open_ = true, focusRequested_ = true, focused_ = false;
     // the graph's history: Ctrl+Z / Ctrl+Y while the window has the focus (the editor's undo service)
-    editor::SnapshotUndo undo_{"Terrain Graph", [this] { return toJson(graph_); }, [this](const nlohmann::json& j) { restore(j); }};
+    // undo of the graph, the unsaved marker, Ctrl+S, the question before unsaved changes are lost
+    editor::AssetDocument document_;
     editor::NodeCanvas canvas_;
     editor::NodeSearch search_;
 

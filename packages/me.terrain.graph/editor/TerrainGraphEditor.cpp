@@ -89,6 +89,9 @@ bool inputString(const char* label, std::string& s) {
 // ==================================================================================== lifetime
 
 TerrainGraphEditor::TerrainGraphEditor(editor::EditorContext& context, AssetId asset) : context_(context), asset_(asset) {
+    document_.bind({.snapshot = [this] { return toJson(graph_); },
+                    .restore = [this](const nlohmann::json& j) { restore(j); },
+                    .save = [this](std::string* error) { return write(error); }});
     if (const AssetInfo* info = context_.assets().find(asset)) {
         path_ = info->path;
         name_ = editor::pathToUtf8(info->path.stem());
@@ -107,21 +110,21 @@ TerrainGraphEditor::~TerrainGraphEditor() { stopLivePreview(); }
 
 bool TerrainGraphEditor::load(std::string* error) {
     if (!loadGraph(path_, graph_, error)) return false;
-    undo_.reset();
-    revision_ = savedRevision_ = 1;
+    document_.opened();
+    revision_ = 1;
     requestPreview();
     previewAt_ = 0.0;  // right away
     return true;
 }
 
-bool TerrainGraphEditor::save() {
-    commitUndo();
-    std::string error;
-    if (!saveGraph(path_, graph_, &error)) {
-        logError("{}", trf("Cannot save {}: {}", name_, error));
+bool TerrainGraphEditor::save() { return document_.save(); }
+
+bool TerrainGraphEditor::write(std::string* error) {
+    std::string why;
+    if (!saveGraph(path_, graph_, &why)) {
+        if (error) *error = trf("Cannot save {}: {}", name_, why);
         return false;
     }
-    savedRevision_ = revision_;
     logInfo("{}", trf("Terrain graph saved: {}", name_));
     if (TerrainGeneratorHost* host = TerrainGenerators::instance().host()) {
         stopLivePreview();
@@ -139,11 +142,11 @@ void TerrainGraphEditor::filesChanged() {
 
 void TerrainGraphEditor::changed() {
     ++revision_;
-    undo_.changed();
+    document_.changed();
     requestPreview();
 }
 
-void TerrainGraphEditor::commitUndo() { undo_.commit(); }
+void TerrainGraphEditor::commitUndo() { document_.undoStack().commit(); }
 
 void TerrainGraphEditor::restore(json doc) {
     const editor::CanvasView v = view();
@@ -154,9 +157,9 @@ void TerrainGraphEditor::restore(json doc) {
     requestPreview();
 }
 
-void TerrainGraphEditor::requestUndo() { undo_.undo(); }
+void TerrainGraphEditor::requestUndo() { document_.undo(); }
 
-void TerrainGraphEditor::requestRedo() { undo_.redo(); }
+void TerrainGraphEditor::requestRedo() { document_.redo(); }
 
 NodeId TerrainGraphEditor::addNode(const std::string& type, ImVec2 at) {
     const NodeId id = graph_.add(type, at.x, at.y);
@@ -319,7 +322,7 @@ void TerrainGraphEditor::drawNodeWidgets(const editor::CanvasNode& cn, const edi
 void TerrainGraphEditor::moveNodes(const std::set<editor::CanvasNodeId>& nodes, float dx, float dy) {
     for (NodeId id : nodes)
         if (Node* n = graph_.find(id)) n->x += dx, n->y += dy;
-    undo_.changed();
+    document_.changed();
     ++revision_;  // positions are saved too (no preview needed)
 }
 
@@ -391,16 +394,12 @@ bool TerrainGraphEditor::draw() {
         ImGui::SetNextWindowFocus();
         focusRequested_ = false;
     }
-    const std::string title = std::string(tr("Terrain Graph")) + ": " + name_ + (dirty() ? " *" : "") + windowId_;
+    const std::string title = document_.title((std::string(tr("Terrain Graph")) + ": " + name_).c_str(), windowId_.c_str() + 3);  // (windowId_: "###...")
     bool open = true;
     const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    undo_.setTitle(std::string(tr("Terrain Graph")) + ": " + name_);
-    editor::undoService().bind(undo_);
+    document_.handleShortcuts();  // the graph's undo stack for this window (Ctrl+Z / Ctrl+Y), Ctrl+S
     focused_ = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (!open) {
-        if (dirty()) closePrompt_ = true;
-        else open_ = false;
-    }
+    if (!open) document_.guard([this] { open_ = false; });  // unsaved changes: asked about first
     if (visible) {
         drawToolbar();
         ImGui::BeginChild("side", ImVec2(300.0f, 0), ImGuiChildFlags_ResizeX | ImGuiChildFlags_Borders);
@@ -413,8 +412,8 @@ bool TerrainGraphEditor::draw() {
     }
     ImGui::End();
     drawSearchPopup();
-    drawClosePrompt();
-    if (undo_.pending() && !ImGui::IsAnyItemActive() && !canvas_.interacting()) commitUndo();
+    document_.drawGuard();
+    if (document_.undoStack().pending() && !ImGui::IsAnyItemActive() && !canvas_.interacting()) commitUndo();
     if (!open_) stopLivePreview();
     return open_;
 }
@@ -422,11 +421,11 @@ bool TerrainGraphEditor::draw() {
 void TerrainGraphEditor::drawToolbar() {
     if (me::editor::ui::button(tr("Save"))) save();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!undo_.canUndo());
+    ImGui::BeginDisabled(!document_.canUndo());
     if (me::editor::ui::button(tr("Undo"))) requestUndo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!undo_.canRedo());
+    ImGui::BeginDisabled(!document_.canRedo());
     if (me::editor::ui::button(tr("Redo"))) requestRedo();
     ImGui::EndDisabled();
     ImGui::SameLine(0, 16);
@@ -697,29 +696,6 @@ void TerrainGraphEditor::drawSearchPopup() {
             graph_.find(id)->x -= 240;  // to the left of the input it feeds
         }
         changed();
-    }
-}
-
-void TerrainGraphEditor::drawClosePrompt() {
-    const std::string id = std::string(tr("Unsaved terrain graph")) + windowId_ + "close";
-    if (closePrompt_) {
-        ImGui::OpenPopup(id.c_str());
-        closePrompt_ = false;
-    }
-    if (ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(trf("Save the changes to {}?", name_).c_str());
-        if (me::editor::ui::button(tr("Save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
-            if (save()) open_ = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (me::editor::ui::button(tr("Don't save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
-            open_ = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (me::editor::ui::button(tr("Cancel"), me::editor::ui::Icon::None, nullptr, false, 110)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
     }
 }
 
