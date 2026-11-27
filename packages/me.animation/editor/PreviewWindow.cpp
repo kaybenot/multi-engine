@@ -7,6 +7,7 @@
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
 #include "me/render/SceneRenderer.h"
@@ -284,13 +285,13 @@ void PreviewWindow::drawOverlays() {
                 dl->AddLine(a, c, color, 2.0f);
         }
     };
-    if (skeletonShown_) drawSkeleton(preview_.figures.front(), IM_COL32(120, 220, 255, 230));
+    if (skeletonShown_) drawSkeleton(preview_.figures.front(), ui::overlayColor(ui::Hue::Cyan, 0.9f));
     // compared, overlaid: the second motion as a see-through skeleton on the first
     if (compare_ && !sideBySide_ && sb_.ready()) {
         PosePreview::Figure b = preview_.figures.front();
         const float la = std::max(sa_.length(), 1e-3f), lb = sb_.length();
         sb_.sample(lb > 0 ? time_ / la * lb : time_, b.pose);
-        drawSkeleton(b, IM_COL32(255, 170, 80, 170));
+        drawSkeleton(b, ui::overlayColor(ui::Hue::Orange, 0.67f));
     }
     // the root's path over one cycle (where the motion bone goes) and its speed
     if (trail_ && sa_.ready()) {
@@ -308,7 +309,7 @@ void PreviewWindow::drawOverlays() {
             last = p;
             ImVec2 sp;
             if (!preview_.project(p, sp)) continue;
-            if (i > 0) dl->AddLine(prev, sp, IM_COL32(255, 220, 90, 220), 2.0f);
+            if (i > 0) dl->AddLine(prev, sp, ui::overlayColor(ui::Hue::Yellow, 0.86f), 2.0f);
             prev = sp;
         }
         const float dx = last.x - first.x, dz = last.z - first.z;
@@ -316,7 +317,7 @@ void PreviewWindow::drawOverlays() {
         if (preview_.project(last, at)) {
             char text[64];
             std::snprintf(text, sizeof(text), "%s %.2f m/s", tr("root"), std::sqrt(dx * dx + dz * dz) / length);
-            dl->AddText(ImVec2(at.x + 6, at.y - 16), IM_COL32(255, 230, 140, 255), text);
+            dl->AddText(ImVec2(at.x + 6, at.y - 16), ui::overlayColor(ui::Hue::Yellow), text);
         }
     }
 }

@@ -6,6 +6,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/water/WaterComponents.h"
 #include "me/world/Builtins.h"
@@ -104,7 +105,7 @@ public:
             const auto* s = static_cast<const WaterSurface*>(view.world->get(waterId, e));
             const auto* t = static_cast<const Transform*>(view.world->get(transformId, e));
             if (!s || !t || s->type == static_cast<uint32_t>(WaterType::Ocean)) continue;
-            const ImU32 color = e == view.selected ? ui::accentColor() : IM_COL32(90, 170, 230, 120);
+            const ImU32 color = e == view.selected ? ui::accentColor() : ui::overlayColor(ui::Hue::Blue, 0.47f);
             const float yaw = yawOf(t->rotation);
             const Vec3 r{std::cos(yaw), 0.0f, -std::sin(yaw)}, z{std::sin(yaw), 0.0f, std::cos(yaw)};
             const float hx = std::abs(s->size.x) * 0.5f, hz = std::abs(s->size.z) * 0.5f, depth = std::abs(s->size.y);

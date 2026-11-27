@@ -4,6 +4,7 @@
 #include "EditorHelpers.h"
 #include "ProjectLayout.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 
 #include "code/LspClient.h"
 
@@ -1445,7 +1446,7 @@ void EditorApp::drawModals() {
         if (!name.empty()) ImGui::TextDisabled("%s", pathToUtf8(target).c_str());
         std::error_code ec;
         const bool exists = !name.empty() && fs::exists(target, ec);
-        if (exists) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The folder already exists."));
+        if (exists) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("The folder already exists."));
         ImGui::BeginDisabled(name.empty() || exists || git_.busy());
         if (ui::button(tr("Clone"), ui::Icon::None, nullptr, false, 120)) {
             fs::path location = pathFromUtf8(newProjectLocation_);
@@ -1478,7 +1479,7 @@ void EditorApp::drawModals() {
         if (createKind_ == CreateKind::Script) {
             folder = scriptFolderFor(project_, createScriptKind_, createFolder_);
             valid = isIdentifier(nameBuffer_);
-            if (!valid && nameBuffer_[0]) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Use letters, digits and _ (a C# type name)."));
+            if (!valid && nameBuffer_[0]) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Use letters, digits and _ (a C# type name)."));
             ImGui::TextDisabled("%s", trf("Namespace: {}", scriptNamespace(project_, folder)).c_str());
             switch (createScriptKind_) {
                 case ScriptKind::Component:
@@ -1562,7 +1563,7 @@ void EditorApp::drawModals() {
         ImGui::TextUnformatted(trf("Delete \"{}\"?", pathToUtf8(deleteTarget_.filename())).c_str());
         ImGui::TextDisabled("%s", tr("Ctrl+Z in the Project window brings it back; when the project closes it goes to the recycle bin."));
         if (deleteTarget_.extension() == ".cs")
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Components of this script stay in scenes as missing data until you remove them."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Components of this script stay in scenes as missing data until you remove them."));
         if (ui::button(tr("Delete"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
             deletePath(deleteTarget_);
             ImGui::CloseCurrentPopup();
@@ -1581,7 +1582,7 @@ void EditorApp::drawModals() {
         fs::path file = folder / (pathFromUtf8(nameBuffer_).string() + ".scene");
         ImGui::TextDisabled("%s", pathToUtf8(file.lexically_relative(project_.root).generic_u8string()).c_str());
         std::error_code ec;
-        if (fs::exists(file, ec)) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("The file exists and will be overwritten."));
+        if (fs::exists(file, ec)) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The file exists and will be overwritten."));
         ImGui::BeginDisabled(nameBuffer_[0] == 0);
         if (ui::button(tr("Save"), ui::Icon::None, nullptr, false, 120) || (enter && nameBuffer_[0])) {
             std::string error;

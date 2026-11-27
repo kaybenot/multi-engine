@@ -5,6 +5,7 @@
 
 #include "TerrainEditor.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/world/World.h"
 
@@ -22,17 +23,17 @@ Vec3 markerOf(const PlacedVolume& pv) {
 }
 
 ImU32 toolColor(TerrainMode mode, BrushTool tool, bool invert) {
-    if (mode == TerrainMode::Paint) return tool == BrushTool::RestoreAuto || invert ? IM_COL32(230, 160, 60, 255) : IM_COL32(120, 200, 255, 255);
-    if (mode == TerrainMode::Holes) return invert ? IM_COL32(120, 220, 120, 255) : IM_COL32(240, 80, 80, 255);
+    if (mode == TerrainMode::Paint) return tool == BrushTool::RestoreAuto || invert ? ui::overlayColor(ui::Hue::Orange) : ui::overlayColor(ui::Hue::Sky);
+    if (mode == TerrainMode::Holes) return invert ? ui::overlayColor(ui::Hue::Green) : ui::overlayColor(ui::Hue::Red);
     switch (tool) {
-        case BrushTool::Raise: return invert ? IM_COL32(240, 110, 90, 255) : IM_COL32(110, 230, 120, 255);
-        case BrushTool::Lower: return invert ? IM_COL32(110, 230, 120, 255) : IM_COL32(240, 110, 90, 255);
-        case BrushTool::Smooth: return IM_COL32(120, 190, 255, 255);
+        case BrushTool::Raise: return invert ? ui::overlayColor(ui::Hue::Coral) : ui::overlayColor(ui::Hue::Green);
+        case BrushTool::Lower: return invert ? ui::overlayColor(ui::Hue::Green) : ui::overlayColor(ui::Hue::Coral);
+        case BrushTool::Smooth: return ui::overlayColor(ui::Hue::Sky);
         case BrushTool::Flatten:
-        case BrushTool::SetHeight: return IM_COL32(250, 210, 90, 255);
+        case BrushTool::SetHeight: return ui::overlayColor(ui::Hue::Amber);
         case BrushTool::Erosion:
-        case BrushTool::Thermal: return IM_COL32(200, 150, 100, 255);
-        default: return IM_COL32(230, 230, 230, 255);
+        case BrushTool::Thermal: return ui::overlayColor(ui::Hue::Sand);
+        default: return ui::color(ui::Role::PictureMark, 0.9f);
     }
 }
 
@@ -77,7 +78,7 @@ void TerrainEditor::drawSceneOverlay(const SceneOverlay& view) {
     const World& world = *view.world;
     for (const PlacedVolume& pv : volumesOf(world)) {
         const bool selected = static_cast<EntityId>(pv.id) == view.selected;
-        const ImU32 color = selected ? ui::accentColor() : IM_COL32(230, 200, 90, 110);
+        const ImU32 color = selected ? ui::accentColor() : ui::overlayColor(ui::Hue::Amber, 0.43f);
         const float thickness = selected ? 2.2f : 1.3f;
         const auto shape = static_cast<TerrainShape>(pv.volume.shape);
         std::vector<Vec3> outline = volumeOutline(pv, 64);
@@ -103,8 +104,8 @@ void TerrainEditor::drawSceneOverlay(const SceneOverlay& view) {
                 const float len = std::sqrt(lengthSq(dir));
                 if (len < 1e-4f) continue;
                 const Vec3 side{-dir.z / len * half, 0.0f, dir.x / len * half};
-                view.line(pts[i] + side + Vec3{0, 0.3f, 0}, pts[i + 1] + side + Vec3{0, 0.3f, 0}, IM_COL32(230, 200, 90, 90), 1.0f);
-                view.line(pts[i] - side + Vec3{0, 0.3f, 0}, pts[i + 1] - side + Vec3{0, 0.3f, 0}, IM_COL32(230, 200, 90, 90), 1.0f);
+                view.line(pts[i] + side + Vec3{0, 0.3f, 0}, pts[i + 1] + side + Vec3{0, 0.3f, 0}, ui::overlayColor(ui::Hue::Amber, 0.35f), 1.0f);
+                view.line(pts[i] - side + Vec3{0, 0.3f, 0}, pts[i + 1] - side + Vec3{0, 0.3f, 0}, ui::overlayColor(ui::Hue::Amber, 0.35f), 1.0f);
             }
         }
         if (shape == TerrainShape::Ramp) {  // which way it rises
@@ -150,9 +151,9 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
                 const float dx = s.x - view.mouse.x, dy = s.y - view.mouse.y;
                 const bool over = dx * dx + dy * dy < 9.0f * 9.0f;
                 if (over) hovered = static_cast<int>(i);
-                const ImU32 c = static_cast<int>(i) == dragPoint_ || over ? IM_COL32(255, 255, 255, 255) : ui::accentColor();
+                const ImU32 c = static_cast<int>(i) == dragPoint_ || over ? ui::color(ui::Role::PictureMark) : ui::accentColor();
                 view.draw->AddCircleFilled(s, 6.0f, c);
-                view.draw->AddCircle(s, 6.0f, IM_COL32(0, 0, 0, 160), 0, 1.5f);
+                view.draw->AddCircle(s, 6.0f, ui::color(ui::Role::PictureBack, 0.63f), 0, 1.5f);
                 if (i + 1 < count) {
                     ImVec2 mid;
                     if (view.project(t->position + (v->points[i] + v->points[i + 1]) * 0.5f, mid)) {
@@ -161,7 +162,7 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
                         if (overMid) hoveredMid = static_cast<int>(i);
                         const float r = 4.0f;
                         view.draw->AddQuadFilled(ImVec2(mid.x, mid.y - r), ImVec2(mid.x + r, mid.y), ImVec2(mid.x, mid.y + r), ImVec2(mid.x - r, mid.y),
-                                                 overMid ? IM_COL32(255, 255, 255, 230) : IM_COL32(255, 255, 255, 120));
+                                                 overMid ? ui::color(ui::Role::PictureMark, 0.9f) : ui::color(ui::Role::PictureMark, 0.47f));
                     }
                 }
             }
@@ -256,7 +257,7 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
                 const float grade = std::atan2(std::abs(dir.y), len) * 180.0f / kPi;
                 ImVec2 s;
                 if (view.project(end, s))
-                    view.draw->AddText(ImVec2(s.x + 12, s.y - 8), grade > 45.0f ? IM_COL32(255, 120, 90, 255) : IM_COL32(255, 255, 255, 230),
+                    view.draw->AddText(ImVec2(s.x + 12, s.y - 8), grade > 45.0f ? ui::overlayColor(ui::Hue::Coral) : ui::color(ui::Role::PictureMark, 0.9f),
                                        trf("{:.0f} m, {:.1f} deg", len, grade).c_str());
             }
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -334,7 +335,7 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
             if (here.found) text += trf("  {:.0f} deg", here.slope);
             if (mode_ == TerrainMode::Sculpt && (sculptTool_ == BrushTool::Flatten || sculptTool_ == BrushTool::SetHeight))
                 text += trf("  -> {:.1f} m", brush_.targetHeight);
-            view.draw->AddText(ImVec2(s.x + 14, s.y + 8), IM_COL32(255, 255, 255, 220), text.c_str());
+            view.draw->AddText(ImVec2(s.x + 14, s.y + 8), ui::color(ui::Role::PictureMark, 0.86f), text.c_str());
         }
     }
 

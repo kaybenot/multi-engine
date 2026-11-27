@@ -14,6 +14,7 @@
 #include "EditorHelpers.h"
 #include "LogBuffer.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Version.h"
@@ -437,7 +438,7 @@ void EditorApp::drawLoadingScreen() {
         if (task.failed()) {
             line();
             ImGui::PushTextWrapPos(x + width);
-            ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", trf("The project could not be opened: {}", task.error()).c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", trf("The project could not be opened: {}", task.error()).c_str());
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
             line();

@@ -7,6 +7,7 @@
 
 #include "FrameDebuggerView.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -186,7 +187,7 @@ void FrameDebuggerView::drawPipelineTab() {
         // made in the captured frame on its thread: the frame paid for compiling it (docs/design/pipeline-cache.md)
         if (info.createdFrame == capture_->frameNumber && info.compileMs >= 0.0) {
             const std::string text = trf("Created in this frame ({:.1f} ms): a stutter the shader warm-up should prevent", info.compileMs);
-            ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", text.c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", text.c_str());
             clip += text + "\n";
         } else if (info.compileMs >= 0.0) {
             ImGui::TextDisabled("%s", trf("Created in frame {} ({:.1f} ms, {}), key {:016x}", info.createdFrame, info.compileMs,
@@ -434,7 +435,7 @@ void FrameDebuggerView::showBufferBytes(const std::vector<uint8_t>& bytes, uint6
                 if (at >= bytes.size()) break;
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::TextColored(ImVec4(0.6f, 0.8f, 1, 1), "[%d]", row);
+                ImGui::TextColored(ui::colorVec(ui::Role::Info), "[%d]", row);
                 fieldRows(*layout, data, static_cast<uint32_t>(at), 1);
             }
             ImGui::EndTable();

@@ -16,6 +16,7 @@
 #include "me/core/Performance.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/profiler/Recorder.h"
 #include "me/runtime/RemoteProfiler.h"
@@ -40,12 +41,7 @@ std::string formatValue(double v, const std::string& unit) {
     return std::format("{:.2f} {}", v, unit);
 }
 
-ImU32 seriesColor(size_t i) {
-    static const ImU32 palette[] = {IM_COL32(90, 160, 240, 255), IM_COL32(245, 166, 35, 255), IM_COL32(126, 211, 33, 255),
-                                    IM_COL32(208, 80, 90, 255),  IM_COL32(170, 110, 250, 255), IM_COL32(80, 227, 194, 255),
-                                    IM_COL32(240, 220, 90, 255), IM_COL32(200, 200, 200, 255)};
-    return palette[i % std::size(palette)];
-}
+ImU32 seriesColor(size_t i) { return ui::seriesColor(static_cast<int>(i)); }
 
 }  // namespace
 

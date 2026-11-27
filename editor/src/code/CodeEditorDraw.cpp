@@ -7,6 +7,7 @@
 #include "CSharpLexer.h"
 #include "CodeEditor.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 
@@ -69,23 +70,24 @@ void squiggle(ImDrawList* draw, float x0, float x1, float y, ImU32 color, bool d
 }
 
 const char* kindLetter(int kind, ImU32& color) {
+    using ui::Hue;
     switch (kind) {
-        case 2: case 3: case 4: color = IM_COL32(200, 160, 230, 255); return "M";   // method, function, constructor
-        case 5: color = IM_COL32(120, 190, 255, 255); return "F";                    // field
-        case 6: color = IM_COL32(130, 200, 255, 255); return "V";                    // variable
-        case 7: color = IM_COL32(240, 190, 90, 255); return "C";                     // class
-        case 8: color = IM_COL32(120, 210, 190, 255); return "I";                    // interface
-        case 9: color = IM_COL32(200, 200, 200, 255); return "N";                    // module / namespace
-        case 10: color = IM_COL32(120, 190, 255, 255); return "P";                   // property
-        case 13: color = IM_COL32(240, 190, 90, 255); return "E";                    // enum
-        case 14: color = IM_COL32(140, 170, 255, 255); return "K";                   // keyword
-        case 15: color = IM_COL32(220, 220, 220, 255); return "S";                   // snippet
-        case 20: color = IM_COL32(120, 190, 255, 255); return "e";                   // enum member
-        case 21: color = IM_COL32(120, 190, 255, 255); return "c";                   // constant
-        case 22: color = IM_COL32(120, 210, 190, 255); return "S";                   // struct
-        case 23: color = IM_COL32(240, 190, 90, 255); return "e";                    // event
-        case 25: color = IM_COL32(120, 210, 190, 255); return "T";                   // type parameter
-        default: color = IM_COL32(180, 180, 180, 255); return "·";
+        case 2: case 3: case 4: color = ui::hueColor(Hue::Violet); return "M";   // method, function, constructor
+        case 5: color = ui::hueColor(Hue::Sky); return "F";                      // field
+        case 6: color = ui::hueColor(Hue::Sky); return "V";                      // variable
+        case 7: color = ui::hueColor(Hue::Amber); return "C";                    // class
+        case 8: color = ui::hueColor(Hue::Teal); return "I";                     // interface
+        case 9: color = ui::hueColor(Hue::Gray); return "N";                     // module / namespace
+        case 10: color = ui::hueColor(Hue::Sky); return "P";                     // property
+        case 13: color = ui::hueColor(Hue::Amber); return "E";                   // enum
+        case 14: color = ui::hueColor(Hue::Indigo); return "K";                  // keyword
+        case 15: color = ui::color(ui::Role::Text); return "S";                  // snippet
+        case 20: color = ui::hueColor(Hue::Sky); return "e";                     // enum member
+        case 21: color = ui::hueColor(Hue::Sky); return "c";                     // constant
+        case 22: color = ui::hueColor(Hue::Teal); return "S";                    // struct
+        case 23: color = ui::hueColor(Hue::Amber); return "e";                   // event
+        case 25: color = ui::hueColor(Hue::Teal); return "T";                    // type parameter
+        default: color = ui::hueColor(Hue::Gray); return "·";
     }
 }
 
@@ -133,33 +135,33 @@ TextPos CodeEditor::hitTest(const OpenDoc& d, ImVec2 mouse) const {
 }
 
 ImU32 CodeEditor::colorOf(TokenKind kind) const {
+    using ui::Syntax;
     switch (kind) {
-        case TokenKind::Keyword: return IM_COL32(86, 156, 214, 255);
-        case TokenKind::ControlKeyword: return IM_COL32(197, 134, 192, 255);
-        case TokenKind::Comment: return IM_COL32(106, 153, 85, 255);
-        case TokenKind::XmlDoc: return IM_COL32(96, 139, 78, 255);
-        case TokenKind::String: return IM_COL32(206, 145, 120, 255);
-        case TokenKind::StringEscape: return IM_COL32(215, 186, 125, 255);
-        case TokenKind::Number: return IM_COL32(181, 206, 168, 255);
-        case TokenKind::Preprocessor: return IM_COL32(155, 155, 155, 255);
-        case TokenKind::Excluded: return IM_COL32(110, 110, 110, 255);
-        case TokenKind::Namespace: return IM_COL32(212, 212, 212, 255);
+        case TokenKind::Keyword: return ui::syntaxColor(Syntax::Keyword);
+        case TokenKind::ControlKeyword: return ui::syntaxColor(Syntax::ControlKeyword);
+        case TokenKind::Comment: return ui::syntaxColor(Syntax::Comment);
+        case TokenKind::XmlDoc: return ui::syntaxColor(Syntax::DocComment);
+        case TokenKind::String: return ui::syntaxColor(Syntax::String);
+        case TokenKind::StringEscape: return ui::syntaxColor(Syntax::StringEscape);
+        case TokenKind::Number: return ui::syntaxColor(Syntax::Number);
+        case TokenKind::Preprocessor: return ui::syntaxColor(Syntax::Preprocessor);
+        case TokenKind::Excluded: return ui::syntaxColor(Syntax::Excluded);
         case TokenKind::Class:
         case TokenKind::Struct:
-        case TokenKind::Delegate: return IM_COL32(78, 201, 176, 255);
+        case TokenKind::Delegate: return ui::syntaxColor(Syntax::Type);
         case TokenKind::Interface:
-        case TokenKind::TypeParameter: return IM_COL32(184, 215, 163, 255);
-        case TokenKind::Enum: return IM_COL32(184, 215, 163, 255);
-        case TokenKind::Method: return IM_COL32(220, 220, 170, 255);
+        case TokenKind::TypeParameter:
+        case TokenKind::Enum: return ui::syntaxColor(Syntax::Interface);
+        case TokenKind::Method: return ui::syntaxColor(Syntax::Method);
         case TokenKind::Property:
         case TokenKind::Field:
-        case TokenKind::Event: return IM_COL32(156, 220, 254, 255);
+        case TokenKind::Event:
         case TokenKind::Local:
-        case TokenKind::Parameter: return IM_COL32(156, 220, 254, 255);
+        case TokenKind::Parameter: return ui::syntaxColor(Syntax::Variable);
         case TokenKind::Constant:
-        case TokenKind::EnumMember: return IM_COL32(79, 193, 255, 255);
-        case TokenKind::Label: return IM_COL32(200, 200, 200, 255);
-        default: return IM_COL32(212, 212, 212, 255);
+        case TokenKind::EnumMember: return ui::syntaxColor(Syntax::Constant);
+        case TokenKind::Label: return ui::syntaxColor(Syntax::Label);
+        default: return ui::syntaxColor(Syntax::Plain);
     }
 }
 
@@ -239,7 +241,7 @@ void CodeEditor::draw(bool* open) {
     }
     drawToolbar();
     if (d->changedOnDisk) {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(90, 70, 20, 255));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color(ui::Role::Warn, 0.3f));
         ImGui::BeginChild("##ondisk", ImVec2(0, ImGui::GetFrameHeightWithSpacing() + 4), ImGuiChildFlags_None);
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(tr("The file changed on disk and here."));
@@ -266,7 +268,7 @@ void CodeEditor::draw(bool* open) {
     ImVec2 avail = ImGui::GetContentRegionAvail();
     const float referencesHeight = referencesOpen_ ? std::max(110.0f, avail.y * 0.28f) : 0.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(30, 30, 30, 255));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color(ui::Role::Paper));
     ImGuiWindowFlags flags = ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoNavFocus;
     if (ImGui::GetIO().KeyCtrl) flags |= ImGuiWindowFlags_NoScrollWithMouse;  // Ctrl+wheel zooms
     ImGui::BeginChild("##text", ImVec2(0, std::max(50.0f, avail.y - statusHeight - referencesHeight)), ImGuiChildFlags_None, flags);
@@ -442,12 +444,12 @@ void CodeEditor::drawStatusBar(OpenDoc* d) {
         int errors = 0, warnings = 0, infos = 0;
         for (const Diagnostic& diag : d->doc->diagnostics) (diag.severity == 1 ? errors : diag.severity == 2 ? warnings : infos)++;
         ImGui::SameLine(0, 24);
-        ImGui::PushStyleColor(ImGuiCol_Text, errors ? IM_COL32(244, 100, 90, 255) : IM_COL32(140, 140, 140, 255));
+        ImGui::PushStyleColor(ImGuiCol_Text, errors ? ui::color(ui::Role::Bad) : ui::color(ui::Role::TextDim));
         ImGui::Text("%s", trf("{} errors", errors).c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemClicked()) gotoProblem(1);
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, warnings ? IM_COL32(230, 190, 80, 255) : IM_COL32(140, 140, 140, 255));
+        ImGui::PushStyleColor(ImGuiCol_Text, warnings ? ui::color(ui::Role::Warn) : ui::color(ui::Role::TextDim));
         ImGui::Text("%s", trf("{} warnings", warnings).c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemClicked()) gotoProblem(1);
@@ -455,11 +457,11 @@ void CodeEditor::drawStatusBar(OpenDoc* d) {
     }
     // server
     ImGui::SameLine(0, 24);
-    ImU32 dot = serverState_ == "ready" ? IM_COL32(90, 200, 120, 255)
-                : (serverState_ == "loading" || serverState_ == "starting" || serverState_ == "restarting") ? IM_COL32(230, 190, 80, 255)
-                : serverState_ == "warning" ? IM_COL32(230, 190, 80, 255)
-                : IM_COL32(150, 150, 150, 255);
-    if (serverState_ == "error" || serverState_ == "failed" || serverState_ == "missing") dot = IM_COL32(244, 100, 90, 255);
+    ImU32 dot = serverState_ == "ready" ? ui::color(ui::Role::Good)
+                : (serverState_ == "loading" || serverState_ == "starting" || serverState_ == "restarting") ? ui::color(ui::Role::Warn)
+                : serverState_ == "warning" ? ui::color(ui::Role::Warn)
+                : ui::color(ui::Role::TextDim);
+    if (serverState_ == "error" || serverState_ == "failed" || serverState_ == "missing") dot = ui::color(ui::Role::Bad);
     ImVec2 p = ImGui::GetCursorScreenPos();
     const float h = ImGui::GetFrameHeight();
     ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + 5, p.y + h * 0.5f), 4.0f, dot);
@@ -584,7 +586,7 @@ void CodeEditor::drawText(OpenDoc& d) {
     const int first = std::clamp(static_cast<int>(window->Scroll.y / lineHeight_) - 1, 0, lines - 1);
     const int last = std::clamp(first + static_cast<int>(viewHeight / lineHeight_) + 2, first, lines - 1);
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    const ImU32 selectionColor = focused_ ? IM_COL32(38, 79, 120, 255) : IM_COL32(58, 61, 65, 255);
+    const ImU32 selectionColor = focused_ ? ui::color(ui::Role::Accent, 0.4f) : ui::color(ui::Role::TextDim, 0.3f);
     const TextPos selA = std::min(d.view.cursor, d.view.anchor), selB = std::max(d.view.cursor, d.view.anchor);
     const float textOffsetY = (lineHeight_ - ImGui::GetFontSize()) * 0.5f;
 
@@ -592,7 +594,7 @@ void CodeEditor::drawText(OpenDoc& d) {
     // current line
     if (selA == selB) {
         float y = textOrigin_.y + caretY;
-        draw->AddRectFilled(ImVec2(textLeft_, y), ImVec2(inner.Max.x, y + lineHeight_), IM_COL32(255, 255, 255, 10));
+        draw->AddRectFilled(ImVec2(textLeft_, y), ImVec2(inner.Max.x, y + lineHeight_), ui::color(ui::Role::Text, 0.04f));
     }
     // find matches
     if (findOpen_ && findBuffer_[0]) {
@@ -605,7 +607,7 @@ void CodeEditor::drawText(OpenDoc& d) {
             const std::string& l = doc.line(m.start.line);
             float y = textOrigin_.y + static_cast<float>(m.start.line) * lineHeight_;
             draw->AddRectFilled(ImVec2(textOrigin_.x + columnToX(l, m.start.column), y), ImVec2(textOrigin_.x + columnToX(l, m.end.column), y + lineHeight_),
-                                IM_COL32(150, 110, 30, 110));
+                                ui::color(ui::Role::Highlight, 0.35f));
         }
     }
     // occurrences of the name under the caret
@@ -615,7 +617,7 @@ void CodeEditor::drawText(OpenDoc& d) {
             const std::string& l = doc.line(r.start.line);
             float y = textOrigin_.y + static_cast<float>(r.start.line) * lineHeight_;
             draw->AddRectFilled(ImVec2(textOrigin_.x + columnToX(l, r.start.column), y), ImVec2(textOrigin_.x + columnToX(l, r.end.column), y + lineHeight_),
-                                IM_COL32(90, 90, 90, 120));
+                                ui::color(ui::Role::TextDim, 0.3f));
         }
     // selection
     if (selA != selB)
@@ -633,7 +635,7 @@ void CodeEditor::drawText(OpenDoc& d) {
                 if (p.line < first || p.line > last) continue;
                 const std::string& l = doc.line(p.line);
                 float x = textOrigin_.x + columnToX(l, p.column), y = textOrigin_.y + static_cast<float>(p.line) * lineHeight_;
-                draw->AddRect(ImVec2(x, y + 1), ImVec2(x + charWidth_, y + lineHeight_ - 1), IM_COL32(150, 150, 150, 200));
+                draw->AddRect(ImVec2(x, y + 1), ImVec2(x + charWidth_, y + lineHeight_ - 1), ui::color(ui::Role::TextDim, 0.78f));
             }
         }
     // text
@@ -647,7 +649,7 @@ void CodeEditor::drawText(OpenDoc& d) {
     // diagnostics
     for (const Diagnostic& diag : doc.diagnostics) {
         if (diag.range.end.line < first || diag.range.start.line > last) continue;
-        ImU32 color = diag.severity == 1 ? IM_COL32(244, 80, 70, 255) : diag.severity == 2 ? IM_COL32(220, 180, 60, 255) : IM_COL32(90, 160, 240, 220);
+        ImU32 color = diag.severity == 1 ? ui::color(ui::Role::Bad) : diag.severity == 2 ? ui::color(ui::Role::Warn) : ui::color(ui::Role::Info, 0.86f);
         for (int l = std::max(first, diag.range.start.line); l <= std::min(last, diag.range.end.line); ++l) {
             const std::string& line = doc.line(l);
             int c0 = l == diag.range.start.line ? diag.range.start.column : 0;
@@ -664,7 +666,7 @@ void CodeEditor::drawText(OpenDoc& d) {
         caretScreen_ = ImVec2(textOrigin_.x + columnToX(l, d.view.cursor.column), textOrigin_.y + caretY);
         const bool blinkOn = std::fmod(time_ - d.cursorMovedAt, 1.0) < 0.6;
         if (focused_ && blinkOn)
-            draw->AddRectFilled(caretScreen_, ImVec2(caretScreen_.x + 2.0f, caretScreen_.y + lineHeight_), IM_COL32(230, 230, 230, 255));
+            draw->AddRectFilled(caretScreen_, ImVec2(caretScreen_.x + 2.0f, caretScreen_.y + lineHeight_), ui::color(ui::Role::Text));
         if (focused_) {
             g.PlatformImeData.WantVisible = true;
             g.PlatformImeData.WantTextInput = true;
@@ -676,7 +678,7 @@ void CodeEditor::drawText(OpenDoc& d) {
     draw->PopClipRect();
 
     // ---- gutter: line numbers and problem markers (does not scroll sideways)
-    draw->AddRectFilled(ImVec2(inner.Min.x, inner.Min.y), ImVec2(textLeft_, inner.Max.y), IM_COL32(30, 30, 30, 255));
+    draw->AddRectFilled(ImVec2(inner.Min.x, inner.Min.y), ImVec2(textLeft_, inner.Max.y), ui::color(ui::Role::Paper));
     std::vector<int> worst(static_cast<size_t>(last - first + 1), 9);
     for (const Diagnostic& diag : doc.diagnostics)
         if (diag.range.start.line >= first && diag.range.start.line <= last)
@@ -686,11 +688,11 @@ void CodeEditor::drawText(OpenDoc& d) {
         std::snprintf(number, sizeof(number), "%d", l + 1);
         float w = ImGui::CalcTextSize(number).x;
         float y = textOrigin_.y + static_cast<float>(l) * lineHeight_;
-        draw->AddText(ImVec2(textLeft_ - w - charWidth_ * 1.5f, y + textOffsetY), l == d.view.cursor.line ? IM_COL32(200, 200, 200, 255) : IM_COL32(110, 110, 110, 255), number);
+        draw->AddText(ImVec2(textLeft_ - w - charWidth_ * 1.5f, y + textOffsetY), l == d.view.cursor.line ? ui::color(ui::Role::Text) : ui::color(ui::Role::TextDim), number);
         int sev = worst[static_cast<size_t>(l - first)];
         if (sev <= 3)
             draw->AddCircleFilled(ImVec2(inner.Min.x + charWidth_ * 0.6f, y + lineHeight_ * 0.5f), std::max(2.5f, charWidth_ * 0.28f),
-                                  sev == 1 ? IM_COL32(244, 80, 70, 255) : sev == 2 ? IM_COL32(220, 180, 60, 255) : IM_COL32(90, 160, 240, 200));
+                                  sev == 1 ? ui::color(ui::Role::Bad) : sev == 2 ? ui::color(ui::Role::Warn) : ui::color(ui::Role::Info, 0.78f));
     }
 
     // ---- content size (scrollbars): the longest line, and half a page past the end
@@ -1173,8 +1175,8 @@ void CodeEditor::richText(const std::string& text, float wrapWidth, ImU32 color)
     bool first = true;
     for (const Run& run : runs) {
         if (run.style == 1) ImGui::PushFont(font_, 0.0f);
-        ImU32 c = run.style == 1 ? IM_COL32(215, 186, 125, 255) : run.style == 2 ? IM_COL32(240, 240, 240, 255) : run.style == 3 ? IM_COL32(200, 200, 215, 255)
-                  : run.style == 4 ? IM_COL32(90, 160, 255, 255) : color;
+        ImU32 c = run.style == 1 ? ui::syntaxColor(ui::Syntax::StringEscape) : run.style == 2 ? ui::color(ui::Role::Text) : run.style == 3 ? ui::color(ui::Role::Text, 0.85f)
+                  : run.style == 4 ? ImGui::GetColorU32(ImGuiCol_TextLink) : color;
         // words (keep the spaces with them)
         size_t i = 0;
         while (i < run.text.size()) {
@@ -1214,7 +1216,7 @@ void CodeEditor::renderMarkdown(const std::string& markdown, float wrapWidth) {
     std::string paragraph;
     auto flush = [&] {
         if (paragraph.empty()) return;
-        richText(paragraph, wrapWidth, IM_COL32(205, 205, 205, 255));
+        richText(paragraph, wrapWidth, ui::color(ui::Role::Text));
         paragraph.clear();
     };
     for (size_t i = 0; i < lines.size(); ++i) {
@@ -1248,7 +1250,7 @@ void CodeEditor::renderMarkdown(const std::string& markdown, float wrapWidth) {
             flush();
             ImGui::Bullet();
             ImGui::SameLine();
-            richText(trimmed.substr(2), wrapWidth - ImGui::GetFontSize() * 1.5f, IM_COL32(205, 205, 205, 255));
+            richText(trimmed.substr(2), wrapWidth - ImGui::GetFontSize() * 1.5f, ui::color(ui::Role::Text));
             continue;
         }
         if (!paragraph.empty()) paragraph += ' ';
@@ -1266,8 +1268,8 @@ void CodeEditor::drawHover() {
     ImVec2 pos = hover_.screen.x >= 0 ? hover_.screen : ImVec2(caretScreen_.x, caretScreen_.y + lineHeight_);
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(80, 10), ImVec2(680, 460));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(37, 37, 38, 250));
-    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(69, 69, 69, 255));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetColorU32(ImGuiCol_PopupBg));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetColorU32(ImGuiCol_Border));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 8));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize;
@@ -1275,14 +1277,14 @@ void CodeEditor::drawHover() {
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
         const float wrap = 640.0f;
         for (const Diagnostic& diag : hover_.diagnosticCopies) {
-            ImU32 color = diag.severity == 1 ? IM_COL32(244, 100, 90, 255) : diag.severity == 2 ? IM_COL32(230, 190, 80, 255) : IM_COL32(110, 170, 250, 255);
+            ImU32 color = diag.severity == 1 ? ui::color(ui::Role::Bad) : diag.severity == 2 ? ui::color(ui::Role::Warn) : ui::color(ui::Role::Info);
             ImGui::PushStyleColor(ImGuiCol_Text, color);
             ImGui::TextUnformatted(diag.severity == 1 ? tr("Error") : diag.severity == 2 ? tr("Warning") : tr("Suggestion"));
             ImGui::PopStyleColor();
             ImGui::SameLine();
             if (!diag.code.empty()) {
                 if (!diag.href.empty()) {
-                    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(90, 160, 255, 255));
+                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetColorU32(ImGuiCol_TextLink));
                     ImGui::TextUnformatted(diag.code.c_str());
                     ImGui::PopStyleColor();
                     if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -1322,8 +1324,8 @@ void CodeEditor::drawCompletion(OpenDoc& d, ImVec2 caret) {
     if (pos.y + rowHeight * static_cast<float>(rows) + 16 > ImGui::GetMainViewport()->Pos.y + display.y) pos.y = caret.y - rowHeight * static_cast<float>(rows) - 16;
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(width, rowHeight * static_cast<float>(rows) + 10), ImGuiCond_Always);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(37, 37, 38, 252));
-    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(69, 69, 69, 255));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetColorU32(ImGuiCol_PopupBg));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetColorU32(ImGuiCol_Border));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(4, 4));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking;
@@ -1353,12 +1355,12 @@ void CodeEditor::drawCompletion(OpenDoc& d, ImVec2 caret) {
             draw->AddRectFilled(ImVec2(rowPos.x + 2, rowPos.y + 3), ImVec2(rowPos.x + h - 2, rowPos.y + h - 3), (kindColor & 0x00FFFFFF) | 0x40000000, ui::rounding(ui::Shape::Frame));
             ImVec2 ls = ImGui::CalcTextSize(letter);
             draw->AddText(ImVec2(rowPos.x + (h - ls.x) * 0.5f, rowPos.y + (h - ls.y) * 0.5f), kindColor, letter);
-            draw->AddText(ImVec2(rowPos.x + h + 4, rowPos.y + (h - ImGui::GetTextLineHeight()) * 0.5f), IM_COL32(220, 220, 220, 255), item.label.c_str());
+            draw->AddText(ImVec2(rowPos.x + h + 4, rowPos.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ui::color(ui::Role::Text), item.label.c_str());
             if (!item.detail.empty()) {
                 float dw = ImGui::CalcTextSize(item.detail.c_str()).x;
                 float lw = ImGui::CalcTextSize(item.label.c_str()).x;
                 float x = rowPos.x + width - 16 - dw;
-                if (x > rowPos.x + h + 12 + lw) draw->AddText(ImVec2(x, rowPos.y + (h - ImGui::GetTextLineHeight()) * 0.5f), IM_COL32(140, 140, 140, 255), item.detail.c_str());
+                if (x > rowPos.x + h + 12 + lw) draw->AddText(ImVec2(x, rowPos.y + (h - ImGui::GetTextLineHeight()) * 0.5f), ui::color(ui::Role::TextDim), item.detail.c_str());
             }
             ImGui::PopID();
         }
@@ -1400,15 +1402,15 @@ void CodeEditor::drawCompletion(OpenDoc& d, ImVec2 caret) {
     if (detail.empty() && docs.empty()) return;
     ImGui::SetNextWindowPos(ImVec2(listMax.x + 2, listMax.y), ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(200, 10), ImVec2(460, 400));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(37, 37, 38, 252));
-    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(69, 69, 69, 255));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetColorU32(ImGuiCol_PopupBg));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetColorU32(ImGuiCol_Border));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10, 8));
     if (ImGui::Begin("##codecompletiondoc", nullptr, flags | ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
         if (!detail.empty()) {
             ImGui::PushFont(font_, 0.0f);
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 430);
-            ImGui::TextColored(ImVec4(0.86f, 0.86f, 0.67f, 1), "%s", detail.c_str());
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::syntaxColor(ui::Syntax::Method)), "%s", detail.c_str());
             ImGui::PopTextWrapPos();
             ImGui::PopFont();
         }
@@ -1456,8 +1458,8 @@ void CodeEditor::drawSignatureHelp(ImVec2 caret) {
     ImGui::PopFont();
     ImGui::SetNextWindowPos(ImVec2(caret.x - 8, caret.y - height - 6), ImGuiCond_Always, ImVec2(0, 0));
     ImGui::SetNextWindowSizeConstraints(ImVec2(120, 10), ImVec2(720, 300));
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(37, 37, 38, 250));
-    ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(69, 69, 69, 255));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetColorU32(ImGuiCol_PopupBg));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetColorU32(ImGuiCol_Border));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 6));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize;
@@ -1493,7 +1495,7 @@ void CodeEditor::drawSignatureHelp(ImVec2 caret) {
         if (hs >= 0 && he <= static_cast<int>(label.size())) {
             ImGui::TextUnformatted(label.c_str(), label.c_str() + hs);
             ImGui::SameLine(0, 0);
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 215, 90, 255));
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color(ui::Role::Highlight));
             ImGui::TextUnformatted(label.c_str() + hs, label.c_str() + he);
             ImGui::PopStyleColor();
             ImGui::SameLine(0, 0);
@@ -1510,7 +1512,7 @@ void CodeEditor::drawSignatureHelp(ImVec2 caret) {
         const Json& sigDoc = at(sig, "documentation");
         std::string text = sigDoc.is_string() ? sigDoc.get<std::string>() : sigDoc.is_object() ? sigDoc.value("value", "") : "";
         if (!text.empty()) {
-            ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 160, 160, 255));
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::color(ui::Role::TextDim));
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 600);
             ImGui::TextUnformatted(text.c_str());
             ImGui::PopTextWrapPos();

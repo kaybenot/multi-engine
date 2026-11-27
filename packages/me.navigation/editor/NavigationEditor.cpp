@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/JobSystem.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
@@ -222,10 +223,10 @@ public:
             const NavAgent* a = world.get<NavAgent>(e);
             const ComponentId cc = world.registry().idOf("MultiEngine.CharacterController");
             if (a && a->motion == static_cast<uint32_t>(NavMotion::CharacterController) && (cc == kInvalidComponent || !world.has(cc, e)))
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Needs a CharacterController (or use Direct)."));
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a CharacterController (or use Direct)."));
         }
         if ((c.name == kNavModifierName || c.name == kNavLinkName) && !world.get<Transform>(e))
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Needs a Transform."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Transform."));
         return false;
     }
 
@@ -290,7 +291,7 @@ public:
         for (int k = 0; k < 2; ++k) {
             if (!visible[k]) continue;
             const bool hot = k == hover || k == dragging_;
-            const ImU32 c = hot ? IM_COL32(255, 230, 120, 255) : IM_COL32(80, 220, 255, 255);
+            const ImU32 c = hot ? ui::overlayColor(ui::Hue::Yellow) : ui::overlayColor(ui::Hue::Cyan);
             view.draw->AddCircleFilled(screen[k], hot ? 7.0f : 5.5f, c);
             view.draw->AddText(ImVec2(screen[k].x + 8.0f, screen[k].y - 7.0f), c, k == 0 ? tr("start") : tr("end"));
         }
@@ -654,8 +655,8 @@ void NavigationEditor::drawWindow() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bakes the changed tiles a moment after the scene stops changing."));
     }
     if (!lastBakeSummary_.empty()) ImGui::TextWrapped("%s", lastBakeSummary_.c_str());
-    if (!stale_.empty()) ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", trf("{} tiles out of date", stale_.size()).c_str());
-    for (const std::string& n : notes_) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", n.c_str());
+    if (!stale_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("{} tiles out of date", stale_.size()).c_str());
+    for (const std::string& n : notes_) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", n.c_str());
     if (!loadError_.empty() && !display_) ImGui::TextDisabled("%s", loadError_.c_str());
 
     // statistics
@@ -674,7 +675,7 @@ void NavigationEditor::drawWindow() {
             ImGui::TextUnformatted(a.type.name.c_str());
             if (settings.findAgentType(a.type.name) < 0) {
                 ImGui::SameLine();
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("(not in the settings)"));
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("(not in the settings)"));
             }
             ImGui::TableNextColumn();
             ImGui::Text("%u", a.tiles);
@@ -882,7 +883,7 @@ void NavigationEditor::drawSceneOverlay(const SceneOverlay& view) {
             const Quat rot = normalize(t->rotation);
             if (const NavLink* l = view.world->get<NavLink>(view.selected)) {
                 const Vec3 a = t->position + rotate(rot, l->start), b = t->position + rotate(rot, l->end);
-                const ImU32 c = IM_COL32(80, 220, 255, 255);
+                const ImU32 c = ui::overlayColor(ui::Hue::Cyan);
                 Vec3 prev = a;
                 for (int i = 1; i <= 12; ++i) {  // an arc
                     const float f = static_cast<float>(i) / 12.0f;
@@ -919,9 +920,9 @@ void NavigationEditor::drawSceneOverlay(const SceneOverlay& view) {
                 for (const auto& e : edges) view.line(p[e[0]], p[e[1]], color);
             };
             if (const NavModifier* m = view.world->get<NavModifier>(view.selected))
-                volume(m->shape, m->size, m->mode == static_cast<uint32_t>(NavModifierMode::Cut) ? IM_COL32(230, 80, 80, 255)
+                volume(m->shape, m->size, m->mode == static_cast<uint32_t>(NavModifierMode::Cut) ? ui::overlayColor(ui::Hue::Red)
                                                                                                   : withAlpha(settings.areaColor(m->area), 255));
-            if (const NavObstacle* o = view.world->get<NavObstacle>(view.selected)) volume(o->shape, o->size, IM_COL32(255, 160, 60, 255));
+            if (const NavObstacle* o = view.world->get<NavObstacle>(view.selected)) volume(o->shape, o->size, ui::overlayColor(ui::Hue::Orange));
         }
     }
     const Vec3 eye = viewEye(view);
@@ -996,12 +997,12 @@ void NavigationEditor::drawMesh(const SceneOverlay& view, const nav::DebugMesh& 
         tileY[nav::tileKey(t.x, t.z)] = t.bmin[1];
         const Vec3 c{(static_cast<float>(t.x) + 0.5f) * ts, 0.0f, (static_cast<float>(t.z) + 0.5f) * ts};
         const Vec3 d = c - eye;
-        if (tiles && d.x * d.x + d.z * d.z < range2 * 2.0f) rect(t.x, t.z, t.bmin[1], IM_COL32(255, 255, 255, 60), 1.0f);
+        if (tiles && d.x * d.x + d.z * d.z < range2 * 2.0f) rect(t.x, t.z, t.bmin[1], ui::color(ui::Role::PictureMark, 0.24f), 1.0f);
     }
     if (stale)
         for (const auto& [x, z] : *stale) {
             auto it = tileY.find(nav::tileKey(x, z));
-            rect(x, z, it == tileY.end() ? eye.y - 10.0f : it->second, IM_COL32(255, 150, 40, 200), 2.0f);
+            rect(x, z, it == tileY.end() ? eye.y - 10.0f : it->second, ui::overlayColor(ui::Hue::Orange, 0.78f), 2.0f);
         }
 }
 
@@ -1031,7 +1032,7 @@ const nav::DebugMesh* NavigationEditor::drawPlayMode(const SceneOverlay& view, V
             clientMesh_.debug = nav::debugMesh(*mesh->mesh);
         }
         const std::string text = trf("Client navigation mesh: {} cells, {} tiles ({} being read)", st.cells, st.tiles, st.pending);
-        view.draw->AddText(ImVec2(view.origin.x + 10.0f, view.origin.y + view.size.y - 26.0f), IM_COL32(150, 230, 255, 255), text.c_str());
+        view.draw->AddText(ImVec2(view.origin.x + 10.0f, view.origin.y + view.size.y - 26.0f), ui::overlayColor(ui::Hue::Cyan), text.c_str());
         return &clientMesh_.debug;
     }
     return nullptr;
@@ -1044,12 +1045,12 @@ void NavigationEditor::drawAgents(const SceneOverlay& view, const NavigationSyst
     if (agentId == kInvalidComponent) return;
     auto statusColor = [](uint32_t status) -> ImU32 {
         switch (static_cast<NavStatus>(status)) {
-            case NavStatus::Pending: return IM_COL32(240, 220, 80, 255);
-            case NavStatus::Moving: return IM_COL32(90, 230, 120, 255);
-            case NavStatus::Arrived: return IM_COL32(90, 160, 255, 255);
-            case NavStatus::Failed: return IM_COL32(240, 80, 80, 255);
-            case NavStatus::OnLink: return IM_COL32(200, 120, 255, 255);
-            default: return IM_COL32(170, 170, 170, 255);
+            case NavStatus::Pending: return ui::overlayColor(ui::Hue::Yellow);
+            case NavStatus::Moving: return ui::overlayColor(ui::Hue::Green);
+            case NavStatus::Arrived: return ui::overlayColor(ui::Hue::Blue);
+            case NavStatus::Failed: return ui::overlayColor(ui::Hue::Red);
+            case NavStatus::OnLink: return ui::overlayColor(ui::Hue::Violet);
+            default: return ui::overlayColor(ui::Hue::Gray);
         }
     };
     const float range2 = 120.0f * 120.0f;
@@ -1078,16 +1079,16 @@ void NavigationEditor::drawAgents(const SceneOverlay& view, const NavigationSyst
     const Vec3 up{0.0f, 0.15f, 0.0f};
     Vec3 prev = dbg.position + up;
     for (const Vec3& c : dbg.corners) {
-        view.line(prev, c + up, IM_COL32(255, 255, 255, 230), 2.0f);
+        view.line(prev, c + up, ui::color(ui::Role::PictureMark, 0.9f), 2.0f);
         ImVec2 sc;
-        if (view.project(c + up, sc)) view.draw->AddCircleFilled(sc, 3.5f, IM_COL32(255, 255, 255, 230));
+        if (view.project(c + up, sc)) view.draw->AddCircleFilled(sc, 3.5f, ui::color(ui::Role::PictureMark, 0.9f));
         prev = c + up;
     }
     ImVec2 st;
-    if (view.project(dbg.target + up, st)) view.draw->AddCircle(st, 7.0f, dbg.partial ? IM_COL32(255, 200, 60, 255) : IM_COL32(255, 255, 255, 255), 0, 2.0f);
+    if (view.project(dbg.target + up, st)) view.draw->AddCircle(st, 7.0f, dbg.partial ? ui::overlayColor(ui::Hue::Amber) : ui::color(ui::Role::PictureMark), 0, 2.0f);
     const Vec3 at = dbg.position + Vec3{0.0f, 0.3f, 0.0f};
-    view.line(at, at + dbg.desiredVelocity * 0.5f, IM_COL32(255, 220, 60, 255), 2.5f);   // where steering wants to go
-    view.line(at, at + dbg.velocity * 0.5f, IM_COL32(90, 230, 120, 255), 2.5f);          // after avoidance
+    view.line(at, at + dbg.desiredVelocity * 0.5f, ui::overlayColor(ui::Hue::Yellow), 2.5f);   // where steering wants to go
+    view.line(at, at + dbg.velocity * 0.5f, ui::overlayColor(ui::Hue::Green), 2.5f);          // after avoidance
     static const char* const kStatus[] = {"Idle", "Pending", "Moving", "Arrived", "Failed", "OnLink"};
     const NavAgentState* s = world.get<NavAgentState>(view.selected);
     std::string text = dbg.status < 6 ? kStatus[dbg.status] : "?";
@@ -1095,7 +1096,7 @@ void NavigationEditor::drawAgents(const SceneOverlay& view, const NavigationSyst
     if (dbg.partial) text += std::string("  ") + tr("(path planned further on the way)");
     ImVec2 sp;
     if (view.project(dbg.position + Vec3{0.0f, 2.2f, 0.0f}, sp)) {
-        view.draw->AddText(ImVec2(sp.x + 1.0f, sp.y + 1.0f), IM_COL32(0, 0, 0, 200), text.c_str());
+        view.draw->AddText(ImVec2(sp.x + 1.0f, sp.y + 1.0f), ui::color(ui::Role::PictureBack, 0.78f), text.c_str());
         view.draw->AddText(sp, statusColor(dbg.status), text.c_str());
     }
 }

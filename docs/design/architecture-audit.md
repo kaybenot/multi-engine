@@ -249,7 +249,59 @@ Zostało 17 (blokada stylu: `tests/editor_style_baseline.txt`): 3 w samych widż
 
 Skutek widoczny na zrzutach: w jasnym motywie ostrzeżenia w oknie Version control i Build Settings były żółte na białym i nieczytelne; teraz biorą `Role::Warn`, które motyw przyciemnia. Zrzuty przed i po, oba motywy: [jasny przed](architecture-audit/etap6a-przed-jasny.png), [jasny po](architecture-audit/etap6a-po-jasny.png), [ciemny przed](architecture-audit/etap6a-przed-ciemny.png), [ciemny po](architecture-audit/etap6a-po-ciemny.png). Przyciski wyglądają tak samo jak przed zmianą (ten sam rozmiar i położenie); sprawdzone w działającym edytorze przez tryb agenta: drzewo UI widzi je jako przyciski z etykietami, kliknięcia działają („Project Settings…" otwiera okno, „all" / „none" i „Refresh" w Version control).
 
-### 4.2 Usługi `EditorApp` (6d)
+### 4.2 Kolory z motywu (dokończenie)
+
+**Stan.** Blokada stylu liczy 5 kolorów `IM_COL32` w 5 plikach (było 569 w 41) i wszystkie pięć to dane, nie kolory motywu:
+
+| Plik | Co to jest |
+|---|---|
+| `editor/src/EditorViewport.cpp` | barwa światła (ikona światła powierzchniowego w widoku sceny) |
+| `packages/me.modeler/editor/ModelerScene.cpp` | kolor materiału ściany pod kursorem |
+| `packages/me.modeler/editor/ModelerPanels.cpp` | próbka koloru materiału prototypowego |
+| `packages/me.terrain/editor/TerrainInspector.cpp` | podgląd maski pędzla (odcień szarości z wartości maski) |
+| `packages/me.vfx/editor/VfxGraphWidgets.cpp` | kolory kluczy gradientu efektu |
+
+Poza tym, czego blokada nie liczy: ok. 140 kolorów tekstu wpisanych jako `ImVec4(...)` w `TextColored` / `PushStyleColor` (błędy, ostrzeżenia, stany „działa") bierze teraz `Role::Bad` / `Warn` / `Good` / `Info`. W kodzie edytora nie ma już `ImVec4` z wpisaną barwą poza definicjami motywów w `EditorUi.cpp` i przezroczystym `ImVec4(0, 0, 0, 0)`. Zmiana dotknęła 64 plików w trzech commitach (rdzeń edytora; grafy i animacja; pozostałe pakiety), każdy po pełnym `build.bat test`.
+
+**Paleta (`me/editor/Colors.h`).** 387 różnych wartości nie dało się sprowadzić do samych ról, więc paleta ma cztery warstwy; komentarz na górze nagłówka mówi, której użyć:
+
+| Czego dotyczy | Wywołanie | Jak reaguje na motyw |
+|---|---|---|
+| znaczenie wspólne wielu oknom | `ui::color(Role)`; nowe role: `Info`, `Highlight` (zaznaczony klucz, ramka węzła, ciągnięte połączenie), `Canvas`, `Paper` (tło kodu), `NodeBack`, `NodePart`, `NodePartHead`, `Outline`, `Shadow`, `Shade` (obszar poza zakresem), `OnFill`, `OnSignal` | liczone z tła, tekstu i akcentu motywu; sygnały ciemnieją w jasnych motywach |
+| rodzina rozróżniana kolorem z nazwą (typ zasobu, rodzaj encji, kategoria węzła, stan agenta) | `ui::Hue` (18 odcieni) przez `ui::hueColor` (linie, ikony, tekst na tle motywu) albo `ui::hueFill` (wypełnienie pod tekst `Role::OnFill`: nagłówek węzła, stan w Animatorze, baner) | `hueColor` ciemnieje i nasyca się w jasnych motywach; `hueFill` jest stonowany w obu |
+| to, co leży na obrazie gry (gizma w widoku sceny, szkielet w podglądzie, kolidery, pędzel terenu) | `ui::overlayColor(Hue)`, `ui::overlaySeriesColor(n)`, role `PictureMark`, `PictureShade`, `Stage` / `StageDeep` (tło-atrapa gry w UI Builderze), `Checker` / `CheckerAlt` (szachownica pod przezroczystym kolorem) | celowo nie reaguje: obraz gry nie zależy od motywu edytora |
+| typ danych portu grafu, token kodu | `ui::portColor(Port)`, `ui::syntaxColor(Syntax)` | porty ciemnieją w jasnych motywach; składnia ma osobną tabelę dla jasnych |
+
+`ui::assetColor(typ)` zostało i zwraca `hueColor` odcienia przypisanego typowi zasobu, więc ikony w oknie Project, w polach zasobów i chipy w Inspektorze zmieniają się razem.
+
+**Co zmieniło wygląd w ciemnym motywie** (reszta jest w granicach kilku jednostek RGB; świadome ujednolicenia, nie pomyłki):
+
+- Okno Animation i okno Action: głowica czasu jest czerwona (`Role::Playhead`), zakres pętli pomarańczowy (`Role::Loop`), ramka zaznaczania w kolorze akcentu, linijka ma tło nagłówka tabeli. Tak wygląda wspólna oś czasu edytora dźwięku (`Timeline.cpp`); wcześniej oba okna miały własne barwy (bursztynowa głowica, niebieska pętla).
+- Tekst drugorzędny rysowany ręcznie (etykiety opcji węzłów, podpisy linijek, podpowiedzi na płótnach) bierze `Role::TextDim`, czyli kolor `TextDisabled` motywu: jest o ton ciemniejszy niż dawne szarości 150–180.
+- Barwy ikon typów zasobów i rodzajów encji są przyciągnięte do 18 odcieni (np. foldery są nieco bardziej nasycone); typy dotąd rozróżniane tylko odcieniem tej samej barwy mogą mieć teraz tę samą.
+- Edytor krzywych w VFX: krzywa w kolorze akcentu, klucze w `Role::Handle`, jak `CurveEditor` edytora dźwięku.
+- Okno Action: zdarzenia serwera zostały czerwone, klienta niebieskie (tak mówi podpis w oknie).
+- `ContentBrowser.cpp` miał tabelę 25 kolorów kafelków, których nic nie rysowało (kafelki biorą `ui::assetColor`): usunięta.
+
+**Co zmienia jasny motyw.** Przed zmianą płótna grafów, edytor kodu, osie czasu, podglądy krzywych i karty podglądu były ciemne w każdym motywie, a część tekstu rysowanego kolorem motywu (ciemnym) lądowała na ciemnym tle („Main Preview" w Shader Graph). Teraz płótno, węzły, siatka, linijki i tło kodu idą za motywem; nagłówki węzłów zostają barwne z jasnym tytułem, a obraz gry i to, co na nim leży, zostaje bez zmian.
+
+Zrzuty (edytor w tle na kopii projektu MultiShowcase, 1920 × 1080; „przed" to commit `d8373d5`):
+
+| Okno | Ciemny przed | Ciemny po | Jasny przed | Jasny po |
+|---|---|---|---|---|
+| Edytor: Hierarchy, Scene, Project, Inspector | [przed](architecture-audit/etap6b-edytor-przed-ciemny.png) | [po](architecture-audit/etap6b-edytor-po-ciemny.png) | [przed](architecture-audit/etap6b-edytor-przed-jasny.png) | [po](architecture-audit/etap6b-edytor-po-jasny.png) |
+| Shader Graph (`NodeCanvas`) | [przed](architecture-audit/etap6b-shadergraph-przed-ciemny.png) | [po](architecture-audit/etap6b-shadergraph-po-ciemny.png) | [przed](architecture-audit/etap6b-shadergraph-przed-jasny.png) | [po](architecture-audit/etap6b-shadergraph-po-jasny.png) |
+| VFX Graph | [przed](architecture-audit/etap6b-vfx-przed-ciemny.png) | [po](architecture-audit/etap6b-vfx-po-ciemny.png) | [przed](architecture-audit/etap6b-vfx-przed-jasny.png) | [po](architecture-audit/etap6b-vfx-po-jasny.png) |
+| Animation (na zrzutach „po" ścieżki są rozwinięte) | [przed](architecture-audit/etap6b-animacja-przed-ciemny.png) | [po](architecture-audit/etap6b-animacja-po-ciemny.png) | [przed](architecture-audit/etap6b-animacja-przed-jasny.png) | [po](architecture-audit/etap6b-animacja-po-jasny.png) |
+| Edytor kodu | | [po](architecture-audit/etap6b-kod-po-ciemny.png) | | [po](architecture-audit/etap6b-kod-po-jasny.png) |
+| UI Builder | | [po](architecture-audit/etap6b-uibuilder-po-ciemny.png) | | [po](architecture-audit/etap6b-uibuilder-po-jasny.png) |
+| Action | | [po](architecture-audit/etap6b-akcje-po-ciemny.png) | | [po](architecture-audit/etap6b-akcje-po-jasny.png) |
+
+Dla edytora kodu, UI Buildera w jasnym motywie i okna Action nie ma zrzutu „przed" (skrypt zrzutów nie trafił wtedy w te okna); przed zmianą miały ciemne tło w obu motywach, jak płótna na zrzutach obok.
+
+**Obejrzane w działającym edytorze w motywach Dark i Light:** główne okna (Hierarchy z ikonami rodzajów encji, widok sceny z ikonami świateł i kamer oraz koliderami, Project, Inspector z chipami, Console), edytor kodu z plikiem C#, Shader Graph, Terrain Graph, VFX Graph z podglądem, Animator, drzewo mieszania 2D w Inspektorze, Animation (dopesheet z kluczami i widok krzywych), Animation Preview, Retarget, Pose Library, Action, UI Builder, Profiler z nagraniem, Frame Debugger, Events, Maps, Input Actions, AI Assistants, Version control; w jasnym motywie także siatka Modelera w trybie krawędzi na scenie. **Nie obejrzane z danymi** (zbudowane i przetestowane, zmiana to te same wywołania `overlayColor` co w obejrzanych nakładkach): nakładki nawigacji (siatka, agenci, ścieżki), pędzel i krzywe terenu, objętości wody i renderingu, tory pocisków, grupy interakcji w trybie Play; Interaction Debugger obejrzany pusty (wypełnia się w trybie Play). Motywy Graphite, Midnight, High Contrast i Classic liczą role z tych samych wzorów co Dark i nie były oglądane osobno.
+
+### 4.3 Usługi `EditorApp` (6d)
 
 `EditorApp` trzymał stan całego edytora w jednej klasie (ponad 1000 linii nagłówka), a pliki `editor/src` czytały i zmieniały jego pola wprost. Stan wychodzi z niej usługa po usłudze: klasa w `editor/src/<Nazwa>Service.h` jest właścicielem pól i jedynym miejscem, które je zmienia, a reszta edytora woła jej metody. Usługa nie rysuje i nie zna `EditorApp`; tego, czego sama nie ma (otwarty projekt, dialogi, zdarzenia pakietów), dostaje przez mały zestaw funkcji ustawiany w konstruktorze `EditorApp` (`setHost`). Interfejs pakietów (`EditorContext`) się nie zmienił, więc `kPackageAbiVersion` został.
 
@@ -276,7 +328,7 @@ Dwie decyzje, które warto znać:
 
 Sprawdzenie każdej usługi: pełny `build.bat test` przed commitem (16 zestawów C++, 41 testów C#, cofanie w oknach, tryb agenta, przykłady z dokumentacji) i scenariusze w działającym edytorze przez tryb agenta. Zaznaczenie: klik w Hierarchii, Ctrl+A, Ctrl+D, Delete, Ctrl+Z, plik w oknie Project i powrót do encji. Scena: Ctrl+N przy niezapisanych zmianach (Cancel, Don't save), Ctrl+S bez pliku („Save scene as"), otwarcie, zapis, cofnięcie po zapisie. Play: start z dwoma klientami, upływ czasu, pauza (czas stoi), krok (dokładnie 1/60 s), skala czasu, przełączenie Hierarchii na świat serwera i z powrotem na klienta, F6, stop (scena wraca bez zmian). Buildy: build skryptów udany, z błędem kompilacji (komunikat wraca do narzędzia, `lastBuildFailed`) i po poprawce; `play_start` przy nieaktualnych skryptach (Play rusza po buildzie); `game_build` z uruchomieniem w tle (serwer i dwóch klientów), `build_client_status`, `game_log`, błąd dla nieistniejącego klienta, `game_stop`. Agent: test trybu agenta z `build.bat test` (limit klatek w tle, zrzuty, drzewo UI, akcje UI, blokada okien systemowych) i te same narzędzia używane do wszystkich scenariuszy powyżej.
 
-### 4.3 Okno Action na wspólnej osi czasu (6b) i `AssetDocument` (6c)
+### 4.4 Okno Action na wspólnej osi czasu (6b) i `AssetDocument` (6c)
 
 `packages/me.actions/editor/ActionWindow.cpp` miało własną oś czasu: suwak „Zoom", linijkę rysowaną ręcznie, przesuwanie zakresów o ruch myszy z klatki na klatkę i przewijanie paskiem okna podrzędnego. Teraz oś to `TimelineView` (`me/editor/Timeline.h`), ta sama co w Audio Designerze.
 
@@ -302,7 +354,7 @@ Zmiany, które widać: suwak „Zoom" zniknął (zastąpiły go „Snap" i „Fi
 
 **`AssetDocument`.** Okno miało własny stos cofania (`SnapshotUndo`), własny znacznik zapisanej wersji i własne Ctrl+S, a przy otwieraniu innego pliku **po cichu zapisywało** bieżący. Teraz dokument jest `AssetDocument` jak w Animatorze i Audio Designerze: gwiazdka w tytule okna, Ctrl+S i cofanie przez wspólną usługę, a przed utratą zmian pytanie Save / Don't save / Cancel. Plik zapisany przez narzędzie (`action_edit`) jest wczytywany ponownie tylko wtedy, gdy okno nie ma niezapisanych zmian (wcześniej okno nadpisywało zapis narzędzia swoim stanem). Przy okazji poprawka: plik źródłowy jest zamykany, zanim importer zacznie go czytać.
 
-### 4.4 Oś czasu okna Animation (6b)
+### 4.5 Oś czasu okna Animation (6b)
 
 `AnimationWindow` trzymało własną oś (`pxPerSecond_`, `scroll_`), obsługiwało powiększanie i przewijanie obok wierszy i rysowało linijkę ręcznie. Oś to teraz `TimelineView`; `timeToX` / `xToTime` okna wołają `axis_.x()` / `axis_.time()`, więc klucze, zdarzenia, znaczniki, zaznaczanie ramką i widok krzywych liczą położenie z tej samej osi co przedtem. `TimelineView` dostał `frameRate`: linijka i siatka liczą wtedy klatki (przełącznik „The ruler in frames" okna). Czas 0 leży 12 px na prawo od nazw, żeby klucze na początku klipu były całe (stara oś zaczynała od -0,1 s z tego samego powodu).
 
@@ -321,7 +373,7 @@ Zmiany, które widać: suwak „Zoom" zniknął (zastąpiły go „Snap" i „Fi
 
 Przy okazji wyszedł błąd sprzed tej tury: **pasek narzędzi okna Animation był niewidoczny** poza listą klipów. Lista jest zwykłym `ImGui::BeginCombo`, więc pierwszy `ui::toolbarButton` po niej zaczynał nową linię, a pasek ma wysokość jednej: New Clip, Save Copy, Tools, przyciski odtwarzania, pole czasu, Record, Key, Dopesheet / Curves i przełączniki przyciągania oraz klatek były obcięte. Poprawka to jedno `ui::toolbarNextItem()` przed listą. Widać to na zrzutach: [ciemny przed](architecture-audit/etap6b-animation-przed-ciemny.png), [ciemny po](architecture-audit/etap6b-animation-po-ciemny.png), [jasny przed](architecture-audit/etap6b-animation-przed-jasny.png), [jasny po](architecture-audit/etap6b-animation-po-jasny.png), [linijka w klatkach](architecture-audit/etap6b-animation-po-klatki.png).
 
-Linijka, pasek pętli i playhead biorą kolory z motywu (blokada stylu: `AnimationWindow.cpp` 51 → 45); wiersze, klucze i krzywe nadal mają kolory wpisane w kod, co w jasnym motywie widać (ciemne wiersze): to część punktu o kolorach w sekcji 6.
+Zrzuty tej sekcji powstały przed scaleniem z kolorami z motywu (4.2): wiersze, klucze i krzywe są na nich jeszcze ciemne w jasnym motywie; dziś biorą kolory z motywu jak linijka, pasek pętli i playhead.
 
 Reszta etapu 6 jest w sekcji 6.
 
@@ -363,7 +415,7 @@ Wniosek: w skali całego ticka zysk jest poniżej szumu pomiaru (kilkanaście wy
 
 ## 6. Czego nie zrobiono
 
-Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy bez przeniesienia cząstek, z etapu 6 zrobione są przyciski i początek kolorów. Trzecia tura (gałąź `audyt-etap6-edytor`) dołożyła z etapu 6 usługi `EditorApp` (4.2), okno Action na wspólnej osi czasu i `AssetDocument` (4.3) oraz oś czasu okna Animation (4.4).
+Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy bez przeniesienia cząstek, z etapu 6 zrobione są przyciski i kolory z motywu (4.1, 4.2). Trzecia tura (gałąź `audyt-etap6-edytor`) dołożyła z etapu 6 usługi `EditorApp` (4.3), okno Action na wspólnej osi czasu i `AssetDocument` (4.4) oraz oś czasu okna Animation (4.5).
 
 **Etap 4**
 
@@ -382,13 +434,17 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Etap 6**
 
-- **Kolory: 569 z 587 `IM_COL32` zostało** (41 plików; 4.1). To 387 różnych wartości, z których większość ma znaczenie widoczne dopiero w kontekście (składnia w edytorze kodu: 84, oś czasu animacji: 51, płótno VFX: 44 + 26, ikony i gizma). Nie da się ich zmapować skryptem bez „mapowania na siłę"; każdy plik wymaga dobrania ról (część nowych: kolory składni, kolory portów grafów, kategorie węzłów) i obejrzenia okna w obu motywach. Kolory, które są danymi i mają zostać: `IM_COL32(c & 255, …)` z kolorów zapisanych w zasobach (odcienie komponentów, kolory z plików) i biel jako neutralny odcień obrazów. Kryterium „zmiana motywu zmienia każdy panel" nie jest jeszcze spełnione. Kolejność, która daje najwięcej: `EditorUi.cpp` (27, w tym ikony zasobów), `ContentBrowser.cpp` (26), `Hierarchy.cpp` (11), `EditorViewport.cpp` (18), potem edytory pakietów.
+- **Kolory są z motywu (4.2); zostało pięć `IM_COL32`, wszystkie to dane.** Czego ta zmiana nie obejmuje:
+  - Paleta odcieni (`ui::Hue`), portów i składni jest tabelą w `Colors.cpp` z wariantem dla jasnych motywów (flaga `light` motywu) i nie ma jej w pliku JSON motywu: własny motyw użytkownika zmienia tło, tekst, akcent i wszystko, co z nich liczone, ale nie przestawi np. koloru słów kluczowych. Dopisanie do `Theme` sekcji `palette` (odcienie, porty, składnia) z edycją w Ustawieniach to osobna praca: format pliku motywu, okno Wygląd, migracja zapisanych motywów.
+  - Motywy Graphite, Midnight, High Contrast i Classic nie były oglądane okno po oknie; High Contrast może wymagać mocniejszych `Grid` / `Outline`, niż dają wspólne wzory.
+  - Nakładki na scenie pakietów nawigacji, terenu, wody, renderingu, pocisków i interakcji nie były oglądane z danymi (lista w 4.2).
+  - Kolory stref profilera liczone z nazwy (`ProfilerWindow.cpp`, HSV z własnym wariantem dla jasnego motywu) zostały, jak były: nie są wpisaną wartością, ale też nie idą przez `Colors.h`.
 - **Przyciski: 17 z 391 zostało** (4.1): wymagają decyzji o wyglądzie (ikona zamiast litery, przycisk o własnej wysokości), nie mechanicznej zamiany.
-- **Krzywe okna Animation nie są na wspólnym `CurveEditor` (6b, część).** Oś czasu okien Action i Animation jest wspólna (4.3, 4.4). Widok krzywych okna Animation ma styczne (clamped / auto / free / broken), wiele krzywych naraz, zaznaczanie ramką, przesuwanie i skalowanie grup kluczy, normalizację i własne powiększenie wartości; `ui::curveEditor` to łamana z punktów w jednym polu (automatyka dźwięku, krzywe VFX). Podmiana dziś odebrałaby funkcje, więc kolejność jest odwrotna: najpierw wspólny widżet dostaje styczne, wiele krzywych i zaznaczenie (z testem na edytorze dźwięku, który go już używa), potem okno Animation przechodzi na niego. Klawisze kluczy tego okna (K, Tab, `,` / `.`, End, Ctrl+C / V / D, Esc, Alt + przeciąganie) zostały bez zmian; z osi zniknęło jedno zachowanie: samo kółko nad linijką już nie powiększa (powiększa Ctrl + kółko, jak wszędzie).
-- **`AssetDocument` i `NodeCanvas` (6c): zrobione dla okna Action (4.3), reszta nie.** Stan jest inny, niż zapisano po drugiej turze: Shader Graph i Terrain Graph **już rysują na `NodeCanvas`** (`GraphEditor` i `TerrainGraphEditor` są `NodeCanvasHost`); własne mają zapis i cofanie (`SnapshotUndo` + `revision_` / `savedRevision_`), a ten sam licznik `revision_` wyzwala u nich ponowną kompilację podglądu. VFX ma własne płótno (`VfxGraphCanvas.cpp`, 1262 linie: konteksty, w nich bloki) i własny zapis; UI Builder ma własny zapis, płótna węzłów nie potrzebuje. Do zrobienia, edytor po edytorze:
+- **Krzywe okna Animation nie są na wspólnym `CurveEditor` (6b, część).** Oś czasu okien Action i Animation jest wspólna (4.4, 4.5). Widok krzywych okna Animation ma styczne (clamped / auto / free / broken), wiele krzywych naraz, zaznaczanie ramką, przesuwanie i skalowanie grup kluczy, normalizację i własne powiększenie wartości; `ui::curveEditor` to łamana z punktów w jednym polu (automatyka dźwięku, krzywe VFX). Podmiana dziś odebrałaby funkcje, więc kolejność jest odwrotna: najpierw wspólny widżet dostaje styczne, wiele krzywych i zaznaczenie (z testem na edytorze dźwięku, który go już używa), potem okno Animation przechodzi na niego. Klawisze kluczy tego okna (K, Tab, `,` / `.`, End, Ctrl+C / V / D, Esc, Alt + przeciąganie) zostały bez zmian; z osi zniknęło jedno zachowanie: samo kółko nad linijką już nie powiększa (powiększa Ctrl + kółko, jak wszędzie).
+- **`AssetDocument` i `NodeCanvas` (6c): zrobione dla okna Action (4.4), reszta nie.** Stan jest inny, niż zapisano po drugiej turze: Shader Graph i Terrain Graph **już rysują na `NodeCanvas`** (`GraphEditor` i `TerrainGraphEditor` są `NodeCanvasHost`); własne mają zapis i cofanie (`SnapshotUndo` + `revision_` / `savedRevision_`), a ten sam licznik `revision_` wyzwala u nich ponowną kompilację podglądu. VFX ma własne płótno (`VfxGraphCanvas.cpp`, 1262 linie: konteksty, w nich bloki) i własny zapis; UI Builder ma własny zapis, płótna węzłów nie potrzebuje. Do zrobienia, edytor po edytorze:
   1. `AssetDocument` w Shader Graph, Terrain Graph, VFX i UI Builderze według wzoru z okna Action: `bind` (migawka, przywrócenie, zapis), `opened()` po wczytaniu, `changed()` zamiast `undo_.changed()`, `title()` z gwiazdką, `handleShortcuts()` zamiast własnego Ctrl+S, `guard()` przy otwieraniu innego pliku. Licznik zmian, który wyzwala kompilację, zostaje osobno (to nie jest stan „niezapisane"). Scenariusz do przejścia w każdym: edycja wartości i połączenia, gwiazdka, Ctrl+Z / Ctrl+Y, Ctrl+S, pytanie przy otwarciu innego pliku z niezapisanymi zmianami, plik zmieniony przez narzędzie przy otwartym oknie.
   2. `NodeCanvas` z węzłami-kontenerami dla VFX. Dziś `CanvasNode` to prostokąt z pinami, a host oddaje płaską listę węzłów i połączeń. VFX potrzebuje: węzła, który ma listę wierszy-bloków o zmiennej wysokości (blok ma własne piny wejściowe i widżety), przeciągania bloku między kontekstami i w obrębie kontekstu (kolejność), przycisku „+ Add block" w kontenerze, połączeń „przepływu" między kontekstami (góra–dół) obok połączeń danych (lewo–prawo) oraz zaznaczenia bloku niezależnie od węzła. To rozszerzenie interfejsu `NodeCanvasHost` (wiersze węzła, trafienie w wiersz, upuszczenie wiersza) i przepisanie ok. 1000 linii rysowania VFX na wywołania hosta; okno, w którym powstają efekty, zmieni przy tym wygląd i trafianie myszą, więc wymaga przejścia każdej operacji ręcznie (dodanie i przeniesienie bloku, połączenia danych i przepływu, kopiuj / wklej) w obu motywach.
-- **Panele `EditorApp` nie są osobnymi klasami (6d, część).** Pięć usług jest (4.2): `SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService`. `EditorApp.h` ma 1032 linie (było 1136) i nadal deklaruje wszystkie panele z ich stanem. Następny krok opisuje 4.2: wewnętrzny kontekst paneli (odwołania do usług), potem panele po jednym, od tych z własnym stanem (Console, Network, Prefs, Events, Input Actions). W `EditorApp` zostały też części trybu Play spoza sesji (wejście widoku gry, zapis rozgrzewki shaderów, wykresy sieci) i składanie buildu gry.
+- **Panele `EditorApp` nie są osobnymi klasami (6d, część).** Pięć usług jest (4.3): `SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService`. `EditorApp.h` ma 1032 linie (było 1136) i nadal deklaruje wszystkie panele z ich stanem. Następny krok opisuje 4.3: wewnętrzny kontekst paneli (odwołania do usług), potem panele po jednym, od tych z własnym stanem (Console, Network, Prefs, Events, Input Actions). W `EditorApp` zostały też części trybu Play spoza sesji (wejście widoku gry, zapis rozgrzewki shaderów, wykresy sieci) i składanie buildu gry.
 
 **Etap 7**
 

@@ -19,6 +19,7 @@
 #include "me/animation/ClipTools.h"
 #include "me/animation/Retarget.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
@@ -274,7 +275,7 @@ public:
             previewX_ = previewY_ = 0.0f;
         }
         if (!loaded_) {
-            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", error_.c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error_.c_str());
             return true;
         }
         bool changed = false;
@@ -686,7 +687,7 @@ private:
         }
         ImGui::SeparatorText(tr("Animation Clip"));
         if (!clipLoaded_) {
-            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", clipError_.c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", clipError_.c_str());
             return true;
         }
         if (ui::button(tr("Open in the Animation window"))) openClip(info.path);
@@ -715,7 +716,7 @@ private:
         }
         ImGui::SeparatorText(tr("Animator Controller"));
         if (!controllerLoaded_) {
-            ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", controllerError_.c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", controllerError_.c_str());
             return true;
         }
         if (ui::button(tr("Open Animator"))) openController(info.path);
@@ -873,7 +874,7 @@ private:
             ImGui::TableNextColumn();
             ImGui::SetNextItemWidth(-1);
             const bool missing = m.model && !clipOf(m);
-            if (missing) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.45f, 0.4f, 1));
+            if (missing) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
             if (ImGui::BeginCombo("##clip", m.clip.empty() ? "-" : m.clip.c_str())) {
                 if (auto set = clipsOf(m.model))
                     for (const anim::AnimationClip& c : set->clips)
@@ -935,11 +936,11 @@ private:
             const float size = std::min(ImGui::GetContentRegionAvail().x, 260.0f);
             const ImVec2 o = ImGui::GetCursorScreenPos();
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddRectFilled(o, ImVec2(o.x + size, o.y + size), IM_COL32(30, 32, 36, 255));
+            dl->AddRectFilled(o, ImVec2(o.x + size, o.y + size), ui::color(ui::Role::Canvas));
             const float ext = std::max({std::fabs(lo), std::fabs(hi), std::fabs(loY), std::fabs(hiY), 0.5f}) * 1.15f;
             auto toScreen = [&](float x, float y) { return ImVec2(o.x + (x / ext * 0.5f + 0.5f) * size, o.y + (0.5f - y / ext * 0.5f) * size); };
-            dl->AddLine(toScreen(-ext, 0), toScreen(ext, 0), IM_COL32(70, 70, 75, 255));
-            dl->AddLine(toScreen(0, -ext), toScreen(0, ext), IM_COL32(70, 70, 75, 255));
+            dl->AddLine(toScreen(-ext, 0), toScreen(ext, 0), ui::color(ui::Role::GridMajor));
+            dl->AddLine(toScreen(0, -ext), toScreen(0, ext), ui::color(ui::Role::GridMajor));
             ImGui::InvisibleButton("##plot", ImVec2(size, size));
             if (ImGui::IsItemActive()) {
                 const ImVec2 mp = ImGui::GetIO().MousePos;
@@ -949,10 +950,10 @@ private:
             blendWeights(tree_, previewX_, previewY_, w);
             for (size_t i = 0; i < tree_.motions.size(); ++i) {
                 const ImVec2 p = toScreen(tree_.motions[i].x, tree_.motions[i].y);
-                dl->AddCircleFilled(p, 3.0f + 6.0f * w[i], IM_COL32(220, 110, 160, 255));
-                dl->AddText(ImVec2(p.x + 6, p.y - 7), IM_COL32(200, 200, 200, 255), tree_.motions[i].clip.c_str());
+                dl->AddCircleFilled(p, 3.0f + 6.0f * w[i], ui::hueColor(ui::Hue::Pink));
+                dl->AddText(ImVec2(p.x + 6, p.y - 7), ui::color(ui::Role::Text), tree_.motions[i].clip.c_str());
             }
-            dl->AddCircle(toScreen(previewX_, previewY_), 5.0f, IM_COL32(255, 220, 90, 255), 0, 2.0f);
+            dl->AddCircle(toScreen(previewX_, previewY_), 5.0f, ui::color(ui::Role::Highlight), 0, 2.0f);
             ImGui::Text("%s = %.2f, %s = %.2f", tree_.parameterX.c_str(), previewX_, tree_.parameterY.c_str(), previewY_);
         }
         for (size_t i = 0; i < tree_.motions.size(); ++i) {

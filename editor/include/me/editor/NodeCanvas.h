@@ -23,6 +23,8 @@
 #include <vector>
 
 #include <imgui.h>
+
+#include "me/editor/Colors.h"
 #include <nlohmann/json.hpp>
 
 namespace me::editor {
@@ -44,7 +46,7 @@ struct CanvasView {
 
 struct CanvasPort {
     std::string name;
-    ImU32 color = IM_COL32(200, 200, 200, 255);
+    ImU32 color = ui::portColor(ui::Port::Other);  // of its data type: ui::portColor
     bool visible = true;       // hidden inputs keep their index but take no row
     bool connected = false;    // filled pin
     float inlineWidth = 0.0f;  // graph units for a value widget after the name (unconnected inputs)
@@ -55,7 +57,7 @@ struct CanvasNode {
     CanvasNodeId id = 0;
     float x = 0.0f, y = 0.0f;  // top-left
     std::string title;
-    ImU32 header = IM_COL32(86, 86, 92, 255);
+    ImU32 header = ui::hueFill(ui::Hue::Gray);  // of its category: ui::hueFill (the title is drawn in Role::OnFill)
     std::vector<std::string> options;  // rows above the ports: a label, the host draws the widget
     float optionWidth = 130.0f;        // room for an option's widget after its label
     std::vector<CanvasPort> ins, outs;
@@ -68,7 +70,7 @@ struct CanvasNode {
 
 struct CanvasLink {
     CanvasPin from, to;  // an output and an input
-    ImU32 color = IM_COL32(200, 200, 200, 255);
+    ImU32 color = ui::portColor(ui::Port::Other);
 };
 
 // Screen positions of a node after layout (what the host needs to place its widgets).

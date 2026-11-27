@@ -15,6 +15,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/netcode/NetComponents.h"
@@ -630,8 +631,8 @@ private:
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::Dummy(frame);
         ImDrawList* d = ImGui::GetWindowDrawList();
-        d->AddRectFilledMultiColor(at, ImVec2(at.x + frame.x, at.y + frame.y), IM_COL32(52, 60, 72, 255), IM_COL32(52, 60, 72, 255),
-                                   IM_COL32(30, 33, 38, 255), IM_COL32(30, 33, 38, 255));
+        d->AddRectFilledMultiColor(at, ImVec2(at.x + frame.x, at.y + frame.y), ui::color(ui::Role::Stage), ui::color(ui::Role::Stage),
+                                   ui::color(ui::Role::StageDeep), ui::color(ui::Role::StageDeep));
         p.ui->setView(ref.x, ref.y);
         p.ui->update(ImGui::GetIO().DeltaTime, nullptr);
         mui::DrawParams dp;
@@ -640,7 +641,7 @@ private:
         dp.scale = view * p.ui->scale();
         dp.clip = ImVec4(at.x, at.y, at.x + frame.x, at.y + frame.y);
         mui::drawInstance(*p.ui, dp);
-        d->AddRect(at, ImVec2(at.x + frame.x, at.y + frame.y), IM_COL32(110, 120, 135, 255));
+        d->AddRect(at, ImVec2(at.x + frame.x, at.y + frame.y), ui::color(ui::Role::TextDim));
     }
 
     bool documentInspector(const AssetInfo& info) {
@@ -664,7 +665,7 @@ private:
                                           .c_str());
             ui::hint(tr("C#: UiDocuments.<file name>.Asset opens it (Ui.Open), UiDocuments.<file name>.<element> are its elements."));
         }
-        for (const std::string& w : mui::UiAssets::instance().warnings(info.id)) ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", w.c_str());
+        for (const std::string& w : mui::UiAssets::instance().warnings(info.id)) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", w.c_str());
         return true;
     }
 

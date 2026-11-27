@@ -15,6 +15,7 @@
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Undo.h"
@@ -39,9 +40,8 @@ using namespace me::interactions;
 namespace {
 const char* policyText(uint8_t p) { return p == 0 ? "TargetView" : p == 1 ? "SourceView" : "ServerTime"; }
 ImU32 outcomeColor(uint32_t outcome) {
-    static const ImU32 colors[] = {IM_COL32(140, 140, 140, 255), IM_COL32(230, 90, 80, 255), IM_COL32(90, 170, 240, 255),
-                                   IM_COL32(120, 210, 120, 255), IM_COL32(230, 200, 80, 255), IM_COL32(200, 120, 220, 255)};
-    return colors[outcome % std::size(colors)];
+    static const ui::Hue kHues[] = {ui::Hue::Gray, ui::Hue::Red, ui::Hue::Blue, ui::Hue::Green, ui::Hue::Yellow, ui::Hue::Violet};
+    return ui::hueColor(kHues[outcome % std::size(kHues)]);
 }
 }  // namespace
 
@@ -287,9 +287,9 @@ void InteractionDebugger::drawTimeline(const Frame& f) {
     auto xOf = [&](NetTime t) { return origin.x + labelW + static_cast<float>(t - from) / static_cast<float>(span) * width; };
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const size_t lanes = 1 + f.players.size();
-    dl->AddRectFilled(origin, ImVec2(origin.x + labelW + width, origin.y + laneH * static_cast<float>(lanes)), IM_COL32(28, 28, 32, 255));
+    dl->AddRectFilled(origin, ImVec2(origin.x + labelW + width, origin.y + laneH * static_cast<float>(lanes)), ui::color(ui::Role::Canvas));
     // the server's lane
-    dl->AddText(ImVec2(origin.x + 4, origin.y + 5), IM_COL32(220, 220, 220, 255), tr("server"));
+    dl->AddText(ImVec2(origin.x + 4, origin.y + 5), ui::color(ui::Role::Text), tr("server"));
     for (const Resolution& r : resolutions_) {
         if (r.contact < from || r.contact > f.now || (group_ && r.group && r.group != group_)) continue;
         const float x = xOf(r.contact);
@@ -298,7 +298,7 @@ void InteractionDebugger::drawTimeline(const Frame& f) {
         for (size_t i = 0; i < f.players.size(); ++i)
             if (f.players[i].client == r.judge && r.judgeTime >= from) {
                 const float y = origin.y + laneH * (static_cast<float>(i) + 1.5f);
-                dl->AddLine(ImVec2(x, origin.y + laneH * 0.5f), ImVec2(xOf(r.judgeTime), y), IM_COL32(200, 200, 200, 90));
+                dl->AddLine(ImVec2(x, origin.y + laneH * 0.5f), ImVec2(xOf(r.judgeTime), y), ui::color(ui::Role::TextDim, 0.5f));
                 dl->AddTriangleFilled(ImVec2(xOf(r.judgeTime), y - 6), ImVec2(xOf(r.judgeTime) - 5, y + 4), ImVec2(xOf(r.judgeTime) + 5, y + 4),
                                       outcomeColor(r.outcome));
             }
@@ -307,16 +307,16 @@ void InteractionDebugger::drawTimeline(const Frame& f) {
     for (size_t i = 0; i < f.players.size(); ++i) {
         const PlayerFrame& p = f.players[i];
         const float y = origin.y + laneH * static_cast<float>(i + 1);
-        dl->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + labelW + width, y), IM_COL32(60, 60, 66, 255));
+        dl->AddLine(ImVec2(origin.x, y), ImVec2(origin.x + labelW + width, y), ui::color(ui::Role::Grid));
         const char* tier = p.tier == 1 ? "Engaged" : p.tier == 2 ? "Observing" : "-";
-        dl->AddText(ImVec2(origin.x + 4, y + 5), IM_COL32(220, 220, 220, 255),
+        dl->AddText(ImVec2(origin.x + 4, y + 5), ui::color(ui::Role::Text),
                     trf("player {}: {} {:.0f} ms, lag {:.0f}", p.client, tier, p.delay * 1e-3, p.lagMs).c_str());
         // what it shows of the group: the server's axis shifted by its delay
-        dl->AddRectFilled(ImVec2(xOf(f.now - p.delay), y + 2), ImVec2(xOf(f.now), y + 5), IM_COL32(90, 140, 220, 120));
-        if (p.watermark != kNoNetTime && p.watermark >= from) dl->AddLine(ImVec2(xOf(p.watermark), y + 2), ImVec2(xOf(p.watermark), y + laneH - 2), IM_COL32(120, 220, 120, 200), 2.0f);
+        dl->AddRectFilled(ImVec2(xOf(f.now - p.delay), y + 2), ImVec2(xOf(f.now), y + 5), ui::color(ui::Role::Info, 0.5f));
+        if (p.watermark != kNoNetTime && p.watermark >= from) dl->AddLine(ImVec2(xOf(p.watermark), y + 2), ImVec2(xOf(p.watermark), y + laneH - 2), ui::color(ui::Role::Good, 0.8f), 2.0f);
         for (const InputMark& m : inputs_)
             if (m.client == p.client && m.time >= from && m.time <= f.now)
-                dl->AddLine(ImVec2(xOf(m.time), y + laneH - 10), ImVec2(xOf(m.time), y + laneH - 2), IM_COL32(240, 200, 90, 255), 2.0f);
+                dl->AddLine(ImVec2(xOf(m.time), y + laneH - 10), ImVec2(xOf(m.time), y + laneH - 2), ui::color(ui::Role::Warn), 2.0f);
     }
     ImGui::Dummy(ImVec2(labelW + width, laneH * static_cast<float>(lanes) + 4));
     ImGui::TextDisabled("%s", tr("Dots: contacts on the server's axis (colour: outcome); triangles: the moment the judge saw it on its own clock; "

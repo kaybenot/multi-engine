@@ -15,6 +15,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/rendering/Environment.h"
@@ -258,11 +259,11 @@ public:
                 const auto* t = static_cast<const Transform*>(view.world->get(transformId, e));
                 if (!v || !t || v->shape == static_cast<uint32_t>(VolumeShape::Global)) continue;
                 const bool selected = e == view.selected;
-                const ImU32 color = selected ? accent : IM_COL32(120, 200, 140, 110);
+                const ImU32 color = selected ? accent : ui::overlayColor(ui::Hue::Green, 0.43f);
                 if (v->shape == static_cast<uint32_t>(VolumeShape::Sphere)) {
                     const float s = std::max({std::abs(t->scale.x), std::abs(t->scale.y), std::abs(t->scale.z)});
                     drawSphere(t->position, std::abs(v->size.x) * s, color);
-                    if (selected && v->blendDistance > 0.0f) drawSphere(t->position, std::abs(v->size.x) * s + v->blendDistance, IM_COL32(120, 200, 140, 60));
+                    if (selected && v->blendDistance > 0.0f) drawSphere(t->position, std::abs(v->size.x) * s + v->blendDistance, ui::overlayColor(ui::Hue::Green, 0.24f));
                 } else {
                     drawBox(*t, v->size, color);
                     if (selected && v->blendDistance > 0.0f) {
@@ -271,7 +272,7 @@ public:
                         drawBox(grown,
                                 {std::abs(v->size.x * t->scale.x) + 2 * v->blendDistance, std::abs(v->size.y * t->scale.y) + 2 * v->blendDistance,
                                  std::abs(v->size.z * t->scale.z) + 2 * v->blendDistance},
-                                IM_COL32(120, 200, 140, 60));
+                                ui::overlayColor(ui::Hue::Green, 0.24f));
                     }
                 }
             }
@@ -279,7 +280,7 @@ public:
             for (EntityId e : view.world->entitiesWith(fogId)) {
                 const auto* f = static_cast<const LocalFogVolume*>(view.world->get(fogId, e));
                 const auto* t = static_cast<const Transform*>(view.world->get(transformId, e));
-                if (f && t) drawBox(*t, f->size, e == view.selected ? accent : IM_COL32(190, 200, 220, 100));
+                if (f && t) drawBox(*t, f->size, e == view.selected ? accent : ui::overlayColor(ui::Hue::Steel, 0.39f));
             }
     }
 

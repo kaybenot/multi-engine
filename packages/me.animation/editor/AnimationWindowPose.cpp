@@ -17,6 +17,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Undo.h"
@@ -418,7 +419,7 @@ void AnimationWindow::drawPoseOverlay(const SceneOverlay& view) {
             if (!preview_.poseAt(t, pose)) break;
             localToModel(*s, pose, model);
             const float fade = 1.0f - (static_cast<float>(std::abs(i)) - 1.0f) / static_cast<float>(onionCount_ + 1);
-            const ImU32 color = i < 0 ? IM_COL32(255, 110, 110, static_cast<int>(170 * fade)) : IM_COL32(120, 235, 140, static_cast<int>(170 * fade));
+            const ImU32 color = i < 0 ? ui::overlayColor(ui::Hue::Red, 0.67f * fade) : ui::overlayColor(ui::Hue::Green, 0.67f * fade);
             for (size_t b = 0; b < s->bones.size(); ++b)
                 if (const int p = s->bones[b].parent; p >= 0) view.line((root * model[static_cast<size_t>(p)]).translation(), (root * model[b]).translation(), color, 1.5f);
         }
@@ -438,7 +439,7 @@ void AnimationWindow::drawPoseOverlay(const SceneOverlay& view) {
         }
         for (size_t i = 1; i < trajectoryPoints_.size(); ++i) {
             const bool past = trajectoryTimes_[i] <= time_;
-            view.line(trajectoryPoints_[i - 1], trajectoryPoints_[i], past ? IM_COL32(255, 200, 90, 220) : IM_COL32(255, 200, 90, 110), 2.0f);
+            view.line(trajectoryPoints_[i - 1], trajectoryPoints_[i], past ? ui::overlayColor(ui::Hue::Amber, 0.86f) : ui::overlayColor(ui::Hue::Amber, 0.43f), 2.0f);
         }
         // the keys of the bone's tracks
         std::vector<float> keyTimes;
@@ -451,16 +452,16 @@ void AnimationWindow::drawPoseOverlay(const SceneOverlay& view) {
         for (float kt : keyTimes) {
             const size_t i = std::min(trajectoryPoints_.size() - 1, static_cast<size_t>(std::lround(kt * rate)));
             ImVec2 sp;
-            if (!trajectoryPoints_.empty() && view.project(trajectoryPoints_[i], sp)) view.draw->AddCircleFilled(sp, 3.5f, IM_COL32(255, 240, 200, 255));
+            if (!trajectoryPoints_.empty() && view.project(trajectoryPoints_[i], sp)) view.draw->AddCircleFilled(sp, 3.5f, ui::color(ui::Role::PictureMark));
         }
     }
     // pins: a mark where each pinned bone has to be
     for (const Pin& pin : pins_) {
         ImVec2 sp;
         if (!view.project(pin.world, sp)) continue;
-        view.draw->AddQuadFilled(ImVec2(sp.x, sp.y - 6), ImVec2(sp.x + 6, sp.y), ImVec2(sp.x, sp.y + 6), ImVec2(sp.x - 6, sp.y), IM_COL32(240, 80, 80, 230));
+        view.draw->AddQuadFilled(ImVec2(sp.x, sp.y - 6), ImVec2(sp.x + 6, sp.y), ImVec2(sp.x, sp.y + 6), ImVec2(sp.x - 6, sp.y), ui::overlayColor(ui::Hue::Red, 0.9f));
         Mat34 world;
-        if (preview_.boneWorld(pin.bone, world)) view.line(pin.world, world.translation(), IM_COL32(240, 80, 80, 160), 1.0f);
+        if (preview_.boneWorld(pin.bone, world)) view.line(pin.world, world.translation(), ui::overlayColor(ui::Hue::Red, 0.63f), 1.0f);
     }
 }
 

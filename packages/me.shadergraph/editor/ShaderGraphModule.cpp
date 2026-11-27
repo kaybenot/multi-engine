@@ -17,6 +17,7 @@
 
 #include "Compiler.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "CustomNodes.h"
 #include "GraphEditor.h"
 #include "Preview.h"
@@ -351,7 +352,7 @@ private:
         if (!material_.shader) {
             ImGui::TextWrapped("%s", tr("A material is a shader graph plus values for its properties. Pick a graph, or create one with Create > Shader > Lit Shader Graph."));
         } else if (!shader) {
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("The shader graph is not compiled yet or has errors: open it to see why."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("The shader graph is not compiled yet or has errors: open it to see why."));
         } else {
             ImGui::SeparatorText(tr("Properties"));
             int shown = 0;
@@ -440,7 +441,7 @@ private:
             materialPreview_.invalidate(asset.id);
         }
         const std::string error = renderer.materialError(asset.id);
-        if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", error.c_str());
+        if (!error.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error.c_str());
 
         ImGui::SeparatorText(tr("Preview"));
         materialPreview_.setAsset(asset.id);
@@ -491,7 +492,7 @@ private:
             const float h = w * static_cast<float>(texturePreview_.height) / static_cast<float>(std::max(texturePreview_.width, 1u));
             ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(texturePreview_.set))), ImVec2(w, h));
         } else {
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not imported (see the console)."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not imported (see the console)."));
         }
     }
 
@@ -503,7 +504,7 @@ private:
         if (ui::button(tr("Create Material"))) createMaterial(asset.path.parent_path(), asset.id);
         const CompiledShader* shader = shaderOf(asset.id);
         if (!shader) {
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not compiled (errors?): open it to see them."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not compiled (errors?): open it to see them."));
             return;
         }
         ImGui::TextDisabled("%s", trf("{}, {}", shader->state.transparent ? tr("Transparent") : tr("Opaque"),

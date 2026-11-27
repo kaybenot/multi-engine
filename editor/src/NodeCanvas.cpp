@@ -8,6 +8,7 @@
 #include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
 
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 
 namespace me::editor {
@@ -205,17 +206,17 @@ void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const Ca
     const float fontSize = ImGui::GetFontSize();
     const bool selected = selection_.count(node.id) > 0;
     const float rounding = ui::rounding(ui::Shape::Node) * z;
-    dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), IM_COL32(0, 0, 0, 70), rounding);  // shadow
-    dl->AddRectFilled(l.min, l.max, IM_COL32(38, 39, 44, 245), rounding);
+    dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), ui::color(ui::Role::Shadow), rounding);  // shadow
+    dl->AddRectFilled(l.min, l.max, ui::color(ui::Role::NodeBack, 0.96f), rounding);
     dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), node.header, rounding, ImDrawFlags_RoundTop);
-    dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, l.min.y + (l.header - fontSize) * 0.5f), IM_COL32(240, 240, 240, 255), node.title.c_str());
-    if (node.marked) dl->AddCircleFilled(ImVec2(l.max.x - 10 * z, l.min.y + l.header * 0.5f), 4 * z, IM_COL32(120, 220, 255, 255));
-    const ImU32 border = !node.error.empty() ? IM_COL32(235, 70, 70, 255) : selected ? IM_COL32(255, 200, 70, 255) : IM_COL32(20, 20, 24, 255);
+    dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, l.min.y + (l.header - fontSize) * 0.5f), ui::color(ui::Role::OnFill), node.title.c_str());
+    if (node.marked) dl->AddCircleFilled(ImVec2(l.max.x - 10 * z, l.min.y + l.header * 0.5f), 4 * z, ui::color(ui::Role::OnFill));
+    const ImU32 border = !node.error.empty() ? ui::color(ui::Role::Bad) : selected ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Outline);
     dl->AddRect(l.min, l.max, border, rounding, (selected || !node.error.empty() ? 2.0f : 1.0f) * std::max(z, 0.6f));
 
     for (size_t i = 0; i < node.options.size(); ++i) {
         const ImVec2 at = l.optionWidgets[i];
-        dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, at.y - fontSize * 0.5f), IM_COL32(170, 170, 180, 255), node.options[i].c_str());
+        dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, at.y - fontSize * 0.5f), ui::color(ui::Role::TextDim), node.options[i].c_str());
     }
     for (size_t i = 0; i < node.ins.size(); ++i) {
         const CanvasPort& port = node.ins[i];
@@ -223,7 +224,7 @@ void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const Ca
         const ImVec2 p = l.inPins[i];
         if (port.connected) dl->AddCircleFilled(p, kPin * z, port.color);
         else dl->AddCircle(p, kPin * z, port.color, 0, 1.5f * std::max(z, 0.6f));
-        dl->AddText(nullptr, fontSize, ImVec2(p.x + 10 * z, p.y - fontSize * 0.5f), IM_COL32(215, 215, 220, 255), port.name.c_str());
+        dl->AddText(nullptr, fontSize, ImVec2(p.x + 10 * z, p.y - fontSize * 0.5f), ui::color(ui::Role::Text), port.name.c_str());
     }
     for (size_t i = 0; i < node.outs.size(); ++i) {
         const CanvasPort& port = node.outs[i];
@@ -231,7 +232,7 @@ void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const Ca
         if (port.connected) dl->AddCircleFilled(p, kPin * z, port.color);
         else dl->AddCircle(p, kPin * z, port.color, 0, 1.5f * std::max(z, 0.6f));
         const float tw = ImGui::CalcTextSize(port.name.c_str()).x;
-        dl->AddText(nullptr, fontSize, ImVec2(p.x - 10 * z - tw, p.y - fontSize * 0.5f), IM_COL32(215, 215, 220, 255), port.name.c_str());
+        dl->AddText(nullptr, fontSize, ImVec2(p.x - 10 * z - tw, p.y - fontSize * 0.5f), ui::color(ui::Role::Text), port.name.c_str());
     }
     ImGui::PushID(static_cast<int>(node.id));
     host.drawNodeWidgets(node, l, z);
@@ -250,7 +251,7 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     }
 
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(28, 29, 33, 255));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ui::color(ui::Role::Canvas));
     ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_None, flags);
     ImGui::PopStyleColor();
     min_ = ImGui::GetCursorScreenPos();
@@ -266,10 +267,10 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
         const float ox = std::fmod(-view.x * z, step), oy = std::fmod(-view.y * z, step);
         int k = static_cast<int>(std::floor(view.x / 20.0f));
         for (float x = min_.x + ox; x < max_.x; x += step, ++k)
-            dl->AddLine(ImVec2(x, min_.y), ImVec2(x, max_.y), k % 5 == 0 ? IM_COL32(48, 49, 55, 255) : IM_COL32(36, 37, 42, 255));
+            dl->AddLine(ImVec2(x, min_.y), ImVec2(x, max_.y), ui::color(ui::Role::Grid, k % 5 == 0 ? 0.75f : 0.3f));
         k = static_cast<int>(std::floor(view.y / 20.0f));
         for (float y = min_.y + oy; y < max_.y; y += step, ++k)
-            dl->AddLine(ImVec2(min_.x, y), ImVec2(max_.x, y), k % 5 == 0 ? IM_COL32(48, 49, 55, 255) : IM_COL32(36, 37, 42, 255));
+            dl->AddLine(ImVec2(min_.x, y), ImVec2(max_.x, y), ui::color(ui::Role::Grid, k % 5 == 0 ? 0.75f : 0.3f));
     }
 
     // text and widgets at the zoomed size
@@ -329,7 +330,7 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
         if ((mouse.y < l.min.y + l.header && !n.description.empty()) || !n.error.empty()) {
             if (ImGui::BeginTooltip()) {
                 if (!n.description.empty()) ImGui::TextUnformatted(n.description.c_str());
-                if (!n.error.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", n.error.c_str());
+                if (!n.error.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", n.error.c_str());
                 ImGui::EndTooltip();
             }
         }
@@ -386,8 +387,8 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     }
     if (drag_ == Drag::Box) {
         const ImVec2 a(std::min(dragStart_.x, mouse.x), std::min(dragStart_.y, mouse.y)), b(std::max(dragStart_.x, mouse.x), std::max(dragStart_.y, mouse.y));
-        dl->AddRectFilled(a, b, IM_COL32(90, 150, 255, 40));
-        dl->AddRect(a, b, IM_COL32(90, 150, 255, 200));
+        dl->AddRectFilled(a, b, ui::color(ui::Role::Accent, 0.16f));
+        dl->AddRect(a, b, ui::color(ui::Role::Accent, 0.8f));
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
             for (const auto& [id, l] : layout_)
                 if (l.max.x >= a.x && l.min.x <= b.x && l.max.y >= a.y && l.min.y <= b.y) selection_.insert(id);

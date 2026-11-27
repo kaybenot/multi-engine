@@ -12,6 +12,7 @@
 #include "EditorApp.h"
 #include "me/render/GameFrame.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
@@ -240,8 +241,8 @@ void EditorApp::drawEntityIcons(World& world, ImDrawList* draw) {
                     break;
                 }
         const bool selectedOne = selection_.isPrimary(e);
-        const ImU32 color = selectedOne ? ui::accentColor() : IM_COL32(205, 210, 220, 210);
-        draw->AddCircleFilled(c, size * 0.75f, IM_COL32(25, 27, 32, selectedOne ? 230 : 170), 20);
+        const ImU32 color = selectedOne ? ui::accentColor() : ui::color(ui::Role::PictureText, 0.85f);
+        draw->AddCircleFilled(c, size * 0.75f, ui::color(ui::Role::PictureShade, selectedOne ? 0.9f : 0.67f), 20);
         draw->AddCircle(c, size * 0.75f, color, 20, selectedOne ? 2.0f : 1.0f);
         ui::drawIcon(draw, icon, c, size * 0.8f, color);
         sceneIcons_.push_back({e, c});
@@ -456,7 +457,7 @@ void EditorApp::drawViewport() {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET", ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
             const AssetId dropped = *static_cast<const AssetId*>(p->Data);
             const AssetInfo* droppedInfo = assets_.find(dropped);
-            const ImU32 yellow = IM_COL32(255, 210, 60, 255);
+            const ImU32 yellow = ui::overlayColor(ui::Hue::Amber);
             if (droppedInfo && (droppedInfo->type == AssetType::Material || droppedInfo->type == AssetType::ShaderGraph)) {
                 // the entity under the cursor gets a ring; dropping assigns the material to its Model
                 const EntityId target = pick(ImGui::GetMousePos());
@@ -477,8 +478,8 @@ void EditorApp::drawViewport() {
                 ImVec2 c;
                 if (overlayProject(at, c)) {
                     draw->AddCircle(c, 10.0f, yellow, 24, 2.0f);
-                    draw->AddLine(ImVec2(c.x - 14, c.y), ImVec2(c.x + 14, c.y), IM_COL32(255, 210, 60, 200));
-                    draw->AddLine(ImVec2(c.x, c.y - 14), ImVec2(c.x, c.y + 14), IM_COL32(255, 210, 60, 200));
+                    draw->AddLine(ImVec2(c.x - 14, c.y), ImVec2(c.x + 14, c.y), ui::overlayColor(ui::Hue::Amber, 0.78f));
+                    draw->AddLine(ImVec2(c.x, c.y - 14), ImVec2(c.x, c.y + 14), ui::overlayColor(ui::Hue::Amber, 0.78f));
                 }
                 if (p->IsDelivery()) placeAsset(dropped, at);
             }
@@ -526,6 +527,7 @@ void EditorApp::drawViewport() {
                       center + u * (std::cos(a1) * radius) + v * (std::sin(a1) * radius), color, 1.5f);
             }
         };
+        // (data: the light's own color)
         auto lightColor = [](uint32_t c, int alpha) { return IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, alpha); };
         if (transformId != kInvalidComponent) {
             for (EntityId e : world->entitiesWith(transformId)) {
@@ -538,7 +540,7 @@ void EditorApp::drawViewport() {
                 if (!overlayProject(t.position, c)) continue;
                 const bool selectedOne = selection_.isPrimary(e);
                 if (isCamera) {  // a small camera; the selected one shows what it sees (its frustum, up to a few meters)
-                    const ImU32 color = selectedOne ? IM_COL32(150, 210, 255, 255) : IM_COL32(150, 210, 255, 170);
+                    const ImU32 color = selectedOne ? ui::overlayColor(ui::Hue::Sky) : ui::overlayColor(ui::Hue::Sky, 0.67f);
                     draw->AddRectFilled(ImVec2(c.x - 8, c.y - 5), ImVec2(c.x + 4, c.y + 5), color, ui::rounding(ui::Shape::Frame));
                     draw->AddTriangleFilled(ImVec2(c.x + 4, c.y), ImVec2(c.x + 10, c.y - 5), ImVec2(c.x + 10, c.y + 5), color);
                     const auto* cam = cameraId != kInvalidComponent ? static_cast<const Camera*>(world->get(cameraId, e)) : nullptr;
@@ -561,7 +563,7 @@ void EditorApp::drawViewport() {
                         const float nearD = std::max(cam->nearClip, 0.01f);
                         rect(nearD, nearRect);
                         rect(std::clamp(cam->farClip, nearD + 0.01f, nearD + 4.0f), farRect);
-                        const ImU32 lineColor = IM_COL32(150, 210, 255, 200);
+                        const ImU32 lineColor = ui::overlayColor(ui::Hue::Sky, 0.78f);
                         for (int i = 0; i < 4; ++i) {
                             line3(nearRect[i], nearRect[(i + 1) % 4], lineColor, 1.5f);
                             line3(farRect[i], farRect[(i + 1) % 4], lineColor, 1.5f);
@@ -571,8 +573,8 @@ void EditorApp::drawViewport() {
                     sceneIcons_.push_back({e, c});
                     continue;
                 }
-                const ImU32 color = selectedOne ? IM_COL32(255, 220, 90, 255) : IM_COL32(255, 220, 90, 170);
-                const ImU32 shapeColor = selectedOne ? IM_COL32(255, 220, 90, 200) : IM_COL32(255, 220, 90, 70);
+                const ImU32 color = selectedOne ? ui::overlayColor(ui::Hue::Yellow) : ui::overlayColor(ui::Hue::Yellow, 0.67f);
+                const ImU32 shapeColor = selectedOne ? ui::overlayColor(ui::Hue::Yellow, 0.78f) : ui::overlayColor(ui::Hue::Yellow, 0.27f);
                 float r[3][3];
                 render::rotationMatrix(t.rotation, r);
                 const Vec3 right{r[0][0], r[1][0], r[2][0]}, up{r[0][1], r[1][1], r[2][1]}, forward{-r[0][2], -r[1][2], -r[2][2]};
@@ -605,7 +607,7 @@ void EditorApp::drawViewport() {
                         const float angle = std::clamp(pass == 0 ? spot->outerAngle : spot->innerAngle, 0.0f, 1.55f);
                         const float radius = std::tan(angle) * range;
                         const Vec3 end = t.position + forward * range;
-                        const ImU32 col = pass == 0 ? shapeColor : (selectedOne ? IM_COL32(255, 220, 90, 90) : 0);
+                        const ImU32 col = pass == 0 ? shapeColor : (selectedOne ? ui::overlayColor(ui::Hue::Yellow, 0.35f) : 0);
                         if (!col) continue;
                         circle3(end, right, up, radius, col);
                         if (pass == 0)
@@ -618,7 +620,7 @@ void EditorApp::drawViewport() {
                     draw->AddRectFilled(ImVec2(c.x - 6, c.y - 6), ImVec2(c.x + 6, c.y + 6), lightColor(area->color, 255), ui::rounding(ui::Shape::Frame));
                     draw->AddRect(ImVec2(c.x - 8, c.y - 8), ImVec2(c.x + 8, c.y + 8), color, ui::rounding(ui::Shape::Frame), 1.5f);
                     // the emitting surface (always: it is the light's size) + where it shines
-                    const ImU32 col = selectedOne ? color : IM_COL32(255, 220, 90, 120);
+                    const ImU32 col = selectedOne ? color : ui::overlayColor(ui::Hue::Yellow, 0.47f);
                     if (area->shape == static_cast<uint32_t>(AreaShape::Disc)) {
                         circle3(t.position, right, up, area->width * 0.5f, col);
                     } else {
@@ -632,7 +634,7 @@ void EditorApp::drawViewport() {
                     line3(t.position, t.position + forward * std::max(1.0f, std::min(area->range * 0.25f, 3.0f)), col, 1.5f);
                     if (area->twoSided) line3(t.position, t.position - forward * 1.0f, col, 1.0f);
                 } else {  // ambient
-                    draw->AddCircleFilled(c, 8.0f, IM_COL32(120, 150, 190, selectedOne ? 255 : 170), 16);
+                    draw->AddCircleFilled(c, 8.0f, ui::overlayColor(ui::Hue::Steel, selectedOne ? 1.0f : 0.67f), 16);
                     draw->AddCircle(c, 8.0f, color, 16, 1.5f);
                 }
                 sceneIcons_.push_back({e, c});
@@ -653,8 +655,8 @@ void EditorApp::drawViewport() {
             const char* text = n && n->text[0] ? n->text : "ServerOnly";
             ImVec2 size = ImGui::CalcTextSize(text);
             ImVec2 pos(viewportOrigin_.x + sx * viewportSize_.x - size.x * 0.5f, viewportOrigin_.y + sy * viewportSize_.y - size.y);
-            draw->AddRectFilled(ImVec2(pos.x - 4, pos.y - 1), ImVec2(pos.x + size.x + 4, pos.y + size.y + 1), IM_COL32(40, 20, 60, 170), ui::rounding(ui::Shape::Pill, size.y + 2));
-            draw->AddText(pos, IM_COL32(215, 180, 255, 255), text);
+            draw->AddRectFilled(ImVec2(pos.x - 4, pos.y - 1), ImVec2(pos.x + size.x + 4, pos.y + size.y + 1), ui::color(ui::Role::PictureShade, 0.67f), ui::rounding(ui::Shape::Pill, size.y + 2));
+            draw->AddText(pos, ui::overlayColor(ui::Hue::Violet), text);
         }
     }
 

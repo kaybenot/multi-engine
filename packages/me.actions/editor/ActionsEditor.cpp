@@ -10,6 +10,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -69,7 +70,7 @@ public:
         ActionDef def;
         std::string error;
         if (!readActionSource(asset.path, def, nullptr, &error)) {
-            ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", error.c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error.c_str());
             return true;
         }
         def.resolveTags(context_->projectSettings().get<ActionsSettings>().tags);

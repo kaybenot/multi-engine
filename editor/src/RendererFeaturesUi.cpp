@@ -6,6 +6,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/SceneRenderer.h"
@@ -97,7 +98,7 @@ bool EditorApp::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
         if (open) {
             ImGui::Indent();
             if (!type) {
-                ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s",
+                ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s",
                                    trf("Unknown type '{}': its package is off or its C# class is missing (build the scripts).", e.type).c_str());
             } else if (!type->description.empty()) {
                 ImGui::TextDisabled("%s", tr(type->description.c_str()));
@@ -213,7 +214,7 @@ bool EditorApp::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
         ImGui::EndPopup();
     }
     if (scene_)
-        for (const std::string& error : scene_->featureErrors()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", error.c_str());
+        for (const std::string& error : scene_->featureErrors()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error.c_str());
     return changed;
 }
 

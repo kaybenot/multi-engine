@@ -12,6 +12,7 @@
 #include "FrameDebuggerView.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 
 namespace me::editor {
@@ -34,16 +35,13 @@ bool containsNoCase(std::string_view text, std::string_view needle) {
 
 // The colour of a pass type, from the theme (readable in light and dark themes).
 ImVec4 typeColor(render::RGPassType t) {
-    const ImVec4 text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
-    const bool light = text.x + text.y + text.z < 1.5f;  // dark text: a light theme
-    const float k = light ? 0.55f : 1.0f;
     switch (t) {
-        case render::RGPassType::Raster: return ImVec4(0.45f * k, 0.65f * k, 0.95f * k, 1);
-        case render::RGPassType::Compute: return ImVec4(0.35f * k, 0.80f * k, 0.45f * k, 1);
-        case render::RGPassType::Transfer: return ImVec4(0.95f * k, 0.65f * k, 0.25f * k, 1);
-        case render::RGPassType::Custom: return ImVec4(0.72f * k, 0.50f * k, 0.95f * k, 1);
+        case render::RGPassType::Raster: return ui::hueColorVec(ui::Hue::Blue);
+        case render::RGPassType::Compute: return ui::hueColorVec(ui::Hue::Green);
+        case render::RGPassType::Transfer: return ui::hueColorVec(ui::Hue::Orange);
+        case render::RGPassType::Custom: return ui::hueColorVec(ui::Hue::Violet);
     }
-    return text;
+    return ui::colorVec(ui::Role::Text);
 }
 
 const char* passTypeShort(render::RGPassType t) {

@@ -8,6 +8,7 @@
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -1143,8 +1144,8 @@ bool ModelerEditor::drawAssetInspector(const AssetInfo& asset) {
     const Topology topo = buildTopology(d->mesh);
     ImGui::TextUnformatted(trf("{} faces, {} points, {} triangles", d->mesh.faces.size(), d->mesh.points.size(), triangles).c_str());
     if (d->mesh.shape) ImGui::TextDisabled("%s", trf("Shape: {} (still editable through its parameters)", tr(shapeName(d->mesh.shape->kind))).c_str());
-    if (topo.boundaryEdges) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", trf("{} open edges (holes)", topo.boundaryEdges).c_str());
-    if (topo.nonManifoldEdges) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", trf("{} non-manifold edges", topo.nonManifoldEdges).c_str());
+    if (topo.boundaryEdges) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("{} open edges (holes)", topo.boundaryEdges).c_str());
+    if (topo.nonManifoldEdges) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", trf("{} non-manifold edges", topo.nonManifoldEdges).c_str());
     if (iconTextButton(tr("Export OBJ"), ModelerIcon::Export, tr("Writes Exports/<name>.obj in the project (for Blender and other tools)."))) opExportObj(asset.id);
     ImGui::SameLine();
     if (iconTextButton(tr("Recompile"), ModelerIcon::Grid)) compile(asset.id, d->mesh, true);

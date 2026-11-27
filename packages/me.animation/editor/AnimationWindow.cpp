@@ -16,6 +16,7 @@
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Undo.h"
@@ -39,7 +40,11 @@ constexpr float kLaneHeight = 18.0f;
 constexpr float kSideWidth = 270.0f;
 constexpr float kKeyRadius = 5.0f;
 
-const ImU32 kCurveColors[] = {IM_COL32(235, 95, 90, 255), IM_COL32(110, 205, 95, 255), IM_COL32(90, 150, 240, 255), IM_COL32(200, 200, 200, 255)};
+// The curves of a track: x, y, z, w.
+ImU32 curveColor(int curve) {
+    static const ui::Hue kHues[] = {ui::Hue::Red, ui::Hue::Green, ui::Hue::Blue, ui::Hue::Gray};
+    return ui::hueColor(kHues[std::clamp(curve, 0, 3)]);
+}
 const char* const kAxisNames[] = {"x", "y", "z", "w"};
 
 double nowSeconds() {
@@ -274,7 +279,7 @@ void AnimationWindow::draw() {
     }
     drawToolbar();
     if (!loaded_) {
-        if (!error_.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", error_.c_str());
+        if (!error_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error_.c_str());
         ui::emptyState(tr("No clip"),
                        root_ == kInvalidEntity ? tr("Select an entity in the scene and press New Clip, or double-click a .clip file in the Project panel.")
                                                : tr("Press New Clip to make one for the selected entity, or pick one of its clips above."),
@@ -471,7 +476,7 @@ void AnimationWindow::drawToolbar() {
         }
         if (ui::toolbarToggle("##loop", ui::Icon::Refresh, nullptr, loopPreview_, tr("Loop the preview"))) loopPreview_ = !loopPreview_;
         ui::toolbarSeparator();
-        ImGui::PushStyleColor(ImGuiCol_Text, recording_ ? ImVec4(1, 0.35f, 0.3f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
+        ImGui::PushStyleColor(ImGuiCol_Text, recording_ ? ui::colorVec(ui::Role::Bad) : ImGui::GetStyleColorVec4(ImGuiCol_Text));
         if (ui::toolbarToggle("##record", ui::Icon::Error, tr("Record"), recording_,
                               tr("Record: changes of animated fields (Inspector, gizmo) and bones posed in the Scene view become keys at the cursor")))
             recording_ = !recording_;
@@ -898,7 +903,7 @@ void AnimationWindow::drawRuler(ImDrawList* dl, ImVec2 o, float width) {
     dl->AddRectFilled(ImVec2(std::max(o.x, timeToX(loopStart_)), o.y + kRulerHeight - 4), ImVec2(std::min(o.x + width, timeToX(end)), o.y + kRulerHeight),
                       ui::color(ui::Role::Loop, 0.65f));
     // the clip's length
-    dl->AddRectFilled(ImVec2(std::max(o.x, timeToX(clip_.length)), o.y), ImVec2(o.x + width, o.y + kRulerHeight), IM_COL32(0, 0, 0, 70));
+    dl->AddRectFilled(ImVec2(std::max(o.x, timeToX(clip_.length)), o.y), ImVec2(o.x + width, o.y + kRulerHeight), ui::color(ui::Role::Shade));
     // scrubbing, and the loop range's ends (drag the blue bar's ends)
     ImGui::SetCursorScreenPos(o);
     ImGui::InvisibleButton("##ruler", ImVec2(width, kRulerHeight));
@@ -924,8 +929,8 @@ void AnimationWindow::drawLanes(ImDrawList* dl, ImVec2 o, float width) {
     for (int lane = 0; lane < 2; ++lane) {
         const bool events = lane == 0;
         const float y = o.y + lane * kLaneHeight;
-        dl->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + width, y + kLaneHeight), events ? IM_COL32(40, 38, 34, 255) : IM_COL32(34, 38, 40, 255));
-        dl->AddText(ImVec2(o.x + 6, y + 2), IM_COL32(170, 170, 170, 255), events ? tr("Events") : tr("Markers"));
+        dl->AddRectFilled(ImVec2(o.x, y), ImVec2(o.x + width, y + kLaneHeight), ui::color(events ? ui::Role::LaneAlt : ui::Role::Lane));
+        dl->AddText(ImVec2(o.x + 6, y + 2), ui::color(ui::Role::TextDim), events ? tr("Events") : tr("Markers"));
         ImGui::SetCursorScreenPos(ImVec2(timelineX_, y));
         ImGui::InvisibleButton(events ? "##events" : "##markers", ImVec2(timelineWidth_, kLaneHeight));
         const bool hovered = ImGui::IsItemHovered();
@@ -936,15 +941,15 @@ void AnimationWindow::drawLanes(ImDrawList* dl, ImVec2 o, float width) {
             const float x = timeToX(t);
             if (x < timelineX_ - 6 || x > timelineX_ + timelineWidth_ + 6) continue;
             const bool sel = events ? selectedEvent_ == static_cast<int>(i) : selectedMarker_ == static_cast<int>(i);
-            ImU32 color = events ? (clip_.events[i].server ? IM_COL32(240, 160, 60, 255) : IM_COL32(90, 170, 240, 255)) : IM_COL32(170, 120, 230, 255);
-            if (sel) color = IM_COL32(255, 255, 255, 255);
+            ImU32 color = events ? (clip_.events[i].server ? ui::hueColor(ui::Hue::Orange) : ui::hueColor(ui::Hue::Blue)) : ui::hueColor(ui::Hue::Violet);
+            if (sel) color = ui::color(ui::Role::Selection);
             if (events) {
                 dl->AddLine(ImVec2(x, y + 2), ImVec2(x, y + kLaneHeight - 2), color, 2.0f);
                 dl->AddTriangleFilled(ImVec2(x, y + 2), ImVec2(x + 8, y + 5), ImVec2(x, y + 8), color);
-                dl->AddText(ImVec2(x + 10, y + 2), IM_COL32(210, 210, 210, 255), clip_.events[i].name.c_str());
+                dl->AddText(ImVec2(x + 10, y + 2), ui::color(ui::Role::Text), clip_.events[i].name.c_str());
             } else {
                 dl->AddTriangleFilled(ImVec2(x - 5, y + 3), ImVec2(x + 5, y + 3), ImVec2(x, y + kLaneHeight - 3), color);
-                dl->AddText(ImVec2(x + 7, y + 2), IM_COL32(210, 210, 210, 255), clip_.markers[i].name.c_str());
+                dl->AddText(ImVec2(x + 7, y + 2), ui::color(ui::Role::Text), clip_.markers[i].name.c_str());
             }
             if (hovered && std::fabs(io.MousePos.x - x) < 6) hit = static_cast<int>(i);
         }
@@ -1017,25 +1022,25 @@ void AnimationWindow::drawRows(float width) {
         const bool trackSelected = isTrack && std::find(selectedTracks_.begin(), selectedTracks_.end(), row.track) != selectedTracks_.end();
         // background
         dl->AddRectFilled(p, ImVec2(p.x + width, p.y + kRowHeight),
-                          trackSelected ? IM_COL32(52, 66, 92, 255) : (r % 2 ? IM_COL32(36, 37, 41, 255) : IM_COL32(40, 41, 45, 255)));
+                          trackSelected ? ImGui::GetColorU32(ImGuiCol_Header) : ui::color(r % 2 ? ui::Role::Lane : ui::Role::LaneAlt));
         // the name
         const float indent = 8.0f + static_cast<float>(row.depth) * 12.0f;
         const bool canOpen = row.header || (isTrack && row.curve < 0 && t->curves.size() > 1);
         const std::string& group = row.header ? row.group : (isTrack ? "track:" + t->displayName() : std::string());
         const bool openNow = canOpen && std::find(expanded_.begin(), expanded_.end(), group) != expanded_.end();
-        if (canOpen) ui::drawIcon(dl, openNow ? ui::Icon::ChevronDown : ui::Icon::ChevronRight, ImVec2(p.x + indent - 2, p.y + kRowHeight * 0.5f), 9.0f, IM_COL32(170, 170, 170, 255));
-        ImU32 text = row.header ? IM_COL32(220, 220, 225, 255) : IM_COL32(200, 200, 205, 255);
+        if (canOpen) ui::drawIcon(dl, openNow ? ui::Icon::ChevronDown : ui::Icon::ChevronRight, ImVec2(p.x + indent - 2, p.y + kRowHeight * 0.5f), 9.0f, ui::color(ui::Role::TextDim));
+        ImU32 text = ui::color(ui::Role::Text, row.header ? 1.0f : 0.9f);
         bool missing = false;
-        if (isTrack && !t->isBone() && root_ != kInvalidEntity && findTarget(world, root_, t->target) == kInvalidEntity) missing = true, text = IM_COL32(240, 200, 70, 255);
-        if (isTrack && t->muted) text = IM_COL32(120, 120, 120, 255);
-        if (row.curve >= 0) text = kCurveColors[std::min(row.curve, 3)];
+        if (isTrack && !t->isBone() && root_ != kInvalidEntity && findTarget(world, root_, t->target) == kInvalidEntity) missing = true, text = ui::color(ui::Role::Warn);
+        if (isTrack && t->muted) text = ui::color(ui::Role::TextDim);
+        if (row.curve >= 0) text = curveColor(row.curve);
         dl->PushClipRect(p, ImVec2(p.x + nameWidth_ - 50, p.y + kRowHeight), true);
         dl->AddText(ImVec2(p.x + indent + 8, p.y + 3), text, row.label.c_str());
         dl->PopClipRect();
         // mute / lock of a track
         if (isTrack && row.curve < 0) {
-            if (t->locked) ui::drawIcon(dl, ui::Icon::Lock, ImVec2(p.x + nameWidth_ - 36, p.y + kRowHeight * 0.5f), 11, IM_COL32(200, 200, 200, 255));
-            if (t->muted) ui::drawIcon(dl, ui::Icon::EyeOff, ImVec2(p.x + nameWidth_ - 20, p.y + kRowHeight * 0.5f), 11, IM_COL32(200, 200, 200, 255));
+            if (t->locked) ui::drawIcon(dl, ui::Icon::Lock, ImVec2(p.x + nameWidth_ - 36, p.y + kRowHeight * 0.5f), 11, ui::color(ui::Role::Text));
+            if (t->muted) ui::drawIcon(dl, ui::Icon::EyeOff, ImVec2(p.x + nameWidth_ - 20, p.y + kRowHeight * 0.5f), 11, ui::color(ui::Role::Text));
         }
         ImGui::InvisibleButton("##name", ImVec2(nameWidth_, kRowHeight));
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
@@ -1107,8 +1112,8 @@ void AnimationWindow::drawRows(float width) {
             // frame grid when zoomed in
             if (axis_.pxPerSecond * frame > 8)
                 for (float tt = std::floor(xToTime(k0.x) / frame) * frame; timeToX(tt) < k0.x + width; tt += frame)
-                    dl->AddLine(ImVec2(timeToX(tt), k0.y), ImVec2(timeToX(tt), k0.y + kRowHeight), IM_COL32(255, 255, 255, 10));
-            dl->AddRectFilled(ImVec2(timeToX(clip_.length), k0.y), ImVec2(k0.x + width, k0.y + kRowHeight), IM_COL32(0, 0, 0, 60));
+                    dl->AddLine(ImVec2(timeToX(tt), k0.y), ImVec2(timeToX(tt), k0.y + kRowHeight), ui::color(ui::Role::Text, 0.04f));
+            dl->AddRectFilled(ImVec2(timeToX(clip_.length), k0.y), ImVec2(k0.x + width, k0.y + kRowHeight), ui::color(ui::Role::Shade));
             float hitTime = -1.0f;
             if (isTrack) {
                 std::vector<std::pair<float, bool>> times;  // time, any key there selected
@@ -1124,8 +1129,8 @@ void AnimationWindow::drawRows(float width) {
                 }
                 for (const auto& [kt, sel] : times) {
                     const float x = timeToX(kt);
-                    diamond(dl, ImVec2(x, k0.y + kRowHeight * 0.5f), kKeyRadius, sel ? IM_COL32(255, 210, 90, 255) : IM_COL32(190, 190, 200, 255),
-                            IM_COL32(20, 20, 20, 255));
+                    diamond(dl, ImVec2(x, k0.y + kRowHeight * 0.5f), kKeyRadius, sel ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Handle, 0.8f),
+                            ui::color(ui::Role::Outline));
                     if (hovered && std::fabs(io.MousePos.x - x) <= kKeyRadius + 1) hitTime = kt;
                 }
             }
@@ -1224,7 +1229,7 @@ void AnimationWindow::drawRows(float width) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             const ImVec2 a = dragStart_, b = io.MousePos;
             ImGui::GetForegroundDrawList()->AddRect(ImVec2(std::min(a.x, b.x), std::min(a.y, b.y)), ImVec2(std::max(a.x, b.x), std::max(a.y, b.y)),
-                                                    IM_COL32(255, 210, 90, 200));
+                                                    ui::color(ui::Role::Accent, 0.9f));
         } else {
             // the keys inside the box: rows by their screen position, keys by time
             const ImVec2 a = dragStart_, b = io.MousePos;
@@ -1303,7 +1308,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
     curveSize_ = size;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImGuiIO& io = ImGui::GetIO();
-    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), IM_COL32(30, 31, 35, 255));
+    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), ui::color(ui::Role::Canvas));
     std::vector<int> tracks = selectedTracks_;
     if (tracks.empty())
         for (const Row& r : rows_)
@@ -1348,19 +1353,19 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
     const float step = raw / mag < 2 ? 2 * mag : raw / mag < 5 ? 5 * mag : 10 * mag;
     for (float v = std::ceil(curveMin_ / step) * step; v <= curveMax_; v += step) {
         const float y = valueToY(v);
-        dl->AddLine(ImVec2(o.x, y), ImVec2(o.x + size.x, y), std::fabs(v) < step * 0.01f ? IM_COL32(90, 90, 100, 255) : IM_COL32(50, 50, 56, 255));
+        dl->AddLine(ImVec2(o.x, y), ImVec2(o.x + size.x, y), std::fabs(v) < step * 0.01f ? ui::color(ui::Role::GridMajor) : ui::color(ui::Role::Grid));
         char label[24];
         std::snprintf(label, sizeof(label), "%g", v);
-        dl->AddText(ImVec2(o.x + 3, y - 14), IM_COL32(120, 120, 128, 255), label);
+        dl->AddText(ImVec2(o.x + 3, y - 14), ui::color(ui::Role::TextDim), label);
     }
-    dl->AddRectFilled(ImVec2(timeToX(clip_.length), o.y), ImVec2(o.x + size.x, o.y + size.y), IM_COL32(0, 0, 0, 60));
+    dl->AddRectFilled(ImVec2(timeToX(clip_.length), o.y), ImVec2(o.x + size.x, o.y + size.y), ui::color(ui::Role::Shade));
     // curves and keys
     int hitShown = -1, hitKey = -1, hitHandle = 0;  // handle: -1 in, +1 out
     for (size_t si = 0; si < shown.size(); ++si) {
         const Shown& s = shown[si];
         const SourceTrack& track = clip_.tracks[static_cast<size_t>(s.track)];
         const Curve& curve = track.curves[static_cast<size_t>(s.curve)];
-        const ImU32 color = kCurveColors[std::min(s.curve, 3)];
+        const ImU32 color = curveColor(s.curve);
         ImVec2 prev;
         for (float x = o.x; x <= o.x + size.x; x += 2.0f) {
             const float t = std::clamp(xToTime(x), 0.0f, clip_.length);
@@ -1372,7 +1377,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
             const CurveKey& key = curve.keys[k];
             const ImVec2 kp(timeToX(key.time), valueToY(norm(s, key.value)));
             const bool sel = selected({s.track, s.curve, static_cast<int>(k)});
-            dl->AddCircleFilled(kp, sel ? 5.0f : 4.0f, sel ? IM_COL32(255, 210, 90, 255) : color);
+            dl->AddCircleFilled(kp, sel ? 5.0f : 4.0f, sel ? ui::color(ui::Role::Highlight) : color);
             if (std::fabs(io.MousePos.x - kp.x) < 6 && std::fabs(io.MousePos.y - kp.y) < 6) hitShown = static_cast<int>(si), hitKey = static_cast<int>(k), hitHandle = 0;
             if (!sel || key.interpolation != Interpolation::Cubic || normalize_) continue;
             // tangent handles: 50 px along the slope
@@ -1381,14 +1386,14 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
                 const float dx = axis_.pxPerSecond, dy = -slope * (curveSize_.y - 16) / std::max(range, 1e-5f);
                 const float len = std::sqrt(dx * dx + dy * dy);
                 const ImVec2 hp(kp.x + side * dx / len * 50.0f, kp.y + side * dy / len * 50.0f);
-                dl->AddLine(kp, hp, IM_COL32(200, 200, 200, 160));
-                dl->AddCircle(hp, 4.0f, IM_COL32(230, 230, 230, 255));
+                dl->AddLine(kp, hp, ui::color(ui::Role::Handle, 0.6f));
+                dl->AddCircle(hp, 4.0f, ui::color(ui::Role::Handle));
                 if (std::fabs(io.MousePos.x - hp.x) < 6 && std::fabs(io.MousePos.y - hp.y) < 6) hitShown = static_cast<int>(si), hitKey = static_cast<int>(k), hitHandle = side;
             }
         }
     }
     dl->PopClipRect();
-    if (shown.empty()) dl->AddText(ImVec2(o.x + 12, o.y + 12), IM_COL32(150, 150, 150, 255), tr("Select tracks on the left to see their curves (F: fit, Tab: dopesheet)."));
+    if (shown.empty()) dl->AddText(ImVec2(o.x + 12, o.y + 12), ui::color(ui::Role::TextDim), tr("Select tracks on the left to see their curves (F: fit, Tab: dopesheet)."));
 
     ImGui::SetCursorScreenPos(o);
     ImGui::InvisibleButton("##curveCanvas", size);
@@ -1486,7 +1491,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
     }
     if (drag_ == Drag::Box && ImGui::IsItemActive())
         dl->AddRect(ImVec2(std::min(dragStart_.x, io.MousePos.x), std::min(dragStart_.y, io.MousePos.y)),
-                    ImVec2(std::max(dragStart_.x, io.MousePos.x), std::max(dragStart_.y, io.MousePos.y)), IM_COL32(255, 210, 90, 200));
+                    ImVec2(std::max(dragStart_.x, io.MousePos.x), std::max(dragStart_.y, io.MousePos.y)), ui::color(ui::Role::Accent, 0.9f));
     if (ImGui::BeginPopupContextItem("##curveMenu")) {
         if (ImGui::BeginMenu(tr("Interpolation"), !selection_.empty())) {
             for (int i = 0; i < 3; ++i)
@@ -1600,7 +1605,7 @@ void AnimationWindow::drawSidePanel() {
     } else {
         ImGui::SeparatorText(tr("Clip"));
         if (clip_.base.valid()) {
-            ImGui::TextColored(ImVec4(0.6f, 0.85f, 1.0f, 1), "%s", trf("Correction layer over {} ({})", clip_.base.clip, context_.assets().displayName(clip_.base.model)).c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Info), "%s", trf("Correction layer over {} ({})", clip_.base.clip, context_.assets().displayName(clip_.base.model)).c_str());
             ui::hint(tr("The tracks change the imported clip; a new import of the file keeps them. Tools > Save as new clip bakes both into a clip of its own."));
         }
         char name[64];
@@ -1839,7 +1844,7 @@ void AnimationWindow::sceneOverlay(const SceneOverlay& view) {
             // a bone: a narrow diamond from the parent's joint to this one
             const Vec3 a = (root * model[static_cast<size_t>(parent)]).translation();
             ImVec2 sa, sb;
-            const ImU32 color = sel ? IM_COL32(255, 210, 90, 255) : IM_COL32(120, 200, 255, 200);
+            const ImU32 color = sel ? ui::overlayColor(ui::Hue::Amber) : ui::overlayColor(ui::Hue::Sky, 0.78f);
             if (view.project(a, sa) && view.project(p, sb)) {
                 const float dx = sb.x - sa.x, dy = sb.y - sa.y, len = std::sqrt(dx * dx + dy * dy);
                 if (len > 1.0f) {
@@ -1854,7 +1859,7 @@ void AnimationWindow::sceneOverlay(const SceneOverlay& view) {
             }
         }
         ImVec2 sp;
-        if (view.project(p, sp)) view.draw->AddCircleFilled(sp, sel ? 5.0f : 3.0f, sel ? IM_COL32(255, 210, 90, 255) : IM_COL32(170, 220, 255, 230));
+        if (view.project(p, sp)) view.draw->AddCircleFilled(sp, sel ? 5.0f : 3.0f, sel ? ui::overlayColor(ui::Hue::Amber) : ui::overlayColor(ui::Hue::Sky, 0.9f));
     }
     drawPoseOverlay(view);
 }
@@ -1943,7 +1948,7 @@ void AnimationWindow::sceneTool(SceneToolInput& view) {
     gizmoActive_ = using_;
     // the bone's name next to it
     ImVec2 sp;
-    if (view.project((root * model[static_cast<size_t>(selectedBone_)]).translation(), sp)) view.draw->AddText(ImVec2(sp.x + 8, sp.y - 18), IM_COL32(255, 230, 150, 255), bone.name.c_str());
+    if (view.project((root * model[static_cast<size_t>(selectedBone_)]).translation(), sp)) view.draw->AddText(ImVec2(sp.x + 8, sp.y - 18), ui::overlayColor(ui::Hue::Yellow), bone.name.c_str());
 }
 
 }  // namespace me::editor

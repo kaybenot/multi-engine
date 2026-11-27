@@ -12,6 +12,7 @@
 #include "EditorApp.h"
 #include "EditorHelpers.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "LogBuffer.h"
 #include "me/editor/Platform.h"
@@ -428,7 +429,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             ImGui::Dummy(ImVec2(3, 1));
             ImGui::SameLine(0, fs * 0.4f);
         }
-        if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.4f, 1));
+        if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
         ImGui::TextUnformatted(shownName.c_str());
         if (differs) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -445,7 +446,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::BeginDisabled(widget.readOnly);
         const char* label = "##value";
-        if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.4f, 1));
+        if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
 
         if (isModel && f.name == "flags" && f.kind == FieldKind::UInt && f.size == 4) {  // bits as checkboxes
             uint32_t flags;
@@ -753,7 +754,7 @@ bool EditorApp::drawEditableComponents(World& world, EntityId e, const json* mis
         for (const auto& [name, fields] : missing->items()) {
             ImGui::PushID(name.c_str());
             const ui::HeaderResult header =
-                ui::sectionHeader(std::string(shortName(name)).c_str(), ui::Icon::Warning, tr("missing script"), true, IM_COL32(240, 170, 60, 255));
+                ui::sectionHeader(std::string(shortName(name)).c_str(), ui::Icon::Warning, tr("missing script"), true, ui::color(ui::Role::Warn));
             if (header.menu) ImGui::OpenPopup("missingMenu");
             if (ImGui::BeginPopup("missingMenu")) {
                 if (ImGui::MenuItem(tr("Remove component"))) removeName = name;
@@ -923,17 +924,17 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
         if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         any = true;
     };
-    if (where) chip(where, IM_COL32(150, 180, 220, 255), nullptr);
-    if (has(kServerOnlyName)) chip(tr("Server only"), IM_COL32(200, 160, 255, 255), tr("Created only on the server; clients never get it."));
-    else if (has(kClientOnlyName)) chip(tr("Client only"), IM_COL32(110, 220, 200, 255), tr("Every client creates its own copy; the server has none."));
-    else if (has(kStaticName)) chip(tr("Static"), IM_COL32(215, 185, 130, 255), tr("Part of the level: every client loads it from the scene, the server too if it collides. Never sent."));
-    else if (!where) chip(tr("Server + clients"), IM_COL32(150, 200, 150, 255), tr("Created on the server; clients that see it get its [Sync] fields."));
+    if (where) chip(where, ui::hueColor(ui::Hue::Steel), nullptr);
+    if (has(kServerOnlyName)) chip(tr("Server only"), ui::hueColor(ui::Hue::Violet), tr("Created only on the server; clients never get it."));
+    else if (has(kClientOnlyName)) chip(tr("Client only"), ui::hueColor(ui::Hue::Teal), tr("Every client creates its own copy; the server has none."));
+    else if (has(kStaticName)) chip(tr("Static"), ui::hueColor(ui::Hue::Sand), tr("Part of the level: every client loads it from the scene, the server too if it collides. Never sent."));
+    else if (!where) chip(tr("Server + clients"), ui::hueColor(ui::Hue::Green), tr("Created on the server; clients that see it get its [Sync] fields."));
     if (&world == &edit_.world() && !play_.running()) {
         const EntityMeta& meta = edit_.meta(e);
         if (meta.prefab) chip(trf("Prefab: {}", assets_.displayName(meta.prefab)).c_str(), ui::assetColor(5), tr("Placed from this prefab (a copy: changing the prefab does not change it)."));
         if (!meta.folder.empty()) chip(meta.folder.c_str(), ui::assetColor(1), tr("Folder in the Hierarchy (editor only)"));
-        if (meta.hidden) chip(tr("Hidden"), IM_COL32(170, 170, 170, 255), tr("Hidden in the Scene view (editor only)"));
-        if (meta.locked) chip(tr("Locked"), IM_COL32(170, 170, 170, 255), tr("Not clickable in the Scene view (editor only)"));
+        if (meta.hidden) chip(tr("Hidden"), ui::hueColor(ui::Hue::Gray), tr("Hidden in the Scene view (editor only)"));
+        if (meta.locked) chip(tr("Locked"), ui::hueColor(ui::Hue::Gray), tr("Not clickable in the Scene view (editor only)"));
     }
     ImGui::Spacing();
 }
@@ -985,7 +986,7 @@ void EditorApp::drawPlayEntityInspector() {
     const bool isServer = play_.viewsServer();
     drawEntityHeader(*world, selection_.primary(), false, play_.viewedName().c_str());
     ClientId owner = world->owner(selection_.primary());
-    if (owner != kNoClient) ImGui::TextColored(ImVec4(0.5f, 0.7f, 1.0f, 1), "%s", trf("owner: player {}", owner).c_str());
+    if (owner != kNoClient) ImGui::TextColored(ui::colorVec(ui::Role::Info), "%s", trf("owner: player {}", owner).c_str());
     if (isServer) {
         int visibleOn = 0;
         for (int c = 0; c < play_.session()->clientCount(); ++c)
@@ -1053,12 +1054,12 @@ void EditorApp::drawAssetInspector() {
             bool drawn = false;
             forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (!drawn)
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No importer for models: enable \"Model import (assimp)\" in the Package Manager."));
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No importer for models: enable \"Model import (assimp)\" in the Package Manager."));
             render::MeshHandle mesh = scene_->meshFor(info->id);
             Vec3 mn, mx;
             scene_->meshBounds(mesh, mn, mx);
             if (mesh == render::SceneRenderer::kMeshLoading) ImGui::TextDisabled("%s", tr("Loading..."));
-            else if (scene_->isErrorMesh(mesh)) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not imported (see the console). Scenes show the error mesh instead."));
+            else if (scene_->isErrorMesh(mesh)) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not imported (see the console). Scenes show the error mesh instead."));
             else ImGui::TextDisabled("%s", trf("Size: {:.2f} x {:.2f} x {:.2f}", mx.x - mn.x, mx.y - mn.y, mx.z - mn.z).c_str());
             ImGui::SeparatorText(tr("Use"));
             ImGui::BeginDisabled(play_.running());
@@ -1075,20 +1076,20 @@ void EditorApp::drawAssetInspector() {
         case AssetType::ShaderGraph: {
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
-            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Shader Graph\" in the Package Manager to edit this file."));
+            if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"Shader Graph\" in the Package Manager to edit this file."));
             break;
         }
         case AssetType::Animation: {
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
-            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Animation\" in the Package Manager to edit this file."));
+            if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"Animation\" in the Package Manager to edit this file."));
             break;
         }
         case AssetType::Audio:
         case AssetType::AudioEvent: {
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
-            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"Audio\" in the Package Manager to edit and play sounds."));
+            if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"Audio\" in the Package Manager to edit and play sounds."));
             break;
         }
         case AssetType::UiDocument:
@@ -1096,7 +1097,7 @@ void EditorApp::drawAssetInspector() {
         case AssetType::Font: {
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
-            if (!drawn) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Enable \"UI\" in the Package Manager to edit UI documents."));
+            if (!drawn) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Enable \"UI\" in the Package Manager to edit UI documents."));
             break;
         }
         case AssetType::Prefab:
@@ -1112,7 +1113,7 @@ void EditorApp::drawAssetInspector() {
             const bool current = edit_.file() == path;
             const std::string rel = pathToUtf8(path.lexically_relative(project_.root).generic_u8string());
             const bool startup = startupScenePath() == rel;  // the default map's first scene
-            if (current) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This scene is open."));
+            if (current) ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("This scene is open."));
             if (startup) ImGui::TextDisabled("%s", tr("Startup scene of the project."));
             ImGui::BeginDisabled(current || play_.running());
             if (ui::button(tr("Open"))) openPath(path);
@@ -1127,7 +1128,7 @@ void EditorApp::drawAssetInspector() {
             const MapDefinition* map = info ? projectMaps().findById(info->id) : nullptr;
             if (!map) ImGui::TextDisabled("%s", tr("Not one of the project's maps yet (Project Settings > Maps)."));
             else {
-                if (projectMaps().defaultMap() == map) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("Players start in this map."));
+                if (projectMaps().defaultMap() == map) ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Players start in this map."));
                 ImGui::TextUnformatted(trf("{}: {}", tr("Instances"), instancingPolicyName(map->policy)).c_str());
                 for (const std::string& scene : map->scenes) ImGui::BulletText("%s", scene.c_str());
             }
@@ -1268,10 +1269,10 @@ void EditorApp::drawConsole() {
         LogBuffer::instance().forEach([&](const LogBuffer::Line& line) {
             ++index;
             if (static_cast<int>(line.level) < consoleMinLevel_) return;
-            ImVec4 color = line.level == LogLevel::Error  ? ImVec4(1.0f, 0.45f, 0.4f, 1)
-                           : line.level == LogLevel::Warn ? ImVec4(1.0f, 0.8f, 0.35f, 1)
-                           : line.level == LogLevel::Debug ? ImVec4(0.6f, 0.6f, 0.6f, 1)
-                                                           : ImVec4(0.9f, 0.9f, 0.9f, 1);
+            ImVec4 color = line.level == LogLevel::Error  ? ui::colorVec(ui::Role::Bad)
+                           : line.level == LogLevel::Warn ? ui::colorVec(ui::Role::Warn)
+                           : line.level == LogLevel::Debug ? ui::colorVec(ui::Role::TextDim)
+                                                           : ui::colorVec(ui::Role::Text);
             ImGui::PushStyleColor(ImGuiCol_Text, color);
             ImGui::PushID(index);
             ImGui::Selectable(line.text.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);

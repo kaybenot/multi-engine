@@ -5,6 +5,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetworkSettings.h"
@@ -458,7 +459,7 @@ void EditorApp::drawProjectSettings() {
                 "(WebGPU needs the package Graphics (WebGPU)). A player's choice in the game's settings (C#: GraphicsSettings.SetApi) "
                 "and --rhi on the command line come before this. The editor always draws with Vulkan."));
         if (r.graphicsApi == GraphicsApi::WebGPU && !packages_.enabled("me.graphics.webgpu"))
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("The package Graphics (WebGPU) is off: game builds use Vulkan."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The package Graphics (WebGPU) is off: game builds use Vulkan."));
         changed |= ImGui::Checkbox(tr("Full tier"), &r.fullTier);
         help(tr("Off: game clients use the Compat tier on every computer (simpler clouds, water and fog, no GTAO or SSR, at most 2 shadow "
                 "cascades), to test how the game looks on older graphics cards. The editor: Preferences > Graphics > Compat tier preview."));
@@ -481,7 +482,7 @@ void EditorApp::drawProjectSettings() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextDisabled("%s", trf("Saved in {}", pathToUtf8(project_.settingsDir().lexically_relative(project_.root))).c_str());
-    if (play_.running()) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Changes apply the next time you press Play."));
+    if (play_.running()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Changes apply the next time you press Play."));
     ImGui::EndChild();
     // written when the edit is finished (not every frame of a drag)
     if (changed) projectSettingsDirty_ = true;

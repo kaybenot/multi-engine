@@ -411,11 +411,11 @@ void VfxGraphEditor::drawToolbar() {
     } else if (resultValid_ && result_.ok) {
         size_t outputs = 0;
         for (const vfx::EffectSystem& s : result_.effect.systems) outputs += s.outputs.size();
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1), "%s",
+        ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Good), "%s",
                            trf("OK: {} systems, {} outputs, {} properties", result_.effect.systems.size(), outputs, result_.effect.properties.size()).c_str());
     } else if (resultValid_) {
         const size_t count = nodeErrors_.size() + graphErrors_.size();
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", trf("{} errors", count).c_str());
+        ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", trf("{} errors", count).c_str());
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
             for (const std::string& e : graphErrors_) ImGui::TextUnformatted(e.c_str());
@@ -586,7 +586,7 @@ void VfxGraphEditor::drawEffectSettings() {
         ImGui::SeparatorText(tr("Preview"));
         ImGui::Text("%s", trf("{} particles alive, {} particle lights", st.particles, st.lights).c_str());
         const std::string error = preview_.error();
-        if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", error.c_str());
+        if (!error.empty()) ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", error.c_str());
     }
     ImGui::SeparatorText(tr("How it works"));
     ImGui::PushTextWrapPos(0);
@@ -602,7 +602,7 @@ void VfxGraphEditor::drawEffectSettings() {
 void VfxGraphEditor::drawNodeSettings(Node& node) {
     const NodeDef* def = NodeLibrary::instance().find(node.type);
     if (!def) {
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", trf("Unknown node type: {}", node.type).c_str());
+        ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", trf("Unknown node type: {}", node.type).c_str());
         return;
     }
     ImGui::TextUnformatted(nodeTitle(node).c_str());
@@ -615,7 +615,7 @@ void VfxGraphEditor::drawNodeSettings(Node& node) {
     }
     ImGui::PushTextWrapPos(0);
     if (!def->description.empty()) ImGui::TextUnformatted(def->description.c_str());
-    if (const std::string e = errorOf(node.id); !e.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", e.c_str());
+    if (const std::string e = errorOf(node.id); !e.empty()) ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", e.c_str());
     ImGui::PopTextWrapPos();
     ImGui::Separator();
     bool c = false;

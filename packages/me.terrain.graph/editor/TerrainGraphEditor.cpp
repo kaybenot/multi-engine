@@ -7,6 +7,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -28,24 +29,25 @@ constexpr float kField = 46.0f;
 constexpr float kBody = 70.0f;
 
 ImU32 portColor(PortType t, int alpha = 255) {
-    switch (t) {
-        case PortType::Mask: return IM_COL32(246, 226, 120, alpha);
-        case PortType::Curve: return IM_COL32(251, 160, 220, alpha);
-        default: return IM_COL32(132, 210, 240, alpha);
-    }
+    using editor::ui::Port;
+    const Port port = t == PortType::Mask ? Port::Mask : t == PortType::Curve ? Port::Curve : Port::Scalar;
+    return editor::ui::portColor(port, static_cast<float>(alpha) / 255.0f);
 }
 
+// The header of a node, by its category (the title on it is drawn in Role::OnFill).
 ImU32 headerColor(const NodeDef* def) {
-    if (!def) return IM_COL32(120, 40, 40, 255);
+    using editor::ui::Hue;
+    using editor::ui::hueFill;
+    if (!def) return hueFill(Hue::Red);
     const std::string& c = def->category;
-    if (c == "Input") return IM_COL32(56, 92, 150, 255);
-    if (c == "Generators") return IM_COL32(150, 104, 48, 255);
-    if (c == "Math") return IM_COL32(64, 110, 72, 255);
-    if (c == "Filters") return IM_COL32(48, 118, 120, 255);
-    if (c == "Erosion") return IM_COL32(120, 76, 140, 255);
-    if (c == "Masks") return IM_COL32(118, 100, 40, 255);
-    if (c == "Output") return IM_COL32(150, 70, 60, 255);
-    return IM_COL32(86, 86, 92, 255);
+    if (c == "Input") return hueFill(Hue::Blue);
+    if (c == "Generators") return hueFill(Hue::Amber);
+    if (c == "Math") return hueFill(Hue::Green);
+    if (c == "Filters") return hueFill(Hue::Teal);
+    if (c == "Erosion") return hueFill(Hue::Violet);
+    if (c == "Masks") return hueFill(Hue::Yellow);
+    if (c == "Output") return hueFill(Hue::Coral);
+    return hueFill(Hue::Gray);
 }
 
 bool isHeightmapFile(const std::filesystem::path& p) {
@@ -485,9 +487,9 @@ void TerrainGraphEditor::drawToolbar() {
     if (worker_.busy() || previewWanted_) {
         ImGui::TextDisabled("%s", tr("computing..."));
     } else if (!graphError_.empty()) {
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", graphError_.c_str());
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", graphError_.c_str());
     } else if (!errors_.empty()) {
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", trf("{} errors", errors_.size()).c_str());
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", trf("{} errors", errors_.size()).c_str());
     } else {
         ImGui::TextDisabled("%s", trf("{:.0f} ms, {} nodes computed", lastMs_, lastComputed_).c_str());
     }
@@ -528,14 +530,14 @@ void TerrainGraphEditor::drawInspector() {
 void TerrainGraphEditor::drawNodeSettings(Node& node) {
     const NodeDef* def = NodeLibrary::instance().find(node.type);
     if (!def) {
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", trf("Unknown node type: {}", node.type).c_str());
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", trf("Unknown node type: {}", node.type).c_str());
         return;
     }
     ImGui::TextUnformatted(def->name.c_str());
     ImGui::TextDisabled("%s", def->category.c_str());
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(def->description.c_str());
-    if (auto e = errors_.find(node.id); e != errors_.end()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", e->second.c_str());
+    if (auto e = errors_.find(node.id); e != errors_.end()) ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", e->second.c_str());
     ImGui::PopTextWrapPos();
     ImGui::Separator();
     bool c = false;
@@ -619,7 +621,7 @@ bool TerrainGraphEditor::drawCurve(Curve& curve) {
     const float w = std::min(ImGui::GetContentRegionAvail().x, 280.0f), h = w * 0.6f;
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), IM_COL32(24, 25, 30, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Card));
+    dl->AddRectFilled(at, ImVec2(at.x + w, at.y + h), editor::ui::color(editor::ui::Role::Canvas), ::me::editor::ui::rounding(::me::editor::ui::Shape::Card));
     float lo = 0.0f, hi = 1.0f, x0 = 0.0f, x1 = 1.0f;
     for (const auto& [x, y] : curve.points) lo = std::min(lo, y), hi = std::max(hi, y), x0 = std::min(x0, x), x1 = std::max(x1, x);
     auto toScreen = [&](float x, float y) {
@@ -627,9 +629,9 @@ bool TerrainGraphEditor::drawCurve(Curve& curve) {
     };
     for (int k = 0; k < 64; ++k) {
         const float a = x0 + (x1 - x0) * static_cast<float>(k) / 64.0f, b = x0 + (x1 - x0) * static_cast<float>(k + 1) / 64.0f;
-        dl->AddLine(toScreen(a, curve.evaluate(a)), toScreen(b, curve.evaluate(b)), IM_COL32(251, 160, 220, 255), 2.0f);
+        dl->AddLine(toScreen(a, curve.evaluate(a)), toScreen(b, curve.evaluate(b)), editor::ui::portColor(editor::ui::Port::Curve), 2.0f);
     }
-    for (const auto& [x, y] : curve.points) dl->AddCircleFilled(toScreen(x, y), 3.5f, IM_COL32(255, 255, 255, 255));
+    for (const auto& [x, y] : curve.points) dl->AddCircleFilled(toScreen(x, y), 3.5f, editor::ui::color(editor::ui::Role::Handle));
     ImGui::Dummy(ImVec2(w, h));
     // the points
     int remove = -1;

@@ -380,7 +380,7 @@ bool VfxGraphEditor::drawBody(Node& node, Layout& l) {
         for (const OptionDef& o : l.def->options) {
             if (!optionRow(o, false)) continue;
             const ImVec2 at = toScreen(labelX, y + kRow * 0.5f);
-            dl->AddText(nullptr, fontSize, ImVec2(at.x, at.y - fontSize * 0.5f), IM_COL32(170, 170, 180, 255), tr(o.name.c_str()));
+            dl->AddText(nullptr, fontSize, ImVec2(at.x, at.y - fontSize * 0.5f), eui::color(eui::Role::TextDim), tr(o.name.c_str()));
             if (widgets) {
                 const ImVec2 f = toScreen(fieldX, y + kRow * 0.5f);
                 ImGui::SetCursorScreenPos(ImVec2(f.x, f.y - ImGui::GetFrameHeight() * 0.5f));
@@ -404,12 +404,12 @@ bool VfxGraphEditor::drawBody(Node& node, Layout& l) {
         else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
         const float rowY = p.y;
         const ImVec2 label = ImVec2(toScreen(labelX, 0).x, rowY - fontSize * 0.5f);
-        dl->AddText(nullptr, fontSize, label, IM_COL32(215, 215, 220, 255), l.inDefs[i].name.c_str());
+        dl->AddText(nullptr, fontSize, label, eui::color(eui::Role::Text), l.inDefs[i].name.c_str());
         if (!linked && widgets)
             c |= drawInlineValue(node, static_cast<int>(i), l.inDefs[i], l.inTypes[i], ImVec2(toScreen(fieldX, 0).x, rowY), fieldW);
         else if (linked) {
             const ImVec2 f = ImVec2(toScreen(fieldX, 0).x, rowY - fontSize * 0.5f);
-            dl->AddText(nullptr, fontSize, f, IM_COL32(120, 160, 200, 255), tr("(linked)"));
+            dl->AddText(nullptr, fontSize, f, eui::color(eui::Role::Info, 0.8f), tr("(linked)"));
         }
     }
     return c;
@@ -422,12 +422,12 @@ void VfxGraphEditor::drawContext(Node& node, Layout& l) {
     const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z;
     const bool selected = selection_.count(node.id) > 0;
     const std::string error = errorOf(node.id);
-    dl->AddRectFilled(ImVec2(l.min.x + 4 * z, l.min.y + 5 * z), ImVec2(l.max.x + 4 * z, l.max.y + 5 * z), IM_COL32(0, 0, 0, 80), rounding);
-    dl->AddRectFilled(l.min, l.max, IM_COL32(34, 35, 40, 248), rounding);
+    dl->AddRectFilled(ImVec2(l.min.x + 4 * z, l.min.y + 5 * z), ImVec2(l.max.x + 4 * z, l.max.y + 5 * z), eui::color(eui::Role::Shadow), rounding);
+    dl->AddRectFilled(l.min, l.max, eui::color(eui::Role::NodeBack, 0.97f), rounding);
     dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), contextColor(l.kind), rounding, ImDrawFlags_RoundTop);
     const std::string title = nodeTitle(node);
-    dl->AddText(nullptr, fontSize * 1.15f, ImVec2(l.min.x + 12 * z, l.min.y + (l.header - fontSize * 1.15f) * 0.5f), IM_COL32(245, 245, 245, 255), title.c_str());
-    const ImU32 border = !error.empty() ? IM_COL32(235, 70, 70, 255) : selected ? IM_COL32(255, 200, 70, 255) : IM_COL32(18, 18, 22, 255);
+    dl->AddText(nullptr, fontSize * 1.15f, ImVec2(l.min.x + 12 * z, l.min.y + (l.header - fontSize * 1.15f) * 0.5f), eui::color(eui::Role::OnFill), title.c_str());
+    const ImU32 border = !error.empty() ? eui::color(eui::Role::Bad) : selected ? eui::color(eui::Role::Highlight) : eui::color(eui::Role::Outline);
     dl->AddRect(l.min, l.max, border, rounding, (selected || !error.empty() ? 2.5f : 1.0f) * std::max(z, 0.6f));
 
     ImGui::PushID(static_cast<int>(node.id));
@@ -440,16 +440,16 @@ void VfxGraphEditor::drawContext(Node& node, Layout& l) {
         for (const Link& link : graph().links) linked |= link.toNode == node.id && link.toPort == static_cast<int>(i);
         const float r = kPin * 1.4f * z;
         dl->AddTriangleFilled(ImVec2(p.x - r, p.y - r), ImVec2(p.x + r, p.y - r), ImVec2(p.x, p.y + r * 0.6f),
-                              linked ? IM_COL32(235, 235, 240, 255) : IM_COL32(120, 120, 130, 255));
+                              linked ? eui::portColor(eui::Port::Flow) : eui::portColor(eui::Port::Flow, 0.5f));
         if (l.inDefs[i].name != "Flow") {
             const float tw = ImGui::CalcTextSize(l.inDefs[i].name.c_str()).x;
-            dl->AddText(nullptr, fontSize, ImVec2(p.x - tw * 0.5f, p.y - r - fontSize - 2 * z), IM_COL32(200, 200, 210, 255), l.inDefs[i].name.c_str());
+            dl->AddText(nullptr, fontSize, ImVec2(p.x - tw * 0.5f, p.y - r - fontSize - 2 * z), eui::color(eui::Role::Text), l.inDefs[i].name.c_str());
         }
     }
     for (size_t i = 0; i < l.outs.size(); ++i) {
         const ImVec2 p = l.outs[i].pos;
         const float r = kPin * 1.4f * z;
-        dl->AddTriangleFilled(ImVec2(p.x - r, p.y), ImVec2(p.x + r, p.y), ImVec2(p.x, p.y + r * 1.4f), IM_COL32(235, 235, 240, 255));
+        dl->AddTriangleFilled(ImVec2(p.x - r, p.y), ImVec2(p.x + r, p.y), ImVec2(p.x, p.y + r * 1.4f), eui::portColor(eui::Port::Flow));
     }
 
     // blocks
@@ -464,11 +464,11 @@ void VfxGraphEditor::drawContext(Node& node, Layout& l) {
             const bool sel = selection_.count(b) > 0;
             const std::string berr = errorOf(b);
             const float br = ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame) * z;
-            dl->AddRectFilled(L.min, L.max, IM_COL32(46, 47, 54, 255), br);
-            dl->AddRectFilled(L.min, ImVec2(L.min.x + 4 * z, L.max.y), L.def ? blockColor(L.def->category) : IM_COL32(90, 90, 90, 255), br,
+            dl->AddRectFilled(L.min, L.max, eui::color(eui::Role::NodePart), br);
+            dl->AddRectFilled(L.min, ImVec2(L.min.x + 4 * z, L.max.y), L.def ? blockColor(L.def->category) : eui::hueFill(eui::Hue::Gray), br,
                               ImDrawFlags_RoundLeft);
-            dl->AddRectFilled(ImVec2(L.min.x + 4 * z, L.min.y), ImVec2(L.max.x, L.min.y + L.header), IM_COL32(56, 57, 66, 255), br, ImDrawFlags_RoundTopRight);
-            dl->AddText(nullptr, fontSize, ImVec2(L.min.x + 12 * z, L.min.y + (L.header - fontSize) * 0.5f), IM_COL32(235, 235, 240, 255),
+            dl->AddRectFilled(ImVec2(L.min.x + 4 * z, L.min.y), ImVec2(L.max.x, L.min.y + L.header), eui::color(eui::Role::NodePartHead), br, ImDrawFlags_RoundTopRight);
+            dl->AddText(nullptr, fontSize, ImVec2(L.min.x + 12 * z, L.min.y + (L.header - fontSize) * 0.5f), eui::color(eui::Role::Text),
                         nodeTitle(*block).c_str());
             ImGui::PushID(static_cast<int>(b));
             if (z >= 0.45f) {
@@ -485,18 +485,18 @@ void VfxGraphEditor::drawContext(Node& node, Layout& l) {
             for (size_t i = 0; i < L.outs.size(); ++i) {
                 const ImVec2 p = L.outs[i].pos;
                 const float r = kPin * 1.3f * z;
-                dl->AddTriangleFilled(ImVec2(p.x - r * 0.4f, p.y - r), ImVec2(p.x - r * 0.4f, p.y + r), ImVec2(p.x + r, p.y), IM_COL32(235, 235, 240, 255));
+                dl->AddTriangleFilled(ImVec2(p.x - r * 0.4f, p.y - r), ImVec2(p.x - r * 0.4f, p.y + r), ImVec2(p.x + r, p.y), eui::portColor(eui::Port::Flow));
             }
             ImGui::PopID();
-            if (off) dl->AddRectFilled(L.min, L.max, IM_COL32(20, 20, 24, 150), br);
+            if (off) dl->AddRectFilled(L.min, L.max, eui::color(eui::Role::Canvas, 0.6f), br);
             if (sel || !berr.empty())
-                dl->AddRect(L.min, L.max, !berr.empty() ? IM_COL32(235, 70, 70, 255) : IM_COL32(255, 200, 70, 255), br, 2.0f * std::max(z, 0.6f));
+                dl->AddRect(L.min, L.max, !berr.empty() ? eui::color(eui::Role::Bad) : eui::color(eui::Role::Highlight), br, 2.0f * std::max(z, 0.6f));
         }
     }
     // "+": add a block
     if (l.kind != ContextKind::Event && z >= 0.35f) {
         ImGui::SetCursorScreenPos(l.addMin);
-        ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(44, 45, 52, 255));
+        ImGui::PushStyleColor(ImGuiCol_Button, eui::color(eui::Role::NodePart));
         if (ImGui::Button(tr("+ Add block"), ImVec2(l.addMax.x - l.addMin.x, l.addMax.y - l.addMin.y))) {
             openBlockMenu_ = true;
             blockMenuContext_ = node.id;
@@ -515,11 +515,11 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
     const bool selected = selection_.count(node.id) > 0;
     const std::string error = errorOf(node.id);
     const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z;
-    dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), IM_COL32(0, 0, 0, 70), rounding);
-    dl->AddRectFilled(l.min, l.max, IM_COL32(38, 39, 44, 245), rounding);
+    dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), eui::color(eui::Role::Shadow), rounding);
+    dl->AddRectFilled(l.min, l.max, eui::color(eui::Role::NodeBack, 0.96f), rounding);
     dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), operatorColor(l.def ? l.def->category : std::string()), rounding, ImDrawFlags_RoundTop);
-    dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, l.min.y + (l.header - fontSize) * 0.5f), IM_COL32(240, 240, 240, 255), nodeTitle(node).c_str());
-    const ImU32 border = !error.empty() ? IM_COL32(235, 70, 70, 255) : selected ? IM_COL32(255, 200, 70, 255) : IM_COL32(20, 20, 24, 255);
+    dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, l.min.y + (l.header - fontSize) * 0.5f), eui::color(eui::Role::OnFill), nodeTitle(node).c_str());
+    const ImU32 border = !error.empty() ? eui::color(eui::Role::Bad) : selected ? eui::color(eui::Role::Highlight) : eui::color(eui::Role::Outline);
     dl->AddRect(l.min, l.max, border, rounding, (selected || !error.empty() ? 2.0f : 1.0f) * std::max(z, 0.6f));
 
     ImGui::PushID(static_cast<int>(node.id));
@@ -532,7 +532,7 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
         for (const OptionDef& o : l.def->options) {
             if (!optionRow(o, true)) continue;
             const float cy = y + kRow * z * 0.5f;
-            dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, cy - fontSize * 0.5f), IM_COL32(170, 170, 180, 255), tr(o.name.c_str()));
+            dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, cy - fontSize * 0.5f), eui::color(eui::Role::TextDim), tr(o.name.c_str()));
             if (widgets) {
                 const float labelW = ImGui::CalcTextSize(tr(o.name.c_str())).x + 12 * z;
                 ImGui::SetCursorScreenPos(ImVec2(l.min.x + kPad * z + labelW, cy - ImGui::GetFrameHeight() * 0.5f));
@@ -553,7 +553,7 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
         const ImU32 col = typeColor(l.inTypes[i]);
         if (linked) dl->AddCircleFilled(p, kPin * z, col);
         else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
-        dl->AddText(nullptr, fontSize, ImVec2(p.x + 10 * z, p.y - fontSize * 0.5f), IM_COL32(215, 215, 220, 255), l.inDefs[i].name.c_str());
+        dl->AddText(nullptr, fontSize, ImVec2(p.x + 10 * z, p.y - fontSize * 0.5f), eui::color(eui::Role::Text), l.inDefs[i].name.c_str());
         if (!linked && widgets) {
             const PortDef& port = l.inDefs[i];
             const PortType t = l.inTypes[i];
@@ -570,7 +570,7 @@ void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
         if (linked) dl->AddCircleFilled(p, kPin * z, col);
         else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
         const float tw = ImGui::CalcTextSize(l.outDefs[i].name.c_str()).x;
-        dl->AddText(nullptr, fontSize, ImVec2(p.x - 10 * z - tw, p.y - fontSize * 0.5f), IM_COL32(215, 215, 220, 255), l.outDefs[i].name.c_str());
+        dl->AddText(nullptr, fontSize, ImVec2(p.x - 10 * z - tw, p.y - fontSize * 0.5f), eui::color(eui::Role::Text), l.outDefs[i].name.c_str());
     }
     ImGui::PopID();
     if (c) changed();
@@ -604,11 +604,11 @@ void VfxGraphEditor::drawNotes() {
     const float z = graph().zoom;
     for (const shadergraph::Note& n : graph().notes) {
         const ImVec2 a = toScreen(n.x, n.y), b = toScreen(n.x + n.w, n.y + n.h);
-        dl->AddRectFilled(a, b, IM_COL32(74, 68, 40, 235), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
-        dl->AddRect(a, b, IM_COL32(150, 136, 70, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
+        dl->AddRectFilled(a, b, eui::hueFill(eui::Hue::Yellow, 0.5f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
+        dl->AddRect(a, b, eui::hueFill(eui::Hue::Yellow), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
         const float pad = 8.0f * z;
         dl->PushClipRect(a, b, true);
-        dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(a.x + pad, a.y + pad), IM_COL32(240, 232, 200, 255), n.text.c_str(), nullptr,
+        dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(a.x + pad, a.y + pad), eui::color(eui::Role::Text), n.text.c_str(), nullptr,
                     b.x - a.x - 2 * pad);
         dl->PopClipRect();
     }
@@ -619,7 +619,7 @@ void VfxGraphEditor::drawNotes() {
 void VfxGraphEditor::drawCanvas() {
     // no keyboard navigation on the canvas: Space would press the last clicked button ("+ Add block")
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, IM_COL32(26, 27, 31, 255));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, eui::color(eui::Role::Canvas));
     ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_None, flags);
     ImGui::PopStyleColor();
     canvasMin_ = ImGui::GetCursorScreenPos();
@@ -635,15 +635,15 @@ void VfxGraphEditor::drawCanvas() {
         const float ox = std::fmod(-graph().viewX * z, step), oy = std::fmod(-graph().viewY * z, step);
         int k = static_cast<int>(std::floor(graph().viewX / 20.0f));
         for (float x = canvasMin_.x + ox; x < canvasMax_.x; x += step, ++k)
-            dl->AddLine(ImVec2(x, canvasMin_.y), ImVec2(x, canvasMax_.y), k % 5 == 0 ? IM_COL32(46, 47, 53, 255) : IM_COL32(34, 35, 40, 255));
+            dl->AddLine(ImVec2(x, canvasMin_.y), ImVec2(x, canvasMax_.y), eui::color(eui::Role::Grid, k % 5 == 0 ? 0.75f : 0.3f));
         k = static_cast<int>(std::floor(graph().viewY / 20.0f));
         for (float y = canvasMin_.y + oy; y < canvasMax_.y; y += step, ++k)
-            dl->AddLine(ImVec2(canvasMin_.x, y), ImVec2(canvasMax_.x, y), k % 5 == 0 ? IM_COL32(46, 47, 53, 255) : IM_COL32(34, 35, 40, 255));
+            dl->AddLine(ImVec2(canvasMin_.x, y), ImVec2(canvasMax_.x, y), eui::color(eui::Role::Grid, k % 5 == 0 ? 0.75f : 0.3f));
     }
     if (graph().nodes.empty()) {
         const char* text = tr("Empty effect: right-click or Space adds contexts (Spawn, Initialize, Update, Output).");
         const ImVec2 ts = ImGui::CalcTextSize(text);
-        dl->AddText(ImVec2((canvasMin_.x + canvasMax_.x - ts.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f), IM_COL32(140, 140, 150, 255), text);
+        dl->AddText(ImVec2((canvasMin_.x + canvasMax_.x - ts.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f), eui::color(eui::Role::TextDim), text);
     }
 
     uiFontSize_ = ImGui::GetStyle().FontSizeBase;
@@ -717,7 +717,7 @@ void VfxGraphEditor::drawCanvas() {
     if (drag_ == Drag::Block && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f)) {
         const Node* block = graph().find(dragBlock_);
         const NodeId target = dropContext(mouse, dragBlock_);
-        if (block) dl->AddText(ImVec2(mouse.x + 14, mouse.y + 6), IM_COL32(255, 220, 120, 255), nodeTitle(*block).c_str());
+        if (block) dl->AddText(ImVec2(mouse.x + 14, mouse.y + 6), eui::color(eui::Role::Highlight), nodeTitle(*block).c_str());
         if (target) {
             const Layout& tl = layout_[target];
             const int at = dropIndex(target, mouse.y);
@@ -725,7 +725,7 @@ void VfxGraphEditor::drawCanvas() {
             auto list = doc_.blocks.find(target);
             if (list != doc_.blocks.end() && at < static_cast<int>(list->second.size()))
                 if (auto bl = layout_.find(list->second[static_cast<size_t>(at)]); bl != layout_.end()) y = bl->second.min.y - kBlockGap * z * 0.5f;
-            dl->AddLine(ImVec2(tl.min.x + 6 * z, y), ImVec2(tl.max.x - 6 * z, y), IM_COL32(255, 200, 70, 255), 3.0f);
+            dl->AddLine(ImVec2(tl.min.x + 6 * z, y), ImVec2(tl.max.x - 6 * z, y), eui::color(eui::Role::Highlight), 3.0f);
         }
     }
 
@@ -741,7 +741,7 @@ void VfxGraphEditor::drawCanvas() {
             if (ImGui::BeginTooltip()) {
                 ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
                 if (l.def) ImGui::TextUnformatted(l.def->description.c_str());
-                if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", error.c_str());
+                if (!error.empty()) ImGui::TextColored(eui::colorVec(eui::Role::Bad), "%s", error.c_str());
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }
@@ -848,8 +848,8 @@ void VfxGraphEditor::drawCanvas() {
     }
     if (drag_ == Drag::Box) {
         const ImVec2 a(std::min(dragStart_.x, mouse.x), std::min(dragStart_.y, mouse.y)), b(std::max(dragStart_.x, mouse.x), std::max(dragStart_.y, mouse.y));
-        dl->AddRectFilled(a, b, IM_COL32(90, 150, 255, 40));
-        dl->AddRect(a, b, IM_COL32(90, 150, 255, 200));
+        dl->AddRectFilled(a, b, eui::color(eui::Role::Accent, 0.16f));
+        dl->AddRect(a, b, eui::color(eui::Role::Accent, 0.8f));
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
             for (const auto& [id, l] : layout_)
                 if (!l.context && l.max.x >= a.x && l.min.x <= b.x && l.max.y >= a.y && l.min.y <= b.y) selection_.insert(id);

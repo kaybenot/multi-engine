@@ -12,6 +12,7 @@
 #include "EditorApp.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/replication/ServerAdmin.h"
 
@@ -165,7 +166,7 @@ void EditorApp::drawInstancesWindow() {
     }
     ImGui::Separator();
     if (!d.connected) ImGui::TextDisabled("%s", tr("Not connected."));
-    else if (!d.error.empty()) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", d.error.c_str());
+    else if (!d.error.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", d.error.c_str());
     else if (d.status.is_null()) ImGui::TextDisabled("%s", tr("Connecting..."));
     else if (json command = drawServerStatus(d.status, false); !command.is_null()) d.queued.push_back(std::move(command));
     ImGui::End();

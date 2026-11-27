@@ -24,6 +24,7 @@
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
@@ -457,7 +458,7 @@ private:
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("In play mode: refresh every second (the server writes in the background)."));
         ImGui::SameLine();
         if (busy_) ImGui::TextDisabled("%s", tr("working..."));
-        else ImGui::TextColored(statusOk_ ? ImVec4(0.55f, 0.8f, 0.55f, 1) : ImVec4(1, 0.45f, 0.4f, 1), "%s", status_.c_str());
+        else ImGui::TextColored(statusOk_ ? ui::colorVec(ui::Role::Good) : ui::colorVec(ui::Role::Bad), "%s", status_.c_str());
 
         if (custom_) {
             ImGui::SetNextItemWidth(170);
@@ -485,7 +486,7 @@ private:
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("No edits, and SQL runs in a transaction that is rolled back. Recommended for live servers."));
         }
         if (!message_.empty()) {
-            ImGui::TextColored(messageOk_ ? ImVec4(0.55f, 0.8f, 0.55f, 1) : ImVec4(1, 0.45f, 0.4f, 1), "%s", message_.c_str());
+            ImGui::TextColored(messageOk_ ? ui::colorVec(ui::Role::Good) : ui::colorVec(ui::Role::Bad), "%s", message_.c_str());
             ImGui::SameLine();
             if (ui::smallButton("x")) message_.clear();
         }
@@ -738,7 +739,7 @@ private:
         ImGui::TextDisabled("%s", readOnly() ? tr("Ctrl+Enter runs it. Read only: changes are rolled back.") : tr("Ctrl+Enter runs it."));
         if (sqlResult_.is_null() || sqlResult_.empty()) return;
         if (!sqlResult_.value("ok", false)) {
-            ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", text(sqlResult_, "error").c_str());
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", text(sqlResult_, "error").c_str());
             return;
         }
         const json& columns = sqlResult_.value("columns", json::array());

@@ -14,6 +14,7 @@
 #include "EditorHelpers.h"
 #include "ProjectLayout.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Platform.h"
 #include "me/core/Log.h"
 #include "me/rendering/RenderComponents.h"
@@ -35,40 +36,39 @@ bool hiddenEntry(const fs::path& p) {
 
 struct TypeStyle {
     std::string tag;
-    ImU32 color;
 };
 
 TypeStyle styleFor(const fs::path& p, bool directory) {
-    if (directory) return {"", IM_COL32(214, 170, 82, 255)};
+    if (directory) return {""};
     std::string ext = lower(p.extension().string());
-    if (ext == ".cs") return {"C#", IM_COL32(110, 160, 90, 255)};
-    if (ext == ".csproj" || ext == ".props" || ext == ".sln") return {"PROJ", IM_COL32(120, 110, 160, 255)};
+    if (ext == ".cs") return {"C#"};
+    if (ext == ".csproj" || ext == ".props" || ext == ".sln") return {"PROJ"};
     switch (AssetDatabase::typeFromExtension(p)) {
-        case AssetType::Model: return {"3D", IM_COL32(70, 140, 200, 255)};
-        case AssetType::Prefab: return {"PREFAB", IM_COL32(60, 170, 190, 255)};
-        case AssetType::Scene: return {"SCENE", IM_COL32(200, 120, 60, 255)};
-        case AssetType::Texture: return {"IMG", IM_COL32(170, 90, 170, 255)};
-        case AssetType::Audio: return {"SND", IM_COL32(200, 90, 110, 255)};
-        case AssetType::Text: return {"TXT", IM_COL32(130, 130, 130, 255)};
-        case AssetType::Script: return {"CODE", IM_COL32(110, 160, 90, 255)};
-        case AssetType::ShaderGraph: return {"SHADER", IM_COL32(70, 170, 120, 255)};
-        case AssetType::Material: return {"MAT", IM_COL32(200, 160, 60, 255)};
-        case AssetType::Animation: return {"ANIM", IM_COL32(220, 110, 160, 255)};
-        case AssetType::AudioEvent: return {"EVENT", IM_COL32(220, 100, 70, 255)};
-        case AssetType::UiDocument: return {"UI", IM_COL32(60, 150, 220, 255)};
-        case AssetType::UiStyleSheet: return {"STYLE", IM_COL32(210, 150, 50, 255)};
-        case AssetType::Font: return {"FONT", IM_COL32(150, 150, 100, 255)};
-        case AssetType::VolumeProfile: return {"VOLUME", IM_COL32(90, 170, 210, 255)};
-        case AssetType::VisualEffect: return {"VFX", IM_COL32(230, 140, 40, 255)};
-        case AssetType::Terrain: return {"TERRAIN", IM_COL32(120, 160, 70, 255)};
-        case AssetType::TerrainMaterial: return {"LAYERS", IM_COL32(160, 140, 80, 255)};
-        case AssetType::Map: return {"MAP", IM_COL32(90, 200, 140, 255)};
-        case AssetType::Foliage: return {"FOLIAGE", IM_COL32(110, 180, 70, 255)};
-        case AssetType::Action: return {"ACTION", IM_COL32(220, 110, 90, 255)};
+        case AssetType::Model: return {"3D"};
+        case AssetType::Prefab: return {"PREFAB"};
+        case AssetType::Scene: return {"SCENE"};
+        case AssetType::Texture: return {"IMG"};
+        case AssetType::Audio: return {"SND"};
+        case AssetType::Text: return {"TXT"};
+        case AssetType::Script: return {"CODE"};
+        case AssetType::ShaderGraph: return {"SHADER"};
+        case AssetType::Material: return {"MAT"};
+        case AssetType::Animation: return {"ANIM"};
+        case AssetType::AudioEvent: return {"EVENT"};
+        case AssetType::UiDocument: return {"UI"};
+        case AssetType::UiStyleSheet: return {"STYLE"};
+        case AssetType::Font: return {"FONT"};
+        case AssetType::VolumeProfile: return {"VOLUME"};
+        case AssetType::VisualEffect: return {"VFX"};
+        case AssetType::Terrain: return {"TERRAIN"};
+        case AssetType::TerrainMaterial: return {"LAYERS"};
+        case AssetType::Map: return {"MAP"};
+        case AssetType::Foliage: return {"FOLIAGE"};
+        case AssetType::Action: return {"ACTION"};
         default: {  // unknown: show the extension (MTL, PDF, ...)
             std::string tag = ext.size() > 1 ? ext.substr(1, 5) : std::string("FILE");
             for (char& c : tag) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-            return {tag, IM_COL32(100, 100, 105, 255)};
+            return {tag};
         }
     }
 }
@@ -498,7 +498,7 @@ void EditorApp::drawProjectLayoutWindow() {
             ImGui::PushID(pathToUtf8(issue.file).c_str());
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ui::icon(issue.error ? Icon::Warning : Icon::Info, issue.error ? IM_COL32(240, 180, 50, 255) : ui::accentColor(), ImGui::GetFontSize() * 0.9f);
+            ui::icon(issue.error ? Icon::Warning : Icon::Info, issue.error ? ui::color(ui::Role::Warn) : ui::accentColor(), ImGui::GetFontSize() * 0.9f);
             ImGui::SameLine();
             ImGui::TextUnformatted(relativePath(issue.file).c_str());
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", issue.reason.c_str());

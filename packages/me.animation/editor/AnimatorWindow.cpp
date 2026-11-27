@@ -1,5 +1,6 @@
 #include "AnimatorWindow.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -135,7 +136,7 @@ void AnimatorWindow::draw(EditorContext& context) {
         return;
     }
     if (!loaded_) {
-        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", error_.c_str());
+        ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error_.c_str());
         return;
     }
     ImGui::TextUnformatted(pathToUtf8(path_.filename()).c_str());
@@ -311,7 +312,7 @@ void AnimatorWindow::drawParameters() {
         changed = true;
     }
     if (c_.parameters.size() > static_cast<size_t>(me::AnimationParameters::kSlots))
-        ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", tr("An entity holds at most 8 parameters."));
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("An entity holds at most 8 parameters."));
     if (changed) c_.shareParameters(), doc_.changed();
 }
 
@@ -446,7 +447,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
             t.conditions.push_back(cond);
             changed = true;
         }
-        if (t.conditions.empty() && t.exitTime < 0.0f) ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", tr("No condition and no exit time: it is never taken."));
+        if (t.conditions.empty() && t.exitTime < 0.0f) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No condition and no exit time: it is never taken."));
         ImGui::Spacing();
         if (ui::button(tr("Delete transition"))) {
             m().transitions.erase(m().transitions.begin() + selectedTransition_);
@@ -471,9 +472,9 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
     dl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
     // grid
     for (float gx = std::fmod(center.x - origin.x, 40.0f); gx < size.x; gx += 40.0f)
-        dl->AddLine(ImVec2(origin.x + gx, origin.y), ImVec2(origin.x + gx, origin.y + size.y), IM_COL32(40, 42, 46, 255));
+        dl->AddLine(ImVec2(origin.x + gx, origin.y), ImVec2(origin.x + gx, origin.y + size.y), ui::color(ui::Role::Grid, 0.5f));
     for (float gy = std::fmod(center.y - origin.y, 40.0f); gy < size.y; gy += 40.0f)
-        dl->AddLine(ImVec2(origin.x, origin.y + gy), ImVec2(origin.x + size.x, origin.y + gy), IM_COL32(40, 42, 46, 255));
+        dl->AddLine(ImVec2(origin.x, origin.y + gy), ImVec2(origin.x + size.x, origin.y + gy), ui::color(ui::Role::Grid, 0.5f));
     if (canvasHovered && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
         panX_ += ImGui::GetIO().MouseDelta.x;
         panY_ += ImGui::GetIO().MouseDelta.y;
@@ -524,13 +525,13 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
         b = ImVec2(b.x + n.x, b.y + n.y);
         const bool selected = selectedTransition_ == static_cast<int>(i);
         if (canvasHovered && distanceToSegment(mouse, a, b) < 5.0f) hoveredTransition = static_cast<int>(i);
-        const ImU32 col = selected ? IM_COL32(255, 200, 90, 255) : hoveredTransition == static_cast<int>(i) ? IM_COL32(230, 230, 230, 255) : IM_COL32(170, 170, 175, 255);
+        const ImU32 col = selected ? ui::color(ui::Role::Highlight) : hoveredTransition == static_cast<int>(i) ? ui::color(ui::Role::Text) : ui::color(ui::Role::TextDim);
         dl->AddLine(a, b, col, selected ? 2.5f : 1.5f);
         const ImVec2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), d(dx / len, dy / len);
         dl->AddTriangleFilled(ImVec2(m.x + d.x * 8, m.y + d.y * 8), ImVec2(m.x - d.x * 4 + d.y * 6, m.y - d.y * 4 - d.x * 6),
                               ImVec2(m.x - d.x * 4 - d.y * 6, m.y - d.y * 4 + d.x * 6), col);
     }
-    if (linkingFrom_ >= -1) dl->AddLine(centerOf(linkingFrom_), mouse, IM_COL32(255, 200, 90, 255), 2.0f);
+    if (linkingFrom_ >= -1) dl->AddLine(centerOf(linkingFrom_), mouse, ui::color(ui::Role::Highlight), 2.0f);
 
     // states (+ "Any State")
     int hoveredState = -2;
@@ -540,22 +541,22 @@ void AnimatorWindow::drawGraph(EditorContext& context) {
         const bool selected = s >= 0 && s == selectedState_;
         const bool fadingTo = s >= 0 && s == liveNext;
         if (canvasHovered && hit(s)) hoveredState = s;
-        ImU32 fill = s < 0 ? IM_COL32(55, 95, 140, 255) : isDefault ? IM_COL32(150, 95, 40, 255) : IM_COL32(70, 72, 78, 255);
-        if (s >= 0 && s == liveState) fill = IM_COL32(60, 140, 80, 255);
+        ImU32 fill = s < 0 ? ui::hueFill(ui::Hue::Blue) : isDefault ? ui::hueFill(ui::Hue::Orange) : ui::hueFill(ui::Hue::Gray);
+        if (s >= 0 && s == liveState) fill = ui::hueFill(ui::Hue::Green);
         dl->AddRectFilled(a, b, fill, ::me::editor::ui::rounding(::me::editor::ui::Shape::Node));
-        dl->AddRect(a, b, selected ? IM_COL32(255, 200, 90, 255) : fadingTo ? IM_COL32(120, 220, 140, 255) : IM_COL32(25, 25, 28, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node),
+        dl->AddRect(a, b, selected ? ui::color(ui::Role::Highlight) : fadingTo ? ui::color(ui::Role::Good) : ui::color(ui::Role::Outline), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node),
                     selected || fadingTo ? 2.5f : 1.0f);
         const char* text = s < 0 ? tr("Any State") : m().states[static_cast<size_t>(s)].name.c_str();
         const ImVec2 ts = ImGui::CalcTextSize(text);
-        dl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f - (s >= 0 ? 6 : 0)), IM_COL32(240, 240, 240, 255), text);
+        dl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f - (s >= 0 ? 6 : 0)), ui::color(ui::Role::OnFill), text);
         if (s >= 0) {
             const AnimatorStateDef& st = m().states[static_cast<size_t>(s)];
             const std::string motion = st.motion ? (st.clip.empty() ? context.assets().displayName(st.motion) : st.clip) : std::string("-");
             const ImVec2 ms = ImGui::CalcTextSize(motion.c_str());
-            dl->AddText(ImVec2((a.x + b.x - ms.x) * 0.5f, (a.y + b.y) * 0.5f + 3), IM_COL32(190, 190, 195, 255), motion.c_str());
+            dl->AddText(ImVec2((a.x + b.x - ms.x) * 0.5f, (a.y + b.y) * 0.5f + 3), ui::color(ui::Role::OnFill, 0.8f), motion.c_str());
             if (s == liveState) {  // progress through the cycle
                 const float f = st.loop ? liveTime - std::floor(liveTime) : std::min(liveTime, 1.0f);
-                dl->AddRectFilled(ImVec2(a.x + 4, b.y - 5), ImVec2(a.x + 4 + (kStateW - 8) * f, b.y - 2), IM_COL32(160, 240, 170, 255));
+                dl->AddRectFilled(ImVec2(a.x + 4, b.y - 5), ImVec2(a.x + 4 + (kStateW - 8) * f, b.y - 2), ui::color(ui::Role::OnFill));
             }
         }
     }

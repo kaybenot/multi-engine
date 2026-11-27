@@ -8,6 +8,7 @@
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -168,7 +169,7 @@ void ActionWindow::drawWindow(bool& open) {
         const float length = static_cast<float>(netTimeToSeconds(def_.length));
         if (playhead_ > length) playhead_ = 0.0f;
     }
-    if (!message_.empty()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", message_.c_str());
+    if (!message_.empty()) ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Warn), "%s", message_.c_str());
     if (ImGui::BeginTable("##action", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV)) {
         ImGui::TableSetupColumn("props", ImGuiTableColumnFlags_WidthFixed, 280.0f);
         ImGui::TableSetupColumn("timeline", ImGuiTableColumnFlags_WidthStretch);
@@ -296,17 +297,17 @@ void ActionWindow::drawPreview2D() {
     const ImVec2 size(ImGui::GetContentRegionAvail().x, 140.0f);
     const ImVec2 o = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), IM_COL32(30, 30, 34, 255));
+    dl->AddRectFilled(o, ImVec2(o.x + size.x, o.y + size.y), editor::ui::color(editor::ui::Role::Canvas));
     const float scale = 40.0f;  // px per m
     auto toScreen = [&](Vec3 p) { return ImVec2(o.x + size.x * 0.5f + p.z * scale, o.y + size.y - 10.0f - p.y * scale); };
     const NetTime phase = secondsToNetTime(playhead_);
-    for (const RootMotionKey& k : def_.rootMotion) dl->AddCircleFilled(toScreen(k.position), 1.5f, IM_COL32(120, 200, 120, 160));
+    for (const RootMotionKey& k : def_.rootMotion) dl->AddCircleFilled(toScreen(k.position), 1.5f, editor::ui::hueColor(editor::ui::Hue::Green, 0.63f));
     std::vector<Capsule> caps;
     for (const ActionVolume& v : def_.volumes) {
         caps.clear();
         def_.sweep(v.nameHash, std::max<NetTime>(0, phase - 50 * kNetMillisecond), phase, caps);
         for (size_t i = 0; i < caps.size(); ++i)
-            dl->AddLine(toScreen(caps[i].a), toScreen(caps[i].b), i + 1 == caps.size() ? IM_COL32(255, 120, 80, 255) : IM_COL32(255, 120, 80, 90),
+            dl->AddLine(toScreen(caps[i].a), toScreen(caps[i].b), editor::ui::hueColor(editor::ui::Hue::Coral, i + 1 == caps.size() ? 1.0f : 0.35f),
                         std::max(1.0f, caps[i].radius * scale * 2.0f));
     }
     ImGui::Dummy(size);
@@ -483,7 +484,7 @@ void ActionWindow::drawTimeline() {
         const ImVec2 c(view_.x(t), row.y + kRowHeight * 0.5f);
         dl->PushClipRect(ImVec2(x0 - 7.0f, row.y), ImVec2(x1 + 7.0f, row.y + kRowHeight), true);
         dl->AddTriangleFilled(ImVec2(c.x, c.y - 7), ImVec2(c.x - 6, c.y + 6), ImVec2(c.x + 6, c.y + 6),
-                              static_cast<int>(i) == selectedEvent_ ? ui::color(ui::Role::Text) : ui::color(server ? ui::Role::Bad : ui::Role::Accent));
+                              static_cast<int>(i) == selectedEvent_ ? ui::color(ui::Role::Selection) : ui::hueColor(server ? ui::Hue::Red : ui::Hue::Blue));
         dl->PopClipRect();
         ImGui::PushID(1000 + static_cast<int>(i));
         if (hit("##ev", c.x - 6, c.x + 6, row.y, kRowHeight)) {
@@ -584,7 +585,7 @@ void ActionWindow::sceneOverlay(const SceneOverlay& view) {
     auto world = [&](Vec3 local) { return t->position + rotateYaw(local, yaw); };
     // the root motion path
     for (size_t i = 1; i < def_.rootMotion.size(); ++i)
-        view.line(world(def_.rootMotion[i - 1].position), world(def_.rootMotion[i].position), IM_COL32(120, 220, 120, 255), 2.0f);
+        view.line(world(def_.rootMotion[i - 1].position), world(def_.rootMotion[i].position), editor::ui::overlayColor(editor::ui::Hue::Green), 2.0f);
     // the volumes: swept over the last 80 ms (faint) and where they are at the playhead
     const NetTime phase = secondsToNetTime(playhead_);
     std::vector<Capsule> caps;
@@ -592,7 +593,7 @@ void ActionWindow::sceneOverlay(const SceneOverlay& view) {
         caps.clear();
         def_.sweep(v.nameHash, std::max<NetTime>(0, phase - 80 * kNetMillisecond), phase, caps);
         for (size_t i = 0; i < caps.size(); ++i)
-            drawCapsule(view, world(caps[i].a), world(caps[i].b), caps[i].radius, i + 1 == caps.size() ? IM_COL32(255, 120, 80, 255) : IM_COL32(255, 120, 80, 90));
+            drawCapsule(view, world(caps[i].a), world(caps[i].b), caps[i].radius, editor::ui::overlayColor(editor::ui::Hue::Coral, i + 1 == caps.size() ? 1.0f : 0.35f));
     }
 }
 

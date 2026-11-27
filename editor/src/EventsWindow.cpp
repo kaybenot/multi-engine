@@ -11,6 +11,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/Log.h"
 #include "me/world/EventBus.h"
 
@@ -170,7 +171,7 @@ void EditorApp::drawEventsWindow() {
     }
     EventBus& bus = world->events();
     ImGui::SameLine();
-    if (eventsRecording_) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1));
+    if (eventsRecording_) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
     ImGui::Checkbox(tr("Record"), &eventsRecording_);
     if (eventsRecording_) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Copy every emitted event into the log below (only while this window is open)."));
@@ -375,7 +376,7 @@ void EditorApp::drawEventsWindow() {
                 ImGui::TableNextColumn();
                 if (!r.dispatched) ImGui::TextDisabled("%s", tr("queued"));
                 else if (r.handlers == 0) {
-                    ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1), "0");
+                    ImGui::TextColored(ui::colorVec(ui::Role::Warn), "0");
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("No handler received it (systems that Read<T>() it are not counted)."));
                 } else {
                     ImGui::Text("%u", r.handlers);

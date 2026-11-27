@@ -6,6 +6,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "LogBuffer.h"
 #include "me/core/Log.h"
 
@@ -148,19 +149,19 @@ void EditorApp::drawHub() {
             ImGui::TextDisabled("%s", e.path.c_str());
             if (!e.exists) {
                 ImGui::SameLine();
-                ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("(missing)"));
+                ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("(missing)"));
                 ImGui::SameLine();
                 if (ui::smallButton(tr("Remove from list"))) removePath = e.path;
             }
             ImGui::PopID();
             ImGui::TableNextColumn();
-            if (e.git) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "git");
+            if (e.git) ImGui::TextColored(ui::colorVec(ui::Role::Good), "git");
             else ImGui::TextDisabled("-");
             ImGui::TableNextColumn();
             ImGui::TextDisabled("%s", e.modified.c_str());
             if (e.exists && !e.engineVersion.empty() && e.engineVersion != kEngineVersion) {
                 ImGui::SameLine();
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "v%s", e.engineVersion.c_str());
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "v%s", e.engineVersion.c_str());
             }
         }
         ImGui::EndTable();
@@ -196,9 +197,9 @@ void EditorApp::drawHub() {
     LogBuffer::instance().forEach([&](const LogBuffer::Line& line) {
         if (line.level >= LogLevel::Warn) problems.push_back(line.text);
     });
-    if (git_.busy()) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "git %s...", git_.currentLabel().c_str());
+    if (git_.busy()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "git %s...", git_.currentLabel().c_str());
     for (size_t i = problems.size() > 3 ? problems.size() - 3 : 0; i < problems.size(); ++i)
-        ImGui::TextColored(ImVec4(1, 0.6f, 0.45f, 1), "%s", problems[i].c_str());
+        ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", problems[i].c_str());
     ImGui::EndGroup();
     ImGui::End();
 }
@@ -217,7 +218,7 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
 #ifdef _WIN32
     ImGui::TextDisabled("%s", tr("The whole folder will be moved to the recycle bin."));
 #else
-    ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The whole folder will be deleted for good."));
+    ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("The whole folder will be deleted for good."));
 #endif
     // never the engine itself (a project inside the engine folder is fine, the other way round not)
     std::error_code ec;
@@ -225,7 +226,7 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
     const fs::path absEngine = fs::weakly_canonical(options_.engineDir, ec);
     const auto rel = absEngine.lexically_relative(absFolder);
     const bool holdsEngine = !absFolder.empty() && !rel.empty() && *rel.begin() != "..";
-    if (holdsEngine) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The engine is inside this folder: it cannot be deleted from here."));
+    if (holdsEngine) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("The engine is inside this folder: it cannot be deleted from here."));
 
     ImGui::Spacing();
     ImGui::TextUnformatted(tr("Type the project name to confirm:"));
@@ -234,8 +235,9 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
     const bool enter = ImGui::InputText("##confirm", hubDeleteConfirm_, sizeof(hubDeleteConfirm_), ImGuiInputTextFlags_EnterReturnsTrue);
     const bool valid = !holdsEngine && !hubDeleteName_.empty() && hubDeleteName_ == hubDeleteConfirm_;
     ImGui::BeginDisabled(!valid);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.2f, 0.18f, 1));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.26f, 0.22f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Button, ui::hueFill(ui::Hue::Red));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::color(ui::Role::Bad, 0.85f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui::color(ui::Role::OnFill));
     if (ui::button(tr("Delete"), ui::Icon::None, nullptr, false, 120) || (enter && valid)) {
         Project project;
         std::string error;
@@ -250,7 +252,7 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
         }
         ImGui::CloseCurrentPopup();
     }
-    ImGui::PopStyleColor(2);
+    ImGui::PopStyleColor(3);
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
