@@ -101,13 +101,13 @@ const char* sourceName(const char* source) { return source ? source : "C++"; }
 }  // namespace
 
 void EditorApp::updateEventTracing() {
-    if (!session_) return;
+    if (!play_.running()) return;
     const bool record = windowOpen("Events") && eventsRecording_;
     const bool breakpoints = !eventsBreak_.empty();
-    const int count = playWorldCount();
+    const int count = play_.worldCount();
     eventsSeen_.resize(static_cast<size_t>(count), 0);
     for (int i = 0; i < count; ++i) {
-        World* world = playWorld(i);
+        World* world = play_.world(i);
         if (!world) continue;
         EventBus& bus = world->events();
         if (bus.tracing() != (record || breakpoints)) bus.setTracing(record || breakpoints, static_cast<size_t>(eventsCapacity_));
@@ -119,9 +119,9 @@ void EditorApp::updateEventTracing() {
         }
         for (auto it = bus.trace().rbegin(); it != bus.trace().rend() && it->id > seen; ++it) {
             if (it->type >= bus.typeCount() || !eventsBreak_.count(bus.type(it->type).hash)) continue;
-            if (!paused_) {
-                paused_ = true;
-                logInfo("{}", trf("Paused: {} emitted {} ({}).", playWorldName(i), bus.type(it->type).layout.name, sourceName(it->source)));
+            if (!play_.paused()) {
+                play_.setPaused(true);
+                logInfo("{}", trf("Paused: {} emitted {} ({}).", play_.worldName(i), bus.type(it->type).layout.name, sourceName(it->source)));
             }
             eventsWorld_ = i;
             eventsSelectedRecord_ = it->id;
@@ -143,7 +143,7 @@ void EditorApp::drawEventsWindow() {
         return;
     }
     undoService().bindNone();  // recording, filters and breakpoints of a debugging view
-    if (!session_) {
+    if (!play_.running()) {
         ImGui::TextWrapped("%s", tr("Events appear in play mode: every event a world emits (C# [Event] structs and engine modules), "
                                     "with its fields, who emitted it and which handlers received it. Each world (the server, each "
                                     "client) has its own events."));
@@ -152,16 +152,16 @@ void EditorApp::drawEventsWindow() {
     }
 
     // ---- toolbar: world, recording, filter
-    const int worldCount = playWorldCount();
-    const int worldIndex = eventsWorld_ < 0 ? viewedPlayWorld_ : std::min(eventsWorld_, worldCount - 1);
-    World* world = playWorld(worldIndex);
+    const int worldCount = play_.worldCount();
+    const int worldIndex = eventsWorld_ < 0 ? play_.viewed() : std::min(eventsWorld_, worldCount - 1);
+    World* world = play_.world(worldIndex);
     ImGui::SetNextItemWidth(220);
-    std::string preview = eventsWorld_ < 0 ? trf("{} (scene view)", playWorldName(worldIndex)) : playWorldName(worldIndex);
+    std::string preview = eventsWorld_ < 0 ? trf("{} (scene view)", play_.worldName(worldIndex)) : play_.worldName(worldIndex);
     if (ImGui::BeginCombo("##world", preview.c_str())) {
         if (ImGui::Selectable(tr("World shown in the scene view"), eventsWorld_ < 0)) eventsWorld_ = -1;
         ImGui::Separator();
         for (int i = 0; i < worldCount; ++i)
-            if (ImGui::Selectable(playWorldName(i).c_str(), eventsWorld_ == i)) eventsWorld_ = i;
+            if (ImGui::Selectable(play_.worldName(i).c_str(), eventsWorld_ == i)) eventsWorld_ = i;
         ImGui::EndCombo();
     }
     if (!world) {
@@ -177,7 +177,7 @@ void EditorApp::drawEventsWindow() {
     ImGui::SameLine();
     if (ui::button(tr("Clear"))) {
         for (int i = 0; i < worldCount; ++i)
-            if (World* w = playWorld(i)) w->events().clearTrace();
+            if (World* w = play_.world(i)) w->events().clearTrace();
         eventsSelectedRecord_ = 0;
     }
     ImGui::SameLine();
@@ -190,7 +190,7 @@ void EditorApp::drawEventsWindow() {
     if (ImGui::DragInt("##capacity", &eventsCapacity_, 50.0f, 100, 100000, tr("keep %d"))) {
         eventsCapacity_ = std::clamp(eventsCapacity_, 100, 100000);
         for (int i = 0; i < worldCount; ++i)
-            if (World* w = playWorld(i); w && w->events().tracing()) w->events().setTracing(true, static_cast<size_t>(eventsCapacity_));
+            if (World* w = play_.world(i); w && w->events().tracing()) w->events().setTracing(true, static_cast<size_t>(eventsCapacity_));
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many of the newest events each world keeps in the log."));
     ImGui::SameLine();

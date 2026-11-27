@@ -480,7 +480,7 @@ void EditorApp::drawManagedMenuItems(const char* menu) {
             }
             ++opened;
         }
-        if (visible && ImGui::MenuItem(parts.back().c_str(), nullptr, false, !(item.editModeOnly && session_))) {
+        if (visible && ImGui::MenuItem(parts.back().c_str(), nullptr, false, !(item.editModeOnly && play_.running()))) {
             const std::string path = item.path;
             editorCall(kRunMenu, 0, 0, path.c_str());
             if (!item.window) commitToolChange();  // what the item did to the scene: one undo step
@@ -580,7 +580,7 @@ void EditorApp::applyManagedFieldHints(const ComponentDesc& desc, const FieldDes
 bool EditorApp::managedAssetField(uint64_t* id, uint32_t kinds) { return assetField("##asset", *id, kinds); }
 
 bool EditorApp::managedEntityField(uint32_t* entity) {
-    World* world = session_ ? viewedWorld() : &edit_.world();
+    World* world = play_.running() ? viewedWorld() : &edit_.world();
     if (!world) return false;
     bool changed = false;
     const std::string shown = *entity == kInvalidEntity ? std::string(tr("None")) : world->alive(*entity) ? entityDisplayName(*world, *entity)
@@ -630,12 +630,12 @@ void EditorApp::managedAssetPreview(uint64_t id, float size) {
     if (const AssetInfo* info = assets_.find(id); info && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info->relative.c_str());
 }
 
-void* EditorApp::managedEditWorld() { return session_ ? nullptr : &edit_.world(); }
+void* EditorApp::managedEditWorld() { return play_.running() ? nullptr : &edit_.world(); }
 void* EditorApp::managedViewedWorld() { return viewedWorld(); }
-bool EditorApp::managedIsPlaying() const { return session_ != nullptr; }
+bool EditorApp::managedIsPlaying() const { return play_.running(); }
 
 std::vector<EntityId> EditorApp::managedSelection() {
-    std::vector<EntityId> list = session_ ? (selection_.primary() != kInvalidEntity ? std::vector<EntityId>{selection_.primary()} : std::vector<EntityId>{}) : selectedEntities();
+    std::vector<EntityId> list = play_.running() ? (selection_.primary() != kInvalidEntity ? std::vector<EntityId>{selection_.primary()} : std::vector<EntityId>{}) : selectedEntities();
     // the inspector's one last
     auto it = std::find(list.begin(), list.end(), selection_.primary());
     if (it != list.end()) std::rotate(it, it + 1, list.end());
@@ -647,7 +647,7 @@ void EditorApp::managedSelect(const std::vector<EntityId>& entities) {
 }
 
 void EditorApp::managedMarkChanged() {
-    if (!session_) edit_.markChanged();
+    if (!play_.running()) edit_.markChanged();
 }
 
 uint32_t EditorApp::managedCreateEntity(const char* name) { return createEntity(name && *name ? name : "Entity"); }

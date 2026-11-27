@@ -163,7 +163,7 @@ bool EditorApp::acceptMoveDrop(const fs::path& targetFolder) {
             std::string path(static_cast<const char*>(p->Data), static_cast<size_t>(p->DataSize));
             done = movePath(pathFromUtf8(path), targetFolder);
         }
-        if (!session_ && inAssets(targetFolder / "x")) {
+        if (!play_.running() && inAssets(targetFolder / "x")) {
             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY"))
                 done = createPrefabFromEntity(*static_cast<const EntityId*>(p->Data), targetFolder);
         }
@@ -290,7 +290,7 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
 
     if (ImGui::MenuItem(tr("Open"), "Enter")) openPath(path);
     if (type == AssetType::Model && info) {
-        if (ImGui::MenuItem(tr("Place in scene"), nullptr, false, !session_)) placeAsset(info->id, placementPoint());
+        if (ImGui::MenuItem(tr("Place in scene"), nullptr, false, !play_.running())) placeAsset(info->id, placementPoint());
         if (ImGui::MenuItem(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
         if (ImGui::MenuItem(tr("Reimport"))) {
             fs::path mesh = assets_.importedPath(info->id, ".mesh");
@@ -300,7 +300,7 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
         }
     }
     if (info) forEachPackage("drawFileContextMenu", [&](EditorPackage& m) { m.drawFileContextMenu(*info); });
-    if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !session_))
+    if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !play_.running()))
         placeAsset(info->id, placementPoint());
     if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene")))
         setStartupScene(pathToUtf8(path.lexically_relative(project_.root).generic_u8string()));  // the default map's first scene
@@ -730,7 +730,7 @@ void EditorApp::drawContentGrid() {
         ImGuiWindow* w = ImGui::GetCurrentWindow();
         if (ImGui::BeginDragDropTargetCustom(w->InnerRect, w->GetID("gridDrop"))) {
             if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
-                if (!session_) createPrefabFromEntity(*static_cast<const EntityId*>(p->Data), inAssets(contentFolder_ / "x") ? contentFolder_ : project_.assetsDir() / "Prefabs");
+                if (!play_.running()) createPrefabFromEntity(*static_cast<const EntityId*>(p->Data), inAssets(contentFolder_ / "x") ? contentFolder_ : project_.assetsDir() / "Prefabs");
             }
             ImGui::EndDragDropTarget();
         }

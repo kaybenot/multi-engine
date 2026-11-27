@@ -158,11 +158,11 @@ json EditorApp::editorState(const UiRecording& rec) {
             selection["file"] = relativePath(selection_.file());
         }
         out["selection"] = std::move(selection);
-        json play{{"running", session_ != nullptr}};
-        if (session_) {
-            play["paused"] = paused_;
-            play["clients"] = session_->clientCount();
-            play["time"] = session_->time();
+        json play{{"running", play_.running()}};
+        if (play_.running()) {
+            play["paused"] = play_.paused();
+            play["clients"] = play_.session()->clientCount();
+            play["time"] = play_.session()->time();
             play["gameClient"] = gameClient_;
         }
         out["playMode"] = std::move(play);
@@ -237,22 +237,22 @@ void EditorApp::updateUiWaits() {
 }
 
 bool EditorApp::showClientInGameView(int index) {
-    if (!session_ || index < 0 || index >= session_->clientCount()) return false;
+    if (!play_.running() || index < 0 || index >= play_.session()->clientCount()) return false;
     gameClient_ = index;
     return true;
 }
 
 std::string EditorApp::applyPointer(const json& step) {
-    if (!session_) throw ToolError("Play mode is not running (play_start).");
+    if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
     if (!step.is_object()) throw ToolError("A pointer step is an object: {\"action\": \"click\", \"x\": 0.5, \"y\": 0.5}.");
     const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
-    if (client < 0 || client >= session_->clientCount()) throw ToolError("client must be 0.." + std::to_string(session_->clientCount() - 1));
+    if (client < 0 || client >= play_.session()->clientCount()) throw ToolError("client must be 0.." + std::to_string(play_.session()->clientCount() - 1));
     std::string note;
     if (client != gameClient_) {  // the game's UI and its view size are those of the client in the Game view
         gameClient_ = client;
         note = " (the Game view shows client" + std::to_string(client) + " now)";
     }
-    ClientHost& host = session_->client(client);
+    ClientHost& host = play_.session()->client(client);
     const std::string action = step.value("action", std::string("click"));
     const bool pixels = step.value("pixels", false);
     const float w = std::max(gameSize_.x, 1.0f), h = std::max(gameSize_.y, 1.0f);

@@ -481,7 +481,7 @@ void EditorApp::drawProjectSettings() {
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::TextDisabled("%s", trf("Saved in {}", pathToUtf8(project_.settingsDir().lexically_relative(project_.root))).c_str());
-    if (session_) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Changes apply the next time you press Play."));
+    if (play_.running()) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Changes apply the next time you press Play."));
     ImGui::EndChild();
     // written when the edit is finished (not every frame of a drag)
     if (changed) projectSettingsDirty_ = true;

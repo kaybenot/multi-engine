@@ -250,7 +250,7 @@ void EditorApp::drawPackageManager() {
     } else if (packageBuildState_ == 1) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Building C++ of packages..."));
-    } else if (session_) {
+    } else if (play_.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Changes stop play mode."));
     }

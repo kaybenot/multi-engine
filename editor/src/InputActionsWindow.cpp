@@ -473,7 +473,7 @@ void EditorApp::drawInputActionsWindow() {
     ImGui::EndChild();
 
     ImGui::TextDisabled("%s", trf("Saved in {}", "ProjectSettings/Input.json").c_str());
-    if (session_) {
+    if (play_.running()) {
         ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.5f, 1), "%s", tr("Changes apply to the running game at once."));
     }

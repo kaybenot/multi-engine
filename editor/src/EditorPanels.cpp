@@ -222,7 +222,7 @@ void EditorApp::drawPlaySettings() {
         return;
     }
     undoService().bind(*playUndo_);
-    const bool running = session_ != nullptr;
+    const bool running = play_.running();
 
     // A singleplayer game: one player on a local server (an in-memory network); clients and lag are for
     // testing what the game would do online, so they sit under "Advanced".
@@ -245,23 +245,23 @@ void EditorApp::drawPlaySettings() {
         ImGui::EndDisabled();
     } else {
     ImGui::BeginDisabled(running);
-    ui::sliderInt(tr("Clients"), &playSettings_.clientCount, 0, 16, "%d", 0, 256);
+    ui::sliderInt(tr("Clients"), &play_.settings().clientCount, 0, 16, "%d", 0, 256);
     drawClientStartMaps();
     ImGui::EndDisabled();
 
     ImGui::SeparatorText(tr("Simulated network (live)"));
-    if (drawNetConditions("all", playSettings_.network) && session_) session_->setNetworkConditions(playSettings_.network);
-    if (session_ && session_->clientCount() > 0 && ImGui::TreeNode(tr("Per client"))) {
+    if (drawNetConditions("all", play_.settings().network) && play_.running()) play_.session()->setNetworkConditions(play_.settings().network);
+    if (play_.running() && play_.session()->clientCount() > 0 && ImGui::TreeNode(tr("Per client"))) {
         // a client of its own network: a 1v1v1 with three different pings
-        for (int i = 0; i < session_->clientCount(); ++i) {
+        for (int i = 0; i < play_.session()->clientCount(); ++i) {
             ImGui::PushID(i);
             NetConditions own;
-            bool custom = session_->clientNetworkConditions(i, own);
-            ClientHost& client = session_->client(i);
+            bool custom = play_.session()->clientNetworkConditions(i, own);
+            ClientHost& client = play_.session()->client(i);
             const std::string label = trf("Client {}", i + 1);
             if (ImGui::Checkbox(label.c_str(), &custom)) {
-                if (custom) session_->setClientNetworkConditions(i, playSettings_.network);
-                else session_->clearClientNetworkConditions(i);
+                if (custom) play_.session()->setClientNetworkConditions(i, play_.settings().network);
+                else play_.session()->clearClientNetworkConditions(i);
             }
             if (client.clockSynced()) {
                 ImGui::SameLine();
@@ -269,7 +269,7 @@ void EditorApp::drawPlaySettings() {
             }
             if (custom) {
                 ImGui::Indent();
-                if (drawNetConditions(label.c_str(), own)) session_->setClientNetworkConditions(i, own);
+                if (drawNetConditions(label.c_str(), own)) play_.session()->setClientNetworkConditions(i, own);
                 ImGui::Unindent();
             }
             ImGui::PopID();
@@ -277,21 +277,22 @@ void EditorApp::drawPlaySettings() {
         ImGui::TreePop();
     }
     }  // advanced
-    ui::sliderFloat(tr("Time scale"), &timeScale_, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f);
+    float timeScale = play_.timeScale();
+    if (ui::sliderFloat(tr("Time scale"), &timeScale, 0.1f, 4.0f, "x%.3f", 0.001f, 100.0f, 0.01f)) play_.setTimeScale(timeScale);
     ImGui::Checkbox(tr("Streaming overlay (Game view)"), &streamingOverlay_);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
         ImGui::SetTooltip("%s", tr("Open worlds: the cells loaded around the camera, their memory and loading times."));
 
     if (running) {
         ImGui::SeparatorText(tr("Clients"));
-        if (ui::button(tr("+ add client"))) session_->addClient();
+        if (ui::button(tr("+ add client"))) play_.session()->addClient();
         ImGui::SameLine();
-        ImGui::BeginDisabled(session_->clientCount() == 0);
+        ImGui::BeginDisabled(play_.session()->clientCount() == 0);
         if (ui::button(tr("- remove last"))) {
             inputClient_ = nullptr;  // re-assigned next frame
-            for (int i = 0; i < session_->clientCount(); ++i) session_->client(i).setInput(nullptr);
-            session_->removeClient(session_->clientCount() - 1);
-            viewedPlayWorld_ = std::min(viewedPlayWorld_, session_->clientCount());
+            for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->client(i).setInput(nullptr);
+            play_.session()->removeClient(play_.session()->clientCount() - 1);
+            play_.view(std::min(play_.viewed(), play_.session()->clientCount()));
         }
         ImGui::EndDisabled();
     }
@@ -862,10 +863,10 @@ void EditorApp::drawInspector() {
     }
     // edits go to: the selected file's own history (its file and .meta), the scene's, or nothing (play mode's worlds)
     if (selection_.hasFile()) undoService().bind(assetUndo(selection_.file()));
-    else if (session_) undoService().bindNone();
+    else if (play_.running()) undoService().bindNone();
     else undoService().bind(*sceneUndo_);
     if (selection_.hasFile()) drawAssetInspector();
-    else if (session_) drawPlayEntityInspector();
+    else if (play_.running()) drawPlayEntityInspector();
     else if (selection_.primary() != kInvalidEntity && edit_.world().alive(selection_.primary())) drawEditEntityInspector(selection_.primary());
     else ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or the Scene view, or a file in the Project window."), ui::Icon::Info);
     ImGui::End();
@@ -927,7 +928,7 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     else if (has(kClientOnlyName)) chip(tr("Client only"), IM_COL32(110, 220, 200, 255), tr("Every client creates its own copy; the server has none."));
     else if (has(kStaticName)) chip(tr("Static"), IM_COL32(215, 185, 130, 255), tr("Part of the level: every client loads it from the scene, the server too if it collides. Never sent."));
     else if (!where) chip(tr("Server + clients"), IM_COL32(150, 200, 150, 255), tr("Created on the server; clients that see it get its [Sync] fields."));
-    if (&world == &edit_.world() && !session_) {
+    if (&world == &edit_.world() && !play_.running()) {
         const EntityMeta& meta = edit_.meta(e);
         if (meta.prefab) chip(trf("Prefab: {}", assets_.displayName(meta.prefab)).c_str(), ui::assetColor(5), tr("Placed from this prefab (a copy: changing the prefab does not change it)."));
         if (!meta.folder.empty()) chip(meta.folder.c_str(), ui::assetColor(1), tr("Folder in the Hierarchy (editor only)"));
@@ -969,27 +970,27 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
 }
 
 void EditorApp::drawPlayEntityInspector() {
-    World* world = playWorld(viewedPlayWorld_);
+    World* world = play_.viewedWorld();
     if (!world || selection_.primary() == kInvalidEntity) {
         ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or click it in the Scene view."), ui::Icon::Info);
         return;
     }
     if (!world->alive(selection_.primary())) {
         ui::emptyState(trf("Entity #{}", selection_.primary()).c_str(),
-                       viewedPlayWorld_ > 0 ? tr("This client does not see it (out of view range, server-only, or not arrived yet).")
-                                            : trf("does not exist in: {}", playWorldName(viewedPlayWorld_)).c_str(),
+                       play_.viewed() > 0 ? tr("This client does not see it (out of view range, server-only, or not arrived yet).")
+                                            : trf("does not exist in: {}", play_.viewedName()).c_str(),
                        ui::Icon::EyeOff);
         return;
     }
-    const bool isServer = viewedPlayWorld_ == 0;
-    drawEntityHeader(*world, selection_.primary(), false, playWorldName(viewedPlayWorld_).c_str());
+    const bool isServer = play_.viewsServer();
+    drawEntityHeader(*world, selection_.primary(), false, play_.viewedName().c_str());
     ClientId owner = world->owner(selection_.primary());
     if (owner != kNoClient) ImGui::TextColored(ImVec4(0.5f, 0.7f, 1.0f, 1), "%s", trf("owner: player {}", owner).c_str());
     if (isServer) {
         int visibleOn = 0;
-        for (int c = 0; c < session_->clientCount(); ++c)
-            if (viewedInstance() && viewedInstance()->knows(session_->client(c).id(), selection_.primary())) ++visibleOn;
-        ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
+        for (int c = 0; c < play_.session()->clientCount(); ++c)
+            if (play_.viewedInstance() && play_.viewedInstance()->knows(play_.session()->client(c).id(), selection_.primary())) ++visibleOn;
+        ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, play_.session()->clientCount()).c_str());
     }
     const bool local = !isServer && selection_.primary() >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
     ui::hint(isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
@@ -997,7 +998,7 @@ void EditorApp::drawPlayEntityInspector() {
                       : tr("Client: read only (state from the server)."));
     ImGui::Spacing();
 
-    World* server = isServer || local ? nullptr : playWorld(0);
+    World* server = isServer || local ? nullptr : play_.world(0);
     for (ComponentId c : sortedComponents(*world, selection_.primary())) {
         const ComponentDesc& desc = world->registry().get(c);
         if (desc.name == kNameName) continue;
@@ -1060,7 +1061,7 @@ void EditorApp::drawAssetInspector() {
             else if (scene_->isErrorMesh(mesh)) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not imported (see the console). Scenes show the error mesh instead."));
             else ImGui::TextDisabled("%s", trf("Size: {:.2f} x {:.2f} x {:.2f}", mx.x - mn.x, mx.y - mn.y, mx.z - mn.z).c_str());
             ImGui::SeparatorText(tr("Use"));
-            ImGui::BeginDisabled(session_ != nullptr);
+            ImGui::BeginDisabled(play_.running());
             if (ui::button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
             ImGui::EndDisabled();
             ImGui::SameLine();
@@ -1100,7 +1101,7 @@ void EditorApp::drawAssetInspector() {
         }
         case AssetType::Prefab:
             if (info) {
-                ImGui::BeginDisabled(session_ != nullptr);
+                ImGui::BeginDisabled(play_.running());
                 if (ui::button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
                 ImGui::EndDisabled();
                 ImGui::Spacing();
@@ -1113,7 +1114,7 @@ void EditorApp::drawAssetInspector() {
             const bool startup = startupScenePath() == rel;  // the default map's first scene
             if (current) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This scene is open."));
             if (startup) ImGui::TextDisabled("%s", tr("Startup scene of the project."));
-            ImGui::BeginDisabled(current || session_);
+            ImGui::BeginDisabled(current || play_.running());
             if (ui::button(tr("Open"))) openPath(path);
             ImGui::EndDisabled();
             ImGui::SameLine();
@@ -1181,17 +1182,17 @@ void EditorApp::drawNetworkPanel() {
         return;
     }
     undoService().bindNone();  // statistics
-    if (!session_) {
+    if (!play_.running()) {
         ImGui::TextDisabled("%s", tr("Statistics appear in play mode."));
         ImGui::End();
         return;
     }
     static const MapInstance::Stats none{};
-    const auto& s = viewedInstance() ? viewedInstance()->stats() : none;
+    const auto& s = play_.viewedInstance() ? play_.viewedInstance()->stats() : none;
     float lastR = reliableKBs_[(statsOffset_ + kHistory - 1) % kHistory];
     float lastU = unreliableKBs_[(statsOffset_ + kHistory - 1) % kHistory];
     ImGui::TextUnformatted(trf("Server: tick {}  |  sent: {:.1f} kB/s reliable, {:.1f} kB/s unreliable  |  snapshots cut by budget: {}",
-                               session_->server().currentTick(), lastR, lastU, s.snapshotsTruncated)
+                               play_.session()->server().currentTick(), lastR, lastU, s.snapshotsTruncated)
                                .c_str());
     float maxValue = 1.0f;
     for (float v : unreliableKBs_) maxValue = std::max(maxValue, v);
@@ -1210,8 +1211,8 @@ void EditorApp::drawNetworkPanel() {
         ImGui::TableSetupColumn(tr("Server tick / render tick"));
         ImGui::TableSetupColumn(tr("Prediction (corrections / waiting)"));
         ImGui::TableHeadersRow();
-        for (int c = 0; c < session_->clientCount(); ++c) {
-            ClientHost& client = session_->client(c);
+        for (int c = 0; c < play_.session()->clientCount(); ++c) {
+            ClientHost& client = play_.session()->client(c);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::Text("%d", c);

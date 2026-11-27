@@ -160,7 +160,7 @@ const HierarchyRows& editRows(const World& world, const EditScene& scene) {
 
 // ============================================================================ selection
 
-void EditorApp::syncSelection() { selection_.sync(edit_.world(), session_ != nullptr); }
+void EditorApp::syncSelection() { selection_.sync(edit_.world(), play_.running()); }
 
 void EditorApp::clickSelect(EntityId e, bool ctrl, bool shift, const std::vector<EntityId>* order) {
     syncSelection();
@@ -169,13 +169,13 @@ void EditorApp::clickSelect(EntityId e, bool ctrl, bool shift, const std::vector
 }
 
 void EditorApp::deleteSelection() {
-    if (session_) return;
+    if (play_.running()) return;
     for (EntityId e : selectedEntities()) edit_.destroy(e);
     selection_.clearEntities();
 }
 
 void EditorApp::duplicateSelection() {
-    if (session_) return;
+    if (play_.running()) return;
     std::vector<EntityId> copies;
     for (EntityId e : selectedEntities()) {
         const EntityId copy = edit_.duplicate(e);
@@ -273,14 +273,14 @@ std::string EditorApp::newFolderName(const std::string& parent) const {
 }
 
 std::string EditorApp::currentCreateFolder() const {
-    if (session_) return {};
+    if (play_.running()) return {};
     if (hierarchyFolderSelected_) return hierarchyFolder_;
     if (selection_.hasEntity()) return edit_.meta(selection_.primary()).folder;
     return {};
 }
 
 void EditorApp::putInCurrentFolder(EntityId e) {
-    if (e == kInvalidEntity || session_) return;
+    if (e == kInvalidEntity || play_.running()) return;
     const std::string folder = currentCreateFolder();
     if (folder.empty()) return;
     EntityMeta m = edit_.meta(e);
@@ -295,9 +295,9 @@ void EditorApp::drawHierarchy() {
         ImGui::End();
         return;
     }
-    if (session_) undoService().bindNone();  // the worlds of play mode: not undone
+    if (play_.running()) undoService().bindNone();  // the worlds of play mode: not undone
     else undoService().bind(*sceneUndo_);
-    if (session_) drawPlayHierarchy();
+    if (play_.running()) drawPlayHierarchy();
     else drawEditHierarchy();
     ImGui::End();
 }
@@ -352,7 +352,7 @@ void EditorApp::drawEntityContextMenu(EntityId e) {
     if (ImGui::MenuItem(tr("Create prefab"), nullptr, false, single))
         createPrefabFromEntity(e, inAssets(contentFolder_) ? contentFolder_ : project_.assetsDir() / "Prefabs");
     if (ImGui::MenuItem(tr("Show in view"), "F")) focusRequested_ = true;
-    if (!session_ && edit_.world().get<Attachment>(e) && ImGui::MenuItem(tr("Detach (stop following its parent)"))) {
+    if (!play_.running() && edit_.world().get<Attachment>(e) && ImGui::MenuItem(tr("Detach (stop following its parent)"))) {
         for (EntityId x : chosen) edit_.world().remove(edit_.registry().idOf(kAttachmentName), x);
         edit_.markChanged();
     }
@@ -420,7 +420,7 @@ void EditorApp::drawEntityRow(World& world, EntityId e, const std::vector<Entity
         ImGui::TextDisabled("%s", tr("Drop on a folder to move, on an entity to attach it there, in the Project window to make a prefab"));
         ImGui::EndDragDropSource();
     }
-    if (!session_ && ImGui::BeginDragDropTarget()) {  // an entity dropped on this one hangs on it (Attachment)
+    if (!play_.running() && ImGui::BeginDragDropTarget()) {  // an entity dropped on this one hangs on it (Attachment)
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ENTITY")) {
             const EntityId dragged = *static_cast<const EntityId*>(p->Data);
             attachEntities(selection_.contains(dragged) ? selectedEntities() : std::vector<EntityId>{dragged}, e);
@@ -850,9 +850,9 @@ void EditorApp::drawEditHierarchy() {
 // ============================================================================ play mode
 
 void EditorApp::drawPlayHierarchy() {
-    if (viewedPlayWorld_ >= playWorldCount()) viewedPlayWorld_ = 0;
+    if (play_.viewed() >= play_.worldCount()) play_.view(0);
     if (ui::beginToolbar("##playHierarchyToolbar")) {
-        if (ui::toolbarDropdown("world", viewedPlayWorld_ == 0 ? Icon::Server : Icon::Client, playWorldName(viewedPlayWorld_).c_str(),
+        if (ui::toolbarDropdown("world", play_.viewsServer() ? Icon::Server : Icon::Client, play_.viewedName().c_str(),
                                 tr("Which world the Hierarchy, the Inspector and the Scene view show")))
             ImGui::OpenPopup("world");
         if (ImGui::BeginPopup("world")) {
@@ -869,9 +869,9 @@ void EditorApp::drawPlayHierarchy() {
         ui::endToolbar();
     }
 
-    World* world = playWorld(viewedPlayWorld_);
+    World* world = play_.viewedWorld();
     if (!world) return;
-    ClientHost* viewer = playClient(viewedPlayWorld_);
+    ClientHost* viewer = play_.viewedClient();
 
     // the rows are worked out a few times a second, not every frame (a play world can be large)
     const std::string filter = toLowerCase(hierarchyFilter_);

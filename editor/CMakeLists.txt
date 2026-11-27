@@ -6,6 +6,7 @@ add_library(me_editor SHARED
     src/EditorPackages.cpp
     src/SelectionService.cpp
     src/SceneService.cpp
+    src/PlayService.cpp
     src/EditorTask.cpp
     src/Undo.cpp
     src/EditorUndo.cpp

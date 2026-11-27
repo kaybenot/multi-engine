@@ -163,22 +163,22 @@ void EditorApp::requireProject() const {
 
 void EditorApp::requireEditMode() const {
     requireProject();
-    if (session_) throw ToolError("Play mode is running: stop it first with play_stop (the edited scene does not change during play mode).");
+    if (play_.running()) throw ToolError("Play mode is running: stop it first with play_stop (the edited scene does not change during play mode).");
 }
 
 World& EditorApp::toolWorld(const std::string& name) {
     requireProject();
     if (name.empty() || name == "edit") return edit_.world();
-    if (!session_) throw ToolError("Play mode is not running, so only the 'edit' world exists (play_start starts it).");
+    if (!play_.running()) throw ToolError("Play mode is not running, so only the 'edit' world exists (play_start starts it).");
     if (name == "server") {
-        if (MapInstance* instance = viewedInstance()) return instance->world();
+        if (MapInstance* instance = play_.viewedInstance()) return instance->world();
         throw ToolError("The server runs no map instance right now.");
     }
     if (name.rfind("client", 0) == 0 && name.size() > 6) {
         const int index = std::atoi(name.c_str() + 6);
-        if (index >= 0 && index < session_->clientCount()) return session_->client(index).world();
+        if (index >= 0 && index < play_.session()->clientCount()) return play_.session()->client(index).world();
     }
-    throw ToolError("Unknown world '" + name + "': use 'edit', 'server' or 'client0'..'client" + std::to_string(session_->clientCount() - 1) + "'.");
+    throw ToolError("Unknown world '" + name + "': use 'edit', 'server' or 'client0'..'client" + std::to_string(play_.session()->clientCount() - 1) + "'.");
 }
 
 fs::path EditorApp::projectPath(const std::string& relative, bool mustExist) const {
@@ -1169,7 +1169,7 @@ void EditorApp::registerAssetTools() {
             }
         }
         if (p == edit_.file()) {
-            if (!edit_.dirty() && !session_) scenes_.reload();
+            if (!edit_.dirty() && !play_.running()) scenes_.reload();
             else result["note"] = "This is the open scene, which has unsaved changes: reopen it with scene_open (unsaved = 'discard') to see the file.";
         }
         if (p.extension() == ".cs") result["note"] = "The editor compiles the scripts in a moment. csharp_check shows errors at once; scripts_build waits for the build.";
@@ -1425,7 +1425,7 @@ void EditorApp::registerAssetTools() {
                 if (p == project_.root || rel == "Assets" || rel == "Scripts" || rel == ProjectSettings::kFolder || rel == "Packages" ||
                     p == project_.file() || p == project_.solution())
                     throw ToolError("That is a part of the project itself and cannot be deleted.");
-                if (session_ && p == edit_.file()) throw ToolError("Stop play mode first (play_stop).");
+                if (play_.running() && p == edit_.file()) throw ToolError("Stop play mode first (play_stop).");
                 deletePath(p);
                 std::error_code ec;
                 if (fs::exists(p, ec)) throw ToolError("The file could not be deleted (see console_read).");

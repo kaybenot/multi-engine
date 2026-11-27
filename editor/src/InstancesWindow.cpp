@@ -25,35 +25,25 @@ std::string megabytes(size_t bytes) { return std::format("{:.1f} MB", static_cas
 
 }  // namespace
 
-MapInstance* EditorApp::viewedInstance() {
-    if (!session_) return nullptr;
-    ServerHost& server = session_->server();
-    if (MapInstance* chosen = server.instance(viewedInstanceId_)) return chosen;
-    MapInstance* first = server.defaultInstance();  // the chosen one was closed (or none chosen yet)
-    viewedInstanceId_ = first ? first->id() : kNoMapInstance;
-    return first;
-}
-
 void EditorApp::drawPlayWorldItems() {
-    if (!session_) return;
+    if (!play_.running()) return;
     ImGui::TextDisabled("%s", tr("Server"));
-    for (const auto& instance : session_->server().instances()) {
-        const bool current = viewedPlayWorld_ == 0 && viewedInstanceId_ == instance->id();
+    for (const auto& instance : play_.session()->server().instances()) {
+        const bool current = play_.viewsInstance(instance->id());
         const std::string label = trf("{}  ({} players)", instance->name(), instance->clients().size());
         if (ImGui::Selectable(label.c_str(), current)) {
-            viewedPlayWorld_ = 0;
-            viewedInstanceId_ = instance->id();
+            play_.viewInstance(instance->id());
         }
     }
-    if (session_->clientCount() > 0) {
+    if (play_.session()->clientCount() > 0) {
         ImGui::Separator();
         ImGui::TextDisabled("%s", tr("Clients"));
     }
-    for (int i = 1; i < playWorldCount(); ++i) {
-        ClientHost* c = playClient(i);
-        std::string label = playWorldName(i);
+    for (int i = 1; i < play_.worldCount(); ++i) {
+        ClientHost* c = play_.client(i);
+        std::string label = play_.worldName(i);
         if (c && !c->map().empty()) label += "  " + c->map() + "#" + std::to_string(c->instanceId());
-        if (ImGui::Selectable(label.c_str(), i == viewedPlayWorld_)) viewedPlayWorld_ = i;
+        if (ImGui::Selectable(label.c_str(), i == play_.viewed())) play_.view(i);
     }
 }
 
@@ -70,11 +60,11 @@ void EditorApp::drawMapsWindow() {
 
 void EditorApp::drawClientStartMaps() {
     const MapRegistry& maps = projectMaps();
-    if (maps.maps().size() < 2 || playSettings_.clientCount <= 0) return;  // one map: nothing to choose
+    if (maps.maps().size() < 2 || play_.settings().clientCount <= 0) return;  // one map: nothing to choose
     if (!ImGui::TreeNode(tr("Where clients start"))) return;
-    playSettings_.clientStartMaps.resize(static_cast<size_t>(playSettings_.clientCount));
-    for (int i = 0; i < playSettings_.clientCount; ++i) {
-        std::string& start = playSettings_.clientStartMaps[static_cast<size_t>(i)];
+    play_.settings().clientStartMaps.resize(static_cast<size_t>(play_.settings().clientCount));
+    for (int i = 0; i < play_.settings().clientCount; ++i) {
+        std::string& start = play_.settings().clientStartMaps[static_cast<size_t>(i)];
         const size_t hash = start.rfind('#');
         std::string map = hash == std::string::npos ? start : start.substr(0, hash);
         int instance = hash == std::string::npos ? 0 : std::atoi(start.c_str() + hash + 1);
@@ -112,12 +102,12 @@ void EditorApp::drawInstancesWindow() {
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
     if (ImGui::Combo(tr("Server"), &source, sources, 2)) dedicated_.show = source == 1;
     if (!dedicated_.show) {
-        if (!session_) {
+        if (!play_.running()) {
             ui::emptyState(tr("No server is running"), tr("Press Play: the server of play mode and its map instances show up here."), ui::Icon::Server);
             ImGui::End();
             return;
         }
-        ServerHost& server = session_->server();
+        ServerHost& server = play_.session()->server();
         const json command = drawServerStatus(runAdminCommand(server, {{"command", "status"}}), true);
         if (!command.is_null())  // after drawing: it changes the lists above
             if (const json answer = runAdminCommand(server, command); !answer.value("ok", false)) logWarn("{}", answer.value("error", std::string()));
@@ -212,7 +202,7 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                     const bool locked = instance->value("locked", false);
                     const json& players = (*instance)["players"];
                     ImGui::PushID(static_cast<int>(id));
-                    const bool viewed = local && viewedPlayWorld_ == 0 && viewedInstanceId_ == id;
+                    const bool viewed = local && play_.viewsInstance(id);
                     const std::string label =
                         trf("{}{}  |  {} players  |  {} entities  |  {} awake cells  |  tick {:.2f} ms  |  {}", instance->value("name", std::string()),
                             locked ? tr(" (locked)") : "", players.size(), instance->value("entities", 0u), instance->value("awakeCells", 0u),
@@ -222,8 +212,7 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                     if (local) {
                         ImGui::SameLine();
                         if (ui::smallButton(tr("View"))) {
-                            viewedPlayWorld_ = 0;
-                            viewedInstanceId_ = id;
+                            play_.viewInstance(id);
                         }
                         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                             ImGui::SetTooltip("%s", tr("Show this instance in the Hierarchy, the Inspector and the Scene view"));
@@ -308,9 +297,9 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
 }
 
 json EditorApp::runServerCommand(const json& command) {
-    const bool dedicated = dedicated_.connected && (dedicated_.show || !session_);
+    const bool dedicated = dedicated_.connected && (dedicated_.show || !play_.running());
     if (dedicated) return adminRequest(dedicated_.host, static_cast<uint16_t>(dedicated_.port), dedicated_.token, command);
-    if (session_) return runAdminCommand(session_->server(), command);
+    if (play_.running()) return runAdminCommand(play_.session()->server(), command);
     return {{"ok", false},
             {"error", "No server is running: start play mode (play_start), or connect Window > Server > Instances to a dedicated server "
                       "(started with --admin-port)."}};

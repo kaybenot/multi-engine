@@ -21,13 +21,13 @@
 namespace me::editor {
 
 ClientHost* EditorApp::gameClient() {
-    if (!session_ || session_->clientCount() == 0) return nullptr;
-    gameClient_ = std::clamp(gameClient_, 0, session_->clientCount() - 1);
-    return &session_->client(gameClient_);
+    if (!play_.running() || play_.session()->clientCount() == 0) return nullptr;
+    gameClient_ = std::clamp(gameClient_, 0, play_.session()->clientCount() - 1);
+    return &play_.session()->client(gameClient_);
 }
 
 World* EditorApp::gameWorld() {
-    if (session_) {
+    if (play_.running()) {
         ClientHost* client = gameClient();
         return client ? &client->world() : nullptr;
     }
@@ -40,7 +40,7 @@ void EditorApp::onSdlEvent(const SDL_Event& event) {
         const char* control = render::InputCollector::pressedControl(event);
         if (control[0]) heardControl_ = control;
     }
-    if (!session_) return;
+    if (!play_.running()) return;
     // Esc gives the mouse back to the editor when the game locked it (a click into the view takes it again)
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE && playInput_.cursorLocked) cursorReleased_ = true;
     // Gamepads are opened whatever has focus; keys and buttons only count for the focused Game view.
@@ -52,7 +52,7 @@ void EditorApp::updateGameInput() {
     // The client in the Game view gets the input; every other client none.
     ClientHost* target = gameClient();
     if (target != inputClient_) {
-        for (int i = 0; i < session_->clientCount(); ++i) session_->client(i).setInput(nullptr);
+        for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->client(i).setInput(nullptr);
         if (target) target->setInput(&playInput_);
         inputClient_ = target;
         playInput_.clear();
@@ -83,17 +83,17 @@ void EditorApp::drawGameView() {
     static const float ratios[] = {0.0f, 16.0f / 9.0f, 16.0f / 10.0f, 4.0f / 3.0f, 21.0f / 9.0f};
     if (ui::beginToolbar("##gameToolbar")) {
         using ui::Icon;
-        if (session_ && session_->clientCount() > 1) {
+        if (play_.running() && play_.session()->clientCount() > 1) {
             const std::string current = trf("Client {}", gameClient_);
             if (ui::toolbarDropdown("client", Icon::Client, current.c_str(), tr("Which client's view this is; it also gets the keyboard, mouse and gamepad.")))
                 ImGui::OpenPopup("client");
             if (ImGui::BeginPopup("client")) {
-                for (int i = 0; i < session_->clientCount(); ++i)
+                for (int i = 0; i < play_.session()->clientCount(); ++i)
                     if (ImGui::Selectable(trf("Client {}", i).c_str(), i == gameClient_)) gameClient_ = i;
                 ImGui::EndPopup();
             }
         } else {
-            ui::toolbarText(session_ ? trf("Client {}", gameClient_).c_str() : tr("Edit mode: the scene's camera"));
+            ui::toolbarText(play_.running() ? trf("Client {}", gameClient_).c_str() : tr("Edit mode: the scene's camera"));
         }
         ui::toolbarSeparator();
         if (ui::toolbarDropdown("aspect", Icon::Window, tr(aspects[gameAspect_]), tr("Aspect ratio of the view"))) ImGui::OpenPopup("aspect");
@@ -103,7 +103,7 @@ void EditorApp::drawGameView() {
             ImGui::EndPopup();
         }
         drawManagedToolbarItems("Game");
-        if (session_ && gameFocused_) {
+        if (play_.running() && gameFocused_) {
             const char* text = tr("Esc: release the mouse");
             ui::toolbarAlignRight(ImGui::CalcTextSize(text).x + ImGui::GetStyle().ItemSpacing.x);
             ui::toolbarText(text);
@@ -136,14 +136,14 @@ void EditorApp::drawGameView() {
         ImGui::SetWindowFocus();
         cursorReleased_ = false;  // a click into the view: the game may lock the mouse again
     }
-    gameFocused_ = session_ && ImGui::IsWindowFocused();
+    gameFocused_ = play_.running() && ImGui::IsWindowFocused();
     gameVisible_ = true;
 
     // --- the camera: what renderScene draws this frame (the steps are a built client's: me/render/ClientFrame.h)
     {
         render::ClientFrame::GameViewInput input;
         input.world = gameWorld();
-        input.client = session_ ? gameClient() : nullptr;
+        input.client = play_.running() ? gameClient() : nullptr;
         input.interpolate = interpolate_;
         input.aspect = size.y > 0 ? size.x / size.y : 1.0f;
         input.rendering = &project_.settings.get<RenderingSettings>();
@@ -166,15 +166,15 @@ void EditorApp::drawGameView() {
         draw->PushClipRect(gameOrigin_, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y + size.y), true);
         guard("UI overlay", [&] { frame_.drawGameOverlays(overlay); });  // (world, client, camera: the prepared view's)
         // a streaming map: the cells around the camera (Play Settings > Streaming overlay)
-        if (ClientHost* client = session_ ? gameClient() : nullptr; client && client->cellStreamer() && streamingOverlay_)
+        if (ClientHost* client = play_.running() ? gameClient() : nullptr; client && client->cellStreamer() && streamingOverlay_)
             render::drawStreamingOverlay(draw, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y), *client->cellStreamer(), client->streamingCenter());
         draw->PopClipRect();
     }
     if (!gameHasCamera) {
-        const char* text = session_ && !gameClient() ? tr("No clients (Play Settings: Clients)") : tr("No cameras rendering");
+        const char* text = play_.running() && !gameClient() ? tr("No clients (Play Settings: Clients)") : tr("No cameras rendering");
         const ImVec2 t = ImGui::CalcTextSize(text);
         draw->AddText(ImVec2(gameOrigin_.x + (size.x - t.x) * 0.5f, gameOrigin_.y + (size.y - t.y) * 0.5f), ui::color(ui::Role::PictureText), text);
-        if (!session_ || gameClient()) {
+        if (!play_.running() || gameClient()) {
             const char* hint = tr("Add a camera: Entity > Camera");
             const ImVec2 h = ImGui::CalcTextSize(hint);
             draw->AddText(ImVec2(gameOrigin_.x + (size.x - h.x) * 0.5f, gameOrigin_.y + (size.y + t.y) * 0.5f + 4), ui::color(ui::Role::PictureTextDim), hint);

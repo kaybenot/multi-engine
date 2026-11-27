@@ -116,10 +116,12 @@ std::filesystem::file_time_type newestIn(const fs::path& dir, bool scriptsOnly) 
 // ============================================================================ lifecycle
 
 EditorApp::EditorApp() {
+    // game code that throws in play mode stops play mode, not the editor (PlayService.h)
+    play_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
     // What the scene's file operations (SceneService.h) need from the editor around them.
     scenes_.setHost({
         .project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; },
-        .playing = [this] { return session_ != nullptr; },
+        .playing = [this] { return play_.running(); },
         .autosaveSeconds = [this] { return settings_.autosaveSeconds; },
         .opened = [this] { forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); }); },
         .saved =
@@ -190,8 +192,8 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     }
     setLanguage(settings_.language);
 
-    playSettings_.clientCount = 2;
-    playSettings_.network = {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2};
+    play_.settings().clientCount = 2;
+    play_.settings().network = {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2};
     for (int i = 0; i < kDialogKinds; ++i) dialogRequests_[i] = {this, static_cast<DialogKind>(i)};
     // New projects go next to the last one by default (or next to the engine).
     fs::path location = options_.engineDir.parent_path();
@@ -568,7 +570,7 @@ void EditorApp::onScriptBuildFinished(bool ok) {
 #ifdef ME_WITH_DOTNET
     if (!managedModule_) {
         loadManagedModule();
-    } else if (session_) {
+    } else if (play_.running()) {
         managedModule_->reload(false);  // systems only; components can change after Stop
     } else if (managedModule_->reload(true)) {
         rebuildTypes();
@@ -721,7 +723,7 @@ bool EditorApp::createPrefabFromModel(AssetId model, const fs::path& folder) {
 }
 
 EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
-    if (session_) return kInvalidEntity;
+    if (play_.running()) return kInvalidEntity;
     const AssetInfo* info = assets_.find(asset);
     if (!info) return kInvalidEntity;
     EntityId e = kInvalidEntity;
@@ -954,7 +956,7 @@ void EditorApp::openPath(const fs::path& path) {
     }
     switch (AssetDatabase::typeFromExtension(path)) {
         case AssetType::Scene: {
-            if (session_) stopPlay();
+            if (play_.running()) stopPlay();
             scenes_.runOrAskToSave([this, path] { scenes_.open(path); });
             return;
         }
@@ -1060,7 +1062,7 @@ void EditorApp::processDialogResults() {
             }
             case DialogKind::OpenScene: {
                 fs::path file = pathFromUtf8(files[0]);
-                if (!session_) scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
+                if (!play_.running()) scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
                 break;
             }
             case DialogKind::PackageFolder: addPackageFromFolder(pathFromUtf8(files[0])); break;
@@ -1104,7 +1106,7 @@ void EditorApp::savePrefabIfChanged() {
 // ============================================================================ play mode
 
 void EditorApp::startPlay() {
-    if (session_ || !projectOpen_) return;
+    if (play_.running() || !projectOpen_) return;
     if (buildState_ == 1) {
         playAfterBuild_ = true;
         logInfo("{}", tr("Waiting for the script build to finish..."));
@@ -1117,39 +1119,29 @@ void EditorApp::startPlay() {
     }
     savePrefabIfChanged();
     edit_.commit();
-    playSettings_.maps = playMaps(playSettings_.startMap);  // players start in the map of the open scene
+    play_.settings().maps = playMaps(play_.settings().startMap);  // players start in the map of the open scene
     // A singleplayer game plays like its build: the local server's settings (Network > Local game).
     const bool localGame = project_.settings.player.gameType == GameType::Singleplayer;
-    playSettings_.server = serverSettings(project_.settings, localGame);
-    playSettings_.client = clientSettings(project_.settings, localGame);
+    play_.settings().server = serverSettings(project_.settings, localGame);
+    play_.settings().client = clientSettings(project_.settings, localGame);
     // A game with a local server: test clients play as its player "local" (without package me.auth).
-    playSettings_.localAccount = project_.settings.player.hasLocalServer();
+    play_.settings().localAccount = project_.settings.player.hasLocalServer();
     // Session (C#): test clients start as the built game would (Player > Game type, Start mode)
-    playSettings_.gameType = project_.settings.player.gameType;
-    playSettings_.startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
+    play_.settings().gameType = project_.settings.player.gameType;
+    play_.settings().startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
     packages_.configure(project_.settings);
-    session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &packages_);
-    if (!guard("Play", [this] {
-            if (!session_->start()) session_.reset();
-        }) ||
-        !session_) {
-        session_.reset();
-        return;
-    }
-    setSessionControl(session_.get());  // Session.StartLocal / Connect / Leave of the test clients
-    paused_ = false;
+    if (!play_.start(*managedModule_, &packages_)) return;
     inputClient_ = nullptr;
     playInput_.clear();
     cursorReleased_ = false;
     // Like a real game: the Game view shows (and controls) the first client; the Scene view and the
-    // Hierarchy show the same client's world (the server world is one click away).
+    // Hierarchy show the same client's world (PlayService::start).
     gameClient_ = 0;
-    viewedPlayWorld_ = session_->clientCount() > 0 ? 1 : 0;
     focusWindow("Game");
     lastReliable_ = lastUnreliable_ = 0;
     std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
     std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
-    logInfo("{}", trf("Play: server + {} client(s)", playSettings_.clientCount));
+    logInfo("{}", trf("Play: server + {} client(s)", play_.settings().clientCount));
     // the shader warm-up of the Game view (its map's materials) and the pipelines made while playing
     // (docs/design/pipeline-cache.md): recorded for the warm-up of game builds
     {
@@ -1176,8 +1168,8 @@ void EditorApp::startPlay() {
 
 void EditorApp::playDefaultsForGameType() {
     if (project_.settings.player.gameType != GameType::Singleplayer) return;
-    playSettings_.clientCount = 1;  // the player
-    playSettings_.network = {};     // an in-memory network: no lag, no loss
+    play_.settings().clientCount = 1;  // the player
+    play_.settings().network = {};     // an in-memory network: no lag, no loss
 }
 
 std::mutex EditorApp::playSpawnsMutex_;
@@ -1193,7 +1185,7 @@ void EditorApp::recordSpawn(const World& world, AssetId prefab) {
 }
 
 void EditorApp::stopPlay() {
-    if (!session_) return;
+    if (!play_.running()) return;
     inputClient_ = nullptr;
     setActiveQualityLevel(-1);  // the game's quality choice ends with it (a build starts at the default too)
     playInput_.clear();
@@ -1201,9 +1193,7 @@ void EditorApp::stopPlay() {
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
     eventsSeen_.clear();
     eventsSelectedRecord_ = 0;
-    setSessionControl(nullptr);
-    guard("Stop", [this] { session_.reset(); });
-    session_.reset();
+    play_.stop();
     // the pipelines the game made while it was played: the warm-up of builds replays them
     scene_->setRecipeRecorder({});
     if (!playRecipes_.empty()) {
@@ -1235,31 +1225,8 @@ void EditorApp::stopPlay() {
     logInfo("{}", tr("Stop"));
 }
 
-int EditorApp::playWorldCount() const { return session_ ? 1 + session_->clientCount() : 0; }
-
-World* EditorApp::playWorld(int index) {
-    if (!session_) return nullptr;
-    if (index == 0) return viewedInstance() ? &viewedInstance()->world() : nullptr;
-    if (index - 1 < session_->clientCount()) return &session_->client(index - 1).world();
-    return nullptr;
-}
-
-ClientHost* EditorApp::playClient(int index) {
-    if (!session_ || index <= 0 || index - 1 >= session_->clientCount()) return nullptr;
-    return &session_->client(index - 1);
-}
-
-std::string EditorApp::playWorldName(int index) const {
-    if (index == 0) {
-        MapInstance* viewed = const_cast<EditorApp*>(this)->viewedInstance();
-        return viewed ? trf("Server: {}", viewed->name()) : std::string(tr("Server"));
-    }
-    ClientHost* c = const_cast<EditorApp*>(this)->playClient(index);
-    return c ? trf("Client {} (player {})", index - 1, c->id()) : std::string("?");
-}
-
 World* EditorApp::viewedWorld() {
-    if (session_) return playWorld(viewedPlayWorld_);
+    if (play_.running()) return play_.viewedWorld();
     return projectOpen_ ? &edit_.world() : nullptr;
 }
 
@@ -1305,7 +1272,7 @@ void EditorApp::update(float dt) {
         aiFilesDirty_ = false;
         refreshAiFiles();
     }
-    if (projectOpen_ && !session_) updateAttachments(edit_.world());  // attached entities follow their parents while editing
+    if (projectOpen_ && !play_.running()) updateAttachments(edit_.world());  // attached entities follow their parents while editing
     git_.update();  // hub: clone / init results
     codeEditor_.setLanguage(language());
     codeEditor_.update(dt);
@@ -1340,18 +1307,12 @@ void EditorApp::update(float dt) {
 
     fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
     editorTime_ += dt;
-    if (!session_) return;
+    if (!play_.running()) return;
     updateGameInput();
-    if (!paused_ || stepOnce_) {
-        float step = stepOnce_ ? 1.0f / 60.0f : dt * timeScale_;
-        // Game code (C++ modules, C# is guarded on its side) failing in play mode stops play
-        // mode instead of the editor.
-        if (!guard("Play mode", [&] { session_->update(std::min(step, 0.1f)); })) {
-            logError("{}", tr("Play mode stopped after an error (see above). The edited scene is not affected."));
-            stopPlay();
-            return;
-        }
-        stepOnce_ = false;
+    if (!play_.advance(dt)) {
+        logError("{}", tr("Play mode stopped after an error (see above). The edited scene is not affected."));
+        stopPlay();
+        return;
     }
     guard("Events", [this] { updateEventTracing(); });
     // the game may have asked for mouse look (Input.CursorLocked); Esc in the Game view frees the mouse
@@ -1368,7 +1329,7 @@ void EditorApp::sampleStats(float dt) {
     statsTimer_ += dt;
     if (statsTimer_ < 1.0f) return;
     statsTimer_ -= 1.0f;
-    MapInstance* viewed = viewedInstance();
+    MapInstance* viewed = play_.viewedInstance();
     if (!viewed) return;
     const auto& s = viewed->stats();
     if (viewed->id() != statsInstance_) {  // another instance: its own counters
@@ -1467,7 +1428,7 @@ void EditorApp::drawUi() {
     handleShortcuts();
 
     // One undo step per finished interaction (not per frame of a drag).
-    if (!session_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !undoHeld_) edit_.commit();
+    if (!play_.running() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !undoHeld_) edit_.commit();
     // ...and of the other stacks (a node dragged on a canvas: when the mouse button is up)
     bool mouseDown = false;
     for (bool down : ImGui::GetIO().MouseDown) mouseDown = mouseDown || down;

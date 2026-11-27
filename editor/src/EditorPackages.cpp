@@ -172,7 +172,7 @@ void EditorApp::selectEntity(EntityId entity) {
 }
 
 EntityId EditorApp::createEntity(const char* name) {
-    if (session_ || !projectOpen_) return kInvalidEntity;
+    if (play_.running() || !projectOpen_) return kInvalidEntity;
     EntityId e = edit_.createEntity(name);
     edit_.world().get<Transform>(e)->position = placementPoint();
     putInCurrentFolder(e);  // the folder selected in the Hierarchy
@@ -182,7 +182,7 @@ EntityId EditorApp::createEntity(const char* name) {
 }
 
 EntityId EditorApp::createCamera() {
-    if (session_ || !projectOpen_) return kInvalidEntity;
+    if (play_.running() || !projectOpen_) return kInvalidEntity;
     World& world = edit_.world();
     const ComponentId cameraId = edit_.registry().idOf(kCameraName);
     const bool first = cameraId == kInvalidComponent || world.entitiesWith(cameraId).empty();

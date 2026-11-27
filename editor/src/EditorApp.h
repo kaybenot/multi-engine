@@ -23,6 +23,7 @@
 #include "EditorCamera.h"
 #include "EditorSettings.h"
 #include "GameBuild.h"
+#include "PlayService.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
 #include "SceneService.h"
@@ -227,7 +228,7 @@ public:
     SnapshotUndo& managedUndo(const std::string& window);  // the own undo of a C# window (EditorWindow.CaptureUndoState)
     EntityId createEntity(const char* name) override;
     void destroyEntity(EntityId entity) override {
-        if (session_ || !edit_.world().alive(entity)) return;
+        if (play_.running() || !edit_.world().alive(entity)) return;
         edit_.destroy(entity);
         selection_.forget(entity);
     }
@@ -239,9 +240,9 @@ public:
     std::filesystem::path sceneFile() const override { return edit_.file(); }
     bool saveScene() override { return scenes_.save(); }
     bool reloadScene() override { return scenes_.reload(); }
-    PlaySession* playSession() override { return session_.get(); }
+    PlaySession* playSession() override { return play_.session(); }
     World* viewedWorld() override;
-    ClientHost* viewedClient() override { return session_ ? playClient(viewedPlayWorld_) : nullptr; }
+    ClientHost* viewedClient() override { return play_.viewedClient(); }
     AssetDatabase& assets() override { return assets_; }
     void refreshAssets() override;
     void selectFile(const std::filesystem::path& file) override { selectAsset(file); }
@@ -493,13 +494,9 @@ private:
     void loadPrefabForEditing(const std::filesystem::path& file);
     void savePrefabIfChanged();
 
-    // ---- play mode
+    // ---- play mode (PlayService.h: the session, pause / step, which world is viewed)
     void startPlay();
     void stopPlay();
-    World* playWorld(int index);  // 0 = server (the viewed map instance), 1.. = client (index - 1)
-    // The server's map instance the editor shows in play mode (Hierarchy, Inspector, Scene view);
-    // chosen in the Hierarchy / Scene view / Instances window. Null when the server runs none.
-    MapInstance* viewedInstance();
     // The worlds to look at (server instances, clients): the items of the Hierarchy's and Scene view's menu.
     void drawPlayWorldItems();
     void drawMapsWindow();       // Window > Server > Maps
@@ -512,9 +509,6 @@ private:
     nlohmann::json runServerCommand(const nlohmann::json& command);
     void registerServerTools();  // list_instances, transfer_player, create_instance, close_instance
     void drawClientStartMaps();  // Play Settings: where each test client starts
-    ClientHost* playClient(int index);
-    std::string playWorldName(int index) const;
-    int playWorldCount() const;
 
     // ---- menus and windows (Menus.cpp)
     void drawMainMenu();
@@ -903,9 +897,8 @@ private:
     float scriptPollTimer_ = 0;
     std::filesystem::file_time_type scriptStamp_{};
 
-    // play
-    PlaySettings playSettings_;
-    std::unique_ptr<PlaySession> session_;
+    // play mode (PlayService.h): the session, its settings, time control, the viewed world
+    PlayService play_;
     MapRegistry maps_;
     bool mapsLoaded_ = false;
     // Project Settings > Maps: the maps being edited (written when an edit is finished)
@@ -922,11 +915,6 @@ private:
         bool dragging = false;
         CellCoord dragStart;
     } mapsPage_;
-    bool paused_ = false;
-    bool stepOnce_ = false;
-    float timeScale_ = 1.0f;
-    int viewedPlayWorld_ = 0;     // Scene view + Hierarchy: 0 = server, 1.. = clients
-    MapInstanceId viewedInstanceId_ = 0;  // ...which instance of the server (0: the first)
     MapInstanceId statsInstance_ = 0;     // the instance the Network window's numbers come from
     // Window > Server > Instances on a dedicated server: its admin channel (the token stays in memory)
     struct DedicatedServer {

@@ -394,7 +394,7 @@ void EditorApp::drawCellsSection(const MapDefinition& map) {
     if (ImGui::InputInt4(tr("Region (x, z to x, z)"), r))
         mapsPage_.region = {{std::min(r[0], r[2]), std::min(r[1], r[3])}, {std::max(r[0], r[2]), std::max(r[1], r[3])}};
 
-    ImGui::BeginDisabled(session_ != nullptr);
+    ImGui::BeginDisabled(play_.running());
     if (ui::button(tr("Edit all cells"), ui::Icon::World)) runOrAskToSaveAll([this, map] { openCells(map, nullptr); });
     ImGui::SameLine();
     if (ui::button(tr("Edit the region"), ui::Icon::Grid)) {
