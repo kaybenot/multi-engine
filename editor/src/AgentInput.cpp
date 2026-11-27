@@ -259,7 +259,8 @@ void EditorApp::registerAgentActionTool() {
             "'id' from editor_ui_tree / editor_state (e.g. 'MainMenu/File', 'Inspector/Transform/Position[1]', a dialog's "
             "button 'Unsaved changes/Save'), by its label when that is unique, or give x, y (UI pixels, as in rect). "
             "Actions: click, doubleClick, rightClick (context menus), hover (shows the tooltip), drag (to = another target, or "
-            "toX / toY), scroll (dy lines, + = up), type (text into the field that has the keyboard, or the target field), "
+            "toX / toY; 'keys': modifiers held, e.g. 'Shift'), scroll (dy lines, + = up; 'keys': modifiers held, e.g. 'Ctrl' "
+            "to zoom a timeline), type (text into the field that has the keyboard, or the target field), "
             "key ('Ctrl+S', 'Enter', 'Escape', 'Delete', 'F5'; with a target it is clicked first so its window gets the keys), "
             "select (option of a combo, or an item of the menu the target opens: target 'MainMenu/File', option 'Save "
             "Scene'), setValue (a field: the value typed in and confirmed with Enter; a check box: true / false; a combo: "
@@ -278,7 +279,7 @@ void EditorApp::registerAgentActionTool() {
                      .number("toX", "drag: where to drop, UI pixels")
                      .number("toY", "")
                      .string("text", "type: the text")
-                     .string("keys", "key: the key or chord, e.g. 'Ctrl+S'")
+                     .string("keys", "key: the key or chord, e.g. 'Ctrl+S'; scroll / drag: modifiers held meanwhile, e.g. 'Ctrl' or 'Shift'")
                      .string("option", "select: the option / menu item (label or path)")
                      .property("value", {{"description", "setValue: the new value (number, text or true/false)"}})
                      .number("dy", "scroll: lines (+ up, - down; default -3)"),
@@ -296,7 +297,9 @@ void EditorApp::registerAgentActionTool() {
                 if (action == "setValue" && !args.has("value")) throw ToolError("setValue needs 'value'.");
                 std::vector<ImGuiKey> mods;
                 ImGuiKey key = ImGuiKey_None;
-                if (std::string error; action == "key" && !parseChord(args.string("keys"), mods, key, &error)) throw ToolError(error);
+                const bool heldKeys = (action == "scroll" || action == "drag") && args.has("keys");  // modifiers held meanwhile
+                if (std::string error; (action == "key" || heldKeys) && !parseChord(args.string("keys"), mods, key, &error)) throw ToolError(error);
+                if (heldKeys && key != ImGuiKey_None) throw ToolError("scroll / drag take modifier keys only ('Ctrl', 'Shift', 'Alt').");
 
                 auto a = std::make_shared<AgentAction>();
                 a->reply = call.defer();
@@ -438,6 +441,7 @@ void EditorApp::registerAgentActionTool() {
                             if (a.has("to") && resolve(a.string("to"), tx, ty, error) < 0) return finishAgentAction(s, error);
                             s.ops.push_back(move(s.x, s.y));
                             s.ops.push_back(checkHover);
+                            if (!mods.empty()) s.ops.push_back(keys(mods, ImGuiKey_None, true));
                             s.ops.push_back(button(ImGuiMouseButton_Left, true));
                             for (int i = 1; i <= 6; ++i) {
                                 const float f = static_cast<float>(i) / 6.0f;
@@ -445,11 +449,14 @@ void EditorApp::registerAgentActionTool() {
                             }
                             s.ops.push_back(wait);
                             s.ops.push_back(button(ImGuiMouseButton_Left, false));
+                            if (!mods.empty()) s.ops.push_back(keys(mods, ImGuiKey_None, false));
                             finishSteps(s, 2);
                         } else if (action == "scroll") {
                             const float dy = static_cast<float>(a.number("dy", -3.0));
                             s.ops.push_back(move(s.x, s.y));
+                            if (!mods.empty()) s.ops.push_back(keys(mods, ImGuiKey_None, true));
                             s.ops.push_back([dy](AgentAction&) { ImGui::GetIO().AddMouseWheelEvent(0.0f, dy); });
+                            if (!mods.empty()) s.ops.push_back(wait), s.ops.push_back(keys(mods, ImGuiKey_None, false));
                             finishSteps(s, 2);
                         } else if (action == "type" || action == "key") {
                             if (s.targetId) click(s, ImGuiMouseButton_Left, 1), s.ops.push_back(wait);

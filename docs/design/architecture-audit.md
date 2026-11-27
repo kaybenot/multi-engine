@@ -272,9 +272,35 @@ Dwie decyzje, które warto znać:
 
 - **`AgentService` ma stan i to, co nie potrzebuje reszty edytora.** Narzędzia agenta (`AgentTools.cpp`, `AgentInput.cpp`) i plan klatki (`AgentMode.cpp`) czytają cały edytor (scenę, Play, buildy, okna), więc zostały metodami `EditorApp`; usługa przejęła ich stan, synchronizację wątków (mutex i zmienna warunkowa były polami struktury w `EditorApp`) oraz odczyt klatki dla `editor_screenshot`.
 
-**Co z 6d zostało.** `EditorApp.h` ma 1005 linii (było 1136): ubyło pól, ale deklaracje paneli (`drawHierarchy`, `drawInspector`, `drawContentBrowser`, …) i ich stan (filtry, foldery, zmiana nazwy, widok sceny, prefab w Inspektorze) nadal są w tej klasie. Punkt „panele jako osobne klasy z wąskim `EditorContext`" nie jest zrobiony: panel potrzebuje dziś kilkunastu rzeczy naraz (`selection_`, `scenes_`, `play_`, zasoby, miniatury, C# edytora, okna modalne), więc pierwszym krokiem jest wewnętrzny kontekst paneli (odwołania do usług + to, co dziś panel bierze z `EditorApp` wprost), a dopiero potem przenoszenie paneli po jednym, zaczynając od tych, które mają własny stan i mało wspólnego: Console, Network, Prefs, Events, Input Actions. Usługi z tej tury są do tego przygotowane: żadna nie zna `EditorApp`.
+**Co z 6d zostało.** `EditorApp.h` ma 1032 linie (było 1136): ubyło pól, ale deklaracje paneli (`drawHierarchy`, `drawInspector`, `drawContentBrowser`, …) i ich stan (filtry, foldery, zmiana nazwy, widok sceny, prefab w Inspektorze) nadal są w tej klasie. Punkt „panele jako osobne klasy z wąskim `EditorContext`" nie jest zrobiony: panel potrzebuje dziś kilkunastu rzeczy naraz (`selection_`, `scenes_`, `play_`, zasoby, miniatury, C# edytora, okna modalne), więc pierwszym krokiem jest wewnętrzny kontekst paneli (odwołania do usług + to, co dziś panel bierze z `EditorApp` wprost), a dopiero potem przenoszenie paneli po jednym, zaczynając od tych, które mają własny stan i mało wspólnego: Console, Network, Prefs, Events, Input Actions. Usługi z tej tury są do tego przygotowane: żadna nie zna `EditorApp`.
 
 Sprawdzenie każdej usługi: pełny `build.bat test` przed commitem (16 zestawów C++, 41 testów C#, cofanie w oknach, tryb agenta, przykłady z dokumentacji) i scenariusze w działającym edytorze przez tryb agenta. Zaznaczenie: klik w Hierarchii, Ctrl+A, Ctrl+D, Delete, Ctrl+Z, plik w oknie Project i powrót do encji. Scena: Ctrl+N przy niezapisanych zmianach (Cancel, Don't save), Ctrl+S bez pliku („Save scene as"), otwarcie, zapis, cofnięcie po zapisie. Play: start z dwoma klientami, upływ czasu, pauza (czas stoi), krok (dokładnie 1/60 s), skala czasu, przełączenie Hierarchii na świat serwera i z powrotem na klienta, F6, stop (scena wraca bez zmian). Buildy: build skryptów udany, z błędem kompilacji (komunikat wraca do narzędzia, `lastBuildFailed`) i po poprawce; `play_start` przy nieaktualnych skryptach (Play rusza po buildzie); `game_build` z uruchomieniem w tle (serwer i dwóch klientów), `build_client_status`, `game_log`, błąd dla nieistniejącego klienta, `game_stop`. Agent: test trybu agenta z `build.bat test` (limit klatek w tle, zrzuty, drzewo UI, akcje UI, blokada okien systemowych) i te same narzędzia używane do wszystkich scenariuszy powyżej.
+
+### 4.3 Okno Action na wspólnej osi czasu (6b) i `AssetDocument` (6c)
+
+`packages/me.actions/editor/ActionWindow.cpp` miało własną oś czasu: suwak „Zoom", linijkę rysowaną ręcznie, przesuwanie zakresów o ruch myszy z klatki na klatkę i przewijanie paskiem okna podrzędnego. Teraz oś to `TimelineView` (`me/editor/Timeline.h`), ta sama co w Audio Designerze.
+
+Skróty i scenariusze spisane **przed** zmianą (stare okno, przejście przez tryb agenta) i wynik **po** niej:
+
+| Scenariusz | Przed | Po |
+|---|---|---|
+| Klik w linijkę | playhead w to miejsce | bez zmian (z przyciąganiem do siatki 0,05 s; Shift: dokładnie) |
+| Przeciąganie po linijce | **przesuwało całe okno** (linijka była pustym miejscem okna, nie widżetem), playhead stał | przesuwa playhead |
+| Przeciąganie środka zakresu | przesuwa zakres o ruch myszy | przesuwa; z „Snap" przyciąga do siatki, do końców innych zakresów, zdarzeń i playheada; Shift: swobodnie |
+| Przeciąganie końca zakresu | zmienia początek / koniec | bez zmian (z przyciąganiem jak wyżej) |
+| Prawy klik w zakres | usuwa zakres | bez zmian |
+| Dwuklik w pusty wiersz | nowy zakres 0,1 s w tym miejscu | bez zmian (początek na siatce) |
+| Dwuklik w wiersz zdarzeń | nowe zdarzenie, zaznaczone; pola nazwy i „Server" | bez zmian |
+| Przeciąganie zdarzenia, „Remove event" | przesuwa / usuwa | bez zmian; **Delete** usuwa zaznaczone zdarzenie |
+| „+ track", „x" przy ścieżce | dodaje / usuwa ścieżkę | bez zmian |
+| Ctrl+Z / Ctrl+Y, Ctrl+S, „Save" | cofanie kroków okna, zapis | bez zmian (przez `AssetDocument`, niżej) |
+| Play / Pause w menu | odtwarza od playheada | bez zmian; **spacja** robi to samo, **Home** wraca na początek |
+| Powiększenie | suwak „Zoom" 0,25x–8x | **Ctrl + kółko** w miejscu kursora, **F** i przycisk „Fit" pokazują całą akcję |
+| Przewijanie w czasie | pasek przewijania okna podrzędnego | środkowy przycisk myszy, Shift + kółko, pasek osi pod wierszami |
+
+Zmiany, które widać: suwak „Zoom" zniknął (zastąpiły go „Snap" i „Fit"), wiersze i znaczniki biorą kolory z motywu (w jasnym motywie ścieżki były czarne z żółtym playheadem na białym tle), za końcem akcji tło jest przygaszone. Zrzuty: [ciemny przed](architecture-audit/etap6b-action-przed-ciemny.png), [ciemny po](architecture-audit/etap6b-action-po-ciemny.png), [jasny przed](architecture-audit/etap6b-action-przed-jasny.png), [jasny po](architecture-audit/etap6b-action-po-jasny.png).
+
+**`AssetDocument`.** Okno miało własny stos cofania (`SnapshotUndo`), własny znacznik zapisanej wersji i własne Ctrl+S, a przy otwieraniu innego pliku **po cichu zapisywało** bieżący. Teraz dokument jest `AssetDocument` jak w Animatorze i Audio Designerze: gwiazdka w tytule okna, Ctrl+S i cofanie przez wspólną usługę, a przed utratą zmian pytanie Save / Don't save / Cancel. Plik zapisany przez narzędzie (`action_edit`) jest wczytywany ponownie tylko wtedy, gdy okno nie ma niezapisanych zmian (wcześniej okno nadpisywało zapis narzędzia swoim stanem). Przy okazji poprawka: plik źródłowy jest zamykany, zanim importer zacznie go czytać.
 
 Reszta etapu 6 jest w sekcji 6.
 

@@ -186,7 +186,7 @@ jedno sprawdzenie argumentu); gra wydana bez flagi nie słucha na żadnym porcie
 | `editor_ui_tree` | `window` (tytuł albo id), `maxDepth`, `maxItems`, `visibleOnly`, `writeTo` | okna z elementami: `path`, `id`, `type`, `label`, `rect`, `value`, `checked`, `open`, `disabled`, `hovered`, `active` | tak |
 | `editor_screenshot` | `window` (opcjonalnie), `maxWidth` | PNG całego UI albo wycięte okno | tak |
 | `editor_wait` | `until`: `tasksDone` \| `popupOpen` \| `popupClosed` \| `log` \| `frames`; `text`, `frames`, `timeoutSeconds` | co zaszło, czas, stan | tak |
-| `editor_ui_action` | `action`: `click` \| `doubleClick` \| `rightClick` \| `hover` \| `drag` \| `scroll` \| `type` \| `key` \| `select` \| `setValue`; cel: `target` (ścieżka/ID/etykieta) albo `x`,`y` (piksele UI); `to` / `toX`,`toY` (drag), `text`, `keys` (`Ctrl+S`), `option`, `value`, `dy` | znaleziony cel, czy aktywny, zmiany (popupy, okna, wartość, błędy, zablokowane działania) | nie |
+| `editor_ui_action` | `action`: `click` \| `doubleClick` \| `rightClick` \| `hover` \| `drag` \| `scroll` \| `type` \| `key` \| `select` \| `setValue`; cel: `target` (ścieżka/ID/etykieta) albo `x`,`y` (piksele UI); `to` / `toX`,`toY` (drag), `text`, `keys` (`Ctrl+S`; przy `scroll` i `drag`: modyfikatory trzymane w trakcie, np. `Ctrl`, `Shift`), `option`, `value`, `dy` | znaleziony cel, czy aktywny, zmiany (popupy, okna, wartość, błędy, zablokowane działania) | nie |
 | `play_pointer` | `client`, `x`,`y` (0..1 albo `pixels: true`), `action`: `move` \| `click` \| `down` \| `up` \| `drag` \| `scroll`; `button`, `toX`,`toY`, `seconds`, `wheel` | wykonany krok, pozycja | nie |
 | `play_run.inputs` | kroki z `pointer: {...}` obok akcji | jak dotąd | nie |
 | `ui_interact` | `element` (nazwa/ścieżka z `ui_status`), `entity`, `client`, `action`: `click` \| `toggle` \| `setValue` \| `setText` \| `select` \| `focus` \| `navigate`; `value`, `text`, `option`, `direction`, `submit` | stan elementu po akcji, zdarzenia UI (UiClicked …) | nie |
@@ -293,7 +293,7 @@ jednego rdzenia procesu edytora (`TotalProcessorTime`), FPS i czasy z `performan
 - Rodzic: węzeł/karta, której id jest na szczycie stosu id (ImGui wkłada id otwartego węzła przed raportem), inaczej
   ostatni otwarty nagłówek w oknie aż do nagłówka na tym samym poziomie lub elementu płycej na stosie id.
 - Tekst modalu: tekst narysowany po elemencie paska tytułu trafia do okna (`text`).
-- `editor_ui_action` (AgentInput.cpp): kolejka operacji, jedna na klatkę (`uiFrames_`), nagrania asynchroniczne.
+- `editor_ui_action` (AgentInput.cpp): kolejka operacji, jedna na klatkę (`AgentService::uiFrames`), nagrania asynchroniczne. `scroll` i `drag` przyjmują `keys` z samymi modyfikatorami (Ctrl + kółko powiększa oś czasu, Shift + przeciąganie omija przyciąganie): tak sprawdza się skróty wspólnej osi czasu.
   Ruch, wciśnięcie i puszczenie w osobnych klatkach; `AppWindow::setBeforeNewFrame` ponawia pozycję wirtualnej myszy
   po `ImGui_ImplSDL3_NewFrame` (backend przy oknie z fokusem i myszą poza nim dokłada globalną pozycję).
   `hovered` sprawdzane dwa razy (widżety `AllowOverlap` dostają hover klatkę później), a gdy cel nie dostał myszy —

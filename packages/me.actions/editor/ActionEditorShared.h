@@ -9,7 +9,9 @@
 
 #include "me/actions/ActionAsset.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/Timeline.h"
 #include "me/editor/Undo.h"
 
 namespace me::actions {
@@ -23,11 +25,16 @@ std::vector<AssetId> importOutdatedActions(AssetDatabase& assets, bool force);
 
 // The Action window: the tracks and events of one .action on a timeline, its clip and volumes, undo, and a preview
 // on the entity selected in the scene (posed by the clip at the playhead, with the volumes and the root motion path).
+// The time axis is the editor's TimelineView (me/editor/Timeline.h): zoom, pan, the ruler, snapping and the keys
+// are those of every timeline of the editor.
 class ActionWindow {
 public:
     explicit ActionWindow(editor::EditorContext& context);
     ~ActionWindow();
+    // Shows the file; unsaved changes of the action shown now are asked about first (AssetDocument::guard).
     void open(const std::filesystem::path& file);
+    // The file was written outside the window (a tool): shown again, unless the window has unsaved changes.
+    void reloadIfShowing(const std::filesystem::path& file);
     void drawWindow(bool& open);
     void sceneOverlay(const editor::SceneOverlay& view);
     void stopPreview();
@@ -35,7 +42,7 @@ public:
 
 private:
     void load();
-    bool save();
+    bool write(std::string* error);  // the document's save: the source file, then the importer compiles it
     void reparse();  // doc_ -> def_ (preview, ranges in microseconds)
     void drawProperties();
     void drawTimeline();
@@ -48,11 +55,15 @@ private:
     std::filesystem::path file_;
     nlohmann::json doc_;
     ActionDef def_;
-    std::unique_ptr<editor::SnapshotUndo> undo_;
-    uint64_t savedRevision_ = 0;
+    editor::AssetDocument document_;  // undo of doc_, the unsaved marker, Ctrl+S, the question before changes are lost
     float playhead_ = 0.0f;  // seconds
     bool playing_ = false;
-    float zoom_ = 1.0f;
+    editor::TimelineView view_;  // zoom and scroll of the time axis
+    bool fit_ = true;            // show the whole action at the next frame
+    float dragOffset_ = 0.0f;    // dragging a range or an event: the mouse's time minus the dragged edge's
+    // The times ranges and events stick to while one is dragged: every other range's edges, the events, the
+    // playhead, the action's start and end (not the dragged thing's own).
+    std::vector<double> snapEdges(int exceptTrack, int exceptRange, int exceptEvent) const;
     int selectedEvent_ = -1;
     int selectedTrack_ = -1;
     std::string message_;

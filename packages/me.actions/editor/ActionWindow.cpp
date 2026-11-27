@@ -5,6 +5,7 @@
 #include "ActionEditorShared.h"
 #include "me/actions/Actions.h"
 #include "me/core/Log.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
@@ -29,12 +30,8 @@ using namespace me::editor;
 namespace {
 constexpr float kRowHeight = 22.0f;
 constexpr float kLabelWidth = 150.0f;
-
-ImU32 tagColor(size_t i) {
-    static const ImU32 colors[] = {IM_COL32(90, 160, 230, 200), IM_COL32(230, 140, 60, 200), IM_COL32(120, 200, 110, 200),
-                                   IM_COL32(210, 90, 160, 200), IM_COL32(220, 200, 80, 200), IM_COL32(140, 120, 230, 200)};
-    return colors[i % std::size(colors)];
-}
+constexpr float kRulerHeight = 26.0f;
+constexpr float kEdge = 6.0f;  // pixels at a range's ends that resize it
 
 json& arr(json& j, const char* key) {
     if (!j.contains(key) || !j[key].is_array()) j[key] = json::array();
@@ -60,29 +57,36 @@ Vec3 rotateYaw(Vec3 v, float yaw) {
 
 }  // namespace
 
-ActionWindow::ActionWindow(EditorContext& context) : context_(context) {}
+ActionWindow::ActionWindow(EditorContext& context) : context_(context) {
+    document_.bind({.snapshot = [this] { return doc_; },
+                    .restore =
+                        [this](const json& j) {
+                            doc_ = j;
+                            reparse();
+                        },
+                    .save = [this](std::string* error) { return write(error); }});
+}
 
 ActionWindow::~ActionWindow() { stopPreview(); }
 
 void ActionWindow::open(const fs::path& file) {
-    if (undo_ && undo_->revision() != savedRevision_ && !file_.empty()) save();
-    file_ = file;
-    load();
+    document_.guard([this, file] {
+        file_ = file;
+        load();
+    });
+}
+
+void ActionWindow::reloadIfShowing(const fs::path& file) {
+    if (!file_.empty() && file == file_ && !document_.dirty()) load();  // unsaved edits win
 }
 
 void ActionWindow::load() {
     std::ifstream f(file_);
     doc_ = f ? json::parse(f, nullptr, false) : json();
     if (!doc_.is_object()) doc_ = json{{"version", 1}, {"length", 1.0}, {"tracks", json::array()}, {"events", json::array()}};
-    undo_ = std::make_unique<SnapshotUndo>(
-        trf("Action: {}", pathToUtf8(file_.filename())), [this] { return doc_; },
-        [this](const json& j) {
-            doc_ = j;
-            reparse();
-        });
-    undo_->reset();
-    savedRevision_ = undo_->revision();
+    document_.opened();
     playhead_ = 0.0f;
+    fit_ = true;
     selectedEvent_ = selectedTrack_ = -1;
     message_.clear();
     reparse();
@@ -100,18 +104,17 @@ void ActionWindow::reparse() {
     }
 }
 
-bool ActionWindow::save() {
+bool ActionWindow::write(std::string* error) {
     if (file_.empty()) return false;
-    std::ofstream f(file_);
-    if (!f) {
-        message_ = "cannot write " + pathToUtf8(file_);
-        return false;
-    }
-    f << doc_.dump(2) << "\n";
-    if (undo_) {
-        undo_->commit();
-        savedRevision_ = undo_->revision();
-    }
+    {
+        std::ofstream f(file_);
+        if (!f) {
+            message_ = "cannot write " + pathToUtf8(file_);
+            if (error) *error = message_;
+            return false;
+        }
+        f << doc_.dump(2) << "\n";
+    }  // (closed before the importer reads it)
     context_.refreshAssets();  // the importer compiles it (and bakes what it can)
     return true;
 }
@@ -133,33 +136,33 @@ void ActionWindow::bake() {
     const json baked = actionToJson(def);
     if (baked.contains("rootMotion")) doc_["rootMotion"] = baked["rootMotion"];
     if (baked.contains("volumes")) doc_["volumes"] = baked["volumes"];
-    undo_->changed(tr("Bake"));
+    document_.changed(tr("Bake"));
     reparse();
     message_ = tr("Baked from the clip.");
 }
 
 void ActionWindow::drawWindow(bool& open) {
-    if (!ImGui::Begin(windowTitle("Action", "Action").c_str(), &open, ImGuiWindowFlags_MenuBar)) {
+    if (!ImGui::Begin(document_.title(tr("Action"), "Action").c_str(), &open, ImGuiWindowFlags_MenuBar)) {
         ImGui::End();
+        document_.drawGuard();
         return;
     }
-    if (!undo_) {
+    if (file_.empty()) {
         undoService().bindNone();
         ImGui::TextDisabled("%s", tr("Open an .action file (double-click it in the Project window), or create one: Create > Action."));
         ImGui::End();
         return;
     }
-    undoService().bind(*undo_);
-    const bool dirty = undo_->revision() != savedRevision_;
+    document_.handleShortcuts();  // the document's undo stack for this window, Ctrl+S
+    const bool dirty = document_.dirty();
     if (ImGui::BeginMenuBar()) {
         ImGui::TextUnformatted(pathToUtf8(file_.filename()).c_str());
         if (dirty) ImGui::TextDisabled("*");
-        if (ImGui::MenuItem(tr("Save"), "Ctrl+S")) save();
+        if (ImGui::MenuItem(tr("Save"), "Ctrl+S")) document_.save();
         if (ImGui::MenuItem(tr("Bake from clip"))) bake();
         if (ImGui::MenuItem(playing_ ? tr("Pause") : tr("Play"))) playing_ = !playing_;
         ImGui::EndMenuBar();
     }
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) save();
     if (playing_) {
         playhead_ += ImGui::GetIO().DeltaTime;
         const float length = static_cast<float>(netTimeToSeconds(def_.length));
@@ -177,12 +180,14 @@ void ActionWindow::drawWindow(bool& open) {
         drawPreview2D();
         ImGui::EndChild();
         ImGui::TableSetColumnIndex(1);
-        ImGui::BeginChild("##timeline", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar);
+        // (Ctrl / Shift + wheel belong to the time axis: zoom and pan)
+        ImGui::BeginChild("##timeline", ImVec2(0, 0), false, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift ? ImGuiWindowFlags_NoScrollWithMouse : 0);
         drawTimeline();
         ImGui::EndChild();
         ImGui::EndTable();
     }
     ImGui::End();
+    document_.drawGuard();  // the question before unsaved changes are lost (another action is opened)
     updatePose();
 }
 
@@ -240,7 +245,7 @@ void ActionWindow::drawProperties() {
     }
     ImGui::TextDisabled("%s", trf("{} keys", root.contains("keys") && root["keys"].is_array() ? root["keys"].size() : 0).c_str());
     if (changed) {
-        undo_->changed();
+        document_.changed();
         reparse();
     }
 }
@@ -280,7 +285,7 @@ void ActionWindow::drawVolumes() {
         changed = true;
     }
     if (changed) {
-        undo_->changed();
+        document_.changed();
         reparse();
     }
 }
@@ -307,37 +312,77 @@ void ActionWindow::drawPreview2D() {
     ImGui::Dummy(size);
 }
 
+std::vector<double> ActionWindow::snapEdges(int exceptTrack, int exceptRange, int exceptEvent) const {
+    std::vector<double> edges{0.0, static_cast<double>(std::max(0.01f, doc_.value("length", 1.0f))), static_cast<double>(playhead_)};
+    if (auto tracks = doc_.find("tracks"); tracks != doc_.end() && tracks->is_array())
+        for (size_t t = 0; t < tracks->size(); ++t) {
+            const auto ranges = (*tracks)[t].find("ranges");
+            if (ranges == (*tracks)[t].end() || !ranges->is_array()) continue;
+            for (size_t r = 0; r < ranges->size(); ++r) {
+                const json& range = (*ranges)[r];
+                if ((static_cast<int>(t) == exceptTrack && static_cast<int>(r) == exceptRange) || !range.is_array() || range.size() < 2) continue;
+                edges.push_back(range[0].get<double>());
+                edges.push_back(range[1].get<double>());
+            }
+        }
+    if (auto events = doc_.find("events"); events != doc_.end() && events->is_array())
+        for (size_t i = 0; i < events->size(); ++i)
+            if (static_cast<int>(i) != exceptEvent) edges.push_back((*events)[i].value("time", 0.0));
+    return edges;
+}
+
 void ActionWindow::drawTimeline() {
     const std::vector<std::string> tags = projectTags(context_);
     const float length = std::max(0.01f, doc_.value("length", 1.0f));
-    ImGui::SetNextItemWidth(120.0f);
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
     {
-        UndoService::Ignore ignore;
-        ImGui::SliderFloat(tr("Zoom"), &zoom_, 0.25f, 8.0f, "%.2fx");
-        ImGui::SameLine();
+        UndoService::Ignore view;  // how the action is shown, not what it is
         ImGui::SetNextItemWidth(160.0f);
         ImGui::SliderFloat(tr("Time"), &playhead_, 0.0f, length, "%.3f s");
+        ImGui::SameLine();
+        ImGui::Checkbox(tr("Snap"), &view_.snapping);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Ranges and events move in steps of 0.05 s and stick to each other's edges and the playhead (hold Shift to move freely)."));
+        ImGui::SameLine();
+        if (ui::button(tr("Fit"), ui::Icon::None, tr("Shows the whole action (F). Ctrl + wheel zooms at the cursor, the middle button pans."))) fit_ = true;
     }
-    const float width = std::max(200.0f, (ImGui::GetContentRegionAvail().x - kLabelWidth) * zoom_);
-    const float pxPerSecond = width / length;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 start = ImGui::GetCursorScreenPos();
-    const float x0 = start.x + kLabelWidth;
-    auto xOf = [&](float t) { return x0 + t * pxPerSecond; };
-    auto tOf = [&](float x) { return std::clamp((x - x0) / pxPerSecond, 0.0f, length); };
+    const float x0 = start.x + kLabelWidth;                                                   // the lanes: where time is drawn
+    const float x1 = std::max(x0 + 40.0f, start.x + ImGui::GetContentRegionAvail().x);
+    const float laneW = x1 - x0;
     bool changed = false;
 
-    // ruler
-    for (float t = 0.0f; t <= length + 1e-4f; t += length > 2.0f ? 0.5f : 0.1f) {
-        dl->AddLine(ImVec2(xOf(t), start.y), ImVec2(xOf(t), start.y + 8), IM_COL32(150, 150, 150, 255));
-        char text[16];
-        std::snprintf(text, sizeof(text), "%.1f", t);
-        dl->AddText(ImVec2(xOf(t) + 2, start.y), IM_COL32(160, 160, 160, 255), text);
+    view_.begin(ImVec2(x0, ImGui::GetWindowPos().y), ImVec2(x1, ImGui::GetWindowPos().y + ImGui::GetWindowHeight()), length);
+    if (fit_ || (focused && !io.WantTextInput && !io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false))) {
+        view_.fit(0.0, length);
+        fit_ = false;
     }
-    ImGui::Dummy(ImVec2(kLabelWidth + width, 16.0f));
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) playhead_ = tOf(ImGui::GetIO().MousePos.x);
+    const float endX = view_.x(length);  // where the action ends: what lies after it is not part of it
+    // An invisible item over [xa, xb] of a row, cut to the lanes (what is scrolled out of them cannot be grabbed).
+    auto hit = [&](const char* id, float xa, float xb, float y, float height) {
+        xa = std::max(xa, x0);
+        xb = std::min(xb, x1);
+        if (xb - xa < 1.0f) return false;
+        ImGui::SetCursorScreenPos(ImVec2(xa, y));
+        ImGui::InvisibleButton(id, ImVec2(xb - xa, height));
+        return true;
+    };
+    auto drawLane = [&](float y, float height, bool alt) {
+        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x1, y + height), ui::color(alt ? ui::Role::LaneAlt : ui::Role::Lane));
+        view_.drawGrid(dl, y, y + height);
+        if (endX < x1) dl->AddRectFilled(ImVec2(std::max(endX, x0), y), ImVec2(x1, y + height), ImGui::GetColorU32(ImGuiCol_WindowBg, 0.6f));
+    };
 
-    // tracks of tagged ranges
+    // ---- the ruler: click or drag moves the playhead
+    const ImVec2 r0(x0, start.y), r1(x1, start.y + kRulerHeight);
+    view_.drawRuler(dl, r0, r1);
+    double rulerTime = 0.0;
+    if (view_.rulerInput("##ruler", r0, r1, &rulerTime)) playhead_ = std::clamp(static_cast<float>(view_.snap(rulerTime)), 0.0f, length);
+    ImGui::SetCursorScreenPos(ImVec2(start.x, r1.y + 2.0f));
+
+    // ---- tracks of tagged ranges
     json& tracks = arr(doc_, "tracks");
     for (size_t i = 0; i < tracks.size(); ++i) {
         json& track = tracks[i];
@@ -360,33 +405,43 @@ void ActionWindow::drawTimeline() {
             break;
         }
         const bool known = std::find(tags.begin(), tags.end(), tag) != tags.end();
-        dl->AddRectFilled(ImVec2(x0, row.y), ImVec2(x0 + width, row.y + kRowHeight - 2), IM_COL32(40, 40, 46, 255));
+        drawLane(row.y, kRowHeight - 2.0f, i % 2 == 1);
         json& ranges = arr(track, "ranges");
         for (size_t r = 0; r < ranges.size(); ++r) {
             json& range = ranges[r];
             if (!range.is_array() || range.size() < 2) continue;
             float b = range[0].get<float>(), e = range[1].get<float>();
-            const ImVec2 a(xOf(b), row.y + 2), z(xOf(e), row.y + kRowHeight - 4);
-            dl->AddRectFilled(a, z, known ? tagColor(i) : IM_COL32(140, 60, 60, 200), ImGui::GetStyle().FrameRounding);
+            const float ax = view_.x(b), zx = view_.x(e);
+            dl->PushClipRect(ImVec2(x0, row.y), ImVec2(x1, row.y + kRowHeight), true);
+            dl->AddRectFilled(ImVec2(ax, row.y + 2), ImVec2(zx, row.y + kRowHeight - 4), known ? ui::seriesColor(static_cast<int>(i), 0.8f) : ui::color(ui::Role::Bad, 0.8f),
+                              ImGui::GetStyle().FrameRounding);
+            dl->PopClipRect();
             ImGui::PushID(static_cast<int>(r));
-            // the body moves the range, the edges resize it
+            // the body moves the range, the ends resize it
             for (int part = 0; part < 3; ++part) {
-                const float px = part == 0 ? a.x - 3 : part == 2 ? z.x - 3 : a.x + 3;
-                const float pw = part == 1 ? std::max(1.0f, z.x - a.x - 6) : 6.0f;
-                ImGui::SetCursorScreenPos(ImVec2(px, row.y));
-                ImGui::InvisibleButton(part == 0 ? "##b" : part == 2 ? "##e" : "##m", ImVec2(pw, kRowHeight - 2));
+                const float half = kEdge * 0.5f;
+                const float pa = part == 0 ? ax - half : part == 2 ? zx - half : ax + half;
+                const float pb = part == 0 ? ax + half : part == 2 ? zx + half : std::max(ax + half + 1.0f, zx - half);
+                if (!hit(part == 0 ? "##b" : part == 2 ? "##e" : "##m", pa, pb, row.y, kRowHeight - 2)) continue;
                 if (part != 1 && ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                if (ImGui::IsItemActivated()) dragOffset_ = static_cast<float>(view_.time(io.MousePos.x)) - (part == 2 ? e : b);
                 if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
-                    const float dt = ImGui::GetIO().MouseDelta.x / pxPerSecond;
-                    if (part == 0) b = std::clamp(b + dt, 0.0f, e - 0.001f);
-                    else if (part == 2) e = std::clamp(e + dt, b + 0.001f, length);
+                    const std::vector<double> edges = snapEdges(static_cast<int>(i), static_cast<int>(r), -1);
+                    const float to = static_cast<float>(view_.snap(view_.time(io.MousePos.x) - static_cast<double>(dragOffset_), &edges));
+                    float nb = b, ne = e;
+                    if (part == 0) nb = std::clamp(to, 0.0f, e - 0.001f);
+                    else if (part == 2) ne = std::clamp(to, b + 0.001f, length);
                     else {
                         const float w = e - b;
-                        b = std::clamp(b + dt, 0.0f, length - w);
-                        e = b + w;
+                        nb = std::clamp(to, 0.0f, std::max(0.0f, length - w));
+                        ne = nb + w;
                     }
-                    range = {b, e};
-                    changed = true;
+                    if (nb != b || ne != e) {
+                        b = nb;
+                        e = ne;
+                        range = {b, e};
+                        changed = true;
+                    }
                 }
                 if (part == 1 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
                     ranges.erase(ranges.begin() + static_cast<long>(r));
@@ -399,10 +454,8 @@ void ActionWindow::drawTimeline() {
             ImGui::PopID();
         }
         // double click on the empty row: a new range there
-        ImGui::SetCursorScreenPos(ImVec2(x0, row.y));
-        ImGui::InvisibleButton("##row", ImVec2(width, kRowHeight - 2));
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-            const float t = tOf(ImGui::GetIO().MousePos.x);
+        if (hit("##row", x0, std::min(x1, endX), row.y, kRowHeight - 2) && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            const float t = std::clamp(static_cast<float>(view_.snap(view_.time(io.MousePos.x))), 0.0f, length);
             ranges.push_back({t, std::min(length, t + 0.1f)});
             changed = true;
         }
@@ -417,40 +470,47 @@ void ActionWindow::drawTimeline() {
     ImGui::SameLine();
     ImGui::TextDisabled("%s", tr("Double-click a track: new range. Drag: move, edges: resize. Right click: remove."));
 
-    // events
+    // ---- events
     ImGui::Spacing();
     json& events = arr(doc_, "events");
     const ImVec2 row = ImGui::GetCursorScreenPos();
     ImGui::TextUnformatted(tr("Events"));
-    dl->AddRectFilled(ImVec2(x0, row.y), ImVec2(x0 + width, row.y + kRowHeight), IM_COL32(40, 40, 46, 255));
+    drawLane(row.y, kRowHeight, false);
     for (size_t i = 0; i < events.size(); ++i) {
         json& ev = events[i];
-        float t = ev.value("time", 0.0f);
+        const float t = ev.value("time", 0.0f);
         const bool server = ev.value("server", false);
-        const ImVec2 c(xOf(t), row.y + kRowHeight * 0.5f);
+        const ImVec2 c(view_.x(t), row.y + kRowHeight * 0.5f);
+        dl->PushClipRect(ImVec2(x0 - 7.0f, row.y), ImVec2(x1 + 7.0f, row.y + kRowHeight), true);
         dl->AddTriangleFilled(ImVec2(c.x, c.y - 7), ImVec2(c.x - 6, c.y + 6), ImVec2(c.x + 6, c.y + 6),
-                              static_cast<int>(i) == selectedEvent_ ? IM_COL32(255, 255, 255, 255)
-                              : server                             ? IM_COL32(240, 90, 80, 255)
-                                                                   : IM_COL32(160, 160, 220, 255));
+                              static_cast<int>(i) == selectedEvent_ ? ui::color(ui::Role::Text) : ui::color(server ? ui::Role::Bad : ui::Role::Accent));
+        dl->PopClipRect();
         ImGui::PushID(1000 + static_cast<int>(i));
-        ImGui::SetCursorScreenPos(ImVec2(c.x - 6, row.y));
-        ImGui::InvisibleButton("##ev", ImVec2(12, kRowHeight));
-        if (ImGui::IsItemClicked()) selectedEvent_ = static_cast<int>(i);
-        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
-            ev["time"] = std::clamp(t + ImGui::GetIO().MouseDelta.x / pxPerSecond, 0.0f, length);
-            changed = true;
+        if (hit("##ev", c.x - 6, c.x + 6, row.y, kRowHeight)) {
+            if (ImGui::IsItemActivated()) dragOffset_ = static_cast<float>(view_.time(io.MousePos.x)) - t;
+            if (ImGui::IsItemClicked()) selectedEvent_ = static_cast<int>(i);
+            if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+                const std::vector<double> edges = snapEdges(-1, -1, static_cast<int>(i));
+                const float to = std::clamp(static_cast<float>(view_.snap(view_.time(io.MousePos.x) - static_cast<double>(dragOffset_), &edges)), 0.0f, length);
+                if (to != t) {
+                    ev["time"] = to;
+                    changed = true;
+                }
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("{} at {:.3f} s{}", ev.value("name", std::string()), t, server ? " (server)" : "").c_str());
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("{} at {:.3f} s{}", ev.value("name", std::string()), t, server ? " (server)" : "").c_str());
         ImGui::PopID();
     }
-    ImGui::SetCursorScreenPos(ImVec2(x0, row.y));
-    ImGui::InvisibleButton("##events", ImVec2(width, kRowHeight));
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        events.push_back({{"time", tOf(ImGui::GetIO().MousePos.x)}, {"name", "event"}, {"server", false}});
+    if (hit("##events", x0, std::min(x1, endX), row.y, kRowHeight) && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        events.push_back({{"time", std::clamp(static_cast<float>(view_.snap(view_.time(io.MousePos.x))), 0.0f, length)}, {"name", "event"}, {"server", false}});
         selectedEvent_ = static_cast<int>(events.size()) - 1;
         changed = true;
     }
-    ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + kRowHeight + 4));
+    // the playhead over the ruler and every lane, the end of the action, the place in time
+    view_.drawPlayhead(dl, playhead_, r0.y, row.y + kRowHeight, true);
+    ImGui::SetCursorScreenPos(ImVec2(x0, row.y + kRowHeight + 2.0f));
+    const bool scrolls = view_.scrollbar("##time", laneW, length);
+    ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + kRowHeight + (scrolls ? ImGui::GetStyle().ScrollbarSize : 0.0f) + 4.0f));
     if (selectedEvent_ >= 0 && selectedEvent_ < static_cast<int>(events.size())) {
         json& ev = events[static_cast<size_t>(selectedEvent_)];
         char name[64] = {};
@@ -461,7 +521,7 @@ void ActionWindow::drawTimeline() {
         bool server = ev.value("server", false);
         if (ImGui::Checkbox(tr("Server (gameplay)"), &server)) ev["server"] = server, changed = true;
         ImGui::SameLine();
-        if (me::editor::ui::smallButton(tr("Remove event"))) {
+        if (me::editor::ui::smallButton(tr("Remove event"), tr("Delete"))) {
             events.erase(events.begin() + selectedEvent_);
             selectedEvent_ = -1;
             changed = true;
@@ -469,10 +529,19 @@ void ActionWindow::drawTimeline() {
     } else {
         ImGui::TextDisabled("%s", tr("Double-click the events row: new event. Red: server (gameplay), blue: cosmetic (clients)."));
     }
-    // the playhead
-    dl->AddLine(ImVec2(xOf(playhead_), start.y), ImVec2(xOf(playhead_), row.y + kRowHeight), IM_COL32(255, 220, 90, 255), 1.5f);
+
+    // ---- keys: the same as in every timeline of the editor
+    if (focused && !io.WantTextInput) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) playing_ = !playing_;
+        if (ImGui::IsKeyPressed(ImGuiKey_Home, false)) playhead_ = 0.0f;
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && selectedEvent_ >= 0 && selectedEvent_ < static_cast<int>(events.size())) {
+            events.erase(events.begin() + selectedEvent_);
+            selectedEvent_ = -1;
+            changed = true;
+        }
+    }
     if (changed) {
-        undo_->changed();
+        document_.changed();
         reparse();
     }
 }
@@ -508,7 +577,7 @@ void ActionWindow::stopPreview() {
 }
 
 void ActionWindow::sceneOverlay(const SceneOverlay& view) {
-    if (!undo_ || view.playing || view.selected == kInvalidEntity || !view.world) return;
+    if (file_.empty() || view.playing || view.selected == kInvalidEntity || !view.world) return;
     const auto* t = view.world->get<Transform>(view.selected);
     if (!t) return;
     const float yaw = yawOf(t->rotation);
