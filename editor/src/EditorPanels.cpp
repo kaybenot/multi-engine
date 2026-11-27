@@ -298,8 +298,8 @@ void EditorApp::drawPlaySettings() {
     }
 
     ImGui::SeparatorText("C#");
-    ImGui::BeginDisabled(buildState_ == 1);
-    if (ui::button(buildState_ == 1 ? tr("Building...") : tr("Build scripts (Ctrl+R)"))) startScriptBuild();
+    ImGui::BeginDisabled(build_.scripts.job.running());
+    if (ui::button(build_.scripts.job.running() ? tr("Building...") : tr("Build scripts (Ctrl+R)"))) startScriptBuild();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Checkbox(tr("automatically"), &settings_.autoBuildScripts)) saveSettings();

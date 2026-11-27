@@ -218,7 +218,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     codeEditor_.setHost({
         .showWindow = [this] { focusWindow("CodeEditor"); },
         .openExternal = [this](const fs::path& file, int line) { openInScriptEditor(settings_.scriptEditor, project_.root, file, line); },
-        .filesSaved = [this] { if (settings_.autoBuildScripts) scriptStamp_ = {}; },  // build on the next poll
+        .filesSaved = [this] { if (settings_.autoBuildScripts) build_.scripts.stamp = {}; },  // build on the next poll
     });
 
     // AI assistants (MCP): available from the start, also in the hub (they can open a project)
@@ -254,13 +254,13 @@ void EditorApp::shutdown() {
     settings_.modules["codeEditor"] = codeEditor_.settings();
     if (projectOpen_) saveManagedWindows();  // C# windows reopen next time
     codeEditor_.closeProject();  // stops the C# language server
-    if (buildThread_.joinable()) buildThread_.join();
-    if (packageBuildThread_.joinable()) packageBuildThread_.join();
+    build_.scripts.job.wait();
+    build_.packages.job.wait();
     if (registryThread_.joinable()) registryThread_.join();
     stopPlay();
     savePrefabIfChanged();
     prefabWorld_.reset();
-    if (gameBuildThread_.joinable()) gameBuildThread_.join();
+    build_.game.job.wait();
     unloadPackages();
     git_.close();
     std::error_code ec;
@@ -372,8 +372,7 @@ void EditorApp::closeProject() {
     layoutIssues_.clear();
     codeEditor_.closeProject();
     stopPlay();
-    if (buildThread_.joinable()) buildThread_.join();
-    buildState_ = 0;
+    build_.scripts.job.discard();  // a build of the closing project: its result is not wanted
     savePrefabIfChanged();
     prefabWorld_.reset();
     prefabFile_.clear();
@@ -494,52 +493,18 @@ bool EditorApp::scriptsOutdated() const {
 }
 
 void EditorApp::startScriptBuild() {
-    if (!projectOpen_ || buildState_ == 1) return;
-    if (buildThread_.joinable()) buildThread_.join();
-    buildState_ = 1;
-    buildErrors_ = 0;
-    {
-        std::lock_guard lock(buildMessagesMutex_);
-        buildMessages_.clear();
-    }
-    logInfo("{}", trf("Building scripts: {}", pathToUtf8(project_.solution().filename())));
-#ifdef _WIN32
-    // vcvars may have set Platform=x64, which breaks "dotnet build" of a .sln (MSB4126)
-    std::string cmd = "cmd.exe /d /s /c \"cd /d " + quoted(project_.root) + " && set Platform=&& dotnet build " +
-                      quoted(project_.solution()) + " -nologo -v:minimal -clp:NoSummary\"";
-#else
-    std::string cmd = "cd " + quoted(project_.root) + " && dotnet build " + quoted(project_.solution()) +
-                      " -nologo -v:minimal -clp:NoSummary";
-#endif
-    buildThread_ = std::thread([this, cmd] {
-        int rc = runCaptured(cmd, [this](std::string_view line) {
-            if (line.empty()) return;
-            if (line.find(": error ") != std::string_view::npos) {
-                ++buildErrors_;
-                logError("{}", line);
-                std::lock_guard lock(buildMessagesMutex_);
-                if (buildMessages_.size() < 500) buildMessages_.emplace_back(line);
-            } else if (line.find(": warning ") != std::string_view::npos) {
-                logWarn("{}", line);
-                std::lock_guard lock(buildMessagesMutex_);
-                if (buildMessages_.size() < 500) buildMessages_.emplace_back(line);
-            } else {
-                logInfo("[dotnet] {}", line);
-            }
-        });
-        buildState_ = (rc == 0 && buildErrors_ == 0) ? 2 : 3;
-    });
+    if (projectOpen_) build_.startScripts(project_);
 }
 
 void EditorApp::pollScriptChanges(float dt) {
     if (!projectOpen_) return;
-    scriptPollTimer_ += dt;
-    if (scriptPollTimer_ < 1.0f) return;
-    scriptPollTimer_ = 0;
+    build_.scripts.pollTimer += dt;
+    if (build_.scripts.pollTimer < 1.0f) return;
+    build_.scripts.pollTimer = 0;
     auto stamp = newestScriptTime();
-    if (stamp == scriptStamp_) return;
-    scriptStamp_ = stamp;
-    if (settings_.autoBuildScripts && buildState_ != 1) startScriptBuild();
+    if (stamp == build_.scripts.stamp) return;
+    build_.scripts.stamp = stamp;
+    if (settings_.autoBuildScripts && !build_.scripts.job.running()) startScriptBuild();
 }
 
 void EditorApp::onScriptBuildFinished(bool ok) {
@@ -547,23 +512,17 @@ void EditorApp::onScriptBuildFinished(bool ok) {
     struct RunWaiters {
         EditorApp* app;
         bool ok;
-        ~RunWaiters() {
-            auto waiters = std::move(app->afterScriptBuild_);
-            app->afterScriptBuild_.clear();
-            for (auto& w : waiters) w(ok);
-        }
+        ~RunWaiters() { app->build_.scripts.notify(ok); }
     } runWaiters{this, ok};
-    lastBuildFailed_ = !ok;
+    build_.scripts.lastFailed = !ok;
     if (!ok) {
-        logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", buildErrors_.load()));
-        playAfterBuild_ = false;
-        if (buildAfterScripts_) {
+        logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", build_.scripts.errors.load()));
+        build_.scripts.playAfter = false;
+        if (build_.game.afterScripts) {
             logError("{}", tr("Game build cancelled: fix the script errors first."));
-            auto waiters = std::move(afterGameBuild_);
-            afterGameBuild_.clear();
-            for (auto& w : waiters) w(false);
+            build_.game.notify(false);
         }
-        buildAfterScripts_ = false;
+        build_.game.afterScripts = false;
         return;
     }
     logInfo("{}", tr("Scripts built."));
@@ -578,13 +537,13 @@ void EditorApp::onScriptBuildFinished(bool ok) {
     registerManagedTools();  // [EditorTool] methods may have changed
     refreshManagedEditor();
 #endif
-    if (playAfterBuild_) {
-        playAfterBuild_ = false;
+    if (build_.scripts.playAfter) {
+        build_.scripts.playAfter = false;
         startPlay();
     }
-    if (buildAfterScripts_) {
-        buildAfterScripts_ = false;
-        startGameBuild(runAfterBuild_, true);
+    if (build_.game.afterScripts) {
+        build_.game.afterScripts = false;
+        startGameBuild(build_.game.runAfter, true);
     }
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::ScriptsBuilt); });
 }
@@ -1107,8 +1066,8 @@ void EditorApp::savePrefabIfChanged() {
 
 void EditorApp::startPlay() {
     if (play_.running() || !projectOpen_) return;
-    if (buildState_ == 1) {
-        playAfterBuild_ = true;
+    if (build_.scripts.job.running()) {
+        build_.scripts.playAfter = true;
         logInfo("{}", tr("Waiting for the script build to finish..."));
         return;
     }
@@ -1256,17 +1215,8 @@ void EditorApp::update(float dt) {
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
     if (mcp_) mcp_->update();  // tells clients when the tool list changed
-    int state = buildState_.load();
-    if (state == 2 || state == 3) {
-        buildState_ = 0;
-        if (buildThread_.joinable()) buildThread_.join();
-        onScriptBuildFinished(state == 2);
-    }
-    state = packageBuildState_.load();
-    if (state == 2 || state == 3) {
-        packageBuildState_ = 0;
-        onPackageBuildFinished(state == 2);
-    }
+    if (const auto built = build_.scripts.job.takeResult()) onScriptBuildFinished(*built);
+    if (const auto built = build_.packages.job.takeResult()) onPackageBuildFinished(*built);
     pollScriptChanges(dt);
     if (aiFilesDirty_) {
         aiFilesDirty_ = false;
@@ -1286,24 +1236,8 @@ void EditorApp::update(float dt) {
     scenes_.autosave(dt);
 
     // game build + processes started from the editor
-    int gameState = gameBuildState_.load();
-    if (gameState == 2 || gameState == 3) {
-        gameBuildState_ = 0;
-        if (gameBuildThread_.joinable()) gameBuildThread_.join();
-        onGameBuildFinished(gameState == 2);
-    }
-    for (auto it = running_.begin(); it != running_.end();) {
-        if (it->process->running()) {
-            ++it;
-            continue;
-        }
-        logInfo("{}", trf("{} exited (code {})", it->label, it->process->exitCode()));
-        if (it->clientIndex >= 0) {
-            std::lock_guard lock(clientEndpointsMutex_);
-            clientEndpoints_.erase(it->clientIndex);
-        }
-        it = running_.erase(it);
-    }
+    if (const auto built = build_.game.job.takeResult()) onGameBuildFinished(*built);
+    build_.reapExited([](const RunningGame& game) { logInfo("{}", trf("{} exited (code {})", game.label, game.process->exitCode())); });
 
     fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
     editorTime_ += dt;
@@ -1600,7 +1534,7 @@ void EditorApp::drawModals() {
                     fs::create_directories(folder, ec);
                     if (createScript(options_.engineDir, project_, createScriptKind_, folder, nameBuffer_, &created, &error)) {
                         openScript(created, 1);
-                        if (settings_.autoBuildScripts) scriptStamp_ = {};  // build on the next poll
+                        if (settings_.autoBuildScripts) build_.scripts.stamp = {};  // build on the next poll
                     }
                     break;
             }

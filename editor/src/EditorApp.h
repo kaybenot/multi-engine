@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 #include "me/rhi/CommandList.h"
 
+#include "BuildService.h"
 #include "EditScene.h"
 #include "EditorCamera.h"
 #include "EditorSettings.h"
@@ -384,24 +385,8 @@ private:
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
     static constexpr int kDialogKinds = 5;
-    struct GameLog {  // the captured output of a game process started in the background
-        std::mutex mutex;
-        std::deque<std::string> lines;
-    };
-    struct RunningGame {  // server / client started from the editor
-        std::string label;
-        std::unique_ptr<ChildProcess> process;
-        bool server = false;
-        // the background (docs/design/agent-mode.md): no windows; the server's output captured, a client's log file and
-        // its automation endpoint (build_client_* tools)
-        std::shared_ptr<GameLog> log;
-        std::filesystem::path logFile, automationFile;
-        int clientIndex = -1;
-    };
-    bool gameInBackground_ = false;  // game_build(background): the next Run starts the game without windows
-    // build_client_* (worker threads): the automation files of the running clients, by client index
-    std::mutex clientEndpointsMutex_;
-    std::map<int, std::filesystem::path> clientEndpoints_;
+    using GameLog = BuildService::GameLog;  // server / client started from the editor (BuildService.h)
+    using RunningGame = BuildService::RunningGame;
     void registerBuiltClientTools();  // AgentTools.cpp
     struct DialogRequest {
         EditorApp* app;
@@ -713,10 +698,6 @@ private:
     void updatePlayWatches();
     void finishPlayWatch(PlayWatch& watch, const std::string& reason);
     std::vector<PlayWatch> playWatches_;
-    std::vector<std::function<void(bool ok)>> afterScriptBuild_;  // tool calls waiting for a build
-    std::vector<std::function<void(bool ok)>> afterGameBuild_;
-    std::mutex buildMessagesMutex_;
-    std::vector<std::string> buildMessages_;  // errors and warnings of the last script build
     std::vector<std::string> managedTools_;   // names of the registered C# tools
     // the MCP server for AI assistants and its window (McpWindow.cpp)
     void startMcpServer();  // (re)starts with the settings (or stops when switched off)
@@ -780,7 +761,6 @@ private:
     void drawBuildSettings();
     void startGameBuild(bool runAfter, bool scriptsJustBuilt = false);
     void onGameBuildFinished(bool ok);
-    std::string addClientGraphics_;  // Build Settings: the graphics of the next "+ client"
     void runServer();
     // flags: the client's graphics as command-line flags (EditorSettings::runClientGraphics); empty = the game's choice
     void runClient(const std::string& graphics = {});
@@ -845,17 +825,10 @@ private:
     // git: hub operations (clone, init of new projects); the project's git is a module
     GitClient git_;
 
-    // build & run
-    std::thread gameBuildThread_;
-    std::atomic<int> gameBuildState_{0};  // 0 idle, 1 running, 2 ok, 3 failed
-    std::string gameBuildError_;
-    bool runAfterBuild_ = false;
-    bool buildAfterScripts_ = false;
+    // builds on worker threads (BuildService.h): the scripts, the game, native packages; the games started after
+    BuildService build_;
     bool newProjectGit_ = true;
     int newProjectGameType_ = 0;  // GameType of a new project
-    std::vector<RunningGame> running_;
-    int buildTarget_ = 0;  // index into gamePlatforms()
-    bool serverOnlyBuild_ = false;
 
     // hub
     char hubFilter_[64] = {};
@@ -882,20 +855,6 @@ private:
     // the edited scene as a document (SceneService.h); edit_ is its model: the world, the undo steps
     SceneService scenes_{selection_};
     EditScene& edit_ = scenes_.scene();
-
-    // native package builds (CMake on a worker thread)
-    std::thread packageBuildThread_;
-    std::atomic<int> packageBuildState_{0};  // 0 idle, 1 running, 2 succeeded, 3 failed
-    std::atomic<bool> packageBuildNeedsRestart_{false};
-
-    // scripts (dotnet build on a worker thread)
-    std::thread buildThread_;
-    std::atomic<int> buildState_{0};  // 0 idle, 1 running, 2 succeeded, 3 failed
-    std::atomic<int> buildErrors_{0};
-    bool lastBuildFailed_ = false;
-    bool playAfterBuild_ = false;
-    float scriptPollTimer_ = 0;
-    std::filesystem::file_time_type scriptStamp_{};
 
     // play mode (PlayService.h): the session, its settings, time control, the viewed world
     PlayService play_;

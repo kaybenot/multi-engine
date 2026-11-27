@@ -295,12 +295,12 @@ void EditorApp::restorePlaySettings(const json& j) {
 }
 
 json EditorApp::buildSettingsState() const {
-    return json{{"target", buildTarget_}, {"serverOnly", serverOnlyBuild_}, {"runClients", settings_.runClients}, {"graphics", settings_.runClientGraphics}};
+    return json{{"target", build_.game.target}, {"serverOnly", build_.game.serverOnly}, {"runClients", settings_.runClients}, {"graphics", settings_.runClientGraphics}};
 }
 
 void EditorApp::restoreBuildSettings(const json& j) {
-    buildTarget_ = j.value("target", buildTarget_);
-    serverOnlyBuild_ = j.value("serverOnly", serverOnlyBuild_);
+    build_.game.target = j.value("target", build_.game.target);
+    build_.game.serverOnly = j.value("serverOnly", build_.game.serverOnly);
     settings_.runClients = j.value("runClients", settings_.runClients);
     settings_.runClientGraphics = j.value("graphics", settings_.runClientGraphics);
     saveSettings();

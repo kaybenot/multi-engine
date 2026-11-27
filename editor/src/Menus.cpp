@@ -81,7 +81,7 @@ void EditorApp::drawMainMenu() {
         }
         if (ImGui::MenuItem(tr("Close Project (Hub)"))) runOrAskToSaveAll([this] { closeProject(); });
         ImGui::Separator();
-        const bool idle = gameBuildState_ != 1;
+        const bool idle = !build_.game.job.running();
         if (ImGui::MenuItem(tr("Build Settings..."), "Ctrl+Shift+B")) focusWindow("BuildSettings");
         if (ImGui::MenuItem(tr("Build And Run"), "Ctrl+B", false, idle)) startGameBuild(true);
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::File); });
@@ -136,7 +136,7 @@ void EditorApp::drawMainMenu() {
     if (ImGui::BeginMenu(tr("Tools"))) {
         if (ImGui::MenuItem(tr("Package Manager"))) focusWindow("PackageManager");
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, buildState_ != 1)) startScriptBuild();
+        if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, !build_.scripts.job.running())) startScriptBuild();
         if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
         if (ImGui::MenuItem(tr("Check Project Layout..."))) {
             layoutIssues_ = checkProjectLayout(project_);
@@ -446,7 +446,7 @@ void EditorApp::drawPlayControls() {
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX() + 20.0f, (ImGui::GetWindowWidth() - width) * 0.5f));
     if (!play_.running()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.95f, 0.45f, 1));
-        if (ImGui::MenuItem(playAfterBuild_ ? tr("> Play (waiting for build)") : tr("> Play"))) startPlay();
+        if (ImGui::MenuItem(build_.scripts.playAfter ? tr("> Play (waiting for build)") : tr("> Play"))) startPlay();
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Ctrl+P or F5: server + clients in the editor"));
     } else {
@@ -461,14 +461,14 @@ void EditorApp::drawPlayControls() {
 void EditorApp::drawStatus() {
     std::string build;
     ImVec4 buildColor(0.6f, 0.6f, 0.6f, 1);
-    if (buildState_ == 1) {
+    if (build_.scripts.job.running()) {
         build = tr("C#: building...");
         buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
-    } else if (lastBuildFailed_) {
+    } else if (build_.scripts.lastFailed) {
         build = tr("C#: errors");
         buildColor = ImVec4(1.0f, 0.45f, 0.4f, 1);
     }
-    if (gameBuildState_ == 1) {
+    if (build_.game.job.running()) {
         build = tr("building game...");
         buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
     }
@@ -487,7 +487,7 @@ void EditorApp::drawStatus() {
     }
     if (!ai.empty()) {
         build = build.empty() ? ai : ai + "  " + build;
-        if (buildState_ != 1 && gameBuildState_ != 1 && !lastBuildFailed_) buildColor = ImVec4(0.55f, 0.75f, 1.0f, 1);
+        if (!build_.scripts.job.running() && !build_.game.job.running() && !build_.scripts.lastFailed) buildColor = ImVec4(0.55f, 0.75f, 1.0f, 1);
     }
     float buildWidth = build.empty() ? 0.0f : ImGui::CalcTextSize(build.c_str()).x + 16.0f;
     float textWidth = ImGui::CalcTextSize(right.c_str()).x;
@@ -516,7 +516,7 @@ void EditorApp::handleShortcuts() {
     if ((keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F6, false)) && play_.running()) play_.togglePause();
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P) && play_.running() && play_.paused()) play_.stepOnce();
     // building
-    if ((keyChord(ImGuiMod_Ctrl | ImGuiKey_B) || ImGui::IsKeyPressed(ImGuiKey_F7, false)) && gameBuildState_ != 1) startGameBuild(true);
+    if ((keyChord(ImGuiMod_Ctrl | ImGuiKey_B) || ImGui::IsKeyPressed(ImGuiKey_F7, false)) && !build_.game.job.running()) startGameBuild(true);
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_B)) focusWindow("BuildSettings");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_R)) {
         refreshAssets();

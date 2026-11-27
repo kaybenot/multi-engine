@@ -431,7 +431,7 @@ void EditorApp::registerProjectTools() {
                     play["clientsOnStart"] = play_.settings().clientCount;
                 }
                 out["playMode"] = std::move(play);
-                json scripts{{"building", buildState_.load() == 1}, {"lastBuildFailed", lastBuildFailed_}, {"outdated", scriptsOutdated()}};
+                json scripts{{"building", build_.scripts.job.running()}, {"lastBuildFailed", build_.scripts.lastFailed}, {"outdated", scriptsOutdated()}};
 #ifdef ME_WITH_DOTNET
                 scripts["csharpLoaded"] = managedModule_ != nullptr;
 #else
@@ -441,7 +441,7 @@ void EditorApp::registerProjectTools() {
                 json enabled = json::array();
                 for (const std::string& id : packages_.enabledIds()) enabled.push_back(id);
                 out["enabledPackages"] = std::move(enabled);
-                out["gameBuild"] = {{"building", gameBuildState_.load() == 1}, {"runningProcesses", running_.size()}};
+                out["gameBuild"] = {{"building", build_.game.job.running()}, {"runningProcesses", build_.running.size()}};
                 out["folders"] = {{"Assets", "content only (never C#): Scenes/, Prefabs/, Models/, Textures/, Materials/, Shaders/, Animations/, Audio/, Data/"},
                                   {"Scripts/Shared", "C# components, messages, events (server + client) -> Game.Shared.dll"},
                                   {"Scripts/Server", "C# server systems -> Game.Server.dll"},
@@ -892,16 +892,15 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
                 requireProject();
-                if (buildState_.load() != 1) startScriptBuild();
-                if (buildState_.load() != 1) throw ToolError("The build could not start (see console_read).");
+                if (!build_.scripts.job.running()) startScriptBuild();
+                if (!build_.scripts.job.running()) throw ToolError("The build could not start (see console_read).");
                 if (!args.boolean("wait", true)) return ToolResult::text("Building...");
                 const auto maxWarnings = static_cast<size_t>(std::clamp<int64_t>(args.integer("maxWarnings", 20), 0, 500));
                 ToolReply reply = call.defer();
-                afterScriptBuild_.push_back([this, reply, maxWarnings](bool ok) {
+                build_.scripts.waiters.push_back([this, reply, maxWarnings](bool ok) {
                     std::vector<std::string> raw;
                     {
-                        std::lock_guard lock(buildMessagesMutex_);
-                        raw = buildMessages_;
+                        raw = build_.scripts.messages();
                     }
                     // dotnet repeats messages (once per project that includes the file): each once, errors first
                     std::vector<std::string> errors, warnings;
@@ -1100,12 +1099,12 @@ void EditorApp::registerPlayTools() {
                 if (play_.running()) return ToolResult::json(playStatus());
                 if (args.has("clients")) play_.settings().clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
                 applyNetworkArgs(args);
-                if (buildState_.load() != 1 && scriptsOutdated()) startScriptBuild();
+                if (!build_.scripts.job.running() && scriptsOutdated()) startScriptBuild();
                 startPlay();
                 if (play_.running()) return ToolResult::json(playStatus());
-                if (!playAfterBuild_) throw ToolError("Play mode could not start (see console_read).");
+                if (!build_.scripts.playAfter) throw ToolError("Play mode could not start (see console_read).");
                 ToolReply reply = call.defer();  // waiting for the script build
-                afterScriptBuild_.push_back([this, reply, playStatus](bool ok) {
+                build_.scripts.waiters.push_back([this, reply, playStatus](bool ok) {
                     if (play_.running()) reply.finish(ToolResult::json(playStatus()));
                     else reply.finish(ToolResult::error(ok ? "Play mode could not start (see console_read)."
                                                            : "The scripts did not compile, so play mode did not start: scripts_build shows the errors."));
@@ -1393,17 +1392,17 @@ void EditorApp::registerPlayTools() {
                     return ToolResult{};
                 }
                 if (args.has("clients")) play_.settings().clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
-                if (buildState_.load() != 1 && scriptsOutdated()) startScriptBuild();
+                if (!build_.scripts.job.running() && scriptsOutdated()) startScriptBuild();
                 startPlay();
                 if (play_.running()) {
                     begin(std::move(watch));
                     return ToolResult{};
                 }
-                if (!playAfterBuild_) {
+                if (!build_.scripts.playAfter) {
                     watch.reply.finish(ToolResult::error("Play mode could not start (see console_read)."));
                     return ToolResult{};
                 }
-                afterScriptBuild_.push_back([this, begin, watch](bool ok) mutable {
+                build_.scripts.waiters.push_back([this, begin, watch](bool ok) mutable {
                     if (play_.running()) begin(std::move(watch));
                     else watch.reply.finish(ToolResult::error(ok ? "Play mode could not start (see console_read)."
                                                                  : "The scripts did not compile, so play mode did not start: scripts_build shows the errors."));
@@ -1432,33 +1431,33 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
                 requireEditMode();
-                if (gameBuildState_.load() == 1) throw ToolError("A game build is already running.");
+                if (build_.game.job.running()) throw ToolError("A game build is already running.");
                 if (args.has("platform")) {
                     const std::string want = lowerCase(args.string("platform"));
                     const auto& platforms = gamePlatforms();
                     bool found = false;
                     for (size_t i = 0; i < platforms.size(); ++i)
                         if (lowerCase(platforms[i].name) == want) {
-                            buildTarget_ = static_cast<int>(i);
+                            build_.game.target = static_cast<int>(i);
                             found = true;
                         }
                     if (!found) throw ToolError("Unknown platform '" + args.string("platform") + "'.");
                 }
-                if (args.has("serverOnly")) serverOnlyBuild_ = args.boolean("serverOnly", false);
+                if (args.has("serverOnly")) build_.game.serverOnly = args.boolean("serverOnly", false);
                 if (edit_.dirty()) {  // the build takes what is on disk
                     if (edit_.file().empty()) throw ToolError("The scene is unsaved and has no file: scene_save with a path first.");
                     if (!scenes_.save()) throw ToolError("The scene could not be saved.");
                 }
-                gameInBackground_ = args.boolean("background", options_.background);
+                build_.game.inBackground = args.boolean("background", options_.background);
                 startGameBuild(args.boolean("run", false));
-                if (gameBuildState_.load() != 1 && !buildAfterScripts_) throw ToolError("The build did not start (see console_read).");
+                if (!build_.game.busy()) throw ToolError("The build did not start (see console_read).");
                 ToolReply reply = call.defer();
-                afterGameBuild_.push_back([this, reply](bool ok) {
+                build_.game.waiters.push_back([this, reply](bool ok) {
                     if (!ok) {
-                        reply.finish(ToolResult::error("The game build failed: " + (gameBuildError_.empty() ? std::string("see console_read") : gameBuildError_)));
+                        reply.finish(ToolResult::error("The game build failed: " + (build_.game.error.empty() ? std::string("see console_read") : build_.game.error)));
                         return;
                     }
-                    reply.finish(ToolResult::json({{"ok", true}, {"folder", pathToUtf8(project_.buildsDir())}, {"runningProcesses", running_.size()}}));
+                    reply.finish(ToolResult::json({{"ok", true}, {"folder", pathToUtf8(project_.buildsDir())}, {"runningProcesses", build_.running.size()}}));
                 });
                 return ToolResult{};
             },
@@ -1471,7 +1470,7 @@ void EditorApp::registerPlayTools() {
                        "background).",
         .handler =
             [this](const ToolArgs&, ToolCall&) {
-                const size_t count = running_.size();
+                const size_t count = build_.running.size();
                 stopGame();
                 return ToolResult::text("Stopped " + std::to_string(count) + " process(es).");
             },

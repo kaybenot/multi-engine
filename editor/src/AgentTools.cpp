@@ -71,9 +71,9 @@ json EditorApp::tasksState() const {
     json tasks = json::array();
     if (loadTask_)
         tasks.push_back({{"task", "Opening the project"}, {"title", loadTask_->title()}, {"step", loadTask_->currentStep()}, {"progress", loadTask_->progress()}});
-    if (buildState_.load() == 1) tasks.push_back({{"task", "Building the scripts (C#)"}});
-    if (packageBuildState_.load() == 1) tasks.push_back({{"task", "Building native packages (C++)"}});
-    if (gameBuildState_.load() == 1) tasks.push_back({{"task", "Building the game"}});
+    if (build_.scripts.job.running()) tasks.push_back({{"task", "Building the scripts (C#)"}});
+    if (build_.packages.job.running()) tasks.push_back({{"task", "Building native packages (C++)"}});
+    if (build_.game.job.running()) tasks.push_back({{"task", "Building the game"}});
     if (toolWarmup_) tasks.push_back({{"task", "Shader warm-up"}, {"progress", toolWarmup_->progress()}});
     if (playWarmup_ && playWarmup_->progress() < 1.0f) tasks.push_back({{"task", "Shader warm-up of play mode"}, {"progress", playWarmup_->progress()}});
     if (ctx_ && ctx_->pendingPipelines() > 0) tasks.push_back({{"task", "Compiling shaders (pipelines)"}, {"pending", ctx_->pendingPipelines()}});
@@ -166,7 +166,7 @@ json EditorApp::editorState(const UiRecording& rec) {
             play["gameClient"] = gameClient_;
         }
         out["playMode"] = std::move(play);
-        out["scripts"] = {{"building", buildState_.load() == 1}, {"lastBuildFailed", lastBuildFailed_}};
+        out["scripts"] = {{"building", build_.scripts.job.running()}, {"lastBuildFailed", build_.scripts.lastFailed}};
     }
     out["windows"] = windowsState();
     out["popups"] = popupsState(rec);
@@ -559,12 +559,12 @@ void EditorApp::registerBuiltClientTools() {
     // the endpoint file of a client (any thread)
     auto endpoint = [this](const ToolArgs& args) {
         const int client = static_cast<int>(args.integer("client", 0));
-        std::lock_guard lock(clientEndpointsMutex_);
-        auto it = clientEndpoints_.find(client);
-        if (it == clientEndpoints_.end()) {
+        const std::map<int, std::filesystem::path> endpoints = build_.clientEndpoints();
+        auto it = endpoints.find(client);
+        if (it == endpoints.end()) {
             std::string known;
-            for (const auto& [index, file] : clientEndpoints_) known += (known.empty() ? "" : ", ") + std::to_string(index);
-            throw ToolError(clientEndpoints_.empty()
+            for (const auto& [index, file] : endpoints) known += (known.empty() ? "" : ", ") + std::to_string(index);
+            throw ToolError(endpoints.empty()
                                 ? "No built client runs in the background: game_build with run = true and background = true starts them."
                                 : "No client " + std::to_string(client) + " (running: " + known + ").");
         }
@@ -585,7 +585,7 @@ void EditorApp::registerBuiltClientTools() {
                 const std::string want = args.string("process", "");
                 const size_t lines = static_cast<size_t>(std::clamp<int64_t>(args.integer("lines", 60), 1, 2000));
                 json out = json::object();
-                for (const RunningGame& g : running_) {
+                for (const RunningGame& g : build_.running) {
                     const std::string name = g.server ? "server" : g.clientIndex >= 0 ? "client" + std::to_string(g.clientIndex) : g.label;
                     if (!want.empty() && want != name) continue;
                     std::vector<std::string> text;

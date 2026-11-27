@@ -315,7 +315,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
             }
             // the C# language server loads the scripts in the background: completion is ready when a file is opened
             codeEditor_.openProject(project_.root, options_.engineDir, language());
-            scriptStamp_ = newestScriptTime();
+            build_.scripts.stamp = newestScriptTime();
             if (scriptsOutdated()) {
                 logInfo("{}", tr("Scripts changed since the last build - building..."));
                 startScriptBuild();

@@ -199,7 +199,7 @@ void EditorApp::undoSelfTestFrame() {
             const bool scriptsReady = std::any_of(managedMenus_.begin(), managedMenus_.end(),
                                                   [](const ManagedMenuItem& m) { return m.path.rfind("Window/Undo Test/", 0) == 0; });
             const bool waitedLong = ImGui::GetTime() - t.startTime > 180.0;
-            if (!projectOpen_ || loadTask_ || buildState_ == 1 || (!scriptsReady && !waitedLong)) return;
+            if (!projectOpen_ || loadTask_ || build_.scripts.job.running() || (!scriptsReady && !waitedLong)) return;
             if (!scriptsReady) logWarn("self-test undo: the C# test windows did not appear (script build?)");
             t.phase = UndoSelfTest::Phase::Prepare;
             t.wait = 30;

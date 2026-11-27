@@ -71,7 +71,7 @@ bool EditorApp::framesWanted() const {
 
 bool EditorApp::agentBusy() const {
     if (play_.running() && !play_.paused()) return true;  // the game runs: smooth enough to play and to watch
-    if (loadTask_ || buildState_.load() == 1 || packageBuildState_.load() == 1 || gameBuildState_.load() == 1 || toolWarmup_) return true;
+    if (loadTask_ || build_.anyRunning() || toolWarmup_) return true;
     if (!screenshots_.empty() || !playWatches_.empty() || agent_.frameNeeded || framesWanted()) return true;
     if (tools_.pendingCalls() > 0) return true;
     if (Clock::now() - tools_.lastCallTime() < std::chrono::seconds(2)) return true;  // the agent is at work
