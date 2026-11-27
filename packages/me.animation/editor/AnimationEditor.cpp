@@ -147,11 +147,11 @@ public:
         // the clip shown in the preview: corrected without touching the import, or copied out
         const PreviewMotion& shown = inspectorPreview_->motion();
         if (shown.asset != asset.id || shown.clip.empty()) return;
-        if (ImGui::Button(tr("Edit (correction layer)"))) editImported(asset, shown.clip);
+        if (ui::button(tr("Edit (correction layer)"))) editImported(asset, shown.clip);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("A .clip over this clip: its tracks correct the import, and a new import of the file keeps the corrections."));
         ImGui::SameLine();
-        if (ImGui::Button(tr("Extract as clip"))) extractImported(asset, shown.clip);
+        if (ui::button(tr("Extract as clip"))) extractImported(asset, shown.clip);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A .clip of its own with this clip's keys (reduced), to edit freely."));
     }
 
@@ -291,16 +291,16 @@ public:
 
         ImGui::SeparatorText(tr("Motions"));
         changed |= drawMotions();
-        if (ImGui::Button(tr("Add motion"))) {
+        if (ui::button(tr("Add motion"))) {
             tree_.motions.push_back({});
             changed = true;
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Add all clips in this folder"))) {
+        if (ui::button(tr("Add all clips in this folder"))) {
             addFolderClips(context_->assets(), path_.parent_path(), tree_);
             changed = true;
         }
-        if (ImGui::Button(tr("Thresholds from root speed"))) {
+        if (ui::button(tr("Thresholds from root speed"))) {
             computeFromRootVelocity(tree_);
             changed = true;
         }
@@ -689,7 +689,7 @@ private:
             ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", clipError_.c_str());
             return true;
         }
-        if (ImGui::Button(tr("Open in the Animation window"))) openClip(info.path);
+        if (ui::button(tr("Open in the Animation window"))) openClip(info.path);
         size_t bones = 0, fields = 0, keys = 0;
         for (const anim::SourceTrack& t : clip_.tracks) {
             (t.isBone() ? bones : fields) += 1;
@@ -718,7 +718,7 @@ private:
             ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", controllerError_.c_str());
             return true;
         }
-        if (ImGui::Button(tr("Open Animator"))) openController(info.path);
+        if (ui::button(tr("Open Animator"))) openController(info.path);
         ImGui::Text("%s: %zu, %s: %zu, %s: %zu", tr("States"), controller_.states.size(), tr("Transitions"), controller_.transitions.size(), tr("Parameters"),
                     controller_.parameters.size());
         for (size_t i = 0; i < controller_.states.size(); ++i) {
@@ -901,7 +901,7 @@ private:
             ImGui::DragFloat("##s", &m.speed, 0.01f, -4.0f, 4.0f, "%.2f");
             changed |= ImGui::IsItemDeactivatedAfterEdit();
             ImGui::TableNextColumn();
-            if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+            if (ui::smallButton("x")) remove = static_cast<int>(i);
             ImGui::PopID();
         }
         ImGui::EndTable();

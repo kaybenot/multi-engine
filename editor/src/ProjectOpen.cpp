@@ -13,6 +13,7 @@
 #include "mcp/McpServer.h"
 #include "EditorHelpers.h"
 #include "LogBuffer.h"
+#include "me/editor/EditorUi.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Version.h"
@@ -440,7 +441,7 @@ void EditorApp::drawLoadingScreen() {
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
             line();
-            if (ImGui::Button(tr("Back to the Hub"), ImVec2(width * 0.4f, 0))) {
+            if (ui::button(tr("Back to the Hub"), ui::Icon::None, nullptr, false, width * 0.4f)) {
                 loadTask_.reset();
                 ImGui::CloseCurrentPopup();
             }
@@ -469,7 +470,7 @@ void EditorApp::drawLoadingScreen() {
             ImGui::Spacing();
             line();
             ImGui::BeginDisabled(!task.canCancel() || task.cancelRequested());
-            if (ImGui::Button(task.cancelRequested() ? tr("Cancelling...") : tr("Cancel"), ImVec2(width * 0.25f, 0))) task.requestCancel();
+            if (ui::button(task.cancelRequested() ? tr("Cancelling...") : tr("Cancel"), ui::Icon::None, nullptr, false, width * 0.25f)) task.requestCancel();
             ImGui::EndDisabled();
             if (!task.canCancel() && !task.cancelRequested()) {
                 ImGui::SameLine();

@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "me/editor/EditorUi.h"
 #include "me/core/JobSystem.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
@@ -632,10 +633,10 @@ void NavigationEditor::drawWindow() {
         std::snprintf(text, sizeof(text), "%u / %u", done, total);
         ImGui::ProgressBar(static_cast<float>(done) / static_cast<float>(total), ImVec2(-80.0f, 0), text);
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) cancelBake();
+        if (ui::button(tr("Cancel"))) cancelBake();
     } else {
         ImGui::BeginDisabled(context_->playSession() != nullptr);
-        if (ImGui::Button(tr("Bake"), ImVec2(120, 0))) {
+        if (ui::button(tr("Bake"), ui::Icon::None, nullptr, false, 120)) {
             std::string why;
             if (!startBake(&why)) lastBakeSummary_ = why;
         }
@@ -747,7 +748,7 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Walks on the surface of deep water (area Water) instead of around it."));
         ImGui::SameLine();
         ImGui::BeginDisabled(s.agentTypes.size() <= 1);
-        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (ui::smallButton("x")) remove = static_cast<int>(i);
         ImGui::EndDisabled();
         ImGui::PopID();
     }
@@ -756,7 +757,7 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
         changed = true;
     }
     ImGui::BeginDisabled(s.agentTypes.size() >= NavigationSettings::kMaxAgentTypes);
-    if (ImGui::Button(tr("Add agent type"))) {
+    if (ui::button(tr("Add agent type"))) {
         NavAgentType a;
         a.name = "Agent" + std::to_string(s.agentTypes.size());
         s.agentTypes.push_back(a);
@@ -764,7 +765,7 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Humanoid from the CharacterController"))) {
+    if (ui::button(tr("Humanoid from the CharacterController"))) {
         s.agentTypes[0] = NavAgentType{};  // the defaults are the CharacterController's
         changed = true;
     }
@@ -802,7 +803,7 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
         ImGui::PopID();
     }
     ImGui::BeginDisabled(s.areas.size() >= NavigationSettings::kMaxAreas);
-    if (ImGui::Button(tr("Add area"))) {
+    if (ui::button(tr("Add area"))) {
         s.areas.push_back({"Area" + std::to_string(s.areas.size()), 1.0f, 0});
         changed = true;
     }
@@ -862,7 +863,7 @@ bool NavigationEditor::drawSettings(NavigationSettings& s) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("%s", tr("Clients load the mesh too: Navigation queries in client code (a path preview), debugging. Agents always run on the server."));
     ImGui::Spacing();
-    if (ImGui::Button(tr("Reset to defaults"))) {
+    if (ui::button(tr("Reset to defaults"))) {
         s = NavigationSettings{};
         changed = true;
     }

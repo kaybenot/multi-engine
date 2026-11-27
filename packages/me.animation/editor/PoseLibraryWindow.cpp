@@ -121,7 +121,7 @@ void PoseLibraryWindow::drawWindow(bool& open) {
             ImGui::EndCombo();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("New"))) {
+        if (ui::button(tr("New"))) {
             const fs::path file = create(context_.project().root / "Assets");
             if (!file.empty()) {
                 context_.refreshAssets();
@@ -131,7 +131,7 @@ void PoseLibraryWindow::drawWindow(bool& open) {
         if (loaded_) {
             ImGui::SameLine();
             ImGui::BeginDisabled(!doc_.dirty());
-            if (ImGui::Button(tr("Save"))) doc_.save();
+            if (ui::button(tr("Save"))) doc_.save();
             ImGui::EndDisabled();
         }
         if (!error_.empty()) ui::helpBox(error_.c_str(), 2);
@@ -139,7 +139,7 @@ void PoseLibraryWindow::drawWindow(bool& open) {
             const bool canPose = animation_.canPose();
             // poses from the Animation window
             ImGui::BeginDisabled(!canPose);
-            if (ImGui::Button(tr("Add Pose"))) {
+            if (ui::button(tr("Add Pose"))) {
                 library_.poses.push_back(capturePose("Pose " + std::to_string(library_.poses.size() + 1), *animation_.skeleton(), animation_.shownPose()));
                 if (!library_.skeleton) library_.skeleton = animation_.poseModel();
                 selected_ = static_cast<int>(library_.poses.size()) - 1;
@@ -149,7 +149,7 @@ void PoseLibraryWindow::drawWindow(bool& open) {
                 ImGui::SetTooltip("%s", tr("Every bone as the Animation window shows it at its cursor."));
             ImGui::SameLine();
             ImGui::BeginDisabled(animation_.selectedBone() < 0);
-            if (ImGui::Button(tr("Add Selected Bones"))) {
+            if (ui::button(tr("Add Selected Bones"))) {
                 library_.poses.push_back(capturePose("Pose " + std::to_string(library_.poses.size() + 1), *animation_.skeleton(), animation_.shownPose(), animation_.selectedBranch()));
                 if (!library_.skeleton) library_.skeleton = animation_.poseModel();
                 selected_ = static_cast<int>(library_.poses.size()) - 1;
@@ -227,9 +227,9 @@ void PoseLibraryWindow::drawWindow(bool& open) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How far the clip's pose at the cursor moves towards the library pose (1: all the way)."));
             ImGui::SameLine();
             ImGui::BeginDisabled(!pose || !canPose);
-            if (ImGui::Button(tr("Insert"))) animation_.insertPose(*pose, weight_, false);
+            if (ui::button(tr("Insert"))) animation_.insertPose(*pose, weight_, false);
             ImGui::SameLine();
-            if (ImGui::Button(tr("Insert Mirrored"))) animation_.insertPose(*pose, weight_, true);
+            if (ui::button(tr("Insert Mirrored"))) animation_.insertPose(*pose, weight_, true);
             ImGui::EndDisabled();
         } else {
             ui::hint(tr("Choose a pose library above or make a new one (Create > Animation > Pose Library in the Project panel)."));

@@ -137,7 +137,7 @@ void EditorApp::drawInstancesWindow() {
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", tr("A dedicated server started with --admin-port N. Its token is in admin.token next to the server (or the ME_ADMIN_TOKEN environment variable it was started with)."));
     ImGui::PopTextWrapPos();
-    if (ImGui::Button(d.connected ? tr("Disconnect") : tr("Connect"))) {
+    if (ui::button(d.connected ? tr("Disconnect") : tr("Connect"))) {
         d.connected = !d.connected;
         d.status = nullptr;
         d.error.clear();
@@ -204,7 +204,7 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
             const std::string mapLabel = policy != policies.end() ? trf("{}  ({})", mapName, policy->second) : mapName;
             const bool mapOpen = ImGui::TreeNodeEx("map", ImGuiTreeNodeFlags_DefaultOpen, "%s", mapLabel.c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton(tr("+ instance"))) command = {{"command", "create_instance"}, {"map", mapName}};
+            if (ui::smallButton(tr("+ instance"))) command = {{"command", "create_instance"}, {"map", mapName}};
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Start another instance of this map"));
             if (mapOpen) {
                 for (const json* instance : instances) {
@@ -221,7 +221,7 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                                                         label.c_str());
                     if (local) {
                         ImGui::SameLine();
-                        if (ImGui::SmallButton(tr("View"))) {
+                        if (ui::smallButton(tr("View"))) {
                             viewedPlayWorld_ = 0;
                             viewedInstanceId_ = id;
                         }
@@ -229,10 +229,10 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                             ImGui::SetTooltip("%s", tr("Show this instance in the Hierarchy, the Inspector and the Scene view"));
                     }
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(locked ? tr("Unlock") : tr("Lock"))) command = {{"command", "lock_instance"}, {"instance", id}, {"locked", !locked}};
+                    if (ui::smallButton(locked ? tr("Unlock") : tr("Lock"))) command = {{"command", "lock_instance"}, {"instance", id}, {"locked", !locked}};
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("A locked instance takes no new players; its players stay."));
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(tr("Close"))) command = {{"command", "close_instance"}, {"instance", id}};
+                    if (ui::smallButton(tr("Close"))) command = {{"command", "close_instance"}, {"instance", id}};
                     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", tr("Close the instance (its players are disconnected)"));
                     if (open) {
                         for (const json& p : players) {
@@ -252,7 +252,7 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                                 ImGui::TextDisabled("%s  (%s)", account.c_str(), p.value("provider", std::string()).c_str());
                             }
                             ImGui::SameLine();
-                            if (ImGui::SmallButton(tr("Move to..."))) ImGui::OpenPopup("move");
+                            if (ui::smallButton(tr("Move to..."))) ImGui::OpenPopup("move");
                             if (ImGui::BeginPopup("move")) {
                                 for (const json& target : status["instances"])
                                     if (target.value("id", 0u) != id && ImGui::MenuItem(target.value("name", std::string()).c_str()))
@@ -260,10 +260,10 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                                 ImGui::EndPopup();
                             }
                             ImGui::SameLine();
-                            if (ImGui::SmallButton(tr("Kick"))) command = {{"command", "kick"}, {"player", player}, {"reason", "kicked from the editor"}};
+                            if (ui::smallButton(tr("Kick"))) command = {{"command", "kick"}, {"player", player}, {"reason", "kicked from the editor"}};
                             if (!account.empty()) {
                                 ImGui::SameLine();
-                                if (ImGui::SmallButton(tr("Ban..."))) ImGui::OpenPopup("ban");
+                                if (ui::smallButton(tr("Ban..."))) ImGui::OpenPopup("ban");
                                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                                     ImGui::SetTooltip("%s", tr("Bans the account (package me.auth) and kicks it. The console's unban, or the MCP tool unban_account, lifts it."));
                                 if (ImGui::BeginPopup("ban")) {

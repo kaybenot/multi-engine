@@ -53,7 +53,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
     ImGui::TextDisabled("%s", trf("Recorded keys: {}", keys).c_str());
     if (keys) {
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Forget recorded keys"))) {
+        if (ui::smallButton(tr("Forget recorded keys"))) {
             std::error_code ec;
             fs::remove(keysFile, ec);
         }
@@ -63,7 +63,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
     ImGui::TextDisabled("%s", trf("Recorded spawned prefabs: {}", spawned).c_str());
     if (spawned) {
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Forget recorded prefabs"))) {
+        if (ui::smallButton(tr("Forget recorded prefabs"))) {
             std::error_code ec;
             fs::remove(spawnedFile, ec);
         }
@@ -92,14 +92,14 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
             ImGui::EndDragDropTarget();
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (ui::smallButton("x")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
     if (remove >= 0) {
         w.alwaysWarm.erase(w.alwaysWarm.begin() + remove);
         changed = true;
     }
-    if (ImGui::SmallButton(tr("Add path"))) {
+    if (ui::smallButton(tr("Add path"))) {
         w.alwaysWarm.push_back("Assets/");
         changed = true;
     }
@@ -140,14 +140,14 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
         toolWarmup_->begin(scope, "", label);
     };
     using render::ShaderWarmup;
-    if (ImGui::Button(tr("Clear cache"))) device.clearPipelineCache();
+    if (ui::button(tr("Clear cache"))) device.clearPipelineCache();
     help(tr("Deletes this project's pipeline cache (Library/ShaderCache). Shaders compiled in this session stay until the editor restarts."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Warm up now")))
+    if (ui::button(tr("Warm up now")))
         startWarmup(ShaderWarmup::kEngine | ShaderWarmup::kRecorded | ShaderWarmup::kAlwaysWarm | ShaderWarmup::kLoaded, "editor");
     help(tr("Runs the warm-up of a game's first launch here (the time it takes is in the log)."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Simulate first launch"))) {
+    if (ui::button(tr("Simulate first launch"))) {
         device.clearPipelineCache();
         startWarmup(ShaderWarmup::kEngine | ShaderWarmup::kRecorded | ShaderWarmup::kAlwaysWarm, "first launch (simulated)");
     }

@@ -6,6 +6,7 @@
 #include <format>
 
 #include "FrameDebuggerView.h"
+#include "me/editor/EditorUi.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -104,7 +105,7 @@ void FrameDebuggerView::drawPipelineTab() {
         clip += std::string("\n[") + title + "]\n";
         return ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
     };
-    const bool copy = ImGui::SmallButton(tr("Copy as text"));
+    const bool copy = ui::smallButton(tr("Copy as text"));
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The whole state of this command to the clipboard (for a bug report, a diff, an AI assistant)"));
     clip += tree_.path(selectedNode()) + "\n";
 
@@ -150,12 +151,12 @@ void FrameDebuggerView::drawPipelineTab() {
         put(text, true);
         if (tag.entityCount) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(trf("Select {} entities", tag.entityCount).c_str()))
+            if (ui::smallButton(trf("Select {} entities", tag.entityCount).c_str()))
                 context_.selectEntities(std::vector<EntityId>(ents, ents + tag.entityCount));
         }
         if (tag.material) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(tr("Open material")))
+            if (ui::smallButton(tr("Open material")))
                 if (const AssetInfo* a = context_.assets().find(tag.material)) context_.openFile(a->path);
         }
     }
@@ -195,7 +196,7 @@ void FrameDebuggerView::drawPipelineTab() {
         }
         if (info.asset) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(trf("Open {}", assetName(info.asset)).c_str()))
+            if (ui::smallButton(trf("Open {}", assetName(info.asset)).c_str()))
                 if (const AssetInfo* a = context_.assets().find(info.asset)) context_.openFile(a->path);
         }
         auto shaderLine = [&](const char* stage, const rhi::ShaderInfo& sh, const std::string& entry) {
@@ -213,7 +214,7 @@ void FrameDebuggerView::drawPipelineTab() {
                     if (std::filesystem::exists(path, ec)) {
                         ImGui::SameLine();
                         ImGui::PushID(stage);
-                        if (ImGui::SmallButton(tr("Open source"))) context_.openFile(path);
+                        if (ui::smallButton(tr("Open source"))) context_.openFile(path);
                         ImGui::PopID();
                         break;
                     }
@@ -289,7 +290,7 @@ void FrameDebuggerView::drawPipelineTab() {
                         }
                     }
                     ImGui::TableNextColumn();
-                    if (ImGui::SmallButton(tr("Show"))) showBuffer(capture_->findBuffer(*graph(), w.buffer), w.buffer, offset);
+                    if (ui::smallButton(tr("Show"))) showBuffer(capture_->findBuffer(*graph(), w.buffer), w.buffer, offset);
                 } else if (w.view) {
                     auto vi = capture_->views.find(w.view.value);
                     const rhi::Texture tex = vi != capture_->views.end() ? vi->second.texture : rhi::Texture{};
@@ -299,7 +300,7 @@ void FrameDebuggerView::drawPipelineTab() {
                     ImGui::TextUnformatted(bound.c_str());
                     if (r != UINT32_MAX && ImGui::IsItemHovered()) resourceTooltip(r);
                     ImGui::TableNextColumn();
-                    if (tex && ImGui::SmallButton(tr("Show"))) {
+                    if (tex && ui::smallButton(tr("Show"))) {
                         if (r != UINT32_MAX) showTexture(r, Moment::BeforePass);  // what the command reads: as the pass found it
                         else if (capture_->textureAlive(tex)) showLiveTexture(tex);
                     }
@@ -388,7 +389,7 @@ void FrameDebuggerView::drawPipelineTab() {
                         if (ImGui::IsItemHovered()) resourceTooltip(r);
                         ImGui::SameLine();
                         ImGui::PushID(what);
-                        if (ImGui::SmallButton(tr("Show"))) showTexture(r, Moment::AfterEvent);
+                        if (ui::smallButton(tr("Show"))) showTexture(r, Moment::AfterEvent);
                         ImGui::PopID();
                     }
                 }

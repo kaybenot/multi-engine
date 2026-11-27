@@ -294,14 +294,14 @@ void FrameDebuggerView::drawTree() {
     if (filterResource_ != UINT32_MAX) {
         ImGui::TextDisabled("%s", trf("Using: {}", resourceLabel(filterResource_)).c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Clear"))) {
+        if (ui::smallButton(tr("Clear"))) {
             filterResource_ = UINT32_MAX;
             changed = true;
         }
     }
     if (changed) filterDirty_ = true;
     // ---- expand / collapse
-    if (ImGui::SmallButton(tr("Expand all"))) {
+    if (ui::smallButton(tr("Expand all"))) {
         for (uint32_t i = 0; i < tree_.size(); ++i)
             if (!tree_.node(i).children.empty() && tree_.node(i).kind != Kind::Pass && tree_.node(i).kind != Kind::Label &&
                 tree_.node(i).kind != Kind::RenderPass)
@@ -310,13 +310,13 @@ void FrameDebuggerView::drawTree() {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Every group and repetition (not the commands of each pass)"));
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Collapse all"))) {
+    if (ui::smallButton(tr("Collapse all"))) {
         expanded_.clear();
         for (uint32_t r : tree_.roots()) expanded_.insert(tree_.node(r).key);
         rowsDirty_ = true;
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Expand to selection"))) revealNode(selectedNode());
+    if (ui::smallButton(tr("Expand to selection"))) revealNode(selectedNode());
     ImGui::Separator();
 
     if (filterDirty_) updateFilter();
@@ -527,7 +527,7 @@ void FrameDebuggerView::drawPathBar() {
         std::string text = n.kind == Kind::Pass ? n.name : nodeLabel(k);
         if (text.size() > 48) text = text.substr(0, 45) + "...";
         ImGui::PushID(static_cast<int>(k));
-        if (ImGui::SmallButton(text.c_str())) {
+        if (ui::smallButton(text.c_str())) {
             selectNode(k, true);
             revealNode(k);
         }

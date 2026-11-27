@@ -353,7 +353,7 @@ bool AudioMixerWindow::drawEffects(std::vector<EffectDesc>& effects, const std::
         EffectDesc& e = effects[static_cast<size_t>(i)];
         ImGui::PushID(i);
         if (e.bypass) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-        const bool clicked = ImGui::Button(tr(effectLabel(e.type)), ImVec2(width, 0));
+        const bool clicked = ui::button(tr(effectLabel(e.type)), ui::Icon::None, nullptr, false, width);
         if (e.bypass) ImGui::PopStyleVar();
         if (clicked) ImGui::OpenPopup("effect");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Click: its settings. Right-click: move, bypass, remove."));
@@ -379,7 +379,7 @@ bool AudioMixerWindow::drawEffects(std::vector<EffectDesc>& effects, const std::
         changed = true;
     }
     if (static_cast<int>(effects.size()) < 16) {
-        if (ImGui::Button(tr("+ Effect"), ImVec2(width, 0))) ImGui::OpenPopup("addEffect");
+        if (ui::button(tr("+ Effect"), ui::Icon::None, nullptr, false, width)) ImGui::OpenPopup("addEffect");
         if (ImGui::BeginPopup("addEffect")) {
             for (EffectType type : kEffectTypes)
                 if (ImGui::MenuItem(tr(effectLabel(type)))) {
@@ -401,7 +401,7 @@ bool AudioMixerWindow::drawSends(BusDesc& bus) {
         ImGui::PushID(i);
         char label[96];
         std::snprintf(label, sizeof(label), "> %s  %+.0f", s.bus.c_str(), s.levelDb);
-        if (ImGui::Button(label, ImVec2(width, 0))) ImGui::OpenPopup("send");
+        if (ui::button(label, ui::Icon::None, nullptr, false, width)) ImGui::OpenPopup("send");
         if (ImGui::BeginPopup("send")) {
             ImGui::TextUnformatted(trf("Send to {}", s.bus).c_str());
             ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
@@ -418,7 +418,7 @@ bool AudioMixerWindow::drawSends(BusDesc& bus) {
         bus.sends.erase(bus.sends.begin() + remove);
         changed = true;
     }
-    if (ImGui::Button(tr("+ Send"), ImVec2(width, 0))) ImGui::OpenPopup("addSend");
+    if (ui::button(tr("+ Send"), ui::Icon::None, nullptr, false, width)) ImGui::OpenPopup("addSend");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A copy of this bus mixed into another one: a shared reverb or delay."));
     if (ImGui::BeginPopup("addSend")) {
         bool any = false;
@@ -524,7 +524,7 @@ void AudioMixerWindow::drawStrip(EditorContext& context, int index, const BusInf
         const float half = (inner - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
         const bool muted = bus.mute;
         if (muted) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Bad, 0.75f));
-        if (ImGui::Button("M", ImVec2(half, 0)) && !snapshotMode) {
+        if (ui::button("M", ui::Icon::None, nullptr, false, half) && !snapshotMode) {
             bus.mute = !bus.mute;
             changed = true;
             step = "Mute";
@@ -534,7 +534,7 @@ void AudioMixerWindow::drawStrip(EditorContext& context, int index, const BusInf
         ImGui::SameLine();
         const bool solo = live && live->solo;
         if (solo) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Warn, 0.75f));
-        if (ImGui::Button("S", ImVec2(half, 0))) engine.setBusSolo(name, !solo);
+        if (ui::button("S", ui::Icon::None, nullptr, false, half)) engine.setBusSolo(name, !solo);
         if (solo) ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Solo: only soloed buses are heard. For listening while you mix; not saved."));
     }

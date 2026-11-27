@@ -153,7 +153,7 @@ bool TerrainEditor::texturePicker(const char* id, uint64_t& texture) {
     ImGui::PushID(id);
     const AssetInfo* info = texture ? context_->assets().find(texture) : nullptr;
     const std::string shown = info ? context_->assets().displayName(texture) : std::string(tr("None"));
-    if (ImGui::Button(shown.c_str(), ImVec2(ImGui::CalcItemWidth(), 0))) ImGui::OpenPopup("pick");
+    if (ui::button(shown.c_str(), ui::Icon::None, nullptr, false, ImGui::CalcItemWidth())) ImGui::OpenPopup("pick");
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
             const AssetId dropped = *static_cast<const AssetId*>(p->Data);

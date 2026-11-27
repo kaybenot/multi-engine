@@ -111,18 +111,18 @@ void EditorApp::drawPrefsWindow() {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The world whose prefs are shown: the server or one of the play mode clients."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Show in Explorer"))) revealInFileManager(file);
+    if (ui::button(tr("Show in Explorer"))) revealInFileManager(file);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Delete all"))) ImGui::OpenPopup("##prefsClear");
+    if (ui::button(tr("Delete all"))) ImGui::OpenPopup("##prefsClear");
     if (ImGui::BeginPopup("##prefsClear")) {
         ImGui::TextUnformatted(trf("Remove every value of {}?", fs::path(prefsFile_).stem().string()).c_str());
-        if (ImGui::Button(tr("Delete all"))) {
+        if (ui::button(tr("Delete all"))) {
             if (!writeAtomically(file, "{}\n", prefsError_)) logError("{}", prefsError_);
             prefsTime_ = {};
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     ImGui::SameLine();
@@ -201,7 +201,7 @@ void EditorApp::drawPrefsWindow() {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Double-click to edit"));
             }
             ImGui::TableNextColumn();
-            if (ImGui::SmallButton("X")) removeKey = key;
+            if (ui::smallButton("X")) removeKey = key;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Delete this value"));
             ImGui::PopID();
         }
@@ -220,7 +220,7 @@ void EditorApp::drawPrefsWindow() {
     bool add = ImGui::InputTextWithHint("##newValue", tr("value as JSON: 0.5, true, \"text\", [1, 2]"), prefsNewValue_, sizeof(prefsNewValue_),
                                         ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    add |= ImGui::Button(tr("Add"));
+    add |= ui::button(tr("Add"));
     if (add && prefsNewKey_[0]) {
         try {
             prefsValues_[prefsNewKey_] = json::parse(prefsNewValue_[0] ? prefsNewValue_ : "null");

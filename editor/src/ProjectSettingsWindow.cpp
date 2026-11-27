@@ -258,7 +258,7 @@ void EditorApp::drawProjectSettings() {
         drawMapsSettings();  // writes the .map files and this section itself
     } else if (settingsPage_ == "Input") {
         ImGui::TextWrapped("%s", tr("Input actions: what the player does (Jump, Move, Look) and the keys, buttons and sticks bound to it, with hold / tap interactions and composites for axes. Client systems read them with Input.Action(\"Name\")."));
-        if (ImGui::Button(tr("Open Input Actions"))) focusWindow("InputActions");
+        if (ui::button(tr("Open Input Actions"))) focusWindow("InputActions");
         ImGui::Spacing();
         if (const nlohmann::json* input = s.findSection("Input"); input && input->contains("maps") && (*input)["maps"].is_array()) {
             for (const auto& map : (*input)["maps"]) {
@@ -466,7 +466,7 @@ void EditorApp::drawProjectSettings() {
         if (changed) s.set(r);
     } else if (settingsPage_ == "Packages") {
         ImGui::TextWrapped("%s", tr("Packages used by this project are managed in the Package Manager."));
-        if (ImGui::Button(tr("Open Package Manager"))) focusWindow("PackageManager");
+        if (ui::button(tr("Open Package Manager"))) focusWindow("PackageManager");
         ImGui::Spacing();
         for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
         for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());

@@ -175,7 +175,7 @@ void EditorApp::drawEventsWindow() {
     if (eventsRecording_) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Copy every emitted event into the log below (only while this window is open)."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Clear"))) {
+    if (ui::button(tr("Clear"))) {
         for (int i = 0; i < worldCount; ++i)
             if (World* w = playWorld(i)) w->events().clearTrace();
         eventsSelectedRecord_ = 0;
@@ -302,14 +302,14 @@ void EditorApp::drawEventsWindow() {
                     draft.resize(info.layout.size, 0);
                 }
                 drawComponentFields(info.layout, draft.data(), nullptr, false, false);
-                if (ImGui::Button(tr("Emit"))) {
+                if (ui::button(tr("Emit"))) {
                     bus.emit(t, draft.data(), "Editor");
                     bus.dispatch();  // handlers run now, also while paused
                 }
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", tr("Emits this event in the selected world with the values above, as if game code did it."));
                 ImGui::SameLine();
-                if (ImGui::Button(tr("Reset values"))) draft.clear();
+                if (ui::button(tr("Reset values"))) draft.clear();
             }
             ImGui::EndChild();
         }
@@ -401,12 +401,12 @@ void EditorApp::drawEventsWindow() {
             if (selected->data.size() == info.layout.size) {
                 std::vector<uint8_t> copy = selected->data;  // shown read-only
                 drawComponentFields(info.layout, copy.data(), nullptr, true, false);
-                if (ImGui::Button(tr("Copy to Send"))) {
+                if (ui::button(tr("Copy to Send"))) {
                     eventsDraft_[info.hash] = selected->data;
                     eventsSelectedType_ = info.hash;
                 }
                 ImGui::SameLine();
-                if (ImGui::Button(tr("Emit again"))) {
+                if (ui::button(tr("Emit again"))) {
                     bus.emit(selected->type, selected->data.data(), "Editor");
                     bus.dispatch();
                 }

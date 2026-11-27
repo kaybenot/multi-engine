@@ -585,7 +585,7 @@ bool EditorApp::managedEntityField(uint32_t* entity) {
     bool changed = false;
     const std::string shown = *entity == kInvalidEntity ? std::string(tr("None")) : world->alive(*entity) ? entityDisplayName(*world, *entity)
                                                                                                           : trf("Missing (#{})", *entity);
-    if (ImGui::Button((shown + "##entity").c_str(), ImVec2(ImGui::CalcItemWidth(), 0))) {
+    if (ui::button((shown + "##entity").c_str(), ui::Icon::None, nullptr, false, ImGui::CalcItemWidth())) {
         assetFilter_.clear();
         ImGui::OpenPopup("entities");
     }

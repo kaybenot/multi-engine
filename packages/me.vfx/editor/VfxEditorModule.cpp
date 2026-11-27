@@ -183,7 +183,7 @@ public:
         ImGui::SameLine();
         flag(TR_NOOP("Paused"), kVfxPaused, TR_NOOP("The simulation is frozen."));
         ImGui::SameLine();
-        if (ImGui::Button(tr("Restart"))) {
+        if (ui::button(tr("Restart"))) {
             ++fx->restart;
             fx->flags &= ~kVfxStopped;
             changed = true;
@@ -194,7 +194,7 @@ public:
             return changed;
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Open VFX Graph"))) openEditor(info->id);
+        if (ui::button(tr("Open VFX Graph"))) openEditor(info->id);
         const std::string error = context_->renderer().effectError(info->id);
         if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", error.c_str());
 
@@ -249,7 +249,7 @@ public:
             }
             if (overridden) {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(tr("reset"))) {
+                if (ui::smallButton(tr("reset"))) {
                     overrides.erase(std::remove_if(overrides.begin(), overrides.end(),
                                                    [&](const auto& o) { return o.first == p.name || o.first == p.reference; }),
                                     overrides.end());
@@ -276,9 +276,9 @@ public:
     bool drawAssetInspector(const AssetInfo& asset) override {
         if (asset.type != AssetType::VisualEffect) return false;
         ImGui::SeparatorText(tr("Visual Effect"));
-        if (ImGui::Button(tr("Open VFX Graph"))) openEditor(asset.id);
+        if (ui::button(tr("Open VFX Graph"))) openEditor(asset.id);
         ImGui::SameLine();
-        if (ImGui::Button(tr("Add to the scene"))) createEntity(asset.id);
+        if (ui::button(tr("Add to the scene"))) createEntity(asset.id);
         const vfx::CompiledEffect* effect = compiled(asset.id);
         if (!effect) {
             ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not compiled (errors?): open it to see them."));

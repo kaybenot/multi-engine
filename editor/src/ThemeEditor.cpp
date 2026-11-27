@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -208,7 +209,7 @@ void EditorApp::drawAppearancePreferences() {
         fs::create_directories(themesFolder(), ec);
         revealInFileManager(themesFolder());
     }
-    if (ImGui::SmallButton(tr("Reload themes from disk"))) {
+    if (ui::smallButton(tr("Reload themes from disk"))) {
         themes_ = ui::loadThemes(themesFolder());
         applyThemeNamed(settings_.theme);
     }

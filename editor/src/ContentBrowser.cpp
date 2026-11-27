@@ -506,7 +506,7 @@ void EditorApp::drawProjectLayoutWindow() {
             ImGui::TextUnformatted(relativePath(issue.suggested).c_str());
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", issue.reason.c_str());
             ImGui::TableSetColumnIndex(2);
-            if (ImGui::SmallButton(tr("Move"))) toFix.push_back(issue);
+            if (ui::smallButton(tr("Move"))) toFix.push_back(issue);
             ImGui::PopID();
         }
         ImGui::EndTable();

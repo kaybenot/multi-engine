@@ -244,7 +244,7 @@ void CodeEditor::draw(bool* open) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(tr("The file changed on disk and here."));
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Load from disk"))) {
+        if (ui::smallButton(tr("Load from disk"))) {
             d->doc->load(d->doc->path());
             d->view.cursor = d->doc->clamp(d->view.cursor);
             d->view.anchor = d->view.cursor;
@@ -252,7 +252,7 @@ void CodeEditor::draw(bool* open) {
             d->changedOnDisk = false;
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Keep my version"))) {
+        if (ui::smallButton(tr("Keep my version"))) {
             d->changedOnDisk = false;
             std::error_code ec;
             d->doc->setDiskTime(fs::last_write_time(d->doc->path(), ec));
@@ -352,13 +352,13 @@ void CodeEditor::drawToolbar() {
                   ImGui::GetStyle().ItemSpacing.x * 2;
     ImGui::SameLine(std::max(ImGui::GetCursorPosX() + 20, right - width));
     ImGui::BeginDisabled(!d->doc->isCSharp() || !lsp_ || !lsp_->ready());
-    if (ImGui::SmallButton(format)) requestFormat();
+    if (ui::smallButton(format)) requestFormat();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Ctrl+Shift+F");
     ImGui::SameLine();
-    if (ImGui::SmallButton(docs)) requestDocUrl();
+    if (ui::smallButton(docs)) requestDocUrl();
     ImGui::SameLine();
-    if (ImGui::SmallButton(ext) && host_.openExternal) {
+    if (ui::smallButton(ext) && host_.openExternal) {
         if (d->doc->dirty()) saveDoc(*d);
         host_.openExternal(d->doc->path(), d->view.cursor.line + 1);
     }
@@ -394,9 +394,9 @@ void CodeEditor::drawFindBar() {
     if (findBuffer_[0]) ImGui::TextDisabled("%d/%d", current, static_cast<int>(d->findMatches.size()));
     else ImGui::TextDisabled("    ");
     ImGui::SameLine();
-    if (ImGui::SmallButton("^")) findNext(true);
+    if (ui::smallButton("^")) findNext(true);
     ImGui::SameLine();
-    if (ImGui::SmallButton("v")) findNext(false);
+    if (ui::smallButton("v")) findNext(false);
     ImGui::SameLine();
     ImGui::Checkbox("Aa", &findCase_);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Match case"));
@@ -405,7 +405,7 @@ void CodeEditor::drawFindBar() {
     ImGui::SameLine();
     ImGui::Checkbox(tr("Replace"), &replaceOpen_);
     ImGui::SameLine();
-    if (ImGui::SmallButton("x")) {
+    if (ui::smallButton("x")) {
         findOpen_ = false;
         focusText_ = true;
     }
@@ -414,9 +414,9 @@ void CodeEditor::drawFindBar() {
         if (ImGui::InputTextWithHint("##replace", tr("Replace with"), replaceBuffer_, sizeof(replaceBuffer_), ImGuiInputTextFlags_EnterReturnsTrue))
             replaceOne();
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Replace"))) replaceOne();
+        if (ui::smallButton(tr("Replace"))) replaceOne();
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Replace all"))) replaceAll();
+        if (ui::smallButton(tr("Replace all"))) replaceAll();
     }
     // keys while typing in the find field
     if (findFocused || ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows)) {
@@ -486,7 +486,7 @@ void CodeEditor::drawReferences() {
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     ImGui::TextUnformatted(referencesTitle_.c_str());
     ImGui::SameLine(right - ImGui::GetFrameHeight());
-    if (ImGui::SmallButton("x")) referencesOpen_ = false;
+    if (ui::smallButton("x")) referencesOpen_ = false;
     fs::path lastFile;
     for (size_t i = 0; i < references_.size(); ++i) {
         const Reference& r = references_[i];
@@ -1464,11 +1464,11 @@ void CodeEditor::drawSignatureHelp(ImVec2 caret) {
     if (ImGui::Begin("##codesignature", nullptr, flags)) {
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
         if (signatures.size() > 1) {
-            if (ImGui::SmallButton("<")) signature_["activeSignature"] = (activeSig + static_cast<int>(signatures.size()) - 1) % static_cast<int>(signatures.size());
+            if (ui::smallButton("<")) signature_["activeSignature"] = (activeSig + static_cast<int>(signatures.size()) - 1) % static_cast<int>(signatures.size());
             ImGui::SameLine();
             ImGui::TextDisabled("%d/%d", activeSig + 1, static_cast<int>(signatures.size()));
             ImGui::SameLine();
-            if (ImGui::SmallButton(">")) signature_["activeSignature"] = (activeSig + 1) % static_cast<int>(signatures.size());
+            if (ui::smallButton(">")) signature_["activeSignature"] = (activeSig + 1) % static_cast<int>(signatures.size());
             ImGui::SameLine();
         }
         // the label with the current parameter highlighted

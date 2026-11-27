@@ -266,7 +266,7 @@ void ActionWindow::drawVolumes() {
             if (ImGui::DragFloat3(key[0] == 'f' ? tr("From (bone space)") : tr("To (bone space)"), p, 0.01f)) v[key] = {p[0], p[1], p[2]}, changed = true;
         }
         ImGui::TextDisabled("%s", trf("{} samples", v.contains("samples") && v["samples"].is_array() ? v["samples"].size() : 0).c_str());
-        if (ImGui::SmallButton(tr("Remove"))) {
+        if (me::editor::ui::smallButton(tr("Remove"))) {
             volumes.erase(volumes.begin() + static_cast<long>(i));
             changed = true;
             ImGui::PopID();
@@ -275,7 +275,7 @@ void ActionWindow::drawVolumes() {
         ImGui::Separator();
         ImGui::PopID();
     }
-    if (ImGui::SmallButton(tr("+ volume"))) {
+    if (me::editor::ui::smallButton(tr("+ volume"))) {
         volumes.push_back({{"name", "volume"}, {"bone", ""}, {"radius", 0.05}, {"from", {0, 0, 0}}, {"to", {0, 0.5, 0}}});
         changed = true;
     }
@@ -353,7 +353,7 @@ void ActionWindow::drawTimeline() {
             ImGui::EndCombo();
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("x")) {
+        if (me::editor::ui::smallButton("x")) {
             tracks.erase(tracks.begin() + static_cast<long>(i));
             ImGui::PopID();
             changed = true;
@@ -410,7 +410,7 @@ void ActionWindow::drawTimeline() {
         ImGui::SetCursorScreenPos(ImVec2(row.x, row.y + kRowHeight));
         ImGui::PopID();
     }
-    if (ImGui::SmallButton(tr("+ track"))) {
+    if (me::editor::ui::smallButton(tr("+ track"))) {
         tracks.push_back({{"tag", tags.empty() ? std::string() : tags.front()}, {"ranges", json::array()}});
         changed = true;
     }
@@ -461,7 +461,7 @@ void ActionWindow::drawTimeline() {
         bool server = ev.value("server", false);
         if (ImGui::Checkbox(tr("Server (gameplay)"), &server)) ev["server"] = server, changed = true;
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Remove event"))) {
+        if (me::editor::ui::smallButton(tr("Remove event"))) {
             events.erase(events.begin() + selectedEvent_);
             selectedEvent_ = -1;
             changed = true;

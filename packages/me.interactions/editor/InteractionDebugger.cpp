@@ -221,14 +221,14 @@ void InteractionDebugger::drawWindow(bool& open) {
     // toolbar
     if (ImGui::Checkbox(tr("Record"), &recording_) && recording_) replay_ = false;
     ImGui::SameLine();
-    if (ImGui::Button(tr("Clear"))) {
+    if (ui::button(tr("Clear"))) {
         resolutions_.clear();
         inputs_.clear();
         frames_.clear();
         replay_ = false;
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Save session"))) save();
+    if (ui::button(tr("Save session"))) save();
     ImGui::SameLine();
     if (ImGui::BeginCombo("##open", tr("Open session..."))) {
         std::error_code ec;

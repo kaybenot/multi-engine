@@ -9,6 +9,7 @@
 #include "me/assets/Mesh.h"
 #include "EditorApp.h"
 #include "EditorHelpers.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 
 namespace me::editor {
@@ -103,10 +104,10 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
         name = trf("{} (built-in)", tr(builtinMaterialName(value)));
     } else if (!info) {
         name = trf("Missing ({})", AssetDatabase::idToString(value));
-        nameColor = IM_COL32(240, 100, 90, 255);
+        nameColor = ui::color(ui::Role::Bad);
     } else {
         name = pathToUtf8(info->path.filename());
-        if (!assetTypeAllowed(mask, info->type)) nameColor = IM_COL32(240, 170, 60, 255);  // set before the field had a type
+        if (!assetTypeAllowed(mask, info->type)) nameColor = ui::color(ui::Role::Warn);  // set before the field had a type
     }
     d->PushClipRect(pos, ImVec2(pos.x + boxW - style.FramePadding.x, pos.y + h), true);
     d->AddText(ImVec2(pos.x + pic + style.ItemInnerSpacing.x + 4, pos.y + (h - fs) * 0.5f), nameColor, name.c_str());
@@ -120,7 +121,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
             drawAssetPicture(info, at, ImVec2(at.x + big, at.y + big), ui::rounding(ui::Shape::Card));
             ImGui::TextUnformatted(info->relative.c_str());
             ImGui::TextDisabled("%s", assetTypeName(info->type));
-            if (!assetTypeAllowed(mask, info->type)) ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.25f, 1), "%s", trf("This field expects: {}", expects).c_str());
+            if (!assetTypeAllowed(mask, info->type)) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("This field expects: {}", expects).c_str());
         } else {
             ImGui::TextUnformatted(trf("Expects: {}", expects).c_str());
         }
@@ -139,7 +140,7 @@ bool EditorApp::assetField(const char* id, uint64_t& value, uint32_t mask, bool 
             std::memcpy(&dropped, p->Data, sizeof(dropped));
             const AssetInfo* di = assets_.find(dropped);
             const bool ok = di && assetTypeAllowed(mask, di->type);
-            d->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(pos.x + boxW + 1, pos.y + h + 1), ok ? ui::accentColor() : IM_COL32(235, 70, 60, 255),
+            d->AddRect(ImVec2(pos.x - 1, pos.y - 1), ImVec2(pos.x + boxW + 1, pos.y + h + 1), ok ? ui::accentColor() : ui::color(ui::Role::Bad),
                        style.FrameRounding, 2.0f);
             if (!ok) ImGui::SetTooltip("%s", trf("Expects: {}", expects).c_str());
             if (ok && p->IsDelivery()) {

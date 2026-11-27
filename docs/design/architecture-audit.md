@@ -233,6 +233,22 @@ Sprawdzenie: `render_tests`, `render_tests --gpu`, `frame_capture_tests --stress
 
 Zrobione: **blokada regresji stylu**. `tests/editor_style_tests.cpp` liczy w kodzie edytora (`editor/`, `packages/*/editor/`) kolory wpisane jako `IM_COL32(...)` i surowe `ImGui::Button` / `SmallButton`. Stan na dziś jest w `tests/editor_style_baseline.txt`; plik, który ma więcej niż jego wiersz (albo nowy plik z jakimkolwiek), psuje build. Liczby mogą tylko maleć (`editor_style_tests <katalog> --update` po migracji pliku). Wspólne widgety (`Timeline`, `CurveEditor`, `ui::color(Role)`, `LevelMeter`, `Fader`) powstały w etapie 2 i używa ich edytor dźwięku.
 
+### 4.1 Przyciski i pierwsze kolory z motywu (dokończenie)
+
+**Przyciski.** Surowe `ImGui::Button` / `ImGui::SmallButton` w kodzie edytora i pakietów zostały zamienione na widżety edytora: 374 z 391 wywołań w 58 plikach.
+
+| Było | Jest | Ile |
+|---|---|---:|
+| `ImGui::Button(etykieta)` | `ui::button(etykieta)` | 181 |
+| `ImGui::Button(etykieta, ImVec2(szerokość, 0))` | `ui::button(etykieta, ui::Icon::None, nullptr, false, szerokość)` (pełna szerokość: `-1`) | 62 |
+| `ImGui::SmallButton(etykieta)` | `ui::smallButton(etykieta)`: nowy widżet, przycisk wysokości wiersza tekstu wyrównany do linii bazowej | 131 |
+
+Zostało 17 (blokada stylu: `tests/editor_style_baseline.txt`): 3 w samych widżetach (`EditorUi.cpp`), 1 w `Widgets.h`, 5 niewidocznych przycisków o własnym rozmiarze pod rysowanymi ręcznie kafelkami (`##box`, ikony Modelera), 2 wysokie przyciski („Capture a frame", „Record"), „+ Add block" na płótnie VFX i 6 kwadratowych „x" w UI Builderze, które powinny stać się `ui::iconButton` z ikoną (zmiana wyglądu, do obejrzenia osobno).
+
+**Kolory.** Blokada stylu liczy teraz 569 kolorów `IM_COL32` (było 587) w 41 plikach (było 77). Zmigrowane pliki: `GameView.cpp`, `AssetPicker.cpp`, `ProjectMaps.cpp`, `VersionControlModule.cpp`, a w `BuildAndRun.cpp` kolory tekstu podawane jako `ImVec4` (blokada ich nie liczy, ale miały ten sam problem). Doszły trzy role na to, co rysuje się na obrazie gry, który jest ciemny niezależnie od motywu: `PictureBack` (pasy wokół obrazu), `PictureText`, `PictureTextDim`. Linie historii Git biorą kolory z `ui::seriesColor`.
+
+Skutek widoczny na zrzutach: w jasnym motywie ostrzeżenia w oknie Version control i Build Settings były żółte na białym i nieczytelne; teraz biorą `Role::Warn`, które motyw przyciemnia. Zrzuty przed i po, oba motywy: [jasny przed](architecture-audit/etap6a-przed-jasny.png), [jasny po](architecture-audit/etap6a-po-jasny.png), [ciemny przed](architecture-audit/etap6a-przed-ciemny.png), [ciemny po](architecture-audit/etap6a-po-ciemny.png). Przyciski wyglądają tak samo jak przed zmianą (ten sam rozmiar i położenie); sprawdzone w działającym edytorze przez tryb agenta: drzewo UI widzi je jako przyciski z etykietami, kliknięcia działają („Project Settings…" otwiera okno, „all" / „none" i „Refresh" w Version control).
+
 Reszta etapu 6 jest w sekcji 6.
 
 ## 5. Etap 7: ECS
@@ -273,7 +289,7 @@ Wniosek: w skali całego ticka zysk jest poniżej szumu pomiaru (kilkanaście wy
 
 ## 6. Czego nie zrobiono
 
-Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości.
+Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy bez przeniesienia cząstek, z etapu 6 zrobione są przyciski i początek kolorów.
 
 **Etap 4**
 
@@ -282,7 +298,6 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
   2. `AssetManager::read` podaje loaderowi źródło zamiast ścieżki; loader ze ścieżką zostaje jako adapter (zasób poza paczką).
   3. `GameBuild` pisze paczkę na mapę (zestaw z `mapAssetReferences`, ten sam, którym `GameWarmup` robi preload) i paczkę wspólną.
   4. Czytniki przechodzą na strumień po kolei, od największych (siatki, tekstury, klipy). Banki dźwięku z [audio-engine.md](audio-engine.md) to ten sam mechanizm.
-- Próba webowa (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) ma listę źródeł sprzed pierwszej tury audytu (brak `JobSystem.cpp`, `AssetManager.cpp`, `VfxEffect.cpp` wskazuje stare miejsce). Na tej maszynie nie ma Emscriptena, więc nie da się jej zbudować ani sprawdzić; lista została poprawiona „na sucho" razem z przeglądem CI (sekcja „Ogólne").
 - Próbkowanie i pozowanie animacji działa równolegle tylko na kliencie (serwer nie pozuje); kafle atlasu świateł lokalnych w cullingu cieni zostały szeregowe (2.1).
 - `ClientFrame` (2.3) nie obejmuje zdarzeń okna, wejścia ani sesji: zostały u właścicieli pętli, bo klient używa SDL i `GameSession`, a edytor ImGui i `PlaySession`. Widok sceny edytora buduje swoją listę obiektów sam (podświetlenia, znaczniki `ServerOnly`, ukryte encje).
 
@@ -293,9 +308,11 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Etap 6**
 
-- `EditorApp` nie został rozbity na usługi (`SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService`).
-- 587 kolorów `IM_COL32` i 391 surowych przycisków ImGui (77 plików) nie zostało zmigrowanych do motywu: jest tylko blokada przed nowymi. Kryterium „zmiana motywu zmienia każdy panel" nie jest spełnione.
-- Edytory animacji i akcji mają nadal własne osie czasu; `AssetDocument` i `NodeCanvas` nie są jeszcze używane we wszystkich edytorach zasobów (Shader Graph, Terrain Graph, VFX, UI Builder, Actions).
+- **Kolory: 569 z 587 `IM_COL32` zostało** (41 plików; 4.1). To 387 różnych wartości, z których większość ma znaczenie widoczne dopiero w kontekście (składnia w edytorze kodu: 84, oś czasu animacji: 51, płótno VFX: 44 + 26, ikony i gizma). Nie da się ich zmapować skryptem bez „mapowania na siłę"; każdy plik wymaga dobrania ról (część nowych: kolory składni, kolory portów grafów, kategorie węzłów) i obejrzenia okna w obu motywach. Kolory, które są danymi i mają zostać: `IM_COL32(c & 255, …)` z kolorów zapisanych w zasobach (odcienie komponentów, kolory z plików) i biel jako neutralny odcień obrazów. Kryterium „zmiana motywu zmienia każdy panel" nie jest jeszcze spełnione. Kolejność, która daje najwięcej: `EditorUi.cpp` (27, w tym ikony zasobów), `ContentBrowser.cpp` (26), `Hierarchy.cpp` (11), `EditorViewport.cpp` (18), potem edytory pakietów.
+- **Przyciski: 17 z 391 zostało** (4.1): wymagają decyzji o wyglądzie (ikona zamiast litery, przycisk o własnej wysokości), nie mechanicznej zamiany.
+- **Wspólna oś czasu i `CurveEditor` w edytorach animacji i akcji (6b) nie są zrobione.** `AnimationWindow.cpp` (ok. 51 kolorów, własna oś, klucze, krzywe, szkielet) i `ActionWindow.cpp` mają własne osie z własnymi skrótami; wspólne widżety `Timeline` / `CurveEditor` z etapu 2 używa dziś tylko edytor dźwięku. Podmiana zmienia zachowanie okien, w których powstaje zawartość gry (zaznaczanie kluczy, przeciąganie zakresów, skróty), a testy edytora sprawdzają w nich tylko cofanie; bez przejścia każdego scenariusza ręcznie w obu oknach ryzyko regresji jest duże. Do zrobienia okno po oknie: najpierw `ActionWindow` (mniejsze), ze spisem skrótów przed i po.
+- **`AssetDocument` i `NodeCanvas` we wszystkich edytorach zasobów (6c) nie są zrobione.** Shader Graph, Terrain Graph i VFX mają własne płótna (VFX: `VfxGraphCanvas.cpp` z blokami w kontekstach, czego `NodeCanvas` nie modeluje), UI Builder i Actions własne zapisywanie. Wymaga to rozszerzenia `NodeCanvas` (węzły-kontenery, porty z typami i kolorami z motywu) i przeniesienia czterech edytorów; każdy to osobna praca z oglądaniem okna.
+- **`EditorApp` nie został rozbity na usługi (6d).** `EditorApp.h` ma ponad 1000 linii pól, do których sięga kilkadziesiąt plików `editor/src`; `SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService` z wąskim `EditorContext` to praca usługa po usłudze (osobny commit i pełny test na każdą, jak wymagał plan). Z tej tury wynika jeden gotowy krok w tę stronę: `ClientFrame` (2.3) zabrał z `EditorApp` stan widoku gry (kamera, cięcia, obiekty), więc `PlayService` ma już mniej do przejęcia.
 
 **Etap 7**
 
@@ -304,5 +321,9 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Ogólne**
 
-- Workflow CI (`.github/workflows/ci.yml`) nigdy nie został uruchomiony na GitHubie; Linux buduje w nim tylko serwer.
+- **Workflow CI (`.github/workflows/ci.yml`) nadal nigdy nie biegł na GitHubie** (wymaga wypchnięcia gałęzi). Przejrzany na sucho i poprawiony: `call build.bat test` (bez `call` wsad wywołujący inny wsad nie wraca do reszty kroku), limit czasu 240 min (zimny przebieg kompiluje też biblioteki zewnętrzne), wzorzec błędów łapie `FAILED:` Ninja i błędy `error C… / LNK…`, test urwany w połowie jest wykrywany po `[ RUN  ]` bez późniejszego `[  OK  ]`, serwer Linuksa budowany przez `bash ./build.sh`. Linux buduje w nim tylko serwer.
+- **Kod drugiej tury nie był kompilowany na Linuksie ani przez Emscripten.** Na maszynie, na której powstał, dystrybucja WSL jest uszkodzona (brak dysku), a Emscriptena nie ma. Kod trzyma się standardu C++20 i tego, czego już używa reszta silnika, ale pierwszy przebieg CI (`linux-server`) jest pierwszym sprawdzeniem; najbardziej prawdopodobne miejsca na błędy GCC to szablony w `AssetManager.h`, `ComponentRegistry.h` (`resolvedComponents`) i nagłówki warstw renderera (te ostatnie nie wchodzą do serwera).
+- Próba webowa (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) miała listę źródeł sprzed pierwszej tury audytu. Lista została poprawiona (pliki z podziału renderera, `JobSystem.cpp`, `AssetManager.cpp`, `WorldHost.cpp`, `RenderingAssets.cpp`, `VfxEffect.cpp` w nowym miejscu), a `JobSystem` w buildzie bez wątków wykonuje zadania przy zgłoszeniu. Nie zbudowano jej i nie uruchomiono.
+- `render_tests --gpu` (poza `build.bat test`) ma dwa niepowodzenia, które są w logach co najmniej od 2026-11-16 i nie zmieniły się w tej turze: okluzja otoczenia przy styku (`lum(ao, contact) < lum(plain, contact) - 0.01`) i SSGI w zamkniętym pokoju (`ssgi_test.inl:182`). Do osobnego zbadania.
+- Krok „przykłady z dokumentacji" (`TutorialSnippets`) w jednym z sześciu pełnych przebiegów tej tury zawiódł na przywracaniu pakietów NuGet projektu tymczasowego (`NETSDK1004`, próbki `me.interactions`) i przeszedł uruchomiony ponownie na tych samych plikach; w pozostałych przebiegach był zielony. Wygląda na wyścig z procesami `dotnet` pozostałymi po buildzie skryptów w edytorze, nie na błąd w kodzie.
 - Wydajność serwera po przejściu `WorkerPool` na wspólną pulę zmierzono raz (Release, ta sama maszyna, drzewo commita `a0757dc` obok bieżącego): `navigation_bench --scene open1k --agents 1000,2000,5000 --threads 1,8 --ticks 600` daje np. 5000 agentów / 8 wątków 2,08 → 2,02 ms na tick, 1000 / 8 wątków 0,50 → 0,41 ms; `realtime_bench` mieści się w ±8 % we wszystkich sekcjach (np. 500 + 500 encji w grupach przy 60 Hz: 2,61 → 2,39 ms; 10 000 pocisków: 1,17 → 1,19 ms), a ruch sieciowy (B/s na klienta) jest identyczny. Regresji nie widać; pomiaru nie powtarzano na innej maszynie ani pod obciążeniem wielu instancji map.

@@ -1680,7 +1680,7 @@ void AnimationWindow::drawSidePanel() {
             }
             if (missing) {
                 ui::helpBox(trf("{} tracks have no part in this entity's tree (yellow): right-click a track to assign one.", missing).c_str(), 1);
-                if (byName && ImGui::Button(tr("Assign by name"))) {
+                if (byName && ui::button(tr("Assign by name"))) {
                     for (const SourceTrack& t : clip_.tracks) {
                         if (t.isBone() || findTarget(world, root_, t.target) != kInvalidEntity) continue;
                         for (EntityId e : entityTree(world, root_))

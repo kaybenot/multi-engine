@@ -289,7 +289,7 @@ private:
     // The engine's own accounts: a key pair for the account service.
     bool ticketKeys(json& settings) {
         bool changed = false;
-        if (ImGui::Button(tr("Generate a key pair..."))) {
+        if (ui::button(tr("Generate a key pair..."))) {
             const json answer = json::parse(context_->packageRequest("me.auth", R"({"op":"editor.generateKeys"})"), nullptr, false);
             if (answer.is_object() && answer.value("ok", false)) {
                 settings["publicKey"] = answer.value("publicKey", std::string());
@@ -302,9 +302,9 @@ private:
             ImGui::TextWrapped("%s", tr("The public key is in publicKey above. The private key below goes to the account service only "
                                         "(its environment variable ACCOUNTS_SIGNING_KEY): copy it now, it is not saved anywhere."));
             privateKey_.multiline("##private", ImVec2(-1.0f, ImGui::GetTextLineHeight() * 6));
-            if (ImGui::Button(tr("Copy the private key"))) ImGui::SetClipboardText(privateKey_.str().c_str());
+            if (ui::button(tr("Copy the private key"))) ImGui::SetClipboardText(privateKey_.str().c_str());
             ImGui::SameLine();
-            if (ImGui::Button(tr("Done"))) {
+            if (ui::button(tr("Done"))) {
                 privateKey_.set("");
                 showPrivateKey_ = false;
             }

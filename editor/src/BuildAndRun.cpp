@@ -9,6 +9,7 @@
 #include <map>
 
 #include "EditorApp.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
@@ -341,18 +342,18 @@ void EditorApp::drawBuildSettings() {
     ToolchainStatus status = toolchains().get(platform);
     ImGui::Text("%s", info.name);
     if (!status.checked) {
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Checking the tools for this platform..."));
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Checking the tools for this platform..."));
     } else if (status.available) {
-        ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("Ready"));
+        ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Ready"));
         ImGui::TextDisabled("%s", status.summary.c_str());
     } else {
-        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("Not available on this machine"));
+        ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not available on this machine"));
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 420);
         ImGui::TextDisabled("%s", status.summary.c_str());
         if (!status.help.empty()) ImGui::TextWrapped("%s", status.help.c_str());
         ImGui::PopTextWrapPos();
     }
-    if (platform != hostPlatform() && status.checked && ImGui::SmallButton(tr("Check again"))) toolchains().get(platform, true);
+    if (platform != hostPlatform() && status.checked && ui::smallButton(tr("Check again"))) toolchains().get(platform, true);
     ImGui::EndGroup();
 
     ImGui::SeparatorText(tr("Options"));
@@ -371,7 +372,7 @@ void EditorApp::drawBuildSettings() {
     ImGui::TextDisabled("%s", typeText);
     if (clientContainsServerCode(project_) && !serverOnlyBuild_) {
         ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s",
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s",
                            tr("The server's code (Game.Server.dll, the packages' server parts) goes to the players with the client: anyone can read it. "
                               "Keep secrets (API keys, passwords) out of the code; a dedicated server reads them from its own configuration."));
         ImGui::PopTextWrapPos();
@@ -384,14 +385,14 @@ void EditorApp::drawBuildSettings() {
     const bool built = fs::exists(firstExe, ec) && (serverOnlyBuild_ || fs::exists(out.clientExe, ec));
     ImGui::TextDisabled("%s", pathToUtf8(out.folder).c_str());
     ImGui::BeginDisabled(building || !status.available);
-    if (ImGui::Button(building ? tr("Building...") : tr("Build"), ImVec2(120, 0))) startGameBuild(false);
+    if (ui::button(building ? tr("Building...") : tr("Build"), ui::Icon::None, nullptr, false, 120)) startGameBuild(false);
     ImGui::SameLine();
     ImGui::BeginDisabled(platform != hostPlatform());
-    if (ImGui::Button(tr("Build And Run (Ctrl+B)"))) startGameBuild(true);
+    if (ui::button(tr("Build And Run (Ctrl+B)"))) startGameBuild(true);
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Open folder"))) {
+    if (ui::button(tr("Open folder"))) {
         fs::create_directories(project_.buildsDir(), ec);
         revealInFileManager(built ? out.folder : project_.buildsDir());
     }
@@ -438,22 +439,22 @@ void EditorApp::drawBuildSettings() {
     }
     ImGui::BeginDisabled(!localBuilt || building);
     ImGui::BeginDisabled(!dedicated);
-    if (ImGui::Button(tr("Run server"))) runServer();
+    if (ui::button(tr("Run server"))) runServer();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("+ client"))) runClient(addClientGraphics_);
+    if (ui::button(tr("+ client"))) runClient(addClientGraphics_);
     ImGui::SameLine();
     graphicsCombo("##addClientGraphics", addClientGraphics_);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(running_.empty());
-    if (ImGui::Button(tr("Stop all"))) stopGame();
+    if (ui::button(tr("Stop all"))) stopGame();
     ImGui::EndDisabled();
     for (size_t i = 0; i < running_.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
         ImGui::BulletText("%s", running_[i].label.c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("stop"))) running_[i].process->terminate();
+        if (ui::smallButton(tr("stop"))) running_[i].process->terminate();
         ImGui::PopID();
     }
     if (running_.empty())

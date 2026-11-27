@@ -123,7 +123,7 @@ bool EditorApp::controlPicker(const char* id, json& owner, const char* key, cons
     const std::string current = text(owner, key);
     const InputControlInfo* info = findInputControl(current);
     std::string label = info ? std::string(deviceLabel(info->device)) + " / " + info->displayName : current.empty() ? tr("<none>") : current;
-    if (ImGui::Button((label + "###pick").c_str(), ImVec2(-FLT_MIN, 0))) {
+    if (ui::button((label + "###pick").c_str(), ui::Icon::None, nullptr, false, -1.0f)) {
         ImGui::OpenPopup("controls");
         controlFilter_[0] = 0;
         listening_ = false;
@@ -135,7 +135,7 @@ bool EditorApp::controlPicker(const char* id, json& owner, const char* key, cons
         // Listen: the next control pressed in the editor (SDL events, see onSdlEvent)
         const bool wasListening = listening_;
         if (wasListening) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.35f, 0.2f, 1));
-        if (ImGui::Button(listening_ ? tr("Listening... press a key or button") : tr("Listen"), ImVec2(-FLT_MIN, 0))) {
+        if (ui::button(listening_ ? tr("Listening... press a key or button") : tr("Listen"), ui::Icon::None, nullptr, false, -1.0f)) {
             listening_ = !listening_;
             heardControl_.clear();
         }
@@ -220,7 +220,7 @@ void EditorApp::drawInputActionsWindow() {
     ImGui::BeginChild("maps", ImVec2(190, columnHeight), ImGuiChildFlags_Borders);
     ImGui::TextDisabled("%s", tr("Action Maps"));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 14);
-    if (ImGui::SmallButton("+##map")) {
+    if (ui::smallButton("+##map")) {
         maps.push_back({{"name", uniqueName(maps, "New Map")}, {"actions", json::array()}});
         inputMap_ = static_cast<int>(maps.size()) - 1;
         inputAction_ = inputBinding_ = -1;
@@ -264,7 +264,7 @@ void EditorApp::drawInputActionsWindow() {
     if (actionsPtr) {
         json& actions = *actionsPtr;
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 14);
-        if (ImGui::SmallButton("+##action")) {
+        if (ui::smallButton("+##action")) {
             actions.push_back({{"name", uniqueName(actions, "New Action")}, {"type", "button"}, {"bindings", json::array({{{"path", ""}}})}});
             inputAction_ = static_cast<int>(actions.size()) - 1;
             inputBinding_ = -1;
@@ -459,7 +459,7 @@ void EditorApp::drawInputActionsWindow() {
                         ImGui::SetTooltip("%s", tr("Multiplies the value; negative inverts it (e.g. Y -1 for an inverted look). Mouse movement is in pixels per frame: a small scale (0.05) makes it comparable to a stick."));
                 }
                 ImGui::Spacing();
-                if (ImGui::Button(tr("Delete binding"))) {
+                if (ui::button(tr("Delete binding"))) {
                     bindings.erase(bindings.begin() + inputBinding_);
                     inputBinding_ = -1;
                     changed = true;

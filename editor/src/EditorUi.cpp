@@ -497,6 +497,17 @@ bool button(const char* label, Icon which, const char* tooltip, bool active, flo
     return clicked;
 }
 
+bool smallButton(const char* label, const char* tooltip) {
+    // a frame without vertical padding, aligned with the text of its line
+    ImGuiStyle& style = ImGui::GetStyle();
+    const float padding = style.FramePadding.y;
+    style.FramePadding.y = 0.0f;
+    const bool clicked = ImGui::ButtonEx(label, ImVec2(0, 0), ImGuiButtonFlags_AlignTextBaseLine);
+    style.FramePadding.y = padding;
+    if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tooltip);
+    return clicked;
+}
+
 // ============================================================================ toolbars
 
 float toolbarHeight() { return ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f + 2.0f; }

@@ -1548,7 +1548,7 @@ void EditorApp::drawModals() {
         ImGui::SetNextItemWidth(380);
         ImGui::InputText("##location", newProjectLocation_, sizeof(newProjectLocation_));
         ImGui::SameLine();
-        if (ImGui::Button(tr("Browse..."))) showOpenDialog(DialogKind::ProjectLocation);
+        if (ui::button(tr("Browse..."))) showOpenDialog(DialogKind::ProjectLocation);
         ImGui::SameLine();
         ImGui::TextUnformatted(tr("Location"));
         fs::path target = pathFromUtf8(newProjectLocation_) / pathFromUtf8(newProjectName_);
@@ -1563,7 +1563,7 @@ void EditorApp::drawModals() {
         ImGui::Checkbox(tr("Create a git repository (version control)"), &newProjectGit_);
         bool valid = newProjectName_[0] != 0 && newProjectLocation_[0] != 0;
         ImGui::BeginDisabled(!valid);
-        if (ImGui::Button(tr("Create"), ImVec2(120, 0))) {
+        if (ui::button(tr("Create"), ui::Icon::None, nullptr, false, 120)) {
             Project created;
             std::string error;
             if (createProject(options_.engineDir, pathFromUtf8(newProjectLocation_), newProjectName_, static_cast<GameType>(newProjectGameType_), created,
@@ -1581,7 +1581,7 @@ void EditorApp::drawModals() {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0))) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -1594,7 +1594,7 @@ void EditorApp::drawModals() {
         ImGui::SetNextItemWidth(380);
         ImGui::InputText("##location", newProjectLocation_, sizeof(newProjectLocation_));
         ImGui::SameLine();
-        if (ImGui::Button(tr("Browse..."))) showOpenDialog(DialogKind::ProjectLocation);
+        if (ui::button(tr("Browse..."))) showOpenDialog(DialogKind::ProjectLocation);
         ImGui::SameLine();
         ImGui::TextUnformatted(tr("Location"));
         const std::string name = repositoryName(cloneUrl_);
@@ -1604,7 +1604,7 @@ void EditorApp::drawModals() {
         const bool exists = !name.empty() && fs::exists(target, ec);
         if (exists) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The folder already exists."));
         ImGui::BeginDisabled(name.empty() || exists || git_.busy());
-        if (ImGui::Button(tr("Clone"), ImVec2(120, 0))) {
+        if (ui::button(tr("Clone"), ui::Icon::None, nullptr, false, 120)) {
             fs::path location = pathFromUtf8(newProjectLocation_);
             fs::create_directories(location, ec);
             git_.runIn(location, {"clone", cloneUrl_, name}, "clone", [this, target](bool ok, const std::string&) {
@@ -1617,7 +1617,7 @@ void EditorApp::drawModals() {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -1663,7 +1663,7 @@ void EditorApp::drawModals() {
         }
         ImGui::TextDisabled("%s", trf("In: {}", pathToUtf8(folder.lexically_relative(project_.root).generic_u8string())).c_str());
         ImGui::BeginDisabled(!valid);
-        if (ImGui::Button(tr("Create"), ImVec2(120, 0)) || (enter && valid)) {
+        if (ui::button(tr("Create"), ui::Icon::None, nullptr, false, 120) || (enter && valid)) {
             std::error_code ec;
             std::string error;
             fs::path created;
@@ -1709,7 +1709,7 @@ void EditorApp::drawModals() {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -1720,12 +1720,12 @@ void EditorApp::drawModals() {
         ImGui::TextDisabled("%s", tr("Ctrl+Z in the Project window brings it back; when the project closes it goes to the recycle bin."));
         if (deleteTarget_.extension() == ".cs")
             ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Components of this script stay in scenes as missing data until you remove them."));
-        if (ImGui::Button(tr("Delete"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
+        if (ui::button(tr("Delete"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Enter)) {
             deletePath(deleteTarget_);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -1740,7 +1740,7 @@ void EditorApp::drawModals() {
         std::error_code ec;
         if (fs::exists(file, ec)) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("The file exists and will be overwritten."));
         ImGui::BeginDisabled(nameBuffer_[0] == 0);
-        if (ImGui::Button(tr("Save"), ImVec2(120, 0)) || (enter && nameBuffer_[0])) {
+        if (ui::button(tr("Save"), ui::Icon::None, nullptr, false, 120) || (enter && nameBuffer_[0])) {
             std::string error;
             if (edit_.saveFile(file, &error)) {
                 assets_.ensure(file);
@@ -1757,7 +1757,7 @@ void EditorApp::drawModals() {
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0))) {
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120)) {
             afterSave_ = nullptr;
             ImGui::CloseCurrentPopup();
         }
@@ -1768,7 +1768,7 @@ void EditorApp::drawModals() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + " " + ids[5]).c_str(), nullptr, flags)) {
         ImGui::TextUnformatted(trf("Save changes to scene \"{}\"?", sceneDisplayName()).c_str());
-        if (ImGui::Button(tr("Save"), ImVec2(120, 0))) {
+        if (ui::button(tr("Save"), ui::Icon::None, nullptr, false, 120)) {
             ImGui::CloseCurrentPopup();
             if (edit_.file().empty()) {
                 std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
@@ -1780,7 +1780,7 @@ void EditorApp::drawModals() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Don't save"), ImVec2(120, 0))) {
+        if (ui::button(tr("Don't save"), ui::Icon::None, nullptr, false, 120)) {
             ImGui::CloseCurrentPopup();
             edit_.resetHistory();  // discard: nothing is dirty any more
             if (afterSave_) {
@@ -1790,7 +1790,7 @@ void EditorApp::drawModals() {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             afterSave_ = nullptr;
             ImGui::CloseCurrentPopup();
         }
@@ -1806,14 +1806,14 @@ void EditorApp::drawModals() {
         ui::hint(tr("Optional: #tag or #branch at the end picks a version."));
         ImGui::TextWrapped("%s", tr("Cloned into Packages/ of this project. Its C# (Scripts/Shared, Server, Client) is compiled with the game, its C++ (Native/) is built against the engine's SDK."));
         ImGui::BeginDisabled(packageUrl_[0] == 0 || git_.busy());
-        if (ImGui::Button(tr("Add"), ImVec2(120, 0))) {
+        if (ui::button(tr("Add"), ui::Icon::None, nullptr, false, 120)) {
             addPackageFromGit(packageUrl_);
             packageUrl_[0] = 0;
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -1821,7 +1821,7 @@ void EditorApp::drawModals() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("About Multi Engine")) + " " + ids[8]).c_str(), nullptr, flags)) {
         drawAbout();
-        if (ImGui::Button(tr("Close"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -1833,7 +1833,7 @@ void EditorApp::drawModals() {
         ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", sceneDisplayName(),
                                    formatFileTime(fs::last_write_time(recoveryCandidate_, ec)))
                                    .c_str());
-        if (ImGui::Button(tr("Restore"), ImVec2(160, 0))) {
+        if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 160)) {
             nlohmann::json data;
             std::string error;
             if (scene::readJson(recoveryCandidate_, data, &error) && data.contains("scene")) {
@@ -1848,7 +1848,7 @@ void EditorApp::drawModals() {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Discard"), ImVec2(160, 0))) {
+        if (ui::button(tr("Discard"), ui::Icon::None, nullptr, false, 160)) {
             fs::remove(recoveryCandidate_, ec);
             ImGui::CloseCurrentPopup();
         }

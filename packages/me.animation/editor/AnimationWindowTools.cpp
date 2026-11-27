@@ -54,7 +54,7 @@ void AnimationWindow::drawTools() {
     rs.positionTolerance = tool_.positionCm * 0.01f;
     rs.angleTolerance = tool_.angle;
     rs.valueTolerance = tool_.value;
-    if (ImGui::Button(tr("Preview"))) {
+    if (ui::button(tr("Preview"))) {
         ClipSource copy = clip_;
         tool_.preview = reduceKeys(copy, rs, tracks);
         tool_.previewed = true;
@@ -63,7 +63,7 @@ void AnimationWindow::drawTools() {
         ImGui::TextDisabled("%s", trf("{} -> {} keys, worst {:.2f} cm, {:.2f} deg", tool_.preview.keysBefore, tool_.preview.keysAfter,
                                       tool_.preview.maxPositionError * 100.0f, tool_.preview.maxAngleError).c_str());
     ImGui::SameLine();
-    if (ImGui::Button(tr("Reduce"))) {
+    if (ui::button(tr("Reduce"))) {
         tool_.preview = reduceKeys(clip_, rs, tracks);
         tool_.previewed = true;
         selection_.clear();
@@ -78,7 +78,7 @@ void AnimationWindow::drawTools() {
         ImGui::SetNextItemWidth(160);
         ImGui::SliderInt(tr("Keys around"), &tool_.radius, 1, 8);
     }
-    if (ImGui::Button(tr("Smooth the loop range"))) {
+    if (ui::button(tr("Smooth the loop range"))) {
         smoothKeys(clip_, tracks, tool_.strength, tool_.radius, loopStart_, rangeEnd);
         changed("Smooth");
     }
@@ -89,7 +89,7 @@ void AnimationWindow::drawTools() {
         ImGui::SetNextItemWidth(160);
         ImGui::SliderInt(tr("Frames to spread over"), &tool_.loopFrames, 1, 30);
     }
-    if (ImGui::Button(tr("Fix the loop"))) {
+    if (ui::button(tr("Fix the loop"))) {
         fixLoop(clip_, tool_.loopFrames);
         changed("Fix Loop");
     }
@@ -97,7 +97,7 @@ void AnimationWindow::drawTools() {
 
     ImGui::SeparatorText(tr("Time"));
     ImGui::TextDisabled("%s", trf("Loop range: {:.2f} - {:.2f} s", loopStart_, rangeEnd).c_str());
-    if (ImGui::Button(tr("Trim to the loop range"))) {
+    if (ui::button(tr("Trim to the loop range"))) {
         trimClip(clip_, loopStart_, rangeEnd);
         loopStart_ = 0.0f;
         loopEnd_ = -1.0f;
@@ -110,7 +110,7 @@ void AnimationWindow::drawTools() {
         ImGui::DragFloat("##factor", &tool_.factor, 0.01f, 0.1f, 10.0f, "x%.2f");
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Retime the loop range"))) {
+    if (ui::button(tr("Retime the loop range"))) {
         retimeRange(clip_, loopStart_, rangeEnd, tool_.factor);
         loopEnd_ = -1.0f;
         changed("Retime");
@@ -131,7 +131,7 @@ void AnimationWindow::drawTools() {
         ImGui::SetNextItemWidth(160);
         if (ImGui::InputTextWithHint(tr("Event"), tr("(markers only)"), name, sizeof(name))) tool_.stepEvent = name;
     }
-    if (ImGui::Button(tr("Find foot contacts")) && skeleton) {
+    if (ui::button(tr("Find foot contacts")) && skeleton) {
         AnimationClip compiled;
         std::string error;
         if (compileLayered(clip_, projectBaseResolver(), compiled, &error)) {
@@ -151,7 +151,7 @@ void AnimationWindow::drawTools() {
     if (!tool_.footReport.empty()) ImGui::TextDisabled("%s", tool_.footReport.c_str());
 
     ImGui::SeparatorText(tr("Clip of its own"));
-    if (ImGui::Button(tr("Save as new clip"))) {
+    if (ui::button(tr("Save as new clip"))) {
         saveBaked();
         ImGui::CloseCurrentPopup();
     }

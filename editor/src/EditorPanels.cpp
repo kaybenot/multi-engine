@@ -234,7 +234,7 @@ void EditorApp::drawPlaySettings() {
         ui::hint(trf("Singleplayer: a local server, {} Hz, view distance {:.0f} m", net.local.tickRate, net.interestRadius).c_str());
     else
         ui::hint(trf("Server: {} Hz, view distance {:.0f} m", net.tickRate, net.interestRadius).c_str());
-    if (ImGui::SmallButton(tr("Project Settings..."))) {
+    if (ui::smallButton(tr("Project Settings..."))) {
         settingsPage_ = singleplayer ? "Player" : "Network";
         focusWindow("ProjectSettings");
     }
@@ -284,10 +284,10 @@ void EditorApp::drawPlaySettings() {
 
     if (running) {
         ImGui::SeparatorText(tr("Clients"));
-        if (ImGui::Button(tr("+ add client"))) session_->addClient();
+        if (ui::button(tr("+ add client"))) session_->addClient();
         ImGui::SameLine();
         ImGui::BeginDisabled(session_->clientCount() == 0);
-        if (ImGui::Button(tr("- remove last"))) {
+        if (ui::button(tr("- remove last"))) {
             inputClient_ = nullptr;  // re-assigned next frame
             for (int i = 0; i < session_->clientCount(); ++i) session_->client(i).setInput(nullptr);
             session_->removeClient(session_->clientCount() - 1);
@@ -298,7 +298,7 @@ void EditorApp::drawPlaySettings() {
 
     ImGui::SeparatorText("C#");
     ImGui::BeginDisabled(buildState_ == 1);
-    if (ImGui::Button(buildState_ == 1 ? tr("Building...") : tr("Build scripts (Ctrl+R)"))) startScriptBuild();
+    if (ui::button(buildState_ == 1 ? tr("Building...") : tr("Build scripts (Ctrl+R)"))) startScriptBuild();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Checkbox(tr("automatically"), &settings_.autoBuildScripts)) saveSettings();
@@ -1061,10 +1061,10 @@ void EditorApp::drawAssetInspector() {
             else ImGui::TextDisabled("%s", trf("Size: {:.2f} x {:.2f} x {:.2f}", mx.x - mn.x, mx.y - mn.y, mx.z - mn.z).c_str());
             ImGui::SeparatorText(tr("Use"));
             ImGui::BeginDisabled(session_ != nullptr);
-            if (ImGui::Button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
+            if (ui::button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
             ImGui::EndDisabled();
             ImGui::SameLine();
-            if (ImGui::Button(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
+            if (ui::button(tr("Create prefab"))) createPrefabFromModel(info->id, project_.assetsDir() / "Prefabs");
             ui::hint(tr("Tip: drag the model into the view to place it."));
             forEachPackage("drawAssetInspectorExtras", [&](EditorPackage& m) { m.drawAssetInspectorExtras(*info); });
             break;
@@ -1101,7 +1101,7 @@ void EditorApp::drawAssetInspector() {
         case AssetType::Prefab:
             if (info) {
                 ImGui::BeginDisabled(session_ != nullptr);
-                if (ImGui::Button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
+                if (ui::button(tr("Place in scene"))) placeAsset(info->id, placementPoint());
                 ImGui::EndDisabled();
                 ImGui::Spacing();
             }
@@ -1114,11 +1114,11 @@ void EditorApp::drawAssetInspector() {
             if (current) ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This scene is open."));
             if (startup) ImGui::TextDisabled("%s", tr("Startup scene of the project."));
             ImGui::BeginDisabled(current || session_);
-            if (ImGui::Button(tr("Open"))) openPath(path);
+            if (ui::button(tr("Open"))) openPath(path);
             ImGui::EndDisabled();
             ImGui::SameLine();
             ImGui::BeginDisabled(startup);
-            if (ImGui::Button(tr("Set as startup scene"))) setStartupScene(rel);
+            if (ui::button(tr("Set as startup scene"))) setStartupScene(rel);
             ImGui::EndDisabled();
             break;
         }
@@ -1130,7 +1130,7 @@ void EditorApp::drawAssetInspector() {
                 ImGui::TextUnformatted(trf("{}: {}", tr("Instances"), instancingPolicyName(map->policy)).c_str());
                 for (const std::string& scene : map->scenes) ImGui::BulletText("%s", scene.c_str());
             }
-            if (ImGui::Button(tr("Edit in Project Settings"))) {
+            if (ui::button(tr("Edit in Project Settings"))) {
                 settingsPage_ = "Maps";
                 mapsPage_.loaded = false;
                 if (map) mapsPage_.selected = map->name;
@@ -1139,16 +1139,16 @@ void EditorApp::drawAssetInspector() {
             break;
         }
         case AssetType::Folder:
-            if (ImGui::Button(tr("Open"))) contentFolder_ = path;
+            if (ui::button(tr("Open"))) contentFolder_ = path;
             break;
         default: {
             // asset types of packages (volume profiles, ...): their editor draws the inspector
             bool drawn = false;
             if (info) forEachPackage("drawAssetInspector", [&](EditorPackage& m) { drawn = drawn || m.drawAssetInspector(*info); });
             if (drawn) break;
-            if (ImGui::Button(tr("Open"))) openPath(path);
+            if (ui::button(tr("Open"))) openPath(path);
             ImGui::SameLine();
-            if (ImGui::Button(tr("Show in folder"))) revealInFileManager(path);
+            if (ui::button(tr("Show in folder"))) revealInFileManager(path);
             // preview of text files (scripts, notes, ...)
             if (path.extension() == ".cs" || type == AssetType::Text || type == AssetType::Script) {
                 static fs::path cachedPath;
@@ -1247,7 +1247,7 @@ void EditorApp::drawConsole() {
         return;
     }
     undoService().bindNone();  // the log and its filters
-    if (ImGui::Button(tr("Clear"))) LogBuffer::instance().clear();
+    if (ui::button(tr("Clear"))) LogBuffer::instance().clear();
     ImGui::SameLine();
     ImGui::Checkbox(tr("Auto-scroll"), &consoleAutoScroll_);
     ImGui::SameLine();

@@ -174,7 +174,7 @@ void ProfilerEditor::drawProfiler(bool& open) {
     ImGui::SameLine();
     ImGui::Checkbox(tr("follow latest"), &followLatest_);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Next slowest"))) {
+    if (ui::button(tr("Next slowest"))) {
         // the slowest frames, one after another
         std::vector<size_t> order(capture_.frames.size());
         for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -198,7 +198,7 @@ void ProfilerEditor::drawProfiler(bool& open) {
     if (dragged) {
         ImGui::TextDisabled("%s", trf("Tables: frames {} - {}", rangeFirst_ + 1, rangeLast_ + 1).c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Clear range"))) rangeFirst_ = rangeLast_ = -1;
+        if (ui::smallButton(tr("Clear range"))) rangeFirst_ = rangeLast_ = -1;
     } else {
         ImGui::SetNextItemWidth(70);
         ImGui::DragInt(tr("frames in tables"), &rangeFrames_, 0.2f, 1, std::max(1, std::min(1000, static_cast<int>(capture_.frames.size()))), "%d",
@@ -251,16 +251,16 @@ void ProfilerEditor::drawToolbar() {
     // ---- recording: Record / Stop, Clear, how many frames are kept
     if (!recording) {
         ImGui::PushStyleColor(ImGuiCol_Button, statusColor(2));
-        if (ImGui::Button(tr("Record"))) startRecording();
+        if (ui::button(tr("Record"))) startRecording();
         ImGui::PopStyleColor();
     } else {
-        if (ImGui::Button(tr("Stop"))) stopRecording();
+        if (ui::button(tr("Stop"))) stopRecording();
         ImGui::SameLine();
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(statusColor(2)), "%s", tr("REC"));
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(recording);
-    if (ImGui::Button(tr("Clear"))) {
+    if (ui::button(tr("Clear"))) {
         rec.clear();
         capture_ = {};
         live_ = true;
@@ -279,7 +279,7 @@ void ProfilerEditor::drawToolbar() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many frames a recording keeps (the oldest go)."));
     // ---- File: open, save, export, remote
     ImGui::SameLine();
-    if (ImGui::Button(tr("File"))) ImGui::OpenPopup("file");
+    if (ui::button(tr("File"))) ImGui::OpenPopup("file");
     bool openRemote = false;
     if (ImGui::BeginPopup("file")) {
         if (ImGui::MenuItem(tr("Open..."), nullptr, false, !recording)) openFileDialog(false, false);
@@ -302,7 +302,7 @@ void ProfilerEditor::drawToolbar() {
     const fs::path deepProps = context_->project().root / "Library" / "DeepProfile.props";
     std::error_code deepEc;
     const bool deep = fs::exists(deepProps, deepEc);
-    if (ImGui::Button(tr("Options"))) ImGui::OpenPopup("options");
+    if (ui::button(tr("Options"))) ImGui::OpenPopup("options");
     if (ImGui::BeginPopup("options")) {
         ImGui::BeginDisabled(!profiler::Recorder::samplingAvailable());
         bool sampling = rec.sampling();
@@ -347,7 +347,7 @@ void ProfilerEditor::drawToolbar() {
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
         ImGui::TextUnformatted(tr("Deep C# profiling rebuilds the game's scripts with a zone in every method. The scripts get much slower while the profiler records (game builds never have it). Rebuild the scripts now?"));
         ImGui::PopTextWrapPos();
-        if (ImGui::Button(tr("Rebuild with deep profiling"))) {
+        if (ui::button(tr("Rebuild with deep profiling"))) {
             std::ofstream out(deepProps, std::ios::binary | std::ios::trunc);
             out << "<Project>\n  <!-- Written by the editor's Profiler: deep profiling of the scripts is on (never in game builds). -->\n"
                    "  <PropertyGroup>\n    <MultiEngineDeepProfile>true</MultiEngineDeepProfile>\n  </PropertyGroup>\n"
@@ -357,7 +357,7 @@ void ProfilerEditor::drawToolbar() {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     if (deep) {
@@ -710,7 +710,7 @@ void ProfilerEditor::drawSelectionDetails(const profiler::Frame& frame) {
         ImGui::TextDisabled("%s", trf("GPU {}  ({:.1f} % of the frame)  {}", formatMs(ms), 100.0 * ms / frameMs, trf("Graph: {}", capture_.names[z.track])).c_str());
         if (pass != &z) ImGui::TextDisabled("%s", trf("In the pass: {}", capture_.names[pass->name]).c_str());
         ImGui::TextDisabled("%s", trf("Times: {}", capture_.gpuClock).c_str());
-        if (z.kind != 2 && ImGui::Button(tr("Open in the Frame Debugger (captures a new frame)"))) openGpuPass(capture_.names[pass->track], capture_.names[pass->name]);
+        if (z.kind != 2 && ui::button(tr("Open in the Frame Debugger (captures a new frame)"))) openGpuPass(capture_.names[pass->track], capture_.names[pass->name]);
         ImGui::EndChild();
         return;
     }
@@ -732,7 +732,7 @@ void ProfilerEditor::drawSelectionDetails(const profiler::Frame& frame) {
     }
     if (z.alloc >= 0) ImGui::TextUnformatted(trf("GC Alloc: {}", formatBytes(static_cast<double>(z.alloc))).c_str());
     if (const profiler::ZoneSource* src = capture_.zoneSource(z.name)) {
-        if (ImGui::SmallButton(std::format("{}:{}", pathToUtf8(pathFromUtf8(src->file).filename()), src->line).c_str())) openSource(z.name);
+        if (ui::smallButton(std::format("{}:{}", pathToUtf8(pathFromUtf8(src->file).filename()), src->line).c_str())) openSource(z.name);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", src->file.c_str(), src->function.c_str());
     }
     // callers and callees in this frame
@@ -746,7 +746,7 @@ void ProfilerEditor::drawSelectionDetails(const profiler::Frame& frame) {
             const profiler::ZoneEdge& e = edges[i];
             ImGui::PushID(static_cast<int>(i) + (title == tr("Called from") ? 0 : 100));
             const char* n = e.name == UINT32_MAX ? tr("(top level)") : capture_.names[e.name].c_str();
-            if (ImGui::SmallButton(std::format("{} {}", n, formatMs(e.ms)).c_str()) && e.name != UINT32_MAX) selectedZone_ = static_cast<int>(e.name);
+            if (ui::smallButton(std::format("{} {}", n, formatMs(e.ms)).c_str()) && e.name != UINT32_MAX) selectedZone_ = static_cast<int>(e.name);
             ImGui::PopID();
             ImGui::SameLine();
         }
@@ -799,7 +799,7 @@ void ProfilerEditor::drawFunctions(size_t firstFrame, size_t count) {
     }
     if (functionsMode_ == 0) {
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Expand the most expensive path"))) expandHottest_ = true;
+        if (ui::smallButton(tr("Expand the most expensive path"))) expandHottest_ = true;
     }
     if (functionsMode_ == 0) drawCallTree(firstFrame, count);
     else if (functionsMode_ == 1) drawHierarchy(firstFrame, count);
@@ -925,7 +925,7 @@ void ProfilerEditor::drawCallTree(size_t firstFrame, size_t count) {
         if (n.name != UINT32_MAX)
             if (const profiler::ZoneSource* src = capture_.zoneSource(n.name)) {
                 const std::string file = pathToUtf8(pathFromUtf8(src->file).filename()) + ":" + std::to_string(src->line);
-                if (ImGui::SmallButton(file.c_str())) openSource(n.name);
+                if (ui::smallButton(file.c_str())) openSource(n.name);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", src->file.c_str(), src->function.c_str());
             }
         if (open && !children.empty()) {
@@ -1007,7 +1007,7 @@ void ProfilerEditor::drawHierarchy(size_t firstFrame, size_t count) {
         ImGui::TableNextColumn();
         if (const profiler::ZoneSource* src = capture_.zoneSource(z.name)) {
             const std::string file = pathToUtf8(pathFromUtf8(src->file).filename()) + ":" + std::to_string(src->line);
-            if (ImGui::SmallButton(file.c_str())) openSource(z.name);
+            if (ui::smallButton(file.c_str())) openSource(z.name);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", src->file.c_str(), src->function.c_str());
         }
         ImGui::PopID();
@@ -1089,7 +1089,7 @@ void ProfilerEditor::drawCompare() {
     ImGui::Checkbox(tr("B from a file"), &compareWithFile_);
     ImGui::SameLine();
     if (compareWithFile_) {
-        if (ImGui::Button(tr("Open B..."))) openFileDialog(false, false), pendingDialogKind_ = 3;
+        if (ui::button(tr("Open B..."))) openFileDialog(false, false), pendingDialogKind_ = 3;
         ImGui::SameLine();
         ImGui::TextDisabled("%s", compareFileName_.empty() ? tr("(no file)") : compareFileName_.c_str());
     } else {

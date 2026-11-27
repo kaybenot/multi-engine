@@ -153,7 +153,7 @@ bool soundsList(EditorContext& context, AudioInstrument& in, void (*playSound)(v
         changed = true;
     }
     if (in.sounds.empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No sounds yet: add some, or drag sound files here."));
-    if (ImGui::Button(tr("Add sound"))) {
+    if (ui::button(tr("Add sound"))) {
         in.sounds.push_back({});
         changed = true;
     }

@@ -800,13 +800,13 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     ImGui::SetCursorScreenPos(ImVec2(origin.x + 8, origin.y + ImGui::GetFrameHeightWithSpacing()));
     const bool muted = track.mute;
     if (muted) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Bad, 0.75f));
-    if (ImGui::SmallButton("M")) track.mute = !track.mute, changed = true;
+    if (ui::smallButton("M")) track.mute = !track.mute, changed = true;
     if (muted) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Mute the track (saved with the event)."));
     ImGui::SameLine(0, 3);
     const bool solo = solo_.count(ti) != 0;
     if (solo) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Warn, 0.75f));
-    if (ImGui::SmallButton("S")) {
+    if (ui::smallButton("S")) {
         if (solo) solo_.erase(ti);
         else solo_.insert(ti);
         if (preview_ && AudioEngine::instance().playing(preview_)) play(context, AudioEngine::instance().timelinePosition(preview_));
@@ -816,7 +816,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     ImGui::SameLine(0, 3);
     const bool automation = automationOpen_.count(ti) != 0;
     if (automation) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Accent, 0.75f));
-    if (ImGui::SmallButton(track.automation.empty() ? "A" : "A*")) {
+    if (ui::smallButton(track.automation.empty() ? "A" : "A*")) {
         if (automation) automationOpen_.erase(ti);
         else automationOpen_.insert(ti);
         track_ = ti;

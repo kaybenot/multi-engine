@@ -44,6 +44,10 @@ ImVec4 colorVec(Role role, float alpha) {
         case Role::MeterMid: c = signal(0.95f, 0.80f, 0.25f, light); break;
         case Role::MeterHigh: c = signal(1.00f, 0.30f, 0.26f, light); break;
         case Role::Handle: c = light ? ImVec4(0.12f, 0.12f, 0.12f, 1.0f) : ImVec4(0.96f, 0.96f, 0.96f, 1.0f); break;
+        // (not from the theme's text and background: the picture under them is the game's, dark by default)
+        case Role::PictureBack: c = ImVec4(0.0f, 0.0f, 0.0f, 1.0f); break;
+        case Role::PictureText: c = ImVec4(0.86f, 0.86f, 0.86f, 1.0f); break;
+        case Role::PictureTextDim: c = ImVec4(0.59f, 0.59f, 0.59f, 1.0f); break;
     }
     c.w *= alpha;
     return c;

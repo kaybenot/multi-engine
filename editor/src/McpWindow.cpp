@@ -12,6 +12,7 @@
 #include <iterator>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "mcp/McpServer.h"
 
@@ -73,7 +74,7 @@ std::string timeOfDay(std::chrono::system_clock::time_point t) {
 
 void copyButton(const char* id, const std::string& text) {
     ImGui::PushID(id);
-    if (ImGui::SmallButton(tr("Copy"))) ImGui::SetClipboardText(text.c_str());
+    if (ui::smallButton(tr("Copy"))) ImGui::SetClipboardText(text.c_str());
     ImGui::PopID();
 }
 
@@ -206,7 +207,7 @@ void EditorApp::drawMcpWindow() {
         if (options_.background) {
             ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This editor runs in the background."));
             ImGui::SameLine();
-            if (ImGui::SmallButton(tr("Hide the window"))) app_->hide();
+            if (ui::smallButton(tr("Hide the window"))) app_->hide();
         }
         bool changed = false;
         int active = s.value("backgroundActiveFps", 30), idle = s.value("backgroundIdleFps", 8), unfocused = s.value("unfocusedFps", 0);
@@ -241,7 +242,7 @@ void EditorApp::drawMcpWindow() {
             copyButton("cc", claudeCode);
             if (projectOpen_) {
                 ImGui::SameLine();
-                if (ImGui::SmallButton(tr("Write .mcp.json into the project"))) {
+                if (ui::smallButton(tr("Write .mcp.json into the project"))) {
                     const fs::path file = project_.root / ".mcp.json";
                     json config = json::object();
                     {
@@ -257,7 +258,7 @@ void EditorApp::drawMcpWindow() {
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", tr("Claude Code started in the project folder then finds the editor by itself (project-scoped MCP server)."));
                 ImGui::SameLine();
-                if (ImGui::SmallButton(tr("Write AGENTS.md and CLAUDE.md"))) {
+                if (ui::smallButton(tr("Write AGENTS.md and CLAUDE.md"))) {
                     std::string error;
                     const auto written = writeAiGuide(options_.engineDir, project_.root, project_.name, project_.settings.player.gameType, &error);
                     if (!written.empty()) refreshAiFiles();  // its generated part

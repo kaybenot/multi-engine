@@ -51,6 +51,9 @@ ImU32 assetColor(int assetType);
 bool iconButton(const char* id, Icon icon, const char* tooltip = nullptr, bool active = false, float size = 0.0f);
 // A button with an icon and a label (width > 0: at least that wide, content centered; -1: full width).
 bool button(const char* label, Icon icon = Icon::None, const char* tooltip = nullptr, bool active = false, float width = 0.0f);
+// A button as high as a line of text, for rows of lists and tables and next to text (its label sits on the
+// line's text baseline).
+bool smallButton(const char* label, const char* tooltip = nullptr);
 
 // ============================================================================ toolbars
 

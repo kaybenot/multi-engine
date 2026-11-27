@@ -1,3 +1,4 @@
+#include "me/editor/EditorUi.h"
 #include "me/editor/AssetDocument.h"
 
 #include <imgui.h>
@@ -71,18 +72,18 @@ void AssetDocument::drawGuard() {
         ImGui::CloseCurrentPopup();
         if (proceed && then) then();
     };
-    if (ImGui::Button(tr("Save"))) {
+    if (ui::button(tr("Save"))) {
         if (save()) finish(true);
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Don't save"))) {
+    if (ui::button(tr("Don't save"))) {
         dirty_ = false;
         undo_.reset();
         savedRevision_ = undo_.revision();
         finish(true);
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"))) finish(false);
+    if (ui::button(tr("Cancel"))) finish(false);
     ImGui::EndPopup();
 }
 

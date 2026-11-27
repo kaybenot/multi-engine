@@ -87,7 +87,7 @@ public:
         for (const ActionEventDef& e : def.events)
             ImGui::BulletText("%s", trf("event {} at {:.3f} s{}", e.name, netTimeToSeconds(e.time), e.server ? tr(" (server)") : "").c_str());
         for (const ActionVolume& v : def.volumes) ImGui::BulletText("%s", trf("volume {} ({} samples)", v.name, v.samples.size()).c_str());
-        if (ImGui::Button(tr("Open in the Action window"))) openFile(asset.path);
+        if (ui::button(tr("Open in the Action window"))) openFile(asset.path);
         return true;
     }
 
@@ -117,7 +117,7 @@ public:
             ImGui::SameLine();
             ImGui::TextDisabled("%zu", i);
             ImGui::SameLine();
-            if (ImGui::SmallButton("x")) {
+            if (ui::smallButton("x")) {
                 s.tags.erase(s.tags.begin() + static_cast<long>(i));
                 changed = true;
                 ImGui::PopID();
@@ -125,7 +125,7 @@ public:
             }
             ImGui::PopID();
         }
-        if (s.tags.size() < static_cast<size_t>(kMaxTags) && ImGui::SmallButton(tr("+ tag"))) {
+        if (s.tags.size() < static_cast<size_t>(kMaxTags) && ui::smallButton(tr("+ tag"))) {
             s.tags.push_back("tag" + std::to_string(s.tags.size()));
             changed = true;
         }

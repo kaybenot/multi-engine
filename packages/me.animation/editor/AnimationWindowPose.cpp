@@ -344,40 +344,40 @@ void AnimationWindow::drawPosePanel() {
     if (selectedBone_ >= 0) {
         auto pinned = std::find_if(pins_.begin(), pins_.end(), [&](const Pin& p) { return p.bone == selectedBone_; });
         if (pinned == pins_.end()) {
-            if (ImGui::Button(tr("Pin"))) {
+            if (ui::button(tr("Pin"))) {
                 Mat34 world;
                 if (preview_.boneWorld(selectedBone_, world)) pins_.push_back({selectedBone_, world.translation()});
             }
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tr("The bone stays where it is now while you pose others: its chain (IK) follows. A foot on the ground, a hand on a rail."));
-        } else if (ImGui::Button(tr("Unpin"))) {
+        } else if (ui::button(tr("Unpin"))) {
             pins_.erase(pinned);
         }
         ImGui::SameLine();
     }
     if (!pins_.empty()) {
-        if (ImGui::SmallButton(trf("Remove pins ({})", pins_.size()).c_str())) pins_.clear();
+        if (ui::smallButton(trf("Remove pins ({})", pins_.size()).c_str())) pins_.clear();
     } else if (selectedBone_ >= 0) {
         ImGui::NewLine();
     }
     // copy / paste / mirror
-    if (ImGui::Button(tr("Copy Pose"))) poseClipboard_ = capturePose("Clipboard", *s, preview_.pose());
+    if (ui::button(tr("Copy Pose"))) poseClipboard_ = capturePose("Clipboard", *s, preview_.pose());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Every bone as shown at the cursor (by bone name: it pastes into other clips and models with the same names)."));
     ImGui::SameLine();
     ImGui::BeginDisabled(selectedBone_ < 0);
-    if (ImGui::Button(tr("Copy Bones"))) poseClipboard_ = capturePose("Clipboard", *s, preview_.pose(), selectedBranch());
+    if (ui::button(tr("Copy Bones"))) poseClipboard_ = capturePose("Clipboard", *s, preview_.pose(), selectedBranch());
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("The selected bone and the bones below it."));
     ImGui::EndDisabled();
     ImGui::BeginDisabled(poseClipboard_.bones.empty());
-    if (ImGui::Button(tr("Paste Pose"))) insertPose(poseClipboard_, 1.0f, false);
+    if (ui::button(tr("Paste Pose"))) insertPose(poseClipboard_, 1.0f, false);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Paste Mirrored"))) insertPose(poseClipboard_, 1.0f, true);
+    if (ui::button(tr("Paste Mirrored"))) insertPose(poseClipboard_, 1.0f, true);
     ImGui::EndDisabled();
-    if (ImGui::Button(tr("Mirror Pose"))) mirrorShownPose();
+    if (ui::button(tr("Mirror Pose"))) mirrorShownPose();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Keys at the cursor: left and right swapped (bones paired by the model's humanoid description or by their names)."));
     ImGui::SameLine();
     ImGui::BeginDisabled(layered);
-    if (ImGui::Button(tr("Mirror Clip"))) mirrorClip();
+    if (ui::button(tr("Mirror Clip"))) mirrorClip();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Every bone's motion mirrored over the whole clip (a left step becomes a right one). Fields of components stay as they are."));

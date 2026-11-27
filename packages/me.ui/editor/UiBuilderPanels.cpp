@@ -51,7 +51,7 @@ bool assetField(EditorContext& context, const char* label, AssetId& id, AssetTyp
     const AssetInfo* info = id ? context.assets().find(id) : nullptr;
     const std::string shown = id == 0 ? std::string(tr("None")) : info ? pathToUtf8(info->path.filename()) : std::string(tr("(file missing)"));
     const float clear = id ? ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x : 0.0f;
-    if (ImGui::Button(shown.c_str(), ImVec2(std::max(40.0f, ImGui::GetContentRegionAvail().x - clear), 0))) ImGui::OpenPopup("pick");
+    if (ui::button(shown.c_str(), ui::Icon::None, nullptr, false, std::max(40.0f, ImGui::GetContentRegionAvail().x - clear))) ImGui::OpenPopup("pick");
     if (ImGui::IsItemHovered() && info) ImGui::SetTooltip("%s", info->relative.c_str());
     if (ImGui::BeginDragDropTarget()) {  // a file dragged from the Project window
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET"); p && p->DataSize == sizeof(AssetId)) {
@@ -396,7 +396,7 @@ struct BuilderPanels {
             }
         }
         ImGui::SameLine(0, 4);
-        if (ImGui::Button("$", ImVec2(tokenW, 0))) ImGui::OpenPopup("tokens");
+        if (ui::button("$", ui::Icon::None, nullptr, false, tokenW)) ImGui::OpenPopup("tokens");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Use a color token of the document or its style sheets (one place to change a theme)"));
         if (ImGui::BeginPopup("tokens")) {
             if (ImGui::Selectable(tr("A color of its own"), v && v->token.empty())) {
@@ -570,7 +570,7 @@ struct BuilderPanels {
             }
             ImGui::PopID();
         }
-        if (ImGui::SmallButton(tr("+ field"))) {
+        if (ui::smallButton(tr("+ field"))) {
             args.emplace_back("", "");
             c = true;
         }
@@ -596,7 +596,7 @@ struct BuilderPanels {
                 ImGui::EndCombo();
             }
             ImGui::SameLine(0, 4);
-            bool remove = ImGui::Button("x", ImVec2(x, 0));
+            bool remove = ui::button("x", ui::Icon::None, nullptr, false, x);
             ImGui::Indent(ImGui::GetFontSize());
             switch (a.kind) {
                 case ActionKind::Emit:
@@ -644,7 +644,7 @@ struct BuilderPanels {
             }
             ImGui::Separator();
         }
-        if (ImGui::SmallButton(tr("+ action"))) {
+        if (ui::smallButton(tr("+ action"))) {
             list.push_back({});
             c = true;
         }
@@ -801,7 +801,7 @@ struct BuilderPanels {
         for (size_t i = 0; i < e->classes.size(); ++i) {
             ImGui::PushID(static_cast<int>(i));
             if (i) ImGui::SameLine();
-            if (ImGui::SmallButton((e->classes[i] + "  x").c_str())) {
+            if (ui::smallButton((e->classes[i] + "  x").c_str())) {
                 e->classes.erase(e->classes.begin() + static_cast<ptrdiff_t>(i));
                 c = true;
                 ImGui::PopID();
@@ -810,7 +810,7 @@ struct BuilderPanels {
             ImGui::PopID();
         }
         if (!e->classes.empty()) ImGui::SameLine();
-        if (ImGui::SmallButton(tr("+ class"))) ImGui::OpenPopup("addClass");
+        if (ui::smallButton(tr("+ class"))) ImGui::OpenPopup("addClass");
         if (ImGui::BeginPopup("addClass")) {
             static char fresh[64] = "";
             ImGui::SetNextItemWidth(200);
@@ -972,7 +972,7 @@ struct BuilderPanels {
                 ImGui::Separator();
                 ImGui::PopID();
             }
-            if (ImGui::SmallButton(tr("+ reaction"))) {
+            if (ui::smallButton(tr("+ reaction"))) {
                 e->reactions.push_back({});
                 c = true;
             }
@@ -1024,7 +1024,7 @@ struct BuilderPanels {
             }
             ImGui::PopID();
         }
-        if (ImGui::SmallButton(tr("+ token"))) {
+        if (ui::smallButton(tr("+ token"))) {
             list.emplace_back("color" + std::to_string(list.size() + 1), Color{1, 1, 1, 1});
             c = true;
         }
@@ -1053,7 +1053,7 @@ struct BuilderPanels {
             ImGui::PopID();
             if (c) break;
         }
-        if (ImGui::SmallButton(tr("+ class"))) {
+        if (ui::smallButton(tr("+ class"))) {
             list.push_back({"class" + std::to_string(list.size() + 1), {}});
             selected = static_cast<int>(list.size()) - 1;
             c = true;

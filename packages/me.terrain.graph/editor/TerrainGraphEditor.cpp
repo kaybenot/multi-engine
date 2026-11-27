@@ -418,14 +418,14 @@ bool TerrainGraphEditor::draw() {
 }
 
 void TerrainGraphEditor::drawToolbar() {
-    if (ImGui::Button(tr("Save"))) save();
+    if (me::editor::ui::button(tr("Save"))) save();
     ImGui::SameLine();
     ImGui::BeginDisabled(!undo_.canUndo());
-    if (ImGui::Button(tr("Undo"))) requestUndo();
+    if (me::editor::ui::button(tr("Undo"))) requestUndo();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!undo_.canRedo());
-    if (ImGui::Button(tr("Redo"))) requestRedo();
+    if (me::editor::ui::button(tr("Redo"))) requestRedo();
     ImGui::EndDisabled();
     ImGui::SameLine(0, 16);
     // the terrain the previews are for
@@ -464,11 +464,11 @@ void TerrainGraphEditor::drawToolbar() {
     ImGui::SameLine();
     if (ImGui::Checkbox(tr("Hillshade"), &hillshade_)) requestPreview();
     ImGui::SameLine(0, 16);
-    if (ImGui::Button(tr("Generate"))) generateTerrains();
+    if (me::editor::ui::button(tr("Generate"))) generateTerrains();
     ImGui::SetItemTooltip("%s", tr("Generates every terrain that uses this graph, at full resolution (one undo step each)."));
     ImGui::SameLine();
     ImGui::BeginDisabled(!host || !host->selectedTerrain());
-    if (ImGui::Button(tr("Use on Selected Terrain"))) {
+    if (me::editor::ui::button(tr("Use on Selected Terrain"))) {
         World& world = context_.editWorld();
         const ComponentId id = context_.registry().idOf(kTerrainName);
         if (auto* terrain = id != kInvalidComponent ? static_cast<Terrain*>(world.get(id, host->selectedTerrain())) : nullptr) {
@@ -642,14 +642,14 @@ bool TerrainGraphEditor::drawCurve(Curve& curve) {
             c = true;
         }
         ImGui::SameLine();
-        if (curve.points.size() > 2 && ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (curve.points.size() > 2 && me::editor::ui::smallButton("x")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
     if (remove >= 0) {
         curve.points.erase(curve.points.begin() + remove);
         c = true;
     }
-    if (ImGui::Button(tr("Add Point"))) {
+    if (me::editor::ui::button(tr("Add Point"))) {
         const float x = curve.points.empty() ? 0.5f : (curve.points[curve.points.size() / 2].first + curve.points[(curve.points.size() - 1) / 2].first) * 0.5f;
         curve.points.emplace_back(x + 0.05f, curve.evaluate(x + 0.05f));
         c = true;
@@ -706,17 +706,17 @@ void TerrainGraphEditor::drawClosePrompt() {
     }
     if (ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(trf("Save the changes to {}?", name_).c_str());
-        if (ImGui::Button(tr("Save"), ImVec2(110, 0))) {
+        if (me::editor::ui::button(tr("Save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
             if (save()) open_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Don't save"), ImVec2(110, 0))) {
+        if (me::editor::ui::button(tr("Don't save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
             open_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(110, 0))) ImGui::CloseCurrentPopup();
+        if (me::editor::ui::button(tr("Cancel"), me::editor::ui::Icon::None, nullptr, false, 110)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }

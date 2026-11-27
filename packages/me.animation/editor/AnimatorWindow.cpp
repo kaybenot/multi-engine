@@ -257,7 +257,7 @@ void AnimatorWindow::drawLayerSettings() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bone names (comma separated), each with the bones below it."));
     boneList(tr("Except"), l.mask.exclude);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bones (with the bones below them) the layer leaves alone."));
-    if (ImGui::Button(tr("Delete Layer"))) {
+    if (ui::button(tr("Delete Layer"))) {
         c_.layers.erase(c_.layers.begin() + (layer_ - 1));
         layer_ = std::min(layer_, static_cast<int>(c_.layers.size()));
         layerForced_ = true;
@@ -298,11 +298,11 @@ void AnimatorWindow::drawParameters() {
             ImGui::Dummy(ImVec2(55, 1));
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (ui::smallButton("x")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
     if (remove >= 0) c_.parameters.erase(c_.parameters.begin() + remove), changed = true;
-    if (ImGui::SmallButton(tr("+ Parameter"))) {
+    if (ui::smallButton(tr("+ Parameter"))) {
         AnimatorParameter p;
         p.name = "Parameter";
         for (int i = 2; c_.findParameter(nameHash(p.name)); ++i) p.name = "Parameter " + std::to_string(i);
@@ -372,7 +372,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         ImGui::DragFloat(tr("Speed"), &s.speed, 0.01f, -4.0f, 4.0f, "%.2f");
         changed |= ImGui::IsItemDeactivatedAfterEdit();
         changed |= ImGui::Checkbox(tr("Loop"), &s.loop);
-        if (m().defaultState != selectedState_ && ImGui::Button(tr("Set as default state"))) m().defaultState = selectedState_, changed = true;
+        if (m().defaultState != selectedState_ && ui::button(tr("Set as default state"))) m().defaultState = selectedState_, changed = true;
         ImGui::SeparatorText(tr("Events"));
         int remove = -1;
         for (size_t i = 0; i < s.events.size(); ++i) {
@@ -389,11 +389,11 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tr("On: a gameplay event, emitted on the server (damage, ...). Off: cosmetic, emitted on clients (footsteps, sounds)."));
             ImGui::SameLine();
-            if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+            if (ui::smallButton("x")) remove = static_cast<int>(i);
             ImGui::PopID();
         }
         if (remove >= 0) s.events.erase(s.events.begin() + remove), changed = true;
-        if (ImGui::SmallButton(tr("+ Event"))) s.events.push_back({"Event", 0.5f, true}), changed = true;
+        if (ui::smallButton(tr("+ Event"))) s.events.push_back({"Event", 0.5f, true}), changed = true;
     } else if (selectedTransition_ >= 0 && static_cast<size_t>(selectedTransition_) < m().transitions.size()) {
         AnimatorTransition& t = m().transitions[static_cast<size_t>(selectedTransition_)];
         ImGui::SeparatorText(tr("Transition"));
@@ -436,11 +436,11 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
                 changed |= ImGui::IsItemDeactivatedAfterEdit();
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+            if (ui::smallButton("x")) remove = static_cast<int>(i);
             ImGui::PopID();
         }
         if (remove >= 0) t.conditions.erase(t.conditions.begin() + remove), changed = true;
-        if (ImGui::SmallButton(tr("+ Condition"))) {
+        if (ui::smallButton(tr("+ Condition"))) {
             AnimatorCondition cond;
             if (!c_.parameters.empty()) cond.parameter = c_.parameters.front().name, cond.hash = c_.parameters.front().hash;
             t.conditions.push_back(cond);
@@ -448,7 +448,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         }
         if (t.conditions.empty() && t.exitTime < 0.0f) ImGui::TextColored(ImVec4(1, 0.7f, 0.3f, 1), "%s", tr("No condition and no exit time: it is never taken."));
         ImGui::Spacing();
-        if (ImGui::Button(tr("Delete transition"))) {
+        if (ui::button(tr("Delete transition"))) {
             m().transitions.erase(m().transitions.begin() + selectedTransition_);
             selectedTransition_ = -1;
             changed = true;

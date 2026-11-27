@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "me/editor/EditorUi.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
@@ -117,7 +118,7 @@ public:
         render::SceneRenderer& renderer = context_->renderer();
         const auto handle = renderer.meshFor(model->mesh);
         ImGui::BeginDisabled(handle == render::SceneRenderer::kMeshNone || handle == render::SceneRenderer::kMeshLoading || renderer.isErrorMesh(handle));
-        bool clicked = ImGui::Button(tr("Fit to model"));
+        bool clicked = ui::button(tr("Fit to model"));
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", tr("Sets the size and center from the model's bounds."));
         if (!clicked) return false;
@@ -247,7 +248,7 @@ public:
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How hard characters push dynamic bodies (crates, barrels)."));
         changed |= drawLayers(p);
         ImGui::Spacing();
-        if (ImGui::Button(tr("Reset to defaults"))) {
+        if (ui::button(tr("Reset to defaults"))) {
             p = PhysicsSettings{};
             changed = true;
         }
@@ -282,14 +283,14 @@ public:
             ImGui::PopID();
         }
         ImGui::BeginDisabled(p.layers.size() >= PhysicsSettings::kMaxLayers);
-        if (ImGui::Button(tr("Add layer"))) {
+        if (ui::button(tr("Add layer"))) {
             p.layers.push_back("Layer" + std::to_string(p.layers.size()));
             changed = true;
         }
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(p.layers.size() <= 1);
-        if (ImGui::Button(tr("Remove last"))) {
+        if (ui::button(tr("Remove last"))) {
             const uint32_t last = static_cast<uint32_t>(p.layers.size() - 1);
             for (uint32_t b = 0; b < PhysicsSettings::kMaxLayers; ++b) p.setCollides(last, b, true);  // a fresh layer later collides with all
             p.layers.pop_back();

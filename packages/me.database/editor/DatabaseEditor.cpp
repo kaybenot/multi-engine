@@ -310,7 +310,7 @@ private:
         typing = ImGui::IsItemActive();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n\n%s", tr("Example:"), kProviders[index].example);
         ImGui::SameLine();
-        if (ImGui::Button(tr("Test"))) {
+        if (ui::button(tr("Test"))) {
             json request = {{"op", "test"}, {"provider", kProviders[index].id}, {"connection", buffer.str()}, {"profile", profile}};
             testResult_[profile] = tr("Connecting...");
             start("test:" + std::string(profile), request.dump());
@@ -451,7 +451,7 @@ private:
             needRefresh_ = true;
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Refresh"))) refresh();
+        if (ui::button(tr("Refresh"))) refresh();
         ImGui::SameLine();
         ImGui::Checkbox(tr("Live"), &live_);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("In play mode: refresh every second (the server writes in the background)."));
@@ -475,7 +475,7 @@ private:
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", tr("Connection string, e.g."), kProviders[index].example);
             ImGui::SameLine();
-            if (ImGui::Button(tr("Connect"))) {
+            if (ui::button(tr("Connect"))) {
                 remember();
                 table_.clear();
                 refresh();
@@ -487,7 +487,7 @@ private:
         if (!message_.empty()) {
             ImGui::TextColored(messageOk_ ? ImVec4(0.55f, 0.8f, 0.55f, 1) : ImVec4(1, 0.45f, 0.4f, 1), "%s", message_.c_str());
             ImGui::SameLine();
-            if (ImGui::SmallButton("x")) message_.clear();
+            if (ui::smallButton("x")) message_.clear();
         }
         ImGui::Separator();
 
@@ -584,9 +584,9 @@ private:
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(readOnly());
-        if (ImGui::Button(tr("Clear table..."))) ImGui::OpenPopup("##clear");
+        if (ui::button(tr("Clear table..."))) ImGui::OpenPopup("##clear");
         ImGui::SameLine();
-        if (ImGui::Button(tr("Drop table..."))) ImGui::OpenPopup("##drop");
+        if (ui::button(tr("Drop table..."))) ImGui::OpenPopup("##drop");
         ImGui::EndDisabled();
         confirm("##clear", trf("Delete every row of {}?", table_), "clear");
         confirm("##drop", trf("Delete the table {} with all its rows? Records of a C# class get a new table the next time they are saved.", table_), "drop");
@@ -636,7 +636,7 @@ private:
     void confirm(const char* popup, const std::string& question, const char* op) {
         if (!ImGui::BeginPopup(popup)) return;
         ImGui::TextUnformatted(question.c_str());
-        if (ImGui::Button(tr("Yes, delete"))) {
+        if (ui::button(tr("Yes, delete"))) {
             json r = base(op);
             r["table"] = table_;
             start("change", r.dump());
@@ -644,7 +644,7 @@ private:
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 
@@ -682,7 +682,7 @@ private:
         }
         ImGui::EndChild();
         ImGui::BeginDisabled(!editable);
-        if (ImGui::Button(tr("Save row"))) {
+        if (ui::button(tr("Save row"))) {
             json values = json::object();
             for (size_t c = 0; c < columns.size() && c < edits_.size(); ++c) {
                 const std::string column = columns[c].get<std::string>();
@@ -700,17 +700,17 @@ private:
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Delete row"))) ImGui::OpenPopup("##deleteRow");
+        if (ui::button(tr("Delete row"))) ImGui::OpenPopup("##deleteRow");
         ImGui::EndDisabled();
         ImGui::SameLine();
-        if (ImGui::Button(tr("Close"))) editing_ = -1;
+        if (ui::button(tr("Close"))) editing_ = -1;
         if (context_->playSession()) {
             ImGui::SameLine();
             ::me::editor::ui::hint(tr("A playing server overwrites the row when it saves the record again."));
         }
         if (ImGui::BeginPopup("##deleteRow")) {
             ImGui::TextUnformatted(tr("Delete this row?"));
-            if (ImGui::Button(tr("Yes, delete"))) {
+            if (ui::button(tr("Yes, delete"))) {
                 json r = base("delete");
                 r["table"] = table_;
                 r["keyValue"] = row[keyIndex];
@@ -718,7 +718,7 @@ private:
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+            if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
     }
@@ -727,7 +727,7 @@ private:
         const float height = std::max(80.0f, ImGui::GetContentRegionAvail().y * 0.3f);
         sql_.multiline("##sql", ImVec2(-1, height), ImGuiInputTextFlags_AllowTabInput);
         const bool ctrlEnter = ImGui::IsItemFocused() && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        if (ImGui::Button(tr("Run")) || ctrlEnter) {
+        if (ui::button(tr("Run")) || ctrlEnter) {
             json r = base("sql");
             r["text"] = sql_.str();
             r["readOnly"] = readOnly();

@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/editor/EditorUi.h"
 #include "me/render/ExternalCapture.h"
 
 #include <algorithm>
@@ -626,14 +627,14 @@ void FrameDebuggerView::draw(bool& open) {
             std::filesystem::remove(pathFromUtf8(deviceLostFile_), ec);
             deviceLostNote_.clear();
         };
-        if (ImGui::SmallButton(tr("Turn automatic replay off"))) {
+        if (ui::smallButton(tr("Turn automatic replay off"))) {
             replayOn_ = false;
             context_.packageSettings("me.profiler")["frameDebuggerReplay"] = false;
             context_.saveEditorSettings();
             dismiss();
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Dismiss"))) dismiss();
+        if (ui::smallButton(tr("Dismiss"))) dismiss();
         ImGui::Separator();
     }
     drawToolbar();
@@ -667,7 +668,7 @@ void FrameDebuggerView::drawToolbar() {
     if (ImGui::Combo("##target", &target_, targets, 3)) saveViewSettings();
     ImGui::SameLine();
     ImGui::BeginDisabled(pending_ != nullptr);
-    if (ImGui::Button(tr("Capture")) || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_F11, false)))
+    if (ui::button(tr("Capture")) || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_F11, false)))
         captureTarget();
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -675,26 +676,26 @@ void FrameDebuggerView::drawToolbar() {
     // a graphics debugger the editor was started from (RenderDoc): the same frame there, with the engine's labels
     if (const std::string tool = render::ExternalCapture::tool(); !tool.empty()) {
         ImGui::SameLine();
-        if (ImGui::Button(trf("Capture in {}", tool).c_str())) render::ExternalCapture::trigger();
+        if (ui::button(trf("Capture in {}", tool).c_str())) render::ExternalCapture::trigger();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", trf("The next frame in {} (the pass labels and object names of the engine are there too). Captures so far: {}", tool,
                                         render::ExternalCapture::captureCount())
                                         .c_str());
         if (render::ExternalCapture::captureCount() > 0) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(trf("Open {}", tool).c_str())) render::ExternalCapture::openTool();
+            if (ui::smallButton(trf("Open {}", tool).c_str())) render::ExternalCapture::openTool();
         }
     }
     if (capture_) {
         ImGui::SameLine();
-        if (ImGui::Button(tr("Close capture"))) {
+        if (ui::button(tr("Close capture"))) {
             close();
             return;
         }
     }
     // less used settings: a menu
     ImGui::SameLine();
-    if (ImGui::Button("...")) ImGui::OpenPopup("more");
+    if (ui::button("...")) ImGui::OpenPopup("more");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("More settings"));
     if (ImGui::BeginPopup("more")) {
         ImGui::SetNextItemWidth(120);
@@ -1136,7 +1137,7 @@ void FrameDebuggerView::drawTextureTab() {
         ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_PlotHistogram), "%s", trf("Not replayed: {}", lr.error).c_str());
         ImGui::PopTextWrapPos();
         if (lr.overridable) {
-            if (ImGui::SmallButton(tr("Replay anyway"))) startReplay(true);
+            if (ui::smallButton(tr("Replay anyway"))) startReplay(true);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The buffers without known content are zeroed: safe, but the result may differ from the frame."));
         }
     }
@@ -1267,19 +1268,19 @@ void FrameDebuggerView::drawViewOptions(const rhi::TextureDesc& desc) {
         ImGui::DragFloat(tr("Scale"), &pp.motionScale, 0.5f, 0.1f, 1000.0f);
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Fit"))) {
+    if (ui::smallButton(tr("Fit"))) {
         zoom_ = 1.0f;
         center_ = ImVec2(0.5f, 0.5f);
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The whole texture (F)"));
     ImGui::SameLine();
-    if (ImGui::SmallButton("1:1")) oneToOne_ = true;
+    if (ui::smallButton("1:1")) oneToOne_ = true;
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("One texel per screen pixel (1)"));
     ImGui::SameLine();
-    if (ImGui::SmallButton("PNG")) exportPng(main_);
+    if (ui::smallButton("PNG")) exportPng(main_);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("What the preview shows, as a PNG in Library/FrameDebugger"));
     ImGui::SameLine();
-    if (ImGui::SmallButton("EXR")) exportExr(main_);
+    if (ui::smallButton("EXR")) exportExr(main_);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The values of the shown mip and layer (32-bit float) in Library/FrameDebugger"));
     if (!main_.histogram.empty()) {
         ImGui::PlotHistogram("##histogram", main_.histogram.data(), static_cast<int>(main_.histogram.size()), 0, nullptr, 0.0f, FLT_MAX, ImVec2(-FLT_MIN, 36));
@@ -1325,7 +1326,7 @@ void FrameDebuggerView::drawResourceHistory() {
     ImGui::BeginChild("history", ImVec2(0, ImGui::GetFrameHeight() + ImGui::GetStyle().ScrollbarSize + 2), ImGuiChildFlags_None,
                       ImGuiWindowFlags_HorizontalScrollbar);
     if (start) {
-        if (ImGui::SmallButton(tr("Start"))) {
+        if (ui::smallButton(tr("Start"))) {
             moment_ = Moment::StartOfFrame;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("As the frame found it"));
@@ -1338,7 +1339,7 @@ void FrameDebuggerView::drawResourceHistory() {
         ImGui::PushID(static_cast<int>(k));
         const bool current = static_cast<int>(pi) == pass_;
         if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::SmallButton(name.c_str())) {
+        if (ui::smallButton(name.c_str())) {
             selectEvent(pi, UINT32_MAX);
             revealNode(selectedNode());
             if (moment_ != Moment::AfterEvent) moment_ = Moment::AfterPass;
@@ -1556,7 +1557,7 @@ void FrameDebuggerView::drawPassTab() {
             ImGui::TextUnformatted(declared ? tr("yes") : tr("no"));
             ImGui::TableNextColumn();
             ImGui::PushID(static_cast<int>(r));
-            if (ImGui::SmallButton(tr("Show"))) showTexture(r, Moment::AfterPass);
+            if (ui::smallButton(tr("Show"))) showTexture(r, Moment::AfterPass);
             ImGui::PopID();
         };
         for (const render::RGResourceUse& u : p.uses) row(u.resource, usageName(u.usage), true);
@@ -1659,9 +1660,9 @@ void FrameDebuggerView::drawResourcesTab() {
         for (uint32_t pi : writers) passLink(pi, first);
         ImGui::PopID();
         ImGui::TableNextColumn();
-        if (ImGui::SmallButton(tr("Show"))) showTexture(i, Moment::AfterPass);
+        if (ui::smallButton(tr("Show"))) showTexture(i, Moment::AfterPass);
         ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Filter"))) {
+        if (ui::smallButton(tr("Filter"))) {
             filterResource_ = i;
             filterDirty_ = true;
         }
@@ -1685,9 +1686,9 @@ void FrameDebuggerView::drawPixelHistory() {
         const float progress = historyJob_->progress();
         ImGui::ProgressBar(progress, ImVec2(220, 0), trf("{} / {}", historyJob_->completed(), historyJob_->total()).c_str());
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"))) historyJob_->cancel();
+        if (ui::button(tr("Cancel"))) historyJob_->cancel();
     } else {
-        if (ImGui::Button(tr("List what wrote it"))) {
+        if (ui::button(tr("List what wrote it"))) {
             history_.clear();
             historyJob_ = std::make_unique<render::PixelHistoryJob>(*capture_, static_cast<uint32_t>(graph_), historyResource_, static_cast<uint32_t>(historyX_),
                                                                      static_cast<uint32_t>(historyY_), main_.params.layer);

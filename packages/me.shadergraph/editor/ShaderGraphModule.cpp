@@ -331,7 +331,7 @@ private:
         }
         if (material_.shader) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(tr("Edit"))) openGraph(material_.shader);
+            if (ui::smallButton(tr("Edit"))) openGraph(material_.shader);
         }
         // when its pipeline is not compiled yet during gameplay (docs/design/pipeline-cache.md)
         {
@@ -416,7 +416,7 @@ private:
                 }
                 if (overridden) {
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(tr("reset"))) {
+                    if (ui::smallButton(tr("reset"))) {
                         material_.values.erase(p.reference);
                         material_.textures.erase(p.reference);
                         write = true;
@@ -476,7 +476,7 @@ private:
             writeTextureSettings(asset.path, s);
             context_->refreshAssets();  // re-imports: the .meta is newer than the texture
         }
-        if (ImGui::Button(tr("Reimport"))) reimport(asset);
+        if (ui::button(tr("Reimport"))) reimport(asset);
 
         // preview
         if (texturePreview_.asset != asset.id || !texturePreview_.set) {
@@ -498,9 +498,9 @@ private:
     // ------------------------------------------------------------------ shader graph inspector
     void drawGraphInspector(const AssetInfo& asset) {
         ImGui::SeparatorText(tr("Shader Graph"));
-        if (ImGui::Button(tr("Open Shader Graph"))) openGraph(asset.id);
+        if (ui::button(tr("Open Shader Graph"))) openGraph(asset.id);
         ImGui::SameLine();
-        if (ImGui::Button(tr("Create Material"))) createMaterial(asset.path.parent_path(), asset.id);
+        if (ui::button(tr("Create Material"))) createMaterial(asset.path.parent_path(), asset.id);
         const CompiledShader* shader = shaderOf(asset.id);
         if (!shader) {
             ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not compiled (errors?): open it to see them."));

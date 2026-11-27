@@ -88,13 +88,13 @@ void EditorApp::drawHub() {
     ui::hint(tr("Choose the game project to work on. The engine and every project are separate folders (and git repositories)."));
     ImGui::Spacing();
 
-    if (ImGui::Button(tr("New project..."), ImVec2(180, 0))) openModal(Modal::NewProject);
+    if (ui::button(tr("New project..."), ui::Icon::None, nullptr, false, 180)) openModal(Modal::NewProject);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Add existing project..."), ImVec2(200, 0))) showOpenDialog(DialogKind::OpenProject);
+    if (ui::button(tr("Add existing project..."), ui::Icon::None, nullptr, false, 200)) showOpenDialog(DialogKind::OpenProject);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Clone from git..."), ImVec2(180, 0))) openModal(Modal::CloneProject);
+    if (ui::button(tr("Clone from git..."), ui::Icon::None, nullptr, false, 180)) openModal(Modal::CloneProject);
     ImGui::SameLine();
-    if (ImGui::Button(tr("Tutorials"), ImVec2(140, 0))) openDocumentation("tutorials/start.html");
+    if (ui::button(tr("Tutorials"), ui::Icon::None, nullptr, false, 140)) openDocumentation("tutorials/start.html");
     ImGui::SetItemTooltip("%s", tr("New to the engine? A small multiplayer game, step by step (opens the documentation)."));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(220);
@@ -150,7 +150,7 @@ void EditorApp::drawHub() {
                 ImGui::SameLine();
                 ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("(missing)"));
                 ImGui::SameLine();
-                if (ImGui::SmallButton(tr("Remove from list"))) removePath = e.path;
+                if (ui::smallButton(tr("Remove from list"))) removePath = e.path;
             }
             ImGui::PopID();
             ImGui::TableNextColumn();
@@ -236,7 +236,7 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
     ImGui::BeginDisabled(!valid);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.6f, 0.2f, 0.18f, 1));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.26f, 0.22f, 1));
-    if (ImGui::Button(tr("Delete"), ImVec2(120, 0)) || (enter && valid)) {
+    if (ui::button(tr("Delete"), ui::Icon::None, nullptr, false, 120) || (enter && valid)) {
         Project project;
         std::string error;
         if (!Project::load(folder, project)) {
@@ -253,7 +253,7 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
     ImGui::PopStyleColor(2);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"), ImVec2(120, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 

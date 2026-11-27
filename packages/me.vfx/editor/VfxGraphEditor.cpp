@@ -368,24 +368,24 @@ bool VfxGraphEditor::draw() {
 }
 
 void VfxGraphEditor::drawToolbar() {
-    if (ImGui::Button(tr("Save"))) save();
+    if (me::editor::ui::button(tr("Save"))) save();
     ImGui::SameLine();
     ImGui::BeginDisabled(!undo_.canUndo());
-    if (ImGui::Button(tr("Undo"))) undo();
+    if (me::editor::ui::button(tr("Undo"))) undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!undo_.canRedo());
-    if (ImGui::Button(tr("Redo"))) redo();
+    if (me::editor::ui::button(tr("Redo"))) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Arrange"))) {
+    if (me::editor::ui::button(tr("Arrange"))) {
         arrange(doc_);
         changed();
         frameAfterLayout_ = true;
     }
     ImGui::SetItemTooltip("%s", tr("Lays the graph out: a column per particle system, operators on the left of what they feed."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Note"))) {
+    if (me::editor::ui::button(tr("Note"))) {
         shadergraph::Note n;
         uint32_t id = 1;
         for (const shadergraph::Note& o : graph().notes) id = std::max(id, o.id + 1);
@@ -399,7 +399,7 @@ void VfxGraphEditor::drawToolbar() {
     }
     ImGui::SetItemTooltip("%s", tr("A sticky note on the canvas (double-click edits it, right-click deletes it)."));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Show generated code"))) showCode_ = true;
+    if (me::editor::ui::button(tr("Show generated code"))) showCode_ = true;
     ImGui::SameLine();
     {
         editor::UndoService::Ignore viewOption;
@@ -482,7 +482,7 @@ std::string VfxGraphEditor::nodeTitle(const Node& node) const {
 void VfxGraphEditor::drawBlackboard() {
     ImGui::SeparatorText(tr("Blackboard"));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 10);
-    if (ImGui::SmallButton("+")) ImGui::OpenPopup("addProperty");
+    if (me::editor::ui::smallButton("+")) ImGui::OpenPopup("addProperty");
     ImGui::SetItemTooltip("%s", tr("Add a property: a value of the effect you can change per VisualEffect component and from C# without recompiling."));
     if (ImGui::BeginPopup("addProperty")) {
         static const std::pair<ShaderPropertyType, const char*> types[] = {
@@ -545,7 +545,7 @@ void VfxGraphEditor::drawInspector() {
         if (which != InspectorTab::Effect) ImGui::SameLine(0, 2);
         const bool active = inspectorTab_ == which;
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(tr(label))) inspectorTab_ = which;
+        if (me::editor::ui::button(tr(label))) inspectorTab_ = which;
         if (active) ImGui::PopStyleColor();
     }
     ImGui::Separator();
@@ -694,7 +694,7 @@ void VfxGraphEditor::drawNodeSettings(Node& node) {
     ImGui::PopItemWidth();
     if (contextKind(node.type) != ContextKind::None && contextKind(node.type) != ContextKind::Event) {
         ImGui::Spacing();
-        if (ImGui::Button(tr("Add block..."))) {
+        if (me::editor::ui::button(tr("Add block..."))) {
             openBlockMenu_ = true;
             blockMenuContext_ = node.id;
             blockMenuAt_ = -1;

@@ -567,7 +567,7 @@ void ModelerEditor::drawObjectPanel() {
                 std::snprintf(t, sizeof(t), "%g##g%zu", steps[i], i);
                 const bool on = std::abs(settings_.grid - steps[i]) < 1e-4f;
                 if (on) ImGui::PushStyleColor(ImGuiCol_Button, ui::accentColor(0.6f));
-                if (ImGui::SmallButton(t)) settings_.grid = steps[i], changed = true;
+                if (ui::smallButton(t)) settings_.grid = steps[i], changed = true;
                 if (on) ImGui::PopStyleColor();
             }
             ui::propertyRow(tr("Height step (m)"));
@@ -623,7 +623,7 @@ void ModelerEditor::drawConvertDialog() {
     ImGui::TextUnformatted(pathToUtf8(info->path.filename()).c_str());
     if (convert_.skinned) {
         ui::helpBox(tr("This model has a skeleton: its points follow bones, so it cannot be edited as a mesh."), 2);
-        if (ImGui::Button(tr("Close"))) ImGui::CloseCurrentPopup();
+        if (ui::button(tr("Close"))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
         return;
     }
@@ -665,10 +665,10 @@ void ModelerEditor::drawConvertDialog() {
     if (r.nonManifoldEdges) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", trf("{} edges shared by more than two faces: some operations skip them", r.nonManifoldEdges).c_str());
     if (r.triangles > 20000) ui::helpBox(tr("A big mesh: editing works, but the modeler is made for graybox-sized meshes."), 1);
     ImGui::Spacing();
-    if (ImGui::Button(tr("Cancel"))) ImGui::CloseCurrentPopup();
+    if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();
     ImGui::SameLine();
     ImGui::PushStyleColor(ImGuiCol_Button, ui::accentColor(0.75f));
-    if (ImGui::Button(tr("Make the copy and edit it"))) {
+    if (ui::button(tr("Make the copy and edit it"))) {
         std::string error;
         modeler::ConvertReport report;
         const AssetId id = convertModel(convert_.source, convert_.options, &report, &error);

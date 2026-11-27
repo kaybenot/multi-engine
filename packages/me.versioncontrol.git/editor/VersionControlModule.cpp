@@ -6,6 +6,7 @@
 #include <format>
 
 #include "me/core/Log.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
@@ -46,11 +47,8 @@ ImFont* monoFont() {
     return io.Fonts->Fonts.Size > 1 ? io.Fonts->Fonts[1] : nullptr;
 }
 
-ImU32 laneColor(size_t column) {
-    static const ImU32 colors[] = {IM_COL32(110, 180, 255, 255), IM_COL32(120, 220, 120, 255), IM_COL32(255, 190, 90, 255),
-                                   IM_COL32(230, 120, 220, 255), IM_COL32(120, 220, 220, 255), IM_COL32(255, 120, 120, 255)};
-    return colors[(column / 2) % 6];
-}
+// The lanes of the history graph: colors that tell them apart on the theme.
+ImU32 laneColor(size_t column) { return ui::seriesColor(static_cast<int>(column / 2)); }
 
 class VersionControlModule final : public EditorPackage {
 public:
@@ -323,40 +321,40 @@ void VersionControlModule::drawPanel(bool& open) {
         ImGui::TextWrapped("%s", tr("This project is not under version control yet."));
         ::me::editor::ui::hint(tr("A git repository keeps the history of every change and lets you share the project (GitHub, GitLab, ...)."));
         ImGui::BeginDisabled(git_.busy());
-        if (ImGui::Button(tr("Create git repository"))) initRepository(git_, context_->project().root, context_->engineDir(), true);
+        if (ui::button(tr("Create git repository"))) initRepository(git_, context_->project().root, context_->engineDir(), true);
         ImGui::EndDisabled();
         ImGui::End();
         return;
     }
 
     // header: branch, sync state, remote actions
-    ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1), "%s", g.branch.c_str());
+    ImGui::TextColored(ui::colorVec(ui::Role::Accent), "%s", g.branch.c_str());
     ImGui::SameLine();
     if (!g.upstream.empty()) ImGui::TextDisabled("-> %s  ^%d v%d", g.upstream.c_str(), g.ahead, g.behind);
     else ImGui::TextDisabled("%s", g.remoteUrl.empty() ? tr("(local only)") : tr("(not pushed yet)"));
     if (g.top != context_->project().root && !g.top.empty())
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", trf("The repository is {} (above the project).", pathToUtf8(g.top)).c_str());
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("The repository is {} (above the project).", pathToUtf8(g.top)).c_str());
 
     const bool busy = git_.busy();
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button(tr("Refresh"))) git_.refresh();
+    if (ui::button(tr("Refresh"))) git_.refresh();
     ImGui::SameLine();
     ImGui::BeginDisabled(g.remoteUrl.empty());
-    if (ImGui::Button(tr("Fetch"))) git_.run({"fetch", "--prune"}, "fetch");
+    if (ui::button(tr("Fetch"))) git_.run({"fetch", "--prune"}, "fetch");
     ImGui::SameLine();
-    if (ImGui::Button(tr("Pull"))) git_.run({"pull", "--ff-only"}, "pull", [this](bool ok, const std::string&) {
+    if (ui::button(tr("Pull"))) git_.run({"pull", "--ff-only"}, "pull", [this](bool ok, const std::string&) {
         if (!ok) return;
         context_->refreshAssets();
         if (!context_->sceneDirty()) context_->reloadScene();
     });
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Download and apply commits from the remote (fast-forward only)."));
     ImGui::SameLine();
-    if (ImGui::Button(g.ahead ? trf("Push ({})", g.ahead).c_str() : tr("Push"))) pushCurrentBranch();
+    if (ui::button(g.ahead ? trf("Push ({})", g.ahead).c_str() : tr("Push"))) pushCurrentBranch();
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     if (busy) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "git %s...", git_.currentLabel().c_str());
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "git %s...", git_.currentLabel().c_str());
     }
 
     if (ImGui::BeginTabBar("git")) {
@@ -384,24 +382,24 @@ void VersionControlModule::drawPanel(bool& open) {
 void VersionControlModule::drawGitChanges() {
     const GitState& g = git_.state();
     if (context_->sceneDirty())
-        ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("The scene has unsaved changes (they are saved when you commit)."));
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The scene has unsaved changes (they are saved when you commit)."));
 
     // commit message + buttons
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextMultiline("##message", commitMessage_, sizeof(commitMessage_), ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f));
     if (commitMessage_[0] == 0) {
         ImVec2 p = ImGui::GetItemRectMin();
-        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 6, p.y + 4), IM_COL32(140, 140, 140, 255), tr("Commit message (what changed and why)"));
+        ImGui::GetWindowDrawList()->AddText(ImVec2(p.x + 6, p.y + 4), ui::color(ui::Role::TextDim), tr("Commit message (what changed and why)"));
     }
     size_t selected = 0;
     for (const GitChange& c : g.changes)
         if (std::find(unchecked_.begin(), unchecked_.end(), c.path) == unchecked_.end()) ++selected;
     const bool canCommit = selected > 0 && commitMessage_[0] != 0 && !git_.busy();
     ImGui::BeginDisabled(!canCommit);
-    if (ImGui::Button(trf("Commit ({})", selected).c_str())) commitChanges(false);
+    if (ui::button(trf("Commit ({})", selected).c_str())) commitChanges(false);
     ImGui::SameLine();
     ImGui::BeginDisabled(g.remoteUrl.empty());
-    if (ImGui::Button(tr("Commit and push"))) commitChanges(true);
+    if (ui::button(tr("Commit and push"))) commitChanges(true);
     ImGui::EndDisabled();
     ImGui::EndDisabled();
     if (g.changes.empty()) {
@@ -409,9 +407,9 @@ void VersionControlModule::drawGitChanges() {
         return;
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("all"))) unchecked_.clear();
+    if (ui::smallButton(tr("all"))) unchecked_.clear();
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("none"))) {
+    if (ui::smallButton(tr("none"))) {
         unchecked_.clear();
         for (const GitChange& c : g.changes) unchecked_.push_back(c.path);
     }
@@ -482,7 +480,7 @@ void VersionControlModule::drawGitHistory() {
                     char ch = line.graph[k];
                     if (ch == ' ') continue;
                     char text[2] = {ch == '*' ? 'o' : ch, 0};
-                    draw->AddText(ImVec2(start.x + cw * static_cast<float>(k), start.y), ch == '*' ? IM_COL32(255, 255, 255, 255) : laneColor(k), text);
+                    draw->AddText(ImVec2(start.x + cw * static_cast<float>(k), start.y), ch == '*' ? ui::color(ui::Role::Text) : laneColor(k), text);
                 }
                 float graphWidth = cw * static_cast<float>(std::max<size_t>(line.graph.size(), 2) + 1);
                 if (mono) ImGui::PopFont();
@@ -501,7 +499,7 @@ void VersionControlModule::drawGitHistory() {
                     }
                     if (!line.refs.empty()) {
                         ImGui::SameLine();
-                        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1), "[%s]", line.refs.c_str());
+                        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "[%s]", line.refs.c_str());
                     }
                     ImGui::SameLine();
                     ImGui::TextDisabled("%s  %s  %s", line.author.c_str(), line.date.c_str(), line.hash.c_str());
@@ -531,7 +529,7 @@ void VersionControlModule::drawGitBranches() {
     ImGui::SetNextItemWidth(200);
     bool enter = ImGui::InputTextWithHint("##new", tr("new branch name"), newBranch_, sizeof(newBranch_), ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    if ((ImGui::Button(tr("Create and switch")) || enter) && newBranch_[0]) {
+    if ((ui::button(tr("Create and switch")) || enter) && newBranch_[0]) {
         git_.run({"switch", "-c", newBranch_}, "switch");
         newBranch_[0] = 0;
     }
@@ -541,12 +539,12 @@ void VersionControlModule::drawGitBranches() {
     for (const std::string& b : g.branches) {
         ImGui::PushID(b.c_str());
         const bool current = b == g.branch;
-        if (current) ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1), "* %s", b.c_str());
+        if (current) ImGui::TextColored(ui::colorVec(ui::Role::Accent), "* %s", b.c_str());
         else ImGui::Text("  %s", b.c_str());
         if (!current) {
             ImGui::SameLine();
             ImGui::BeginDisabled(git_.busy());
-            if (ImGui::SmallButton(tr("Switch"))) {
+            if (ui::smallButton(tr("Switch"))) {
                 if (context_->sceneDirty()) context_->saveScene();
                 git_.run({"switch", b}, "switch", [this](bool ok, const std::string&) {
                     if (!ok) return;
@@ -555,7 +553,7 @@ void VersionControlModule::drawGitBranches() {
                 });
             }
             ImGui::SameLine();
-            if (ImGui::SmallButton(tr("Merge into current"))) git_.run({"merge", "--no-edit", b}, "merge", [this](bool ok, const std::string&) {
+            if (ui::smallButton(tr("Merge into current"))) git_.run({"merge", "--no-edit", b}, "merge", [this](bool ok, const std::string&) {
                 if (ok) context_->refreshAssets();
                 else logWarn("{}", tr("Merge stopped (conflicts?). Resolve them in your code editor, then commit."));
             });
@@ -573,7 +571,7 @@ void VersionControlModule::drawGitRemote() {
     ImGui::InputTextWithHint("##url", "https://github.com/user/repo.git", remoteUrl_, sizeof(remoteUrl_));
     ImGui::SameLine();
     ImGui::BeginDisabled(git_.busy() || remoteUrl_[0] == 0 || g.remoteUrl == remoteUrl_);
-    if (ImGui::Button(tr("Save"), ImVec2(-FLT_MIN, 0))) {
+    if (ui::button(tr("Save"), ui::Icon::None, nullptr, false, -1.0f)) {
         if (g.remoteUrl.empty()) git_.run({"remote", "add", "origin", remoteUrl_}, "remote");
         else git_.run({"remote", "set-url", "origin", remoteUrl_}, "remote");
     }
@@ -600,7 +598,7 @@ void VersionControlModule::drawGitRemote() {
     ImGui::InputText(tr("Repository name"), githubName_, sizeof(githubName_));
     ImGui::Checkbox(tr("Private"), &githubPrivate_);
     ImGui::BeginDisabled(git_.busy() || !g.hasCommits || githubName_[0] == 0);
-    if (ImGui::Button(tr("Publish to GitHub"))) {
+    if (ui::button(tr("Publish to GitHub"))) {
         // gh runs outside the git queue; it pushes the current branch as well
         std::string cmd = std::string("gh repo create ") + GitClient::quote(githubName_) + (githubPrivate_ ? " --private" : " --public") +
                           " --source " + quoted(context_->project().root) + " --remote origin --push";

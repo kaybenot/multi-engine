@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
@@ -210,13 +211,13 @@ void CodeEditor::drawModals() {
     for (const OpenDoc& d : docs_)
         if (d.doc->dirty()) ImGui::BulletText("%s", d.doc->fileName().c_str());
     ImGui::Spacing();
-    if (ImGui::Button(tr("Save all"))) {
+    if (ui::button(tr("Save all"))) {
         ImGui::CloseCurrentPopup();
         if (saveAll() && afterSave_) afterSave_();
         afterSave_ = nullptr;
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Don't save"))) {
+    if (ui::button(tr("Don't save"))) {
         ImGui::CloseCurrentPopup();
         // forget the changes: reload from disk so nothing asks again
         for (OpenDoc& d : docs_)
@@ -228,7 +229,7 @@ void CodeEditor::drawModals() {
         afterSave_ = nullptr;
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Cancel"))) {
+    if (ui::button(tr("Cancel"))) {
         ImGui::CloseCurrentPopup();
         afterSave_ = nullptr;
     }

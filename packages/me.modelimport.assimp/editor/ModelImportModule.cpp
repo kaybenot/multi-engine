@@ -6,6 +6,7 @@
 #include <cctype>
 
 #include "ModelImporter.h"
+#include "me/editor/EditorUi.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
@@ -136,7 +137,7 @@ public:
             writeImportSettings(path, settings);
             context_->refreshAssets();  // re-imports: the .meta is newer than the mesh
         }
-        if (ImGui::Button(tr("Use these settings for every model in this folder"))) {
+        if (ui::button(tr("Use these settings for every model in this folder"))) {
             int count = 0;
             for (const AssetInfo* other : context_->assets().all())
                 if (other->type == AssetType::Model && isAssimpModel(other->path) && other->id != info.id && other->path.parent_path() == path.parent_path()) {
@@ -148,7 +149,7 @@ public:
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Animations downloaded one per file (Mixamo) need the same unit, rotation and root motion as their character."));
-        if (ImGui::Button(tr("Reimport"))) {
+        if (ui::button(tr("Reimport"))) {
             ModelImport model;
             std::string error;
             if (importModel(path, settings, model, &error) && writeModelImport(context_->assets(), info.id, model, &error)) {

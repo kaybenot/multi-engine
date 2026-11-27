@@ -210,7 +210,7 @@ void RetargetWindow::drawWindow(bool& open) {
 
 void RetargetWindow::drawSetup() {
     // the profile
-    if (ImGui::Button(tr("Save profile..."))) {
+    if (ui::button(tr("Save profile..."))) {
         if (profilePath_.empty()) {
             fs::path folder = context_.assets().assetsDir() / "Animations";
             std::error_code ec;
@@ -282,7 +282,7 @@ void RetargetWindow::drawSetup() {
     }
     const bool ready = sourceSkeleton_ && targetSkeleton_ && !clips_.empty();
     ImGui::BeginDisabled(!ready);
-    if (ImGui::Button(tr("Retarget"), ImVec2(-1, 0))) {
+    if (ui::button(tr("Retarget"), ui::Icon::None, nullptr, false, -1.0f)) {
         std::vector<std::string> chosen, errors;
         for (size_t i = 0; i < clips_.size(); ++i)
             if (chosen_[i]) chosen.push_back(clips_[i]);
@@ -297,7 +297,7 @@ void RetargetWindow::drawSetup() {
 }
 
 void RetargetWindow::drawNames() {
-    if (ImGui::Button(tr("Fill in from the names"))) {
+    if (ui::button(tr("Fill in from the names"))) {
         if (sourceSkeleton_ && targetSkeleton_) profile_.names = autoMapNames(*sourceSkeleton_, *targetSkeleton_);
         dirty_ = true;
         undo_.changed(tr("Fill in Names"));
@@ -318,23 +318,23 @@ void RetargetWindow::drawNames() {
         ImGui::TableNextColumn();
         if (boneCombo("##t", targetSkeleton_.get(), profile_.names[i].second)) dirty_ = true;
         ImGui::TableNextColumn();
-        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (ui::smallButton("x")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
     ImGui::EndTable();
     if (remove >= 0) profile_.names.erase(profile_.names.begin() + remove), dirty_ = true, undo_.changed(tr("Remove Bone"));
-    if (ImGui::Button(tr("+ Bone"))) profile_.names.emplace_back(), undo_.changed(tr("Add Bone"));
+    if (ui::button(tr("+ Bone"))) profile_.names.emplace_back(), undo_.changed(tr("Add Bone"));
 }
 
 void RetargetWindow::drawHumanoid() {
-    if (ImGui::Button(tr("Detect both"))) {
+    if (ui::button(tr("Detect both"))) {
         if (sourceSkeleton_) profile_.sourceHumanoid = detectHumanoid(*sourceSkeleton_);
         if (targetSkeleton_) profile_.targetHumanoid = detectHumanoid(*targetSkeleton_);
         dirty_ = true;
         undo_.changed(tr("Detect Humanoid"));
     }
     ImGui::SameLine();
-    if (ImGui::Button(tr("Save into the models"))) {  // the descriptions go into the models' .meta
+    if (ui::button(tr("Save into the models"))) {  // the descriptions go into the models' .meta
         if (const AssetInfo* s = context_.assets().find(profile_.source)) {
             ModelRig rig = readModelRig(s->path);
             rig.humanoid = profile_.sourceHumanoid;
@@ -392,11 +392,11 @@ void RetargetWindow::drawChains() {
             ImGui::PopItemWidth();
             ImGui::EndGroup();
             ImGui::SameLine();
-            if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+            if (ui::smallButton("x")) remove = static_cast<int>(i);
             ImGui::PopID();
         }
         if (remove >= 0) chains.erase(chains.begin() + remove), dirty_ = true, undo_.changed(tr("Remove Chain"));
-        if (ImGui::SmallButton(tr("+ Chain"))) chains.push_back({"Chain " + std::to_string(chains.size() + 1), {}, {}}), undo_.changed(tr("Add Chain"));
+        if (ui::smallButton(tr("+ Chain"))) chains.push_back({"Chain " + std::to_string(chains.size() + 1), {}, {}}), undo_.changed(tr("Add Chain"));
         ImGui::PopID();
     };
     ImGui::TextUnformatted(tr("Source chains (name, start bone, end bone)"));
@@ -431,12 +431,12 @@ void RetargetWindow::drawChains() {
         ImGui::SameLine();
         if (ImGui::Checkbox("IK", &m.ik)) dirty_ = true;
         ImGui::SameLine();
-        if (ImGui::SmallButton("x")) remove = static_cast<int>(i);
+        if (ui::smallButton("x")) remove = static_cast<int>(i);
         ImGui::PopID();
     }
     if (remove >= 0) profile_.chains.erase(profile_.chains.begin() + remove), dirty_ = true, undo_.changed(tr("Remove Chain"));
-    if (ImGui::SmallButton(tr("+ Mapping"))) profile_.chains.push_back({}), undo_.changed(tr("Add Mapping"));
-    if (ImGui::Button(tr("Save chains into the models"))) {
+    if (ui::smallButton(tr("+ Mapping"))) profile_.chains.push_back({}), undo_.changed(tr("Add Mapping"));
+    if (ui::button(tr("Save chains into the models"))) {
         if (const AssetInfo* s = context_.assets().find(profile_.source)) {
             ModelRig rig = readModelRig(s->path);
             rig.chains = profile_.sourceChains;

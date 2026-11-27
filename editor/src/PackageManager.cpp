@@ -234,7 +234,7 @@ void EditorApp::drawPackageManager() {
     }
     undoService().bindNone();  // installing / removing packages: actions with a confirmation
     // toolbar
-    if (ImGui::Button(tr("+ Add"))) ImGui::OpenPopup("add");
+    if (ui::button(tr("+ Add"))) ImGui::OpenPopup("add");
     if (ImGui::BeginPopup("add")) {
         if (ImGui::MenuItem(tr("Package from git URL..."))) openModal(Modal::AddPackage);
         if (ImGui::MenuItem(tr("Package from folder..."))) showOpenDialog(DialogKind::PackageFolder);
@@ -322,7 +322,7 @@ void EditorApp::drawPackageManager() {
         }
         ImGui::SameLine();
         ImGui::BeginDisabled(project_.settings.packages.registry.empty() || registryState_ == 1);
-        if (ImGui::Button(tr("Load"))) fetchRegistry();
+        if (ui::button(tr("Load"))) fetchRegistry();
         ImGui::EndDisabled();
         if (project_.settings.packages.registry.empty())
             ImGui::TextWrapped("%s", tr("A registry is a JSON list of packages on a web page (e.g. a file in a GitHub repository). Paste its URL to browse and install them here."));
@@ -368,9 +368,9 @@ void EditorApp::drawPackageManager() {
             ImGui::Separator();
             ImGui::TextWrapped("%s", tr(m.description.c_str()));
             ImGui::Spacing();
-            if (ImGui::Button(tr("Documentation"))) openDocumentation("packages/" + m.id + "/index.html");
+            if (ui::button(tr("Documentation"))) openDocumentation("packages/" + m.id + "/index.html");
             ImGui::SameLine();
-            if (ImGui::Button(tr("Show in Explorer"))) revealInFileManager(m.folder);
+            if (ui::button(tr("Show in Explorer"))) revealInFileManager(m.folder);
             ImGui::Spacing();
             field(tr("Id"), m.id);
             field(tr("Version"), m.version);
@@ -416,7 +416,7 @@ void EditorApp::drawPackageManager() {
                 ImGui::TextColored(outdated ? kYellow : kGreen, "%s", outdated ? tr("C++ code changed: not built yet") : tr("C++ code built"));
                 ImGui::SameLine();
                 ImGui::BeginDisabled(packageBuildState_ == 1);
-                if (ImGui::SmallButton(tr("Build"))) startPackageBuild({m.id});
+                if (ui::smallButton(tr("Build"))) startPackageBuild({m.id});
                 ImGui::EndDisabled();
                 ui::hint(tr("Native/ is compiled against the engine's SDK into Library/PackageBuilds (no engine source needed)."));
             }
@@ -427,7 +427,7 @@ void EditorApp::drawPackageManager() {
                 for (const PackageSample& sample : m.samples) {
                     ImGui::PushID(sample.path.c_str());
                     ImGui::BeginDisabled(!projectOpen_);
-                    if (ImGui::Button(tr("Import"))) importSample(m, sample);
+                    if (ui::button(tr("Import"))) importSample(m, sample);
                     ImGui::EndDisabled();
                     ImGui::SameLine();
                     ImGui::TextUnformatted(tr(sample.name.c_str()));
@@ -444,8 +444,8 @@ void EditorApp::drawPackageManager() {
             ImGui::Spacing();
             ImGui::Separator();
             if (!m.required) {
-                if (on && ImGui::Button(tr("Disable"), ImVec2(140, 0))) setPackageEnabled(m.id, false);
-                if (!on && ImGui::Button(tr("Enable"), ImVec2(140, 0))) setPackageEnabled(m.id, true);
+                if (on && ui::button(tr("Disable"), ui::Icon::None, nullptr, false, 140)) setPackageEnabled(m.id, false);
+                if (!on && ui::button(tr("Enable"), ui::Icon::None, nullptr, false, 140)) setPackageEnabled(m.id, true);
                 ImGui::SameLine();
             }
             if (project) {
@@ -453,9 +453,9 @@ void EditorApp::drawPackageManager() {
                 bool fromGit = false;
                 for (const ProjectPackage& p : packages)
                     if (p.id == m.id && p.source.rfind("git+", 0) == 0) fromGit = true;
-                if (fromGit && ImGui::Button(tr("Update (git pull)"), ImVec2(140, 0))) updatePackage(m.id);
+                if (fromGit && ui::button(tr("Update (git pull)"), ui::Icon::None, nullptr, false, 140)) updatePackage(m.id);
                 if (fromGit) ImGui::SameLine();
-                if (ImGui::Button(tr("Remove"), ImVec2(140, 0))) removePackage(m.id);
+                if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) removePackage(m.id);
                 ImGui::EndDisabled();
             }
             if (!m.required) ui::hint(tr("Disabled packages cost nothing: no components, no code running. Scene data of their components is kept."));
@@ -468,9 +468,9 @@ void EditorApp::drawPackageManager() {
             ImGui::Separator();
             field(tr("Source"), p.source);
             ImGui::BeginDisabled(git_.busy());
-            if (ImGui::Button(tr("Restore"), ImVec2(140, 0))) updatePackage(p.id);
+            if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 140)) updatePackage(p.id);
             ImGui::SameLine();
-            if (ImGui::Button(tr("Remove"), ImVec2(140, 0))) removePackage(p.id);
+            if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) removePackage(p.id);
             ImGui::EndDisabled();
         }
     } else if (kind == "reg:") {
@@ -487,7 +487,7 @@ void EditorApp::drawPackageManager() {
                 field(tr("Source"), r.value("git", ""));
                 const bool installed = catalog.find(id) != nullptr;
                 ImGui::BeginDisabled(installed || git_.busy() || r.value("git", "").empty());
-                if (ImGui::Button(installed ? tr("Installed") : tr("Install"), ImVec2(140, 0))) {
+                if (ui::button(installed ? tr("Installed") : tr("Install"), ui::Icon::None, nullptr, false, 140)) {
                     std::string source = r.value("git", "");
                     if (!r.value("tag", "").empty()) source += "#" + r.value("tag", "");
                     addPackageFromGit(source);

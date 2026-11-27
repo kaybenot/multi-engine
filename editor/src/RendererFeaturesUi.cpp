@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "EditorApp.h"
+#include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
 #include "me/render/RendererFeature.h"
 #include "me/render/SceneRenderer.h"
@@ -29,7 +30,7 @@ bool EditorApp::materialField(const char* label, uint64_t& id) {
     ImGui::PushID(label);
     const AssetInfo* current = id ? assets_.find(id) : nullptr;
     const std::string text = current ? current->path.filename().string() : id ? std::string(tr("(missing)")) : std::string(tr("(none)"));
-    if (ImGui::Button(text.c_str(), ImVec2(ImGui::CalcItemWidth(), 0))) {
+    if (ui::button(text.c_str(), ui::Icon::None, nullptr, false, ImGui::CalcItemWidth())) {
         assetFilter_.clear();
         ImGui::OpenPopup("pick");
     }
@@ -88,11 +89,11 @@ bool EditorApp::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
         const std::string header = (e.name.empty() ? e.type : e.name) + "  (" + (type ? type->displayName : e.type) + ")###feature";
         const bool open = ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
         ImGui::SameLine(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 80);
-        if (ImGui::SmallButton("^") && i > 0) moveUp = static_cast<int>(i);
+        if (ui::smallButton("^") && i > 0) moveUp = static_cast<int>(i);
         ImGui::SameLine();
-        if (ImGui::SmallButton("v") && i + 1 < list.size()) moveDown = static_cast<int>(i);
+        if (ui::smallButton("v") && i + 1 < list.size()) moveDown = static_cast<int>(i);
         ImGui::SameLine();
-        if (ImGui::SmallButton("x")) removeAt = static_cast<int>(i);
+        if (ui::smallButton("x")) removeAt = static_cast<int>(i);
         if (open) {
             ImGui::Indent();
             if (!type) {
@@ -196,7 +197,7 @@ bool EditorApp::drawRendererFeatures(std::vector<RendererFeatureEntry>& list) {
     if (moveDown >= 0 && static_cast<size_t>(moveDown) + 1 < list.size())
         std::swap(list[static_cast<size_t>(moveDown)], list[static_cast<size_t>(moveDown) + 1]), changed = true;
 
-    if (ImGui::Button(tr("Add Renderer Feature"))) ImGui::OpenPopup("addFeature");
+    if (ui::button(tr("Add Renderer Feature"))) ImGui::OpenPopup("addFeature");
     if (ImGui::BeginPopup("addFeature")) {
         for (const FeatureType& t : registry.types()) {
             if (ImGui::Selectable((t.displayName + "##" + t.id).c_str())) {

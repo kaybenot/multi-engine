@@ -69,7 +69,7 @@ bool VfxGraphEditor::assetPicker(const char* id, AssetType type, uint64_t& asset
     bool c = false;
     ImGui::PushID(id);
     const std::string label = asset ? context_.assets().displayName(asset) : std::string(tr("(none)"));
-    if (ImGui::Button((label + "##asset").c_str(), ImVec2(width, 0))) ImGui::OpenPopup("pickAsset");
+    if (me::editor::ui::button((label + "##asset").c_str(), me::editor::ui::Icon::None, nullptr, false, width)) ImGui::OpenPopup("pickAsset");
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
             const AssetId dropped = *static_cast<const AssetId*>(p->Data);
@@ -242,7 +242,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
                                          {"Pop", "0:0, 0.1:1.2, 0.25:1, 1:0.6"}, {"Bell", "0:0, 0.5:1, 1:0"}, {"Constant", "0:1, 1:1"}};
         for (const Preset& p : presets) {
             if (&p != presets) ImGui::SameLine();
-            if (ImGui::SmallButton(tr(p.name))) {
+            if (me::editor::ui::smallButton(tr(p.name))) {
                 keys = parseCurve(p.text);
                 c = true;
             }
@@ -316,7 +316,7 @@ bool VfxGraphEditor::gradientWidget(const char* id, std::string& text, ImVec2 si
             c |= ImGui::ColorEdit4(tr("Color"), k.c, ImGuiColorEditFlags_AlphaBar);
             ImGui::SetNextItemWidth(size2.x - 80);
             c |= ImGui::SliderFloat(tr("Time"), &k.t, 0.0f, 1.0f);
-            if (keys.size() > 1 && ImGui::Button(tr("Remove key"))) {
+            if (keys.size() > 1 && me::editor::ui::button(tr("Remove key"))) {
                 keys.erase(keys.begin() + gradientKey_);
                 gradientKey_ = 0;
                 c = true;
@@ -358,10 +358,10 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));
     ImGui::TextUnformatted(tr("Preview"));
     ImGui::SetCursorScreenPos(ImVec2(at.x + w - 46, at.y - 25));  // SameLine(x) counts from the canvas, not from here
-    if (ImGui::SmallButton("-")) previewWidth_ = std::max(220.0f, previewWidth_ - 60);
+    if (me::editor::ui::smallButton("-")) previewWidth_ = std::max(220.0f, previewWidth_ - 60);
     ImGui::SetItemTooltip("%s", tr("Smaller preview"));
     ImGui::SameLine();
-    if (ImGui::SmallButton("+")) previewWidth_ = std::min(900.0f, previewWidth_ + 60);
+    if (me::editor::ui::smallButton("+")) previewWidth_ = std::min(900.0f, previewWidth_ + 60);
     ImGui::SetItemTooltip("%s", tr("Bigger preview"));
     ImGui::SetCursorScreenPos(at);
     if (previewReady_) preview_.draw(ImVec2(w, h));
@@ -376,14 +376,14 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     dl->AddText(ImVec2(at.x + 6, at.y + h - 20), IM_COL32(220, 220, 230, 220), stats);
 
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h + 4));
-    if (ImGui::SmallButton(preview_.playing ? tr("Pause") : tr("Play"))) preview_.playing = !preview_.playing;
+    if (me::editor::ui::smallButton(preview_.playing ? tr("Pause") : tr("Play"))) preview_.playing = !preview_.playing;
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Restart"))) {
+    if (me::editor::ui::smallButton(tr("Restart"))) {
         preview_.stopped = false;
         preview_.restart();
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(preview_.stopped ? tr("Start spawning") : tr("Stop spawning"))) preview_.stopped = !preview_.stopped;
+    if (me::editor::ui::smallButton(preview_.stopped ? tr("Start spawning") : tr("Stop spawning"))) preview_.stopped = !preview_.stopped;
     ImGui::SetItemTooltip("%s", tr("Sends OnStop / OnPlay: spawning stops, living particles finish their life."));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(std::max(60.0f, w - ImGui::GetCursorScreenPos().x + at.x));
@@ -417,7 +417,7 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    if (ImGui::SmallButton(tr("Send event"))) preview_.sendEvent(eventName_);
+    if (me::editor::ui::smallButton(tr("Send event"))) preview_.sendEvent(eventName_);
     ImGui::SetItemTooltip("%s", tr("Like VisualEffects.SendEvent in C#: starts Spawn contexts listening to it or spawns into Initialize."));
 }
 
@@ -442,7 +442,7 @@ void VfxGraphEditor::drawCodeWindow() {
             }
             const std::string& source = result_.files[static_cast<size_t>(codeFile_)].source;
             ImGui::SameLine();
-            if (ImGui::Button(tr("Copy"))) ImGui::SetClipboardText(source.c_str());
+            if (me::editor::ui::button(tr("Copy"))) ImGui::SetClipboardText(source.c_str());
             ImGui::SameLine();
             editor::ui::hint(tr("Slang; the engine's VFX library is packages/me.render.universal/shaders/lib/me_vfx*.slang."));
             ImGui::PushFont(ImGui::GetIO().Fonts->Fonts.Size > 1 ? ImGui::GetIO().Fonts->Fonts[1] : nullptr, 0.0f);
@@ -462,17 +462,17 @@ void VfxGraphEditor::drawClosePrompt() {
     }
     if (ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(trf("Save the changes to {}?", name_).c_str());
-        if (ImGui::Button(tr("Save"), ImVec2(110, 0))) {
+        if (me::editor::ui::button(tr("Save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
             if (save()) open_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Don't save"), ImVec2(110, 0))) {
+        if (me::editor::ui::button(tr("Don't save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
             open_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(110, 0))) ImGui::CloseCurrentPopup();
+        if (me::editor::ui::button(tr("Cancel"), me::editor::ui::Icon::None, nullptr, false, 110)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }

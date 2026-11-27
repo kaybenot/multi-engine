@@ -11,6 +11,7 @@
 #include "me/render/AppWindow.h"
 
 #include "EditorApp.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/StreamingOverlay.h"
@@ -124,7 +125,7 @@ void EditorApp::drawGameView() {
     size.y = std::floor(size.y);
     const ImVec2 start = ImGui::GetCursorScreenPos();
     ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(start, ImVec2(start.x + avail.x, start.y + avail.y), IM_COL32(0, 0, 0, 255));
+    draw->AddRectFilled(start, ImVec2(start.x + avail.x, start.y + avail.y), ui::color(ui::Role::PictureBack));
     gameOrigin_ = ImVec2(start.x + std::floor((avail.x - size.x) * 0.5f), start.y + std::floor((avail.y - size.y) * 0.5f));
     requestedGameSize_ = size;
     ImGui::SetCursorScreenPos(gameOrigin_);
@@ -172,11 +173,11 @@ void EditorApp::drawGameView() {
     if (!gameHasCamera) {
         const char* text = session_ && !gameClient() ? tr("No clients (Play Settings: Clients)") : tr("No cameras rendering");
         const ImVec2 t = ImGui::CalcTextSize(text);
-        draw->AddText(ImVec2(gameOrigin_.x + (size.x - t.x) * 0.5f, gameOrigin_.y + (size.y - t.y) * 0.5f), IM_COL32(220, 220, 220, 255), text);
+        draw->AddText(ImVec2(gameOrigin_.x + (size.x - t.x) * 0.5f, gameOrigin_.y + (size.y - t.y) * 0.5f), ui::color(ui::Role::PictureText), text);
         if (!session_ || gameClient()) {
             const char* hint = tr("Add a camera: Entity > Camera");
             const ImVec2 h = ImGui::CalcTextSize(hint);
-            draw->AddText(ImVec2(gameOrigin_.x + (size.x - h.x) * 0.5f, gameOrigin_.y + (size.y + t.y) * 0.5f + 4), IM_COL32(150, 150, 150, 255), hint);
+            draw->AddText(ImVec2(gameOrigin_.x + (size.x - h.x) * 0.5f, gameOrigin_.y + (size.y + t.y) * 0.5f + 4), ui::color(ui::Role::PictureTextDim), hint);
         }
     }
     ImGui::End();

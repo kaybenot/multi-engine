@@ -80,7 +80,7 @@ void ProfilerEditor::drawModules() {
     for (const auto& [group, series] : modules) {
         const bool hidden = hiddenModules_.count(group) != 0;
         ImGui::PushStyleColor(ImGuiCol_Button, hidden ? ImGui::GetStyleColorVec4(ImGuiCol_FrameBg) : ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::SmallButton(std::format("{} ({})", tr(group.c_str()), series.size()).c_str())) {
+        if (ui::smallButton(std::format("{} ({})", tr(group.c_str()), series.size()).c_str())) {
             if (hidden) hiddenModules_.erase(group);
             else hiddenModules_.insert(group);
         }
@@ -207,7 +207,7 @@ void ProfilerEditor::drawRemote() {
     };
     const std::string host = remoteHost_, token = remoteToken_;
     const uint16_t port = static_cast<uint16_t>(std::clamp(remotePort_, 1, 65535));
-    if (ImGui::Button(tr("Statistics"))) {
+    if (ui::button(tr("Statistics"))) {
         launch([this, host, port, token] {
             const nlohmann::json r = remoteProfilerRequest(host, port, token, {{"command", "stats"}, {"seconds", 5}});
             std::string text = r.value("ok", false) ? r.value("summary", std::string()) : r.value("error", std::string("?"));
@@ -223,7 +223,7 @@ void ProfilerEditor::drawRemote() {
     ImGui::SetNextItemWidth(90);
     ImGui::DragFloat("##seconds", &remoteSeconds_, 0.1f, 1.0f, 60.0f, tr("%.0f s"));
     ImGui::SameLine();
-    if (ImGui::Button(tr("Record"))) {
+    if (ui::button(tr("Record"))) {
         const float seconds = remoteSeconds_;
         launch([this, host, port, token, seconds] {
             nlohmann::json r = remoteProfilerRequest(host, port, token, {{"command", "start"}});

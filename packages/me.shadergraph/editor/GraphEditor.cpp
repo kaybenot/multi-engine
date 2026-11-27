@@ -364,17 +364,17 @@ bool GraphEditor::draw() {
 }
 
 void GraphEditor::drawToolbar() {
-    if (ImGui::Button(tr("Save"))) save();
+    if (me::editor::ui::button(tr("Save"))) save();
     ImGui::SameLine();
     ImGui::BeginDisabled(!undo_.canUndo());
-    if (ImGui::Button(tr("Undo"))) undo();
+    if (me::editor::ui::button(tr("Undo"))) undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(!undo_.canRedo());
-    if (ImGui::Button(tr("Redo"))) redo();
+    if (me::editor::ui::button(tr("Redo"))) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button(tr("Show generated code"))) showCode_ = true;
+    if (me::editor::ui::button(tr("Show generated code"))) showCode_ = true;
     ImGui::SameLine();
     if (ImGui::Checkbox(tr("Preview selected node"), &previewSelected_)) requestCompile();
     ImGui::SetItemTooltip("%s", tr("The preview shows the first output of the selected node instead of the whole material."));
@@ -467,7 +467,7 @@ void GraphEditor::drawEngineInputs() {
 void GraphEditor::drawBlackboard() {
     ImGui::SeparatorText(tr("Blackboard"));
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 10);
-    if (ImGui::SmallButton("+")) ImGui::OpenPopup("addProperty");
+    if (me::editor::ui::smallButton("+")) ImGui::OpenPopup("addProperty");
     ImGui::SetItemTooltip("%s", tr("Add a property: a value set per material (color, texture, number, ...)."));
     if (ImGui::BeginPopup("addProperty")) {
         static const std::pair<ShaderPropertyType, const char*> types[] = {
@@ -581,7 +581,7 @@ void GraphEditor::drawInspector() {
         if (which != InspectorTab::Graph) ImGui::SameLine(0, 2);
         const bool active = inspectorTab_ == which;
         if (active) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (ImGui::Button(tr(label))) inspectorTab_ = which;
+        if (me::editor::ui::button(tr(label))) inspectorTab_ = which;
         if (active) ImGui::PopStyleColor();
     }
     ImGui::Separator();
@@ -659,7 +659,7 @@ bool GraphEditor::texturePicker(const char* id, uint64_t& texture) {
     bool c = false;
     ImGui::PushID(id);
     const std::string label = texture ? context_.assets().displayName(texture) : std::string(tr("(none)"));
-    if (ImGui::Button((label + "##tex").c_str(), ImVec2(ImGui::CalcItemWidth(), 0))) ImGui::OpenPopup("pickTexture");
+    if (me::editor::ui::button((label + "##tex").c_str(), me::editor::ui::Icon::None, nullptr, false, ImGui::CalcItemWidth())) ImGui::OpenPopup("pickTexture");
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET")) {
             const AssetId dropped = *static_cast<const AssetId*>(p->Data);
@@ -1190,9 +1190,9 @@ void GraphEditor::drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax) {
     ImGui::SetNextItemWidth(size * 0.5f);
     if (ImGui::Combo("##shape", &shape, shapes, 3)) preview_.shape = static_cast<Preview::Shape>(shape);
     ImGui::SameLine();
-    if (ImGui::SmallButton("-")) previewSize_ = std::max(120.0f, previewSize_ - 40);
+    if (me::editor::ui::smallButton("-")) previewSize_ = std::max(120.0f, previewSize_ - 40);
     ImGui::SameLine();
-    if (ImGui::SmallButton("+")) previewSize_ = std::min(520.0f, previewSize_ + 40);
+    if (me::editor::ui::smallButton("+")) previewSize_ = std::min(520.0f, previewSize_ + 40);
     if (resultValid_ && !result_.ok) {
         dl->AddRectFilled(at, ImVec2(at.x + size, at.y + 22), IM_COL32(150, 40, 40, 220));
         dl->AddText(ImVec2(at.x + 6, at.y + 3), IM_COL32(255, 255, 255, 255), tr("errors: showing the last working version"));
@@ -1208,7 +1208,7 @@ void GraphEditor::drawCodeWindow() {
     ImGui::SetNextWindowSize(ImVec2(760, 640), ImGuiCond_FirstUseEver);
     const std::string title = std::string(tr("Generated code")) + ": " + name_ + windowId_ + "code";
     if (ImGui::Begin(title.c_str(), &showCode_)) {
-        if (ImGui::Button(tr("Copy"))) ImGui::SetClipboardText(result_.source.c_str());
+        if (me::editor::ui::button(tr("Copy"))) ImGui::SetClipboardText(result_.source.c_str());
         ImGui::SameLine();
         ::me::editor::ui::hint(tr("Slang, compiled with the engine's shader library (packages/me.render.universal/shaders/lib)."));
         ImGui::PushFont(ImGui::GetIO().Fonts->Fonts.Size > 1 ? ImGui::GetIO().Fonts->Fonts[1] : nullptr, 0.0f);
@@ -1227,17 +1227,17 @@ void GraphEditor::drawClosePrompt() {
     }
     if (ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted(trf("Save the changes to {}?", name_).c_str());
-        if (ImGui::Button(tr("Save"), ImVec2(110, 0))) {
+        if (me::editor::ui::button(tr("Save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
             if (save()) open_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Don't save"), ImVec2(110, 0))) {
+        if (me::editor::ui::button(tr("Don't save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
             open_ = false;
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button(tr("Cancel"), ImVec2(110, 0))) ImGui::CloseCurrentPopup();
+        if (me::editor::ui::button(tr("Cancel"), me::editor::ui::Icon::None, nullptr, false, 110)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }

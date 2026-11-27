@@ -29,6 +29,11 @@ enum class Role {
     MeterMid,   // close to full scale
     MeterHigh,  // over it
     Handle,     // small things to drag: fade handles, curve points
+    // A picture's area (a view of the game, a preview) is dark whatever the theme: what surrounds the picture
+    // inside its window and the text written over it.
+    PictureBack,     // the bars around a picture that does not fill its window
+    PictureText,     // a message over the picture ("No cameras rendering")
+    PictureTextDim,  // its hint
 };
 
 ImU32 color(Role role, float alpha = 1.0f);

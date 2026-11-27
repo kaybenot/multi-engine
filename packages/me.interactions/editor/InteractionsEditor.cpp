@@ -41,14 +41,14 @@ bool nameList(const char* id, std::vector<std::string>& names, const char* add) 
         ImGui::SameLine();
         ImGui::TextDisabled("%zu", i);
         ImGui::SameLine();
-        if (ImGui::SmallButton("x")) {
+        if (ui::smallButton("x")) {
             names.erase(names.begin() + static_cast<long>(i));
             ImGui::PopID();
             return true;
         }
         ImGui::PopID();
     }
-    if (ImGui::SmallButton(add)) {
+    if (ui::smallButton(add)) {
         names.push_back("Type" + std::to_string(names.size()));
         changed = true;
     }
@@ -188,7 +188,7 @@ public:
             changed |= ImGui::DragInt(tr("Priority"), &t.priority);
             changed |= ui::sliderFloat(tr("Input window"), &t.inputWindowMs, 0.0f, 1000.0f, "%.0f ms", 0.0f, 2000.0f, 1.0f);
             ui::hint(tr("The judge's inputs the resolver gets: from this long before the moment it saw the contact."));
-            if (ImGui::SmallButton(tr("Remove type"))) {
+            if (ui::smallButton(tr("Remove type"))) {
                 s.types.erase(s.types.begin() + static_cast<long>(i));
                 changed = true;
                 ImGui::PopID();
@@ -196,7 +196,7 @@ public:
             }
             ImGui::PopID();
         }
-        if (ImGui::Button(tr("+ interaction type"))) {
+        if (ui::button(tr("+ interaction type"))) {
             s.types.push_back({"Type" + std::to_string(s.types.size())});
             changed = true;
         }

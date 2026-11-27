@@ -147,7 +147,7 @@ void InspectorPreview::drawMotion(const AssetInfo& asset, float x, float y, Prev
 
     play(model, motion, true);  // one motion: it plays
     drawImage();
-    if (ImGui::Button(tr("Open in Preview"))) {
+    if (ui::button(tr("Open in Preview"))) {
         openIn.show(model, motion);
         previewOpen = true;
         context_.focusWindow("AnimationPreview");

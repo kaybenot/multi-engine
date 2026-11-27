@@ -625,7 +625,7 @@ void EditorApp::drawPreferences() {
         ImGui::SetNextItemWidth(200);
         ImGui::InputTextWithHint(tr("Name"), "Deutsch", name, sizeof(name));
         ImGui::BeginDisabled(code[0] == 0);
-        if (ImGui::Button(tr("Create / update file"))) {
+        if (ui::button(tr("Create / update file"))) {
             // every domain to its own file: the editor's sources, then each package's editor sources
             std::vector<std::pair<fs::path, fs::path>> domains = {{options_.engineDir / "editor", options_.engineDir / "editor" / "locales"}};
             std::error_code ec;

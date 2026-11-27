@@ -16,6 +16,7 @@
 #include "me/rendering/RenderComponents.h"
 #include "me/world/Builtins.h"
 #include "me/core/Log.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -367,10 +368,11 @@ void EditorApp::drawCellsSection(const MapDefinition& map) {
             const auto [a, b] = rectOf(c);
             const CellIndex::Entry* entry = index.find(c);
             const bool loaded = editingThis && std::find(edit_.loadedCells().begin(), edit_.loadedCells().end(), c) != edit_.loadedCells().end();
-            ImU32 color = entry ? IM_COL32(90, 140, 110, 255) : IM_COL32(60, 60, 66, 255);
-            if (loaded) color = IM_COL32(110, 200, 140, 255);
+            // a cell with entities, one that is loaded for editing, an empty one; the region being worked on
+            ImU32 color = entry ? ui::color(ui::Role::Good, 0.55f) : ui::color(ui::Role::LaneAlt);
+            if (loaded) color = ui::color(ui::Role::Good);
             d->AddRectFilled(a, b, color);
-            if (mapsPage_.region.contains(c)) d->AddRect(a, b, IM_COL32(255, 220, 90, 255), 0.0f, 2.0f);
+            if (mapsPage_.region.contains(c)) d->AddRect(a, b, ui::color(ui::Role::Warn), 0.0f, 2.0f);
         }
     if (ImGui::IsItemHovered()) {
         const CellCoord c = cellAt(ImGui::GetIO().MousePos);
@@ -448,7 +450,7 @@ void EditorApp::drawMapsSettings() {
         for (const AssetInfo* info : assets_.all()) {
             if (info->type != AssetType::Map || std::any_of(maps.begin(), maps.end(), [&](const MapDefinition& m) { return m.id == info->id; })) continue;
             const std::string label = trf("+ {}", pathToUtf8(info->path.stem()));
-            if (ImGui::SmallButton(label.c_str())) {
+            if (ui::smallButton(label.c_str())) {
                 MapDefinition m;
                 std::string error;
                 if (m.load(info->path, &error)) {
