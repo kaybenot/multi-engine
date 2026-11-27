@@ -111,17 +111,23 @@ ImVec4 colorVec(Role role, float alpha) {
         case Role::Canvas: c = light ? mix(background, kBlack, 0.07f) : mix(background, kBlack, 0.22f); break;
         case Role::Paper: c = light ? mix(background, kWhite, 0.85f) : mix(background, kBlack, 0.20f); break;
         case Role::NodeBack: c = light ? mix(background, kWhite, 0.80f) : mix(background, text, 0.03f); break;
+        case Role::NodePart: c = light ? mix(background, kBlack, 0.03f) : mix(background, text, 0.07f); break;
+        case Role::NodePartHead: c = light ? mix(background, kBlack, 0.10f) : mix(background, text, 0.12f); break;
         case Role::Outline: c = light ? mix(background, text, 0.45f) : mix(background, kBlack, 0.50f); break;
         case Role::Shadow: c = ImVec4(0.0f, 0.0f, 0.0f, light ? 0.10f : 0.28f); break;
         case Role::Shade: c = ImVec4(0.0f, 0.0f, 0.0f, light ? 0.10f : 0.25f); break;
         case Role::OnFill: c = ImVec4(0.96f, 0.96f, 0.96f, 1.0f); break;
         case Role::OnSignal: c = ImVec4(0.07f, 0.07f, 0.07f, 1.0f); break;
+        case Role::Checker: c = ImVec4(0.35f, 0.35f, 0.35f, 1.0f); break;
+        case Role::CheckerAlt: c = ImVec4(0.59f, 0.59f, 0.59f, 1.0f); break;
         // (not from the theme's text and background: the picture under them is the game's, dark by default)
         case Role::PictureBack: c = ImVec4(0.0f, 0.0f, 0.0f, 1.0f); break;
         case Role::PictureText: c = ImVec4(0.86f, 0.86f, 0.86f, 1.0f); break;
         case Role::PictureTextDim: c = ImVec4(0.59f, 0.59f, 0.59f, 1.0f); break;
         case Role::PictureMark: c = ImVec4(1.0f, 1.0f, 1.0f, 1.0f); break;
         case Role::PictureShade: c = ImVec4(0.09f, 0.10f, 0.12f, 1.0f); break;
+        case Role::Stage: c = ImVec4(0.20f, 0.24f, 0.28f, 1.0f); break;
+        case Role::StageDeep: c = ImVec4(0.12f, 0.13f, 0.15f, 1.0f); break;
     }
     c.w *= alpha;
     return c;
@@ -129,15 +135,26 @@ ImVec4 colorVec(Role role, float alpha) {
 
 ImU32 color(Role role, float alpha) { return ImGui::ColorConvertFloat4ToU32(colorVec(role, alpha)); }
 
-ImU32 seriesColor(int index, float alpha) {
+namespace {
+
+ImVec4 seriesBase(int index) {
     static const float kSeries[][3] = {{0.35f, 0.59f, 0.90f}, {0.43f, 0.78f, 0.47f}, {0.90f, 0.59f, 0.27f}, {0.78f, 0.43f, 0.78f},
                                        {0.35f, 0.78f, 0.78f}, {0.86f, 0.78f, 0.35f}, {0.90f, 0.45f, 0.50f}, {0.60f, 0.55f, 0.90f}};
     const int count = static_cast<int>(sizeof(kSeries) / sizeof(kSeries[0]));
     const float* s = kSeries[((index % count) + count) % count];
-    ImVec4 c = signal(s[0], s[1], s[2], currentTheme().light);
+    return {s[0], s[1], s[2], 1.0f};
+}
+
+}  // namespace
+
+ImU32 seriesColor(int index, float alpha) {
+    const ImVec4 s = seriesBase(index);
+    ImVec4 c = signal(s.x, s.y, s.z, currentTheme().light);
     c.w = alpha;
     return ImGui::ColorConvertFloat4ToU32(c);
 }
+
+ImU32 overlaySeriesColor(int index, float alpha) { return pack(seriesBase(index), alpha); }
 
 ImVec4 hueColorVec(Hue hue, float alpha) {
     ImVec4 c = hueBase(hue);

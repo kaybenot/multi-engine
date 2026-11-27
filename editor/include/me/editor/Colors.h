@@ -48,11 +48,17 @@ enum class Role {
     Canvas,     // the ground of an area you work on: a graph, a timeline, a curve view
     Paper,      // the ground under text you edit: code
     NodeBack,   // the body of a node or a card that lies on a canvas
+    NodePart,   // a part of a node with its own box: a block inside a context
+    NodePartHead,  // the title bar of such a part
     Outline,    // the edge of a node, a key, a swatch when nothing else colors it
     Shadow,     // under a node that floats over the canvas
     Shade,      // over the part of an area that is out of range (after a clip's end) or switched off
     OnFill,     // text and marks on a filled shape of a hue (hueFill): a node's header, a banner
     OnSignal,   // text and marks on a bright signal: the "!" of a warning sign, a label on a profiler's zone
+    // How a transparent color is shown: a checkerboard under it, the same in every theme (it is read like a
+    // picture, not like a panel).
+    Checker,
+    CheckerAlt,
     // A picture's area (a view of the game, a preview) is dark whatever the theme: what surrounds the picture
     // inside its window and what is drawn over it.
     PictureBack,     // the bars around a picture that does not fill its window
@@ -60,6 +66,10 @@ enum class Role {
     PictureTextDim,  // its hint
     PictureMark,     // a line, a point, a handle over the picture
     PictureShade,    // a plate under marks and text over the picture
+    // The stand-in for the game behind a UI that is being designed (a gradient from Stage down to StageDeep):
+    // dark in every theme, game UIs are made to lie on a game's picture.
+    Stage,
+    StageDeep,
 };
 
 ImU32 color(Role role, float alpha = 1.0f);
@@ -82,6 +92,8 @@ ImU32 hueFill(Hue hue, float alpha = 1.0f);
 // A gizmo of that hue over a picture of the game (the Scene view): the picture does not follow the theme, so
 // neither does this.
 ImU32 overlayColor(Hue hue, float alpha = 1.0f);
+// seriesColor for things drawn over a picture.
+ImU32 overlaySeriesColor(int index, float alpha = 1.0f);
 
 // The data type a port of a graph carries (its pin and its wires): the same type has the same color in every
 // graph editor.

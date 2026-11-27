@@ -1,5 +1,6 @@
 #include "GraphEditor.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 
 #include <algorithm>
 #include <cctype>
@@ -24,36 +25,41 @@ namespace {
 constexpr float kField = 46.0f;  // one number field of an inline value
 
 ImU32 typeColor(PortType t, int alpha = 255) {
-    const auto c = [&](int r, int g, int b) { return IM_COL32(r, g, b, alpha); };
+    using editor::ui::Port;
+    Port port = Port::Other;
     switch (t) {
-        case PortType::Float: return c(132, 228, 231);
-        case PortType::Vec2: return c(154, 239, 146);
-        case PortType::Vec3: return c(246, 255, 154);
-        case PortType::Vec4: return c(251, 203, 244);
-        case PortType::Bool: return c(158, 140, 240);
+        case PortType::Float: port = Port::Scalar; break;
+        case PortType::Vec2: port = Port::Vector2; break;
+        case PortType::Vec3: port = Port::Vector3; break;
+        case PortType::Vec4: port = Port::Vector4; break;
+        case PortType::Bool: port = Port::Boolean; break;
         case PortType::Mat2:
         case PortType::Mat3:
         case PortType::Mat4:
-        case PortType::DynamicMatrix: return c(143, 192, 223);
-        case PortType::Texture2D: return c(255, 139, 139);
-        default: return c(200, 200, 200);
+        case PortType::DynamicMatrix: port = Port::Matrix; break;
+        case PortType::Texture2D: port = Port::Texture; break;
+        default: break;
     }
+    return editor::ui::portColor(port, static_cast<float>(alpha) / 255.0f);
 }
 
+// The header of a node, by its category (the title on it is drawn in Role::OnFill).
 ImU32 headerColor(const NodeDef* def) {
-    if (!def) return IM_COL32(120, 40, 40, 255);
+    using editor::ui::Hue;
+    using editor::ui::hueFill;
+    if (!def) return hueFill(Hue::Red);
     const std::string& c = def->category;
     auto starts = [&](const char* p) { return c.rfind(p, 0) == 0; };
-    if (starts("Master")) return IM_COL32(150, 70, 60, 255);
-    if (starts("Properties")) return IM_COL32(56, 92, 150, 255);
-    if (starts("Input")) return IM_COL32(56, 92, 150, 255);
-    if (starts("Math")) return IM_COL32(64, 110, 72, 255);
-    if (starts("Artistic")) return IM_COL32(120, 76, 140, 255);
-    if (starts("Procedural")) return IM_COL32(150, 104, 48, 255);
-    if (starts("UV")) return IM_COL32(48, 118, 120, 255);
-    if (starts("Channel")) return IM_COL32(118, 84, 60, 255);
-    if (starts("Custom")) return IM_COL32(140, 60, 90, 255);
-    return IM_COL32(86, 86, 92, 255);
+    if (starts("Master")) return hueFill(Hue::Coral);
+    if (starts("Properties")) return hueFill(Hue::Blue);
+    if (starts("Input")) return hueFill(Hue::Blue);
+    if (starts("Math")) return hueFill(Hue::Green);
+    if (starts("Artistic")) return hueFill(Hue::Violet);
+    if (starts("Procedural")) return hueFill(Hue::Amber);
+    if (starts("UV")) return hueFill(Hue::Teal);
+    if (starts("Channel")) return hueFill(Hue::Sand);
+    if (starts("Custom")) return hueFill(Hue::Pink);
+    return hueFill(Hue::Gray);
 }
 
 const char* bindingLabel(Binding b) {
@@ -383,11 +389,11 @@ void GraphEditor::drawToolbar() {
     if (compiler_.busy() || compileRequested_) {
         ImGui::TextDisabled("%s", tr("compiling..."));
     } else if (resultValid_ && result_.ok) {
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.45f, 1),
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Good),
                            "%s", trf("OK: {} properties, {} textures", graph_.properties.size(), result_.shader.textureCount).c_str());
     } else if (resultValid_) {
         const size_t count = nodeErrors_.size() + graphErrors_.size();
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", trf("{} errors", count).c_str());
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", trf("{} errors", count).c_str());
         if (ImGui::IsItemHovered()) {
             ImGui::BeginTooltip();
             for (const std::string& e : graphErrors_) ImGui::TextUnformatted(e.c_str());
@@ -699,7 +705,7 @@ bool GraphEditor::slangFilePicker(const char* id, std::string& hexId) {
 void GraphEditor::drawNodeSettings(Node& node) {
     const NodeDef* def = NodeLibrary::instance().find(node.type);
     if (!def) {
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", trf("Unknown node type: {}", node.type).c_str());
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", trf("Unknown node type: {}", node.type).c_str());
         return;
     }
     ImGui::TextUnformatted(def->name.c_str());
@@ -709,7 +715,7 @@ void GraphEditor::drawNodeSettings(Node& node) {
     ImGui::PopTextWrapPos();
     if (const std::string e = errorOf(node.id); !e.empty()) {
         ImGui::PushTextWrapPos(0);
-        ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", e.c_str());
+        ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", e.c_str());
         ImGui::PopTextWrapPos();
     }
     ImGui::Separator();
@@ -940,7 +946,7 @@ bool GraphEditor::drawInlineValue(Node& node, int input, const PortDef& port, Po
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float fontSize = ImGui::GetFontSize();
     if (port.binding != Binding::None) {
-        dl->AddText(nullptr, fontSize, ImVec2(at.x, at.y - fontSize * 0.5f), IM_COL32(150, 150, 160, 255), bindingLabel(port.binding));
+        dl->AddText(nullptr, fontSize, ImVec2(at.x, at.y - fontSize * 0.5f), editor::ui::color(editor::ui::Role::TextDim), bindingLabel(port.binding));
         return false;
     }
     if (isMatrix(type) || type == PortType::DynamicMatrix) return false;
@@ -1178,7 +1184,7 @@ void GraphEditor::drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax) {
     const ImVec2 at(canvasMax.x - size - 12, canvasMax.y - size - 40);
     if (at.x < canvasMin.x + 40 || at.y < canvasMin.y + 40) return;
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + size + 6, at.y + size + 30), IM_COL32(22, 22, 26, 235), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
+    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + size + 6, at.y + size + 30), editor::ui::color(editor::ui::Role::NodeBack, 0.94f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));
     ImGui::TextUnformatted(previewedNode_ ? tr("Preview (node)") : tr("Main Preview"));
     ImGui::SetCursorScreenPos(at);
@@ -1194,8 +1200,8 @@ void GraphEditor::drawPreviewOverlay(ImVec2 canvasMin, ImVec2 canvasMax) {
     ImGui::SameLine();
     if (me::editor::ui::smallButton("+")) previewSize_ = std::min(520.0f, previewSize_ + 40);
     if (resultValid_ && !result_.ok) {
-        dl->AddRectFilled(at, ImVec2(at.x + size, at.y + 22), IM_COL32(150, 40, 40, 220));
-        dl->AddText(ImVec2(at.x + 6, at.y + 3), IM_COL32(255, 255, 255, 255), tr("errors: showing the last working version"));
+        dl->AddRectFilled(at, ImVec2(at.x + size, at.y + 22), editor::ui::hueFill(editor::ui::Hue::Red, 0.86f));
+        dl->AddText(ImVec2(at.x + 6, at.y + 3), editor::ui::color(editor::ui::Role::OnFill), tr("errors: showing the last working version"));
     }
 }
 

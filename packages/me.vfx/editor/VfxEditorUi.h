@@ -7,8 +7,11 @@
 #include <imgui.h>
 
 #include "VfxGraph.h"
+#include "me/editor/Colors.h"
 
 namespace me::vfxgraph::ui {
+
+namespace eui = ::me::editor::ui;  // the editor's colors and widgets (ui here is this file's namespace)
 
 // Canvas metrics in graph units (multiplied by the zoom on screen): shared with arrange().
 using layout::kAddRow;
@@ -25,61 +28,67 @@ constexpr float kField = 46.0f;        // one number field of an operator's inli
 constexpr float kLabelColumn = 140.0f; // labels of context / block rows
 
 inline ImU32 typeColor(PortType t, int alpha = 255) {
-    const auto c = [&](int r, int g, int b) { return IM_COL32(r, g, b, alpha); };
+    eui::Port port = eui::Port::Other;
     switch (t) {
-        case PortType::Float: return c(132, 228, 231);
-        case PortType::Vec2: return c(154, 239, 146);
-        case PortType::Vec3: return c(246, 255, 154);
-        case PortType::Vec4: return c(251, 203, 244);
-        case PortType::Bool: return c(158, 140, 240);
+        case PortType::Float: port = eui::Port::Scalar; break;
+        case PortType::Vec2: port = eui::Port::Vector2; break;
+        case PortType::Vec3: port = eui::Port::Vector3; break;
+        case PortType::Vec4: port = eui::Port::Vector4; break;
+        case PortType::Bool: port = eui::Port::Boolean; break;
         case PortType::Mat2:
         case PortType::Mat3:
         case PortType::Mat4:
-        case PortType::DynamicMatrix: return c(143, 192, 223);
-        case PortType::Texture2D: return c(255, 139, 139);
-        case PortType::Flow: return c(235, 235, 240);
-        default: return c(200, 200, 200);
+        case PortType::DynamicMatrix: port = eui::Port::Matrix; break;
+        case PortType::Texture2D: port = eui::Port::Texture; break;
+        case PortType::Flow: port = eui::Port::Flow; break;
+        default: break;
     }
+    return eui::portColor(port, static_cast<float>(alpha) / 255.0f);
 }
 
+// Headers by what a context, an operator or a block is for (titles on them: Role::OnFill).
 inline ImU32 contextColor(ContextKind k) {
+    using eui::Hue;
     switch (k) {
-        case ContextKind::Event: return IM_COL32(150, 92, 40, 255);
-        case ContextKind::Spawn: return IM_COL32(150, 120, 40, 255);
-        case ContextKind::Initialize: return IM_COL32(52, 112, 160, 255);
-        case ContextKind::Update: return IM_COL32(56, 132, 92, 255);
+        case ContextKind::Event: return eui::hueFill(Hue::Orange);
+        case ContextKind::Spawn: return eui::hueFill(Hue::Yellow);
+        case ContextKind::Initialize: return eui::hueFill(Hue::Sky);
+        case ContextKind::Update: return eui::hueFill(Hue::Green);
         case ContextKind::OutputQuad:
         case ContextKind::OutputMesh:
-        case ContextKind::OutputStrip: return IM_COL32(140, 64, 120, 255);
-        case ContextKind::OutputLight: return IM_COL32(170, 140, 50, 255);
-        default: return IM_COL32(86, 86, 92, 255);
+        case ContextKind::OutputStrip: return eui::hueFill(Hue::Magenta);
+        case ContextKind::OutputLight: return eui::hueFill(Hue::Amber);
+        default: return eui::hueFill(Hue::Gray);
     }
 }
 
 inline ImU32 operatorColor(const std::string& category) {
+    using eui::Hue;
     auto starts = [&](const char* p) { return category.rfind(p, 0) == 0; };
-    if (starts("VFX/Attributes") || starts("VFX/Attribute")) return IM_COL32(52, 112, 160, 255);
-    if (starts("VFX")) return IM_COL32(110, 70, 150, 255);
-    if (starts("Properties") || starts("Input")) return IM_COL32(56, 92, 150, 255);
-    if (starts("Math")) return IM_COL32(64, 110, 72, 255);
-    if (starts("Artistic")) return IM_COL32(120, 76, 140, 255);
-    if (starts("Procedural")) return IM_COL32(150, 104, 48, 255);
-    if (starts("UV")) return IM_COL32(48, 118, 120, 255);
-    if (starts("Channel")) return IM_COL32(118, 84, 60, 255);
-    if (starts("Custom")) return IM_COL32(140, 60, 90, 255);
-    return IM_COL32(86, 86, 92, 255);
+    if (starts("VFX/Attributes") || starts("VFX/Attribute")) return eui::hueFill(Hue::Sky);
+    if (starts("VFX")) return eui::hueFill(Hue::Indigo);
+    if (starts("Properties") || starts("Input")) return eui::hueFill(Hue::Blue);
+    if (starts("Math")) return eui::hueFill(Hue::Green);
+    if (starts("Artistic")) return eui::hueFill(Hue::Violet);
+    if (starts("Procedural")) return eui::hueFill(Hue::Amber);
+    if (starts("UV")) return eui::hueFill(Hue::Teal);
+    if (starts("Channel")) return eui::hueFill(Hue::Sand);
+    if (starts("Custom")) return eui::hueFill(Hue::Pink);
+    return eui::hueFill(Hue::Gray);
 }
 
+// (the stripe on a block's left edge)
 inline ImU32 blockColor(const std::string& category) {
+    using eui::Hue;
     auto has = [&](const char* p) { return category.find(p) != std::string::npos; };
-    if (has("Spawn")) return IM_COL32(112, 92, 40, 255);
-    if (has("Position") || has("Shape")) return IM_COL32(44, 92, 128, 255);
-    if (has("Force") || has("Velocity")) return IM_COL32(48, 108, 80, 255);
-    if (has("Collision")) return IM_COL32(128, 72, 48, 255);
-    if (has("Life") || has("Color")) return IM_COL32(118, 64, 110, 255);
-    if (has("Event")) return IM_COL32(140, 100, 36, 255);
-    if (has("Output")) return IM_COL32(100, 56, 120, 255);
-    return IM_COL32(70, 72, 82, 255);
+    if (has("Spawn")) return eui::hueFill(Hue::Yellow);
+    if (has("Position") || has("Shape")) return eui::hueFill(Hue::Sky);
+    if (has("Force") || has("Velocity")) return eui::hueFill(Hue::Green);
+    if (has("Collision")) return eui::hueFill(Hue::Coral);
+    if (has("Life") || has("Color")) return eui::hueFill(Hue::Magenta);
+    if (has("Event")) return eui::hueFill(Hue::Amber);
+    if (has("Output")) return eui::hueFill(Hue::Violet);
+    return eui::hueFill(Hue::Gray);
 }
 
 inline int resizeCallback(ImGuiInputTextCallbackData* data) {

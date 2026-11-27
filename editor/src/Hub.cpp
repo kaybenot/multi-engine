@@ -236,7 +236,7 @@ void EditorApp::drawDeleteProjectDialog(bool open) {
     const bool valid = !holdsEngine && !hubDeleteName_.empty() && hubDeleteName_ == hubDeleteConfirm_;
     ImGui::BeginDisabled(!valid);
     ImGui::PushStyleColor(ImGuiCol_Button, ui::hueFill(ui::Hue::Red));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::hueFill(ui::Hue::Red, 0.8f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::color(ui::Role::Bad, 0.85f));
     ImGui::PushStyleColor(ImGuiCol_Text, ui::color(ui::Role::OnFill));
     if (ui::button(tr("Delete"), ui::Icon::None, nullptr, false, 120) || (enter && valid)) {
         Project project;

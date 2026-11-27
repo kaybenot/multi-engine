@@ -37,6 +37,7 @@ std::string formatNumbers(const float* v, int n) {
     return out;
 }
 
+// (data: a color of the effect)
 ImU32 toColor(const float c[4], float alpha = 1.0f) {
     auto b = [](float v) { return static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
     return IM_COL32(b(c[0]), b(c[1]), b(c[2]), b(c[3] * alpha));
@@ -48,7 +49,7 @@ void drawGradient(ImDrawList* dl, const std::vector<GradientKey>& keys, ImVec2 a
     for (float x = a.x; x < b.x; x += cell)
         for (float y = a.y; y < b.y; y += cell) {
             const bool dark = (static_cast<int>((x - a.x) / cell) + static_cast<int>((y - a.y) / cell)) % 2;
-            dl->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + cell, b.x), std::min(y + cell, b.y)), dark ? IM_COL32(90, 90, 90, 255) : IM_COL32(150, 150, 150, 255));
+            dl->AddRectFilled(ImVec2(x, y), ImVec2(std::min(x + cell, b.x), std::min(y + cell, b.y)), eui::color(dark ? eui::Role::Checker : eui::Role::CheckerAlt));
         }
     const int steps = 48;
     for (int i = 0; i < steps; ++i) {
@@ -58,7 +59,7 @@ void drawGradient(ImDrawList* dl, const std::vector<GradientKey>& keys, ImVec2 a
         const float x0 = a.x + (b.x - a.x) * static_cast<float>(i) / steps, x1 = a.x + (b.x - a.x) * static_cast<float>(i + 1) / steps;
         dl->AddRectFilledMultiColor(ImVec2(x0, a.y), ImVec2(x1, b.y), toColor(c0), toColor(c1), toColor(c1), toColor(c0));
     }
-    dl->AddRect(a, b, IM_COL32(20, 20, 24, 255));
+    dl->AddRect(a, b, eui::color(eui::Role::Outline));
 }
 
 }  // namespace
@@ -156,7 +157,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
     ImGui::InvisibleButton("##plot", size);
     const bool open = ImGui::IsItemClicked();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, IM_COL32(24, 25, 30, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
+    dl->AddRectFilled(a, b, eui::color(eui::Role::Canvas), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     auto plot = [&](ImVec2 min, ImVec2 max, float t, float v) {
         return ImVec2(min.x + t * (max.x - min.x), max.y - (v - lo) / std::max(hi - lo, 1e-4f) * (max.y - min.y));
     };
@@ -165,10 +166,10 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
     for (int i = 1; i <= 32; ++i) {
         const float t = static_cast<float>(i) / 32.0f;
         const ImVec2 p = plot(pa, pb, t, evaluateCurve(keys, t, true));
-        dl->AddLine(prev, p, IM_COL32(120, 220, 255, 255), 1.5f);
+        dl->AddLine(prev, p, eui::color(eui::Role::Accent), 1.5f);
         prev = p;
     }
-    dl->AddRect(a, b, IM_COL32(70, 72, 82, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
+    dl->AddRect(a, b, eui::color(eui::Role::GridMajor), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     ImGui::SetItemTooltip("%s", tr("Click to edit the curve."));
     if (open) {
         ImGui::OpenPopup("curveEditor");
@@ -182,11 +183,11 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
         ImGui::InvisibleButton("##editor", size2);
         const bool hovered = ImGui::IsItemHovered();
         ImDrawList* pl = ImGui::GetWindowDrawList();
-        pl->AddRectFilled(ea, eb, IM_COL32(24, 25, 30, 255));
+        pl->AddRectFilled(ea, eb, eui::color(eui::Role::Canvas));
         for (int i = 1; i < 4; ++i) {
             const float x = ea.x + size2.x * static_cast<float>(i) / 4.0f, y = ea.y + size2.y * static_cast<float>(i) / 4.0f;
-            pl->AddLine(ImVec2(x, ea.y), ImVec2(x, eb.y), IM_COL32(44, 45, 52, 255));
-            pl->AddLine(ImVec2(ea.x, y), ImVec2(eb.x, y), IM_COL32(44, 45, 52, 255));
+            pl->AddLine(ImVec2(x, ea.y), ImVec2(x, eb.y), eui::color(eui::Role::Grid));
+            pl->AddLine(ImVec2(ea.x, y), ImVec2(eb.x, y), eui::color(eui::Role::Grid));
         }
         // a stable range while dragging
         const float rlo = std::min(0.0f, lo), rhi = std::max(1.0f, hi) + (hi > 1.0f ? (hi - rlo) * 0.15f : 0.0f);
@@ -199,7 +200,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
         for (int i = 1; i <= 96; ++i) {
             const float t = static_cast<float>(i) / 96.0f;
             const ImVec2 p = toScreenK(t, evaluateCurve(keys, t, true));
-            pl->AddLine(last, p, IM_COL32(120, 220, 255, 255), 2.0f);
+            pl->AddLine(last, p, eui::color(eui::Role::Accent), 2.0f);
             last = p;
         }
         const ImVec2 mouse = ImGui::GetIO().MousePos;
@@ -208,7 +209,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
             const ImVec2 p = toScreenK(keys[i].t, keys[i].v);
             const bool near = (p.x - mouse.x) * (p.x - mouse.x) + (p.y - mouse.y) * (p.y - mouse.y) < 64.0f;
             if (near) hot = static_cast<int>(i);
-            pl->AddCircleFilled(p, near || curveKey_ == static_cast<int>(i) ? 6.0f : 4.5f, IM_COL32(255, 210, 90, 255));
+            pl->AddCircleFilled(p, near || curveKey_ == static_cast<int>(i) ? 6.0f : 4.5f, eui::color(eui::Role::Highlight));
         }
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) curveKey_ = hot;
         if (curveKey_ >= 0 && curveKey_ < static_cast<int>(keys.size()) && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0) && ImGui::IsItemActive()) {
@@ -228,7 +229,7 @@ bool VfxGraphEditor::curveWidget(const char* id, std::string& text, ImVec2 size)
         }
         char range[64];
         std::snprintf(range, sizeof range, "%.2g .. %.2g", static_cast<double>(rlo), static_cast<double>(rhi));
-        pl->AddText(ImVec2(ea.x + 4, ea.y + 2), IM_COL32(140, 140, 150, 255), range);
+        pl->AddText(ImVec2(ea.x + 4, ea.y + 2), eui::color(eui::Role::TextDim), range);
         if (curveKey_ >= 0 && curveKey_ < static_cast<int>(keys.size())) {
             ImGui::SetNextItemWidth(size2.x);
             c |= ImGui::DragFloat2("##key", &keys[static_cast<size_t>(curveKey_)].t, 0.005f, 0.0f, 0.0f, "%.3f");
@@ -295,7 +296,7 @@ bool VfxGraphEditor::gradientWidget(const char* id, std::string& text, ImVec2 si
             const bool sel = gradientKey_ == static_cast<int>(i);
             if (std::abs(mouse.x - x) < 6 && mouse.y > ea.y + size2.y - 4 && mouse.y < ea.y + size2.y + 16) hot = static_cast<int>(i);
             pl->AddTriangleFilled(tip, ImVec2(x - 6, tip.y + 12), ImVec2(x + 6, tip.y + 12), toColor(keys[i].c));
-            pl->AddTriangle(tip, ImVec2(x - 6, tip.y + 12), ImVec2(x + 6, tip.y + 12), sel ? IM_COL32(255, 210, 90, 255) : IM_COL32(220, 220, 220, 255), sel ? 2.0f : 1.0f);
+            pl->AddTriangle(tip, ImVec2(x - 6, tip.y + 12), ImVec2(x + 6, tip.y + 12), sel ? eui::color(eui::Role::Highlight) : eui::color(eui::Role::Handle), sel ? 2.0f : 1.0f);
         }
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && hot >= 0) gradientKey_ = hot;
         if (gradientKey_ >= 0 && gradientKey_ < static_cast<int>(keys.size()) && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 1)) {
@@ -354,7 +355,7 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     if (at.x < canvasMin.x + 40 || at.y + h + 90 > canvasMax.y) return;
     ::me::editor::UndoService::Ignore previewOptions;  // how the preview plays and looks: not the effect
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + w + 6, at.y + h + 88), IM_COL32(20, 20, 24, 240), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
+    dl->AddRectFilled(ImVec2(at.x - 6, at.y - 28), ImVec2(at.x + w + 6, at.y + h + 88), eui::color(eui::Role::NodeBack, 0.94f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y - 24));
     ImGui::TextUnformatted(tr("Preview"));
     ImGui::SetCursorScreenPos(ImVec2(at.x + w - 46, at.y - 25));  // SameLine(x) counts from the canvas, not from here
@@ -367,13 +368,13 @@ void VfxGraphEditor::drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax) {
     if (previewReady_) preview_.draw(ImVec2(w, h));
     else ImGui::Dummy(ImVec2(w, h));
     if (resultValid_ && !result_.ok) {
-        dl->AddRectFilled(at, ImVec2(at.x + w, at.y + 22), IM_COL32(150, 40, 40, 220));
-        dl->AddText(ImVec2(at.x + 6, at.y + 3), IM_COL32(255, 255, 255, 255), tr("errors: showing the last working version"));
+        dl->AddRectFilled(at, ImVec2(at.x + w, at.y + 22), eui::hueFill(eui::Hue::Red, 0.86f));
+        dl->AddText(ImVec2(at.x + 6, at.y + 3), eui::color(eui::Role::OnFill), tr("errors: showing the last working version"));
     }
     const render::SceneRenderer::EffectStats st = preview_.stats();
     char stats[96];
     std::snprintf(stats, sizeof stats, "%u particles  %u lights", st.particles, st.lights);
-    dl->AddText(ImVec2(at.x + 6, at.y + h - 20), IM_COL32(220, 220, 230, 220), stats);
+    dl->AddText(ImVec2(at.x + 6, at.y + h - 20), eui::color(eui::Role::PictureText, 0.86f), stats);
 
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + h + 4));
     if (me::editor::ui::smallButton(preview_.playing ? tr("Pause") : tr("Play"))) preview_.playing = !preview_.playing;

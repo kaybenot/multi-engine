@@ -11,6 +11,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Undo.h"
@@ -74,11 +75,11 @@ void PoseLibraryWindow::drawThumbnail(const LibraryPose& pose, ImVec2 size, bool
     // the skeleton in the pose seen from the front, fitted into the box (drawn, not rendered: costs nothing)
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), selected ? IM_COL32(70, 90, 120, 255) : IM_COL32(40, 42, 48, 255), ImGui::GetStyle().FrameRounding);
+    dl->AddRectFilled(at, ImVec2(at.x + size.x, at.y + size.y), ImGui::GetColorU32(selected ? ImGuiCol_Header : ImGuiCol_FrameBg), ImGui::GetStyle().FrameRounding);
     ImGui::Dummy(size);
     const auto skeleton = thumbnailSkeleton();
     if (!skeleton || skeleton->bones.empty()) {
-        dl->AddText(ImVec2(at.x + 6, at.y + size.y * 0.5f - 7), IM_COL32(150, 150, 150, 255), "?");
+        dl->AddText(ImVec2(at.x + 6, at.y + size.y * 0.5f - 7), ui::color(ui::Role::TextDim), "?");
         return;
     }
     std::vector<BoneTransform> local(skeleton->bones.size());
@@ -102,7 +103,7 @@ void PoseLibraryWindow::drawThumbnail(const LibraryPose& pose, ImVec2 size, bool
         const int parent = skeleton->bones[b].parent;
         if (parent < 0) continue;
         dl->AddLine(screen(model[static_cast<size_t>(parent)].translation()), screen(model[b].translation()),
-                    inPose[b] ? IM_COL32(170, 220, 255, 255) : IM_COL32(110, 110, 120, 200), inPose[b] ? 2.0f : 1.0f);
+                    inPose[b] ? ui::hueColor(ui::Hue::Sky) : ui::color(ui::Role::TextDim, 0.8f), inPose[b] ? 2.0f : 1.0f);
     }
 }
 

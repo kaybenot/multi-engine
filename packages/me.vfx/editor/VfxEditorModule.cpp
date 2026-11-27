@@ -19,6 +19,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/render/SceneRenderer.h"
@@ -190,18 +191,18 @@ public:
         }
         const AssetInfo* info = fx->asset ? context_->assets().find(fx->asset) : nullptr;
         if (!info) {
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Choose a visual effect (.vfx)."));
+            ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Warn), "%s", tr("Choose a visual effect (.vfx)."));
             return changed;
         }
         ImGui::SameLine();
         if (ui::button(tr("Open VFX Graph"))) openEditor(info->id);
         const std::string error = context_->renderer().effectError(info->id);
-        if (!error.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", error.c_str());
+        if (!error.empty()) ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", error.c_str());
 
         // exposed properties: values per entity, kept in `properties` ("Rate=40;Color=1,0.5,0.2,1")
         const vfx::CompiledEffect* effect = compiled(info->id);
         if (!effect) {
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not compiled (errors?): open it to see them."));
+            ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", tr("Not compiled (errors?): open it to see them."));
             return changed;
         }
         vfx::PropertyOverrides overrides = vfx::parseOverrides(fx->properties);
@@ -262,7 +263,7 @@ public:
         if (edited) {
             const std::string text = vfx::formatOverrides(overrides);
             if (text.size() >= sizeof(fx->properties)) {
-                ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Too many changed values for one entity (63 characters): set the rest from C#."));
+                ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", tr("Too many changed values for one entity (63 characters): set the rest from C#."));
             } else {
                 std::memset(fx->properties, 0, sizeof(fx->properties));
                 std::memcpy(fx->properties, text.data(), text.size());
@@ -281,7 +282,7 @@ public:
         if (ui::button(tr("Add to the scene"))) createEntity(asset.id);
         const vfx::CompiledEffect* effect = compiled(asset.id);
         if (!effect) {
-            ImGui::TextColored(ImVec4(1, 0.6f, 0.35f, 1), "%s", tr("Not compiled (errors?): open it to see them."));
+            ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", tr("Not compiled (errors?): open it to see them."));
             return true;
         }
         ImGui::SeparatorText(tr("Systems"));

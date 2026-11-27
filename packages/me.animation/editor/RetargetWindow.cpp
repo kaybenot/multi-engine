@@ -11,6 +11,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 
@@ -361,7 +362,7 @@ void RetargetWindow::drawHumanoid() {
         ImGui::TableNextColumn();
         const bool required = humanBoneRequired(b);
         const bool missing = required && (profile_.sourceHumanoid[b].empty() || profile_.targetHumanoid[b].empty());
-        ImGui::TextColored(missing ? ImVec4(1, 0.8f, 0.3f, 1) : ImVec4(0.85f, 0.85f, 0.85f, 1), "%s%s", humanBoneName(b), required ? "" : " *");
+        ImGui::TextColored(missing ? ui::colorVec(ui::Role::Warn) : ui::colorVec(ui::Role::Text), "%s%s", humanBoneName(b), required ? "" : " *");
         ImGui::TableNextColumn();
         if (boneCombo("##s", sourceSkeleton_.get(), profile_.sourceHumanoid[b])) dirty_ = true;
         ImGui::TableNextColumn();
@@ -491,7 +492,7 @@ void RetargetWindow::drawPreview() {
         preview_.frame({0, 0.9f, 0}, gap);
     }
     ImGui::TextDisabled("%s", tr("Left: the source playing the clip. Right: the target playing it retargeted."));
-    if (!error_.empty()) ImGui::TextColored(ImVec4(1, 0.6f, 0.4f, 1), "%s", error_.c_str());
+    if (!error_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error_.c_str());
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     preview_.draw(ImVec2(avail.x, std::max(100.0f, avail.y)));
     // the skeletons on top: a model without a mesh (BVH) shows its bones
@@ -504,7 +505,7 @@ void RetargetWindow::drawPreview() {
             const int p = f.skeleton->bones[b].parent;
             ImVec2 a, c;
             if (p >= 0 && preview_.project(model[static_cast<size_t>(p)].translation() + f.offset, a) && preview_.project(model[b].translation() + f.offset, c))
-                dl->AddLine(a, c, IM_COL32(120, 220, 255, 200), 2.0f);
+                dl->AddLine(a, c, ui::overlayColor(ui::Hue::Cyan, 0.78f), 2.0f);
         }
     }
 }
