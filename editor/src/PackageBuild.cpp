@@ -58,7 +58,7 @@ bool EditorApp::nativePackageOutdated(const PackageManifest& m) const {
 }
 
 void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
-    if (!projectOpen_ || packageBuildState_ == 1 || ids.empty()) return;
+    if (!projectOpen_ || build_.packages.job.running() || ids.empty()) return;
     const fs::path sdk = sdkCmakeDir();
     if (sdk.empty()) {
         logError("{}", tr("Native packages need the engine's SDK: run build.bat (it installs it into build\\<Config>\\sdk)."));
@@ -82,15 +82,13 @@ void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
         jobs.push_back(std::move(j));
     }
     if (jobs.empty()) return;
-    if (packageBuildThread_.joinable()) packageBuildThread_.join();
-    packageBuildState_ = 1;
-    packageBuildNeedsRestart_ = false;
+    build_.packages.needsRestart = false;
 #ifdef _WIN32
     const fs::path script = options_.engineDir / "scripts" / "build-package.bat";
 #else
     const fs::path script = options_.engineDir / "scripts" / "build-package.sh";
 #endif
-    packageBuildThread_ = std::thread([this, jobs, sdk, script] {
+    build_.packages.job.start([this, jobs, sdk, script] {
         bool ok = true;
         bool restart = false;
         for (const Job& j : jobs) {
@@ -120,8 +118,8 @@ void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
             if (j.loaded) restart = true;
             logInfo("{}", trf("Package {} built.", j.id));
         }
-        packageBuildNeedsRestart_ = restart;
-        packageBuildState_ = ok ? 2 : 3;
+        build_.packages.needsRestart = restart;
+        return ok;
     });
 }
 
@@ -133,8 +131,7 @@ void EditorApp::buildOutdatedPackages() {
 }
 
 void EditorApp::onPackageBuildFinished(bool ok) {
-    if (packageBuildThread_.joinable()) packageBuildThread_.join();
-    if (packageBuildNeedsRestart_) {
+    if (build_.packages.needsRestart) {
         logWarn("{}", tr("A package that is in use was rebuilt: restart the editor to load the new version."));
     } else if (ok) {
         reloadPackages();

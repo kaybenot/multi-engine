@@ -220,7 +220,7 @@ void EditorApp::refreshAiFiles() {
 // ============================================================================ play_run
 
 std::string EditorApp::applyPlayInput(const json& step) {
-    if (!session_) throw ToolError("Play mode is not running (play_start).");
+    if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
     if (!step.is_object()) throw ToolError("An input step is an object: {\"action\": \"Player/Jump\", \"mode\": \"press\"}.");
     if (step.contains("pointer")) {  // a step of the simulated mouse (play_pointer's arguments)
         json pointer = step["pointer"];
@@ -229,8 +229,8 @@ std::string EditorApp::applyPlayInput(const json& step) {
     }
     const std::string mode = step.value("mode", std::string("press"));
     const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
-    if (client < 0 || client >= session_->clientCount()) throw ToolError("client must be 0.." + std::to_string(session_->clientCount() - 1));
-    ClientHost& host = session_->client(client);
+    if (client < 0 || client >= play_.session()->clientCount()) throw ToolError("client must be 0.." + std::to_string(play_.session()->clientCount() - 1));
+    ClientHost& host = play_.session()->client(client);
     if (mode == "releaseAll") {
         host.releaseSimulated();
         return "client" + std::to_string(client) + ": released everything";
@@ -285,11 +285,11 @@ void EditorApp::updatePlayWatches() {
     for (size_t i = 0; i < playWatches_.size();) {
         PlayWatch& w = playWatches_[i];
         std::string reason;
-        if (!session_) {
+        if (!play_.running()) {
             reason = "play mode stopped";
         } else {
             // the input sequence: every step whose time has come
-            while (w.nextInput < w.inputs.size() && session_->time() - w.startTime >= w.inputs[w.nextInput].at) {
+            while (w.nextInput < w.inputs.size() && play_.session()->time() - w.startTime >= w.inputs[w.nextInput].at) {
                 try {
                     applyPlayInput(w.inputs[w.nextInput].step);
                 } catch (const ToolError& e) {
@@ -316,8 +316,8 @@ void EditorApp::updatePlayWatches() {
                     reason = "world '" + w.untilWorld + "' does not exist";
                 }
             }
-            if (reason.empty() && session_->time() - w.startTime >= w.seconds) reason = "time";
-            if (reason.empty() && std::chrono::steady_clock::now() > w.wallDeadline) reason = paused_ ? "paused" : "too slow (wall clock limit)";
+            if (reason.empty() && play_.session()->time() - w.startTime >= w.seconds) reason = "time";
+            if (reason.empty() && std::chrono::steady_clock::now() > w.wallDeadline) reason = play_.paused() ? "paused" : "too slow (wall clock limit)";
         }
         if (reason.empty()) {
             ++i;
@@ -349,19 +349,19 @@ void EditorApp::finishPlayWatch(PlayWatch& w, const std::string& reason) {
     if (!w.inputs.empty()) {
         out["inputsApplied"] = std::to_string(w.nextInput) + " / " + std::to_string(w.inputs.size());
         if (!w.inputErrors.empty()) out["inputErrors"] = w.inputErrors;
-        if (session_)  // nothing stays held after the scenario
-            for (int i = 0; i < session_->clientCount(); ++i) session_->client(i).releaseSimulated();
+        if (play_.running())  // nothing stays held after the scenario
+            for (int i = 0; i < play_.session()->clientCount(); ++i) play_.session()->client(i).releaseSimulated();
     }
     if (!warnings.empty()) out["warnings"] = warnings;
     if (!info.empty()) out["log"] = info;
     out["lastConsoleSeq"] = LogBuffer::instance().lastSeq();
 
-    if (session_) {
-        out["seconds"] = session_->time() - w.startTime;
-        out["time"] = session_->time();
-        MapInstance* viewed = viewedInstance();
+    if (play_.running()) {
+        out["seconds"] = play_.session()->time() - w.startTime;
+        out["time"] = play_.session()->time();
+        MapInstance* viewed = play_.viewedInstance();
         json worlds{{"server", viewed ? viewed->world().entityCount() : 0}};
-        for (int i = 0; i < session_->clientCount(); ++i) worlds["client" + std::to_string(i)] = session_->client(i).world().entityCount();
+        for (int i = 0; i < play_.session()->clientCount(); ++i) worlds["client" + std::to_string(i)] = play_.session()->client(i).world().entityCount();
         out["entities"] = worlds;
         // components whose entity count changed on the server ("Enemy": "3 -> 5")
         const auto after = viewed ? componentCounts(viewed->world()) : std::map<std::string, int64_t>{};
@@ -376,7 +376,7 @@ void EditorApp::finishPlayWatch(PlayWatch& w, const std::string& reason) {
         if (!changed.empty()) out["serverComponentsChanged"] = changed;
         if (w.stopPlayAfter) stopPlay();
     }
-    out["playing"] = session_ != nullptr;
+    out["playing"] = play_.running();
     ToolResult r = ToolResult::json(out);
     w.reply.finish(std::move(r));
 }
@@ -418,20 +418,20 @@ void EditorApp::registerProjectTools() {
                                {"unsavedChanges", edit_.dirty()},
                                {"entities", edit_.world().entityCount()},
                                {"canUndo", edit_.canUndo()}};
-                if (selected_ != kInvalidEntity && !inspectAsset_) sceneInfo["selectedEntity"] = selected_;
-                if (inspectAsset_ && !selectedAsset_.empty()) sceneInfo["selectedFile"] = relativePath(selectedAsset_);
+                if (selection_.hasEntity()) sceneInfo["selectedEntity"] = selection_.primary();
+                if (selection_.hasFile()) sceneInfo["selectedFile"] = relativePath(selection_.file());
                 out["scene"] = std::move(sceneInfo);
-                json play{{"running", session_ != nullptr}};
-                if (session_) {
-                    play["paused"] = paused_;
-                    play["clients"] = session_->clientCount();
-                    play["time"] = session_->time();
-                    play["viewedWorld"] = viewedPlayWorld_ == 0 ? std::string("server") : "client" + std::to_string(viewedPlayWorld_ - 1);
+                json play{{"running", play_.running()}};
+                if (play_.running()) {
+                    play["paused"] = play_.paused();
+                    play["clients"] = play_.session()->clientCount();
+                    play["time"] = play_.session()->time();
+                    play["viewedWorld"] = play_.viewedKey();
                 } else {
-                    play["clientsOnStart"] = playSettings_.clientCount;
+                    play["clientsOnStart"] = play_.settings().clientCount;
                 }
                 out["playMode"] = std::move(play);
-                json scripts{{"building", buildState_.load() == 1}, {"lastBuildFailed", lastBuildFailed_}, {"outdated", scriptsOutdated()}};
+                json scripts{{"building", build_.scripts.job.running()}, {"lastBuildFailed", build_.scripts.lastFailed}, {"outdated", scriptsOutdated()}};
 #ifdef ME_WITH_DOTNET
                 scripts["csharpLoaded"] = managedModule_ != nullptr;
 #else
@@ -441,7 +441,7 @@ void EditorApp::registerProjectTools() {
                 json enabled = json::array();
                 for (const std::string& id : packages_.enabledIds()) enabled.push_back(id);
                 out["enabledPackages"] = std::move(enabled);
-                out["gameBuild"] = {{"building", gameBuildState_.load() == 1}, {"runningProcesses", running_.size()}};
+                out["gameBuild"] = {{"building", build_.game.job.running()}, {"runningProcesses", build_.running.size()}};
                 out["folders"] = {{"Assets", "content only (never C#): Scenes/, Prefabs/, Models/, Textures/, Materials/, Shaders/, Animations/, Audio/, Data/"},
                                   {"Scripts/Shared", "C# components, messages, events (server + client) -> Game.Shared.dll"},
                                   {"Scripts/Server", "C# server systems -> Game.Server.dll"},
@@ -481,12 +481,12 @@ void EditorApp::registerProjectTools() {
                 if (projectOpen_ && edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
-                        if (edit_.file().empty() || !saveScene()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
+                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
                     } else if (unsaved != "discard") {
                         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
                     }
                 }
-                if (session_) stopPlay();
+                if (play_.running()) stopPlay();
                 // opening takes many frames (progress screen): the answer comes when it is open
                 ToolReply reply = call.defer();
                 openProject(folder, [this, reply](bool ok) {
@@ -518,7 +518,7 @@ void EditorApp::registerProjectTools() {
                 if (projectOpen_ && edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
-                        if (edit_.file().empty() || !saveScene()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
+                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
                     } else if (unsaved != "discard") {
                         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
                     }
@@ -530,7 +530,7 @@ void EditorApp::registerProjectTools() {
                 if (!createProject(options_.engineDir, pathFromUtf8(args.string("parent")), args.string("name"), gameType, created, &error))
                     throw ToolError("Cannot create the project: " + error);
                 logInfo("{}", trf("Project created: {}", pathToUtf8(created.root)));
-                if (session_) stopPlay();
+                if (play_.running()) stopPlay();
                 const bool git = args.boolean("git", true);
                 ToolReply reply = call.defer();
                 const fs::path root = created.root;
@@ -563,12 +563,12 @@ void EditorApp::registerProjectTools() {
                     throw ToolError(std::string("Unsaved changes (") + (sceneDirty ? "the scene" : "") + (sceneDirty && scriptsDirty ? ", " : "") +
                                     (scriptsDirty ? "scripts in the code editor" : "") + "): call again with unsaved = 'save' or 'discard'.");
                 if (unsaved == "save") {
-                    if (sceneDirty && (edit_.file().empty() || !saveScene())) throw ToolError("The scene could not be saved: save it with scene_save first.");
+                    if (sceneDirty && (edit_.file().empty() || !scenes_.save())) throw ToolError("The scene could not be saved: save it with scene_save first.");
                     if (scriptsDirty && !codeEditor_.saveAll()) throw ToolError("Scripts in the code editor could not be saved.");
                 } else if (sceneDirty) {
                     edit_.resetHistory();  // discarded: nothing to recover next time
                 }
-                if (session_) stopPlay();
+                if (play_.running()) stopPlay();
                 quitAfter_ = 0.3f;  // the answer goes out first
                 return ToolResult::json({{"closing", true}, {"saved", unsaved == "save" && (sceneDirty || scriptsDirty)}});
             },
@@ -669,7 +669,7 @@ void EditorApp::registerProjectTools() {
                 if (edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
-                        if (edit_.file().empty() || !saveScene()) throw ToolError("The open scene could not be saved: scene_save it first.");
+                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The open scene could not be saved: scene_save it first.");
                     } else if (unsaved != "discard") {
                         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
                     }
@@ -701,7 +701,7 @@ void EditorApp::registerProjectTools() {
                 std::vector<EntityId> ids;
                 for (int64_t id : args.get("ids").get<std::vector<int64_t>>()) ids.push_back(static_cast<EntityId>(id));
                 if (!convertToFoliage(ids)) throw ToolError("Foliage needs at least two entities that all show the same model.");
-                return ToolResult::json({{"foliage", selected_}, {"from", ids.size()}});
+                return ToolResult::json({{"foliage", selection_.primary()}, {"from", ids.size()}});
             },
     });
 
@@ -789,11 +789,11 @@ void EditorApp::registerProjectTools() {
 // The simulated network of play mode (the Play settings popup): from the tools, applied at once while it runs.
 void EditorApp::applyNetworkArgs(const ToolArgs& args) {
     if (!args.has("latencyMs") && !args.has("jitterMs") && !args.has("lossPercent")) return;
-    auto& n = playSettings_.network;
+    auto& n = play_.settings().network;
     if (args.has("latencyMs")) n.latencyMs = std::clamp(args.number("latencyMs"), 0.0, 2000.0);
     if (args.has("jitterMs")) n.jitterMs = std::clamp(args.number("jitterMs"), 0.0, 1000.0);
     if (args.has("lossPercent")) n.lossPercent = std::clamp(args.number("lossPercent"), 0.0, 100.0);
-    if (session_) session_->setNetworkConditions(n);
+    if (play_.running()) play_.session()->setNetworkConditions(n);
 }
 
 void EditorApp::registerPlayTools() {
@@ -892,16 +892,15 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
                 requireProject();
-                if (buildState_.load() != 1) startScriptBuild();
-                if (buildState_.load() != 1) throw ToolError("The build could not start (see console_read).");
+                if (!build_.scripts.job.running()) startScriptBuild();
+                if (!build_.scripts.job.running()) throw ToolError("The build could not start (see console_read).");
                 if (!args.boolean("wait", true)) return ToolResult::text("Building...");
                 const auto maxWarnings = static_cast<size_t>(std::clamp<int64_t>(args.integer("maxWarnings", 20), 0, 500));
                 ToolReply reply = call.defer();
-                afterScriptBuild_.push_back([this, reply, maxWarnings](bool ok) {
+                build_.scripts.waiters.push_back([this, reply, maxWarnings](bool ok) {
                     std::vector<std::string> raw;
                     {
-                        std::lock_guard lock(buildMessagesMutex_);
-                        raw = buildMessages_;
+                        raw = build_.scripts.messages();
                     }
                     // dotnet repeats messages (once per project that includes the file): each once, errors first
                     std::vector<std::string> errors, warnings;
@@ -1067,16 +1066,16 @@ void EditorApp::registerPlayTools() {
     });
 
     auto playStatus = [this] {
-        json out{{"running", session_ != nullptr}};
-        if (!session_) return out;
+        json out{{"running", play_.running()}};
+        if (!play_.running()) return out;
         json worlds = json::array({"server"});
-        for (int i = 0; i < session_->clientCount(); ++i) worlds.push_back("client" + std::to_string(i));
-        out["paused"] = paused_;
-        out["time"] = session_->time();
+        for (int i = 0; i < play_.session()->clientCount(); ++i) worlds.push_back("client" + std::to_string(i));
+        out["paused"] = play_.paused();
+        out["time"] = play_.session()->time();
         out["worlds"] = std::move(worlds);
-        out["serverEntities"] = viewedInstance() ? viewedInstance()->world().entityCount() : 0;
-        out["network"] = {{"latencyMs", playSettings_.network.latencyMs}, {"jitterMs", playSettings_.network.jitterMs}, {"lossPercent", playSettings_.network.lossPercent}};
-        out["viewedWorld"] = viewedPlayWorld_ == 0 ? std::string("server") : "client" + std::to_string(viewedPlayWorld_ - 1);
+        out["serverEntities"] = play_.viewedInstance() ? play_.viewedInstance()->world().entityCount() : 0;
+        out["network"] = {{"latencyMs", play_.settings().network.latencyMs}, {"jitterMs", play_.settings().network.jitterMs}, {"lossPercent", play_.settings().network.lossPercent}};
+        out["viewedWorld"] = play_.viewedKey();
         out["gameClient"] = gameClient_;
         return out;
     };
@@ -1097,16 +1096,16 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this, playStatus](const ToolArgs& args, ToolCall& call) {
                 requireProject();
-                if (session_) return ToolResult::json(playStatus());
-                if (args.has("clients")) playSettings_.clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
+                if (play_.running()) return ToolResult::json(playStatus());
+                if (args.has("clients")) play_.settings().clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
                 applyNetworkArgs(args);
-                if (buildState_.load() != 1 && scriptsOutdated()) startScriptBuild();
+                if (!build_.scripts.job.running() && scriptsOutdated()) startScriptBuild();
                 startPlay();
-                if (session_) return ToolResult::json(playStatus());
-                if (!playAfterBuild_) throw ToolError("Play mode could not start (see console_read).");
+                if (play_.running()) return ToolResult::json(playStatus());
+                if (!build_.scripts.playAfter) throw ToolError("Play mode could not start (see console_read).");
                 ToolReply reply = call.defer();  // waiting for the script build
-                afterScriptBuild_.push_back([this, reply, playStatus](bool ok) {
-                    if (session_) reply.finish(ToolResult::json(playStatus()));
+                build_.scripts.waiters.push_back([this, reply, playStatus](bool ok) {
+                    if (play_.running()) reply.finish(ToolResult::json(playStatus()));
                     else reply.finish(ToolResult::error(ok ? "Play mode could not start (see console_read)."
                                                            : "The scripts did not compile, so play mode did not start: scripts_build shows the errors."));
                 });
@@ -1121,7 +1120,7 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs&, ToolCall&) {
                 requireProject();
-                if (!session_) return ToolResult::text("Play mode was not running.");
+                if (!play_.running()) return ToolResult::text("Play mode was not running.");
                 stopPlay();
                 return ToolResult::text("Stopped.");
             },
@@ -1154,28 +1153,27 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this, playStatus](const ToolArgs& args, ToolCall&) {
                 requireProject();
-                if (!session_) throw ToolError("Play mode is not running (play_start).");
-                if (args.has("paused")) paused_ = args.boolean("paused", paused_);
-                if (args.boolean("step", false)) stepOnce_ = true;
-                if (args.has("timeScale")) timeScale_ = static_cast<float>(std::clamp(args.number("timeScale"), 0.0, 10.0));
+                if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
+                if (args.has("paused")) play_.setPaused(args.boolean("paused", play_.paused()));
+                if (args.boolean("step", false)) play_.stepOnce();
+                if (args.has("timeScale")) play_.setTimeScale(static_cast<float>(std::clamp(args.number("timeScale"), 0.0, 10.0)));
                 if (args.has("view")) {
                     const std::string view = args.string("view");
-                    if (view == "server") viewedPlayWorld_ = 0;
-                    else if (view.rfind("client", 0) == 0 && std::atoi(view.c_str() + 6) < session_->clientCount())
-                        viewedPlayWorld_ = 1 + std::atoi(view.c_str() + 6);
-                    else throw ToolError("view must be 'server' or 'client0'..'client" + std::to_string(session_->clientCount() - 1) + "'");
+                    if (view == "server") play_.view(0);
+                    else if (view.rfind("client", 0) == 0 && std::atoi(view.c_str() + 6) < play_.session()->clientCount())
+                        play_.view(1 + std::atoi(view.c_str() + 6));
+                    else throw ToolError("view must be 'server' or 'client0'..'client" + std::to_string(play_.session()->clientCount() - 1) + "'");
                 }
                 applyNetworkArgs(args);
                 if (args.has("instance")) {
                     const auto id = static_cast<MapInstanceId>(args.integer("instance"));
-                    if (!session_->server().instance(id)) throw ToolError("No map instance " + std::to_string(id) + " (list_instances).");
-                    viewedInstanceId_ = id;
-                    viewedPlayWorld_ = 0;
+                    if (!play_.session()->server().instance(id)) throw ToolError("No map instance " + std::to_string(id) + " (list_instances).");
+                    play_.viewInstance(id);
                 }
                 if (args.has("gameClient")) {
                     const int64_t client = args.integer("gameClient");
-                    if (client < 0 || client >= session_->clientCount())
-                        throw ToolError("gameClient must be 0.." + std::to_string(session_->clientCount() - 1));
+                    if (client < 0 || client >= play_.session()->clientCount())
+                        throw ToolError("gameClient must be 0.." + std::to_string(play_.session()->clientCount() - 1));
                     gameClient_ = static_cast<int>(client);
                 }
                 return ToolResult::json(playStatus());
@@ -1202,12 +1200,12 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireProject();
-                if (!session_) throw ToolError("Play mode is not running (play_start).");
-                const int count = session_->clientCount();
+                if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
+                const int count = play_.session()->clientCount();
                 const int only = args.has("client") ? static_cast<int>(args.integer("client")) : -1;
                 if (args.has("client") && (only < 0 || only >= count)) throw ToolError("client must be 0.." + std::to_string(count - 1));
-                NetConditions c = playSettings_.network;
-                if (only >= 0) session_->clientNetworkConditions(only, c);
+                NetConditions c = play_.settings().network;
+                if (only >= 0) play_.session()->clientNetworkConditions(only, c);
                 if (args.has("preset")) {
                     const std::string p = args.string("preset");
                     if (p == "lan") c = {.latencyMs = 1};
@@ -1224,18 +1222,18 @@ void EditorApp::registerPlayTools() {
                 if (args.has("reorderPercent")) c.reorderPercent = std::clamp(args.number("reorderPercent"), 0.0, 100.0);
                 const bool change = args.has("preset") || args.has("latencyMs") || args.has("jitterMs") || args.has("lossPercent") ||
                                     args.has("duplicatePercent") || args.has("reorderPercent");
-                if (only >= 0 && args.boolean("clear", false)) session_->clearClientNetworkConditions(only);
-                else if (only >= 0 && change) session_->setClientNetworkConditions(only, c);
+                if (only >= 0 && args.boolean("clear", false)) play_.session()->clearClientNetworkConditions(only);
+                else if (only >= 0 && change) play_.session()->setClientNetworkConditions(only, c);
                 else if (change) {
-                    playSettings_.network = c;
-                    session_->setNetworkConditions(c);
-                    for (int i = 0; i < count; ++i) session_->clearClientNetworkConditions(i);
+                    play_.settings().network = c;
+                    play_.session()->setNetworkConditions(c);
+                    for (int i = 0; i < count; ++i) play_.session()->clearClientNetworkConditions(i);
                 }
                 json clients = json::array();
                 for (int i = 0; i < count; ++i) {
-                    NetConditions n = playSettings_.network;
-                    const bool own = session_->clientNetworkConditions(i, n);
-                    ClientHost& client = session_->client(i);
+                    NetConditions n = play_.settings().network;
+                    const bool own = play_.session()->clientNetworkConditions(i, n);
+                    ClientHost& client = play_.session()->client(i);
                     json groups = json::array();
                     for (const ClientGroup& g : client.groupViews().groups())
                         groups.push_back({{"group", g.id},
@@ -1273,9 +1271,9 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
                 requireProject();
-                if (!session_) throw ToolError("Play mode is not running (play_start).");
-                MapInstance* instance = session_->server().defaultInstance();
-                if (args.has("instance")) instance = session_->server().instance(static_cast<MapInstanceId>(args.integer("instance")));
+                if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
+                MapInstance* instance = play_.session()->server().defaultInstance();
+                if (args.has("instance")) instance = play_.session()->server().instance(static_cast<MapInstanceId>(args.integer("instance")));
                 if (!instance) throw ToolError("No such map instance (list_instances).");
                 json out = instance->telemetryJson();
                 if (args.has("file")) {
@@ -1313,7 +1311,7 @@ void EditorApp::registerPlayTools() {
                 const std::string done = applyPlayInput(args.all());
                 json held = json::array();
                 const int client = static_cast<int>(args.integer("client", gameClient_));
-                const ClientHost& host = session_->client(client);
+                const ClientHost& host = play_.session()->client(client);
                 for (const auto& h : host.simulatedActions())
                     held.push_back({{"action", h.action}, {"x", h.x}, {"y", h.y}, {"secondsLeft", h.until > 0 ? json(std::max(0.0, h.until - host.clientTime())) : json("until released")}});
                 return ToolResult::json({{"done", done}, {"held", held}});
@@ -1382,30 +1380,30 @@ void EditorApp::registerPlayTools() {
 
                 // starts watching once play mode runs (now, or after the script build)
                 auto begin = [this](PlayWatch w) {
-                    paused_ = false;
-                    w.startTime = session_->time();
-                    const double speed = std::max(static_cast<double>(timeScale_), 0.05);
+                    play_.setPaused(false);
+                    w.startTime = play_.session()->time();
+                    const double speed = std::max(static_cast<double>(play_.timeScale()), 0.05);
                     w.wallDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(static_cast<int64_t>((w.seconds / speed + 30.0) * 1000.0));
-                    if (MapInstance* viewed = viewedInstance()) w.countsBefore = componentCounts(viewed->world());
+                    if (MapInstance* viewed = play_.viewedInstance()) w.countsBefore = componentCounts(viewed->world());
                     playWatches_.push_back(std::move(w));
                 };
-                if (session_) {
+                if (play_.running()) {
                     begin(std::move(watch));
                     return ToolResult{};
                 }
-                if (args.has("clients")) playSettings_.clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
-                if (buildState_.load() != 1 && scriptsOutdated()) startScriptBuild();
+                if (args.has("clients")) play_.settings().clientCount = static_cast<int>(std::clamp<int64_t>(args.integer("clients"), 0, 16));
+                if (!build_.scripts.job.running() && scriptsOutdated()) startScriptBuild();
                 startPlay();
-                if (session_) {
+                if (play_.running()) {
                     begin(std::move(watch));
                     return ToolResult{};
                 }
-                if (!playAfterBuild_) {
+                if (!build_.scripts.playAfter) {
                     watch.reply.finish(ToolResult::error("Play mode could not start (see console_read)."));
                     return ToolResult{};
                 }
-                afterScriptBuild_.push_back([this, begin, watch](bool ok) mutable {
-                    if (session_) begin(std::move(watch));
+                build_.scripts.waiters.push_back([this, begin, watch](bool ok) mutable {
+                    if (play_.running()) begin(std::move(watch));
                     else watch.reply.finish(ToolResult::error(ok ? "Play mode could not start (see console_read)."
                                                                  : "The scripts did not compile, so play mode did not start: scripts_build shows the errors."));
                 });
@@ -1433,33 +1431,33 @@ void EditorApp::registerPlayTools() {
         .handler =
             [this](const ToolArgs& args, ToolCall& call) {
                 requireEditMode();
-                if (gameBuildState_.load() == 1) throw ToolError("A game build is already running.");
+                if (build_.game.job.running()) throw ToolError("A game build is already running.");
                 if (args.has("platform")) {
                     const std::string want = lowerCase(args.string("platform"));
                     const auto& platforms = gamePlatforms();
                     bool found = false;
                     for (size_t i = 0; i < platforms.size(); ++i)
                         if (lowerCase(platforms[i].name) == want) {
-                            buildTarget_ = static_cast<int>(i);
+                            build_.game.target = static_cast<int>(i);
                             found = true;
                         }
                     if (!found) throw ToolError("Unknown platform '" + args.string("platform") + "'.");
                 }
-                if (args.has("serverOnly")) serverOnlyBuild_ = args.boolean("serverOnly", false);
+                if (args.has("serverOnly")) build_.game.serverOnly = args.boolean("serverOnly", false);
                 if (edit_.dirty()) {  // the build takes what is on disk
                     if (edit_.file().empty()) throw ToolError("The scene is unsaved and has no file: scene_save with a path first.");
-                    if (!saveScene()) throw ToolError("The scene could not be saved.");
+                    if (!scenes_.save()) throw ToolError("The scene could not be saved.");
                 }
-                gameInBackground_ = args.boolean("background", options_.background);
+                build_.game.inBackground = args.boolean("background", options_.background);
                 startGameBuild(args.boolean("run", false));
-                if (gameBuildState_.load() != 1 && !buildAfterScripts_) throw ToolError("The build did not start (see console_read).");
+                if (!build_.game.busy()) throw ToolError("The build did not start (see console_read).");
                 ToolReply reply = call.defer();
-                afterGameBuild_.push_back([this, reply](bool ok) {
+                build_.game.waiters.push_back([this, reply](bool ok) {
                     if (!ok) {
-                        reply.finish(ToolResult::error("The game build failed: " + (gameBuildError_.empty() ? std::string("see console_read") : gameBuildError_)));
+                        reply.finish(ToolResult::error("The game build failed: " + (build_.game.error.empty() ? std::string("see console_read") : build_.game.error)));
                         return;
                     }
-                    reply.finish(ToolResult::json({{"ok", true}, {"folder", pathToUtf8(project_.buildsDir())}, {"runningProcesses", running_.size()}}));
+                    reply.finish(ToolResult::json({{"ok", true}, {"folder", pathToUtf8(project_.buildsDir())}, {"runningProcesses", build_.running.size()}}));
                 });
                 return ToolResult{};
             },
@@ -1472,7 +1470,7 @@ void EditorApp::registerPlayTools() {
                        "background).",
         .handler =
             [this](const ToolArgs&, ToolCall&) {
-                const size_t count = running_.size();
+                const size_t count = build_.running.size();
                 stopGame();
                 return ToolResult::text("Stopped " + std::to_string(count) + " process(es).");
             },
@@ -1526,12 +1524,12 @@ void EditorApp::registerPlayTools() {
                     EntityId hit = pick(a);
                     for (const SceneIcon& icon : sceneIcons_)
                         if ((icon.screen.x - a.x) * (icon.screen.x - a.x) + (icon.screen.y - a.y) * (icon.screen.y - a.y) < 14.0f * 14.0f &&
-                            (session_ || !edit_.meta(icon.entity).locked))
+                            (play_.running() || !edit_.meta(icon.entity).locked))
                             hit = icon.entity;
                     if (hit != kInvalidEntity) found.push_back(hit);
                 }
                 if (args.boolean("select", true)) {
-                    if (session_) selected_ = found.empty() ? kInvalidEntity : found.back();
+                    if (play_.running()) selection_.setPrimary(found.empty() ? kInvalidEntity : found.back());
                     else managedSelect(found);
                 }
                 json list = json::array();

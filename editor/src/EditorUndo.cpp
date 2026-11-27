@@ -47,8 +47,8 @@ void writeFileState(const fs::path& file, const json& state) {
 
 SceneUndo::SceneUndo(EditorApp& app) : UndoStack(tr("Scene")), app_(app) {}
 
-size_t SceneUndo::undoCount() const { return app_.session_ || !app_.projectOpen_ ? 0 : app_.edit_.undoCount(); }
-size_t SceneUndo::redoCount() const { return app_.session_ || !app_.projectOpen_ ? 0 : app_.edit_.redoCount(); }
+size_t SceneUndo::undoCount() const { return app_.play_.running() || !app_.projectOpen_ ? 0 : app_.edit_.undoCount(); }
+size_t SceneUndo::redoCount() const { return app_.play_.running() || !app_.projectOpen_ ? 0 : app_.edit_.redoCount(); }
 std::string SceneUndo::undoName(size_t i) const { return app_.edit_.undoName(i); }
 std::string SceneUndo::redoName(size_t i) const { return app_.edit_.redoName(i); }
 bool SceneUndo::undo() { return app_.undoScene(); }
@@ -57,16 +57,14 @@ void SceneUndo::edited(const std::string& what) { app_.edit_.nameStep(what); }
 std::string SceneUndo::fingerprint() const { return app_.edit_.save().dump(); }
 
 bool EditorApp::undoScene() {
-    if (session_ || !projectOpen_ || !edit_.undo()) return false;
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    std::erase_if(selection_, [&](EntityId e) { return !edit_.world().alive(e); });
+    if (play_.running() || !projectOpen_ || !edit_.undo()) return false;
+    selection_.dropDead(edit_.world());
     return true;
 }
 
 bool EditorApp::redoScene() {
-    if (session_ || !projectOpen_ || !edit_.redo()) return false;
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    std::erase_if(selection_, [&](EntityId e) { return !edit_.world().alive(e); });
+    if (play_.running() || !projectOpen_ || !edit_.redo()) return false;
+    selection_.dropDead(edit_.world());
     return true;
 }
 
@@ -273,22 +271,22 @@ void EditorApp::restoreProjectSettings(const json& state) {
 }
 
 json EditorApp::playSettingsState() const {
-    return json{{"clients", playSettings_.clientCount},
-                {"startMaps", playSettings_.clientStartMaps},
-                {"latency", playSettings_.network.latencyMs},
-                {"jitter", playSettings_.network.jitterMs},
-                {"loss", playSettings_.network.lossPercent},
-                {"timeScale", timeScale_},
+    return json{{"clients", play_.settings().clientCount},
+                {"startMaps", play_.settings().clientStartMaps},
+                {"latency", play_.settings().network.latencyMs},
+                {"jitter", play_.settings().network.jitterMs},
+                {"loss", play_.settings().network.lossPercent},
+                {"timeScale", play_.timeScale()},
                 {"streamingOverlay", streamingOverlay_},
                 {"autoBuildScripts", settings_.autoBuildScripts}};
 }
 
 void EditorApp::restorePlaySettings(const json& j) {
-    playSettings_.clientCount = j.value("clients", playSettings_.clientCount);
-    playSettings_.clientStartMaps = j.value("startMaps", playSettings_.clientStartMaps);
-    playSettings_.network = {.latencyMs = j.value("latency", 0.0), .jitterMs = j.value("jitter", 0.0), .lossPercent = j.value("loss", 0.0)};
-    if (session_) session_->setNetworkConditions(playSettings_.network);
-    timeScale_ = j.value("timeScale", timeScale_);
+    play_.settings().clientCount = j.value("clients", play_.settings().clientCount);
+    play_.settings().clientStartMaps = j.value("startMaps", play_.settings().clientStartMaps);
+    play_.settings().network = {.latencyMs = j.value("latency", 0.0), .jitterMs = j.value("jitter", 0.0), .lossPercent = j.value("loss", 0.0)};
+    if (play_.running()) play_.session()->setNetworkConditions(play_.settings().network);
+    play_.setTimeScale(j.value("timeScale", play_.timeScale()));
     streamingOverlay_ = j.value("streamingOverlay", streamingOverlay_);
     if (j.value("autoBuildScripts", settings_.autoBuildScripts) != settings_.autoBuildScripts) {
         settings_.autoBuildScripts = !settings_.autoBuildScripts;
@@ -297,12 +295,12 @@ void EditorApp::restorePlaySettings(const json& j) {
 }
 
 json EditorApp::buildSettingsState() const {
-    return json{{"target", buildTarget_}, {"serverOnly", serverOnlyBuild_}, {"runClients", settings_.runClients}, {"graphics", settings_.runClientGraphics}};
+    return json{{"target", build_.game.target}, {"serverOnly", build_.game.serverOnly}, {"runClients", settings_.runClients}, {"graphics", settings_.runClientGraphics}};
 }
 
 void EditorApp::restoreBuildSettings(const json& j) {
-    buildTarget_ = j.value("target", buildTarget_);
-    serverOnlyBuild_ = j.value("serverOnly", serverOnlyBuild_);
+    build_.game.target = j.value("target", build_.game.target);
+    build_.game.serverOnly = j.value("serverOnly", build_.game.serverOnly);
     settings_.runClients = j.value("runClients", settings_.runClients);
     settings_.runClientGraphics = j.value("graphics", settings_.runClientGraphics);
     saveSettings();

@@ -78,9 +78,9 @@ GamePlatform targetPlatform(int index) {
 }  // namespace
 
 void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
-    if (!projectOpen_ || gameBuildState_ == 1) return;
+    if (!projectOpen_ || build_.game.job.running()) return;
     windowOpen("BuildSettings") = true;
-    const GamePlatform platform = targetPlatform(buildTarget_);
+    const GamePlatform platform = targetPlatform(build_.game.target);
     const ToolchainStatus toolchain = toolchains().get(platform);
     if (platform != hostPlatform() && !toolchain.available) {
         logError("{}", trf("{} builds are not available here: {}", platformInfo(platform).name, toolchain.checked ? toolchain.summary : tr("still checking...")));
@@ -91,21 +91,20 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         runAfter = false;
     }
     // The build takes what is on disk: save first, compile changed scripts first.
-    runOrAskToSave([this, runAfter, scriptsJustBuilt] {
+    scenes_.runOrAskToSave([this, runAfter, scriptsJustBuilt] {
         savePrefabIfChanged();
         refreshAssets();  // imports changed models
-        if (buildState_ == 1 || (!scriptsJustBuilt && scriptsOutdated())) {
-            buildAfterScripts_ = true;
-            runAfterBuild_ = runAfter;
-            if (buildState_ != 1) startScriptBuild();
+        if (build_.scripts.job.running() || (!scriptsJustBuilt && scriptsOutdated())) {
+            build_.game.afterScripts = true;
+            build_.game.runAfter = runAfter;
+            if (!build_.scripts.job.running()) startScriptBuild();
             logInfo("{}", tr("Game build waits for the script build..."));
             return;
         }
-        if (gameBuildThread_.joinable()) gameBuildThread_.join();
         GameBuildInput input;
         input.project = project_;
-        input.platform = targetPlatform(buildTarget_);
-        input.serverOnly = serverOnlyBuild_;
+        input.platform = targetPlatform(build_.game.target);
+        input.serverOnly = build_.game.serverOnly;
         input.engineDir = options_.engineDir;
         input.toolchain = toolchains().get(input.platform);
         input.runtimeBinDir = options_.binDir;
@@ -132,17 +131,16 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
             }
             return true;
         };
-        runAfterBuild_ = runAfter;
-        gameBuildState_ = 1;
-        gameBuildError_.clear();
+        build_.game.runAfter = runAfter;
+        build_.game.error.clear();
         if (runAfter) stopGame();  // the old executables are replaced
         logInfo("{}", trf("Building {}...", project_.name));
-        gameBuildThread_ = std::thread([this, input] {
+        build_.game.job.start([this, input] {
             GameBuildOutput output;
             std::string error;
-            bool ok = buildGame(input, output, [](const std::string& line) { logInfo("{}", line); }, &error);
-            gameBuildError_ = error;
-            gameBuildState_ = ok ? 2 : 3;
+            const bool ok = buildGame(input, output, [](const std::string& line) { logInfo("{}", line); }, &error);
+            build_.game.error = error;  // read after the job's result was taken
+            return ok;
         });
     });
 }
@@ -151,25 +149,21 @@ void EditorApp::onGameBuildFinished(bool ok) {
     struct RunWaiters {  // tool calls waiting for the build (game_build)
         EditorApp* app;
         bool ok;
-        ~RunWaiters() {
-            auto waiters = std::move(app->afterGameBuild_);
-            app->afterGameBuild_.clear();
-            for (auto& w : waiters) w(ok);
-        }
+        ~RunWaiters() { app->build_.game.notify(ok); }
     } runWaiters{this, ok};
     if (!ok) {
-        logError("{}", trf("Game build failed: {}", gameBuildError_));
-        runAfterBuild_ = false;
+        logError("{}", trf("Game build failed: {}", build_.game.error));
+        build_.game.runAfter = false;
         return;
     }
-    const GamePlatform platform = targetPlatform(buildTarget_);
+    const GamePlatform platform = targetPlatform(build_.game.target);
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
     logInfo("{}", trf("Game built: {}", pathToUtf8(out.folder)));
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows)
         logInfo("{}", tr("Linux: copy the folder to the server, then chmod +x the executables (the .NET 8 runtime must be installed there)."));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::GameBuilt); });
-    if (runAfterBuild_) {
-        runAfterBuild_ = false;
+    if (build_.game.runAfter) {
+        build_.game.runAfter = false;
         // A singleplayer game has no server to start: its client runs one (at least one client then).
         const bool dedicated = project_.settings.player.hasDedicatedServer();
         if (dedicated) runServer();
@@ -189,7 +183,7 @@ void EditorApp::runServer() {
         logWarn("{}", tr("No game build yet: Build > Build game."));
         return;
     }
-    for (const RunningGame& g : running_)
+    for (const RunningGame& g : build_.running)
         if (g.server) {
             logWarn("{}", tr("The server is already running."));
             return;
@@ -201,7 +195,7 @@ void EditorApp::runServer() {
     std::string error;
     // the background: no console window, its output kept for game_log (docs/design/agent-mode.md)
     std::function<void(std::string_view)> capture;
-    if (gameInBackground_ || options_.background) {
+    if (build_.game.inBackground || options_.background) {
         game.log = std::make_shared<GameLog>();
         capture = [log = game.log](std::string_view line) {
             std::lock_guard lock(log->mutex);
@@ -214,7 +208,7 @@ void EditorApp::runServer() {
         return;
     }
     logInfo("{}", trf("Server started (UDP port {}).", project_.settings.get<NetworkSettings>().port));
-    running_.push_back(std::move(game));
+    build_.addRunning(std::move(game));
 }
 
 void EditorApp::runClient(const std::string& graphics) {
@@ -225,7 +219,7 @@ void EditorApp::runClient(const std::string& graphics) {
         return;
     }
     int clients = 0;
-    for (const RunningGame& g : running_) clients += g.server ? 0 : 1;
+    for (const RunningGame& g : build_.running) clients += g.server ? 0 : 1;
     RunningGame game;
     game.label = graphics.empty() ? trf("Client {}", clients + 1) : trf("Client {} ({})", clients + 1, tr(clientGraphics(graphics).label));
     game.process = std::make_unique<ChildProcess>();
@@ -243,7 +237,7 @@ void EditorApp::runClient(const std::string& graphics) {
         from = space + 1;
     }
     // the background: no window (offscreen frames), silent, an automation endpoint for build_client_*, its own log file
-    if (gameInBackground_ || options_.background) {
+    if (build_.game.inBackground || options_.background) {
         const fs::path folder = project_.libraryDir() / "Automation" / "clients";
         std::error_code mk;
         fs::create_directories(folder, mk);
@@ -265,18 +259,11 @@ void EditorApp::runClient(const std::string& graphics) {
         logError("{}", trf("Cannot start {}: {}", pathToUtf8(out.clientExe.filename()), error));
         return;
     }
-    if (game.clientIndex >= 0) {
-        std::lock_guard lock(clientEndpointsMutex_);
-        clientEndpoints_[game.clientIndex] = game.automationFile;
-    }
-    running_.push_back(std::move(game));
+    build_.addRunning(std::move(game));
 }
 
 void EditorApp::stopGame() {
-    for (RunningGame& g : running_) g.process->terminate();
-    running_.clear();
-    std::lock_guard lock(clientEndpointsMutex_);
-    clientEndpoints_.clear();
+    build_.stopRunning();
 }
 
 void EditorApp::rebuildEditorFromSource() {
@@ -321,7 +308,7 @@ void EditorApp::drawBuildSettings() {
         return;
     }
     undoService().bind(*buildUndo_);
-    const bool building = gameBuildState_ == 1 || buildAfterScripts_;
+    const bool building = build_.game.busy();
     std::error_code ec;
 
     // ---- platforms (left) and their status (right)
@@ -331,12 +318,12 @@ void EditorApp::drawBuildSettings() {
         for (size_t i = 0; i < list.size(); ++i) {
             const bool host = list[i].id == hostPlatform();
             std::string label = std::string(list[i].name) + (host ? std::string("  ") + tr("(this PC)") : std::string());
-            if (ImGui::Selectable(label.c_str(), buildTarget_ == static_cast<int>(i))) buildTarget_ = static_cast<int>(i);
+            if (ImGui::Selectable(label.c_str(), build_.game.target == static_cast<int>(i))) build_.game.target = static_cast<int>(i);
         }
     }
     ImGui::EndChild();
     ImGui::SameLine();
-    const GamePlatform platform = targetPlatform(buildTarget_);
+    const GamePlatform platform = targetPlatform(build_.game.target);
     const PlatformInfo& info = platformInfo(platform);
     ImGui::BeginGroup();
     ToolchainStatus status = toolchains().get(platform);
@@ -359,9 +346,9 @@ void EditorApp::drawBuildSettings() {
     ImGui::SeparatorText(tr("Options"));
     const PlayerSettings& player = project_.settings.player;
     const bool dedicated = player.hasDedicatedServer();
-    if (!dedicated) serverOnlyBuild_ = false;
+    if (!dedicated) build_.game.serverOnly = false;
     ImGui::BeginDisabled(!dedicated);
-    ImGui::Checkbox(tr("Dedicated server only"), &serverOnlyBuild_);
+    ImGui::Checkbox(tr("Dedicated server only"), &build_.game.serverOnly);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", tr("Builds only <Game>Server (no client, no renderer): what a Linux server machine needs."));
@@ -370,7 +357,7 @@ void EditorApp::drawBuildSettings() {
                            : player.gameType == GameType::Both       ? tr("Both: the client with a local server, and a dedicated server.")
                                                                      : tr("Multiplayer: a dedicated server and the client.");
     ImGui::TextDisabled("%s", typeText);
-    if (clientContainsServerCode(project_) && !serverOnlyBuild_) {
+    if (clientContainsServerCode(project_) && !build_.game.serverOnly) {
         ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX());
         ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s",
                            tr("The server's code (Game.Server.dll, the packages' server parts) goes to the players with the client: anyone can read it. "
@@ -382,7 +369,7 @@ void EditorApp::drawBuildSettings() {
     ImGui::SeparatorText(tr("Build"));
     GameBuildOutput out = gameBuildPaths(project_, project_.buildsDir(), platform);
     const fs::path& firstExe = dedicated ? out.serverExe : out.clientExe;
-    const bool built = fs::exists(firstExe, ec) && (serverOnlyBuild_ || fs::exists(out.clientExe, ec));
+    const bool built = fs::exists(firstExe, ec) && (build_.game.serverOnly || fs::exists(out.clientExe, ec));
     ImGui::TextDisabled("%s", pathToUtf8(out.folder).c_str());
     ImGui::BeginDisabled(building || !status.available);
     if (ui::button(building ? tr("Building...") : tr("Build"), ui::Icon::None, nullptr, false, 120)) startGameBuild(false);
@@ -442,22 +429,22 @@ void EditorApp::drawBuildSettings() {
     if (ui::button(tr("Run server"))) runServer();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ui::button(tr("+ client"))) runClient(addClientGraphics_);
+    if (ui::button(tr("+ client"))) runClient(build_.game.addClientGraphics);
     ImGui::SameLine();
-    graphicsCombo("##addClientGraphics", addClientGraphics_);
+    graphicsCombo("##addClientGraphics", build_.game.addClientGraphics);
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(running_.empty());
+    ImGui::BeginDisabled(build_.running.empty());
     if (ui::button(tr("Stop all"))) stopGame();
     ImGui::EndDisabled();
-    for (size_t i = 0; i < running_.size(); ++i) {
+    for (size_t i = 0; i < build_.running.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
-        ImGui::BulletText("%s", running_[i].label.c_str());
+        ImGui::BulletText("%s", build_.running[i].label.c_str());
         ImGui::SameLine();
-        if (ui::smallButton(tr("stop"))) running_[i].process->terminate();
+        if (ui::smallButton(tr("stop"))) build_.running[i].process->terminate();
         ImGui::PopID();
     }
-    if (running_.empty())
+    if (build_.running.empty())
         ui::hint(dedicated ? tr("Nothing running. Clients connect to 127.0.0.1; on other PCs: <Game>.exe --connect <server IP>")
                            : tr("Nothing running. A singleplayer client runs its own server."));
     ImGui::End();

@@ -71,9 +71,9 @@ json EditorApp::tasksState() const {
     json tasks = json::array();
     if (loadTask_)
         tasks.push_back({{"task", "Opening the project"}, {"title", loadTask_->title()}, {"step", loadTask_->currentStep()}, {"progress", loadTask_->progress()}});
-    if (buildState_.load() == 1) tasks.push_back({{"task", "Building the scripts (C#)"}});
-    if (packageBuildState_.load() == 1) tasks.push_back({{"task", "Building native packages (C++)"}});
-    if (gameBuildState_.load() == 1) tasks.push_back({{"task", "Building the game"}});
+    if (build_.scripts.job.running()) tasks.push_back({{"task", "Building the scripts (C#)"}});
+    if (build_.packages.job.running()) tasks.push_back({{"task", "Building native packages (C++)"}});
+    if (build_.game.job.running()) tasks.push_back({{"task", "Building the game"}});
     if (toolWarmup_) tasks.push_back({{"task", "Shader warm-up"}, {"progress", toolWarmup_->progress()}});
     if (playWarmup_ && playWarmup_->progress() < 1.0f) tasks.push_back({{"task", "Shader warm-up of play mode"}, {"progress", playWarmup_->progress()}});
     if (ctx_ && ctx_->pendingPipelines() > 0) tasks.push_back({{"task", "Compiling shaders (pipelines)"}, {"pending", ctx_->pendingPipelines()}});
@@ -150,23 +150,23 @@ json EditorApp::editorState(const UiRecording& rec) {
                    {"entities", edit_.world().entityCount()}};
         out["scene"] = std::move(scene);
         json selection = json::object();
-        if (!inspectAsset_) {
+        if (!selection_.showsFile()) {
             json entities = json::array();
             for (EntityId e : selectedEntities()) entities.push_back(e);
             selection["entities"] = std::move(entities);
-        } else if (!selectedAsset_.empty()) {
-            selection["file"] = relativePath(selectedAsset_);
+        } else if (!selection_.file().empty()) {
+            selection["file"] = relativePath(selection_.file());
         }
         out["selection"] = std::move(selection);
-        json play{{"running", session_ != nullptr}};
-        if (session_) {
-            play["paused"] = paused_;
-            play["clients"] = session_->clientCount();
-            play["time"] = session_->time();
+        json play{{"running", play_.running()}};
+        if (play_.running()) {
+            play["paused"] = play_.paused();
+            play["clients"] = play_.session()->clientCount();
+            play["time"] = play_.session()->time();
             play["gameClient"] = gameClient_;
         }
         out["playMode"] = std::move(play);
-        out["scripts"] = {{"building", buildState_.load() == 1}, {"lastBuildFailed", lastBuildFailed_}};
+        out["scripts"] = {{"building", build_.scripts.job.running()}, {"lastBuildFailed", build_.scripts.lastFailed}};
     }
     out["windows"] = windowsState();
     out["popups"] = popupsState(rec);
@@ -174,18 +174,18 @@ json EditorApp::editorState(const UiRecording& rec) {
     // what the console said: the last warnings / errors, and how many errors are new since the last editor_state
     json notes = json::array();
     int newErrors = 0;
-    uint64_t lastSeq = stateErrorsSeq_;
+    uint64_t lastSeq = agent_.stateErrorsSeq;
     std::vector<json> recent;
     LogBuffer::instance().forEach([&](const LogBuffer::Line& l) {
-        if (l.level >= LogLevel::Error && l.seq > stateErrorsSeq_) ++newErrors;
+        if (l.level >= LogLevel::Error && l.seq > agent_.stateErrorsSeq) ++newErrors;
         if (l.level >= LogLevel::Warn) recent.push_back({{"level", l.level == LogLevel::Error ? "error" : "warning"}, {"text", l.text.substr(0, 300)}, {"seq", l.seq}});
         lastSeq = std::max(lastSeq, l.seq);
     });
     for (size_t i = recent.size() > 8 ? recent.size() - 8 : 0; i < recent.size(); ++i) notes.push_back(recent[i]);
     out["notifications"] = std::move(notes);
     out["newConsoleErrors"] = newErrors;
-    stateErrorsSeq_ = lastSeq;
-    const std::vector<std::string> blocked = takeBlocked();
+    agent_.stateErrorsSeq = lastSeq;
+    const std::vector<std::string> blocked = agent_.takeBlocked();
     if (!blocked.empty()) out["notOpened"] = blocked;  // native windows the background did not open
     return out;
 }
@@ -193,7 +193,7 @@ json EditorApp::editorState(const UiRecording& rec) {
 void EditorApp::updateUiWaits() {
     const auto now = Clock::now();
     const std::vector<std::string> popups = openPopupTitles();
-    for (auto it = uiWaits_.begin(); it != uiWaits_.end();) {
+    for (auto it = agent_.waits.begin(); it != agent_.waits.end();) {
         UiWait& w = *it;
         ++w.framesSeen;
         bool met = false;
@@ -232,27 +232,27 @@ void EditorApp::updateUiWaits() {
         if (!what.empty()) result["matched"] = what;
         if (timedOut) result["timedOut"] = true;
         w.reply.finish(ToolResult::json(result));
-        it = uiWaits_.erase(it);
+        it = agent_.waits.erase(it);
     }
 }
 
 bool EditorApp::showClientInGameView(int index) {
-    if (!session_ || index < 0 || index >= session_->clientCount()) return false;
+    if (!play_.running() || index < 0 || index >= play_.session()->clientCount()) return false;
     gameClient_ = index;
     return true;
 }
 
 std::string EditorApp::applyPointer(const json& step) {
-    if (!session_) throw ToolError("Play mode is not running (play_start).");
+    if (!play_.running()) throw ToolError("Play mode is not running (play_start).");
     if (!step.is_object()) throw ToolError("A pointer step is an object: {\"action\": \"click\", \"x\": 0.5, \"y\": 0.5}.");
     const int client = static_cast<int>(step.value("client", static_cast<int64_t>(gameClient_)));
-    if (client < 0 || client >= session_->clientCount()) throw ToolError("client must be 0.." + std::to_string(session_->clientCount() - 1));
+    if (client < 0 || client >= play_.session()->clientCount()) throw ToolError("client must be 0.." + std::to_string(play_.session()->clientCount() - 1));
     std::string note;
     if (client != gameClient_) {  // the game's UI and its view size are those of the client in the Game view
         gameClient_ = client;
         note = " (the Game view shows client" + std::to_string(client) + " now)";
     }
-    ClientHost& host = session_->client(client);
+    ClientHost& host = play_.session()->client(client);
     const std::string action = step.value("action", std::string("click"));
     const bool pixels = step.value("pixels", false);
     const float w = std::max(gameSize_.x, 1.0f), h = std::max(gameSize_.y, 1.0f);
@@ -402,7 +402,7 @@ void EditorApp::registerAgentTools() {
             [this](const ToolArgs& args, ToolCall& call) {
                 ToolReply reply = call.defer();
                 const json argsCopy = args.all();
-                uiRecorder_.request([this, reply, argsCopy](const UiRecording& rec) {
+                agent_.recorder.request([this, reply, argsCopy](const UiRecording& rec) {
                     try {
                         json state = editorState(rec);
                         const std::string written = writeAutomation(ToolArgs(argsCopy), state);
@@ -441,7 +441,7 @@ void EditorApp::registerAgentTools() {
             [this](const ToolArgs& args, ToolCall& call) {
                 ToolReply reply = call.defer();
                 const json argsCopy = args.all();
-                uiRecorder_.request([this, reply, argsCopy](const UiRecording& rec) {
+                agent_.recorder.request([this, reply, argsCopy](const UiRecording& rec) {
                     try {
                         const ToolArgs a(argsCopy);
                         int window = -1;
@@ -488,7 +488,7 @@ void EditorApp::registerAgentTools() {
                 shot->window = args.string("window", "");
                 shot->maxWidth = static_cast<uint32_t>(std::clamp<int64_t>(args.integer("maxWidth", 1600), 64, 4096));
                 shot->reply = call.defer();
-                editorShots_.push_back(std::move(shot));
+                agent_.shots.push_back(std::move(shot));
                 return ToolResult{};
             },
     });
@@ -521,7 +521,7 @@ void EditorApp::registerAgentTools() {
                 w.deadline = w.start + std::chrono::milliseconds(static_cast<int64_t>(std::clamp(args.number("timeoutSeconds", 30.0), 0.05, 600.0) * 1000.0));
                 if (w.until == "log" && w.text.empty()) throw ToolError("until = 'log' needs the text to wait for.");
                 w.reply = call.defer();
-                uiWaits_.push_back(std::move(w));
+                agent_.waits.push_back(std::move(w));
                 return ToolResult{};
             },
     });
@@ -559,12 +559,12 @@ void EditorApp::registerBuiltClientTools() {
     // the endpoint file of a client (any thread)
     auto endpoint = [this](const ToolArgs& args) {
         const int client = static_cast<int>(args.integer("client", 0));
-        std::lock_guard lock(clientEndpointsMutex_);
-        auto it = clientEndpoints_.find(client);
-        if (it == clientEndpoints_.end()) {
+        const std::map<int, std::filesystem::path> endpoints = build_.clientEndpoints();
+        auto it = endpoints.find(client);
+        if (it == endpoints.end()) {
             std::string known;
-            for (const auto& [index, file] : clientEndpoints_) known += (known.empty() ? "" : ", ") + std::to_string(index);
-            throw ToolError(clientEndpoints_.empty()
+            for (const auto& [index, file] : endpoints) known += (known.empty() ? "" : ", ") + std::to_string(index);
+            throw ToolError(endpoints.empty()
                                 ? "No built client runs in the background: game_build with run = true and background = true starts them."
                                 : "No client " + std::to_string(client) + " (running: " + known + ").");
         }
@@ -585,7 +585,7 @@ void EditorApp::registerBuiltClientTools() {
                 const std::string want = args.string("process", "");
                 const size_t lines = static_cast<size_t>(std::clamp<int64_t>(args.integer("lines", 60), 1, 2000));
                 json out = json::object();
-                for (const RunningGame& g : running_) {
+                for (const RunningGame& g : build_.running) {
                     const std::string name = g.server ? "server" : g.clientIndex >= 0 ? "client" + std::to_string(g.clientIndex) : g.label;
                     if (!want.empty() && want != name) continue;
                     std::vector<std::string> text;

@@ -168,12 +168,11 @@ json& EditorApp::packageSettings(const std::string& packageId) {
 }
 
 void EditorApp::selectEntity(EntityId entity) {
-    selected_ = entity;
-    inspectAsset_ = false;
+    selection_.select(entity);
 }
 
 EntityId EditorApp::createEntity(const char* name) {
-    if (session_ || !projectOpen_) return kInvalidEntity;
+    if (play_.running() || !projectOpen_) return kInvalidEntity;
     EntityId e = edit_.createEntity(name);
     edit_.world().get<Transform>(e)->position = placementPoint();
     putInCurrentFolder(e);  // the folder selected in the Hierarchy
@@ -183,7 +182,7 @@ EntityId EditorApp::createEntity(const char* name) {
 }
 
 EntityId EditorApp::createCamera() {
-    if (session_ || !projectOpen_) return kInvalidEntity;
+    if (play_.running() || !projectOpen_) return kInvalidEntity;
     World& world = edit_.world();
     const ComponentId cameraId = edit_.registry().idOf(kCameraName);
     const bool first = cameraId == kInvalidComponent || world.entitiesWith(cameraId).empty();
@@ -211,54 +210,6 @@ bool& EditorApp::windowOpen(const std::string& id, bool openByDefault) {
 void EditorApp::focusWindow(const std::string& id) {
     windowOpen(id) = true;
     ImGui::SetWindowFocus(("###" + id).c_str());
-}
-
-// ============================================================================ recovery
-
-fs::path EditorApp::recoveryFile() const { return project_.libraryDir() / "Recovery" / "scene.recovery.json"; }
-
-void EditorApp::autosave(float dt) {
-    // An unsaved scene is copied to Library/Recovery now and then: after a crash (or a power cut)
-    // the editor offers it back. Saving the scene removes the copy.
-    if (!projectOpen_ || settings_.autosaveSeconds <= 0 || session_ || !edit_.dirty()) {
-        autosaveTimer_ = 0;
-        return;
-    }
-    autosaveTimer_ += dt;
-    if (autosaveTimer_ < static_cast<float>(settings_.autosaveSeconds)) return;
-    autosaveTimer_ = 0;
-    writeRecoveryCopy();
-}
-
-void EditorApp::writeRecoveryCopy() noexcept {
-    try {
-        if (!projectOpen_ || !edit_.dirty()) return;
-        std::error_code ec;
-        fs::create_directories(recoveryFile().parent_path(), ec);
-        json data{{"file", pathToUtf8(edit_.file())}, {"scene", edit_.save()}};
-        scene::writeJson(recoveryFile(), data);
-    } catch (...) {
-        // best effort (this also runs from the crash handler)
-    }
-}
-
-void EditorApp::checkRecovery() {
-    std::error_code ec;
-    const fs::path file = recoveryFile();
-    if (!fs::exists(file, ec)) return;
-    json data;
-    if (!scene::readJson(file, data) || !data.contains("scene")) {
-        fs::remove(file, ec);
-        return;
-    }
-    // Only offer it for the scene that is open now (the startup scene, usually).
-    fs::path scene = pathFromUtf8(data.value("file", std::string()));
-    if (scene != edit_.file()) {
-        if (!scene.empty() && fs::exists(scene, ec)) openScene(scene);
-        else if (!scene.empty()) return;
-    }
-    recoveryCandidate_ = file;
-    openModal(Modal::Recovery);
 }
 
 }  // namespace me::editor

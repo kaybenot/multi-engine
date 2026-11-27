@@ -226,9 +226,7 @@ void EditorApp::drawMcpWindow() {
             ImGui::SetTooltip("%s", tr("A normal editor too: fewer frames while you work in another program (0 = as many as the display shows)."));
         if (changed) {
             saveSettings();
-            agent_.unfocusedFps = std::clamp(s.value("unfocusedFps", 0), 0, 240);
-            if (options_.background && options_.activeFps <= 0) agent_.activeFps = std::clamp(s.value("backgroundActiveFps", 30), 5, 240);
-            if (options_.background && options_.idleFps <= 0) agent_.idleFps = std::clamp(s.value("backgroundIdleFps", 8), 1, 60);
+            agent_.settingsChanged(options_.background, options_.activeFps, options_.idleFps, s);
         }
     }
 

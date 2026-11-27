@@ -130,7 +130,7 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
     ImGui::TextDisabled("%s", trf("Pipelines: {} made, {} during play, {} compiling; cache hits {}, misses {}", st.created, st.duringGameplay,
                                   st.pending, st.cacheHits, st.cacheMisses)
                                   .c_str());
-    ImGui::BeginDisabled(session_ != nullptr || toolWarmup_ != nullptr);
+    ImGui::BeginDisabled(play_.running() || toolWarmup_ != nullptr);
     auto startWarmup = [&](uint32_t scope, const char* label) {
         toolWarmup_ = std::make_unique<render::GameWarmup>();
         ShaderWarmupSettings tool = w;

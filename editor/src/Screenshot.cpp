@@ -51,9 +51,9 @@ void EditorApp::updateScreenshots() {
             it->reply.finish(ToolResult::error("The screenshot failed: " + error));
         } else {
             std::string caption = std::to_string(width) + "x" + std::to_string(height) + (it->game ? " PNG of the Game view" : " PNG of the Scene view");
-            if (it->game && session_) caption += " (play mode, client" + std::to_string(gameClient_) + "'s camera)";
+            if (it->game && play_.running()) caption += " (play mode, client" + std::to_string(gameClient_) + "'s camera)";
             else if (it->game) caption += " (edit mode: the scene's camera)";
-            else if (session_) caption += " (play mode, " + (viewedPlayWorld_ == 0 ? std::string("server") : "client" + std::to_string(viewedPlayWorld_ - 1)) + " world)";
+            else if (play_.running()) caption += " (play mode, " + play_.viewedKey() + " world)";
             it->reply.finish(ToolResult::image(std::move(png), "image/png", caption));
         }
         it = screenshots_.erase(it);

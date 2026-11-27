@@ -247,10 +247,10 @@ void EditorApp::drawPackageManager() {
     if (git_.busy()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "git %s...", git_.currentLabel().c_str());
-    } else if (packageBuildState_ == 1) {
+    } else if (build_.packages.job.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Building C++ of packages..."));
-    } else if (session_) {
+    } else if (play_.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Changes stop play mode."));
     }
@@ -415,7 +415,7 @@ void EditorApp::drawPackageManager() {
                 const bool outdated = nativePackageOutdated(m);
                 ImGui::TextColored(outdated ? kYellow : kGreen, "%s", outdated ? tr("C++ code changed: not built yet") : tr("C++ code built"));
                 ImGui::SameLine();
-                ImGui::BeginDisabled(packageBuildState_ == 1);
+                ImGui::BeginDisabled(build_.packages.job.running());
                 if (ui::smallButton(tr("Build"))) startPackageBuild({m.id});
                 ImGui::EndDisabled();
                 ui::hint(tr("Native/ is compiled against the engine's SDK into Library/PackageBuilds (no engine source needed)."));

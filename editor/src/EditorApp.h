@@ -19,12 +19,17 @@
 #include <nlohmann/json.hpp>
 #include "me/rhi/CommandList.h"
 
+#include "AgentService.h"
+#include "BuildService.h"
 #include "EditScene.h"
 #include "EditorCamera.h"
 #include "EditorSettings.h"
 #include "GameBuild.h"
+#include "PlayService.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
+#include "SceneService.h"
+#include "SelectionService.h"
 #include "Thumbnails.h"
 #include "ToolRegistryImpl.h"
 #include "UiRecorder.h"
@@ -176,7 +181,7 @@ public:
     void onFileDropped(const char* path);
     std::string title() const;
     // Crash handler: writes an emergency copy of the unsaved scene (best effort).
-    void writeRecoveryCopy() noexcept;
+    void writeRecoveryCopy() noexcept { scenes_.writeRecoveryCopy(); }
 
     // ---- agent mode (AgentMode.cpp, docs/design/agent-mode.md): the main loop asks before every frame
     struct FramePlan {
@@ -191,7 +196,7 @@ public:
     // After the frame was submitted: tool calls that read it (editor_screenshot) or wait for frames (editor_wait).
     void afterFrame();
     // The frame limiter's wait: returns early when a tool call comes in.
-    void waitForWork(int milliseconds);
+    void waitForWork(int milliseconds) { agent_.waitForWork(milliseconds); }
     bool background() const { return options_.background; }
     // ---- EditorContext
     const Project& project() const override { return project_; }
@@ -204,7 +209,7 @@ public:
     void saveEditorSettings() override { saveSettings(); }
     World& editWorld() override { return edit_.world(); }
     const ComponentRegistry& registry() const override { return const_cast<EditScene&>(edit_).registry(); }
-    EntityId selectedEntity() const override { return inspectAsset_ ? kInvalidEntity : selected_; }
+    EntityId selectedEntity() const override { return selection_.entity(); }
     void selectEntity(EntityId entity) override;
     // for C# editor extensions (ManagedEditor.cpp: the functions C# calls)
     bool managedAssetField(uint64_t* id, uint32_t kinds);
@@ -225,10 +230,9 @@ public:
     SnapshotUndo& managedUndo(const std::string& window);  // the own undo of a C# window (EditorWindow.CaptureUndoState)
     EntityId createEntity(const char* name) override;
     void destroyEntity(EntityId entity) override {
-        if (session_ || !edit_.world().alive(entity)) return;
+        if (play_.running() || !edit_.world().alive(entity)) return;
         edit_.destroy(entity);
-        std::erase(selection_, entity);
-        if (selected_ == entity) selected_ = kInvalidEntity;
+        selection_.forget(entity);
     }
     EntityId createCamera();  // Entity > Camera: Camera + ClientOnly, looking at the view's center
     void markSceneChanged() override {  // a package's change (in a tool call: the step is named after the tool)
@@ -236,11 +240,11 @@ public:
     }
     bool sceneDirty() const override { return edit_.dirty(); }
     std::filesystem::path sceneFile() const override { return edit_.file(); }
-    bool saveScene() override;
-    bool reloadScene() override;
-    PlaySession* playSession() override { return session_.get(); }
+    bool saveScene() override { return scenes_.save(); }
+    bool reloadScene() override { return scenes_.reload(); }
+    PlaySession* playSession() override { return play_.session(); }
     World* viewedWorld() override;
-    ClientHost* viewedClient() override { return session_ ? playClient(viewedPlayWorld_) : nullptr; }
+    ClientHost* viewedClient() override { return play_.viewedClient(); }
     AssetDatabase& assets() override { return assets_; }
     void refreshAssets() override;
     void selectFile(const std::filesystem::path& file) override { selectAsset(file); }
@@ -258,7 +262,7 @@ public:
     ClientHost* gameViewClient() override { return gameClient(); }
     bool showClientInGameView(int index) override;
     bool nativeDialogsAllowed() const override;
-    void blockedAction(const std::string& what) override;
+    void blockedAction(const std::string& what) override { agent_.blocked(what); }
     std::string databaseRequest(const std::string& json) override;
     std::string packageRequest(const std::string& package, const std::string& json) override;
     void buildScripts() override { startScriptBuild(); }
@@ -286,53 +290,15 @@ private:
     std::string lastOpenError_;  // why the last openProject() failed (project_open says it)
 
     // ---- agent mode (AgentMode.cpp, AgentTools.cpp; docs/design/agent-mode.md)
-    struct AgentState {
-        bool muted = false;           // play mode and previews are silent (the background: on unless a tool turned it off)
-        int activeFps = 30, idleFps = 8;
-        int unfocusedFps = 0;         // normal mode, opt-in (Preferences): a limit while the window has no focus; 0 = none
-        bool frameNeeded = false;     // a tool call needs a frame drawn even though the window is minimized
-        std::vector<std::string> blocked;  // what was not opened since the last tool answer (dialogs, browser, ...)
-        std::chrono::steady_clock::time_point frameStart{};
-        std::mutex wakeMutex;
-        std::condition_variable wakeCv;
-        bool woken = false;
-    } agent_;
-    // the UI as data (UiRecorder.h): one frame recorded on request
-    UiRecorder uiRecorder_;
-    // editor_screenshot: the next frame is drawn offscreen (also with the window on screen) and read back
-    struct EditorShot {
-        ToolReply reply;
-        std::string window;  // "" = the whole editor
-        uint32_t maxWidth = 1600;
-        bool resolved = false;  // the window's rectangle is known (recorded in the frame)
-        float x = 0, y = 0, w = 0, h = 0;
-        std::string error;
-    };
-    std::vector<std::shared_ptr<EditorShot>> editorShots_;
-    // editor_wait: conditions checked after every frame
-    struct UiWait {
-        ToolReply reply;
-        std::string until, text;
-        int frames = 0, framesSeen = 0;
-        uint64_t logAfter = 0;
-        std::chrono::steady_clock::time_point start, deadline;
-        std::string writeTo;
-    };
-    std::vector<UiWait> uiWaits_;
-    // editor_ui_action (AgentInput.cpp): virtual mouse and keyboard through ImGui's input queue, one step per frame
-    struct AgentAction;
-    std::deque<std::shared_ptr<AgentAction>> agentActions_;
-    int uiFrames_ = 0;  // frames drawn (an action's step waits for the next one)
-    bool virtualMouse_ = false;
-    float virtualMouseX_ = 0, virtualMouseY_ = 0;
-    std::chrono::steady_clock::time_point agentBarUntil_{};  // "an AI assistant is using the editor" stays a moment after
+    AgentService agent_;  // its state (AgentService.h): frame rates, the limiter's wait, the UI recorder, shots, waits, actions
+    using EditorShot = AgentService::Shot;    // editor_screenshot
+    using UiWait = AgentService::Wait;        // editor_wait
+    using AgentAction = AgentService::Action;  // editor_ui_action (AgentInput.cpp)
     void registerAgentActionTool();
     void updateAgentActions();       // update(): the next step of the running action
     void finishAgentAction(AgentAction& a, const std::string& error);
-    bool agentActionRunning() const { return !agentActions_.empty(); }
     bool userInputEvent(const SDL_Event& event);  // the user's own mouse / keyboard on the editor's window
     void drawAgentBar();
-    uint64_t stateErrorsSeq_ = 0;  // console errors after this line count as new in the next editor_state
     nlohmann::json editorState(const UiRecording& recording);
     nlohmann::json tasksState() const;
     nlohmann::json popupsState(const UiRecording& recording) const;
@@ -345,8 +311,6 @@ private:
     bool agentBusy() const;     // play mode, a task, a tool call: the background's active frame rate
     bool framesWanted() const;  // a pending tool call needs frames (screenshots, ...)
     nlohmann::json windowStatus() const;
-    // The blocked actions since the last call, for a tool's answer (and cleared).
-    std::vector<std::string> takeBlocked();
 
     // ---- undo (EditorUndo.cpp)
     void setupUndo();
@@ -382,24 +346,8 @@ private:
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
     static constexpr int kDialogKinds = 5;
-    struct GameLog {  // the captured output of a game process started in the background
-        std::mutex mutex;
-        std::deque<std::string> lines;
-    };
-    struct RunningGame {  // server / client started from the editor
-        std::string label;
-        std::unique_ptr<ChildProcess> process;
-        bool server = false;
-        // the background (docs/design/agent-mode.md): no windows; the server's output captured, a client's log file and
-        // its automation endpoint (build_client_* tools)
-        std::shared_ptr<GameLog> log;
-        std::filesystem::path logFile, automationFile;
-        int clientIndex = -1;
-    };
-    bool gameInBackground_ = false;  // game_build(background): the next Run starts the game without windows
-    // build_client_* (worker threads): the automation files of the running clients, by client index
-    std::mutex clientEndpointsMutex_;
-    std::map<int, std::filesystem::path> clientEndpoints_;
+    using GameLog = BuildService::GameLog;  // server / client started from the editor (BuildService.h)
+    using RunningGame = BuildService::RunningGame;
     void registerBuiltClientTools();  // AgentTools.cpp
     struct DialogRequest {
         EditorApp* app;
@@ -455,16 +403,9 @@ private:
     // zone: its name in the profiler (default: what)
     bool guard(const char* what, const std::function<void()>& fn, const char* zone = nullptr);
 
-    // ---- scenes
-    void newScene();
-    bool openScene(const std::filesystem::path& file);
-    void runOrAskToSave(std::function<void()> action);
+    // ---- scenes (SceneService.h: new, open, save, the unsaved-changes question, the recovery copy)
     // Unsaved scripts in the code editor too (quit, switching projects, rebuilding the editor).
     void runOrAskToSaveAll(std::function<void()> action);
-    std::string sceneDisplayName() const;
-    void autosave(float dt);
-    std::filesystem::path recoveryFile() const;
-    void checkRecovery();
 
     // ---- scripts
     void startScriptBuild();
@@ -499,13 +440,9 @@ private:
     void loadPrefabForEditing(const std::filesystem::path& file);
     void savePrefabIfChanged();
 
-    // ---- play mode
+    // ---- play mode (PlayService.h: the session, pause / step, which world is viewed)
     void startPlay();
     void stopPlay();
-    World* playWorld(int index);  // 0 = server (the viewed map instance), 1.. = client (index - 1)
-    // The server's map instance the editor shows in play mode (Hierarchy, Inspector, Scene view);
-    // chosen in the Hierarchy / Scene view / Instances window. Null when the server runs none.
-    MapInstance* viewedInstance();
     // The worlds to look at (server instances, clients): the items of the Hierarchy's and Scene view's menu.
     void drawPlayWorldItems();
     void drawMapsWindow();       // Window > Server > Maps
@@ -518,9 +455,6 @@ private:
     nlohmann::json runServerCommand(const nlohmann::json& command);
     void registerServerTools();  // list_instances, transfer_player, create_instance, close_instance
     void drawClientStartMaps();  // Play Settings: where each test client starts
-    ClientHost* playClient(int index);
-    std::string playWorldName(int index) const;
-    int playWorldCount() const;
 
     // ---- menus and windows (Menus.cpp)
     void drawMainMenu();
@@ -555,10 +489,9 @@ private:
     void drawHierarchy();
     void drawEditHierarchy();
     void drawPlayHierarchy();
-    // selection of several entities (Hierarchy.cpp)
-    void syncSelection();
-    bool isSelected(EntityId e) const;
-    std::vector<EntityId> selectedEntities() const override;
+    // selection (SelectionService.h); what is done with the selected entities is in Hierarchy.cpp
+    void syncSelection();  // once a frame and before the selection is used as a list: it follows the edited world
+    std::vector<EntityId> selectedEntities() const override { return selection_.entities(); }
     void selectEntities(const std::vector<EntityId>& entities) override { managedSelect(entities); }
     void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture,
                             std::function<void(const nlohmann::json&)> restore) override {
@@ -726,10 +659,6 @@ private:
     void updatePlayWatches();
     void finishPlayWatch(PlayWatch& watch, const std::string& reason);
     std::vector<PlayWatch> playWatches_;
-    std::vector<std::function<void(bool ok)>> afterScriptBuild_;  // tool calls waiting for a build
-    std::vector<std::function<void(bool ok)>> afterGameBuild_;
-    std::mutex buildMessagesMutex_;
-    std::vector<std::string> buildMessages_;  // errors and warnings of the last script build
     std::vector<std::string> managedTools_;   // names of the registered C# tools
     // the MCP server for AI assistants and its window (McpWindow.cpp)
     void startMcpServer();  // (re)starts with the settings (or stops when switched off)
@@ -793,7 +722,6 @@ private:
     void drawBuildSettings();
     void startGameBuild(bool runAfter, bool scriptsJustBuilt = false);
     void onGameBuildFinished(bool ok);
-    std::string addClientGraphics_;  // Build Settings: the graphics of the next "+ client"
     void runServer();
     // flags: the client's graphics as command-line flags (EditorSettings::runClientGraphics); empty = the game's choice
     void runClient(const std::string& graphics = {});
@@ -858,17 +786,10 @@ private:
     // git: hub operations (clone, init of new projects); the project's git is a module
     GitClient git_;
 
-    // build & run
-    std::thread gameBuildThread_;
-    std::atomic<int> gameBuildState_{0};  // 0 idle, 1 running, 2 ok, 3 failed
-    std::string gameBuildError_;
-    bool runAfterBuild_ = false;
-    bool buildAfterScripts_ = false;
+    // builds on worker threads (BuildService.h): the scripts, the game, native packages; the games started after
+    BuildService build_;
     bool newProjectGit_ = true;
     int newProjectGameType_ = 0;  // GameType of a new project
-    std::vector<RunningGame> running_;
-    int buildTarget_ = 0;  // index into gamePlatforms()
-    bool serverOnlyBuild_ = false;
 
     // hub
     char hubFilter_[64] = {};
@@ -890,26 +811,14 @@ private:
     char prefsNewKey_[128] = {};
     char prefsNewValue_[512] = {};
     float prefsCheckTimer_ = 0;
-    EditScene edit_;
-    float autosaveTimer_ = 0;
+    // selection: entities or a file (SelectionService.h)
+    SelectionService selection_;
+    // the edited scene as a document (SceneService.h); edit_ is its model: the world, the undo steps
+    SceneService scenes_{selection_};
+    EditScene& edit_ = scenes_.scene();
 
-    // native package builds (CMake on a worker thread)
-    std::thread packageBuildThread_;
-    std::atomic<int> packageBuildState_{0};  // 0 idle, 1 running, 2 succeeded, 3 failed
-    std::atomic<bool> packageBuildNeedsRestart_{false};
-
-    // scripts (dotnet build on a worker thread)
-    std::thread buildThread_;
-    std::atomic<int> buildState_{0};  // 0 idle, 1 running, 2 succeeded, 3 failed
-    std::atomic<int> buildErrors_{0};
-    bool lastBuildFailed_ = false;
-    bool playAfterBuild_ = false;
-    float scriptPollTimer_ = 0;
-    std::filesystem::file_time_type scriptStamp_{};
-
-    // play
-    PlaySettings playSettings_;
-    std::unique_ptr<PlaySession> session_;
+    // play mode (PlayService.h): the session, its settings, time control, the viewed world
+    PlayService play_;
     MapRegistry maps_;
     bool mapsLoaded_ = false;
     // Project Settings > Maps: the maps being edited (written when an edit is finished)
@@ -926,11 +835,6 @@ private:
         bool dragging = false;
         CellCoord dragStart;
     } mapsPage_;
-    bool paused_ = false;
-    bool stepOnce_ = false;
-    float timeScale_ = 1.0f;
-    int viewedPlayWorld_ = 0;     // Scene view + Hierarchy: 0 = server, 1.. = clients
-    MapInstanceId viewedInstanceId_ = 0;  // ...which instance of the server (0: the first)
     MapInstanceId statsInstance_ = 0;     // the instance the Network window's numbers come from
     // Window > Server > Instances on a dedicated server: its admin channel (the token stays in memory)
     struct DedicatedServer {
@@ -984,17 +888,11 @@ private:
     std::string heardControl_;
     char controlFilter_[64] = {};
 
-    // selection
-    EntityId selected_ = kInvalidEntity;
-    std::filesystem::path selectedAsset_;
-    bool inspectAsset_ = false;
+    // Hierarchy and Scene view requests
     char hierarchyFilter_[64] = {};
     bool focusRequested_ = false;
     bool renameEntityRequested_ = false;
-    // Hierarchy (Hierarchy.cpp): several selected entities (selected_ is the one in the inspector
-    // and under the gizmo), folders, grouping
-    std::vector<EntityId> selection_;
-    EntityId selectionAnchor_ = kInvalidEntity;  // Shift+click selects from here
+    // Hierarchy (Hierarchy.cpp): folders, grouping
     int hierarchyGroup_ = 0;                     // 0 folders, 1 prefab, 2 kind, 3 none
     std::string hierarchyFolder_;                // the selected folder (new entities go there)
     bool hierarchyFolderSelected_ = false;
@@ -1083,7 +981,6 @@ private:
 
     // modals
     Modal requestedModal_ = Modal::None;
-    std::function<void()> afterSave_;  // Unsaved: what to do after save / discard
     CreateKind createKind_ = CreateKind::Folder;
     ScriptKind createScriptKind_ = ScriptKind::Component;
     std::filesystem::path createFolder_;
@@ -1094,7 +991,6 @@ private:
     char hubDeleteConfirm_[128] = {};
     char newProjectName_[64] = "MyGame";
     char newProjectLocation_[512] = {};
-    std::filesystem::path recoveryCandidate_;
 
     // OS dialogs (callbacks may come from another thread)
     std::mutex dialogMutex_;

@@ -193,7 +193,7 @@ private:
             fs::create_directories(file.parent_path(), ec);
             std::ofstream(file) << doc.dump(2) << "\n";
             context_->refreshAssets();
-            if (window_->file() == file) window_->open(file);
+            window_->reloadIfShowing(file);
         }
         def.resolveTags(context_->projectSettings().get<ActionsSettings>().tags);
         json tracks = json::array();

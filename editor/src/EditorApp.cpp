@@ -116,7 +116,35 @@ std::filesystem::file_time_type newestIn(const fs::path& dir, bool scriptsOnly) 
 
 // ============================================================================ lifecycle
 
-EditorApp::EditorApp() = default;
+EditorApp::EditorApp() {
+    // game code that throws in play mode stops play mode, not the editor (PlayService.h)
+    play_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
+    // What the scene's file operations (SceneService.h) need from the editor around them.
+    scenes_.setHost({
+        .project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; },
+        .playing = [this] { return play_.running(); },
+        .autosaveSeconds = [this] { return settings_.autosaveSeconds; },
+        .opened = [this] { forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); }); },
+        .saved =
+            [this] {
+                if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
+                invalidateMaps();
+                mapsPage_.indexOf.clear();  // the cell map reads the new index
+                forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
+            },
+        .ask =
+            [this](SceneService::Prompt prompt) {
+                switch (prompt) {
+                    case SceneService::Prompt::SaveAs:
+                        std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
+                        openModal(Modal::SaveSceneAs);
+                        break;
+                    case SceneService::Prompt::Unsaved: openModal(Modal::Unsaved); break;
+                    case SceneService::Prompt::Recovery: openModal(Modal::Recovery); break;
+                }
+            },
+    });
+}
 EditorApp::~EditorApp() = default;
 
 bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
@@ -165,8 +193,8 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     }
     setLanguage(settings_.language);
 
-    playSettings_.clientCount = 2;
-    playSettings_.network = {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2};
+    play_.settings().clientCount = 2;
+    play_.settings().network = {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2};
     for (int i = 0; i < kDialogKinds; ++i) dialogRequests_[i] = {this, static_cast<DialogKind>(i)};
     // New projects go next to the last one by default (or next to the engine).
     fs::path location = options_.engineDir.parent_path();
@@ -191,7 +219,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     codeEditor_.setHost({
         .showWindow = [this] { focusWindow("CodeEditor"); },
         .openExternal = [this](const fs::path& file, int line) { openInScriptEditor(settings_.scriptEditor, project_.root, file, line); },
-        .filesSaved = [this] { if (settings_.autoBuildScripts) scriptStamp_ = {}; },  // build on the next poll
+        .filesSaved = [this] { if (settings_.autoBuildScripts) build_.scripts.stamp = {}; },  // build on the next poll
     });
 
     // AI assistants (MCP): available from the start, also in the hub (they can open a project)
@@ -227,17 +255,17 @@ void EditorApp::shutdown() {
     settings_.modules["codeEditor"] = codeEditor_.settings();
     if (projectOpen_) saveManagedWindows();  // C# windows reopen next time
     codeEditor_.closeProject();  // stops the C# language server
-    if (buildThread_.joinable()) buildThread_.join();
-    if (packageBuildThread_.joinable()) packageBuildThread_.join();
+    build_.scripts.job.wait();
+    build_.packages.job.wait();
     if (registryThread_.joinable()) registryThread_.join();
     stopPlay();
     savePrefabIfChanged();
     prefabWorld_.reset();
-    if (gameBuildThread_.joinable()) gameBuildThread_.join();
+    build_.game.job.wait();
     unloadPackages();
     git_.close();
     std::error_code ec;
-    if (projectOpen_ && !edit_.dirty()) fs::remove(recoveryFile(), ec);  // a clean exit needs no recovery
+    if (!edit_.dirty()) scenes_.removeRecoveryCopy();  // a clean exit needs no recovery
     saveSettings();
     setActiveAssets(nullptr);
     managedModule_.reset();
@@ -332,7 +360,7 @@ void EditorApp::onFocusGained() {
 std::string EditorApp::title() const {
     if (loadTask_) return "Multi Engine - " + trf("Opening {}...", loadTask_->title());
     if (!projectOpen_) return "Multi Engine";
-    return "Multi Engine - " + project_.name + " - " + sceneDisplayName() + (edit_.dirty() ? "*" : "");
+    return "Multi Engine - " + project_.name + " - " + scenes_.displayName() + (edit_.dirty() ? "*" : "");
 }
 
 // ============================================================================ project
@@ -345,8 +373,7 @@ void EditorApp::closeProject() {
     layoutIssues_.clear();
     codeEditor_.closeProject();
     stopPlay();
-    if (buildThread_.joinable()) buildThread_.join();
-    buildState_ = 0;
+    build_.scripts.job.discard();  // a build of the closing project: its result is not wanted
     savePrefabIfChanged();
     prefabWorld_.reset();
     prefabFile_.clear();
@@ -357,12 +384,10 @@ void EditorApp::closeProject() {
     for (SnapshotUndo* s : {settingsUndo_.get(), playUndo_.get(), buildUndo_.get(), prefsUndo_.get()})
         if (s) s->forget();
     assetUndo_.clear();
-    selected_ = kInvalidEntity;
-    selectedAsset_.clear();
-    inspectAsset_ = false;
+    selection_.reset();
     unloadPackages();
     std::error_code ec;
-    if (projectOpen_) fs::remove(recoveryFile(), ec);
+    scenes_.removeRecoveryCopy();
     scene_->invalidateAllAssets();  // first: meshes / textures being read in the background use assets_
     setActiveAssets(nullptr);
     assets_.close();
@@ -437,85 +462,14 @@ void EditorApp::rebuildTypes() {
 #else
     edit_.rebuildTypes(nullptr, &packages_);
 #endif
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
+    selection_.dropDead(edit_.world());
     if (!prefabFile_.empty()) loadPrefabForEditing(prefabFile_);
 }
 
 // ============================================================================ scenes
 
-std::string EditorApp::sceneDisplayName() const {
-    if (edit_.editingCells()) return trf("{} (cells)", pathToUtf8(edit_.file().stem()));
-    return edit_.file().empty() ? std::string(tr("Untitled")) : pathToUtf8(edit_.file().stem());
-}
-
-void EditorApp::newScene() {
-    edit_.clear();
-    selected_ = kInvalidEntity;
-}
-
-bool EditorApp::openScene(const fs::path& file) {
-    std::string error;
-    if (!edit_.loadFile(file, &error)) {
-        logError("{}", trf("Cannot open scene: {}", error));
-        return false;
-    }
-    selected_ = kInvalidEntity;
-    logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(file.filename()), edit_.world().entityCount()));
-    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });
-    return true;
-}
-
-bool EditorApp::reloadScene() {
-    if (session_ || edit_.file().empty()) return false;
-    std::error_code ec;
-    if (!fs::exists(edit_.file(), ec)) return false;
-    const EntityId keep = selected_;
-    if (edit_.editingCells()) {  // the same cells again
-        const CellRegion* region = edit_.cellRegion();
-        const std::optional<CellRegion> copy = region ? std::optional<CellRegion>(*region) : std::nullopt;
-        std::string error;
-        if (!edit_.loadCells(edit_.file(), edit_.cellSize(), copy ? &*copy : nullptr, &error)) return false;
-        if (edit_.world().alive(keep)) selected_ = keep;
-        return true;
-    }
-    if (!openScene(edit_.file())) return false;
-    if (edit_.world().alive(keep)) selected_ = keep;
-    return true;
-}
-
-bool EditorApp::saveScene() {
-    if (!projectOpen_) return false;
-    if (edit_.file().empty()) {
-        std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
-        openModal(Modal::SaveSceneAs);
-        return false;
-    }
-    std::string error;
-    if (!edit_.saveFile(edit_.file(), &error)) {
-        logError("{}", trf("Cannot save scene: {}", error));
-        return false;
-    }
-    if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
-    invalidateMaps();
-    mapsPage_.indexOf.clear();  // the cell map reads the new index
-    logInfo("{}", trf("Scene saved: {}", pathToUtf8(edit_.file().filename())));
-    std::error_code ec;
-    fs::remove(recoveryFile(), ec);
-    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
-    return true;
-}
-
 void EditorApp::runOrAskToSaveAll(std::function<void()> action) {
-    codeEditor_.runOrAskToSave([this, action = std::move(action)]() mutable { runOrAskToSave(std::move(action)); });
-}
-
-void EditorApp::runOrAskToSave(std::function<void()> action) {
-    if (projectOpen_ && edit_.dirty()) {
-        afterSave_ = std::move(action);
-        openModal(Modal::Unsaved);
-    } else {
-        action();
-    }
+    codeEditor_.runOrAskToSave([this, action = std::move(action)]() mutable { scenes_.runOrAskToSave(std::move(action)); });
 }
 
 // ============================================================================ scripts
@@ -540,52 +494,18 @@ bool EditorApp::scriptsOutdated() const {
 }
 
 void EditorApp::startScriptBuild() {
-    if (!projectOpen_ || buildState_ == 1) return;
-    if (buildThread_.joinable()) buildThread_.join();
-    buildState_ = 1;
-    buildErrors_ = 0;
-    {
-        std::lock_guard lock(buildMessagesMutex_);
-        buildMessages_.clear();
-    }
-    logInfo("{}", trf("Building scripts: {}", pathToUtf8(project_.solution().filename())));
-#ifdef _WIN32
-    // vcvars may have set Platform=x64, which breaks "dotnet build" of a .sln (MSB4126)
-    std::string cmd = "cmd.exe /d /s /c \"cd /d " + quoted(project_.root) + " && set Platform=&& dotnet build " +
-                      quoted(project_.solution()) + " -nologo -v:minimal -clp:NoSummary\"";
-#else
-    std::string cmd = "cd " + quoted(project_.root) + " && dotnet build " + quoted(project_.solution()) +
-                      " -nologo -v:minimal -clp:NoSummary";
-#endif
-    buildThread_ = std::thread([this, cmd] {
-        int rc = runCaptured(cmd, [this](std::string_view line) {
-            if (line.empty()) return;
-            if (line.find(": error ") != std::string_view::npos) {
-                ++buildErrors_;
-                logError("{}", line);
-                std::lock_guard lock(buildMessagesMutex_);
-                if (buildMessages_.size() < 500) buildMessages_.emplace_back(line);
-            } else if (line.find(": warning ") != std::string_view::npos) {
-                logWarn("{}", line);
-                std::lock_guard lock(buildMessagesMutex_);
-                if (buildMessages_.size() < 500) buildMessages_.emplace_back(line);
-            } else {
-                logInfo("[dotnet] {}", line);
-            }
-        });
-        buildState_ = (rc == 0 && buildErrors_ == 0) ? 2 : 3;
-    });
+    if (projectOpen_) build_.startScripts(project_);
 }
 
 void EditorApp::pollScriptChanges(float dt) {
     if (!projectOpen_) return;
-    scriptPollTimer_ += dt;
-    if (scriptPollTimer_ < 1.0f) return;
-    scriptPollTimer_ = 0;
+    build_.scripts.pollTimer += dt;
+    if (build_.scripts.pollTimer < 1.0f) return;
+    build_.scripts.pollTimer = 0;
     auto stamp = newestScriptTime();
-    if (stamp == scriptStamp_) return;
-    scriptStamp_ = stamp;
-    if (settings_.autoBuildScripts && buildState_ != 1) startScriptBuild();
+    if (stamp == build_.scripts.stamp) return;
+    build_.scripts.stamp = stamp;
+    if (settings_.autoBuildScripts && !build_.scripts.job.running()) startScriptBuild();
 }
 
 void EditorApp::onScriptBuildFinished(bool ok) {
@@ -593,30 +513,24 @@ void EditorApp::onScriptBuildFinished(bool ok) {
     struct RunWaiters {
         EditorApp* app;
         bool ok;
-        ~RunWaiters() {
-            auto waiters = std::move(app->afterScriptBuild_);
-            app->afterScriptBuild_.clear();
-            for (auto& w : waiters) w(ok);
-        }
+        ~RunWaiters() { app->build_.scripts.notify(ok); }
     } runWaiters{this, ok};
-    lastBuildFailed_ = !ok;
+    build_.scripts.lastFailed = !ok;
     if (!ok) {
-        logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", buildErrors_.load()));
-        playAfterBuild_ = false;
-        if (buildAfterScripts_) {
+        logError("{}", trf("Script build failed ({} errors). Double-click an error to open it.", build_.scripts.errors.load()));
+        build_.scripts.playAfter = false;
+        if (build_.game.afterScripts) {
             logError("{}", tr("Game build cancelled: fix the script errors first."));
-            auto waiters = std::move(afterGameBuild_);
-            afterGameBuild_.clear();
-            for (auto& w : waiters) w(false);
+            build_.game.notify(false);
         }
-        buildAfterScripts_ = false;
+        build_.game.afterScripts = false;
         return;
     }
     logInfo("{}", tr("Scripts built."));
 #ifdef ME_WITH_DOTNET
     if (!managedModule_) {
         loadManagedModule();
-    } else if (session_) {
+    } else if (play_.running()) {
         managedModule_->reload(false);  // systems only; components can change after Stop
     } else if (managedModule_->reload(true)) {
         rebuildTypes();
@@ -624,13 +538,13 @@ void EditorApp::onScriptBuildFinished(bool ok) {
     registerManagedTools();  // [EditorTool] methods may have changed
     refreshManagedEditor();
 #endif
-    if (playAfterBuild_) {
-        playAfterBuild_ = false;
+    if (build_.scripts.playAfter) {
+        build_.scripts.playAfter = false;
         startPlay();
     }
-    if (buildAfterScripts_) {
-        buildAfterScripts_ = false;
-        startGameBuild(runAfterBuild_, true);
+    if (build_.game.afterScripts) {
+        build_.game.afterScripts = false;
+        startGameBuild(build_.game.runAfter, true);
     }
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::ScriptsBuilt); });
 }
@@ -651,10 +565,7 @@ void EditorApp::refreshAssets() {
         for (AssetId id : m.importAssets(assets_, false)) assetChanged(id);
     });
     std::error_code ec;
-    if (!selectedAsset_.empty() && !fs::exists(selectedAsset_, ec)) {
-        selectedAsset_.clear();
-        inspectAsset_ = false;
-    }
+    if (!selection_.file().empty() && !fs::exists(selection_.file(), ec)) selection_.selectFile({});
     if (!contentFolder_.empty() && !fs::is_directory(contentFolder_, ec)) contentFolder_ = project_.assetsDir();
 }
 
@@ -709,8 +620,7 @@ void EditorApp::onFileDropped(const char* path) {
 
 void EditorApp::selectAsset(const fs::path& path) {
     if (prefabFile_ != path) savePrefabIfChanged();
-    selectedAsset_ = path;
-    inspectAsset_ = !path.empty();
+    selection_.selectFile(path);
     if (AssetDatabase::typeFromExtension(path) == AssetType::Prefab) loadPrefabForEditing(path);
     else {
         prefabWorld_.reset();
@@ -773,7 +683,7 @@ bool EditorApp::createPrefabFromModel(AssetId model, const fs::path& folder) {
 }
 
 EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
-    if (session_) return kInvalidEntity;
+    if (play_.running()) return kInvalidEntity;
     const AssetInfo* info = assets_.find(asset);
     if (!info) return kInvalidEntity;
     EntityId e = kInvalidEntity;
@@ -808,7 +718,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
         if (!edit_.world().get<Name>(e)) std::strncpy(edit_.world().add<Name>(e)->text, pathToUtf8(info->path.stem()).c_str(), sizeof(Name::text) - 1);
     } else if (info->type == AssetType::Scene) {
         fs::path file = info->path;
-        runOrAskToSave([this, file] { openScene(file); });
+        scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
         return kInvalidEntity;
     } else {
         return kInvalidEntity;
@@ -818,8 +728,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     updateAttachments(edit_.world());
     putInCurrentFolder(e);
     edit_.markChanged();
-    selected_ = e;
-    inspectAsset_ = false;
+    selection_.select(e);
     return e;
 }
 
@@ -885,7 +794,7 @@ void EditorApp::emptyProjectTrash() {
 
 void EditorApp::afterPathRemoved(const fs::path& path) {
     if (!edit_.file().empty() && (edit_.file() == path || isUnder(edit_.file(), path))) edit_.setFile({});
-    if (selectedAsset_ == path || isUnder(selectedAsset_, path)) selectAsset({});
+    if (selection_.file() == path || isUnder(selection_.file(), path)) selectAsset({});
     if (contentFolder_ == path || isUnder(contentFolder_, path)) contentFolder_ = path.parent_path();
     refreshAssets();
 }
@@ -934,7 +843,7 @@ bool EditorApp::movePath(const fs::path& from, const fs::path& toFolder) {
         return false;
     }
     if (edit_.file() == from) edit_.setFile(target);
-    if (selectedAsset_ == from) selectedAsset_ = target;
+    selection_.fileMoved(from, target);
     if (prefabFile_ == from) prefabFile_ = target;
     if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Move {}", pathToUtf8(from.filename())), from, target});
     refreshAssets();
@@ -969,7 +878,7 @@ bool EditorApp::renamePath(const fs::path& from, const std::string& newName) {
     }
     if (target.extension() == ".cs") renameCSharpType(target, pathToUtf8(from.stem()), newName);
     if (edit_.file() == from) edit_.setFile(target);
-    if (selectedAsset_ == from) selectedAsset_ = target;
+    selection_.fileMoved(from, target);
     if (prefabFile_ == from) prefabFile_ = target;
     if (contentFolder_ == from) contentFolder_ = target;
     if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Rename {}", pathToUtf8(from.filename())), from, target});
@@ -1007,8 +916,8 @@ void EditorApp::openPath(const fs::path& path) {
     }
     switch (AssetDatabase::typeFromExtension(path)) {
         case AssetType::Scene: {
-            if (session_) stopPlay();
-            runOrAskToSave([this, path] { openScene(path); });
+            if (play_.running()) stopPlay();
+            scenes_.runOrAskToSave([this, path] { scenes_.open(path); });
             return;
         }
         case AssetType::Prefab:
@@ -1113,7 +1022,7 @@ void EditorApp::processDialogResults() {
             }
             case DialogKind::OpenScene: {
                 fs::path file = pathFromUtf8(files[0]);
-                if (!session_) runOrAskToSave([this, file] { openScene(file); });
+                if (!play_.running()) scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
                 break;
             }
             case DialogKind::PackageFolder: addPackageFromFolder(pathFromUtf8(files[0])); break;
@@ -1157,9 +1066,9 @@ void EditorApp::savePrefabIfChanged() {
 // ============================================================================ play mode
 
 void EditorApp::startPlay() {
-    if (session_ || !projectOpen_) return;
-    if (buildState_ == 1) {
-        playAfterBuild_ = true;
+    if (play_.running() || !projectOpen_) return;
+    if (build_.scripts.job.running()) {
+        build_.scripts.playAfter = true;
         logInfo("{}", tr("Waiting for the script build to finish..."));
         return;
     }
@@ -1170,39 +1079,29 @@ void EditorApp::startPlay() {
     }
     savePrefabIfChanged();
     edit_.commit();
-    playSettings_.maps = playMaps(playSettings_.startMap);  // players start in the map of the open scene
+    play_.settings().maps = playMaps(play_.settings().startMap);  // players start in the map of the open scene
     // A singleplayer game plays like its build: the local server's settings (Network > Local game).
     const bool localGame = project_.settings.player.gameType == GameType::Singleplayer;
-    playSettings_.server = serverSettings(project_.settings, localGame);
-    playSettings_.client = clientSettings(project_.settings, localGame);
+    play_.settings().server = serverSettings(project_.settings, localGame);
+    play_.settings().client = clientSettings(project_.settings, localGame);
     // A game with a local server: test clients play as its player "local" (without package me.auth).
-    playSettings_.localAccount = project_.settings.player.hasLocalServer();
+    play_.settings().localAccount = project_.settings.player.hasLocalServer();
     // Session (C#): test clients start as the built game would (Player > Game type, Start mode)
-    playSettings_.gameType = project_.settings.player.gameType;
-    playSettings_.startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
+    play_.settings().gameType = project_.settings.player.gameType;
+    play_.settings().startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
     packages_.configure(project_.settings);
-    session_ = std::make_unique<PlaySession>(*managedModule_, playSettings_, &packages_);
-    if (!guard("Play", [this] {
-            if (!session_->start()) session_.reset();
-        }) ||
-        !session_) {
-        session_.reset();
-        return;
-    }
-    setSessionControl(session_.get());  // Session.StartLocal / Connect / Leave of the test clients
-    paused_ = false;
+    if (!play_.start(*managedModule_, &packages_)) return;
     inputClient_ = nullptr;
     playInput_.clear();
     cursorReleased_ = false;
     // Like a real game: the Game view shows (and controls) the first client; the Scene view and the
-    // Hierarchy show the same client's world (the server world is one click away).
+    // Hierarchy show the same client's world (PlayService::start).
     gameClient_ = 0;
-    viewedPlayWorld_ = session_->clientCount() > 0 ? 1 : 0;
     focusWindow("Game");
     lastReliable_ = lastUnreliable_ = 0;
     std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
     std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
-    logInfo("{}", trf("Play: server + {} client(s)", playSettings_.clientCount));
+    logInfo("{}", trf("Play: server + {} client(s)", play_.settings().clientCount));
     // the shader warm-up of the Game view (its map's materials) and the pipelines made while playing
     // (docs/design/pipeline-cache.md): recorded for the warm-up of game builds
     {
@@ -1229,8 +1128,8 @@ void EditorApp::startPlay() {
 
 void EditorApp::playDefaultsForGameType() {
     if (project_.settings.player.gameType != GameType::Singleplayer) return;
-    playSettings_.clientCount = 1;  // the player
-    playSettings_.network = {};     // an in-memory network: no lag, no loss
+    play_.settings().clientCount = 1;  // the player
+    play_.settings().network = {};     // an in-memory network: no lag, no loss
 }
 
 std::mutex EditorApp::playSpawnsMutex_;
@@ -1246,7 +1145,7 @@ void EditorApp::recordSpawn(const World& world, AssetId prefab) {
 }
 
 void EditorApp::stopPlay() {
-    if (!session_) return;
+    if (!play_.running()) return;
     inputClient_ = nullptr;
     setActiveQualityLevel(-1);  // the game's quality choice ends with it (a build starts at the default too)
     playInput_.clear();
@@ -1254,9 +1153,7 @@ void EditorApp::stopPlay() {
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
     eventsSeen_.clear();
     eventsSelectedRecord_ = 0;
-    setSessionControl(nullptr);
-    guard("Stop", [this] { session_.reset(); });
-    session_.reset();
+    play_.stop();
     // the pipelines the game made while it was played: the warm-up of builds replays them
     scene_->setRecipeRecorder({});
     if (!playRecipes_.empty()) {
@@ -1284,35 +1181,12 @@ void EditorApp::stopPlay() {
     playWarmup_.reset();
     scene_->device().setPipelinePhase(rhi::PipelinePhase::Editing);
     forEachPackage("onPlayStopped", [](EditorPackage& m) { m.onPlayStopped(); });
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
+    selection_.dropDead(edit_.world());
     logInfo("{}", tr("Stop"));
 }
 
-int EditorApp::playWorldCount() const { return session_ ? 1 + session_->clientCount() : 0; }
-
-World* EditorApp::playWorld(int index) {
-    if (!session_) return nullptr;
-    if (index == 0) return viewedInstance() ? &viewedInstance()->world() : nullptr;
-    if (index - 1 < session_->clientCount()) return &session_->client(index - 1).world();
-    return nullptr;
-}
-
-ClientHost* EditorApp::playClient(int index) {
-    if (!session_ || index <= 0 || index - 1 >= session_->clientCount()) return nullptr;
-    return &session_->client(index - 1);
-}
-
-std::string EditorApp::playWorldName(int index) const {
-    if (index == 0) {
-        MapInstance* viewed = const_cast<EditorApp*>(this)->viewedInstance();
-        return viewed ? trf("Server: {}", viewed->name()) : std::string(tr("Server"));
-    }
-    ClientHost* c = const_cast<EditorApp*>(this)->playClient(index);
-    return c ? trf("Client {} (player {})", index - 1, c->id()) : std::string("?");
-}
-
 World* EditorApp::viewedWorld() {
-    if (session_) return playWorld(viewedPlayWorld_);
+    if (play_.running()) return play_.viewedWorld();
     return projectOpen_ ? &edit_.world() : nullptr;
 }
 
@@ -1342,23 +1216,14 @@ void EditorApp::update(float dt) {
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
     if (mcp_) mcp_->update();  // tells clients when the tool list changed
-    int state = buildState_.load();
-    if (state == 2 || state == 3) {
-        buildState_ = 0;
-        if (buildThread_.joinable()) buildThread_.join();
-        onScriptBuildFinished(state == 2);
-    }
-    state = packageBuildState_.load();
-    if (state == 2 || state == 3) {
-        packageBuildState_ = 0;
-        onPackageBuildFinished(state == 2);
-    }
+    if (const auto built = build_.scripts.job.takeResult()) onScriptBuildFinished(*built);
+    if (const auto built = build_.packages.job.takeResult()) onPackageBuildFinished(*built);
     pollScriptChanges(dt);
     if (aiFilesDirty_) {
         aiFilesDirty_ = false;
         refreshAiFiles();
     }
-    if (projectOpen_ && !session_) updateAttachments(edit_.world());  // attached entities follow their parents while editing
+    if (projectOpen_ && !play_.running()) updateAttachments(edit_.world());  // attached entities follow their parents while editing
     git_.update();  // hub: clone / init results
     codeEditor_.setLanguage(language());
     codeEditor_.update(dt);
@@ -1369,42 +1234,20 @@ void EditorApp::update(float dt) {
         reloadPackages();
     }
     forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
-    autosave(dt);
+    scenes_.autosave(dt);
 
     // game build + processes started from the editor
-    int gameState = gameBuildState_.load();
-    if (gameState == 2 || gameState == 3) {
-        gameBuildState_ = 0;
-        if (gameBuildThread_.joinable()) gameBuildThread_.join();
-        onGameBuildFinished(gameState == 2);
-    }
-    for (auto it = running_.begin(); it != running_.end();) {
-        if (it->process->running()) {
-            ++it;
-            continue;
-        }
-        logInfo("{}", trf("{} exited (code {})", it->label, it->process->exitCode()));
-        if (it->clientIndex >= 0) {
-            std::lock_guard lock(clientEndpointsMutex_);
-            clientEndpoints_.erase(it->clientIndex);
-        }
-        it = running_.erase(it);
-    }
+    if (const auto built = build_.game.job.takeResult()) onGameBuildFinished(*built);
+    build_.reapExited([](const RunningGame& game) { logInfo("{}", trf("{} exited (code {})", game.label, game.process->exitCode())); });
 
     fps_ = fps_ * 0.95f + (dt > 0 ? 1.0f / dt : 0) * 0.05f;
     editorTime_ += dt;
-    if (!session_) return;
+    if (!play_.running()) return;
     updateGameInput();
-    if (!paused_ || stepOnce_) {
-        float step = stepOnce_ ? 1.0f / 60.0f : dt * timeScale_;
-        // Game code (C++ modules, C# is guarded on its side) failing in play mode stops play
-        // mode instead of the editor.
-        if (!guard("Play mode", [&] { session_->update(std::min(step, 0.1f)); })) {
-            logError("{}", tr("Play mode stopped after an error (see above). The edited scene is not affected."));
-            stopPlay();
-            return;
-        }
-        stepOnce_ = false;
+    if (!play_.advance(dt)) {
+        logError("{}", tr("Play mode stopped after an error (see above). The edited scene is not affected."));
+        stopPlay();
+        return;
     }
     guard("Events", [this] { updateEventTracing(); });
     // the game may have asked for mouse look (Input.CursorLocked); Esc in the Game view frees the mouse
@@ -1421,7 +1264,7 @@ void EditorApp::sampleStats(float dt) {
     statsTimer_ += dt;
     if (statsTimer_ < 1.0f) return;
     statsTimer_ -= 1.0f;
-    MapInstance* viewed = viewedInstance();
+    MapInstance* viewed = play_.viewedInstance();
     if (!viewed) return;
     const auto& s = viewed->stats();
     if (viewed->id() != statsInstance_) {  // another instance: its own counters
@@ -1439,7 +1282,7 @@ void EditorApp::sampleStats(float dt) {
 // ============================================================================ frame + menus
 
 void EditorApp::beginUiFrame() {
-    uiRecorder_.beginFrame();  // an agent asked for the UI as data: this frame is recorded (AgentMode.cpp)
+    agent_.recorder.beginFrame();  // an agent asked for the UI as data: this frame is recorded (AgentMode.cpp)
     ImGuizmo::BeginFrame();
     // The scene target follows the size the viewport panel asked for last frame.
     uint32_t w = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.x));
@@ -1520,7 +1363,7 @@ void EditorApp::drawUi() {
     handleShortcuts();
 
     // One undo step per finished interaction (not per frame of a drag).
-    if (!session_ && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !undoHeld_) edit_.commit();
+    if (!play_.running() && !ImGui::IsAnyItemActive() && !ImGuizmo::IsUsing() && !undoHeld_) edit_.commit();
     // ...and of the other stacks (a node dragged on a canvas: when the mouse button is up)
     bool mouseDown = false;
     for (bool down : ImGui::GetIO().MouseDown) mouseDown = mouseDown || down;
@@ -1692,7 +1535,7 @@ void EditorApp::drawModals() {
                     fs::create_directories(folder, ec);
                     if (createScript(options_.engineDir, project_, createScriptKind_, folder, nameBuffer_, &created, &error)) {
                         openScript(created, 1);
-                        if (settings_.autoBuildScripts) scriptStamp_ = {};  // build on the next poll
+                        if (settings_.autoBuildScripts) build_.scripts.stamp = {};  // build on the next poll
                     }
                     break;
             }
@@ -1746,11 +1589,7 @@ void EditorApp::drawModals() {
             if (edit_.saveFile(file, &error)) {
                 assets_.ensure(file);
                 logInfo("{}", trf("Scene saved: {}", pathToUtf8(file.filename())));
-                if (afterSave_) {
-                    auto action = std::move(afterSave_);
-                    afterSave_ = nullptr;
-                    action();
-                }
+                scenes_.continueAfterSave();
             } else {
                 logError("{}", error);
             }
@@ -1759,7 +1598,7 @@ void EditorApp::drawModals() {
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120)) {
-            afterSave_ = nullptr;
+            scenes_.cancelAfterSave();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1768,31 +1607,21 @@ void EditorApp::drawModals() {
     // ---- unsaved changes
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + " " + ids[5]).c_str(), nullptr, flags)) {
-        ImGui::TextUnformatted(trf("Save changes to scene \"{}\"?", sceneDisplayName()).c_str());
+        ImGui::TextUnformatted(trf("Save changes to scene \"{}\"?", scenes_.displayName()).c_str());
         if (ui::button(tr("Save"), ui::Icon::None, nullptr, false, 120)) {
             ImGui::CloseCurrentPopup();
-            if (edit_.file().empty()) {
-                std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
-                openModal(Modal::SaveSceneAs);  // continues with afterSave_
-            } else if (saveScene() && afterSave_) {
-                auto action = std::move(afterSave_);
-                afterSave_ = nullptr;
-                action();
-            }
+            // without a file: the "Save scene as" dialog, which then continues with the pending action
+            if (scenes_.save()) scenes_.continueAfterSave();
         }
         ImGui::SameLine();
         if (ui::button(tr("Don't save"), ui::Icon::None, nullptr, false, 120)) {
             ImGui::CloseCurrentPopup();
-            edit_.resetHistory();  // discard: nothing is dirty any more
-            if (afterSave_) {
-                auto action = std::move(afterSave_);
-                afterSave_ = nullptr;
-                action();
-            }
+            scenes_.discardChanges();  // nothing is dirty any more
+            scenes_.continueAfterSave();
         }
         ImGui::SameLine();
         if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            afterSave_ = nullptr;
+            scenes_.cancelAfterSave();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1831,26 +1660,16 @@ void EditorApp::drawModals() {
     if (ImGui::BeginPopupModal((std::string(tr("Recover unsaved changes")) + " " + ids[9]).c_str(), nullptr, flags)) {
         std::error_code ec;
         ImGui::TextUnformatted(tr("The editor did not close normally last time."));
-        ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", sceneDisplayName(),
-                                   formatFileTime(fs::last_write_time(recoveryCandidate_, ec)))
+        ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", scenes_.displayName(),
+                                   formatFileTime(fs::last_write_time(scenes_.recoveryCandidate(), ec)))
                                    .c_str());
         if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 160)) {
-            nlohmann::json data;
-            std::string error;
-            if (scene::readJson(recoveryCandidate_, data, &error) && data.contains("scene")) {
-                fs::path file = pathFromUtf8(data.value("file", std::string()));
-                edit_.load(data["scene"]);
-                edit_.setFile(file);
-                edit_.markChanged();  // restored but not saved yet
-                logInfo("{}", tr("Unsaved changes restored. Save the scene to keep them."));
-            } else {
-                logError("{}", error);
-            }
+            scenes_.restoreRecovery();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ui::button(tr("Discard"), ui::Icon::None, nullptr, false, 160)) {
-            fs::remove(recoveryCandidate_, ec);
+            scenes_.discardRecovery();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

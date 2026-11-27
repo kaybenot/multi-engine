@@ -15,6 +15,7 @@
 #include "me/animation/ClipTools.h"
 #include "me/animation/PoseTools.h"
 #include "me/editor/AssetDocument.h"
+#include "me/editor/Timeline.h"
 #include "me/editor/EditorPackage.h"
 
 namespace me::editor {
@@ -129,8 +130,8 @@ private:
     void sortKeys();  // after a drag that may have crossed keys: order restored, the selection follows
 
     // ---- coordinates
-    float timeToX(float t) const { return timelineX_ + (t - scroll_) * pxPerSecond_; }
-    float xToTime(float x) const { return scroll_ + (x - timelineX_) / pxPerSecond_; }
+    float timeToX(float t) const { return axis_.x(t); }
+    float xToTime(float x) const { return static_cast<float>(axis_.time(x)); }
     float valueToY(float v) const;
     float yToValue(float y) const;
 
@@ -176,8 +177,9 @@ private:
 
     // view
     View view_ = View::Dopesheet;
-    float pxPerSecond_ = 160.0f;
-    float scroll_ = -0.1f;  // seconds at the timeline's left edge
+    // The time axis (me/editor/Timeline.h): zoom, pan and the ruler are those of every timeline of the editor.
+    TimelineView axis_;
+    bool fitTime_ = true;  // show the whole clip at the next frame
     float timelineX_ = 0.0f, timelineWidth_ = 1.0f;
     float curveMin_ = -1.0f, curveMax_ = 1.0f;  // the curve view's value range
     ImVec2 curveOrigin_{}, curveSize_{};

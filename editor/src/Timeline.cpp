@@ -66,16 +66,21 @@ double TimelineView::snap(double t, const std::vector<double>* edges) const {
 
 // The distance between minor ticks so that they are at least a few pixels apart; labels on every `labelStep`.
 double TimelineView::tickStep(double* labelStep) const {
-    static const double kSteps[] = {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600};
-    double minor = kSteps[sizeof(kSteps) / sizeof(kSteps[0]) - 1], label = minor;
-    for (double s : kSteps)
-        if (s * pxPerSecond >= 7.0) {
-            minor = s;
+    static const double kSeconds[] = {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600};
+    static const double kFrames[] = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 18000, 108000};
+    const bool frames = frameRate > 0.0;
+    const double* steps = frames ? kFrames : kSeconds;
+    const size_t count = frames ? sizeof(kFrames) / sizeof(kFrames[0]) : sizeof(kSeconds) / sizeof(kSeconds[0]);
+    const double unit = frames ? 1.0 / frameRate : 1.0;  // seconds of one step unit
+    double minor = steps[count - 1] * unit, label = minor;
+    for (size_t i = 0; i < count; ++i)
+        if (steps[i] * unit * pxPerSecond >= 7.0) {
+            minor = steps[i] * unit;
             break;
         }
-    for (double s : kSteps)
-        if (s * pxPerSecond >= 70.0 && s >= minor) {
-            label = s;
+    for (size_t i = 0; i < count; ++i)
+        if (steps[i] * unit * pxPerSecond >= (frames ? 50.0 : 70.0) && steps[i] * unit >= minor) {
+            label = steps[i] * unit;
             break;
         }
     if (labelStep) *labelStep = std::max(label, minor);
@@ -97,7 +102,8 @@ void TimelineView::drawRuler(ImDrawList* draw, ImVec2 min, ImVec2 max) const {
         draw->AddLine(ImVec2(sx, max.y - (major ? 10.0f : 5.0f)), ImVec2(sx, max.y), tick);
         if (!major) continue;
         char text[32];
-        if (labelStep >= 60.0) std::snprintf(text, sizeof(text), "%d:%02d", static_cast<int>(t) / 60, static_cast<int>(t) % 60);
+        if (frameRate > 0.0) std::snprintf(text, sizeof(text), "%lld", std::llround(t * frameRate));
+        else if (labelStep >= 60.0) std::snprintf(text, sizeof(text), "%d:%02d", static_cast<int>(t) / 60, static_cast<int>(t) % 60);
         else if (labelStep >= 1.0) std::snprintf(text, sizeof(text), "%.0f s", t);
         else if (labelStep >= 0.01) std::snprintf(text, sizeof(text), "%.2f", t);
         else std::snprintf(text, sizeof(text), "%.0f ms", t * 1000.0);

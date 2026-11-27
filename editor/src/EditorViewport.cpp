@@ -130,7 +130,7 @@ EntityId EditorApp::pick(ImVec2 mouse) const {
     float best = std::numeric_limits<float>::max();
     EntityId hit = kInvalidEntity;
     for (const DrawRef& ref : drawn_) {
-        if (!session_ && edit_.meta(ref.entity).locked) continue;  // locked in the Hierarchy
+        if (!play_.running() && edit_.meta(ref.entity).locked) continue;  // locked in the Hierarchy
         const auto& in = ref.instance;
         Vec3 mn, mx;
         scene_->meshBounds(ref.mesh, mn, mx);
@@ -149,7 +149,7 @@ EntityId EditorApp::pick(ImVec2 mouse) const {
     // what packages draw themselves (terrains): the nearest wins
     float t = 0.0f;
     EntityId entity = kInvalidEntity;
-    if (packageRaycast(o, d, t, entity) && t < best && (session_ || !edit_.meta(entity).locked)) hit = entity;
+    if (packageRaycast(o, d, t, entity) && t < best && (play_.running() || !edit_.meta(entity).locked)) hit = entity;
     return hit;
 }
 
@@ -176,7 +176,7 @@ std::vector<EntityId> EditorApp::entitiesInRect(ImVec2 lo, ImVec2 hi) const {
     std::vector<EntityId> out;
     auto inside = [&](ImVec2 p) { return p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y; };
     auto take = [&](EntityId e) {
-        if (!session_ && edit_.meta(e).locked) return;
+        if (!play_.running() && edit_.meta(e).locked) return;
         if (std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
     };
     // models and markers: the center of their bounds on screen; lights, cameras, empty entities: their icon
@@ -219,14 +219,14 @@ void EditorApp::drawEntityIcons(World& world, ImDrawList* draw) {
     const ComponentId terrainId = reg.idOf("MultiEngine.Terrain");
     const ComponentId audioId = reg.idOf("MultiEngine.AudioEmitter");
     if (transformId == kInvalidComponent) return;
-    ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr;
+    ClientHost* viewer = play_.running() && interpolate_ ? play_.viewedClient() : nullptr;
     const float size = ImGui::GetFontSize() * 0.95f;
     for (EntityId e : world.entitiesWith(transformId)) {
         if (const auto* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr; model && model->mesh != 0) continue;
         if (serverOnlyId != kInvalidComponent && world.has(serverOnlyId, e)) continue;  // the purple marker block
         if (terrainId != kInvalidComponent && world.has(terrainId, e)) continue;
         if (render::isLightOnly(world, e, modelId) || render::isCameraOnly(world, e, modelId)) continue;  // their own icons
-        if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;
+        if (!play_.running() && !showHiddenEntities_ && edit_.meta(e).hidden) continue;
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (viewer) viewer->sampleTransform(e, t);
         ImVec2 c;
@@ -240,7 +240,7 @@ void EditorApp::drawEntityIcons(World& world, ImDrawList* draw) {
                     icon = ui::Icon::Script;
                     break;
                 }
-        const bool selectedOne = e == selected_ && !inspectAsset_;
+        const bool selectedOne = selection_.isPrimary(e);
         const ImU32 color = selectedOne ? ui::accentColor() : ui::color(ui::Role::PictureText, 0.85f);
         draw->AddCircleFilled(c, size * 0.75f, ui::color(ui::Role::PictureShade, selectedOne ? 0.9f : 0.67f), 20);
         draw->AddCircle(c, size * 0.75f, color, 20, selectedOne ? 2.0f : 1.0f);
@@ -261,8 +261,8 @@ bool EditorApp::overlayProject(Vec3 p, ImVec2& out) const {
 bool EditorApp::drawGizmo() {
     // Play mode: the world in the Scene view (changes are live and gone after Stop, like any play mode change).
     World* world = viewedWorld();
-    if (!world || selected_ == kInvalidEntity || inspectAsset_ || !world->alive(selected_)) return false;
-    Transform* t = world->get<Transform>(selected_);
+    if (!world || !selection_.hasEntity() || !world->alive(selection_.primary())) return false;
+    Transform* t = world->get<Transform>(selection_.primary());
     if (!t) return false;
 
     ImGuizmo::SetOrthographic(false);
@@ -289,9 +289,9 @@ bool EditorApp::drawGizmo() {
         if (op == ImGuizmo::ROTATE) t->rotation = rotation;
         if (op == ImGuizmo::SCALE) t->scale = scale;
         // an attached entity: the gizmo moves its place on the parent (updateAttachments would undo it)
-        if (Attachment* a = world->get<Attachment>(selected_); a && a->parent != selected_ && world->alive(a->parent))
+        if (Attachment* a = world->get<Attachment>(selection_.primary()); a && a->parent != selection_.primary() && world->alive(a->parent))
             if (const Transform* pt = world->get<Transform>(a->parent)) attachKeepingPlace(*a, *pt, *t);
-        if (!session_) edit_.markChanged(op == ImGuizmo::TRANSLATE ? tr("Move") : op == ImGuizmo::ROTATE ? tr("Rotate") : tr("Scale"));
+        if (!play_.running()) edit_.markChanged(op == ImGuizmo::TRANSLATE ? tr("Move") : op == ImGuizmo::ROTATE ? tr("Rotate") : tr("Scale"));
     }
     return ImGuizmo::IsOver() || ImGuizmo::IsUsing();
 }
@@ -363,7 +363,7 @@ void EditorApp::drawViewportToolbar() {
             ui::dragFloat("##far", &camera_.zFar, 10.0f, 10.0f, 1000000.0f, "%.0f");
             ui::endProperties();
         }
-        if (ImGui::MenuItem(tr("Frame selected"), "F", false, selected_ != kInvalidEntity)) focusRequested_ = true;
+        if (ImGui::MenuItem(tr("Frame selected"), "F", false, selection_.primary() != kInvalidEntity)) focusRequested_ = true;
         if (ImGui::MenuItem(tr("Reset camera"))) {
             const float speed = camera_.speed;
             camera_ = EditorCamera{};
@@ -376,19 +376,19 @@ void EditorApp::drawViewportToolbar() {
     // C# [ToolbarItem("Scene")] methods
     drawManagedToolbarItems("Scene");
     // right side: which world this is (play mode: a server instance or a client, chosen here or in the Hierarchy)
-    const std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
-                                      : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
-    const bool clientWorld = session_ && viewedPlayWorld_ > 0;
+    const std::string info = play_.running() ? trf("{}  |  {} objects", play_.viewedName(), drawn_.size())
+                                      : trf("{}  |  {} objects", scenes_.displayName(), drawn_.size());
+    const bool clientWorld = play_.running() && play_.viewed() > 0;
     const float infoW = ImGui::CalcTextSize(info.c_str()).x + (clientWorld ? ImGui::CalcTextSize(tr("Interpolation")).x + ImGui::GetFrameHeight() * 2 : 0.0f) +
-                        (session_ ? ImGui::GetFrameHeight() * 2 : 0.0f);
+                        (play_.running() ? ImGui::GetFrameHeight() * 2 : 0.0f);
     ui::toolbarAlignRight(infoW + ImGui::GetStyle().ItemSpacing.x * 2);
     if (clientWorld) {
         if (ui::toolbarToggle("interp", Icon::Client, tr("Interpolation"), interpolate_,
                               tr("Show the client's smoothed positions (what its player sees) instead of the last received ones.")))
             interpolate_ = !interpolate_;
     }
-    if (session_) {
-        if (ui::toolbarDropdown("sceneWorld", viewedPlayWorld_ == 0 ? Icon::Server : Icon::Client, info.c_str(),
+    if (play_.running()) {
+        if (ui::toolbarDropdown("sceneWorld", play_.viewsServer() ? Icon::Server : Icon::Client, info.c_str(),
                                 tr("Which world the Scene view, the Hierarchy and the Inspector show")))
             ImGui::OpenPopup("sceneWorld");
         if (ImGui::BeginPopup("sceneWorld")) {
@@ -446,14 +446,14 @@ void EditorApp::drawViewport() {
     }
     if (focusRequested_) {  // F / menu: applied before the view is fixed for this frame
         focusRequested_ = false;
-        focusOn(selected_);
+        focusOn(selection_.primary());
     }
     frameView_ = currentSceneView();
     frameViewValid_ = true;
     lastViewProj_ = frameView_.viewProj();
 
     // --- drop models / prefabs from the content browser onto the ground, materials onto models
-    if (!session_ && ImGui::BeginDragDropTarget()) {
+    if (!play_.running() && ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET", ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect)) {
             const AssetId dropped = *static_cast<const AssetId*>(p->Data);
             const AssetInfo* droppedInfo = assets_.find(dropped);
@@ -471,8 +471,7 @@ void EditorApp::drawViewport() {
                 if (model && p->IsDelivery()) {
                     model->material = dropped;
                     edit_.markChanged();
-                    selected_ = target;
-                    inspectAsset_ = false;
+                    selection_.select(target);
                 }
             } else {
                 Vec3 at = groundPointUnder(ImGui::GetMousePos());
@@ -496,8 +495,8 @@ void EditorApp::drawViewport() {
         overlay.origin = viewportOrigin_;
         overlay.size = viewportSize_;
         overlay.world = viewedWorld();
-        overlay.selected = inspectAsset_ ? kInvalidEntity : selected_;
-        overlay.playing = session_ != nullptr;
+        overlay.selected = selection_.entity();
+        overlay.playing = play_.running();
         forEachPackage("drawSceneOverlay", [&](EditorPackage& m) { m.drawSceneOverlay(overlay); });
     }
 
@@ -534,12 +533,12 @@ void EditorApp::drawViewport() {
             for (EntityId e : world->entitiesWith(transformId)) {
                 const bool isCamera = render::isCameraOnly(*world, e, modelId);
                 if (!isCamera && !render::isLightOnly(*world, e, modelId)) continue;
-                if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;
+                if (!play_.running() && !showHiddenEntities_ && edit_.meta(e).hidden) continue;
                 Transform t = *static_cast<const Transform*>(world->get(transformId, e));
-                if (ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr) viewer->sampleTransform(e, t);
+                if (ClientHost* viewer = play_.running() && interpolate_ ? play_.viewedClient() : nullptr) viewer->sampleTransform(e, t);
                 ImVec2 c;
                 if (!overlayProject(t.position, c)) continue;
-                const bool selectedOne = e == selected_ && !inspectAsset_;
+                const bool selectedOne = selection_.isPrimary(e);
                 if (isCamera) {  // a small camera; the selected one shows what it sees (its frustum, up to a few meters)
                     const ImU32 color = selectedOne ? ui::overlayColor(ui::Hue::Sky) : ui::overlayColor(ui::Hue::Sky, 0.67f);
                     draw->AddRectFilled(ImVec2(c.x - 8, c.y - 5), ImVec2(c.x + 4, c.y + 5), color, ui::rounding(ui::Shape::Frame));
@@ -645,7 +644,7 @@ void EditorApp::drawViewport() {
     }
 
     // --- labels of server-only markers (spawners, start points, ...)
-    if (!session_ && settings_.showServerMarkers) {
+    if (!play_.running() && settings_.showServerMarkers) {
         const ComponentId nameId = edit_.registry().idOf(kNameName);
         for (const DrawRef& ref : drawn_) {
             if (!ref.marker) continue;
@@ -675,8 +674,8 @@ void EditorApp::drawViewport() {
         tool.cameraPosition = camera_.position;
         tool.cameraForward = camera_.forward();
         tool.world = viewedWorld();
-        tool.selected = inspectAsset_ ? kInvalidEntity : selected_;
-        tool.playing = session_ != nullptr;
+        tool.selected = selection_.entity();
+        tool.playing = play_.running();
         tool.hovered = hovered && !flying_;
         tool.flying = flying_;
         tool.focused = ImGui::IsWindowFocused();
@@ -693,7 +692,7 @@ void EditorApp::drawViewport() {
 
     // --- gizmo, then the toolbar on top of it
     const bool overGizmo = tool.captureMouse || tool.hideGizmo ? false : drawGizmo();
-    if (ImGuizmo::IsUsing() && !gizmoWasUsing_) inspectAsset_ = false;
+    if (ImGuizmo::IsUsing() && !gizmoWasUsing_) selection_.showEntities();
     gizmoWasUsing_ = ImGuizmo::IsUsing();
     const bool overUi = ImGui::IsAnyItemHovered();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
@@ -721,22 +720,20 @@ void EditorApp::drawViewport() {
                 EntityId hit = pick(mouse);
                 for (const SceneIcon& icon : sceneIcons_)
                     if ((icon.screen.x - mouse.x) * (icon.screen.x - mouse.x) + (icon.screen.y - mouse.y) * (icon.screen.y - mouse.y) < 14.0f * 14.0f &&
-                        (session_ || !edit_.meta(icon.entity).locked))
+                        (play_.running() || !edit_.meta(icon.entity).locked))
                         hit = icon.entity;
-                if (session_) {
-                    selected_ = hit;
-                    inspectAsset_ = false;
+                if (play_.running()) {
+                    selection_.select(hit);
                 } else {
                     clickSelect(hit, add, false);  // Ctrl/Shift+click: add to the selection
                 }
             } else {
                 std::vector<EntityId> inside = entitiesInRect(lo, hi);
-                if (session_) {
-                    selected_ = inside.empty() ? kInvalidEntity : inside.back();
-                    inspectAsset_ = false;
+                if (play_.running()) {
+                    selection_.select(inside.empty() ? kInvalidEntity : inside.back());
                 } else {
                     syncSelection();
-                    std::vector<EntityId> chosen = add ? selection_ : std::vector<EntityId>{};
+                    std::vector<EntityId> chosen = add ? selection_.list() : std::vector<EntityId>{};
                     for (EntityId e : inside)
                         if (std::find(chosen.begin(), chosen.end(), e) == chosen.end()) chosen.push_back(e);
                     managedSelect(chosen);
@@ -753,7 +750,7 @@ void EditorApp::drawViewport() {
             if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmoOperation_ = 1;
             if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOperation_ = 2;
         }
-        if (!session_ && selected_ != kInvalidEntity && !inspectAsset_) {
+        if (!play_.running() && selection_.hasEntity()) {
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelection();
             else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
         }
@@ -776,7 +773,7 @@ render::SceneView EditorApp::currentSceneView() {
     view.time = static_cast<float>(editorTime_);
     view.deltaTime = ImGui::GetIO().DeltaTime;
     if (const World* world = viewedWorld()) {
-        const ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr;
+        const ClientHost* viewer = play_.running() && interpolate_ ? play_.viewedClient() : nullptr;
         render::collectLighting(*world, view.lighting, viewer);
         render::collectEnvironment(*world, kInvalidEntity, view.cameraPosition, project_.settings.get<RenderingSettings>().defaultVolumeProfile,
                                    view.environment, viewer);
@@ -803,8 +800,8 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         const ComponentId transformId = reg.idOf(kTransformName);
         const ComponentId modelId = reg.idOf(kModelName);
         const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
-        ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
-        const bool selectionVisible = !inspectAsset_;
+        ClientHost* viewer = play_.running() ? play_.viewedClient() : nullptr;
+        const bool selectionVisible = !selection_.showsFile();
 
         for (EntityId e : world->entitiesWith(transformId)) {
             Transform t = *static_cast<const Transform*>(world->get(transformId, e));
@@ -815,8 +812,8 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
             // Only what renders is drawn: an entity without a Model is nothing for the renderer (lights, cameras and
             // empty entities get an icon in the overlay, colliders a wireframe, terrains are drawn by their package).
             if (!model && !marker) continue;
-            if (marker && !session_ && !settings_.showServerMarkers) continue;
-            if (!session_ && !showHiddenEntities_ && edit_.meta(e).hidden) continue;  // hidden in the Hierarchy
+            if (marker && !play_.running() && !settings_.showServerMarkers) continue;
+            if (!play_.running() && !showHiddenEntities_ && edit_.meta(e).hidden) continue;  // hidden in the Hierarchy
 
             render::DrawItem item;
             item.entity = e;  // motion vectors (TAA)
@@ -850,7 +847,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
                 in.color[0] *= 0.7f;
                 in.color[2] *= 0.7f;
             }
-            in.highlight = (selectionVisible && (e == selected_ || (!session_ && isSelected(e)))) ? 1.0f : 0.0f;
+            in.highlight = (selectionVisible && (e == selection_.primary() || (!play_.running() && selection_.contains(e)))) ? 1.0f : 0.0f;
             render::appendModelItems(*scene_, item, model, drawItems_);  // a part per material of the model
             drawn_.push_back({e, item.mesh, in, marker});
         }
@@ -872,7 +869,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     }
     if (gameVisible_) {
         // The game may have stopped (or its scene closed) since the Game view prepared this frame's view.
-        if (!frame_.gameViewIs(gameWorld(), session_ ? gameClient() : nullptr, playWarmup_.get())) frame_.dropGameView();
+        if (!frame_.gameViewIs(gameWorld(), play_.running() ? gameClient() : nullptr, playWarmup_.get())) frame_.dropGameView();
         // The game's own quality (C#: GraphicsSettings.QualityLevel, the game's settings menu) while it plays, the
         // pipeline phase (pipelines made while the game is played count as gameplay), the warm-up frame of a map and
         // the picture: render::ClientFrame, as in a build. The Scene view keeps Project Settings > Rendering > Quality.

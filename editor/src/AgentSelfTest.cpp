@@ -245,7 +245,7 @@ void EditorApp::agentSelfTestFrame() {
     std::ofstream(options_.selfTestReport, std::ios::binary | std::ios::trunc) << report.dump(2) << "\n";
     logInfo("self-test agent: {} ({} failures), report {}", t.failures ? "FAILED" : "passed", t.failures, pathToUtf8(options_.selfTestReport));
     exitCode_ = t.failures ? 1 : 0;
-    if (session_) stopPlay();
+    if (play_.running()) stopPlay();
     edit_.resetHistory();  // nothing to save or recover
     quit_ = true;
 }

@@ -24,19 +24,9 @@ using Clock = std::chrono::steady_clock;
 json& mcpSettings(EditorSettings& settings);  // McpWindow.cpp
 
 void EditorApp::initAgentMode() {
-    const json& s = mcpSettings(settings_);
-    agent_.activeFps = options_.activeFps > 0 ? std::clamp(options_.activeFps, 5, 240) : std::clamp(s.value("backgroundActiveFps", 30), 5, 240);
-    agent_.idleFps = options_.idleFps > 0 ? std::clamp(options_.idleFps, 1, 60) : std::clamp(s.value("backgroundIdleFps", 8), 1, 60);
-    agent_.unfocusedFps = std::clamp(s.value("unfocusedFps", 0), 0, 240);
-    agent_.muted = options_.background && s.value("backgroundMuted", true);
+    agent_.configure(options_.background, options_.activeFps, options_.idleFps, mcpSettings(settings_));
     // a tool call queued for the main thread ends the frame limiter's wait at once
-    tools_.setWake([this] {
-        {
-            std::lock_guard lock(agent_.wakeMutex);
-            agent_.woken = true;
-        }
-        agent_.wakeCv.notify_one();
-    });
+    tools_.setWake([this] { agent_.wake(); });
     if (!options_.background) return;
     setCrashMessageQuiet(true);  // a crash: the report file, no message box
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;  // never touch the user's cursor
@@ -47,31 +37,15 @@ void EditorApp::initAgentMode() {
 bool EditorApp::nativeDialogsAllowed() const {
     // not for an agent's click (it could not answer a native dialog); in the background only while the window is on
     // screen (then the user sees the dialog)
-    if (agentActionRunning()) return false;
+    if (agent_.actionRunning()) return false;
     return !options_.background || (app_ && !app_->hidden() && !app_->minimized());
 }
 
-void EditorApp::blockedAction(const std::string& what) {
-    logInfo("background mode: not opened: {}", what);
-    std::lock_guard lock(agent_.wakeMutex);
-    if (agent_.blocked.size() < 32) agent_.blocked.push_back(what);
-}
-
-std::vector<std::string> EditorApp::takeBlocked() {
-    std::lock_guard lock(agent_.wakeMutex);
-    std::vector<std::string> out;
-    out.swap(agent_.blocked);
-    return out;
-}
-
-bool EditorApp::framesWanted() const {
-    return agent_.frameNeeded || !screenshots_.empty() || uiRecorder_.pending() || !editorShots_.empty() || !uiWaits_.empty() ||
-           agentActionRunning();
-}
+bool EditorApp::framesWanted() const { return agent_.framesWanted() || !screenshots_.empty(); }
 
 bool EditorApp::agentBusy() const {
-    if (session_ && !paused_) return true;  // the game runs: smooth enough to play and to watch
-    if (loadTask_ || buildState_.load() == 1 || packageBuildState_.load() == 1 || gameBuildState_.load() == 1 || toolWarmup_) return true;
+    if (play_.running() && !play_.paused()) return true;  // the game runs: smooth enough to play and to watch
+    if (loadTask_ || build_.anyRunning() || toolWarmup_) return true;
     if (!screenshots_.empty() || !playWatches_.empty() || agent_.frameNeeded || framesWanted()) return true;
     if (tools_.pendingCalls() > 0) return true;
     if (Clock::now() - tools_.lastCallTime() < std::chrono::seconds(2)) return true;  // the agent is at work
@@ -81,7 +55,7 @@ bool EditorApp::agentBusy() const {
 
 EditorApp::FramePlan EditorApp::planFrame() {
     FramePlan plan;
-    agent_.frameStart = Clock::now();
+    agent_.frameStarted();
     const bool hidden = app_->hidden();
     const bool minimized = !hidden && app_->minimized();
     const bool onScreen = !hidden && !minimized;
@@ -90,7 +64,7 @@ EditorApp::FramePlan EditorApp::planFrame() {
     int width = 0, height = 0;
     float scale = 1.0f;
     // editor_screenshot: this frame is drawn offscreen (on screen too: at the window's size; that one frame is not shown)
-    const bool shot = !editorShots_.empty();
+    const bool shot = !agent_.shots.empty();
     if (shot && onScreen) {
         app_->windowSize(width, height, scale);
         offscreen = width > 0 && height > 0;
@@ -125,7 +99,7 @@ EditorApp::FramePlan EditorApp::planFrame() {
     }
 
     // nobody looks at a hidden editor: no native windows, a clipboard of its own (an agent's action: that clipboard too)
-    const bool quiet = (options_.background && !onScreen) || agentActionRunning();
+    const bool quiet = (options_.background && !onScreen) || agent_.actionRunning();
     if (quiet != externalWindowsBlocked()) {
         if (quiet) setExternalWindowsBlocked(true, [this](const std::string& what) { blockedAction(what); });
         else setExternalWindowsBlocked(false);
@@ -142,85 +116,16 @@ EditorApp::FramePlan EditorApp::planFrame() {
 }
 
 void EditorApp::endUiFrame() {
-    // the shots of one window need its rectangle in this frame
-    for (const auto& shot : editorShots_) {
-        if (shot->resolved || shot->window.empty()) continue;
-        shot->resolved = true;
-        ImGuiContext& g = *GImGui;
-        ImGuiWindow* found = nullptr;
-        for (ImGuiWindow* w : g.Windows) {  // by the editor's id (after ###), the title, or a part of it
-            if (!w->Active || ((w->Flags & ImGuiWindowFlags_ChildWindow) && !w->DockIsActive)) continue;  // (docked windows are children)
-            const std::string name = w->Name;
-            const size_t ids = name.find("###");
-            const std::string key = ids == std::string::npos ? name.substr(0, name.find("##")) : name.substr(ids + 3);
-            const std::string title = name.substr(0, name.find("##"));
-            if (key == shot->window || title == shot->window) found = w;
-            else if (!found && !shot->window.empty() && title.find(shot->window) != std::string::npos) found = w;
-        }
-        if (!found) {
-            shot->error = "No window '" + shot->window + "' is on screen (editor_state lists the windows; a tab behind another one is not drawn: "
-                          "editor_focus_window brings it to the front).";
-            continue;
-        }
-        shot->x = found->Pos.x;
-        shot->y = found->Pos.y;
-        shot->w = found->Size.x;
-        shot->h = found->Size.y;
-    }
-    uiRecorder_.endFrame();
-    ++uiFrames_;
+    agent_.resolveShotWindows();  // the shots of one window need its rectangle in this frame
+    agent_.recorder.endFrame();
+    ++agent_.uiFrames;
 }
 
 void EditorApp::afterFrame() {
     ++framesDrawn_;
     if (agentTest_) agentSelfTestFrame();
-    if (!editorShots_.empty()) {
-        std::vector<uint8_t> rgba;
-        uint32_t width = 0, height = 0;
-        const bool read = app_->offscreen() && app_->readFrame(rgba, width, height);
-        const float scale = app_->offscreenWidth() > 0 ? static_cast<float>(width) / static_cast<float>(app_->offscreenWidth()) : 1.0f;
-        for (const auto& shot : editorShots_) {
-            if (!shot->error.empty()) {
-                shot->reply.finish(ToolResult::error(shot->error));
-                continue;
-            }
-            if (!read) {
-                shot->reply.finish(ToolResult::error("The editor's frame could not be read (the graphics API cannot draw offscreen)."));
-                continue;
-            }
-            std::vector<uint8_t> pixels;
-            uint32_t w = width, h = height;
-            if (!shot->window.empty()) {  // the window's rectangle, in pixels of the frame
-                const auto x0 = static_cast<uint32_t>(std::clamp(shot->x * scale, 0.0f, static_cast<float>(width)));
-                const auto y0 = static_cast<uint32_t>(std::clamp(shot->y * scale, 0.0f, static_cast<float>(height)));
-                const auto x1 = static_cast<uint32_t>(std::clamp((shot->x + shot->w) * scale, 0.0f, static_cast<float>(width)));
-                const auto y1 = static_cast<uint32_t>(std::clamp((shot->y + shot->h) * scale, 0.0f, static_cast<float>(height)));
-                w = x1 > x0 ? x1 - x0 : 1;
-                h = y1 > y0 ? y1 - y0 : 1;
-                pixels.resize(size_t{w} * h * 4);
-                for (uint32_t row = 0; row < h; ++row)
-                    std::copy_n(rgba.data() + (size_t{y0 + row} * width + x0) * 4, size_t{w} * 4, pixels.data() + size_t{row} * w * 4);
-            }
-            uint32_t outW = 0, outH = 0;
-            std::string error;
-            std::string png = encodePng(shot->window.empty() ? rgba : pixels, w, h, shot->maxWidth, outW, outH, &error);
-            if (png.empty()) shot->reply.finish(ToolResult::error("The screenshot failed: " + error));
-            else
-                shot->reply.finish(ToolResult::image(std::move(png), "image/png",
-                                                     std::to_string(outW) + "x" + std::to_string(outH) + " PNG of " +
-                                                         (shot->window.empty() ? std::string("the whole editor") : "the window " + shot->window) +
-                                                         (options_.background ? " (drawn offscreen: the editor runs in the background)" : "")));
-        }
-        editorShots_.clear();
-    }
-    if (!uiWaits_.empty()) updateUiWaits();
-}
-
-void EditorApp::waitForWork(int milliseconds) {
-    const auto deadline = agent_.frameStart + std::chrono::milliseconds(milliseconds);
-    std::unique_lock lock(agent_.wakeMutex);
-    agent_.wakeCv.wait_until(lock, deadline, [this] { return agent_.woken; });
-    agent_.woken = false;
+    agent_.finishShots(*app_, options_.background, &EditorApp::encodePng);
+    if (!agent_.waits.empty()) updateUiWaits();
 }
 
 json EditorApp::windowStatus() const {

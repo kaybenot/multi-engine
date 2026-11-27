@@ -13,6 +13,7 @@
 #include "me/animation/AnimationSystem.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
@@ -34,6 +35,7 @@ namespace {
 
 constexpr float kRowHeight = 20.0f;
 constexpr float kRulerHeight = 24.0f;
+constexpr float kAxisPad = 12.0f;  // time 0 is this far right of the names: keys at the start are drawn whole
 constexpr float kLaneHeight = 18.0f;
 constexpr float kSideWidth = 270.0f;
 constexpr float kKeyRadius = 5.0f;
@@ -129,6 +131,7 @@ void AnimationWindow::load(const fs::path& file) {
     pins_.clear();
     rowsDirty_ = true;
     fitCurves_ = true;
+    fitTime_ = true;
     time_ = std::clamp(time_, 0.0f, loaded_ ? clip_.length : 0.0f);
     loopEnd_ = -1.0f;
     if (loaded_) preview_.setClip(clip_);
@@ -427,6 +430,7 @@ void AnimationWindow::drawToolbar() {
     // the clip
     const std::vector<fs::path> clips = clipsOfTarget();
     const std::string current = loaded_ ? clip_.name + (doc_.dirty() ? " *" : "") : std::string(tr("(no clip)"));
+    ui::toolbarNextItem();  // the combo is the toolbar's first item: the buttons after it stay on its line
     ImGui::SetNextItemWidth(180);
     if (ImGui::BeginCombo("##clip", current.c_str())) {
         for (const fs::path& p : clips)
@@ -555,7 +559,7 @@ void AnimationWindow::handleKeyboard() {
     if (ImGui::IsKeyPressed(ImGuiKey_Period)) time_ = snapTime(std::min(clip_.length, time_ + 1.0f / clip_.sampleRate));
     if (ImGui::IsKeyPressed(ImGuiKey_K, false)) insertKeys(true);
     if (ImGui::IsKeyPressed(ImGuiKey_Tab, false)) view_ = view_ == View::Dopesheet ? View::Curves : View::Dopesheet, fitCurves_ = true;
-    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) fitCurves_ = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_F, false)) fitCurves_ = true, fitTime_ = true;  // the whole clip, the curves' values
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelection();
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelection();
     if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) pasteAtTime();
@@ -849,6 +853,13 @@ void AnimationWindow::drawTimeline(float height) {
     timelineX_ = origin.x + nameWidth_;
     timelineWidth_ = std::max(50.0f, width - nameWidth_);
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    // The time axis: Ctrl + wheel zooms at the cursor, the middle button (or Shift + wheel) pans, anywhere over the keys.
+    axis_.frameRate = frames_ ? static_cast<double>(clip_.sampleRate) : 0.0;
+    axis_.begin(ImVec2(timelineX_ + kAxisPad, origin.y), ImVec2(timelineX_ + timelineWidth_, origin.y + height), clip_.length);
+    if (fitTime_) {
+        axis_.fit(0.0, std::max(0.1, static_cast<double>(clip_.length)));
+        fitTime_ = false;
+    }
 
     // the header: search and Add Property over the names, the ruler over the keys
     ImGui::SetNextItemWidth(nameWidth_ - 34);
@@ -881,50 +892,18 @@ void AnimationWindow::drawTimeline(float height) {
     }
 
     // the time cursor over everything
-    const float x = timeToX(time_);
-    if (x >= timelineX_ && x <= timelineX_ + timelineWidth_) dl->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + height), ui::color(ui::Role::Playhead, 0.9f), 1.5f);
-    // zoom (Ctrl + wheel, or the wheel over the ruler) and pan (middle button) anywhere over the keys
-    const ImGuiIO& io = ImGui::GetIO();
-    const bool overKeys = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && io.MousePos.x >= timelineX_;
-    const bool overRuler = overKeys && io.MousePos.y < origin.y + kRulerHeight;
-    if (overKeys && io.MouseWheel != 0 && (io.KeyCtrl || overRuler)) {
-        const float at = xToTime(io.MousePos.x);
-        pxPerSecond_ = std::clamp(pxPerSecond_ * (io.MouseWheel > 0 ? 1.15f : 1.0f / 1.15f), 10.0f, 5000.0f);
-        scroll_ = at - (io.MousePos.x - timelineX_) / pxPerSecond_;
-    }
-    if (overKeys && ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0)) scroll_ -= io.MouseDelta.x / pxPerSecond_;
+    axis_.drawPlayhead(dl, time_, origin.y, origin.y + height, true);
 }
 
 void AnimationWindow::drawRuler(ImDrawList* dl, ImVec2 o, float width) {
-    dl->AddRectFilled(o, ImVec2(o.x + width, o.y + kRulerHeight), ImGui::GetColorU32(ImGuiCol_TableHeaderBg));
+    // ticks and labels: seconds, or frames (the toolbar's switch)
+    axis_.drawRuler(dl, o, ImVec2(o.x + width, o.y + kRulerHeight));
     // loop range of the preview
     const float end = loopEnd_ > 0 ? std::min(loopEnd_, clip_.length) : clip_.length;
     dl->AddRectFilled(ImVec2(std::max(o.x, timeToX(loopStart_)), o.y + kRulerHeight - 4), ImVec2(std::min(o.x + width, timeToX(end)), o.y + kRulerHeight),
-                      ui::color(ui::Role::Loop, 0.8f));
+                      ui::color(ui::Role::Loop, 0.65f));
     // the clip's length
     dl->AddRectFilled(ImVec2(std::max(o.x, timeToX(clip_.length)), o.y), ImVec2(o.x + width, o.y + kRulerHeight), ui::color(ui::Role::Shade));
-    // ticks: a step that leaves room for labels
-    const float minStep = 60.0f / pxPerSecond_;
-    float step = 1.0f / clip_.sampleRate;
-    const float steps[] = {1.0f / 60, 1.0f / 30, 0.1f, 0.25f, 0.5f, 1, 2, 5, 10, 30, 60};
-    for (float s : steps)
-        if (s >= minStep) {
-            step = s;
-            break;
-        }
-    if (frames_) step = std::max(1.0f, std::round(step * clip_.sampleRate)) / clip_.sampleRate;
-    const float first = std::floor(xToTime(o.x) / step) * step;
-    for (float t = first; timeToX(t) < o.x + width; t += step) {
-        const float x = timeToX(t);
-        if (x < o.x) continue;
-        dl->AddLine(ImVec2(x, o.y + 12), ImVec2(x, o.y + kRulerHeight), ui::color(ui::Role::TextDim));
-        char label[24];
-        if (frames_) std::snprintf(label, sizeof(label), "%d", static_cast<int>(std::lround(t * clip_.sampleRate)));
-        else std::snprintf(label, sizeof(label), "%.2f", t);
-        dl->AddText(ImVec2(x + 3, o.y + 1), ui::color(ui::Role::TextDim), label);
-        const float half = timeToX(t + step * 0.5f);
-        if (half < o.x + width) dl->AddLine(ImVec2(half, o.y + 18), ImVec2(half, o.y + kRulerHeight), ui::color(ui::Role::TextDim, 0.6f));
-    }
     // scrubbing, and the loop range's ends (drag the blue bar's ends)
     ImGui::SetCursorScreenPos(o);
     ImGui::InvisibleButton("##ruler", ImVec2(width, kRulerHeight));
@@ -1131,7 +1110,7 @@ void AnimationWindow::drawRows(float width) {
             const bool hovered = ImGui::IsItemHovered();
             dl->PushClipRect(k0, ImVec2(k0.x + width - nameWidth_, k0.y + kRowHeight), true);
             // frame grid when zoomed in
-            if (pxPerSecond_ * frame > 8)
+            if (axis_.pxPerSecond * frame > 8)
                 for (float tt = std::floor(xToTime(k0.x) / frame) * frame; timeToX(tt) < k0.x + width; tt += frame)
                     dl->AddLine(ImVec2(timeToX(tt), k0.y), ImVec2(timeToX(tt), k0.y + kRowHeight), ui::color(ui::Role::Text, 0.04f));
             dl->AddRectFilled(ImVec2(timeToX(clip_.length), k0.y), ImVec2(k0.x + width, k0.y + kRowHeight), ui::color(ui::Role::Shade));
@@ -1404,7 +1383,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
             // tangent handles: 50 px along the slope
             for (int side : {-1, 1}) {
                 const float slope = side < 0 ? key.inTangent : key.outTangent;
-                const float dx = pxPerSecond_, dy = -slope * (curveSize_.y - 16) / std::max(range, 1e-5f);
+                const float dx = axis_.pxPerSecond, dy = -slope * (curveSize_.y - 16) / std::max(range, 1e-5f);
                 const float len = std::sqrt(dx * dx + dy * dy);
                 const ImVec2 hp(kp.x + side * dx / len * 50.0f, kp.y + side * dy / len * 50.0f);
                 dl->AddLine(kp, hp, ui::color(ui::Role::Handle, 0.6f));
@@ -1451,7 +1430,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
     if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2)) {
         if (drag_ == Drag::CurveKey) {
             // the selected keys move by the mouse: time (kept between neighbours), value
-            const float dt = (io.MousePos.x - dragStart_.x) / pxPerSecond_;
+            const float dt = (io.MousePos.x - dragStart_.x) / axis_.pxPerSecond;
             const float dv = (dragStart_.y - io.MousePos.y) / (curveSize_.y - 16) * (curveMax_ - curveMin_);
             for (size_t i = 0; i < selection_.size() && i < dragOriginal_.size(); ++i) {
                 const KeyRef& k = selection_[i];
@@ -1478,7 +1457,7 @@ void AnimationWindow::drawCurves(ImVec2 o, ImVec2 size) {
             float dx = io.MousePos.x - kp.x, dy = kp.y - io.MousePos.y;
             if (drag_ == Drag::TangentIn) dx = -dx, dy = -dy;
             if (dx < 1.0f) dx = 1.0f;
-            const float slope = (dy / (curveSize_.y - 16) * (curveMax_ - curveMin_)) / (dx / pxPerSecond_);
+            const float slope = (dy / (curveSize_.y - 16) * (curveMax_ - curveMin_)) / (dx / axis_.pxPerSecond);
             if (key.tangent != TangentMode::Broken) {
                 key.tangent = TangentMode::Free;
                 key.inTangent = key.outTangent = slope;
@@ -1701,7 +1680,7 @@ void AnimationWindow::drawSidePanel() {
         }
         for (const std::string& p : clip_.validate()) ui::helpBox(p.c_str(), 2);
         ImGui::Spacing();
-        ui::hint(tr("Space: play  ,/.: frame  K: key  Del: delete  Ctrl+C/V/D  Tab: curves  F: fit  Ctrl+wheel: zoom  Alt+drag: scale keys"));
+        ui::hint(tr("Space: play  ,/.: frame  K: key  Del: delete  Ctrl+C/V/D  Tab: curves  F: fit  Ctrl+wheel: zoom  Shift+wheel: pan  Alt+drag: scale keys"));
     }
     if (edited) {
         doc_.changed();

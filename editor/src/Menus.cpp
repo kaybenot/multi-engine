@@ -52,24 +52,24 @@ void EditorApp::drawMainMenu() {
         ImGui::EndMainMenuBar();
         return;
     }
-    const bool editing = !session_;
+    const bool editing = !play_.running();
 
     // ---- File: scenes, projects, building
     if (ImGui::BeginMenu(tr("File"))) {
-        if (ImGui::MenuItem(tr("New Scene"), "Ctrl+N", false, editing)) runOrAskToSave([this] { newScene(); });
+        if (ImGui::MenuItem(tr("New Scene"), "Ctrl+N", false, editing)) scenes_.runOrAskToSave([this] { scenes_.newScene(); });
         if (ImGui::MenuItem(tr("Open Scene..."), "Ctrl+O", false, editing)) showOpenDialog(DialogKind::OpenScene);
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Save"), "Ctrl+S", false, editing)) saveScene();
+        if (ImGui::MenuItem(tr("Save"), "Ctrl+S", false, editing)) scenes_.save();
         if (ImGui::MenuItem(tr("Save As..."), "Ctrl+Shift+S", false, editing)) {
-            std::strncpy(nameBuffer_, sceneDisplayName().c_str(), sizeof(nameBuffer_) - 1);
+            std::strncpy(nameBuffer_, scenes_.displayName().c_str(), sizeof(nameBuffer_) - 1);
             openModal(Modal::SaveSceneAs);
         }
         if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty()))
             setStartupScene(relativePath(edit_.file()));  // the default map's first scene
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("New Project..."))) runOrAskToSave([this] { openModal(Modal::NewProject); });
+        if (ImGui::MenuItem(tr("New Project..."))) scenes_.runOrAskToSave([this] { openModal(Modal::NewProject); });
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);
-        if (ImGui::MenuItem(tr("Clone Project from Git..."))) runOrAskToSave([this] { openModal(Modal::CloneProject); });
+        if (ImGui::MenuItem(tr("Clone Project from Git..."))) scenes_.runOrAskToSave([this] { openModal(Modal::CloneProject); });
         if (ImGui::BeginMenu(tr("Recent Projects"), settings_.recentProjects.size() > 1)) {
             for (const auto& p : settings_.recentProjects) {
                 if (pathFromUtf8(p) == project_.root) continue;
@@ -82,7 +82,7 @@ void EditorApp::drawMainMenu() {
         }
         if (ImGui::MenuItem(tr("Close Project (Hub)"))) runOrAskToSaveAll([this] { closeProject(); });
         ImGui::Separator();
-        const bool idle = gameBuildState_ != 1;
+        const bool idle = !build_.game.job.running();
         if (ImGui::MenuItem(tr("Build Settings..."), "Ctrl+Shift+B")) focusWindow("BuildSettings");
         if (ImGui::MenuItem(tr("Build And Run"), "Ctrl+B", false, idle)) startGameBuild(true);
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::File); });
@@ -96,18 +96,18 @@ void EditorApp::drawMainMenu() {
     if (ImGui::BeginMenu(tr("Edit"))) {
         drawUndoMenuItems();  // of the focused window: the scene, a document, the settings, ...
         ImGui::Separator();
-        const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_;
-        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, hasEntity)) selected_ = edit_.duplicate(selected_);
+        const bool hasEntity = editing && selection_.hasEntity();
+        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, hasEntity)) selection_.setPrimary(edit_.duplicate(selection_.primary()));
         if (ImGui::MenuItem(tr("Delete"), "Del", false, hasEntity)) {
-            edit_.destroy(selected_);
-            selected_ = kInvalidEntity;
+            edit_.destroy(selection_.primary());
+            selection_.dropPrimary();
         }
-        if (ImGui::MenuItem(tr("Frame Selected"), "F", false, selected_ != kInvalidEntity)) focusRequested_ = true;
+        if (ImGui::MenuItem(tr("Frame Selected"), "F", false, selection_.primary() != kInvalidEntity)) focusRequested_ = true;
         if (ImGui::MenuItem(tr("Rename"), "F2", false, hasEntity)) renameEntityRequested_ = true;
         ImGui::Separator();
-        if (ImGui::MenuItem(session_ ? tr("Stop") : tr("Play"), "Ctrl+P")) session_ ? stopPlay() : startPlay();
-        if (ImGui::MenuItem(tr("Pause"), "Ctrl+Shift+P", paused_, session_ != nullptr)) paused_ = !paused_;
-        if (ImGui::MenuItem(tr("Step"), "Ctrl+Alt+P", false, session_ && paused_)) stepOnce_ = true;
+        if (ImGui::MenuItem(play_.running() ? tr("Stop") : tr("Play"), "Ctrl+P")) play_.running() ? stopPlay() : startPlay();
+        if (ImGui::MenuItem(tr("Pause"), "Ctrl+Shift+P", play_.paused(), play_.running())) play_.togglePause();
+        if (ImGui::MenuItem(tr("Step"), "Ctrl+Alt+P", false, play_.running() && play_.paused())) play_.stepOnce();
         forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Edit); });
         drawManagedMenuItems("Edit");
         ImGui::Separator();
@@ -137,7 +137,7 @@ void EditorApp::drawMainMenu() {
     if (ImGui::BeginMenu(tr("Tools"))) {
         if (ImGui::MenuItem(tr("Package Manager"))) focusWindow("PackageManager");
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, buildState_ != 1)) startScriptBuild();
+        if (ImGui::MenuItem(tr("Build Scripts"), "Ctrl+R", false, !build_.scripts.job.running())) startScriptBuild();
         if (ImGui::MenuItem(tr("Open C# Project"))) openInScriptEditor(settings_.scriptEditor, project_.root, project_.solution());
         if (ImGui::MenuItem(tr("Check Project Layout..."))) {
             layoutIssues_ = checkProjectLayout(project_);
@@ -226,11 +226,11 @@ void EditorApp::drawAssetsMenu() {
         drawCreateMenuItems(folder);
         ImGui::EndMenu();
     }
-    const bool hasFile = inspectAsset_ && !selectedAsset_.empty();
-    if (ImGui::MenuItem(tr("Show in Explorer"), nullptr, false, hasFile)) revealInFileManager(selectedAsset_);
-    if (ImGui::MenuItem(tr("Open"), nullptr, false, hasFile)) openPath(selectedAsset_);
+    const bool hasFile = selection_.hasFile();
+    if (ImGui::MenuItem(tr("Show in Explorer"), nullptr, false, hasFile)) revealInFileManager(selection_.file());
+    if (ImGui::MenuItem(tr("Open"), nullptr, false, hasFile)) openPath(selection_.file());
     if (ImGui::MenuItem(tr("Delete"), nullptr, false, hasFile)) {
-        deleteTarget_ = selectedAsset_;
+        deleteTarget_ = selection_.file();
         openModal(Modal::Delete);
     }
     ImGui::Separator();
@@ -317,24 +317,24 @@ void EditorApp::drawCreateEntityItems() {
 }
 
 void EditorApp::drawEntityMenu() {
-    const bool editing = !session_;
+    const bool editing = !play_.running();
     ImGui::BeginDisabled(!editing);
     drawCreateEntityItems();
     ImGui::Separator();
-    const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_ && edit_.world().alive(selected_);
+    const bool hasEntity = editing && selection_.hasEntity() && edit_.world().alive(selection_.primary());
     if (ImGui::MenuItem(tr("Move to View"), "Ctrl+Alt+F", false, hasEntity)) {
-        if (Transform* t = edit_.world().get<Transform>(selected_)) {
+        if (Transform* t = edit_.world().get<Transform>(selection_.primary())) {
             t->position = placementPoint();
             edit_.markChanged();
         }
     }
-    if (ImGui::MenuItem(tr("Create Prefab from Entity"), nullptr, false, hasEntity)) createPrefabFromEntity(selected_, project_.assetsDir() / "Prefabs");
+    if (ImGui::MenuItem(tr("Create Prefab from Entity"), nullptr, false, hasEntity)) createPrefabFromEntity(selection_.primary(), project_.assetsDir() / "Prefabs");
     ImGui::EndDisabled();
 }
 
 void EditorApp::drawComponentMenu() {
     // Adds a component to the selected entity: engine components, module components, C# by namespace.
-    const bool canAdd = !session_ && selected_ != kInvalidEntity && !inspectAsset_ && edit_.world().alive(selected_);
+    const bool canAdd = !play_.running() && selection_.hasEntity() && edit_.world().alive(selection_.primary());
     if (!canAdd) ImGui::TextDisabled("%s", tr("Select an entity first."));
     ImGui::BeginDisabled(!canAdd);
     World& world = edit_.world();
@@ -349,9 +349,9 @@ void EditorApp::drawComponentMenu() {
             ImGui::EndMenu();
         }
         for (const ComponentDesc* d : node.items) {
-            const bool has = canAdd && world.has(d->id, selected_);
+            const bool has = canAdd && world.has(d->id, selection_.primary());
             if (ImGui::MenuItem(std::string(shortName(d->name)).c_str(), nullptr, has, canAdd && !has)) {
-                world.add(d->id, selected_);
+                world.add(d->id, selection_.primary());
                 edit_.markChanged();
             }
         }
@@ -415,7 +415,7 @@ void EditorApp::drawWindowMenu() {
         const std::string rest = m.path.substr(7);
         const size_t slash = rest.find('/');
         add(slash == std::string::npos ? std::string() : tr(rest.substr(0, slash).c_str()),
-            Item{slash == std::string::npos ? rest : rest.substr(slash + 1), nullptr, nullptr, m.path, !(m.editModeOnly && session_)});
+            Item{slash == std::string::npos ? rest : rest.substr(slash + 1), nullptr, nullptr, m.path, !(m.editModeOnly && play_.running())});
     }
     auto draw = [&](const Item& item) {
         if (item.open) {
@@ -445,35 +445,35 @@ void EditorApp::drawWindowMenu() {
 void EditorApp::drawPlayControls() {
     const float width = 300.0f;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX() + 20.0f, (ImGui::GetWindowWidth() - width) * 0.5f));
-    if (!session_) {
+    if (!play_.running()) {
         ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Good));
-        if (ImGui::MenuItem(playAfterBuild_ ? tr("> Play (waiting for build)") : tr("> Play"))) startPlay();
+        if (ImGui::MenuItem(build_.scripts.playAfter ? tr("> Play (waiting for build)") : tr("> Play"))) startPlay();
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Ctrl+P or F5: server + clients in the editor"));
     } else {
         ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
         if (ImGui::MenuItem(tr("[] Stop"))) stopPlay();
         ImGui::PopStyleColor();
-        if (ImGui::MenuItem(paused_ ? tr("|> Resume") : tr("|| Pause"))) paused_ = !paused_;
-        if (paused_ && ImGui::MenuItem(tr(">| Step"))) stepOnce_ = true;
+        if (ImGui::MenuItem(play_.paused() ? tr("|> Resume") : tr("|| Pause"))) play_.togglePause();
+        if (play_.paused() && ImGui::MenuItem(tr(">| Step"))) play_.stepOnce();
     }
 }
 
 void EditorApp::drawStatus() {
     std::string build;
     ImVec4 buildColor = ui::colorVec(ui::Role::TextDim);
-    if (buildState_ == 1) {
+    if (build_.scripts.job.running()) {
         build = tr("C#: building...");
         buildColor = ui::colorVec(ui::Role::Warn);
-    } else if (lastBuildFailed_) {
+    } else if (build_.scripts.lastFailed) {
         build = tr("C#: errors");
         buildColor = ui::colorVec(ui::Role::Bad);
     }
-    if (gameBuildState_ == 1) {
+    if (build_.game.job.running()) {
         build = tr("building game...");
         buildColor = ui::colorVec(ui::Role::Warn);
     }
-    std::string right = std::format("{} | {:.0f} FPS | {}", session_ ? (paused_ ? tr("paused") : tr("playing")) : tr("editing"), fps_, ctx_->caps().adapterName);
+    std::string right = std::format("{} | {:.0f} FPS | {}", play_.running() ? (play_.paused() ? tr("paused") : tr("playing")) : tr("editing"), fps_, ctx_->caps().adapterName);
     for (const ActivePackage& m : editorPackages_) {
         if (m.faulted || !m.module) continue;
         std::string text;
@@ -488,7 +488,7 @@ void EditorApp::drawStatus() {
     }
     if (!ai.empty()) {
         build = build.empty() ? ai : ai + "  " + build;
-        if (buildState_ != 1 && gameBuildState_ != 1 && !lastBuildFailed_) buildColor = ui::colorVec(ui::Role::Info);
+        if (!build_.scripts.job.running() && !build_.game.job.running() && !build_.scripts.lastFailed) buildColor = ui::colorVec(ui::Role::Info);
     }
     float buildWidth = build.empty() ? 0.0f : ImGui::CalcTextSize(build.c_str()).x + 16.0f;
     float textWidth = ImGui::CalcTextSize(right.c_str()).x;
@@ -513,11 +513,11 @@ void EditorApp::handleShortcuts() {
     const bool codeEditor = codeEditor_.wantsShortcuts();
     if ((io.WantTextInput && !codeEditor) || !projectOpen_) return;
     // play mode (F5 / F6 kept for muscle memory)
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) session_ ? stopPlay() : startPlay();
-    if ((keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F6, false)) && session_) paused_ = !paused_;
-    if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P) && session_ && paused_) stepOnce_ = true;
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F5, false)) play_.running() ? stopPlay() : startPlay();
+    if ((keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_P) || ImGui::IsKeyPressed(ImGuiKey_F6, false)) && play_.running()) play_.togglePause();
+    if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_P) && play_.running() && play_.paused()) play_.stepOnce();
     // building
-    if ((keyChord(ImGuiMod_Ctrl | ImGuiKey_B) || ImGui::IsKeyPressed(ImGuiKey_F7, false)) && gameBuildState_ != 1) startGameBuild(true);
+    if ((keyChord(ImGuiMod_Ctrl | ImGuiKey_B) || ImGui::IsKeyPressed(ImGuiKey_F7, false)) && !build_.game.job.running()) startGameBuild(true);
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_B)) focusWindow("BuildSettings");
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_R)) {
         refreshAssets();
@@ -535,22 +535,22 @@ void EditorApp::handleShortcuts() {
     // a module window with its own editing keys is focused (shader graph: Ctrl+S/Z/Y are its own)
     bool moduleKeys = false;
     forEachPackage("wantsShortcuts", [&](EditorPackage& m) { moduleKeys = moduleKeys || m.wantsShortcuts(); });
-    if (moduleKeys || session_ || codeEditor) return;
+    if (moduleKeys || play_.running() || codeEditor) return;
     // scene editing
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) saveScene();
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) scenes_.save();
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) {
-        std::strncpy(nameBuffer_, sceneDisplayName().c_str(), sizeof(nameBuffer_) - 1);
+        std::strncpy(nameBuffer_, scenes_.displayName().c_str(), sizeof(nameBuffer_) - 1);
         openModal(Modal::SaveSceneAs);
     }
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_N)) runOrAskToSave([this] { newScene(); });
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_N)) scenes_.runOrAskToSave([this] { scenes_.newScene(); });
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_O)) showOpenDialog(DialogKind::OpenScene);
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N)) createEntity("Entity");
-    if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F) && selected_ != kInvalidEntity && !inspectAsset_)
-        if (Transform* t = edit_.world().get<Transform>(selected_)) {
+    if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F) && selection_.hasEntity())
+        if (Transform* t = edit_.world().get<Transform>(selection_.primary())) {
             t->position = placementPoint();
             edit_.markChanged();
         }
-    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selected_ != kInvalidEntity && !inspectAsset_) renameEntityRequested_ = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selection_.hasEntity()) renameEntityRequested_ = true;
 }
 
 // ============================================================================ layout
