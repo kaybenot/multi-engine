@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "me/core/SerialJobs.h"
 #include "VfxCodeGen.h"
 #include "me/assets/AssetDatabase.h"
 
@@ -61,8 +62,8 @@ private:
     std::mutex mutex_;
     std::unique_ptr<Job> pending_;
     std::unique_ptr<VfxCompileResult> done_;
-    std::thread thread_;
     std::atomic<bool> busy_{false};
+    SerialJobs jobs_;  // (the last member: destroyed first, after the compilation that runs)
 };
 
 }  // namespace me::vfxgraph

@@ -79,15 +79,12 @@ std::vector<uint32_t> fieldImage(const Field& f, const Region& r, int size, bool
 
 // ================================================================================ worker
 
-PreviewWorker::PreviewWorker() : thread_([this] { run(); }) {}
+// The evaluations run one at a time as Background jobs of the process's job system (me/core/SerialJobs.h).
+PreviewWorker::PreviewWorker() : evaluator_(std::make_unique<Evaluator>()) {}
 
 PreviewWorker::~PreviewWorker() {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_ = true;
-    }
-    wake_.notify_all();
-    thread_.join();
+    jobs_.clear();
+    jobs_.wait();
 }
 
 void PreviewWorker::setFileResolver(std::function<std::filesystem::path(const std::string&)> resolver) {
@@ -107,7 +104,7 @@ void PreviewWorker::request(PreviewJob job) {
         job_ = std::move(job);
         busy_ = true;
     }
-    wake_.notify_all();
+    jobs_.run([this] { run(); });
 }
 
 bool PreviewWorker::poll(PreviewOutput& out) {
@@ -119,13 +116,12 @@ bool PreviewWorker::poll(PreviewOutput& out) {
 }
 
 void PreviewWorker::run() {
-    Evaluator evaluator;  // its cache lives as long as the window
-    for (;;) {
+    Evaluator& evaluator = *evaluator_;
+    {
         PreviewJob job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [&] { return stop_ || job_.has_value(); });
-            if (stop_) return;
+            if (!job_.has_value()) return;  // a newer request replaced it and was evaluated already
             job = std::move(*job_);
             job_.reset();
             if (resolverChanged_) evaluator.setFileResolver(resolver_);

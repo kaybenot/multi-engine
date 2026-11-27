@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "me/core/JobSystem.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
@@ -406,7 +407,7 @@ private:
 
     // ---------------------------------------------------------------- bake
     struct BakeJob {
-        std::thread thread;
+        JobSystem::Handle work;  // a Background job of the process's job system
         nav::BakeProgress progress;
         nav::NavMeshBake result;
         std::vector<std::string> warnings, notes;
@@ -435,7 +436,7 @@ private:
         auto input = std::make_shared<nav::BakeInput>(gather());
         job->notes = input->notes;
         BakeJob* j = job.get();
-        j->thread = std::thread([j, input] {
+        j->work = JobSystem::instance().run([j, input] {
             nav::NavMeshBake previous;
             std::string ignored;
             const bool hasPrevious = nav::readNavMeshFolder(j->folder, previous, true, &ignored);
@@ -446,7 +447,7 @@ private:
                 j->ok = true;
             }
             j->done = true;
-        });
+        }, JobSystem::Priority::Background);
         job_ = std::move(job);
         lastBakeSummary_.clear();
         return true;
@@ -455,14 +456,14 @@ private:
     void cancelBake() {
         if (!job_) return;
         job_->progress.cancel = true;
-        if (job_->thread.joinable()) job_->thread.join();
+        JobSystem::instance().wait(job_->work);
         for (ToolReply& r : job_->waiting) r.finish(ToolResult::error("The bake was cancelled."));
         job_.reset();
     }
 
     void finishBake() {
         if (!job_ || !job_->done) return;
-        job_->thread.join();
+        JobSystem::instance().wait(job_->work);
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - job_->started).count();
         nlohmann::json report;
         if (job_->ok) {
@@ -490,12 +491,12 @@ private:
 
     // ---------------------------------------------------------------- out-of-date tiles
     struct HashJob {
-        std::thread thread;
+        JobSystem::Handle work;  // a Background job of the process's job system
         std::vector<std::vector<nav::TileHash>> hashes;  // per agent type
         std::vector<std::string> notes;
         std::atomic<bool> done{false};
         ~HashJob() {  // closing the editor (or the project) while it runs: wait for it
-            if (thread.joinable()) thread.join();
+            JobSystem::instance().wait(work);
         }
     };
     void startHashCheck() {
@@ -503,16 +504,16 @@ private:
         auto input = std::make_shared<nav::BakeInput>(gather());
         job->notes = input->notes;
         HashJob* j = job.get();
-        j->thread = std::thread([j, input] {
+        j->work = JobSystem::instance().run([j, input] {
             for (uint32_t a = 0; a < input->settings.agentTypes.size(); ++a) j->hashes.push_back(nav::tileHashes(*input, a));
             j->done = true;
-        });
+        }, JobSystem::Priority::Background);
         hashJob_ = std::move(job);
         hashing_ = true;
     }
     void finishHashCheck(const NavigationSettings& settings) {
         if (!hashJob_ || !hashJob_->done) return;
-        hashJob_->thread.join();
+        JobSystem::instance().wait(hashJob_->work);
         // a tile is stale when its hash differs from the baked one, when it is new, or when it was baked and is gone
         std::vector<std::pair<int32_t, int32_t>> stale;
         uint64_t fingerprint = 1469598103934665603ull;

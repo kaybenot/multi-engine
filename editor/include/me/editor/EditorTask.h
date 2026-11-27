@@ -1,6 +1,7 @@
 #pragma once
 // EditorTask: a long editor operation (opening a project, a large map, an import, a bake) as a
-// list of steps that never stall the editor's frame. A step runs either on a worker thread (work
+// list of steps that never stall the editor's frame. A step runs either on a worker (a Background job
+// of the process's job system, me/core/JobSystem.h: work
 // that touches nothing the main thread uses meanwhile: files, parsing, importers that allow it) or
 // on the main thread in slices: the step returns More while it has work left, and pump() calls it
 // again until the frame's time budget is used up. The editor keeps handling window events and
@@ -25,8 +26,9 @@
 #include <functional>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
+
+#include "me/core/JobSystem.h"
 
 namespace me::editor {
 
@@ -113,7 +115,8 @@ private:
     std::atomic<bool> cancel_{false};
     std::atomic<float> stepProgress_{0.0f};
     // worker step
-    std::thread worker_;
+    JobSystem::Handle worker_;  // the worker step that runs
+    void joinWorker();
     std::atomic<bool> workerDone_{false};
     std::atomic<int> workerResult_{0};
     mutable std::mutex mutex_;  // error_, notes_

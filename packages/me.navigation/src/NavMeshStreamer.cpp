@@ -2,17 +2,16 @@
 #include "me/core/Profiler.h"
 
 #include <algorithm>
-#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <map>
 #include <mutex>
-#include <thread>
 
 #include <DetourAlloc.h>
 #include <DetourNavMesh.h>
 
 #include "me/core/Log.h"
+#include "me/core/SerialJobs.h"
 #include "me/navigation/NavMeshFiles.h"
 
 namespace me::nav {
@@ -27,47 +26,33 @@ struct NavMeshStreamer::State {
     std::map<Cell, Loaded> cells;
     std::vector<Cell> wanted;
 
-    // the reading thread
+    // reading: one cell after another on the job system (Background), what was read waits in `results`
     struct Result {
         Cell cell;
         std::vector<std::vector<TileData>> tiles;  // per agent type
         std::string error;
     };
     std::mutex mutex;
-    std::condition_variable wake;
     std::deque<Cell> requests;
     std::deque<Result> results;
-    bool stop = false;
-    std::thread worker;
 
-    ~State() {
+    // One piece of `reads`: the next cell asked for.
+    void readOne() {
+        ME_PROFILE_SCOPE("Navmesh streaming: read cell");
+        Cell cell;
         {
             std::lock_guard lock(mutex);
-            stop = true;
+            if (requests.empty()) return;
+            cell = requests.front();
+            requests.pop_front();
         }
-        wake.notify_all();
-        if (worker.joinable()) worker.join();
-    }
-
-    void work() {
-        profiling::setThreadName("Navmesh streaming");
-        for (;;) {
-            Cell cell;
-            {
-                std::unique_lock lock(mutex);
-                wake.wait(lock, [&] { return stop || !requests.empty(); });
-                if (stop) return;
-                cell = requests.front();
-                requests.pop_front();
-            }
-            Result r;
-            r.cell = cell;
-            r.tiles.resize(meshes.size());
-            for (size_t i = 0; i < meshes.size(); ++i)  // (the type's name never changes: safe to read here)
-                if (meshes[i] && !readNavMeshCell(folder, meshes[i]->type.name, cell.first, cell.second, r.tiles[i], &r.error)) r.tiles[i].clear();
-            std::lock_guard lock(mutex);
-            results.push_back(std::move(r));
-        }
+        Result r;
+        r.cell = cell;
+        r.tiles.resize(meshes.size());
+        for (size_t i = 0; i < meshes.size(); ++i)  // (the type's name never changes: safe to read here)
+            if (meshes[i] && !readNavMeshCell(folder, meshes[i]->type.name, cell.first, cell.second, r.tiles[i], &r.error)) r.tiles[i].clear();
+        std::lock_guard lock(mutex);
+        results.push_back(std::move(r));
     }
 
     void remove(Loaded& cell) {
@@ -109,6 +94,8 @@ struct NavMeshStreamer::State {
             }
         }
     }
+
+    SerialJobs reads;  // (the last member: destroyed first, after the cell it is reading)
 };
 
 NavMeshStreamer::NavMeshStreamer() = default;
@@ -143,7 +130,6 @@ bool NavMeshStreamer::open(const std::filesystem::path& folder, const std::vecto
         }
     cellSize_ = index.mapCellSize;
     state_ = std::move(s);
-    state_->worker = std::thread([s = state_.get()] { s->work(); });
     return true;
 }
 
@@ -163,17 +149,17 @@ void NavMeshStreamer::update(const std::vector<Cell>& cells) {
         s.remove(it->second);
         it = s.cells.erase(it);
     }
-    // new cells: read on the thread
-    bool asked = false;
+    // new cells: read in the background
     for (const Cell& c : wanted) {
         if (s.cells.count(c)) continue;
         s.cells.emplace(c, State::Loaded{});
-        std::lock_guard lock(s.mutex);
-        s.requests.push_back(c);
-        asked = true;
+        {
+            std::lock_guard lock(s.mutex);
+            s.requests.push_back(c);
+        }
+        s.reads.run([state = &s] { state->readOne(); });
     }
-    if (asked) s.wake.notify_one();
-    // what the thread has read: into the meshes
+    // what was read: into the meshes
     std::deque<State::Result> arrived;
     {
         std::lock_guard lock(s.mutex);

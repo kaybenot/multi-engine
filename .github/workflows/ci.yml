@@ -16,7 +16,8 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 120
+    # a cold run compiles the third-party libraries too (Jolt, Assimp, SDL, Dawn...)
+    timeout-minutes: 240
     env:
       ME_TEST_SKIP_EDITOR: "1"
       ME_TEST_SKIP_GPU: "1"
@@ -34,7 +35,7 @@ jobs:
           key: deps-windows-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
       - name: Build and test
         shell: cmd
-        run: build.bat test > build-test.log 2>&1
+        run: call build.bat test > build-test.log 2>&1
       - name: Log
         if: always()
         shell: pwsh
@@ -45,10 +46,16 @@ jobs:
         shell: pwsh
         run: |
           $log = Get-Content build-test.log
-          $bad = $log | Select-String -Pattern '^\s*FAILED ', '^\[ FAIL \]', 'BLAD:', 'checks, [1-9]\d* (failed|failures)'
+          $bad = $log | Select-String -Pattern '^\s*FAILED[: ]', '^\[ FAIL \]', 'BLAD:', 'checks, [1-9]\d* (failed|failures)', ': (fatal )?error (C|LNK)\d+'
           if ($bad) { $bad | ForEach-Object { Write-Host "::error::$($_.Line)" }; exit 1 }
           if (-not ($log | Select-String -SimpleMatch 'tutorial snippets: ok')) {
             Write-Host '::error::the test run did not reach its last step (tutorial snippets)'; exit 1
+          }
+          # a test that died without a word leaves its "[ RUN  ]" line without an "[  OK  ]" after it
+          $run = @($log | Select-String -Pattern '^\[ RUN  \]')
+          $ok = @($log | Select-String -Pattern '^\[  OK  \]')
+          if ($run.Count -gt 0 -and ($ok.Count -eq 0 -or $ok[-1].LineNumber -lt $run[-1].LineNumber)) {
+            Write-Host "::error::a test started and did not end: $($run[-1].Line)"; exit 1
           }
       - uses: actions/upload-artifact@v4
         if: always()
@@ -68,4 +75,4 @@ jobs:
           path: build/linux-release/_deps
           key: deps-linux-server-${{ hashFiles('cmake/DependenciesCore.cmake', 'packages/*/CMakeLists.txt') }}
       - name: Build the dedicated server
-        run: ./build.sh release server
+        run: bash ./build.sh release server

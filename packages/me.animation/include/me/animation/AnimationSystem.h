@@ -185,6 +185,19 @@ private:
         Vec3 boundsMin, boundsMax;
         bool posed = false;
         bool warned = false;
+        // What the pose pass of this frame does for it (update(): the poses of all entities are made side by side).
+        // Player: samples `current` and `previous` (blended by poseWeight); Animator: samples what its layers play.
+        enum class Pose : uint8_t { None, Player, Animator };
+        Pose pose = Pose::None;
+        float poseWeight = 1.0f;
+        struct PoseLayer {  // a layer of the animator this frame (stepLayer's result and the layer's weight)
+            Motion* cur = nullptr;
+            Motion* next = nullptr;
+            float w = 0.0f;       // the fade to `next`
+            float weight = 0.0f;  // of the layer (the base: unused)
+        };
+        PoseLayer poseLayers[AnimatorController::kMaxLayers];
+        int poseLayerCount = 0;
         // animator controller
         std::shared_ptr<const AnimatorController> controller;
         uint64_t controllerAsset = 0;
@@ -208,6 +221,7 @@ private:
     template <class T>
     const T* lookup(World& world, ComponentId c, EntityId e, DenseRef& ref) const;
     void updatePlayer(World& world, Instance& inst, const AnimationPlayer& player, float dt);
+    void poseInstance(Instance& inst);  // (any thread: touches nothing but the instance)
     bool updateAnimator(World& world, Instance& inst, const Animator& animator, float dt);
     // One layer's machine this frame: follows the server's state (or runs here for a local entity), its events
     // (`weight`: the layer's), and what it plays now.
@@ -235,6 +249,7 @@ private:
     std::vector<Instance> instances_;
     std::unordered_map<EntityId, uint32_t> index_;
     std::vector<uint32_t> playerSlots_, animatorSlots_;  // per position in the pools: the instance
+    std::vector<uint32_t> poseQueue_;                    // update(): the instances to pose this frame
     uint64_t frame_ = 0;
     uint64_t generation_ = 0;
     int32_t eventType_ = -1;

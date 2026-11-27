@@ -88,16 +88,11 @@ CellStreamer::CellStreamer(std::shared_ptr<ICellSource> source, StreamingSetting
     settings_.hysteresis = std::max(settings_.hysteresis, 1.0f);
     settings_.entitiesPerFrame = std::max<uint32_t>(settings_.entitiesPerFrame, 1);
     for (const CellIndex::Entry& e : index_.cells) cells_[e.cell].hlod = e.hlod;
-    worker_ = std::thread([this] { work(); });
 }
 
 CellStreamer::~CellStreamer() {
-    {
-        std::lock_guard lock(mutex_);
-        stop_ = true;
-    }
-    wake_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    reads_.clear();
+    reads_.wait();  // the cell being read uses the source and the index
 }
 
 CellLevel CellStreamer::levelOf(CellCoord c) const {
@@ -124,7 +119,7 @@ void CellStreamer::request(CellCoord c, CellLevel level, uint64_t hlod, float di
         generations_[c] = generation;
         requests_.emplace_back(distance, Request{c, level, hlod, generation});
     }
-    wake_.notify_one();
+    reads_.run([this] { readNearest(); });
 }
 
 void CellStreamer::unload(World& world, CellCoord, Cell& cell) {
@@ -261,19 +256,18 @@ void CellStreamer::unloadAll(World& world) {
     for (auto& [c, cell] : cells_) cell.pending = false;
 }
 
-void CellStreamer::work() {
-    profiling::setThreadName("Map streaming");
-    for (;;) {
+void CellStreamer::readNearest() {
+    ME_PROFILE_SCOPE("Map streaming: read cell");
+    {
         Request req;
         {
-            std::unique_lock lock(mutex_);
-            wake_.wait(lock, [&] { return stop_ || !requests_.empty(); });
-            if (stop_) return;
+            std::lock_guard lock(mutex_);
+            if (requests_.empty()) return;  // (dropped by unloadAll())
             auto nearest = std::min_element(requests_.begin(), requests_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             req = nearest->second;
             requests_.erase(nearest);
             auto g = generations_.find(req.cell);
-            if (g == generations_.end() || g->second != req.generation) continue;  // superseded
+            if (g == generations_.end() || g->second != req.generation) return;  // superseded
         }
         const auto started = std::chrono::steady_clock::now();
         Result result{req.cell, req.level, req.generation, {}, 0, {}, 0, 0.0f};

@@ -14,12 +14,12 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
 #include <vector>
 
 #include <imgui.h>
 
 #include "GraphEvaluator.h"
+#include "me/core/SerialJobs.h"
 
 struct ImTextureData;
 
@@ -78,16 +78,15 @@ public:
     bool busy() const { return busy_; }
 
 private:
-    void run();
+    void run();  // one piece of jobs_: the newest job asked for
     std::mutex mutex_;
-    std::condition_variable wake_;
     std::optional<PreviewJob> job_;
     std::optional<PreviewOutput> done_;
     std::function<std::filesystem::path(const std::string&)> resolver_;
     bool resolverChanged_ = false, clearFiles_ = false;
     std::atomic<bool> busy_{false};
-    bool stop_ = false;
-    std::thread thread_;
+    std::unique_ptr<Evaluator> evaluator_;  // only the pieces of jobs_ use it; its cache lives as long as the window
+    SerialJobs jobs_;  // (the last member: destroyed first, after the evaluation that runs)
 };
 
 }  // namespace me::terraingraph

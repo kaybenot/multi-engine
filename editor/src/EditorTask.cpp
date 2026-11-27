@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <thread>
 
 #include "me/core/Log.h"
 
@@ -12,8 +13,13 @@ using Clock = std::chrono::steady_clock;
 double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 }  // namespace
 
-EditorTask::~EditorTask() {
-    if (worker_.joinable()) worker_.join();  // a worker step always ends on its own
+EditorTask::~EditorTask() { joinWorker(); }  // a worker step always ends on its own
+
+// (waiting for a job lets this thread run other jobs of the pool meanwhile, never Background ones)
+void EditorTask::joinWorker() {
+    if (!worker_.valid()) return;
+    JobSystem::instance().wait(worker_);
+    worker_ = {};
 }
 
 void EditorTask::add(std::string name, Where where, StepFn fn, float weight, bool cancellable) {
@@ -74,7 +80,8 @@ void EditorTask::beginStep() {
     if (steps_[current_].where == Where::Worker) {
         workerDone_ = false;
         StepFn& fn = steps_[current_].fn;
-        worker_ = std::thread([this, &fn] {
+        // Background: a step may take seconds, and no thread that waits for a short job must end up running it
+        worker_ = JobSystem::instance().run([this, &fn] {
             Result r = Result::Failed;
             try {
                 r = fn(*this);
@@ -86,7 +93,7 @@ void EditorTask::beginStep() {
             }
             workerResult_ = static_cast<int>(r);
             workerDone_ = true;
-        });
+        }, JobSystem::Priority::Background);
     }
 }
 
@@ -106,7 +113,7 @@ void EditorTask::endStep(Result result) {
 
 void EditorTask::finish(State state) {
     state_ = state;
-    if (worker_.joinable()) worker_.join();
+    joinWorker();
 }
 
 bool EditorTask::pump(std::chrono::milliseconds budget) {
@@ -127,7 +134,7 @@ bool EditorTask::pump(std::chrono::milliseconds budget) {
         Step& step = steps_[current_];
         if (step.where == Where::Worker) {
             if (!workerDone_) break;  // still running: look again next frame
-            worker_.join();
+            joinWorker();
             endStep(static_cast<Result>(workerResult_.load()));
         } else {
             const auto sliceStart = Clock::now();

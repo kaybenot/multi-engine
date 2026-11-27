@@ -52,20 +52,26 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     }
 
     // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
+    // The bounds (and, below, the tests against the cascades) of an item depend on nothing but the item: scenes with
+    // many items do them side by side (me/core/JobSystem.h; fixed chunks, and the lists of casters are put together
+    // in item order afterwards, so the result does not depend on the threads). Fewer items than a chunk: this thread.
+    constexpr size_t kCasterGrain = 2048;
     casterCenter_.resize(opaqueCount);
     casterRadius_.resize(opaqueCount);
-    for (size_t i = 0; i < opaqueCount; ++i) {
-        const DrawItem& item = sorted_[i];
-        const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
-        if (!item.castShadows || !meshes_[h].indexCount) {
-            casterRadius_[i] = -1.0f;
-            continue;
+    JobSystem::instance().parallelFor(opaqueCount, kCasterGrain, [this](size_t begin, size_t end, unsigned) {
+        for (size_t i = begin; i < end; ++i) {
+            const DrawItem& item = sorted_[i];
+            const MeshHandle h = item.mesh < meshes_.size() && meshes_[item.mesh].indexCount ? item.mesh : 0;
+            if (!item.castShadows || !meshes_[h].indexCount) {
+                casterRadius_[i] = -1.0f;
+                continue;
+            }
+            const bool posed = skinnedItem(i);  // a skinned item's bounds follow its pose
+            const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : meshes_[h].boundsMin, posed ? item.boundsMax : meshes_[h].boundsMax);
+            casterCenter_[i] = s.center;
+            casterRadius_[i] = s.radius;
         }
-        const bool posed = skinnedItem(i);  // a skinned item's bounds follow its pose
-        const Sphere s = instanceBounds(item.instance, posed ? item.boundsMin : meshes_[h].boundsMin, posed ? item.boundsMax : meshes_[h].boundsMax);
-        casterCenter_[i] = s.center;
-        casterRadius_[i] = s.radius;
-    }
+    });
 
     // Moving casters (skinned poses, entities whose transform changed this frame) big on screen: a cascade kept from
     // an earlier frame (staggered updates) that holds one is drawn again now. (Otherwise the shadow map shows them
@@ -96,6 +102,25 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     }
 
     // cascades: always drawn (they follow the camera); casters behind the near plane count (depth clamp)
+    const size_t cascadeCount = std::min<size_t>(planner.cascades().size(), 8);
+    uint32_t drawnCascades = 0;
+    for (size_t c = 0; c < cascadeCount; ++c)
+        if (planner.cascades()[c].render) drawnCascades |= 1u << c;
+    if (drawnCascades) {  // which of them each caster is in
+        casterCascades_.resize(opaqueCount);
+        const std::vector<ShadowCascade>& cascades = planner.cascades();
+        JobSystem::instance().parallelFor(opaqueCount, kCasterGrain, [this, &cascades, drawnCascades, cascadeCount](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) {
+                uint8_t in = 0;
+                if (casterRadius_[i] >= 0.0f) {
+                    const Sphere s{casterCenter_[i], casterRadius_[i]};
+                    for (size_t c = 0; c < cascadeCount; ++c)
+                        if ((drawnCascades >> c & 1u) && cascades[c].frustum.intersects(s, true)) in |= static_cast<uint8_t>(1u << c);
+                }
+                casterCascades_[i] = in;
+            }
+        });
+    }
     for (size_t c = 0; c < planner.cascades().size(); ++c) {
         const ShadowCascade& cascade = planner.cascades()[c];
         if (!cascade.render) {  // kept from an earlier frame (staggered updates)
@@ -106,9 +131,15 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         d.layer = static_cast<int>(c);
         d.size = shadowMaps_.cascadeResolution;
         d.first = static_cast<uint32_t>(shadowCasters_.size());
-        for (size_t i = 0; i < opaqueCount; ++i)
-            if (casterRadius_[i] >= 0.0f && cascade.frustum.intersects({casterCenter_[i], casterRadius_[i]}, true))
-                shadowCasters_.push_back(static_cast<uint32_t>(i));
+        if (c < cascadeCount) {
+            const uint8_t bit = static_cast<uint8_t>(1u << c);
+            for (size_t i = 0; i < opaqueCount; ++i)
+                if (casterCascades_[i] & bit) shadowCasters_.push_back(static_cast<uint32_t>(i));
+        } else {  // (more cascades than the mask has bits: never with today's settings)
+            for (size_t i = 0; i < opaqueCount; ++i)
+                if (casterRadius_[i] >= 0.0f && cascade.frustum.intersects({casterCenter_[i], casterRadius_[i]}, true))
+                    shadowCasters_.push_back(static_cast<uint32_t>(i));
+        }
         d.count = static_cast<uint32_t>(shadowCasters_.size()) - d.first;
         shadowDraws_.push_back(d);
         ++stats_.shadowCascades;

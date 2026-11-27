@@ -41,6 +41,66 @@ Klienci puli:
 | budowanie siatki nawigacji | wątki tworzone na każde budowanie | zadania puli |
 | `AssetManager` | – | zadania `Background` |
 
+#### Pozostałe wątki na puli (dokończenie)
+
+`core/include/me/core/SerialJobs.h`: kolejka prac wykonywanych jedna po drugiej jako jedno zadanie `Background` naraz. Zastępuje wzorzec „własny wątek, który czyta pliki": prace nie nakładają się na siebie (nie potrzebują blokad między sobą), a destruktor porzuca to, co nie ruszyło, i czeka na pracę w toku.
+
+| Kto | Przedtem | Teraz |
+|---|---|---|
+| `PipelineLibrary` (`me.graphics`, kompilacja potoków w tle) | do 8 własnych wątków na urządzenie | do tylu samych zadań `Background` naraz („runnerów"), każde opróżnia kolejkę i kończy się; `stopPipelineThreads()` kompiluje resztę kolejki na miejscu i czeka na runnery |
+| `NavMeshStreamer` (komórki siatki nawigacji mapy ze streamingiem) | wątek na streamer | `SerialJobs` |
+| `CellStreamer` (komórki mapy klienta) | wątek na streamer | `SerialJobs`, każda praca bierze najbliższą komórkę z kolejki |
+| `EditorTask` (kroki `Where::Worker`: otwieranie projektu, import, wypalanie) | `std::thread` na krok | zadanie `Background` na krok |
+| kompilator Shader Graph i kompilator VFX w tle (edytor) | wątek na serię kompilacji | `SerialJobs` |
+| podgląd grafu terenu (`PreviewWorker`) | wątek na okno | `SerialJobs`; `Evaluator` z pamięcią podręczną jest polem obiektu |
+| wypalanie siatki nawigacji i sprawdzanie nieaktualnych kafli (edytor) | `std::thread` na zadanie | zadanie `Background` |
+| kształty fal w edytorze dźwięku (`WaveformCache`) | wątek | `SerialJobs` |
+
+Wszystkie długie prace idą priorytetem `Background`: biorą je tylko wątki robocze bez innego zajęcia, a wątek, który na coś czeka (`wait`, `parallelFor`), nigdy nie zaczyna cudzej kompilacji ani importu.
+
+**Co zostało osobnym wątkiem i dlaczego.** Kryterium: wątek urządzenia, blokujące wejście / wyjście albo oczekiwanie na proces potomny. Taka praca trzymałaby wątek puli bezczynnie przez cały czas oczekiwania.
+
+| Wątek | Powód |
+|---|---|
+| sterowanie dźwiękiem (`AudioEngine`) | wątek urządzenia: budzi się w rytmie bloków miksera i nie może czekać na wolny wątek puli |
+| odbicia Steam Audio | własna pętla symulacji taktowana czasem, żyje tak długo jak spatializer |
+| `HttpServer` (akceptowanie i obsługa połączeń) | blokujące gniazda |
+| próbnik profilera (`Sampler`) | musi działać niezależnie od puli, którą próbkuje |
+| konsola serwera (`runtime/server/main.cpp`) | blokujące czytanie stdin |
+| LSP (`LspClient`), czytniki potoków procesów (`Platform.cpp`) | blokujące czytanie potoków |
+| Git, build skryptów / gry / pakietów (`EditorApp`, `BuildAndRun`, `PackageBuild`), narzędzia uruchamiające polecenia (`BuiltinToolsProject`), `slangc` w kompilatorach (`std::async` na proces) | oczekiwanie na proces potomny |
+| rejestr pakietów, okno instancji, zdalny profiler, edytor bazy danych | blokujące połączenia sieciowe |
+| narzędzia MCP z `ToolThread::Worker` (`ToolRegistryImpl`) | wywołanie może blokować do limitu czasu narzędzia (sieć, procesy) |
+| zapis stanu gry (`SaveGames`, `std::async`) i sprawdzenie układu projektu (`ContentBrowser`) | blokujący zapis / przegląd plików, na którego wynik ktoś czeka przez `future` |
+| `AgentSelfTest` | klient HTTP testu samego edytora, z definicji poza nim |
+
+Kryterium „`std::thread` tylko w `JobSystem` i tam, gdzie wątek blokuje się na urządzeniu, wejściu / wyjściu albo procesie" jest spełnione.
+
+#### `parallelFor` w animacji i w cullingu cieni (dokończenie)
+
+Oba miejsca zmierzono w Release na tej samej maszynie (16 wątków sprzętowych, RTX 3070) przed zmianą i po niej.
+
+**Animacja.** `AnimationSystem::update` robi teraz dwa przebiegi: szeregowy (stan odtwarzania, automaty, zdarzenia, pola komponentów) i równoległy „pozowanie" (`poseInstance`: próbkowanie klipów i warstw, mieszanie, przestrzeń modelu, paleta skinningu, granice), w którym encja zależy tylko od siebie. Kawałki po 16 encji, więc wynik nie zależy od liczby wątków. `animation_bench --frames 300`, ms na klatkę:
+
+| Przypadek | 100 encji przed | 100 po | 1000 encji przed | 1000 po |
+|---|---:|---:|---:|---:|
+| kości (jeden klip) | 0,194 | 0,065 | 2,140 | 0,329 |
+| kości (przenikanie) | 0,330 | 0,103 | 3,469 | 0,715 |
+| kości (drzewo mieszania, 2 klipy) | 0,326 | 0,089 | 3,519 | 0,607 |
+| animator, warstwa bazowa | 0,261 | 0,091 | 2,772 | 0,626 |
+| animator + warstwa nadpisująca | 0,396 | 0,129 | 4,348 | 0,982 |
+| animator + warstwa addytywna | 0,466 | 0,144 | 5,119 | 1,052 |
+| animator + obie warstwy | 0,594 | 0,182 | 6,378 | 1,414 |
+
+**Culling.** Renderer nie odrzuca obiektów kamery na CPU (robi to GPU); na CPU liczy granice rzucających cień i testuje je z kaskadami (`SceneRenderer::planShadows`). Granice i testy kaskad rysowanych w tej klatce idą przez `parallelFor` w kawałkach po 2048 obiektów (maska kaskad na obiekt, listy rzucających składane potem po kolei, więc kolejność rysowania jest ta sama). `render_bench`, 200 klatek:
+
+| Scena | obiektów | culling cieni przed | po | CPU klatki przed | po |
+|---|---:|---:|---:|---:|---:|
+| forest | 28 981 | 1,20 ms | 0,37 ms | 4,83 ms | 4,19 ms |
+| crowd | 241 | 0,145 ms | 0,141 ms | 0,84 ms | 0,78 ms (szum) |
+
+Sceny poniżej 2048 obiektów liczą się jak dotąd na wątku renderera (jeden kawałek). Testy kafli atlasu świateł lokalnych zostały szeregowe: skrót zawartości kafla zależy od kolejności obiektów.
+
 ### 2.2 `AssetManager` (`core/include/me/assets/AssetManager.h`)
 
 - Pakiet rejestruje loader typu C++ (`registerLoader<T>`), kod prosi o zasób po identyfikatorze: `load<T>(id)` wraca od razu z `AssetRef<T>` (stan: ładowany / gotowy / błąd), `get<T>(id)` czyta przed powrotem, `preload<T>(ids)` zaczyna wiele naraz.
@@ -147,8 +207,7 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
   3. `GameBuild` pisze paczkę na mapę (zestaw z `mapAssetReferences`, ten sam, którym `GameWarmup` robi preload) i paczkę wspólną.
   4. Czytniki przechodzą na strumień po kolei, od największych (siatki, tekstury, klipy). Banki dźwięku z [audio-engine.md](audio-engine.md) to ten sam mechanizm.
 - Próba webowa (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) ma listę źródeł sprzed pierwszej tury audytu (brak `JobSystem.cpp`, `AssetManager.cpp`, `VfxEffect.cpp` wskazuje stare miejsce). Na tej maszynie nie ma Emscriptena, więc nie da się jej zbudować ani sprawdzić; lista została poprawiona „na sucho" razem z przeglądem CI (sekcja „Ogólne").
-- `std::thread` zostały poza pulą w: wątku sterowania dźwiękiem, wątku odbić Steam Audio, `PipelineLibrary` (kompilacja potoków), `NavMeshStreamer`, `CellStreamer`, `HttpServer`, próbniku profilera, konsoli serwera i w kodzie edytora (zadania edytora, Git, LSP, kompilatory shaderów). Kryterium „`std::thread` tylko w `JobSystem` i wątkach urządzeń" nie jest spełnione.
-- Animacja i culling klienta nie korzystają jeszcze z `parallelFor`.
+- Próbkowanie i pozowanie animacji działa równolegle tylko na kliencie (serwer nie pozuje); kafle atlasu świateł lokalnych w cullingu cieni zostały szeregowe (2.1).
 - Jedna klasa `ClientFrame` / `GameLoop` z pełną pętlą (zdarzenia, wejście, sesja, `AudioEngine::update`) nie powstała: wspólne są kroki budowania i rysowania widoku gry (2.3), reszta pętli klienta i edytora jest nadal osobna.
 
 **Etap 5**

@@ -12,7 +12,6 @@
 // Cell files are read and parsed on a worker thread; entities are created on the client's thread,
 // at most entitiesPerFrame each frame, so a cell coming in never stalls a frame. A cell's old level
 // stays until its new one is complete. Above the memory budget the farthest cells go first.
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -20,11 +19,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "me/core/SerialJobs.h"
 #include "me/maps/MapCells.h"
 #include "me/world/World.h"
 
@@ -110,7 +109,7 @@ private:
     CellLevel wanted(CellCoord c, const Cell& cell, Vec3 center) const;
     void request(CellCoord c, CellLevel level, uint64_t hlod, float distance);
     void unload(World& world, CellCoord c, Cell& cell);
-    void work();
+    void readNearest();  // one piece of reads_: the nearest cell asked for
 
     std::shared_ptr<ICellSource> source_;
     StreamingSettings settings_;
@@ -119,15 +118,13 @@ private:
     std::deque<Result> arrived_;  // main thread: results being created
     Stats stats_;
 
-    // worker
+    // reading: one cell after another on the job system (Background)
     std::mutex mutex_;
-    std::condition_variable wake_;
     std::vector<std::pair<float, Request>> requests_;  // nearest first
     std::deque<Result> results_;
     std::map<CellCoord, uint64_t> generations_;  // the newest request per cell (older results are dropped)
     uint64_t nextGeneration_ = 1;
-    bool stop_ = false;
-    std::thread worker_;
+    SerialJobs reads_;  // (the last member: destroyed first, after the cell it is reading)
 };
 
 }  // namespace me

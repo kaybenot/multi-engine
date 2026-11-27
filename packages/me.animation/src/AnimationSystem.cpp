@@ -8,6 +8,7 @@
 #include "me/animation/AnimationComponents.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/rendering/RenderComponents.h"
@@ -690,21 +691,10 @@ void AnimationSystem::updatePlayer(World& world, Instance& inst, const Animation
     motionEvents(inst.current, inst.previous.valid() ? w : 1.0f, emit);
     if (inst.previous.valid()) motionEvents(inst.previous, 1.0f - w, emit);
 
-    // bones
-    if (skinned) {
-        const Skeleton& skeleton = *inst.skeleton;
-        if (inst.current.valid()) {
-            sampleMotion(inst.current, skeleton, inst.local, inst.scratch);
-        } else {
-            inst.local.resize(skeleton.bones.size());
-            for (size_t i = 0; i < skeleton.bones.size(); ++i) inst.local[i] = skeleton.bones[i].rest;
-        }
-        if (inst.previous.valid()) {
-            sampleMotion(inst.previous, skeleton, inst.blendFrom, inst.scratch);
-            for (size_t i = 0; i < inst.local.size(); ++i) inst.local[i] = blend(inst.blendFrom[i], inst.local[i], w);
-        }
-        if (inst.current.valid() || inst.previous.valid()) finishPose(inst);
-        else inst.posed = false;
+    // bones: sampled in the pose pass at the end of update(), with every other entity's
+    if (skinned && (inst.current.valid() || inst.previous.valid())) {
+        inst.pose = Instance::Pose::Player;
+        inst.poseWeight = w;
     } else {
         inst.posed = false;
     }
@@ -729,6 +719,47 @@ void AnimationSystem::applyProperties(World& world, Instance& inst, const Motion
 
 void AnimationSystem::release(World& world, Instance& inst) { inst.properties.release(world, driven_); }
 
+// The bones of one entity: its motions sampled and blended (a player), then model space, the skinning palette
+// and the bounds. Reads shared clips and skeletons and writes only the instance, so update() runs it for all
+// entities side by side.
+void AnimationSystem::poseInstance(Instance& inst) {
+    if (inst.pose == Instance::Pose::Player) {
+        const Skeleton& skeleton = *inst.skeleton;
+        if (inst.current.valid()) {
+            sampleMotion(inst.current, skeleton, inst.local, inst.scratch);
+        } else {
+            inst.local.resize(skeleton.bones.size());
+            for (size_t i = 0; i < skeleton.bones.size(); ++i) inst.local[i] = skeleton.bones[i].rest;
+        }
+        if (inst.previous.valid()) {
+            sampleMotion(inst.previous, skeleton, inst.blendFrom, inst.scratch);
+            const float w = inst.poseWeight;
+            for (size_t i = 0; i < inst.local.size(); ++i) inst.local[i] = blend(inst.blendFrom[i], inst.local[i], w);
+        }
+    } else if (inst.pose == Instance::Pose::Animator) {
+        const Skeleton& skeleton = *inst.skeleton;
+        const AnimatorController& c = *inst.controller;
+        inst.blendFrom.resize(skeleton.bones.size());  // under the base: the rest pose
+        for (size_t b = 0; b < inst.blendFrom.size(); ++b) inst.blendFrom[b] = skeleton.bones[b].rest;
+        const Instance::PoseLayer& base = inst.poseLayers[0];
+        sampleLayer(inst, LayerFrame{base.cur, base.next, base.w}, false, inst.blendFrom, inst.local);
+        for (int l = 1; l < inst.poseLayerCount; ++l) {
+            const Instance::PoseLayer& played = inst.poseLayers[l];
+            if (played.weight <= 0.0f) continue;
+            Instance::Layer& layer = inst.layers[static_cast<size_t>(l) - 1];
+            if (layer.mask.size() != skeleton.bones.size()) layer.mask = resolveMask(c.layers[static_cast<size_t>(l) - 1].mask, skeleton);
+            const bool additive = c.layers[static_cast<size_t>(l) - 1].blend == LayerBlend::Additive;
+            sampleLayer(inst, LayerFrame{played.cur, played.next, played.w}, additive, inst.local, inst.layerPose);
+            for (size_t b = 0; b < inst.local.size(); ++b) {
+                const float w = played.weight * layer.mask[b];
+                if (w <= 0.0f) continue;
+                inst.local[b] = additive ? addPose(inst.local[b], inst.layerPose[b], w) : blend(inst.local[b], inst.layerPose[b], w);
+            }
+        }
+    }
+    finishPose(inst);
+}
+
 void AnimationSystem::update(World& world, float dt) {
     ME_PROFILE_SCOPE("Animation");
     ++frame_;
@@ -748,7 +779,9 @@ void AnimationSystem::update(World& world, float dt) {
             const Animator* animator = lookup<Animator>(world, animatorId_, e, inst.animatorRef);
             if (animator && animator->controller) continue;  // the animator plays (below)
             const auto* player = reinterpret_cast<const AnimationPlayer*>(static_cast<const uint8_t*>(world.denseData(playerId_)) + i * stride);
+            inst.pose = Instance::Pose::None;
             updatePlayer(world, inst, *player, dt);
+            if (inst.pose != Instance::Pose::None) poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
         }
     }
     if (animatorId_ != kInvalidComponent) {
@@ -761,10 +794,24 @@ void AnimationSystem::update(World& world, float dt) {
             Instance& inst = instanceAt(animatorSlots_, i, animators[i]);
             inst.seen = frame_;
             refreshModel(world, inst);
+            inst.pose = Instance::Pose::None;
             inst.posed = updateAnimator(world, inst, *animator, dt);
-            if (inst.posed && inst.skeleton) finishPose(inst);
-            else inst.posed = false;
+            if (inst.posed && inst.skeleton) {
+                inst.pose = Instance::Pose::Animator;
+                poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
+            } else {
+                inst.posed = false;
+            }
         }
+    }
+    // The pose pass: an entity's bones depend on nothing but the entity, so all of them are made side by side
+    // (fixed chunks: the result does not depend on how many threads there are).
+    if (!poseQueue_.empty()) {
+        ME_PROFILE_SCOPE("Animation: poses");
+        JobSystem::instance().parallelFor(poseQueue_.size(), 16, [this](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) poseInstance(instances_[poseQueue_[i]]);
+        });
+        poseQueue_.clear();
     }
     // entities that lost their player / animator (or were destroyed)
     for (size_t i = instances_.size(); i-- > 0;)
@@ -959,23 +1006,11 @@ bool AnimationSystem::updateAnimator(World& world, Instance& inst, const Animato
         if (!stepLayer(world, inst, l, state, sequence, startTick, animator.speed, dt, params, local, weights[l], frames[l])) weights[l] = 0.0f;
     }
 
+    // bones: what the layers play is sampled in the pose pass at the end of update(), with every other entity's
     if (inst.skeleton) {
-        const Skeleton& skeleton = *inst.skeleton;
-        inst.blendFrom.resize(skeleton.bones.size());  // under the base: the rest pose
-        for (size_t b = 0; b < inst.blendFrom.size(); ++b) inst.blendFrom[b] = skeleton.bones[b].rest;
-        sampleLayer(inst, base, false, inst.blendFrom, inst.local);
-        for (int l = 1; l < count; ++l) {
-            if (weights[l] <= 0.0f) continue;
-            Instance::Layer& layer = inst.layers[static_cast<size_t>(l) - 1];
-            if (layer.mask.size() != skeleton.bones.size()) layer.mask = resolveMask(c.layers[static_cast<size_t>(l) - 1].mask, skeleton);
-            const bool additive = c.layers[static_cast<size_t>(l) - 1].blend == LayerBlend::Additive;
-            sampleLayer(inst, frames[l], additive, inst.local, inst.layerPose);
-            for (size_t b = 0; b < inst.local.size(); ++b) {
-                const float w = weights[l] * layer.mask[b];
-                if (w <= 0.0f) continue;
-                inst.local[b] = additive ? addPose(inst.local[b], inst.layerPose[b], w) : blend(inst.local[b], inst.layerPose[b], w);
-            }
-        }
+        inst.poseLayers[0] = {base.cur, base.next, base.w, 1.0f};
+        for (int l = 1; l < count; ++l) inst.poseLayers[l] = {frames[l].cur, frames[l].next, frames[l].w, weights[l]};
+        inst.poseLayerCount = count;
     }
     // property tracks: the base, then each layer over what is under it (its weight of the way)
     Motion* cur = base.cur && base.cur->valid() ? base.cur : nullptr;

@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "me/core/SerialJobs.h"
 #include "CodeGen.h"
 #include "Graph.h"
 #include "me/assets/AssetDatabase.h"
@@ -43,7 +44,7 @@ std::vector<AssetId> importOutdatedGraphs(AssetDatabase& assets, bool force);
 // Compiles one graph asset into its imported .shader file.
 bool importGraph(AssetDatabase& assets, const AssetInfo& info, std::vector<CodeGenError>* errors = nullptr);
 
-// One compilation at a time in a background thread; a newer request replaces a waiting one.
+// One compilation at a time in the background (the process's job system); a newer request replaces a waiting one.
 class BackgroundCompiler {
 public:
     ~BackgroundCompiler();
@@ -65,8 +66,8 @@ private:
     std::mutex mutex_;
     std::unique_ptr<Job> pending_;
     std::unique_ptr<CompileResult> done_;
-    std::thread thread_;
     std::atomic<bool> busy_{false};
+    SerialJobs jobs_;  // (the last member: destroyed first, after the compilation that runs)
 };
 
 }  // namespace me::shadergraph

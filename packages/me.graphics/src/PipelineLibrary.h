@@ -1,15 +1,14 @@
 #pragma once
 // rhi::Device's pipeline library (docs/design/pipeline-cache.md): what determines each pipeline
 // (content keys of shaders and layouts), statistics, the log of the latest pipelines and the
-// threads that compile background pipelines. Only object creation and the pipeline threads touch
-// it; drawing never does.
+// jobs that compile background pipelines ("the pipeline threads": Background jobs of the process's
+// job system, me/core/JobSystem.h). Only object creation and those jobs touch it; drawing never does.
 #include <condition_variable>
 #include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -46,18 +45,20 @@ struct Device::PipelineLibrary {
         enum class State : uint8_t { Queued, Running, Done } state = State::Queued;
     };
     std::mutex jobMutex;
-    std::condition_variable jobWake, jobDone;
+    std::condition_variable jobDone;
     std::deque<std::shared_ptr<Job>> queue;
     std::unordered_map<uint64_t, std::shared_ptr<Job>> jobs;  // queued or running compile jobs
-    std::vector<std::thread> threads;
+    unsigned runners = 0;        // jobs of the pool that are working through the queue (or are about to)
+    bool started = false;        // a runner was started at least once
     unsigned wantedThreads = 0;  // 0 = automatic
     uint64_t nextJob = 1;
     bool quit = false;
     // What the job being queued is (set by Device::create*Pipeline before the backend queues it).
     PipelineEvent pendingEvent;
 
-    void startThreads();  // jobMutex held
-    void loop(Device& device, unsigned index);
+    unsigned runnerLimit() const;  // how many compile side by side
+    void startRunner();            // jobMutex held: one more runner, up to the limit
+    void drain(Device& device);    // a runner: jobs until the queue is empty
     // Runs a job on this thread (jobMutex held on entry and exit, released while it runs).
     void run(Device& device, const std::shared_ptr<Job>& job, std::unique_lock<std::mutex>& lock, bool waited);
     Device* device = nullptr;

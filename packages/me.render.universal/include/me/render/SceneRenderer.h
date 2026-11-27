@@ -858,6 +858,7 @@ private:
     std::vector<uint32_t> localCasters_;         // scratch: casters of every local view before caching
     std::vector<ShadowDraw> shadowDraws_;
     std::vector<float> casterRadius_;            // per sorted_ item: bounding sphere (radius < 0 = not a caster)
+    std::vector<uint8_t> casterCascades_;  // per caster: the cascades drawn this frame that it is in (bit per cascade)
     std::vector<Vec3> casterCenter_;
     std::vector<uint8_t> casterMoving_;          // scratch: per sorted_ item, 1 = its transform changed this frame
     std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)

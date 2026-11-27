@@ -21,6 +21,14 @@ constexpr unsigned kNotAWorker = ~0u;
 thread_local unsigned t_worker = kNotAWorker;  // index of this thread in the pool
 thread_local int t_parallelDepth = 0;
 
+// A browser build without pthreads (the web probe, packages/me.graphics.webgpu/web) cannot start threads: a job
+// runs when it is handed in, on the calling thread, and a parallelFor is one chunk.
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+constexpr bool kJobThreads = false;
+#else
+constexpr bool kJobThreads = true;
+#endif
+
 }  // namespace
 
 struct JobSystem::Handle::State {
@@ -217,9 +225,14 @@ void JobSystem::ensureWorkers(unsigned count) {
 }
 
 JobSystem::Handle JobSystem::run(Job job, Priority priority) {
-    impl_->ensureStarted();
     Handle handle;
     handle.state_ = std::make_shared<Handle::State>();
+    if (!kJobThreads) {
+        Impl::Task task{std::move(job), handle.state_, false};
+        impl_->finish(task);
+        return handle;
+    }
+    impl_->ensureStarted();
     impl_->push({std::move(job), handle.state_, false}, priority);
     return handle;
 }
@@ -242,7 +255,7 @@ void JobSystem::parallelFor(size_t count, size_t grain, const RangeJob& fn, unsi
     if (count == 0) return;
     grain = std::max<size_t>(grain, 1);
     const size_t chunks = (count + grain - 1) / grain;
-    if (chunks <= 1 || maxThreads == 1 || t_parallelDepth > 0) {
+    if (chunks <= 1 || maxThreads == 1 || t_parallelDepth > 0 || !kJobThreads) {
         ++t_parallelDepth;
         fn(0, count, currentWorker());
         --t_parallelDepth;

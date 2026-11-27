@@ -2,19 +2,18 @@
 // The shapes of sounds for the Audio Designer's clips and the sound inspector: per sound a list of peaks (the
 // lowest and highest sample of every 256 frames), made on a worker thread the first time a sound is shown and
 // kept in the project's Library/AudioPeaks/<asset id>.peaks, so a project's sounds are decoded for drawing once.
-#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <memory>
 #include <mutex>
-#include <thread>
 #include <unordered_map>
 #include <vector>
 
 #include <imgui.h>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/core/SerialJobs.h"
 
 namespace me::editor {
 class EditorContext;
@@ -53,17 +52,15 @@ private:
         std::filesystem::path file;
         std::filesystem::path cacheFile;
     };
-    void workerMain();
+    void makeNext();  // one piece of work_: the next sound asked for
 
     std::unordered_map<AssetId, Entry> entries_;
-    std::thread worker_;
     std::mutex mutex_;
-    std::condition_variable wake_;
     std::deque<Job> jobs_;
     std::vector<std::pair<AssetId, std::shared_ptr<Waveform>>> results_;
-    bool quit_ = false;
     uint64_t generation_ = 0;  // results of before a clear() are dropped
     uint64_t jobGeneration_ = 0;
+    SerialJobs work_;  // one sound after another in the background (the last member: destroyed first)
 };
 
 }  // namespace me::editor

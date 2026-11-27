@@ -237,9 +237,7 @@ std::vector<AssetId> importOutdatedEffects(AssetDatabase& assets, bool force) {
 
 // ------------------------------------------------------------------------------------ background
 
-VfxBackgroundCompiler::~VfxBackgroundCompiler() {
-    if (thread_.joinable()) thread_.join();
-}
+VfxBackgroundCompiler::~VfxBackgroundCompiler() { jobs_.wait(); }
 
 void VfxBackgroundCompiler::request(const VfxDocument& doc, const shadergraph::CodeGenOptions& options, const fs::path& workDir,
                                     const std::string& baseName, uint64_t tag) {
@@ -247,10 +245,7 @@ void VfxBackgroundCompiler::request(const VfxDocument& doc, const shadergraph::C
         std::lock_guard lock(mutex_);
         pending_ = std::make_unique<Job>(Job{doc, options, workDir, baseName, tag});
     }
-    if (!busy_.exchange(true)) {
-        if (thread_.joinable()) thread_.join();
-        thread_ = std::thread([this] { run(); });
-    }
+    if (!busy_.exchange(true)) jobs_.run([this] { run(); });
 }
 
 void VfxBackgroundCompiler::run() {

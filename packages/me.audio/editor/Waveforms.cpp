@@ -70,23 +70,17 @@ void writePeaks(const fs::path& cacheFile, const fs::path& sound, const Waveform
 }  // namespace
 
 WaveformCache::~WaveformCache() {
-    if (!worker_.joinable()) return;
-    {
-        std::lock_guard lock(mutex_);
-        quit_ = true;
-    }
-    wake_.notify_all();
-    worker_.join();
+    work_.clear();
+    work_.wait();
 }
 
-void WaveformCache::workerMain() {
-    for (;;) {
+void WaveformCache::makeNext() {
+    {
         Job job;
         uint64_t generation = 0;
         {
             std::unique_lock lock(mutex_);
-            wake_.wait(lock, [this] { return quit_ || !jobs_.empty(); });
-            if (quit_) return;
+            if (jobs_.empty()) return;  // (dropped by clear())
             job = std::move(jobs_.front());
             jobs_.pop_front();
             generation = jobGeneration_;
@@ -130,8 +124,7 @@ const Waveform* WaveformCache::get(EditorContext& context, AssetId sound) {
         std::lock_guard lock(mutex_);
         jobs_.push_back(std::move(job));
     }
-    if (!worker_.joinable()) worker_ = std::thread([this] { workerMain(); });
-    wake_.notify_one();
+    work_.run([this] { makeNext(); });
     return nullptr;
 }
 

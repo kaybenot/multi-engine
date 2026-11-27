@@ -38,14 +38,17 @@ add_executable(me_web_probe
     ${ME_ROOT}/core/src/core/InputControls.cpp
     ${ME_ROOT}/core/src/core/Profiler.cpp
     ${ME_ROOT}/core/src/core/Performance.cpp
+    ${ME_ROOT}/core/src/core/JobSystem.cpp
     ${ME_ROOT}/core/src/world/ComponentRegistry.cpp
     ${ME_ROOT}/core/src/world/World.cpp
     ${ME_ROOT}/core/src/world/EventBus.cpp
     ${ME_ROOT}/core/src/world/Builtins.cpp
     ${ME_ROOT}/core/src/runtime/Project.cpp
     ${ME_ROOT}/core/src/runtime/ProjectSettings.cpp
+    ${ME_ROOT}/core/src/runtime/WorldHost.cpp
     ${ME_ROOT}/core/src/packages/Package.cpp
     ${ME_ROOT}/core/src/assets/AssetDatabase.cpp
+    ${ME_ROOT}/core/src/assets/AssetManager.cpp
     ${ME_ROOT}/core/src/assets/Scene.cpp
     # rendering data, the effect format of VFX
     ${P}/me.rendering/src/Mesh.cpp
@@ -55,7 +58,8 @@ add_executable(me_web_probe
     ${P}/me.rendering/src/SkinnedPose.cpp
     ${P}/me.rendering/src/RenderingSettings.cpp
     ${P}/me.rendering/src/Environment.cpp
-    ${P}/me.vfx/src/VfxEffect.cpp
+    ${P}/me.rendering/src/RenderingAssets.cpp
+    ${P}/me.rendering/src/VfxEffect.cpp
     # RHI (its object checks and names, the pipeline library), render graph and the Frame Debugger's
     # capture (not the Vulkan backend, not the pipeline cache files, not the replays of FrameCaptureReplay)
     ${P}/me.graphics/src/Rhi.cpp
@@ -66,6 +70,12 @@ add_executable(me_web_probe
     # the renderer (not WorldView: worlds and replication, not ManagedFeatures: C#, not the shader warm-up:
     # SceneRendererWarmup / ShaderWarmup / GameWarmup, which the probe does not call)
     ${P}/me.render.universal/src/SceneRenderer.cpp
+    ${P}/me.render.universal/src/SceneRendererInit.cpp
+    ${P}/me.render.universal/src/SceneRendererPipelines.cpp
+    ${P}/me.render.universal/src/SceneRendererAssets.cpp
+    ${P}/me.render.universal/src/SceneRendererTargets.cpp
+    ${P}/me.render.universal/src/SceneRendererDraw.cpp
+    ${P}/me.render.universal/src/SceneRendererShadows.cpp
     ${P}/me.render.universal/src/ClusteredForward.cpp
     ${P}/me.render.universal/src/Shadows.cpp
     ${P}/me.render.universal/src/RendererFeatures.cpp

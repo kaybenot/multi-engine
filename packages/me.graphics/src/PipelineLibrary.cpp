@@ -1,4 +1,4 @@
-// rhi::Device's pipeline library: content keys, statistics, the latest pipelines and the threads
+// rhi::Device's pipeline library: content keys, statistics, the latest pipelines and the jobs
 // that compile background pipelines (docs/design/pipeline-cache.md).
 #include "PipelineLibrary.h"
 
@@ -6,8 +6,10 @@
 #include <chrono>
 #include <cstring>
 #include <format>
+#include <thread>
 
 #include "me/core/Hash.h"
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
@@ -255,14 +257,24 @@ void Device::markPipelineCacheSaved() {
 
 // ============================================================================== pipeline threads
 
-void Device::PipelineLibrary::startThreads() {
-    if (!threads.empty() || quit) return;
+// Background pipelines are compiled by jobs of the process's job system (Priority::Background: on workers that
+// have nothing else to do, never on a thread that waits for a job, so a frame is not held up by a compile it
+// did not ask for). Up to runnerLimit() of them work through the queue side by side; each ends when the queue
+// is empty.
+unsigned Device::PipelineLibrary::runnerLimit() const {
     unsigned n = wantedThreads;
     if (n == 0) {
         const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         n = std::clamp(hw > 2 ? hw - 2 : 1u, 1u, 8u);
     }
-    for (unsigned i = 0; i < n; ++i) threads.emplace_back([this, i] { loop(*device, i); });
+    return n;
+}
+
+void Device::PipelineLibrary::startRunner() {
+    if (quit || runners >= runnerLimit()) return;
+    ++runners;
+    started = true;
+    JobSystem::instance().run([this] { drain(*device); }, JobSystem::Priority::Background);
 }
 
 void Device::PipelineLibrary::run(Device& dev, const std::shared_ptr<Job>& job, std::unique_lock<std::mutex>& lock, bool waited) {
@@ -306,16 +318,15 @@ void Device::PipelineLibrary::run(Device& dev, const std::shared_ptr<Job>& job, 
     jobDone.notify_all();
 }
 
-void Device::PipelineLibrary::loop(Device& dev, unsigned index) {
-    profiling::setThreadName(profiling::intern(std::format("Pipelines {}", index + 1)));
+void Device::PipelineLibrary::drain(Device& dev) {
     std::unique_lock lock(jobMutex);
-    for (;;) {
-        jobWake.wait(lock, [&] { return quit || !queue.empty(); });
-        if (queue.empty()) return;  // quit with nothing left
+    while (!queue.empty()) {  // (also while the device shuts down: what was queued is compiled)
         std::shared_ptr<Job> job = std::move(queue.front());
         queue.pop_front();
         run(dev, job, lock, false);
     }
+    --runners;
+    jobDone.notify_all();
 }
 
 uint64_t Device::queuePipelineJob(std::function<PipelineJobResult()> fn) {
@@ -331,8 +342,7 @@ uint64_t Device::queuePipelineJob(std::function<PipelineJobResult()> fn) {
         return job->id;
     }
     lib.queue.push_back(job);
-    lib.startThreads();
-    lib.jobWake.notify_one();
+    lib.startRunner();
     return job->id;
 }
 
@@ -347,8 +357,7 @@ void Device::queuePipelineTask(std::function<void()> task) {
         return;
     }
     lib.queue.push_back(job);
-    lib.startThreads();
-    lib.jobWake.notify_one();
+    lib.startRunner();
 }
 
 void Device::waitPipelineJob(uint64_t id) {
@@ -396,25 +405,21 @@ void Device::setPipelineThreads(unsigned count) {
 
 unsigned Device::pipelineThreads() const {
     std::lock_guard lock(pipelines_->jobMutex);
-    return pipelines_->threads.empty() ? pipelines_->wantedThreads : static_cast<unsigned>(pipelines_->threads.size());
+    return pipelines_->started ? pipelines_->runnerLimit() : pipelines_->wantedThreads;
 }
 
 void Device::stopPipelineThreads() {
     PipelineLibrary& lib = *pipelines_;
-    {
-        std::lock_guard lock(lib.jobMutex);
-        lib.quit = true;
-        lib.jobWake.notify_all();
-    }
-    for (std::thread& t : lib.threads) t.join();
-    lib.threads.clear();
-    // whatever is left (no thread ever started): run it here
     std::unique_lock lock(lib.jobMutex);
+    lib.quit = true;  // no new runners
+    // whatever is queued: compiled here (the runners take from the same queue while they are at it)
     while (!lib.queue.empty()) {
         std::shared_ptr<PipelineLibrary::Job> job = std::move(lib.queue.front());
         lib.queue.pop_front();
         lib.run(*this, job, lock, false);
     }
+    // the runners use this object: none may be left (one that has not started yet finds the queue empty)
+    lib.jobDone.wait(lock, [&] { return lib.runners == 0; });
 }
 
 }  // namespace me::rhi

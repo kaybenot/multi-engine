@@ -211,9 +211,7 @@ std::vector<AssetId> importOutdatedGraphs(AssetDatabase& assets, bool force) {
 
 // ------------------------------------------------------------------------------------ background
 
-BackgroundCompiler::~BackgroundCompiler() {
-    if (thread_.joinable()) thread_.join();
-}
+BackgroundCompiler::~BackgroundCompiler() { jobs_.wait(); }
 
 void BackgroundCompiler::request(const Graph& graph, const CodeGenOptions& options, const fs::path& workDir, const std::string& baseName,
                                  uint64_t tag) {
@@ -221,10 +219,7 @@ void BackgroundCompiler::request(const Graph& graph, const CodeGenOptions& optio
         std::lock_guard lock(mutex_);
         pending_ = std::make_unique<Job>(Job{graph, options, workDir, baseName, tag});
     }
-    if (!busy_.exchange(true)) {
-        if (thread_.joinable()) thread_.join();
-        thread_ = std::thread([this] { run(); });
-    }
+    if (!busy_.exchange(true)) jobs_.run([this] { run(); });
 }
 
 void BackgroundCompiler::run() {
