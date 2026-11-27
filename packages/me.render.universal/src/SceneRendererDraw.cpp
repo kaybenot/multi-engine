@@ -418,13 +418,13 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
     }
 }
 
-bool SceneRenderer::isFullScreen(MaterialHandle m) const {
+bool MaterialSystem::isFullScreen(MaterialHandle m) const {
     if (m >= materials_.size() || !materials_[m].alive) return false;
     const ShaderHandle s = materials_[m].shader;
     return s < shaders_.size() && shaders_[s].alive && shaders_[s].meta && shaders_[s].meta->state.fullScreen;
 }
 
-bool SceneRenderer::isTransparent(MaterialHandle m) const {
+bool MaterialSystem::isTransparent(MaterialHandle m) const {
     if (m >= materials_.size() || !materials_[m].alive) return false;
     const ShaderHandle s = materials_[m].shader;
     return s < shaders_.size() && shaders_[s].alive && shaders_[s].meta && shaders_[s].meta->state.transparent;

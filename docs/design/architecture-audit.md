@@ -192,7 +192,7 @@ Sprawdzone w działającym edytorze (tryb Play, widok gry) i w zbudowanej grze u
 ## 3. Etap 5: renderer
 
 - **Cykl renderer ↔ `me.vfx` usunięty.** Format skompilowanego efektu (`VfxEffect.h/.cpp`) i interfejs usług (`VfxRenderServices.h`) przeszły do `me.rendering` (`me/rendering/…`): to format zasobu renderowania, jak siatka czy materiał. Renderer nie wymienia już `me.vfx` w manifeście, `me.vfx` opcjonalnie używa renderera. Lista wyjątków testu zależności jest pusta.
-- **`SceneRenderer.cpp` (3941 linii) podzielony tematycznie**, bez zmiany klasy i zachowania:
+- **`SceneRenderer.cpp` (3941 linii) podzielony tematycznie**, bez zmiany zachowania (podział samej klasy: 3.1):
 
 | Plik | Zawartość |
 |---|---|
@@ -209,6 +209,25 @@ Sprawdzone w działającym edytorze (tryb Play, widok gry) i w zbudowanej grze u
 - Nagłówki `PostProcess.h`, `Shadows.h`, `ScreenEffects.h` są publiczne (`me/render/…`), a `RendererExtension::collect` dostaje `WorldHost` (etap 3): rozszerzenia renderera nie sięgają do katalogu `src/` ani do `me.netcode`.
 
 Testy obrazów (`render_tests`, `frame_capture_tests`, `pipeline_cache_tests`) przechodzą bez zmian obrazów referencyjnych.
+
+### 3.1 Klasa `SceneRenderer` w warstwach (dokończenie)
+
+Klasa została podzielona według odpowiedzialności na cztery warstwy i fasadę. Każda warstwa jest osobną klasą w osobnym nagłówku, ma własny stan i własne metody i widzi tylko warstwy pod sobą (dziedziczenie liniowe):
+
+| Klasa (`me/render/…`) | Odpowiedzialność | Stan |
+|---|---|---|
+| `GpuResources` | obiekty urządzenia: bufory, obrazy, siatki, tekstury i ich ładowanie (przy pierwszym użyciu albo w tle) | `meshes_`, `textures_`, loadery, kolejki ładowania, zasoby skinningu siatek |
+| `PipelineCache` | shadery i potoki z nich: główny, warianty, prepass, cienie; układy wspólne wszystkim shaderom; zapis „przepisów" potoków | `shaders_`, układy, polityka brakującego potoku |
+| `MaterialSystem` | materiały: shader, wartości właściwości, tekstury; który potok shadera rysuje materiał | `materials_`, pula zestawów tekstur, materiały wbudowane |
+| `VisibilitySystem` | co klatka rysuje i gdzie: posortowane obiekty, obiekty ze skinningiem i w ruchu, rzucający cień w każdej kaskadzie i kaflu atlasu | `sorted_`, listy rzucających, `ShadowPlanner` |
+| `SceneRenderer` | klatka: cele, mapy cieni, przebiegi, cechy renderera, rozszerzenia, efekty | reszta |
+
+- **Publiczne API bez zmian.** Publiczne metody warstw są publicznymi metodami `SceneRenderer` (dziedziczenie publiczne), więc pakiety, edytor i testy nie wymagały żadnej zmiany. Typy zagnieżdżone (`SceneRenderer::PipelineRecipe`, `MeshLoader`, `kMeshLoading`…) nadal są dostępne pod starymi nazwami.
+- **Zależności w górę są jawne.** Tam, gdzie niższa warstwa potrzebowała czegoś od klatki, powstał wąski punkt styku: `GpuResources::uploadLoaded()` mówi, co doszło (klatka sama unieważnia pamięć cieni i zestawy tekstur materiałów), `PipelineCache` pyta klatkę przez trzy funkcje wirtualne (układ potoków cząstek, format map cieni, antyaliasing), a `VisibilitySystem::selectShadowCasters()` dostaje widok, ustawienia cieni i statystyki jako argumenty.
+- **Nagłówki.** `SceneRenderer.h` ma 438 linii (było 904); typy, które podaje wołający (`DrawItem`, `SceneView`, `SceneLight`, `AssetLoader`…), są w `SceneTypes.h`. Największy plik renderera to nadal `Vfx.cpp` (1486 linii), `SceneRenderer.cpp` ma 1393.
+- **Decyzja: warstwy zamiast osobnych obiektów.** Audyt mówił o czterech obiektach, które fasada składa. Kod renderera i zaprzyjaźnione klasy (`Vfx`, `RenderContext`, `TerrainRenderer` w `me.terrain`, rozszerzenie wody) sięgają do pól renderera w kilkuset miejscach; zamiana na pola-obiekty wymagałaby zmiany każdego z nich, także w pakietach, czego zadanie zabraniało („pakiety i edytor nie wymagają zmian"). Warstwy dają podział odpowiedzialności, jawny kierunek zależności i mniejsze nagłówki bez dotykania tych miejsc. Czego nie dają: warstwy nie da się utworzyć ani przetestować bez pozostałych.
+
+Sprawdzenie: `render_tests`, `render_tests --gpu`, `frame_capture_tests --stress`, `pipeline_cache_tests` z tym samym wynikiem co przed zmianą (w `--gpu` te same dwa niepowodzenia, AO i SSGI, które są w logach od 2026-11-16: nie dotyczą tej pracy); edytor (widok sceny, tryb Play) obejrzany w trybie agenta.
 
 ## 4. Etap 6: edytor
 
@@ -269,8 +288,8 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Etap 5**
 
-- Klasa `SceneRenderer` jest nadal jedną klasą (nagłówek 893 linie); podział dotyczy plików, nie odpowiedzialności. `GpuResources`, `MaterialSystem`, `PipelineCache`, `VisibilitySystem` jako osobne klasy nie powstały.
-- Symulacja i rysowanie cząstek (`Vfx.cpp`) zostały w rendererze. „VFX jako pełne rozszerzenie" oznaczałoby przeniesienie ich do `me.vfx` za `RendererExtension`; zrobiony jest tylko krok, który usuwa cykl zależności.
+- Warstwy `SceneRenderer` (3.1) są klasami połączonymi dziedziczeniem, nie niezależnymi obiektami: nie da się ich utworzyć ani przetestować osobno. Następny krok to zamiana dziedziczenia na pola (`gpu_`, `pipelines_`, `materials_`, `visibility_`), co wymaga zmiany kilkuset odwołań, także w `me.terrain` i `me.water`.
+- **Symulacja i rysowanie cząstek (`Vfx.cpp`, 1486 linii + `Vfx.h`) zostały w rendererze.** Klatka renderera woła klasę `Vfx` w 27 miejscach, a `RendererExtension` ma dziś punkty zaczepienia tylko dla zbierania danych ze świata i rysowania w przebiegach nieprzezroczystym i prepass. Pełne rozszerzenie wymaga dopisania do interfejsu: początku klatki z macierzami widoku, przebiegów obliczeniowych w grafie (symulacja raz na klatkę, obliczenia na widok), kopii głębi i koloru dla cząstek przezroczystych, rysowania przezroczystych przeplecionego z posortowanymi obiektami sceny, cieni cząstek-siatek w przebiegu cieni, dwóch buforów w zestawie klatki (światła cząstek i ich kosze, wiązania 18 i 19 wspólne wszystkim shaderom), własnego układu potoków dla shaderów z `vertexSource` cząstek, rozgrzewki, unieważniania zasobu, statystyk i błędów efektu, sprzątania celu renderowania. Do tego `Vfx` czyta wprost `meshes_`, `materials_`, `sorted_`, `build_`, `rings_` i układy zestawów. To zmiana kontraktu wiązań shaderów i kolejności przebiegów, którą pokrywają testy obrazów, ale jej rozmiar (nowy interfejs + ok. 1800 linii przeniesionych między pakietami) nie mieścił się w tej turze bez ryzyka dla obrazów referencyjnych. Kolejność prac, gdy przyjdzie na to czas: (1) `ExtensionDraw` dostaje dostęp do tego, co `Vfx` dziś czyta z pól (siatka i materiał po uchwycie, pierścień klatki, zestaw klatki), (2) nowe punkty zaczepienia `beginFrame`, `recordCompute`, `drawTransparent`, `drawShadows`, `frameBindings`, (3) przeniesienie `Vfx` do `packages/me.vfx/render` bez zmiany kodu, (4) usunięcie `friend class Vfx`.
 
 **Etap 6**
 

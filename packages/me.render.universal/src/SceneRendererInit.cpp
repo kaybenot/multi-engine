@@ -4,7 +4,7 @@ namespace me::render {
 
 // ================================================================================== init
 
-SceneRenderer::SceneRenderer() : clusters_(std::make_unique<ClusteredLights>()), shadowPlanner_(std::make_unique<ShadowPlanner>()) {}
+SceneRenderer::SceneRenderer() : clusters_(std::make_unique<ClusteredLights>()) {}
 SceneRenderer::~SceneRenderer() = default;
 
 bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials) {

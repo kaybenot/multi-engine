@@ -113,13 +113,13 @@ void SceneRenderer::prewarmLoadedMaterials() {
     for (uint64_t asset : assets) prewarmMaterial(asset);
 }
 
-std::string SceneRenderer::recipeText(const PipelineRecipe& r) {
+std::string PipelineCache::recipeText(const PipelineRecipe& r) {
     static const char* kKinds[] = {"main", "variant", "prepass", "shadow"};
     return std::format("{} {} {} {} {} {} {} {}", AssetDatabase::idToString(r.shader), kKinds[static_cast<int>(r.kind)], static_cast<uint32_t>(r.color),
                        static_cast<uint32_t>(r.depth), r.depthTest, r.depthWrite, r.cull, r.samples);
 }
 
-bool SceneRenderer::parseRecipe(std::string_view line, PipelineRecipe& out) {
+bool PipelineCache::parseRecipe(std::string_view line, PipelineRecipe& out) {
     out = PipelineRecipe{};
     std::vector<std::string_view> parts;
     size_t i = 0;

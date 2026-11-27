@@ -4,7 +4,10 @@ namespace me::render {
 
 // ================================================================================== buffers & meshes
 
-bool SceneRenderer::createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
+GpuResources::GpuResources() = default;
+GpuResources::~GpuResources() = default;
+
+bool GpuResources::createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible) {
     out = Buffer{};
     out.buffer = ctx_->createBuffer({bytes, usage, hostVisible ? rhi::Memory::Upload : rhi::Memory::GpuOnly, name});
     if (!out.buffer) return false;
@@ -13,13 +16,13 @@ bool SceneRenderer::createBuffer(Buffer& out, const char* name, size_t bytes, rh
     return true;
 }
 
-void SceneRenderer::destroyBufferLater(Buffer& buffer) {
+void GpuResources::destroyBufferLater(Buffer& buffer) {
     if (!buffer.buffer) return;
     ctx_->destroyBuffer(buffer.buffer);
     buffer = Buffer{};
 }
 
-MeshHandle SceneRenderer::upload(const MeshData& mesh) {
+MeshHandle GpuResources::upload(const MeshData& mesh) {
     GpuMesh gpu;
     const bool skinned = mesh.skinned() && skinPipeline_;
     const size_t vbytes = mesh.vertices.size() * sizeof(MeshVertex);
@@ -86,30 +89,30 @@ MeshHandle SceneRenderer::upload(const MeshData& mesh) {
     return static_cast<MeshHandle>(meshes_.size() - 1);
 }
 
-MeshHandle SceneRenderer::addMesh(const MeshData& mesh) { return upload(mesh); }
+MeshHandle GpuResources::addMesh(const MeshData& mesh) { return upload(mesh); }
 
 // ================================================================================== loading in the background
 
-void SceneRenderer::setAsyncLoading(bool on) {
+void GpuResources::setAsyncLoading(bool on) {
     if (on == (async_ != nullptr)) return;
     if (on) async_ = std::make_unique<AsyncLoads>();
     else async_.reset();
 }
 
-SceneRenderer::ManagedLoads& SceneRenderer::managedLoads() {
+GpuResources::ManagedLoads& GpuResources::managedLoads() {
     if (!managedLoads_) managedLoads_ = std::make_unique<ManagedLoads>();
     return *managedLoads_;
 }
 
 // The project's meshes and textures come from the AssetManager (see AssetLoader::project).
-bool SceneRenderer::managedAssets() const { return assetLoader_.project && assetLoader_.project == activeAssets(); }
+bool GpuResources::managedAssets() const { return assetLoader_.project && assetLoader_.project == activeAssets(); }
 
-size_t SceneRenderer::loadingAssets() const {
+size_t GpuResources::loadingAssets() const {
     return (async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0) +
            (managedLoads_ ? managedLoads_->meshes.size() + managedLoads_->textures.size() : 0);
 }
 
-void SceneRenderer::applyAsyncLoads() {
+void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
     ME_PROFILE_SCOPE("Assets: upload loaded");
     static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
     perf::Measure measure(uploads);
@@ -119,7 +122,6 @@ void SceneRenderer::applyAsyncLoads() {
     ME_PROFILE_SCOPE("Renderer: background loads");
     const auto start = std::chrono::steady_clock::now();
     const auto budget = std::chrono::milliseconds(4);  // uploads per call (the scene view and the game view each call)
-    bool meshes = false, textures = false;
     if (managed) {  // what the AssetManager has read meanwhile
         bool spent = false;
         for (auto it = managedLoads_->meshes.begin(); it != managedLoads_->meshes.end() && !spent;) {
@@ -174,25 +176,30 @@ void SceneRenderer::applyAsyncLoads() {
         }
         if (std::chrono::steady_clock::now() - start > budget) break;
     }
+}
+
+void SceneRenderer::applyAsyncLoads() {
+    bool meshes = false, textures = false;
+    uploadLoaded(meshes, textures);
     if (meshes) shadowPlanner_->clearCache();  // cached shadows were drawn without the new meshes
     if (textures)
         for (GpuMaterial& m : materials_)
             if (m.alive) m.dirty = true;  // their texture sets point at the defaults until now
 }
 
-MeshHandle SceneRenderer::meshFailed(uint64_t assetId) {
+MeshHandle GpuResources::meshFailed(uint64_t assetId) {
     auto [it, inserted] = meshErrors_.try_emplace(assetId, "the model is not imported or its mesh file cannot be read");
     if (inserted) logWarn("mesh {}: {} (drawn as the error mesh)", AssetDatabase::idToString(assetId), it->second);
     return errorMesh_;
 }
 
-std::string SceneRenderer::meshError(uint64_t assetId) const {
+std::string GpuResources::meshError(uint64_t assetId) const {
     if (assetId == 0) return "no mesh";
     auto it = meshErrors_.find(assetId);
     return it == meshErrors_.end() ? std::string() : it->second;
 }
 
-MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
+MeshHandle GpuResources::meshFor(uint64_t assetId) {
     if (assetId == 0) return kMeshNone;  // "none": nothing is drawn
     auto it = byAsset_.find(assetId);
     if (it != byAsset_.end()) return it->second;
@@ -223,7 +230,7 @@ MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
     return handle;
 }
 
-void SceneRenderer::invalidateMesh(uint64_t assetId) {
+void GpuResources::invalidateMesh(uint64_t assetId) {
     if (async_) async_->meshTickets.erase(assetId);  // a read on its way is dropped
     if (managedLoads_) managedLoads_->meshes.erase(assetId);
     if (managedAssets()) AssetManager::instance().invalidate<MeshData>(assetId);  // the file is read again
@@ -250,18 +257,18 @@ void SceneRenderer::invalidateMesh(uint64_t assetId) {
     byAsset_.erase(it);
 }
 
-void SceneRenderer::invalidateAllMeshes() {
+void GpuResources::invalidateAllMeshes() {
     std::vector<uint64_t> ids;
     for (auto& [id, h] : byAsset_) ids.push_back(id);
     for (uint64_t id : ids) invalidateMesh(id);
 }
 
-const std::vector<SubMesh>& SceneRenderer::submeshes(MeshHandle mesh) const {
+const std::vector<SubMesh>& GpuResources::submeshes(MeshHandle mesh) const {
     static const std::vector<SubMesh> none;
     return mesh < meshes_.size() && meshes_[mesh].indexCount ? meshes_[mesh].submeshes : none;
 }
 
-void SceneRenderer::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
+void GpuResources::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
     if (mesh >= meshes_.size()) mesh = 0;
     mn = meshes_.empty() ? Vec3{-0.5f, 0, -0.5f} : meshes_[mesh].boundsMin;
     mx = meshes_.empty() ? Vec3{0.5f, 1, 0.5f} : meshes_[mesh].boundsMax;
@@ -269,7 +276,7 @@ void SceneRenderer::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
 
 // ================================================================================== textures
 
-TextureHandle SceneRenderer::uploadTexture(const TextureData& data, uint64_t asset) {
+TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asset) {
     GpuTexture tex;
     tex.width = data.width;
     tex.height = data.height;
@@ -330,12 +337,12 @@ TextureHandle SceneRenderer::uploadTexture(const TextureData& data, uint64_t ass
     return static_cast<TextureHandle>(textures_.size() - 1);
 }
 
-void SceneRenderer::destroyTexture(GpuTexture& texture) {
+void GpuResources::destroyTexture(GpuTexture& texture) {
     destroyImageLater(texture.image);
     texture = GpuTexture{};
 }
 
-TextureHandle SceneRenderer::storeTexture(const TextureData& data, uint64_t assetId) {
+TextureHandle GpuResources::storeTexture(const TextureData& data, uint64_t assetId) {
     // reuse a free slot (a texture dropped after re-import)
     for (TextureHandle i = 4; i < textures_.size(); ++i)
         if (!textures_[i].image.image) {
@@ -348,7 +355,7 @@ TextureHandle SceneRenderer::storeTexture(const TextureData& data, uint64_t asse
     return uploadTexture(data, assetId);
 }
 
-TextureHandle SceneRenderer::textureFor(uint64_t assetId) {
+TextureHandle GpuResources::textureFor(uint64_t assetId) {
     if (assetId == 0) return 0;
     auto it = texturesByAsset_.find(assetId);
     if (it != texturesByAsset_.end()) return it->second;
@@ -378,7 +385,7 @@ TextureHandle SceneRenderer::textureFor(uint64_t assetId) {
     return handle;
 }
 
-rhi::TextureView SceneRenderer::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {
+rhi::TextureView GpuResources::textureView(uint64_t assetId, uint32_t* width, uint32_t* height) {
     const TextureHandle t = textureFor(assetId);
     if (t == 0 || t >= textures_.size()) return {};
     if (width) *width = textures_[t].width;
@@ -386,13 +393,13 @@ rhi::TextureView SceneRenderer::textureView(uint64_t assetId, uint32_t* width, u
     return textures_[t].image.view;
 }
 
-rhi::Sampler SceneRenderer::samplerFor(SamplerFilter filter, SamplerWrap wrap) const {
+rhi::Sampler GpuResources::samplerFor(SamplerFilter filter, SamplerWrap wrap) const {
     return samplers_[std::min<int>(static_cast<int>(filter), 2)][std::min<int>(static_cast<int>(wrap), 2)];
 }
 
 // ================================================================================== shaders & materials
 
-ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error, bool background) {
+ShaderHandle PipelineCache::shaderFor(uint64_t assetId, std::string* error, bool background) {
     auto it = shadersByAsset_.find(assetId);
     if (it != shadersByAsset_.end()) return it->second;
     auto meta = std::make_shared<CompiledShader>();
@@ -423,7 +430,7 @@ ShaderHandle SceneRenderer::shaderFor(uint64_t assetId, std::string* error, bool
     return handle;
 }
 
-ShaderHandle SceneRenderer::createShader(const CompiledShader& source, std::string* error) {
+ShaderHandle PipelineCache::createShader(const CompiledShader& source, std::string* error) {
     // the stages of this device's tier (a visual effect's shaders arrive with them chosen already)
     auto meta = std::make_shared<CompiledShader>(source);
     if (ctx_->caps().backend == rhi::Backend::WebGPU) {
@@ -446,7 +453,7 @@ ShaderHandle SceneRenderer::createShader(const CompiledShader& source, std::stri
     return static_cast<ShaderHandle>(shaders_.size() - 1);
 }
 
-void SceneRenderer::destroyShader(ShaderHandle handle) {
+void MaterialSystem::destroyShader(ShaderHandle handle) {
     if (handle == 0 || handle >= shaders_.size() || !shaders_[handle].alive) return;
     GpuShader& s = shaders_[handle];
     rhi::Device& device = *ctx_;
@@ -467,14 +474,14 @@ void SceneRenderer::destroyShader(ShaderHandle handle) {
         }
 }
 
-MaterialHandle SceneRenderer::allocMaterial() {
+MaterialHandle MaterialSystem::allocMaterial() {
     for (MaterialHandle i = 1; i < materials_.size(); ++i)
         if (!materials_[i].alive && !materials_[i].textures) return i;
     materials_.emplace_back();
     return static_cast<MaterialHandle>(materials_.size() - 1);
 }
 
-MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
+MaterialHandle MaterialSystem::materialFor(uint64_t assetId) {
     if (!ctx_) return 0;
     if (assetId == static_cast<uint64_t>(BuiltinMaterial::DefaultLit)) return 0;  // the default material (its parts: their own)
     if (assetId == 0) return errorMaterial_;                                       // "none": visibly so
@@ -510,13 +517,13 @@ MaterialHandle SceneRenderer::materialFor(uint64_t assetId) {
     return handle;
 }
 
-std::string SceneRenderer::materialError(uint64_t assetId) const {
+std::string MaterialSystem::materialError(uint64_t assetId) const {
     if (assetId == 0) return "no material";
     auto it = materialErrors_.find(assetId);
     return it == materialErrors_.end() ? std::string() : it->second;
 }
 
-MaterialHandle SceneRenderer::createMaterial(ShaderHandle shader, const MaterialFile& values) {
+MaterialHandle MaterialSystem::createMaterial(ShaderHandle shader, const MaterialFile& values) {
     MaterialHandle handle = allocMaterial();
     GpuMaterial& m = materials_[handle];
     m = GpuMaterial{};
@@ -526,13 +533,13 @@ MaterialHandle SceneRenderer::createMaterial(ShaderHandle shader, const Material
     return handle;
 }
 
-void SceneRenderer::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
+void MaterialSystem::updateMaterial(MaterialHandle handle, const MaterialFile& values) {
     if (handle == 0 || handle == errorMaterial_ || handle >= materials_.size() || !materials_[handle].alive) return;  // shared: never edited
     materials_[handle].values = values;
     materials_[handle].dirty = true;
 }
 
-void SceneRenderer::freeSetLater(rhi::ResourceSet set) {
+void MaterialSystem::freeSetLater(rhi::ResourceSet set) {
     if (!set) return;
     // The pool may be gone by the time this runs (shutdown): the shared handle says so.
     rhi::Device* device = ctx_;
@@ -542,27 +549,27 @@ void SceneRenderer::freeSetLater(rhi::ResourceSet set) {
     });
 }
 
-MaterialHandle SceneRenderer::createMaterialFrom(uint64_t assetId) {
+MaterialHandle MaterialSystem::createMaterialFrom(uint64_t assetId) {
     const MaterialHandle shared = materialFor(assetId);
     if (shared == 0 && assetId != 0) return 0;
     return createMaterial(materials_[shared].shader, materials_[shared].values);
 }
 
-void SceneRenderer::setMaterialValue(MaterialHandle handle, const std::string& reference, std::array<float, 4> value) {
+void MaterialSystem::setMaterialValue(MaterialHandle handle, const std::string& reference, std::array<float, 4> value) {
     if (handle >= materials_.size() || !materials_[handle].alive) return;
     MaterialFile values = materials_[handle].values;
     values.values[reference] = value;
     updateMaterial(handle, values);
 }
 
-void SceneRenderer::destroyMaterial(MaterialHandle handle) {
+void MaterialSystem::destroyMaterial(MaterialHandle handle) {
     if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
     GpuMaterial& m = materials_[handle];
     freeSetLater(m.textures);
     m = GpuMaterial{};
 }
 
-void SceneRenderer::dropAssetMaterials() {
+void MaterialSystem::dropAssetMaterials() {
     for (MaterialHandle i = 1; i < materials_.size(); ++i) {
         if (!materials_[i].alive) continue;
         if (materials_[i].asset) destroyMaterial(i);
@@ -616,7 +623,7 @@ void SceneRenderer::invalidateAllAssets() {
     dropAssetMaterials();
 }
 
-void SceneRenderer::prepareMaterial(GpuMaterial& m) {
+void MaterialSystem::prepareMaterial(GpuMaterial& m) {
     if (!m.dirty) return;
     m.dirty = false;
     const CompiledShader& shader = *shaders_[m.shader].meta;

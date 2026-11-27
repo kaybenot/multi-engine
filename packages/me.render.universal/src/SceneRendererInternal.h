@@ -202,7 +202,7 @@ using namespace scene_detail;
 // One worker thread reads mesh and texture files (the slow part: disk, decompression); the main
 // thread uploads what it finished at the start of render(). A ticket per asset: invalidating an
 // asset while it is read drops the result.
-struct SceneRenderer::AsyncLoads {
+struct GpuResources::AsyncLoads {
     struct Job {
         bool texture = false;
         uint64_t id = 0;
@@ -297,7 +297,7 @@ struct SceneRenderer::AsyncLoads {
 
 // Meshes and textures of the project that the AssetManager is reading for this renderer (AssetLoader::project):
 // the main thread uploads them at the start of render() once they are there.
-struct SceneRenderer::ManagedLoads {
+struct GpuResources::ManagedLoads {
     std::unordered_map<uint64_t, AssetRef<MeshData>> meshes;
     std::unordered_map<uint64_t, AssetRef<TextureData>> textures;
 };

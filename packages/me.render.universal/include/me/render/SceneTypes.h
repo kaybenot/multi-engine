@@ -1,0 +1,211 @@
+#pragma once
+// What a caller hands the scene renderer and gets back from it: draw items, lights, the view, statistics, the
+// loaders of its files. (me/render/SceneRenderer.h says how they are drawn.)
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "me/assets/Material.h"
+#include "me/assets/Mesh.h"
+#include "me/core/Math.h"
+#include "me/rendering/VfxEffect.h"
+#include "me/render/RenderGraph.h"
+#include "me/render/RendererExtension.h"
+#include "me/render/RendererFeature.h"
+#include "me/rhi/CommandList.h"
+#include "me/rhi/Rhi.h"
+#include "me/rendering/Environment.h"
+#include "me/rendering/RenderingSettings.h"
+#include "me/runtime/ProjectSettings.h"
+
+namespace me {
+class AssetDatabase;
+}
+
+namespace me::render {
+
+struct SceneInstance {
+    float position[3];
+    float yaw;
+    float scale[3];
+    float pitch;
+    float color[4];  // tint (sRGB), multiplied with vertex colors
+    float roll;
+    float highlight;  // 0..1, selection glow
+    float pad[2];
+};
+static_assert(sizeof(SceneInstance) == 64);
+
+using MeshHandle = uint32_t;      // 0 = built-in cube
+using MaterialHandle = uint32_t;  // 0 = the default lit material (vertex colors x tint)
+using ShaderHandle = uint32_t;    // 0 = the default shader
+using TextureHandle = uint32_t;   // 0..3 = built-in white, black, gray, flat normal
+
+struct DrawItem {
+    MeshHandle mesh = 0;
+    MaterialHandle material = 0;
+    SceneInstance instance{};
+    bool castShadows = true;  // drawn into shadow maps (opaque materials only)
+    uint32_t layers = 1;      // rendering layers (Model::layers): renderer features filter by them
+    // Skinned meshes: this frame's bone palette (boneCount x 12 floats, rows of 3x4 matrices; must
+    // stay valid until render() returns) and the posed mesh's bounds in model space. Null: the mesh
+    // is drawn as stored. Ignored when the mesh is not skinned or has another bone count.
+    const float* bones = nullptr;
+    uint32_t boneCount = 0;
+    Vec3 boundsMin, boundsMax;
+    // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    // The entity it comes from (0 = none): its last frame's transform gives motion vectors
+    // (temporal anti-aliasing, motion blur). Items without one are treated as static.
+    uint32_t entity = 0;
+};
+
+// What the last render() did. Always collected (cheap); used by the profiler, the F3 overlay and
+// the performance statistics.
+struct RenderStats {
+    uint32_t drawCalls = 0;
+    uint32_t instances = 0;
+    uint64_t triangles = 0;
+    float gpuMs = -1.0f;         // GPU time of the scene pass incl. shadows, a few frames old (-1 = unknown)
+    // shadow pass
+    uint32_t shadowCascades = 0;     // main light cascades rendered this frame
+    uint32_t shadowCascadesCached = 0;  // main light cascades kept from earlier frames (CascadeUpdate::Staggered)
+    uint32_t shadowViews = 0;        // local light tiles rendered this frame
+    uint32_t shadowViewsCached = 0;  // local light tiles kept from earlier frames
+    uint32_t shadowLights = 0;       // local lights with shadows
+    uint32_t shadowDrawCalls = 0;
+    uint64_t shadowTriangles = 0;
+    float shadowGpuMs = -1.0f;
+    // GPU skinning
+    uint32_t skinnedMeshes = 0;
+    uint64_t skinnedVertices = 0;
+    // terrains (package me.terrain): patches the camera drew (also counted in drawCalls / triangles)
+    uint32_t terrains = 0;
+    uint32_t terrainPatches = 0;
+};
+
+enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
+
+// A light other than the main directional light (linear color). intensity: lumens for point,
+// spot and area lights, lux for extra directional lights.
+struct SceneLight {
+    uint64_t id = 0;                     // stable across frames (the entity), for shadow caching
+    LightType type = LightType::Point;
+    Vec3 position;
+    Vec3 direction{0, 0, -1};            // where it points (spot, area, directional)
+    Vec3 right{1, 0, 0}, up{0, 1, 0};    // area: the plane's axes
+    float color[3] = {1, 1, 1};
+    float intensity = 1000000.0f;
+    float range = 10.0f;
+    float innerAngle = 0.35f;            // spot: half angles (radians)
+    float outerAngle = 0.55f;
+    float width = 1.0f, height = 1.0f;   // area (disc: width = diameter)
+    bool twoSided = false;
+    bool castShadows = false;            // point / spot / area (extra directional lights never do)
+    float shadowStrength = 1.0f;
+};
+
+// Sun + ambient light (linear colors). Filled from the world's DirectionalLight / AmbientLight
+// components by collectLighting() (WorldView.h); these defaults are used when a scene has none.
+// Intensities in lux (the ambient: reaching an upward surface from a sky of color 1).
+// A LocalFogVolume (box) in the world (volumetric fog only).
+struct SceneFogVolume {
+    Vec3 position;
+    Vec3 right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, -1};  // unit axes of the box
+    Vec3 size{10, 4, 10};                                 // meters (scale applied)
+    float albedo[3] = {1, 1, 1};                          // linear
+    float meanFreePath = 20.0f;
+    float blendDistance = 2.0f;
+    float noiseIntensity = 0.0f;
+    float noiseScale = 4.0f;
+    Vec3 noiseScroll{0.3f, 0.0f, 0.1f};
+};
+
+// A visual effect (package me.vfx) in the world: a VisualEffect component or a one-shot
+// (collectLighting() fills them; src/Vfx.h simulates and draws them).
+struct SceneEffect {
+    uint64_t id = 0;          // stable while it plays: vfx::entityEffectId(), or the one-shot's id
+    uint64_t asset = 0;       // the .vfx
+    Vec3 position;
+    float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+    Vec3 scale{1, 1, 1};
+    float playRate = 1.0f;
+    uint32_t seed = 0;        // 0: random
+    uint32_t restart = 0;     // a change starts it again
+    bool stopped = false;     // spawning stopped (OnStop)
+    bool paused = false;
+    vfx::PropertyOverrides overrides;
+    std::vector<vfx::EffectEvent> events;  // sent this frame (delivered by the first view)
+    uint32_t entity = 0;      // the entity playing it (DrawItem::entity): Position: Mesh samples its model
+};
+
+struct SceneLighting {
+    Vec3 sunDirection = normalize(Vec3{0.4f, 1.0f, 0.3f});  // towards the light
+    float sunColor[3] = {1.0f, 0.888f, 0.784f};
+    float sunIntensity = 100000.0f;
+    bool sunCastShadows = true;
+    float sunShadowStrength = 1.0f;
+    float ambientSky[3] = {0.188f, 0.305f, 0.485f};
+    float ambientEquator[3] = {0.141f, 0.156f, 0.171f};
+    float ambientGround[3] = {0.061f, 0.051f, 0.042f};
+    float ambientIntensity = 100000.0f;
+    std::vector<SceneLight> lights;  // point / spot / area lights + every directional light after the first
+    std::vector<SceneFogVolume> fogVolumes;  // LocalFogVolume components
+    std::vector<SceneEffect> effects;        // VisualEffect components and one-shots (package me.vfx)
+    // What renderer extensions collected (me/render/RendererExtension.h), by extension id: each its
+    // own type, in world space (terrains: me.terrain, water surfaces: me.water).
+    std::map<std::string, std::shared_ptr<void>> extensions;
+};
+
+struct SceneView {
+    Mat4 view = Mat4::identity();
+    Mat4 projection = Mat4::identity();  // Vulkan clip space (perspective() in Math.h)
+    Vec3 cameraPosition;
+    float fovY = 1.0472f;
+    float nearPlane = 0.1f;
+    float farPlane = 1000.0f;
+    bool orthographic = false;
+    float time = 0.0f;       // seconds (shader Time node)
+    float deltaTime = 0.0f;
+    // The picture jumps (a new map or game, a teleport): no temporal history (TAA, motion), and the
+    // automatic exposure takes the new picture's value at once instead of adapting from the old one.
+    bool cut = false;
+    SceneLighting lighting;
+    float gridExtent = 400.0f;
+    bool drawGrid = true;
+    float clearColor[4] = {0.11f, 0.12f, 0.14f, 1.0f};  // sRGB, shown as is where nothing is drawn
+    // Exposure, post-processing, sky, fog and clouds (blended from the world's volumes by
+    // collectEnvironment(), WorldView.h). The default is neutral: a fixed exposure that shows the
+    // default sun like the engine's first renderer did, no tonemapping, no effects.
+    EnvironmentSettings environment;
+    // Set by the renderer, not by callers: render() takes everything in world space and gives its
+    // parts (and the shaders: meFrame.origin) render space = world - renderOrigin (camera-relative).
+    Vec3 renderOrigin;
+
+    Mat4 viewProj() const { return projection * view; }
+};
+
+// Where materials, shaders and textures come from (by asset id). The editor and the game set
+// this up with defaultAssetLoader(); previews create materials directly instead.
+struct AssetLoader {
+    // A .mat file, or a .shadergraph (out.shader = the id itself, no overrides).
+    std::function<bool(uint64_t assetId, MaterialFile& out)> material;
+    std::function<bool(uint64_t shaderAsset, CompiledShader& out)> shader;
+    std::function<bool(uint64_t textureAsset, TextureData& out)> texture;
+    std::function<bool(uint64_t effectAsset, vfx::CompiledEffect& out)> effect;  // Library/Imported/<id>.vfxc
+    // The project the functions read from, when they are defaultAssetLoader()'s. While it is the process's
+    // active asset database, its meshes and textures come from the AssetManager (me/assets/AssetManager.h)
+    // instead of setMeshLoader() / `texture`: read once for every renderer of the process, in the background
+    // when async loading is on, and never copied on their way to the upload.
+    const AssetDatabase* project = nullptr;
+};
+// Reads Assets/*.mat and Library/Imported/<id>.shader / <id>.tex of a project (or game build): through the
+// AssetManager while the project is the active asset database, straight from the files otherwise.
+AssetLoader defaultAssetLoader(const AssetDatabase& assets);
+
+}  // namespace me::render

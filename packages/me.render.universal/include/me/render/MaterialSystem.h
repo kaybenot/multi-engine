@@ -1,0 +1,86 @@
+#pragma once
+// The third layer of the scene renderer (me/render/SceneRenderer.h): materials. A material is a shader (the
+// layer below), a block of property values and the textures of its slots; the ones of .mat / .shadergraph
+// assets are made on first use and dropped when the asset changes, previews make their own. It knows which
+// pipeline of its shader a material draws with; it knows nothing about frames.
+#include <array>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "me/render/PipelineCache.h"
+
+namespace me::render {
+
+class MaterialSystem : public PipelineCache {
+public:
+    // The error material (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken
+    // assets, and what the error mesh is drawn with.
+    MaterialHandle errorMaterial() const { return errorMaterial_; }
+    // Material of a .mat / .shadergraph asset (loaded on first use). BuiltinMaterial::DefaultLit is the default
+    // material (0); 0 and a missing or broken asset give the error material: never a silent default, and a broken
+    // material never stops the scene from drawing.
+    MaterialHandle materialFor(uint64_t assetId);
+    // Why the last attempt to load this material failed ("" if it did not; "no material" for 0).
+    std::string materialError(uint64_t assetId) const;
+
+    // Materials that are not assets (shader graph / material previews): `shader` from createShader(), values as
+    // in a .mat file.
+    void destroyShader(ShaderHandle shader);
+    MaterialHandle createMaterial(ShaderHandle shader, const MaterialFile& values);
+    void updateMaterial(MaterialHandle material, const MaterialFile& values);  // textures by asset id
+    void destroyMaterial(MaterialHandle material);
+    // A material of one's own with the shader and values of a .mat / .shadergraph asset (0 if the
+    // asset cannot be loaded), and changing one property of it (colors as written in .mat files).
+    MaterialHandle createMaterialFrom(uint64_t assetId);
+    void setMaterialValue(MaterialHandle material, const std::string& reference, std::array<float, 4> value);
+
+    // A built-in full-screen effect as a material (FullScreenPass "effect"), and its shader (for
+    // materials of one's own with other values).
+    MaterialHandle builtinEffect(BuiltinEffect effect) const;
+    ShaderHandle builtinEffectShader(BuiltinEffect effect) const { return builtinShaders_[static_cast<size_t>(effect)]; }
+    bool isFullScreen(MaterialHandle material) const;   // a Full Screen shader (renderer features only)
+    bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
+    // Pipeline of a material for the given targets (cached). For full-screen materials `depth` is
+    // ignored. depthTest / depthWrite / cull: -1 = the material's. samples: of the targets (MSAA).
+    rhi::Pipeline pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest = -1, int depthWrite = -1, int cull = -1,
+                           uint32_t samples = 1);
+
+protected:
+    MaterialSystem() = default;
+    ~MaterialSystem() = default;
+
+    struct GpuMaterial {
+        ShaderHandle shader = 0;
+        uint8_t missingPipeline = 0;      // MaterialFile::missingPipeline (0: the renderer's policy)
+        MaterialFile values;
+        std::vector<uint8_t> block;       // property values (texel sizes filled in)
+        rhi::ResourceSet textures = {};
+        uint64_t asset = 0;               // 0: default or transient
+        bool alive = false;
+        bool dirty = true;                // descriptor set / block to (re)build
+    };
+    MaterialHandle allocMaterial();
+    void prepareMaterial(GpuMaterial& material);
+    void dropAssetMaterials();
+    void freeSetLater(rhi::ResourceSet set);
+    // Material pipelines: skipped while compiling (MissingPipelinePolicy::SkipUntilReady)?
+    bool skipsMissing(MaterialHandle material) const {
+        const uint8_t m = materials_[material].missingPipeline;
+        return m == 2 || (m == 0 && missingPolicy_ == MissingPipelinePolicy::SkipUntilReady);
+    }
+    // A material pipeline is about to be made during gameplay: compiled in the background (skip policy)?
+    bool backgroundFor(MaterialHandle material) const;
+
+    rhi::ResourceSetPool descriptorPool_ = {};
+    std::shared_ptr<rhi::ResourceSetPool> poolRef_;  // shared with deferred frees
+    MaterialHandle errorMaterial_ = 0;
+    std::vector<GpuMaterial> materials_;                 // index = MaterialHandle (0 = default)
+    std::unordered_map<uint64_t, MaterialHandle> materialsByAsset_;
+    std::unordered_map<uint64_t, std::string> materialErrors_;
+    ShaderHandle builtinShaders_[5] = {};
+    MaterialHandle builtinMaterials_[5] = {};
+};
+
+}  // namespace me::render

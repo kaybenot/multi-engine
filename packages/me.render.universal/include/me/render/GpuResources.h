@@ -1,0 +1,131 @@
+#pragma once
+// The bottom layer of the scene renderer (me/render/SceneRenderer.h): what lives on the device. Buffers and
+// images, the meshes and textures made from assets, and how their files get there - on first use inside the
+// frame, or read in the background (setAsyncLoading) and uploaded a few milliseconds per frame. It knows
+// nothing about materials, pipelines or what a frame draws; the layers above use its handles.
+#include <functional>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "me/render/SceneTypes.h"
+
+namespace me::render {
+
+class GpuResources {
+public:
+    GpuResources(const GpuResources&) = delete;
+    GpuResources& operator=(const GpuResources&) = delete;
+
+    // Loads mesh data for an asset id (e.g. from Library/Imported/<id>.mesh). Return false if missing.
+    using MeshLoader = std::function<bool(uint64_t assetId, MeshData& out)>;
+
+    void setMeshLoader(MeshLoader loader) { loader_ = std::move(loader); }
+    void setAssetLoader(AssetLoader loader) { assetLoader_ = std::move(loader); }
+    rhi::Device& device() { return *ctx_; }
+    rhi::Device* devicePtr() const { return ctx_; }  // null before init()
+    // Meshes and textures read on a worker thread instead of inside the frame (the editor turns it
+    // on; the loaders must then be safe to call from that thread). Until a mesh is there, meshFor()
+    // returns kMeshLoading and items with it are not drawn (the scene appears object by object
+    // instead of a frame stalling); a texture that is not there yet shows its property's default.
+    // What the worker read reaches the GPU in render(), a few milliseconds per frame. Off (the
+    // default): everything loads on first use, inside the frame.
+    void setAsyncLoading(bool on);
+    // How many meshes and textures are on their way (0: everything asked for is there).
+    size_t loadingAssets() const;
+    static constexpr MeshHandle kMeshLoading = 0xFFFFFFFEu;
+    // meshFor(0): a Model without a mesh. Items with it are not drawn.
+    static constexpr MeshHandle kMeshNone = 0xFFFFFFFDu;
+    // What a Model shows when its mesh could not be loaded: a cube (drawn with the error material).
+    bool isErrorMesh(MeshHandle mesh) const { return mesh == errorMesh_; }
+    // Why a mesh is the error mesh ("" when it is not; "no mesh" for 0).
+    std::string meshError(uint64_t assetId) const;
+
+    // GPU mesh for an asset (loaded on first use; built-in meshes are made on the fly; kMeshNone for 0; the error
+    // mesh when the file is missing or broken; kMeshLoading while it is read in the background, see setAsyncLoading()).
+    MeshHandle meshFor(uint64_t assetId);
+    // A mesh that is not an asset (previews). Stays until shutdown.
+    MeshHandle addMesh(const MeshData& mesh);
+    // Drop a cached mesh (after re-import) so the next meshFor() loads it again.
+    void invalidateMesh(uint64_t assetId);
+    void invalidateAllMeshes();
+    // Local-space bounds of a mesh (for picking / framing).
+    void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
+    // The parts of a mesh with their own materials (empty: one part, the default material).
+    const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
+    // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews.
+    rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
+
+protected:
+    GpuResources();
+    ~GpuResources();
+
+    struct AsyncLoads;  // SceneRendererInternal.h: loaders given from outside, one file at a time
+    std::unique_ptr<AsyncLoads> async_;
+    struct ManagedLoads;  // meshes and textures the AssetManager is reading (AssetLoader::project)
+    std::unique_ptr<ManagedLoads> managedLoads_;
+    ManagedLoads& managedLoads();
+    bool managedAssets() const;
+    // Main thread: what the background loads finished, within a time budget. Says what arrived: the layers above
+    // drop what they made while the placeholders stood in (cached shadows, texture sets of materials).
+    void uploadLoaded(bool& meshes, bool& textures);
+
+    struct Image {
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
+    };
+    struct Buffer {
+        rhi::Buffer buffer = {};
+        void* mapped = nullptr;
+        size_t capacity = 0;  // bytes
+    };
+    struct GpuMesh {
+        Buffer vertices;
+        Buffer indices;
+        uint32_t indexCount = 0;
+        uint32_t vertexCount = 0;
+        uint64_t asset = 0;
+        Vec3 boundsMin, boundsMax;
+        std::vector<SubMesh> submeshes;
+        // skinned meshes
+        Buffer skin;                                // SkinVertex per vertex
+        uint32_t boneCount = 0;
+        rhi::ResourceSet skinSet = {};   // the skinning pass's set 1: vertices + skin
+    };
+    struct GpuTexture {
+        Image image;
+        uint32_t width = 1, height = 1;
+        uint64_t asset = 0;
+    };
+    bool createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width, uint32_t height,
+                     uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
+    void destroyImageLater(Image& image);
+    void destroyBufferLater(Buffer& buffer);
+    bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
+    MeshHandle upload(const MeshData& mesh);
+    MeshHandle meshFailed(uint64_t assetId);  // remembers why, warns once, gives the error mesh
+    TextureHandle textureFor(uint64_t assetId);
+    TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
+    TextureHandle storeTexture(const TextureData& data, uint64_t assetId);  // upload into a free slot
+    void destroyTexture(GpuTexture& texture);
+    rhi::Sampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;
+
+    rhi::Device* ctx_ = nullptr;
+    MeshLoader loader_;
+    AssetLoader assetLoader_;
+    rhi::Sampler samplers_[3][3] = {};  // [filter][wrap]
+    MeshHandle errorMesh_ = 0;
+    std::unordered_map<uint64_t, std::string> meshErrors_;
+    std::vector<GpuMesh> meshes_;                        // index = MeshHandle (0 = cube)
+    std::unordered_map<uint64_t, MeshHandle> byAsset_;   // asset id -> handle (0 when missing)
+    std::vector<GpuTexture> textures_;                   // index = TextureHandle (0..3 built-in)
+    std::unordered_map<uint64_t, TextureHandle> texturesByAsset_;
+    // GPU skinning: what uploading a skinned mesh needs (the pass itself is the renderer's)
+    rhi::ResourceSetLayout skinMeshLayout_ = {};   // set 1: a mesh's vertices + skin
+    rhi::Pipeline skinPipeline_ = {};                // null: skinning unavailable (bind poses)
+    rhi::ResourceSetPool skinMeshPool_ = {};
+    std::shared_ptr<rhi::ResourceSetPool> skinPoolRef_;
+};
+
+}  // namespace me::render

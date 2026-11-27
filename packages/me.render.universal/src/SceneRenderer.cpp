@@ -54,7 +54,9 @@ void SceneRenderer::useMaterial(MaterialHandle m) {
     build_.used.push_back(m);
 }
 
-MaterialHandle SceneRenderer::builtinEffect(BuiltinEffect effect) const {
+rhi::PipelineLayout SceneRenderer::particlePipelineLayout() const { return vfx_ ? vfx_->pipelineLayout() : rhi::PipelineLayout{}; }
+
+MaterialHandle MaterialSystem::builtinEffect(BuiltinEffect effect) const {
     const size_t i = static_cast<size_t>(effect);
     return i < std::size(builtinMaterials_) ? builtinMaterials_[i] : 0;
 }

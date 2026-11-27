@@ -4,7 +4,7 @@ namespace me::render {
 
 // ================================================================================== target
 
-bool SceneRenderer::createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width,
+bool GpuResources::createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width,
                                 uint32_t height, uint32_t mips, uint32_t layers, bool arrayView) {
     rhi::TextureDesc td;
     td.format = format;
@@ -115,7 +115,7 @@ bool SceneRenderer::ensureShadowMaps() {
     return true;
 }
 
-void SceneRenderer::destroyImageLater(Image& image) {
+void GpuResources::destroyImageLater(Image& image) {
     if (!image.image) return;
     Image old = image;
     image = Image{};

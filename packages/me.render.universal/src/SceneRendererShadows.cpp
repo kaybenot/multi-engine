@@ -51,6 +51,17 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         return;
     }
 
+    selectShadowCasters(view, settings, shadowMaps_.cascadeResolution, shadowMaps_.format, opaqueCount, stats_);
+}
+
+// ================================================================================== visibility
+
+VisibilitySystem::VisibilitySystem() : shadowPlanner_(std::make_unique<ShadowPlanner>()) {}
+VisibilitySystem::~VisibilitySystem() = default;
+
+void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSettings& settings, uint32_t cascadeResolution, rhi::Format shadowFormat,
+                                           size_t opaqueCount, RenderStats& stats) {
+    ShadowPlanner& planner = *shadowPlanner_;
     // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
     // The bounds (and, below, the tests against the cascades) of an item depend on nothing but the item: scenes with
     // many items do them side by side (me/core/JobSystem.h; fixed chunks, and the lists of casters are put together
@@ -124,12 +135,12 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     for (size_t c = 0; c < planner.cascades().size(); ++c) {
         const ShadowCascade& cascade = planner.cascades()[c];
         if (!cascade.render) {  // kept from an earlier frame (staggered updates)
-            ++stats_.shadowCascadesCached;
+            ++stats.shadowCascadesCached;
             continue;
         }
         ShadowDraw d;
         d.layer = static_cast<int>(c);
-        d.size = shadowMaps_.cascadeResolution;
+        d.size = cascadeResolution;
         d.first = static_cast<uint32_t>(shadowCasters_.size());
         if (c < cascadeCount) {
             const uint8_t bit = static_cast<uint8_t>(1u << c);
@@ -142,7 +153,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         }
         d.count = static_cast<uint32_t>(shadowCasters_.size()) - d.first;
         shadowDraws_.push_back(d);
-        ++stats_.shadowCascades;
+        ++stats.shadowCascades;
     }
 
     // atlas tiles: hash what each one shows; unchanged tiles are kept from earlier frames
@@ -157,7 +168,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         h.value(sv.size);
         h.bytes(&sv.viewProj, sizeof(Mat4));
         h.value(settings.depthBias);
-        h.value(shadowMaps_.format);
+        h.value(shadowFormat);
         bool animated = false;
         const uint32_t first = static_cast<uint32_t>(localCasters_.size());
         for (size_t i = 0; i < opaqueCount; ++i) {
@@ -183,7 +194,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     for (size_t v = 0; v < views.size(); ++v) {
         const ShadowView& sv = views[v];
         if (!sv.render) {
-            ++stats_.shadowViewsCached;
+            ++stats.shadowViewsCached;
             continue;
         }
         ShadowDraw d;
@@ -197,9 +208,11 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
                               localCasters_.begin() + ranges[v].first + ranges[v].second);
         d.count = ranges[v].second;
         shadowDraws_.push_back(d);
-        ++stats_.shadowViews;
+        ++stats.shadowViews;
     }
 }
+
+// ================================================================================== shadow pass (recording)
 
 void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet casterSet, rhi::Buffer buffer, uint64_t instanceOffset) {
     ME_PROFILE_SCOPE("Render: shadow pass");

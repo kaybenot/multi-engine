@@ -4,7 +4,7 @@ namespace me::render {
 
 // ================================================================================== pipelines
 
-rhi::Pipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
+rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
     const bool shadow = desc.shadow;
     const ShaderRenderState& state = desc.state;
     static const rhi::VertexBufferLayout bindings[3] = {
@@ -89,15 +89,16 @@ rhi::Pipeline SceneRenderer::createPipeline(const PipelineDesc& desc) {
         p.blend = std::span<const rhi::BlendState>(&blendState, 1);
     }
     p.depthFormat = desc.depth;
-    p.layout = source != ShaderVertexSource::Mesh && vfx_ ? vfx_->pipelineLayout() : layout_;
-    if (source != ShaderVertexSource::Mesh && !vfx_) return {};
+    const rhi::PipelineLayout particles = source != ShaderVertexSource::Mesh ? particlePipelineLayout() : rhi::PipelineLayout{};
+    p.layout = source != ShaderVertexSource::Mesh ? particles : layout_;
+    if (source != ShaderVertexSource::Mesh && !particles) return {};
     p.name = desc.name.empty() ? nullptr : desc.name.c_str();
     p.asset = desc.asset;
     p.mode = desc.mode;
     return ctx_->createGraphicsPipeline(p);
 }
 
-rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle, uint64_t asset, bool background) {
+rhi::Pipeline PipelineCache::createShaderPipeline(const CompiledShader& shader, std::string* error, ShaderHandle handle, uint64_t asset, bool background) {
     rhi::Device& device = *ctx_;
     rhi::ShaderModule vs = createModule(device, shader.vertexSpirv, shader.name + " (vertex)");
     rhi::ShaderModule ps = createModule(device, shader.fragmentSpirv, shader.name + " (fragment)");
@@ -125,16 +126,16 @@ rhi::Pipeline SceneRenderer::createShaderPipeline(const CompiledShader& shader, 
     return pipeline;
 }
 
-rhi::Pipeline SceneRenderer::pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples) {
+rhi::Pipeline MaterialSystem::pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples) {
     if (material >= materials_.size() || !materials_[material].alive) material = 0;
     return variantFor(materials_[material].shader, color, depth, depthTest, depthWrite, cull, samples, backgroundFor(material));
 }
 
-bool SceneRenderer::backgroundFor(MaterialHandle material) const {
+bool MaterialSystem::backgroundFor(MaterialHandle material) const {
     return ctx_->pipelinePhase() == rhi::PipelinePhase::Gameplay && material < materials_.size() && skipsMissing(material);
 }
 
-void SceneRenderer::recordRecipe(const GpuShader& s, PipelineRecipe::Kind kind, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite,
+void PipelineCache::recordRecipe(const GpuShader& s, PipelineRecipe::Kind kind, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite,
                                  int cull, uint32_t samples) {
     if (!recipeRecorder_ || !s.asset || ctx_->pipelinePhase() != rhi::PipelinePhase::Gameplay) return;
     PipelineRecipe r;
@@ -149,7 +150,7 @@ void SceneRenderer::recordRecipe(const GpuShader& s, PipelineRecipe::Kind kind, 
     recipeRecorder_(r);
 }
 
-rhi::Pipeline SceneRenderer::variantFor(ShaderHandle handle, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
+rhi::Pipeline PipelineCache::variantFor(ShaderHandle handle, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
                                         bool background) {
     samples = std::max(1u, samples);
     if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
@@ -199,14 +200,14 @@ rhi::Pipeline SceneRenderer::variantFor(ShaderHandle handle, rhi::Format color, 
     return v.pipeline;
 }
 
-rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle, bool background) {
+rhi::Pipeline PipelineCache::shadowPipelineFor(ShaderHandle handle, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive) return {};
     GpuShader& s = shaders_[handle];
     // particles: only mesh particles cast shadows (quads and trails do not)
     const uint8_t source = s.meta->state.vertexSource;
-    if (source != 0 && (source != static_cast<uint8_t>(ShaderVertexSource::ParticleMesh) || s.meta->state.transparent || !vfx_))
+    if (source != 0 && (source != static_cast<uint8_t>(ShaderVertexSource::ParticleMesh) || s.meta->state.transparent || !particlePipelineLayout()))
         return {};
-    const rhi::Format format = shadowMaps_.format;
+    const rhi::Format format = shadowMapFormat();
     if (s.shadowPipeline && s.shadowFormat == format) return s.shadowPipeline;
     if (s.shadowFailed && s.shadowFormat == format) return {};
     rhi::Device& device = *ctx_;
@@ -244,8 +245,8 @@ rhi::Pipeline SceneRenderer::shadowPipelineFor(ShaderHandle handle, bool backgro
 
 // The depth + normals prepass of a shader: its own vertex stage, the prepass fragment stage. None
 // for transparent, full-screen and alpha-clipped shaders (they are not in the prepass).
-uint32_t SceneRenderer::msaaSamples() const {
-    const uint32_t wanted = me::msaaSamples(quality_.antiAliasing);
+uint32_t PipelineCache::msaaSamples() const {
+    const uint32_t wanted = me::msaaSamples(antiAliasing());
     if (wanted <= 1) return 1;
     // the largest supported count up to the wanted one, else the smallest above it
     for (uint32_t n = wanted; n >= 2; n /= 2)
@@ -255,7 +256,7 @@ uint32_t SceneRenderer::msaaSamples() const {
     return 1;
 }
 
-rhi::Pipeline SceneRenderer::prepassPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
+rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t samples, bool background) {
     if (handle >= shaders_.size() || !shaders_[handle].alive || prepassSpirv_.empty()) return {};
     GpuShader& s = shaders_[handle];
     // alpha-clipped shaders only when screen-space global illumination asks for them (docs/design/ssgi.md
@@ -339,7 +340,7 @@ void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {
     }
 }
 
-void SceneRenderer::destroyShadowPipelines() {
+void PipelineCache::destroyShadowPipelines() {
     rhi::Device& device = *ctx_;
     for (GpuShader& s : shaders_) {
         if (s.shadowPipeline) {
