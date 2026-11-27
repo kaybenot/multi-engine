@@ -201,35 +201,29 @@ float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
 
 // Mesh colliders: the shapes made from a model's collision file (Library/Imported/<id>.col),
 // shared by every body using that model and every physics world of the process; made again when
-// the file changes (the model was edited or reimported).
-struct CachedMeshShape {
-    FileStamp stamp = 0;
-    JPH::RefConst<JPH::Shape> mesh, hull;
+// the file changes (the model was edited or reimported). They are assets of the AssetManager
+// (me/assets/AssetManager.h): the triangle mesh and the convex hull of a file are two of them, each made
+// when a body first needs it.
+struct MeshShapeAsset {
+    JPH::RefConst<JPH::Shape> shape;
 };
-std::mutex g_meshShapesMutex;
-std::unordered_map<uint64_t, CachedMeshShape> g_meshShapes;
+struct HullShapeAsset {
+    JPH::RefConst<JPH::Shape> shape;
+};
+// Terrains (package me.terrain): static height fields made from their collision files
+// (Library/Imported/<id>.hcol, written by the editor), shared like mesh shapes and made again
+// when the file changes (the terrain was sculpted and saved).
+struct HeightFieldShapeAsset {
+    JPH::RefConst<JPH::Shape> shape;
+};
 
-// The triangles of a model (hull: their convex hull, for dynamic bodies). Null when there is no
-// collision file (not imported yet, or no asset database in this process).
-JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
-    AssetDatabase* assets = activeAssets();
-    if (!assets || !asset) return nullptr;
-    const std::filesystem::path file = assets->importedPath(asset, ".col");
-    std::lock_guard lock(g_meshShapesMutex);
-    const auto known = g_meshShapes.find(asset);
-    FileStamp stamp = known != g_meshShapes.end() ? known->second.stamp : 0;
-    if (known == g_meshShapes.end() || AssetManager::instance().hotReload()) {  // a built game looks at the file once
-        stamp = AssetManager::instance().fileStamp(file);
-        if (stamp == 0) return nullptr;
-    }
-    CachedMeshShape& cached = g_meshShapes[asset];
-    if (cached.stamp != stamp) cached = {stamp, nullptr, nullptr};
-    JPH::RefConst<JPH::Shape>& slot = hull ? cached.hull : cached.mesh;
-    if (slot) return slot;
+// The triangles of a collision file (hull: their convex hull, for dynamic bodies).
+JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool hull, std::string* error) {
+    jolt();  // (a job thread may be the first to make a shape after a file changed)
     CollisionMesh mesh;
-    std::string error;
-    if (!readCollisionMesh(file, mesh, &error) || mesh.indices.empty()) {
-        if (!error.empty()) logError("physics: {}", error);
+    if (!readCollisionMesh(file, mesh, error)) return nullptr;
+    if (mesh.indices.empty()) {
+        if (error) *error = file.filename().string() + " has no triangles";
         return nullptr;
     }
     JPH::ShapeSettings::ShapeResult result;
@@ -249,61 +243,100 @@ JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
             if (a == b || b == c || a == c) continue;
             triangles.push_back(JPH::IndexedTriangle(a, b, c));
         }
-        if (triangles.empty()) return nullptr;
+        if (triangles.empty()) {
+            if (error) *error = file.filename().string() + " has no triangles";
+            return nullptr;
+        }
         result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
     }
     if (result.HasError()) {
-        logError("physics: mesh collider of asset {:016x}: {}", asset, result.GetError().c_str());
+        if (error) *error = "mesh collider of " + file.filename().string() + ": " + result.GetError().c_str();
         return nullptr;
     }
-    slot = result.Get();
-    return slot;
+    return result.Get();
 }
 
-// Terrains (package me.terrain): static height fields made from their collision files
-// (Library/Imported/<id>.hcol, written by the editor), shared like mesh shapes and made again
-// when the file changes (the terrain was sculpted and saved).
-struct CachedHeightField {
-    FileStamp stamp = 0;
-    JPH::RefConst<JPH::Shape> shape;
-    bool failed = false;
-};
-std::mutex g_heightFieldsMutex;
-std::unordered_map<uint64_t, CachedHeightField> g_heightFields;
-
-JPH::RefConst<JPH::Shape> heightFieldShape(uint64_t asset, uint64_t& version) {
-    AssetDatabase* assets = activeAssets();
-    if (!assets || !asset) return nullptr;
-    const std::filesystem::path file = assets->importedPath(asset, ".hcol");
-    std::lock_guard lock(g_heightFieldsMutex);
-    const auto known = g_heightFields.find(asset);
-    FileStamp stamp = known != g_heightFields.end() ? known->second.stamp : 0;
-    if (known == g_heightFields.end() || AssetManager::instance().hotReload()) {  // a built game looks at the file once
-        stamp = AssetManager::instance().fileStamp(file);
-        if (stamp == 0) return nullptr;
-    }
-    version = static_cast<uint64_t>(stamp);
-    CachedHeightField& cached = g_heightFields[asset];
-    if (cached.stamp != stamp) cached = {stamp, nullptr, false};
-    if (cached.shape || cached.failed) return cached.shape;
+JPH::RefConst<JPH::Shape> buildHeightField(const std::filesystem::path& file, std::string* error) {
+    jolt();
     HeightFieldCollision hf;
-    std::string error;
-    if (!readHeightFieldCollision(file, hf, &error)) {
-        logError("physics: {}", error);
-        cached.failed = true;
-        return nullptr;
-    }
+    if (!readHeightFieldCollision(file, hf, error)) return nullptr;
     JPH::HeightFieldShapeSettings settings(hf.heights.data(), JPH::Vec3::sZero(), JPH::Vec3(hf.cellSize, 1.0f, hf.cellSize), hf.samples);
     settings.mBlockSize = 4;
     settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.01f);
     JPH::ShapeSettings::ShapeResult result = settings.Create();
     if (result.HasError()) {
-        logError("physics: terrain collider of asset {:016x}: {}", asset, result.GetError().c_str());
-        cached.failed = true;
+        if (error) *error = "terrain collider of " + file.filename().string() + ": " + result.GetError().c_str();
         return nullptr;
     }
-    cached.shape = result.Get();
-    return cached.shape;
+    return result.Get();
+}
+
+template <class T>
+size_t shapeBytes(const T& asset) {
+    return sizeof(T) + (asset.shape ? asset.shape->GetStats().mSizeBytes : 0);
+}
+
+AssetLoaderSet& shapeLoaders() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            AssetLoaderOptions options;
+            options.importedExtension = ".col";
+            options.optional = true;  // not imported yet: no shape (the body is made when the file appears)
+            options.label = "physics";
+            manager.registerLoader<MeshShapeAsset>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<MeshShapeAsset> {
+                    auto asset = std::make_shared<MeshShapeAsset>();
+                    asset->shape = buildMeshShape(file, false, error);
+                    return asset->shape ? asset : nullptr;
+                },
+                shapeBytes<MeshShapeAsset>, options);
+            manager.registerLoader<HullShapeAsset>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HullShapeAsset> {
+                    auto asset = std::make_shared<HullShapeAsset>();
+                    asset->shape = buildMeshShape(file, true, error);
+                    return asset->shape ? asset : nullptr;
+                },
+                shapeBytes<HullShapeAsset>, options);
+            options.importedExtension = ".hcol";
+            manager.registerLoader<HeightFieldShapeAsset>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HeightFieldShapeAsset> {
+                    auto asset = std::make_shared<HeightFieldShapeAsset>();
+                    asset->shape = buildHeightField(file, error);
+                    return asset->shape ? asset : nullptr;
+                },
+                shapeBytes<HeightFieldShapeAsset>, options);
+        },
+        [](AssetManager& manager) {
+            manager.unregisterLoader<MeshShapeAsset>();
+            manager.unregisterLoader<HullShapeAsset>();
+            manager.unregisterLoader<HeightFieldShapeAsset>();
+        });
+    return set;
+}
+
+// The triangles of a model (hull: their convex hull, for dynamic bodies). Null when there is no
+// collision file (not imported yet, or no asset database in this process). While a project is worked on
+// the file is looked at whenever a shape is asked for (AssetManager::loadFresh); a built game looks once.
+JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
+    if (!asset) return nullptr;
+    shapeLoaders().ensure();
+    AssetManager& manager = AssetManager::instance();
+    if (hull) {
+        const auto loaded = manager.loadFresh<HullShapeAsset>(asset).get();
+        return loaded ? loaded->shape : nullptr;
+    }
+    const auto loaded = manager.loadFresh<MeshShapeAsset>(asset).get();
+    return loaded ? loaded->shape : nullptr;
+}
+
+// `version` changes when the shape was made again (a body made from the old one is replaced).
+JPH::RefConst<JPH::Shape> heightFieldShape(uint64_t asset, uint64_t& version) {
+    if (!asset) return nullptr;
+    shapeLoaders().ensure();
+    const AssetRef<HeightFieldShapeAsset> ref = AssetManager::instance().loadFresh<HeightFieldShapeAsset>(asset);
+    version = ref.version();
+    const auto loaded = ref.get();
+    return loaded ? loaded->shape : nullptr;
 }
 
 // Shape of a Collider at a given scale; the shape's local origin is the entity origin.
@@ -1109,5 +1142,8 @@ void JoltPhysicsWorld::addImpulse(EntityId e, Vec3 impulse) {
     impl_->bi().AddImpulse(it->second.id, toJ(impulse));
     impl_->bi().ActivateBody(it->second.id);
 }
+
+void registerPhysicsAssetLoaders() { shapeLoaders().ensure(); }
+void unregisterPhysicsAssetLoaders() { shapeLoaders().remove(); }
 
 }  // namespace me

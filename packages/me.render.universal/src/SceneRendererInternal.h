@@ -34,6 +34,8 @@
 #include <vector>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/AssetManager.h"
+#include "me/rendering/RenderingAssets.h"
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
@@ -291,6 +293,13 @@ struct SceneRenderer::AsyncLoads {
         meshTickets.clear();
         textureTickets.clear();
     }
+};
+
+// Meshes and textures of the project that the AssetManager is reading for this renderer (AssetLoader::project):
+// the main thread uploads them at the start of render() once they are there.
+struct SceneRenderer::ManagedLoads {
+    std::unordered_map<uint64_t, AssetRef<MeshData>> meshes;
+    std::unordered_map<uint64_t, AssetRef<TextureData>> textures;
 };
 
 }  // namespace me::render

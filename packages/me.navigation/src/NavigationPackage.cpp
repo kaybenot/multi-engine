@@ -15,6 +15,8 @@ namespace {
 
 class NavigationPackage final : public Package, public NetcodeHooks {
 public:
+    NavigationPackage() { nav::NavMeshLibrary::registerLoaders(); }
+    ~NavigationPackage() override { nav::NavMeshLibrary::unregisterLoaders(); }
     void configure(const ProjectSettings& settings) override { settings_ = settings.get<NavigationSettings>(); }
     void registerComponents(ComponentRegistry& registry) override { registerNavigationComponents(registry); }
     void onInstanceCreated(MapInstance& instance) override { instance.addSystem(std::make_unique<NavigationSystem>(instance, settings_)); }

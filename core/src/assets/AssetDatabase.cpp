@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 
 namespace me {
@@ -34,7 +35,11 @@ fs::path metaPath(const fs::path& file) {
 }  // namespace
 
 AssetDatabase* activeAssets() { return g_active; }
-void setActiveAssets(AssetDatabase* assets) { g_active = assets; }
+void setActiveAssets(AssetDatabase* assets) {
+    if (g_active == assets) return;
+    g_active = assets;
+    AssetManager::instance().invalidateAll();  // ids mean other files now
+}
 
 AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     std::string ext = path.extension().string();
@@ -132,6 +137,7 @@ bool AssetDatabase::open(const fs::path& projectRoot, std::string* error) {
 }
 
 void AssetDatabase::close() {
+    if (g_active == this && !root_.empty()) AssetManager::instance().invalidateAll();  // another project may open in it
     root_.clear();
     byId_.clear();
     byPath_.clear();

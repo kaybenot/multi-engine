@@ -49,4 +49,9 @@ private:
 
 std::unique_ptr<Package> createPhysicsPackage();
 
+// The loaders of collision shapes (me/assets/AssetManager.h): the package registers them when it starts and
+// takes them away when it ends; a physics world registers them at first use when nobody did (tests).
+void registerPhysicsAssetLoaders();
+void unregisterPhysicsAssetLoaders();
+
 }  // namespace me

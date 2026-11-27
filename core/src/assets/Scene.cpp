@@ -362,34 +362,51 @@ std::atomic<PrefabSpawnObserver> g_spawnObserver{nullptr};
 
 void setPrefabSpawnObserver(PrefabSpawnObserver observer) { g_spawnObserver.store(observer); }
 
-EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
-    struct Cached {
-        FileStamp stamp = 0;
-        json data;
-    };
-    static std::mutex mutex;
-    static std::unordered_map<AssetId, Cached> cache;
+namespace detail {
+// A .prefab file as the AssetManager keeps it.
+struct PrefabAsset {
+    json data;
+};
+}  // namespace detail
 
+namespace {
+// (core has no package object: its one loader is registered at first use and stays)
+void ensurePrefabLoader() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            AssetLoaderOptions options;
+            options.kind = AssetType::Prefab;
+            options.label = "prefab";
+            manager.registerLoader<detail::PrefabAsset>(
+                [](const fs::path& file, std::string* error) -> std::shared_ptr<detail::PrefabAsset> {
+                    auto asset = std::make_shared<detail::PrefabAsset>();
+                    return readJson(file, asset->data, error) ? asset : nullptr;
+                },
+                [](const detail::PrefabAsset& asset) { return sizeof(detail::PrefabAsset) + asset.data.dump().size(); }, options);
+        },
+        [](AssetManager& manager) { manager.unregisterLoader<detail::PrefabAsset>(); });
+    set.ensure();
+}
+}  // namespace
+
+EntityId instantiatePrefab(World& world, AssetDatabase& assets, AssetId prefab, Vec3 position, Quat rotation, std::string* error) {
     const AssetInfo* info = assets.find(prefab);
     if (!info || info->type != AssetType::Prefab) {
         if (error) *error = "prefab " + AssetDatabase::idToString(prefab) + " not found";
         return kInvalidEntity;
     }
-    const json* data = nullptr;
-    {
-        std::lock_guard lock(mutex);
-        auto it = cache.find(prefab);
-        // a built game reads a prefab's file once (me/assets/AssetManager.h)
-        if (it == cache.end() || AssetManager::instance().hotReload()) {
-            const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
-            if (it == cache.end() || it->second.stamp != stamp) {
-                json j;
-                if (!readJson(info->path, j, error)) return kInvalidEntity;
-                it = cache.insert_or_assign(prefab, Cached{stamp, std::move(j)}).first;
-            }
-        }
-        data = &it->second.data;
+    // The file is read once and shared; while a project is worked on it is looked at before every spawn (a
+    // prefab saved in the editor is what the next spawn places), a built game never looks again.
+    ensurePrefabLoader();
+    AssetManager& manager = AssetManager::instance();
+    const AssetRef<detail::PrefabAsset> ref = &assets == activeAssets() ? manager.loadFresh<detail::PrefabAsset>(prefab)
+                                                                         : manager.loadFileFresh<detail::PrefabAsset>(info->path);
+    const std::shared_ptr<const detail::PrefabAsset> asset = ref.get();
+    if (!asset) {
+        if (error) *error = ref.error();
+        return kInvalidEntity;
     }
+    const json* data = &asset->data;
     const std::vector<EntityId> created = loadPrefabEntities(world, *data);
     if (created.empty()) {
         if (error) *error = "malformed prefab " + info->relative;

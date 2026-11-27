@@ -396,14 +396,15 @@ bool environmentValueFromJson(const EnvironmentParam& p, const nlohmann::json& j
 // switches, enums and textures take the profile's value as soon as t > 0.
 void applyVolumeProfile(EnvironmentSettings& s, const VolumeProfile& profile, float t);
 
-// Profiles of the open project by asset id, loaded on first use and reloaded when the file
-// changes. Runtime overrides (C#: VolumeProfiles.Set) change the loaded copy only (not the file)
+// Profiles of the open project by asset id: the files are assets of the AssetManager (loaded on first
+// use, read again when the file changes); this keeps each profile with its runtime overrides on top.
+// Runtime overrides (C#: VolumeProfiles.Set) change the loaded copy only (not the file)
 // and survive reloads until cleared. Thread-safe enough for one render thread + script calls.
 class VolumeProfileCache {
 public:
     static VolumeProfileCache& instance();
-    // nullptr when the asset is missing or not a profile. Checks the file's time at most every
-    // `recheckSeconds` (the editor passes 0.5 s, games never change files: a large value).
+    // nullptr when the asset is missing or not a profile. The pointer is good until the next get() of the
+    // same profile on another thread changes it (one render thread: until the next frame).
     const VolumeProfile* get(uint64_t assetId);
     void invalidate(uint64_t assetId);  // reload on next get()
     // An edited profile, shown before (and while) it is saved (the editor's inspector).

@@ -7,6 +7,7 @@
 #include <DetourAlloc.h>
 #include <DetourNavMesh.h>
 
+#include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/navigation/NavMeshFiles.h"
 
@@ -111,33 +112,54 @@ NavMeshLibrary& NavMeshLibrary::instance() {
     return *library;
 }
 
-std::shared_ptr<const NavMeshSet> NavMeshLibrary::acquire(const std::filesystem::path& folder, std::string* error) {
-    const std::string key = folder.lexically_normal().generic_string();
-    const int64_t stamp = navMeshStamp(folder);
-    if (stamp == 0) {
-        if (error) *error = "no navigation mesh in " + folder.string() + " (bake it: Window > Navigation)";
-        return nullptr;
-    }
-    std::lock_guard lock(mutex_);
-    if (auto it = sets_.find(key); it != sets_.end())
-        if (auto set = it->second.lock(); set && set->stamp == stamp) return set;
-    NavMeshBake bake;
-    if (!readNavMeshFolder(folder, bake, false, error)) return nullptr;
-    std::shared_ptr<NavMeshSet> set = createNavMeshSet(bake, error);
-    if (!set) return nullptr;
-    set->folder = folder;
-    set->stamp = stamp;
-    sets_[key] = set;
-    for (auto it = sets_.begin(); it != sets_.end();) it = it->second.expired() ? sets_.erase(it) : std::next(it);
+namespace {
+
+size_t setBytes(const NavMeshSet& set) {
+    return sizeof(NavMeshSet) + static_cast<size_t>(set.bytes());
+}
+
+AssetLoaderSet& navMeshLoaders() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            AssetLoaderOptions options;
+            options.label = "navigation";
+            options.budget = 1;  // only what is in use stays: a server that ran a map once does not keep its meshes
+            manager.registerLoader<NavMeshSet>(
+                [](const std::filesystem::path& index, std::string* error) -> std::shared_ptr<NavMeshSet> {
+                    const std::filesystem::path folder = index.parent_path();
+                    NavMeshBake bake;
+                    if (!readNavMeshFolder(folder, bake, false, error)) return nullptr;
+                    std::shared_ptr<NavMeshSet> set = createNavMeshSet(bake, error);
+                    if (!set) return nullptr;
+                    set->folder = folder;
+                    set->stamp = navMeshStamp(folder);
+                    return set;
+                },
+                setBytes, options);
+        },
+        [](AssetManager& manager) { manager.unregisterLoader<NavMeshSet>(); });
     return set;
 }
 
-size_t NavMeshLibrary::loadedCount() {
-    std::lock_guard lock(mutex_);
-    size_t n = 0;
-    for (const auto& [key, set] : sets_) n += set.expired() ? 0 : 1;
-    return n;
+}  // namespace
+
+void NavMeshLibrary::registerLoaders() { navMeshLoaders().ensure(); }
+void NavMeshLibrary::unregisterLoaders() { navMeshLoaders().remove(); }
+
+std::shared_ptr<const NavMeshSet> NavMeshLibrary::acquire(const std::filesystem::path& folder, std::string* error) {
+    if (navMeshStamp(folder) == 0) {
+        if (error) *error = "no navigation mesh in " + folder.string() + " (bake it: Window > Navigation)";
+        return nullptr;
+    }
+    navMeshLoaders().ensure();
+    // (a map instance that starts: the folder is looked at now, a new bake is what it gets)
+    const AssetRef<NavMeshSet> ref = AssetManager::instance().loadFileFresh<NavMeshSet>(folder / kNavMeshIndexFile);
+    std::shared_ptr<const NavMeshSet> set = ref.get();
+    if (!set && error) *error = ref.error();
+    return set;
 }
+
+size_t NavMeshLibrary::loadedCount() { return AssetManager::instance().typeStats<NavMeshSet>().assets; }
 
 }  // namespace me::nav
 

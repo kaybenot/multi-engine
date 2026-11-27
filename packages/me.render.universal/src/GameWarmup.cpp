@@ -280,6 +280,25 @@ ShaderWarmup::Request GameWarmup::mapRequest(const std::string& name) const {
     return r;
 }
 
+// The assets of a map start loading behind its loading screen, in the background (AssetManager::preloadSet:
+// whatever the registered loaders make of them - meshes, textures, skeletons and clips, prefabs, audio events,
+// UI documents...), instead of one by one when the first frame needs them. What neither this map nor the one
+// before used is dropped. A streaming map loads what its cells bring: its files name far more than a client
+// ever has in memory.
+void GameWarmup::preloadMap(const std::string& name) {
+    preloaded_.clear();
+    AssetManager& manager = AssetManager::instance();
+    manager.trim(1);
+    if (!setup_.maps || !setup_.assets || setup_.assets != activeAssets()) return;
+    const MapDefinition* map = setup_.maps->find(name);
+    if (!map || map->streaming.enabled) return;
+    const std::initializer_list<AssetType> types = {AssetType::Model,       AssetType::Texture,      AssetType::Material,      AssetType::ShaderGraph,
+                                                    AssetType::Animation,   AssetType::AudioEvent,   AssetType::Prefab,        AssetType::Action,
+                                                    AssetType::UiDocument,  AssetType::UiStyleSheet, AssetType::Foliage,       AssetType::VolumeProfile,
+                                                    AssetType::Terrain,     AssetType::TerrainMaterial, AssetType::VisualEffect};
+    preloaded_ = manager.preloadSet(mapAssetReferences(*map, setup_.content, *setup_.assets, types));
+}
+
 uint64_t GameWarmup::begin(uint32_t scope, const std::string& map, const std::string& label) {
     if (!warmup_) return 0;
     ShaderWarmup::Request r;
@@ -317,6 +336,7 @@ void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs) {
         const bool sameMap = host->map() == map_;
         map_ = host->map();
         epoch_ = host->epoch();
+        if (!sameMap) preloadMap(map_);
         if (setup_.settings.onMapLoad && !sameMap) {
             ShaderWarmup::Request r = mapRequest(map_);
             r.scope |= ShaderWarmup::kWarmupFrame;
@@ -345,6 +365,8 @@ void GameWarmup::update(ClientHost* host, bool hasCamera, double budgetMs) {
     if (!blocking() && host && host->connected() && !host->map().empty() && host->mapReady() && hasCamera) phase = rhi::PipelinePhase::Gameplay;
     phase_ = phase;
     if (!setup_.editor && device.pipelinePhase() != phase) device.setPipelinePhase(phase);
+    // the game is played: whoever needs the map's assets has them by now (meshes and textures are on the GPU)
+    if (phase == rhi::PipelinePhase::Gameplay && !preloaded_.empty() && preloaded_.ready()) preloaded_.clear();
 }
 
 namespace {

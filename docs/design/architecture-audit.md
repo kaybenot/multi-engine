@@ -4,6 +4,8 @@ Dokument projektowy i dziennik prac etapów 3–7 planu z audytu architektury (l
 
 Każdy etap kończył się pełnym `build.bat test` (17 zestawów testów C++, testy edytora w trybie agenta i cofania, testy C#, przykłady z dokumentacji) i osobnym commitem. Sekcja 6 mówi wprost, czego z planu **nie** zrobiono.
 
+Prace mają dwie tury: pierwsza (commity `e5df6bc`…`06687f6` na `main`) zrobiła fundamenty, druga (gałąź `audyt-dokonczenie`) dokańcza to, co pierwsza zostawiła w sekcji 6. Fragmenty dopisane w drugiej turze są oznaczone „(dokończenie)".
+
 ## 1. Etap 3: runtime poza `me.netcode`
 
 **Problem.** Pakiety, które nie mają nic wspólnego z siecią (dźwięk, woda, efekty, teren), zależały od `me.netcode`, bo tam mieszkały `ClientHost`, `MapInstance`, `HostSystem` i punkty zaczepienia pakietów. Interfejs fizyki należał do pakietu, który ją implementuje.
@@ -44,7 +46,59 @@ Klienci puli:
 - Pakiet rejestruje loader typu C++ (`registerLoader<T>`), kod prosi o zasób po identyfikatorze: `load<T>(id)` wraca od razu z `AssetRef<T>` (stan: ładowany / gotowy / błąd), `get<T>(id)` czyta przed powrotem, `preload<T>(ids)` zaczyna wiele naraz.
 - Zasób proszony dwa razy czyta się raz; żyje, dopóki ktoś go trzyma, `trim()` zwalnia nieużywane.
 - **Jedno miejsce decyzji o plikach.** Hot reload jest domyślnie włączony (edytor, narzędzia, testy): `pollChanges()` kilka razy na sekundę sprawdza pliki załadowanych zasobów. Zbudowana gra (`GameRuntime::load`) go wyłącza i od tej chwili żaden cache nie pyta dysku o czas pliku.
-- Cache pakietów, które nie są jeszcze `AssetRef` (prefaby, akcje, animacje, UI, kształty kolizji, foliage, profile objętości, eventy dźwięku, siatki nawigacji), pytają `AssetManager::hotReload()` przed sprawdzeniem pliku i biorą czas pliku z `AssetManager::fileStamp()`. W kodzie runtime nie ma już ani jednego `last_write_time` poza `AssetManager.cpp`.
+- W kodzie runtime nie ma ani jednego `last_write_time` poza `AssetManager.cpp`.
+
+#### Cache pakietów na `AssetManager` (dokończenie)
+
+Wszystkie cache zasobów pakietów trzymają teraz dane w `AssetManager`. Klasy, których używa reszta kodu (`ActionLibrary`, `AnimationAssets`, `UiAssets`, `VolumeProfileCache`, `TerrainStore`, `NavMeshLibrary`, `AudioEngine::event`), zostały jako cienkie fasady z tym samym API, więc systemy, edytor i C# nie wymagały zmian.
+
+Co doszło w `AssetManager`, żeby to było możliwe:
+
+| Funkcja | Po co |
+|---|---|
+| `AssetLoaderOptions` | skąd loader bierze plik (`importedExtension`: dane pochodne `Library/Imported/<id>.skel`, nie wymagają wpisu w bazie), jakiego rodzaju zasoby czyta (`kind`, `extension`), czy brak pliku jest normalny (`optional`), czy plik ma być obserwowany (`watch`), budżet, prefiks ostrzeżeń |
+| `loadNow<T>` / `get<T>` | synchroniczne wczytanie tam, gdzie kod dziś czyta plik od razu (tick serwera, narzędzia, testy) |
+| `loadFresh<T>` | jak `loadNow`, ale przy włączonym hot reloadzie najpierw sprawdza czas pliku (patrz decyzje niżej) |
+| `loadFile<T>` / `getFile<T>` | zasób, który jest plikiem spoza bazy (indeks siatki nawigacji, prefab z bazy innej niż aktywna) |
+| `find<T>` | zasób, jeśli jest w pamięci; nigdy nie czyta |
+| `put<T>` | zasób podany z pamięci (edytor pokazuje to, co jest edytowane; test bez pliku); bez pliku zostaje „przypięty" |
+| `generation<T>()` | licznik zmian typu (ponowne wczytanie, `put`, unieważnienie): systemy, które trzymają rzeczy zrobione z zasobów, porównują go raz na klatkę |
+| `refresh()` | to samo sprawdzenie co `pollChanges()`, ale natychmiast i na wątku wywołującego (testy, narzędzia) |
+| `setBudget<T>` / `typeStats<T>` | budżet pamięci typu: ponad budżetem wypadają zasoby, których nikt nie trzyma i których nie użyto w dwóch ostatnich klatkach, od najdawniej używanych |
+| `preloadSet(ids)` → `AssetSet` | wczytanie w tle wszystkiego, co zarejestrowane loadery robią z listy zasobów (wg rodzaju zasobu), trzymane w pamięci, dopóki żyje zestaw |
+| `AssetLoaderSet` | rejestracja loaderów pakietu: przy starcie obiektu `Package`, wyrejestrowanie w jego destruktorze; fasady wołają `ensure()`, żeby kod bez obiektu pakietu (testy, narzędzia) też działał |
+
+Wersje (`AssetRef::version()`) są unikalne w procesie, więc porównanie wersji wykrywa też slot utworzony od nowa. Zmiana aktywnej bazy zasobów (`setActiveAssets`, `AssetDatabase::close`) unieważnia wszystko, co ma plik.
+
+| Cache | Typ w `AssetManager` | Uwagi |
+|---|---|---|
+| foliage (`WorldView.cpp`) | `FoliageAsset` | `foliageAsset(id)` w `me.rendering` |
+| `VolumeProfileCache` | `VolumeProfile` | cache trzyma już tylko profil z nadpisaniami z C# na wierzchu; `put()` edytora to `AssetManager::put` |
+| `ActionLibrary` | `ActionDef` (`.action` z `Library/Imported`) | tagi rozwiązuje loader; definicje z `add()` są przypięte; zmiana tagów unieważnia typ |
+| `AnimationAssets` | `Skeleton`, trzy warianty zestawu klipów (wszystko / właściwości / metadane), `BlendTree`, `AnimatorController` | `generation()` to suma generacji typów |
+| `UiAssets` | dokument i arkusz stylów razem z ostrzeżeniami z czytania | plik, którego nie da się sparsować, też jest zasobem (ostrzeżenia dla edytora) |
+| prefaby (`Scene.cpp`) | `PrefabAsset` (JSON) | po id, gdy baza jest aktywna; po ścieżce w przeciwnym razie |
+| kształty kolizji (`JoltPhysicsWorld.cpp`) | siatka, otoczka wypukła, pole wysokości jako osobne typy | każdy powstaje dopiero, gdy ciało go potrzebuje; rozmiar z `Shape::GetStats()` |
+| eventy dźwięku (`AudioEngine`) | `AudioEventDesc` | `reloadProject()` unieważnia typ |
+| `NavMeshLibrary` | `NavMeshSet` (po pliku indeksu folderu) | budżet 1 bajt: w pamięci zostają tylko siatki używane (jak wcześniej `weak_ptr`) |
+| `TerrainStore` | `TerrainData`, `TerrainMaterial` | `watch = false` (patrz decyzje) |
+| renderer: siatki, tekstury | `MeshData` (budżet 32 MB), `TextureData` (budżet 64 MB) | patrz niżej |
+| renderer: materiały, shadery, efekty | `MaterialFile`, `CompiledShader`, `vfx::CompiledEffect` | przez `defaultAssetLoader` |
+
+**Renderer.** Publiczne API się nie zmieniło: `SceneRenderer` dalej dostaje `setMeshLoader` / `setAssetLoader` (testy i podglądy podają własne loadery). `defaultAssetLoader(assets)` zapisuje w `AssetLoader::project` bazę, z której czyta; dopóki jest ona aktywną bazą procesu, renderer bierze siatki i tekstury wprost z `AssetManager` (`load<MeshData>` w tle albo `loadNow` bez trybu asynchronicznego) i wgrywa je na GPU w `applyAsyncLoads()` w tym samym budżecie 4 ms na wywołanie. Dane w pamięci głównej są wspólne dla wszystkich rendererów procesu (widok sceny, widok gry, miniatury czytają plik raz, jeśli proszą w tym samym czasie) i znikają niedługo po wgraniu (budżety). Zasoby GPU zostają własnością renderera. Kolejka `AsyncLoads` została dla loaderów podanych z zewnątrz.
+
+**Preload mapy.** `GameWarmup` (klient i tryb Play) przy zmianie mapy woła `AssetManager::trim(1)` i `preloadSet()` dla zasobów, do których odwołują się sceny mapy (`mapAssetReferences`): siatki, tekstury, szkielety i klipy modeli, prefaby, eventy dźwięku, dokumenty UI, tereny… ładują się w tle za ekranem ładowania zamiast pojedynczo w pierwszej klatce, która ich potrzebuje. Zestaw jest zwalniany, gdy gra przechodzi w fazę `Gameplay`. Mapy ze streamingiem są pomijane (ich pliki wymieniają o wiele więcej, niż klient ma naraz w pamięci).
+
+**Decyzje.**
+
+- *Ponowne wczytanie przychodzi przez `pollChanges()`*, które wołają pętle klienta i edytora oraz fasady (`ActionLibrary::poll()`, `AnimationAssets::poll()`, `UiAssets::poll()` wołane przez systemy co tick, więc serwer deweloperski i testy też sprawdzają pliki). Różnica wobec starych cache: zmieniony plik jest czytany w tle, a nie na wątku, który pierwszy o niego zapyta; do tego czasu wszyscy widzą poprzednią wersję. Plik, który zniknął, zostawia ostatnią wczytaną wersję (wcześniej `AnimationAssets` zwracało wtedy brak zasobu).
+- *Trzy miejsca używają `loadFresh` zamiast czekać na `pollChanges()`*: prefaby (`instantiatePrefab`), kształty kolizji i siatki nawigacji. Stary kod sprawdzał tam czas pliku przy każdym użyciu i zależą od tego przepływy edytora (zapis prefabu i natychmiastowy spawn, reimport modelu i odtworzenie ciał) oraz test `NavigationTests` (nowy wypiek widoczny dla następnej instancji). W zbudowanej grze `loadFresh` nie dotyka dysku.
+- *Zasoby GPU renderera* są unieważniane tak jak dotąd, przez edytor po imporcie (`invalidateAsset` / `invalidateMesh`), a renderer unieważnia wtedy także dane w `AssetManager`. Nie da się tego oprzeć na `pollChanges()`, bo kopie siatek i tekstur w pamięci głównej celowo nie są trzymane (budżety), więc nie ma czego obserwować. Materiały, shadery i efekty czytane są przez `loadFresh` w chwili tworzenia obiektu GPU.
+- *`TerrainStore` ma `watch = false`*: teren jest edytowany w pamięci (pędzle), a edytor sam zapisuje plik, więc automatyczne wczytanie zmienionego pliku podmieniłoby obiekt, który ktoś właśnie rzeźbi. O ponownym czytaniu decyduje, jak dotąd, `TerrainStore::fileChanged()`. W trybie edycji magazyn trzyma `AssetRef` wszystkiego, co wydał, więc `trim()` ani budżet niczego mu nie zabiorą. `AssetManager` daje tu wczytywanie, statystyki pamięci i preload z mapą.
+- *`VfxRuntime` nie jest cache zasobów* (to kolejka żądań: eventy, nadpisania, one-shoty), więc nie było czego przenosić; skompilowane efekty czyta renderer przez `defaultAssetLoader` (wiersz wyżej).
+- *`SoundCache`* (zdekodowane próbki) zostaje własnym cache `me.audio`: ma własne przypinanie eventów, strumieniowanie długich plików i limit pamięci z etapu 2, a jego praca już idzie przez `JobSystem`.
+- *Format paczek* nie powstał; projekt jest w sekcji 6.
+- `kPackageAbiVersion` = 12 (zmienił się układ `detail::AssetSlot` i klas fasad).
 
 ### 2.3 Wspólna klatka widoku gry (`me/render/GameFrame.h`)
 
@@ -87,8 +141,12 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Etap 4**
 
-- Singletony zasobów pakietów (`AnimationAssets`, `ActionLibrary`, `UiAssets`, `VolumeProfileCache`, `TerrainStore`, `VfxRuntime`, `NavMeshLibrary`, cache eventów w `AudioEngine`, siatki / tekstury / materiały w `SceneRenderer`) **nie zostały przeniesione na `AssetRef`**. Mają wspólną politykę plików (2.2), ale dalej są osobnymi cache'ami. `AssetManager` ma na razie tylko testowego klienta.
-- Brak budżetów pamięci per typ zasobu i formatu paczek w buildzie.
+- **Format paczek w buildzie nie powstał** (budżety pamięci i preload mapy są: 2.2). Warunek z zadania brzmiał „bez zmiany formatów plików zasobów" i formatów rzeczywiście nie trzeba zmieniać, ale wszystkie czytniki (`readMesh`, `readTexture`, `readClips`, `readAudioEvent`, dekodery miniaudio, kształty Jolt…) biorą ścieżkę i same otwierają plik. Paczka wymaga, żeby czytały ze strumienia bajtów, czyli zmiany w każdym czytniku i w narzędziach buildu, a bez pomiaru czasu ładowania zbudowanej gry na docelowym dysku nie ma jak ocenić zysku. Projekt do wykonania osobno:
+  1. `AssetSource` w core: `open(plik) → bajty` (zakres pamięci albo strumień). Domyślnie plik; w buildzie indeks `Content/assets.pak` (tablica: id + rozszerzenie → offset, rozmiar, opcjonalnie LZ4 per wpis), wpisy ułożone w kolejności ładowania mapy.
+  2. `AssetManager::read` podaje loaderowi źródło zamiast ścieżki; loader ze ścieżką zostaje jako adapter (zasób poza paczką).
+  3. `GameBuild` pisze paczkę na mapę (zestaw z `mapAssetReferences`, ten sam, którym `GameWarmup` robi preload) i paczkę wspólną.
+  4. Czytniki przechodzą na strumień po kolei, od największych (siatki, tekstury, klipy). Banki dźwięku z [audio-engine.md](audio-engine.md) to ten sam mechanizm.
+- Próba webowa (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) ma listę źródeł sprzed pierwszej tury audytu (brak `JobSystem.cpp`, `AssetManager.cpp`, `VfxEffect.cpp` wskazuje stare miejsce). Na tej maszynie nie ma Emscriptena, więc nie da się jej zbudować ani sprawdzić; lista została poprawiona „na sucho" razem z przeglądem CI (sekcja „Ogólne").
 - `std::thread` zostały poza pulą w: wątku sterowania dźwiękiem, wątku odbić Steam Audio, `PipelineLibrary` (kompilacja potoków), `NavMeshStreamer`, `CellStreamer`, `HttpServer`, próbniku profilera, konsoli serwera i w kodzie edytora (zadania edytora, Git, LSP, kompilatory shaderów). Kryterium „`std::thread` tylko w `JobSystem` i wątkach urządzeń" nie jest spełnione.
 - Animacja i culling klienta nie korzystają jeszcze z `parallelFor`.
 - Jedna klasa `ClientFrame` / `GameLoop` z pełną pętlą (zdarzenia, wejście, sesja, `AudioEngine::update`) nie powstała: wspólne są kroki budowania i rysowania widoku gry (2.3), reszta pętli klienta i edytora jest nadal osobna.

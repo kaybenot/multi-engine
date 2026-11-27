@@ -7,6 +7,10 @@ namespace me::render {
 AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
     const AssetDatabase* db = &assets;
     AssetLoader loader;
+    loader.project = db;
+    // While the project is the active asset database its files are the AssetManager's: read once and shared.
+    // A renderer asks when it makes a material, shader or effect (again after the editor imported the file),
+    // so the file is looked at then (loadFresh: only while a project is worked on).
     loader.material = [db](uint64_t id, MaterialFile& out) {
         const AssetInfo* info = db->find(id);
         if (!info) return false;
@@ -15,11 +19,28 @@ AssetLoader defaultAssetLoader(const AssetDatabase& assets) {
             out.shader = id;
             return true;
         }
-        return info->type == AssetType::Material && readMaterialFile(info->path, out);
+        if (info->type != AssetType::Material) return false;
+        if (db != activeAssets()) return readMaterialFile(info->path, out);
+        registerRenderingAssetLoaders();
+        const std::shared_ptr<const MaterialFile> file = AssetManager::instance().loadFresh<MaterialFile>(id).get();
+        if (file) out = *file;
+        return file != nullptr;
     };
-    loader.shader = [db](uint64_t id, CompiledShader& out) { return readCompiledShader(db->importedPath(id, ".shader"), out); };
+    loader.shader = [db](uint64_t id, CompiledShader& out) {
+        if (db != activeAssets()) return readCompiledShader(db->importedPath(id, ".shader"), out);
+        registerRenderingAssetLoaders();
+        const std::shared_ptr<const CompiledShader> shader = AssetManager::instance().loadFresh<CompiledShader>(id).get();
+        if (shader) out = *shader;
+        return shader != nullptr;
+    };
     loader.texture = [db](uint64_t id, TextureData& out) { return readTexture(db->importedPath(id, ".tex"), out); };
-    loader.effect = [db](uint64_t id, vfx::CompiledEffect& out) { return vfx::readCompiledEffect(db->importedPath(id, ".vfxc"), out); };
+    loader.effect = [db](uint64_t id, vfx::CompiledEffect& out) {
+        if (db != activeAssets()) return vfx::readCompiledEffect(db->importedPath(id, ".vfxc"), out);
+        registerRenderingAssetLoaders();
+        const std::shared_ptr<const vfx::CompiledEffect> effect = AssetManager::instance().loadFresh<vfx::CompiledEffect>(id).get();
+        if (effect) out = *effect;
+        return effect != nullptr;
+    };
     return loader;
 }
 

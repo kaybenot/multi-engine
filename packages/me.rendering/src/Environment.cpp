@@ -12,6 +12,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
+#include "me/rendering/RenderingAssets.h"
 
 namespace me {
 using nlohmann::json;
@@ -580,11 +581,9 @@ void applyVolumeProfile(EnvironmentSettings& s, const VolumeProfile& profile, fl
 
 struct VolumeProfileCache::Entry {
     uint64_t id = 0;
-    VolumeProfile file;     // as read
-    VolumeProfile profile;  // + runtime overrides
+    VolumeProfile profile;  // the asset + runtime overrides
     std::vector<VolumeProfile::Override> runtime;
-    FileStamp stamp = 0;
-    std::chrono::steady_clock::time_point checked{};
+    uint64_t seen = 0;      // AssetRef::version() `profile` was made from
     bool valid = false;
 };
 
@@ -606,60 +605,44 @@ VolumeProfileCache::Entry* VolumeProfileCache::entry(uint64_t assetId, bool load
     return entries_.back().get();
 }
 
+// The file is the AssetManager's (read at first use, again when it changes: pollChanges()); what is kept here
+// is the profile with the runtime overrides on top, made again when the asset has a new version.
 const VolumeProfile* VolumeProfileCache::get(uint64_t assetId) {
     if (assetId == 0) return nullptr;
+    registerRenderingAssetLoaders();
+    const AssetRef<VolumeProfile> ref = AssetManager::instance().loadNow<VolumeProfile>(assetId);
     std::lock_guard lock(g_profileMutex);
     Entry* e = entry(assetId, true);
-    const auto now = std::chrono::steady_clock::now();
-    // a built game reads a profile's file once (me/assets/AssetManager.h)
-    if (e->valid && (!AssetManager::instance().hotReload() || now - e->checked < std::chrono::milliseconds(500))) return &e->profile;
-    e->checked = now;
-    AssetDatabase* assets = activeAssets();
-    const AssetInfo* info = assets ? assets->find(assetId) : nullptr;
-    if (!info) {
+    const uint64_t version = ref.version();
+    if (e->valid && e->seen == version) return &e->profile;
+    const bool changed = e->seen != version;
+    e->seen = version;
+    const std::shared_ptr<const VolumeProfile> file = ref.get();
+    if (!file) {
         e->valid = false;
         return nullptr;
     }
-    const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
-    if (!e->valid || stamp != e->stamp) {
-        VolumeProfile p;
-        std::string error;
-        if (!readVolumeProfile(info->path, p, &error)) {
-            if (e->valid) logWarn("{}", error);
-            e->valid = false;
-            return nullptr;
-        }
-        e->file = std::move(p);
-        e->stamp = stamp;
-        e->profile = e->file;
-        for (const auto& o : e->runtime) e->profile.set(o.param, o.value);
-        e->valid = true;
-        ++version_;
-    }
+    e->profile = *file;
+    for (const auto& o : e->runtime) e->profile.set(o.param, o.value);
+    e->valid = true;
+    if (changed) ++version_;
     return &e->profile;
 }
 
 void VolumeProfileCache::invalidate(uint64_t assetId) {
-    std::lock_guard lock(g_profileMutex);
-    if (Entry* e = entry(assetId, false)) e->valid = false;
+    registerRenderingAssetLoaders();
+    AssetManager::instance().invalidate<VolumeProfile>(assetId);
 }
 
 void VolumeProfileCache::put(uint64_t assetId, const VolumeProfile& profile) {
+    registerRenderingAssetLoaders();
+    AssetManager::instance().put<VolumeProfile>(assetId, std::make_shared<VolumeProfile>(profile));
     std::lock_guard lock(g_profileMutex);
-    Entry* e = entry(assetId, true);
-    e->file = profile;
-    e->profile = profile;
-    for (const auto& o : e->runtime) e->profile.set(o.param, o.value);
-    e->valid = true;
-    e->checked = std::chrono::steady_clock::now() + std::chrono::seconds(2);  // the file is written when the mouse lets go
-    if (AssetDatabase* assets = activeAssets())
-        if (const AssetInfo* info = assets->find(assetId)) {
-            e->stamp = AssetManager::instance().fileStamp(info->path);
-        }
     ++version_;
 }
 
 void VolumeProfileCache::clear() {
+    AssetManager::instance().invalidateAll<VolumeProfile>(true);
     std::lock_guard lock(g_profileMutex);
     entries_.clear();
     ++version_;
@@ -681,7 +664,8 @@ void VolumeProfileCache::clearRuntime(uint64_t assetId) {
     std::lock_guard lock(g_profileMutex);
     if (Entry* e = entry(assetId, false)) {
         e->runtime.clear();
-        e->profile = e->file;
+        e->seen = 0;  // made again from the asset at the next get()
+        e->valid = false;
         ++version_;
     }
 }

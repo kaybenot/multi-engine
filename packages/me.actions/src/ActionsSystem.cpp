@@ -86,10 +86,6 @@ void emitEvent(World& world, int32_t type, EntityId e, const ActionState& s, con
 
 float yawOfRotation(const Quat& q) { return std::atan2(2.0f * (q.w * q.y + q.x * q.z), 1.0f - 2.0f * (q.y * q.y + q.x * q.x)); }
 
-double secondsNow() {
-    using namespace std::chrono;
-    return duration<double>(steady_clock::now().time_since_epoch()).count();
-}
 
 #ifdef ME_ACTIONS_ANIMATION
 // Plays the action's clip with the action's start (both sides compute the clip's time from it).
@@ -178,49 +174,79 @@ ActionLibrary& ActionLibrary::instance() {
     return library;
 }
 
+namespace {
+
+size_t actionBytes(const ActionDef& def) {
+    size_t bytes = sizeof(ActionDef) + def.clipName.capacity() + def.tracks.capacity() * sizeof(ActionTrack) +
+                   def.events.capacity() * sizeof(ActionEventDef) + def.rootMotion.capacity() * sizeof(RootMotionKey) +
+                   def.volumes.capacity() * sizeof(ActionVolume);
+    return bytes;
+}
+
+AssetLoaderSet& actionLoaders() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            AssetLoaderOptions options;
+            options.importedExtension = ".action";  // what the editor compiles the .action source to
+            options.kind = AssetType::Action;
+            options.optional = true;                 // not compiled yet: no action
+            options.label = "actions";
+            manager.registerLoader<ActionDef>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<ActionDef> {
+                    auto def = std::make_shared<ActionDef>();
+                    if (!readActionFile(file, *def, error)) return nullptr;
+                    ActionLibrary::instance().resolveTags(*def);
+                    return def;
+                },
+                actionBytes, options);
+        },
+        [](AssetManager& manager) { manager.unregisterLoader<ActionDef>(); });
+    return set;
+}
+
+}  // namespace
+
+void ActionLibrary::registerLoaders() { actionLoaders().ensure(); }
+void ActionLibrary::unregisterLoaders() { actionLoaders().remove(); }
+
 std::shared_ptr<const ActionDef> ActionLibrary::get(uint64_t asset) {
     if (asset == 0) return nullptr;
+    actionLoaders().ensure();
+    return AssetManager::instance().get<ActionDef>(asset);
+}
+
+void ActionLibrary::resolveTags(ActionDef& def) {
     std::lock_guard lock(mutex_);
-    Entry& e = entries_[asset];
-    if (e.loaded) return e.def;
-    e.loaded = true;
-    const AssetDatabase* db = activeAssets();
-    if (!db) return nullptr;
-    e.path = db->importedPath(asset, ".action");
-    e.stamp = AssetManager::instance().fileStamp(e.path);
-    if (e.stamp == 0) return nullptr;
-    auto def = std::make_shared<ActionDef>();
-    std::string error;
-    if (!readActionFile(e.path, *def, &error)) {
-        logWarn("actions: {}", error);
-        return nullptr;
-    }
-    def->resolveTags(tags_);
-    e.def = std::move(def);
-    return e.def;
+    def.resolveTags(tags_);
 }
 
 void ActionLibrary::add(uint64_t asset, ActionDef def) {
-    std::lock_guard lock(mutex_);
-    def.resolveTags(tags_);
-    Entry& e = entries_[asset];
-    e.def = std::make_shared<ActionDef>(std::move(def));
-    e.loaded = true;
-    e.manual = true;
-    ++generation_;
+    actionLoaders().ensure();
+    {
+        std::lock_guard lock(mutex_);
+        def.resolveTags(tags_);
+        if (std::find(added_.begin(), added_.end(), asset) == added_.end()) added_.push_back(asset);
+    }
+    AssetManager::instance().put<ActionDef>(asset, std::make_shared<ActionDef>(std::move(def)));
 }
 
 void ActionLibrary::setTags(std::vector<std::string> tags) {
-    std::lock_guard lock(mutex_);
-    if (tags == tags_) return;
-    tags_ = std::move(tags);
-    for (auto& [id, e] : entries_)
-        if (e.def) {
-            auto copy = std::make_shared<ActionDef>(*e.def);
-            copy->resolveTags(tags_);
-            e.def = std::move(copy);
+    std::vector<uint64_t> added;
+    {
+        std::lock_guard lock(mutex_);
+        if (tags == tags_) return;
+        tags_ = std::move(tags);
+        added = added_;
+    }
+    AssetManager& manager = AssetManager::instance();
+    // definitions without files are resolved again here; those of files when they are read again
+    for (uint64_t asset : added)
+        if (const std::shared_ptr<const ActionDef> def = manager.find<ActionDef>(asset).get()) {
+            auto copy = std::make_shared<ActionDef>(*def);
+            resolveTags(*copy);
+            manager.put<ActionDef>(asset, std::move(copy));
         }
-    ++generation_;
+    manager.invalidateAll<ActionDef>(false);
 }
 
 int ActionLibrary::tagIndex(std::string_view name) const {
@@ -229,34 +255,11 @@ int ActionLibrary::tagIndex(std::string_view name) const {
     return -1;
 }
 
-void ActionLibrary::clear() {
-    std::lock_guard lock(mutex_);
-    std::erase_if(entries_, [](const auto& kv) { return !kv.second.manual; });
-    ++generation_;
-}
+void ActionLibrary::clear() { AssetManager::instance().invalidateAll<ActionDef>(false); }
 
-void ActionLibrary::poll() {
-    if (!AssetManager::instance().hotReload()) return;  // a built game: its files do not change
-    const double t = secondsNow();
-    std::lock_guard lock(mutex_);
-    if (t - polledAt_ < 1.0) return;
-    polledAt_ = t;
-    for (auto& [id, e] : entries_) {
-        if (e.manual || !e.loaded || e.path.empty()) continue;
-        const FileStamp stamp = AssetManager::instance().fileStamp(e.path);
-        if (stamp == 0 || stamp == e.stamp) continue;
-        auto def = std::make_shared<ActionDef>();
-        std::string error;
-        e.stamp = stamp;
-        if (!readActionFile(e.path, *def, &error)) {
-            logWarn("actions: {}", error);
-            continue;
-        }
-        def->resolveTags(tags_);
-        e.def = std::move(def);
-        ++generation_;
-    }
-}
+uint64_t ActionLibrary::generation() const { return AssetManager::instance().generation<ActionDef>(); }
+
+void ActionLibrary::poll() { AssetManager::instance().pollChanges(); }
 
 // ---------------------------------------------------------------- server
 

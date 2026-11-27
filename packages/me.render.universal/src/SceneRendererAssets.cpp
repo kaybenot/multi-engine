@@ -96,18 +96,61 @@ void SceneRenderer::setAsyncLoading(bool on) {
     else async_.reset();
 }
 
-size_t SceneRenderer::loadingAssets() const { return async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0; }
+SceneRenderer::ManagedLoads& SceneRenderer::managedLoads() {
+    if (!managedLoads_) managedLoads_ = std::make_unique<ManagedLoads>();
+    return *managedLoads_;
+}
+
+// The project's meshes and textures come from the AssetManager (see AssetLoader::project).
+bool SceneRenderer::managedAssets() const { return assetLoader_.project && assetLoader_.project == activeAssets(); }
+
+size_t SceneRenderer::loadingAssets() const {
+    return (async_ ? async_->meshTickets.size() + async_->textureTickets.size() : 0) +
+           (managedLoads_ ? managedLoads_->meshes.size() + managedLoads_->textures.size() : 0);
+}
 
 void SceneRenderer::applyAsyncLoads() {
     ME_PROFILE_SCOPE("Assets: upload loaded");
     static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
     perf::Measure measure(uploads);
-    if (!async_ || (async_->meshTickets.empty() && async_->textureTickets.empty())) return;
+    const bool queued = async_ && !(async_->meshTickets.empty() && async_->textureTickets.empty());
+    const bool managed = managedLoads_ && !(managedLoads_->meshes.empty() && managedLoads_->textures.empty());
+    if (!queued && !managed) return;
     ME_PROFILE_SCOPE("Renderer: background loads");
     const auto start = std::chrono::steady_clock::now();
     const auto budget = std::chrono::milliseconds(4);  // uploads per call (the scene view and the game view each call)
     bool meshes = false, textures = false;
-    for (;;) {
+    if (managed) {  // what the AssetManager has read meanwhile
+        bool spent = false;
+        for (auto it = managedLoads_->meshes.begin(); it != managedLoads_->meshes.end() && !spent;) {
+            if (it->second.state() == AssetState::Loading) {
+                ++it;
+                continue;
+            }
+            const uint64_t id = it->first;
+            const std::shared_ptr<const MeshData> mesh = it->second.get();
+            it = managedLoads_->meshes.erase(it);
+            MeshHandle handle = mesh && !mesh->indices.empty() ? upload(*mesh) : 0;
+            if (handle) meshes_[handle].asset = id;
+            else handle = meshFailed(id);
+            byAsset_[id] = handle;
+            meshes = true;
+            spent = std::chrono::steady_clock::now() - start > budget;
+        }
+        for (auto it = managedLoads_->textures.begin(); it != managedLoads_->textures.end() && !spent;) {
+            if (it->second.state() == AssetState::Loading) {
+                ++it;
+                continue;
+            }
+            const uint64_t id = it->first;
+            const std::shared_ptr<const TextureData> texture = it->second.get();
+            it = managedLoads_->textures.erase(it);
+            texturesByAsset_[id] = texture && !texture->mips.empty() ? storeTexture(*texture, id) : 0;
+            textures = true;
+            spent = std::chrono::steady_clock::now() - start > budget;
+        }
+    }
+    while (queued) {
         AsyncLoads::Done d;
         {
             std::lock_guard lock(async_->mutex);
@@ -155,11 +198,25 @@ MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
     if (it != byAsset_.end()) return it->second;
     MeshHandle handle = 0;
     MeshData data;
-    if (async_ && loader_ && !builtinMesh(assetId, data)) {
+    const bool builtin = builtinMesh(assetId, data);
+    if (!builtin && managedAssets()) {
+        // the project's mesh: the AssetManager reads it (once for every renderer of the process)
+        if (managedLoads_ && managedLoads_->meshes.contains(assetId)) return kMeshLoading;  // uploaded by applyAsyncLoads()
+        registerRenderingAssetLoaders();
+        AssetManager& manager = AssetManager::instance();
+        const AssetRef<MeshData> ref = async_ ? manager.load<MeshData>(assetId) : manager.loadNow<MeshData>(assetId);
+        if (ref.state() == AssetState::Loading) {
+            managedLoads().meshes[assetId] = ref;
+            return kMeshLoading;
+        }
+        const std::shared_ptr<const MeshData> mesh = ref.get();
+        if (mesh && !mesh->indices.empty()) handle = upload(*mesh);
+    } else if (!builtin && async_ && loader_) {
         async_->request(false, assetId, loader_, {});
         return kMeshLoading;
+    } else if (builtin || (loader_ && loader_(assetId, data) && !data.indices.empty())) {
+        handle = upload(data);
     }
-    if (builtinMesh(assetId, data) || (loader_ && loader_(assetId, data) && !data.indices.empty())) handle = upload(data);
     if (handle) meshes_[handle].asset = assetId;
     else handle = meshFailed(assetId);
     byAsset_[assetId] = handle;  // the error mesh is cached too: no retry every frame until invalidated
@@ -168,6 +225,8 @@ MeshHandle SceneRenderer::meshFor(uint64_t assetId) {
 
 void SceneRenderer::invalidateMesh(uint64_t assetId) {
     if (async_) async_->meshTickets.erase(assetId);  // a read on its way is dropped
+    if (managedLoads_) managedLoads_->meshes.erase(assetId);
+    if (managedAssets()) AssetManager::instance().invalidate<MeshData>(assetId);  // the file is read again
     meshErrors_.erase(assetId);
     auto it = byAsset_.find(assetId);
     if (it == byAsset_.end()) return;
@@ -293,6 +352,21 @@ TextureHandle SceneRenderer::textureFor(uint64_t assetId) {
     if (assetId == 0) return 0;
     auto it = texturesByAsset_.find(assetId);
     if (it != texturesByAsset_.end()) return it->second;
+    if (managedAssets()) {
+        // the project's texture: the AssetManager reads it (once for every renderer of the process)
+        if (managedLoads_ && managedLoads_->textures.contains(assetId)) return 0;  // uploaded by applyAsyncLoads()
+        registerRenderingAssetLoaders();
+        AssetManager& manager = AssetManager::instance();
+        const AssetRef<TextureData> ref = async_ ? manager.load<TextureData>(assetId) : manager.loadNow<TextureData>(assetId);
+        if (ref.state() == AssetState::Loading) {
+            managedLoads().textures[assetId] = ref;
+            return 0;
+        }
+        const std::shared_ptr<const TextureData> texture = ref.get();
+        const TextureHandle stored = texture && !texture->mips.empty() ? storeTexture(*texture, assetId) : 0;
+        texturesByAsset_[assetId] = stored;
+        return stored;
+    }
     if (async_ && assetLoader_.texture) {  // read in the background: the default until it is there
         async_->request(true, assetId, {}, assetLoader_.texture);
         return 0;
@@ -502,6 +576,8 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
     if (!ctx_ || assetId == 0) return;
     shadowPlanner_->clearCache();  // handles of meshes / shaders may be reused for different content
     if (async_) async_->textureTickets.erase(assetId);
+    if (managedLoads_) managedLoads_->textures.erase(assetId);
+    if (managedAssets()) AssetManager::instance().invalidate<TextureData>(assetId);  // the file is read again
     invalidateMesh(assetId);
     if (auto it = texturesByAsset_.find(assetId); it != texturesByAsset_.end()) {
         if (it->second >= 4) destroyTexture(textures_[it->second]);
@@ -519,6 +595,14 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
 void SceneRenderer::invalidateAllAssets() {
     if (!ctx_) return;
     if (async_) async_->drain();  // the loaders may read the project that is about to close
+    if (managedLoads_) {
+        managedLoads_->meshes.clear();
+        managedLoads_->textures.clear();
+    }
+    if (managedAssets()) {
+        AssetManager::instance().invalidateAll<MeshData>(true);
+        AssetManager::instance().invalidateAll<TextureData>(true);
+    }
     shadowPlanner_->clearCache();
     invalidateAllMeshes();
     for (auto& [id, h] : texturesByAsset_)

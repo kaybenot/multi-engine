@@ -265,8 +265,14 @@ struct AssetLoader {
     std::function<bool(uint64_t shaderAsset, CompiledShader& out)> shader;
     std::function<bool(uint64_t textureAsset, TextureData& out)> texture;
     std::function<bool(uint64_t effectAsset, vfx::CompiledEffect& out)> effect;  // Library/Imported/<id>.vfxc
+    // The project the functions read from, when they are defaultAssetLoader()'s. While it is the process's
+    // active asset database, its meshes and textures come from the AssetManager (me/assets/AssetManager.h)
+    // instead of setMeshLoader() / `texture`: read once for every renderer of the process, in the background
+    // when async loading is on, and never copied on their way to the upload.
+    const AssetDatabase* project = nullptr;
 };
-// Reads Assets/*.mat and Library/Imported/<id>.shader / <id>.tex of a project (or game build).
+// Reads Assets/*.mat and Library/Imported/<id>.shader / <id>.tex of a project (or game build): through the
+// AssetManager while the project is the active asset database, straight from the files otherwise.
 AssetLoader defaultAssetLoader(const AssetDatabase& assets);
 
 class ClusteredLights;
@@ -510,6 +516,10 @@ public:
 private:
     struct AsyncLoads;  // SceneRenderer.cpp
     std::unique_ptr<AsyncLoads> async_;
+    struct ManagedLoads;  // meshes and textures the AssetManager is reading (AssetLoader::project)
+    std::unique_ptr<ManagedLoads> managedLoads_;
+    ManagedLoads& managedLoads();
+    bool managedAssets() const;
     std::vector<DrawItem> drawable_;  // render(): the items without kMeshLoading / kMeshNone
     MeshHandle errorMesh_ = 0;
     ShaderHandle errorShader_ = 0;

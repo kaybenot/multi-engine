@@ -2,6 +2,7 @@
 // no systems: the renderer draws them, physics makes their colliders, queries read the store.
 #include "me/packages/Package.h"
 #include "me/terrain/TerrainComponents.h"
+#include "me/terrain/TerrainStore.h"
 #ifdef ME_TERRAIN_RENDERING
 #include "../render/TerrainRendering.h"
 #endif
@@ -11,10 +12,18 @@ namespace {
 
 class TerrainPackage final : public Package {
 public:
+    TerrainPackage() {
+        TerrainStore::registerLoaders();
 #ifdef ME_TERRAIN_RENDERING
-    TerrainPackage() { render::registerTerrainRendering(); }  // the renderer draws terrains while the package is on
-    ~TerrainPackage() override { render::unregisterTerrainRendering(); }
+        render::registerTerrainRendering();  // the renderer draws terrains while the package is on
 #endif
+    }
+    ~TerrainPackage() override {
+#ifdef ME_TERRAIN_RENDERING
+        render::unregisterTerrainRendering();
+#endif
+        TerrainStore::unregisterLoaders();
+    }
     void registerComponents(ComponentRegistry& registry) override { registerTerrainComponents(registry); }
 };
 

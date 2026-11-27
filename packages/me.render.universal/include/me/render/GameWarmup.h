@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "me/assets/AssetManager.h"
 #include "me/render/ShaderWarmup.h"
 #include "me/rendering/RenderingSettings.h"
 
@@ -88,12 +89,14 @@ public:
 
 private:
     ShaderWarmup::Request mapRequest(const std::string& map) const;
+    void preloadMap(const std::string& map);
     void alwaysWarm(ShaderWarmup::Request& r) const;
     std::vector<SceneRenderer::PipelineRecipe> recordedRecipes() const;
 
     Setup setup_;
     std::unique_ptr<ShaderWarmup> warmup_;
     std::vector<uint64_t> blocking_;  // warm-ups the game waits for
+    AssetSet preloaded_;              // the map's assets, kept in memory until the game is played
     uint64_t firstLaunchId_ = 0;
     bool firstLaunch_ = false;
     ClientHost* host_ = nullptr;

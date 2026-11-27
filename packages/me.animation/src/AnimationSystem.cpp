@@ -18,12 +18,6 @@ namespace me::anim {
 
 namespace {
 
-double now() {
-    using namespace std::chrono;
-    return duration<double>(steady_clock::now().time_since_epoch()).count();
-}
-
-constexpr double kRecheckSeconds = 1.0;  // how often loaded files are checked for a re-import / a saved .clip
 constexpr uint32_t kNoSlot = UINT32_MAX;
 constexpr int kMaxEventCycles = 4;  // a long hitch emits an event at most this many times, not once per cycle missed
 
@@ -43,95 +37,132 @@ AnimationAssets& AnimationAssets::instance() {
     return assets;
 }
 
-void AnimationAssets::clear() {
-    std::lock_guard lock(mutex_);
-    skeletons_.clear();
-    clips_.clear();
-    properties_.clear();
-    metadata_.clear();
-    trees_.clear();
-    controllers_.clear();
-    ++generation_;
-}
-
-template <class T, class Read>
-std::shared_ptr<const T> AnimationAssets::load(std::unordered_map<uint64_t, Entry<T>>& map, uint64_t asset, bool imported, const char* extension,
-                                               Read read) {
-    if (asset == 0) return nullptr;
-    std::lock_guard lock(mutex_);
-    auto it = map.find(asset);
-    if (it != map.end() && it->second.loaded) return it->second.value;
-    const AssetDatabase* db = activeAssets();
-    if (!db) return nullptr;
-    Entry<T>& e = map[asset];
-    e.loaded = true;
-    if (imported) {
-        e.path = db->importedPath(asset, extension);
-    } else {
-        const AssetInfo* info = db->find(asset);
-        if (!info || info->type != AssetType::Animation || info->path.extension() != extension) return nullptr;
-        e.path = info->path;
-    }
-    e.stamp = AssetManager::instance().fileStamp(e.path);
-    if (e.stamp == 0) return nullptr;
-    auto value = std::make_shared<T>();
-    std::string error;
-    if (!read(e.path, *value, &error)) {
-        logWarn("animation: {}", error);
-        return nullptr;
-    }
-    e.value = std::move(value);
-    return e.value;
-}
-
-template <class T, class Read>
-void AnimationAssets::recheck(std::unordered_map<uint64_t, Entry<T>>& map, Read read) {
-    for (auto& [id, e] : map) {
-        if (!e.loaded || e.path.empty()) continue;
-        const FileStamp stamp = AssetManager::instance().fileStamp(e.path);
-        if (stamp == 0) {
-            if (e.value) e.value = nullptr, ++generation_;
-            continue;
-        }
-        if (e.value && stamp == e.stamp) continue;
-        auto value = std::make_shared<T>();
-        std::string error;
-        if (!read(e.path, *value, &error)) {
-            if (stamp != e.stamp) logWarn("animation: {}", error);  // once per change of the file
-            e.stamp = stamp;
-            continue;
-        }
-        e.stamp = stamp;
-        e.value = std::move(value);
-        ++generation_;
-    }
-}
-
 namespace {
-auto readSkel = [](const std::filesystem::path& p, Skeleton& s, std::string* e) { return readSkeleton(p, s, e); };
-auto readAll = [](const std::filesystem::path& p, AnimationClipSet& s, std::string* e) { return readClips(p, s, ClipLoad::All, e); };
-auto readProperties = [](const std::filesystem::path& p, AnimationClipSet& s, std::string* e) { return readClips(p, s, ClipLoad::Properties, e); };
-auto readMetadata = [](const std::filesystem::path& p, AnimationClipSet& s, std::string* e) { return readClips(p, s, ClipLoad::Metadata, e); };
-auto readTree = [](const std::filesystem::path& p, BlendTree& t, std::string* e) { return readBlendTree(p, t, e); };
-auto readController = [](const std::filesystem::path& p, AnimatorController& c, std::string* e) { return readAnimatorController(p, c, e); };
+
+// The three ways a clip file is read are three assets of the same file (how much of it is in memory).
+struct ClipsAll : AnimationClipSet {};
+struct ClipsProperties : AnimationClipSet {};
+struct ClipsMetadata : AnimationClipSet {};
+
+size_t clipBytes(const AnimationClipSet& set) {
+    size_t bytes = sizeof(AnimationClipSet) + set.clips.capacity() * sizeof(AnimationClip);
+    for (const AnimationClip& clip : set.clips) {
+        bytes += clip.events.capacity() * sizeof(ClipEvent) + clip.markers.capacity() * sizeof(ClipMarker) +
+                 clip.properties.capacity() * sizeof(PropertyTrack) + clip.tracks.capacity() * sizeof(AnimationTrack);
+        for (const AnimationTrack& t : clip.tracks)
+            bytes += t.translations.capacity() * sizeof(Vec3) + t.rotations.capacity() * sizeof(Quat) + t.scales.capacity() * sizeof(Vec3);
+        for (const PropertyTrack& p : clip.properties)
+            bytes += p.samples.capacity() * sizeof(float) + p.stepTimes.capacity() * sizeof(float) + p.stepValues.capacity() * sizeof(uint64_t);
+    }
+    return bytes;
+}
+
+template <class T>
+void registerClips(AssetManager& manager, ClipLoad what) {
+    AssetLoaderOptions options;
+    options.importedExtension = ".anim";
+    options.optional = true;  // a model without clips has no file
+    options.label = "animation";
+    if (what == ClipLoad::All) options.kind = AssetType::Model;  // what a map preloads of its models
+    manager.registerLoader<T>(
+        [what](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<T> {
+            auto set = std::make_shared<T>();
+            return readClips(file, *set, what, error) ? set : nullptr;
+        },
+        [](const T& set) { return clipBytes(set); }, options);
+}
+
+AssetLoaderSet& animationLoaders() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            AssetLoaderOptions skeleton;
+            skeleton.importedExtension = ".skel";
+            skeleton.kind = AssetType::Model;
+            skeleton.optional = true;  // a model without bones has no file
+            skeleton.label = "animation";
+            manager.registerLoader<Skeleton>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<Skeleton> {
+                    auto s = std::make_shared<Skeleton>();
+                    return readSkeleton(file, *s, error) ? s : nullptr;
+                },
+                [](const Skeleton& s) { return sizeof(Skeleton) + s.bones.capacity() * sizeof(Bone); }, skeleton);
+            registerClips<ClipsAll>(manager, ClipLoad::All);
+            registerClips<ClipsProperties>(manager, ClipLoad::Properties);
+            registerClips<ClipsMetadata>(manager, ClipLoad::Metadata);
+            AssetLoaderOptions tree;
+            tree.kind = AssetType::Animation;
+            tree.extension = ".blendtree";
+            tree.optional = true;
+            tree.label = "animation";
+            manager.registerLoader<BlendTree>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<BlendTree> {
+                    auto t = std::make_shared<BlendTree>();
+                    return readBlendTree(file, *t, error) ? t : nullptr;
+                },
+                nullptr, tree);
+            AssetLoaderOptions controller = tree;
+            controller.extension = ".animator";
+            manager.registerLoader<AnimatorController>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<AnimatorController> {
+                    auto c = std::make_shared<AnimatorController>();
+                    return readAnimatorController(file, *c, error) ? c : nullptr;
+                },
+                nullptr, controller);
+        },
+        [](AssetManager& manager) {
+            manager.unregisterLoader<Skeleton>();
+            manager.unregisterLoader<ClipsAll>();
+            manager.unregisterLoader<ClipsProperties>();
+            manager.unregisterLoader<ClipsMetadata>();
+            manager.unregisterLoader<BlendTree>();
+            manager.unregisterLoader<AnimatorController>();
+        });
+    return set;
+}
+
+template <class T>
+std::shared_ptr<const T> loadedAsset(uint64_t id) {
+    if (id == 0) return nullptr;
+    animationLoaders().ensure();
+    return AssetManager::instance().get<T>(id);
+}
+
 }  // namespace
 
-std::shared_ptr<const Skeleton> AnimationAssets::skeleton(uint64_t asset) { return load(skeletons_, asset, true, ".skel", readSkel); }
+void AnimationAssets::registerLoaders() { animationLoaders().ensure(); }
+void AnimationAssets::unregisterLoaders() { animationLoaders().remove(); }
 
-std::shared_ptr<const AnimationClipSet> AnimationAssets::clips(uint64_t asset, ClipLoad what) {
+void AnimationAssets::clear() {
+    AssetManager& manager = AssetManager::instance();
+    manager.invalidateAll<Skeleton>(true);
+    manager.invalidateAll<ClipsAll>(true);
+    manager.invalidateAll<ClipsProperties>(true);
+    manager.invalidateAll<ClipsMetadata>(true);
+    manager.invalidateAll<BlendTree>(true);
+    manager.invalidateAll<AnimatorController>(true);
+}
+
+uint64_t AnimationAssets::generation() const {
+    const AssetManager& manager = AssetManager::instance();
+    // (each only grows, so their sum changes whenever one of them does)
+    return 1 + manager.generation<Skeleton>() + manager.generation<ClipsAll>() + manager.generation<ClipsProperties>() +
+           manager.generation<ClipsMetadata>() + manager.generation<BlendTree>() + manager.generation<AnimatorController>();
+}
+
+std::shared_ptr<const Skeleton> AnimationAssets::skeleton(uint64_t id) { return loadedAsset<Skeleton>(id); }
+
+std::shared_ptr<const AnimationClipSet> AnimationAssets::clips(uint64_t id, ClipLoad what) {
     switch (what) {
-        case ClipLoad::Metadata: return load(metadata_, asset, true, ".anim", readMetadata);
-        case ClipLoad::Properties: return load(properties_, asset, true, ".anim", readProperties);
+        case ClipLoad::Metadata: return loadedAsset<ClipsMetadata>(id);
+        case ClipLoad::Properties: return loadedAsset<ClipsProperties>(id);
         case ClipLoad::All:
-        default: return load(clips_, asset, true, ".anim", readAll);
+        default: return loadedAsset<ClipsAll>(id);
     }
 }
 
-std::shared_ptr<const BlendTree> AnimationAssets::blendTree(uint64_t asset) { return load(trees_, asset, false, ".blendtree", readTree); }
+std::shared_ptr<const BlendTree> AnimationAssets::blendTree(uint64_t id) { return loadedAsset<BlendTree>(id); }
 
-std::shared_ptr<const AnimatorController> AnimationAssets::controller(uint64_t asset) {
-    return load(controllers_, asset, false, ".animator", readController);
-}
+std::shared_ptr<const AnimatorController> AnimationAssets::controller(uint64_t id) { return loadedAsset<AnimatorController>(id); }
 
 bool AnimationAssets::isClipFile(uint64_t asset) {
     const AssetDatabase* db = asset ? activeAssets() : nullptr;
@@ -139,19 +170,7 @@ bool AnimationAssets::isClipFile(uint64_t asset) {
     return info && info->type == AssetType::Animation && info->path.extension() == ".clip";
 }
 
-void AnimationAssets::poll() {
-    if (!AssetManager::instance().hotReload()) return;  // a built game: its files do not change
-    const double t = now();
-    std::lock_guard lock(mutex_);
-    if (t - polledAt_ < kRecheckSeconds) return;
-    polledAt_ = t;
-    recheck(skeletons_, readSkel);
-    recheck(clips_, readAll);
-    recheck(properties_, readProperties);
-    recheck(metadata_, readMetadata);
-    recheck(trees_, readTree);
-    recheck(controllers_, readController);
-}
+void AnimationAssets::poll() { AssetManager::instance().pollChanges(); }
 
 // ------------------------------------------------------------------ explicit poses (editor)
 

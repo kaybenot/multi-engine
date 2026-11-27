@@ -43,8 +43,9 @@ namespace me::anim {
 // Skeletons and clips of imported models and compiled .clip files (Library/Imported/<id>.skel /
 // .anim of the active project), blend trees and animator controllers (Assets/), loaded on first use
 // and shared by every world of the process (thread-safe: server instances tick side by side).
-// poll() re-checks every loaded file about once a second and reloads what changed (a re-import, a
-// .clip saved in the editor); generation() then grows, so systems know to look their assets up again.
+// They are assets of the AssetManager (me/assets/AssetManager.h): poll() looks for changed files (a
+// re-import, a .clip saved in the editor) and reads them again in the background; generation() then
+// grows, so systems know to look their assets up again.
 class AnimationAssets {
 public:
     static AnimationAssets& instance();
@@ -60,28 +61,13 @@ public:
     // Whether an asset is a .clip file (its clip plays without a name).
     bool isClipFile(uint64_t asset);
     void poll();
-    uint64_t generation() const { return generation_; }
+    uint64_t generation() const;
+    // Forgets everything (read again at the next use).
     void clear();
-
-private:
-    template <class T>
-    struct Entry {
-        std::shared_ptr<const T> value;  // null: the asset has none
-        std::filesystem::path path;
-        int64_t stamp = 0;  // AssetManager::fileStamp() when it was read
-        bool loaded = false;
-    };
-    template <class T, class Read>
-    std::shared_ptr<const T> load(std::unordered_map<uint64_t, Entry<T>>& map, uint64_t asset, bool imported, const char* extension, Read read);
-    template <class T, class Read>
-    void recheck(std::unordered_map<uint64_t, Entry<T>>& map, Read read);
-    std::mutex mutex_;
-    std::unordered_map<uint64_t, Entry<Skeleton>> skeletons_;
-    std::unordered_map<uint64_t, Entry<AnimationClipSet>> clips_, properties_, metadata_;
-    std::unordered_map<uint64_t, Entry<BlendTree>> trees_;
-    std::unordered_map<uint64_t, Entry<AnimatorController>> controllers_;
-    double polledAt_ = -1e9;
-    uint64_t generation_ = 1;
+    // The loaders of the package's files: the package registers them when it starts, the accessors above
+    // when nobody did (tests, tools).
+    static void registerLoaders();
+    static void unregisterLoaders();
 };
 
 // Explicit poses of entities in worlds no system poses (the editor's edit world while the Animation

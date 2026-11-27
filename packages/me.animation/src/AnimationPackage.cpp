@@ -19,13 +19,14 @@ namespace {
 class AnimationPackage final : public Package, public NetcodeHooks, public SkinPoseSource {
 public:
     AnimationPackage() {
+        anim::AnimationAssets::registerLoaders();
         setSkinPoseSource(this);
         setAttachmentBoneLocator(&locateBone);  // Attachment::bone: entities that follow a bone
     }
     ~AnimationPackage() override {
         if (skinPoseSource() == this) setSkinPoseSource(nullptr);
         if (attachmentBoneLocator() == &locateBone) setAttachmentBoneLocator(nullptr);
-        anim::AnimationAssets::instance().clear();
+        anim::AnimationAssets::unregisterLoaders();  // (also forgets what was loaded)
     }
 
     void registerComponents(ComponentRegistry& registry) override { registerAnimationComponents(registry); }

@@ -520,6 +520,110 @@ static void testAssetManager() {
     manager.trim(2);
     CHECK(manager.stats().assets == 0);
 
+    // put(): the asset is what somebody says; without a file it stays until its type is cleared
+    {
+        const AssetId manual = 0x7777000011112222ull;
+        auto made = std::make_shared<Note>();
+        made->text = "made";
+        const uint64_t generation = manager.generation<Note>();
+        manager.put<Note>(manual, made);
+        CHECK(manager.isPut<Note>(manual) && manager.get<Note>(manual).get() == made.get());
+        CHECK(manager.generation<Note>() != generation);  // what was made from assets of the type is looked up again
+        manager.trim();
+        manager.invalidateAll();
+        CHECK(manager.get<Note>(manual).get() == made.get());
+        manager.invalidateAll<Note>(true);
+        CHECK(!manager.get<Note>(manual));
+        CHECK(!manager.find<Note>(a));  // find() never loads
+    }
+    // loadFresh() looks at the file first; refresh() does the same for everything loaded, on this thread
+    manager.setHotReload(true);
+    manager.invalidateAll<Note>(true);
+    CHECK(manager.get<Note>(a) && manager.get<Note>(a)->text == "five");
+    rewrite(file, "seven", 30);
+    CHECK(manager.get<Note>(a)->text == "five");
+    {
+        const uint64_t generation = manager.generation<Note>();
+        AssetRef<Note> fresh = manager.loadFresh<Note>(a);
+        CHECK(fresh.get() && fresh.get()->text == "seven");
+        CHECK(manager.generation<Note>() != generation);
+    }
+    CHECK(manager.get<Note>(b) && manager.get<Note>(b)->text == "six");
+    rewrite(other, "eight", 30);
+    manager.refresh();
+    CHECK(manager.get<Note>(b)->text == "eight");
+    // a file that is no asset: asked for by its path
+    {
+        auto byFile = manager.getFile<Note>(other);
+        CHECK(byFile && byFile->text == "eight");
+        CHECK(manager.getFile<Note>(other).get() == byFile.get());
+    }
+    // budgets: beyond one, assets nobody holds and nobody used lately go, least recently used first
+    {
+        manager.invalidateAll<Note>(true);
+        manager.setBudget<Note>(8);
+        AssetRef<Note> held = manager.loadNow<Note>(a);  // 5 bytes, held
+        CHECK(manager.get<Note>(b) != nullptr);          // 5 bytes, nobody holds it
+        CHECK(manager.typeStats<Note>().assets == 2);    // used a moment ago: both stay
+        for (int i = 0; i < 3; ++i) manager.pollChanges();  // frames pass
+        manager.trim(1000);
+        const AssetManager::TypeStats s = manager.typeStats<Note>();
+        CHECK(s.assets == 1 && s.bytes == 5 && s.budget == 8 && s.evicted == 1);
+        CHECK(held.get() && held.get()->text == "seven");
+        CHECK(manager.get<Note>(b) && manager.get<Note>(b)->text == "eight");  // read again when asked for
+        manager.setBudget<Note>(0);
+    }
+    // derived data (Library/Imported/<id>.ext) and the assets of a list, whatever their types
+    {
+        struct Derived {
+            std::string text;
+        };
+        struct Listed {
+            std::string text;
+        };
+        AssetLoaderOptions derived;
+        derived.importedExtension = ".note";
+        derived.optional = true;
+        manager.registerLoader<Derived>(
+            [](const fs::path& path, std::string*) -> std::shared_ptr<Derived> {
+                std::ifstream in(path);
+                auto d = std::make_shared<Derived>();
+                d->text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                return d;
+            },
+            nullptr, derived);
+        const AssetId loose = 0x5555000000000001ull;  // derived data needs no asset
+        std::ofstream(db.importedPath(loose, ".note")) << "derived";
+        CHECK(manager.get<Derived>(loose) && manager.get<Derived>(loose)->text == "derived");
+        AssetRef<Derived> later = manager.loadNow<Derived>(a);
+        CHECK(later.state() == AssetState::Failed);  // not there yet
+        std::ofstream(db.importedPath(a, ".note")) << "now";
+        manager.refresh();
+        CHECK(later.get() && later.get()->text == "now");
+
+        AssetLoaderOptions listed;
+        listed.kind = AssetType::Text;
+        manager.registerLoader<Listed>(
+            [](const fs::path& path, std::string*) -> std::shared_ptr<Listed> {
+                std::ifstream in(path);
+                auto l = std::make_shared<Listed>();
+                l->text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                return l;
+            },
+            nullptr, listed);
+        AssetSet set = manager.preloadSet({a, b, 0x1234567812345678ull});
+        CHECK(set.size() == 2);  // the unknown id is skipped; Note and Derived name no kind
+        manager.waitIdle();
+        CHECK(set.ready());
+        manager.trim();
+        CHECK(manager.typeStats<Listed>().assets == 2);  // the set holds them
+        set.clear();
+        manager.trim();
+        CHECK(manager.typeStats<Listed>().assets == 0);
+        manager.unregisterLoader<Derived>();
+        manager.unregisterLoader<Listed>();
+    }
+
     manager.unregisterLoader<Note>();
     manager.setHotReload(hotReloadBefore);
     setActiveAssets(previous);

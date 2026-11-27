@@ -12,6 +12,8 @@ namespace {
 
 class ActionsPackage final : public Package, public NetcodeHooks {
 public:
+    ActionsPackage() { actions::ActionLibrary::registerLoaders(); }
+    ~ActionsPackage() override { actions::ActionLibrary::unregisterLoaders(); }
     void configure(const ProjectSettings& settings) override {
         settings_ = settings.get<actions::ActionsSettings>();
         actions::ActionLibrary::instance().setTags(settings_.tags);

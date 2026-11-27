@@ -65,19 +65,20 @@ NavMeshPtr createNavMesh(const AgentMesh& agent, float tileSize, uint32_t maxTil
 // Builds a set from a bake in memory (tests, the benchmark, the editor's preview).
 std::shared_ptr<NavMeshSet> createNavMeshSet(const NavMeshBake& bake, std::string* error = nullptr);
 
-// The navigation meshes loaded in this process, by folder. A map's meshes are loaded on the first
-// acquire and freed when the last user lets go; baking again (a new navmesh.json) gives new users the
-// new meshes while old users keep theirs.
+// The navigation meshes loaded in this process, by folder: assets of the AssetManager
+// (me/assets/AssetManager.h; the folder's index file is the asset). A map's meshes are loaded on the
+// first acquire and shared; baking again (a new navmesh.json) gives new users the new meshes while old
+// users keep theirs. Meshes nobody uses any more are dropped when others are loaded (their type's
+// budget is next to nothing).
 class NavMeshLibrary {
 public:
     static NavMeshLibrary& instance();
     // Null when the folder has no meshes (error says why).
     std::shared_ptr<const NavMeshSet> acquire(const std::filesystem::path& folder, std::string* error = nullptr);
     size_t loadedCount();
-
-private:
-    std::mutex mutex_;
-    std::unordered_map<std::string, std::weak_ptr<const NavMeshSet>> sets_;
+    // The loader: the package registers it when it starts, acquire() when nobody did (tests, tools).
+    static void registerLoaders();
+    static void unregisterLoaders();
 };
 
 }  // namespace me::nav

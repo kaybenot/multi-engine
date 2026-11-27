@@ -35,35 +35,23 @@ struct InputState;
 
 namespace me::ui {
 
-// .meui / .meuss files of the open project (or game build) by asset id, parsed once and shared.
-// A file that changes on disk is read again (checked at most twice a second) and gets a new version.
+// .meui / .meuss files of the open project (or game build) by asset id, parsed once and shared: assets of
+// the AssetManager (me/assets/AssetManager.h). A file that changes on disk is read again and gets a new version.
 class UiAssets {
 public:
     static UiAssets& instance();
     std::shared_ptr<const DocumentDesc> document(AssetId id);  // nullptr: missing or unreadable
     std::shared_ptr<const StyleSheetDesc> styleSheet(AssetId id);
     uint64_t version(AssetId id);  // changes when the file was read again (0: never loaded)
-    void poll();                   // looks for changed files (throttled)
+    void poll();                   // looks for changed files (AssetManager::pollChanges)
     void invalidate(AssetId id);   // reads it again on the next use (the editor saved it)
     void clear();                  // project closed
     // Warnings of the last read of a file (bad values), for the editor.
     std::vector<std::string> warnings(AssetId id) const;
-
-private:
-    struct Entry {
-        std::filesystem::path path;
-        int64_t time = 0;  // AssetManager::fileStamp() when it was read
-        std::shared_ptr<const DocumentDesc> doc;
-        std::shared_ptr<const StyleSheetDesc> sheet;
-        std::vector<std::string> warnings;
-        uint64_t version = 0;
-        bool loaded = false;
-    };
-    Entry* load(AssetId id, bool sheet);
-
-    std::unordered_map<AssetId, Entry> entries_;
-    uint64_t nextVersion_ = 1;
-    double lastPoll_ = -1.0;
+    // The loaders of the package's files: the package registers them when it starts, the accessors above
+    // when nobody did (tests, tools).
+    static void registerLoaders();
+    static void unregisterLoaders();
 };
 
 // The UiResources of a world: documents from UiAssets (recording which ones a document used, so it

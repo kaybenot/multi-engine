@@ -271,11 +271,24 @@ struct Instance {
     bool faded = false;  // the event's fade-in was applied
 };
 
-struct CachedEvent {
-    std::shared_ptr<const AudioEventDesc> desc;
-    FileStamp stamp = 0;
-    double checkedAt = -1e9;
-};
+// Events are assets of the AssetManager (me/assets/AssetManager.h): read at first use, read again when the
+// file changes (a file that broke keeps its last good version).
+AssetLoaderSet& eventLoaders() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            AssetLoaderOptions options;
+            options.kind = AssetType::AudioEvent;
+            options.label = "audio";
+            manager.registerLoader<AudioEventDesc>(
+                [](const fs::path& file, std::string* error) -> std::shared_ptr<AudioEventDesc> {
+                    auto desc = std::make_shared<AudioEventDesc>();
+                    return readAudioEvent(file, *desc, error) ? desc : nullptr;
+                },
+                nullptr, options);
+        },
+        [](AssetManager& manager) { manager.unregisterLoader<AudioEventDesc>(); });
+    return set;
+}
 
 struct PlaylistState {
     std::vector<int> order;  // shuffle: the remaining sounds
@@ -351,7 +364,6 @@ struct AudioEngine::Impl {
     std::unordered_map<InstanceId, std::unique_ptr<Instance>> instances;
     InstanceId nextId = 1;
     int realVoices = 0;
-    std::unordered_map<AssetId, CachedEvent> events;
     std::map<std::tuple<AssetId, Owner, int, int>, PlaylistState> playlists;
     std::map<std::pair<AssetId, Owner>, double> lastPlayed;
     std::unordered_map<Owner, Listener> listeners;
@@ -1029,25 +1041,9 @@ struct AudioEngine::Impl {
 
     // ------------------------------------------------------------------ events and sounds
     std::shared_ptr<const AudioEventDesc> event(AssetId id) {
-        AssetDatabase* assets = activeAssets();
-        const AssetInfo* info = assets ? assets->find(id) : nullptr;
-        if (!info || info->type != AssetType::AudioEvent) return nullptr;
-        CachedEvent& c = events[id];
-        if (c.desc && !hotReload) return c.desc;  // a game never looks at its files again
-        const double t = now();
-        if (c.desc && t - c.checkedAt < 0.5) return c.desc;
-        c.checkedAt = t;
-        const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
-        if (c.desc && stamp == c.stamp) return c.desc;
-        auto desc = std::make_shared<AudioEventDesc>();
-        std::string error;
-        if (!readAudioEvent(info->path, *desc, &error)) {
-            logWarn("audio: {}", error);
-            return c.desc;  // keep the last good one
-        }
-        c.desc = std::move(desc);
-        c.stamp = stamp;
-        return c.desc;
+        if (!id) return nullptr;
+        eventLoaders().ensure();
+        return AssetManager::instance().get<AudioEventDesc>(id);
     }
 
     // The files of an event's sounds (the caller's thread: the asset database is not the control thread's).
@@ -1624,7 +1620,6 @@ void AudioEngine::shutdown() {
     m.cache.stop();
     m.running = false;
     m.silent = false;
-    m.events.clear();
     m.playlists.clear();
     m.lastPlayed.clear();
     m.warnedMissing.clear();
@@ -2278,7 +2273,7 @@ float AudioEngine::soundLength(AssetId sound) {
 void AudioEngine::reloadProject() {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
-    m.events.clear();
+    AssetManager::instance().invalidateAll<AudioEventDesc>(true);  // what the editor saved is read at the next play
     m.warnedMissing.clear();
     if (!m.running) return;
     if (!m.hotReload) {

@@ -61,6 +61,8 @@ namespace {
 
 class PhysicsPackage final : public Package, public NetcodeHooks {
 public:
+    PhysicsPackage() { registerPhysicsAssetLoaders(); }
+    ~PhysicsPackage() override { unregisterPhysicsAssetLoaders(); }
     void configure(const ProjectSettings& settings) override { settings_ = settings.get<PhysicsSettings>(); }
     void registerComponents(ComponentRegistry& registry) override { registerPhysicsComponents(registry); }
     void onInstanceCreated(MapInstance& instance) override {

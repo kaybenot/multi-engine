@@ -12,8 +12,8 @@
 
 #include "me/netcode/NetComponents.h"
 #include "me/assets/AssetDatabase.h"
-#include "me/assets/AssetManager.h"
 #include "me/rendering/Foliage.h"
+#include "me/rendering/RenderingAssets.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 
@@ -21,42 +21,17 @@ namespace me::render {
 
 namespace {
 
-// .foliage files: read once, again when they change on disk (checked about once a second).
-const std::vector<FoliageInstance>* foliageInstances(uint64_t id) {
-    struct Cached {
-        FileStamp stamp = 0;
-        std::chrono::steady_clock::time_point checked{};
-        std::vector<FoliageInstance> instances;
-    };
-    static std::unordered_map<uint64_t, Cached> cache;
-    AssetDatabase* assets = activeAssets();
-    const AssetInfo* info = assets ? assets->find(id) : nullptr;
-    if (!info) return nullptr;
-    Cached& c = cache[id];
-    const auto now = std::chrono::steady_clock::now();
-    // (a built game reads the file once: me/assets/AssetManager.h)
-    const bool first = c.checked == std::chrono::steady_clock::time_point{};
-    if ((first || AssetManager::instance().hotReload()) && now - c.checked > std::chrono::seconds(1)) {
-        c.checked = now;
-        const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
-        if (stamp != 0 && stamp != c.stamp) {
-            c.stamp = stamp;
-            if (!readFoliage(info->path, c.instances)) c.instances.clear();
-        }
-    }
-    return &c.instances;
-}
-
 // The instances of a Foliage entity near the camera, as instances of its mesh (one draw per part).
 void appendFoliageItems(SceneRenderer& renderer, const Transform& t, const Foliage& f, const Vec3* camera, std::vector<DrawItem>& out) {
-    const std::vector<FoliageInstance>* instances = f.instances ? foliageInstances(f.instances) : nullptr;
-    if (!instances || instances->empty()) return;
+    // (read at first use; a changed file comes back through the AssetManager)
+    const std::shared_ptr<const FoliageAsset> asset = foliageAsset(f.instances);
+    if (!asset || asset->instances.empty()) return;
     Model model;  // what each instance shows
     model.mesh = f.mesh;
     model.material = f.material;
     model.flags = f.castShadows ? 0u : static_cast<uint32_t>(kModelNoShadowCasting);
     const float max2 = f.maxDistance > 0.0f ? f.maxDistance * f.maxDistance : 0.0f;
-    for (const FoliageInstance& i : *instances) {
+    for (const FoliageInstance& i : asset->instances) {
         Transform it = t;
         it.position = t.position + i.position;
         if (camera && max2 > 0.0f && distanceSq(it.position, *camera) > max2) continue;

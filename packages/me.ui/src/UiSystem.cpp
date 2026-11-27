@@ -24,12 +24,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-double nowSeconds() {
-    using clock = std::chrono::steady_clock;
-    static const auto start = clock::now();
-    return std::chrono::duration<double>(clock::now() - start).count();
-}
-
 bool equalsNoCase(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
@@ -205,78 +199,99 @@ UiAssets& UiAssets::instance() {
     return assets;
 }
 
-UiAssets::Entry* UiAssets::load(AssetId id, bool sheet) {
-    if (!id) return nullptr;
-    Entry& e = entries_[id];
-    if (e.loaded) return &e;
-    AssetDatabase* db = activeAssets();
-    const AssetInfo* info = db ? db->find(id) : nullptr;
-    if (!info) return nullptr;
-    e.path = info->path;
-    e.time = AssetManager::instance().fileStamp(e.path);
-    e.warnings.clear();
-    std::string error;
-    if (sheet) {
-        auto s = std::make_shared<StyleSheetDesc>();
-        if (readStyleSheet(e.path, *s, &error)) e.sheet = std::move(s);
-        else e.warnings.push_back(error);
-    } else {
-        auto d = std::make_shared<DocumentDesc>();
-        if (readDocument(e.path, *d, &error, &e.warnings)) e.doc = std::move(d);
-        else e.warnings.push_back(error);
-    }
-    e.loaded = true;
-    e.version = nextVersion_++;
-    return &e;
+namespace {
+
+// A file as it was read: what it says (null: unreadable) and what was wrong with it.
+struct DocumentAsset {
+    std::shared_ptr<const DocumentDesc> doc;
+    std::vector<std::string> warnings;
+};
+struct StyleSheetAsset {
+    std::shared_ptr<const StyleSheetDesc> sheet;
+    std::vector<std::string> warnings;
+};
+
+AssetLoaderSet& uiLoaders() {
+    static AssetLoaderSet set(
+        [](AssetManager& manager) {
+            // (a file that cannot be parsed is an asset too: its warnings say why, for the editor)
+            AssetLoaderOptions document;
+            document.kind = AssetType::UiDocument;
+            document.checkKind = false;  // whatever file a UiDocument names is read as one
+            document.label = "UI";
+            manager.registerLoader<DocumentAsset>(
+                [](const fs::path& file, std::string*) -> std::shared_ptr<DocumentAsset> {
+                    auto asset = std::make_shared<DocumentAsset>();
+                    auto d = std::make_shared<DocumentDesc>();
+                    std::string error;
+                    if (readDocument(file, *d, &error, &asset->warnings)) asset->doc = std::move(d);
+                    else asset->warnings.push_back(error);
+                    return asset;
+                },
+                nullptr, document);
+            AssetLoaderOptions sheet = document;
+            sheet.kind = AssetType::UiStyleSheet;
+            manager.registerLoader<StyleSheetAsset>(
+                [](const fs::path& file, std::string*) -> std::shared_ptr<StyleSheetAsset> {
+                    auto asset = std::make_shared<StyleSheetAsset>();
+                    auto s = std::make_shared<StyleSheetDesc>();
+                    std::string error;
+                    if (readStyleSheet(file, *s, &error)) asset->sheet = std::move(s);
+                    else asset->warnings.push_back(error);
+                    return asset;
+                },
+                nullptr, sheet);
+        },
+        [](AssetManager& manager) {
+            manager.unregisterLoader<DocumentAsset>();
+            manager.unregisterLoader<StyleSheetAsset>();
+        });
+    return set;
 }
 
+}  // namespace
+
+void UiAssets::registerLoaders() { uiLoaders().ensure(); }
+void UiAssets::unregisterLoaders() { uiLoaders().remove(); }
+
 std::shared_ptr<const DocumentDesc> UiAssets::document(AssetId id) {
-    Entry* e = load(id, false);
-    return e ? e->doc : nullptr;
+    if (!id) return nullptr;
+    uiLoaders().ensure();
+    const std::shared_ptr<const DocumentAsset> asset = AssetManager::instance().get<DocumentAsset>(id);
+    return asset ? asset->doc : nullptr;
 }
 
 std::shared_ptr<const StyleSheetDesc> UiAssets::styleSheet(AssetId id) {
-    Entry* e = load(id, true);
-    return e ? e->sheet : nullptr;
+    if (!id) return nullptr;
+    uiLoaders().ensure();
+    const std::shared_ptr<const StyleSheetAsset> asset = AssetManager::instance().get<StyleSheetAsset>(id);
+    return asset ? asset->sheet : nullptr;
 }
 
 uint64_t UiAssets::version(AssetId id) {
-    auto it = entries_.find(id);
-    return it == entries_.end() ? 0 : it->second.version;
+    const AssetManager& manager = AssetManager::instance();
+    return std::max(manager.find<DocumentAsset>(id).version(), manager.find<StyleSheetAsset>(id).version());
 }
 
-void UiAssets::poll() {
-    if (!AssetManager::instance().hotReload()) return;  // a built game: its files do not change
-    const double now = nowSeconds();
-    if (lastPoll_ >= 0.0 && now - lastPoll_ < 0.5) return;
-    lastPoll_ = now;
-    for (auto& [id, e] : entries_) {
-        if (!e.loaded) continue;
-        const FileStamp t = AssetManager::instance().fileStamp(e.path);
-        if (t == 0 || t == e.time) continue;
-        const bool sheet = e.sheet != nullptr;
-        e.loaded = false;
-        e.doc.reset();
-        e.sheet.reset();
-        load(id, sheet);  // a new version: documents built from it reload
-    }
-}
+void UiAssets::poll() { AssetManager::instance().pollChanges(); }
 
 void UiAssets::invalidate(AssetId id) {
-    auto it = entries_.find(id);
-    if (it == entries_.end() || !it->second.loaded) return;
-    const bool sheet = it->second.sheet != nullptr;
-    it->second.loaded = false;
-    it->second.doc.reset();
-    it->second.sheet.reset();
-    load(id, sheet);
+    AssetManager& manager = AssetManager::instance();
+    manager.invalidate<DocumentAsset>(id);
+    manager.invalidate<StyleSheetAsset>(id);
 }
 
-void UiAssets::clear() { entries_.clear(); }
+void UiAssets::clear() {
+    AssetManager& manager = AssetManager::instance();
+    manager.invalidateAll<DocumentAsset>(true);
+    manager.invalidateAll<StyleSheetAsset>(true);
+}
 
 std::vector<std::string> UiAssets::warnings(AssetId id) const {
-    auto it = entries_.find(id);
-    return it == entries_.end() ? std::vector<std::string>{} : it->second.warnings;
+    const AssetManager& manager = AssetManager::instance();
+    if (const auto doc = manager.find<DocumentAsset>(id).get()) return doc->warnings;
+    if (const auto sheet = manager.find<StyleSheetAsset>(id).get()) return sheet->warnings;
+    return {};
 }
 
 // ============================================================================ WorldResources

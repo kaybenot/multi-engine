@@ -4,6 +4,11 @@
 // the renderer, physics queries, C#, the editor's brushes. The editor edits these objects in
 // place (the renderer picks the changes up through TerrainData::changesSince) and saves them.
 //
+// The objects are assets of the AssetManager (me/assets/AssetManager.h): it reads the files, counts
+// their memory and preloads them with a map. Their files are not watched: what is edited in memory is
+// never replaced behind the editor's back (fileChanged() says when a file is to be read again), and
+// while the store is editing it holds on to everything it handed out, so nothing is dropped either.
+//
 // Game processes load terrains read only (final data only, TerrainData::load runtimeOnly); the
 // editor switches the store to editing first (setEditing) and gets the base data too.
 #include <cstdint>
@@ -14,6 +19,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "me/assets/AssetManager.h"
 #include "me/core/Export.h"
 #include "me/core/Math.h"
 #include "me/terrain/TerrainComponents.h"
@@ -55,17 +61,23 @@ public:
     TerrainDebugView debugView() const { return debugView_; }
     // Bumped whenever an object is replaced (renderers drop what they built from the old one).
     uint64_t generation() const { return generation_; }
+    // A number for the version of a material that is loaded now (versions must not repeat across reloads).
+    uint64_t materialVersionBase() const { return generation_ << 32; }
+
+    // The loaders: the package registers them when it starts, the store when nobody did (tests, tools).
+    static void registerLoaders();
+    static void unregisterLoaders();
 
 private:
     std::mutex mutex_;
-    std::unordered_map<uint64_t, std::shared_ptr<TerrainData>> data_;
-    std::unordered_map<uint64_t, std::shared_ptr<TerrainMaterial>> materials_;
-    std::unordered_set<uint64_t> missing_;  // tried and failed (not retried until fileChanged)
+    // while editing: everything handed out (it stays in memory; unsavedData() looks through it)
+    std::unordered_map<uint64_t, AssetRef<TerrainData>> data_;
+    std::unordered_map<uint64_t, AssetRef<TerrainMaterial>> materials_;
     std::unordered_set<uint64_t> unsavedMaterials_;
     std::shared_ptr<TerrainMaterial> default_;
-    bool editing_ = false;
+    std::atomic<bool> editing_{false};
     TerrainDebugView debugView_ = TerrainDebugView::None;
-    uint64_t generation_ = 1;
+    std::atomic<uint64_t> generation_{1};
 };
 
 // A terrain of a world: its entity, where its corner is, its component and data.

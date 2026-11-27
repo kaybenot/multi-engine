@@ -24,11 +24,14 @@ namespace {
 
 class UiPackage final : public Package, public NetcodeHooks, public render::ViewOverlayHooks {
 public:
-    UiPackage() { ui::registerUiAutomation(); }
+    UiPackage() {
+        ui::UiAssets::registerLoaders();
+        ui::registerUiAutomation();
+    }
     ~UiPackage() override {
         ui::unregisterUiAutomation();
         previews_.clear();
-        ui::UiAssets::instance().clear();
+        ui::UiAssets::unregisterLoaders();  // (also forgets what was loaded)
     }
 
     void registerComponents(ComponentRegistry& registry) override { registerUiComponents(registry); }

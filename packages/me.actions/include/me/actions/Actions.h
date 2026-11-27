@@ -111,34 +111,33 @@ private:
 };
 
 // The compiled actions of the project, by asset id (Library/Imported/<id>.action; in tests: added directly).
-// Shared by every world of the process; thread-safe; files are checked for changes every second.
+// Shared by every world of the process; thread-safe. The definitions are assets of the AssetManager
+// (me/assets/AssetManager.h): read at first use, read again when the file changes.
 class ActionLibrary {
 public:
     static ActionLibrary& instance();
     std::shared_ptr<const ActionDef> get(uint64_t asset);
-    // Reads changed files again (at most once a second): the systems call it once a tick / frame.
+    // Looks for changed files (AssetManager::pollChanges): the systems call it once a tick / frame.
     void poll();
     // Tests, tools: a definition without a file (tags resolved against the current settings).
     void add(uint64_t asset, ActionDef def);
     void setTags(std::vector<std::string> tags);
     const std::vector<std::string>& tags() const { return tags_; }
     int tagIndex(std::string_view name) const;
+    // Tag names of a definition to indices of the current list.
+    void resolveTags(ActionDef& def);
+    // Forgets what was read from files (they are read again at the next use).
     void clear();
-    uint64_t generation() const { return generation_; }
+    // Grows when a definition changed (a file read again, add(), the tags).
+    uint64_t generation() const;
+    // The loader of compiled actions: the package registers it when it starts, get() when nobody did.
+    static void registerLoaders();
+    static void unregisterLoaders();
 
 private:
-    struct Entry {
-        std::shared_ptr<const ActionDef> def;
-        std::filesystem::path path;
-        int64_t stamp = 0;  // AssetManager::fileStamp() when it was read
-        bool loaded = false;
-        bool manual = false;
-    };
-    std::mutex mutex_;
-    std::unordered_map<uint64_t, Entry> entries_;
+    std::mutex mutex_;                // tags_, added_
+    std::vector<uint64_t> added_;     // add(): definitions without files
     std::vector<std::string> tags_;
-    uint64_t generation_ = 0;
-    double polledAt_ = 0.0;
 };
 
 // --- queries (server or client world; time on the network time axis)
