@@ -21,7 +21,7 @@ Dozwolone kombinacje: Vulkan + Full, Vulkan + Compat, WebGPU + Compat. Backend i
 |---|---|---|
 | dynamic rendering (`vkCmdBeginRendering`) | tak | `RenderGraph.cpp` (passy Raster), `SceneRenderer.cpp` (cienie: kafelki atlasu i kaskady), `AppWindow.cpp` (UI na swapchainie), pipeline'y tworzone z `VkPipelineRenderingCreateInfo` |
 | synchronization2 (`vkCmdPipelineBarrier2`, `vkQueueSubmit2`, `vkCmdWriteTimestamp2`) | tak | `RenderGraph.cpp`, `VulkanContext.cpp`, ręczne bariery w `SceneRenderer`, `Sky`, `PostProcess`, `Vfx`, `TerrainRenderer` |
-| buffer device address | **tylko VFX** | `Vfx.cpp`: wskaźnik na wierzchołki siatki dla bloku „Position: Mesh” (`me_vfx.slang`: `float*` z `uint64_t`), wymaga też `shaderInt64` |
+| buffer device address | **tylko VFX** | `me.vfx/render/Vfx.cpp`: wskaźnik na wierzchołki siatki dla bloku „Position: Mesh” (`me_vfx.slang`: `float*` z `uint64_t`), wymaga też `shaderInt64` |
 | descriptor indexing (bindless) | **nie** | żaden layout nie ma `UPDATE_AFTER_BIND` / `PARTIALLY_BOUND`, żaden shader nie ma tablic tekstur bez rozmiaru |
 | timeline semaphores | **nie** | włączane, ale nigdzie nie tworzone; synchronizacja klatek to płoty (`VkFence`) i binarne semafory |
 | `depthClamp` | opcjonalnie | cienie kaskad (gdy brak: bez clampu) |
@@ -49,7 +49,7 @@ Liczby to wiersze z danym rodzajem użycia (grep, stan przed etapem 2):
 | Plik | pipeline | deskryptory | bariery | kopie / clear | compute | draw | zasoby (VMA, obrazy, sampler) | zapytania | dynamic rendering | ImGui |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `me.render.universal/src/SceneRenderer.cpp` | 8 | 101 | 9 | 7 | 1 | 7 | 10 | 12 | 4 | |
-| `me.render.universal/src/Vfx.cpp` | 3 | 45 | 5 | 14 | 7 | 2 | 1 | | | |
+| `me.vfx/render/Vfx.cpp` (w chwili pomiaru `me.render.universal/src/Vfx.cpp`) | 3 | 45 | 5 | 14 | 7 | 2 | 1 | | | |
 | `me.render.universal/src/PostProcess.cpp` | 6 | 30 | 4 | 6 | 7 | 3 | 5 | | | |
 | `me.render.universal/src/Clouds.cpp` | 4 | 41 | 4 | 1 | 4 | 1 | 3 | | | |
 | `me.render.universal/src/Fog.cpp` | 3 | 27 | 2 | 1 | 2 | 1 | 3 | | | |

@@ -23,6 +23,7 @@ public:
 
     void setMeshLoader(MeshLoader loader) { loader_ = std::move(loader); }
     void setAssetLoader(AssetLoader loader) { assetLoader_ = std::move(loader); }
+    const AssetLoader& assetLoader() const { return assetLoader_; }
     rhi::Device& device() { return *ctx_; }
     rhi::Device* devicePtr() const { return ctx_; }  // null before init()
     // Meshes and textures read on a worker thread instead of inside the frame (the editor turns it
@@ -57,6 +58,25 @@ public:
     // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews.
     rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
 
+    // ---- for renderer extensions (me/render/RendererExtension.h) and other code that draws with this renderer
+    /// The GPU side of a mesh: MeshVertex vertices and 32-bit indices.
+    struct MeshBuffers {
+        rhi::Buffer vertices = {}, indices = {};
+        uint32_t vertexCount = 0, indexCount = 0;
+    };
+    /// False for a handle that is no mesh on the GPU (kMeshLoading, kMeshNone, out of range).
+    bool meshBuffers(MeshHandle mesh, MeshBuffers& out) const;
+    /// An image with one view of the whole of it; destroyImageLater() frees it once the GPU is done with it.
+    struct Image {
+        rhi::Texture image = {};
+        rhi::TextureView view = {};
+    };
+    bool createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width, uint32_t height,
+                     uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
+    void destroyImageLater(Image& image);
+    /// The renderer's samplers (what materials sample their textures with).
+    rhi::Sampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;
+
 protected:
     GpuResources();
     ~GpuResources();
@@ -71,10 +91,6 @@ protected:
     // drop what they made while the placeholders stood in (cached shadows, texture sets of materials).
     void uploadLoaded(bool& meshes, bool& textures);
 
-    struct Image {
-        rhi::Texture image = {};
-        rhi::TextureView view = {};
-    };
     struct Buffer {
         rhi::Buffer buffer = {};
         void* mapped = nullptr;
@@ -98,9 +114,6 @@ protected:
         uint32_t width = 1, height = 1;
         uint64_t asset = 0;
     };
-    bool createImage(Image& out, const char* name, rhi::Format format, rhi::TextureUsage usage, rhi::Aspect aspect, uint32_t width, uint32_t height,
-                     uint32_t mips = 1, uint32_t layers = 1, bool arrayView = false);
-    void destroyImageLater(Image& image);
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
     MeshHandle upload(const MeshData& mesh);
@@ -109,7 +122,6 @@ protected:
     TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
     TextureHandle storeTexture(const TextureData& data, uint64_t assetId);  // upload into a free slot
     void destroyTexture(GpuTexture& texture);
-    rhi::Sampler samplerFor(SamplerFilter filter, SamplerWrap wrap) const;
 
     rhi::Device* ctx_ = nullptr;
     MeshLoader loader_;

@@ -30,7 +30,6 @@ me_add_package(
         src/Clouds.cpp
         src/ScreenEffects.cpp
         src/ScreenSpaceGI.cpp
-        src/Vfx.cpp
         src/RendererExtension.cpp
         src/TexturePreview.cpp)
 
@@ -63,6 +62,8 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
     ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
+    # the kernels of particles (package me.vfx's renderer extension runs them; they are compiled here with the
+    # shader library they belong to: shaders/lib/me_vfx.slang, which every compiled effect includes)
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
     vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)

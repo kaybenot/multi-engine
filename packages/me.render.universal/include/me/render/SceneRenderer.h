@@ -21,7 +21,7 @@
 //   set 0, binding 7  local light shadow atlas (depth texture)
 //   set 0, binding 8  comparison sampler (hardware PCF), binding 9: point sampler (PCSS search)
 //   set 0, binding 10-17  sky, fog, clouds, screen-space effects (me_lighting.slang, me_fog.slang)
-//   set 0, binding 18/19  particle lights of visual effects and their cluster bins (src/Vfx.h)
+//   set 0, binding 18/19  particle lights of visual effects and their cluster bins (ExtensionLights)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance +
 //                     the bind pose (binding 2: position, normal; the same buffer as binding 0
@@ -49,8 +49,9 @@
 // shadow passes need nothing special. Without a palette the mesh is drawn as stored (bind pose).
 //
 // Visual effects (package me.vfx, SceneLighting::effects): GPU particles simulated once per
-// frame and drawn per view, see src/Vfx.h for where their passes go. Their outputs are shaders
-// like materials (vertexSource ParticleQuad / ParticleMesh) drawn with the effects' pipeline
+// frame and drawn per view by the package's renderer extension (RendererExtension.h says where an
+// extension's passes go; packages/me.vfx/render/Vfx.h what they do). Their outputs are shaders
+// like materials (vertexSource ParticleQuad / ParticleMesh) drawn with the extension's pipeline
 // layout: sets 0-2 as above, set 3 = the particle buffers, 128 bytes of push constants.
 //
 // render() may be called several times per frame (e.g. scene + thumbnails): per-frame data is
@@ -82,7 +83,6 @@ class Clouds;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
-class Vfx;
 
 // The class is built in layers, each a class of its own that sees the ones below it:
 //   GpuResources (GpuResources.h)      the device's objects: buffers, images, meshes, textures, their loading
@@ -210,13 +210,22 @@ public:
     /// editor for the view the player looks at.
     void reportPerformance() const;
     // Visual effects (package me.vfx): what the last render() drew, why an effect cannot be shown.
-    struct EffectStats {
-        uint32_t effects = 0, systems = 0, particles = 0, lights = 0;
-        uint32_t parked = 0, reused = 0;  // instances kept for reuse / reused (one-shots without allocations)
-        float budgetScale = 1.0f;         // < 1: over the particle budget, far effects spawn this share
-    };
+    using EffectStats = ::me::render::EffectStats;
     EffectStats effectStats() const;
     std::string effectError(uint64_t assetId) const;
+
+    // ---- for renderer extensions (RendererExtension.h): the frame a render() is building and running
+    /// A set 2 (pass inputs: Blit Source, Scene Depth) from this frame's pools, for the caller to write.
+    rhi::ResourceSet allocateInputSet(uint32_t frameIndex);
+    /// Where a material's property block is in this frame's buffer: the second dynamic offset of set 0
+    /// (0 while the frame is still being built, and for a material this frame does not use: useMaterial).
+    size_t materialBlockOffset(MaterialHandle material) const {
+        return material < materialOffsets_.size() && materialOffsets_[material] != SIZE_MAX ? materialOffsets_[material] : 0;
+    }
+    /// This render()'s items in the order they are drawn, in render space.
+    std::span<const DrawItem> frameItems() const { return sorted_; }
+    /// The vertices of a skinned item of frameItems() as this frame's skinning posed them (false: drawn as stored).
+    bool skinnedVertices(size_t item, uint32_t frameIndex, rhi::Buffer& buffer, uint64_t& offset) const;
 
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
@@ -304,7 +313,6 @@ private:
         bool failed = false;
     };
     friend class RenderContext;
-    friend class Vfx;
     friend class TerrainRenderer;
     // (PipelineCache asks the frame for these)
     rhi::PipelineLayout particlePipelineLayout() const override;
@@ -313,7 +321,6 @@ private:
 
     void runFeatures(InjectionPoint point);
     void destroyFeatures();
-    rhi::ResourceSet allocateInputSet(uint32_t frameIndex);
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
     void drawPrepass(RGContext& c, size_t begin, size_t end);
     // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
@@ -328,9 +335,19 @@ private:
     // and drawn inside the camera's opaque / prepass passes.
     void syncExtensions();
     void shutdownExtensions();
-    ExtensionDraw extensionDraw() const;
+    ExtensionDraw extensionDraw();
     void drawExtensionsOpaque(RGContext& c);
     void drawExtensionsPrepass(RGContext& c);
+    void drawExtensionEffects(RGContext& c);  // after the scene's opaque items and drawExtensionsOpaque
+    // This view's transparent draws of the extensions, ordered like the scene's (queue, then far to near).
+    struct ExtensionTransparent {
+        ExtensionTransparentDraw draw;
+        uint32_t slot = 0, index = 0;  // extensions_[slot], its draw
+    };
+    std::vector<ExtensionTransparent> extensionTransparent_;
+    void collectExtensionTransparent();
+    // The extension that plays SceneLighting::effects (nullptr: none, package me.vfx is not loaded).
+    EffectPlayer* effectPlayer();
     // Motion vectors of the items that moved since the last frame (over the camera's motion).
     void drawObjectMotion(RGContext& c);
     bool createMotionPipeline(const std::string& shaderDirectory);
@@ -403,7 +420,7 @@ private:
     uint64_t extensionsVersion_ = 0;
     std::unique_ptr<ScreenEffects> effects_;
     std::unique_ptr<ScreenSpaceGI> ssgi_;  // src/ScreenSpaceGI.h (off unless a map turns it on)
-    std::unique_ptr<Vfx> vfx_;
+    std::string shaderDirectory_;          // of init(): extensions load the renderer's kernels from it
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;

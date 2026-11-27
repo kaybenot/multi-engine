@@ -285,21 +285,19 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
             cmd.beginRendering(ri);
             viewport(0, 0, d.size);
             drawCasters(d);
-            if (vfx_) {
-                rhi::ScopedLabel label(cmd, "VFX mesh particles");
-                vfx_->drawShadows(cmd, casterSet, d.frameOffset);  // mesh particles: main light only
-            }
+            ExtensionShadowDraw sd;
+            sd.cmd = &cmd;
+            sd.casterSet = casterSet;
+            sd.frameOffset = static_cast<uint32_t>(d.frameOffset);
+            sd.materialOffset = static_cast<uint32_t>(materialOffsets_.empty() ? 0 : materialOffsets_[0]);
+            sd.cascade = d.layer;
+            sd.depthFormat = shadowMaps_.format;
+            sd.depthClamp = depthClamp_;
+            sd.stats = &stats_;
+            for (ExtensionSlot& s : extensions_) s.extension->drawShadowEffects(sd);  // mesh particles: main light only
             for (ExtensionSlot& s : extensions_) {  // terrains: main light only
                 if (!s.active) continue;
                 rhi::ScopedLabel label(cmd, s.id);
-                ExtensionShadowDraw sd;
-                sd.cmd = &cmd;
-                sd.casterSet = casterSet;
-                sd.frameOffset = static_cast<uint32_t>(d.frameOffset);
-                sd.materialOffset = static_cast<uint32_t>(materialOffsets_.empty() ? 0 : materialOffsets_[0]);
-                sd.cascade = d.layer;
-                sd.depthFormat = shadowMaps_.format;
-                sd.depthClamp = depthClamp_;
                 s.extension->drawShadows(sd);
             }
             cmd.endRendering();
