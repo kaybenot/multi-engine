@@ -13,6 +13,7 @@
 #include "Modeler.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/world/World.h"
 
@@ -22,15 +23,16 @@ using namespace me::modeler;
 
 namespace {
 
-constexpr ImU32 kSelected = IM_COL32(242, 154, 56, 255);
-constexpr ImU32 kSelectedFill = IM_COL32(242, 154, 56, 90);
-constexpr ImU32 kHover = IM_COL32(255, 222, 120, 255);
-constexpr ImU32 kHoverFill = IM_COL32(255, 255, 255, 34);
-constexpr ImU32 kEdge = IM_COL32(24, 25, 28, 230);
-constexpr ImU32 kEdgeHidden = IM_COL32(24, 25, 28, 55);
-constexpr ImU32 kPoint = IM_COL32(220, 222, 226, 255);
-constexpr ImU32 kPreview = IM_COL32(74, 144, 240, 255);
-constexpr ImU32 kSnap = IM_COL32(242, 193, 78, 255);
+// The mesh being edited, drawn over the scene's picture.
+ImU32 selectedColor() { return ui::overlayColor(ui::Hue::Orange); }
+ImU32 selectedFill() { return ui::overlayColor(ui::Hue::Orange, 0.35f); }
+ImU32 hoverColor() { return ui::overlayColor(ui::Hue::Yellow); }
+ImU32 hoverFill() { return ui::color(ui::Role::PictureMark, 0.13f); }
+ImU32 edgeColor() { return ui::color(ui::Role::PictureShade, 0.9f); }
+ImU32 edgeHiddenColor() { return ui::color(ui::Role::PictureShade, 0.22f); }
+ImU32 pointColor() { return ui::color(ui::Role::PictureText); }
+ImU32 previewColor() { return ui::accentColor(); }
+ImU32 snapColor() { return ui::overlayColor(ui::Hue::Amber); }
 
 float lenSq2(ImVec2 a) { return a.x * a.x + a.y * a.y; }
 
@@ -95,12 +97,12 @@ bool isRound(ShapeKind k) {
     return k == ShapeKind::Cylinder || k == ShapeKind::Cone || k == ShapeKind::Sphere || k == ShapeKind::Pipe || k == ShapeKind::Torus;
 }
 
-void label(ImDrawList* draw, ImVec2 at, const char* text, ImU32 border = IM_COL32(74, 144, 240, 255)) {
+void label(ImDrawList* draw, ImVec2 at, const char* text, ImU32 border = ui::accentColor()) {
     const ImVec2 size = ImGui::CalcTextSize(text);
     const ImVec2 a(at.x - size.x * 0.5f - 6, at.y - size.y * 0.5f - 3), b(at.x + size.x * 0.5f + 6, at.y + size.y * 0.5f + 3);
-    draw->AddRectFilled(a, b, IM_COL32(30, 31, 34, 235), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
+    draw->AddRectFilled(a, b, ui::color(ui::Role::PictureShade, 0.92f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
     draw->AddRect(a, b, border, ::me::editor::ui::rounding(::me::editor::ui::Shape::Popup));
-    draw->AddText(ImVec2(a.x + 6, a.y + 3), IM_COL32(222, 224, 228, 255), text);
+    draw->AddText(ImVec2(a.x + 6, a.y + 3), ui::color(ui::Role::PictureText), text);
 }
 
 }  // namespace
@@ -368,7 +370,7 @@ void ModelerEditor::sceneDraw(SceneToolInput& view) {
     if (draw_.stage == 0 && draw_.hoverValid) {
         ImVec2 c;
         if (view.project(draw_.hover, c)) {
-            const ImU32 col = draw_.hoverSnapped ? kSnap : kPreview;
+            const ImU32 col = draw_.hoverSnapped ? snapColor() : previewColor();
             d->AddCircle(c, 7.0f, col, 20, 2.0f);
             d->AddLine(ImVec2(c.x - 12, c.y), ImVec2(c.x - 4, c.y), col, 1.5f);
             d->AddLine(ImVec2(c.x + 4, c.y), ImVec2(c.x + 12, c.y), col, 1.5f);
@@ -378,11 +380,11 @@ void ModelerEditor::sceneDraw(SceneToolInput& view) {
         return;
     }
     if (draw_.stage == 3) {
-        for (size_t i = 0; i + 1 < draw_.outline.size(); ++i) view.line(draw_.outline[i], draw_.outline[i + 1], kPreview, 2.0f);
-        if (!draw_.outline.empty()) view.line(draw_.outline.back(), draw_.b, IM_COL32(74, 144, 240, 160), 1.5f);
+        for (size_t i = 0; i + 1 < draw_.outline.size(); ++i) view.line(draw_.outline[i], draw_.outline[i + 1], previewColor(), 2.0f);
+        if (!draw_.outline.empty()) view.line(draw_.outline.back(), draw_.b, ui::accentColor(0.63f), 1.5f);
         for (const Vec3& p : draw_.outline) {
             ImVec2 s;
-            if (view.project(p, s)) d->AddRectFilled(ImVec2(s.x - 3, s.y - 3), ImVec2(s.x + 3, s.y + 3), kPreview);
+            if (view.project(p, s)) d->AddRectFilled(ImVec2(s.x - 3, s.y - 3), ImVec2(s.x + 3, s.y + 3), previewColor());
         }
         return;
     }
@@ -393,7 +395,7 @@ void ModelerEditor::sceneDraw(SceneToolInput& view) {
     Transform t;
     t.position = position;
     t.rotation = quatFromYawPitchRoll(yaw);
-    drawPreview(view, mesh, transformMatrix(t), kPreview);
+    drawPreview(view, mesh, transformMatrix(t), previewColor());
     // sizes
     Vec3 mn, mx;
     bounds(mesh, mn, mx);
@@ -404,7 +406,7 @@ void ModelerEditor::sceneDraw(SceneToolInput& view) {
     if (view.project(transformPoint(transformMatrix(t), {mx.x, mx.y, mx.z}), at)) label(d, ImVec2(at.x + 50, at.y - 14), text);
     if (draw_.hoverSnapped) {
         ImVec2 s;
-        if (view.project(draw_.b, s)) d->AddCircle(s, 7.0f, kSnap, 20, 2.0f);
+        if (view.project(draw_.b, s)) d->AddCircle(s, 7.0f, snapColor(), 20, 2.0f);
     }
 }
 
@@ -540,10 +542,10 @@ void ModelerEditor::sceneCut(SceneToolInput& view) {
             const Face& f = d->mesh.faces[hit.face];
             const Mat4 w = entityMatrix(hit.entity);
             for (size_t i = 0; i < f.v.size(); ++i)
-                view.line(transformPoint(w, d->mesh.points[f.v[i]]), transformPoint(w, d->mesh.points[f.v[(i + 1) % f.v.size()]]), kHover, 2.0f);
+                view.line(transformPoint(w, d->mesh.points[f.v[i]]), transformPoint(w, d->mesh.points[f.v[(i + 1) % f.v.size()]]), hoverColor(), 2.0f);
         }
         ImVec2 c;
-        if (view.project(draw_.hover, c)) view.draw->AddCircle(c, 6.0f, kPreview, 16, 2.0f);
+        if (view.project(draw_.hover, c)) view.draw->AddCircle(c, 6.0f, previewColor(), 16, 2.0f);
         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
             draw_.a = draw_.b = draw_.hover;
             draw_.stage = 1;
@@ -556,7 +558,7 @@ void ModelerEditor::sceneCut(SceneToolInput& view) {
     if (rayPlane(view.rayOrigin, view.rayDirection, draw_.a, draw_.normal, p)) draw_.b = onPlane(p);
     const float u0 = 0, v0 = 0, u1 = dot(draw_.b - draw_.a, draw_.u), v1 = dot(draw_.b - draw_.a, draw_.v);
     auto at = [&](float u, float v) { return draw_.a + draw_.u * u + draw_.v * v; };
-    const ImU32 col = IM_COL32(229, 83, 75, 255);
+    const ImU32 col = ui::overlayColor(ui::Hue::Red);
     view.line(at(u0, v0), at(u1, v0), col, 2.0f);
     view.line(at(u1, v0), at(u1, v1), col, 2.0f);
     view.line(at(u1, v1), at(u0, v1), col, 2.0f);
@@ -635,19 +637,19 @@ void ModelerEditor::sceneMeasure(SceneToolInput& view) {
     if (pts.size() == 1 && valid) pts.push_back(p);
     for (const Vec3& q : pts) {
         ImVec2 s;
-        if (view.project(q, s)) view.draw->AddCircleFilled(s, 4.0f, kSnap);
+        if (view.project(q, s)) view.draw->AddCircleFilled(s, 4.0f, snapColor());
     }
     if (valid) {
         ImVec2 s;
-        if (view.project(p, s)) view.draw->AddCircle(s, 7.0f, snapped ? kSnap : kPreview, 16, 2.0f);
+        if (view.project(p, s)) view.draw->AddCircle(s, 7.0f, snapped ? snapColor() : previewColor(), 16, 2.0f);
     }
     if (pts.size() == 2) {
-        view.line(pts[0], pts[1], kSnap, 2.0f);
+        view.line(pts[0], pts[1], snapColor(), 2.0f);
         const Vec3 d = pts[1] - pts[0];
         char text[128];
         std::snprintf(text, sizeof(text), "%.3f m   (x %.2f  y %.2f  z %.2f)", std::sqrt(lengthSq(d)), d.x, d.y, d.z);
         ImVec2 s;
-        if (view.project((pts[0] + pts[1]) * 0.5f, s)) label(view.draw, ImVec2(s.x, s.y - 16), text, kSnap);
+        if (view.project((pts[0] + pts[1]) * 0.5f, s)) label(view.draw, ImVec2(s.x, s.y - 16), text, snapColor());
     }
 }
 
@@ -668,8 +670,8 @@ void ModelerEditor::scenePaint(SceneToolInput& view) {
         if (view.project(transformPoint(w, d->mesh.points[i]), s)) pts.push_back(s);
     }
     const uint32_t c = color;
-    const ImU32 fill = IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, 150);
-    for (size_t i = 0; i + 1 < pts.size(); ++i) view.line(transformPoint(w, d->mesh.points[f.v[i]]), transformPoint(w, d->mesh.points[f.v[i + 1]]), kHover, 2.0f);
+    const ImU32 fill = IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, 150);  // (data: the material's color)
+    for (size_t i = 0; i + 1 < pts.size(); ++i) view.line(transformPoint(w, d->mesh.points[f.v[i]]), transformPoint(w, d->mesh.points[f.v[i + 1]]), hoverColor(), 2.0f);
     if (pts.size() == f.v.size()) {
         const auto tris = triangulateFace(d->mesh, f);
         for (size_t t = 0; t + 2 < tris.size(); t += 3) view.draw->AddTriangleFilled(pts[tris[t]], pts[tris[t + 1]], pts[tris[t + 2]], fill);
@@ -928,8 +930,8 @@ void ModelerEditor::sceneEdit(SceneToolInput& view) {
         const ImVec2 a(std::min(marqueeStart_.x, view.mouse.x), std::min(marqueeStart_.y, view.mouse.y));
         const ImVec2 b(std::max(marqueeStart_.x, view.mouse.x), std::max(marqueeStart_.y, view.mouse.y));
         if (b.x - a.x > 4 || b.y - a.y > 4) {
-            view.draw->AddRectFilled(a, b, IM_COL32(74, 144, 240, 40));
-            view.draw->AddRect(a, b, IM_COL32(74, 144, 240, 200));
+            view.draw->AddRectFilled(a, b, ui::accentColor(0.16f));
+            view.draw->AddRect(a, b, ui::accentColor(0.8f));
         }
     }
     if (marquee_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
@@ -1033,10 +1035,10 @@ void ModelerEditor::drawEditOverlay(const SceneToolInput& view) {
         for (size_t t = 0; t + 2 < tris.size(); t += 3) d->AddTriangleFilled(s[tris[t]], s[tris[t + 1]], s[tris[t + 2]], color);
     };
     for (uint32_t f : sel_.faces)
-        if (f < mesh->faces.size() && (front[f] || settings_.xray)) fillFace(f, kSelectedFill);
+        if (f < mesh->faces.size() && (front[f] || settings_.xray)) fillFace(f, selectedFill());
     if (mode_ == ElementMode::Face && hover_.face != UINT32_MAX && hover_.face < mesh->faces.size() && !sel_.faces.count(hover_.face) && tool_ == Tool::Select &&
         modal_.op == ModalOp::None)
-        fillFace(hover_.face, kHoverFill);
+        fillFace(hover_.face, hoverFill());
     const Topology topo = buildTopology(*mesh);
     for (const auto& [e, uses] : topo.edges) {
         bool visible = false;
@@ -1044,17 +1046,17 @@ void ModelerEditor::drawEditOverlay(const SceneToolInput& view) {
         if (!visible && !settings_.xray) continue;
         const bool selected = sel_.edges.count(e) != 0;
         const bool hovered = mode_ == ElementMode::Edge && hover_.edge == e && modal_.op == ModalOp::None;
-        ImU32 color = visible ? kEdge : kEdgeHidden;
+        ImU32 color = visible ? edgeColor() : edgeHiddenColor();
         float th = 1.3f;
-        if (uses.size() == 1) color = visible ? IM_COL32(229, 83, 75, 220) : IM_COL32(229, 83, 75, 70);  // open edge
-        if (hovered) color = kHover, th = 2.5f;
-        if (selected) color = kSelected, th = 2.8f;
+        if (uses.size() == 1) color = visible ? ui::overlayColor(ui::Hue::Red, 0.86f) : ui::overlayColor(ui::Hue::Red, 0.27f);  // open edge
+        if (hovered) color = hoverColor(), th = 2.5f;
+        if (selected) color = selectedColor(), th = 2.8f;
         view.line(wp[edgeA(e)], wp[edgeB(e)], color, th);
     }
     for (uint32_t f : sel_.faces)
         if (f < mesh->faces.size()) {
             const Face& face = mesh->faces[f];
-            for (size_t i = 0; i < face.v.size(); ++i) view.line(wp[face.v[i]], wp[face.v[(i + 1) % face.v.size()]], kSelected, 2.2f);
+            for (size_t i = 0; i < face.v.size(); ++i) view.line(wp[face.v[i]], wp[face.v[(i + 1) % face.v.size()]], selectedColor(), 2.2f);
         }
     if (mode_ == ElementMode::Vertex || !sel_.points.empty()) {
         for (uint32_t p = 0; p < wp.size(); ++p) {
@@ -1066,9 +1068,9 @@ void ModelerEditor::drawEditOverlay(const SceneToolInput& view) {
             ImVec2 s;
             if (!view.project(wp[p], s)) continue;
             const float r = selected ? 4.0f : 3.0f;
-            const ImU32 col = selected ? kSelected : hover_.point == p ? kHover : kPoint;
+            const ImU32 col = selected ? selectedColor() : hover_.point == p ? hoverColor() : pointColor();
             d->AddRectFilled(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), col);
-            d->AddRect(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), IM_COL32(20, 20, 22, 255));
+            d->AddRect(ImVec2(s.x - r, s.y - r), ImVec2(s.x + r, s.y + r), ui::color(ui::Role::PictureShade));
         }
     }
 }
@@ -1096,14 +1098,14 @@ void ModelerEditor::sceneKnife(SceneToolInput& view) {
     if (bestT < 0.001f || bestT > 0.999f) best = 0;  // ends: points already there
     if (best) {
         ImVec2 s;
-        if (view.project(pointOn(best, bestT), s)) view.draw->AddCircleFilled(s, 5.0f, kSnap);
+        if (view.project(pointOn(best, bestT), s)) view.draw->AddCircleFilled(s, 5.0f, snapColor());
     }
     if (knife_.started) {
         ImVec2 a;
         if (view.project(pointOn(knife_.edge, knife_.t), a)) {
             ImVec2 b = view.mouse;
             if (best) view.project(pointOn(best, bestT), b);
-            view.draw->AddLine(a, b, kSnap, 2.0f);
+            view.draw->AddLine(a, b, snapColor(), 2.0f);
         }
     }
     if (!view.hovered || !ImGui::IsMouseClicked(ImGuiMouseButton_Left) || !best) return;
@@ -1158,8 +1160,8 @@ void ModelerEditor::sceneLoopCut(SceneToolInput& view) {
     const auto ring = edgeRing(*mesh, best);
     for (EdgeKey e : ring) {
         ImVec2 s;
-        if (view.project(transformPoint(world, lerp(mesh->points[edgeA(e)], mesh->points[edgeB(e)], 0.5f)), s)) view.draw->AddCircleFilled(s, 3.5f, kSnap);
-        view.line(transformPoint(world, mesh->points[edgeA(e)]), transformPoint(world, mesh->points[edgeB(e)]), IM_COL32(242, 193, 78, 140), 2.0f);
+        if (view.project(transformPoint(world, lerp(mesh->points[edgeA(e)], mesh->points[edgeB(e)], 0.5f)), s)) view.draw->AddCircleFilled(s, 3.5f, snapColor());
+        view.line(transformPoint(world, mesh->points[edgeA(e)]), transformPoint(world, mesh->points[edgeB(e)]), ui::overlayColor(ui::Hue::Amber, 0.55f), 2.0f);
     }
     if (!view.hovered || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) return;
     LastOp l;
@@ -1190,7 +1192,7 @@ void ModelerEditor::drawSceneOverlay(const SceneOverlay& view) {
         const Mat4 world = entityMatrix(e);
         std::vector<Vec3> wp(d->mesh.points.size());
         for (size_t i = 0; i < wp.size(); ++i) wp[i] = transformPoint(world, d->mesh.points[i]);
-        for (EdgeKey k : allEdges(d->mesh)) view.line(wp[edgeA(k)], wp[edgeB(k)], IM_COL32(242, 154, 56, 150), 1.2f);
+        for (EdgeKey k : allEdges(d->mesh)) view.line(wp[edgeA(k)], wp[edgeB(k)], ui::overlayColor(ui::Hue::Orange, 0.59f), 1.2f);
     }
 }
 

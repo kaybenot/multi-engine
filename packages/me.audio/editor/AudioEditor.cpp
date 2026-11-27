@@ -197,7 +197,7 @@ public:
             ImGui::SameLine();
             if (ui::button(tr("Open in Audio Designer"))) openDesigner(info->path);
         } else {
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Choose an audio event (Audio/Events)."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Choose an audio event (Audio/Events)."));
         }
         return changed;
     }
@@ -395,7 +395,7 @@ private:
         if (!params) return false;
         const auto desc = em && em->event ? AudioEngine::instance().event(em->event) : nullptr;
         if (!desc || desc->parameters.empty()) {
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s",
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s",
                                tr("Values of the parameters of this entity's AudioEmitter event: give the entity an AudioEmitter whose event has parameters."));
             return false;
         }
@@ -555,7 +555,7 @@ private:
         std::error_code ec;
         ImGui::TextDisabled("%s", trf("{} KB", fs::file_size(info.path, ec) / 1024).c_str());
         if (!isUnder(info.path, context_->project().audioDir()))
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Sounds belong in Audio/Sources: move it there (Tools > Check Project Layout)."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Sounds belong in Audio/Sources: move it there (Tools > Check Project Layout)."));
         drawTransport(info);
         // its shape
         if (const Waveform* wave = designer_.waveforms().get(*context_, info.id)) {

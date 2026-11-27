@@ -21,6 +21,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
 #include "me/runtime/ProjectSettings.h"
@@ -128,7 +129,7 @@ public:
                 changed = true;
             }
             if (allowDev || allowGuest)
-                ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s", tr("Anyone can claim any dev or guest account: only for tests and LAN games."));
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Anyone can claim any dev or guest account: only for tests and LAN games."));
             ui::hint(tr("The server's command line overrides this profile: --auth-providers steam,ticket, --allow-dev, --allow-guest "
                         "(or the environment variable ME_AUTH_PROVIDERS)."));
             ImGui::PopID();
@@ -237,9 +238,9 @@ private:
         }
         for (const std::string& id : chosen)
             if (std::none_of(providers_.begin(), providers_.end(), [&](const ProviderInfo& i) { return i.id == id; }) && !providers_.empty())
-                ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", trf("{}: no such provider: enable its package (me.auth.{})", id, id).c_str());
+                ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", trf("{}: no such provider: enable its package (me.auth.{})", id, id).c_str());
         if (chosen.empty())
-            ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s",
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s",
                                playMode ? tr("Nobody can join play mode.") : tr("Nobody can join a game server: pick a provider."));
         ImGui::PopID();
         return changed;
@@ -272,11 +273,11 @@ private:
                     }
                 }
                 e.typing = ImGui::IsItemActive();
-                if (!e.valid) ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", tr("Not valid JSON (an object): not saved."));
+                if (!e.valid) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("Not valid JSON (an object): not saved."));
                 if (info != providers_.end() && !info->serverOnly.empty())
                     ui::hint(trf("Server only (left out of client builds): {}", lines(info->serverOnly, ", ")).c_str());
                 if (const auto missing = missingVariables(settings.dump()); !missing.empty())
-                    ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.3f, 1.0f), "%s",
+                    ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s",
                                        trf("Not set on this machine: {} (fine if the server has them)", lines(missing, ", ")).c_str());
                 ui::hint(tr("See the package's page in Help > Documentation for its settings. ${NAME} is the environment variable NAME."));
                 if (id == "ticket") changed |= ticketKeys(settings);

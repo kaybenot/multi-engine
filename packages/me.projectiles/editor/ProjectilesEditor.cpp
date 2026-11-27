@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "me/editor/EditorContext.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/projectiles/Projectiles.h"
@@ -47,7 +48,7 @@ public:
         for (const Projectile& p : pool->all()) {
             const NetTime from = std::max(p.segments[0].start, now);
             const NetTime to = std::min(p.end, now + kNetSecond);
-            const ImU32 color = p.ended ? IM_COL32(160, 160, 160, 150) : IM_COL32(255, 210, 90, 220);
+            const ImU32 color = p.ended ? ui::overlayColor(ui::Hue::Gray, 0.6f) : ui::overlayColor(ui::Hue::Amber, 0.86f);
             Vec3 prev = p.position(from);
             for (NetTime t = from + kStep; t <= to; t += kStep) {
                 const Vec3 next = p.position(t);

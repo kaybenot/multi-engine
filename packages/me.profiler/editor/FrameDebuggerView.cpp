@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/render/ExternalCapture.h"
 
 #include <algorithm>
@@ -100,12 +101,12 @@ bool containsNoCase(std::string_view text, std::string_view needle) {
 
 ImVec4 passColor(render::RGPassType t) {
     switch (t) {
-        case render::RGPassType::Raster: return ImVec4(0.45f, 0.65f, 0.95f, 1);
-        case render::RGPassType::Compute: return ImVec4(0.45f, 0.85f, 0.55f, 1);
-        case render::RGPassType::Transfer: return ImVec4(0.95f, 0.70f, 0.35f, 1);
-        case render::RGPassType::Custom: return ImVec4(0.75f, 0.55f, 0.95f, 1);
+        case render::RGPassType::Raster: return ui::hueColorVec(ui::Hue::Blue);
+        case render::RGPassType::Compute: return ui::hueColorVec(ui::Hue::Green);
+        case render::RGPassType::Transfer: return ui::hueColorVec(ui::Hue::Orange);
+        case render::RGPassType::Custom: return ui::hueColorVec(ui::Hue::Violet);
     }
-    return ImVec4(1, 1, 1, 1);
+    return ui::colorVec(ui::Role::Text);
 }
 
 std::string bytesText(uint64_t b) {
@@ -1720,7 +1721,7 @@ void FrameDebuggerView::drawPixelHistory() {
         ImGui::TableNextColumn();
         if (known) ImGui::TextUnformatted(eventText(g.passes[h.pass], h.event).c_str());
         ImGui::TableNextColumn();
-        ImGui::TextColored(h.changed ? ImVec4(0.5f, 1, 0.5f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%.5g %.5g %.5g %.5g", h.value[0], h.value[1],
+        ImGui::TextColored(h.changed ? ui::colorVec(ui::Role::Good) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%.5g %.5g %.5g %.5g", h.value[0], h.value[1],
                            h.value[2], h.value[3]);
         ImGui::TableNextColumn();
         ImGui::TextWrapped("%s", h.note.c_str());

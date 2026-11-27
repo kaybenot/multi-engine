@@ -10,6 +10,7 @@
 #include "me/core/Performance.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/runtime/PlaySession.h"
@@ -214,7 +215,7 @@ void expressionStatus(const std::string& text, bool isTemplate) {
         Expression e;
         ok = e.parse(text, &err);
     }
-    if (!ok) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", err.c_str());
+    if (!ok) ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Bad), "%s", err.c_str());
 }
 
 const char* const kContainerNames[] = {TR_NOOP("Free (anchors)"), TR_NOOP("Row"), TR_NOOP("Column"), TR_NOOP("Grid"), TR_NOOP("Wrap")};
@@ -667,11 +668,11 @@ struct BuilderPanels {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const bool clicked = ImGui::InvisibleButton("##a", ImVec2(s, s));
                 const bool active = l.anchorMin.x == kMin[col] && l.anchorMax.x == kMax[col] && l.anchorMin.y == kMin[row] && l.anchorMax.y == kMax[row];
-                const ImU32 frame = ImGui::IsItemHovered() || active ? editor::ui::accentColor() : IM_COL32(120, 125, 135, 255);
+                const ImU32 frame = ImGui::IsItemHovered() || active ? editor::ui::accentColor() : editor::ui::color(editor::ui::Role::TextDim);
                 d->AddRect(ImVec2(p.x + 3, p.y + 3), ImVec2(p.x + s - 3, p.y + s - 3), frame, ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
                 const float x0 = p.x + 3 + (s - 6) * kMin[col], x1 = p.x + 3 + (s - 6) * kMax[col];
                 const float y0 = p.y + 3 + (s - 6) * kMin[row], y1 = p.y + 3 + (s - 6) * kMax[row];
-                const ImU32 mark = IM_COL32(255, 210, 80, 255);
+                const ImU32 mark = editor::ui::color(editor::ui::Role::Highlight);
                 if (x0 == x1 && y0 == y1) d->AddCircleFilled(ImVec2(x0, y0), 2.5f, mark);
                 else d->AddRectFilled(ImVec2(x0 - 1.5f, y0 - 1.5f), ImVec2(x1 + 1.5f, y1 + 1.5f), (mark & 0x00FFFFFF) | 0xA0000000);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Anchor here (Shift: also put the element there)"));

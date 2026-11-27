@@ -13,6 +13,7 @@
 #include "Modeler.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
@@ -122,14 +123,15 @@ void endPanel(const char* id) {
     ImGui::PopStyleColor();
 }
 
+// (data: the color of a prototype material)
 void colorSwatch(uint32_t c, float size) {
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImDrawList* d = ImGui::GetWindowDrawList();
     d->AddRectFilled(p, ImVec2(p.x + size, p.y + size), IM_COL32(c & 255, (c >> 8) & 255, (c >> 16) & 255, 255), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame));
     // the checker of prototype textures, faintly
     const float h = size * 0.5f;
-    d->AddRectFilled(p, ImVec2(p.x + h, p.y + h), IM_COL32(0, 0, 0, 28), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), ImDrawFlags_RoundTopLeft);
-    d->AddRectFilled(ImVec2(p.x + h, p.y + h), ImVec2(p.x + size, p.y + size), IM_COL32(0, 0, 0, 28), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), ImDrawFlags_RoundBottomRight);
+    d->AddRectFilled(p, ImVec2(p.x + h, p.y + h), ui::color(ui::Role::PictureShade, 0.11f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), ImDrawFlags_RoundTopLeft);
+    d->AddRectFilled(ImVec2(p.x + h, p.y + h), ImVec2(p.x + size, p.y + size), ui::color(ui::Role::PictureShade, 0.11f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame), ImDrawFlags_RoundBottomRight);
     ImGui::Dummy(ImVec2(size, size));
 }
 
@@ -661,8 +663,8 @@ void ModelerEditor::drawConvertDialog() {
     const auto& r = convert_.report;
     ImGui::TextUnformatted(trf("{} triangles -> {} faces, {} points", r.triangles, r.faces, r.points).c_str());
     if (r.welded) ImGui::TextDisabled("%s", trf("{} doubled points joined", r.welded).c_str());
-    if (r.boundaryEdges) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", trf("{} open edges (holes): Fill hole closes them", r.boundaryEdges).c_str());
-    if (r.nonManifoldEdges) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", trf("{} edges shared by more than two faces: some operations skip them", r.nonManifoldEdges).c_str());
+    if (r.boundaryEdges) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", trf("{} open edges (holes): Fill hole closes them", r.boundaryEdges).c_str());
+    if (r.nonManifoldEdges) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", trf("{} edges shared by more than two faces: some operations skip them", r.nonManifoldEdges).c_str());
     if (r.triangles > 20000) ui::helpBox(tr("A big mesh: editing works, but the modeler is made for graybox-sized meshes."), 1);
     ImGui::Spacing();
     if (ui::button(tr("Cancel"))) ImGui::CloseCurrentPopup();

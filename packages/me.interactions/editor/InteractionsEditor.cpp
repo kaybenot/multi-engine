@@ -11,6 +11,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
 #include "me/interactions/Interactions.h"
@@ -146,7 +147,7 @@ public:
             if (&client.world() != view.world) continue;
             for (const ClientGroup& g : client.groupViews().groups()) {
                 const bool engaged = g.tier == ViewTier::Engaged;
-                const ImU32 color = engaged ? IM_COL32(255, 150, 60, 230) : IM_COL32(90, 170, 255, 230);
+                const ImU32 color = ui::overlayColor(engaged ? ui::Hue::Orange : ui::Hue::Blue, 0.9f);
                 Vec3 first, prev;
                 bool any = false;
                 for (EntityId e : g.members) {
@@ -238,7 +239,7 @@ public:
 private:
     static ImU32 groupColor(uint32_t id) {
         const uint32_t h = id * 2654435761u;
-        return IM_COL32(110 + (h & 0x7F), 110 + ((h >> 8) & 0x7F), 110 + ((h >> 16) & 0x7F), 230);
+        return ui::overlaySeriesColor(static_cast<int>(h >> 16), 0.9f);  // told apart, over the scene
     }
     bool pref(const char* key) const {
         const auto& s = context_->packageSettings("me.interactions");

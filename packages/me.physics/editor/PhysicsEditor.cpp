@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
@@ -98,7 +99,7 @@ public:
 
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
-            ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("Needs a Collider (the shape that collides)."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
             return false;
         }
         if (c.name != kColliderName) return false;
@@ -106,9 +107,9 @@ public:
             const Model* model = world.get<Model>(e);
             const uint64_t asset = col->mesh ? col->mesh : model ? model->mesh : 0;
             std::error_code ec;
-            if (!asset) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No mesh: pick one, or give the entity a Model."));
+            if (!asset) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No mesh: pick one, or give the entity a Model."));
             else if (!std::filesystem::exists(context_->assets().importedPath(asset, ".col"), ec))
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("This model has no collision mesh yet: reimport it (a 1 m box collides until then)."));
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("This model has no collision mesh yet: reimport it (a 1 m box collides until then)."));
             return false;
         }
         // Size the collider from the model's bounds (in the model's own space; Transform.scale is
@@ -278,7 +279,7 @@ public:
             for (const std::string& other : p.layers) same += !p.layers[i].empty() && other == p.layers[i];
             if (same > 1) {
                 ImGui::SameLine();
-                ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("same name twice"));
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("same name twice"));
             }
             ImGui::PopID();
         }
@@ -422,16 +423,16 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         const bool selectedOne = e == view.selected;
         if (const auto* cc = characterId != kInvalidComponent ? static_cast<const CharacterController*>(world->get(characterId, e)) : nullptr) {
             capsule({0, 0.5f * std::max(cc->height, 2.0f * cc->radius), 0}, cc->radius, std::max(cc->height, 2.0f * cc->radius),
-                    selectedOne ? IM_COL32(120, 230, 255, 255) : IM_COL32(120, 230, 255, 150));
+                    ui::overlayColor(ui::Hue::Cyan, selectedOne ? 1.0f : 0.6f));
             return;
         }
         const auto* c = static_cast<const Collider*>(world->get(colliderId, e));
         if (!c) return;
         const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world->get(bodyId, e)) : nullptr;
-        ImU32 color = IM_COL32(110, 230, 110, 255);                                                                // static
-        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = IM_COL32(110, 160, 255, 255);    // dynamic
-        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = IM_COL32(255, 180, 80, 255);   // kinematic
-        if (c->trigger) color = IM_COL32(235, 110, 235, 255);                                                         // zone
+        ImU32 color = ui::overlayColor(ui::Hue::Green);                                                                // static
+        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = ui::overlayColor(ui::Hue::Blue);    // dynamic
+        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = ui::overlayColor(ui::Hue::Orange);   // kinematic
+        if (c->trigger) color = ui::overlayColor(ui::Hue::Magenta);                                                         // zone
         if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
         const Vec3 s = t.scale;
         const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};

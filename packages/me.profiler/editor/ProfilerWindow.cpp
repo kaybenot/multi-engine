@@ -12,6 +12,7 @@
 
 #include "ProfilerEditor.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -42,17 +43,10 @@ ImU32 zoneColor(const std::string& name) {
 }
 
 // Text on a zone (zones are light in both themes): dark.
-ImU32 zoneTextColor() { return IM_COL32(15, 15, 15, 255); }
+ImU32 zoneTextColor() { return ui::color(ui::Role::OnSignal); }
 
 // A status colour (good / warning / bad) that reads in the theme.
-ImU32 statusColor(int level) {
-    const bool light = lightTheme();
-    switch (level) {
-        case 0: return light ? IM_COL32(40, 150, 70, 255) : IM_COL32(90, 200, 120, 255);
-        case 1: return light ? IM_COL32(200, 140, 20, 255) : IM_COL32(240, 190, 70, 255);
-        default: return light ? IM_COL32(200, 50, 40, 255) : IM_COL32(235, 90, 80, 255);
-    }
-}
+ImU32 statusColor(int level) { return ui::color(level == 0 ? ui::Role::Good : level == 1 ? ui::Role::Warn : ui::Role::Bad); }
 
 std::string formatMs(double ms) {
     const double a = std::abs(ms);

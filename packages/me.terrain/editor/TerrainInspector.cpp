@@ -220,7 +220,7 @@ bool TerrainEditor::drawBrushSettings() {
                         const float u = (static_cast<float>(x) + 0.5f) / kCells * 2.0f - 1.0f, v = (static_cast<float>(y) + 0.5f) / kCells * 2.0f - 1.0f;
                         const auto w = static_cast<int>(std::clamp(brushMask(preview, u, v), 0.0f, 1.0f) * 255.0f);
                         dl->AddRectFilled(ImVec2(at.x + s * x / kCells, at.y + s * y / kCells), ImVec2(at.x + s * (x + 1) / kCells, at.y + s * (y + 1) / kCells),
-                                          IM_COL32(w, w, w, 255));
+                                          IM_COL32(w, w, w, 255));  // (data: the brush's mask)
                     }
                 ImGui::Dummy(ImVec2(s, s));
                 ImGui::SameLine();

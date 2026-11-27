@@ -10,6 +10,7 @@
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/netcode/NetComponents.h"
@@ -41,18 +42,18 @@ ImVec2 operator-(ImVec2 a, ImVec2 b) { return {a.x - b.x, a.y - b.y}; }
 
 ImU32 typeColor(ElementType t) {
     switch (t) {
-        case ElementType::Text: return IM_COL32(220, 220, 220, 255);
-        case ElementType::Image: return IM_COL32(140, 210, 140, 255);
+        case ElementType::Text: return ui::color(ui::Role::Text);
+        case ElementType::Image: return ui::hueColor(ui::Hue::Green);
         case ElementType::Button:
         case ElementType::Toggle:
         case ElementType::Slider:
         case ElementType::InputField:
-        case ElementType::Dropdown: return IM_COL32(120, 190, 255, 255);
-        case ElementType::ProgressBar: return IM_COL32(255, 190, 110, 255);
-        case ElementType::ScrollView: return IM_COL32(200, 160, 255, 255);
-        case ElementType::Template: return IM_COL32(90, 200, 220, 255);
-        case ElementType::Chart: return IM_COL32(255, 150, 190, 255);
-        default: return IM_COL32(170, 170, 170, 255);
+        case ElementType::Dropdown: return ui::hueColor(ui::Hue::Sky);
+        case ElementType::ProgressBar: return ui::hueColor(ui::Hue::Orange);
+        case ElementType::ScrollView: return ui::hueColor(ui::Hue::Violet);
+        case ElementType::Template: return ui::hueColor(ui::Hue::Cyan);
+        case ElementType::Chart: return ui::hueColor(ui::Hue::Pink);
+        default: return ui::hueColor(ui::Hue::Gray);
     }
 }
 
@@ -573,8 +574,8 @@ void UiBuilder::drawProblems() {
     if (preview_.problems().empty() && loadWarnings_.empty()) return;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 4));
     if (ImGui::BeginChild("##problems", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding)) {
-        for (const std::string& w : loadWarnings_) ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "%s", w.c_str());
-        for (const std::string& p : preview_.problems()) ImGui::TextColored(ImVec4(1, 0.5f, 0.45f, 1), "%s", p.c_str());
+        for (const std::string& w : loadWarnings_) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", w.c_str());
+        for (const std::string& p : preview_.problems()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", p.c_str());
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -628,7 +629,7 @@ void UiBuilder::drawHierarchyNode(ElementDesc& e, std::vector<int>& path) {
     if (path == selection_) flags |= ImGuiTreeNodeFlags_Selected;
     ImGui::PushID(static_cast<int>(path.size() * 1000 + (path.empty() ? 0 : path.back())));
     const std::string label = std::string(typeLetter(e.type)) + "  " + (e.name.empty() ? std::string(elementTypeName(e.type)) : e.name);
-    ImGui::PushStyleColor(ImGuiCol_Text, e.visible ? typeColor(e.type) : IM_COL32(120, 120, 120, 255));
+    ImGui::PushStyleColor(ImGuiCol_Text, e.visible ? typeColor(e.type) : ui::color(ui::Role::TextDim));
     const bool open = ImGui::TreeNodeEx("##node", flags, "%s", label.c_str());
     ImGui::PopStyleColor();
     if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
@@ -702,7 +703,7 @@ void UiBuilder::drawCanvas() {
     ImGui::InvisibleButton("##canvasArea", avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(start, start + avail, IM_COL32(24, 26, 30, 255));
+    d->AddRectFilled(start, start + avail, ui::color(ui::Role::Canvas));
 
     const Vec2 res = resolution_ >= 0 ? Vec2{kResolutions[resolution_].w, kResolutions[resolution_].h} : customSize_;
     const float fit = std::max(0.02f, std::min((avail.x - 48.0f) / res.x, (avail.y - 48.0f) / res.y));
@@ -719,8 +720,8 @@ void UiBuilder::drawCanvas() {
     const ImVec2 frame(res.x * view, res.y * view);
     const ImVec2 origin = start + ImVec2(std::floor((avail.x - frame.x) * 0.5f + pan_.x), std::floor((avail.y - frame.y) * 0.5f + pan_.y));
     // a dark "game" behind the UI
-    d->AddRectFilledMultiColor(origin, origin + frame, IM_COL32(52, 60, 72, 255), IM_COL32(52, 60, 72, 255), IM_COL32(30, 33, 38, 255),
-                               IM_COL32(30, 33, 38, 255));
+    d->AddRectFilledMultiColor(origin, origin + frame, ui::color(ui::Role::Stage), ui::color(ui::Role::Stage), ui::color(ui::Role::StageDeep),
+                               ui::color(ui::Role::StageDeep));
 
     preview_.setView(res.x, res.y);
     if (mode_ == Mode::StyleSheet) preview_.setFixedSize({res.x, res.y}, 1.0f);
@@ -783,19 +784,19 @@ void UiBuilder::drawCanvas() {
                 const auto& n = preview_.node(static_cast<int>(i));
                 if (!n.alive || !preview_.isShown(static_cast<int>(i))) continue;
                 d->AddRect(origin + ImVec2(n.rect.x * unit, n.rect.y * unit), origin + ImVec2(n.rect.right() * unit, n.rect.bottom() * unit),
-                           IM_COL32(255, 255, 255, 28));
+                           ui::color(ui::Role::PictureMark, 0.11f));
             }
         if (!interactive_) drawSelectionOverlay(d, origin, unit);
     }
     // the frame, its size, and the corner to resize it
-    d->AddRect(origin - ImVec2(1, 1), origin + frame + ImVec2(1, 1), IM_COL32(110, 120, 135, 255));
+    d->AddRect(origin - ImVec2(1, 1), origin + frame + ImVec2(1, 1), ui::color(ui::Role::TextDim));
     const std::string size = std::to_string(static_cast<int>(res.x)) + " x " + std::to_string(static_cast<int>(res.y)) + "   " +
                              std::to_string(static_cast<int>(std::lround(view * 100))) + "%   " + tr("scale") + " " + formatNumber(preview_.scale(), 2);
-    d->AddText(origin + ImVec2(0, -ImGui::GetFontSize() - 4), IM_COL32(150, 160, 175, 255), size.c_str());
+    d->AddText(origin + ImVec2(0, -ImGui::GetFontSize() - 4), ui::color(ui::Role::TextDim), size.c_str());
     const ImVec2 corner = origin + frame;
     const float g = 14.0f;
     const bool overCorner = std::fabs(io.MousePos.x - corner.x) < g && std::fabs(io.MousePos.y - corner.y) < g && hovered;
-    d->AddTriangleFilled(corner, corner - ImVec2(g, 0), corner - ImVec2(0, g), overCorner || dragHandle_ == 9 ? ui::accentColor() : IM_COL32(130, 140, 155, 255));
+    d->AddTriangleFilled(corner, corner - ImVec2(g, 0), corner - ImVec2(0, g), overCorner || dragHandle_ == 9 ? ui::accentColor() : ui::color(ui::Role::TextDim));
     if (overCorner) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
     if (overCorner && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         dragHandle_ = 9;
@@ -818,7 +819,7 @@ void UiBuilder::drawCanvas() {
     if (preview_.root() >= 0 && preview_.node(0).children.empty() && mode_ == Mode::Document) {
         const char* hint = tr("Empty document: add elements with Add (left) or right-click in the hierarchy.");
         const ImVec2 ts = ImGui::CalcTextSize(hint);
-        d->AddText(start + ImVec2((avail.x - ts.x) * 0.5f, avail.y - ts.y - 10), IM_COL32(160, 165, 175, 255), hint);
+        d->AddText(start + ImVec2((avail.x - ts.x) * 0.5f, avail.y - ts.y - 10), ui::color(ui::Role::TextDim), hint);
     }
 }
 
@@ -849,18 +850,18 @@ void UiBuilder::drawSelectionOverlay(ImDrawList* d, ImVec2 origin, float unit) {
             const LayoutDesc& l = e->layout;
             const float ax[2] = {in.x + l.anchorMin.x * in.w, in.x + l.anchorMax.x * in.w};
             const float ay[2] = {in.y + l.anchorMin.y * in.h, in.y + l.anchorMax.y * in.h};
-            const ImU32 col = IM_COL32(255, 210, 80, 230);
+            const ImU32 col = ui::overlayColor(ui::Hue::Amber, 0.9f);
             for (int ix = 0; ix < 2; ++ix)
                 for (int iy = 0; iy < 2; ++iy) {
                     const ImVec2 a = scr(ax[ix], ay[iy]);
                     const float s = 7.0f, dx = ix == 0 ? -s : s, dy = iy == 0 ? -s : s;
                     d->AddTriangleFilled(a, a + ImVec2(dx, dy * 0.4f), a + ImVec2(dx * 0.4f, dy), col);
                 }
-            d->AddRect(scr(in.x, in.y), scr(in.right(), in.bottom()), IM_COL32(255, 210, 80, 60));
+            d->AddRect(scr(in.x, in.y), scr(in.right(), in.bottom()), ui::overlayColor(ui::Hue::Amber, 0.24f));
         }
         if (!selection_.empty())
             for (const ImVec2& h : handles) {
-                d->AddRectFilled(h - ImVec2(4, 4), h + ImVec2(4, 4), IM_COL32(255, 255, 255, 255));
+                d->AddRectFilled(h - ImVec2(4, 4), h + ImVec2(4, 4), ui::color(ui::Role::PictureMark));
                 d->AddRect(h - ImVec2(4, 4), h + ImVec2(4, 4), accent);
             }
         const std::string tag = e->name.empty() ? std::string(elementTypeName(e->type)) : e->name;

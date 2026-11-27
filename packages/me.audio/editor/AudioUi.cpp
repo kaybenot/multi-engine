@@ -10,6 +10,7 @@
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -152,7 +153,7 @@ bool soundsList(EditorContext& context, AudioInstrument& in, void (*playSound)(v
         in.sounds.erase(in.sounds.begin() + remove);
         changed = true;
     }
-    if (in.sounds.empty()) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("No sounds yet: add some, or drag sound files here."));
+    if (in.sounds.empty()) ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Warn), "%s", tr("No sounds yet: add some, or drag sound files here."));
     if (ui::button(tr("Add sound"))) {
         in.sounds.push_back({});
         changed = true;
@@ -204,7 +205,7 @@ bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, Aud
             in.conditionMax = std::max(range[0], range[1]);
             changed = true;
         }
-        if (!p) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", tr("This parameter does not exist (any more)."));
+        if (!p) ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Warn), "%s", tr("This parameter does not exist (any more)."));
     }
     return changed;
 }
