@@ -19,6 +19,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/InputControls.h"
 #include "me/editor/Widgets.h"
 
@@ -129,12 +130,12 @@ bool EditorApp::controlPicker(const char* id, json& owner, const char* key, cons
         listening_ = false;
         heardControl_.clear();
     }
-    if (!current.empty() && !info) ImGui::TextColored(ImVec4(1, 0.6f, 0.3f, 1), "%s", tr("Unknown control: it reads as zero."));
+    if (!current.empty() && !info) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Unknown control: it reads as zero."));
     ImGui::SetNextWindowSize(ImVec2(340, 420), ImGuiCond_Appearing);
     if (ImGui::BeginPopup("controls")) {
         // Listen: the next control pressed in the editor (SDL events, see onSdlEvent)
         const bool wasListening = listening_;
-        if (wasListening) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.35f, 0.2f, 1));
+        if (wasListening) ImGui::PushStyleColor(ImGuiCol_Button, ui::color(ui::Role::Bad, 0.6f));
         if (ui::button(listening_ ? tr("Listening... press a key or button") : tr("Listen"), ui::Icon::None, nullptr, false, -1.0f)) {
             listening_ = !listening_;
             heardControl_.clear();
@@ -475,7 +476,7 @@ void EditorApp::drawInputActionsWindow() {
     ImGui::TextDisabled("%s", trf("Saved in {}", "ProjectSettings/Input.json").c_str());
     if (session_) {
         ImGui::SameLine();
-        ImGui::TextColored(ImVec4(0.5f, 0.85f, 0.5f, 1), "%s", tr("Changes apply to the running game at once."));
+        ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Changes apply to the running game at once."));
     }
 
     if (changed) {

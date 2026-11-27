@@ -12,6 +12,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
@@ -151,7 +152,7 @@ void EditorApp::drawPrefsWindow() {
             prefsUndo_->reset();  // changed outside (a playing world saved it): the history starts here
         }
     }
-    if (!prefsError_.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", prefsError_.c_str());
+    if (!prefsError_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", prefsError_.c_str());
 
     auto save = [&] {
         std::string error;

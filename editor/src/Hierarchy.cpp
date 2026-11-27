@@ -20,6 +20,7 @@
 #include "EditorHelpers.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/netcode/NetComponents.h"
 #include "me/editor/Platform.h"
 #include "me/rendering/Foliage.h"
@@ -47,15 +48,15 @@ KindInfo kindOf(const World& world, EntityId e, AssetId prefab) {
         const ComponentId id = reg.idOf(name);
         return id != kInvalidComponent && world.has(id, e);
     };
-    if (has(kCameraName)) return {Kind::Camera, Icon::Camera, IM_COL32(150, 210, 255, 255)};
+    if (has(kCameraName)) return {Kind::Camera, Icon::Camera, ui::hueColor(ui::Hue::Sky)};
     if (has(kDirectionalLightName) || has(kPointLightName) || has(kSpotLightName) || has(kAreaLightName) || has(kAmbientLightName))
-        return {Kind::Light, Icon::Light, IM_COL32(255, 214, 90, 255)};
-    if (has(kServerOnlyName)) return {Kind::Server, Icon::Server, IM_COL32(200, 160, 255, 255)};
-    if (prefab) return {Kind::Prefab, Icon::Prefab, IM_COL32(110, 170, 255, 255)};
-    if (has(kClientOnlyName)) return {Kind::Client, Icon::Client, IM_COL32(110, 220, 200, 255)};
-    if (has(kStaticName)) return {Kind::Static, Icon::Static, IM_COL32(215, 185, 130, 255)};
-    if (has(kModelName)) return {Kind::Model, Icon::Model, IM_COL32(170, 190, 210, 255)};
-    return {Kind::Other, Icon::Entity, IM_COL32(160, 160, 170, 255)};
+        return {Kind::Light, Icon::Light, ui::hueColor(ui::Hue::Yellow)};
+    if (has(kServerOnlyName)) return {Kind::Server, Icon::Server, ui::hueColor(ui::Hue::Violet)};
+    if (prefab) return {Kind::Prefab, Icon::Prefab, ui::hueColor(ui::Hue::Blue)};
+    if (has(kClientOnlyName)) return {Kind::Client, Icon::Client, ui::hueColor(ui::Hue::Teal)};
+    if (has(kStaticName)) return {Kind::Static, Icon::Static, ui::hueColor(ui::Hue::Sand)};
+    if (has(kModelName)) return {Kind::Model, Icon::Model, ui::hueColor(ui::Hue::Steel)};
+    return {Kind::Other, Icon::Entity, ui::hueColor(ui::Hue::Gray)};
 }
 
 const char* kindTitle(Kind kind) {
@@ -794,7 +795,7 @@ void EditorApp::drawEditHierarchy() {
                 if (hierarchyGroup_ == 1) {
                     const AssetId prefab = edit_.meta(e).prefab;
                     key = prefab ? assets_.displayName(prefab) : std::string("~") + tr("Not placed from a prefab");
-                    looks[key] = {prefab ? Icon::Prefab : Icon::Entity, prefab ? ui::assetColor(5) : IM_COL32(160, 160, 170, 255)};
+                    looks[key] = {prefab ? Icon::Prefab : Icon::Entity, prefab ? ui::assetColor(5) : ui::hueColor(ui::Hue::Gray)};
                 } else {
                     const auto cached = cache.rows.find(e);
                     const KindInfo k = cached != cache.rows.end() ? cached->second.kind : kindOf(world, e, edit_.meta(e).prefab);
@@ -978,8 +979,8 @@ void EditorApp::drawPlayHierarchy() {
                 const Row& row = rows[i];
                 const ClientId owner = world->owner(row.e);
                 const ImU32 color = owner == kNoClient ? ImGui::GetColorU32(ImGuiCol_Text)
-                                    : (viewer && owner == viewer->id()) ? IM_COL32(115, 240, 115, 255)
-                                                                        : IM_COL32(128, 180, 255, 255);
+                                    : (viewer && owner == viewer->id()) ? ui::color(ui::Role::Good)
+                                                                        : ui::color(ui::Role::Info);
                 ImGui::PushID(static_cast<int>(row.e));
                 const ImVec2 start = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##row", row.e == selected_ && !inspectAsset_, ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_SpanAvailWidth)) {

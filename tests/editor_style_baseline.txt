@@ -4,16 +4,10 @@
 # (me/editor/Colors.h) and ui::button (me/editor/EditorUi.h). When a file has fewer, run
 # editor_style_tests <source dir> --update: the numbers only go down.
 #
-editor/include/me/editor/NodeCanvas.h 3 0
 editor/include/me/editor/Widgets.h 0 1
 editor/src/AssetPicker.cpp 0 1
-editor/src/ContentBrowser.cpp 26 0
-editor/src/EditorPanels.cpp 8 0
-editor/src/EditorUi.cpp 27 3
-editor/src/EditorViewport.cpp 18 0
-editor/src/Hierarchy.cpp 11 0
-editor/src/NodeCanvas.cpp 17 0
-editor/src/code/CodeEditorDraw.cpp 84 0
+editor/src/EditorUi.cpp 0 3
+editor/src/EditorViewport.cpp 1 0
 packages/me.actions/editor/ActionWindow.cpp 22 0
 packages/me.animation/editor/AnimationEditor.cpp 6 0
 packages/me.animation/editor/AnimationWindow.cpp 51 0

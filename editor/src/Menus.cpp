@@ -15,6 +15,7 @@
 #include "ComponentTree.h"
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -445,12 +446,12 @@ void EditorApp::drawPlayControls() {
     const float width = 300.0f;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX() + 20.0f, (ImGui::GetWindowWidth() - width) * 0.5f));
     if (!session_) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.45f, 0.95f, 0.45f, 1));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Good));
         if (ImGui::MenuItem(playAfterBuild_ ? tr("> Play (waiting for build)") : tr("> Play"))) startPlay();
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Ctrl+P or F5: server + clients in the editor"));
     } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.45f, 0.4f, 1));
+        ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
         if (ImGui::MenuItem(tr("[] Stop"))) stopPlay();
         ImGui::PopStyleColor();
         if (ImGui::MenuItem(paused_ ? tr("|> Resume") : tr("|| Pause"))) paused_ = !paused_;
@@ -460,17 +461,17 @@ void EditorApp::drawPlayControls() {
 
 void EditorApp::drawStatus() {
     std::string build;
-    ImVec4 buildColor(0.6f, 0.6f, 0.6f, 1);
+    ImVec4 buildColor = ui::colorVec(ui::Role::TextDim);
     if (buildState_ == 1) {
         build = tr("C#: building...");
-        buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
+        buildColor = ui::colorVec(ui::Role::Warn);
     } else if (lastBuildFailed_) {
         build = tr("C#: errors");
-        buildColor = ImVec4(1.0f, 0.45f, 0.4f, 1);
+        buildColor = ui::colorVec(ui::Role::Bad);
     }
     if (gameBuildState_ == 1) {
         build = tr("building game...");
-        buildColor = ImVec4(1.0f, 0.8f, 0.35f, 1);
+        buildColor = ui::colorVec(ui::Role::Warn);
     }
     std::string right = std::format("{} | {:.0f} FPS | {}", session_ ? (paused_ ? tr("paused") : tr("playing")) : tr("editing"), fps_, ctx_->caps().adapterName);
     for (const ActivePackage& m : editorPackages_) {
@@ -487,7 +488,7 @@ void EditorApp::drawStatus() {
     }
     if (!ai.empty()) {
         build = build.empty() ? ai : ai + "  " + build;
-        if (buildState_ != 1 && gameBuildState_ != 1 && !lastBuildFailed_) buildColor = ImVec4(0.55f, 0.75f, 1.0f, 1);
+        if (buildState_ != 1 && gameBuildState_ != 1 && !lastBuildFailed_) buildColor = ui::colorVec(ui::Role::Info);
     }
     float buildWidth = build.empty() ? 0.0f : ImGui::CalcTextSize(build.c_str()).x + 16.0f;
     float textWidth = ImGui::CalcTextSize(right.c_str()).x;
@@ -728,7 +729,7 @@ void EditorApp::drawAbout() {
     ImGui::SeparatorText(tr("Packages"));
     for (const PackageManifest& m : PackageCatalog::instance().packages()) {
         const bool on = projectOpen_ && packages_.enabled(m.id);
-        ImGui::TextColored(on ? ImVec4(0.45f, 0.9f, 0.45f, 1) : ImVec4(0.6f, 0.6f, 0.6f, 1), "%s %s", on ? "*" : "-", m.displayName.c_str());
+        ImGui::TextColored(on ? ui::colorVec(ui::Role::Good) : ui::colorVec(ui::Role::TextDim), "%s %s", on ? "*" : "-", m.displayName.c_str());
         ImGui::SameLine();
         ImGui::TextDisabled("%s %s", m.id.c_str(), m.version.c_str());
     }

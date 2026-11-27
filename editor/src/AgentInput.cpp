@@ -17,6 +17,7 @@
 #include "EditorApp.h"
 #include "LogBuffer.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/Log.h"
 
 namespace me::editor {
@@ -224,7 +225,7 @@ void EditorApp::drawAgentBar() {
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking;
     if (ImGui::Begin("##agentBar", nullptr, flags)) {
-        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", tr("An AI assistant is using the editor"));
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("An AI assistant is using the editor"));
         ImGui::SameLine();
         if (ui::smallButton(tr("Stop"))) {
             for (auto& a : agentActions_) finishAgentAction(*a, "Stopped by the user.");

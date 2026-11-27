@@ -13,6 +13,7 @@
 
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 #include "me/core/Log.h"
 #include "mcp/McpServer.h"
 
@@ -160,13 +161,13 @@ void EditorApp::drawMcpWindow() {
 
     // ---- status + settings
     if (running) {
-        ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("Running"));
+        ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Running"));
         ImGui::SameLine();
         ImGui::TextUnformatted(url.c_str());
         ImGui::SameLine();
         copyButton("url", url);
     } else {
-        ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.4f, 1), "%s", s.value("enabled", true) ? tr("Not running") : tr("Off"));
+        ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", s.value("enabled", true) ? tr("Not running") : tr("Off"));
         if (!mcpError_.empty()) {
             ImGui::SameLine();
             ImGui::TextWrapped("%s", mcpError_.c_str());
@@ -205,7 +206,7 @@ void EditorApp::drawMcpWindow() {
                                     "Engine.Tools mcp): no window, no focus taken, no sound, offscreen frames at a limited rate and a lower "
                                     "process priority, so you can keep working or playing meanwhile."));
         if (options_.background) {
-            ImGui::TextColored(ImVec4(0.45f, 0.9f, 0.45f, 1), "%s", tr("This editor runs in the background."));
+            ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("This editor runs in the background."));
             ImGui::SameLine();
             if (ui::smallButton(tr("Hide the window"))) app_->hide();
         }
@@ -367,9 +368,9 @@ void EditorApp::drawMcpWindow() {
                     ImGui::TableNextColumn();
                     ImGui::TextDisabled("%s", tool->package.c_str());
                     ImGui::TableNextColumn();
-                    if (tool->readOnly) ImGui::TextColored(ImVec4(0.5f, 0.75f, 1.0f, 1), "%s", tr("[read]"));
-                    else if (tool->destructive) ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.4f, 1), "%s", tr("[changes/deletes]"));
-                    else ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1), "%s", tr("[changes]"));
+                    if (tool->readOnly) ImGui::TextColored(ui::colorVec(ui::Role::Info), "%s", tr("[read]"));
+                    else if (tool->destructive) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", tr("[changes/deletes]"));
+                    else ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("[changes]"));
                     ImGui::SameLine();
                     ImGui::TextWrapped("%s", tool->description.c_str());
                 }
@@ -397,7 +398,7 @@ void EditorApp::drawMcpWindow() {
                     ImGui::TableNextColumn();
                     ImGui::TextDisabled("%s", it->caller.c_str());
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(it->ok ? ImVec4(0.8f, 0.9f, 0.8f, 1) : ImVec4(1.0f, 0.45f, 0.4f, 1), "%s", it->tool.c_str());
+                    ImGui::TextColored(it->ok ? ui::colorVec(ui::Role::Text) : ui::colorVec(ui::Role::Bad), "%s", it->tool.c_str());
                     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", it->arguments.c_str());
                     ImGui::TableNextColumn();
                     ImGui::Text("%.0f", it->milliseconds);

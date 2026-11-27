@@ -1,4 +1,5 @@
 #include "me/editor/EditorUi.h"
+#include "me/editor/Colors.h"
 
 #include <algorithm>
 #include <cmath>
@@ -222,7 +223,7 @@ void drawIcon(ImDrawList* d, Icon icon, ImVec2 c, float s, ImU32 col) {
             break;
         case Icon::Material:
             d->AddCircleFilled(c, h * 0.85f, col, 24);
-            d->AddCircleFilled(P(-0.3f, -0.3f), h * 0.25f, IM_COL32(255, 255, 255, 140), 12);
+            d->AddCircleFilled(P(-0.3f, -0.3f), h * 0.25f, color(Role::OnFill, 0.55f), 12);
             break;
         case Icon::Audio:
             rect(-0.85f, -0.3f, -0.45f, 0.3f, true);
@@ -305,13 +306,13 @@ void drawIcon(ImDrawList* d, Icon icon, ImVec2 c, float s, ImU32 col) {
             break;
         case Icon::Warning:
             d->AddTriangleFilled(P(0, -0.95f), P(0.95f, 0.8f), P(-0.95f, 0.8f), col);
-            d->AddLine(P(0, -0.35f), P(0, 0.25f), IM_COL32(20, 20, 20, 255), t * 1.4f);
-            d->AddCircleFilled(P(0, 0.52f), t * 0.9f, IM_COL32(20, 20, 20, 255));
+            d->AddLine(P(0, -0.35f), P(0, 0.25f), color(Role::OnSignal), t * 1.4f);
+            d->AddCircleFilled(P(0, 0.52f), t * 0.9f, color(Role::OnSignal));
             break;
         case Icon::Error:
             d->AddCircleFilled(c, h * 0.92f, col, 20);
-            d->AddLine(P(-0.38f, -0.38f), P(0.38f, 0.38f), IM_COL32(255, 255, 255, 255), t * 1.4f);
-            d->AddLine(P(0.38f, -0.38f), P(-0.38f, 0.38f), IM_COL32(255, 255, 255, 255), t * 1.4f);
+            d->AddLine(P(-0.38f, -0.38f), P(0.38f, 0.38f), color(Role::OnFill), t * 1.4f);
+            d->AddLine(P(0.38f, -0.38f), P(-0.38f, 0.38f), color(Role::OnFill), t * 1.4f);
             break;
         case Icon::Info:
             d->AddCircle(c, h * 0.88f, col, 20, t);
@@ -411,25 +412,26 @@ Icon assetIcon(int type) {
 }
 
 ImU32 assetColor(int type) {
+    // (the numbers are AssetType)
     switch (type) {
-        case 1: return IM_COL32(222, 184, 92, 255);
-        case 2: return IM_COL32(120, 190, 240, 255);
-        case 3: return IM_COL32(140, 210, 140, 255);
-        case 4: return IM_COL32(200, 200, 210, 255);
-        case 5: return IM_COL32(90, 160, 255, 255);
-        case 6: return IM_COL32(150, 220, 120, 255);
-        case 7: return IM_COL32(240, 160, 90, 255);
-        case 8: return IM_COL32(190, 190, 190, 255);
-        case 9: return IM_COL32(200, 130, 240, 255);
-        case 10: return IM_COL32(235, 120, 170, 255);
-        case 11: return IM_COL32(110, 220, 210, 255);
-        case 12: return IM_COL32(250, 120, 90, 255);
-        case 13: return IM_COL32(120, 200, 255, 255);
-        case 14: return IM_COL32(255, 200, 110, 255);
-        case 15: return IM_COL32(210, 210, 150, 255);
-        case 18: return IM_COL32(130, 190, 90, 255);   // Terrain
-        case 19: return IM_COL32(200, 170, 100, 255);  // TerrainMaterial
-        default: return IM_COL32(170, 170, 170, 255);
+        case 1: return hueColor(Hue::Amber);    // Folder
+        case 2: return hueColor(Hue::Sky);      // Model
+        case 3: return hueColor(Hue::Green);    // Texture
+        case 4: return hueColor(Hue::Steel);    // Scene
+        case 5: return hueColor(Hue::Blue);     // Prefab
+        case 6: return hueColor(Hue::Lime);     // Script
+        case 7: return hueColor(Hue::Orange);   // Audio
+        case 8: return hueColor(Hue::Gray);     // Text
+        case 9: return hueColor(Hue::Violet);   // ShaderGraph
+        case 10: return hueColor(Hue::Pink);    // Material
+        case 11: return hueColor(Hue::Teal);    // Animation
+        case 12: return hueColor(Hue::Coral);   // AudioEvent
+        case 13: return hueColor(Hue::Cyan);    // UiDocument
+        case 14: return hueColor(Hue::Yellow);  // UiStyleSheet
+        case 15: return hueColor(Hue::Sand);    // Font
+        case 18: return hueColor(Hue::Lime);    // Terrain
+        case 19: return hueColor(Hue::Sand);    // TerrainMaterial
+        default: return hueColor(Hue::Gray);
     }
 }
 
@@ -689,8 +691,8 @@ void helpBox(const char* text, int kind) {
     const ImVec2 textSize = ImGui::CalcTextSize(text, nullptr, false, wrap);
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const ImVec2 size(width, std::max(textSize.y, fs) + style.FramePadding.y * 2);
-    const ImU32 colors[] = {accentColor(0.18f), IM_COL32(230, 170, 40, 45), IM_COL32(230, 70, 60, 50)};
-    const ImU32 iconColors[] = {accentColor(), IM_COL32(240, 180, 50, 255), IM_COL32(240, 90, 80, 255)};
+    const ImU32 colors[] = {accentColor(0.18f), color(Role::Warn, 0.18f), color(Role::Bad, 0.2f)};
+    const ImU32 iconColors[] = {accentColor(), color(Role::Warn), color(Role::Bad)};
     kind = std::clamp(kind, 0, 2);
     ImDrawList* d = ImGui::GetWindowDrawList();
     d->AddRectFilled(pos, ImVec2(pos.x + size.x, pos.y + size.y), colors[kind], style.FrameRounding);
