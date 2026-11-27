@@ -276,7 +276,7 @@
     "Source (clips)": "Źródło (klipy)",
     "Source and target": "Źródło i cel",
     "Source chains (name, start bone, end bone)": "Łańcuchy źródła (nazwa, kość początkowa, kość końcowa)",
-    "Space: play  ,/.: frame  K: key  Del: delete  Ctrl+C/V/D  Tab: curves  F: fit  Ctrl+wheel: zoom  Alt+drag: scale keys": "Spacja: odtwarzaj  ,/.: klatka  K: klucz  Del: usuń  Ctrl+C/V/D  Tab: krzywe  F: dopasuj  Ctrl+kółko: powiększenie  Alt+przeciągnięcie: skaluj klucze",
+    "Space: play  ,/.: frame  K: key  Del: delete  Ctrl+C/V/D  Tab: curves  F: fit  Ctrl+wheel: zoom  Shift+wheel: pan  Alt+drag: scale keys": "Spacja: odtwarzaj  ,/.: klatka  K: klucz  Del: usuń  Ctrl+C/V/D  Tab: krzywe  F: dopasuj  Ctrl+kółko: powiększenie  Shift+kółko: przesuwanie  Alt+przeciągnięcie: skaluj klucze",
     "Speed": "Prędkość",
     "speed": "prędkość",
     "Speed (m/s)": "Prędkość (m/s)",

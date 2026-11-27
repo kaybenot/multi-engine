@@ -28,6 +28,8 @@ public:
     double origin = 0.0;  // the time at the left edge of the lanes
     bool snapping = true;
     double snapStep = 0.05;  // seconds of the grid things snap to
+    // > 0: the ruler and the grid count frames at this rate (animation clips) instead of seconds.
+    double frameRate = 0.0;
 
     // Once per frame, with the rectangle of the lanes (where time is drawn) and the length of what is shown:
     // handles zoom (Ctrl + wheel, at the cursor), pan (middle button drag; Shift + wheel or a horizontal wheel)
