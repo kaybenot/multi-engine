@@ -68,7 +68,8 @@ add_executable(me_web_probe
     ${P}/me.graphics/src/RenderGraph.cpp
     ${P}/me.graphics/src/FrameCapture.cpp
     # the renderer (not WorldView: worlds and replication, not ManagedFeatures: C#, not the shader warm-up:
-    # SceneRendererWarmup / ShaderWarmup / GameWarmup, which the probe does not call)
+    # SceneRendererWarmup / ShaderWarmup / GameWarmup, which the probe does not call; no renderer extensions:
+    # terrains, water and particles are their packages' and the probe has no package system)
     ${P}/me.render.universal/src/SceneRenderer.cpp
     ${P}/me.render.universal/src/SceneRendererInit.cpp
     ${P}/me.render.universal/src/SceneRendererPipelines.cpp
@@ -85,7 +86,6 @@ add_executable(me_web_probe
     ${P}/me.render.universal/src/Clouds.cpp
     ${P}/me.render.universal/src/ScreenEffects.cpp
     ${P}/me.render.universal/src/ScreenSpaceGI.cpp
-    ${P}/me.render.universal/src/Vfx.cpp
     ${P}/me.render.universal/src/RendererExtension.cpp
     # the WebGPU backend
     ${P}/me.graphics.webgpu/src/WebGpuDevice.cpp
@@ -101,7 +101,6 @@ add_executable(me_web_probe
 target_include_directories(me_web_probe PRIVATE
     ${ME_ROOT}/core/include
     ${P}/me.rendering/include
-    ${P}/me.vfx/include
     ${P}/me.graphics/include
     ${P}/me.render.universal/include
     ${P}/me.render.universal/src

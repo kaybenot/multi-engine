@@ -1,9 +1,11 @@
 #pragma once
 // Renderer extensions: what other packages draw with the Universal Render Pipeline (terrains:
-// me.terrain, water: me.water, the data of visual effects: me.vfx). The renderer knows none of
-// them: a package registers an ExtensionType when it is loaded (and removes it when it is
-// unloaded), and every SceneRenderer creates one RendererExtension of each type.
+// me.terrain, water: me.water, visual effects: me.vfx). The renderer knows none of them: a package
+// registers an ExtensionType when it is loaded (and removes it when it is unloaded), and every
+// SceneRenderer creates one RendererExtension of each type.
 //
+// Scene geometry (terrains, water): drawn like the scene's own objects, so a view that has some has
+// opaque content (the depth prepass, MSAA). Called while prepare() says there is something to draw:
 //   collect()          per view, from the world: what to draw (WorldView::collectLighting), kept in
 //                      SceneLighting::extensions[id] (the extension's own type)
 //   prepare()          per view, early in render(): uploads, culling; true = something to draw
@@ -15,8 +17,27 @@
 //   cameraInside()     the camera is inside it (under water): aerial perspective and fog are skipped,
 //                      recordCameraInside() draws instead
 //
-// Extensions are engine packages built with the renderer: they may use its private headers
-// (packages/me.render.universal/src: PostProcess.h, Shadows.h, ...).
+// Effects (particles): simulated on the GPU and drawn over the scene; they are not scene geometry,
+// so they turn on neither the prepass nor MSAA. These are called on every extension of the
+// renderer, whatever prepare() said, in this order:
+//   beginView()                once per view, when the scene's items are sorted and before the frame's
+//                              buffers are written: what this view shows, the materials it draws with
+//   recordSimulation()         with the frame's first passes: compute that runs before anything is drawn
+//   recordViewCompute()        before the depth prepass: compute over this view (lights into clusters, sorting)
+//   drawOpaqueEffects()        inside the camera's opaque pass, after the scene and drawOpaque()
+//   drawShadowEffects()        inside each cascade of the main light
+//   recordBeforeTransparent()  before the transparent pass: copies of the camera's depth and color
+//   readTransparent()          what its draws in the transparent pass sample
+//   transparentDraws()         its draws in the transparent pass; the renderer orders them with the
+//   drawTransparent()          scene's transparent items (queue, then far to near) and calls back
+//   lights()                   lights its effects emit, for every lit material (frame set bindings 18, 19)
+//   particlePipelineLayout()   the pipeline layout of shaders whose vertices are particles
+//   effects()                  the one that plays SceneLighting::effects answers the renderer's effect API
+// and when something changes: invalidateAsset(), dropTarget().
+//
+// Extensions use the renderer through its public functions (me/render/SceneRenderer.h and the layers
+// under it: meshes and materials by handle, the frame's sets and items); what a pass needs of the
+// frame comes in ExtensionFrame, ExtensionDraw and ExtensionShadowDraw.
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -43,6 +64,7 @@ class PostProcess;
 struct SceneView;
 struct SceneLighting;
 struct RenderStats;
+struct EffectStats;
 struct ShadowCascade;
 
 // What an extension gets to create its GPU objects.
@@ -50,12 +72,19 @@ struct ExtensionInit {
     rhi::Device* device = nullptr;
     PostProcess* post = nullptr;  // shared GPU helpers (shader modules, dummy resources); nullptr in tests without shaders
     rhi::ResourceSetLayout frameSetLayout = {};
+    // The other sets every shader of the renderer shares (pipeline layouts of an extension's own):
+    rhi::ResourceSetLayout textureSetLayout = {};  // set 1: a material's textures (MaterialSystem::materialTextureSet)
+    rhi::ResourceSetLayout inputSetLayout = {};    // set 2: pass inputs (SceneRenderer::allocateInputSet)
+    std::string shaderDirectory;                   // the renderer's compiled shaders ("<name>.<entry>" + rhi::shaderFileSuffix)
+    size_t bufferAlignment = 256;                  // of uniform / storage buffer offsets on this device
+    uint32_t lightClusters = 0;                    // clusters of the light grid (frame set binding 3; ExtensionLights::bins)
 };
 
 // One view of render().
 struct ExtensionFrame {
-    RenderGraph* graph = nullptr;
+    RenderGraph* graph = nullptr;  // (beginView: not begun yet, no passes there)
     uint32_t frameIndex = 0;
+    uint32_t target = 0;         // the render target drawn into (SceneRenderer::target): what is kept per target
     const SceneView* view = nullptr;
     const void* data = nullptr;  // what collect() stored for this extension (nullptr: nothing)
     Vec3 origin;                 // render space = world space - origin (positions in `data` are world space)
@@ -78,6 +107,35 @@ struct ExtensionDraw {
     rhi::ResourceSet frameSet = {};
     uint32_t frameOffset = 0;
     uint32_t materialOffset = 0;  // the default material's block (set 0 binding of the material)
+    RenderStats* stats = nullptr;  // this render()'s counters: an extension adds the draw calls it records
+};
+
+/// A draw of an extension inside the transparent pass (RendererExtension::transparentDraws). The renderer
+/// orders them with the scene's transparent items: by queue, then far to near.
+struct ExtensionTransparentDraw {
+    float distance2 = 0.0f;  // squared distance to the camera
+    int32_t queue = 0;       // the render queue of its shader (ShaderRenderState::queue)
+};
+
+/// Lights the effects of an extension emit (particle lights), read by every lit material through the frame
+/// set (me_lighting.slang): the lights and, per cluster of the light grid, which of them reach it. The
+/// buffers are bound in every frame set of the renderer; `binned` says whether this view's bins are filled.
+struct ExtensionLights {
+    rhi::Buffer lights = {};  // binding 18
+    rhi::Buffer bins = {};    // binding 19: per cluster a count, then binStride - 1 light indices
+    uint32_t binStride = 0;   // uints per cluster
+    bool binned = false;      // this view has such lights (FrameData::vfx)
+};
+
+/// What the renderer's effect API (SceneRenderer::effectStats, effectError, prewarmEffect; the error mesh
+/// where a broken effect plays) asks the extension that plays SceneLighting::effects (package me.vfx).
+class EffectPlayer {
+public:
+    virtual ~EffectPlayer() = default;
+    virtual bool failed(uint64_t asset) = 0;                  // the effect cannot be loaded or compiled
+    virtual std::string error(uint64_t asset) const = 0;      // why ("" if it can be shown)
+    virtual bool prewarm(uint64_t asset) = 0;                 // the shader warm-up: loads it (false: it cannot be)
+    virtual void stats(EffectStats& out) const = 0;           // what the last render() drew
 };
 
 /// What the shader warm-up asks an extension for (SceneRenderer::prewarmEngine, docs/design/pipeline-cache.md):
@@ -100,6 +158,7 @@ struct ExtensionShadowDraw {
     int cascade = 0;
     rhi::Format depthFormat = rhi::Format::Undefined;
     bool depthClamp = false;
+    RenderStats* stats = nullptr;  // this render()'s counters (shadowDrawCalls)
 };
 
 class RendererExtension {
@@ -122,6 +181,24 @@ public:
     /// An extension without it still works; its pipelines are then made by the warm-up render or,
     /// failing that, during gameplay (the coverage test reports them).
     virtual void prewarm(const ExtensionPrewarm& /*p*/) {}
+
+    // ---- effects (see the top of this file): called on every extension, whatever prepare() said
+    virtual void beginView(const ExtensionFrame& /*frame*/) {}
+    virtual void recordSimulation(const ExtensionFrame& /*frame*/) {}
+    virtual void recordViewCompute(const ExtensionFrame& /*frame*/) {}
+    virtual void drawOpaqueEffects(RGContext& /*c*/, const ExtensionDraw& /*d*/) {}
+    virtual void drawShadowEffects(const ExtensionShadowDraw& /*d*/) {}
+    /// color / depth: the camera's targets, invalid while nothing was drawn into them.
+    virtual void recordBeforeTransparent(const ExtensionFrame& /*frame*/, RGTexture /*color*/, RGTexture /*depth*/) {}
+    virtual void readTransparent(RGBuilder& /*b*/) {}
+    /// Appends this view's draws; drawTransparent() gets the index of one among those it appended.
+    virtual void transparentDraws(std::vector<ExtensionTransparentDraw>& /*out*/) const {}
+    virtual void drawTransparent(RGContext& /*c*/, const ExtensionDraw& /*d*/, uint32_t /*index*/) {}
+    virtual bool lights(ExtensionLights& /*out*/) const { return false; }  // true: it has such lights (the first one wins)
+    virtual rhi::PipelineLayout particlePipelineLayout() const { return {}; }
+    virtual void invalidateAsset(uint64_t /*asset*/) {}  // an asset changed on disk (0: all of them)
+    virtual void dropTarget(uint32_t /*target*/) {}      // a render target is gone: what was kept for it
+    virtual EffectPlayer* effects() { return nullptr; }
 };
 
 struct ExtensionType {
@@ -132,7 +209,7 @@ struct ExtensionType {
     // `client`: the client world's host (interpolated transforms, the server's clock: me/runtime/WorldHost.h)
     // or nullptr. An extension needs nothing of the network to place what it draws.
     std::function<void(const World& world, const WorldHost* client, SceneLighting& lighting, std::shared_ptr<void>& out)> collect;
-    // Functions of the package the renderer calls (a type the two agree on, e.g. vfx::RenderServices).
+    // Functions of the package the renderer calls (a type the two agree on).
     std::shared_ptr<const void> services;
     /// The lowest renderer tier it runs on (docs/design/rhi.md): Compat (every device) or Full
     /// (skipped on a Compat device, which says so). Declared by every type.

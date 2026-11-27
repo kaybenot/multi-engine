@@ -1,6 +1,6 @@
 // Multi Engine shader library: visual effects (package me.vfx, the VFX Graph). What the
-// simulation kernels and the outputs of a compiled effect share with the renderer
-// (packages/me.render.universal/src/Vfx.cpp): the particle buffers, the push constants, random
+// simulation kernels and the outputs of a compiled effect share with the package's renderer
+// extension (packages/me.vfx/render/Vfx.cpp): the particle buffers, the push constants, random
 // numbers, noise, shapes and transforms the graph's blocks and operators use.
 //
 // Buffers of one particle system (set 3; the compiled effect's own kernels and outputs):

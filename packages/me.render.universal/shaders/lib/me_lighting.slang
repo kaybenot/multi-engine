@@ -6,7 +6,7 @@
 // screen x exponential depth slices); every frame the renderer assigns lights to the clusters
 // they touch (CPU, ClusteredForward.cpp), and a pixel only loops over the lights of its cluster.
 // Particle lights of visual effects (VFX Graph: Output Particle Light) are binned into the same
-// grid on the GPU every view (src/Vfx.cpp) and read here too, so they light everything.
+// grid on the GPU every view (packages/me.vfx/render/Vfx.cpp) and read here too, so they light everything.
 #pragma once
 #include "me_core.slang"
 #include "me_shadows.slang"

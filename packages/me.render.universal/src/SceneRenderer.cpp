@@ -54,7 +54,11 @@ void SceneRenderer::useMaterial(MaterialHandle m) {
     build_.used.push_back(m);
 }
 
-rhi::PipelineLayout SceneRenderer::particlePipelineLayout() const { return vfx_ ? vfx_->pipelineLayout() : rhi::PipelineLayout{}; }
+rhi::PipelineLayout SceneRenderer::particlePipelineLayout() const {
+    for (const ExtensionSlot& s : extensions_)
+        if (const rhi::PipelineLayout layout = s.extension->particlePipelineLayout()) return layout;
+    return {};
+}
 
 MaterialHandle MaterialSystem::builtinEffect(BuiltinEffect effect) const {
     const size_t i = static_cast<size_t>(effect);
@@ -115,9 +119,10 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
     // items whose mesh is still being read, or that have none, are left out; a mesh that could not be loaded is
     // drawn with the error material; a visual effect that did not compile shows as the error mesh where it plays
     bool brokenEffects = false;
-    if (vfx_)
+    EffectPlayer* effects = effectPlayer();  // (the extensions follow the registry: a package came or went)
+    if (effects)
         for (const SceneEffect& se : world.lighting.effects)
-            if (se.asset && vfx_->failed(se.asset)) brokenEffects = true;
+            if (se.asset && effects->failed(se.asset)) brokenEffects = true;
     if (brokenEffects ||
         std::any_of(worldItems.begin(), worldItems.end(), [this](const DrawItem& i) { return i.mesh == kMeshLoading || i.mesh == kMeshNone || i.mesh == errorMesh_; })) {
         drawable_.clear();
@@ -128,7 +133,7 @@ void SceneRenderer::render(rhi::CommandList& cmd, uint32_t frameIndex, const Sce
         }
         if (brokenEffects)
             for (const SceneEffect& se : world.lighting.effects) {
-                if (!se.asset || !vfx_->failed(se.asset)) continue;
+                if (!se.asset || !effects->failed(se.asset)) continue;
                 DrawItem d;
                 d.mesh = errorMesh_;
                 d.material = errorMaterial_;
@@ -304,8 +309,34 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     materialOffsets_.assign(materials_.size(), SIZE_MAX);
     for (const DrawItem& item : sorted_) useMaterial(item.material);
     planSkinning(frameIndex);  // which items the compute pass deforms, where their vertices go
-    // visual effects: their instances, this frame's spawns, the materials they draw with
-    if (vfx_) vfx_->begin(view, frameIndex, current_, viewProjNoJitter);
+    // --- renderer extensions (terrains, water, effects, ...): what they need of this view
+    ExtensionFrame extensionFrame;
+    extensionFrame.graph = &graph_;
+    extensionFrame.frameIndex = frameIndex;
+    extensionFrame.target = current_;
+    extensionFrame.view = &view;
+    extensionFrame.origin = view.renderOrigin;
+    extensionFrame.camera = view.cameraPosition;
+    extensionFrame.viewProj = viewProjNoJitter;
+    // the same detail on screen at any resolution and field of view (1080 lines at 60 degrees = 1)
+    extensionFrame.lodScale = view.orthographic ? 1.0f : static_cast<float>(height_) / (2.0f * std::tan(view.fovY * 0.5f)) / 935.3f;
+    extensionFrame.width = width_;
+    extensionFrame.height = height_;
+    extensionFrame.time = view.time;
+    extensionFrame.farPlane = view.farPlane;
+    extensionFrame.quality = &quality_;
+    extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
+    extensionFrame.frameSet = &build_.frameSet;
+    extensionFrame.frameOffset = &build_.frameOffset;
+    auto extensionData = [&](const ExtensionSlot& s) {  // what collect() stored for it
+        auto data = view.lighting.extensions.find(s.id);
+        extensionFrame.data = data != view.lighting.extensions.end() ? data->second.get() : nullptr;
+    };
+    // effects: their instances, this frame's spawns, the materials they draw with
+    for (ExtensionSlot& s : extensions_) {
+        extensionData(s);
+        s.extension->beginView(extensionFrame);
+    }
 
     // --- exposure: lights are drawn pre-exposed (in half floats 100000 lux would not fit)
     preExposure_ = post_ ? post_->preExposure(current_, view.environment, frameIndex) : 1.0f / kPi;
@@ -390,25 +421,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     };
 
     // --- renderer extensions (terrains, water, ...): uploads, culling of the camera and the cascades
-    syncExtensions();
-    ExtensionFrame extensionFrame;
-    extensionFrame.graph = &graph_;
-    extensionFrame.frameIndex = frameIndex;
-    extensionFrame.view = &view;
-    extensionFrame.origin = view.renderOrigin;
-    extensionFrame.camera = view.cameraPosition;
-    extensionFrame.viewProj = viewProjNoJitter;
-    // the same detail on screen at any resolution and field of view (1080 lines at 60 degrees = 1)
-    extensionFrame.lodScale = view.orthographic ? 1.0f : static_cast<float>(height_) / (2.0f * std::tan(view.fovY * 0.5f)) / 935.3f;
-    extensionFrame.width = width_;
-    extensionFrame.height = height_;
-    extensionFrame.time = view.time;
-    extensionFrame.farPlane = view.farPlane;
-    extensionFrame.quality = &quality_;
-    extensionFrame.reflections = quality_.screenSpaceReflections && view.environment.ssr.enabled && view.environment.ssr.intensity > 0.0f;
     if (shadowMapsBound) extensionFrame.cascades = &planner.cascades();
-    extensionFrame.frameSet = &build_.frameSet;
-    extensionFrame.frameOffset = &build_.frameOffset;
     bool anyExtension = false;
     // The frame's phases as groups of passes (the Frame Debugger's tree, the profiler's GPU track,
     // labels in graphics debuggers). Renderer features get a group of their own (runFeatures).
@@ -427,7 +440,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             return [this](RGContext& c) { recordSkinning(c.cmd); };
         });
     }
-    if (vfx_) vfx_->recordSimulation(graph_);  // particles: once per frame, before anything draws them
+    for (ExtensionSlot& s : extensions_) {  // particles: once per frame, before anything draws them
+        extensionData(s);
+        s.extension->recordSimulation(extensionFrame);
+    }
     graph_.endGroup();  // Prepare
     runFeatures(InjectionPoint::BeforeRendering);
     runFeatures(InjectionPoint::BeforeShadows);
@@ -558,7 +574,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     runFeatures(InjectionPoint::BeforeOpaque);
     graph_.beginGroup("Depth and Screen Effects");
     // particle lights into this view's clusters (every lit material reads them), sorted particles
-    if (vfx_) vfx_->recordViewCompute(graph_);
+    for (ExtensionSlot& s : extensions_) {
+        extensionData(s);
+        s.extension->recordViewCompute(extensionFrame);
+    }
     // MSAA: the opaque objects into multisampled targets, resolved before the sky (unless features
     // already drew into the camera targets: then this frame goes without)
     const uint32_t samples = msaaSamples();
@@ -705,7 +724,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             return [this, opaqueCount, terrainVisible](RGContext& c) {
                 drawRange(c, 0, opaqueCount, false);
                 if (terrainVisible) drawExtensionsOpaque(c);
-                if (vfx_) vfx_->drawOpaque(c);
+                drawExtensionEffects(c);
             };
         });
     } else {
@@ -718,7 +737,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             return [this, opaqueCount, terrainVisible](RGContext& c) {
                 drawRange(c, 0, opaqueCount, false);
                 if (terrainVisible) drawExtensionsOpaque(c);
-                if (vfx_) vfx_->drawOpaque(c);
+                drawExtensionEffects(c);
             };
         });
     }
@@ -791,30 +810,31 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     }
     runFeatures(InjectionPoint::BeforeTransparent);
     graph_.beginGroup("Transparent");
-    // visual effects: the scene behind them (soft particles, distortion; depth collisions next frame)
-    RGTexture vfxDepth, vfxColor;
-    if (vfx_) {
-        RGGroup group(graph_, "VFX");
-        if (build_.depthStarted) vfxDepth = vfx_->recordDepthCopy(graph_, build_.depth);
-        if (build_.colorStarted && vfx_->hasTransparent()) vfxColor = vfx_->recordColorCopy(graph_, build_.color);
+    // effects: the scene behind them (soft particles, distortion; depth collisions next frame), then their
+    // draws of this pass
+    for (ExtensionSlot& s : extensions_) {
+        extensionData(s);
+        s.extension->recordBeforeTransparent(extensionFrame, build_.colorStarted ? build_.color : RGTexture{},
+                                             build_.depthStarted ? build_.depth : RGTexture{});
     }
-    if (opaqueCount < sorted_.size() || (vfx_ && vfx_->hasTransparent())) {
+    collectExtensionTransparent();
+    if (opaqueCount < sorted_.size() || !extensionTransparent_.empty()) {
         graph_.addPass("Transparent", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, build_.color, cameraColorLoad(), clearColor);
             b.setDepth(build_.depth, cameraDepthLoad(), 1.0f, true);
             readShadows(b);
             readEnvironment(b);
             if (fogRecorded && fog_->volumeTexture()) b.read(fog_->volumeTexture());
-            if (vfxDepth) b.read(vfxDepth);
-            if (vfxColor) b.read(vfxColor);
-            return [this, opaqueCount, vfxDepth, vfxColor](RGContext& c) {
-                if (!vfx_ || !vfx_->hasTransparent()) {
+            for (ExtensionSlot& s : extensions_) s.extension->readTransparent(b);
+            return [this, opaqueCount](RGContext& c) {
+                if (extensionTransparent_.empty()) {
                     drawRange(c, opaqueCount, sorted_.size(), true);
                     return;
                 }
                 // meshes and effects together, back to front (queue first)
+                const ExtensionDraw draw = extensionDraw();
                 const Vec3 eye = build_.view->cameraPosition;
-                auto meshFirst = [&](size_t item, const Vfx::TransparentDraw& fx) {
+                auto meshFirst = [&](size_t item, const ExtensionTransparentDraw& fx) {
                     const DrawItem& d = sorted_[item];
                     const int queue = shaders_[materials_[d.material].shader].meta->state.queue;
                     if (queue != fx.queue) return queue < fx.queue;
@@ -822,12 +842,12 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                     return dx * dx + dy * dy + dz * dz >= fx.distance2;
                 };
                 size_t next = opaqueCount;
-                for (const Vfx::TransparentDraw& fx : vfx_->transparentDraws()) {
+                for (const ExtensionTransparent& fx : extensionTransparent_) {
                     size_t end = next;
-                    while (end < sorted_.size() && meshFirst(end, fx)) ++end;
+                    while (end < sorted_.size() && meshFirst(end, fx.draw)) ++end;
                     drawRange(c, next, end, true);
                     next = end;
-                    vfx_->drawTransparent(c, fx, vfxDepth, vfxColor);
+                    extensions_[fx.slot].extension->drawTransparent(c, draw, fx.index);
                 }
                 drawRange(c, next, sorted_.size(), true);
             };
@@ -954,6 +974,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     rhi::ResourceSet frameSet = data ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     rhi::ResourceSet casterSet = frameSet && !shadowDraws_.empty() ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     if (!data || !frameSet || (!shadowDraws_.empty() && !casterSet)) return;
+    ExtensionLights particleLights;  // lights the extensions' effects emit (bindings 18, 19)
+    for (const ExtensionSlot& s : extensions_)
+        if (s.extension->lights(particleLights)) break;
     {
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
@@ -1016,9 +1039,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
-        if (vfx_ && vfx_->binsLights()) {
+        if (particleLights.binned) {
             fd.vfx[0] = 1.0f;
-            fd.vfx[1] = static_cast<float>(Vfx::kBinStride - 1);
+            fd.vfx[1] = static_cast<float>(particleLights.binStride - 1);
         }
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
@@ -1203,10 +1226,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 // particle lights (placeholders without visual effects: the shaders do not read them then)
-                vfx_ ? rhi::bufferWrite(18, ResourceType::StorageBuffer, vfx_->lightBuffer())
-                     : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
-                vfx_ ? rhi::bufferWrite(19, ResourceType::StorageBuffer, vfx_->binBuffer())
-                     : rhi::bufferWrite(19, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
+                particleLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, particleLights.lights)
+                                      : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
+                particleLights.bins ? rhi::bufferWrite(19, ResourceType::StorageBuffer, particleLights.bins)
+                                    : rhi::bufferWrite(19, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
             };
             ctx_->updateSet(set, writes);
         };
@@ -1278,10 +1301,8 @@ void SceneRenderer::shutdown() {
     rhi::Device& device = *ctx_;
     ctx_->waitIdle();
     destroyFeatures();
-    if (vfx_) {  // first: it destroys shaders and materials of its own
-        vfx_->shutdown();
-        vfx_.reset();
-    }
+    shutdownExtensions();  // first: they destroy shaders and materials of their own (effects)
+    extensionsVersion_ = 0;  // a renderer that is set up again makes them again
     if (motionPipeline_) {
         device.destroyPipeline(motionPipeline_);
         motionPipeline_ = {};
@@ -1302,7 +1323,6 @@ void SceneRenderer::shutdown() {
         effects_->shutdown();
         effects_.reset();
     }
-    shutdownExtensions();
     if (sky_) {
         sky_->shutdown();
         sky_.reset();

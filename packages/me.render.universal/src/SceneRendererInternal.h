@@ -17,7 +17,6 @@
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
 #include "Sky.h"
-#include "Vfx.h"
 #include "Shadows.h"
 
 #include <algorithm>

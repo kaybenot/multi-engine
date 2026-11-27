@@ -89,6 +89,13 @@ struct RenderStats {
     uint32_t terrainPatches = 0;
 };
 
+// Visual effects (package me.vfx): what the last render() drew (SceneRenderer::effectStats).
+struct EffectStats {
+    uint32_t effects = 0, systems = 0, particles = 0, lights = 0;
+    uint32_t parked = 0, reused = 0;  // instances kept for reuse / reused (one-shots without allocations)
+    float budgetScale = 1.0f;         // < 1: over the particle budget, far effects spawn this share
+};
+
 enum class LightType : uint8_t { Point, Spot, Rect, Disc, Directional };
 
 // A light other than the main directional light (linear color). intensity: lumens for point,
@@ -127,7 +134,7 @@ struct SceneFogVolume {
 };
 
 // A visual effect (package me.vfx) in the world: a VisualEffect component or a one-shot
-// (collectLighting() fills them; src/Vfx.h simulates and draws them).
+// (collectLighting() fills them; the package's renderer extension simulates and draws them: me.vfx/render/Vfx.h).
 struct SceneEffect {
     uint64_t id = 0;          // stable while it plays: vfx::entityEffectId(), or the one-shot's id
     uint64_t asset = 0;       // the .vfx

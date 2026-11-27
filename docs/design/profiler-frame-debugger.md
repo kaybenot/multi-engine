@@ -29,13 +29,13 @@ Wszystkie passy dodaje `RenderGraph::addPass` (73 wywołania w `packages/`; poza
 
 | Grupa | Passy (typ) | Plik |
 |---|---|---|
-| Przygotowanie | Skinning (Custom), Terrain Upload (Custom), VFX Simulation (Custom), VFX Lights & Sort (Custom) | `SceneRenderer.cpp`, `TerrainRenderer.cpp`, `Vfx.cpp` |
+| Przygotowanie | Skinning (Custom), Terrain Upload (Custom), VFX Simulation (Custom), VFX Lights & Sort (Custom) | `SceneRenderer.cpp`, `TerrainRenderer.cpp`, `me.vfx/render/Vfx.cpp` |
 | Cienie | Shadows (Custom: kaskady słońca jako warstwy tablicy, kafelki atlasu świateł lokalnych, każdy jako osobny `beginRendering`) | `SceneRenderer.cpp` |
 | Niebo i atmosfera | Sky Transmittance, Sky Multiple Scattering, Sky View, Sky Cubemap, Sky Harmonics, Aerial Perspective (Compute); Sky, Aerial Perspective (apply) (Raster) | `Sky.cpp` |
 | Chmury, mgła | Cloud Shadows, Cloud Ambient, Clouds (Compute), Clouds (apply) (Raster); Fog Inject, Fog Integrate (Compute), Fog (Raster) | `Clouds.cpp`, `Fog.cpp` |
 | Woda | Water Spectrum, Water Waves, Water Slopes (Compute), Water Background (Transfer), Water, Underwater (Raster) | `WaterRenderer.cpp` |
 | Głębia i ekran | Object Motion, Depth Prepass (Raster), MSAA Resolve (prepass), MSAA Far Depth (Raster), Depth Pyramid, Depth Range (Compute), Depth Range Clear / Readback (Transfer), Contact Shadows, GTAO, GTAO Blur, SSR, SSGI Trace / Temporal / Filter, Color History (Compute) | `SceneRenderer.cpp`, `ScreenEffects.cpp`, `ScreenSpaceGI.cpp` |
-| Scena | Opaque / Opaque (MSAA), Grid, Transparent, Clear (Raster), VFX Depth / VFX Scene Color (Transfer), MSAA Resolve (Raster) | `SceneRenderer.cpp`, `Vfx.cpp`, `ScreenEffects.cpp` |
+| Scena | Opaque / Opaque (MSAA), Grid, Transparent, Clear (Raster), VFX Depth / VFX Scene Color (Transfer), MSAA Resolve (Raster) | `SceneRenderer.cpp`, `me.vfx/render/Vfx.cpp`, `ScreenEffects.cpp` |
 | Post-processing | Camera Motion, TAA History Clear, TAA Resolve, Exposure Reset / Histogram Clear / Histogram / Exposure / Readback, Bloom Prefilter / Down / Up, Color Grading LUT, Uber Post, Encode sRGB, Depth Of Field, Motion Blur | `PostProcess.cpp`, `ScreenEffects.cpp` |
 | Renderer features | dowolne nazwy (`drawRenderers`, `fullScreen`, `blit`, passy C++ i C# przez `RenderContext`) | `RendererFeatures.cpp`, `ManagedFeatures.cpp` |
 

@@ -46,6 +46,14 @@ public:
     // ignored. depthTest / depthWrite / cull: -1 = the material's. samples: of the targets (MSAA).
     rhi::Pipeline pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest = -1, int depthWrite = -1, int cull = -1,
                            uint32_t samples = 1);
+    /// The depth-only pipeline a material casts shadows with ({}: it casts none, or the pipeline is not there yet).
+    rhi::Pipeline shadowPipelineForMaterial(MaterialHandle material) {
+        return material < materials_.size() ? shadowPipelineFor(materials_[material].shader) : rhi::Pipeline{};
+    }
+    /// Set 1 of a material: its textures ({} until a frame that uses the material has prepared it: useMaterial).
+    rhi::ResourceSet materialTextureSet(MaterialHandle material) const {
+        return material < materials_.size() ? materials_[material].textures : rhi::ResourceSet{};
+    }
 
 protected:
     MaterialSystem() = default;

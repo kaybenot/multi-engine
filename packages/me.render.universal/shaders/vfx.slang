@@ -1,5 +1,5 @@
-// Visual effects (package me.vfx): the renderer's own kernels around every particle system
-// (src/Vfx.cpp). The systems' Initialize / Update kernels and their outputs come from the
+// Visual effects (package me.vfx): the kernels its renderer extension runs around every particle
+// system (packages/me.vfx/render/Vfx.cpp). The systems' Initialize / Update kernels and their outputs come from the
 // compiled effects (shaders/lib/me_vfx_sim.slang, me_vfx_output.slang).
 //
 // Per frame, for every system (one thread each unless noted):

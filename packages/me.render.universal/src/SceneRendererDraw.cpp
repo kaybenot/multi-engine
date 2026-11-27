@@ -4,23 +4,32 @@ namespace me::render {
 
 // ================================================================================== visual effects
 
+// The extension that plays SceneLighting::effects answers (package me.vfx: its particles are simulated and drawn
+// by its renderer extension).
+
+EffectPlayer* SceneRenderer::effectPlayer() {
+    if (!ctx_) return nullptr;
+    syncExtensions();
+    for (ExtensionSlot& s : extensions_)
+        if (EffectPlayer* player = s.extension->effects()) return player;
+    return nullptr;
+}
+
 SceneRenderer::EffectStats SceneRenderer::effectStats() const {
-    EffectStats s;
-    if (!vfx_) return s;
-    const Vfx::Stats& v = vfx_->stats();
-    s.effects = v.instances;
-    s.systems = v.systems;
-    s.particles = v.particles;
-    s.lights = v.lights;
-    s.parked = v.parked;
-    s.reused = v.reused;
-    s.budgetScale = v.budgetScale;
-    return s;
+    EffectStats stats;
+    for (const ExtensionSlot& s : extensions_)
+        if (const EffectPlayer* player = s.extension->effects()) {
+            player->stats(stats);
+            break;
+        }
+    return stats;
 }
 
 std::string SceneRenderer::effectError(uint64_t assetId) const {
-    if (!vfx_) return "visual effects are unavailable on this device";
-    return vfx_->effectError(assetId);
+    for (const ExtensionSlot& s : extensions_)
+        if (const EffectPlayer* player = s.extension->effects()) return player->error(assetId);
+    if (extensionsVersion_ == 0) return {};  // nothing was drawn yet: the extensions are made by the first render()
+    return "visual effects are unavailable (package me.vfx is not loaded, or this device cannot run them)";
 }
 
 // ================================================================================== motion vectors
@@ -293,6 +302,11 @@ void SceneRenderer::syncExtensions() {
     init.device = ctx_;
     init.post = post_.get();
     init.frameSetLayout = frameSetLayout_;
+    init.textureSetLayout = textureSetLayout_;
+    init.inputSetLayout = inputSetLayout_;
+    init.shaderDirectory = shaderDirectory_;
+    init.bufferAlignment = alignment_;
+    init.lightClusters = ClusteredLights::kClusters;
     for (const ExtensionType& type : registry.types()) {
         if (!type.create) continue;
         if (type.tier == rhi::Tier::Full && ctx_->caps().tier == rhi::Tier::Compat) {
@@ -317,9 +331,37 @@ void SceneRenderer::shutdownExtensions() {
     extensions_.clear();
 }
 
-ExtensionDraw SceneRenderer::extensionDraw() const {
+ExtensionDraw SceneRenderer::extensionDraw() {
     const size_t material = materialOffsets_.empty() || materialOffsets_[0] == SIZE_MAX ? 0 : materialOffsets_[0];
-    return {build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material)};
+    return {build_.frameSet, static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(material), &stats_};
+}
+
+void SceneRenderer::drawExtensionEffects(RGContext& c) {
+    const ExtensionDraw d = extensionDraw();
+    for (ExtensionSlot& s : extensions_) s.extension->drawOpaqueEffects(c, d);
+}
+
+void SceneRenderer::collectExtensionTransparent() {
+    extensionTransparent_.clear();
+    std::vector<ExtensionTransparentDraw> draws;
+    for (size_t slot = 0; slot < extensions_.size(); ++slot) {
+        draws.clear();
+        extensions_[slot].extension->transparentDraws(draws);
+        for (size_t i = 0; i < draws.size(); ++i)
+            extensionTransparent_.push_back({draws[i], static_cast<uint32_t>(slot), static_cast<uint32_t>(i)});
+    }
+    // far to near within a queue, like the scene's transparent items (an extension's own order is kept among equals)
+    std::stable_sort(extensionTransparent_.begin(), extensionTransparent_.end(), [](const ExtensionTransparent& a, const ExtensionTransparent& b) {
+        if (a.draw.queue != b.draw.queue) return a.draw.queue < b.draw.queue;
+        return a.draw.distance2 > b.draw.distance2;
+    });
+}
+
+bool SceneRenderer::skinnedVertices(size_t item, uint32_t frameIndex, rhi::Buffer& buffer, uint64_t& offset) const {
+    if (!skinnedItem(item) || frameIndex >= rhi::Device::kFramesInFlight || !rings_[frameIndex].skinned.buffer) return false;
+    buffer = rings_[frameIndex].skinned.buffer;
+    offset = skinnedOffset_[item];
+    return true;
 }
 
 void SceneRenderer::drawExtensionsOpaque(RGContext& c) {
