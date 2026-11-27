@@ -9,6 +9,7 @@ SceneRenderer::~SceneRenderer() = default;
 
 bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirectory, std::string* error, uint32_t maxMaterials) {
     ctx_ = &context;
+    shaderDirectory_ = shaderDirectory;
     rhi::Device& device = *ctx_;
     // the start-up pipelines (built-in shaders, the modules' kernels) compile side by side on the
     // pipeline threads; what init() runs right away (sky tables, noise) waits only for its own
@@ -350,16 +351,6 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
                 return false;
             }
             if (post_) logWarn("fog is unavailable ({})", fogError);
-        }
-    }
-
-    vfx_ = std::make_unique<Vfx>();
-    {
-        std::string vfxError;
-        if (!vfx_->init(*this, shaderDirectory, &vfxError)) {
-            logWarn("visual effects are unavailable ({})", vfxError);
-            vfx_->shutdown();
-            vfx_.reset();
         }
     }
 

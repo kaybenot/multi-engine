@@ -3,14 +3,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 
-#include "ClusteredForward.h"
+#include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/render/RendererExtension.h"
-#include "me/rendering/VfxRenderServices.h"
+#include "me/vfx/VfxRuntime.h"
 
 namespace me::render {
 namespace {
@@ -137,11 +138,11 @@ rhi::Pipeline Vfx::computePipeline(const std::vector<uint32_t>& spirv, const cha
     return pipeline;
 }
 
-bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std::string* error) {
+bool Vfx::init(SceneRenderer& renderer, const ExtensionInit& in, std::string* error) {
     renderer_ = &renderer;
-    ctx_ = renderer.ctx_;
-    alignment_ = renderer.alignment_;
-    compat_ = renderer.ctx_->caps().tier == rhi::Tier::Compat;
+    ctx_ = in.device;
+    alignment_ = in.bufferAlignment;
+    compat_ = ctx_->caps().tier == rhi::Tier::Compat;
     setBindings_ = compat_ ? kMaxSetBindings : kSetBindings;
     rhi::Device& device = *ctx_;
     auto fail = [&](const std::string& why) {
@@ -156,7 +157,7 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
             b[i] = {i, rhi::ResourceType::StorageBuffer, 1, rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, {}};
         setLayout_ = device.createSetLayout(std::span<const rhi::ResourceBinding>(b, setBindings_));
         if (!setLayout_) return fail("vkCreateDescriptorSetLayout (vfx)");
-        rhi::ResourceSetLayout sets[4] = {renderer.frameSetLayout_, renderer.textureSetLayout_, renderer.inputSetLayout_, setLayout_};
+        rhi::ResourceSetLayout sets[4] = {in.frameSetLayout, in.textureSetLayout, in.inputSetLayout, setLayout_};
         rhi::PushConstantRange range{rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(Push)};
         layout_ = device.createPipelineLayout({std::span<const rhi::ResourceSetLayout>(sets, 4), std::span<const rhi::PushConstantRange>(&range, 1)});
         if (!layout_) return fail("vkCreatePipelineLayout (vfx)");
@@ -166,7 +167,7 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
     // --- global buffers: particle lights, light count, cluster bins; a placeholder
     const rhi::BufferUsage storage = rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst | rhi::buffer_usage::TransferSrc;
     if (!createBuffer(lights_, "VFX: lights", uint64_t{kMaxLights} * 96, storage, false) || !createBuffer(globals_, "VFX: globals", 256, storage, false) ||
-        !createBuffer(bins_, "VFX: bins", uint64_t{ClusteredLights::kClusters} * kBinStride * 4, storage, false) || !createBuffer(dummy_, "VFX: dummy", 256, storage, false))
+        !createBuffer(bins_, "VFX: bins", uint64_t{in.lightClusters} * kBinStride * 4, storage, false) || !createBuffer(dummy_, "VFX: dummy", 256, storage, false))
         return fail("vfx buffers");
     // --- placeholders of set 2: a black color, a far depth
     {
@@ -203,7 +204,7 @@ bool Vfx::init(SceneRenderer& renderer, const std::string& shaderDirectory, std:
         if (!createBuffer(r.buffer, "VFX: readback", kReadbackBytes, rhi::buffer_usage::TransferDst, true)) return fail("vfx readback buffers");
 
     // --- the renderer's kernels
-    const std::string dir = shaderDirectory + "/";
+    const std::string dir = in.shaderDirectory + "/";
     auto builtin = [&](const char* entry) { return computePipeline(readSpirv(dir + "vfx." + entry + rhi::shaderFileSuffix(ctx_->caps())), entry); };
     reset_ = builtin("csReset");
     begin_ = builtin("csBegin");
@@ -289,7 +290,7 @@ bool Vfx::effectReady(Effect& e) {
     if (e.ready) return true;
     for (size_t i = 0; i < e.init.size(); ++i)
         if (!rhi::pipelineReady(e.init[i]) || !rhi::pipelineReady(e.update[i])) return false;
-    auto shaderReady = [&](ShaderHandle h) { return h == 0 || h >= renderer_->shaders_.size() || rhi::pipelineReady(renderer_->shaders_[h].pipeline); };
+    auto shaderReady = [&](ShaderHandle h) { return renderer_->shaderReady(h); };
     if (!shaderReady(e.propertyShader)) return false;
     for (const auto& system : e.outputShaders)
         for (ShaderHandle h : system)
@@ -315,7 +316,7 @@ Vfx::Effect* Vfx::effectFor(uint64_t asset) {
     Effect* out = e.get();
     effects_.push_back(std::move(e));
     auto data = std::make_shared<vfx::CompiledEffect>();
-    const AssetLoader& loader = renderer_->assetLoader_;
+    const AssetLoader& loader = renderer_->assetLoader();
     if (!loader.effect || !loader.effect(asset, *data)) {
         out->error = "the visual effect is not compiled (open it in the VFX Graph and fix its errors, or reimport it)";
         logWarn("visual effect {}: {}", AssetDatabase::idToString(asset), out->error);
@@ -579,11 +580,6 @@ void Vfx::writeSystemSet(Instance& inst, size_t system, rhi::ResourceSet set, rh
     ctx_->updateSet(set ? set : sys.set, std::span<const rhi::ResourceWrite>(infos, setBindings_));
 }
 
-namespace {
-// package me.vfx's state (nullptr when it is not loaded: then there are no effects to draw)
-const vfx::RenderServices* vfxServices() { return RendererExtensionRegistry::instance().services<vfx::RenderServices>("me.vfx"); }
-}  // namespace
-
 void Vfx::applyOverrides(Instance& inst, const vfx::PropertyOverrides& overrides) {
     const std::string key = vfx::formatOverrides(overrides);
     if (key == inst.overridesKey) return;
@@ -625,7 +621,7 @@ void Vfx::readStats(uint32_t frameIndex) {
                 if (inst && s < inst->systems.size()) inst->systems[s].alive = n;
             }
             particles += alive;
-            if (const vfx::RenderServices* services = vfxServices()) services->report(e.id, alive, e.finishedSpawning && alive == 0);
+            vfx::VfxRuntime::instance().report(e.id, alive, e.finishedSpawning && alive == 0);  // C#: Vfx.IsAlive, OnFinished
         }
         stats_.lights = r.hasLights ? std::min(words[0], kMaxLights) : 0u;  // a frame without particle lights has none
         stats_.particles = particles;
@@ -635,11 +631,16 @@ void Vfx::readStats(uint32_t frameIndex) {
     r.hasLights = false;
 }
 
-void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, const Mat4& viewProj) {
+void Vfx::begin(const ExtensionFrame& in) {
     ME_PROFILE_SCOPE("Render: vfx");
+    const SceneView& view = *in.view;
+    const uint32_t frameIndex = in.frameIndex;
+    const Mat4& viewProj = in.viewProj;  // without jitter (culling)
     view_ = &view;
+    frameSet_ = in.frameSet;
+    frameOffset_ = in.frameOffset;
     frameIndex_ = frameIndex;
-    target_ = target;
+    target_ = in.target;
     simulated_.clear();
     visible_.clear();
     sorted_.clear();
@@ -912,15 +913,15 @@ void Vfx::begin(const SceneView& view, uint32_t frameIndex, uint32_t target, con
 void Vfx::bindCommon(rhi::CommandList& cmd, rhi::BindPoint point, MaterialHandle material, rhi::ResourceSet inputs, rhi::ResourceSet systemSet,
                      rhi::ResourceSet frameSet, size_t frameOffset) {
     SceneRenderer& r = *renderer_;
-    const size_t materialOffset = material < r.materialOffsets_.size() && r.materialOffsets_[material] != SIZE_MAX ? r.materialOffsets_[material] : 0;
-    if (!frameSet) {
-        frameSet = r.build_.frameSet;
-        frameOffset = r.build_.frameOffset;
+    const size_t materialOffset = r.materialBlockOffset(material);
+    if (!frameSet) {  // the camera's
+        frameSet = *frameSet_;
+        frameOffset = *frameOffset_;
     }
     const uint32_t offsets[2] = {static_cast<uint32_t>(frameOffset), static_cast<uint32_t>(materialOffset)};
     cmd.bindSets(point, layout_, 0, std::span<const rhi::ResourceSet>(&frameSet, 1), std::span<const uint32_t>(offsets, 2));
-    if (material && material < r.materials_.size() && r.materials_[material].textures)
-        cmd.bindSets(point, layout_, 1, std::span<const rhi::ResourceSet>(&r.materials_[material].textures, 1));
+    if (const rhi::ResourceSet textures = material ? r.materialTextureSet(material) : rhi::ResourceSet{})
+        cmd.bindSets(point, layout_, 1, std::span<const rhi::ResourceSet>(&textures, 1));
     if (inputs) cmd.bindSets(point, layout_, 2, std::span<const rhi::ResourceSet>(&inputs, 1));
     if (systemSet) cmd.bindSets(point, layout_, 3, std::span<const rhi::ResourceSet>(&systemSet, 1));
 }
@@ -949,9 +950,9 @@ rhi::ResourceSet Vfx::inputSet(uint32_t frameIndex, rhi::TextureView color, rhi:
     if (!set) return {};
     const rhi::ResourceWrite writes[2] = {
         rhi::textureWrite(0, rhi::ResourceType::CombinedTextureSampler, color ? color : dummyColor_.image.view, rhi::Layout::ShaderReadOnly,
-                          renderer_->samplers_[1][1]),
+                          renderer_->samplerFor(SamplerFilter::Linear, SamplerWrap::Clamp)),
         rhi::textureWrite(1, rhi::ResourceType::CombinedTextureSampler, depth ? depth : dummyDepth_.image.view, rhi::Layout::ShaderReadOnly,
-                          renderer_->samplers_[0][1]),
+                          renderer_->samplerFor(SamplerFilter::Point, SamplerWrap::Clamp)),
     };
     ctx_->updateSet(set, writes);
     return set;
@@ -985,41 +986,47 @@ Vfx::MeshInfo Vfx::meshInfo(const Instance& inst, const vfx::EffectSystem& s, rh
         m.indices[1] = static_cast<uint32_t>(indices >> 32);
         return vertices != 0;
     };
+    SceneRenderer::MeshBuffers mesh;
     if (!s.sampleEntity) {
-        const MeshHandle h = r.meshFor(s.sampleMesh);
-        if (h >= r.meshes_.size() || !r.meshes_[h].indexCount) return m;
-        const auto& mesh = r.meshes_[h];
+        if (!r.meshBuffers(r.meshFor(s.sampleMesh), mesh) || !mesh.indexCount) return m;
         std::memcpy(m.rows, inst.transform, sizeof(m.rows));
         m.triangles = mesh.indexCount / 3;
-        if (!setMesh(mesh.vertices.buffer, 0, mesh.indices.buffer, 0)) m.triangles = 0;
+        if (!setMesh(mesh.vertices, 0, mesh.indices, 0)) m.triangles = 0;
         return m;
     }
     if (!inst.entity) return m;
+    const std::span<const DrawItem> items = r.frameItems();  // this render()'s, in draw order
     size_t best = SIZE_MAX;
-    for (size_t i = 0; i < r.sorted_.size(); ++i) {
-        const DrawItem& item = r.sorted_[i];
-        if (item.entity != inst.entity || item.mesh >= r.meshes_.size() || !r.meshes_[item.mesh].indexCount) continue;
-        if (best == SIZE_MAX || r.meshes_[item.mesh].vertexCount > r.meshes_[r.sorted_[best].mesh].vertexCount) best = i;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const DrawItem& item = items[i];
+        SceneRenderer::MeshBuffers part;
+        if (item.entity != inst.entity || !r.meshBuffers(item.mesh, part) || !part.indexCount) continue;
+        if (best == SIZE_MAX || part.vertexCount > mesh.vertexCount) {
+            best = i;
+            mesh = part;
+        }
     }
     if (best == SIZE_MAX) return m;
-    const DrawItem& item = r.sorted_[best];
-    const auto& mesh = r.meshes_[item.mesh];
+    const DrawItem& item = items[best];
     const SceneInstance& o = item.instance;
     const Vec3 ax = rotate({o.scale[0], 0, 0}, o.yaw, o.pitch, o.roll);
     const Vec3 ay = rotate({0, o.scale[1], 0}, o.yaw, o.pitch, o.roll);
     const Vec3 az = rotate({0, 0, o.scale[2]}, o.yaw, o.pitch, o.roll);
     const float rows[12] = {ax.x, ay.x, az.x, o.position[0], ax.y, ay.y, az.y, o.position[1], ax.z, ay.z, az.z, o.position[2]};
     std::memcpy(m.rows, rows, sizeof(rows));
-    rhi::Buffer vertices = mesh.vertices.buffer;
+    rhi::Buffer vertices = mesh.vertices;
     uint64_t vertexOffset = 0;
-    if (r.skinnedItem(best) && r.rings_[frameIndex_].skinned.buffer) {
-        vertices = r.rings_[frameIndex_].skinned.buffer;
-        vertexOffset = r.skinnedOffset_[best];
-    }
+    r.skinnedVertices(best, frameIndex_, vertices, vertexOffset);  // a skinned model: as this frame's skinning posed it
     const uint32_t first = item.indexCount ? item.firstIndex : 0;
     const uint32_t count = item.indexCount ? item.indexCount : mesh.indexCount;
-    m.triangles = setMesh(vertices, vertexOffset, mesh.indices.buffer, uint64_t{first} * 4) ? count / 3 : 0;
+    m.triangles = setMesh(vertices, vertexOffset, mesh.indices, uint64_t{first} * 4) ? count / 3 : 0;
     return m;
+}
+
+SceneRenderer::MeshBuffers Vfx::outputMesh(uint64_t asset) {
+    SceneRenderer::MeshBuffers mesh;
+    if (!renderer_->meshBuffers(renderer_->meshFor(asset), mesh)) renderer_->meshBuffers(0, mesh);
+    return mesh;
 }
 
 void Vfx::recordSimulation(RenderGraph& graph) {
@@ -1108,9 +1115,7 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                     for (size_t o = 0; o < fx.systems[si].outputs.size(); ++o) {
                         const vfx::EffectOutput& out = fx.systems[si].outputs[o];
                         if (out.kind == vfx::OutputKind::Mesh) {
-                            const MeshHandle h = renderer_->meshFor(out.mesh);
-                            const auto& mesh = renderer_->meshes_[h < renderer_->meshes_.size() ? h : 0];
-                            args[o * 5] = mesh.indexCount;
+                            args[o * 5] = outputMesh(out.mesh).indexCount;
                         } else if (out.kind == vfx::OutputKind::Strip) {
                             const uint32_t points = fx.systems[si].trailPoints;
                             args[o * 5] = points > 1 ? (points - 1) * 6 : 0;  // a segment between two points: 2 triangles
@@ -1139,9 +1144,7 @@ void Vfx::recordSimulation(RenderGraph& graph) {
                     cmd.objectTag(0, inst->effect->asset, std::span<const uint32_t>(&entity, entity ? 1 : 0), std::string_view(text, static_cast<size_t>(n)));
                 }
             };
-            auto ready = [&](Instance* inst) {
-                return inst->propertyMaterial < renderer_->materials_.size() && renderer_->materials_[inst->propertyMaterial].textures;
-            };
+            auto ready = [&](Instance* inst) { return static_cast<bool>(renderer_->materialTextureSet(inst->propertyMaterial)); };
             // reset
             cmd.beginLabel("Reset");
             bool any = false;
@@ -1284,16 +1287,16 @@ void Vfx::recordViewCompute(RenderGraph& graph) {
 
 void Vfx::viewCompute(rhi::CommandList& cmd) {
     ME_PROFILE_SCOPE("Render: vfx lights & sort");
-    SceneRenderer& r = *renderer_;
     // the previous view's draws may still read the bins and sort keys
     memoryBarrier(cmd, rhi::stage::AllCommands, rhi::access::MemoryRead | rhi::access::MemoryWrite,
                   rhi::stage::AllTransfer | kCompute, rhi::access::TransferWrite | kRW);
-    const uint32_t frameOffsets[2] = {static_cast<uint32_t>(r.build_.frameOffset), 0};
+    const rhi::ResourceSet frameSet = *frameSet_;  // the camera's
+    const uint32_t frameOffsets[2] = {static_cast<uint32_t>(*frameOffset_), 0};
     if (binLights_) {
         rhi::ScopedLabel label(cmd, "Particle lights");
         cmd.fillBuffer(bins_.buffer, 0, UINT64_MAX, 0);
         memoryBarrier(cmd, rhi::stage::AllTransfer, rhi::access::TransferWrite, kCompute, kRW);
-        cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&r.build_.frameSet, 1), std::span<const uint32_t>(frameOffsets, 2));
+        cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&frameSet, 1), std::span<const uint32_t>(frameOffsets, 2));
         cmd.bindSets(rhi::BindPoint::Compute, layout_, 3, std::span<const rhi::ResourceSet>(&globalSet_, 1));
         cmd.bindPipeline(rhi::BindPoint::Compute, lightBin_);
         Push p{};
@@ -1301,7 +1304,7 @@ void Vfx::viewCompute(rhi::CommandList& cmd) {
         cmd.dispatch(kMaxLights / 64, 1, 1);
     }
     if (!sorted_.empty()) {
-        cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&r.build_.frameSet, 1), std::span<const uint32_t>(frameOffsets, 2));
+        cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&frameSet, 1), std::span<const uint32_t>(frameOffsets, 2));
         for (const auto& [inst, si] : sorted_) {
             const System& sys = inst->systems[si];
             const vfx::EffectSystem& s = inst->effect->data->systems[si];
@@ -1400,12 +1403,12 @@ RGTexture Vfx::recordColorCopy(RenderGraph& graph, RGTexture color) {
 
 // ================================================================================== drawing
 
-void Vfx::drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs) {
+void Vfx::drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs, RenderStats* stats) {
     SceneRenderer& r = *renderer_;
     const System& sys = inst.systems[system];
     const MaterialHandle material = sys.materials[output];
-    if (!material || material >= r.materials_.size() || !r.materials_[material].textures) return;
-    ++r.stats_.drawCalls;
+    if (!material || !r.materialTextureSet(material)) return;
+    if (stats) ++stats->drawCalls;
     const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
     const rhi::Pipeline pipeline = r.pipelineFor(material, colorFormat, c.depthFormat, -1, -1, -1, c.samples);
     if (!pipeline) return;
@@ -1430,28 +1433,26 @@ void Vfx::pushOutput(rhi::CommandList& cmd, const Instance& inst, uint32_t syste
 }
 
 void Vfx::drawOutputArgs(rhi::CommandList& cmd, const Instance& inst, uint32_t system, uint32_t output) {
-    SceneRenderer& r = *renderer_;
     const vfx::EffectOutput& out = inst.effect->data->systems[system].outputs[output];
     const uint64_t args = (uint64_t{system} * kCounters + kDrawArgs + output * 5) * 4;
     if (out.kind == vfx::OutputKind::Mesh) {
-        const MeshHandle h = r.meshFor(out.mesh);
-        const auto& mesh = r.meshes_[h < r.meshes_.size() ? h : 0];
+        const SceneRenderer::MeshBuffers mesh = outputMesh(out.mesh);
         const uint64_t zero = 0;
-        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&mesh.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));
-        cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&mesh.vertices, 1), std::span<const uint64_t>(&zero, 1));
+        cmd.bindIndexBuffer(mesh.indices, 0, rhi::IndexType::Uint32);
         cmd.drawIndexedIndirect(inst.buffer.buffer, args, 1, 20);
     } else {
         cmd.drawIndirect(inst.buffer.buffer, args, 1, 16);
     }
 }
 
-void Vfx::drawOpaque(RGContext& c) {
+void Vfx::drawOpaque(RGContext& c, RenderStats* stats) {
     if (opaque_.empty()) return;
     const rhi::ResourceSet inputs = inputSet(frameIndex_, {}, {});
-    for (const auto& [vi, si, o] : opaque_) drawOutput(c, *visible_[vi], si, o, inputs);
+    for (const auto& [vi, si, o] : opaque_) drawOutput(c, *visible_[vi], si, o, inputs, stats);
 }
 
-void Vfx::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t frameOffset) {
+void Vfx::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t frameOffset, RenderStats* stats) {
     if (opaque_.empty() || !frameSet) return;
     SceneRenderer& r = *renderer_;
     rhi::ResourceSet inputs = {};
@@ -1462,8 +1463,8 @@ void Vfx::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t f
         const vfx::EffectOutput& out = inst.effect->data->systems[si].outputs[o];
         if (!out.castShadows || out.kind != vfx::OutputKind::Mesh || sys.alive == 0) continue;
         const MaterialHandle material = sys.materials[o];
-        if (!material || material >= r.materials_.size() || !r.materials_[material].textures) continue;
-        const rhi::Pipeline pipeline = r.shadowPipelineFor(r.materials_[material].shader);
+        if (!material || !r.materialTextureSet(material)) continue;
+        const rhi::Pipeline pipeline = r.shadowPipelineForMaterial(material);
         if (!pipeline) continue;
         if (!inputs) inputs = inputSet(frameIndex_, {}, {});
         if (pipeline != bound) {
@@ -1473,14 +1474,14 @@ void Vfx::drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t f
         bindCommon(cmd, rhi::BindPoint::Graphics, material, inputs, sys.set, frameSet, frameOffset);
         pushOutput(cmd, inst, si, o);
         drawOutputArgs(cmd, inst, si, o);
-        ++r.stats_.shadowDrawCalls;
+        if (stats) ++stats->shadowDrawCalls;
     }
 }
 
-void Vfx::drawTransparent(RGContext& c, const TransparentDraw& draw, RGTexture depthCopy, RGTexture colorCopy) {
+void Vfx::drawTransparent(RGContext& c, const TransparentDraw& draw, RGTexture depthCopy, RGTexture colorCopy, RenderStats* stats) {
     if (draw.instance >= visible_.size()) return;
     if (!viewInputs_) viewInputs_ = inputSet(frameIndex_, colorCopy ? c.view(colorCopy) : rhi::TextureView{}, depthCopy ? c.view(depthCopy) : rhi::TextureView{});
-    drawOutput(c, *visible_[draw.instance], draw.system, draw.output, viewInputs_);
+    drawOutput(c, *visible_[draw.instance], draw.system, draw.output, viewInputs_, stats);
 }
 
 }  // namespace me::render

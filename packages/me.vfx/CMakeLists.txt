@@ -1,11 +1,11 @@
 # Package me.vfx: visual effects (VFX Graph). The runtime library holds the VisualEffect
-# component (every process: the server replicates it), the compiled effect format, the CPU
-# half of spawning and what C# asks of effects at run time. The Universal Render Pipeline
-# simulates and draws them on the GPU (packages/me.render.universal/src/Vfx.cpp); render/ is the
-# renderer extension "me.vfx" that hands it the effects and this package's functions. The editor
+# component (every process: the server replicates it) and what C# asks of effects at run time.
+# render/ is the renderer extension "me.vfx" (builds with graphics only): it simulates and draws
+# the particles on the GPU inside the Universal Render Pipeline's frame (render/Vfx.cpp), through
+# the hooks of me/render/RendererExtension.h; the renderer itself has no particle code. The editor
 # library is the VFX Graph window: graphs, their blocks and operators, compilation to Slang.
 # The compiled effect format and the CPU half of spawning are in package me.rendering
-# (me/rendering/VfxEffect.h): the Universal Render Pipeline simulates the particles without this package.
+# (me/rendering/VfxEffect.h): a format of a rendering asset, like a mesh or a material.
 me_add_package(
     TARGET me_vfx
     SOURCES src/VfxComponents.cpp src/VfxRuntime.cpp src/VfxExports.cpp src/VfxPackage.cpp
@@ -20,7 +20,7 @@ me_add_package(
         editor/VfxEditorModule.cpp
     EDITOR_LINK me_vfx_graph_core
     EDITOR_FACTORY createVfxEditor)
-me_add_package_rendering(TARGET me_vfx DEFINE ME_VFX_RENDERING SOURCES render/VfxExtension.cpp)
+me_add_package_rendering(TARGET me_vfx DEFINE ME_VFX_RENDERING SOURCES render/VfxExtension.cpp render/Vfx.cpp)
 
 if(ME_BUILD_TESTS)
     add_executable(vfx_tests tests/VfxTests.cpp)

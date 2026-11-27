@@ -113,7 +113,12 @@ ImVec4 colorVec(Role role, float alpha) {
         case Role::NodeBack: c = light ? mix(background, kWhite, 0.80f) : mix(background, text, 0.03f); break;
         case Role::NodePart: c = light ? mix(background, kBlack, 0.03f) : mix(background, text, 0.07f); break;
         case Role::NodePartHead: c = light ? mix(background, kBlack, 0.10f) : mix(background, text, 0.12f); break;
-        case Role::Outline: c = light ? mix(background, text, 0.45f) : mix(background, kBlack, 0.50f); break;
+        case Role::Outline: {
+            // (on a background that is nearly black a darker edge would not show: there the edge is lighter)
+            const bool nearBlack = background.x + background.y + background.z < 0.24f;
+            c = light ? mix(background, text, 0.45f) : nearBlack ? mix(background, text, 0.40f) : mix(background, kBlack, 0.50f);
+            break;
+        }
         case Role::Shadow: c = ImVec4(0.0f, 0.0f, 0.0f, light ? 0.10f : 0.28f); break;
         case Role::Shade: c = ImVec4(0.0f, 0.0f, 0.0f, light ? 0.10f : 0.25f); break;
         case Role::OnFill: c = ImVec4(0.96f, 0.96f, 0.96f, 1.0f); break;

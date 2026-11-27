@@ -1,18 +1,19 @@
-// The renderer extension "me.vfx": what the Universal Render Pipeline's GPU particles need from
-// this package - the effects to play in a view (VisualEffect components and one-shots, into
-// SceneLighting::effects) and what it reports back to the package's state (vfx::RenderServices). Registered while the
-// package is loaded (VfxPackage.cpp). The particles themselves are still simulated and drawn by the
-// renderer (me.render.universal/src/Vfx.cpp): they share its light clusters, transparent sorting
-// and shader graph pipelines.
+// The renderer extension "me.vfx": the GPU particles of this package in the Universal Render Pipeline.
+// It collects the effects to play in a view (VisualEffect components and one-shots, into
+// SceneLighting::effects) and simulates and draws them (Vfx.h) at the hooks the renderer gives its
+// extensions (me/render/RendererExtension.h): compute before the frame draws, opaque and shadow draws,
+// transparent draws ordered with the scene's, particle lights in the frame set, the pipeline layout of
+// particle shaders. Registered while the package is loaded (VfxPackage.cpp): a renderer without this
+// package has no particles and no code for them.
 #include "VfxRendering.h"
 
 #include <cstring>
 
+#include "Vfx.h"
 #include "me/render/RendererExtension.h"
 #include "me/render/SceneRenderer.h"
 #include "me/runtime/WorldHost.h"
 #include "me/vfx/VfxComponents.h"
-#include "me/rendering/VfxRenderServices.h"
 #include "me/vfx/VfxRuntime.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -92,20 +93,91 @@ void collect(const World& world, const WorldHost* client, SceneLighting& out, st
     }
 }
 
+// One per SceneRenderer: its particles (Vfx) behind the extension's hooks.
+class VfxExtension final : public RendererExtension, public EffectPlayer {
+public:
+    bool init(SceneRenderer& renderer, const ExtensionInit& in, std::string* error) override {
+        // the kernels compile on the pipeline threads, like the renderer's own start-up pipelines
+        rhi::AsyncPipelines async(*in.device);
+        return vfx_.init(renderer, in, error);
+    }
+    void shutdown() override { vfx_.shutdown(); }
+
+    void beginView(const ExtensionFrame& f) override {
+        depthCopy_ = colorCopy_ = {};
+        vfx_.begin(f);
+    }
+    void recordSimulation(const ExtensionFrame& f) override { vfx_.recordSimulation(*f.graph); }
+    void recordViewCompute(const ExtensionFrame& f) override { vfx_.recordViewCompute(*f.graph); }
+    void drawOpaqueEffects(RGContext& c, const ExtensionDraw& d) override { vfx_.drawOpaque(c, d.stats); }
+    void drawShadowEffects(const ExtensionShadowDraw& d) override {
+        rhi::ScopedLabel label(*d.cmd, "VFX mesh particles");
+        vfx_.drawShadows(*d.cmd, d.casterSet, d.frameOffset, d.stats);
+    }
+    // The scene behind the particles: the depth (soft particles; depth collisions next frame), the color
+    // behind the transparent ones (distortion).
+    void recordBeforeTransparent(const ExtensionFrame& f, RGTexture color, RGTexture depth) override {
+        RGGroup group(*f.graph, "VFX");
+        if (depth) depthCopy_ = vfx_.recordDepthCopy(*f.graph, depth);
+        if (color && vfx_.hasTransparent()) colorCopy_ = vfx_.recordColorCopy(*f.graph, color);
+    }
+    void readTransparent(RGBuilder& b) override {
+        if (depthCopy_) b.read(depthCopy_);
+        if (colorCopy_) b.read(colorCopy_);
+    }
+    void transparentDraws(std::vector<ExtensionTransparentDraw>& out) const override {
+        for (const Vfx::TransparentDraw& d : vfx_.transparentDraws()) out.push_back({d.distance2, d.queue});
+    }
+    void drawTransparent(RGContext& c, const ExtensionDraw& d, uint32_t index) override {
+        const std::vector<Vfx::TransparentDraw>& draws = vfx_.transparentDraws();
+        if (index < draws.size()) vfx_.drawTransparent(c, draws[index], depthCopy_, colorCopy_, d.stats);
+    }
+    bool lights(ExtensionLights& out) const override {
+        out.lights = vfx_.lightBuffer();
+        out.bins = vfx_.binBuffer();
+        out.binStride = Vfx::kBinStride;
+        out.binned = vfx_.binsLights();
+        return true;
+    }
+    rhi::PipelineLayout particlePipelineLayout() const override { return vfx_.pipelineLayout(); }
+    void invalidateAsset(uint64_t asset) override {  // a compiled effect changed on disk
+        if (asset) vfx_.invalidate(asset);
+        else vfx_.invalidateAll();
+    }
+    void dropTarget(uint32_t target) override { vfx_.destroyTarget(target); }
+
+    EffectPlayer* effects() override { return this; }
+    bool failed(uint64_t asset) override { return vfx_.failed(asset); }
+    std::string error(uint64_t asset) const override { return vfx_.effectError(asset); }
+    bool prewarm(uint64_t asset) override { return vfx_.prewarm(asset); }
+    void stats(EffectStats& out) const override {
+        const Vfx::Stats& v = vfx_.stats();
+        out.effects = v.instances;
+        out.systems = v.systems;
+        out.particles = v.particles;
+        out.lights = v.lights;
+        out.parked = v.parked;
+        out.reused = v.reused;
+        out.budgetScale = v.budgetScale;
+    }
+
+private:
+    Vfx vfx_;
+    RGTexture depthCopy_, colorCopy_;  // this view's copies of the camera's targets (invalid: none)
+};
+
 int g_registered = 0;
 
 }  // namespace
 
 void registerVfxRendering() {
     if (g_registered++) return;
-    auto services = std::make_shared<vfx::RenderServices>();
-    services->report = [](uint64_t id, uint32_t alive, bool finished) { vfx::VfxRuntime::instance().report(id, alive, finished); };
     ExtensionType type;
     type.id = "me.vfx";
     type.order = 20;
+    type.create = [] { return std::unique_ptr<RendererExtension>(std::make_unique<VfxExtension>()); };
     type.collect = collect;
     type.tier = rhi::Tier::Compat;  // Position: Mesh binds the mesh's buffers there (no device addresses)
-    type.services = std::move(services);
     RendererExtensionRegistry::instance().add(std::move(type));
 }
 

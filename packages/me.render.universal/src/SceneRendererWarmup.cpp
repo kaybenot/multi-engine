@@ -9,7 +9,6 @@
 #include "ScreenEffects.h"
 #include "ScreenSpaceGI.h"
 #include "Sky.h"
-#include "Vfx.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Hash.h"
 #include "me/core/Profiler.h"
@@ -100,9 +99,10 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
 }
 
 bool SceneRenderer::prewarmEffect(uint64_t assetId) {
-    if (!ctx_ || !vfx_) return false;
+    EffectPlayer* effects = effectPlayer();
+    if (!effects) return false;
     ME_PROFILE_SCOPE("Shader warm-up: effect");
-    return vfx_->prewarm(assetId);
+    return effects->prewarm(assetId);
 }
 
 void SceneRenderer::prewarmLoadedMaterials() {

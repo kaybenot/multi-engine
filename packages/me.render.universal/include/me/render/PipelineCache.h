@@ -24,6 +24,11 @@ public:
     // A shader that is not an asset (shader graph / material previews): created from a CompiledShader that has
     // not been written to disk. (MaterialSystem::destroyShader takes it away again.)
     ShaderHandle createShader(const CompiledShader& shader, std::string* error = nullptr);
+    /// Whether the shader's main pipeline is compiled (pipelines made inside an rhi::AsyncPipelines scope
+    /// compile on the pipeline threads). True for the default shader and for a handle that is no shader.
+    bool shaderReady(ShaderHandle shader) const {
+        return shader == 0 || shader >= shaders_.size() || rhi::pipelineReady(shaders_[shader].pipeline);
+    }
 
     // ---- for renderer features and other code that records into this renderer's passes
     rhi::PipelineLayout pipelineLayout() const { return layout_; }
@@ -56,7 +61,7 @@ protected:
     ~PipelineCache() = default;
 
     // What the pipelines depend on that the frame decides (the layer above answers).
-    virtual rhi::PipelineLayout particlePipelineLayout() const = 0;  // of visual effects ({}: there are none)
+    virtual rhi::PipelineLayout particlePipelineLayout() const = 0;  // of the extension that draws particles ({}: there is none)
     virtual rhi::Format shadowMapFormat() const = 0;                // the depth format of the shadow maps
     virtual AntiAliasing antiAliasing() const = 0;                  // of the quality level (MSAA sample count)
 

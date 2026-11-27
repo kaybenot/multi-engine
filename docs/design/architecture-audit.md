@@ -191,7 +191,7 @@ Sprawdzone w działającym edytorze (tryb Play, widok gry) i w zbudowanej grze u
 
 ## 3. Etap 5: renderer
 
-- **Cykl renderer ↔ `me.vfx` usunięty.** Format skompilowanego efektu (`VfxEffect.h/.cpp`) i interfejs usług (`VfxRenderServices.h`) przeszły do `me.rendering` (`me/rendering/…`): to format zasobu renderowania, jak siatka czy materiał. Renderer nie wymienia już `me.vfx` w manifeście, `me.vfx` opcjonalnie używa renderera. Lista wyjątków testu zależności jest pusta.
+- **Cykl renderer ↔ `me.vfx` usunięty.** Format skompilowanego efektu (`VfxEffect.h/.cpp`) i interfejs usług (`VfxRenderServices.h`) przeszły do `me.rendering` (`me/rendering/…`): to format zasobu renderowania, jak siatka czy materiał (interfejs usług zniknął w 3.2: odkąd cząstki są w pakiecie, renderer niczego od `me.vfx` nie woła). Renderer nie wymienia już `me.vfx` w manifeście, `me.vfx` opcjonalnie używa renderera. Lista wyjątków testu zależności jest pusta.
 - **`SceneRenderer.cpp` (3941 linii) podzielony tematycznie**, bez zmiany zachowania (podział samej klasy: 3.1):
 
 | Plik | Zawartość |
@@ -220,14 +220,63 @@ Klasa została podzielona według odpowiedzialności na cztery warstwy i fasadę
 | `PipelineCache` | shadery i potoki z nich: główny, warianty, prepass, cienie; układy wspólne wszystkim shaderom; zapis „przepisów" potoków | `shaders_`, układy, polityka brakującego potoku |
 | `MaterialSystem` | materiały: shader, wartości właściwości, tekstury; który potok shadera rysuje materiał | `materials_`, pula zestawów tekstur, materiały wbudowane |
 | `VisibilitySystem` | co klatka rysuje i gdzie: posortowane obiekty, obiekty ze skinningiem i w ruchu, rzucający cień w każdej kaskadzie i kaflu atlasu | `sorted_`, listy rzucających, `ShadowPlanner` |
-| `SceneRenderer` | klatka: cele, mapy cieni, przebiegi, cechy renderera, rozszerzenia, efekty | reszta |
+| `SceneRenderer` | klatka: cele, mapy cieni, przebiegi, cechy renderera, rozszerzenia (w tym cząstki `me.vfx`: 3.2) | reszta |
 
 - **Publiczne API bez zmian.** Publiczne metody warstw są publicznymi metodami `SceneRenderer` (dziedziczenie publiczne), więc pakiety, edytor i testy nie wymagały żadnej zmiany. Typy zagnieżdżone (`SceneRenderer::PipelineRecipe`, `MeshLoader`, `kMeshLoading`…) nadal są dostępne pod starymi nazwami.
 - **Zależności w górę są jawne.** Tam, gdzie niższa warstwa potrzebowała czegoś od klatki, powstał wąski punkt styku: `GpuResources::uploadLoaded()` mówi, co doszło (klatka sama unieważnia pamięć cieni i zestawy tekstur materiałów), `PipelineCache` pyta klatkę przez trzy funkcje wirtualne (układ potoków cząstek, format map cieni, antyaliasing), a `VisibilitySystem::selectShadowCasters()` dostaje widok, ustawienia cieni i statystyki jako argumenty.
-- **Nagłówki.** `SceneRenderer.h` ma 438 linii (było 904); typy, które podaje wołający (`DrawItem`, `SceneView`, `SceneLight`, `AssetLoader`…), są w `SceneTypes.h`. Największy plik renderera to nadal `Vfx.cpp` (1486 linii), `SceneRenderer.cpp` ma 1393.
-- **Decyzja: warstwy zamiast osobnych obiektów.** Audyt mówił o czterech obiektach, które fasada składa. Kod renderera i zaprzyjaźnione klasy (`Vfx`, `RenderContext`, `TerrainRenderer` w `me.terrain`, rozszerzenie wody) sięgają do pól renderera w kilkuset miejscach; zamiana na pola-obiekty wymagałaby zmiany każdego z nich, także w pakietach, czego zadanie zabraniało („pakiety i edytor nie wymagają zmian"). Warstwy dają podział odpowiedzialności, jawny kierunek zależności i mniejsze nagłówki bez dotykania tych miejsc. Czego nie dają: warstwy nie da się utworzyć ani przetestować bez pozostałych.
+- **Nagłówki.** `SceneRenderer.h` ma 438 linii (było 904); typy, które podaje wołający (`DrawItem`, `SceneView`, `SceneLight`, `AssetLoader`…), są w `SceneTypes.h`. Największy plik renderera to `SceneRenderer.cpp` (1413 linii); `Vfx.cpp` (1487) wyszedł z renderera do `me.vfx` (3.2).
+- **Decyzja: warstwy zamiast osobnych obiektów.** Audyt mówił o czterech obiektach, które fasada składa. Kod renderera i zaprzyjaźnione klasy (`RenderContext`, `TerrainRenderer` w `me.terrain`, rozszerzenie wody, a do 3.2 także `Vfx`) sięgają do pól renderera w kilkuset miejscach; zamiana na pola-obiekty wymagałaby zmiany każdego z nich, także w pakietach, czego zadanie zabraniało („pakiety i edytor nie wymagają zmian"). Warstwy dają podział odpowiedzialności, jawny kierunek zależności i mniejsze nagłówki bez dotykania tych miejsc. Czego nie dają: warstwy nie da się utworzyć ani przetestować bez pozostałych.
 
 Sprawdzenie: `render_tests`, `render_tests --gpu`, `frame_capture_tests --stress`, `pipeline_cache_tests` z tym samym wynikiem co przed zmianą (w `--gpu` te same dwa niepowodzenia, AO i SSGI, które są w logach od 2026-11-16: nie dotyczą tej pracy); edytor (widok sceny, tryb Play) obejrzany w trybie agenta.
+
+### 3.2 Cząstki jako rozszerzenie renderera w `me.vfx` (dokończenie)
+
+Symulacja i rysowanie cząstek (`Vfx.cpp`, `Vfx.h`) wyszły z renderera do `packages/me.vfx/render` i działają jako pełne rozszerzenie za `RendererExtension`. Renderer nie ma już żadnego kodu cząstek: zniknęły pole `vfx_`, `friend class Vfx` i wszystkie 27 wywołań z klatki; w ich miejscu klatka woła punkty zaczepienia na każdym rozszerzeniu. Logika `Vfx` nie zmieniła się: różnice w pliku to zamiana odwołań do pól renderera na jego publiczne funkcje.
+
+**Nowe punkty zaczepienia** (`me/render/RendererExtension.h`). Interfejs rozróżnia teraz dwie role. *Geometria sceny* (teren, woda) to dotychczasowe `prepare` / `record` / `drawPrepass` / `drawOpaque` / `drawShadows`, wołane, gdy `prepare()` zwróci prawdę; widok z taką geometrią ma treść nieprzezroczystą (prepass, MSAA). *Efekty* (cząstki) nie są geometrią sceny, więc same nie włączają prepassu ani MSAA; ich punkty są wołane na każdym rozszerzeniu, niezależnie od `prepare()`:
+
+| Punkt zaczepienia | Kiedy w klatce | Do czego służy cząstkom |
+|---|---|---|
+| `beginView(ExtensionFrame)` | po posortowaniu obiektów widoku, przed zapisem buforów klatki | instancje efektów, plan spawnu, materiały (`useMaterial`), culling po macierzy widoku bez jittera |
+| `recordSimulation` | grupa „Prepare", po skinningu | przebieg obliczeniowy „VFX Simulation": raz na klatkę |
+| `recordViewCompute` | przed prepassem głębi | „VFX Lights & Sort": światła cząstek do klastrów widoku, sortowanie |
+| `drawOpaqueEffects` | w przebiegu nieprzezroczystym, po obiektach i po `drawOpaque` | wyjścia nieprzezroczyste i wycinane |
+| `drawShadowEffects` | w każdej kaskadzie głównego światła | cienie cząstek-siatek |
+| `recordBeforeTransparent(color, depth)` | przed przebiegiem przezroczystym | kopie głębi („VFX Depth") i koloru („VFX Scene Color") |
+| `readTransparent(RGBuilder)` | deklaracja przebiegu przezroczystego | odczyt tych kopii |
+| `transparentDraws` + `drawTransparent(index)` | w przebiegu przezroczystym | renderer scala rysowania rozszerzeń z posortowanymi obiektami sceny (kolejka, potem od najdalszych) i woła każde w swoim miejscu |
+| `lights(ExtensionLights)` | przy zapisie zestawu klatki | bufory wiązań 18 i 19 (światła cząstek i ich kosze) oraz `FrameData::vfx` |
+| `particlePipelineLayout()` | tworzenie potoku shadera z `vertexSource` cząstek | układ potoków: zestawy 0–2 renderera, zestaw 3 cząstek, 128 bajtów stałych |
+| `invalidateAsset`, `dropTarget` | zmiana zasobu na dysku, usunięcie celu renderowania | skompilowany efekt i jego instancje, historia głębi celu |
+| `effects()` → `EffectPlayer` | API efektów renderera | `SceneRenderer::effectStats`, `effectError`, `prewarmEffect` i siatka błędu w miejscu zepsutego efektu pytają rozszerzenie, które odtwarza `SceneLighting::effects` |
+
+`ExtensionInit` niesie teraz układy zestawów 1 i 2, katalog skompilowanych shaderów, wyrównanie buforów i liczbę klastrów siatki świateł; `ExtensionFrame` numer celu renderowania; `ExtensionDraw` i `ExtensionShadowDraw` liczniki klatki (`RenderStats`), do których rozszerzenie dopisuje swoje rysowania.
+
+**Dostęp zamiast przyjaźni.** To, co `Vfx` czytał z pól, ma publiczne funkcje w warstwach (każda z nich to wąskie pytanie, nie cały kontener):
+
+| Było (pole) | Jest (funkcja publiczna) |
+|---|---|
+| `meshes_[h]` | `GpuResources::meshBuffers(uchwyt)`: bufory wierzchołków i indeksów, liczby |
+| `materials_[m].textures`, `.shader` | `MaterialSystem::materialTextureSet(m)`, `shadowPipelineForMaterial(m)` |
+| `shaders_[h].pipeline` | `PipelineCache::shaderReady(h)` |
+| `materialOffsets_[m]` | `SceneRenderer::materialBlockOffset(m)` |
+| `build_.frameSet`, `build_.frameOffset` | wskaźniki w `ExtensionFrame` (już były, używały ich teren i woda) |
+| `sorted_`, `skinnedOffset_`, `rings_[i].skinned` | `SceneRenderer::frameItems()`, `skinnedVertices(obiekt, klatka, …)` |
+| `samplers_[f][w]`, `createImage`, `destroyImageLater`, `assetLoader_`, `allocateInputSet` | te same funkcje jako publiczne (`samplerFor`, `assetLoader()`) |
+| `stats_` | `ExtensionDraw::stats` |
+| układy zestawów, `alignment_`, `ClusteredLights::kClusters` | pola `ExtensionInit` |
+
+**Co się zmieniło w zachowaniu.**
+
+- Renderer bez załadowanego `me.vfx` nie ma cząstek ani ich zasobów GPU (wcześniej każdy `SceneRenderer` tworzył je w `init()`). Rozszerzenie powstaje jak teren i woda: przy pierwszym `render()` albo `prewarmEngine()` / `prewarmEffect()`, i od nowa, gdy zmieni się rejestr rozszerzeń (pakiet doszedł albo odszedł); wtedy instancje efektów zaczynają od początku. Rejestracja jest liczona, więc dodatkowe zestawy pakietów (tryb Play) niczego nie przebudowują.
+- `shutdown()` renderera zamyka rozszerzenia jako pierwsze (niszczą własne shadery i materiały) i zeruje ich wersję, więc renderer ustawiony ponownie tworzy je od nowa (wcześniej teren i woda nie wracały).
+- `kPackageAbiVersion` 12 → 13 (nowe funkcje wirtualne i pola struktur `RendererExtension.h`).
+- Interfejs usług `VfxRenderServices.h` usunięty: `Vfx` jest w pakiecie i woła `VfxRuntime::report` wprost.
+- Próba webowa (`packages/me.graphics.webgpu/web/CMakeLists.txt`) nie kompiluje już cząstek (nie ma systemu pakietów ani efektów w scenie); z listy zniknął `Vfx.cpp` i ścieżka nagłówków `me.vfx`. Nie zbudowano jej (brak Emscriptena na tej maszynie).
+
+**Co zostało w rendererze i dlaczego.** Kontrakt wiązań shaderów jest renderera: wiązania 18 i 19 w układzie zestawu klatki, `FrameData::vfx`, `ShaderVertexSource` w tworzeniu potoków (układ potoków cząstek daje rozszerzenie) i biblioteka `shaders/lib/me_vfx.slang`, którą dołącza każdy skompilowany efekt i `me_lighting.slang`. Jądra `vfx.slang` (`csReset`, `csLightBin`…) kompilują się razem z nią w shaderach renderera; rozszerzenie wczytuje je z katalogu shaderów podanego w `ExtensionInit`. Zostały też `SceneLighting::effects`, `AssetLoader::effect` i format efektu w `me.rendering`: to dane, które podaje wołający renderer, nie kod cząstek.
+
+Sprawdzenie: na tej samej maszynie przed zmianą i po niej. `render_tests --gpu`: 832 sprawdzenia, te same dwa niepowodzenia (AO i SSGI z sekcji 6); z `--vfx` (efekty z szablonów VFX Graph): 880 sprawdzeń, te same dwa. Z 63 obrazów `--gpu` 56 jest identycznych bajt po bajcie; pozostałe 7 to sceny SSGI, które różnią się też między dwoma przebiegami kodu sprzed zmiany. Obrazy efektów zależą od zegara (krok symulacji i ziarno biorą czas rzeczywisty), więc porównane zostały liczbowo: średnia różnica stary–nowy to 0,01–1,1 poziomu na kanał, tyle samo co między dwoma przebiegami starego kodu (0,01–1,1), i obejrzane obok siebie. `frame_capture_tests --stress` (z efektami i bez) i `pipeline_cache_tests` (119 sprawdzeń; po rozgrzewce żaden potok nie powstaje w trakcie gry) bez zmian. Pełny `build.bat test`: 17 zestawów, cofanie i tryb agenta zielone; krok „przykłady z dokumentacji" zawiódł na `NETSDK1004` (znany wyścig NuGet z sekcji 6) i przeszedł uruchomiony ponownie sam. Test zależności pakietów przechodzi z pustą listą wyjątków. Edytor obejrzany w trybie agenta na kopii projektu z efektami: [widok sceny](architecture-audit/etap5-czastki-scena.png), [świat klienta w trybie Play](architecture-audit/etap5-czastki-play.png), okno VFX Graph z podglądem efektu (osobny renderer; licznik „64 particles, 1 lights").
 
 ## 4. Etap 6: edytor
 
@@ -261,7 +310,7 @@ Skutek widoczny na zrzutach: w jasnym motywie ostrzeżenia w oknie Version contr
 | `packages/me.terrain/editor/TerrainInspector.cpp` | podgląd maski pędzla (odcień szarości z wartości maski) |
 | `packages/me.vfx/editor/VfxGraphWidgets.cpp` | kolory kluczy gradientu efektu |
 
-Poza tym, czego blokada nie liczy: ok. 140 kolorów tekstu wpisanych jako `ImVec4(...)` w `TextColored` / `PushStyleColor` (błędy, ostrzeżenia, stany „działa") bierze teraz `Role::Bad` / `Warn` / `Good` / `Info`. W kodzie edytora nie ma już `ImVec4` z wpisaną barwą poza definicjami motywów w `EditorUi.cpp` i przezroczystym `ImVec4(0, 0, 0, 0)`. Zmiana dotknęła 64 plików w trzech commitach (rdzeń edytora; grafy i animacja; pozostałe pakiety), każdy po pełnym `build.bat test`.
+Poza tym, czego blokada nie liczy: ok. 140 kolorów tekstu wpisanych jako `ImVec4(...)` w `TextColored` / `PushStyleColor` (błędy, ostrzeżenia, stany „działa") bierze teraz `Role::Bad` / `Warn` / `Good` / `Info`. W kodzie edytora nie ma już `ImVec4` z wpisaną barwą poza samą paletą (`Colors.cpp`), definicjami motywów w `EditorUi.cpp` i przezroczystym `ImVec4(0, 0, 0, 0)`. Zmiana dotknęła 64 plików w trzech commitach (rdzeń edytora; grafy i animacja; pozostałe pakiety), każdy po pełnym `build.bat test`.
 
 **Paleta (`me/editor/Colors.h`).** 387 różnych wartości nie dało się sprowadzić do samych ról, więc paleta ma cztery warstwy; komentarz na górze nagłówka mówi, której użyć:
 
@@ -299,7 +348,9 @@ Zrzuty (edytor w tle na kopii projektu MultiShowcase, 1920 × 1080; „przed" to
 
 Dla edytora kodu, UI Buildera w jasnym motywie i okna Action nie ma zrzutu „przed" (skrypt zrzutów nie trafił wtedy w te okna); przed zmianą miały ciemne tło w obu motywach, jak płótna na zrzutach obok.
 
-**Obejrzane w działającym edytorze w motywach Dark i Light:** główne okna (Hierarchy z ikonami rodzajów encji, widok sceny z ikonami świateł i kamer oraz koliderami, Project, Inspector z chipami, Console), edytor kodu z plikiem C#, Shader Graph, Terrain Graph, VFX Graph z podglądem, Animator, drzewo mieszania 2D w Inspektorze, Animation (dopesheet z kluczami i widok krzywych), Animation Preview, Retarget, Pose Library, Action, UI Builder, Profiler z nagraniem, Frame Debugger, Events, Maps, Input Actions, AI Assistants, Version control; w jasnym motywie także siatka Modelera w trybie krawędzi na scenie. **Nie obejrzane z danymi** (zbudowane i przetestowane, zmiana to te same wywołania `overlayColor` co w obejrzanych nakładkach): nakładki nawigacji (siatka, agenci, ścieżki), pędzel i krzywe terenu, objętości wody i renderingu, tory pocisków, grupy interakcji w trybie Play; Interaction Debugger obejrzany pusty (wypełnia się w trybie Play). Motywy Graphite, Midnight, High Contrast i Classic liczą role z tych samych wzorów co Dark i nie były oglądane osobno.
+**Obejrzane w działającym edytorze w motywach Dark i Light:** główne okna (Hierarchy z ikonami rodzajów encji, widok sceny z ikonami świateł i kamer oraz koliderami, Project, Inspector z chipami, Console), edytor kodu z plikiem C#, Shader Graph, Terrain Graph, VFX Graph z podglądem, Animator, drzewo mieszania 2D w Inspektorze, Animation (dopesheet z kluczami i widok krzywych), Animation Preview, Retarget, Pose Library, Action, UI Builder, Profiler z nagraniem, Frame Debugger, Events, Maps, Input Actions, AI Assistants, Version control; w jasnym motywie także siatka Modelera w trybie krawędzi na scenie. Nakładki pakietów na scenie obejrzane na obiektach dodanych do sceny Hub w kopii projektu: siatka nawigacji po wypaleniu (wielokąty, kafle do przebudowania, połączenie `NavLink`, objętość `NavModifier`), objętości terenu (wzgórze, droga; zaznaczona w kolorze akcentu), powierzchnia wody, lokalna mgła i lokalna objętość renderingu, kolidery. **Nie obejrzane z danymi** (zbudowane i przetestowane, zmiana to te same wywołania `overlayColor` co w obejrzanych nakładkach): pierścień pędzla terenu, znaczniki agentów nawigacji w ruchu, tory pocisków i grupy interakcji w trybie Play; Interaction Debugger obejrzany pusty (wypełnia się w trybie Play).
+
+**Pozostałe motywy.** Edytor, Shader Graph, VFX Graph, edytor kodu, Animation i UI Builder obejrzane także w motywach High Contrast, Graphite, Midnight i Classic: role liczone z tła, tekstu i akcentu dają w nich czytelne płótna i osie bez osobnych tabel. Jedna poprawka z tych oględzin: w High Contrast tło jest prawie czarne, więc krawędź „ciemniejsza od tła" (`Role::Outline`: ramki węzłów, obwódki kluczy) znikała; na takim tle `Outline` jest teraz jaśniejsza od tła, jak w jasnych motywach.
 
 ### 4.3 Usługi `EditorApp` (6d)
 
@@ -401,6 +452,12 @@ Licznik `revision_` w edytorach grafów został: mówi, z jakiej wersji grafu je
 
 Przejście w działającym edytorze (tryb agenta), w każdym z czterech okien: edycja (pole wyboru w ustawieniach grafu, typ szumu w węźle, „Arrange" i „Note" w VFX, „Clip children" / „Visible" elementu UI) włącza Undo, Ctrl+Z i Ctrl+Y przywracają i ponawiają wartość, Ctrl+S zmienia plik na dysku, zamknięcie tuż po zapisie nie pyta, zamknięcie (w UI Builderze: otwarcie innego pliku) z niezapisaną zmianą pokazuje Save / Don't save / Cancel, Cancel zostawia okno, Don't save zamyka je (otwiera drugi plik) i nie rusza pliku na dysku.
 
+### 4.7 Po scaleniu gałęzi (kolory, cząstki, edytor)
+
+Trzy prace z tej tury powstały równolegle na osobnych gałęziach od `d8373d5` i zostały połączone na `audyt-dokonczenie`: kolory z motywu (4.2) bezpośrednio na niej, cząstki (3.2) przez scalenie `4b5bf3f`, usługi i osie czasu (4.3–4.5) przez `81149bd`, `AssetDocument` w edytorach grafów (4.6) przez `f8811fd` (tam rozwiązane konflikty w `ActionWindow.cpp`, `AnimationWindow.cpp`, `EditorPanels.cpp`, `EditorViewport.cpp`, `Menus.cpp`, `ProjectSettingsWindow.cpp` i w blokadzie stylu) i scalenie obu. Przy łączeniu `kPackageAbiVersion` wzrosło do 14, bo `TimelineView` dostał pole `frameRate`, a widzą go biblioteki edytorowe pakietów.
+
+Po scaleniu pełny `build.bat test` przeszedł, a okna Action i Animation, w których spotkały się kolory i nowa oś czasu, zostały obejrzane w edytorze zbudowanym ze scalonego kodu (dopasowanie widoku, ustawienie głowicy, zakresy, zdarzenia, znaczniki): [Action, ciemny](architecture-audit/etap6-scalenie-action-ciemny.png), [Action, jasny](architecture-audit/etap6-scalenie-action-jasny.png), [Animation, ciemny](architecture-audit/etap6-scalenie-animation-ciemny.png), [Animation, jasny](architecture-audit/etap6-scalenie-animation-jasny.png). Ciemny motyw na tych zrzutach to własny motyw użytkownika ustawiony w edytorze, nie wbudowany „Dark".
+
 Reszta etapu 6 jest w sekcji 6.
 
 ## 5. Etap 7: ECS
@@ -441,7 +498,7 @@ Wniosek: w skali całego ticka zysk jest poniżej szumu pomiaru (kilkanaście wy
 
 ## 6. Czego nie zrobiono
 
-Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy bez przeniesienia cząstek, z etapu 6 zrobione są przyciski i kolory z motywu (4.1, 4.2). Trzecia tura (gałąź `audyt-etap6-edytor`) dołożyła z etapu 6 usługi `EditorApp` (4.3), okno Action na wspólnej osi czasu i `AssetDocument` (4.4), oś czasu okna Animation (4.5) oraz `AssetDocument` w edytorach grafów i w UI Builderze (4.6).
+Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy i cząstki w `me.vfx` (3.2), z etapu 6 zrobione są przyciski i kolory z motywu (4.1, 4.2). Trzecia tura (gałąź `audyt-etap6-edytor`) dołożyła z etapu 6 usługi `EditorApp` (4.3), okno Action na wspólnej osi czasu i `AssetDocument` (4.4), oś czasu okna Animation (4.5) oraz `AssetDocument` w edytorach grafów i w UI Builderze (4.6).
 
 **Etap 4**
 
@@ -456,14 +513,16 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 **Etap 5**
 
 - Warstwy `SceneRenderer` (3.1) są klasami połączonymi dziedziczeniem, nie niezależnymi obiektami: nie da się ich utworzyć ani przetestować osobno. Następny krok to zamiana dziedziczenia na pola (`gpu_`, `pipelines_`, `materials_`, `visibility_`), co wymaga zmiany kilkuset odwołań, także w `me.terrain` i `me.water`.
-- **Symulacja i rysowanie cząstek (`Vfx.cpp`, 1486 linii + `Vfx.h`) zostały w rendererze.** Klatka renderera woła klasę `Vfx` w 27 miejscach, a `RendererExtension` ma dziś punkty zaczepienia tylko dla zbierania danych ze świata i rysowania w przebiegach nieprzezroczystym i prepass. Pełne rozszerzenie wymaga dopisania do interfejsu: początku klatki z macierzami widoku, przebiegów obliczeniowych w grafie (symulacja raz na klatkę, obliczenia na widok), kopii głębi i koloru dla cząstek przezroczystych, rysowania przezroczystych przeplecionego z posortowanymi obiektami sceny, cieni cząstek-siatek w przebiegu cieni, dwóch buforów w zestawie klatki (światła cząstek i ich kosze, wiązania 18 i 19 wspólne wszystkim shaderom), własnego układu potoków dla shaderów z `vertexSource` cząstek, rozgrzewki, unieważniania zasobu, statystyk i błędów efektu, sprzątania celu renderowania. Do tego `Vfx` czyta wprost `meshes_`, `materials_`, `sorted_`, `build_`, `rings_` i układy zestawów. To zmiana kontraktu wiązań shaderów i kolejności przebiegów, którą pokrywają testy obrazów, ale jej rozmiar (nowy interfejs + ok. 1800 linii przeniesionych między pakietami) nie mieścił się w tej turze bez ryzyka dla obrazów referencyjnych. Kolejność prac, gdy przyjdzie na to czas: (1) `ExtensionDraw` dostaje dostęp do tego, co `Vfx` dziś czyta z pól (siatka i materiał po uchwycie, pierścień klatki, zestaw klatki), (2) nowe punkty zaczepienia `beginFrame`, `recordCompute`, `drawTransparent`, `drawShadows`, `frameBindings`, (3) przeniesienie `Vfx` do `packages/me.vfx/render` bez zmiany kodu, (4) usunięcie `friend class Vfx`.
+- **Shadery cząstek zostały w rendererze** (3.2): jądra `vfx.slang` i biblioteka `me_vfx.slang` kompilują się z shaderami `me.render.universal`, a wiązania 18 i 19 są w jego układzie zestawu klatki. Przeniesienie jąder do `packages/me.vfx/shaders` (`me_add_package_rendering(... SHADERS ...)`) jest mechaniczne, ale biblioteka musi zostać tam, gdzie jest: dołączają ją skompilowane efekty i `me_lighting.slang`. Nie zrobione: zadanie obejmowało kod C++ bez zmiany logiki, a jądra dzielą z biblioteką struktury buforów i stałe (`VfxPush`), więc rozdzielenie ich między dwa pakiety wymaga osobnej decyzji, gdzie leży ten kontrakt.
+- **`TerrainRenderer` nadal jest zaprzyjaźniony z `SceneRenderer`**, a teren i woda z `PostProcess`; `me_add_package_rendering` dodaje im katalog `src/` renderera do ścieżek nagłówków. Publiczne funkcje dodane dla cząstek (3.2) wystarczają `me.vfx`, które nie włącza już żadnego prywatnego nagłówka renderera; teren i woda wymagają tego samego przejścia (ich pomocnicy z `PostProcess`: moduły shaderów, bufory parametrów klatki).
+- Interfejs `RendererExtension` ma teraz dwie grupy punktów (geometria sceny i efekty) w jednej klasie; drugie rozszerzenie z własnymi efektami sprawdzi, czy podział jest trafny (scalanie rysowań przezroczystych kilku rozszerzeń jest napisane, ale używa go tylko `me.vfx`).
 
 **Etap 6**
 
 - **Kolory są z motywu (4.2); zostało pięć `IM_COL32`, wszystkie to dane.** Czego ta zmiana nie obejmuje:
   - Paleta odcieni (`ui::Hue`), portów i składni jest tabelą w `Colors.cpp` z wariantem dla jasnych motywów (flaga `light` motywu) i nie ma jej w pliku JSON motywu: własny motyw użytkownika zmienia tło, tekst, akcent i wszystko, co z nich liczone, ale nie przestawi np. koloru słów kluczowych. Dopisanie do `Theme` sekcji `palette` (odcienie, porty, składnia) z edycją w Ustawieniach to osobna praca: format pliku motywu, okno Wygląd, migracja zapisanych motywów.
-  - Motywy Graphite, Midnight, High Contrast i Classic nie były oglądane okno po oknie; High Contrast może wymagać mocniejszych `Grid` / `Outline`, niż dają wspólne wzory.
-  - Nakładki na scenie pakietów nawigacji, terenu, wody, renderingu, pocisków i interakcji nie były oglądane z danymi (lista w 4.2).
+  - W motywach Graphite, Midnight, High Contrast i Classic obejrzane było sześć głównych okien (4.2), nie każde. W High Contrast siatka płócien i pasy ścieżek (`Grid`, `Lane`) są ledwo widoczne na prawie czarnym tle: wspólne wzory dają tam za mały kontrast i motyw wysokiego kontrastu powinien dostać własne mnożniki.
+  - Pierścień pędzla terenu, znaczniki agentów nawigacji w ruchu, tory pocisków i grupy interakcji nie były oglądane z danymi (4.2).
   - Kolory stref profilera liczone z nazwy (`ProfilerWindow.cpp`, HSV z własnym wariantem dla jasnego motywu) zostały, jak były: nie są wpisaną wartością, ale też nie idą przez `Colors.h`.
 - **Przyciski: 17 z 391 zostało** (4.1): wymagają decyzji o wyglądzie (ikona zamiast litery, przycisk o własnej wysokości), nie mechanicznej zamiany.
 - **Krzywe okna Animation nie są na wspólnym `CurveEditor` (6b, część).** Oś czasu okien Action i Animation jest wspólna (4.4, 4.5). Widok krzywych okna Animation ma styczne (clamped / auto / free / broken), wiele krzywych naraz, zaznaczanie ramką, przesuwanie i skalowanie grup kluczy, normalizację i własne powiększenie wartości; `ui::curveEditor` to łamana z punktów w jednym polu (automatyka dźwięku, krzywe VFX). Podmiana dziś odebrałaby funkcje, więc kolejność jest odwrotna: najpierw wspólny widżet dostaje styczne, wiele krzywych i zaznaczenie (z testem na edytorze dźwięku, który go już używa), potem okno Animation przechodzi na niego. Klawisze kluczy tego okna (K, Tab, `,` / `.`, End, Ctrl+C / V / D, Esc, Alt + przeciąganie) zostały bez zmian; z osi zniknęło jedno zachowanie: samo kółko nad linijką już nie powiększa (powiększa Ctrl + kółko, jak wszędzie).

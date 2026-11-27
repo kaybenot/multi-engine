@@ -1,5 +1,8 @@
 #pragma once
-// Visual effects of package me.vfx (VFX Graph) in the Universal Render Pipeline.
+// Visual effects (VFX Graph) in the Universal Render Pipeline: the GPU particles of this package, simulated
+// and drawn through its renderer extension (VfxExtension.cpp, me/render/RendererExtension.h). The renderer
+// knows nothing of them: this class uses its public functions (meshes and materials by handle, the frame's
+// sets and items) and is called at the extension's hooks.
 //
 // Where the work happens in a frame (clustered forward):
 //
@@ -50,14 +53,14 @@ public:
 
     Vfx();
     ~Vfx();
-    bool init(SceneRenderer& renderer, const std::string& shaderDirectory, std::string* error);
+    bool init(SceneRenderer& renderer, const ExtensionInit& in, std::string* error);
     void shutdown();
     rhi::PipelineLayout pipelineLayout() const { return layout_; }
 
     // ---- per render()
     // Instances of this view's effects, the spawn plan of those not simulated yet this frame,
     // the materials they draw with (SceneRenderer::useMaterial). Before the frame ring is written.
-    void begin(const SceneView& view, uint32_t frameIndex, uint32_t target, const Mat4& viewProj);
+    void begin(const ExtensionFrame& frame);
     bool simulates() const { return !simulated_.empty(); }
     bool binsLights() const { return binLights_; }
     bool hasTransparent() const { return !transparent_.empty(); }
@@ -71,9 +74,10 @@ public:
     // The camera color behind the transparent objects (distortion: Scene Color in an output).
     RGTexture recordColorCopy(RenderGraph& graph, RGTexture color);
 
-    void drawOpaque(RGContext& c);
+    // stats (here and below): the frame's counters the draw calls are added to (may be null)
+    void drawOpaque(RGContext& c, RenderStats* stats);
     // Opaque mesh outputs with Cast Shadows into one shadow view (its FrameData at frameOffset of frameSet).
-    void drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t frameOffset);
+    void drawShadows(rhi::CommandList& cmd, rhi::ResourceSet frameSet, size_t frameOffset, RenderStats* stats);
     struct TransparentDraw {
         float distance2 = 0.0f;
         int32_t queue = 0;
@@ -81,9 +85,9 @@ public:
     };
     const std::vector<TransparentDraw>& transparentDraws() const { return transparent_; }
     // Inside the transparent pass; copies: what recordDepthCopy / recordColorCopy returned (may be invalid).
-    void drawTransparent(RGContext& c, const TransparentDraw& draw, RGTexture depthCopy, RGTexture colorCopy);
+    void drawTransparent(RGContext& c, const TransparentDraw& draw, RGTexture depthCopy, RGTexture colorCopy, RenderStats* stats);
 
-    // The frame set's particle lights (bindings 18, 19).
+    // The frame set's particle lights (bindings 18, 19: ExtensionLights).
     rhi::Buffer lightBuffer() const { return lights_.buffer; }
     rhi::Buffer binBuffer() const { return bins_.buffer; }
 
@@ -231,7 +235,9 @@ private:
     MeshInfo meshInfo(const Instance& inst, const vfx::EffectSystem& s, rhi::Buffer* vertices, rhi::Buffer* indices) const;
     void dispatchBuiltin(rhi::CommandList& cmd, rhi::Pipeline pipeline, const Instance& inst, uint32_t system, uint32_t groups);
     rhi::ResourceSet inputSet(uint32_t frameIndex, rhi::TextureView color, rhi::TextureView depth);
-    void drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs);
+    // The mesh an Output Particle Mesh draws (the cube while it is not there).
+    SceneRenderer::MeshBuffers outputMesh(uint64_t asset);
+    void drawOutput(RGContext& c, Instance& inst, uint32_t system, uint32_t output, rhi::ResourceSet inputs, RenderStats* stats);
     void readStats(uint32_t frameIndex);
     void simulate(rhi::CommandList& cmd);
     void viewCompute(rhi::CommandList& cmd);
@@ -259,6 +265,8 @@ private:
     size_t alignment_ = 256;
     // this render()
     const SceneView* view_ = nullptr;
+    const rhi::ResourceSet* frameSet_ = nullptr;  // the camera's frame set and frame data offset (ExtensionFrame:
+    const size_t* frameOffset_ = nullptr;         // filled when the frame's buffers are written, read in passes)
     uint32_t frameIndex_ = 0;
     bool compat_ = false;        // the Compat tier: no device addresses (Position: Mesh binds the buffers)
     uint32_t setBindings_ = 16;  // set 3: 16 (Full), 18 (Compat: + the sampled mesh)

@@ -268,6 +268,13 @@ const std::vector<SubMesh>& GpuResources::submeshes(MeshHandle mesh) const {
     return mesh < meshes_.size() && meshes_[mesh].indexCount ? meshes_[mesh].submeshes : none;
 }
 
+bool GpuResources::meshBuffers(MeshHandle mesh, MeshBuffers& out) const {
+    if (mesh >= meshes_.size()) return false;
+    const GpuMesh& m = meshes_[mesh];
+    out = {m.vertices.buffer, m.indices.buffer, m.vertexCount, m.indexCount};
+    return true;
+}
+
 void GpuResources::meshBounds(MeshHandle mesh, Vec3& mn, Vec3& mx) const {
     if (mesh >= meshes_.size()) mesh = 0;
     mn = meshes_.empty() ? Vec3{-0.5f, 0, -0.5f} : meshes_[mesh].boundsMin;
@@ -594,7 +601,7 @@ void SceneRenderer::invalidateAsset(uint64_t assetId) {
         if (it->second) destroyShader(it->second);
         shadersByAsset_.erase(it);
     }
-    if (vfx_) vfx_->invalidate(assetId);
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateAsset(assetId);
     for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(assetId);
     dropAssetMaterials();
 }
@@ -618,7 +625,7 @@ void SceneRenderer::invalidateAllAssets() {
     for (auto& [id, h] : shadersByAsset_)
         if (h) destroyShader(h);
     shadersByAsset_.clear();
-    if (vfx_) vfx_->invalidateAll();
+    for (ExtensionSlot& s : extensions_) s.extension->invalidateAsset(0);
     for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(0);
     dropAssetMaterials();
 }

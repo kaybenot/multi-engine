@@ -9,7 +9,7 @@
 //
 // Like shader graphs, effects are compiled in the editor only; games load the .vfxc.
 //
-// How an effect runs (the Universal Render Pipeline, packages/me.render.universal/src/Vfx.h):
+// How an effect runs (package me.vfx's renderer extension in the Universal Render Pipeline, packages/me.vfx/render/Vfx.h):
 //   - the CPU evaluates the spawn program of every system each frame (rates, bursts, loops,
 //     events sent from game code) and only hands the GPU a count to spawn;
 //   - the GPU simulates (compute): Update of the living particles, Initialize of the new ones,

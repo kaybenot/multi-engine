@@ -145,7 +145,7 @@ void SceneRenderer::destroyTarget(TargetHandle target) {
     if (effects_) effects_->dropTarget(target);
     if (ssgi_) ssgi_->dropTarget(target);
     if (shadowPlanner_) shadowPlanner_->dropTarget(target);
-    if (vfx_) vfx_->destroyTarget(target);
+    for (ExtensionSlot& s : extensions_) s.extension->dropTarget(target);
     if (current_ == target) current_ = 0;
 }
 
