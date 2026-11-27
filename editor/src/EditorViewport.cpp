@@ -239,7 +239,7 @@ void EditorApp::drawEntityIcons(World& world, ImDrawList* draw) {
                     icon = ui::Icon::Script;
                     break;
                 }
-        const bool selectedOne = e == selected_ && !inspectAsset_;
+        const bool selectedOne = selection_.isPrimary(e);
         const ImU32 color = selectedOne ? ui::accentColor() : IM_COL32(205, 210, 220, 210);
         draw->AddCircleFilled(c, size * 0.75f, IM_COL32(25, 27, 32, selectedOne ? 230 : 170), 20);
         draw->AddCircle(c, size * 0.75f, color, 20, selectedOne ? 2.0f : 1.0f);
@@ -260,8 +260,8 @@ bool EditorApp::overlayProject(Vec3 p, ImVec2& out) const {
 bool EditorApp::drawGizmo() {
     // Play mode: the world in the Scene view (changes are live and gone after Stop, like any play mode change).
     World* world = viewedWorld();
-    if (!world || selected_ == kInvalidEntity || inspectAsset_ || !world->alive(selected_)) return false;
-    Transform* t = world->get<Transform>(selected_);
+    if (!world || !selection_.hasEntity() || !world->alive(selection_.primary())) return false;
+    Transform* t = world->get<Transform>(selection_.primary());
     if (!t) return false;
 
     ImGuizmo::SetOrthographic(false);
@@ -288,7 +288,7 @@ bool EditorApp::drawGizmo() {
         if (op == ImGuizmo::ROTATE) t->rotation = rotation;
         if (op == ImGuizmo::SCALE) t->scale = scale;
         // an attached entity: the gizmo moves its place on the parent (updateAttachments would undo it)
-        if (Attachment* a = world->get<Attachment>(selected_); a && a->parent != selected_ && world->alive(a->parent))
+        if (Attachment* a = world->get<Attachment>(selection_.primary()); a && a->parent != selection_.primary() && world->alive(a->parent))
             if (const Transform* pt = world->get<Transform>(a->parent)) attachKeepingPlace(*a, *pt, *t);
         if (!session_) edit_.markChanged(op == ImGuizmo::TRANSLATE ? tr("Move") : op == ImGuizmo::ROTATE ? tr("Rotate") : tr("Scale"));
     }
@@ -362,7 +362,7 @@ void EditorApp::drawViewportToolbar() {
             ui::dragFloat("##far", &camera_.zFar, 10.0f, 10.0f, 1000000.0f, "%.0f");
             ui::endProperties();
         }
-        if (ImGui::MenuItem(tr("Frame selected"), "F", false, selected_ != kInvalidEntity)) focusRequested_ = true;
+        if (ImGui::MenuItem(tr("Frame selected"), "F", false, selection_.primary() != kInvalidEntity)) focusRequested_ = true;
         if (ImGui::MenuItem(tr("Reset camera"))) {
             const float speed = camera_.speed;
             camera_ = EditorCamera{};
@@ -445,7 +445,7 @@ void EditorApp::drawViewport() {
     }
     if (focusRequested_) {  // F / menu: applied before the view is fixed for this frame
         focusRequested_ = false;
-        focusOn(selected_);
+        focusOn(selection_.primary());
     }
     frameView_ = currentSceneView();
     frameViewValid_ = true;
@@ -470,8 +470,7 @@ void EditorApp::drawViewport() {
                 if (model && p->IsDelivery()) {
                     model->material = dropped;
                     edit_.markChanged();
-                    selected_ = target;
-                    inspectAsset_ = false;
+                    selection_.select(target);
                 }
             } else {
                 Vec3 at = groundPointUnder(ImGui::GetMousePos());
@@ -495,7 +494,7 @@ void EditorApp::drawViewport() {
         overlay.origin = viewportOrigin_;
         overlay.size = viewportSize_;
         overlay.world = viewedWorld();
-        overlay.selected = inspectAsset_ ? kInvalidEntity : selected_;
+        overlay.selected = selection_.entity();
         overlay.playing = session_ != nullptr;
         forEachPackage("drawSceneOverlay", [&](EditorPackage& m) { m.drawSceneOverlay(overlay); });
     }
@@ -537,7 +536,7 @@ void EditorApp::drawViewport() {
                 if (ClientHost* viewer = session_ && interpolate_ ? playClient(viewedPlayWorld_) : nullptr) viewer->sampleTransform(e, t);
                 ImVec2 c;
                 if (!overlayProject(t.position, c)) continue;
-                const bool selectedOne = e == selected_ && !inspectAsset_;
+                const bool selectedOne = selection_.isPrimary(e);
                 if (isCamera) {  // a small camera; the selected one shows what it sees (its frustum, up to a few meters)
                     const ImU32 color = selectedOne ? IM_COL32(150, 210, 255, 255) : IM_COL32(150, 210, 255, 170);
                     draw->AddRectFilled(ImVec2(c.x - 8, c.y - 5), ImVec2(c.x + 4, c.y + 5), color, ui::rounding(ui::Shape::Frame));
@@ -673,7 +672,7 @@ void EditorApp::drawViewport() {
         tool.cameraPosition = camera_.position;
         tool.cameraForward = camera_.forward();
         tool.world = viewedWorld();
-        tool.selected = inspectAsset_ ? kInvalidEntity : selected_;
+        tool.selected = selection_.entity();
         tool.playing = session_ != nullptr;
         tool.hovered = hovered && !flying_;
         tool.flying = flying_;
@@ -691,7 +690,7 @@ void EditorApp::drawViewport() {
 
     // --- gizmo, then the toolbar on top of it
     const bool overGizmo = tool.captureMouse || tool.hideGizmo ? false : drawGizmo();
-    if (ImGuizmo::IsUsing() && !gizmoWasUsing_) inspectAsset_ = false;
+    if (ImGuizmo::IsUsing() && !gizmoWasUsing_) selection_.showEntities();
     gizmoWasUsing_ = ImGuizmo::IsUsing();
     const bool overUi = ImGui::IsAnyItemHovered();
     viewportActive_ = hovered || ImGui::IsWindowFocused();
@@ -722,19 +721,17 @@ void EditorApp::drawViewport() {
                         (session_ || !edit_.meta(icon.entity).locked))
                         hit = icon.entity;
                 if (session_) {
-                    selected_ = hit;
-                    inspectAsset_ = false;
+                    selection_.select(hit);
                 } else {
                     clickSelect(hit, add, false);  // Ctrl/Shift+click: add to the selection
                 }
             } else {
                 std::vector<EntityId> inside = entitiesInRect(lo, hi);
                 if (session_) {
-                    selected_ = inside.empty() ? kInvalidEntity : inside.back();
-                    inspectAsset_ = false;
+                    selection_.select(inside.empty() ? kInvalidEntity : inside.back());
                 } else {
                     syncSelection();
-                    std::vector<EntityId> chosen = add ? selection_ : std::vector<EntityId>{};
+                    std::vector<EntityId> chosen = add ? selection_.list() : std::vector<EntityId>{};
                     for (EntityId e : inside)
                         if (std::find(chosen.begin(), chosen.end(), e) == chosen.end()) chosen.push_back(e);
                     managedSelect(chosen);
@@ -751,7 +748,7 @@ void EditorApp::drawViewport() {
             if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmoOperation_ = 1;
             if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOperation_ = 2;
         }
-        if (!session_ && selected_ != kInvalidEntity && !inspectAsset_) {
+        if (!session_ && selection_.hasEntity()) {
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelection();
             else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
         }
@@ -802,7 +799,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         const ComponentId modelId = reg.idOf(kModelName);
         const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
         ClientHost* viewer = session_ ? playClient(viewedPlayWorld_) : nullptr;
-        const bool selectionVisible = !inspectAsset_;
+        const bool selectionVisible = !selection_.showsFile();
 
         for (EntityId e : world->entitiesWith(transformId)) {
             Transform t = *static_cast<const Transform*>(world->get(transformId, e));
@@ -848,7 +845,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
                 in.color[0] *= 0.7f;
                 in.color[2] *= 0.7f;
             }
-            in.highlight = (selectionVisible && (e == selected_ || (!session_ && isSelected(e)))) ? 1.0f : 0.0f;
+            in.highlight = (selectionVisible && (e == selection_.primary() || (!session_ && selection_.contains(e)))) ? 1.0f : 0.0f;
             render::appendModelItems(*scene_, item, model, drawItems_);  // a part per material of the model
             drawn_.push_back({e, item.mesh, in, marker});
         }

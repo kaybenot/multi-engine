@@ -150,12 +150,12 @@ json EditorApp::editorState(const UiRecording& rec) {
                    {"entities", edit_.world().entityCount()}};
         out["scene"] = std::move(scene);
         json selection = json::object();
-        if (!inspectAsset_) {
+        if (!selection_.showsFile()) {
             json entities = json::array();
             for (EntityId e : selectedEntities()) entities.push_back(e);
             selection["entities"] = std::move(entities);
-        } else if (!selectedAsset_.empty()) {
-            selection["file"] = relativePath(selectedAsset_);
+        } else if (!selection_.file().empty()) {
+            selection["file"] = relativePath(selection_.file());
         }
         out["selection"] = std::move(selection);
         json play{{"running", session_ != nullptr}};

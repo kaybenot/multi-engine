@@ -569,11 +569,11 @@ void EditorApp::registerSceneTools() {
                     }
                 } catch (...) {
                     edit_.revert();
-                    selected_ = kInvalidEntity;
+                    selection_.dropPrimary();
                     throw;
                 }
                 commitToolChange();
-                selected_ = kInvalidEntity;
+                selection_.dropPrimary();
                 json out{{"created", ids}};
                 if (!notes.empty()) {
                     std::sort(notes.begin(), notes.end());
@@ -738,7 +738,7 @@ void EditorApp::registerSceneTools() {
                         continue;
                     }
                     edit_.destroy(e);
-                    if (selected_ == e) selected_ = kInvalidEntity;
+                    if (selection_.primary() == e) selection_.dropPrimary();
                     deleted.push_back(e);
                 }
                 if (!deleted.empty()) commitToolChange();

@@ -170,7 +170,7 @@ bool EditorApp::openCells(const MapDefinition& map, const CellRegion* region) {
         logError("{}", trf("Cannot open the cells: {}", error));
         return false;
     }
-    selected_ = kInvalidEntity;
+    selection_.dropPrimary();
     mapsPage_.indexOf.clear();
     logInfo("{}", trf("Cells of {} opened: {} cells, {} entities", map.name, edit_.loadedCells().size(), edit_.world().entityCount()));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });

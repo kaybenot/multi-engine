@@ -356,9 +356,7 @@ void EditorApp::closeProject() {
     for (SnapshotUndo* s : {settingsUndo_.get(), playUndo_.get(), buildUndo_.get(), prefsUndo_.get()})
         if (s) s->forget();
     assetUndo_.clear();
-    selected_ = kInvalidEntity;
-    selectedAsset_.clear();
-    inspectAsset_ = false;
+    selection_.reset();
     unloadPackages();
     std::error_code ec;
     if (projectOpen_) fs::remove(recoveryFile(), ec);
@@ -436,7 +434,7 @@ void EditorApp::rebuildTypes() {
 #else
     edit_.rebuildTypes(nullptr, &packages_);
 #endif
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
+    selection_.dropDead(edit_.world());
     if (!prefabFile_.empty()) loadPrefabForEditing(prefabFile_);
 }
 
@@ -449,7 +447,7 @@ std::string EditorApp::sceneDisplayName() const {
 
 void EditorApp::newScene() {
     edit_.clear();
-    selected_ = kInvalidEntity;
+    selection_.dropPrimary();
 }
 
 bool EditorApp::openScene(const fs::path& file) {
@@ -458,7 +456,7 @@ bool EditorApp::openScene(const fs::path& file) {
         logError("{}", trf("Cannot open scene: {}", error));
         return false;
     }
-    selected_ = kInvalidEntity;
+    selection_.dropPrimary();
     logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(file.filename()), edit_.world().entityCount()));
     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });
     return true;
@@ -468,17 +466,17 @@ bool EditorApp::reloadScene() {
     if (session_ || edit_.file().empty()) return false;
     std::error_code ec;
     if (!fs::exists(edit_.file(), ec)) return false;
-    const EntityId keep = selected_;
+    const EntityId keep = selection_.primary();
     if (edit_.editingCells()) {  // the same cells again
         const CellRegion* region = edit_.cellRegion();
         const std::optional<CellRegion> copy = region ? std::optional<CellRegion>(*region) : std::nullopt;
         std::string error;
         if (!edit_.loadCells(edit_.file(), edit_.cellSize(), copy ? &*copy : nullptr, &error)) return false;
-        if (edit_.world().alive(keep)) selected_ = keep;
+        if (edit_.world().alive(keep)) selection_.setPrimary(keep);
         return true;
     }
     if (!openScene(edit_.file())) return false;
-    if (edit_.world().alive(keep)) selected_ = keep;
+    if (edit_.world().alive(keep)) selection_.setPrimary(keep);
     return true;
 }
 
@@ -650,10 +648,7 @@ void EditorApp::refreshAssets() {
         for (AssetId id : m.importAssets(assets_, false)) assetChanged(id);
     });
     std::error_code ec;
-    if (!selectedAsset_.empty() && !fs::exists(selectedAsset_, ec)) {
-        selectedAsset_.clear();
-        inspectAsset_ = false;
-    }
+    if (!selection_.file().empty() && !fs::exists(selection_.file(), ec)) selection_.selectFile({});
     if (!contentFolder_.empty() && !fs::is_directory(contentFolder_, ec)) contentFolder_ = project_.assetsDir();
 }
 
@@ -708,8 +703,7 @@ void EditorApp::onFileDropped(const char* path) {
 
 void EditorApp::selectAsset(const fs::path& path) {
     if (prefabFile_ != path) savePrefabIfChanged();
-    selectedAsset_ = path;
-    inspectAsset_ = !path.empty();
+    selection_.selectFile(path);
     if (AssetDatabase::typeFromExtension(path) == AssetType::Prefab) loadPrefabForEditing(path);
     else {
         prefabWorld_.reset();
@@ -817,8 +811,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
     updateAttachments(edit_.world());
     putInCurrentFolder(e);
     edit_.markChanged();
-    selected_ = e;
-    inspectAsset_ = false;
+    selection_.select(e);
     return e;
 }
 
@@ -884,7 +877,7 @@ void EditorApp::emptyProjectTrash() {
 
 void EditorApp::afterPathRemoved(const fs::path& path) {
     if (!edit_.file().empty() && (edit_.file() == path || isUnder(edit_.file(), path))) edit_.setFile({});
-    if (selectedAsset_ == path || isUnder(selectedAsset_, path)) selectAsset({});
+    if (selection_.file() == path || isUnder(selection_.file(), path)) selectAsset({});
     if (contentFolder_ == path || isUnder(contentFolder_, path)) contentFolder_ = path.parent_path();
     refreshAssets();
 }
@@ -933,7 +926,7 @@ bool EditorApp::movePath(const fs::path& from, const fs::path& toFolder) {
         return false;
     }
     if (edit_.file() == from) edit_.setFile(target);
-    if (selectedAsset_ == from) selectedAsset_ = target;
+    selection_.fileMoved(from, target);
     if (prefabFile_ == from) prefabFile_ = target;
     if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Move {}", pathToUtf8(from.filename())), from, target});
     refreshAssets();
@@ -968,7 +961,7 @@ bool EditorApp::renamePath(const fs::path& from, const std::string& newName) {
     }
     if (target.extension() == ".cs") renameCSharpType(target, pathToUtf8(from.stem()), newName);
     if (edit_.file() == from) edit_.setFile(target);
-    if (selectedAsset_ == from) selectedAsset_ = target;
+    selection_.fileMoved(from, target);
     if (prefabFile_ == from) prefabFile_ = target;
     if (contentFolder_ == from) contentFolder_ = target;
     if (filesUndo_) filesUndo_->record({FilesUndo::Op::Kind::Move, trf("Rename {}", pathToUtf8(from.filename())), from, target});
@@ -1283,7 +1276,7 @@ void EditorApp::stopPlay() {
     playWarmup_.reset();
     scene_->device().setPipelinePhase(rhi::PipelinePhase::Editing);
     forEachPackage("onPlayStopped", [](EditorPackage& m) { m.onPlayStopped(); });
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
+    selection_.dropDead(edit_.world());
     logInfo("{}", tr("Stop"));
 }
 

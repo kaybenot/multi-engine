@@ -25,6 +25,7 @@
 #include "GameBuild.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
+#include "SelectionService.h"
 #include "Thumbnails.h"
 #include "ToolRegistryImpl.h"
 #include "UiRecorder.h"
@@ -204,7 +205,7 @@ public:
     void saveEditorSettings() override { saveSettings(); }
     World& editWorld() override { return edit_.world(); }
     const ComponentRegistry& registry() const override { return const_cast<EditScene&>(edit_).registry(); }
-    EntityId selectedEntity() const override { return inspectAsset_ ? kInvalidEntity : selected_; }
+    EntityId selectedEntity() const override { return selection_.entity(); }
     void selectEntity(EntityId entity) override;
     // for C# editor extensions (ManagedEditor.cpp: the functions C# calls)
     bool managedAssetField(uint64_t* id, uint32_t kinds);
@@ -227,8 +228,7 @@ public:
     void destroyEntity(EntityId entity) override {
         if (session_ || !edit_.world().alive(entity)) return;
         edit_.destroy(entity);
-        std::erase(selection_, entity);
-        if (selected_ == entity) selected_ = kInvalidEntity;
+        selection_.forget(entity);
     }
     EntityId createCamera();  // Entity > Camera: Camera + ClientOnly, looking at the view's center
     void markSceneChanged() override {  // a package's change (in a tool call: the step is named after the tool)
@@ -555,10 +555,9 @@ private:
     void drawHierarchy();
     void drawEditHierarchy();
     void drawPlayHierarchy();
-    // selection of several entities (Hierarchy.cpp)
-    void syncSelection();
-    bool isSelected(EntityId e) const;
-    std::vector<EntityId> selectedEntities() const override;
+    // selection (SelectionService.h); what is done with the selected entities is in Hierarchy.cpp
+    void syncSelection();  // once a frame and before the selection is used as a list: it follows the edited world
+    std::vector<EntityId> selectedEntities() const override { return selection_.entities(); }
     void selectEntities(const std::vector<EntityId>& entities) override { managedSelect(entities); }
     void addUndoParticipant(const std::string& key, std::function<nlohmann::json()> capture,
                             std::function<void(const nlohmann::json&)> restore) override {
@@ -984,17 +983,12 @@ private:
     std::string heardControl_;
     char controlFilter_[64] = {};
 
-    // selection
-    EntityId selected_ = kInvalidEntity;
-    std::filesystem::path selectedAsset_;
-    bool inspectAsset_ = false;
+    // selection: entities or a file (SelectionService.h)
+    SelectionService selection_;
     char hierarchyFilter_[64] = {};
     bool focusRequested_ = false;
     bool renameEntityRequested_ = false;
-    // Hierarchy (Hierarchy.cpp): several selected entities (selected_ is the one in the inspector
-    // and under the gizmo), folders, grouping
-    std::vector<EntityId> selection_;
-    EntityId selectionAnchor_ = kInvalidEntity;  // Shift+click selects from here
+    // Hierarchy (Hierarchy.cpp): folders, grouping
     int hierarchyGroup_ = 0;                     // 0 folders, 1 prefab, 2 kind, 3 none
     std::string hierarchyFolder_;                // the selected folder (new entities go there)
     bool hierarchyFolderSelected_ = false;

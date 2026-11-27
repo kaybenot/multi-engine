@@ -635,17 +635,15 @@ void* EditorApp::managedViewedWorld() { return viewedWorld(); }
 bool EditorApp::managedIsPlaying() const { return session_ != nullptr; }
 
 std::vector<EntityId> EditorApp::managedSelection() {
-    std::vector<EntityId> list = session_ ? (selected_ != kInvalidEntity ? std::vector<EntityId>{selected_} : std::vector<EntityId>{}) : selectedEntities();
+    std::vector<EntityId> list = session_ ? (selection_.primary() != kInvalidEntity ? std::vector<EntityId>{selection_.primary()} : std::vector<EntityId>{}) : selectedEntities();
     // the inspector's one last
-    auto it = std::find(list.begin(), list.end(), selected_);
+    auto it = std::find(list.begin(), list.end(), selection_.primary());
     if (it != list.end()) std::rotate(it, it + 1, list.end());
     return list;
 }
 
 void EditorApp::managedSelect(const std::vector<EntityId>& entities) {
-    selection_ = entities;
-    selected_ = entities.empty() ? kInvalidEntity : entities.back();
-    inspectAsset_ = false;
+    selection_.selectAll(entities);
 }
 
 void EditorApp::managedMarkChanged() {
@@ -665,8 +663,8 @@ uint64_t EditorApp::managedAssetByPath(const std::string& relative) const {
 }
 
 std::string EditorApp::managedSelectedAsset() const {
-    if (!inspectAsset_ || selectedAsset_.empty()) return {};
-    return pathToUtf8(selectedAsset_.lexically_relative(project_.root).generic_u8string());
+    if (!selection_.hasFile()) return {};
+    return pathToUtf8(selection_.file().lexically_relative(project_.root).generic_u8string());
 }
 
 std::string EditorApp::managedProjectFolder() const { return pathToUtf8(project_.root); }

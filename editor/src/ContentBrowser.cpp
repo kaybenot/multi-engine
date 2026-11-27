@@ -434,7 +434,7 @@ void EditorApp::drawContentBrowser() {
 
     // ---- status: the selected file, or the folder
     {
-        const fs::path& shown = inspectAsset_ && !selectedAsset_.empty() ? selectedAsset_ : contentFolder_;
+        const fs::path& shown = selection_.hasFile() ? selection_.file() : contentFolder_;
         const std::string rel = pathToUtf8(shown.lexically_relative(project_.root).generic_u8string());
         const AssetType type = fs::is_directory(shown, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(shown);
         ui::icon(ui::assetIcon(static_cast<int>(type)), ui::assetColor(static_cast<int>(type)), ImGui::GetFontSize() * 0.9f);
@@ -605,7 +605,7 @@ void EditorApp::drawContentGrid() {
         ImGui::InvisibleButton("tile", cell);
         ui::logItemText(pathToUtf8(path.filename()).c_str());  // the file's name for an agent's UI recording
         const bool hovered = ImGui::IsItemHovered();
-        const bool selected = inspectAsset_ && selectedAsset_ == path;
+        const bool selected = selection_.showsFile() && selection_.file() == path;
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) || ImGui::IsItemClicked(ImGuiMouseButton_Right)) selectAsset(path);
         if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) open = path;
 
@@ -738,19 +738,19 @@ void EditorApp::drawContentGrid() {
 
     if (gridFocused && !ImGui::GetIO().WantTextInput && renaming_.empty()) {
         ImGuiIO& io = ImGui::GetIO();
-        const bool hasSelection = inspectAsset_ && !selectedAsset_.empty();
+        const bool hasSelection = selection_.hasFile();
         if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Delete)) {
-            deleteTarget_ = selectedAsset_;
+            deleteTarget_ = selection_.file();
             openModal(Modal::Delete);
         }
         if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_F2)) {
-            renaming_ = selectedAsset_;
-            std::strncpy(renameBuffer_, pathToUtf8(fs::is_directory(selectedAsset_, ec) ? selectedAsset_.filename() : selectedAsset_.stem()).c_str(),
+            renaming_ = selection_.file();
+            std::strncpy(renameBuffer_, pathToUtf8(fs::is_directory(selection_.file(), ec) ? selection_.file().filename() : selection_.file().stem()).c_str(),
                          sizeof(renameBuffer_) - 1);
             renameFocus_ = true;
         }
-        if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Enter)) open = selectedAsset_;
-        if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicatePath(selectedAsset_);
+        if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Enter)) open = selection_.file();
+        if (hasSelection && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicatePath(selection_.file());
         if (ImGui::IsKeyPressed(ImGuiKey_Backspace) && contentFolder_ != project_.assetsDir() && contentFolder_ != project_.scriptsDir())
             contentFolder_ = contentFolder_.parent_path();
     }

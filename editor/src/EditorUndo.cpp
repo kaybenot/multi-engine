@@ -58,15 +58,13 @@ std::string SceneUndo::fingerprint() const { return app_.edit_.save().dump(); }
 
 bool EditorApp::undoScene() {
     if (session_ || !projectOpen_ || !edit_.undo()) return false;
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    std::erase_if(selection_, [&](EntityId e) { return !edit_.world().alive(e); });
+    selection_.dropDead(edit_.world());
     return true;
 }
 
 bool EditorApp::redoScene() {
     if (session_ || !projectOpen_ || !edit_.redo()) return false;
-    if (selected_ != kInvalidEntity && !edit_.world().alive(selected_)) selected_ = kInvalidEntity;
-    std::erase_if(selection_, [&](EntityId e) { return !edit_.world().alive(e); });
+    selection_.dropDead(edit_.world());
     return true;
 }
 

@@ -168,8 +168,7 @@ json& EditorApp::packageSettings(const std::string& packageId) {
 }
 
 void EditorApp::selectEntity(EntityId entity) {
-    selected_ = entity;
-    inspectAsset_ = false;
+    selection_.select(entity);
 }
 
 EntityId EditorApp::createEntity(const char* name) {

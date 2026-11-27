@@ -861,12 +861,12 @@ void EditorApp::drawInspector() {
         return;
     }
     // edits go to: the selected file's own history (its file and .meta), the scene's, or nothing (play mode's worlds)
-    if (inspectAsset_ && !selectedAsset_.empty()) undoService().bind(assetUndo(selectedAsset_));
+    if (selection_.hasFile()) undoService().bind(assetUndo(selection_.file()));
     else if (session_) undoService().bindNone();
     else undoService().bind(*sceneUndo_);
-    if (inspectAsset_ && !selectedAsset_.empty()) drawAssetInspector();
+    if (selection_.hasFile()) drawAssetInspector();
     else if (session_) drawPlayEntityInspector();
-    else if (selected_ != kInvalidEntity && edit_.world().alive(selected_)) drawEditEntityInspector(selected_);
+    else if (selection_.primary() != kInvalidEntity && edit_.world().alive(selection_.primary())) drawEditEntityInspector(selection_.primary());
     else ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or the Scene view, or a file in the Project window."), ui::Icon::Info);
     ImGui::End();
 }
@@ -970,42 +970,42 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
 
 void EditorApp::drawPlayEntityInspector() {
     World* world = playWorld(viewedPlayWorld_);
-    if (!world || selected_ == kInvalidEntity) {
+    if (!world || selection_.primary() == kInvalidEntity) {
         ui::emptyState(tr("Nothing selected"), tr("Select an entity in the Hierarchy or click it in the Scene view."), ui::Icon::Info);
         return;
     }
-    if (!world->alive(selected_)) {
-        ui::emptyState(trf("Entity #{}", selected_).c_str(),
+    if (!world->alive(selection_.primary())) {
+        ui::emptyState(trf("Entity #{}", selection_.primary()).c_str(),
                        viewedPlayWorld_ > 0 ? tr("This client does not see it (out of view range, server-only, or not arrived yet).")
                                             : trf("does not exist in: {}", playWorldName(viewedPlayWorld_)).c_str(),
                        ui::Icon::EyeOff);
         return;
     }
     const bool isServer = viewedPlayWorld_ == 0;
-    drawEntityHeader(*world, selected_, false, playWorldName(viewedPlayWorld_).c_str());
-    ClientId owner = world->owner(selected_);
+    drawEntityHeader(*world, selection_.primary(), false, playWorldName(viewedPlayWorld_).c_str());
+    ClientId owner = world->owner(selection_.primary());
     if (owner != kNoClient) ImGui::TextColored(ImVec4(0.5f, 0.7f, 1.0f, 1), "%s", trf("owner: player {}", owner).c_str());
     if (isServer) {
         int visibleOn = 0;
         for (int c = 0; c < session_->clientCount(); ++c)
-            if (viewedInstance() && viewedInstance()->knows(session_->client(c).id(), selected_)) ++visibleOn;
+            if (viewedInstance() && viewedInstance()->knows(session_->client(c).id(), selection_.primary())) ++visibleOn;
         ImGui::TextDisabled("%s", trf("visible on {} of {} clients", visibleOn, session_->clientCount()).c_str());
     }
-    const bool local = !isServer && selected_ >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
+    const bool local = !isServer && selection_.primary() >= kFirstLocalEntity;  // ClientOnly / Static from the scene, or made by client code
     ui::hint(isServer ? tr("Server: changes to [Sync] fields are sent to clients. Play mode changes are not saved.")
              : local  ? tr("This client's own entity (ClientOnly or Static from the scene, or created by client code): changes stay on this client.")
                       : tr("Client: read only (state from the server)."));
     ImGui::Spacing();
 
     World* server = isServer || local ? nullptr : playWorld(0);
-    for (ComponentId c : sortedComponents(*world, selected_)) {
+    for (ComponentId c : sortedComponents(*world, selection_.primary())) {
         const ComponentDesc& desc = world->registry().get(c);
         if (desc.name == kNameName) continue;
         ImGui::PushID(c);
         if (ui::sectionHeader(std::string(shortName(desc.name)).c_str(), componentIcon(desc.name), nullptr, true, 0, false).open) {
-            const uint8_t* serverData = server && server->alive(selected_) ? static_cast<const uint8_t*>(server->get(c, selected_)) : nullptr;
+            const uint8_t* serverData = server && server->alive(selection_.primary()) ? static_cast<const uint8_t*>(server->get(c, selection_.primary())) : nullptr;
             ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.35f);
-            drawComponentFields(desc, static_cast<uint8_t*>(world->get(c, selected_)), serverData, !isServer && !local, !local);
+            drawComponentFields(desc, static_cast<uint8_t*>(world->get(c, selection_.primary())), serverData, !isServer && !local, !local);
             ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.35f);
             ImGui::Spacing();
         }
@@ -1027,7 +1027,7 @@ void EditorApp::drawPrefabInspector() {
 }
 
 void EditorApp::drawAssetInspector() {
-    const fs::path& path = selectedAsset_;
+    const fs::path& path = selection_.file();
     std::error_code ec;
     const bool isDir = fs::is_directory(path, ec);
     const AssetInfo* info = assets_.findByPath(path);

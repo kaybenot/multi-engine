@@ -306,7 +306,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                     logError("{}", trf("Cannot open scene: {}", error));
                     newScene();
                 } else {
-                    selected_ = kInvalidEntity;
+                    selection_.dropPrimary();
                     logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(load.scene.filename()), edit_.world().entityCount()));
                     forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });
                 }

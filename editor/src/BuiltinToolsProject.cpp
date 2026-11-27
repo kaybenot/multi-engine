@@ -418,8 +418,8 @@ void EditorApp::registerProjectTools() {
                                {"unsavedChanges", edit_.dirty()},
                                {"entities", edit_.world().entityCount()},
                                {"canUndo", edit_.canUndo()}};
-                if (selected_ != kInvalidEntity && !inspectAsset_) sceneInfo["selectedEntity"] = selected_;
-                if (inspectAsset_ && !selectedAsset_.empty()) sceneInfo["selectedFile"] = relativePath(selectedAsset_);
+                if (selection_.hasEntity()) sceneInfo["selectedEntity"] = selection_.primary();
+                if (selection_.hasFile()) sceneInfo["selectedFile"] = relativePath(selection_.file());
                 out["scene"] = std::move(sceneInfo);
                 json play{{"running", session_ != nullptr}};
                 if (session_) {
@@ -701,7 +701,7 @@ void EditorApp::registerProjectTools() {
                 std::vector<EntityId> ids;
                 for (int64_t id : args.get("ids").get<std::vector<int64_t>>()) ids.push_back(static_cast<EntityId>(id));
                 if (!convertToFoliage(ids)) throw ToolError("Foliage needs at least two entities that all show the same model.");
-                return ToolResult::json({{"foliage", selected_}, {"from", ids.size()}});
+                return ToolResult::json({{"foliage", selection_.primary()}, {"from", ids.size()}});
             },
     });
 
@@ -1531,7 +1531,7 @@ void EditorApp::registerPlayTools() {
                     if (hit != kInvalidEntity) found.push_back(hit);
                 }
                 if (args.boolean("select", true)) {
-                    if (session_) selected_ = found.empty() ? kInvalidEntity : found.back();
+                    if (session_) selection_.setPrimary(found.empty() ? kInvalidEntity : found.back());
                     else managedSelect(found);
                 }
                 json list = json::array();

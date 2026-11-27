@@ -95,13 +95,13 @@ void EditorApp::drawMainMenu() {
     if (ImGui::BeginMenu(tr("Edit"))) {
         drawUndoMenuItems();  // of the focused window: the scene, a document, the settings, ...
         ImGui::Separator();
-        const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_;
-        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, hasEntity)) selected_ = edit_.duplicate(selected_);
+        const bool hasEntity = editing && selection_.hasEntity();
+        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D", false, hasEntity)) selection_.setPrimary(edit_.duplicate(selection_.primary()));
         if (ImGui::MenuItem(tr("Delete"), "Del", false, hasEntity)) {
-            edit_.destroy(selected_);
-            selected_ = kInvalidEntity;
+            edit_.destroy(selection_.primary());
+            selection_.dropPrimary();
         }
-        if (ImGui::MenuItem(tr("Frame Selected"), "F", false, selected_ != kInvalidEntity)) focusRequested_ = true;
+        if (ImGui::MenuItem(tr("Frame Selected"), "F", false, selection_.primary() != kInvalidEntity)) focusRequested_ = true;
         if (ImGui::MenuItem(tr("Rename"), "F2", false, hasEntity)) renameEntityRequested_ = true;
         ImGui::Separator();
         if (ImGui::MenuItem(session_ ? tr("Stop") : tr("Play"), "Ctrl+P")) session_ ? stopPlay() : startPlay();
@@ -225,11 +225,11 @@ void EditorApp::drawAssetsMenu() {
         drawCreateMenuItems(folder);
         ImGui::EndMenu();
     }
-    const bool hasFile = inspectAsset_ && !selectedAsset_.empty();
-    if (ImGui::MenuItem(tr("Show in Explorer"), nullptr, false, hasFile)) revealInFileManager(selectedAsset_);
-    if (ImGui::MenuItem(tr("Open"), nullptr, false, hasFile)) openPath(selectedAsset_);
+    const bool hasFile = selection_.hasFile();
+    if (ImGui::MenuItem(tr("Show in Explorer"), nullptr, false, hasFile)) revealInFileManager(selection_.file());
+    if (ImGui::MenuItem(tr("Open"), nullptr, false, hasFile)) openPath(selection_.file());
     if (ImGui::MenuItem(tr("Delete"), nullptr, false, hasFile)) {
-        deleteTarget_ = selectedAsset_;
+        deleteTarget_ = selection_.file();
         openModal(Modal::Delete);
     }
     ImGui::Separator();
@@ -320,20 +320,20 @@ void EditorApp::drawEntityMenu() {
     ImGui::BeginDisabled(!editing);
     drawCreateEntityItems();
     ImGui::Separator();
-    const bool hasEntity = editing && selected_ != kInvalidEntity && !inspectAsset_ && edit_.world().alive(selected_);
+    const bool hasEntity = editing && selection_.hasEntity() && edit_.world().alive(selection_.primary());
     if (ImGui::MenuItem(tr("Move to View"), "Ctrl+Alt+F", false, hasEntity)) {
-        if (Transform* t = edit_.world().get<Transform>(selected_)) {
+        if (Transform* t = edit_.world().get<Transform>(selection_.primary())) {
             t->position = placementPoint();
             edit_.markChanged();
         }
     }
-    if (ImGui::MenuItem(tr("Create Prefab from Entity"), nullptr, false, hasEntity)) createPrefabFromEntity(selected_, project_.assetsDir() / "Prefabs");
+    if (ImGui::MenuItem(tr("Create Prefab from Entity"), nullptr, false, hasEntity)) createPrefabFromEntity(selection_.primary(), project_.assetsDir() / "Prefabs");
     ImGui::EndDisabled();
 }
 
 void EditorApp::drawComponentMenu() {
     // Adds a component to the selected entity: engine components, module components, C# by namespace.
-    const bool canAdd = !session_ && selected_ != kInvalidEntity && !inspectAsset_ && edit_.world().alive(selected_);
+    const bool canAdd = !session_ && selection_.hasEntity() && edit_.world().alive(selection_.primary());
     if (!canAdd) ImGui::TextDisabled("%s", tr("Select an entity first."));
     ImGui::BeginDisabled(!canAdd);
     World& world = edit_.world();
@@ -348,9 +348,9 @@ void EditorApp::drawComponentMenu() {
             ImGui::EndMenu();
         }
         for (const ComponentDesc* d : node.items) {
-            const bool has = canAdd && world.has(d->id, selected_);
+            const bool has = canAdd && world.has(d->id, selection_.primary());
             if (ImGui::MenuItem(std::string(shortName(d->name)).c_str(), nullptr, has, canAdd && !has)) {
-                world.add(d->id, selected_);
+                world.add(d->id, selection_.primary());
                 edit_.markChanged();
             }
         }
@@ -544,12 +544,12 @@ void EditorApp::handleShortcuts() {
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_N)) runOrAskToSave([this] { newScene(); });
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_O)) showOpenDialog(DialogKind::OpenScene);
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N)) createEntity("Entity");
-    if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F) && selected_ != kInvalidEntity && !inspectAsset_)
-        if (Transform* t = edit_.world().get<Transform>(selected_)) {
+    if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F) && selection_.hasEntity())
+        if (Transform* t = edit_.world().get<Transform>(selection_.primary())) {
             t->position = placementPoint();
             edit_.markChanged();
         }
-    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selected_ != kInvalidEntity && !inspectAsset_) renameEntityRequested_ = true;
+    if (ImGui::IsKeyPressed(ImGuiKey_F2, false) && selection_.hasEntity()) renameEntityRequested_ = true;
 }
 
 // ============================================================================ layout
