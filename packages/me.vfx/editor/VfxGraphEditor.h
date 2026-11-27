@@ -22,6 +22,7 @@
 #include "VfxGraph.h"
 #include "VfxPreview.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/editor/AssetDocument.h"
 #include "me/editor/Undo.h"
 
 namespace me::editor {
@@ -44,11 +45,11 @@ public:
     bool draw();  // false once closed
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex, float time);
     void focus() { focusRequested_ = true; }
-    bool save();
+    bool save();  // the document's save (false and logged when the file could not be written)
     void onAssetsChanged();
 
     AssetId asset() const { return asset_; }
-    bool dirty() const { return revision_ != savedRevision_; }
+    bool dirty() const { return document_.dirty(); }
     bool focused() const { return focused_; }
     const std::string& title() const { return name_; }
 
@@ -85,6 +86,7 @@ private:
     void changed();
     void valuesChanged();  // only property defaults: the preview takes them without a recompile
     void commitUndo();
+    bool write(std::string* error);  // the file, then what follows a save (import, preview)
     void undo();
     void redo();
     NodeId addNode(const std::string& type, ImVec2 graphPos);
@@ -121,7 +123,6 @@ private:
     void drawBlockMenu();
     void drawPreviewPanel(ImVec2 canvasMin, ImVec2 canvasMax);
     void drawCodeWindow();
-    void drawClosePrompt();
     std::vector<bool> inputVisibility(const Node& node, const std::vector<PortDef>& ins) const;
     std::string nodeTitle(const Node& node) const;
 
@@ -148,15 +149,15 @@ private:
     std::string name_;
     std::string windowId_;
     VfxDocument doc_;
-    uint64_t revision_ = 0, savedRevision_ = 0;
+    uint64_t revision_ = 0;  // grows with every change of the graph (what the preview is made of)
     bool open_ = true;
     bool focusRequested_ = true;
     bool focused_ = false;
-    bool closePrompt_ = false;
 
     // the effect's history (the view stays where it is): Ctrl+Z / Ctrl+Y while the window has the focus
     void restoreSnapshot(const nlohmann::json& doc);
-    editor::SnapshotUndo undo_{"VFX Graph", [this] { return toJson(doc_); }, [this](const nlohmann::json& j) { restoreSnapshot(j); }};
+    // undo of the graph, the unsaved marker, Ctrl+S, the question before unsaved changes are lost
+    editor::AssetDocument document_;
 
     ImVec2 canvasMin_, canvasMax_;
     std::map<NodeId, Layout> layout_;

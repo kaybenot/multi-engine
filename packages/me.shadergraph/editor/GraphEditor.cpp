@@ -119,6 +119,9 @@ constexpr const char* kClipboardTag = "MultiEngineShaderGraph:";
 // ==================================================================================== lifetime
 
 GraphEditor::GraphEditor(editor::EditorContext& context, AssetId asset) : context_(context), asset_(asset) {
+    document_.bind({.snapshot = [this] { return toJson(graph_); },
+                    .restore = [this](const nlohmann::json& j) { restore(j); },
+                    .save = [this](std::string* error) { return write(error); }});
     if (const AssetInfo* info = context_.assets().find(asset)) {
         path_ = info->path;
         name_ = editor::pathToUtf8(info->path.stem());
@@ -132,21 +135,21 @@ GraphEditor::~GraphEditor() { preview_.shutdown(); }
 
 bool GraphEditor::load(std::string* error) {
     if (!loadGraph(path_, graph_, error)) return false;
-    undo_.reset();
-    revision_ = savedRevision_ = 1;
+    document_.opened();
+    revision_ = 1;
     requestCompile();
     compileAt_ = 0;  // right away
     return true;
 }
 
-bool GraphEditor::save() {
-    std::string error;
-    commitUndo();
-    if (!saveGraph(path_, graph_, &error)) {
-        logError("{}", trf("Cannot save {}: {}", name_, error));
+bool GraphEditor::save() { return document_.save(); }
+
+bool GraphEditor::write(std::string* error) {
+    std::string why;
+    if (!saveGraph(path_, graph_, &why)) {
+        if (error) *error = trf("Cannot save {}: {}", name_, why);
         return false;
     }
-    savedRevision_ = revision_;
     // compile into Library/Imported now (materials and the scene pick it up right away)
     if (const AssetInfo* info = context_.assets().find(asset_)) {
         if (importGraph(context_.assets(), *info)) logInfo("{}", trf("Shader graph saved: {}", name_));
@@ -165,13 +168,13 @@ void GraphEditor::onAssetsChanged() {
 
 void GraphEditor::changed() {
     ++revision_;
-    undo_.changed();
+    document_.changed();
     requestCompile();
 }
 
 void GraphEditor::valueChanged(const std::string& reference) {
     ++revision_;
-    undo_.changed();
+    document_.changed();
     // The preview was compiled with live constants: when the edited value has a slot in its
     // material block, only the values change - the preview follows while dragging.
     bool live = resultValid_ && result_.ok;
@@ -186,7 +189,7 @@ void GraphEditor::valueChanged(const std::string& reference) {
     }
 }
 
-void GraphEditor::commitUndo() { undo_.commit(); }
+void GraphEditor::commitUndo() { document_.undoStack().commit(); }
 
 void GraphEditor::restore(json doc) {
     const editor::CanvasView v = view();  // the view is not part of undo
@@ -197,9 +200,9 @@ void GraphEditor::restore(json doc) {
     requestCompile();
 }
 
-void GraphEditor::undo() { undo_.undo(); }
+void GraphEditor::undo() { document_.undo(); }
 
-void GraphEditor::redo() { undo_.redo(); }
+void GraphEditor::redo() { document_.redo(); }
 
 // ==================================================================================== actions
 
@@ -337,16 +340,12 @@ bool GraphEditor::draw() {
         ImGui::SetNextWindowFocus();
         focusRequested_ = false;
     }
-    const std::string title = std::string(tr("Shader Graph")) + ": " + name_ + (dirty() ? " *" : "") + windowId_;
+    const std::string title = document_.title((std::string(tr("Shader Graph")) + ": " + name_).c_str(), windowId_.c_str() + 3);  // (windowId_: "###...")
     bool open = true;
     const bool visible = ImGui::Begin(title.c_str(), &open, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    undo_.setTitle(std::string(tr("Shader Graph")) + ": " + name_);
-    editor::undoService().bind(undo_);
+    document_.handleShortcuts();  // the graph's undo stack for this window (Ctrl+Z / Ctrl+Y), Ctrl+S
     focused_ = visible && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-    if (!open) {
-        if (dirty()) closePrompt_ = true;
-        else open_ = false;
-    }
+    if (!open) document_.guard([this] { open_ = false; });  // unsaved changes: asked about first
     if (visible) {
         drawToolbar();
         const float left = 270.0f;
@@ -363,20 +362,20 @@ bool GraphEditor::draw() {
     ImGui::End();
     drawSearchPopup();
     drawCodeWindow();
-    drawClosePrompt();
+    document_.drawGuard();
     // one undo step per finished interaction
-    if (undo_.pending() && !ImGui::IsAnyItemActive() && !canvas_.interacting()) commitUndo();
+    if (document_.undoStack().pending() && !ImGui::IsAnyItemActive() && !canvas_.interacting()) commitUndo();
     return open_;
 }
 
 void GraphEditor::drawToolbar() {
     if (me::editor::ui::button(tr("Save"))) save();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!undo_.canUndo());
+    ImGui::BeginDisabled(!document_.canUndo());
     if (me::editor::ui::button(tr("Undo"))) undo();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    ImGui::BeginDisabled(!undo_.canRedo());
+    ImGui::BeginDisabled(!document_.canRedo());
     if (me::editor::ui::button(tr("Redo"))) redo();
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -1027,7 +1026,7 @@ void GraphEditor::moveNodes(const std::set<editor::CanvasNodeId>& nodes, float d
             n->x += dx;
             n->y += dy;
         }
-    undo_.changed();
+    document_.changed();
     ++revision_;  // positions are saved too (no recompile needed)
 }
 
@@ -1223,29 +1222,6 @@ void GraphEditor::drawCodeWindow() {
         ImGui::PopFont();
     }
     ImGui::End();
-}
-
-void GraphEditor::drawClosePrompt() {
-    const std::string id = std::string(tr("Unsaved shader graph")) + windowId_ + "close";
-    if (closePrompt_) {
-        ImGui::OpenPopup(id.c_str());
-        closePrompt_ = false;
-    }
-    if (ImGui::BeginPopupModal(id.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted(trf("Save the changes to {}?", name_).c_str());
-        if (me::editor::ui::button(tr("Save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
-            if (save()) open_ = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (me::editor::ui::button(tr("Don't save"), me::editor::ui::Icon::None, nullptr, false, 110)) {
-            open_ = false;
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (me::editor::ui::button(tr("Cancel"), me::editor::ui::Icon::None, nullptr, false, 110)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
 }
 
 }  // namespace me::shadergraph
