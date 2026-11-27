@@ -376,7 +376,7 @@ void EditorApp::drawViewportToolbar() {
     drawManagedToolbarItems("Scene");
     // right side: which world this is (play mode: a server instance or a client, chosen here or in the Hierarchy)
     const std::string info = session_ ? trf("{}  |  {} objects", playWorldName(viewedPlayWorld_), drawn_.size())
-                                      : trf("{}  |  {} objects", sceneDisplayName(), drawn_.size());
+                                      : trf("{}  |  {} objects", scenes_.displayName(), drawn_.size());
     const bool clientWorld = session_ && viewedPlayWorld_ > 0;
     const float infoW = ImGui::CalcTextSize(info.c_str()).x + (clientWorld ? ImGui::CalcTextSize(tr("Interpolation")).x + ImGui::GetFrameHeight() * 2 : 0.0f) +
                         (session_ ? ImGui::GetFrameHeight() * 2 : 0.0f);

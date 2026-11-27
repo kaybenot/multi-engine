@@ -481,7 +481,7 @@ void EditorApp::registerProjectTools() {
                 if (projectOpen_ && edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
-                        if (edit_.file().empty() || !saveScene()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
+                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
                     } else if (unsaved != "discard") {
                         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
                     }
@@ -518,7 +518,7 @@ void EditorApp::registerProjectTools() {
                 if (projectOpen_ && edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
-                        if (edit_.file().empty() || !saveScene()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
+                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The current scene could not be saved: save it with scene_save first.");
                     } else if (unsaved != "discard") {
                         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
                     }
@@ -563,7 +563,7 @@ void EditorApp::registerProjectTools() {
                     throw ToolError(std::string("Unsaved changes (") + (sceneDirty ? "the scene" : "") + (sceneDirty && scriptsDirty ? ", " : "") +
                                     (scriptsDirty ? "scripts in the code editor" : "") + "): call again with unsaved = 'save' or 'discard'.");
                 if (unsaved == "save") {
-                    if (sceneDirty && (edit_.file().empty() || !saveScene())) throw ToolError("The scene could not be saved: save it with scene_save first.");
+                    if (sceneDirty && (edit_.file().empty() || !scenes_.save())) throw ToolError("The scene could not be saved: save it with scene_save first.");
                     if (scriptsDirty && !codeEditor_.saveAll()) throw ToolError("Scripts in the code editor could not be saved.");
                 } else if (sceneDirty) {
                     edit_.resetHistory();  // discarded: nothing to recover next time
@@ -669,7 +669,7 @@ void EditorApp::registerProjectTools() {
                 if (edit_.dirty()) {
                     const std::string unsaved = args.string("unsaved", "fail");
                     if (unsaved == "save") {
-                        if (edit_.file().empty() || !saveScene()) throw ToolError("The open scene could not be saved: scene_save it first.");
+                        if (edit_.file().empty() || !scenes_.save()) throw ToolError("The open scene could not be saved: scene_save it first.");
                     } else if (unsaved != "discard") {
                         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard'.");
                     }
@@ -1448,7 +1448,7 @@ void EditorApp::registerPlayTools() {
                 if (args.has("serverOnly")) serverOnlyBuild_ = args.boolean("serverOnly", false);
                 if (edit_.dirty()) {  // the build takes what is on disk
                     if (edit_.file().empty()) throw ToolError("The scene is unsaved and has no file: scene_save with a path first.");
-                    if (!saveScene()) throw ToolError("The scene could not be saved.");
+                    if (!scenes_.save()) throw ToolError("The scene could not be saved.");
                 }
                 gameInBackground_ = args.boolean("background", options_.background);
                 startGameBuild(args.boolean("run", false));

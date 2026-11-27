@@ -91,7 +91,7 @@ void EditorApp::startGameBuild(bool runAfter, bool scriptsJustBuilt) {
         runAfter = false;
     }
     // The build takes what is on disk: save first, compile changed scripts first.
-    runOrAskToSave([this, runAfter, scriptsJustBuilt] {
+    scenes_.runOrAskToSave([this, runAfter, scriptsJustBuilt] {
         savePrefabIfChanged();
         refreshAssets();  // imports changed models
         if (buildState_ == 1 || (!scriptsJustBuilt && scriptsOutdated())) {

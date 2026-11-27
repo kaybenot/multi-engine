@@ -249,6 +249,22 @@ Zostało 17 (blokada stylu: `tests/editor_style_baseline.txt`): 3 w samych widż
 
 Skutek widoczny na zrzutach: w jasnym motywie ostrzeżenia w oknie Version control i Build Settings były żółte na białym i nieczytelne; teraz biorą `Role::Warn`, które motyw przyciemnia. Zrzuty przed i po, oba motywy: [jasny przed](architecture-audit/etap6a-przed-jasny.png), [jasny po](architecture-audit/etap6a-po-jasny.png), [ciemny przed](architecture-audit/etap6a-przed-ciemny.png), [ciemny po](architecture-audit/etap6a-po-ciemny.png). Przyciski wyglądają tak samo jak przed zmianą (ten sam rozmiar i położenie); sprawdzone w działającym edytorze przez tryb agenta: drzewo UI widzi je jako przyciski z etykietami, kliknięcia działają („Project Settings…" otwiera okno, „all" / „none" i „Refresh" w Version control).
 
+### 4.2 Usługi `EditorApp` (6d)
+
+`EditorApp` trzymał stan całego edytora w jednej klasie (ponad 1000 linii nagłówka), a pliki `editor/src` czytały i zmieniały jego pola wprost. Stan wychodzi z niej usługa po usłudze: klasa w `editor/src/<Nazwa>Service.h` jest właścicielem pól i jedynym miejscem, które je zmienia, a reszta edytora woła jej metody. Usługa nie rysuje i nie zna `EditorApp`; tego, czego sama nie ma (otwarty projekt, dialogi, zdarzenia pakietów), dostaje przez mały zestaw funkcji ustawiany w konstruktorze `EditorApp` (`setHost`). Interfejs pakietów (`EditorContext`) się nie zmienił, więc `kPackageAbiVersion` został.
+
+| Usługa | Co przejęła z `EditorApp` | Jak się jej używa |
+|---|---|---|
+| `SelectionService` | `selected_`, `selection_`, `selectionAnchor_`, `selectedAsset_`, `inspectAsset_` (ok. 250 użyć w 16 plikach) | `hasEntity()`, `isPrimary(e)`, `entity()`, `entities()`, `select(e)`, `selectAll(lista)`, `click(e, ctrl, shift, kolejność)`, `selectFile(ścieżka)`, `hasFile()`, `dropDead(świat)`, `sync(świat, play)` |
+| `SceneService` | `EditScene` (model sceny), licznik autozapisu, akcję czekającą na odpowiedź w dialogu „Unsaved changes", kandydata do odzyskania; funkcje `newScene`, `openScene`, `reloadScene`, `saveScene`, `runOrAskToSave`, `autosave`, `writeRecoveryCopy`, `checkRecovery` | `scenes_.newScene()`, `open(plik)`, `reload()`, `save()`, `runOrAskToSave(akcja)`, `continueAfterSave()`, `restoreRecovery()`; o dialog prosi przez `Host::ask(Prompt)`, o zdarzeniach mówi przez `Host::opened` / `saved` |
+
+Dwie decyzje, które warto znać:
+
+- **Zaznaczenie ma jedną definicję.** Warunki w rodzaju `selected_ != kInvalidEntity && !inspectAsset_` były powtórzone w kilkudziesięciu miejscach z drobnymi różnicami; teraz to `hasEntity()` / `isPrimary(e)` / `entity()`. Usługa nie zna sceny: o martwych encjach mówi jej właściciel (`dropDead` po cofnięciu, przebudowie skryptów i końcu Play; `sync` raz na klatkę).
+- **`edit_` zostało jako odwołanie do modelu sceny** (`EditScene& edit_ = scenes_.scene()`). `EditScene` był już osobną klasą z własnym interfejsem (świat, encje, kroki cofania), używaną w 17 plikach ok. 350 razy; usługa przejęła to, co było rozsmarowane po `EditorApp`: operacje na pliku i kopię awaryjną.
+
+Sprawdzenie każdej usługi: pełny `build.bat test` przed commitem (16 zestawów C++, 41 testów C#, cofanie w oknach, tryb agenta, przykłady z dokumentacji) i scenariusze w działającym edytorze przez tryb agenta. Zaznaczenie: klik w Hierarchii, Ctrl+A, Ctrl+D, Delete, Ctrl+Z, plik w oknie Project i powrót do encji. Scena: Ctrl+N przy niezapisanych zmianach (Cancel, Don't save), Ctrl+S bez pliku („Save scene as"), otwarcie, zapis, cofnięcie po zapisie.
+
 Reszta etapu 6 jest w sekcji 6.
 
 ## 5. Etap 7: ECS

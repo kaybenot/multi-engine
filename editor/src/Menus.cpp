@@ -55,20 +55,20 @@ void EditorApp::drawMainMenu() {
 
     // ---- File: scenes, projects, building
     if (ImGui::BeginMenu(tr("File"))) {
-        if (ImGui::MenuItem(tr("New Scene"), "Ctrl+N", false, editing)) runOrAskToSave([this] { newScene(); });
+        if (ImGui::MenuItem(tr("New Scene"), "Ctrl+N", false, editing)) scenes_.runOrAskToSave([this] { scenes_.newScene(); });
         if (ImGui::MenuItem(tr("Open Scene..."), "Ctrl+O", false, editing)) showOpenDialog(DialogKind::OpenScene);
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("Save"), "Ctrl+S", false, editing)) saveScene();
+        if (ImGui::MenuItem(tr("Save"), "Ctrl+S", false, editing)) scenes_.save();
         if (ImGui::MenuItem(tr("Save As..."), "Ctrl+Shift+S", false, editing)) {
-            std::strncpy(nameBuffer_, sceneDisplayName().c_str(), sizeof(nameBuffer_) - 1);
+            std::strncpy(nameBuffer_, scenes_.displayName().c_str(), sizeof(nameBuffer_) - 1);
             openModal(Modal::SaveSceneAs);
         }
         if (ImGui::MenuItem(tr("Set as Startup Scene"), nullptr, false, editing && !edit_.file().empty()))
             setStartupScene(relativePath(edit_.file()));  // the default map's first scene
         ImGui::Separator();
-        if (ImGui::MenuItem(tr("New Project..."))) runOrAskToSave([this] { openModal(Modal::NewProject); });
+        if (ImGui::MenuItem(tr("New Project..."))) scenes_.runOrAskToSave([this] { openModal(Modal::NewProject); });
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);
-        if (ImGui::MenuItem(tr("Clone Project from Git..."))) runOrAskToSave([this] { openModal(Modal::CloneProject); });
+        if (ImGui::MenuItem(tr("Clone Project from Git..."))) scenes_.runOrAskToSave([this] { openModal(Modal::CloneProject); });
         if (ImGui::BeginMenu(tr("Recent Projects"), settings_.recentProjects.size() > 1)) {
             for (const auto& p : settings_.recentProjects) {
                 if (pathFromUtf8(p) == project_.root) continue;
@@ -536,12 +536,12 @@ void EditorApp::handleShortcuts() {
     forEachPackage("wantsShortcuts", [&](EditorPackage& m) { moduleKeys = moduleKeys || m.wantsShortcuts(); });
     if (moduleKeys || session_ || codeEditor) return;
     // scene editing
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) saveScene();
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_S)) scenes_.save();
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) {
-        std::strncpy(nameBuffer_, sceneDisplayName().c_str(), sizeof(nameBuffer_) - 1);
+        std::strncpy(nameBuffer_, scenes_.displayName().c_str(), sizeof(nameBuffer_) - 1);
         openModal(Modal::SaveSceneAs);
     }
-    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_N)) runOrAskToSave([this] { newScene(); });
+    if (keyChord(ImGuiMod_Ctrl | ImGuiKey_N)) scenes_.runOrAskToSave([this] { scenes_.newScene(); });
     if (keyChord(ImGuiMod_Ctrl | ImGuiKey_O)) showOpenDialog(DialogKind::OpenScene);
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_N)) createEntity("Entity");
     if (keyChord(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F) && selection_.hasEntity())

@@ -115,7 +115,33 @@ std::filesystem::file_time_type newestIn(const fs::path& dir, bool scriptsOnly) 
 
 // ============================================================================ lifecycle
 
-EditorApp::EditorApp() = default;
+EditorApp::EditorApp() {
+    // What the scene's file operations (SceneService.h) need from the editor around them.
+    scenes_.setHost({
+        .project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; },
+        .playing = [this] { return session_ != nullptr; },
+        .autosaveSeconds = [this] { return settings_.autosaveSeconds; },
+        .opened = [this] { forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); }); },
+        .saved =
+            [this] {
+                if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
+                invalidateMaps();
+                mapsPage_.indexOf.clear();  // the cell map reads the new index
+                forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
+            },
+        .ask =
+            [this](SceneService::Prompt prompt) {
+                switch (prompt) {
+                    case SceneService::Prompt::SaveAs:
+                        std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
+                        openModal(Modal::SaveSceneAs);
+                        break;
+                    case SceneService::Prompt::Unsaved: openModal(Modal::Unsaved); break;
+                    case SceneService::Prompt::Recovery: openModal(Modal::Recovery); break;
+                }
+            },
+    });
+}
 EditorApp::~EditorApp() = default;
 
 bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
@@ -236,7 +262,7 @@ void EditorApp::shutdown() {
     unloadPackages();
     git_.close();
     std::error_code ec;
-    if (projectOpen_ && !edit_.dirty()) fs::remove(recoveryFile(), ec);  // a clean exit needs no recovery
+    if (!edit_.dirty()) scenes_.removeRecoveryCopy();  // a clean exit needs no recovery
     saveSettings();
     setActiveAssets(nullptr);
     managedModule_.reset();
@@ -331,7 +357,7 @@ void EditorApp::onFocusGained() {
 std::string EditorApp::title() const {
     if (loadTask_) return "Multi Engine - " + trf("Opening {}...", loadTask_->title());
     if (!projectOpen_) return "Multi Engine";
-    return "Multi Engine - " + project_.name + " - " + sceneDisplayName() + (edit_.dirty() ? "*" : "");
+    return "Multi Engine - " + project_.name + " - " + scenes_.displayName() + (edit_.dirty() ? "*" : "");
 }
 
 // ============================================================================ project
@@ -359,7 +385,7 @@ void EditorApp::closeProject() {
     selection_.reset();
     unloadPackages();
     std::error_code ec;
-    if (projectOpen_) fs::remove(recoveryFile(), ec);
+    scenes_.removeRecoveryCopy();
     scene_->invalidateAllAssets();  // first: meshes / textures being read in the background use assets_
     setActiveAssets(nullptr);
     assets_.close();
@@ -440,79 +466,8 @@ void EditorApp::rebuildTypes() {
 
 // ============================================================================ scenes
 
-std::string EditorApp::sceneDisplayName() const {
-    if (edit_.editingCells()) return trf("{} (cells)", pathToUtf8(edit_.file().stem()));
-    return edit_.file().empty() ? std::string(tr("Untitled")) : pathToUtf8(edit_.file().stem());
-}
-
-void EditorApp::newScene() {
-    edit_.clear();
-    selection_.dropPrimary();
-}
-
-bool EditorApp::openScene(const fs::path& file) {
-    std::string error;
-    if (!edit_.loadFile(file, &error)) {
-        logError("{}", trf("Cannot open scene: {}", error));
-        return false;
-    }
-    selection_.dropPrimary();
-    logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(file.filename()), edit_.world().entityCount()));
-    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneOpened); });
-    return true;
-}
-
-bool EditorApp::reloadScene() {
-    if (session_ || edit_.file().empty()) return false;
-    std::error_code ec;
-    if (!fs::exists(edit_.file(), ec)) return false;
-    const EntityId keep = selection_.primary();
-    if (edit_.editingCells()) {  // the same cells again
-        const CellRegion* region = edit_.cellRegion();
-        const std::optional<CellRegion> copy = region ? std::optional<CellRegion>(*region) : std::nullopt;
-        std::string error;
-        if (!edit_.loadCells(edit_.file(), edit_.cellSize(), copy ? &*copy : nullptr, &error)) return false;
-        if (edit_.world().alive(keep)) selection_.setPrimary(keep);
-        return true;
-    }
-    if (!openScene(edit_.file())) return false;
-    if (edit_.world().alive(keep)) selection_.setPrimary(keep);
-    return true;
-}
-
-bool EditorApp::saveScene() {
-    if (!projectOpen_) return false;
-    if (edit_.file().empty()) {
-        std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
-        openModal(Modal::SaveSceneAs);
-        return false;
-    }
-    std::string error;
-    if (!edit_.saveFile(edit_.file(), &error)) {
-        logError("{}", trf("Cannot save scene: {}", error));
-        return false;
-    }
-    if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
-    invalidateMaps();
-    mapsPage_.indexOf.clear();  // the cell map reads the new index
-    logInfo("{}", trf("Scene saved: {}", pathToUtf8(edit_.file().filename())));
-    std::error_code ec;
-    fs::remove(recoveryFile(), ec);
-    forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
-    return true;
-}
-
 void EditorApp::runOrAskToSaveAll(std::function<void()> action) {
-    codeEditor_.runOrAskToSave([this, action = std::move(action)]() mutable { runOrAskToSave(std::move(action)); });
-}
-
-void EditorApp::runOrAskToSave(std::function<void()> action) {
-    if (projectOpen_ && edit_.dirty()) {
-        afterSave_ = std::move(action);
-        openModal(Modal::Unsaved);
-    } else {
-        action();
-    }
+    codeEditor_.runOrAskToSave([this, action = std::move(action)]() mutable { scenes_.runOrAskToSave(std::move(action)); });
 }
 
 // ============================================================================ scripts
@@ -801,7 +756,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
         if (!edit_.world().get<Name>(e)) std::strncpy(edit_.world().add<Name>(e)->text, pathToUtf8(info->path.stem()).c_str(), sizeof(Name::text) - 1);
     } else if (info->type == AssetType::Scene) {
         fs::path file = info->path;
-        runOrAskToSave([this, file] { openScene(file); });
+        scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
         return kInvalidEntity;
     } else {
         return kInvalidEntity;
@@ -1000,7 +955,7 @@ void EditorApp::openPath(const fs::path& path) {
     switch (AssetDatabase::typeFromExtension(path)) {
         case AssetType::Scene: {
             if (session_) stopPlay();
-            runOrAskToSave([this, path] { openScene(path); });
+            scenes_.runOrAskToSave([this, path] { scenes_.open(path); });
             return;
         }
         case AssetType::Prefab:
@@ -1105,7 +1060,7 @@ void EditorApp::processDialogResults() {
             }
             case DialogKind::OpenScene: {
                 fs::path file = pathFromUtf8(files[0]);
-                if (!session_) runOrAskToSave([this, file] { openScene(file); });
+                if (!session_) scenes_.runOrAskToSave([this, file] { scenes_.open(file); });
                 break;
             }
             case DialogKind::PackageFolder: addPackageFromFolder(pathFromUtf8(files[0])); break;
@@ -1361,7 +1316,7 @@ void EditorApp::update(float dt) {
         reloadPackages();
     }
     forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
-    autosave(dt);
+    scenes_.autosave(dt);
 
     // game build + processes started from the editor
     int gameState = gameBuildState_.load();
@@ -1738,11 +1693,7 @@ void EditorApp::drawModals() {
             if (edit_.saveFile(file, &error)) {
                 assets_.ensure(file);
                 logInfo("{}", trf("Scene saved: {}", pathToUtf8(file.filename())));
-                if (afterSave_) {
-                    auto action = std::move(afterSave_);
-                    afterSave_ = nullptr;
-                    action();
-                }
+                scenes_.continueAfterSave();
             } else {
                 logError("{}", error);
             }
@@ -1751,7 +1702,7 @@ void EditorApp::drawModals() {
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120)) {
-            afterSave_ = nullptr;
+            scenes_.cancelAfterSave();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1760,31 +1711,21 @@ void EditorApp::drawModals() {
     // ---- unsaved changes
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("Unsaved changes")) + " " + ids[5]).c_str(), nullptr, flags)) {
-        ImGui::TextUnformatted(trf("Save changes to scene \"{}\"?", sceneDisplayName()).c_str());
+        ImGui::TextUnformatted(trf("Save changes to scene \"{}\"?", scenes_.displayName()).c_str());
         if (ui::button(tr("Save"), ui::Icon::None, nullptr, false, 120)) {
             ImGui::CloseCurrentPopup();
-            if (edit_.file().empty()) {
-                std::strncpy(nameBuffer_, "Main", sizeof(nameBuffer_) - 1);
-                openModal(Modal::SaveSceneAs);  // continues with afterSave_
-            } else if (saveScene() && afterSave_) {
-                auto action = std::move(afterSave_);
-                afterSave_ = nullptr;
-                action();
-            }
+            // without a file: the "Save scene as" dialog, which then continues with the pending action
+            if (scenes_.save()) scenes_.continueAfterSave();
         }
         ImGui::SameLine();
         if (ui::button(tr("Don't save"), ui::Icon::None, nullptr, false, 120)) {
             ImGui::CloseCurrentPopup();
-            edit_.resetHistory();  // discard: nothing is dirty any more
-            if (afterSave_) {
-                auto action = std::move(afterSave_);
-                afterSave_ = nullptr;
-                action();
-            }
+            scenes_.discardChanges();  // nothing is dirty any more
+            scenes_.continueAfterSave();
         }
         ImGui::SameLine();
         if (ui::button(tr("Cancel"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            afterSave_ = nullptr;
+            scenes_.cancelAfterSave();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
@@ -1823,26 +1764,16 @@ void EditorApp::drawModals() {
     if (ImGui::BeginPopupModal((std::string(tr("Recover unsaved changes")) + " " + ids[9]).c_str(), nullptr, flags)) {
         std::error_code ec;
         ImGui::TextUnformatted(tr("The editor did not close normally last time."));
-        ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", sceneDisplayName(),
-                                   formatFileTime(fs::last_write_time(recoveryCandidate_, ec)))
+        ImGui::TextUnformatted(trf("A copy of the scene \"{}\" with unsaved changes was kept ({}).", scenes_.displayName(),
+                                   formatFileTime(fs::last_write_time(scenes_.recoveryCandidate(), ec)))
                                    .c_str());
         if (ui::button(tr("Restore"), ui::Icon::None, nullptr, false, 160)) {
-            nlohmann::json data;
-            std::string error;
-            if (scene::readJson(recoveryCandidate_, data, &error) && data.contains("scene")) {
-                fs::path file = pathFromUtf8(data.value("file", std::string()));
-                edit_.load(data["scene"]);
-                edit_.setFile(file);
-                edit_.markChanged();  // restored but not saved yet
-                logInfo("{}", tr("Unsaved changes restored. Save the scene to keep them."));
-            } else {
-                logError("{}", error);
-            }
+            scenes_.restoreRecovery();
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ui::button(tr("Discard"), ui::Icon::None, nullptr, false, 160)) {
-            fs::remove(recoveryCandidate_, ec);
+            scenes_.discardRecovery();
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();

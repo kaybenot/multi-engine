@@ -538,7 +538,7 @@ void EditorApp::drawEditHierarchy() {
     }
 
     ImGui::TextDisabled("%s", searching ? trf("{} of {} entities", shown.size(), ids.size()).c_str()
-                                        : trf("{}: {} entities", sceneDisplayName(), ids.size()).c_str());
+                                        : trf("{}: {} entities", scenes_.displayName(), ids.size()).c_str());
 
     // the order rows appear in (Shift+click ranges), filled while drawing
     std::vector<EntityId> order;

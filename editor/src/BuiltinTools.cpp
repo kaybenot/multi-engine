@@ -838,7 +838,7 @@ void EditorApp::registerSceneTools() {
                     edit_.setFile(p);
                 }
                 if (edit_.file().empty()) throw ToolError("The scene has never been saved: give a path, e.g. 'Assets/Scenes/Main.scene'.");
-                if (!saveScene()) throw ToolError("The scene could not be saved (see console_read).");
+                if (!scenes_.save()) throw ToolError("The scene could not be saved (see console_read).");
                 const std::string rel = relativePath(edit_.file());
                 if (args.boolean("setAsStartup", false)) setStartupScene(rel);  // the default map's first scene
                 return ToolResult::json({{"path", rel}, {"entities", edit_.world().entityCount()}, {"startupScene", startupScenePath()}});
@@ -852,7 +852,7 @@ void EditorApp::registerSceneTools() {
         if (unsaved == "discard") return;
         if (unsaved == "save") {
             if (edit_.file().empty()) throw ToolError("The current scene was never saved: save it with scene_save and a path first.");
-            if (!saveScene()) throw ToolError("The current scene could not be saved (see console_read).");
+            if (!scenes_.save()) throw ToolError("The current scene could not be saved (see console_read).");
             return;
         }
         throw ToolError("The open scene has unsaved changes: call again with unsaved = 'save' or 'discard' (ask the user if unsure).");
@@ -872,7 +872,7 @@ void EditorApp::registerSceneTools() {
                 const fs::path p = projectPath(args.string("path"), true);
                 if (AssetDatabase::typeFromExtension(p) != AssetType::Scene) throw ToolError("Not a .scene file.");
                 resolveUnsaved(args);
-                if (!openScene(p)) throw ToolError("The scene could not be opened (see console_read).");
+                if (!scenes_.open(p)) throw ToolError("The scene could not be opened (see console_read).");
                 return ToolResult::json({{"path", relativePath(p)}, {"entities", edit_.world().entityCount()}});
             },
     });
@@ -887,7 +887,7 @@ void EditorApp::registerSceneTools() {
             [this, resolveUnsaved](const ToolArgs& args, ToolCall&) {
                 requireEditMode();
                 resolveUnsaved(args);
-                newScene();
+                scenes_.newScene();
                 return ToolResult::text("New scene.");
             },
     });
@@ -1169,7 +1169,7 @@ void EditorApp::registerAssetTools() {
             }
         }
         if (p == edit_.file()) {
-            if (!edit_.dirty() && !session_) reloadScene();
+            if (!edit_.dirty() && !session_) scenes_.reload();
             else result["note"] = "This is the open scene, which has unsaved changes: reopen it with scene_open (unsaved = 'discard') to see the file.";
         }
         if (p.extension() == ".cs") result["note"] = "The editor compiles the scripts in a moment. csharp_check shows errors at once; scripts_build waits for the build.";

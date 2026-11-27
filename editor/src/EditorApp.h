@@ -25,6 +25,7 @@
 #include "GameBuild.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
+#include "SceneService.h"
 #include "SelectionService.h"
 #include "Thumbnails.h"
 #include "ToolRegistryImpl.h"
@@ -177,7 +178,7 @@ public:
     void onFileDropped(const char* path);
     std::string title() const;
     // Crash handler: writes an emergency copy of the unsaved scene (best effort).
-    void writeRecoveryCopy() noexcept;
+    void writeRecoveryCopy() noexcept { scenes_.writeRecoveryCopy(); }
 
     // ---- agent mode (AgentMode.cpp, docs/design/agent-mode.md): the main loop asks before every frame
     struct FramePlan {
@@ -236,8 +237,8 @@ public:
     }
     bool sceneDirty() const override { return edit_.dirty(); }
     std::filesystem::path sceneFile() const override { return edit_.file(); }
-    bool saveScene() override;
-    bool reloadScene() override;
+    bool saveScene() override { return scenes_.save(); }
+    bool reloadScene() override { return scenes_.reload(); }
     PlaySession* playSession() override { return session_.get(); }
     World* viewedWorld() override;
     ClientHost* viewedClient() override { return session_ ? playClient(viewedPlayWorld_) : nullptr; }
@@ -455,16 +456,9 @@ private:
     // zone: its name in the profiler (default: what)
     bool guard(const char* what, const std::function<void()>& fn, const char* zone = nullptr);
 
-    // ---- scenes
-    void newScene();
-    bool openScene(const std::filesystem::path& file);
-    void runOrAskToSave(std::function<void()> action);
+    // ---- scenes (SceneService.h: new, open, save, the unsaved-changes question, the recovery copy)
     // Unsaved scripts in the code editor too (quit, switching projects, rebuilding the editor).
     void runOrAskToSaveAll(std::function<void()> action);
-    std::string sceneDisplayName() const;
-    void autosave(float dt);
-    std::filesystem::path recoveryFile() const;
-    void checkRecovery();
 
     // ---- scripts
     void startScriptBuild();
@@ -889,8 +883,11 @@ private:
     char prefsNewKey_[128] = {};
     char prefsNewValue_[512] = {};
     float prefsCheckTimer_ = 0;
-    EditScene edit_;
-    float autosaveTimer_ = 0;
+    // selection: entities or a file (SelectionService.h)
+    SelectionService selection_;
+    // the edited scene as a document (SceneService.h); edit_ is its model: the world, the undo steps
+    SceneService scenes_{selection_};
+    EditScene& edit_ = scenes_.scene();
 
     // native package builds (CMake on a worker thread)
     std::thread packageBuildThread_;
@@ -983,8 +980,7 @@ private:
     std::string heardControl_;
     char controlFilter_[64] = {};
 
-    // selection: entities or a file (SelectionService.h)
-    SelectionService selection_;
+    // Hierarchy and Scene view requests
     char hierarchyFilter_[64] = {};
     bool focusRequested_ = false;
     bool renameEntityRequested_ = false;
@@ -1077,7 +1073,6 @@ private:
 
     // modals
     Modal requestedModal_ = Modal::None;
-    std::function<void()> afterSave_;  // Unsaved: what to do after save / discard
     CreateKind createKind_ = CreateKind::Folder;
     ScriptKind createScriptKind_ = ScriptKind::Component;
     std::filesystem::path createFolder_;
@@ -1088,7 +1083,6 @@ private:
     char hubDeleteConfirm_[128] = {};
     char newProjectName_[64] = "MyGame";
     char newProjectLocation_[512] = {};
-    std::filesystem::path recoveryCandidate_;
 
     // OS dialogs (callbacks may come from another thread)
     std::mutex dialogMutex_;

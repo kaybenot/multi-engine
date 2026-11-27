@@ -297,14 +297,14 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
             if (!sceneDone) {  // first slice: the scene's entities
                 sceneDone = true;
                 if (load.scene.empty()) {
-                    newScene();
+                    scenes_.newScene();
                     return Step::More;
                 }
                 std::string error = load.sceneError;
                 if (!load.sceneData.is_null()) scene::upgradeScene(load.sceneData);  // older versions (needs the registered types)
                 if (load.sceneData.is_null() || !edit_.loadData(load.sceneData, load.scene, &error)) {
                     logError("{}", trf("Cannot open scene: {}", error));
-                    newScene();
+                    scenes_.newScene();
                 } else {
                     selection_.dropPrimary();
                     logInfo("{}", trf("Scene opened: {} ({} entities)", pathToUtf8(load.scene.filename()), edit_.world().entityCount()));
@@ -392,7 +392,7 @@ void EditorApp::pumpProjectLoad() {
         logInfo("{}", trf("Project opened: {} ({})", project_.name, pathToUtf8(project_.root)));
         loadTask_.reset();
         updateMcpDiscovery();  // assistants find this editor by its project
-        checkRecovery();
+        scenes_.checkRecovery();
         if (then) then(true);
         return;
     }
