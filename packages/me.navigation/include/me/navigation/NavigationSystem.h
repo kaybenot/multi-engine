@@ -191,6 +191,7 @@ private:
     bool tilesChanged_ = false;
     std::vector<uint8_t> typeChanged_;  // per agent type: its tiles changed this tick
     ComponentId obstacleId_ = kInvalidComponent;
+    ComponentId linkId_ = kInvalidComponent, modifierId_ = kInvalidComponent;  // resolved at first use
 
     struct WarpCommand {
         EntityId entity;

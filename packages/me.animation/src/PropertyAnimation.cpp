@@ -55,9 +55,19 @@ bool computesField(const PropertySide& side, TrackSide trackSide, const Componen
 
 // ------------------------------------------------------------------ tree
 
+namespace {
+// Resolved once per registry instead of by name at every lookup (me/world/ComponentRegistry.h).
+struct TreeComponents {
+    TreeComponents() = default;
+    explicit TreeComponents(const ComponentRegistry& r) : attachment(r, kAttachmentName), target(r, kAnimationTargetName) {}
+    ComponentHandle<Attachment> attachment;
+    ComponentHandle<AnimationTarget> target;
+};
+}  // namespace
+
 void AttachmentIndex::build(const World& world) {
     children_.clear();
-    const ComponentId attachmentId = world.registry().idOf(kAttachmentName);
+    const ComponentId attachmentId = resolvedComponents<TreeComponents>(world.registry()).attachment.id;
     if (attachmentId != kInvalidComponent)
         world.forEachWith(attachmentId, [&](EntityId e, const void* data) {
             const auto* a = static_cast<const Attachment*>(data);
@@ -67,7 +77,7 @@ void AttachmentIndex::build(const World& world) {
 }
 
 EntityId AttachmentIndex::find(const World& world, EntityId root, uint64_t target) {
-    const ComponentId targetId = world.registry().idOf(kAnimationTargetName);
+    const ComponentId targetId = resolvedComponents<TreeComponents>(world.registry()).target.id;
     if (targetId == kInvalidComponent || target == 0) return kInvalidEntity;
     if (!built_) build(world);
     queue_.clear();

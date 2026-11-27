@@ -105,6 +105,32 @@ int main(int argc, char** argv) {
         });
         std::printf("  get(handle, entity), random order:        %7.2f ns\n", ns);
     }
+    {  // a component type looked up by name (what code did every frame) against a set of handles resolved once
+        const size_t lookups = 1000000;
+        const double byName = measure(lookups * 3, rounds, [&] {
+            uint32_t sum = 0;
+            for (size_t i = 0; i < lookups; ++i)
+                sum += registry.idOf("Bench.Position") + registry.idOf("Bench.Velocity") + registry.idOf("Bench.Health");
+            g_sink = static_cast<float>(sum);
+        });
+        struct Handles {
+            Handles() = default;
+            explicit Handles(const ComponentRegistry& r) : position(r, "Bench.Position"), velocity(r, "Bench.Velocity"), health(r, "Bench.Health") {}
+            ComponentHandle<Position> position;
+            ComponentHandle<Velocity> velocity;
+            ComponentHandle<Health> health;
+        };
+        const double bySet = measure(lookups * 3, rounds, [&] {
+            uint32_t sum = 0;
+            for (size_t i = 0; i < lookups; ++i) {
+                const Handles& h = resolvedComponents<Handles>(registry);
+                sum += h.position.id + h.velocity.id + h.health.id;
+            }
+            g_sink = static_cast<float>(sum);
+        });
+        std::printf("  idOf(name):                               %7.2f ns per component\n", byName);
+        std::printf("  resolvedComponents<Set>(registry):        %7.2f ns per component (3 in the set)\n", bySet);
+    }
 #endif
     {  // a component most entities do not have
         const double ns = measure(shuffled.size(), rounds, [&] {

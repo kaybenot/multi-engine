@@ -376,7 +376,12 @@ void AudioSystem::update(World& world, float /*dt*/) {
 }
 
 void AudioEmitterClock::update(World& world, float /*dt*/) {
-    const ComponentId emitterId = world.registry().idOf(kAudioEmitterName);
+    struct Components {
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : emitter(r, kAudioEmitterName) {}
+        ComponentHandle<AudioEmitter> emitter;
+    };
+    const ComponentId emitterId = resolvedComponents<Components>(world.registry()).emitter.id;  // once per registry, not every tick
     if (emitterId == kInvalidComponent) return;
     // never 0: that means "not stamped"
     const float t = std::max(1e-3f, static_cast<float>(instance_.hostTime()));

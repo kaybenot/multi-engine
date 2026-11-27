@@ -23,8 +23,14 @@ namespace {
 // VisualEffect components, then the one-shots game code played; events and property values game
 // code set wait in vfx::VfxRuntime for the world's next view.
 void collect(const World& world, const WorldHost* client, SceneLighting& out, std::shared_ptr<void>&) {
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId transformId = reg.idOf(kTransformName);
+    struct Components {  // resolved once per registry, not every frame (me/world/ComponentRegistry.h)
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : transform(r, kTransformName), effect(r, kVisualEffectName) {}
+        ComponentHandle<Transform> transform;
+        ComponentHandle<VisualEffect> effect;
+    };
+    const Components& components = resolvedComponents<Components>(world.registry());
+    const ComponentId transformId = components.transform.id;
     vfx::VfxRuntime::WorldRequests requests = vfx::VfxRuntime::instance().take(&world);
     auto place = [&](EntityId e, SceneEffect& se) {
         const auto* stored = transformId != kInvalidComponent ? static_cast<const Transform*>(world.get(transformId, e)) : nullptr;
@@ -36,7 +42,7 @@ void collect(const World& world, const WorldHost* client, SceneLighting& out, st
         se.scale = t.scale;
         return true;
     };
-    if (const ComponentId id = reg.idOf(kVisualEffectName); id != kInvalidComponent)
+    if (const ComponentId id = components.effect.id; id != kInvalidComponent)
         for (EntityId e : world.entitiesWith(id)) {
             const auto* v = static_cast<const VisualEffect*>(world.get(id, e));
             if (!v || !v->asset) continue;

@@ -21,6 +21,28 @@ namespace me::render {
 
 namespace {
 
+// The components the view of a world reads, resolved once per registry (me/world/ComponentRegistry.h).
+struct ViewComponents {
+    ViewComponents() = default;
+    explicit ViewComponents(const ComponentRegistry& r)
+        : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
+          sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
+          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName) {}
+    ComponentHandle<Transform> transform;
+    ComponentHandle<Model> model;
+    ComponentHandle<ServerOnly> serverOnly;
+    ComponentHandle<Foliage> foliage;
+    ComponentHandle<Camera> camera;
+    ComponentHandle<DirectionalLight> sun;
+    ComponentHandle<AmbientLight> ambient;
+    ComponentHandle<PointLight> point;
+    ComponentHandle<SpotLight> spot;
+    ComponentHandle<AreaLight> area;
+    ComponentHandle<LocalFogVolume> localFog;
+    ComponentHandle<Volume> volume;
+};
+const ViewComponents& viewComponents(const World& world) { return resolvedComponents<ViewComponents>(world.registry()); }
+
 // The instances of a Foliage entity near the camera, as instances of its mesh (one draw per part).
 void appendFoliageItems(SceneRenderer& renderer, const Transform& t, const Foliage& f, const Vec3* camera, std::vector<DrawItem>& out) {
     // (read at first use; a changed file comes back through the AssetManager)
@@ -72,26 +94,21 @@ void reportModelProblems(const World& world, EntityId e, const Model& model, con
 
 bool isCameraOnly(const World& world, EntityId e, ComponentId modelId) {
     if (modelId != kInvalidComponent && world.has(modelId, e)) return false;
-    const ComponentId cameraId = world.registry().idOf(kCameraName);
-    return cameraId != kInvalidComponent && world.has(cameraId, e);
+    const ComponentHandle<Camera> camera = viewComponents(world).camera;
+    return camera && world.has(camera, e);
 }
 
 bool isLightOnly(const World& world, EntityId e, ComponentId modelId) {
-    const ComponentRegistry& reg = world.registry();
+    const ViewComponents& c = viewComponents(world);
     if (modelId != kInvalidComponent && world.has(modelId, e)) return false;
-    for (const char* name : {kDirectionalLightName, kAmbientLightName, kPointLightName, kSpotLightName, kAreaLightName}) {
-        const ComponentId id = reg.idOf(name);
+    for (const ComponentId id : {c.sun.id, c.ambient.id, c.point.id, c.spot.id, c.area.id})
         if (id != kInvalidComponent && world.has(id, e)) return true;
-    }
     return false;
 }
 
 void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientHost* client, std::vector<DrawItem>& out) {
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId transformId = reg.idOf(kTransformName);
-    const ComponentId modelId = reg.idOf(kModelName);
-    const ComponentId serverOnlyId = reg.idOf(kServerOnlyName);
-    const ComponentId foliageId = reg.idOf(kFoliageName);
+    const ViewComponents& c = viewComponents(world);
+    const ComponentId transformId = c.transform.id, modelId = c.model.id, serverOnlyId = c.serverOnly.id, foliageId = c.foliage.id;
     if (transformId == kInvalidComponent) return;
     // Foliage farther than its maxDistance from the active camera is not drawn.
     Vec3 cameraPosition;
@@ -126,10 +143,8 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
 }
 
 void collectLighting(const World& world, SceneLighting& out, const ClientHost* client) {
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId transformId = reg.idOf(kTransformName);
-    const ComponentId sunId = reg.idOf(kDirectionalLightName);
-    const ComponentId ambientId = reg.idOf(kAmbientLightName);
+    const ViewComponents& c = viewComponents(world);
+    const ComponentId transformId = c.transform.id, sunId = c.sun.id, ambientId = c.ambient.id;
     out.lights.clear();
     // The light's transform: position + axes (it shines along its forward axis, -Z).
     struct Frame {
@@ -181,7 +196,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
         unpackLinear(a->groundColor, out.ambientGround);
         out.ambientIntensity = a->intensity;
     }
-    if (const ComponentId id = reg.idOf(kPointLightName); id != kInvalidComponent)
+    if (const ComponentId id = c.point.id; id != kInvalidComponent)
         for (EntityId e : world.entitiesWith(id)) {
             const auto* p = static_cast<const PointLight*>(world.get(id, e));
             SceneLight l;
@@ -195,7 +210,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.shadowStrength = p->shadowStrength;
             out.lights.push_back(l);
         }
-    if (const ComponentId id = reg.idOf(kSpotLightName); id != kInvalidComponent)
+    if (const ComponentId id = c.spot.id; id != kInvalidComponent)
         for (EntityId e : world.entitiesWith(id)) {
             const auto* p = static_cast<const SpotLight*>(world.get(id, e));
             const Frame f = frameOf(e);
@@ -213,7 +228,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             l.shadowStrength = p->shadowStrength;
             out.lights.push_back(l);
         }
-    if (const ComponentId id = reg.idOf(kAreaLightName); id != kInvalidComponent)
+    if (const ComponentId id = c.area.id; id != kInvalidComponent)
         for (EntityId e : world.entitiesWith(id)) {
             const auto* p = static_cast<const AreaLight*>(world.get(id, e));
             const Frame f = frameOf(e);
@@ -235,7 +250,7 @@ void collectLighting(const World& world, SceneLighting& out, const ClientHost* c
             out.lights.push_back(l);
         }
     out.fogVolumes.clear();
-    if (const ComponentId id = reg.idOf(kLocalFogVolumeName); id != kInvalidComponent)
+    if (const ComponentId id = c.localFog.id; id != kInvalidComponent)
         for (EntityId e : world.entitiesWith(id)) {
             const auto* v = static_cast<const LocalFogVolume*>(world.get(id, e));
             const Frame f = frameOf(e);
@@ -268,12 +283,11 @@ void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint
     out = EnvironmentSettings{};
     VolumeProfileCache& cache = VolumeProfileCache::instance();
     if (const VolumeProfile* p = cache.get(defaultProfile)) applyVolumeProfile(out, *p, 1.0f);
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId volumeId = reg.idOf(kVolumeName);
-    const ComponentId transformId = reg.idOf(kTransformName);
+    const ViewComponents& c = viewComponents(world);
+    const ComponentId volumeId = c.volume.id, transformId = c.transform.id;
     if (volumeId == kInvalidComponent || transformId == kInvalidComponent) return;
     uint32_t layers = 0xFFFFFFFFu;
-    if (const ComponentId cameraId = reg.idOf(kCameraName); cameraId != kInvalidComponent && camera != kInvalidEntity) {
+    if (const ComponentId cameraId = c.camera.id; cameraId != kInvalidComponent && camera != kInvalidEntity) {
         if (const auto* c = static_cast<const Camera*>(world.get(cameraId, camera))) {
             layers = c->volumeLayers;
             const EntityId trigger = c->volumeTrigger;
@@ -312,8 +326,8 @@ void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint
 
 EntityId findActiveCamera(const World& world) {
     const ComponentRegistry& reg = world.registry();
-    const ComponentId cameraId = reg.idOf(kCameraName);
-    const ComponentId transformId = reg.idOf(kTransformName);
+    const ComponentId cameraId = viewComponents(world).camera.id;
+    const ComponentId transformId = viewComponents(world).transform.id;
     if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return kInvalidEntity;
     EntityId best = kInvalidEntity;
     int32_t bestPriority = 0;
@@ -361,8 +375,8 @@ SceneView cameraView(const Transform& t, const Camera& c, float aspect) {
 
 bool cameraView(const World& world, EntityId camera, float aspect, SceneView& out, const ClientHost* client) {
     const ComponentRegistry& reg = world.registry();
-    const ComponentId cameraId = reg.idOf(kCameraName);
-    const ComponentId transformId = reg.idOf(kTransformName);
+    const ComponentId cameraId = viewComponents(world).camera.id;
+    const ComponentId transformId = viewComponents(world).transform.id;
     if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return false;
     const auto* c = static_cast<const Camera*>(world.get(cameraId, camera));
     const auto* stored = static_cast<const Transform*>(world.get(transformId, camera));

@@ -24,6 +24,14 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// UiDocument, resolved once per registry instead of by name every frame (me/world/ComponentRegistry.h).
+struct UiComponents {
+    UiComponents() = default;
+    explicit UiComponents(const ComponentRegistry& r) : document(r, kUiDocumentName) {}
+    ComponentHandle<UiDocument> document;
+};
+ComponentId documentId(const World& world) { return resolvedComponents<UiComponents>(world.registry()).document.id; }
+
 bool equalsNoCase(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); ++i)
@@ -386,7 +394,7 @@ public:
 
     void close(UiInstance& /*ui*/) override {
         World& w = world_.world();
-        const ComponentId id = w.registry().idOf(kUiDocumentName);
+        const ComponentId id = documentId(w);
         if (auto* c = static_cast<UiDocument*>(w.get(id, entity_))) c->flags |= kUiHidden;
         if (UiWorld::Doc* doc = world_.find(entity_)) doc->flags |= kUiHidden;
     }
@@ -427,7 +435,7 @@ UiInstance* UiWorld::instance(EntityId document) {
 }
 
 EntityId UiWorld::sourceOf(const Doc& doc) const {
-    const auto* c = static_cast<const UiDocument*>(world_.get(world_.registry().idOf(kUiDocumentName), doc.entity));
+    const auto* c = static_cast<const UiDocument*>(world_.get(documentId(world_), doc.entity));
     if (c && c->source != 0) return c->source;
     if (doc.flags & kUiSourcePlayer) {
         if (!client_) return kInvalidEntity;
@@ -463,7 +471,7 @@ void UiWorld::load(Doc& doc, const UiDocument& component) {
 
 void UiWorld::sync() {
     UiAssets::instance().poll();
-    const ComponentId id = world_.registry().idOf(kUiDocumentName);
+    const ComponentId id = documentId(world_);
     for (Doc& d : docs_) d.seen = false;
     if (id != kInvalidComponent) {
         for (EntityId e : world_.entitiesWith(id)) {

@@ -156,6 +156,10 @@ public:
     const ComponentDesc* find(std::string_view name) const;
     ComponentId idOf(std::string_view name) const;
     uint64_t schemaHash() const { return schemaHash_; }
+    // A number no other finalized registry of the process has (0 before finalize()). Ids never change once a
+    // registry is finalized, so code that keeps ids or handles of "the registry at this address" compares it
+    // (resolvedComponents() below): a new project or rebuilt scripts make a registry with another stamp.
+    uint64_t stamp() const { return stamp_; }
 
     // For components registered from C++ with add<T>().
     template <class T>
@@ -171,6 +175,7 @@ private:
     std::unordered_map<std::type_index, ComponentId> nativeIds_;
     std::vector<ComponentId> nativeBySlot_;  // by detail::nativeTypeSlot (kInvalidComponent: not registered here)
     uint64_t schemaHash_ = 0;
+    uint64_t stamp_ = 0;
     bool finalized_ = false;
 };
 
@@ -188,6 +193,40 @@ struct ComponentHandle {
     bool valid() const { return id != kInvalidComponent; }
     explicit operator bool() const { return valid(); }
 };
+
+// The handles a piece of code needs, resolved once per registry instead of by name every frame. `Set` is a
+// struct of ComponentHandles that can be made from a registry (and from nothing):
+//
+//   struct WaterComponents {
+//       WaterComponents() = default;
+//       explicit WaterComponents(const ComponentRegistry& r) : surface(r, kWaterSurfaceName), transform(r, kTransformName) {}
+//       ComponentHandle<WaterSurface> surface;
+//       ComponentHandle<Transform> transform;
+//   };
+//   const WaterComponents& c = resolvedComponents<WaterComponents>(world.registry());   // a few compares
+//
+// For free functions and code without an object to keep handles in; a system keeps them as members. The
+// calling thread remembers the sets of the last few registries it saw (a process has one or two: the
+// project's, a test's).
+template <class Set>
+const Set& resolvedComponents(const ComponentRegistry& registry) {
+    struct Entry {
+        const ComponentRegistry* registry = nullptr;
+        uint64_t stamp = 0;
+        Set set;
+    };
+    constexpr unsigned kEntries = 4;
+    thread_local Entry entries[kEntries];
+    thread_local unsigned next = 0;
+    const uint64_t stamp = registry.stamp();
+    for (Entry& e : entries)
+        if (e.registry == &registry && e.stamp == stamp && stamp != 0) return e.set;
+    Entry& e = entries[next++ % kEntries];
+    e.registry = &registry;
+    e.stamp = stamp;
+    e.set = Set(registry);
+    return e.set;
+}
 
 }  // namespace me
 

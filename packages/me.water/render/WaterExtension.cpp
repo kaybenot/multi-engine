@@ -60,8 +60,14 @@ void collect(const World& world, const WorldHost* client, SceneLighting&, std::s
     auto& found = *static_cast<SceneWaters*>(out.get());
     found.waters.clear();
     found.time = client ? client->hostTime() : -1.0;
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId id = reg.idOf(kWaterSurfaceName), transformId = reg.idOf(kTransformName);
+    struct Components {  // resolved once per registry, not every frame (me/world/ComponentRegistry.h)
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : surface(r, kWaterSurfaceName), transform(r, kTransformName) {}
+        ComponentHandle<WaterSurface> surface;
+        ComponentHandle<Transform> transform;
+    };
+    const Components& components = resolvedComponents<Components>(world.registry());
+    const ComponentId id = components.surface.id, transformId = components.transform.id;
     if (id == kInvalidComponent) return;
     for (EntityId e : world.entitiesWith(id)) {
         const auto* w = static_cast<const WaterSurface*>(world.get(id, e));

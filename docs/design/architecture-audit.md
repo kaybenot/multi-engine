@@ -220,6 +220,38 @@ Reszta etapu 6 jest w sekcji 6.
 
 Opis i pomiary: [ecs.md](ecs.md). W skrócie: indeks puli komponentów i tabela encji to teraz stronicowana tablica rzadka (bez haszowania), `registry.id<T>()` czyta tablicę zamiast mapy po `typeid`, wyszukiwanie po nazwie nie alokuje, C++ dostał `ComponentHandle<T>` i `World::view<A, B>()`.
 
+### 5.1 Uchwyty zamiast `idOf` co klatkę (dokończenie)
+
+Kod, który co klatkę albo co tick pytał rejestr o komponent po nazwie, rozwiązuje teraz uchwyty raz na rejestr.
+
+- `ComponentRegistry::stamp()`: numer nadawany przy `finalize()`, inny dla każdego rejestru w procesie. Po `finalize()` identyfikatory się nie zmieniają, więc para (adres rejestru, numer) wystarcza, żeby wiedzieć, czy zapamiętane uchwyty są aktualne (nowy projekt albo przebudowane skrypty robią rejestr z innym numerem).
+- `resolvedComponents<Set>(registry)`: zestaw uchwytów (`struct` z `ComponentHandle<T>`, tworzony z rejestru) rozwiązany raz na rejestr; wątek pamięta zestawy czterech ostatnich rejestrów. Dla funkcji wolnych i kodu bez obiektu, w którym można trzymać uchwyty; systemy trzymają identyfikatory jako pola od konstruktora (tak było już w `AnimationSystem`, `AudioSystem`, `NavigationSystem`, `MapInstance`, `ClientHost`).
+
+| Plik | Co było co klatkę / tick |
+|---|---|
+| `me.render.universal/src/WorldView.cpp` | 20 wywołań: obiekty do rysowania, światła, mgła lokalna, objętości, kamera |
+| `me.physics/src/JoltPhysicsWorld.cpp` | 8: synchronizacja świata fizyki przed krokiem i po nim |
+| `me.ui/src/UiSystem.cpp`, `UiRender.cpp` | 5: dokumenty UI świata |
+| `me.water` (`sampleWater`, `BuoyancySystem`, rozszerzenie renderera) | 6; `sampleWater` jest wołane dla każdego pływającego ciała co tick |
+| `me.terrain` (`terrainsIn`, rozszerzenie renderera) | 4; `terrainsIn` stoi za każdym zapytaniem gry o teren |
+| `me.vfx/render/VfxExtension.cpp` | 2 |
+| `me.audio` (`AudioEmitterClock`), `me.animation` (`AttachmentIndex`), `me.navigation` (połączenia, modyfikatory) | 5 |
+
+W kodzie runtime zostały 72 wywołania `idOf` (ze 114): w konstruktorach systemów, przy rejestracji komponentów i w kodzie wykonywanym na żądanie (eksporty dla C#, wczytywanie sceny), czyli nie co klatkę.
+
+`World::view` zastąpiło ręczne łączenie pul w `BuoyancySystem` (trzy komponenty; siły encji nie zależą od siebie). W pozostałych miejscach pętle zostały: kolejność, w jakiej `collectDrawItems` i `collectLighting` oddają obiekty i światła, jest kolejnością rysowania i przydziału cieni, a `view` idzie po najmniejszej puli, więc mogłoby ją zmienić (testy obrazów).
+
+Pomiary (Release, ta sama maszyna):
+
+| Co | Przed | Po |
+|---|---|---|
+| `ecs_bench`: `get(id, encja)` losowo / `get<T>` / `alive` / `view` po dwóch komponentach | 5,92 / 8,04 / 1,54 / 2,73 ns | 5,81 / 8,23 / 1,62 / 2,82 ns (bez zmian: ten kod nie był ruszany) |
+| `ecs_bench`: komponent po nazwie (`idOf`) | 11,7 ns na komponent | 0,21 ns na komponent z zestawu trzech uchwytów (`resolvedComponents`) |
+| `realtime_bench`: bazowy tick serwera, 500 encji, 20 Hz / 60 Hz | 0,892 / 0,858 ms | 0,866 / 0,897 ms |
+| `realtime_bench`: 2000 / 10 000 pocisków w locie, ms pocisków na tick | 0,230 / 1,136 | 0,228 / 1,159 (trzy przebiegi: 0,225–0,245 / 1,127–1,159) |
+
+Wniosek: w skali całego ticka zysk jest poniżej szumu pomiaru (kilkanaście wyszukiwań po 12 ns na tick); zmiana usuwa wyszukiwanie po nazwie z gorących ścieżek i pojedyncze miejsce, gdzie rosło ono z liczbą encji (`sampleWater` na każde pływające ciało).
+
 ## 6. Czego nie zrobiono
 
 Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości.
@@ -248,7 +280,7 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
 
 **Etap 7**
 
-- Wywołania `idOf("nazwa")` w kodzie runtime (ok. 114) nie zostały zamienione na uchwyty; są tańsze (bez alokacji), ale dalej są wyszukiwaniem po nazwie.
+- Pola systemów trzymają surowe `ComponentId` rozwiązane w konstruktorze, nie typowane `ComponentHandle<T>` (bez wpływu na koszt). `collectDrawItems` i `collectLighting` łączą pule ręcznie, żeby zachować kolejność obiektów i świateł (5.1).
 - Kolejność `forEachEntity` została taka jak przedtem (mapa), więc tabela encji ma dwa indeksy: mapę (kolejność, własność rekordów) i tablicę rzadką (wyszukiwanie).
 
 **Ogólne**

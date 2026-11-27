@@ -199,6 +199,20 @@ bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
 
 float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
 
+// The components a physics world reads when it follows the game's world (me/world/ComponentRegistry.h:
+// resolved once per registry). Model and Terrain belong to packages physics does not link: by name.
+struct PhysicsComponents {
+    PhysicsComponents() = default;
+    explicit PhysicsComponents(const ComponentRegistry& r)
+        : transform(r, kTransformName), collider(r, kColliderName), rigidBody(r, kRigidBodyName), character(r, kCharacterControllerName),
+          model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")) {}
+    ComponentHandle<Transform> transform;
+    ComponentHandle<Collider> collider;
+    ComponentHandle<RigidBody> rigidBody;
+    ComponentHandle<CharacterController> character;
+    ComponentId model = kInvalidComponent, terrain = kInvalidComponent;
+};
+
 // Mesh colliders: the shapes made from a model's collision file (Library/Imported/<id>.col),
 // shared by every body using that model and every physics world of the process; made again when
 // the file changes (the model was edited or reimported). They are assets of the AssetManager
@@ -792,10 +806,11 @@ bool JoltPhysicsWorld::hasCharacter(EntityId e) const { return impl_->characters
 void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, EntityId predicted) {
     Impl& im = *impl_;
     const ComponentRegistry& reg = world.registry();
-    const ComponentId transformId = reg.idOf(kTransformName);
-    const ComponentId colliderId = reg.idOf(kColliderName);
-    const ComponentId rigidBodyId = reg.idOf(kRigidBodyName);
-    const ComponentId characterId = reg.idOf(kCharacterControllerName);
+    const PhysicsComponents& ids = resolvedComponents<PhysicsComponents>(reg);  // resolved once per registry, not every tick
+    const ComponentId transformId = ids.transform.id;
+    const ComponentId colliderId = ids.collider.id;
+    const ComponentId rigidBodyId = ids.rigidBody.id;
+    const ComponentId characterId = ids.character.id;
     if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
     im.registerEvents(world);
 
@@ -821,7 +836,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
 
     // Mesh colliders without a mesh of their own collide with the entity's Model (package
     // me.rendering: found by name, physics does not link the renderer).
-    const ComponentId modelId = reg.idOf("MultiEngine.Model");
+    const ComponentId modelId = ids.model;
     uint32_t modelMeshOffset = UINT32_MAX;
     if (modelId != kInvalidComponent)
         for (const FieldDesc& f : reg.get(modelId).fields)
@@ -855,7 +870,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
 
     // Terrains (package me.terrain: found by name, physics does not link it): a height field each,
     // unless the entity has a Collider of its own.
-    if (const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"); terrainId != kInvalidComponent) {
+    if (const ComponentId terrainId = ids.terrain; terrainId != kInvalidComponent) {
         uint32_t dataOffset = UINT32_MAX, collisionOffset = UINT32_MAX, frictionOffset = UINT32_MAX;
         for (const FieldDesc& f : reg.get(terrainId).fields) {
             if (f.name == "data" && f.kind == FieldKind::Asset && f.size == 8) dataOffset = f.offset;
@@ -925,9 +940,9 @@ void JoltPhysicsWorld::step(World& world, float dt) {
     perf::add(active, static_cast<double>(im.system.GetNumActiveBodies(JPH::EBodyType::RigidBody)));
     if (err != JPH::EPhysicsUpdateError::None) logWarn("physics: update error {} (raise the body pair / contact limits?)", static_cast<int>(err));
 
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId transformId = reg.idOf(kTransformName);
-    const ComponentId rigidBodyId = reg.idOf(kRigidBodyName);
+    const PhysicsComponents& ids = resolvedComponents<PhysicsComponents>(world.registry());
+    const ComponentId transformId = ids.transform.id;
+    const ComponentId rigidBodyId = ids.rigidBody.id;
     for (auto& [e, rec] : im.bodies) {
         if (rec.motion != JPH::EMotionType::Dynamic || !im.bi().IsActive(rec.id)) continue;
         auto* t = static_cast<Transform*>(world.get(transformId, e));

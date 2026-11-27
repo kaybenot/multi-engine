@@ -65,4 +65,4 @@ Uwagi do liczb:
 
 - Tablica stron rośnie do największego identyfikatora w danym zakresie, który ma jeszcze żywą encję z danym komponentem (8 bajtów na 1024 identyfikatory). Serwer, który przez wiele dni tworzy encje, a starych z niskimi identyfikatorami nie niszczy, trzyma więc tablice stron proporcjonalne do liczby wydanych identyfikatorów (ok. 8 kB na milion identyfikatorów i pulę). Końcowe puste wpisy są obcinane.
 - Encja o bardzo wysokim identyfikatorze nadanym ręcznie (`createWithId`) kosztuje całą tablicę stron do tego miejsca. Identyfikatory w silniku są nadawane po kolei, więc w praktyce się to nie zdarza.
-- Kod runtime dalej woła `idOf("nazwa")` w ok. 114 miejscach; jest to teraz wyszukiwanie bez alokacji, ale zamiana na `ComponentHandle` w gorących ścieżkach (`WorldView.cpp`, `AnimationSystem.cpp`) nie została zrobiona.
+- Kod runtime dalej woła `idOf("nazwa")` w ok. 114 miejscach; jest to teraz wyszukiwanie bez alokacji, ale zamiana na `ComponentHandle` w gorących ścieżkach (`WorldView.cpp`, `AnimationSystem.cpp`) nie została zrobiona. (Zrobione później: [architecture-audit.md](architecture-audit.md), 5.1.)

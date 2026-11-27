@@ -491,8 +491,15 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
         world.update(view.dt);
     }
     World& w = world.world();
-    const ComponentId docId = w.registry().idOf(kUiDocumentName);
-    const ComponentId transformId = w.registry().idOf(kTransformName);
+    struct Components {  // resolved once per registry, not every frame (me/world/ComponentRegistry.h)
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : document(r, kUiDocumentName), transform(r, kTransformName) {}
+        ComponentHandle<UiDocument> document;
+        ComponentHandle<Transform> transform;
+    };
+    const Components& components = resolvedComponents<Components>(w.registry());
+    const ComponentId docId = components.document.id;
+    const ComponentId transformId = components.transform.id;
     const ImVec4 clip(view.x, view.y, view.x + view.width, view.y + view.height);
     for (UiWorld::Doc& d : world.docs()) {
         d.drawn = false;

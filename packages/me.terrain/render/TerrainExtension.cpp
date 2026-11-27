@@ -58,8 +58,14 @@ void collect(const World& world, const WorldHost*, SceneLighting&, std::shared_p
     if (!out) out = std::make_shared<std::vector<SceneTerrain>>();
     auto& terrains = *static_cast<std::vector<SceneTerrain>*>(out.get());
     terrains.clear();
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId id = reg.idOf(kTerrainName), transformId = reg.idOf(kTransformName);
+    struct Components {  // resolved once per registry, not every frame (me/world/ComponentRegistry.h)
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : terrain(r, kTerrainName), transform(r, kTransformName) {}
+        ComponentHandle<Terrain> terrain;
+        ComponentHandle<Transform> transform;
+    };
+    const Components& components = resolvedComponents<Components>(world.registry());
+    const ComponentId id = components.terrain.id, transformId = components.transform.id;
     if (id == kInvalidComponent) return;
     for (EntityId e : world.entitiesWith(id)) {
         const auto* t = static_cast<const Terrain*>(world.get(id, e));

@@ -271,8 +271,14 @@ float waterEdgeFade(const WaterSurface& s, float localX, float localZ) {
 
 WaterSample sampleWater(const World& world, Vec3 p, double time) {
     WaterSample out;
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId waterId = reg.idOf(kWaterSurfaceName), transformId = reg.idOf(kTransformName);
+    struct Components {  // asked for every floating body every tick: resolved once per registry
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : surface(r, kWaterSurfaceName), transform(r, kTransformName) {}
+        ComponentHandle<WaterSurface> surface;
+        ComponentHandle<Transform> transform;
+    };
+    const Components& components = resolvedComponents<Components>(world.registry());
+    const ComponentId waterId = components.surface.id, transformId = components.transform.id;
     if (waterId == kInvalidComponent || transformId == kInvalidComponent) return out;
     const WaterSurface* chosen = nullptr;
     const Transform* chosenT = nullptr;

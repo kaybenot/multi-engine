@@ -657,7 +657,8 @@ void NavigationSystem::gather(World& world) {
     stats_.agents = static_cast<uint32_t>(order_.size());
     // links agents wait on (game code finishes them: Navigation.CompleteLink)
     waitingLinks_.clear();
-    if (const ComponentId linkId = world.registry().idOf(kNavLinkName); linkId != kInvalidComponent)
+    if (linkId_ == kInvalidComponent) linkId_ = world.registry().idOf(kNavLinkName);  // (once: the registry is this instance's)
+    if (const ComponentId linkId = linkId_; linkId != kInvalidComponent)
         world.forEachWith(linkId, [&](EntityId e, const void* d) {
             if (!static_cast<const NavLink*>(d)->autoTraverse) waitingLinks_.insert(e);
         });
@@ -716,7 +717,8 @@ void NavigationSystem::applyAreaCommand(World& world, const AreaCommand& c) {
         return;
     }
     if (disabledVolumes_.count(c.volume)) return;
-    const auto* mod = static_cast<const NavModifier*>(world.get(world.registry().idOf(kNavModifierName), c.volume));
+    if (modifierId_ == kInvalidComponent) modifierId_ = world.registry().idOf(kNavModifierName);
+    const auto* mod = static_cast<const NavModifier*>(world.get(modifierId_, c.volume));
     const auto* t = static_cast<const Transform*>(world.get(transformId_, c.volume));
     if (!mod || !t) {
         logWarn("Navigation.SetAreaEnabled: entity {} has no NavModifier (and Transform)", c.volume);

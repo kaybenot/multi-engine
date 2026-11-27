@@ -204,8 +204,14 @@ void TerrainStore::clear() {
 
 std::vector<TerrainInstance> terrainsIn(const World& world) {
     std::vector<TerrainInstance> out;
-    const ComponentRegistry& reg = world.registry();
-    const ComponentId terrainId = reg.idOf(kTerrainName), transformId = reg.idOf(kTransformName);
+    struct Components {  // every terrain query of game code ends up here: resolved once per registry
+        Components() = default;
+        explicit Components(const ComponentRegistry& r) : terrain(r, kTerrainName), transform(r, kTransformName) {}
+        ComponentHandle<Terrain> terrain;
+        ComponentHandle<Transform> transform;
+    };
+    const Components& components = resolvedComponents<Components>(world.registry());
+    const ComponentId terrainId = components.terrain.id, transformId = components.transform.id;
     if (terrainId == kInvalidComponent || transformId == kInvalidComponent) return out;
     for (EntityId e : world.entitiesWith(terrainId)) {
         const auto* t = static_cast<const Terrain*>(world.get(terrainId, e));

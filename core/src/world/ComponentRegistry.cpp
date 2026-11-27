@@ -1,5 +1,6 @@
 #include "me/world/ComponentRegistry.h"
 
+#include <atomic>
 #include <mutex>
 #include <algorithm>
 #include <cstring>
@@ -189,6 +190,8 @@ void ComponentRegistry::finalize() {
         nativeBySlot_[slot] = id;
     }
     schemaHash_ = h;
+    static std::atomic<uint64_t> stamps{0};
+    stamp_ = stamps.fetch_add(1, std::memory_order_relaxed) + 1;
     finalized_ = true;
 }
 
