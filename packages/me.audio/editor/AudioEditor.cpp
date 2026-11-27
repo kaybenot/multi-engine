@@ -76,7 +76,7 @@ public:
         engine.setListener(previewOwner(), Listener{});
         if (preview_ && engine.playing(preview_) && previewIn3d_) engine.setPosition(preview_, previewPosition(), {0, 0, -1});
         if (!context_->windowOpen("AudioDesigner")) designer_.stopPreview();
-        engine.update();
+        if (!engine.frameDriven()) engine.update();  // (the editor's frame does it once: the package's FrameHooks)
     }
 
     // A game build: the client's Audio/ folder. Sounds are written as ADPCM at the project's sample rate unless

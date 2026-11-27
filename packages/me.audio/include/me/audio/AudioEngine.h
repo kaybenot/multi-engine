@@ -247,6 +247,11 @@ public:
     // Once a frame (any thread, usually the game's): hands 3D positions to the spatializer and runs its
     // acoustics. Without a control thread (noDevice) it also ticks the engine.
     void update();
+    // The process's frame calls update() once a frame (me/runtime/FrameHooks.h, the package's object): the audio
+    // systems of the worlds and the editor then leave it alone. Off (tests, tools: nobody runs such a frame):
+    // every AudioSystem calls it after its world.
+    void setFrameDriven(bool on);
+    bool frameDriven() const;
 
     // Seconds of a sound file (read once and remembered; 0 when it cannot be read). Editors draw with it.
     float soundLength(AssetId sound);

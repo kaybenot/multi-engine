@@ -371,7 +371,8 @@ void AudioSystem::update(World& world, float /*dt*/) {
             ++it;
         }
     }
-    engine.update();
+    // once per frame of the process, after every world's system (the package's FrameHooks); without such a frame, here
+    if (!engine.frameDriven()) engine.update();
 }
 
 void AudioEmitterClock::update(World& world, float /*dt*/) {

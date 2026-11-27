@@ -2297,6 +2297,13 @@ void AudioEngine::reloadProject() {
     }
 }
 
+namespace {
+std::atomic<bool> g_frameDriven{false};
+}
+
+void AudioEngine::setFrameDriven(bool on) { g_frameDriven.store(on, std::memory_order_relaxed); }
+bool AudioEngine::frameDriven() const { return g_frameDriven.load(std::memory_order_relaxed); }
+
 void AudioEngine::setHotReload(bool enabled) {
     std::lock_guard lock(impl_->mutex);
     impl_->hotReload = enabled;

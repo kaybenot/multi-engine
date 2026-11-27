@@ -131,6 +131,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
         }
     }
     scene_ = sceneRenderer_.get();
+    frame_.configure({scene_, &packages_, "Editor", true});
     gameTarget_ = scene_->createTarget();  // the Game view draws with the same renderer (meshes, materials)
     options_ = options;
     // Tools for AI assistants (served by the MCP package): the editor's own, packages add theirs.
@@ -248,6 +249,8 @@ void EditorApp::shutdown() {
         sceneRenderer_->shutdown();
         sceneRenderer_.reset();
         scene_ = nullptr;
+        frame_.dropGameView();
+        frame_.configure({nullptr, &packages_, "Editor", true});
     }
 }
 

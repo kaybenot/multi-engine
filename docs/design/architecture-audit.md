@@ -164,6 +164,31 @@ Wersje (`AssetRef::version()`) są unikalne w procesie, więc porównanie wersji
 
 Kroki, które osobno składały `runtime/client/main.cpp`, `GameView.cpp` i `EditorViewport.cpp`: `buildGameView` (kamera, światła, środowisko, czas), `applyGameQuality` / `applyProjectQuality` (poziom jakości wybrany przez grę i opcje cieni gracza), `renderGameView` (rysowanie z klatką rozgrzewki shaderów). Build i tryb Play w edytorze używają tych samych funkcji.
 
+#### `ClientFrame`: jedna pętla klatki (dokończenie)
+
+`me/render/ClientFrame.h` (`render::ClientFrame`) składa te kroki w jedną klasę. Właściciel ją konfiguruje (renderer, pakiety, nazwa klatki w profilerze, czy to edytor) i woła kroki po kolei:
+
+| Krok | Co robi | Kto woła |
+|---|---|---|
+| `begin()` | `perf::frame()`, znacznik klatki profilera, `AssetManager::pollChanges()`, zegar (`dt` ≤ 0,25 s) | `runtime/client/main.cpp`, `editor/src/main.cpp` |
+| `endUpdate(dt)` | praca pakietów raz na klatkę po aktualizacji światów (`FrameHooks`) | oba, po `session.update` / `EditorApp::update` |
+| `prepareGameView(in)` | kamera, światła, środowisko, cięcie obrazu po zmianie mapy, krok rozgrzewki shaderów | klient, `GameView.cpp` |
+| `drawGameOverlays(o)` | UI gry i nakładki pakietów | klient, `GameView.cpp` |
+| `renderGameView(cmd, i)` | obiekty do narysowania, jakość gry, faza potoków, klatka rozgrzewki, obraz (bez kamery: czarny) | klient, `EditorViewport.cpp` |
+| `endRender()` | statystyki klatki (profiler, `GraphicsSettings.LastFrame`) | klient, `EditorViewport.cpp` |
+
+Różnice między buildem a edytorem są w jednym miejscu (`Config::editor`): edytor ustawia jakość gry i fazę potoków tylko wokół rysowania widoku gry i rysuje go także w trakcie rozgrzewki, a zbudowany klient pokazuje wtedy ekran ładowania. Widok sceny edytora (kamera edytora, podświetlenia, znaczniki) zostaje w `EditorViewport.cpp`; z `ClientFrame` bierze kroki procesu (`begin`, `endUpdate`, `endRender`) i rysowanie widoku gry.
+
+**Jedno `AudioEngine::update()`.** Nowy interfejs `me/runtime/FrameHooks.h` (core): pakiet, który ma coś do zrobienia raz na klatkę procesu, implementuje `onFrameUpdated(dt)`. `AudioPackage` woła w nim `AudioEngine::update()` i przełącza silnik w tryb `frameDriven`; `AudioSystem` każdego świata klienta i edytor dźwięku przestają wtedy wołać `update()` same. Przy dwóch klientach w trybie Play pozycje 3D idą do spatializera raz na klatkę, a nie trzy razy. Kod bez takiej klatki (testy, narzędzia) działa jak dotąd: `AudioSystem` woła `update()` po swoim świecie.
+
+**Decyzje.**
+
+- Klasa jest w `me.render.universal`, nie w `runtime/common`: edytor nie linkuje biblioteki `me_game_runtime`, a wszystkie kroki, które klasa składa (`GameFrame.h`, `WorldView.h`, `ViewOverlay.h`, `GameWarmup.h`), już tam są.
+- Zdarzenia okna, wejście i sesja zostają u właściciela pętli (SDL w kliencie, ImGui i `PlaySession` w edytorze): ich wspólna część to kolejność, którą wymusza `begin` → aktualizacja → `endUpdate`.
+- Edytor przed rysowaniem sprawdza, czy przygotowany widok jest nadal aktualny (`gameViewIs`): przycisk Stop jest częścią tej samej klatki UI, więc świat klienta może już nie istnieć.
+
+Sprawdzone w działającym edytorze (tryb Play, widok gry) i w zbudowanej grze uruchomionej z edytora (`game_build`: menu, nowa gra, HUD, dźwięk): [widok gry w Play](architecture-audit/etap3-widok-gry-play.png), [klient z buildu](architecture-audit/etap3-klient-z-buildu.png).
+
 ## 3. Etap 5: renderer
 
 - **Cykl renderer ↔ `me.vfx` usunięty.** Format skompilowanego efektu (`VfxEffect.h/.cpp`) i interfejs usług (`VfxRenderServices.h`) przeszły do `me.rendering` (`me/rendering/…`): to format zasobu renderowania, jak siatka czy materiał. Renderer nie wymienia już `me.vfx` w manifeście, `me.vfx` opcjonalnie używa renderera. Lista wyjątków testu zależności jest pusta.
@@ -208,7 +233,7 @@ Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w c
   4. Czytniki przechodzą na strumień po kolei, od największych (siatki, tekstury, klipy). Banki dźwięku z [audio-engine.md](audio-engine.md) to ten sam mechanizm.
 - Próba webowa (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) ma listę źródeł sprzed pierwszej tury audytu (brak `JobSystem.cpp`, `AssetManager.cpp`, `VfxEffect.cpp` wskazuje stare miejsce). Na tej maszynie nie ma Emscriptena, więc nie da się jej zbudować ani sprawdzić; lista została poprawiona „na sucho" razem z przeglądem CI (sekcja „Ogólne").
 - Próbkowanie i pozowanie animacji działa równolegle tylko na kliencie (serwer nie pozuje); kafle atlasu świateł lokalnych w cullingu cieni zostały szeregowe (2.1).
-- Jedna klasa `ClientFrame` / `GameLoop` z pełną pętlą (zdarzenia, wejście, sesja, `AudioEngine::update`) nie powstała: wspólne są kroki budowania i rysowania widoku gry (2.3), reszta pętli klienta i edytora jest nadal osobna.
+- `ClientFrame` (2.3) nie obejmuje zdarzeń okna, wejścia ani sesji: zostały u właścicieli pętli, bo klient używa SDL i `GameSession`, a edytor ImGui i `PlaySession`. Widok sceny edytora buduje swoją listę obiektów sam (podświetlenia, znaczniki `ServerOnly`, ukryte encje).
 
 **Etap 5**
 

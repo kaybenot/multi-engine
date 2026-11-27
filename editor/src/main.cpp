@@ -185,7 +185,6 @@ int main(int argc, char** argv) {
     if (!options.background) window.show();  // the background: hidden until a tool asks (editor_window)
     std::string title;
 
-    auto last = std::chrono::steady_clock::now();
     while (window.pollEvents([&](const SDL_Event& event) {
         app.onSdlEvent(event);  // the Game view's input, "Listen" for input bindings
         switch (event.type) {
@@ -204,15 +203,13 @@ int main(int argc, char** argv) {
             SDL_SetWindowTitle(window.window(), title.c_str());
         }
 
-        perf::frame();  // performance statistics: the frame that ended goes into the ring
-        ME_PROFILE_FRAME("Editor");
-        AssetManager::instance().pollChanges();  // files of loaded assets that changed are read again
-        auto now = std::chrono::steady_clock::now();
-        float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
-        last = now;
+        // The frame's steps are render::ClientFrame's, the same as a built client's: statistics and the profiler's
+        // frame, changed asset files, the clock; after the update what packages do once a frame (the audio engine).
+        const float dt = app.frame().begin();
         {
             ME_PROFILE_SCOPE("Editor: update");
             app.update(dt);
+            app.frame().endUpdate(dt);
         }
 
         // the window, or offscreen frames (hidden / minimized while a tool needs them), and the frame limit

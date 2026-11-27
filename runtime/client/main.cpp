@@ -82,7 +82,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetManager.h"
-#include "me/render/GameFrame.h"
+#include "me/render/ClientFrame.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
 #include "me/core/Input.h"
@@ -352,7 +352,6 @@ int main(int argc, char** argv) {
     input.clear();
     input.focused = background ? 0 : 1;  // the background: the player's devices never reach it (tools simulate theirs)
     render::InputCollector inputCollector;
-    std::vector<render::DrawItem> items;
     double time = 0;
     bool toggleProfile = false;
     bool debugOverlay = false;  // F3: graphics, the cells of a streaming map
@@ -402,8 +401,9 @@ int main(int argc, char** argv) {
     }
 
     const ClientHost* inputOwner = nullptr;  // the client the cursor lock and text input were asked by
-    render::ViewCuts viewCuts;  // a new game / map: exposure and TAA start over (no adapting from the menu's picture)
-    auto last = std::chrono::steady_clock::now();
+    // The steps of a frame and their order are render::ClientFrame's, the same as in the editor's Play mode.
+    render::ClientFrame frame;
+    frame.configure({&renderer, &game.packages(), "Client", false});
     while (app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
@@ -416,13 +416,9 @@ int main(int argc, char** argv) {
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
     })) {
         if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
-        perf::frame();  // performance statistics: the frame that ended goes into the ring
-        ME_PROFILE_FRAME("Client");
-        AssetManager::instance().pollChanges();  // nothing in a build (its files do not change)
-        auto now = std::chrono::steady_clock::now();
-        float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.25f);
-        last = now;
-        time += dt;
+        // statistics and the profiler's frame, changed asset files (nothing in a build), the clock
+        const float dt = frame.begin();
+        time = frame.time();
         if (toggleProfile) {
             toggleProfile = false;
             if (profiling::Controller* control = profiling::controller()) {
@@ -464,6 +460,7 @@ int main(int argc, char** argv) {
             }
             input.endFrame();
         }
+        frame.endUpdate(dt);  // what packages do once a frame, after the worlds: the audio engine's update
 
         if (app.minimized()) {
             SDL_Delay(16);
@@ -522,28 +519,22 @@ int main(int argc, char** argv) {
         }
 
         // --- what the active camera entity sees (the game moves it); without one: "No camera"
-        items.clear();
         ME_PROFILE_SCOPE("Render");
-        render::SceneView view;
-        view.drawGrid = false;
-        view.clearColor[0] = view.clearColor[1] = view.clearColor[2] = 0.0f;
-        // (the frame's steps are shared with the editor's Game view: me/render/GameFrame.h)
-        render::GameViewParams viewParams;
-        viewParams.world = host ? &host->world() : nullptr;
-        viewParams.client = host;
-        viewParams.aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
-        viewParams.defaultVolumeProfile = rendering.defaultVolumeProfile;
-        viewParams.time = static_cast<float>(time);
-        viewParams.deltaTime = dt;
-        const bool hasCamera = render::buildGameView(viewParams, view);
-        if (hasCamera) render::collectDrawItems(host->world(), renderer, host, items);
+        render::ClientFrame::GameViewInput viewInput;
+        viewInput.world = host ? &host->world() : nullptr;
+        viewInput.client = host;
+        viewInput.aspect = static_cast<float>(width) / static_cast<float>(std::max(height, 1u));
+        viewInput.rendering = &rendering;
+        viewInput.warmup = &warmup;  // its steps within a time budget (docs/design/pipeline-cache.md)
+        viewInput.deltaTime = dt;
+        const bool hasCamera = frame.prepareGameView(viewInput);  // camera, lighting, environment, the cut after a map change
+        frame.collectGameItems();
         if (!hasCamera && host && host->connected()) {
             const char* text = "No camera";
             const ImVec2 size = ImGui::CalcTextSize(text);
             ImGui::GetForegroundDrawList()->AddText(ImVec2(vp->Pos.x + (vp->Size.x - size.x) * 0.5f, vp->Pos.y + (vp->Size.y - size.y) * 0.5f),
                                                     IM_COL32(200, 200, 200, 255), text);
         }
-        view.cut = viewCuts.update(host, hasCamera);
         // --- the game's UI (package me.ui) and other overlays of packages, over the scene
         if (host) {
             render::ViewOverlay overlay;
@@ -553,24 +544,12 @@ int main(int argc, char** argv) {
             overlay.width = vp->Size.x;
             overlay.height = vp->Size.y;
             overlay.inputScale = vp->FramebufferScale.x;
-            overlay.world = &host->world();
-            overlay.client = host;
-            overlay.renderer = &renderer;
-            overlay.camera = hasCamera ? &view : nullptr;
-            overlay.dt = dt;
-            render::drawViewOverlays(game.packages(), overlay);
+            frame.drawGameOverlays(overlay);
         }
-        // graphics options: the game picks a quality level (C#: GraphicsSettings.QualityLevel)
-        render::applyGameQuality(renderer, rendering);  // also C#: GraphicsSettings.ContactShadows, ...
-        // the shader warm-up: steps within a time budget; while it blocks, the scene is not drawn except for its
-        // warm-up frame (every pipeline that frame needs compiles side by side, docs/design/pipeline-cache.md)
-        warmup.update(host, hasCamera);
-        const bool warmupFrame = warmup.wantsWarmupFrame();
-        const bool drawScene = !warmup.blocking() || warmupFrame;
-        app.endFrame([&](rhi::CommandList& cmd, uint32_t frame) {
-            if (drawScene) render::renderGameView(renderer, cmd, frame, view, items, warmupFrame);
-        });
-        if (warmupFrame) warmup.warmupFrameDone();
+        // The picture: the game's quality level (C#: GraphicsSettings.QualityLevel, ContactShadows, ...) and the
+        // scene. While a warm-up blocks, the scene is not drawn except for its warm-up frame (every pipeline that
+        // frame needs compiles side by side, docs/design/pipeline-cache.md).
+        app.endFrame([&](rhi::CommandList& cmd, uint32_t index) { frame.renderGameView(cmd, index); });
         if (automation.running()) automation.afterFrame(app);  // screenshots read this frame
         if (background) {  // the frame limit: the user's own programs keep the machine
             const auto budget = std::chrono::microseconds(1000000 / backgroundFps);
@@ -581,9 +560,7 @@ int main(int argc, char** argv) {
             if (std::string err; !render::appendPipelineKeys(recordPipelines, recorded, &err)) logWarn("--record-pipelines: {}", err);
             recorded.clear();
         }
-        const render::RenderStats& rs = renderer.stats();
-        renderer.reportPerformance();  // draw calls, triangles, GPU time: statistics and profiler counters
-        setLastFrameStats({rs.gpuMs, rs.drawCalls, rs.triangles});  // C#: GraphicsSettings.LastFrame
+        frame.endRender();  // draw calls, triangles, GPU time: statistics, profiler counters, C#'s GraphicsSettings.LastFrame
     }
 
     automation.stop();

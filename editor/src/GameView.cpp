@@ -7,7 +7,7 @@
 
 #include <SDL3/SDL_events.h>
 #include <imgui.h>
-#include "me/render/GameFrame.h"
+#include "me/render/ClientFrame.h"
 #include "me/render/AppWindow.h"
 
 #include "EditorApp.h"
@@ -138,23 +138,21 @@ void EditorApp::drawGameView() {
     gameFocused_ = session_ && ImGui::IsWindowFocused();
     gameVisible_ = true;
 
-    // --- the camera: what renderScene draws this frame
-    gameHasCamera_ = false;
-    if (World* world = gameWorld()) {
-        ClientHost* client = session_ ? gameClient() : nullptr;
-        // (the frame's steps are shared with a built client: me/render/GameFrame.h)
-        render::GameViewParams params;
-        params.world = world;
-        params.client = client && interpolate_ ? client : nullptr;
-        params.aspect = size.y > 0 ? size.x / size.y : 1.0f;
-        params.defaultVolumeProfile = project_.settings.get<RenderingSettings>().defaultVolumeProfile;
-        params.time = static_cast<float>(editorTime_);
-        params.deltaTime = ImGui::GetIO().DeltaTime;
-        gameHasCamera_ = render::buildGameView(params, gameView_);
-        // play mode starting, another map: the picture starts over (exposure at once, no TAA history)
-        gameView_.cut = gameCuts_.update(client, gameHasCamera_);
-        if (playWarmup_) playWarmup_->update(client, gameHasCamera_);  // the map's shader warm-up (docs/design/pipeline-cache.md)
+    // --- the camera: what renderScene draws this frame (the steps are a built client's: me/render/ClientFrame.h)
+    {
+        render::ClientFrame::GameViewInput input;
+        input.world = gameWorld();
+        input.client = session_ ? gameClient() : nullptr;
+        input.interpolate = interpolate_;
+        input.aspect = size.y > 0 ? size.x / size.y : 1.0f;
+        input.rendering = &project_.settings.get<RenderingSettings>();
+        input.warmup = playWarmup_.get();  // the map's shader warm-up (docs/design/pipeline-cache.md)
+        input.time = editorTime_;
+        input.deltaTime = ImGui::GetIO().DeltaTime;
+        // camera, lighting, environment; play mode starting or another map: the picture starts over
+        frame_.prepareGameView(input);
     }
+    const bool gameHasCamera = frame_.hasCamera();
     // --- the game's UI (package me.ui) and other overlays of packages, over the image
     if (World* world = gameWorld()) {
         render::ViewOverlay overlay;
@@ -164,20 +162,14 @@ void EditorApp::drawGameView() {
         overlay.width = size.x;
         overlay.height = size.y;
         overlay.inputScale = 1.0f;  // playInput_ is in ImGui units (see updateGameInput)
-        overlay.world = world;
-        overlay.client = session_ ? gameClient() : nullptr;
-        overlay.renderer = scene_;
-        overlay.camera = gameHasCamera_ ? &gameView_ : nullptr;
-        overlay.editor = true;
-        overlay.dt = ImGui::GetIO().DeltaTime;
         draw->PushClipRect(gameOrigin_, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y + size.y), true);
-        guard("UI overlay", [&] { render::drawViewOverlays(packages_, overlay); });
+        guard("UI overlay", [&] { frame_.drawGameOverlays(overlay); });  // (world, client, camera: the prepared view's)
         // a streaming map: the cells around the camera (Play Settings > Streaming overlay)
         if (ClientHost* client = session_ ? gameClient() : nullptr; client && client->cellStreamer() && streamingOverlay_)
             render::drawStreamingOverlay(draw, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y), *client->cellStreamer(), client->streamingCenter());
         draw->PopClipRect();
     }
-    if (!gameHasCamera_) {
+    if (!gameHasCamera) {
         const char* text = session_ && !gameClient() ? tr("No clients (Play Settings: Clients)") : tr("No cameras rendering");
         const ImVec2 t = ImGui::CalcTextSize(text);
         draw->AddText(ImVec2(gameOrigin_.x + (size.x - t.x) * 0.5f, gameOrigin_.y + (size.y - t.y) * 0.5f), IM_COL32(220, 220, 220, 255), text);

@@ -21,6 +21,7 @@ me_add_package(
         src/Shadows.cpp
         src/WorldView.cpp
         src/GameFrame.cpp
+        src/ClientFrame.cpp
         src/RendererFeatures.cpp
         src/ManagedFeatures.cpp
         src/PostProcess.cpp

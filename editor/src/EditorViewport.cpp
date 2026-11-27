@@ -869,37 +869,17 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
         scene_->setShadowDebugView(render::SceneRenderer::ShadowDebugView::None);
     }
     if (gameVisible_) {
-        gameItems_.clear();
-        World* world = gameWorld();
-        ClientHost* client = session_ && interpolate_ ? gameClient() : nullptr;
-        render::SceneView game = gameView_;
-        if (!gameHasCamera_ || !world) {  // nothing to look through: black
-            game = render::SceneView{};
-            game.drawGrid = false;
-            game.clearColor[0] = game.clearColor[1] = game.clearColor[2] = 0.0f;
-        } else {
-            render::collectDrawItems(*world, *scene_, client, gameItems_);
-        }
-        // the game's own choice (C#: GraphicsSettings.QualityLevel, the game's settings menu) while it plays,
-        // as in a build; the Scene view keeps Project Settings > Rendering > Quality (default)
-        const RenderingSettings& rs = project_.settings.get<RenderingSettings>();
-        if (session_) render::applyGameQuality(*scene_, rs);  // quality level and the player's shadow options (C#), as in a build
+        // The game may have stopped (or its scene closed) since the Game view prepared this frame's view.
+        if (!frame_.gameViewIs(gameWorld(), session_ ? gameClient() : nullptr, playWarmup_.get())) frame_.dropGameView();
+        // The game's own quality (C#: GraphicsSettings.QualityLevel, the game's settings menu) while it plays, the
+        // pipeline phase (pipelines made while the game is played count as gameplay), the warm-up frame of a map and
+        // the picture: render::ClientFrame, as in a build. The Scene view keeps Project Settings > Rendering > Quality.
         scene_->setTarget(gameTarget_);
         scene_->setLabel("Game view");
-        // pipelines made while the game is played count as gameplay (warnings, recorded keys); the
-        // warm-up frame of a map compiles everything it needs side by side (docs/design/pipeline-cache.md)
-        rhi::Device& device = scene_->device();
-        device.setPipelinePhase(playWarmup_ ? playWarmup_->phase() : rhi::PipelinePhase::Editing);
-        const bool warmupFrame = playWarmup_ && playWarmup_->wantsWarmupFrame();
-        render::renderGameView(*scene_, cmd, frameIndex, game, gameItems_, warmupFrame);
-        if (warmupFrame) playWarmup_->warmupFrameDone();
-        device.setPipelinePhase(rhi::PipelinePhase::Editing);
+        frame_.renderGameView(cmd, frameIndex);
         scene_->setTarget(0);
-        if (session_) render::applyProjectQuality(*scene_, rs);
     }
-    const render::RenderStats& stats = scene_->stats();
-    setLastFrameStats({stats.gpuMs, stats.drawCalls, static_cast<uint64_t>(stats.triangles)});  // C#: GraphicsSettings.LastFrame (both views)
-    scene_->reportPerformance();  // performance statistics and the profiler's counters (both views)
+    frame_.endRender();  // C#: GraphicsSettings.LastFrame, performance statistics and the profiler's counters (both views)
 }
 
 }  // namespace me::editor
