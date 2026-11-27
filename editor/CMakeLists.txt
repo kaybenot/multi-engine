@@ -28,6 +28,8 @@ add_library(me_editor SHARED
     src/McpWindow.cpp
     src/mcp/McpServer.cpp
     src/EditorPanels.cpp
+    src/ConsolePanel.cpp
+    src/NetworkPanel.cpp
     src/Hierarchy.cpp
     src/AssetPicker.cpp
     src/ThemeEditor.cpp
@@ -35,7 +37,7 @@ add_library(me_editor SHARED
     src/ManagedEditor.cpp
     src/EditorUi.cpp
     src/EventsWindow.cpp
-    src/PrefsWindow.cpp
+    src/PrefsPanel.cpp
     src/EditorViewport.cpp
     src/GameView.cpp
     src/InputActionsWindow.cpp

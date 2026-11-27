@@ -117,6 +117,10 @@ std::filesystem::file_time_type newestIn(const fs::path& dir, bool scriptsOnly) 
 // ============================================================================ lifecycle
 
 EditorApp::EditorApp() {
+    // what panels ask the editor to do (PanelContext.h)
+    panels_.project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; };
+    panels_.windowOpen = [this](const std::string& id) -> bool& { return windowOpen(id); };
+    panels_.openScript = [this](const fs::path& file, int line, int column) { openScript(file, line, column); };
     // game code that throws in play mode stops play mode, not the editor (PlayService.h)
     play_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
     // What the scene's file operations (SceneService.h) need from the editor around them.
@@ -381,8 +385,9 @@ void EditorApp::closeProject() {
     // the next project's undo starts empty; what waits in this one's trash goes to the recycle bin
     if (projectOpen_) emptyProjectTrash();
     if (filesUndo_) filesUndo_->clear();
-    for (SnapshotUndo* s : {settingsUndo_.get(), playUndo_.get(), buildUndo_.get(), prefsUndo_.get()})
+    for (SnapshotUndo* s : {settingsUndo_.get(), playUndo_.get(), buildUndo_.get()})
         if (s) s->forget();
+    prefs_.forgetHistory();
     assetUndo_.clear();
     selection_.reset();
     unloadPackages();
@@ -1098,9 +1103,7 @@ void EditorApp::startPlay() {
     // Hierarchy show the same client's world (PlayService::start).
     gameClient_ = 0;
     focusWindow("Game");
-    lastReliable_ = lastUnreliable_ = 0;
-    std::fill(std::begin(reliableKBs_), std::end(reliableKBs_), 0.0f);
-    std::fill(std::begin(unreliableKBs_), std::end(unreliableKBs_), 0.0f);
+    network_.reset();
     logInfo("{}", trf("Play: server + {} client(s)", play_.settings().clientCount));
     // the shader warm-up of the Game view (its map's materials) and the pipelines made while playing
     // (docs/design/pipeline-cache.md): recorded for the warm-up of game builds
@@ -1257,26 +1260,7 @@ void EditorApp::update(float dt) {
     // a text field of the game's UI has focus (package me.ui); the editor's own fields manage text input themselves
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);
     playInput_.endFrame();
-    sampleStats(dt);
-}
-
-void EditorApp::sampleStats(float dt) {
-    statsTimer_ += dt;
-    if (statsTimer_ < 1.0f) return;
-    statsTimer_ -= 1.0f;
-    MapInstance* viewed = play_.viewedInstance();
-    if (!viewed) return;
-    const auto& s = viewed->stats();
-    if (viewed->id() != statsInstance_) {  // another instance: its own counters
-        statsInstance_ = viewed->id();
-        lastReliable_ = s.reliableBytes;
-        lastUnreliable_ = s.unreliableBytes;
-    }
-    reliableKBs_[statsOffset_] = static_cast<float>(s.reliableBytes - lastReliable_) / 1024.0f;
-    unreliableKBs_[statsOffset_] = static_cast<float>(s.unreliableBytes - lastUnreliable_) / 1024.0f;
-    statsOffset_ = (statsOffset_ + 1) % kHistory;
-    lastReliable_ = s.reliableBytes;
-    lastUnreliable_ = s.unreliableBytes;
+    network_.sample(dt);
 }
 
 // ============================================================================ frame + menus
@@ -1333,10 +1317,14 @@ void EditorApp::drawUi() {
         panel("Game", true, "Game view", &EditorApp::drawGameView);
         panel("InputActions", false, "Input actions", &EditorApp::drawInputActionsWindow);
         panel("Content", true, "Project", &EditorApp::drawContentBrowser);
-        panel("Network", true, "Network", &EditorApp::drawNetworkPanel);
-        panel("Console", true, "Console", &EditorApp::drawConsole);
+        // panels that are classes of their own
+        auto window = [this](const char* id, bool byDefault, const char* what, Panel& p) {
+            if (windowOpen(id, byDefault)) guard(what, [&p] { p.draw(); });
+        };
+        window("Network", true, "Network", network_);
+        window("Console", true, "Console", console_);
+        window("Prefs", false, "Prefs", prefs_);
         panel("Events", false, "Events", &EditorApp::drawEventsWindow);
-        panel("Prefs", false, "Prefs", &EditorApp::drawPrefsWindow);
         panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);

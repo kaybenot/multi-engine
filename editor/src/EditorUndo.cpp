@@ -337,9 +337,6 @@ void EditorApp::setupUndo() {
         tr("Play settings"), [this] { return playSettingsState(); }, [this](const json& s) { restorePlaySettings(s); });
     buildUndo_ = std::make_unique<SnapshotUndo>(
         tr("Build Settings"), [this] { return buildSettingsState(); }, [this](const json& s) { restoreBuildSettings(s); });
-    prefsUndo_ = std::make_unique<SnapshotUndo>(
-        tr("Prefs"), [this] { return json{{"file", prefsFile_}, {"values", prefsValues_}}; },
-        [this](const json& s) { restorePrefsValues(s); });
     undoService().setShared("projectSettings", settingsUndo_.get());
     undoService().setShared("preferences", preferencesUndo_.get());
 }

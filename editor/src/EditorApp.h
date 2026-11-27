@@ -21,10 +21,14 @@
 
 #include "AgentService.h"
 #include "BuildService.h"
+#include "ConsolePanel.h"
 #include "EditScene.h"
 #include "EditorCamera.h"
 #include "EditorSettings.h"
 #include "GameBuild.h"
+#include "NetworkPanel.h"
+#include "PanelContext.h"
+#include "PrefsPanel.h"
 #include "PlayService.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
@@ -326,7 +330,6 @@ private:
     void restorePlaySettings(const nlohmann::json& state);
     nlohmann::json buildSettingsState() const;
     void restoreBuildSettings(const nlohmann::json& state);
-    void restorePrefsValues(const nlohmann::json& state);  // PrefsWindow.cpp
     SnapshotUndo& assetUndo(const std::filesystem::path& file);  // the Inspector of a file
     // the project's trash (Library/Trash): a file (with its .meta) waits there while its deletion can be undone
     bool trashPath(const std::filesystem::path& path, std::filesystem::path* where);
@@ -338,7 +341,7 @@ private:
     void recordFilesCreatedIn(const std::filesystem::path& folder, const std::vector<std::filesystem::path>& before);
     std::unique_ptr<SceneUndo> sceneUndo_;
     std::unique_ptr<FilesUndo> filesUndo_;
-    std::unique_ptr<SnapshotUndo> settingsUndo_, preferencesUndo_, playUndo_, buildUndo_, prefsUndo_;
+    std::unique_ptr<SnapshotUndo> settingsUndo_, preferencesUndo_, playUndo_, buildUndo_;
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
@@ -578,13 +581,9 @@ private:
     void drawCreateMenuItems(const std::filesystem::path& folder);
     void drawItemContextMenu(const std::filesystem::path& path);
     bool acceptMoveDrop(const std::filesystem::path& targetFolder);
-    void drawNetworkPanel();
-    void drawConsole();
     // Events window (EventsWindow.cpp)
     void drawEventsWindow();
     void updateEventTracing();  // tracing in play worlds while it records; "pause on emit"
-    // Prefs window (PrefsWindow.cpp): Saved/Prefs/*.json of play mode
-    void drawPrefsWindow();
     void drawPreferences();
     void drawAppearancePreferences();  // themes (ThemeEditor.cpp)
     std::filesystem::path themesFolder() const { return options_.userDir / "Themes"; }
@@ -756,7 +755,6 @@ private:
     // The nearest hit of EditorPackage::raycastScene over every package (terrains, ...).
     bool packageRaycast(Vec3 origin, Vec3 direction, float& distance, EntityId& entity) const;
     void focusOn(EntityId e);
-    void sampleStats(float dt);
 
     // ---- state
     render::AppWindow* app_ = nullptr;
@@ -801,16 +799,6 @@ private:
     AssetDatabase assets_;
     std::unique_ptr<ManagedModule> managedModule_;  // the CLR stays loaded for the whole process
     std::mutex managedMutex_;                       // databaseRequest() runs on module worker threads
-    // Prefs window
-    std::string prefsFile_;          // file name in Saved/Prefs ("Client0.json")
-    nlohmann::json prefsValues_;     // its content as shown
-    std::filesystem::file_time_type prefsTime_{};
-    std::string prefsError_;
-    std::string prefsEditKey_;       // key whose value is being edited
-    std::vector<char> prefsEditBuffer_;
-    char prefsNewKey_[128] = {};
-    char prefsNewValue_[512] = {};
-    float prefsCheckTimer_ = 0;
     // selection: entities or a file (SelectionService.h)
     SelectionService selection_;
     // the edited scene as a document (SceneService.h); edit_ is its model: the world, the undo steps
@@ -835,7 +823,6 @@ private:
         bool dragging = false;
         CellCoord dragStart;
     } mapsPage_;
-    MapInstanceId statsInstance_ = 0;     // the instance the Network window's numbers come from
     // Window > Server > Instances on a dedicated server: its admin channel (the token stays in memory)
     struct DedicatedServer {
         bool show = false;  // the window shows it instead of play mode
@@ -998,14 +985,7 @@ private:
     DialogRequest dialogRequests_[kDialogKinds];
     std::string dialogDefault_;
 
-    // network stats (one sample per second)
-    static constexpr int kHistory = 120;
-    float statsTimer_ = 0;
-    uint64_t lastReliable_ = 0, lastUnreliable_ = 0;
-    float reliableKBs_[kHistory] = {};
-    float unreliableKBs_[kHistory] = {};
-    int statsOffset_ = 0;
-    float fps_ = 0;
+    float fps_ = 0;  // the status bar's frame rate (smoothed)
 
     // events window
     int eventsWorld_ = -1;  // play world index; -1 = the one in the scene view
@@ -1025,8 +1005,12 @@ private:
     bool layoutBuilt_ = false;
     bool forceLayout_ = false;
     bool showDemo_ = false;
-    bool consoleAutoScroll_ = true;
-    int consoleMinLevel_ = 1;
+
+    // ---- panels that are classes of their own (PanelContext.h): they get the services, not the editor
+    PanelContext panels_{selection_, scenes_, play_, build_, agent_, {}, {}, {}};
+    ConsolePanel console_{panels_};
+    NetworkPanel network_{panels_};
+    PrefsPanel prefs_{panels_};
 };
 
 }  // namespace me::editor
