@@ -19,6 +19,7 @@
 #include <nlohmann/json.hpp>
 #include "me/rhi/CommandList.h"
 
+#include "AgentService.h"
 #include "BuildService.h"
 #include "EditScene.h"
 #include "EditorCamera.h"
@@ -195,7 +196,7 @@ public:
     // After the frame was submitted: tool calls that read it (editor_screenshot) or wait for frames (editor_wait).
     void afterFrame();
     // The frame limiter's wait: returns early when a tool call comes in.
-    void waitForWork(int milliseconds);
+    void waitForWork(int milliseconds) { agent_.waitForWork(milliseconds); }
     bool background() const { return options_.background; }
     // ---- EditorContext
     const Project& project() const override { return project_; }
@@ -261,7 +262,7 @@ public:
     ClientHost* gameViewClient() override { return gameClient(); }
     bool showClientInGameView(int index) override;
     bool nativeDialogsAllowed() const override;
-    void blockedAction(const std::string& what) override;
+    void blockedAction(const std::string& what) override { agent_.blocked(what); }
     std::string databaseRequest(const std::string& json) override;
     std::string packageRequest(const std::string& package, const std::string& json) override;
     void buildScripts() override { startScriptBuild(); }
@@ -289,53 +290,15 @@ private:
     std::string lastOpenError_;  // why the last openProject() failed (project_open says it)
 
     // ---- agent mode (AgentMode.cpp, AgentTools.cpp; docs/design/agent-mode.md)
-    struct AgentState {
-        bool muted = false;           // play mode and previews are silent (the background: on unless a tool turned it off)
-        int activeFps = 30, idleFps = 8;
-        int unfocusedFps = 0;         // normal mode, opt-in (Preferences): a limit while the window has no focus; 0 = none
-        bool frameNeeded = false;     // a tool call needs a frame drawn even though the window is minimized
-        std::vector<std::string> blocked;  // what was not opened since the last tool answer (dialogs, browser, ...)
-        std::chrono::steady_clock::time_point frameStart{};
-        std::mutex wakeMutex;
-        std::condition_variable wakeCv;
-        bool woken = false;
-    } agent_;
-    // the UI as data (UiRecorder.h): one frame recorded on request
-    UiRecorder uiRecorder_;
-    // editor_screenshot: the next frame is drawn offscreen (also with the window on screen) and read back
-    struct EditorShot {
-        ToolReply reply;
-        std::string window;  // "" = the whole editor
-        uint32_t maxWidth = 1600;
-        bool resolved = false;  // the window's rectangle is known (recorded in the frame)
-        float x = 0, y = 0, w = 0, h = 0;
-        std::string error;
-    };
-    std::vector<std::shared_ptr<EditorShot>> editorShots_;
-    // editor_wait: conditions checked after every frame
-    struct UiWait {
-        ToolReply reply;
-        std::string until, text;
-        int frames = 0, framesSeen = 0;
-        uint64_t logAfter = 0;
-        std::chrono::steady_clock::time_point start, deadline;
-        std::string writeTo;
-    };
-    std::vector<UiWait> uiWaits_;
-    // editor_ui_action (AgentInput.cpp): virtual mouse and keyboard through ImGui's input queue, one step per frame
-    struct AgentAction;
-    std::deque<std::shared_ptr<AgentAction>> agentActions_;
-    int uiFrames_ = 0;  // frames drawn (an action's step waits for the next one)
-    bool virtualMouse_ = false;
-    float virtualMouseX_ = 0, virtualMouseY_ = 0;
-    std::chrono::steady_clock::time_point agentBarUntil_{};  // "an AI assistant is using the editor" stays a moment after
+    AgentService agent_;  // its state (AgentService.h): frame rates, the limiter's wait, the UI recorder, shots, waits, actions
+    using EditorShot = AgentService::Shot;    // editor_screenshot
+    using UiWait = AgentService::Wait;        // editor_wait
+    using AgentAction = AgentService::Action;  // editor_ui_action (AgentInput.cpp)
     void registerAgentActionTool();
     void updateAgentActions();       // update(): the next step of the running action
     void finishAgentAction(AgentAction& a, const std::string& error);
-    bool agentActionRunning() const { return !agentActions_.empty(); }
     bool userInputEvent(const SDL_Event& event);  // the user's own mouse / keyboard on the editor's window
     void drawAgentBar();
-    uint64_t stateErrorsSeq_ = 0;  // console errors after this line count as new in the next editor_state
     nlohmann::json editorState(const UiRecording& recording);
     nlohmann::json tasksState() const;
     nlohmann::json popupsState(const UiRecording& recording) const;
@@ -348,8 +311,6 @@ private:
     bool agentBusy() const;     // play mode, a task, a tool call: the background's active frame rate
     bool framesWanted() const;  // a pending tool call needs frames (screenshots, ...)
     nlohmann::json windowStatus() const;
-    // The blocked actions since the last call, for a tool's answer (and cleared).
-    std::vector<std::string> takeBlocked();
 
     // ---- undo (EditorUndo.cpp)
     void setupUndo();

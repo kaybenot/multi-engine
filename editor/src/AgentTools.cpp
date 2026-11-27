@@ -174,18 +174,18 @@ json EditorApp::editorState(const UiRecording& rec) {
     // what the console said: the last warnings / errors, and how many errors are new since the last editor_state
     json notes = json::array();
     int newErrors = 0;
-    uint64_t lastSeq = stateErrorsSeq_;
+    uint64_t lastSeq = agent_.stateErrorsSeq;
     std::vector<json> recent;
     LogBuffer::instance().forEach([&](const LogBuffer::Line& l) {
-        if (l.level >= LogLevel::Error && l.seq > stateErrorsSeq_) ++newErrors;
+        if (l.level >= LogLevel::Error && l.seq > agent_.stateErrorsSeq) ++newErrors;
         if (l.level >= LogLevel::Warn) recent.push_back({{"level", l.level == LogLevel::Error ? "error" : "warning"}, {"text", l.text.substr(0, 300)}, {"seq", l.seq}});
         lastSeq = std::max(lastSeq, l.seq);
     });
     for (size_t i = recent.size() > 8 ? recent.size() - 8 : 0; i < recent.size(); ++i) notes.push_back(recent[i]);
     out["notifications"] = std::move(notes);
     out["newConsoleErrors"] = newErrors;
-    stateErrorsSeq_ = lastSeq;
-    const std::vector<std::string> blocked = takeBlocked();
+    agent_.stateErrorsSeq = lastSeq;
+    const std::vector<std::string> blocked = agent_.takeBlocked();
     if (!blocked.empty()) out["notOpened"] = blocked;  // native windows the background did not open
     return out;
 }
@@ -193,7 +193,7 @@ json EditorApp::editorState(const UiRecording& rec) {
 void EditorApp::updateUiWaits() {
     const auto now = Clock::now();
     const std::vector<std::string> popups = openPopupTitles();
-    for (auto it = uiWaits_.begin(); it != uiWaits_.end();) {
+    for (auto it = agent_.waits.begin(); it != agent_.waits.end();) {
         UiWait& w = *it;
         ++w.framesSeen;
         bool met = false;
@@ -232,7 +232,7 @@ void EditorApp::updateUiWaits() {
         if (!what.empty()) result["matched"] = what;
         if (timedOut) result["timedOut"] = true;
         w.reply.finish(ToolResult::json(result));
-        it = uiWaits_.erase(it);
+        it = agent_.waits.erase(it);
     }
 }
 
@@ -402,7 +402,7 @@ void EditorApp::registerAgentTools() {
             [this](const ToolArgs& args, ToolCall& call) {
                 ToolReply reply = call.defer();
                 const json argsCopy = args.all();
-                uiRecorder_.request([this, reply, argsCopy](const UiRecording& rec) {
+                agent_.recorder.request([this, reply, argsCopy](const UiRecording& rec) {
                     try {
                         json state = editorState(rec);
                         const std::string written = writeAutomation(ToolArgs(argsCopy), state);
@@ -441,7 +441,7 @@ void EditorApp::registerAgentTools() {
             [this](const ToolArgs& args, ToolCall& call) {
                 ToolReply reply = call.defer();
                 const json argsCopy = args.all();
-                uiRecorder_.request([this, reply, argsCopy](const UiRecording& rec) {
+                agent_.recorder.request([this, reply, argsCopy](const UiRecording& rec) {
                     try {
                         const ToolArgs a(argsCopy);
                         int window = -1;
@@ -488,7 +488,7 @@ void EditorApp::registerAgentTools() {
                 shot->window = args.string("window", "");
                 shot->maxWidth = static_cast<uint32_t>(std::clamp<int64_t>(args.integer("maxWidth", 1600), 64, 4096));
                 shot->reply = call.defer();
-                editorShots_.push_back(std::move(shot));
+                agent_.shots.push_back(std::move(shot));
                 return ToolResult{};
             },
     });
@@ -521,7 +521,7 @@ void EditorApp::registerAgentTools() {
                 w.deadline = w.start + std::chrono::milliseconds(static_cast<int64_t>(std::clamp(args.number("timeoutSeconds", 30.0), 0.05, 600.0) * 1000.0));
                 if (w.until == "log" && w.text.empty()) throw ToolError("until = 'log' needs the text to wait for.");
                 w.reply = call.defer();
-                uiWaits_.push_back(std::move(w));
+                agent_.waits.push_back(std::move(w));
                 return ToolResult{};
             },
     });

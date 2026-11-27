@@ -8,6 +8,7 @@ add_library(me_editor SHARED
     src/SceneService.cpp
     src/PlayService.cpp
     src/BuildService.cpp
+    src/AgentService.cpp
     src/EditorTask.cpp
     src/Undo.cpp
     src/EditorUndo.cpp

@@ -1281,7 +1281,7 @@ void EditorApp::sampleStats(float dt) {
 // ============================================================================ frame + menus
 
 void EditorApp::beginUiFrame() {
-    uiRecorder_.beginFrame();  // an agent asked for the UI as data: this frame is recorded (AgentMode.cpp)
+    agent_.recorder.beginFrame();  // an agent asked for the UI as data: this frame is recorded (AgentMode.cpp)
     ImGuizmo::BeginFrame();
     // The scene target follows the size the viewport panel asked for last frame.
     uint32_t w = static_cast<uint32_t>(std::max(1.0f, requestedViewportSize_.x));

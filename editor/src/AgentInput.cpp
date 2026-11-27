@@ -24,11 +24,11 @@ namespace me::editor {
 using nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
-struct EditorApp::AgentAction {
+struct AgentService::Action {
     ToolReply reply;
     json args;
     std::string action;
-    std::deque<std::function<void(AgentAction&)>> ops;  // one per frame
+    std::deque<std::function<void(Action&)>> ops;  // one per frame
     int lastFrame = -1;
     bool waiting = false;  // a recording is on its way
     bool finished = false;
@@ -144,12 +144,12 @@ void EditorApp::finishAgentAction(AgentAction& a, const std::string& error) {
     for (ImGuiKey k : a.heldKeys) io.AddKeyEvent(k, false);
     a.held.clear();
     a.heldKeys.clear();
-    virtualMouse_ = false;
-    agentBarUntil_ = Clock::now() + std::chrono::seconds(3);
+    agent_.virtualMouse = false;
+    agent_.barUntil = Clock::now() + std::chrono::seconds(3);
     if (!error.empty()) {
         json details{{"error", error}};
         if (!a.targetBefore.is_null()) details["target"] = a.targetBefore;
-        const std::vector<std::string> blocked = takeBlocked();
+        const std::vector<std::string> blocked = agent_.takeBlocked();
         if (!blocked.empty()) details["notOpened"] = blocked;
         ToolResult r = ToolResult::error(error);
         if (details.size() > 1) r.addText(compactJson(details));
@@ -193,30 +193,30 @@ void EditorApp::finishAgentAction(AgentAction& a, const std::string& error) {
         if (l.seq > a.logAfter && l.level >= LogLevel::Error && errors.size() < 10) errors.push_back(l.text.substr(0, 300));
     });
     if (!errors.empty()) out["newErrors"] = std::move(errors);
-    const std::vector<std::string> blocked = takeBlocked();
+    const std::vector<std::string> blocked = agent_.takeBlocked();
     if (!blocked.empty()) out["notOpened"] = blocked;  // a native dialog or another program's window was not opened
     if (!a.notes.empty()) out["notes"] = a.notes;
     a.reply.finish(ToolResult::json(out));
 }
 
 void EditorApp::updateAgentActions() {
-    while (!agentActions_.empty() && agentActions_.front()->finished) agentActions_.pop_front();
-    if (agentActions_.empty()) return;
-    AgentAction& a = *agentActions_.front();
-    if (a.waiting || uiFrames_ <= a.lastFrame) return;  // one step per frame (a recording: when it is done)
+    while (!agent_.actions.empty() && agent_.actions.front()->finished) agent_.actions.pop_front();
+    if (agent_.actions.empty()) return;
+    AgentAction& a = *agent_.actions.front();
+    if (a.waiting || agent_.uiFrames <= a.lastFrame) return;  // one step per frame (a recording: when it is done)
     if (a.ops.empty()) {
         finishAgentAction(a, "");
         return;
     }
     auto op = std::move(a.ops.front());
     a.ops.pop_front();
-    a.lastFrame = uiFrames_;
+    a.lastFrame = agent_.uiFrames;
     ++a.frames;
     op(a);
 }
 
 void EditorApp::drawAgentBar() {
-    if (!agentActionRunning() && Clock::now() >= agentBarUntil_) return;
+    if (!agent_.actionRunning() && Clock::now() >= agent_.barUntil) return;
     if (!window_ || (SDL_GetWindowFlags(window_) & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED))) return;  // nobody would see it
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + 28.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
@@ -227,8 +227,8 @@ void EditorApp::drawAgentBar() {
         ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s", tr("An AI assistant is using the editor"));
         ImGui::SameLine();
         if (ui::smallButton(tr("Stop"))) {
-            for (auto& a : agentActions_) finishAgentAction(*a, "Stopped by the user.");
-            agentBarUntil_ = {};
+            for (auto& a : agent_.actions) finishAgentAction(*a, "Stopped by the user.");
+            agent_.barUntil = {};
         }
     }
     ImGui::End();
@@ -237,9 +237,9 @@ void EditorApp::drawAgentBar() {
 void EditorApp::registerAgentActionTool() {
     // the user's own clicks and keys on the editor's window end an action; their mouse moves do not reach ImGui meanwhile
     app_->setUiEventFilter([this](const SDL_Event& e) {
-        if (!agentActionRunning()) return true;
+        if (!agent_.actionRunning()) return true;
         if (userInputEvent(e)) {
-            for (auto& a : agentActions_) finishAgentAction(*a, "The user is using the editor (clicked or typed in its window): the action stopped. Try again later, "
+            for (auto& a : agent_.actions) finishAgentAction(*a, "The user is using the editor (clicked or typed in its window): the action stopped. Try again later, "
                                                                    "or ask the user.");
             return true;
         }
@@ -247,7 +247,7 @@ void EditorApp::registerAgentActionTool() {
     });
     // the virtual mouse keeps its place over the platform backend's (a focused window with the mouse outside reports it)
     app_->setBeforeNewFrame([this] {
-        if (virtualMouse_) ImGui::GetIO().AddMousePosEvent(virtualMouseX_, virtualMouseY_);
+        if (agent_.virtualMouse) ImGui::GetIO().AddMousePosEvent(agent_.virtualMouseX, agent_.virtualMouseY);
     });
 
     tools_.add({
@@ -310,9 +310,9 @@ void EditorApp::registerAgentActionTool() {
                 // ---- the steps
                 auto move = [this](float x, float y) {
                     return [this, x, y](AgentAction&) {
-                        virtualMouse_ = true;
-                        virtualMouseX_ = x;
-                        virtualMouseY_ = y;
+                        agent_.virtualMouse = true;
+                        agent_.virtualMouseX = x;
+                        agent_.virtualMouseY = y;
                         ImGui::GetIO().AddMousePosEvent(x, y);
                     };
                 };
@@ -351,7 +351,7 @@ void EditorApp::registerAgentActionTool() {
                 // the last recording, then the answer
                 auto recordAfter = [this, weak](AgentAction& s) {
                     s.waiting = true;
-                    uiRecorder_.request([weak](const UiRecording& rec) {
+                    agent_.recorder.request([weak](const UiRecording& rec) {
                         if (auto p = weak.lock()) {
                             p->after = rec;
                             p->waiting = false;
@@ -376,7 +376,7 @@ void EditorApp::registerAgentActionTool() {
                 a->ops.push_back([this, weak, args = args.all(), action, mods, key, move, checkHover, button, keys, wait, recordAfter, click,
                                   finishSteps](AgentAction& s) {
                     s.waiting = true;
-                    uiRecorder_.request([this, weak, args, action, mods, key, move, checkHover, button, keys, wait, recordAfter, click,
+                    agent_.recorder.request([this, weak, args, action, mods, key, move, checkHover, button, keys, wait, recordAfter, click,
                                          finishSteps](const UiRecording& rec) {
                         auto p = weak.lock();
                         if (!p || p->finished) return;
@@ -479,7 +479,7 @@ void EditorApp::registerAgentActionTool() {
                                 // the list is open now: find the option in it, then click it
                                 s.ops.push_back([this, weak, option, move, checkHover, button, wait, recordAfter](AgentAction& s2) {
                                     s2.waiting = true;
-                                    uiRecorder_.request([this, weak, option, move, checkHover, button, wait, recordAfter](const UiRecording& open) {
+                                    agent_.recorder.request([this, weak, option, move, checkHover, button, wait, recordAfter](const UiRecording& open) {
                                         auto q = weak.lock();
                                         if (!q || q->finished) return;
                                         AgentAction& s3 = *q;
@@ -532,7 +532,7 @@ void EditorApp::registerAgentActionTool() {
                     });
                 });
                 (void)self;
-                agentActions_.push_back(std::move(a));
+                agent_.actions.push_back(std::move(a));
                 return ToolResult{};
             },
     });
