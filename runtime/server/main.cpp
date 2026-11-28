@@ -65,6 +65,7 @@
 #include "me/net/EnetTransport.h"
 #include "me/replication/ServerAdmin.h"
 #include "me/replication/ServerHost.h"
+#include "me/runtime/CrashReport.h"
 #include "me/runtime/GameRuntime.h"
 #include "me/netcode/NetComponents.h"
 #include "me/netcode/NetcodeHooks.h"
@@ -98,6 +99,17 @@ struct ConsoleInput {
 
 int main(int argc, char** argv) {
     me::profiling::setThreadName("Main");
+    {
+        // a crash: a report and a minidump in Crashes/ next to the server, a line on the console
+        const std::filesystem::path exe = argc > 0 ? std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[0]))) : std::filesystem::path("Server");
+        const std::u8string stem = exe.stem().u8string();
+        installGameCrashHandler(executableDirectory() / "Crashes", std::string(stem.begin(), stem.end()), false);
+        for (int i = 1; i < argc; ++i)
+            if (std::strcmp(argv[i], "--crash-test") == 0) {  // checks the crash report: a write through a null pointer
+                logInfo("--crash-test: crashing on purpose");
+                *static_cast<volatile int*>(nullptr) = 1;
+            }
+    }
     GameRuntime game;
     std::string error;
     if (!game.load(executableDirectory(), kContextServer, &error, GameRuntime::managedArgs(argc, argv))) {

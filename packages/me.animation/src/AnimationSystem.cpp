@@ -583,6 +583,9 @@ bool AnimationSystem::refreshModel(World& world, Instance& inst) {
         remapBones(inst.current, inst.skeleton.get());
         remapBones(inst.previous, inst.skeleton.get());
         for (Motion& m : inst.stateMotions) remapBones(m, inst.skeleton.get());
+        remapBones(inst.overlay.motion, inst.skeleton.get());
+        remapBones(inst.overlay.from, inst.skeleton.get());
+        inst.overlay.mask.clear();
         for (Instance::Layer& l : inst.layers) {
             for (Motion& m : l.stateMotions) remapBones(m, inst.skeleton.get()), m.reference.clear();
             l.mask.clear();
@@ -705,6 +708,81 @@ void AnimationSystem::updatePlayer(World& world, Instance& inst, const Animation
                         inst.previous.valid() ? &inst.previous : nullptr, 1.0f - w, params);
 }
 
+// An action's clip on an entity whose Animator plays (E14): laid over the machine's pose from the clip's start to the
+// player's endTick (the action's end), fading in and out by the player's fade. The clip's time counts from the start
+// the actions package wrote, on the time this client shows the entity at (its own predicted character: now).
+void AnimationSystem::updateOverlay(World& world, Instance& inst, const AnimationPlayer& player, float dt) {
+    Instance::Overlay& o = inst.overlay;
+    refreshModel(world, inst);
+    if (inst.generation != generation_) {  // updateAnimator refreshes the rest (it runs after this)
+        refreshMotion(o.motion, inst.skeleton.get(), ClipLoad::All);
+        refreshMotion(o.from, inst.skeleton.get(), ClipLoad::All);
+    }
+    const bool explicitClip = (player.flags & kAnimationExplicitStart) && (player.clip[0] || player.clips);
+    const bool timed = client_ && inst.entity < kFirstLocalEntity && player.startTick != 0;
+    const double tickRate = client_ ? std::max<uint32_t>(client_->tickRate(), 1) : 1;
+    const double viewTick = timed ? static_cast<double>(client_->viewTime(inst.entity)) * tickRate / 1e6 : 0.0;
+    const float fade = std::max(player.fade, 0.01f);
+
+    const bool changed = explicitClip && (!o.known || std::strncmp(o.clip, player.clip, sizeof(o.clip)) != 0 || o.clips != player.clips ||
+                                          o.sequence != player.sequence);
+    if (changed && !(timed && viewTick < static_cast<double>(player.startTick))) {  // (a later start: when it is shown)
+        if (o.motion.valid() && o.weight > 0.0f) {  // one action after another (a combo): cross-fade between their clips
+            o.from = std::move(o.motion);
+            o.fromElapsed = 0.0f;
+            o.fromDuration = fade;
+        } else {
+            o.from = Motion{};
+        }
+        std::memcpy(o.clip, player.clip, sizeof(o.clip));
+        o.clip[sizeof(o.clip) - 1] = 0;
+        o.clips = player.clips;
+        o.sequence = player.sequence;
+        o.known = true;
+        const uint32_t maskPreset = (player.flags & kAnimationMaskBits) >> kAnimationMaskShift;
+        if (maskPreset != o.maskPreset) o.maskPreset = maskPreset, o.mask.clear();
+        o.motion = makeMotion(player.clips, o.clip, inst.mesh, inst.skeleton.get(), ClipLoad::All);
+        o.motion.loop = false;
+        o.motion.speed = player.speed;
+        o.motion.time = 0.0;
+    }
+    bool playing = false;
+    if (o.motion.valid()) {
+        const double duration = o.motion.single.clip ? o.motion.single.clip->duration : 0.0;
+        if (timed && o.motion.single.clip) {
+            const double t = player.startTime + (viewTick - static_cast<double>(player.startTick)) / tickRate * player.speed;
+            o.motion.time = std::clamp(t, 0.0, duration);
+        } else {
+            advance(o.motion, dt * player.speed, nullptr);
+        }
+        if (explicitClip && o.sequence == player.sequence) {
+            if (player.endTick != 0 && timed) playing = viewTick < static_cast<double>(player.endTick);
+            else playing = duration <= 0.0 || o.motion.time < duration;
+        }
+    }
+    o.ramp = std::clamp(o.ramp + (playing ? dt : -dt) / fade, 0.0f, 1.0f);
+    if (!playing && o.ramp <= 0.0f) o.motion = Motion{}, o.from = Motion{};
+    o.weight = o.motion.valid() ? smooth(o.ramp) : 0.0f;
+    o.fromWeight = 0.0f;
+    if (o.from.valid()) {
+        o.fromElapsed += dt;
+        if (o.fromElapsed >= o.fromDuration) {
+            o.from = Motion{};
+        } else {
+            advance(o.from, dt * o.from.speed, nullptr);
+            o.fromWeight = 1.0f - smooth(o.fromElapsed / o.fromDuration);
+        }
+    }
+    // cosmetic clip events (the action's own events come from package me.actions)
+    if (o.weight > 0.0f) {
+        const bool local = inst.entity >= kFirstLocalEntity || !client_;
+        const EntityId e = inst.entity;
+        motionEvents(o.motion, 1.0f, [&](const AnimationClip& clip, const ClipEvent& ev) {
+            if (local || !ev.server) emitClipEvent(world, eventType_, e, clip, ev);
+        });
+    }
+}
+
 void AnimationSystem::applyProperties(World& world, Instance& inst, const Motion* a, float wa, const Motion* b, float wb, const AnimationParameters*) {
     EntityProperties& props = inst.properties;
     if (a && !b && wa >= 1.0f && writeDirect(world, const_cast<Motion&>(*a), props, frame_)) return;
@@ -756,6 +834,24 @@ void AnimationSystem::poseInstance(Instance& inst) {
                 inst.local[b] = additive ? addPose(inst.local[b], inst.layerPose[b], w) : blend(inst.local[b], inst.layerPose[b], w);
             }
         }
+        Instance::Overlay& o = inst.overlay;  // an action's clip over the machine (E14)
+        if (o.weight > 0.0f && o.motion.valid()) {
+            sampleMotion(o.motion, skeleton, inst.layerPose, inst.scratch);
+            if (o.from.valid() && o.fromWeight > 0.0f) {
+                sampleMotion(o.from, skeleton, inst.layerNext, inst.scratch);
+                for (size_t b = 0; b < inst.layerPose.size(); ++b) inst.layerPose[b] = blend(inst.layerPose[b], inst.layerNext[b], o.fromWeight);
+            }
+            const bool masked = o.maskPreset >= 1 && o.maskPreset <= kAnimationMaskPresetCount;
+            if (masked && o.mask.size() != skeleton.bones.size()) {
+                BoneMask m;
+                m.preset = kAnimationMaskPresets[o.maskPreset - 1];
+                o.mask = resolveMask(m, skeleton);
+            }
+            for (size_t b = 0; b < inst.local.size() && b < inst.layerPose.size(); ++b) {
+                const float w = masked ? o.weight * o.mask[b] : o.weight;
+                if (w > 0.0f) inst.local[b] = blend(inst.local[b], inst.layerPose[b], w);
+            }
+        }
     }
     finishPose(inst);
 }
@@ -777,8 +873,11 @@ void AnimationSystem::update(World& world, float dt) {
             Instance& inst = instanceAt(playerSlots_, i, e);
             inst.seen = frame_;
             const Animator* animator = lookup<Animator>(world, animatorId_, e, inst.animatorRef);
-            if (animator && animator->controller) continue;  // the animator plays (below)
             const auto* player = reinterpret_cast<const AnimationPlayer*>(static_cast<const uint8_t*>(world.denseData(playerId_)) + i * stride);
+            if (animator && animator->controller) {  // the animator plays (below); an action's clip over it
+                if ((player->flags & kAnimationExplicitStart) || inst.overlay.motion.valid()) updateOverlay(world, inst, *player, dt);
+                continue;
+            }
             inst.pose = Instance::Pose::None;
             updatePlayer(world, inst, *player, dt);
             if (inst.pose != Instance::Pose::None) poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
@@ -893,9 +992,12 @@ bool AnimationSystem::stepLayer(World& world, Instance& inst, int layer, uint32_
     MachineStep step;
     const int before = machine.state, beforeNext = machine.next;
     stepMachine(c, params, machine, dt * speed, [&](int s) { return animatorStateLength(c, s, params); }, local, step);
+    // gameplay (server) events only where no server runs the machine: a client's own predicted character runs its
+    // machine here too, but its gameplay events still happen on the server
+    const bool allEvents = inst.entity >= kFirstLocalEntity || !client_;
     if (weight > 0.0f)
         for (const MachineStep::Event& ev : step.events)  // cosmetic events here; a local machine has no server: all of them
-            if (local || !c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server)
+            if (allEvents || !c.states[static_cast<size_t>(ev.state)].events[static_cast<size_t>(ev.event)].server)
                 emitAnimationEvent(world, eventType_, inst.entity, c, ev.state, ev.event);
 
     const MachineState& m = machine;
@@ -915,7 +1017,7 @@ bool AnimationSystem::stepLayer(World& world, Instance& inst, int layer, uint32_
     // clip events of the states' clips (a layer's weigh its weight)
     auto emitFor = [&](const AnimatorStateDef& def) {
         return [&, name = def.name.c_str()](const AnimationClip& clip, const ClipEvent& ev) {
-            if (local || !ev.server) emitClipEvent(world, eventType_, inst.entity, clip, ev, name);
+            if (allEvents || !ev.server) emitClipEvent(world, eventType_, inst.entity, clip, ev, name);
         };
     };
     motionEvents(cur, weight * (1.0f - out.w), emitFor(c.states[static_cast<size_t>(m.state)]));
@@ -988,7 +1090,11 @@ bool AnimationSystem::updateAnimator(World& world, Instance& inst, const Animato
     }
     const AnimationParameters* params = lookup<AnimationParameters>(world, paramsId_, inst.entity, inst.paramsRef);
     const AnimatorController& c = *controller;
-    const bool local = inst.entity >= kFirstLocalEntity || !client_;  // no server runs its machine: this client does
+    // no server runs its machine: this client does. The client's own predicted character runs it here as well
+    // (on parameters its game code may set at once on this client), so it does not lag a round trip behind the
+    // predicted movement; others see the server's machine.
+    const bool ownPredicted = client_ && inst.entity == client_->predictedEntity();
+    const bool local = inst.entity >= kFirstLocalEntity || !client_ || ownPredicted;
     LayerFrame base;
     if (!stepLayer(world, inst, 0, animator.state, animator.sequence, animator.startTick, animator.speed, dt, params, local, 1.0f, base)) return false;
 

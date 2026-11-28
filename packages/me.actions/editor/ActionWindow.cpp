@@ -233,6 +233,18 @@ void ActionWindow::drawProperties() {
         clip["speed"] = speed;
         changed = true;
     }
+#ifdef ME_ACTIONS_BAKE
+    {
+        // over an Animator: only these bones (a guard on the arms while the legs walk)
+        const char* masks[] = {tr("Whole body"), tr("Upper body"), tr("Lower body"), tr("Head"), tr("Arms"), tr("Left arm"), tr("Right arm"), tr("Legs")};
+        int m = static_cast<int>(me::animationMaskIndex(clip.value("mask", std::string()).c_str()));
+        if (ImGui::Combo(tr("Body mask"), &m, masks, IM_ARRAYSIZE(masks))) {
+            if (m == 0) clip.erase("mask");
+            else clip["mask"] = me::kAnimationMaskPresets[m - 1];
+            changed = true;
+        }
+    }
+#endif
     ImGui::SeparatorText(tr("Root motion"));
     json& root = doc_["rootMotion"];
     if (!root.is_object()) root = json{{"source", "none"}};

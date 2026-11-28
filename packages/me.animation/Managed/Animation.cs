@@ -30,6 +30,9 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationState")]
     private static extern uint NativeState(void* host, int isServer, uint entity, float* time);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationLocalState")]
+    private static extern uint NativeLocalState(void* host, uint entity);
+
     [DllImport("me.animation", EntryPoint = "meAnimationClipVelocity")]
     private static extern int NativeClipVelocity(ulong model, byte* clip, float* out3);
 
@@ -173,11 +176,20 @@ public static unsafe class Animation
     /// <param name="name">The trigger's name.</param>
     public static void SetTrigger(EntityId entity, string name) => SetFloat(entity, name, GetFloat(entity, name) + 1f);
 
-    /// <summary>Whether the entity's animator is in a state (the server's state; on clients the replicated one).</summary>
+    /// <summary>Whether the entity's animator is in a state (the server's state; on clients the replicated one, except
+    /// for the client's own predicted character and its local entities, whose machines run on the client: their state there).</summary>
     /// <param name="entity">An entity with an <see cref="Animator"/>.</param>
     /// <param name="state">The state's name.</param>
-    public static bool IsInState(EntityId entity, string state) =>
-        CurrentWorld.World.TryGet<Animator>(entity, out var a) && a.State == AnimationParameters.Hash(state);
+    public static bool IsInState(EntityId entity, string state)
+    {
+        uint hash = AnimationParameters.Hash(state);
+        if (CurrentWorld.Exists && !CurrentWorld.IsServer)
+        {
+            uint local = NativeLocalState((void*)CurrentWorld.NativeHost, entity.Value);
+            if (local != 0) return local == hash;
+        }
+        return CurrentWorld.World.TryGet<Animator>(entity, out var a) && a.State == hash;
+    }
 
     /// <summary>Whether a layer of the entity's animator is in a state (layer 0 is the base layer: the same as
     /// <see cref="IsInState(EntityId, string)"/>).</summary>

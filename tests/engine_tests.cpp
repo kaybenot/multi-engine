@@ -2486,6 +2486,17 @@ static void testPhysicsWorld() {
     CHECK(std::abs(-std::sin(s.yaw)) < 0.01f && -std::cos(s.yaw) > 0.99f);
     s = physics.moveCharacter(hero, *cc, {1, 0, false}, kCommandDt);  // a step towards +X
     CHECK(-std::sin(s.yaw) > 0.99f && std::abs(-std::cos(s.yaw)) < 0.01f);
+    // a facing given with the intent wins over the walking direction (strafing): walks to -X, faces -Z (yaw 0)
+    {
+        MoveIntent strafe{-1, 0, false};
+        strafe.hasFacing = true;
+        strafe.facing = 0.0f;
+        s = physics.moveCharacter(hero, *cc, strafe, kCommandDt);
+        CHECK(std::abs(s.yaw) < 1e-4f);
+        // the facing survives the network: quantized to 16 bits, back within 0.01 rad, -pi and pi the same
+        for (float yaw : {0.0f, 1.0f, -2.5f, 3.1f, -3.14159f})
+            CHECK(std::abs(std::remainder(proto::yawValue(proto::quantizeYaw(yaw)) - yaw, 6.2831853f)) < 0.01f);
+    }
     s = physics.moveCharacter(hero, *cc, {0, 0, true}, kCommandDt);
     float peak = s.position.y;
     for (int i = 0; i < 30; ++i) peak = std::max(peak, physics.moveCharacter(hero, *cc, {}, kCommandDt).position.y);

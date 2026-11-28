@@ -31,6 +31,10 @@ public partial struct AnimationPlayer : IComponent
     /// <summary>The clip's time at <see cref="StartTick"/> (seconds), written by the engine when the speed changes or
     /// the clip is paused.</summary>
     [Sync(SyncMode.Reliable)] public float StartTime;
+    /// <summary>With <see cref="FlagExplicitStart"/>: the tick the clip stops at (0 = its end), written by whoever
+    /// started it (package me.actions: the action's end). On an entity with an <see cref="Animator"/> such a clip is
+    /// laid over the animator's pose until then.</summary>
+    [Sync(SyncMode.Reliable)] public uint EndTick;
 
     /// <summary>Flags bit: play once and hold the last frame (default: loop).</summary>
     public const uint FlagOnce = 1u << 0;
@@ -41,6 +45,10 @@ public partial struct AnimationPlayer : IComponent
     /// <summary>Flags bit: <see cref="StartTick"/> and <see cref="StartTime"/> were set by whoever started the clip
     /// (package me.actions: an action's clip starts when the action started); the server keeps them.</summary>
     public const uint FlagExplicitStart = 1u << 3;
+    /// <summary>Flags bits 8..15: with <see cref="FlagExplicitStart"/> over an <see cref="Animator"/>, the bones the clip
+    /// takes: 0 = all of them, else 1 + the index of a mask preset ("upperBody", "lowerBody", "head", "arms",
+    /// "leftArm", "rightArm", "legs"). Package me.actions writes it from the action's <c>clip.mask</c>.</summary>
+    public const uint FlagMaskBits = 0xFFu << 8;
 
     /// <summary>No clip (bind pose), normal speed, 0.2 s cross-fades.</summary>
     public AnimationPlayer()

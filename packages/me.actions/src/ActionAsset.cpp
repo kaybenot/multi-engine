@@ -146,6 +146,7 @@ bool parseActionJson(const json& j, ActionDef& out, std::string* error) {
         d.clipName = c->value("name", std::string());
         d.clipSpeed = c->value("speed", 1.0f);
         if (!(d.clipSpeed > 0.0f)) d.clipSpeed = 1.0f;
+        d.clipMask = c->value("mask", std::string());
     }
     d.priority = j.value("priority", 0);
     if (auto t = j.find("tracks"); t != j.end() && t->is_array())
@@ -225,6 +226,7 @@ json actionToJson(const ActionDef& d) {
         char id[17];
         std::snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(d.clip));
         j["clip"] = {{"asset", id}, {"name", d.clipName}, {"speed", d.clipSpeed}};
+        if (!d.clipMask.empty()) j["clip"]["mask"] = d.clipMask;
     }
     if (d.priority) j["priority"] = d.priority;
     json tracks = json::array();
@@ -320,6 +322,7 @@ bool writeActionFile(const std::filesystem::path& file, const ActionDef& d, std:
     o.pod(d.clip);
     o.str(d.clipName);
     o.pod(d.clipSpeed);
+    o.str(d.clipMask);
     o.pod(d.priority);
     o.pod(static_cast<uint32_t>(d.tracks.size()));
     for (const ActionTrack& t : d.tracks) {
@@ -392,6 +395,7 @@ bool readActionFile(const std::filesystem::path& file, ActionDef& out, std::stri
     d.clip = in.pod<uint64_t>();
     d.clipName = in.str();
     d.clipSpeed = in.pod<float>();
+    d.clipMask = in.str();
     d.priority = in.pod<int32_t>();
     d.tracks.resize(in.count(1024));
     for (ActionTrack& t : d.tracks) {

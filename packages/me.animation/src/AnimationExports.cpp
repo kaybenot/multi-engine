@@ -61,6 +61,15 @@ extern "C" ME_EXPORT uint32_t meAnimationState(void* host, int32_t isServer, uin
     return c->states[static_cast<size_t>(m->state)].hash;
 }
 
+// The state of the base layer of an entity whose machine runs on this client: a local entity or the client's own
+// predicted character (which does not wait for the server's state). 0: the machine follows the server (or none).
+extern "C" ME_EXPORT uint32_t meAnimationLocalState(void* host, uint32_t entity) {
+    if (!host) return 0;
+    ClientHost* client = static_cast<ClientHost*>(host);
+    if (entity < kFirstLocalEntity && entity != client->predictedEntity()) return 0;
+    return meAnimationState(host, 0, entity, nullptr);
+}
+
 namespace {
 // A clip of a file by name; an empty name: the first clip (a .clip file has one).
 const AnimationClip* findClip(const AnimationClipSet* set, const char* name) {

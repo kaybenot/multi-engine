@@ -214,6 +214,21 @@ private:
         std::vector<Layer> layers;
         DenseRef layersRef;
         std::vector<BoneTransform> layerPose, layerNext;
+        // An action's clip over the animator (AnimationPlayer with kAnimationExplicitStart on an entity whose Animator
+        // plays): `overlay` replaces the machine's pose by `weight`; a new one cross-fades from `from`.
+        struct Overlay {
+            char clip[64] = {};
+            uint64_t clips = 0;
+            uint32_t sequence = 0;
+            bool known = false;
+            Motion motion, from;
+            float fromElapsed = 0.0f, fromDuration = 0.0f;
+            float ramp = 0.0f;    // 0..1 linear, towards 1 while the clip plays, towards 0 after it ended
+            float weight = 0.0f;  // of this frame (smoothed ramp)
+            float fromWeight = 0.0f;
+            uint32_t maskPreset = 0;   // kAnimationMaskBits of the player: 0 = every bone
+            std::vector<float> mask;   // per bone of the skeleton (resolved when the preset or the skeleton changes)
+        } overlay;
         // property tracks
         EntityProperties properties;
     };
@@ -221,6 +236,7 @@ private:
     template <class T>
     const T* lookup(World& world, ComponentId c, EntityId e, DenseRef& ref) const;
     void updatePlayer(World& world, Instance& inst, const AnimationPlayer& player, float dt);
+    void updateOverlay(World& world, Instance& inst, const AnimationPlayer& player, float dt);
     void poseInstance(Instance& inst);  // (any thread: touches nothing but the instance)
     bool updateAnimator(World& world, Instance& inst, const Animator& animator, float dt);
     // One layer's machine this frame: follows the server's state (or runs here for a local entity), its events

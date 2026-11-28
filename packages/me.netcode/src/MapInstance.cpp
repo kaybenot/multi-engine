@@ -266,6 +266,7 @@ void MapInstance::handleInput(ClientId client, BitReader& r) {
         cmd.x = static_cast<int8_t>(r.readU8());
         cmd.z = static_cast<int8_t>(r.readU8());
         cmd.buttons = r.readU8();
+        if (cmd.buttons & proto::kButtonFacing) cmd.facing = r.readU16();
         cmd.time = r.readVarInt();
         if (!r.ok()) return;
         // Commands are sent several times; packets may arrive out of order: keep each one once, in order, also when
@@ -380,6 +381,7 @@ void MapInstance::moveCharacters() {
             c.commands.pop_front();
             const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
             MoveIntent intent{proto::axisValue(cmd.x), proto::axisValue(cmd.z), (cmd.buttons & proto::kButtonJump) != 0};
+            if (cmd.buttons & proto::kButtonFacing) intent.hasFacing = true, intent.facing = proto::yawValue(cmd.facing);
             CharacterState state = physics_->moveCharacter(e, *cc, intent, kCommandDt);
             physics_->writeCharacter(world_, e, state, Vec3{intent.x, 0.0f, intent.z});
             c.lastProcessedCommand = cmd.sequence;

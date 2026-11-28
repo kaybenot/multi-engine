@@ -141,7 +141,7 @@ public:
             .name = "action_asset",
             .title = "Create or change an .action",
             .description =
-                "Reads, creates or changes a timed action (.action, package me.actions): length (s), clip {asset (id), name, speed}, "
+                "Reads, creates or changes a timed action (.action, package me.actions): length (s), clip {asset (id), name, speed, mask: over an Animator only these bones (upperBody, lowerBody, head, arms, leftArm, rightArm, legs; omitted: all)}, "
                 "priority, tracks [{tag, ranges: [[from, to], ...]}] (tags from Project Settings > Actions), events [{time, name, server, "
                 "params}], rootMotion {source: none|manual|baked, keys: [[t, x, y, z, yaw]]}, volumes [{name, bone, radius, from, to}]. "
                 "Given `action` (JSON) replaces those keys of the file (the rest stays); bake: true bakes root motion and volumes from "

@@ -85,7 +85,12 @@ bool bakeAction(ActionDef& def, uint64_t skeletonModel, std::string* error) {
                 sampleClip(*clip, tracks, *skeleton, clipTime, false, pose);
                 localToModel(*skeleton, pose, model);
                 const Vec3 root = def.rootMotionAt(p).position;  // the clip is in place: where root motion took it
-                v.samples.push_back({p, model[static_cast<size_t>(bone)].point(v.from) + root, model[static_cast<size_t>(bone)].point(v.to) + root});
+                // the segment in metres in the bone's space without the bone's scale (an imported rig's bones often carry
+                // the file's unit scale, 0.01 for centimetres): the same space Attachment::bone puts a weapon in
+                const Mat34& m = model[static_cast<size_t>(bone)];
+                const Quat q = rotationOf(m);
+                const Vec3 origin = m.translation();
+                v.samples.push_back({p, origin + rotate(q, v.from) + root, origin + rotate(q, v.to) + root});
                 if (p == def.length) break;
             }
         }
@@ -106,6 +111,14 @@ bool compileActionFile(const fs::path& source, const fs::path& compiled, std::st
     if (auto m = j.find("bakeModel"); m != j.end() && m->is_string()) skeletonModel = std::strtoull(m->get<std::string>().c_str(), nullptr, 16);
     std::string bakeError;
     if (!bakeAction(def, skeletonModel, &bakeError)) logWarn("actions: {}: {}", me::editor::pathToUtf8(source.filename()), bakeError);
+#ifdef ME_ACTIONS_BAKE
+    // no clip name: the file's first clip, as the bake and the Action window's preview take it (at run time an empty
+    // name of a model file would be its bind pose)
+    if (def.clip && def.clipName.empty()) {
+        auto set = me::anim::AnimationAssets::instance().clips(def.clip, me::anim::ClipLoad::Metadata);
+        if (set && !set->clips.empty() && !me::anim::AnimationAssets::instance().isClipFile(def.clip)) def.clipName = set->clips.front().name;
+    }
+#endif
     return writeActionFile(compiled, def, error);
 }
 
@@ -117,6 +130,10 @@ std::vector<AssetId> importOutdatedActions(AssetDatabase& assets, bool force) {
         std::error_code ec;
         bool outdated = force || !fs::exists(compiled, ec);
         if (!outdated) outdated = fs::last_write_time(info->path, ec) > fs::last_write_time(compiled, ec);
+        if (!outdated) {  // compiled by an older engine (another file version)
+            ActionDef old;
+            outdated = !readActionFile(compiled, old, nullptr);
+        }
         if (!outdated) {  // a re-imported clip: bake again
             ActionDef def;
             if (readActionSource(info->path, def, nullptr, nullptr) && def.clip) {

@@ -198,6 +198,7 @@ ClipSource sourceFromClip(const AnimationClip& clip) {
     s.additive = (clip.flags & kClipAdditive) != 0;
     s.restoreAfter = (clip.flags & kClipRestoreAfter) != 0;
     s.eventWeight = clip.eventWeight;
+    s.rootVelocity = clip.rootVelocity;
     s.events = clip.events;
     s.markers = clip.markers;
     auto timeOf = [&](size_t f) { return std::min(static_cast<float>(f) / clip.sampleRate, s.length); };

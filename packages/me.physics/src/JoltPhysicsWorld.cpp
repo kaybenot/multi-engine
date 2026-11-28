@@ -1008,7 +1008,9 @@ CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterContro
 
     // The engine's forward is -Z (Transform forward = (-sin yaw, 0, -cos yaw); imported characters
     // are turned to face it), so the yaw that faces the walking direction (x, z) is atan2(-x, -z).
-    if (len > 0.01f) it->second.yaw = std::atan2(-x, -z);
+    // A facing given with the intent (strafing around a target) wins over the walking direction.
+    if (intent.hasFacing && std::isfinite(intent.facing)) it->second.yaw = intent.facing;
+    else if (len > 0.01f) it->second.yaw = std::atan2(-x, -z);
     return characterState(e);
 }
 

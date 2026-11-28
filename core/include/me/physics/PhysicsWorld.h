@@ -39,6 +39,8 @@ struct MoveIntent {
     float x = 0.0f;  // wanted direction on the ground (world space), length 0..1
     float z = 0.0f;
     bool jump = false;
+    bool hasFacing = false;  // face `facing` (yaw, radians) instead of the walking direction (strafing, lock-on)
+    float facing = 0.0f;
 };
 
 // Full movement state of a character (what prediction compares and restores).

@@ -90,6 +90,17 @@ public static unsafe class Session
     public static bool CanConnect => (Native.Api->SessionCaps() & 2) != 0;
 
     /// <summary>
+    /// True for the test clients of the editor's play mode, false in a built game. For a menu that a built game shows
+    /// but a test client skips (e.g. the server address: in play mode <see cref="Connect"/> ignores the address).
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// if (Session.Mode == SessionMode.None &amp;&amp; Session.InEditor) Session.Connect("");   // straight into the play server
+    /// </code>
+    /// </example>
+    public static bool InEditor => MultiEngine.Editor.EditorApplication.IsEditor;
+
+    /// <summary>
     /// Starts a local game: the server runs in this process with the game's server code and maps, and this
     /// client joins it. From the menu (<see cref="SessionMode.None"/>) the client keeps its systems; from
     /// another game that game ends first.

@@ -102,6 +102,14 @@ void testLayer() {
     CHECK(compileClip(baked, again));
     sampleClip(again, mapTracks(again, arm), arm, 1.0f, false, pose);
     CHECK(near(quatToEuler(pose[1].rotation).z, 30.0f, 0.5f));
+    // the root velocity of an "in place" clip survives sourceFromClip -> JSON -> compileClip (retargeted clips)
+    over.rootVelocity = {0.5f, 0.0f, -3.0f};
+    ClipSource moving = sourceFromClip(over);
+    ClipSource reread;
+    CHECK(ClipSource::fromJson(moving.toJson(), reread));
+    AnimationClip compiledMoving;
+    CHECK(compileClip(reread, compiledMoving));
+    CHECK(compiledMoving.rootVelocity.x == 0.5f && compiledMoving.rootVelocity.z == -3.0f);
     setActiveAssets(nullptr);
     AnimationAssets::instance().clear();
     db.close();

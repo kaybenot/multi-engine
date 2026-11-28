@@ -131,7 +131,7 @@ public sealed class HeroAnimationSystem : ServerSystem
 }
 ```
 
-Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client cross-fades to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. `Animator` takes precedence over `AnimationPlayer` on the same entity.
+Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client cross-fades to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. So does a client's **own predicted character** (the one its movement intent drives): its machine runs on this client without waiting for the server, so its states follow the predicted movement at once; set its parameters on the client too (a client system calling `Animation.SetFloat` for `ClientNet.OwnCharacter` every frame, from the predicted `CharacterController`) and its blend trees do not lag a round trip either. Its gameplay (server) events still happen only on the server; other players see the server's machine. `Animator` takes precedence over `AnimationPlayer` on the same entity.
 
 The MCP tool `animation_controller` creates or changes a whole controller from JSON (states with a model and clip or a `.blendtree`, transitions, parameters, events).
 
@@ -152,6 +152,10 @@ if (Animation.IsInState(hero, "Attack", layer: 1)) { /* ... */ }
 ```
 
 The server runs the machines of every layer: their gameplay events arrive on the server (only from layers that weigh more than 0), and the layers' states go to clients in the [AnimatorLayers](api:AnimatorLayers) component (a few bytes when a state or a weight changes). Clients blend the poses. An override layer costs a client about what a cross-fade does (≈ 1 µs per character with 60 bones), an additive one ≈ 2 µs.
+
+### A clip over the Animator
+
+An `AnimationPlayer` with the explicit-start flag (package me.actions writes it when an action starts) on an entity whose `Animator` plays is laid over the machine's pose (all layers): from `StartTick` / `StartTime` until `EndTick` (0: the clip's end), fading in and out by `Fade`. Clients play it on the time they show the entity at (their own predicted character: now), so a late start enters at the right phase.
 
 ## Your own clips: the Animation window
 

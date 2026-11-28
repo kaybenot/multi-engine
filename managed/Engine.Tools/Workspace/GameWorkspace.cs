@@ -21,6 +21,7 @@ internal sealed class GameWorkspace : IDisposable
     private readonly Dictionary<string, SourceText> _open = new(PathComparer);
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private List<ProjectData> _projects = new();
+    private HashSet<string> _generatorInputs = new(PathComparer);  // as they were when the projects were loaded
     private EngineSources? _engineSources;
 
     public static readonly StringComparer PathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -81,6 +82,7 @@ internal sealed class GameWorkspace : IDisposable
         await _loadGate.WaitAsync(ct);
         try
         {
+            _generatorInputs = EnumerateGeneratorInputs();
             var files = FindProjectFiles();
             var loaded = await Task.WhenAll(files.Select(f => ProjectLoader.LoadAsync(f, EngineDir, ct)));
             var warnings = loaded.Where(p => p.Warning != null).Select(p => p.Warning!).ToList();
@@ -283,7 +285,38 @@ internal sealed class GameWorkspace : IDisposable
             foreach (var file in EnumerateScripts(Path.GetDirectoryName(project.FilePath)!))
                 if (known.Add(file) && !IsOpen(file)) updates.Add((file, ReadText(file)));
         }
-        if (updates.Count == 0) return false;
+        // the generators' inputs (UI documents, maps, input / physics / action settings, audio events): the editor's
+        // file watcher does not report them. A new or deleted one: the project's file list comes from the design-time
+        // build, so it is loaded again; a changed one only gets its new text.
+        var inputs = EnumerateGeneratorInputs();
+        if (!inputs.SetEquals(_generatorInputs))
+        {
+            await LoadAsync(ct);
+            Changed?.Invoke();
+            return true;
+        }
+        var additional = new List<(DocumentId Id, SourceText Text)>();
+        foreach (var project in solution.Projects)
+            foreach (var document in project.AdditionalDocuments)
+            {
+                if (document.FilePath is not { } path || !File.Exists(path)) continue;
+                var disk = ReadText(path);
+                if (!(await document.GetTextAsync(ct)).ContentEquals(disk)) additional.Add((document.Id, disk));
+            }
+        if (additional.Count > 0)
+            lock (_lock)
+            {
+                var changed = Workspace.CurrentSolution;
+                foreach (var (id, text) in additional)
+                    if (changed.GetAdditionalDocument(id) != null) changed = changed.WithAdditionalDocumentText(id, text, PreservationMode.PreserveIdentity);
+                Workspace.TryApplyChanges(changed);
+            }
+        if (updates.Count == 0)
+        {
+            if (additional.Count == 0) return false;
+            Changed?.Invoke();
+            return true;
+        }
         lock (_lock)
         {
             foreach (var (path, text) in updates)
@@ -295,6 +328,36 @@ internal sealed class GameWorkspace : IDisposable
         }
         Changed?.Invoke();
         return true;
+    }
+
+    /// <summary>
+    /// The files Library/Engine.props gives Engine.Generators as AdditionalFiles (UiDocuments, MapNames, InputActions,
+    /// PhysicsLayers, NavAgentTypes, ActionTags, InteractionTypes, AudioEvents): which of them exist right now.
+    /// </summary>
+    private HashSet<string> EnumerateGeneratorInputs()
+    {
+        var set = new HashSet<string>(PathComparer);
+        void Add(string dir, string pattern)
+        {
+            if (!Directory.Exists(dir)) return;
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(dir, pattern, SearchOption.AllDirectories)) set.Add(Path.GetFullPath(f));
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        string assets = Path.Combine(Root, "Assets");
+        Add(assets, "*.meui");
+        Add(assets, "*.meui.meta");
+        Add(assets, "*.map");
+        Add(Path.Combine(Root, "Audio", "Events"), "*.audioevent.meta");
+        foreach (string settings in new[] { "Input.json", "Physics.json", "Navigation.json", "Actions.json", "Interactions.json" })
+        {
+            string file = Path.Combine(Root, "ProjectSettings", settings);
+            if (File.Exists(file)) set.Add(file);
+        }
+        return set;
     }
 
     /// <summary>A script of the game itself (not generated, not a build folder).</summary>

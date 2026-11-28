@@ -45,9 +45,9 @@ Akcja wejścia `Attack` ma zaznaczone **Sieć (strumień wejść)**, więc serwe
 Tworzenie: **Utwórz → Action** w oknie Projekt. Dwuklik otwiera okno **Action** (Okno → Gameplay → Action):
 
 - **oś czasu**: ścieżka na tag (wybór z tagów projektu), przedziały: dwuklik dodaje, przeciąganie przesuwa, krawędzie zmieniają długość, prawy klik usuwa; wiersz zdarzeń (czerwone: serwerowe, rozgrywka; niebieskie: kosmetyczne, tylko klienci),
-- **klip**: plik modelu albo `.clip` (przeciągnij z okna Projekt) i nazwa klipu; klip akcji gra się na encji z `AnimationPlayer` od chwili startu akcji (spóźniony start wchodzi we właściwej fazie),
+- **klip**: plik modelu albo `.clip` (przeciągnij z okna Projekt) i nazwa klipu (pusta: pierwszy klip pliku); klip akcji gra się na encji z `AnimationPlayer` od chwili startu akcji (spóźniony start wchodzi we właściwej fazie). Na encji, której `Animator` gra, klip nakłada się na pozę maszyny stanów do końca akcji (`AnimationPlayer.EndTick`, przesuwany wcześniej, gdy akcję przerwano), a potem wygasa w czasie `fade` odtwarzacza; akcja zaraz po akcji (combo) przenika się między klipami; **Maska ciała** (`clip.mask`: `upperBody`, `lowerBody`, `head`, `arms`, `leftArm`, `rightArm`, `legs`) ogranicza klip nad `Animatorem` do tych kości, więc blok albo cios górną połową ciała zostawia nogi lokomocji,
 - **root motion**: brak, ręczne klucze albo **wypiekane z klipu**,
-- **wolumeny**: kość, promień i odcinek w przestrzeni kości; **Wypiecz z klipu** zapisuje ich położenie 60 razy na sekundę (kapsuły w przestrzeni encji na starcie akcji), więc serwer liczy trafienia bez póz,
+- **wolumeny**: kość, promień i odcinek w przestrzeni kości; **Wypiecz z klipu** zapisuje ich położenie 60 razy na sekundę (kapsuły w przestrzeni encji na starcie akcji; odcinek jest w metrach w przestrzeni kości bez jej skali, tak jak `Attachment` stawia broń), więc serwer liczy trafienia bez póz,
 - **podgląd**: zaznaczona w scenie encja z modelem pokazuje klip w chwili głowicy, z wolumenami i ścieżką root motion; Ctrl+Z cofa zmiany.
 
 Plik jest czytelnym JSON-em (`length`, `clip`, `tracks`, `events`, `rootMotion`, `volumes`); edytor kompiluje go do `Library/Imported/<id>.action` (build gry kopiuje skompilowane akcje serwerowi i klientom). Asystent AI zmienia go narzędziem MCP `action_asset`.

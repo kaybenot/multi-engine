@@ -18,7 +18,7 @@ namespace me::anim {
 namespace {
 const char* const kOps[] = {">", "<", "==", "!=", "true", "false", "trigger"};
 const char* const kTypes[] = {"float", "bool", "trigger"};
-const char* const kPresets[] = {"upperBody", "lowerBody", "head", "arms", "leftArm", "rightArm", "legs"};
+const char* const* const kPresets = kAnimationMaskPresets;  // AnimationComponents.h: shared with action clips
 
 template <class E, size_t N>
 E enumFrom(const std::string& s, const char* const (&names)[N], E fallback) {
@@ -30,7 +30,7 @@ E enumFrom(const std::string& s, const char* const (&names)[N], E fallback) {
 
 const char* conditionOpName(ConditionOp op) { return kOps[static_cast<size_t>(op)]; }
 const char* const* boneMaskPresets(size_t& count) {
-    count = std::size(kPresets);
+    count = kAnimationMaskPresetCount;
     return kPresets;
 }
 
@@ -277,7 +277,7 @@ bool AnimatorController::fromJson(const nlohmann::json& j, AnimatorController& o
             l.mask.preset = mask.value("preset", std::string());
             l.mask.bones = mask.value("bones", std::vector<std::string>());
             l.mask.exclude = mask.value("exclude", std::vector<std::string>());
-            if (!l.mask.preset.empty() && std::find_if(std::begin(kPresets), std::end(kPresets), [&](const char* p) { return l.mask.preset == p; }) == std::end(kPresets))
+            if (!l.mask.preset.empty() && animationMaskIndex(l.mask.preset.c_str()) == 0)
                 warn("layer " + l.name + ": no mask preset '" + l.mask.preset + "'");
         }
         l.machine.parameters = out.parameters;

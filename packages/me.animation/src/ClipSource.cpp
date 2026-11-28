@@ -283,6 +283,8 @@ json ClipSource::toJson() const {
     if (additive && additiveReference.valid())
         j["additiveReference"] = {{"model", AssetDatabase::idToString(additiveReference.model)}, {"clip", additiveReference.clip}, {"time", additiveTime}};
     if (!base.valid()) j.erase("base");
+    if (rootVelocity.x != 0.0f || rootVelocity.y != 0.0f || rootVelocity.z != 0.0f)
+        j["rootVelocity"] = {rootVelocity.x, rootVelocity.y, rootVelocity.z};
     return j;
 }
 
@@ -304,6 +306,9 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
     }
     out.restoreAfter = j.value("afterEnd", std::string("keep")) == "restore";
     out.eventWeight = j.value("eventWeight", 0.5f);
+    if (const auto rv = j.find("rootVelocity"); rv != j.end() && rv->is_array() && rv->size() == 3 && (*rv)[0].is_number() &&
+                                                (*rv)[1].is_number() && (*rv)[2].is_number())
+        out.rootVelocity = {(*rv)[0].get<float>(), (*rv)[1].get<float>(), (*rv)[2].get<float>()};
     if (const auto b = j.find("base"); b != j.end() && b->is_object()) {
         out.base.model = AssetDatabase::idFromString(b->value("model", std::string()));
         out.base.clip = b->value("clip", std::string());
@@ -512,6 +517,7 @@ bool compileClip(const ClipSource& source, AnimationClip& out, std::string* erro
     // additive: compileLayered turns the bones into changes and sets kClipAdditive (it can resolve another reference clip)
     out.flags = (source.loop ? kClipLoop : 0u) | (source.restoreAfter ? kClipRestoreAfter : 0u);
     out.eventWeight = std::clamp(source.eventWeight, 0.0f, 1.0f);
+    out.rootVelocity = source.rootVelocity;
     out.events = source.events;
     for (ClipEvent& e : out.events) e.nameHash = nameHash(e.name), e.time = std::clamp(e.time, 0.0f, source.length);
     out.markers = source.markers;

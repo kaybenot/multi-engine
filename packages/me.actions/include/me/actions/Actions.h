@@ -216,7 +216,7 @@ private:
         ActionState state;
         double madeAt = 0.0;  // client time
     };
-    void applyState(World& world, EntityId e, const ActionState& s, bool predicted);
+    void applyState(World& world, EntityId e, const ActionState& s, bool predicted, bool replayClip = false);
     ClientHost& client_;
     ActionTimeline timeline_;
     ComponentId stateId_ = kInvalidComponent;

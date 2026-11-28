@@ -84,7 +84,7 @@ struct NativeApi {
 
     // (v8: raycast / addImpulse moved to package me.physics: its C# assembly calls mePhysicsRaycast
     // and mePhysicsAddImpulse in me.physics.dll directly)
-    void (*clientSetMoveIntent)(void* client, float x, float z, int32_t jump);
+    void (*clientSetMoveIntent)(void* client, float x, float z, int32_t jump, int32_t hasFacing, float facing);
 
     // profiling (v5): per-system zones while the profiler records (me/core/Profiler.h)
     int32_t (*profileActive)();                  // 1 while recording

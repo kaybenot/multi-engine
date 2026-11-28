@@ -70,5 +70,14 @@
     "starts": "starty",
     "interruptions": "przerwania",
     "server events": "zdarzenia serwera"
-  }
+  },
+  "Body mask": "Maska ciała",
+  "Whole body": "Całe ciało",
+  "Upper body": "Górna połowa ciała",
+  "Lower body": "Dolna połowa ciała",
+  "Head": "Głowa",
+  "Arms": "Ręce",
+  "Left arm": "Lewa ręka",
+  "Right arm": "Prawa ręka",
+  "Legs": "Nogi"
 }

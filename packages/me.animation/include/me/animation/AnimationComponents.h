@@ -24,6 +24,10 @@ struct AnimationPlayer {
     // player who joins late sees the right phase. 0 = not started by a server (local entities: from dt).
     uint32_t startTick = 0;
     float startTime = 0.0f;
+    // kAnimationExplicitStart: the tick the clip stops at (an action's end, moved when it is interrupted; 0 = at the
+    // clip's end). On an entity whose Animator plays, such a clip is laid over the machine's pose until then and
+    // fades out (`fade`), so actions animate characters whose movement an animator controller plays.
+    uint32_t endTick = 0;
 };
 
 enum AnimationPlayerFlags : uint32_t {
@@ -33,7 +37,26 @@ enum AnimationPlayerFlags : uint32_t {
     // startTick / startTime were set by whoever started the clip (package me.actions: the clip of an action starts
     // when the action started, possibly before this tick): the server's animation system keeps them
     kAnimationExplicitStart = 1u << 3,
+    // bits 8..15: with kAnimationExplicitStart over an Animator, the bones the clip takes: 0 = all of them, else
+    // 1 + the index of a preset of kAnimationMaskPresets (e.g. an action's guard on the upper body while the legs walk)
+    kAnimationMaskShift = 8,
+    kAnimationMaskBits = 0xFFu << kAnimationMaskShift,
 };
+
+// The humanoid parts a mask can name (animator layers and action clips): bones found by name (Retarget.h).
+inline constexpr const char* kAnimationMaskPresets[] = {"upperBody", "lowerBody", "head", "arms", "leftArm", "rightArm", "legs"};
+inline constexpr uint32_t kAnimationMaskPresetCount = sizeof(kAnimationMaskPresets) / sizeof(kAnimationMaskPresets[0]);
+// 1 + the preset's index for kAnimationMaskBits; 0 for "" or an unknown name (the whole skeleton).
+inline uint32_t animationMaskIndex(const char* preset) {
+    if (!preset || !*preset) return 0;
+    for (uint32_t i = 0; i < kAnimationMaskPresetCount; ++i) {
+        const char* a = kAnimationMaskPresets[i];
+        const char* b = preset;
+        while (*a && *a == *b) ++a, ++b;
+        if (*a == 0 && *b == 0) return i + 1;
+    }
+    return 0;
+}
 
 // Named float values blend trees read ("Speed", "X", "Y"): set on the server with
 // Animation.SetFloat (replicated, unreliable: they change often) or on a client for local

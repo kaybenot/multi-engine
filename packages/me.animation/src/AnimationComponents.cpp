@@ -26,6 +26,7 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                                             ME_FIELD(AnimationPlayer, sequence, UInt, Reliable),
                                                             transient(ME_FIELD(AnimationPlayer, startTick, UInt, Reliable)),
                                                             transient(ME_FIELD(AnimationPlayer, startTime, Float, Reliable)),
+                                                            transient(ME_FIELD(AnimationPlayer, endTick, UInt, Reliable)),
                                                         });
     std::vector<FieldDesc> parameters;
     for (int i = 0; i < AnimationParameters::kSlots; ++i)

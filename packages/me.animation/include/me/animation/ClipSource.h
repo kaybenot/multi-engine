@@ -117,6 +117,9 @@ struct ClipSource {
     float additiveTime = 0.0f;
     bool restoreAfter = false;  // "afterEnd": "restore" (default "keep")
     float eventWeight = 0.5f;
+    // How fast the clip moved its character before it was made "in place" (m/s, model space): what blend trees
+    // and Animation.ClipVelocity read. Kept from the clip it was made of (a retarget, a bake); "rootVelocity".
+    Vec3 rootVelocity;
     std::vector<SourceTrack> tracks;
     std::vector<ClipEvent> events;    // by time
     std::vector<ClipMarker> markers;  // by time

@@ -134,6 +134,7 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             it = managedLoads_->meshes.erase(it);
             MeshHandle handle = mesh && !mesh->indices.empty() ? upload(*mesh) : 0;
             if (handle) meshes_[handle].asset = id;
+            else if (mesh && mesh->indices.empty()) handle = kMeshNone;  // read but empty: an animation-only model, nothing to draw
             else handle = meshFailed(id);
             byAsset_[id] = handle;
             meshes = true;
@@ -168,8 +169,9 @@ void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
             texturesByAsset_[d.id] = d.ok ? storeTexture(d.tex, d.id) : 0;
             textures = true;
         } else {
-            MeshHandle handle = d.ok ? upload(d.mesh) : 0;
+            MeshHandle handle = d.ok && !d.mesh.indices.empty() ? upload(d.mesh) : 0;
             if (handle) meshes_[handle].asset = d.id;
+            else if (d.ok && d.mesh.indices.empty()) handle = kMeshNone;  // read but empty: an animation-only model
             else handle = meshFailed(d.id);
             byAsset_[d.id] = handle;
             meshes = true;
@@ -218,11 +220,18 @@ MeshHandle GpuResources::meshFor(uint64_t assetId) {
         }
         const std::shared_ptr<const MeshData> mesh = ref.get();
         if (mesh && !mesh->indices.empty()) handle = upload(*mesh);
+        else if (mesh) handle = kMeshNone;  // read but empty: an animation-only model (Mixamo "without skin"), nothing to draw
     } else if (!builtin && async_ && loader_) {
         async_->request(false, assetId, loader_, {});
         return kMeshLoading;
-    } else if (builtin || (loader_ && loader_(assetId, data) && !data.indices.empty())) {
+    } else if (builtin) {
         handle = upload(data);
+    } else if (loader_ && loader_(assetId, data)) {
+        handle = data.indices.empty() ? kMeshNone : upload(data);
+    }
+    if (handle == kMeshNone) {
+        byAsset_[assetId] = kMeshNone;
+        return kMeshNone;
     }
     if (handle) meshes_[handle].asset = assetId;
     else handle = meshFailed(assetId);

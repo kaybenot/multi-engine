@@ -749,7 +749,10 @@ private:
         auto modelId = [&](const std::string& ref) -> uint64_t {
             if (const AssetId id = AssetDatabase::idFromString(ref); id && assets.find(id)) return id;
             const AssetInfo* info = assets.findByPath(resolvePath(ref));
-            if (!info || info->type != AssetType::Model) throw ToolError("'" + ref + "' is not a model asset.");
+            // a model's clips, or a .clip of the project (a retargeted or edited clip plays in a blend tree too)
+            const bool clipFile = info && info->type == AssetType::Animation && info->path.extension() == ".clip";
+            if (!info || (info->type != AssetType::Model && !clipFile))
+                throw ToolError("'" + ref + "' is not a model or a .clip asset.");
             return info->id;
         };
         if (args.has("motions")) {

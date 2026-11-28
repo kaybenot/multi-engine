@@ -58,7 +58,7 @@ internal unsafe struct NativeApi
 
     public delegate* unmanaged<void*, void*> ClientInput;
 
-    public delegate* unmanaged<void*, float, float, int, void> ClientSetMoveIntent;
+    public delegate* unmanaged<void*, float, float, int, int, float, void> ClientSetMoveIntent;
 
     public delegate* unmanaged<int> ProfileActive;
     public delegate* unmanaged<byte*, byte*> ProfileName;

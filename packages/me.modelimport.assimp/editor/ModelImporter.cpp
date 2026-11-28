@@ -309,32 +309,70 @@ std::string clipName(const aiAnimation* a, size_t index, const std::string& file
     return name;
 }
 
-// Clips that walk away from their entity: the horizontal movement of the motion bone (the
-// shallowest bone with animated translation, e.g. the hips) is taken out of every frame and kept
-// as the clip's average velocity. Vertical movement (bobbing, jumps) stays.
+// Clips that walk away from their entity: the horizontal movement of the motion bone is taken out
+// of every frame and kept as the clip's average velocity. Vertical movement (bobbing, jumps) stays.
+// The motion bone is the shallowest bone with animated translation that really travels on the ground:
+// files with a root bone above the hips (UE Mannequin, Quaternius UAL) often key it without moving it,
+// and then the hips carry the motion.
 void makeInPlace(const anim::Skeleton& skeleton, anim::AnimationClip& clip) {
-    int motionTrack = -1, bestDepth = 1 << 30;
+    if (clip.frameCount < 2) return;
+    struct Candidate {
+        size_t track;
+        int bone;
+        int depth;
+        float travel = 0.0f;  // the farthest it gets from where it starts, on the ground (model space)
+    };
+    std::vector<Candidate> candidates;
     for (size_t k = 0; k < clip.tracks.size(); ++k) {
         if (clip.tracks[k].translations.size() < 2) continue;
         const int bone = skeleton.findHash(clip.tracks[k].boneHash);
         if (bone < 0) continue;
         int depth = 0;
         for (int b = bone; skeleton.bones[static_cast<size_t>(b)].parent >= 0; b = skeleton.bones[static_cast<size_t>(b)].parent) ++depth;
-        if (depth < bestDepth) bestDepth = depth, motionTrack = static_cast<int>(k);
+        candidates.push_back({k, bone, depth});
     }
-    if (motionTrack < 0 || clip.frameCount < 2) return;
-    const int bone = skeleton.findHash(clip.tracks[static_cast<size_t>(motionTrack)].boneHash);
-    const int parent = skeleton.bones[static_cast<size_t>(bone)].parent;
+    if (candidates.empty()) return;
     const std::vector<int> map = anim::mapTracks(clip, skeleton);
     std::vector<BoneTransform> pose;
     std::vector<Mat34> model;
-    std::vector<Vec3> positions(clip.frameCount);
-    std::vector<Mat34> parents(clip.frameCount);
+    std::vector<std::vector<Mat34>> frames(clip.frameCount);  // every bone's model transform, every frame
     for (uint32_t f = 0; f < clip.frameCount; ++f) {
         anim::sampleClip(clip, map, skeleton, static_cast<float>(f) / clip.sampleRate, false, pose);
         anim::localToModel(skeleton, pose, model);
-        positions[f] = model[static_cast<size_t>(bone)].translation();
-        parents[f] = parent >= 0 ? model[static_cast<size_t>(parent)] : Mat34{};
+        frames[f] = model;
+    }
+    float most = 0.0f;
+    for (Candidate& c : candidates) {
+        const Vec3 start = frames.front()[static_cast<size_t>(c.bone)].translation();
+        for (uint32_t f = 1; f < clip.frameCount; ++f) {
+            const Vec3 p = frames[f][static_cast<size_t>(c.bone)].translation();
+            c.travel = std::max(c.travel, std::sqrt((p.x - start.x) * (p.x - start.x) + (p.z - start.z) * (p.z - start.z)));
+        }
+        most = std::max(most, c.travel);
+    }
+    // The shallowest one that travels (a quarter of the farthest one is enough: children of a moving root move as
+    // much as it does). A sway of the hips in place (idle, a swing on the spot) is not travelling: below 5 % of the
+    // skeleton's height nothing counts as travelling and the shallowest animated bone stays the motion bone, as before.
+    float low = 0.0f, high = 0.0f;
+    for (size_t b = 0; b < frames.front().size(); ++b) {
+        const float y = frames.front()[b].translation().y;
+        low = b == 0 ? y : std::min(low, y);
+        high = b == 0 ? y : std::max(high, y);
+    }
+    if (most < 0.05f * (high - low)) most = 0.0f;
+    const Candidate* chosen = nullptr;
+    for (const Candidate& c : candidates) {
+        const bool travels = most <= 0.0f || c.travel >= 0.25f * most;
+        if (travels && (!chosen || c.depth < chosen->depth)) chosen = &c;
+    }
+    const int motionTrack = static_cast<int>(chosen->track);
+    const int bone = chosen->bone;
+    const int parent = skeleton.bones[static_cast<size_t>(bone)].parent;
+    std::vector<Vec3> positions(clip.frameCount);
+    std::vector<Mat34> parents(clip.frameCount);
+    for (uint32_t f = 0; f < clip.frameCount; ++f) {
+        positions[f] = frames[f][static_cast<size_t>(bone)].translation();
+        parents[f] = parent >= 0 ? frames[f][static_cast<size_t>(parent)] : Mat34{};
     }
     const Vec3 start = positions.front(), end = positions.back();
     if (clip.duration > 0) clip.rootVelocity = Vec3{end.x - start.x, 0, end.z - start.z} * (1.0f / clip.duration);

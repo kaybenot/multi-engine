@@ -11,7 +11,7 @@
 //   {
 //     "version": 1,
 //     "length": 0.8,                                  seconds
-//     "clip": { "asset": "<id>", "name": "Attack", "speed": 1 },
+//     "clip": { "asset": "<id>", "name": "Attack", "speed": 1, "mask": "upperBody" },   mask: optional, over an Animator
 //     "priority": 10,
 //     "tracks": [ { "tag": "window_a", "ranges": [[0.10, 0.25]] } ],
 //     "events": [ { "time": 0.3, "name": "hit", "server": true, "params": { "power": 2 } } ],
@@ -33,7 +33,7 @@
 
 namespace me::actions {
 
-inline constexpr uint32_t kActionFileVersion = 1;  // the compiled file (Library/Imported/<id>.action)
+inline constexpr uint32_t kActionFileVersion = 2;  // 2: clipMask  // the compiled file (Library/Imported/<id>.action)
 inline constexpr int kMaxTags = 64;                 // tags are bits of a mask
 
 // A span of the action's own time, [begin, end) in microseconds since its start.
@@ -87,6 +87,7 @@ struct ActionDef {
     uint64_t clip = 0;        // AssetId of the model / .clip whose clip plays with the action (0: none)
     std::string clipName;
     float clipSpeed = 1.0f;
+    std::string clipMask;     // over an Animator, the bones the clip takes: "" all, else a preset ("upperBody", "arms", ...)
     int32_t priority = 0;
     std::vector<ActionTrack> tracks;
     uint64_t tagMask = 0;     // the tags it has ranges of

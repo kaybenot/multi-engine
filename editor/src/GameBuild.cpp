@@ -1,6 +1,7 @@
 #include "GameBuild.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -96,6 +97,29 @@ std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
     (void)to;
     (void)error;
     return {};
+#endif
+}
+
+// The Microsoft C++ runtime (msvcp140.dll, vcruntime140.dll, ...) next to a Windows game's executable (app-local,
+// as Microsoft's redistribution terms allow): players need no Visual C++ Redistributable. Taken from the Windows
+// folder of this machine (where Visual Studio installed them). Returns how many files were copied.
+int copyMsvcRuntime(const fs::path& to) {
+#ifdef _WIN32
+    std::error_code ec;
+    const char* root = std::getenv("SystemRoot");
+    const fs::path system = fs::path(root ? root : "C:\\Windows") / "System32";
+    int count = 0;
+    for (const char* name : {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+                             "msvcp140_codecvt_ids.dll", "vcruntime140.dll", "vcruntime140_1.dll", "concrt140.dll"}) {
+        const fs::path from = system / name;
+        if (!fs::is_regular_file(from, ec)) continue;
+        fs::copy_file(from, to / name, fs::copy_options::overwrite_existing, ec);
+        if (!ec) ++count;
+    }
+    return count;
+#else
+    (void)to;
+    return 0;
 #endif
 }
 
@@ -405,6 +429,27 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
         if (!buildRuntimesInWsl(in, binDir, log, error)) return false;
     }
+#if defined(_WIN32) && defined(_DEBUG)
+    // A Debug editor's own executables need Visual Studio's debug runtime (MSVCP140D.dll, ucrtbased.dll), which
+    // players do not have and may not be given: a Release build of the engine goes into the game instead (E24).
+    bool debugRuntime = in.platform == hostPlatform();
+    if (debugRuntime) {
+        const fs::path release = in.engineDir / "build" / "Release" / "bin";
+        if (fs::exists(release / ("GameClient" + kExe), ec) && fs::exists(release / libraryFile("me.core", in.platform), ec)) {
+            if (fs::last_write_time(release / libraryFile("me.core", in.platform), ec) <
+                fs::last_write_time(binDir / libraryFile("me.core", in.platform), ec))
+                log("build: warning: the engine's Release build is older than this editor (build.bat release brings it up to date)");
+            log("build: engine executables and libraries from " + pathToUtf8(release) + " (this editor is a Debug build)");
+            binDir = release;
+            debugRuntime = false;
+        } else {
+            log("build: warning: this editor is a Debug build and there is no Release build of the engine (build.bat release): "
+                "the game needs MSVCP140D.dll and runs only on machines with Visual Studio");
+        }
+    }
+#else
+    const bool debugRuntime = false;
+#endif
     const fs::path serverBin = binDir / ("GameServer" + kExe);
     const fs::path clientBin = binDir / ("GameClient" + kExe);
     if ((dedicated && !fs::exists(serverBin, ec)) || (!in.serverOnly && !fs::exists(clientBin, ec))) {
@@ -470,6 +515,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (client && localServer) log("build:   with a local server: the server's code (Game.Server.dll) goes to the players");
         if (!copyFile(side.bin, side.exe, error)) return false;
         if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {  // the editor's own runtime fits only its platform
+            if (!debugRuntime) {
+                const int crt = copyMsvcRuntime(side.dir);
+                if (crt > 0) log("build:   Microsoft C++ runtime (" + std::to_string(crt) + " files): players need no Visual C++ Redistributable");
+                else log("build:   warning: Microsoft C++ runtime not found: players need the Visual C++ Redistributable (x64)");
+            }
             std::string runtimeError;
             const std::string version = copyDotnetRuntime(side.dir, &runtimeError);
             if (!version.empty()) log("build:   .NET runtime " + version + " (dotnet/): players need no .NET installed");
@@ -548,6 +598,21 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             log(std::string("build:   ") + (client ? kClientConnectionFile : kServerListenFile) + (kept.count(file) ? " (kept)" : ""));
         }
         log("build:   " + std::to_string(files) + " content files");
+        // debug symbols of the engine's executable and libraries in this side: not for players, beside the build
+        // (Symbols/<side>/), so a crash report (Crashes/crash-*.dmp) of exactly this build can be read later
+        if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {
+            const fs::path symbols = out.folder / "Symbols" / side.dir.filename();
+            fs::remove_all(symbols, ec);
+            int pdbs = 0;
+            const fs::path exePdb = fs::path(side.bin).replace_extension(".pdb");  // GameClient.pdb: the name the exe asks for
+            if (fs::is_regular_file(exePdb, ec) && copyFile(exePdb, symbols / exePdb.filename(), nullptr)) ++pdbs;
+            for (const auto& entry : fs::directory_iterator(side.dir, ec)) {
+                if (entry.path().extension() != ".dll") continue;
+                const fs::path pdb = binDir / fs::path(entry.path().filename()).replace_extension(".pdb");
+                if (fs::is_regular_file(pdb, ec) && copyFile(pdb, symbols / pdb.filename(), nullptr)) ++pdbs;
+            }
+            if (pdbs > 0) log("build:   " + std::to_string(pdbs) + " debug symbol files -> " + pathToUtf8(symbols) + " (keep them, do not ship them)");
+        }
     }
 
     if (in.serverOnly) return true;

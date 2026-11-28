@@ -76,8 +76,10 @@ struct MoveCommand {
     int8_t x = 0;  // wanted direction on the ground, -127..127 = -1..1
     int8_t z = 0;
     uint8_t buttons = 0;
+    uint16_t facing = 0;  // with kButtonFacing: the yaw to face, 0..65535 = -pi..pi (quantizeYaw)
 };
 inline constexpr uint8_t kButtonJump = 1;
+inline constexpr uint8_t kButtonFacing = 2;  // the command carries a facing (else the character faces where it walks)
 inline constexpr int kMaxCommandsPerMessage = 8;  // a lost packet's commands arrive with the next ones
 
 inline int8_t quantizeAxis(float v) {
@@ -85,6 +87,14 @@ inline int8_t quantizeAxis(float v) {
     return static_cast<int8_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f));
 }
 inline float axisValue(int8_t q) { return static_cast<float>(q) / 127.0f; }
+inline uint16_t quantizeYaw(float yaw) {
+    if (!std::isfinite(yaw)) return 0;
+    constexpr float kPi = 3.14159265358979f;
+    float t = std::fmod(yaw + kPi, 2.0f * kPi);
+    if (t < 0.0f) t += 2.0f * kPi;
+    return static_cast<uint16_t>(static_cast<uint32_t>(std::lround(t / (2.0f * kPi) * 65536.0f)) & 0xFFFFu);
+}
+inline float yawValue(uint16_t q) { return static_cast<float>(q) / 65536.0f * 2.0f * 3.14159265358979f - 3.14159265358979f; }
 
 inline void writeMsg(BitWriter& w, Msg m) { w.writeU8(static_cast<uint8_t>(m)); }
 

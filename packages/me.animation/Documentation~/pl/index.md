@@ -131,7 +131,7 @@ public sealed class HeroAnimationSystem : ServerSystem
 }
 ```
 
-Jak to działa w sieci: maszynę stanów liczy **serwer** (bez póz: zna tylko długości klipów i blend trees), więc to on decyduje, kiedy wchodzi w nowy stan i kiedy padają eventy rozgrywki. Do klientów leci komponent [Animator](api:Animator): nazwa stanu i licznik wejść (kilka bajtów, tylko przy zmianie). Klient przenika do tego stanu i sam liczy pozę oraz eventy kosmetyczne. Encje lokalne klienta (np. podgląd w menu) liczą maszynę u siebie. `Animator` ma pierwszeństwo przed `AnimationPlayer` na tej samej encji.
+Jak to działa w sieci: maszynę stanów liczy **serwer** (bez póz: zna tylko długości klipów i blend trees), więc to on decyduje, kiedy wchodzi w nowy stan i kiedy padają eventy rozgrywki. Do klientów leci komponent [Animator](api:Animator): nazwa stanu i licznik wejść (kilka bajtów, tylko przy zmianie). Klient przenika do tego stanu i sam liczy pozę oraz eventy kosmetyczne. Encje lokalne klienta (np. podgląd w menu) liczą maszynę u siebie. Tak samo **własna, przewidywana postać** klienta (ta, którą porusza jego intencja ruchu): jej maszyna działa u klienta bez czekania na serwer, więc stany nadążają za przewidywanym ruchem; ustawiaj jej parametry także na kliencie (system klienta wołający co klatkę `Animation.SetFloat` dla `ClientNet.OwnCharacter`, z przewidywanego `CharacterController`), a blend trees też nie będą opóźnione o RTT. Eventy rozgrywki (serwerowe) nadal padają tylko na serwerze; inni gracze widzą maszynę serwera. `Animator` ma pierwszeństwo przed `AnimationPlayer` na tej samej encji.
 
 Narzędzie MCP `animation_controller` tworzy albo zmienia cały kontroler z JSON-a (stany z modelem i klipem albo plikiem `.blendtree`, przejścia, parametry, eventy).
 
@@ -152,6 +152,10 @@ if (Animation.IsInState(hero, "Attack", layer: 1)) { /* ... */ }
 ```
 
 Serwer liczy maszyny wszystkich warstw: ich eventy rozgrywki przychodzą na serwerze (tylko z warstw o wadze większej od zera), a stan warstw leci do klientów w komponencie [AnimatorLayers](api:AnimatorLayers) (kilka bajtów przy zmianie stanu albo wagi). Klienci mieszają pozy. Warstwa nadpisująca kosztuje klienta tyle co cross-fade (≈ 1 µs na postać z 60 kośćmi), addytywna ≈ 2 µs.
+
+### Klip nad Animatorem
+
+`AnimationPlayer` z flagą jawnego startu (pakiet me.actions ustawia ją na starcie akcji) na encji, której `Animator` gra, nakłada się na pozę maszyny (wszystkich warstw): od `StartTick` / `StartTime` do `EndTick` (0: koniec klipu), z wejściem i wyjściem w czasie `Fade`. Klienci grają go w czasie, w którym pokazują encję (własna przewidywana postać: teraz), więc spóźniony start wchodzi we właściwej fazie.
 
 ## Własne klipy: okno Animation
 

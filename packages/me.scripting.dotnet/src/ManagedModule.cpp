@@ -175,8 +175,8 @@ const abi::NativeApi& nativeApi() {
             return e;
         };
         a.clientInput = [](void* c) -> void* { return &static_cast<ClientHost*>(c)->input(); };
-        a.clientSetMoveIntent = [](void* c, float x, float z, int32_t jump) {
-            static_cast<ClientHost*>(c)->setMoveIntent(x, z, jump != 0);
+        a.clientSetMoveIntent = [](void* c, float x, float z, int32_t jump, int32_t hasFacing, float facing) {
+            static_cast<ClientHost*>(c)->setMoveIntent(x, z, jump != 0, hasFacing != 0 ? &facing : nullptr);
         };
         a.profileActive = []() -> int32_t { return profiling::sink() ? 1 : 0; };
         a.profileName = [](const char* name) { return profiling::intern(name ? name : "?"); };

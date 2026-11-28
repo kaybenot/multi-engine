@@ -268,7 +268,28 @@ public sealed unsafe class ClientNet
     /// corrects the character if the result differs (blocked, pushed, teleported).
     /// </summary>
     public void SetMoveIntent(Vector3 direction, bool jump = false) =>
-        Native.Api->ClientSetMoveIntent(_client, direction.X, direction.Z, jump ? 1 : 0);
+        Native.Api->ClientSetMoveIntent(_client, direction.X, direction.Z, jump ? 1 : 0, 0, 0f);
+
+    /// <summary>
+    /// Like <see cref="SetMoveIntent(Vector3, bool)"/>, and the character faces <paramref name="facingYaw"/> instead of
+    /// the direction it walks: strafing around a target, walking backwards while aiming. The facing travels with every
+    /// movement command, so the server turns the character the same way the prediction did (no correction). Turning
+    /// speed is the game's: pass a yaw that approaches the wanted one a little every frame for a gradual turn. Keep
+    /// that yaw in a component of your own and step it from its own last value: the character's
+    /// <see cref="Transform.Yaw"/> changes only once per movement step (60 per second) and is drawn interpolated, so
+    /// stepping from it every frame turns slower than meant, the more so the higher the frame rate.
+    /// </summary>
+    /// <param name="direction">Where to walk: a direction on the ground (world space, length 0..1).</param>
+    /// <param name="jump">Jump in the next step.</param>
+    /// <param name="facingYaw">The yaw to face, in radians (see <see cref="Transform.Yaw"/>: 0 faces -Z).</param>
+    /// <example>
+    /// <code>
+    /// var toTarget = targetPos - myPos;
+    /// Net.SetMoveIntent(move, jump, MathF.Atan2(-toTarget.X, -toTarget.Z));   // strafe, facing the target
+    /// </code>
+    /// </example>
+    public void SetMoveIntent(Vector3 direction, bool jump, float facingYaw) =>
+        Native.Api->ClientSetMoveIntent(_client, direction.X, direction.Z, jump ? 1 : 0, 1, facingYaw);
 
     /// <summary>Sends a [ServerRpc] message to the server.</summary>
     /// <param name="message">The message; its [ServerRpc] attribute decides reliable or not.</param>

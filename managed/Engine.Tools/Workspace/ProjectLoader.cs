@@ -182,13 +182,22 @@ internal static class ProjectLoader
             data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Audio", "Events"), "*.audioevent.meta", SearchOption.AllDirectories)
                 .Select(Path.GetFullPath));
         // the input actions and the maps: the InputActions and MapNames classes (Library/Engine.props)
+        // (and the collision layers, nav agents / areas, action tags, interaction types: the same files as Engine.props)
         if (name == "Game.Shared" && projectRoot != null)
         {
-            string input = Path.Combine(projectRoot, "ProjectSettings", "Input.json");
-            if (File.Exists(input)) data.AdditionalFiles.Add(Path.GetFullPath(input));
+            foreach (string settings in new[] { "Input.json", "Physics.json", "Navigation.json", "Actions.json", "Interactions.json" })
+            {
+                string file = Path.Combine(projectRoot, "ProjectSettings", settings);
+                if (File.Exists(file)) data.AdditionalFiles.Add(Path.GetFullPath(file));
+            }
             if (Directory.Exists(Path.Combine(projectRoot, "Assets")))
                 data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Assets"), "*.map", SearchOption.AllDirectories).Select(Path.GetFullPath));
         }
+        // the UI documents (package me.ui): the UiDocuments class of Game.Client (Library/Engine.props)
+        if (name == "Game.Client" && projectRoot != null && Directory.Exists(Path.Combine(projectRoot, "Assets")))
+            data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Assets"), "*.meui*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".meui", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".meui.meta", StringComparison.OrdinalIgnoreCase))
+                .Select(Path.GetFullPath));
 
         // framework: the reference assemblies of the runtime this tool runs on
         string runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;

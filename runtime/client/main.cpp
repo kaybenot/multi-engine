@@ -103,6 +103,7 @@
 #include "me/render/WorldView.h"
 #include "me/replication/ClientHost.h"
 #include "me/netcode/NetcodeHooks.h"
+#include "me/runtime/CrashReport.h"
 #include "me/runtime/GameRuntime.h"
 #include "me/runtime/GameSession.h"
 #include "me/scripting/ManagedModule.h"
@@ -182,14 +183,28 @@ int main(int argc, char** argv) {
     }
     if (background) prepareBackgroundProcess();
     // a game client has no console: its log goes into client.log next to the game (or the temp folder when the
-    // game's folder is read-only), so a player can send it when something goes wrong; --log-file: there instead
+    // game's folder is read-only), so a player can send it when something goes wrong; --log-file: there instead.
+    // Crash reports go next to the log (Crashes/): what crashed, the call stack and a minidump.
     {
         auto utf8 = [](const std::filesystem::path& p) { const std::u8string s = p.u8string(); return std::string(s.begin(), s.end()); };
         std::error_code ec;
-        if (logFileArg.empty() || !setLogFile(utf8(logFileArg).c_str()))
-            if (!setLogFile(utf8(executableDirectory() / "client.log").c_str()))
-                setLogFile(utf8(std::filesystem::temp_directory_path(ec) / "client.log").c_str());
+        std::filesystem::path logFile = logFileArg;
+        if (logFile.empty() || !setLogFile(utf8(logFile).c_str())) {
+            logFile = executableDirectory() / "client.log";
+            if (!setLogFile(utf8(logFile).c_str())) {
+                logFile = std::filesystem::temp_directory_path(ec) / "client.log";
+                setLogFile(utf8(logFile).c_str());
+            }
+        }
+        const std::filesystem::path exe = argc > 0 ? std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(argv[0]))) : std::filesystem::path("Game");
+        installGameCrashHandler(logFile.parent_path() / "Crashes", utf8(exe.stem()), !background);
+        logInfo("{} starting in {}", utf8(exe.filename()), utf8(executableDirectory()));
     }
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--crash-test") == 0) {  // checks the crash report: a write through a null pointer
+            logInfo("--crash-test: crashing on purpose");
+            *static_cast<volatile int*>(nullptr) = 1;
+        }
     GameRuntime game;
     std::string error;
     if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {

@@ -71,12 +71,15 @@ public partial struct VisualEffect : IComponent
 /// </summary>
 /// <example>
 /// <code>
+/// // the effects: AssetRef fields of a component, set in the inspector (there are no generated constants for .vfx files)
+/// // [AssetType(AssetKind.VisualEffect)] public AssetRef TorchFire, Impact;
+///
 /// // server: a torch that can be lit and put out
-/// VisualEffects.Play(torch, VfxAssets.TorchFire);
+/// VisualEffects.Play(torch, fx.TorchFire);
 /// VisualEffects.Stop(torch);                       // flames die down, sparks finish flying
 ///
 /// // client or server: an impact where a bullet hit
-/// VisualEffects.PlayOneShot(VfxAssets.Impact, hit.Position, rotation: new Vector3(0, yaw, 0));
+/// VisualEffects.PlayOneShot(fx.Impact, hit.Position, rotation: new Vector3(0, yaw, 0));
 ///
 /// // a burst from an effect that keeps running
 /// VisualEffects.SendEvent(forge, "Hammer", position: anvilTop, count: 40);

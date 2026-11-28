@@ -252,7 +252,9 @@ public:
     // ---- prediction
     // Where the player wants to go (ground direction, length 0..1, world space) and whether to
     // jump. Call every frame (game code: from keys / gamepad); jump is kept until the next step.
-    void setMoveIntent(float x, float z, bool jump);
+    // facing (yaw, radians; null: face the walking direction) turns the character independently of where it walks
+    // (strafing around a locked-on target); it travels with every command, so the server turns it the same way.
+    void setMoveIntent(float x, float z, bool jump, const float* facing = nullptr);
     EntityId predictedEntity() const { return predicted_; }
     // Installed by the physics module; without it there is no prediction (null).
     PhysicsWorld* physics() { return physics_.get(); }
@@ -455,6 +457,8 @@ private:
     bool hasPredictedPose_ = false;
     float intentX_ = 0.0f, intentZ_ = 0.0f;
     bool jumpRequested_ = false;
+    bool hasFacing_ = false;
+    float facing_ = 0.0f;
     CharacterAck ack_;
     PredictionStats predictionStats_;
 

@@ -567,6 +567,15 @@ void testActionEvaluation() {
     bool same = back.length == def->length && back.tracks.size() == def->tracks.size() && back.events.size() == def->events.size();
     for (NetTime p = 0; same && p <= def->length; p += 1000) same = back.inWindow(window, p) == def->inWindow(window, p);
     SC_CHECK(same);
+    // the clip's body mask survives the compiled file and becomes the player's mask bits
+    ActionDef masked = *def;
+    masked.clip = 0x1234;
+    masked.clipMask = "upperBody";
+    SC_CHECK(writeActionFile(file, masked, &error));
+    ActionDef maskedBack;
+    SC_CHECK(readActionFile(file, maskedBack, &error) && maskedBack.clipMask == "upperBody");
+    SC_CHECK(me::animationMaskIndex("upperBody") == 1 && me::animationMaskIndex("arms") == 4 && me::animationMaskIndex("") == 0 &&
+             me::animationMaskIndex("tail") == 0);
     std::filesystem::remove(file);
 }
 
@@ -672,6 +681,61 @@ void testPredictedActionStart() {
     SC_CHECK(serverStarts == 1);
 }
 
+// The owner interrupts a run the server confirmed long ago (walking out of a recovery): cut at once on its screen;
+// the server, getting the input a ping later when the run has ended in its now already, cuts it back at the input's
+// time, and the client then has the server's end.
+void testPredictedInterruptAfterConfirm() {
+    std::printf("actions: the owner interrupts a confirmed run, the server back-dates it at 150 ms ping\n");
+    addTestActions();
+    ArenaModule game;
+    game.serverTick = [&](MapInstance& s, float) {
+        auto* actions = me::actions::ActionsServerSystem::of(s);
+        for (ClientId c : s.clients())
+            for (const InputEvent& e : s.newInputs(c)) {
+                if (e.channel == 4) actions->start(game.players[c], kSlash, e.time);
+                if (e.channel == 5) actions->interrupt(game.players[c], 3, e.time);
+            }
+    };
+    int step = 0;  // 1: start, 2: interrupt
+    NetTime started = kNoNetTime, cutAt = kNoNetTime;
+    bool cutAtOnce = false;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (index != 0 || step == 0) return;
+        const EntityId own = game.players[c.id()];
+        auto* actions = me::actions::ActionsClientSystem::of(c);
+        const uint32_t v = 1;
+        if (step == 1) {
+            c.recordInput(4, &v, 4);
+            started = actions->predictStart(own, kSlash, c.netNow());
+        } else {
+            c.recordInput(5, &v, 4);
+            cutAt = c.netNow();
+            actions->predictInterrupt(own, 3, cutAt);
+            cutAtOnce = actions->timeline().at(own, cutAt + 1) == nullptr;
+        }
+        step = 0;
+    };
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    step = 1;
+    sc.run(0.5);  // confirmed by now (0.15 s round trip); the slash is 0.6 s long
+    step = 2;
+    sc.run(0.6);
+    auto* actions = me::actions::ActionsClientSystem::of(sc.client(0));
+    auto* server = me::actions::ActionsServerSystem::of(sc.instance());
+    const EntityId own = game.players[sc.client(0).id()];
+    const auto* serverRun = server->timeline().startedBy(own, started + 1);
+    const auto* clientRun = actions->timeline().startedBy(own, started + 1);
+    std::printf("  cut at %.3f s of the run: at once on the owner %d, server end %.3f s, client end %.3f s\n",
+                netTimeToSeconds(cutAt - started), cutAtOnce ? 1 : 0,
+                serverRun ? netTimeToSeconds(serverRun->end - started) : -1.0, clientRun ? netTimeToSeconds(clientRun->end - started) : -1.0);
+    SC_CHECK(cutAtOnce);
+    SC_CHECK(serverRun && serverRun->start == started && serverRun->end == cutAt && serverRun->interrupted == 3);
+    SC_CHECK(clientRun && clientRun->end == cutAt && clientRun->interrupted == 3);
+}
+
 // The action's clip starts with the action (its time from the action's start on every machine, a start that came
 // late enters at the right phase), and the action's events go out once: the server its gameplay events, every
 // client all of them.
@@ -739,6 +803,63 @@ void testActionClipAndEvents() {
     SC_CHECK(clients[0].hit == 1 && clients[0].whoosh == 1);
     // the other client shows it behind: everything at its moment
     SC_CHECK(clients[1].hit == 1 && clients[1].whoosh == 1);
+}
+
+// The server starts another action (a death) just before the owner's predicted one reaches it, and never starts the
+// prediction: the owner drops it as soon as it sees the server's newer run (not after the timeout) and shows the
+// server's clip, although the AnimationPlayer the server replicated came before its own prediction overwrote it (E25).
+void testRejectedPredictionReplaysServerClip() {
+    std::printf("actions: a rejected prediction gives the clip back to the server's run at 150 ms ping\n");
+    using namespace me::actions;
+    addTestActions();
+    ActionDef attack = *ActionLibrary::instance().get(kSlash);
+    attack.clip = 0x1234;
+    attack.clipName = "Attack";
+    ActionDef death = *ActionLibrary::instance().get(kSlash);
+    death.clip = 0x1235;
+    death.clipName = "Death";
+    death.length = 3 * kNetSecond;
+    constexpr uint64_t kAttackClip = 0x5A5A000000000004ull, kDeathClip = 0x5A5A000000000005ull;
+    ActionLibrary::instance().add(kAttackClip, attack);
+    ActionLibrary::instance().add(kDeathClip, death);
+    ArenaModule game;
+    game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) {
+        const ComponentId player = s.world().registry().idOf("MultiEngine.AnimationPlayer");
+        if (player != kInvalidComponent) s.world().add(player, e);
+    };
+    bool press = false;
+    NetTime predictedAt = kNoNetTime;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (index != 0 || !press) return;
+        press = false;
+        predictedAt = c.netNow();
+        ActionsClientSystem::of(c)->predictStart(game.players[c.id()], kAttackClip, predictedAt);
+    };
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    const ComponentId playerId = sc.instance().world().registry().idOf("MultiEngine.AnimationPlayer");
+    SC_CHECK(playerId != kInvalidComponent);
+    if (playerId == kInvalidComponent) return;
+    const EntityId own = game.players[sc.client(0).id()];
+    // the server's death is on its way to the owner (75 ms) when the owner predicts its attack (the server never
+    // starts it: dead)
+    ActionsServerSystem::of(sc.instance())->start(own, kDeathClip, sc.instance().netNow());
+    sc.run(0.02);
+    press = true;
+    sc.run(0.02);
+    auto* actions = ActionsClientSystem::of(sc.client(0));
+    const auto* during = static_cast<const AnimationPlayer*>(sc.client(0).world().get(playerId, own));
+    SC_CHECK(during && std::string(during->clip) == "Attack");  // the prediction shows at once
+    sc.run(0.2);  // well before the timeout (1.5 round trips + 0.15 s)
+    const auto* after = static_cast<const AnimationPlayer*>(sc.client(0).world().get(playerId, own));
+    const auto* run = actions->timeline().at(own, sc.client(0).netNow());
+    std::printf("  rejected %llu, clip '%s', run %s\n", static_cast<unsigned long long>(actions->stats().rejected), after ? after->clip : "-",
+                run && run->action == kDeathClip ? "death" : "other");
+    SC_CHECK(actions->stats().rejected == 1);
+    SC_CHECK(after && std::string(after->clip) == "Death");
+    SC_CHECK(run && run->action == kDeathClip);
 }
 
 // ---------------------------------------------------------------- stage 4: groups, history, view tiers
@@ -1757,6 +1878,8 @@ int main(int argc, char** argv) {
         {"testActionEvaluation", testActionEvaluation},
         {"testActionReplication", testActionReplication},
         {"testPredictedActionStart", testPredictedActionStart},
+        {"testPredictedInterruptAfterConfirm", testPredictedInterruptAfterConfirm},
+        {"testRejectedPredictionReplaysServerClip", testRejectedPredictionReplaysServerClip},
         {"testActionClipAndEvents", testActionClipAndEvents},
         {"testGroupsFormMergeSplit", testGroupsFormMergeSplit},
         {"testStateHistory", testStateHistory},

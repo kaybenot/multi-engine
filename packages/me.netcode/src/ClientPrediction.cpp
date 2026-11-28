@@ -14,13 +14,17 @@ constexpr size_t kMaxUnconfirmed = 256;  // ~4 s of commands; older ones cannot 
 constexpr int kMaxStepsPerFrame = 8;     // after a long hitch, skip time rather than spiral
 
 MoveIntent intentOf(const proto::MoveCommand& c) {
-    return MoveIntent{proto::axisValue(c.x), proto::axisValue(c.z), (c.buttons & proto::kButtonJump) != 0};
+    MoveIntent i{proto::axisValue(c.x), proto::axisValue(c.z), (c.buttons & proto::kButtonJump) != 0};
+    if (c.buttons & proto::kButtonFacing) i.hasFacing = true, i.facing = proto::yawValue(c.facing);
+    return i;
 }
 }  // namespace
 
-void ClientHost::setMoveIntent(float x, float z, bool jump) {
+void ClientHost::setMoveIntent(float x, float z, bool jump, const float* facing) {
     intentX_ = std::isfinite(x) ? x : 0.0f;
     intentZ_ = std::isfinite(z) ? z : 0.0f;
+    hasFacing_ = facing && std::isfinite(*facing);
+    facing_ = hasFacing_ ? *facing : 0.0f;
     if (jump) jumpRequested_ = true;  // kept until a step uses it (frames and steps do not line up)
 }
 
@@ -106,7 +110,8 @@ void ClientHost::predict(float dt) {
         cmd.sequence = nextCommand_++;
         cmd.x = proto::quantizeAxis(intentX_);
         cmd.z = proto::quantizeAxis(intentZ_);
-        cmd.buttons = jumpRequested_ ? proto::kButtonJump : 0;
+        cmd.buttons = static_cast<uint8_t>((jumpRequested_ ? proto::kButtonJump : 0) | (hasFacing_ ? proto::kButtonFacing : 0));
+        cmd.facing = hasFacing_ ? proto::quantizeYaw(facing_) : 0;
         cmd.time = clock_.synced() ? netNow_ : 0;
         jumpRequested_ = false;
         previous_ = current_;
@@ -129,6 +134,7 @@ void ClientHost::predict(float dt) {
             outUnreliable_.writeU8(static_cast<uint8_t>(steps_[i].command.x));
             outUnreliable_.writeU8(static_cast<uint8_t>(steps_[i].command.z));
             outUnreliable_.writeU8(steps_[i].command.buttons);
+            if (steps_[i].command.buttons & proto::kButtonFacing) outUnreliable_.writeU16(steps_[i].command.facing);
             outUnreliable_.writeVarInt(steps_[i].command.time);
         }
         predictionStats_.commandsSent += static_cast<uint64_t>(stepsNow);

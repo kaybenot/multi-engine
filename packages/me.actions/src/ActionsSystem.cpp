@@ -97,12 +97,22 @@ void playClip(World& world, ComponentId playerId, EntityId e, const ActionState&
     std::strncpy(p->clip, def.clipName.c_str(), sizeof(p->clip) - 1);
     p->clips = def.clip;
     p->speed = def.clipSpeed;
-    p->flags = (p->flags & ~me::kAnimationPaused) | me::kAnimationOnce | me::kAnimationExplicitStart;
+    p->flags = (p->flags & ~(me::kAnimationPaused | me::kAnimationMaskBits)) | me::kAnimationOnce | me::kAnimationExplicitStart |
+               (me::animationMaskIndex(def.clipMask.c_str()) << me::kAnimationMaskShift);
     ++p->sequence;
     // the clip's time at tick T is startTime + (T - startTick) / rate * speed: from the action's start
     const Tick startTick = timeToTick(s.start, tickRate) + 1;
     p->startTick = startTick;
     p->startTime = static_cast<float>(netTimeToSeconds(tickToTime(startTick, tickRate) - s.start) * def.clipSpeed);
+    p->endTick = timeToTick(s.end, tickRate) + 1;  // over an Animator the clip shows until the action ends
+}
+
+// The action ends earlier (interrupted): its clip over an Animator stops then too.
+void endClip(World& world, ComponentId playerId, EntityId e, const ActionState& s, uint32_t tickRate) {
+    if (playerId == kInvalidComponent) return;
+    auto* p = static_cast<me::AnimationPlayer*>(world.get(playerId, e));
+    if (!p || !(p->flags & me::kAnimationExplicitStart)) return;
+    p->endTick = timeToTick(s.end, tickRate) + 1;
 }
 #endif
 
@@ -304,13 +314,18 @@ bool ActionsServerSystem::interrupt(EntityId e, uint8_t reason, NetTime at) {
     World& world = instance_.world();
     auto* s = stateId_ != kInvalidComponent ? static_cast<ActionState*>(world.get(stateId_, e)) : nullptr;
     const NetTime now = instance_.netNow();
-    if (!s || s->action == 0 || now >= s->end) return false;
+    if (!s || s->action == 0) return false;
+    // back-dated (an input's time): the run may have ended in the server's now already, but not at that moment
     const NetTime when = at == kNoNetTime ? now : std::clamp(at, s->start, now);
+    if (when >= s->end) return false;
     s->end = when;
     s->interrupted = reason ? reason : 1;
     timeline_.record(e, *s);
     seen_[e] = {s->sequence, s->end, true};
     ++interrupts_;
+#ifdef ME_ACTIONS_ANIMATION
+    endClip(world, playerId_, e, *s, instance_.tickRate());
+#endif
     return true;
 }
 
@@ -428,15 +443,34 @@ NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime a
 }
 
 void ActionsClientSystem::predictInterrupt(EntityId e, uint8_t reason, NetTime at) {
+    bool pending = false;
     for (Prediction& p : predictions_)
-        if (p.entity == e && at < p.state.end) {
+        if (p.entity == e) {
+            pending = true;
+            if (at >= p.state.end) continue;
             p.state.end = std::max(at, p.state.start);
             p.state.interrupted = reason ? reason : 1;
             timeline_.record(e, p.state);
+#ifdef ME_ACTIONS_ANIMATION
+            endClip(client_.world(), playerId_, e, p.state, client_.tickRate());
+#endif
         }
+    if (pending) return;
+    // the server confirmed the start already: cut its run short here; the server's state keeps the old end until its
+    // own interruption arrives (Seen is left as it is, so that state does not re-apply the old end meanwhile)
+    World& world = client_.world();
+    const auto* s = stateId_ != kInvalidComponent ? static_cast<const ActionState*>(world.get(stateId_, e)) : nullptr;
+    if (!s || s->action == 0 || at >= s->end) return;
+    ActionState cut = *s;
+    cut.end = std::max(at, cut.start);
+    cut.interrupted = reason ? reason : 1;
+    timeline_.record(e, cut);
+#ifdef ME_ACTIONS_ANIMATION
+    endClip(world, playerId_, e, cut, client_.tickRate());
+#endif
 }
 
-void ActionsClientSystem::applyState(World& world, EntityId e, const ActionState& s, bool predicted) {
+void ActionsClientSystem::applyState(World& world, EntityId e, const ActionState& s, bool predicted, bool replayClip) {
     timeline_.record(e, s);
     Seen& seen = seen_[e];
     const bool sameRun = seen.action == s.action && seen.start == s.start;
@@ -449,10 +483,14 @@ void ActionsClientSystem::applyState(World& world, EntityId e, const ActionState
     seen.end = s.end;
     seen.predicted = predicted;
 #ifdef ME_ACTIONS_ANIMATION
-    if (!sameRun && predicted)
+    // a rejected prediction played its own clip over the server's (the AnimationPlayer it replicated does not change
+    // again): the server's run plays its clip here again (E25)
+    if (!sameRun && (predicted || replayClip))
         if (auto def = ActionLibrary::instance().get(s.action)) playClip(world, playerId_, e, s, *def, client_.tickRate());
+    if (sameRun && predicted) endClip(world, playerId_, e, s, client_.tickRate());
 #else
     (void)world;
+    (void)replayClip;
 #endif
 }
 
@@ -464,6 +502,7 @@ void ActionsClientSystem::update(World& world, float) {
     world.forEachWith(stateId_, [&](EntityId e, const void* data) {
         const auto& s = *static_cast<const ActionState*>(data);
         auto pred = std::find_if(predictions_.begin(), predictions_.end(), [&](const Prediction& p) { return p.entity == e; });
+        bool rejected = false;
         if (pred != predictions_.end()) {
             if (s.action == pred->state.action && s.start == pred->state.start) {
                 ++stats_.confirmed;
@@ -471,17 +510,22 @@ void ActionsClientSystem::update(World& world, float) {
             } else if (s.action == pred->state.action && s.sequence >= pred->state.sequence && std::llabs(s.start - pred->state.start) < kNetSecond) {
                 ++stats_.corrected;  // the server moved the start (clamped): its phase from now on
                 predictions_.erase(pred);
-            } else if (client_.clientTime() - pred->madeAt > rtt * 1.5 + 0.15) {
-                ++stats_.rejected;  // the server did not start it: what it has stands
+            } else if ((s.action != pred->state.action && s.sequence >= pred->state.sequence) ||
+                       client_.clientTime() - pred->madeAt > rtt * 1.5 + 0.15) {
+                // the server did not start it (it started something else since, e.g. a reaction or a death, or nothing
+                // came in time): what it has stands
+                ++stats_.rejected;
                 timeline_.erase(e, pred->state.start, pred->state.action);
                 predictions_.erase(pred);
                 seen_[e] = Seen{};
+                rejected = true;
             } else {
                 return;  // still waiting: the prediction stands
             }
         }
         const Seen& seen = seen_[e];
-        if (seen.action != s.action || seen.start != s.start || seen.end != s.end || seen.sequence != s.sequence) applyState(world, e, s, false);
+        if (seen.action != s.action || seen.start != s.start || seen.end != s.end || seen.sequence != s.sequence)
+            applyState(world, e, s, false, rejected);
     });
     // events on the time axis each entity is shown on
     ActionLibrary& library = ActionLibrary::instance();
