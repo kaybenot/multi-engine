@@ -130,7 +130,8 @@ json interact(ClientHost* client, const json& args) {
         if (n.desc.type != ElementType::InputField) throw std::runtime_error("setText is for an InputField");
         click(host, x, y);
         key(host, 77);  // End
-        for (size_t i = 0; i < n.text.size(); ++i) key(host, 42);  // Backspace
+        const size_t chars = utf8Count(n.text);
+        for (size_t i = 0; i < chars; ++i) key(host, 42);  // Backspace (one per character)
         ClientHost::SimulatedStep text{ClientHost::SimulatedStep::Kind::Text};
         text.text = args.value("text", std::string());
         host.queueSimulated(text);

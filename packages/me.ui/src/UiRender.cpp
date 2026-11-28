@@ -391,16 +391,24 @@ private:
         const std::string shown = ui_.displayText(i);
         const bool focused = ui_.focused() == i;
         ImFont* f = res_.font(s.font);
+        // x of a byte offset in the shown text (a password shows one '*' per character)
+        auto xAt = [&](int pos) {
+            pos = std::clamp(pos, 0, static_cast<int>(n.text.size()));
+            const std::string before = n.desc.password ? std::string(utf8Count(std::string_view(n.text).substr(0, static_cast<size_t>(pos))), '*')
+                                                       : n.text.substr(0, static_cast<size_t>(pos));
+            return f->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, before.c_str()).x;
+        };
         // keep the caret in view: long text scrolls left
-        float caretX = 0.0f;
-        if (focused && f) {
-            const int caret = std::clamp(n.caret, 0, static_cast<int>(n.text.size()));
-            const std::string before = n.desc.password ? std::string(shown.size() * static_cast<size_t>(caret) / std::max<size_t>(1, n.text.size()), '*')
-                                                       : n.text.substr(0, static_cast<size_t>(caret));
-            caretX = f->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, before.c_str()).x;
-        }
+        const float caretX = focused && f ? xAt(n.caret) : 0.0f;
         const float scroll = std::max(0.0f, caretX - c.w + 2.0f);
         pushClip(c);
+        if (focused && f && n.anchor != n.caret) {  // the selection, under the text
+            const float x0 = c.x + xAt(std::min(n.anchor, n.caret)) - scroll, x1 = c.x + xAt(std::max(n.anchor, n.caret)) - scroll;
+            const float h = s.fontSize;
+            const float y = c.y + (c.h - h) * 0.5f;
+            const Color selection = Color::rgba(0x4a, 0x90, 0xe2, 102);  // #4a90e2, alpha 0.4
+            p_.draw->AddRectFilled(pt(x0, y), pt(x1, y + h), toU32(selection, opacity));
+        }
         if (shown.empty()) {
             if (!n.desc.placeholder.empty()) {
                 Color ph = s.color;

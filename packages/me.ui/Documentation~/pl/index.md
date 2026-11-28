@@ -24,6 +24,21 @@ To JSON z kluczami w stałej kolejności, zapisujący tylko to, co różni się 
 
 Każdy element ma **nazwę**: po niej znajdują go kod, akcje i bindingi (`#Volume.value`). Nazwy powinny być unikalne w dokumencie, a kreator UI ostrzega o powtórzeniach.
 
+Klawisze w `InputField`:
+
+| Klawisze | Działanie |
+|---|---|
+| ← / →, Home / End | ruch kursora (przy zaznaczeniu ← / → przechodzą na jego brzeg) |
+| Shift + ← / → / Home / End | zaznaczanie |
+| Ctrl + ← / → | skok o słowo (z Shift: zaznaczanie słowami) |
+| Backspace / Delete | usuwa znak albo zaznaczenie |
+| Ctrl + Backspace / Delete | usuwa słowo |
+| Ctrl + A | zaznacza wszystko |
+| Ctrl + C / X / V | kopiuj / wytnij / wklej (schowek systemowy; końce linii i tabulatory wklejają się jako spacje) |
+| Enter / Escape / Tab | zatwierdzenie / wyjście z pola / następna kontrolka |
+
+Wpisanie albo wklejenie tekstu zastępuje zaznaczenie, a `maxLength` liczy zaznaczenie jako wolne miejsce. Pola hasła nie da się skopiować ani wyciąć, a Ctrl + ← / → przechodzą na jego początek / koniec. AltGr (Ctrl + Alt, np. polskie ą, ę) wpisuje znaki i nigdy nie jest skrótem.
+
 ## Układ i zmiana rozmiaru
 
 - **Kotwice** (*Kotwica min / maks*) mówią, gdzie element wisi na rodzicu (0–1 jego wnętrza). Gdy min = max na danej osi, element ma stały rozmiar i *Pozycję* od punktu kotwicy (*Punkt obrotu* to punkt elementu, który tam siedzi). Gdy min ≠ max, element się rozciąga, a *Margines* odsuwa go od krawędzi. W inspektorze jest siatka 4 × 4 presetów (lewo / środek / prawo / rozciągnij × góra / środek / dół / rozciągnij; Shift ustawia też pozycję).

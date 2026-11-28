@@ -14,6 +14,7 @@
 // (list items made from a template).
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -24,6 +25,9 @@
 #include "me/ui/UiModel.h"
 
 namespace me::ui {
+
+// The number of UTF-8 code points (characters) in s.
+size_t utf8Count(std::string_view s);
 
 struct Rect {
     float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
@@ -112,7 +116,10 @@ struct UiInputFrame {
     // keyboard (pressed or auto-repeated this frame) and typed text
     std::string_view typed;
     bool backspace = false, del = false, left = false, right = false, home = false, end = false;
-    bool enter = false, escape = false, tab = false, shift = false, ctrl = false;
+    bool enter = false, escape = false, tab = false, shift = false, ctrl = false, alt = false;
+    // text field shortcuts (Ctrl+A / C / X / V, not with Alt: AltGr is Ctrl+Alt)
+    bool selectAll = false, copy = false, cut = false, paste = false;
+    std::string_view clipboard;  // the text to paste (read only when paste is set)
     // navigation (gamepad d-pad / stick, arrow keys): only for documents with navigation
     bool navUp = false, navDown = false, navLeft = false, navRight = false, submit = false, cancel = false;
     float dt = 0.0f;
@@ -124,6 +131,7 @@ struct UiInputResult {
     bool keyboardCaptured = false; // a text field has the keyboard
     bool navigationUsed = false;   // it took the navigation input this frame
     bool wantsText = false;        // turn on text input (a text field has focus)
+    std::optional<std::string> copied;  // copy / cut: the text for the clipboard
 };
 
 class UiInstance {
@@ -146,6 +154,7 @@ public:
         float value = 0.0f;
         bool checked = false;
         int caret = 0;          // InputField: byte offset
+        int anchor = 0;         // InputField: the other end of the selection (none when == caret)
         Vec2 scroll;            // ScrollView
         Vec2 contentSize;       // ScrollView: the size of its children
         int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
@@ -317,7 +326,7 @@ private:
     void cancel();
     void setDropdown(int i);
     void sliderFromPointer(int i, Vec2 p);
-    void editText(Node& n, const UiInputFrame& in);
+    void editText(Node& n, const UiInputFrame& in, UiInputResult& r);
     int targetOf(int node, const std::string& name) const;
     void touched() { ++version_; }
 

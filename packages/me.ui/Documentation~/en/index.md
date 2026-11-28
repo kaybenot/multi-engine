@@ -24,6 +24,21 @@ They are JSON with keys in a fixed order and only what differs from the defaults
 
 Every element has a **name**: code, actions and bindings (`#Volume.value`) find it by it. Keep names unique in a document (the UI Builder warns about repeats).
 
+Keys in an `InputField`:
+
+| Keys | What they do |
+|---|---|
+| ← / →, Home / End | move the caret (with a selection, ← / → go to its edge) |
+| Shift + ← / → / Home / End | select |
+| Ctrl + ← / → | jump a word (with Shift: select words) |
+| Backspace / Delete | delete a character or the selection |
+| Ctrl + Backspace / Delete | delete a word |
+| Ctrl + A | select all |
+| Ctrl + C / X / V | copy / cut / paste (the system clipboard; line breaks and tabs paste as spaces) |
+| Enter / Escape / Tab | submit / leave the field / next control |
+
+Typing or pasting replaces the selection, and `maxLength` counts it as free room. A password field is never copied or cut, and Ctrl + ← / → go to its start / end. AltGr (Ctrl + Alt, e.g. Polish ą, ę) types characters and is never a shortcut.
+
 ## Layout and resizing
 
 - **Anchors** (*Anchor min / max*) say where an element hangs on its parent (0..1 of its inner rect). With min = max on an axis the element keeps its size and a *Position* from the anchor point (*Pivot* is the element's own point that sits there); with min ≠ max it stretches and *Margin* insets it. The inspector has a 4 × 4 grid of presets (left / center / right / stretch × top / middle / bottom / stretch; Shift also sets the position).

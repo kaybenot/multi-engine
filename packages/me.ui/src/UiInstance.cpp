@@ -3,6 +3,7 @@
 #include "me/core/Profiler.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -71,13 +72,6 @@ Value parseLiteral(const std::string& s) {
     return Value::str(s);
 }
 
-size_t utf8Count(std::string_view s) {
-    size_t n = 0;
-    for (char c : s)
-        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n;
-    return n;
-}
-
 int prevCodepoint(const std::string& s, int i) {
     if (i <= 0) return 0;
     --i;
@@ -93,7 +87,44 @@ int nextCodepoint(const std::string& s, int i) {
     return i;
 }
 
+// word movement: spaces, punctuation, word characters (any byte >= 0x80 is a word character)
+enum class CharClass { Space, Punct, Word };
+CharClass charClass(char ch) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c >= 0x80 || std::isalnum(c) || c == '_') return CharClass::Word;
+    if (std::isspace(c)) return CharClass::Space;
+    return CharClass::Punct;
+}
+
+// Ctrl+Right as in Windows: past the word (or run of punctuation), then past the spaces after it
+int nextWord(const std::string& s, int i) {
+    const int n = static_cast<int>(s.size());
+    if (i >= n) return n;
+    const CharClass k = charClass(s[static_cast<size_t>(i)]);
+    if (k != CharClass::Space)
+        while (i < n && charClass(s[static_cast<size_t>(i)]) == k) ++i;
+    while (i < n && charClass(s[static_cast<size_t>(i)]) == CharClass::Space) ++i;
+    return i;
+}
+
+// Ctrl+Left: back over spaces, then to the start of the word before them
+int prevWord(const std::string& s, int i) {
+    if (i <= 0) return 0;
+    while (i > 0 && charClass(s[static_cast<size_t>(i - 1)]) == CharClass::Space) --i;
+    if (i == 0) return 0;
+    const CharClass k = charClass(s[static_cast<size_t>(i - 1)]);
+    while (i > 0 && charClass(s[static_cast<size_t>(i - 1)]) == k) --i;
+    return i;
+}
+
 }  // namespace
+
+size_t utf8Count(std::string_view s) {
+    size_t n = 0;
+    for (char c : s)
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n;
+    return n;
+}
 
 // ============================================================================ resources
 
@@ -178,7 +209,7 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     n.text = e.text;
     n.value = e.value;
     n.checked = e.checked;
-    n.caret = static_cast<int>(n.text.size());
+    n.caret = n.anchor = static_cast<int>(n.text.size());
     if (e.type == ElementType::Dropdown) n.value = std::clamp(std::round(n.value), 0.0f, std::max(0.0f, static_cast<float>(e.options.size()) - 1));
     if (e.type == ElementType::Chart) {
         n.chart = std::make_shared<ChartData>();
@@ -1023,7 +1054,8 @@ void UiInstance::setText(int i, std::string text) {
     if (n.text == text) return;
     n.text = std::move(text);
     n.caret = std::min(n.caret, static_cast<int>(n.text.size()));
-    if (focused_ != i) n.caret = static_cast<int>(n.text.size());
+    n.anchor = std::min(n.anchor, static_cast<int>(n.text.size()));
+    if (focused_ != i) n.caret = n.anchor = static_cast<int>(n.text.size());
     layoutDirty_ = true;  // auto sizes, wrapping
     touched();
 }
@@ -1322,7 +1354,7 @@ void UiInstance::focus(int i) {
     if (focused_ >= 0) {
         Node& n = nodes_[static_cast<size_t>(focused_)];
         n.state |= kStateFocused;
-        n.caret = static_cast<int>(n.text.size());
+        n.caret = n.anchor = static_cast<int>(n.text.size());
         caretTime_ = 0.0f;
     }
     if (dropdown_ >= 0 && dropdown_ != focused_) setDropdown(-1);
@@ -1373,18 +1405,40 @@ int UiInstance::navigate(int from, int dx, int dy) const {
     return best;
 }
 
-void UiInstance::editText(Node& n, const UiInputFrame& in) {
+void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
     const int i = static_cast<int>(&n - nodes_.data());
     std::string& t = n.text;
     int& c = n.caret;
+    int& a = n.anchor;  // selection: [min(a, c), max(a, c))
     c = std::clamp(c, 0, static_cast<int>(t.size()));
+    a = std::clamp(a, 0, static_cast<int>(t.size()));
+    const bool word = in.ctrl && !in.alt;  // AltGr (Ctrl+Alt) types characters, it is not a shortcut
+    const bool shortcuts = !in.alt;
+    const bool password = n.desc.password;
     bool changed = false;
-    if (!in.typed.empty()) {
+
+    auto selLo = [&] { return std::min(a, c); };
+    auto selHi = [&] { return std::max(a, c); };
+    auto deleteSelection = [&] {
+        if (a == c) return false;
+        const int lo = selLo();
+        t.erase(static_cast<size_t>(lo), static_cast<size_t>(selHi() - lo));
+        c = a = lo;
+        changed = true;
+        return true;
+    };
+    auto insertText = [&](std::string_view s) {
         std::string add;
-        for (char ch : in.typed)
-            if (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F) add += ch;
-        if (n.desc.maxLength > 0) {  // whole characters only
-            const size_t room = static_cast<size_t>(n.desc.maxLength) > utf8Count(t) ? static_cast<size_t>(n.desc.maxLength) - utf8Count(t) : 0;
+        for (size_t k = 0; k < s.size(); ++k) {
+            const char ch = s[k];
+            if (ch == '\r' && k + 1 < s.size() && s[k + 1] == '\n') continue;  // CR LF: one space
+            if (ch == '\n' || ch == '\r' || ch == '\t') add += ' ';
+            else if (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F) add += ch;
+        }
+        if (n.desc.maxLength > 0) {  // whole characters only; the selection makes room
+            const size_t kept = utf8Count(t) - utf8Count(std::string_view(t).substr(static_cast<size_t>(selLo()), static_cast<size_t>(selHi() - selLo())));
+            const size_t limit = static_cast<size_t>(n.desc.maxLength);
+            const size_t room = limit > kept ? limit - kept : 0;
             size_t cut = 0, count = 0;
             while (cut < add.size() && count < room) {
                 cut = static_cast<size_t>(nextCodepoint(add, static_cast<int>(cut)));
@@ -1392,28 +1446,57 @@ void UiInstance::editText(Node& n, const UiInputFrame& in) {
             }
             add.resize(cut);
         }
-        if (!add.empty()) {
-            t.insert(static_cast<size_t>(c), add);
-            c += static_cast<int>(add.size());
-            changed = true;
-        }
+        if (add.empty()) return;  // nothing to insert: the selection stays
+        deleteSelection();
+        t.insert(static_cast<size_t>(c), add);
+        c += static_cast<int>(add.size());
+        a = c;
+        changed = true;
+    };
+    auto moveCaret = [&](int pos, bool extend) {
+        c = std::clamp(pos, 0, static_cast<int>(t.size()));
+        if (!extend) a = c;
+    };
+    // word jumps; a password has no words (its start / end)
+    auto wordLeft = [&] { return password ? 0 : prevWord(t, c); };
+    auto wordRight = [&] { return password ? static_cast<int>(t.size()) : nextWord(t, c); };
+
+    if (shortcuts && in.selectAll) {
+        a = 0;
+        c = static_cast<int>(t.size());
     }
-    if (in.backspace && c > 0) {
-        const int p = prevCodepoint(t, c);
+    if (shortcuts && (in.copy || in.cut) && a != c && !password) {
+        r.copied = t.substr(static_cast<size_t>(selLo()), static_cast<size_t>(selHi() - selLo()));
+        if (in.cut) deleteSelection();
+    }
+    if (shortcuts && in.paste && !in.clipboard.empty()) insertText(in.clipboard);
+    if (!in.typed.empty()) insertText(in.typed);
+    if (in.backspace && !deleteSelection() && c > 0) {
+        const int p = word ? wordLeft() : prevCodepoint(t, c);
         t.erase(static_cast<size_t>(p), static_cast<size_t>(c - p));
-        c = p;
+        c = a = p;
         changed = true;
     }
-    if (in.del && c < static_cast<int>(t.size())) {
-        const int nx = nextCodepoint(t, c);
+    if (in.del && !deleteSelection() && c < static_cast<int>(t.size())) {
+        const int nx = word ? wordRight() : nextCodepoint(t, c);
         t.erase(static_cast<size_t>(c), static_cast<size_t>(nx - c));
+        a = c;
         changed = true;
     }
-    if (in.left) c = prevCodepoint(t, c);
-    if (in.right) c = nextCodepoint(t, c);
-    if (in.home) c = 0;
-    if (in.end) c = static_cast<int>(t.size());
-    if (in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end) {
+    if (in.left) {
+        if (word) moveCaret(wordLeft(), in.shift);
+        else if (a != c && !in.shift) moveCaret(selLo(), false);  // collapse to the left edge
+        else moveCaret(prevCodepoint(t, c), in.shift);
+    }
+    if (in.right) {
+        if (word) moveCaret(wordRight(), in.shift);
+        else if (a != c && !in.shift) moveCaret(selHi(), false);
+        else moveCaret(nextCodepoint(t, c), in.shift);
+    }
+    if (in.home) moveCaret(0, in.shift);
+    if (in.end) moveCaret(static_cast<int>(t.size()), in.shift);
+    const bool shortcut = shortcuts && (in.selectAll || in.copy || in.cut || in.paste);
+    if (in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || shortcut) {
         caretTime_ = 0.0f;
         touched();
     }
@@ -1533,7 +1616,7 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             }
             if (next >= 0) focus(next);
         } else {
-            editText(nodes_[static_cast<size_t>(f)], in);
+            editText(nodes_[static_cast<size_t>(f)], in, r);
         }
         return r;
     }

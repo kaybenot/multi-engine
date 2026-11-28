@@ -2,11 +2,13 @@
 // round trip, expressions and text templates, the scaler, layout (anchors and stretching, rows,
 // columns, grow, justify, grids, wrapping, auto sizes, scrolling), the style cascade (types,
 // classes, sheets, tokens, states), input (hover, click, toggle, slider drag, dropdowns, text
-// fields, Tab, navigation, cancel, scroll wheel) and actions, bindings, templates and lists.
+// fields with selection and clipboard shortcuts, Tab, navigation, cancel, scroll wheel) and
+// actions, bindings, templates and lists.
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -569,6 +571,156 @@ void testTextField() {
     CHECK(!ui.processInput(f).keyboardCaptured);
 }
 
+// Selection, word jumps, the clipboard shortcuts and AltGr in a text field.
+void testTextEditing() {
+    TestResources res;
+    auto doc = parse(R"({
+      "scaler": {"mode": "constantSize", "scale": 1},
+      "root": {"type": "Panel", "name": "Root", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]}, "children": [
+        {"type": "InputField", "name": "Free", "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [400, 40]}},
+        {"type": "InputField", "name": "Short", "maxLength": 5, "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [0, 50], "size": [200, 40]}},
+        {"type": "InputField", "name": "Password", "password": true, "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [0, 100], "size": [200, 40]}}
+      ]}})");
+    Recorder rec;
+    UiInstance ui;
+    ui.setHost(&rec);
+    ui.load(doc, res);
+    ui.setView(800, 600);
+    ui.layout();
+    // one frame of keys: send(ui, [](UiInputFrame& f) { f.left = true; })
+    auto send = [&](auto setup) {
+        UiInputFrame f;
+        setup(f);
+        return ui.processInput(f);
+    };
+    const int free = ui.find("Free");
+    auto& n = ui.node(free);
+    auto selected = [&] { return n.text.substr(static_cast<size_t>(std::min(n.anchor, n.caret)), static_cast<size_t>(std::abs(n.anchor - n.caret))); };
+
+    clickOn(ui, "Free");
+    send([](UiInputFrame& f) { f.typed = "Zażółć gęślą jaźń"; });
+    CHECK(n.text == "Zażółć gęślą jaźń" && n.caret == n.anchor);
+
+    // Shift + arrows select whole characters; arrows without Shift collapse the selection
+    send([](UiInputFrame& f) { f.home = true; });
+    for (int k = 0; k < 3; ++k) send([](UiInputFrame& f) { f.right = f.shift = true; });
+    CHECK(selected() == "Zaż");
+    CHECK(send([](UiInputFrame& f) { f.ctrl = f.copy = true; }).copied == std::optional<std::string>("Zaż"));
+    send([](UiInputFrame& f) { f.left = true; });
+    CHECK(n.caret == 0 && n.anchor == 0);
+    send([](UiInputFrame& f) { f.end = f.shift = true; });
+    CHECK(selected() == n.text);
+    send([](UiInputFrame& f) { f.right = true; });
+    CHECK(n.caret == static_cast<int>(n.text.size()) && n.anchor == n.caret);
+
+    // Ctrl + arrows: words (Polish letters are word characters), the word and the spaces after it
+    send([](UiInputFrame& f) { f.home = true; });
+    send([](UiInputFrame& f) { f.right = f.ctrl = true; });
+    CHECK(n.text.substr(0, static_cast<size_t>(n.caret)) == "Zażółć ");
+    send([](UiInputFrame& f) { f.right = f.ctrl = true; });
+    CHECK(n.text.substr(0, static_cast<size_t>(n.caret)) == "Zażółć gęślą ");
+    send([](UiInputFrame& f) { f.right = f.ctrl = f.shift = true; });
+    CHECK(selected() == "jaźń" && n.caret == static_cast<int>(n.text.size()));
+    send([](UiInputFrame& f) { f.left = f.ctrl = true; });
+    CHECK(n.text.substr(0, static_cast<size_t>(n.caret)) == "Zażółć gęślą " && n.anchor == n.caret);
+    send([](UiInputFrame& f) { f.left = f.ctrl = f.shift = true; });
+    CHECK(selected() == "gęślą ");
+    send([](UiInputFrame& f) { f.left = f.ctrl = true; });
+    CHECK(n.caret == 0 && n.anchor == 0);
+    send([](UiInputFrame& f) { f.left = f.ctrl = true; });  // at the start: stays
+    CHECK(n.caret == 0);
+
+    // Ctrl+Backspace / Ctrl+Delete: a word
+    send([](UiInputFrame& f) { f.end = true; });
+    rec.log.clear();
+    send([](UiInputFrame& f) { f.backspace = f.ctrl = true; });
+    CHECK(n.text == "Zażółć gęślą " && rec.has("change Free"));
+    send([](UiInputFrame& f) { f.backspace = f.ctrl = true; });
+    CHECK(n.text == "Zażółć ");
+    send([](UiInputFrame& f) { f.home = true; });
+    send([](UiInputFrame& f) { f.del = f.ctrl = true; });
+    CHECK(n.text.empty());
+
+    // Ctrl+A, then typing replaces everything
+    send([](UiInputFrame& f) { f.typed = "abc def"; });
+    rec.log.clear();
+    send([](UiInputFrame& f) { f.ctrl = f.selectAll = true; });
+    CHECK(selected() == "abc def" && !rec.has("change Free"));
+    send([](UiInputFrame& f) { f.typed = "x"; });
+    CHECK(n.text == "x" && n.caret == 1 && n.anchor == 1);
+
+    // cut, then paste somewhere else; line breaks and tabs paste as spaces
+    send([](UiInputFrame& f) { f.typed = "hello world"; });  // "xhello world"
+    send([](UiInputFrame& f) { f.home = true; });
+    send([](UiInputFrame& f) { f.right = true; });
+    send([](UiInputFrame& f) { f.right = f.ctrl = f.shift = true; });
+    const UiInputResult cut = send([](UiInputFrame& f) { f.ctrl = f.cut = true; });
+    CHECK(cut.copied && *cut.copied == "hello " && n.text == "xworld" && n.caret == 1 && n.anchor == 1);
+    send([](UiInputFrame& f) { f.end = true; });
+    const std::string clip = *cut.copied;
+    send([&](UiInputFrame& f) {
+        f.ctrl = f.paste = true;
+        f.clipboard = clip;
+    });
+    CHECK(n.text == "xworldhello ");
+    send([](UiInputFrame& f) {
+        f.ctrl = f.paste = true;
+        f.clipboard = "a\r\nb\tc\x01";
+    });
+    CHECK(n.text == "xworldhello a b c");
+    // Backspace and Delete with a selection remove only the selection
+    send([](UiInputFrame& f) { f.left = f.shift = true; });
+    send([](UiInputFrame& f) { f.left = f.shift = true; });
+    send([](UiInputFrame& f) { f.backspace = true; });
+    CHECK(n.text == "xworldhello a b" && n.anchor == n.caret);
+    send([](UiInputFrame& f) { f.home = true; });
+    send([](UiInputFrame& f) { f.right = f.shift = true; });
+    send([](UiInputFrame& f) { f.del = true; });
+    CHECK(n.text == "worldhello a b" && n.caret == 0);
+
+    // paste with maxLength: the selection makes room, whole characters only
+    clickOn(ui, "Short");
+    const int shortField = ui.find("Short");
+    auto& s = ui.node(shortField);
+    send([](UiInputFrame& f) { f.typed = "abcde"; });
+    send([](UiInputFrame& f) {
+        f.ctrl = f.paste = true;
+        f.clipboard = "Z";
+    });
+    CHECK(s.text == "abcde");  // full
+    send([](UiInputFrame& f) { f.left = f.shift = true; });
+    send([](UiInputFrame& f) { f.left = f.shift = true; });
+    send([](UiInputFrame& f) {
+        f.ctrl = f.paste = true;
+        f.clipboard = "żółw";
+    });
+    CHECK(s.text == "abcżó" && s.caret == static_cast<int>(s.text.size()) && s.anchor == s.caret);
+
+    // a password is not copied; word jumps go to its start / end
+    clickOn(ui, "Password");
+    auto& p = ui.node(ui.find("Password"));
+    send([](UiInputFrame& f) { f.typed = "tajne hasło"; });
+    send([](UiInputFrame& f) { f.ctrl = f.selectAll = true; });
+    CHECK(!send([](UiInputFrame& f) { f.ctrl = f.copy = true; }).copied);
+    CHECK(!send([](UiInputFrame& f) { f.ctrl = f.cut = true; }).copied && p.text == "tajne hasło");
+    send([](UiInputFrame& f) { f.end = true; });
+    send([](UiInputFrame& f) { f.left = f.ctrl = true; });
+    CHECK(p.caret == 0);
+    send([](UiInputFrame& f) { f.right = f.ctrl = true; });
+    CHECK(p.caret == static_cast<int>(p.text.size()));
+
+    // AltGr comes as Ctrl+Alt: it types the character, no shortcut, no word movement
+    clickOn(ui, "Free");
+    const std::string before = n.text;
+    send([](UiInputFrame& f) {
+        f.ctrl = f.alt = f.selectAll = true;
+        f.typed = "ą";
+    });
+    CHECK(n.text == before + "ą" && n.anchor == n.caret && n.caret == static_cast<int>(n.text.size()));
+    send([](UiInputFrame& f) { f.ctrl = f.alt = f.backspace = true; });
+    CHECK(n.text == before);
+}
+
 void testNavigationAndDropdown() {
     TestResources res;
     auto doc = parse(R"({
@@ -851,6 +1003,7 @@ int main() {
     testInputAndActions();
     testClickWithHiddenButton();
     testTextField();
+    testTextEditing();
     testNavigationAndDropdown();
     testTemplatesAndBindings();
     testCharts();

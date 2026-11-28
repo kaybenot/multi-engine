@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <imgui.h>
+
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/core/Input.h"
@@ -682,9 +684,9 @@ void UiWorld::onEvent(int32_t type, const void* data) {
 
 namespace {
 // SDL scancodes of the keys the UI uses (me/core/Input.h: keys are SDL scancodes)
-constexpr int kKeyReturn = 40, kKeyEscape = 41, kKeyBackspace = 42, kKeyTab = 43, kKeySpace = 44, kKeyHome = 74, kKeyDelete = 76,
-              kKeyEnd = 77, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82, kKeyPadEnter = 88, kKeyLCtrl = 224, kKeyLShift = 225,
-              kKeyRCtrl = 228, kKeyRShift = 229;
+constexpr int kKeyA = 4, kKeyC = 6, kKeyV = 25, kKeyX = 27, kKeyReturn = 40, kKeyEscape = 41, kKeyBackspace = 42, kKeyTab = 43,
+              kKeySpace = 44, kKeyHome = 74, kKeyDelete = 76, kKeyEnd = 77, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82,
+              kKeyPadEnter = 88, kKeyLCtrl = 224, kKeyLShift = 225, kKeyLAlt = 226, kKeyRCtrl = 228, kKeyRShift = 229, kKeyRAlt = 230;
 }  // namespace
 
 void UiWorld::processInput(InputState& in, float dt) {
@@ -742,12 +744,25 @@ void UiWorld::processInput(InputState& in, float dt) {
         base.tab = key(kKeyTab);
         base.shift = in.keys[kKeyLShift] || in.keys[kKeyRShift];
         base.ctrl = in.keys[kKeyLCtrl] || in.keys[kKeyRCtrl];
+        base.alt = in.keys[kKeyLAlt] || in.keys[kKeyRAlt];
+        if (base.ctrl && !base.alt) {  // AltGr comes as Ctrl+Alt: it types, no shortcuts
+            base.selectAll = key(kKeyA);
+            base.copy = key(kKeyC);
+            base.cut = key(kKeyX);
+            base.paste = key(kKeyV);
+        }
         base.navUp = key(kKeyUp) || pad(kGamepadDpadUp) || stickUp;
         base.navDown = key(kKeyDown) || pad(kGamepadDpadDown) || stickDown;
         base.navLeft = key(kKeyLeft) || pad(kGamepadDpadLeft) || stickLeft;
         base.navRight = key(kKeyRight) || pad(kGamepadDpadRight) || stickRight;
         base.submit = base.enter || in.pressed[kKeySpace] || pad(kGamepadSouth);
         base.cancel = base.escape || pad(kGamepadEast);
+    }
+    // the clipboard is ImGui's (the editor and tests swap in a private one: AppWindow::setPrivateClipboard)
+    std::string clipboard;
+    if (base.paste && ImGui::GetCurrentContext()) {
+        if (const char* text = ImGui::GetClipboardText()) clipboard = text;
+        base.clipboard = clipboard;
     }
 
     bool overUi = false, captured = false, keyboard = false, navigation = false, wantsText = false, modal = false;
@@ -762,10 +777,13 @@ void UiWorld::processInput(InputState& in, float dt) {
         if (keyboard) {  // one text field types
             f.typed = {};
             f.backspace = f.del = f.left = f.right = f.home = f.end = f.enter = f.escape = f.tab = false;
+            f.selectAll = f.copy = f.cut = f.paste = false;
+            f.clipboard = {};
         }
         if (navigation || modal) f.navUp = f.navDown = f.navLeft = f.navRight = f.submit = f.cancel = false;
         if (modal) f.hasPointer = false;
         const UiInputResult r = d.ui->processInput(f);
+        if (r.copied && ImGui::GetCurrentContext()) ImGui::SetClipboardText(r.copied->c_str());
         const bool passThrough = (d.flags & kUiPassThrough) != 0;
         if ((r.pointerOver || r.pointerCaptured) && f.hasPointer) {
             pointerFree = false;  // documents below do not get it
