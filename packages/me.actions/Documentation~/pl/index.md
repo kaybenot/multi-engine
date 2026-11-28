@@ -98,6 +98,59 @@ Actions.Start(hero, Dodge, at: e.Time, param: e.Word(0));
 
 Przy akcjach startowanych przez gracza lepsze są `param` albo `facing`: `start` czyta obrót, który każda strona miała w chwili wywołania `Start`, a ten może się różnić o klatkę. Akcja, którą serwer startuje sam (odrzut po trafieniu), dociera do właściciela po jednym RTT: jego przewidywanie jest raz korygowane i wygładzane na ekranie. Start, którego serwer odmówi (jego kod gry go nie wystartuje), kosztuje jedną korektę z powrotem. Ustawienie sieci **Ruch czeka na wejścia** (Ustawienia projektu → Sieć → Czas sieciowy i strumień wejść, domyślnie włączone) sprawia, że serwer porusza postać gracza dopiero wtedy, gdy jego kod gry widział wejścia tego gracza do czasu ruchu, więc akcja wystartowana z wejścia jest już na właściwy krok. Bez niego start, o którym serwer dowie się późno, wchodzi w następnym kroku (jedna korekta). `play_status` pokazuje korekty i sterowane kroki każdego klienta, a `net_telemetry` serwerowe `drivenSteps` i `commandsHeld`.
 
+## Celowanie: akcja, która obraca się do celu
+
+Akcja z **celowaniem** (`"aim"`, sekcja **Celowanie** okna akcji) obraca łańcuch kości (zwykle kręgosłup) o kąt podany przy starcie: cios w powietrzu pochyla się do wroga poniżej, pchnięcie unosi się do wyższego. Kąt idzie ze startem tak jak `param`. Każdy klient obraca pokazywaną pozę (pakiet me.animation: `AnimationAim`), a `Actions.Sweep` tak samo obraca objętości niesione przez łańcuch, więc trafienia na serwerze zgadzają się z tym, co widzą gracze.
+
+```json
+"aim": {
+  "chain": ["mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2"],
+  "weights": [0.25, 0.35, 0.4],
+  "pitch": [-0.6, 0.2],
+  "yaw": [0, 0],
+  "range": [0.1, 0.5],
+  "blend": 0.08
+}
+```
+
+| Pole | Znaczenie |
+|---|---|
+| `chain` | do 4 kości, rodzice pierwsi; każda obraca się wokół własnego stawu, kości poniżej idą za nią |
+| `weights` | udział każdej kości w obrocie (domyślnie równe) |
+| `pitch`, `yaw` | granice kątów startu (radiany; pitch: w górę +, yaw: w lewo +); kąt startu jest do nich przycinany |
+| `range`, `blend` | fazy, w których obraca; wchodzi od początku i wychodzi przed końcem przez `blend` sekund |
+
+Stawy łańcucha są wypiekane z klipu razem z objętościami (po zmianie łańcucha wypiecz ponownie). Startuj akcję u właściciela i na serwerze z tym samym kątem, zapisanym razem z wejściem:
+
+```csharp
+// klient: pochylenie w dół, do klatki piersiowej wroga
+var to = enemyChest - myChest;
+uint aim = Actions.Aim(MathF.Atan2(to.Y, new Vector2(to.X, to.Z).Length()));
+Inputs.Record(_attack, BitConverter.GetBytes(aim));
+Actions.Start(hero, AirSlash, at: NetTime.Now, aim: aim);
+// serwer, z wejścia (sprawdź je: akcja przycina kąt do swoich granic)
+Actions.Start(hero, AirSlash, at: e.Time, aim: e.Word(0));
+// serwer: kapsuły ostrza obrócone tak, jak pokazuje je każdy klient
+int n = Actions.Sweep(run.Action, "blade", from, to, capsules, run.Aim);
+```
+
+## Objętości tam, gdzie encja naprawdę była
+
+`Actions.Sweep` stawia objętość według wypieczonego root motion od startu przebiegu (`run.Origin`, `run.Yaw`). Tam encja jest tylko wtedy, gdy rusza nią klip. Akcja, której drive zostawia wysokość fizyce (impuls w górę, grawitacja), sterowanie gracza w jej trakcie albo encja, która w czasie akcji idzie, są gdzie indziej. `Actions.SweepAt` stawia każdą kapsułę tam, gdzie encja naprawdę była w jej fazie:
+
+- **serwer**: jej historia na osi właściciela (pakiet me.netcode: co gracz z nią zrobił, członkowie grup wysokiej wierności). Komendy właściciela dla najnowszych faz mogą być jeszcze w drodze: `knownTo` mówi, dokąd je postawił. Od tego miejsca zamiata się dalej w kolejnym tiku.
+- **klient**: gdzie ten klient pokazał encję (własną: pozę z predykcji, inne: interpolowane), zapisywane klatka po klatce dla encji z przebiegiem z ostatniej sekundy.
+- Encję, której żadna strona nie trzyma, stawia wypieczony root motion, tak jak `Sweep`.
+
+```csharp
+// serwer, co tik: ostrze od miejsca, do którego już zamiatał, tak daleko, jak doszły komendy właściciela
+Span<ActionCapsule> capsules = stackalloc ActionCapsule[64];
+Span<long> phases = stackalloc long[64];
+int n = Actions.SweepAt(hero, run, "blade", sweptTo - run.Start, now - run.Start, capsules, phases, out long known);
+// capsules[0..n) sprawdzić z każdym celem tam, gdzie był w run.Start + phases[i]
+sweptTo = run.Start + known;
+```
+
 ## API
 
 | Chcesz | Użyj |
@@ -109,6 +162,7 @@ Przy akcjach startowanych przez gracza lepsze są `param` albo `facing`: `start`
 | root motion między fazami | [Actions.RootMotion](api:Actions.RootMotion) |
 | czy akcja porusza kontroler postaci; kierunek w parametrze startu | [Actions.HasDrive](api:Actions.HasDrive), [Actions.DirectionParam](api:Actions.DirectionParam), [Actions.ParamDirection](api:Actions.ParamDirection) |
 | kapsuły wolumenu między fazami (do sweepów) | [Actions.Sweep](api:Actions.Sweep) |
+| to samo, postawione tam, gdzie encja naprawdę była w każdej fazie | [Actions.SweepAt](api:Actions.SweepAt) |
 | zdarzenia akcji | `[Handler] void OnAction(in ActionEvent e)` ([ActionEvent](api:ActionEvent)) |
 
 Serwer emituje zdarzenia oznaczone jako serwerowe, gdy czas akcji je mija; klienci emitują wszystkie zdarzenia na osi czasu, na której pokazują encję. Okno Instances pokazuje liczbę encji z akcjami, starty, przerwania, zdarzenia i koszt na tick.

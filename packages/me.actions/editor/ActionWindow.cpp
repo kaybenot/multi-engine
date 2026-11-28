@@ -258,6 +258,7 @@ void ActionWindow::drawProperties() {
     }
     ImGui::TextDisabled("%s", trf("{} keys", root.contains("keys") && root["keys"].is_array() ? root["keys"].size() : 0).c_str());
     changed |= drawDrive(root);
+    changed |= drawAim();
     if (changed) {
         document_.changed();
         reparse();
@@ -330,6 +331,75 @@ bool ActionWindow::drawDrive(json& root) {
         changed = true;
     }
     if (impulses.empty()) d.erase("impulses");
+    return changed;
+}
+
+// aim: the start's aim turns a chain of bones (the spine) and the volumes they carry, the same on the server and every client.
+bool ActionWindow::drawAim() {
+    bool changed = false;
+    ImGui::SeparatorText(tr("Aim"));
+    const bool has = doc_.contains("aim") && doc_["aim"].is_object();
+    bool on = has;
+    if (ImGui::Checkbox(tr("Aims (the start's aim turns bones)"), &on)) {
+        if (on) doc_["aim"] = json{{"chain", json::array({"mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2"})}, {"pitch", {-0.6, 0.3}}, {"yaw", {0.0, 0.0}}};
+        else doc_.erase("aim");
+        changed = true;
+    }
+    ui::hint(tr("Actions.Start's aim (Actions.Aim(pitch, yaw)) turns these bones about their joints, each by its share, while the range runs: "
+                "every client shows it and the volumes the bones carry turn the same way on the server, so hits follow what players see. "
+                "Bake again after changing the chain."));
+    if (!on) return changed;
+    json& a = doc_["aim"];
+    json& chain = a["chain"];
+    if (!chain.is_array()) chain = json::array();
+    json& weights = a["weights"];
+    for (int i = 0; i < kMaxAimBones; ++i) {
+        ImGui::PushID(i);
+        char bone[64] = {};
+        if (i < static_cast<int>(chain.size()) && chain[static_cast<size_t>(i)].is_string())
+            std::snprintf(bone, sizeof(bone), "%s", chain[static_cast<size_t>(i)].get<std::string>().c_str());
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+        if (ImGui::InputText(trf("Bone {}", i + 1).c_str(), bone, sizeof(bone))) {
+            while (static_cast<int>(chain.size()) <= i) chain.push_back("");
+            chain[static_cast<size_t>(i)] = std::string(bone);
+            while (!chain.empty() && chain.back().get<std::string>().empty()) chain.erase(chain.end() - 1);
+            changed = true;
+        }
+        if (i < static_cast<int>(chain.size())) {
+            ImGui::SameLine();
+            float w = weights.is_array() && i < static_cast<int>(weights.size()) ? weights[static_cast<size_t>(i)].get<float>()
+                                                                                    : 1.0f / static_cast<float>(chain.size());
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+            if (ImGui::SliderFloat("##w", &w, 0.0f, 1.0f, tr("share %.2f"))) {
+                if (!weights.is_array()) weights = json::array();
+                while (weights.size() < chain.size()) weights.push_back(1.0 / static_cast<double>(chain.size()));
+                weights[static_cast<size_t>(i)] = w;
+                changed = true;
+            }
+        }
+        ImGui::PopID();
+    }
+    if (weights.is_null()) a.erase("weights");
+    auto limits = [&](const char* key, const char* label) {
+        float v[2] = {0.0f, 0.0f};
+        if (auto r = a.find(key); r != a.end() && r->is_array() && r->size() >= 2) v[0] = (*r)[0].get<float>(), v[1] = (*r)[1].get<float>();
+        float deg[2] = {v[0] * 57.2957795f, v[1] * 57.2957795f};
+        if (ImGui::DragFloat2(label, deg, 0.5f, -180.0f, 180.0f, "%.1f deg")) {
+            a[key] = {deg[0] / 57.2957795f, deg[1] / 57.2957795f};
+            changed = true;
+        }
+    };
+    limits("pitch", tr("Pitch min / max (up +)"));
+    limits("yaw", tr("Yaw min / max (left +)"));
+    const float length = static_cast<float>(netTimeToSeconds(def_.length));
+    float range[2] = {0.0f, length};
+    if (auto r = a.find("range"); r != a.end() && r->is_array() && r->size() >= 2) range[0] = (*r)[0].get<float>(), range[1] = (*r)[1].get<float>();
+    if (ImGui::DragFloat2(tr("Range##aim"), range, 0.005f, 0.0f, length, "%.3f s")) {
+        a["range"] = {std::clamp(range[0], 0.0f, length), std::clamp(range[1], 0.0f, length)};
+        changed = true;
+    }
+    float blend = a.value("blend", 0.0f);
+    if (ui::dragFloat(tr("Blend in / out"), &blend, 0.005f, 0.0f, length * 0.5f, "%.3f s")) a["blend"] = std::max(0.0f, blend), changed = true;
     return changed;
 }
 

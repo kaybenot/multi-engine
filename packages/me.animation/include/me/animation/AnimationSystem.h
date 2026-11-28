@@ -28,6 +28,7 @@
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/BlendTree.h"
 #include "me/animation/PropertyAnimation.h"
+#include "me/animation/RuntimeIk.h"
 #include "me/animation/StateMachine.h"
 #include "me/animation/Skeleton.h"
 #include "me/rendering/SkinnedPose.h"
@@ -229,6 +230,17 @@ private:
             uint32_t maskPreset = 0;   // kAnimationMaskBits of the player: 0 = every bone
             std::vector<float> mask;   // per bone of the skeleton (resolved when the preset or the skeleton changes)
         } overlay;
+        // Run-time IK (AnimationIk) and an action's aim (AnimationAim) for this frame's pose, in the model's space
+        // (gatherIk() reads the components on the main thread, poseInstance() solves). A goal that was switched off
+        // keeps its last target while its weight fades out.
+        DenseRef ikRef, aimRef;
+        IkGoalSolve ik[AnimationIk::kGoals];
+        float ikWeight[AnimationIk::kGoals] = {};
+        int aimBones[AnimationAim::kBones] = {-1, -1, -1, -1};
+        float aimWeights[AnimationAim::kBones] = {};
+        int aimCount = 0;
+        float aimPitch = 0.0f, aimYaw = 0.0f;
+        std::vector<BoneTransform> ikScratch;
         // property tracks
         EntityProperties properties;
     };
@@ -256,6 +268,8 @@ private:
     Motion& stateMotion(Instance& inst, int layer, int state);
     bool refreshModel(World& world, Instance& inst);
     void finishPose(Instance& inst);
+    void gatherIk(World& world, Instance& inst, float dt);
+    void solveIk(Instance& inst);  // (any thread, like poseInstance)
     void applyProperties(World& world, Instance& inst, const Motion* a, float wa, const Motion* b, float wb, const me::AnimationParameters* params);
     void release(World& world, Instance& inst);
     void removeInstance(size_t index);
@@ -270,7 +284,7 @@ private:
     uint64_t generation_ = 0;
     int32_t eventType_ = -1;
     ComponentId modelId_ = kInvalidComponent, playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent,
-                transformId_ = kInvalidComponent, layersId_ = kInvalidComponent;
+                transformId_ = kInvalidComponent, layersId_ = kInvalidComponent, ikId_ = kInvalidComponent, aimId_ = kInvalidComponent;
     AttachmentIndex tree_;
     EntityProperties::DrivenChanged driven_;
     std::vector<std::pair<Motion*, float>> mix_;  // property tracks of the layers this frame

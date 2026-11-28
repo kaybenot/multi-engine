@@ -56,12 +56,37 @@ void registerAnimationComponents(ComponentRegistry& registry) {
     FieldDesc target = ME_FIELD(AnimationTarget, id, UInt, Reliable);
     target.flags = kFieldUniqueOnCopy;  // a duplicated part is another part
     registry.add<AnimationTarget>(kAnimationTargetName, {target});
+    std::vector<FieldDesc> ik;
+    for (int i = 0; i < AnimationIk::kGoals; ++i) {
+        const std::string n = std::to_string(i);
+        const uint32_t at = static_cast<uint32_t>(offsetof(AnimationIk, goal0) + i * sizeof(AnimationIkGoal));
+        ik.push_back({"bone" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, bone)), 4, FieldKind::UInt, SyncMode::None});
+        ik.push_back({"solver" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, solver)), 4, FieldKind::UInt, SyncMode::None});
+        ik.push_back({"chain" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, chain)), 4, FieldKind::UInt, SyncMode::None});
+        ik.push_back({"flags" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, flags)), 4, FieldKind::UInt, SyncMode::None});
+        ik.push_back({"weight" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, weight)), 4, FieldKind::Float, SyncMode::None});
+        ik.push_back({"target" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, target)), 12, FieldKind::Vec3, SyncMode::None});
+        ik.push_back({"pole" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, pole)), 12, FieldKind::Vec3, SyncMode::None});
+        ik.push_back({"axis" + n, at + static_cast<uint32_t>(offsetof(AnimationIkGoal, axis)), 12, FieldKind::Vec3, SyncMode::None});
+    }
+    ik.push_back(ME_FIELD(AnimationIk, fade, Float, None));
+    registry.add<AnimationIk>(kAnimationIkName, std::move(ik));
+    std::vector<FieldDesc> aim;
+    for (int i = 0; i < AnimationAim::kBones; ++i)
+        aim.push_back(transient({"bone" + std::to_string(i), static_cast<uint32_t>(offsetof(AnimationAim, bone0) + i * 4), 4, FieldKind::UInt, SyncMode::None}));
+    for (int i = 0; i < AnimationAim::kBones; ++i)
+        aim.push_back(transient({"weight" + std::to_string(i), static_cast<uint32_t>(offsetof(AnimationAim, weight0) + i * 4), 4, FieldKind::Float, SyncMode::None}));
+    aim.push_back(transient(ME_FIELD(AnimationAim, pitch, Float, None)));  // written every frame by me.actions: never saved
+    aim.push_back(transient(ME_FIELD(AnimationAim, yaw, Float, None)));
+    registry.add<AnimationAim>(kAnimationAimName, std::move(aim));
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAnimationPlayerName, "Animation");
     registry.setCategory(kAnimationParametersName, "Animation");
     registry.setCategory(kAnimatorName, "Animation");
     registry.setCategory(kAnimatorLayersName, "Animation");
     registry.setCategory(kAnimationTargetName, "Animation");
+    registry.setCategory(kAnimationIkName, "Animation");
+    registry.setCategory(kAnimationAimName, "Animation");
 }
 
 }  // namespace me

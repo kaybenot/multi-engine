@@ -87,7 +87,16 @@
     "Impulse at": "Impuls w",
     "Velocity (x right, y up, -z forward)": "Prędkość (x w prawo, y w górę, -z do przodu)",
     "Replaces the velocity": "Zastępuje prędkość",
-    "+ impulse": "+ impuls"
+    "+ impulse": "+ impuls",
+    "Aim": "Celowanie",
+    "Aims (the start's aim turns bones)": "Celuje (kąt ze startu obraca kości)",
+    "Actions.Start's aim (Actions.Aim(pitch, yaw)) turns these bones about their joints, each by its share, while the range runs: every client shows it and the volumes the bones carry turn the same way on the server, so hits follow what players see. Bake again after changing the chain.": "Kąt celowania z Actions.Start (Actions.Aim(pitch, yaw)) obraca te kości wokół ich stawów, każdą o jej udział, w czasie zakresu: pokazuje to każdy klient, a objętości niesione przez te kości obracają się tak samo na serwerze, więc trafienia zgadzają się z tym, co widać. Po zmianie łańcucha wypiecz akcję ponownie.",
+    "Bone {}": "Kość {}",
+    "share %.2f": "udział %.2f",
+    "Pitch min / max (up +)": "Pochylenie min / max (w górę +)",
+    "Yaw min / max (left +)": "Obrót min / max (w lewo +)",
+    "Range##aim": "Zakres##aim",
+    "Blend in / out": "Wejście / wyjście"
   },
   "Body mask": "Maska ciała",
   "Whole body": "Całe ciało",

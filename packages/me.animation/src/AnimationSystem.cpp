@@ -523,6 +523,8 @@ AnimationSystem::AnimationSystem(World& world, ClientHost* client) : world_(worl
     paramsId_ = reg.idOf(kAnimationParametersName);
     transformId_ = reg.idOf(kTransformName);
     layersId_ = reg.idOf(kAnimatorLayersName);
+    ikId_ = reg.idOf(kAnimationIkName);
+    aimId_ = reg.idOf(kAnimationAimName);
     // parts of Transform a clip drives here are taken from the component, not interpolated
     if (client_)
         driven_ = [client = client_, transform = transformId_](EntityId e, ComponentId c, uint64_t mask) {
@@ -853,7 +855,69 @@ void AnimationSystem::poseInstance(Instance& inst) {
             }
         }
     }
+    solveIk(inst);
     finishPose(inst);
+}
+
+void AnimationSystem::gatherIk(World& world, Instance& inst, float dt) {
+    inst.aimCount = 0;
+    const Skeleton* skeleton = inst.skeleton.get();
+    const AnimationAim* aim = skeleton ? lookup<AnimationAim>(world, aimId_, inst.entity, inst.aimRef) : nullptr;
+    if (aim && (aim->pitch != 0.0f || aim->yaw != 0.0f)) {
+        for (int i = 0; i < AnimationAim::kBones; ++i) {
+            if (!aim->bones()[i]) continue;
+            const int b = skeleton->findHash(aim->bones()[i]);
+            if (b < 0) continue;
+            inst.aimBones[inst.aimCount] = b;
+            inst.aimWeights[inst.aimCount++] = aim->weights()[i];
+        }
+        inst.aimPitch = aim->pitch;
+        inst.aimYaw = aim->yaw;
+    }
+    const AnimationIk* ik = skeleton ? lookup<AnimationIk>(world, ikId_, inst.entity, inst.ikRef) : nullptr;
+    bool any = ik != nullptr;
+    for (float w : inst.ikWeight) any |= w > 0.0f;
+    if (!any) return;
+    // the world -> the model's space: the entity as this client shows it (interpolated, predicted)
+    Transform t;
+    bool placed = client_ && client_->sampleTransform(inst.entity, t);
+    if (!placed && transformId_ != kInvalidComponent)
+        if (const auto* stored = static_cast<const Transform*>(world.get(transformId_, inst.entity))) t = *stored, placed = true;
+    const Quat inverse = conjugate(normalize(t.rotation));
+    auto toModel = [&](Vec3 p) {
+        const Vec3 v = rotate(inverse, p - t.position);
+        return Vec3{t.scale.x != 0.0f ? v.x / t.scale.x : v.x, t.scale.y != 0.0f ? v.y / t.scale.y : v.y, t.scale.z != 0.0f ? v.z / t.scale.z : v.z};
+    };
+    const float fade = ik ? ik->fade : 0.15f;
+    const float step = fade > 0.0f ? dt / fade : 1.0f;
+    for (int i = 0; i < AnimationIk::kGoals; ++i) {
+        IkGoalSolve& g = inst.ik[i];
+        float want = 0.0f;
+        if (ik && placed) {
+            const AnimationIkGoal& c = ik->goal(i);
+            const int bone = c.bone && c.solver != kAnimationIkOff ? skeleton->findHash(c.bone) : -1;
+            if (bone >= 0) {
+                g.solver = c.solver;
+                g.bone = bone;
+                g.chain = static_cast<int>(c.chain);
+                g.hasPole = (c.flags & kAnimationIkPole) != 0;
+                g.target = toModel(c.target);
+                g.pole = toModel(c.pole);
+                g.axis = lengthSq(c.axis) > 1e-12f ? c.axis : Vec3{0, 1, 0};
+                want = std::clamp(c.weight, 0.0f, 1.0f);
+            }
+        }
+        float& w = inst.ikWeight[i];
+        w = w < want ? std::min(want, w + step) : std::max(want, w - step);
+        g.weight = smooth(w);
+    }
+}
+
+void AnimationSystem::solveIk(Instance& inst) {
+    const Skeleton& skeleton = *inst.skeleton;
+    if (inst.aimCount > 0) applyAimPose(skeleton, inst.local, inst.model, inst.aimBones, inst.aimWeights, inst.aimCount, inst.aimPitch, inst.aimYaw);
+    for (const IkGoalSolve& g : inst.ik)
+        if (g.weight > 0.0f) applyIkGoal(skeleton, inst.local, inst.ikScratch, inst.model, g);
 }
 
 void AnimationSystem::update(World& world, float dt) {
@@ -880,7 +944,10 @@ void AnimationSystem::update(World& world, float dt) {
             }
             inst.pose = Instance::Pose::None;
             updatePlayer(world, inst, *player, dt);
-            if (inst.pose != Instance::Pose::None) poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
+            if (inst.pose != Instance::Pose::None) {
+                gatherIk(world, inst, dt);
+                poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
+            }
         }
     }
     if (animatorId_ != kInvalidComponent) {
@@ -897,6 +964,7 @@ void AnimationSystem::update(World& world, float dt) {
             inst.posed = updateAnimator(world, inst, *animator, dt);
             if (inst.posed && inst.skeleton) {
                 inst.pose = Instance::Pose::Animator;
+                gatherIk(world, inst, dt);
                 poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
             } else {
                 inst.posed = false;

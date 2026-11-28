@@ -49,6 +49,7 @@ private:
     void reparse();  // doc_ -> def_ (preview, ranges in microseconds)
     void drawProperties();
     bool drawDrive(nlohmann::json& root);  // rootMotion.drive
+    bool drawAim();                        // aim
     void drawTimeline();
     void drawVolumes();
     void drawPreview2D();

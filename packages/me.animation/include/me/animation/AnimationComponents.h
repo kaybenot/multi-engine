@@ -3,6 +3,7 @@
 // name and memory layout.
 #include <cstdint>
 
+#include "me/core/Math.h"
 #include "me/world/ComponentRegistry.h"
 
 namespace me {
@@ -128,12 +129,65 @@ struct AnimationEvent {
     char clip[64] = {};   // the clip it belongs to (empty for events of animator states)
 };
 
+// Run-time inverse kinematics of a skinned Model, solved by each client on the pose it shows (the server never poses
+// bones: hits and other gameplay do not see it). Four goals, solved in order after the animator's layers, an action's
+// clip and an action's aim (AnimationAim). A goal bends the bones above its end bone so that the bone reaches the
+// target (TwoBone, Chain, Ccd) or its axis points at it (Aim); its weight blends the solved pose in, reached over
+// `fade`. Targets and poles are world positions: set them on the client every frame they move
+// (C#: Animation.SetIkGoal, Animation.ClearIkGoal). Not replicated: each world has its own (a prefab may carry it).
+enum AnimationIkSolver : uint32_t {
+    kAnimationIkOff = 0,
+    kAnimationIkTwoBone = 1,  // the end bone, its parent and grandparent (a hand: forearm and upper arm), bending towards the pole
+    kAnimationIkChain = 2,    // FABRIK over `chain` bones above the end bone (default 3)
+    kAnimationIkCcd = 3,      // CCD over `chain` bones above the end bone (default 3)
+    kAnimationIkAim = 4,      // the end bone's `axis` points at the target, the turn spread over `chain` bones ending with it (default 1)
+};
+enum AnimationIkFlags : uint32_t {
+    kAnimationIkPole = 1u << 0,  // TwoBone: `pole` is set (else the middle joint keeps bending the way the clip bends it)
+};
+struct AnimationIkGoal {
+    uint32_t bone = 0;    // nameHash of the end bone (0: off)
+    uint32_t solver = 0;  // AnimationIkSolver
+    uint32_t chain = 0;   // how many bones turn (0: the solver's default)
+    uint32_t flags = 0;   // AnimationIkFlags
+    float weight = 0.0f;  // 0..1: how much of the solved pose
+    Vec3 target;          // world position
+    Vec3 pole;            // world position the middle joint (elbow, knee) bends towards (kAnimationIkPole)
+    Vec3 axis;            // Aim: the end bone's own axis that points at the target (zero: +Y, along the bone)
+};
+struct AnimationIk {
+    static constexpr int kGoals = 4;
+    AnimationIkGoal goal0, goal1, goal2, goal3;
+    float fade = 0.15f;  // seconds a goal's weight takes from 0 to 1 (0: at once)
+    AnimationIkGoal& goal(int i) { return (&goal0)[i]; }
+    const AnimationIkGoal& goal(int i) const { return (&goal0)[i]; }
+};
+static_assert(sizeof(AnimationIkGoal) == 56 && sizeof(AnimationIk) == 4 * 56 + 4, "C# MultiEngine.AnimationIk has this layout (14 words a goal)");
+
+// The aim of a running action (package me.actions writes it on every client, for each entity it shows running an
+// action with "aim"): the bones of a chain (e.g. the spine) turn, in the model's space and each about its own joint,
+// by the part `weight<i>` of the rotation yaw (around +Y) after pitch (around +X; positive: up). The action's swept
+// volumes turn the same way on the server (me.actions: ActionDef::sweep with the run's aim), so what a client shows
+// hitting is what hits. Applied before AnimationIk. Not replicated.
+struct AnimationAim {
+    static constexpr int kBones = 4;
+    uint32_t bone0 = 0, bone1 = 0, bone2 = 0, bone3 = 0;  // nameHash, parents before children (0: unused)
+    float weight0 = 0, weight1 = 0, weight2 = 0, weight3 = 0;
+    float pitch = 0.0f, yaw = 0.0f;  // radians, already scaled by the action's blend in / out
+    const uint32_t* bones() const { return &bone0; }
+    const float* weights() const { return &weight0; }
+};
+// The rotation bone `i` of an aim turns by (the same on the server's volumes and the client's pose).
+inline Quat aimBoneRotation(float pitch, float yaw, float weight) { return slerp(Quat{}, quatFromYawPitchRoll(yaw, pitch), weight); }
+
 inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
 inline constexpr const char* kAnimationEventName = "MultiEngine.AnimationEvent";
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
 inline constexpr const char* kAnimationParametersName = "MultiEngine.AnimationParameters";
 inline constexpr const char* kAnimatorLayersName = "MultiEngine.AnimatorLayers";
 inline constexpr const char* kAnimationTargetName = "MultiEngine.AnimationTarget";
+inline constexpr const char* kAnimationIkName = "MultiEngine.AnimationIk";
+inline constexpr const char* kAnimationAimName = "MultiEngine.AnimationAim";
 
 void registerAnimationComponents(ComponentRegistry& registry);
 

@@ -148,9 +148,12 @@ public:
                 "direction: param|start|facing|world, impulses: [{time, velocity: [x, y, -z forward], set}]}}: with a drive the root motion "
                 "moves the CharacterController (dash, launch, knockback), predicted by the owner's client, the same on the server "
                 "(direction param: Actions.DirectionParam(yaw) as the start's param; impulse-only actions: horizontal none), "
-                "volumes [{name, bone, radius, from, to}]. "
-                "Given `action` (JSON) replaces those keys of the file (the rest stays); bake: true bakes root motion and volumes from "
-                "the clip. Returns the file's JSON and what the compiled action holds (ranges in s, tags resolved).",
+                "volumes [{name, bone, radius, from, to}], aim {chain: [bones, parents first, up to 4], weights: [shares of the "
+                "rotation], pitch: [min, max], yaw: [min, max] (radians; pitch up +, yaw left +), range: [from, to], blend (s)}: the start's "
+                "aim (Actions.Start(..., aim: Actions.Aim(pitch, yaw))) turns these bones about their joints on every client and the "
+                "volumes they carry the same way in Actions.Sweep (the server's hits follow what players see). "
+                "Given `action` (JSON) replaces those keys of the file (the rest stays); bake: true bakes root motion, volumes and the "
+                "aim's joints from the clip. Returns the file's JSON and what the compiled action holds (ranges in s, tags resolved).",
             .input = ToolSchema()
                          .string("path", "The .action file, e.g. 'Assets/Combat/Slash.action' (created when missing)")
                          .object("action", "Keys to set (see the description); omitted: only read")
@@ -216,7 +219,9 @@ private:
                                    {"events", def.events.size()},
                                    {"rootMotionKeys", def.rootMotion.size()},
                                    {"drive", def.drive.enabled},
-                                   {"volumes", def.volumes.size()}}}});
+                                   {"volumes", def.volumes.size()},
+                                   {"aim", def.aim.enabled},
+                                   {"aimJointSamples", def.aim.samples.size()}}}});
     }
 
     std::unique_ptr<ActionWindow> window_;

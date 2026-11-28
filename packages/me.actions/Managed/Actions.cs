@@ -27,6 +27,8 @@ public partial struct ActionState : IComponent
     [Sync(SyncMode.Reliable)] public uint Seed;
     /// <summary>Game data given to the start.</summary>
     [Sync(SyncMode.Reliable)] public uint Param;
+    /// <summary>The start's aim (<see cref="Actions.Aim"/>) for an action with <c>"aim"</c>; 0: none.</summary>
+    [Sync(SyncMode.Reliable)] public uint Aim;
     /// <summary>Grows with every start.</summary>
     [Sync(SyncMode.Reliable)] public ushort Sequence;
     /// <summary>0: runs to its end; else the reason it was interrupted (game codes, 1 by default).</summary>
@@ -85,6 +87,9 @@ public struct ActionRun
     public ushort Sequence;
     /// <summary>0: runs to its end; else why it was interrupted.</summary>
     public byte Interrupted;
+    private byte _pad;
+    /// <summary>The start's aim (<see cref="Actions.Aim"/>; 0: none).</summary>
+    public uint Aim;
     /// <summary>The phase (time since the start) at <paramref name="time"/>.</summary>
     /// <param name="time">Network time.</param>
     public readonly long PhaseAt(long time) => time - Start;
@@ -123,7 +128,7 @@ public readonly record struct ActionCapsule(Vector3 A, Vector3 B, float Radius);
 public static unsafe class Actions
 {
     [DllImport("me.actions", EntryPoint = "meActionsStart")]
-    private static extern long NativeStart(nint host, int isServer, uint entity, ulong action, long at, uint seed, uint param);
+    private static extern long NativeStart(nint host, int isServer, uint entity, ulong action, long at, uint seed, uint param, uint aim);
     [DllImport("me.actions", EntryPoint = "meActionsInterrupt")]
     private static extern int NativeInterrupt(nint host, int isServer, uint entity, uint reason, long at);
     [DllImport("me.actions", EntryPoint = "meActionsRunAt")]
@@ -143,7 +148,16 @@ public static unsafe class Actions
     [DllImport("me.actions", EntryPoint = "meActionsRootMotion")]
     private static extern int NativeRootMotion(ulong action, long p0, long p1, float* out4);
     [DllImport("me.actions", EntryPoint = "meActionsSweep")]
-    private static extern uint NativeSweep(ulong action, byte* volume, long p0, long p1, float* out7, uint max);
+    private static extern uint NativeSweep(ulong action, byte* volume, long p0, long p1, float* out7, uint max, uint aim);
+    [DllImport("me.actions", EntryPoint = "meActionsSweepAt")]
+    private static extern uint NativeSweepAt(nint host, int isServer, uint entity, long start, byte* volume, long p0, long p1, float* out7,
+                                             long* phases, uint max, long* knownTo);
+    [DllImport("me.actions", EntryPoint = "meActionsPackAim")]
+    private static extern uint NativePackAim(float pitch, float yaw);
+    [DllImport("me.actions", EntryPoint = "meActionsUnpackAim")]
+    private static extern void NativeUnpackAim(uint aim, float* out2);
+    [DllImport("me.actions", EntryPoint = "meActionsAimLimits")]
+    private static extern int NativeAimLimits(ulong action, float* out4);
     [DllImport("me.actions", EntryPoint = "meActionsHasDrive")]
     private static extern int NativeHasDrive(ulong action);
     [DllImport("me.actions", EntryPoint = "meActionsDirectionParam")]
@@ -162,9 +176,60 @@ public static unsafe class Actions
     /// <param name="at">Network time of the start (<see cref="NetTime.None"/>: now).</param>
     /// <param name="seed">Randomness both sides agree on.</param>
     /// <param name="param">Game data.</param>
+    /// <param name="aim">For an action with <c>"aim"</c>: where it aims (<see cref="Aim"/>; the same value on the client and
+    /// the server: record it with the input). Its chain of bones turns on every client and its volumes turn the same way
+    /// in <see cref="Sweep"/>.</param>
     /// <returns>The start time used, or <see cref="NetTime.None"/> (no such action, not the owner).</returns>
-    public static long Start(EntityId entity, AssetRef action, long at = NetTime.None, uint seed = 0, uint param = 0) =>
-        Host == 0 ? NetTime.None : NativeStart(Host, Side, entity.Value, action.Id, at, seed, param);
+    public static long Start(EntityId entity, AssetRef action, long at = NetTime.None, uint seed = 0, uint param = 0, uint aim = 0) =>
+        Host == 0 ? NetTime.None : NativeStart(Host, Side, entity.Value, action.Id, at, seed, param, aim);
+
+    /// <summary>A start's aim (<see cref="Start"/>'s <c>aim</c>): pitch around the entity's right axis (positive: up), then
+    /// yaw around +Y (positive: to the left), radians, packed in one word (steps of 0.0001 rad). The action clamps it to the
+    /// limits of its <c>"aim"</c>.</summary>
+    /// <param name="pitch">Radians, up positive.</param>
+    /// <param name="yaw">Radians, left positive.</param>
+    /// <example>
+    /// <code>
+    /// // client: the attack in the air tilts down at the enemy's chest (the same aim goes to the server with the input)
+    /// var to = enemyChest - myChest;
+    /// float pitch = MathF.Atan2(to.Y, new Vector2(to.X, to.Z).Length());
+    /// uint aim = Actions.Aim(pitch, 0);
+    /// Inputs.Record(AttackChannel, BitConverter.GetBytes(aim));
+    /// Actions.Start(hero, AirSlash, at: NetTime.Now, aim: aim);
+    /// // server: Actions.Start(hero, AirSlash, at: input.Time, aim: input.Word(0));
+    /// </code>
+    /// </example>
+    public static uint Aim(float pitch, float yaw = 0f) => NativePackAim(pitch, yaw);
+
+    /// <summary>The pitch and yaw (radians) an <see cref="Aim"/> value carries.</summary>
+    /// <param name="aim">A start's aim.</param>
+    /// <param name="pitch">Radians, up positive.</param>
+    /// <param name="yaw">Radians, left positive.</param>
+    public static void AimAngles(uint aim, out float pitch, out float yaw)
+    {
+        float* v = stackalloc float[2];
+        NativeUnpackAim(aim, v);
+        pitch = v[0];
+        yaw = v[1];
+    }
+
+    /// <summary>The limits of an action's <c>"aim"</c> (radians); false: it has none.</summary>
+    /// <param name="action">The .action.</param>
+    /// <param name="pitchMin">Lowest pitch.</param>
+    /// <param name="pitchMax">Highest pitch.</param>
+    /// <param name="yawMin">Most to the right.</param>
+    /// <param name="yawMax">Most to the left.</param>
+    public static bool AimLimits(AssetRef action, out float pitchMin, out float pitchMax, out float yawMin, out float yawMax)
+    {
+        float* v = stackalloc float[4];
+        bool has = NativeAimLimits(action.Id, v) != 0;
+        pitchMin = v[0];
+        pitchMax = v[1];
+        yawMin = v[2];
+        yawMax = v[3];
+        if (!has) pitchMin = pitchMax = yawMin = yawMax = 0;
+        return has;
+    }
 
     /// <summary>Interrupts the entity's action at <paramref name="at"/> (omitted: now). Server: authoritative; owner's
     /// client: predicted.</summary>
@@ -286,18 +351,64 @@ public static unsafe class Actions
     /// <param name="from">Phase.</param>
     /// <param name="to">Phase.</param>
     /// <param name="output">Where to write them.</param>
+    /// <param name="aim">The run's aim (<see cref="ActionRun.Aim"/>): the volumes turn with the action's chain of bones, as
+    /// every client shows it.</param>
     /// <returns>How many there are (may be more than fit).</returns>
-    public static int Sweep(AssetRef action, string volume, long from, long to, Span<ActionCapsule> output)
+    public static int Sweep(AssetRef action, string volume, long from, long to, Span<ActionCapsule> output, uint aim = 0)
     {
         var name = Encoding.UTF8.GetBytes(volume + "\0");
         float* values = stackalloc float[7 * 32];
         uint max = (uint)Math.Min(output.Length, 32);
         uint n;
-        fixed (byte* v = name) n = NativeSweep(action.Id, v, from, to, values, max);
+        fixed (byte* v = name) n = NativeSweep(action.Id, v, from, to, values, max, aim);
         for (int i = 0; i < Math.Min((int)n, (int)max); i++)
         {
             float* c = values + i * 7;
             output[i] = new ActionCapsule(new Vector3(c[0], c[1], c[2]), new Vector3(c[3], c[4], c[5]), c[6]);
+        }
+        return (int)n;
+    }
+
+    /// <summary>The capsules a volume of an entity's run sweeps from phase <paramref name="from"/> to
+    /// <paramref name="to"/>, in world space, each placed where the entity really was at its phase: the server takes the
+    /// entity's history on its owner's axis (what the player did with it; package me.netcode, members of high-fidelity
+    /// groups), a client where it showed the entity. <see cref="Sweep"/> knows only the baked root motion: an action whose
+    /// drive leaves movement to the physics (gravity, impulses, the player's control) is elsewhere, and so is an entity
+    /// that walks during it. The run's aim turns them as in Sweep.</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="run">Its run (<see cref="RunAt"/>).</param>
+    /// <param name="volume">The volume's name.</param>
+    /// <param name="from">Phase.</param>
+    /// <param name="to">Phase.</param>
+    /// <param name="output">Where to write them (consecutive capsules form the swept volume).</param>
+    /// <param name="phases">The phase of each capsule (as long as output, or empty).</param>
+    /// <param name="knownTo">The phase of the last capsule written. On the server the owner's commands may not have
+    /// arrived for the rest yet (a client: it has not shown that yet), and more than fit are left for a next call: sweep
+    /// from there again. An entity the history does not keep is placed by the baked root motion (as Sweep).</param>
+    /// <returns>How many were placed (more than fit when output or 64 is too few: knownTo stops at the last written).</returns>
+    /// <example><code>
+    /// long known;
+    /// int n = Actions.SweepAt(e, run, "blade", sweptTo, now - run.Start, capsules, phases, out known);
+    /// // test capsules[0..n) against the targets where they were at run.Start + phases[i], then sweptTo = known
+    /// </code></example>
+    public static int SweepAt(EntityId entity, in ActionRun run, string volume, long from, long to, Span<ActionCapsule> output,
+                              Span<long> phases, out long knownTo)
+    {
+        knownTo = from - 1;
+        if (Host == 0) return 0;
+        var name = Encoding.UTF8.GetBytes(volume + "\0");
+        float* values = stackalloc float[7 * 64];
+        long* times = stackalloc long[64];
+        uint max = (uint)Math.Min(output.Length, 64);
+        uint n;
+        long known;
+        fixed (byte* v = name) n = NativeSweepAt(Host, Side, entity.Value, run.Start, v, from, to, values, times, max, &known);
+        knownTo = known;
+        for (int i = 0; i < Math.Min((int)n, (int)max); i++)
+        {
+            float* c = values + i * 7;
+            output[i] = new ActionCapsule(new Vector3(c[0], c[1], c[2]), new Vector3(c[3], c[4], c[5]), c[6]);
+            if (i < phases.Length) phases[i] = times[i];
         }
         return (int)n;
     }

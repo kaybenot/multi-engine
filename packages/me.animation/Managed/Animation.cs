@@ -315,6 +315,51 @@ public static unsafe class Animation
         return true;
     }
 
+    /// <summary>Sets a run-time IK goal of a client's pose (adds <see cref="AnimationIk"/> if needed). Call it every frame the
+    /// target moves; the goal's weight reaches <paramref name="weight"/> over <see cref="AnimationIk.Fade"/>. Only what this
+    /// client shows changes (the server never poses bones).</summary>
+    /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
+    /// <param name="slot">The goal, 0..3 (solved in this order).</param>
+    /// <param name="bone">The end bone's name ("mixamorig:LeftHand").</param>
+    /// <param name="solver">How the bones bend.</param>
+    /// <param name="target">Where the end bone goes (Aim: what its axis points at), world space.</param>
+    /// <param name="weight">0..1.</param>
+    /// <param name="pole">TwoBone: where the middle joint bends towards, world space (null: the way the pose bends it).</param>
+    /// <param name="chain">How many bones turn (0: the solver's default: TwoBone 2, Chain and Ccd 3, Aim 1).</param>
+    /// <param name="axis">Aim: the end bone's own axis that points at the target (default +Y, along the bone).</param>
+    public static void SetIkGoal(EntityId entity, int slot, string bone, IkSolver solver, Vector3 target, float weight = 1f, Vector3? pole = null,
+                                 int chain = 0, Vector3 axis = default)
+    {
+        if ((uint)slot >= AnimationIk.Goals) throw new ArgumentOutOfRangeException(nameof(slot), "Animation.SetIkGoal: slot 0..3");
+        var world = CurrentWorld.World;
+        ref var ik = ref world.Has<AnimationIk>(entity) ? ref world.Get<AnimationIk>(entity) : ref world.Add(entity, new AnimationIk());
+        fixed (uint* b = &ik.Bone0)
+        {
+            // a goal's fields in the component's layout: bone, solver, chain, flags, weight, target, pole, axis (14 words)
+            uint* g = b + slot * GoalWords;
+            g[0] = AnimationParameters.Hash(bone);
+            g[1] = (uint)solver;
+            g[2] = (uint)Math.Max(chain, 0);
+            g[3] = pole.HasValue ? 1u : 0u;
+            *(float*)(g + 4) = Math.Clamp(weight, 0f, 1f);
+            *(Vector3*)(g + 5) = target;
+            *(Vector3*)(g + 8) = pole ?? default;
+            *(Vector3*)(g + 11) = axis;
+        }
+    }
+
+    /// <summary>Switches an IK goal off: its weight fades out over <see cref="AnimationIk.Fade"/> (towards its last target).</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="slot">The goal, 0..3.</param>
+    public static void ClearIkGoal(EntityId entity, int slot)
+    {
+        if ((uint)slot >= AnimationIk.Goals || !CurrentWorld.World.Has<AnimationIk>(entity)) return;
+        ref var ik = ref CurrentWorld.World.Get<AnimationIk>(entity);
+        fixed (uint* b = &ik.Bone0) b[slot * GoalWords + 4] = 0;  // the weight: 0.0f
+    }
+
+    const int GoalWords = 14;
+
     /// <summary>Length of a clip in seconds, or -1 if the model has no such clip. Works on the server too
     /// (for timing gameplay to an animation).</summary>
     /// <param name="model">The model file that holds the clip.</param>

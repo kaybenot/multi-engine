@@ -579,6 +579,118 @@ void testActionEvaluation() {
     std::filesystem::remove(file);
 }
 
+// An action's aim: the start's aim (pitch, yaw) turns a chain's joints and the volumes they carry (sweep: the server's
+// hits), clamped and blended in / out; it travels with the start (predicted, confirmed) and every client writes the
+// angles it shows into AnimationAim (package me.animation turns the pose by them the same way).
+void testActionAim() {
+    std::printf("actions: aim turns the chain's volumes, travels with the start, poses on every client\n");
+    using namespace me::actions;
+    addTestActions();
+    ActionDef def;
+    std::string error;
+    SC_CHECK(parseActionJson(nlohmann::json::parse(R"({
+        "length": 0.6,
+        "volumes": [ {"name": "blade", "radius": 0.08, "samples": [[0, 0.3,1.3,-0.2, 0.3,1.3,-1.2], [0.6, 0.3,1.3,-0.2, 0.3,1.3,-1.2]]} ],
+        "aim": { "chain": ["Spine", "Chest"], "weights": [0.4, 0.6], "pitch": [-0.6, 0.2], "yaw": [-0.3, 0.3], "range": [0.1, 0.5], "blend": 0.05 }
+    })"), def, &error));
+    SC_CHECK(def.aim.enabled && def.aim.bones() == 2 && std::abs(def.aim.weights[1] - 0.6f) < 1e-6f && def.aim.pitchMin == -0.6f &&
+             def.aim.range.begin == 100'000 && def.aim.range.end == 500'000 && def.aim.blend == 50'000);
+    // baked joints (the editor bakes them from the clip): the spine at 1.0 m, the chest at 1.2 m
+    for (NetTime t = 0; t <= def.length; t += 100'000) {
+        AimSample a;
+        a.time = t;
+        a.joints[0] = {0, 1.0f, 0};
+        a.joints[1] = {0, 1.2f, 0};
+        def.aim.samples.push_back(a);
+    }
+    // JSON and the compiled file keep it
+    ActionDef again;
+    SC_CHECK(parseActionJson(actionToJson(def), again) && again.aim.enabled && again.aim.chain == def.aim.chain && again.aim.yawMax == 0.3f);
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "me_realtime_aim.action";
+    ActionDef back;
+    SC_CHECK(writeActionFile(file, def, &error) && readActionFile(file, back, &error));
+    SC_CHECK(back.aim.enabled && back.aim.samples.size() == def.aim.samples.size() && back.aim.blend == def.aim.blend &&
+             std::abs(back.aim.samples[2].joints[1].y - 1.2f) < 1e-6f);
+    std::filesystem::remove(file);
+    // packing, blending, clamping
+    float pitch = 0.0f, yaw = 0.0f;
+    unpackAim(packAim(-0.3512f, 0.1f), pitch, yaw);
+    SC_CHECK(std::abs(pitch + 0.3512f) < 1e-4f && std::abs(yaw - 0.1f) < 1e-4f);
+    SC_CHECK(def.aim.weightAt(50'000) == 0.0f && def.aim.weightAt(300'000) == 1.0f && std::abs(def.aim.weightAt(125'000) - 0.5f) < 1e-4f &&
+             def.aim.weightAt(500'001) == 0.0f);
+    def.aim.anglesAt(packAim(-2.0f, 0.0f), 300'000, pitch, yaw);
+    SC_CHECK(pitch == -0.6f && yaw == 0.0f);
+    // the sweep: the blade turns about the spine, then (moved with it) about the chest, by the weights' shares
+    const uint32_t aim = packAim(-0.5f, 0.2f);
+    std::vector<Capsule> plain, turned;
+    SC_CHECK(def.sweep(fnv1a32("blade"), 300'000, 300'000, plain) && def.sweep(fnv1a32("blade"), 300'000, 300'000, turned, aim));
+    unpackAim(aim, pitch, yaw);
+    Vec3 joints[2] = {{0, 1.0f, 0}, {0, 1.2f, 0}};
+    Vec3 tip = plain[0].b;
+    for (int i = 0; i < 2; ++i) {
+        const Quat r = slerp(Quat{}, quatFromYawPitchRoll(yaw, pitch), def.aim.weights[i]);
+        tip = joints[i] + rotate(r, tip - joints[i]);
+        if (i == 0) joints[1] = joints[0] + rotate(r, joints[1] - joints[0]);
+    }
+    SC_CHECK(turned.size() == 1 && std::sqrt(distanceSq(turned[0].b, tip)) < 1e-5f);
+    SC_CHECK(turned[0].b.y < plain[0].b.y - 0.2f);  // aimed down: the tip lower
+    std::vector<Capsule> outside, none;
+    def.sweep(fnv1a32("blade"), 50'000, 50'000, outside, aim);
+    def.sweep(fnv1a32("blade"), 300'000, 300'000, none, 0);
+    SC_CHECK(std::sqrt(distanceSq(outside[0].b, plain[0].b)) < 1e-6f && std::sqrt(distanceSq(none[0].b, plain[0].b)) < 1e-6f);
+
+    // over the network: the owner predicts the start with its aim, the server starts it from the input with the same
+    constexpr uint64_t kAimed = 0x5A5A000000000009ull;
+    ActionLibrary::instance().add(kAimed, def);
+    ArenaModule game;
+    game.serverTick = [&](MapInstance& srv, float) {
+        auto* actions = ActionsServerSystem::of(srv);
+        for (ClientId c : srv.clients())
+            for (const InputEvent& e : srv.newInputs(c)) {
+                if (e.channel != 4) continue;
+                const uint32_t a = e.u(0);
+                actions->start(game.players[c], kAimed, e.time, 0, 0, a);
+            }
+    };
+    bool press = false;
+    NetTime predicted = kNoNetTime;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (index != 0 || !press) return;
+        press = false;
+        c.recordInput(4, &aim, 4);
+        predicted = ActionsClientSystem::of(c)->predictStart(game.players[c.id()], kAimed, c.netNow(), 0, 0, aim);
+    };
+    Scenario sc(game, {.clients = 2, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    sc.setNet(1, {.latencyMs = 40, .jitterMs = 10});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    const ComponentId aimId = sc.client(0).world().registry().idOf("MultiEngine.AnimationAim");
+    SC_CHECK(aimId != kInvalidComponent);
+    press = true;
+    const EntityId hero = game.players[sc.client(0).id()];
+    // the owner: aimed at once (its view time is now), the strongest in the middle of the range
+    float ownPitch = 0.0f, otherPitch = 0.0f;
+    for (int frame = 0; frame < 60; ++frame) {
+        sc.run(1.0 / 60.0);
+        if (aimId == kInvalidComponent) break;
+        if (const auto* a = static_cast<const AnimationAim*>(sc.client(0).world().get(aimId, hero))) ownPitch = std::min(ownPitch, a->pitch);
+        if (const auto* a = static_cast<const AnimationAim*>(sc.client(1).world().get(aimId, hero))) otherPitch = std::min(otherPitch, a->pitch);
+    }
+    std::printf("  strongest pitch shown: owner %.3f, other client %.3f (aim -0.5)\n", ownPitch, otherPitch);
+    SC_CHECK(std::abs(ownPitch + 0.5f) < 2e-3f && std::abs(otherPitch + 0.5f) < 2e-3f);
+    auto* server = ActionsServerSystem::of(sc.instance());
+    const ActionRecord* run = server->timeline().startedBy(hero, predicted);
+    SC_CHECK(run && run->start == predicted && run->aim == aim);
+    const ActionRecord* seen = ActionsClientSystem::of(sc.client(1))->timeline().startedBy(hero, predicted);
+    SC_CHECK(seen && seen->aim == aim);
+    SC_CHECK(ActionsClientSystem::of(sc.client(0))->stats().confirmed == 1);
+    // after the range: the pose is not turned any more
+    sc.run(0.5);
+    if (aimId != kInvalidComponent)
+        if (const auto* a = static_cast<const AnimationAim*>(sc.client(1).world().get(aimId, hero))) SC_CHECK(a->pitch == 0.0f && a->yaw == 0.0f);
+}
+
 // One reliable change per start, nothing while it runs; every client knows the same run (start, end) and answers
 // IsInWindow the same as the server for the same times; a late joiner gets the run that is going on.
 void testActionReplication() {
@@ -1119,6 +1231,103 @@ void testDrivenLaunchAt150() {
     }
     std::printf("  corrections %llu\n", static_cast<unsigned long long>(client.predictionStats().corrections - corrections));
     SC_CHECK(client.predictionStats().corrections == corrections);
+}
+
+// E36: an action whose drive leaves the height to the physics (an impulse up, gravity) is swept where the entity
+// really was (sweepAt): the owner's client where it showed itself, the server from its history on the owner's axis
+// (what the player saw), stopping where the owner's commands end. The baked placement (ActionDef::sweep from the
+// start) stays at the start's height.
+void testSweepAtFollowsPhysics() {
+    std::printf("actions sweepAt: volumes where the entity was (an impulse up, 150 ms ping)\n");
+    using namespace me::actions;
+    addDriveActions();
+    constexpr uint64_t kLeapSlash = kDriveIds | 0xD4;
+    {
+        ActionDef def;
+        std::string error;
+        SC_CHECK(parseActionJson(nlohmann::json::parse(R"({"length": 0.6,
+            "rootMotion": {"source": "none", "drive": {"horizontal": "none", "direction": "facing",
+                           "impulses": [{"time": 0, "velocity": [0, 7, 0], "set": true}]}},
+            "volumes": [{"name": "blade", "bone": "hand", "radius": 0.1, "from": [0, 0, 0], "to": [0, 0, -1],
+                         "samples": [[0, 0, 1, -0.5, 0, 1, -1.5], [0.6, 0, 1, -0.5, 0, 1, -1.5]]}]})"),
+                                   def, &error));
+        ActionLibrary::instance().add(kLeapSlash, def);
+    }
+    DriveGame g;
+    g.game.spawnAt = [](ClientId) { return Vec3{0, 0, 0}; };
+    const auto spawned = g.game.playerSpawned;
+    g.game.playerSpawned = [spawned](MapInstance& s, ClientId c, EntityId e) {
+        spawned(s, c, e);
+        s.world().add<NetFidelity>(e)->reach = 2.5f;
+    };
+    const auto started = g.game.serverStart;
+    g.game.serverStart = [started](MapInstance& s) {  // someone close: the player is in a group, the history keeps it
+        started(s);
+        World& w = s.world();
+        const EntityId other = w.create();
+        w.add<Transform>(other)->position = {3, 0, 0};
+        w.add<NetFidelity>(other)->reach = 2.5f;
+    };
+    Scenario sc(g.game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    ClientHost& client = sc.client(0);
+    const EntityId own = client.predictedEntity();
+    if (own == kInvalidEntity) {
+        SC_CHECK(own != kInvalidEntity);
+        return;
+    }
+    const ActionsServerSystem* server = ActionsServerSystem::of(sc.instance());
+    const ActionsClientSystem* actions = ActionsClientSystem::of(client);
+    const uint32_t blade = fnv1a32("blade");
+    const PositionAt clientWhere = [&](NetTime t, Vec3& at) { return actions->positionAt(own, t, at); };
+    const PositionAt serverWhere = [&](NetTime t, Vec3& at) { return server->positionAt(own, t, at); };
+    g.pressAction = kLeapSlash;
+    g.press = true;
+    float clientWorst = 0.0f, serverWorst = 0.0f, bakedLeast = 1e9f;
+    int clientChecks = 0, serverChecks = 0, waited = 0;
+    NetTime shownAt = 0;  // the netNow() of the previous frame, where the client showed its entity then
+    Transform shown;
+    for (int f = 0; f < 70; ++f) {
+        sc.step();
+        // the owner's client: the run at the phase of the previous frame, where it showed itself then
+        if (const ActionRecord* r = actions->timeline().at(own, shownAt); shownAt != 0 && r && r->action == kLeapSlash) {
+            std::vector<PlacedCapsule> placed;
+            NetTime known = 0;
+            if (sweepAt(*r, blade, shownAt - r->start, shownAt - r->start, clientWhere, placed, known) && placed.size() == 1) {
+                clientWorst = std::max(clientWorst, std::abs(placed[0].a.y - (shown.position.y + 1.0f)));
+                ++clientChecks;
+            }
+            std::vector<Capsule> baked;
+            if (shownAt - r->start > 200'000 && r->def->sweep(blade, shownAt - r->start, shownAt - r->start, baked) && !baked.empty())
+                bakedLeast = std::min(bakedLeast, std::abs(r->origin.y + baked[0].a.y - (shown.position.y + 1.0f)));
+        }
+        shownAt = client.sampleTransform(own, shown) ? client.netNow() : 0;
+        // the server: the whole run so far, each capsule over where the owner's client showed itself at that phase
+        const NetTime serverNow = sc.instance().netNow();
+        if (const ActionRecord* r = server->timeline().startedBy(own, serverNow); r && r->action == kLeapSlash && r->start < serverNow) {
+            const NetTime to = std::min(serverNow, r->end) - r->start;
+            std::vector<PlacedCapsule> placed;
+            NetTime known = 0;
+            SC_CHECK(sweepAt(*r, blade, 0, to, serverWhere, placed, known));
+            if (known < to) ++waited;
+            for (const PlacedCapsule& c : placed) {
+                // the history keeps a sample per tick (several commands when they arrive together) and interpolates
+                // linearly: around the impulse's kink it is off by up to a few steps' rise, in flight by millimetres
+                Vec3 seen;
+                if (c.phase < 100'000 || actions->positionAt(own, r->start + c.phase, seen) != PositionKnown::Yes) continue;
+                serverWorst = std::max(serverWorst, std::abs(c.a.y - (seen.y + 1.0f)));
+                ++serverChecks;
+            }
+        }
+    }
+    std::printf("  client: %d checks, worst %.3f m; server: %d checks, worst %.3f m, waited for commands %d times; baked: off by >= %.2f m\n",
+                clientChecks, clientWorst, serverChecks, serverWorst, waited, bakedLeast);
+    SC_CHECK(clientChecks > 20 && clientWorst < 0.01f);
+    SC_CHECK(serverChecks > 20 && serverWorst < 0.05f);
+    SC_CHECK(waited > 0);          // at 150 ms the server's now is past the owner's last command
+    SC_CHECK(bakedLeast > 0.5f);   // what the baked volume alone would have judged
 }
 
 // The server knocks the player back (game code, no input): the owner learns of it a ping later, so its prediction is
@@ -2272,6 +2481,7 @@ int main(int argc, char** argv) {
         {"testPredictionCorrection", testPredictionCorrection},
         {"testCharacterAt150", testCharacterAt150},
         {"testActionEvaluation", testActionEvaluation},
+        {"testActionAim", testActionAim},
         {"testActionReplication", testActionReplication},
         {"testPredictedActionStart", testPredictedActionStart},
         {"testPredictedInterruptAfterConfirm", testPredictedInterruptAfterConfirm},
@@ -2279,6 +2489,7 @@ int main(int argc, char** argv) {
         {"testActionDriveEvaluation", testActionDriveEvaluation},
         {"testDrivenDashAt150", testDrivenDashAt150},
         {"testDrivenLaunchAt150", testDrivenLaunchAt150},
+        {"testSweepAtFollowsPhysics", testSweepAtFollowsPhysics},
         {"testServerKnockback", testServerKnockback},
         {"testRejectedDrive", testRejectedDrive},
         {"testDriveWaitRuleAndLateStart", testDriveWaitRuleAndLateStart},

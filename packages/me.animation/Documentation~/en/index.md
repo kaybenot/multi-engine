@@ -198,6 +198,27 @@ A clip of an entity whose model has a skeleton shows the bones in the Scene view
 - **Onion skin** (the skeleton a few frames before and after the cursor) and the selected bone's **Trajectory** (clicking the path sets the time).
 - **Pose library** (Window → Animation → Pose Library, a `.poselib` file): poses with thumbnails, inserted into the clip with a weight or mirrored.
 
+## Run-time IK
+
+Each client can bend the pose it shows with **inverse kinematics** while the game runs: a head that looks at the locked-on enemy, a hand on a ledge, feet on uneven ground. The `AnimationIk` component holds four goals, solved in order after the Animator's layers and an action's clip:
+
+| Solver | What it does | Bones that turn (`chain`, 0 = default) |
+|---|---|---|
+| `TwoBone` | the end bone reaches the target, the middle joint (elbow, knee) bends towards the pole (no pole: the way the clip bends it) | its parent and grandparent (2) |
+| `Chain` | FABRIK: the end bone reaches the target | the bones above it (3) |
+| `Ccd` | CCD: the same, one joint at a time | the bones above it (3) |
+| `Aim` | the end bone's `axis` points at the target, the turn spread over the chain | the end bone and the ones above it (1) |
+
+```csharp
+// client, every frame: the head (and the neck, the upper spine) look at the enemy's head
+Animation.SetIkGoal(hero, 0, "mixamorig:Head", IkSolver.Aim, enemyHead, weight: 0.8f, chain: 3, axis: new Vector3(0, 0, 1));
+// the left hand on a ledge, the elbow out to the side
+Animation.SetIkGoal(hero, 1, "mixamorig:LeftHand", IkSolver.TwoBone, ledgePoint, pole: elbowHint);
+Animation.ClearIkGoal(hero, 1);   // fades out over AnimationIk.Fade (0.15 s)
+```
+
+Targets and poles are world positions; a goal's weight reaches what you set over `Fade` and fades out the same way when the goal is cleared. `AnimationIk` is not replicated: each client keeps its own (a prefab may carry one with goals switched off). It changes **only what a client shows**: the server never poses bones, so hits and other gameplay do not see it. For an attack that should hit where it is aimed, use an action's **aim** (package me.actions, `"aim"` in the .action): the server turns the attack's swept volumes the same way every client turns the pose (`AnimationAim`, written by me.actions; game code leaves it alone).
+
 ## Animations from files: correction layers and tools
 
 A clip from an FBX or BVH file is not edited in place: importing the file again would overwrite it. The model's Inspector → *Animation* offers for every clip:

@@ -17,6 +17,7 @@
 
 #if __has_include("me/animation/AnimationComponents.h")
 #include "me/animation/AnimationComponents.h"
+#include "me/animation/AnimMath.h"
 #define ME_ACTIONS_ANIMATION 1
 #endif
 
@@ -46,6 +47,7 @@ void registerActionComponents(ComponentRegistry& r) {
                                              ME_FIELD(ActionState, yaw, Float, Reliable),
                                              ME_FIELD(ActionState, seed, UInt, Reliable),
                                              ME_FIELD(ActionState, param, UInt, Reliable),
+                                             ME_FIELD(ActionState, aim, UInt, Reliable),
                                              ME_FIELD(ActionState, sequence, UInt, Reliable),
                                              ME_FIELD(ActionState, interrupted, UInt, Reliable),
                                              ME_FIELD(ActionState, flags, UInt, Reliable),
@@ -132,11 +134,12 @@ void ActionTimeline::record(EntityId e, const ActionState& s) {
             last.interrupted = s.interrupted;
             last.seed = s.seed;
             last.param = s.param;
+            last.aim = s.aim;
             return;
         }
     }
     ActionRecord& r = ring.runs[ring.count % kPerEntity];
-    r = {s.action, s.start, s.end, s.seed, s.param, s.sequence, s.interrupted, s.origin, s.yaw, ActionLibrary::instance().get(s.action)};
+    r = {s.action, s.start, s.end, s.seed, s.param, s.aim, s.sequence, s.interrupted, s.origin, s.yaw, ActionLibrary::instance().get(s.action)};
     ++ring.count;
 }
 
@@ -271,6 +274,38 @@ uint64_t ActionLibrary::generation() const { return AssetManager::instance().gen
 
 void ActionLibrary::poll() { AssetManager::instance().pollChanges(); }
 
+// ---------------------------------------------------------------- volumes where the entity was
+
+bool sweepAt(const ActionRecord& run, uint32_t volumeHash, NetTime p0, NetTime p1, const PositionAt& where,
+             std::vector<PlacedCapsule>& out, NetTime& knownTo) {
+    knownTo = p0 - 1;
+    if (!run.def) return false;
+    thread_local std::vector<Capsule> capsules;
+    thread_local std::vector<NetTime> phases;
+    capsules.clear();
+    phases.clear();
+    if (!run.def->sweep(volumeHash, p0, p1, capsules, run.aim, &phases)) return false;
+    if (capsules.empty()) {
+        knownTo = p1;
+        return true;
+    }
+    const float c = std::cos(run.yaw), s = std::sin(run.yaw);
+    auto turn = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, -v.x * s + v.z * c}; };
+    for (size_t i = 0; i < capsules.size(); ++i) {
+        const NetTime phase = phases[i];
+        // the capsule's space: the start (the baked root motion is inside the capsule), or moved so that the root
+        // motion's point at this phase is where the entity really was
+        Vec3 base = run.origin;
+        Vec3 at;
+        const PositionKnown known = where ? where(run.start + phase, at) : PositionKnown::Never;
+        if (known == PositionKnown::Later) return true;
+        if (known == PositionKnown::Yes) base = at - turn(run.def->rootMotionAt(phase).position);
+        out.push_back({base + turn(capsules[i].a), base + turn(capsules[i].b), capsules[i].radius, phase});
+        knownTo = phase;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- server
 
 ActionsServerSystem::ActionsServerSystem(MapInstance& instance, const ActionsSettings& settings) : instance_(instance), settings_(settings) {
@@ -288,7 +323,15 @@ ActionsServerSystem::~ActionsServerSystem() { instance_.setMoveDriveProvider({})
 
 ActionsServerSystem* ActionsServerSystem::of(MapInstance& instance) { return instance.findSystem<ActionsServerSystem>(); }
 
-NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param) {
+PositionKnown ActionsServerSystem::positionAt(EntityId e, NetTime time, Vec3& out) const {
+    HistoryState st;
+    if (!instance_.history().tryGet(e, time, HistoryAxis::Owner, st)) return PositionKnown::Never;
+    if (st.time < time) return PositionKnown::Later;  // past the newest sample: its owner's commands are not here yet
+    out = st.position;
+    return PositionKnown::Yes;
+}
+
+NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param, uint32_t aim) {
     World& world = instance_.world();
     if (stateId_ == kInvalidComponent || !world.alive(e)) return kNoNetTime;
     auto def = ActionLibrary::instance().get(action);
@@ -302,6 +345,7 @@ NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint
     s->end = when + def->length;
     s->seed = seed;
     s->param = param;
+    s->aim = aim;
     s->interrupted = 0;
     ++s->sequence;
     if (const auto* t = static_cast<const Transform*>(world.get(transformId_, e))) {
@@ -397,6 +441,9 @@ ActionsClientSystem::ActionsClientSystem(ClientHost& client) : client_(client) {
     const ComponentRegistry& r = client.world().registry();
     stateId_ = r.idOf(kActionStateName);
     playerId_ = r.idOf("MultiEngine.AnimationPlayer");
+#ifdef ME_ACTIONS_ANIMATION
+    aimId_ = r.idOf(me::kAnimationAimName);
+#endif
     eventType_ = registerEvent(client.world());
     client.enableRealtime();
     // a group whose member is in a window of its action is not slowed down (the window would stretch on screen)
@@ -422,7 +469,64 @@ ActionsClientSystem* ActionsClientSystem::of(ClientHost& client) { return client
 
 NetTime ActionsClientSystem::viewTime(EntityId e) const { return client_.viewTime(e); }
 
-NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param) {
+PositionKnown ActionsClientSystem::positionAt(EntityId e, NetTime time, Vec3& out) const {
+    auto it = shown_.find(e);
+    if (it == shown_.end() || it->second.count == 0) return PositionKnown::Never;
+    const Shown& s = it->second;
+    const uint32_t n = std::min<uint32_t>(s.count, Shown::kFrames);
+    auto slot = [&](uint32_t k) { return (s.count - n + k) % Shown::kFrames; };  // the k-th oldest
+    if (time > s.time[slot(n - 1)]) return PositionKnown::Later;
+    uint32_t lo = 0, hi = n;  // lo: the first frame after `time`
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        if (s.time[slot(mid)] <= time) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0) {
+        out = s.position[slot(0)];
+        return PositionKnown::Yes;
+    }
+    const uint32_t a = slot(lo - 1);
+    if (lo == n || s.time[a] == time) {
+        out = s.position[a];
+        return PositionKnown::Yes;
+    }
+    const uint32_t b = slot(lo);
+    const float f = static_cast<float>(static_cast<double>(time - s.time[a]) / static_cast<double>(s.time[b] - s.time[a]));
+    out = s.position[a] + (s.position[b] - s.position[a]) * f;
+    return PositionKnown::Yes;
+}
+
+// Where each entity with a run of the last second is shown, at the time it is shown at: others this frame (their
+// interpolation time is already set), its own entities the previous frame (the client predicts them after the systems,
+// so their pose now is the one shown at the previous netNow()).
+void ActionsClientSystem::recordShown(World& world) {
+    const NetTime previousNow = shownNow_;
+    shownNow_ = client_.netNow();
+    for (const auto& [e, seen] : seen_) {
+        if (seen.action == 0) continue;
+        const bool own = client_.owns(e);
+        if (own && previousNow == 0) continue;
+        const NetTime view = own ? previousNow : viewTime(e);
+        if (view - seen.end > kNetSecond) continue;
+        Transform t;
+        if (!client_.sampleTransform(e, t)) continue;
+        Shown& s = shown_[e];
+        if (s.count > 0 && view <= s.time[(s.count - 1) % Shown::kFrames]) continue;  // its view time stood still
+        const uint32_t slot = s.count % Shown::kFrames;
+        s.time[slot] = view;
+        s.position[slot] = t.position;
+        ++s.count;
+    }
+    std::erase_if(shown_, [&](const auto& kv) {
+        auto it = seen_.find(kv.first);
+        if (it == seen_.end() || !world.alive(kv.first)) return true;
+        const Shown& s = kv.second;
+        return s.count == 0 || viewTime(kv.first) - s.time[(s.count - 1) % Shown::kFrames] > 2 * kNetSecond;
+    });
+}
+
+NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param, uint32_t aim) {
     World& world = client_.world();
     auto def = ActionLibrary::instance().get(action);
     if (!def || !world.alive(e)) return kNoNetTime;
@@ -439,6 +543,7 @@ NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime a
     p.state.end = when + def->length;
     p.state.seed = seed;
     p.state.param = param;
+    p.state.aim = aim;
     p.state.interrupted = 0;
     ++p.state.sequence;
     if (const auto* t = world.get<Transform>(e)) {
@@ -566,6 +671,40 @@ void ActionsClientSystem::update(World& world, float) {
         timeline_.forget(kv.first);
         return true;
     });
+    recordShown(world);
+    aimPoses(world);
+}
+
+// The aim of the run each entity is shown in (its view time): its pose turns the way its volumes turn on the server.
+void ActionsClientSystem::aimPoses(World& world) {
+#ifdef ME_ACTIONS_ANIMATION
+    if (aimId_ == kInvalidComponent) return;
+    world.forEachWith(aimId_, [](EntityId, void* data) {
+        auto& a = *static_cast<me::AnimationAim*>(data);
+        a.pitch = a.yaw = 0.0f;
+    });
+    for (const auto& [e, seen] : seen_) {
+        if (seen.action == 0) continue;
+        const NetTime view = viewTime(e);
+        const ActionRecord* run = timeline_.at(e, view);
+        if (!run || !run->def || !run->def->aim.enabled || run->aim == 0) continue;
+        const ActionAim& aim = run->def->aim;
+        float pitch = 0.0f, yaw = 0.0f;
+        aim.anglesAt(run->aim, view - run->start, pitch, yaw);
+        if (pitch == 0.0f && yaw == 0.0f) continue;
+        auto* a = static_cast<me::AnimationAim*>(world.has(aimId_, e) ? world.get(aimId_, e) : world.add(aimId_, e));
+        if (!a) continue;
+        for (int i = 0; i < me::AnimationAim::kBones; ++i) {
+            const bool used = i < aim.bones();
+            (&a->bone0)[i] = used ? me::anim::nameHash(aim.chain[static_cast<size_t>(i)]) : 0u;
+            (&a->weight0)[i] = used ? aim.weights[i] : 0.0f;
+        }
+        a->pitch = pitch;
+        a->yaw = yaw;
+    }
+#else
+    (void)world;
+#endif
 }
 
 }  // namespace me::actions
