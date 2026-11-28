@@ -134,6 +134,23 @@ Actions.Start(hero, AirSlash, at: e.Time, aim: e.Word(0));
 int n = Actions.Sweep(run.Action, "blade", from, to, capsules, run.Aim);
 ```
 
+## Objętości tam, gdzie encja naprawdę była
+
+`Actions.Sweep` stawia objętość według wypieczonego root motion od startu przebiegu (`run.Origin`, `run.Yaw`). Tam encja jest tylko wtedy, gdy rusza nią klip. Akcja, której drive zostawia wysokość fizyce (impuls w górę, grawitacja), sterowanie gracza w jej trakcie albo encja, która w czasie akcji idzie, są gdzie indziej. `Actions.SweepAt` stawia każdą kapsułę tam, gdzie encja naprawdę była w jej fazie:
+
+- **serwer**: jej historia na osi właściciela (pakiet me.netcode: co gracz z nią zrobił, członkowie grup wysokiej wierności). Komendy właściciela dla najnowszych faz mogą być jeszcze w drodze: `knownTo` mówi, dokąd je postawił. Od tego miejsca zamiata się dalej w kolejnym tiku.
+- **klient**: gdzie ten klient pokazał encję (własną: pozę z predykcji, inne: interpolowane), zapisywane klatka po klatce dla encji z przebiegiem z ostatniej sekundy.
+- Encję, której żadna strona nie trzyma, stawia wypieczony root motion, tak jak `Sweep`.
+
+```csharp
+// serwer, co tik: ostrze od miejsca, do którego już zamiatał, tak daleko, jak doszły komendy właściciela
+Span<ActionCapsule> capsules = stackalloc ActionCapsule[64];
+Span<long> phases = stackalloc long[64];
+int n = Actions.SweepAt(hero, run, "blade", sweptTo - run.Start, now - run.Start, capsules, phases, out long known);
+// capsules[0..n) sprawdzić z każdym celem tam, gdzie był w run.Start + phases[i]
+sweptTo = run.Start + known;
+```
+
 ## API
 
 | Chcesz | Użyj |
@@ -145,6 +162,7 @@ int n = Actions.Sweep(run.Action, "blade", from, to, capsules, run.Aim);
 | root motion między fazami | [Actions.RootMotion](api:Actions.RootMotion) |
 | czy akcja porusza kontroler postaci; kierunek w parametrze startu | [Actions.HasDrive](api:Actions.HasDrive), [Actions.DirectionParam](api:Actions.DirectionParam), [Actions.ParamDirection](api:Actions.ParamDirection) |
 | kapsuły wolumenu między fazami (do sweepów) | [Actions.Sweep](api:Actions.Sweep) |
+| to samo, postawione tam, gdzie encja naprawdę była w każdej fazie | [Actions.SweepAt](api:Actions.SweepAt) |
 | zdarzenia akcji | `[Handler] void OnAction(in ActionEvent e)` ([ActionEvent](api:ActionEvent)) |
 
 Serwer emituje zdarzenia oznaczone jako serwerowe, gdy czas akcji je mija; klienci emitują wszystkie zdarzenia na osi czasu, na której pokazują encję. Okno Instances pokazuje liczbę encji z akcjami, starty, przerwania, zdarzenia i koszt na tick.

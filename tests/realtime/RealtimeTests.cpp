@@ -1233,6 +1233,103 @@ void testDrivenLaunchAt150() {
     SC_CHECK(client.predictionStats().corrections == corrections);
 }
 
+// E36: an action whose drive leaves the height to the physics (an impulse up, gravity) is swept where the entity
+// really was (sweepAt): the owner's client where it showed itself, the server from its history on the owner's axis
+// (what the player saw), stopping where the owner's commands end. The baked placement (ActionDef::sweep from the
+// start) stays at the start's height.
+void testSweepAtFollowsPhysics() {
+    std::printf("actions sweepAt: volumes where the entity was (an impulse up, 150 ms ping)\n");
+    using namespace me::actions;
+    addDriveActions();
+    constexpr uint64_t kLeapSlash = kDriveIds | 0xD4;
+    {
+        ActionDef def;
+        std::string error;
+        SC_CHECK(parseActionJson(nlohmann::json::parse(R"({"length": 0.6,
+            "rootMotion": {"source": "none", "drive": {"horizontal": "none", "direction": "facing",
+                           "impulses": [{"time": 0, "velocity": [0, 7, 0], "set": true}]}},
+            "volumes": [{"name": "blade", "bone": "hand", "radius": 0.1, "from": [0, 0, 0], "to": [0, 0, -1],
+                         "samples": [[0, 0, 1, -0.5, 0, 1, -1.5], [0.6, 0, 1, -0.5, 0, 1, -1.5]]}]})"),
+                                   def, &error));
+        ActionLibrary::instance().add(kLeapSlash, def);
+    }
+    DriveGame g;
+    g.game.spawnAt = [](ClientId) { return Vec3{0, 0, 0}; };
+    const auto spawned = g.game.playerSpawned;
+    g.game.playerSpawned = [spawned](MapInstance& s, ClientId c, EntityId e) {
+        spawned(s, c, e);
+        s.world().add<NetFidelity>(e)->reach = 2.5f;
+    };
+    const auto started = g.game.serverStart;
+    g.game.serverStart = [started](MapInstance& s) {  // someone close: the player is in a group, the history keeps it
+        started(s);
+        World& w = s.world();
+        const EntityId other = w.create();
+        w.add<Transform>(other)->position = {3, 0, 0};
+        w.add<NetFidelity>(other)->reach = 2.5f;
+    };
+    Scenario sc(g.game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    ClientHost& client = sc.client(0);
+    const EntityId own = client.predictedEntity();
+    if (own == kInvalidEntity) {
+        SC_CHECK(own != kInvalidEntity);
+        return;
+    }
+    const ActionsServerSystem* server = ActionsServerSystem::of(sc.instance());
+    const ActionsClientSystem* actions = ActionsClientSystem::of(client);
+    const uint32_t blade = fnv1a32("blade");
+    const PositionAt clientWhere = [&](NetTime t, Vec3& at) { return actions->positionAt(own, t, at); };
+    const PositionAt serverWhere = [&](NetTime t, Vec3& at) { return server->positionAt(own, t, at); };
+    g.pressAction = kLeapSlash;
+    g.press = true;
+    float clientWorst = 0.0f, serverWorst = 0.0f, bakedLeast = 1e9f;
+    int clientChecks = 0, serverChecks = 0, waited = 0;
+    NetTime shownAt = 0;  // the netNow() of the previous frame, where the client showed its entity then
+    Transform shown;
+    for (int f = 0; f < 70; ++f) {
+        sc.step();
+        // the owner's client: the run at the phase of the previous frame, where it showed itself then
+        if (const ActionRecord* r = actions->timeline().at(own, shownAt); shownAt != 0 && r && r->action == kLeapSlash) {
+            std::vector<PlacedCapsule> placed;
+            NetTime known = 0;
+            if (sweepAt(*r, blade, shownAt - r->start, shownAt - r->start, clientWhere, placed, known) && placed.size() == 1) {
+                clientWorst = std::max(clientWorst, std::abs(placed[0].a.y - (shown.position.y + 1.0f)));
+                ++clientChecks;
+            }
+            std::vector<Capsule> baked;
+            if (shownAt - r->start > 200'000 && r->def->sweep(blade, shownAt - r->start, shownAt - r->start, baked) && !baked.empty())
+                bakedLeast = std::min(bakedLeast, std::abs(r->origin.y + baked[0].a.y - (shown.position.y + 1.0f)));
+        }
+        shownAt = client.sampleTransform(own, shown) ? client.netNow() : 0;
+        // the server: the whole run so far, each capsule over where the owner's client showed itself at that phase
+        const NetTime serverNow = sc.instance().netNow();
+        if (const ActionRecord* r = server->timeline().startedBy(own, serverNow); r && r->action == kLeapSlash && r->start < serverNow) {
+            const NetTime to = std::min(serverNow, r->end) - r->start;
+            std::vector<PlacedCapsule> placed;
+            NetTime known = 0;
+            SC_CHECK(sweepAt(*r, blade, 0, to, serverWhere, placed, known));
+            if (known < to) ++waited;
+            for (const PlacedCapsule& c : placed) {
+                // the history keeps a sample per tick (several commands when they arrive together) and interpolates
+                // linearly: around the impulse's kink it is off by up to a few steps' rise, in flight by millimetres
+                Vec3 seen;
+                if (c.phase < 100'000 || actions->positionAt(own, r->start + c.phase, seen) != PositionKnown::Yes) continue;
+                serverWorst = std::max(serverWorst, std::abs(c.a.y - (seen.y + 1.0f)));
+                ++serverChecks;
+            }
+        }
+    }
+    std::printf("  client: %d checks, worst %.3f m; server: %d checks, worst %.3f m, waited for commands %d times; baked: off by >= %.2f m\n",
+                clientChecks, clientWorst, serverChecks, serverWorst, waited, bakedLeast);
+    SC_CHECK(clientChecks > 20 && clientWorst < 0.01f);
+    SC_CHECK(serverChecks > 20 && serverWorst < 0.05f);
+    SC_CHECK(waited > 0);          // at 150 ms the server's now is past the owner's last command
+    SC_CHECK(bakedLeast > 0.5f);   // what the baked volume alone would have judged
+}
+
 // The server knocks the player back (game code, no input): the owner learns of it a ping later, so its prediction is
 // corrected once or twice, blended on its screen; both end in the same place.
 void testServerKnockback() {
@@ -2392,6 +2489,7 @@ int main(int argc, char** argv) {
         {"testActionDriveEvaluation", testActionDriveEvaluation},
         {"testDrivenDashAt150", testDrivenDashAt150},
         {"testDrivenLaunchAt150", testDrivenLaunchAt150},
+        {"testSweepAtFollowsPhysics", testSweepAtFollowsPhysics},
         {"testServerKnockback", testServerKnockback},
         {"testRejectedDrive", testRejectedDrive},
         {"testDriveWaitRuleAndLateStart", testDriveWaitRuleAndLateStart},

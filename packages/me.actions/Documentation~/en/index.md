@@ -134,6 +134,23 @@ Actions.Start(hero, AirSlash, at: e.Time, aim: e.Word(0));
 int n = Actions.Sweep(run.Action, "blade", from, to, capsules, run.Aim);
 ```
 
+## Volumes where the entity really was
+
+`Actions.Sweep` places a volume by the baked root motion from the run's start (`run.Origin`, `run.Yaw`). That is where the entity is only while the clip moves it: an action whose drive leaves the height to the physics (an impulse up, gravity), the player's control during it, or an entity that walks while it runs, is elsewhere. `Actions.SweepAt` places each capsule where the entity really was at its phase:
+
+- **server**: its history on the owner's axis (package me.netcode: what the player did with it, members of high-fidelity groups). The owner's commands for the newest phases may still be on their way: `knownTo` says how far it placed them; sweep from there again in a later tick.
+- **client**: where this client showed the entity (its own: the predicted pose, others: interpolated), recorded frame by frame for entities with a run of the last second.
+- An entity neither side keeps is placed by the baked root motion, as `Sweep`.
+
+```csharp
+// server, every tick: the blade from where it was swept to, as far as the owner's commands reached
+Span<ActionCapsule> capsules = stackalloc ActionCapsule[64];
+Span<long> phases = stackalloc long[64];
+int n = Actions.SweepAt(hero, run, "blade", sweptTo - run.Start, now - run.Start, capsules, phases, out long known);
+// test capsules[0..n) against each target where it was at run.Start + phases[i]
+sweptTo = run.Start + known;
+```
+
 ## API
 
 | You want | Use |
@@ -145,6 +162,7 @@ int n = Actions.Sweep(run.Action, "blade", from, to, capsules, run.Aim);
 | root motion between phases | [Actions.RootMotion](api:Actions.RootMotion) |
 | whether an action moves the character controller; a direction in a start's param | [Actions.HasDrive](api:Actions.HasDrive), [Actions.DirectionParam](api:Actions.DirectionParam), [Actions.ParamDirection](api:Actions.ParamDirection) |
 | the capsules of a volume between phases (for sweeps) | [Actions.Sweep](api:Actions.Sweep) |
+| the same, placed where the entity really was at each phase | [Actions.SweepAt](api:Actions.SweepAt) |
 | an action's events | `[Handler] void OnAction(in ActionEvent e)` ([ActionEvent](api:ActionEvent)) |
 
 The server emits events marked server when the action's time passes them; clients emit every event on the time axis they show the entity on. The Instances window shows the entities with actions, starts, interruptions, events and the cost per tick.

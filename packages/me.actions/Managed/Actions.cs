@@ -149,6 +149,9 @@ public static unsafe class Actions
     private static extern int NativeRootMotion(ulong action, long p0, long p1, float* out4);
     [DllImport("me.actions", EntryPoint = "meActionsSweep")]
     private static extern uint NativeSweep(ulong action, byte* volume, long p0, long p1, float* out7, uint max, uint aim);
+    [DllImport("me.actions", EntryPoint = "meActionsSweepAt")]
+    private static extern uint NativeSweepAt(nint host, int isServer, uint entity, long start, byte* volume, long p0, long p1, float* out7,
+                                             long* phases, uint max, long* knownTo);
     [DllImport("me.actions", EntryPoint = "meActionsPackAim")]
     private static extern uint NativePackAim(float pitch, float yaw);
     [DllImport("me.actions", EntryPoint = "meActionsUnpackAim")]
@@ -362,6 +365,50 @@ public static unsafe class Actions
         {
             float* c = values + i * 7;
             output[i] = new ActionCapsule(new Vector3(c[0], c[1], c[2]), new Vector3(c[3], c[4], c[5]), c[6]);
+        }
+        return (int)n;
+    }
+
+    /// <summary>The capsules a volume of an entity's run sweeps from phase <paramref name="from"/> to
+    /// <paramref name="to"/>, in world space, each placed where the entity really was at its phase: the server takes the
+    /// entity's history on its owner's axis (what the player did with it; package me.netcode, members of high-fidelity
+    /// groups), a client where it showed the entity. <see cref="Sweep"/> knows only the baked root motion: an action whose
+    /// drive leaves movement to the physics (gravity, impulses, the player's control) is elsewhere, and so is an entity
+    /// that walks during it. The run's aim turns them as in Sweep.</summary>
+    /// <param name="entity">The entity.</param>
+    /// <param name="run">Its run (<see cref="RunAt"/>).</param>
+    /// <param name="volume">The volume's name.</param>
+    /// <param name="from">Phase.</param>
+    /// <param name="to">Phase.</param>
+    /// <param name="output">Where to write them (consecutive capsules form the swept volume).</param>
+    /// <param name="phases">The phase of each capsule (as long as output, or empty).</param>
+    /// <param name="knownTo">The phase of the last capsule written. On the server the owner's commands may not have
+    /// arrived for the rest yet (a client: it has not shown that yet), and more than fit are left for a next call: sweep
+    /// from there again. An entity the history does not keep is placed by the baked root motion (as Sweep).</param>
+    /// <returns>How many were placed (more than fit when output or 64 is too few: knownTo stops at the last written).</returns>
+    /// <example><code>
+    /// long known;
+    /// int n = Actions.SweepAt(e, run, "blade", sweptTo, now - run.Start, capsules, phases, out known);
+    /// // test capsules[0..n) against the targets where they were at run.Start + phases[i], then sweptTo = known
+    /// </code></example>
+    public static int SweepAt(EntityId entity, in ActionRun run, string volume, long from, long to, Span<ActionCapsule> output,
+                              Span<long> phases, out long knownTo)
+    {
+        knownTo = from - 1;
+        if (Host == 0) return 0;
+        var name = Encoding.UTF8.GetBytes(volume + "\0");
+        float* values = stackalloc float[7 * 64];
+        long* times = stackalloc long[64];
+        uint max = (uint)Math.Min(output.Length, 64);
+        uint n;
+        long known;
+        fixed (byte* v = name) n = NativeSweepAt(Host, Side, entity.Value, run.Start, v, from, to, values, times, max, &known);
+        knownTo = known;
+        for (int i = 0; i < Math.Min((int)n, (int)max); i++)
+        {
+            float* c = values + i * 7;
+            output[i] = new ActionCapsule(new Vector3(c[0], c[1], c[2]), new Vector3(c[3], c[4], c[5]), c[6]);
+            if (i < phases.Length) phases[i] = times[i];
         }
         return (int)n;
     }

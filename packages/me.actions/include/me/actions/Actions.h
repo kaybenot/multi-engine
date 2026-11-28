@@ -9,6 +9,7 @@
 // starts it from that input (Actions.Start(e, a, at: input.Time)), so the times agree and the prediction is confirmed.
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -153,6 +154,30 @@ bool isInWindow(const ActionTimeline& timeline, EntityId e, int tagIndex, NetTim
 // the host's MoveDriveProvider.
 bool evaluateDrive(const ActionTimeline& timeline, const MoveDriveQuery& query, DriveMemo& memo, MoveDrive& drive);
 
+// A volume's capsule placed in the world (sweepAt): its ends, its radius and the phase of the run it belongs to.
+struct PlacedCapsule {
+    Vec3 a, b;
+    float radius = 0.0f;
+    NetTime phase = 0;
+};
+
+// Where an entity was at a network time, as one side knows it (ActionsServerSystem / ActionsClientSystem::positionAt).
+enum class PositionKnown : uint8_t {
+    Yes,    // `out` holds it
+    Later,  // not yet: the newest moment known is earlier (the owner's commands up to it have not arrived)
+    Never,  // nothing is kept for the entity: sweepAt places the volume by the baked root motion
+};
+using PositionAt = std::function<PositionKnown(NetTime time, Vec3& out)>;
+
+// The capsules a volume of the run sweeps from phase p0 to p1 (ActionDef::sweep with the run's aim), each placed where
+// the entity really was at its phase: that position + the capsule relative to where root motion had the entity then,
+// turned by the start's yaw. The baked volumes know only the root motion; an action whose drive leaves movement to the
+// physics (gravity, impulses, the player's control, "none") is elsewhere. Stops before the first phase whose position
+// is not known yet: `knownTo` is the last phase placed (p1 when all are; p0 - 1 when none). An entity of which nothing
+// is kept: the start + the baked root motion (ActionDef::sweep in world space). Appends to `out`; false: no such volume.
+bool sweepAt(const ActionRecord& run, uint32_t volumeHash, NetTime p0, NetTime p1, const PositionAt& where,
+             std::vector<PlacedCapsule>& out, NetTime& knownTo);
+
 // ================================================================ server
 
 // A map instance's actions: starts (back-dated to the input time, at most maxBackdateMs), interruptions, the
@@ -170,6 +195,10 @@ public:
     // Interrupts the running action at `at` (kNoNetTime: now); false: nothing runs.
     bool interrupt(EntityId e, uint8_t reason, NetTime at = kNoNetTime);
     const ActionTimeline& timeline() const { return timeline_; }
+    // Where the entity was at `time` on its owner's axis (the history of me.netcode: what the player did with it then;
+    // an entity without an owner: on the server's axis). Only entities the history keeps (members of high-fidelity
+    // groups); Later past the newest command of its owner.
+    PositionKnown positionAt(EntityId e, NetTime time, Vec3& out) const;
 
     void update(World& world, float dt) override;
     void describe(nlohmann::json& out) const override;
@@ -212,6 +241,10 @@ public:
     // (Package code may replace it: me.netcode's groups show their members with one delay per group.)
     NetTime viewTime(EntityId e) const;
     const ActionTimeline& timeline() const { return timeline_; }
+    // Where this client showed the entity at network time `time` on its view axis (viewTime: the own entity at the
+    // network time, others behind): kept every frame for entities with a run of the last second. Later past the
+    // newest frame; Never: nothing kept.
+    PositionKnown positionAt(EntityId e, NetTime time, Vec3& out) const;
 
     struct Stats {
         uint64_t predicted = 0, confirmed = 0, corrected = 0, rejected = 0, events = 0;
@@ -235,6 +268,15 @@ private:
     int32_t eventType_ = -1;
     std::vector<Prediction> predictions_;
     void aimPoses(World& world);
+    void recordShown(World& world);
+    struct Shown {  // where an entity was shown, frame by frame (positionAt)
+        static constexpr int kFrames = 96;
+        std::array<NetTime, kFrames> time{};
+        std::array<Vec3, kFrames> position{};
+        uint32_t count = 0;
+    };
+    std::unordered_map<EntityId, Shown> shown_;
+    NetTime shownNow_ = 0;  // netNow() of the previous frame: the time its own entities' poses were shown at
     struct Seen {
         uint16_t sequence = 0;
         int64_t start = 0, end = 0;

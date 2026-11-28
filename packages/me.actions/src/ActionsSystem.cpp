@@ -274,6 +274,38 @@ uint64_t ActionLibrary::generation() const { return AssetManager::instance().gen
 
 void ActionLibrary::poll() { AssetManager::instance().pollChanges(); }
 
+// ---------------------------------------------------------------- volumes where the entity was
+
+bool sweepAt(const ActionRecord& run, uint32_t volumeHash, NetTime p0, NetTime p1, const PositionAt& where,
+             std::vector<PlacedCapsule>& out, NetTime& knownTo) {
+    knownTo = p0 - 1;
+    if (!run.def) return false;
+    thread_local std::vector<Capsule> capsules;
+    thread_local std::vector<NetTime> phases;
+    capsules.clear();
+    phases.clear();
+    if (!run.def->sweep(volumeHash, p0, p1, capsules, run.aim, &phases)) return false;
+    if (capsules.empty()) {
+        knownTo = p1;
+        return true;
+    }
+    const float c = std::cos(run.yaw), s = std::sin(run.yaw);
+    auto turn = [&](Vec3 v) { return Vec3{v.x * c + v.z * s, v.y, -v.x * s + v.z * c}; };
+    for (size_t i = 0; i < capsules.size(); ++i) {
+        const NetTime phase = phases[i];
+        // the capsule's space: the start (the baked root motion is inside the capsule), or moved so that the root
+        // motion's point at this phase is where the entity really was
+        Vec3 base = run.origin;
+        Vec3 at;
+        const PositionKnown known = where ? where(run.start + phase, at) : PositionKnown::Never;
+        if (known == PositionKnown::Later) return true;
+        if (known == PositionKnown::Yes) base = at - turn(run.def->rootMotionAt(phase).position);
+        out.push_back({base + turn(capsules[i].a), base + turn(capsules[i].b), capsules[i].radius, phase});
+        knownTo = phase;
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------- server
 
 ActionsServerSystem::ActionsServerSystem(MapInstance& instance, const ActionsSettings& settings) : instance_(instance), settings_(settings) {
@@ -290,6 +322,14 @@ ActionsServerSystem::ActionsServerSystem(MapInstance& instance, const ActionsSet
 ActionsServerSystem::~ActionsServerSystem() { instance_.setMoveDriveProvider({}); }
 
 ActionsServerSystem* ActionsServerSystem::of(MapInstance& instance) { return instance.findSystem<ActionsServerSystem>(); }
+
+PositionKnown ActionsServerSystem::positionAt(EntityId e, NetTime time, Vec3& out) const {
+    HistoryState st;
+    if (!instance_.history().tryGet(e, time, HistoryAxis::Owner, st)) return PositionKnown::Never;
+    if (st.time < time) return PositionKnown::Later;  // past the newest sample: its owner's commands are not here yet
+    out = st.position;
+    return PositionKnown::Yes;
+}
 
 NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param, uint32_t aim) {
     World& world = instance_.world();
@@ -428,6 +468,63 @@ ActionsClientSystem::~ActionsClientSystem() {
 ActionsClientSystem* ActionsClientSystem::of(ClientHost& client) { return client.findSystem<ActionsClientSystem>(); }
 
 NetTime ActionsClientSystem::viewTime(EntityId e) const { return client_.viewTime(e); }
+
+PositionKnown ActionsClientSystem::positionAt(EntityId e, NetTime time, Vec3& out) const {
+    auto it = shown_.find(e);
+    if (it == shown_.end() || it->second.count == 0) return PositionKnown::Never;
+    const Shown& s = it->second;
+    const uint32_t n = std::min<uint32_t>(s.count, Shown::kFrames);
+    auto slot = [&](uint32_t k) { return (s.count - n + k) % Shown::kFrames; };  // the k-th oldest
+    if (time > s.time[slot(n - 1)]) return PositionKnown::Later;
+    uint32_t lo = 0, hi = n;  // lo: the first frame after `time`
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        if (s.time[slot(mid)] <= time) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == 0) {
+        out = s.position[slot(0)];
+        return PositionKnown::Yes;
+    }
+    const uint32_t a = slot(lo - 1);
+    if (lo == n || s.time[a] == time) {
+        out = s.position[a];
+        return PositionKnown::Yes;
+    }
+    const uint32_t b = slot(lo);
+    const float f = static_cast<float>(static_cast<double>(time - s.time[a]) / static_cast<double>(s.time[b] - s.time[a]));
+    out = s.position[a] + (s.position[b] - s.position[a]) * f;
+    return PositionKnown::Yes;
+}
+
+// Where each entity with a run of the last second is shown, at the time it is shown at: others this frame (their
+// interpolation time is already set), its own entities the previous frame (the client predicts them after the systems,
+// so their pose now is the one shown at the previous netNow()).
+void ActionsClientSystem::recordShown(World& world) {
+    const NetTime previousNow = shownNow_;
+    shownNow_ = client_.netNow();
+    for (const auto& [e, seen] : seen_) {
+        if (seen.action == 0) continue;
+        const bool own = client_.owns(e);
+        if (own && previousNow == 0) continue;
+        const NetTime view = own ? previousNow : viewTime(e);
+        if (view - seen.end > kNetSecond) continue;
+        Transform t;
+        if (!client_.sampleTransform(e, t)) continue;
+        Shown& s = shown_[e];
+        if (s.count > 0 && view <= s.time[(s.count - 1) % Shown::kFrames]) continue;  // its view time stood still
+        const uint32_t slot = s.count % Shown::kFrames;
+        s.time[slot] = view;
+        s.position[slot] = t.position;
+        ++s.count;
+    }
+    std::erase_if(shown_, [&](const auto& kv) {
+        auto it = seen_.find(kv.first);
+        if (it == seen_.end() || !world.alive(kv.first)) return true;
+        const Shown& s = kv.second;
+        return s.count == 0 || viewTime(kv.first) - s.time[(s.count - 1) % Shown::kFrames] > 2 * kNetSecond;
+    });
+}
 
 NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param, uint32_t aim) {
     World& world = client_.world();
@@ -574,6 +671,7 @@ void ActionsClientSystem::update(World& world, float) {
         timeline_.forget(kv.first);
         return true;
     });
+    recordShown(world);
     aimPoses(world);
 }
 

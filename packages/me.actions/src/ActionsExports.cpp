@@ -156,6 +156,38 @@ extern "C" ME_EXPORT uint32_t meActionsSweep(uint64_t action, const char* volume
     return static_cast<uint32_t>(capsules.size());
 }
 
+// The capsules a volume of the entity's run (the one that started at `start`) sweeps from phase p0 to p1, each placed
+// where the entity really was at its phase (sweepAt; the server: its history on the owner's axis, a client: where it
+// showed it), in world space: 7 floats (a, b, radius) and a phase each. knownTo: the last phase placed (later ones are
+// not known yet). Returns how many (may be more than max); 0 with knownTo p0 - 1: no such run or volume.
+extern "C" ME_EXPORT uint32_t meActionsSweepAt(void* host, int32_t isServer, uint32_t entity, int64_t start, const char* volume,
+                                              int64_t p0, int64_t p1, float* out, int64_t* phases, uint32_t max, int64_t* knownTo) {
+    if (knownTo) *knownTo = p0 - 1;
+    const ActionTimeline* t = timelineOf(host, isServer);
+    const ActionRecord* r = t ? t->startedBy(entity, start) : nullptr;
+    if (!r || r->start != start || !volume) return 0;
+    PositionAt where;
+    if (isServer) {
+        if (const ActionsServerSystem* s = ActionsServerSystem::of(*static_cast<MapInstance*>(host)))
+            where = [s, entity](NetTime time, Vec3& at) { return s->positionAt(entity, time, at); };
+    } else if (const ActionsClientSystem* c = ActionsClientSystem::of(*static_cast<ClientHost*>(host))) {
+        where = [c, entity](NetTime time, Vec3& at) { return c->positionAt(entity, time, at); };
+    }
+    thread_local std::vector<PlacedCapsule> placed;
+    placed.clear();
+    NetTime known = p0 - 1;
+    if (!sweepAt(*r, fnv1a32(volume), p0, p1, where, placed, known)) return 0;
+    if (placed.size() > max) known = max > 0 ? placed[max - 1].phase : p0 - 1;  // known: only what was written
+    if (knownTo) *knownTo = known;
+    for (uint32_t i = 0; i < max && i < placed.size(); ++i) {
+        const PlacedCapsule& c = placed[i];
+        const float v[7] = {c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.radius};
+        std::memcpy(out + i * 7, v, sizeof(v));
+        if (phases) phases[i] = c.phase;
+    }
+    return static_cast<uint32_t>(placed.size());
+}
+
 // Whether the action's root motion moves the CharacterController (rootMotion.drive).
 extern "C" ME_EXPORT int32_t meActionsHasDrive(uint64_t action) {
     auto def = ActionLibrary::instance().get(action);

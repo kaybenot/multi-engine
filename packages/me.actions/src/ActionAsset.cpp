@@ -97,7 +97,8 @@ const ActionVolume* ActionDef::volume(uint32_t nameHash) const {
     return nullptr;
 }
 
-bool ActionDef::sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<Capsule>& out, uint32_t aimValue) const {
+bool ActionDef::sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<Capsule>& out, uint32_t aimValue,
+                      std::vector<NetTime>* phases) const {
     const ActionVolume* v = volume(volumeHash);
     if (!v) return false;
     if (v->samples.empty() || p1 < p0) return true;
@@ -130,9 +131,16 @@ bool ActionDef::sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<C
     };
     // the two ends, and every sample in between: consecutive capsules form the swept volume
     out.push_back(turned(at(p0), p0));
+    if (phases) phases->push_back(p0);
     for (const VolumeSample& s : v->samples)
-        if (s.time > p0 && s.time < p1) out.push_back(turned({s.a, s.b, v->radius}, s.time));
-    if (p1 > p0) out.push_back(turned(at(p1), p1));
+        if (s.time > p0 && s.time < p1) {
+            out.push_back(turned({s.a, s.b, v->radius}, s.time));
+            if (phases) phases->push_back(s.time);
+        }
+    if (p1 > p0) {
+        out.push_back(turned(at(p1), p1));
+        if (phases) phases->push_back(p1);
+    }
     return true;
 }
 

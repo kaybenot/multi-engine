@@ -181,8 +181,9 @@ struct ActionDef {
     void rootMotionDelta(NetTime p0, NetTime p1, Vec3& position, float& yaw) const;
     // The capsules a volume sweeps through from phase p0 to p1 (the samples in between, and the two ends
     // interpolated), in the entity's space at the start, turned by the start's aim (packAim; 0: none). Appends to
-    // `out`; false: no such volume.
-    bool sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<Capsule>& out, uint32_t aim = 0) const;
+    // `out` (and the phase of each capsule to `phases`, when given); false: no such volume.
+    bool sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<Capsule>& out, uint32_t aim = 0,
+               std::vector<NetTime>* phases = nullptr) const;
     const ActionVolume* volume(uint32_t nameHash) const;
     // Events with a phase in (p0, p1] (the moment an evaluation passes them), in order.
     template <class F>
