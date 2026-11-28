@@ -150,3 +150,5 @@ Ustawienia projektu → **Physics**: grawitacja, częstotliwość symulacji (kro
 ## W C++
 
 Inne pakiety natywne sięgają do symulacji przez `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` zwraca fizykę świata (albo null, gdy pakiet jest wyłączony), z promieniami, impulsami i krokiem ruchu postaci używanym przez predykcję.
+
+`MoveIntent` kroku może nieść `MoveDrive`: ruch, który zastępuje chodzenie (`Horizontal`, prędkość w x/z plus `control` × zamiar chodzenia) albo spadanie (`Vertical`: bez grawitacji), impuls (`Impulse`: prędkość jest ustawiana albo dostaje go dodany; po nim działa pół kroku grawitacji, więc wybicie z prędkością v osiąga dokładnie v²/2g), skalę grawitacji i `NoJump`. [Actions](package:me.actions) wypełnia go z root motion akcji (`rootMotion.drive`), tak samo na serwerze i w przewidywaniu właściciela.

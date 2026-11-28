@@ -66,6 +66,8 @@ bool MapInstance::telemetry(ClientId client, PlayerTelemetry& out) const {
     out.offsetsLimited = m.offsetsLimited;
     out.judged = m.judged;
     out.judgedAtLimit = m.judgedAtLimit;
+    out.commandsHeld = m.commandsHeld;
+    out.drivenSteps = m.drivenSteps;
     return true;
 }
 
@@ -79,7 +81,7 @@ nlohmann::json MapInstance::telemetryJson() const {
     using nlohmann::json;
     json players = json::array();
     std::vector<float> rtt, lag;
-    uint64_t clamped = 0, rateLimited = 0, rejected = 0, offsetsLimited = 0, gaps = 0, judged = 0, atLimit = 0;
+    uint64_t clamped = 0, rateLimited = 0, rejected = 0, offsetsLimited = 0, gaps = 0, judged = 0, atLimit = 0, held = 0;
     json suspects = json::array();
     forEachTelemetry([&](const PlayerTelemetry& t) {
         players.push_back({{"client", t.client},
@@ -101,7 +103,9 @@ nlohmann::json MapInstance::telemetryJson() const {
                            {"fastClock", t.fastClock},
                            {"maxAheadMs", t.maxAheadMs},
                            {"judged", t.judged},
-                           {"judgedAtLimit", t.judgedAtLimit}});
+                           {"judgedAtLimit", t.judgedAtLimit},
+                           {"commandsHeld", t.commandsHeld},
+                           {"drivenSteps", t.drivenSteps}});
         if (t.rttMs > 0.0f) rtt.push_back(t.rttMs);
         if (t.inputs > 0) lag.push_back(t.inputLagMs);
         clamped += t.clamped;
@@ -111,6 +115,7 @@ nlohmann::json MapInstance::telemetryJson() const {
         gaps += t.gaps;
         judged += t.judged;
         atLimit += t.judgedAtLimit;
+        held += t.commandsHeld;
         if (t.fastClock || t.offsetsLimited > 0 || t.rejected > 0) suspects.push_back(t.client);
     });
     auto summary = [](std::vector<float>& v) {
@@ -135,6 +140,7 @@ nlohmann::json MapInstance::telemetryJson() const {
               {"gaps", gaps},
               {"judged", judged},
               {"judgedAtLimit", atLimit},
+              {"commandsHeld", held},
               {"suspects", std::move(suspects)}}}};
 }
 

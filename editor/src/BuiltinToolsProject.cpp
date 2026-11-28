@@ -1077,6 +1077,21 @@ void EditorApp::registerPlayTools() {
         out["network"] = {{"latencyMs", play_.settings().network.latencyMs}, {"jitterMs", play_.settings().network.jitterMs}, {"lossPercent", play_.settings().network.lossPercent}};
         out["viewedWorld"] = play_.viewedKey();
         out["gameClient"] = gameClient_;
+        // each client's prediction of its own character: how often the server disagreed (corrections, the last one's
+        // size), commands not confirmed yet, steps the root motion of an action drove (rootMotion.drive)
+        json clients = json::array();
+        for (int i = 0; i < play_.session()->clientCount(); ++i) {
+            const ClientHost& c = play_.session()->client(i);
+            const ClientHost::PredictionStats& p = c.predictionStats();
+            clients.push_back({{"world", "client" + std::to_string(i)},
+                               {"predictedEntity", c.predictedEntity()},
+                               {"prediction",
+                                {{"corrections", p.corrections},
+                                 {"lastError", p.lastError},
+                                 {"unacknowledged", p.unacknowledged},
+                                 {"drivenSteps", p.drivenSteps}}}});
+        }
+        out["clients"] = std::move(clients);
         return out;
     };
 
@@ -1129,7 +1144,9 @@ void EditorApp::registerPlayTools() {
     tools_.add({
         .name = "play_status",
         .title = "Play mode status",
-        .description = "Whether play mode runs, its worlds (server, client0, ...), time and pause state.",
+        .description = "Whether play mode runs, its worlds (server, client0, ...), time and pause state, and every client's "
+                       "prediction of its character (corrections, lastError in m, unacknowledged commands, drivenSteps: steps "
+                       "the root motion of an action moved).",
         .readOnly = true,
         .handler = [playStatus](const ToolArgs&, ToolCall&) { return ToolResult::json(playStatus()); },
     });

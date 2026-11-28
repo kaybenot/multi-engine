@@ -1408,6 +1408,8 @@
     "Input events per second": "Zdarzenia wejścia na sekundę",
     "The most events of one input channel a second (measured on their own times), more are not used and are counted in the telemetry. 0: no limit. Game code can set a channel's own rate (Inputs.SetRate).": "Najwięcej zdarzeń jednego kanału wejścia na sekundę (mierzone na ich własnych czasach); nadmiarowe nie są używane i trafiają do telemetrii. 0: bez limitu. Kod gry może ustawić kanałowi własny limit (Inputs.SetRate).",
     "Input events at once": "Zdarzenia wejścia naraz",
-    "How many events of a channel may come at once before the rate applies.": "Ile zdarzeń kanału może przyjść naraz, zanim zacznie działać limit."
+    "How many events of a channel may come at once before the rate applies.": "Ile zdarzeń kanału może przyjść naraz, zanim zacznie działać limit.",
+    "Movement waits for inputs": "Ruch czeka na wejścia",
+    "The server moves a player's character by a movement command only once game code has seen every input up to the command's time (at most one tick later). An action started from an input (a dash, a jump off an enemy) then drives the same steps the player's client predicted: no correction.": "Serwer porusza postacią gracza według komendy ruchu dopiero wtedy, gdy kod gry zobaczył wszystkie wejścia do czasu tej komendy (najwyżej tick później). Akcja startowana z wejścia (zryw, wybicie od wroga) porusza wtedy tymi samymi krokami, które przewidział klient gracza: bez korekty."
   }
 }

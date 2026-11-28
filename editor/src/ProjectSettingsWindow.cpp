@@ -357,6 +357,10 @@ void EditorApp::drawProjectSettings() {
                 "telemetry. 0: no limit. Game code can set a channel's own rate (Inputs.SetRate)."));
         changed |= ui::sliderFloat(tr("Input events at once"), &n.realtime.inputRateBurst, 1.0f, 64.0f, "%.0f", 1.0f, 1000.0f, 1.0f);
         help(tr("How many events of a channel may come at once before the rate applies."));
+        changed |= ImGui::Checkbox(tr("Movement waits for inputs"), &n.realtime.commandsWaitForInputs);
+        help(tr("The server moves a player's character by a movement command only once game code has seen every input up to the command's "
+                "time (at most one tick later). An action started from an input (a dash, a jump off an enemy) then drives the same steps "
+                "the player's client predicted: no correction."));
         ImGui::SeparatorText(tr("Handshake"));
         changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
         help(tr("A new connection that sends no Hello in this time is dropped."));

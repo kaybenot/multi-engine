@@ -21,6 +21,9 @@ bool readActionSource(const std::filesystem::path& file, ActionDef& out, nlohman
 // 0: the clip's own file).
 bool bakeAction(ActionDef& def, uint64_t skeletonModel, std::string* error);
 bool compileActionFile(const std::filesystem::path& source, const std::filesystem::path& compiled, std::string* error);
+// After a bake: the baked keys and source (actionToJson of the baked definition) into the source document's rootMotion;
+// everything else there (the drive) stays as the author wrote it.
+void copyBakedRootMotion(const nlohmann::json& baked, nlohmann::json& doc);
 std::vector<AssetId> importOutdatedActions(AssetDatabase& assets, bool force);
 
 // The Action window: the tracks and events of one .action on a timeline, its clip and volumes, undo, and a preview
@@ -45,6 +48,7 @@ private:
     bool write(std::string* error);  // the document's save: the source file, then the importer compiles it
     void reparse();  // doc_ -> def_ (preview, ranges in microseconds)
     void drawProperties();
+    bool drawDrive(nlohmann::json& root);  // rootMotion.drive
     void drawTimeline();
     void drawVolumes();
     void drawPreview2D();

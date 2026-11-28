@@ -122,6 +122,7 @@ struct Settings {
     ProjectSettings project;   // what the packages are configured with
     uint32_t instanceThreads = 1;  // threads that tick map instances side by side
     std::vector<PlayMap> maps;     // empty: one default map
+    bool commandsWaitForInputs = true;  // ServerSettings::commandsWaitForInputs
 };
 
 class Scenario {
@@ -158,6 +159,7 @@ public:
         ps.server.interestRadius = settings_.interestRadius;
         ps.server.snapshotBudgetBytes = 0;
         ps.server.instanceThreads = settings_.instanceThreads;
+        ps.server.commandsWaitForInputs = settings_.commandsWaitForInputs;
         if (!settings_.maps.empty()) ps.maps = settings_.maps;
         session_ = std::make_unique<PlaySession>(game_, ps, settings_.loadPackages ? &packages_ : nullptr);
         if (!session_->start()) return false;

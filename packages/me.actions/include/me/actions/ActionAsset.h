@@ -15,7 +15,11 @@
 //     "priority": 10,
 //     "tracks": [ { "tag": "window_a", "ranges": [[0.10, 0.25]] } ],
 //     "events": [ { "time": 0.3, "name": "hit", "server": true, "params": { "power": 2 } } ],
-//     "rootMotion": { "source": "baked" | "manual" | "none", "keys": [[t, x, y, z, yaw], ...] },
+//     "rootMotion": { "source": "baked" | "manual" | "none", "keys": [[t, x, y, z, yaw], ...],
+//                     "drive": { "mode": "controller", "range": [0, 0.28], "horizontal": "curve" | "none",
+//                                "vertical": "none" | "curve", "gravity": 1, "control": 0, "jump": false,
+//                                "direction": "param" | "start" | "facing" | "world",
+//                                "impulses": [ { "time": 0, "velocity": [0, 7, -2.5], "set": true } ] } },
 //     "volumes": [ { "name": "blade", "bone": "hand_r", "radius": 0.08, "from": [0,0,0], "to": [0,0.9,0],
 //                    "samples": [[t, ax, ay, az, bx, by, bz], ...] } ]       baked: segments in the entity's space
 //   }
@@ -33,7 +37,7 @@
 
 namespace me::actions {
 
-inline constexpr uint32_t kActionFileVersion = 2;  // 2: clipMask  // the compiled file (Library/Imported/<id>.action)
+inline constexpr uint32_t kActionFileVersion = 3;  // 2: clipMask; 3: rootMotion.drive  // the compiled file (Library/Imported/<id>.action)
 inline constexpr int kMaxTags = 64;                 // tags are bits of a mask
 
 // A span of the action's own time, [begin, end) in microseconds since its start.
@@ -82,6 +86,36 @@ struct ActionVolume {
     std::vector<VolumeSample> samples;
 };
 
+// An impulse of a drive: at a phase the character's velocity changes (set: becomes it, else: gets it added), in the
+// drive's direction (x right, y up, -z forward).
+struct ActionImpulse {
+    NetTime time = 0;
+    Vec3 velocity;
+    bool set = false;
+};
+
+// The root motion moves the CharacterController (rootMotion.drive, "mode": "controller"): during `range` the curve's
+// movement replaces walking (horizontal) and falling (vertical: no gravity), impulses change the velocity, the drive's
+// gravity scale and whether jumping is allowed apply. The owner's client predicts it and the server computes the same
+// (me/netcode/MoveDrive.h, evaluateDrive). Directions: where the curve's -z (forward) points in the world.
+struct ActionDrive {
+    enum class Direction : uint8_t {
+        Param,   // the yaw in the low 16 bits of the start's param (Actions.DirectionParam): a dodge to where the stick points
+        Start,   // the entity's yaw when the action started (ActionState.yaw)
+        Facing,  // the character's yaw before the first step it drives
+        World,   // the world's axes (no rotation)
+    };
+    bool enabled = false;
+    PhaseRange range;          // phases it drives in (default: the whole action)
+    bool horizontal = true;    // the curve's x / z replace walking
+    bool vertical = false;     // the curve's y replaces falling
+    float gravity = 1.0f;      // gravity scale while it drives (not with vertical)
+    float control = 0.0f;      // 0..1: how much of the player's walking adds to the horizontal movement
+    bool jump = false;         // the jump button works while it drives
+    Direction direction = Direction::Start;
+    std::vector<ActionImpulse> impulses;  // sorted by time
+};
+
 struct ActionDef {
     NetTime length = 0;
     uint64_t clip = 0;        // AssetId of the model / .clip whose clip plays with the action (0: none)
@@ -94,6 +128,7 @@ struct ActionDef {
     std::vector<ActionEventDef> events;  // sorted by time
     bool rootMotionBaked = false;
     std::vector<RootMotionKey> rootMotion;  // sorted; empty: none
+    ActionDrive drive;                      // the root motion moves the character controller (enabled)
     std::vector<ActionVolume> volumes;
 
     // --- evaluation (pure, integers for time; the same on every machine)
@@ -121,6 +156,12 @@ struct ActionDef {
     // Tag names to indices of the project's list (Project Settings > Actions); unknown names stay -1.
     void resolveTags(std::span<const std::string> projectTags);
 };
+
+// The yaw a direction param carries (Actions.DirectionParam: low 16 bits, as movement commands quantize a facing), and
+// the param of a yaw with game data in the high 16 bits.
+float paramDirection(uint32_t param);
+uint32_t directionParam(float yaw, uint16_t extra = 0);
+const char* directionName(ActionDrive::Direction d);
 
 // --- files
 // Reads the source (.action JSON) into a definition (times in seconds -> microseconds, ranges sorted and merged).

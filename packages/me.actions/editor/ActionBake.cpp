@@ -122,6 +122,15 @@ bool compileActionFile(const fs::path& source, const fs::path& compiled, std::st
     return writeActionFile(compiled, def, error);
 }
 
+void copyBakedRootMotion(const nlohmann::json& baked, nlohmann::json& doc) {
+    auto from = baked.find("rootMotion");
+    if (from == baked.end() || !from->is_object()) return;
+    nlohmann::json& root = doc["rootMotion"];
+    if (!root.is_object()) root = nlohmann::json::object();
+    if (auto s = from->find("source"); s != from->end()) root["source"] = *s;
+    if (auto k = from->find("keys"); k != from->end()) root["keys"] = *k;
+}
+
 std::vector<AssetId> importOutdatedActions(AssetDatabase& assets, bool force) {
     std::vector<AssetId> changed;
     for (const AssetInfo* info : assets.all()) {

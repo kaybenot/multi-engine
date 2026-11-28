@@ -135,7 +135,7 @@ void ActionWindow::bake() {
     }
     // the baked data goes into the source (readable; the compiled file is made from it)
     const json baked = actionToJson(def);
-    if (baked.contains("rootMotion")) doc_["rootMotion"] = baked["rootMotion"];
+    copyBakedRootMotion(baked, doc_);  // keys and source only: the drive (and anything else of the author's) stays
     if (baked.contains("volumes")) doc_["volumes"] = baked["volumes"];
     document_.changed(tr("Bake"));
     reparse();
@@ -257,10 +257,80 @@ void ActionWindow::drawProperties() {
         changed = true;
     }
     ImGui::TextDisabled("%s", trf("{} keys", root.contains("keys") && root["keys"].is_array() ? root["keys"].size() : 0).c_str());
+    changed |= drawDrive(root);
     if (changed) {
         document_.changed();
         reparse();
     }
+}
+
+// rootMotion.drive: the root motion moves the CharacterController (predicted by the owner, the same on the server).
+bool ActionWindow::drawDrive(json& root) {
+    bool changed = false;
+    const bool has = root.contains("drive") && root["drive"].is_object() && root["drive"].value("mode", std::string("controller")) == "controller";
+    bool on = has;
+    if (ImGui::Checkbox(tr("Moves the character controller"), &on)) {
+        if (on) root["drive"] = json{{"mode", "controller"}, {"horizontal", "curve"}, {"vertical", "none"}, {"direction", "start"}};
+        else root.erase("drive");
+        changed = true;
+    }
+    ui::hint(tr("The root motion moves the entity's CharacterController (a dash, a launch, a knockback): the owner's client predicts it, "
+                "the server moves the same. Start the action on both at the time of the same input."));
+    if (!on) return changed;
+    json& d = root["drive"];
+    const float length = static_cast<float>(netTimeToSeconds(def_.length));
+    float range[2] = {0.0f, length};
+    if (auto r = d.find("range"); r != d.end() && r->is_array() && r->size() >= 2) range[0] = (*r)[0].get<float>(), range[1] = (*r)[1].get<float>();
+    if (ImGui::DragFloat2(tr("Range"), range, 0.005f, 0.0f, length, "%.3f s")) {
+        d["range"] = {std::clamp(range[0], 0.0f, length), std::clamp(range[1], 0.0f, length)};
+        changed = true;
+    }
+    const char* curveLabels[] = {tr("None"), tr("The curve")};
+    int horizontal = d.value("horizontal", std::string("curve")) == "curve" ? 1 : 0;
+    if (ImGui::Combo(tr("Horizontal"), &horizontal, curveLabels, 2)) d["horizontal"] = horizontal ? "curve" : "none", changed = true;
+    int vertical = d.value("vertical", std::string("none")) == "curve" ? 1 : 0;
+    if (ImGui::Combo(tr("Vertical"), &vertical, curveLabels, 2)) d["vertical"] = vertical ? "curve" : "none", changed = true;
+    float gravity = d.value("gravity", 1.0f);
+    if (ui::dragFloat(tr("Gravity"), &gravity, 0.01f, 0.0f, 10.0f, "%.2f x")) d["gravity"] = std::max(0.0f, gravity), changed = true;
+    float control = d.value("control", 0.0f);
+    if (ImGui::SliderFloat(tr("Player control"), &control, 0.0f, 1.0f, "%.2f")) d["control"] = control, changed = true;
+    bool jump = d.value("jump", false);
+    if (ImGui::Checkbox(tr("Jumping allowed"), &jump)) d["jump"] = jump, changed = true;
+    static const char* directions[] = {"param", "start", "facing", "world"};
+    const char* directionLabels[] = {tr("Param (Actions.DirectionParam)"), tr("Yaw at the start"), tr("Facing at the first step"), tr("World axes")};
+    const std::string dir = d.value("direction", std::string("start"));
+    int di = 1;
+    for (int i = 0; i < 4; ++i)
+        if (dir == directions[i]) di = i;
+    if (ImGui::Combo(tr("Direction"), &di, directionLabels, 4)) d["direction"] = directions[di], changed = true;
+    json& impulses = d["impulses"];
+    if (!impulses.is_array()) impulses = json::array();
+    for (size_t i = 0; i < impulses.size(); ++i) {
+        json& im = impulses[i];
+        ImGui::PushID(static_cast<int>(i));
+        float time = im.value("time", 0.0f);
+        if (ui::dragFloat(tr("Impulse at"), &time, 0.005f, 0.0f, length, "%.3f s")) im["time"] = std::clamp(time, 0.0f, length), changed = true;
+        float v[3] = {0, 0, 0};
+        if (auto vel = im.find("velocity"); vel != im.end() && vel->is_array() && vel->size() == 3)
+            for (int k = 0; k < 3; ++k) v[k] = (*vel)[k].get<float>();
+        if (ImGui::DragFloat3(tr("Velocity (x right, y up, -z forward)"), v, 0.05f, -100.0f, 100.0f, "%.2f")) im["velocity"] = {v[0], v[1], v[2]}, changed = true;
+        bool set = im.value("set", false);
+        if (ImGui::Checkbox(tr("Replaces the velocity"), &set)) im["set"] = set, changed = true;
+        ImGui::SameLine();
+        if (ui::smallButton(tr("Remove"))) {
+            impulses.erase(impulses.begin() + static_cast<long>(i));
+            changed = true;
+            ImGui::PopID();
+            break;
+        }
+        ImGui::PopID();
+    }
+    if (ui::smallButton(tr("+ impulse"))) {
+        impulses.push_back({{"time", 0.0}, {"velocity", {0.0, 5.0, 0.0}}, {"set", true}});
+        changed = true;
+    }
+    if (impulses.empty()) d.erase("impulses");
+    return changed;
 }
 
 void ActionWindow::drawVolumes() {

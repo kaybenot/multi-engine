@@ -147,7 +147,7 @@ widz S (D_S)     ───────────┼─────────
 
 Konteksty wszystkich: server, client, editor.
 
-### 4.2 Protokół (wersja 7)
+### 4.2 Protokół (wersja 8)
 
 | Wiadomość | Kierunek, kanał | Treść |
 |---|---|---|
@@ -160,6 +160,7 @@ Konteksty wszystkich: server, client, editor.
 | `Groups = 32` | s→k, niezawodny | grupy widziane przez gracza: id, poziom, członkowie |
 | `Extension = 33` | s→k | `[id pakietu][len][bajty]` (me.actions, me.interactions, me.projectiles) |
 | `Input` (ruch) | k→s | jak było + znacznik czasu komendy |
+| `CharacterAck` | s→k, zawodny | stan postaci po komendzie + (od wersji 8) czas komendy, memo drive (`run`, `yaw`) i `final` (kod gry widział wszystkie wejścia do czasu komendy) |
 
 ### 4.3 Formaty
 
@@ -175,7 +176,8 @@ Konteksty wszystkich: server, client, editor.
 ### 4.4 Kolejność w ticku serwera (instancja)
 
 1. odbiór (ServerHost): komendy ruchu, strumień wejść (bufor, watermark), `TimeRequest` → `TimeResponse`;
-2. postacie (komendy, historia osi właściciela), gra C# (czyta `Inputs`, startuje akcje, zgłasza interakcje),
+2. postacie (komendy; z `commandsWaitForInputs` komenda w chwili świeżego wejścia albo za watermarkiem czeka tick;
+   przed krokiem dostawca `MoveDrive` mówi, co steruje postacią w oknie komendy; historia osi właściciela), gra C# (czyta `Inputs`, startuje akcje, zgłasza interakcje),
    systemy pakietów: akcje (start/koniec, zdarzenia akcji), pociski (tory, kolizje, żądania), interakcje
    (`InteractionResolveSystem` C# na końcu kolejki gry: gotowe → resolvery → wyniki), grupy (co N ticków),
    historia (nagranie stanu po ticku);
@@ -484,6 +486,30 @@ benchmark (`realtime_bench`, Release).
   `NetTelemetry.Of` / `ExportJson`, `PlayerTelemetry`. MCP: `net_telemetry` (z zapisem do pliku). Ustawienia:
   Network → Zdarzenia wejścia na sekundę / naraz.
 
+### Etap 10: root motion akcji steruje kontrolerem postaci (E27, opcja A)
+
+* `MoveDrive` w `MoveIntent` (me.physics, `PhysicsWorld.h`): `Horizontal` (prędkość x/z zamiast chodzenia, plus
+  `control` × zamiar), `Vertical` (y zamiast spadania), `Impulse` (ustaw / dodaj; po nim pół kroku grawitacji, więc
+  wysokość wybicia to dokładnie v²/2g), `gravityScale`, `NoJump`. Obsługa w `JoltPhysicsWorld::moveCharacter`.
+* me.netcode (`MoveDrive.h`): komenda ruchu ma okno czasu `[czas poprzedniej, własny czas)`; `DriveMemo` (`run`:
+  start przebiegu, w który krok wszedł; `yaw`: kierunek ustalony na wejściu), `MoveDriveQuery`, dostawca na świat
+  (`MapInstance` / `ClientHost::setMoveDriveProvider`). Serwer pyta na każdą komendę gracza i na każdy tick NPC;
+  klient na każdy przewidziany krok i w replayu. `CharacterAck` niesie czas, memo i `final`; klient porównuje memo
+  (`DriveMemo::agrees`: ten sam przebieg, yaw w 0,01 rad) obok błędu pozycji i replayuje od memo serwera.
+* Odrzucenie a spóźniony start: krok klienta pomija przebieg, gdy potwierdzenie było `final`, jego czas minął start,
+  a memo serwera nie weszło w ten przebieg (serwer odmówił). Gdy nie było `final` (serwer mógł nie widzieć wejścia),
+  przebieg wchodzi przez memo w następnym kroku serwera, impulsy od fazy 0 — raz.
+* Reguła czekania (`Network.realtime.commandsWaitForInputs`, domyślnie tak): komenda czeka, gdy świeże wejście
+  ticku (kanały gry i pakietów) ma czas ≤ czasu komendy albo czas komendy > watermark; najwyżej `maxAge` gracza.
+  Klient wysyła strumień wejść w każdej klatce z komendami (bez limitu częstotliwości), więc wejście przychodzi
+  razem z komendą swojego czasu. Licznik `commandsHeld` w telemetrii.
+* me.actions: `rootMotion.drive` w `.action` (plik skompilowany v3), czysta `evaluateDrive` (`src/ActionDrive.cpp`):
+  przebieg `startedBy(to − 1)`, kierunki `param` / `start` / `facing` / `world`, impulsy w `[p0, p1)` (przy wejściu
+  od 0), krzywa w części okna w `range`; rejestracja dostawcy w `ActionsServerSystem` / `ActionsClientSystem`. C#:
+  `Actions.HasDrive`, `DirectionParam`, `ParamDirection`. Edytor: sekcja Drive w oknie Action; wypiekanie root
+  motion nie nadpisuje już `drive` (`copyBakedRootMotion`). `play_status`: per klient `prediction{corrections,
+  lastError, unacknowledged, drivenSteps}`.
+
 ## 12. Postęp
 
 * **Etap 0** — rozpoznanie (§1), decyzje (§2), model czasu (§3), projekt (§4–7), środowisko testów scenariuszowych
@@ -540,3 +566,11 @@ benchmark (`realtime_bench`, Release).
   łucznik, akcja ataku z oknem obrony, odbijalna strzała; reguły tylko w kodzie przykładu), kompilowany razem z kodem
   samouczków w `build.bat test`. Test `testThreadCountDeterminism` (§4.5). Pomiary Release:
   [realtime-interactions-benchmark.md](realtime-interactions-benchmark.md).
+* **Etap 10** — root motion akcji steruje `CharacterController` (E27, §11). Testy: `character drive` w engine_tests
+  (doskok 11 m/s × 0,28 s = 3,08 m, `control`, impuls 7 m/s przy grawitacji ×1 i ×2: 2,497 / 1,248 m, ściana,
+  `NoJump`); realtime: ewaluacja (okna dowolnej wielkości dają 3,000 m, impuls raz, także 100 ms po starcie),
+  doskok przy 150 ms (jitter 15 ms, utrata 2 %) w 3 kierunkach — klient rusza w następnej klatce (0,18 m po 50 ms),
+  serwer po pingu, oba 3,000 m, 0 korekt; wybicie przy 150 ms — szczyt serwera 2,497 m (v²/2g), 0 korekt; odrzut
+  startowany przez serwer — 1 korekta, najgorszy widoczny krok 0,098 m, 1,500 m; doskok odrzucony przez serwer —
+  1 korekta, predykcja odrzucona; serwer 20 Hz, 6 wybić: z regułą czekania 0 korekt (6 komend wstrzymanych), bez
+  niej 6/6 pełnej wysokości (memo), 4 korekty (najwyżej 1 na spóźniony start).

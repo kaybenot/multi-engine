@@ -12,8 +12,9 @@ namespace me::proto {
 // Welcome the account, Reject a code) - see me/replication/Auth.h; 5: pause and time scale
 // (PauseRequest / SimulationState); 6: network time and the input stream (TimeRequest / TimeResponse,
 // InputStream / InputAck; docs/design/realtime-interactions.md); 7: predicted steps (PredictionAck), high-fidelity
-// groups (Groups), the time of every movement command
-inline constexpr uint32_t kVersion = 7;
+// groups (Groups), the time of every movement command; 8: CharacterAck carries the time of the command and the memo of
+// what drives the character (me/netcode/MoveDrive.h: root motion of actions)
+inline constexpr uint32_t kVersion = 8;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -53,7 +54,8 @@ enum class Msg : uint8_t {
     ReliableUpdate = 22,   // reliable: entity, component, field mask, values
     Snapshot = 23,         // unreliable: tick, then per entity: changed unreliable fields
     RpcToClient = 24,
-    CharacterAck = 25,     // unreliable: state of your character after your last processed command
+    CharacterAck = 25,     // unreliable: state of your character after your last processed command, the command's time and
+                           // the drive memo after it (varint run, f32 yaw)
     ChangeMap = 26,        // reliable: epoch, map name, map asset id, instance id, the instance's tick
     SimulationState = 27,  // reliable: u8 paused, f32 time scale, u32 the server's tick (on change and after Welcome)
     ServerStats = 28,      // reliable: f32 tick ms, f32 ticks in the last second, f32 target rate, u32 entities, u32 players,

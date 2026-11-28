@@ -42,6 +42,10 @@ void ClientHost::readCharacterAck(BitReader& r) {
     float v[7];
     for (float& f : v) f = r.readFloat();
     a.state.grounded = r.readBool();
+    a.time = r.readVarInt();
+    a.memo.run = r.readVarInt();
+    a.memo.yaw = r.readFloat();
+    a.final = r.readBool();
     if (!r.ok()) return;
     a.state.position = {v[0], v[1], v[2]};
     a.state.velocity = {v[3], v[4], v[5]};
@@ -82,6 +86,11 @@ void ClientHost::predict(float dt) {
         predicted_ = own;
         steps_.clear();
         commandAccumulator_ = 0.0;
+        lastStepTime_ = 0;
+        driveMemo_ = {};
+        confirmedTime_ = kNoNetTime;
+        confirmedMemo_ = {};
+        confirmedFinal_ = false;
         renderOffset_ = {};
         hasPredictedPose_ = false;
         lastAckedCommand_ = 0;
@@ -102,22 +111,31 @@ void ClientHost::predict(float dt) {
 
     reconcile();
 
-    // Fixed steps: the same size the server uses for every command.
+    // Fixed steps: the same size the server uses for every command. Each has its own time: the frame's network time
+    // minus what is left of the accumulator after it (rising), so a command's window [previous, its time) holds what
+    // game code did this frame at netNow (an action it started) in the next frame's first step, on both sides.
     commandAccumulator_ += dt;
     int stepsNow = 0;
     while (commandAccumulator_ >= kCommandDt && stepsNow < kMaxStepsPerFrame) {
+        commandAccumulator_ -= kCommandDt;
         proto::MoveCommand cmd;
         cmd.sequence = nextCommand_++;
         cmd.x = proto::quantizeAxis(intentX_);
         cmd.z = proto::quantizeAxis(intentZ_);
         cmd.buttons = static_cast<uint8_t>((jumpRequested_ ? proto::kButtonJump : 0) | (hasFacing_ ? proto::kButtonFacing : 0));
         cmd.facing = hasFacing_ ? proto::quantizeYaw(facing_) : 0;
-        cmd.time = clock_.synced() ? netNow_ : 0;
+        cmd.time = 0;
+        if (clock_.synced()) {
+            cmd.time = netNow_ - secondsToNetTime(std::max(0.0, commandAccumulator_));
+            if (lastStepTime_ > 0 && cmd.time <= lastStepTime_) cmd.time = lastStepTime_ + 1;
+        }
         jumpRequested_ = false;
         previous_ = current_;
-        current_ = physics_->moveCharacter(predicted_, *params, intentOf(cmd), kCommandDt);
-        steps_.push_back({cmd, current_, time_});
-        commandAccumulator_ -= kCommandDt;
+        bool driven = false;
+        current_ = predictStep(*params, cmd, lastStepTime_, driveMemo_, &driven);
+        if (cmd.time != 0) lastStepTime_ = cmd.time;
+        if (driven) ++predictionStats_.drivenSteps;
+        steps_.push_back({cmd, current_, time_, driveMemo_});
         ++stepsNow;
     }
     if (stepsNow == kMaxStepsPerFrame) commandAccumulator_ = 0.0;
@@ -138,6 +156,7 @@ void ClientHost::predict(float dt) {
             outUnreliable_.writeVarInt(steps_[i].command.time);
         }
         predictionStats_.commandsSent += static_cast<uint64_t>(stepsNow);
+        commandsSent_ = true;
     }
     predictionStats_.unacknowledged = static_cast<uint32_t>(steps_.size());
 
@@ -154,6 +173,26 @@ void ClientHost::predict(float dt) {
     showPredicted();
 }
 
+CharacterState ClientHost::predictStep(const CharacterController& params, const proto::MoveCommand& command, NetTime previousTime,
+                                       DriveMemo& memo, bool* driven) {
+    MoveIntent intent = intentOf(command);
+    bool isDriven = false;
+    if (driveProvider_ && command.time != 0) {
+        MoveDriveQuery q;
+        q.entity = predicted_;
+        q.from = driveWindowStart(previousTime, command.time);
+        q.to = command.time;
+        q.dt = kCommandDt;
+        q.before = physics_->characterState(predicted_);
+        q.confirmedTime = confirmedTime_;
+        q.confirmed = confirmedMemo_;
+        q.confirmedFinal = confirmedFinal_;
+        isDriven = driveProvider_(q, memo, intent.drive);
+    }
+    if (driven) *driven = isDriven;
+    return physics_->moveCharacter(predicted_, params, intent, kCommandDt);
+}
+
 void ClientHost::resetPrediction() {
     predicted_ = kInvalidEntity;
     steps_.clear();
@@ -162,6 +201,11 @@ void ClientHost::resetPrediction() {
     renderOffset_ = {};
     commandAccumulator_ = 0.0;
     lastAckedCommand_ = 0;  // command numbers keep growing: the new instance accepts them
+    lastStepTime_ = 0;      // another instance, another clock
+    driveMemo_ = {};
+    confirmedTime_ = kNoNetTime;
+    confirmedMemo_ = {};
+    confirmedFinal_ = false;
 }
 
 void ClientHost::reconcile() {
@@ -185,20 +229,32 @@ void ClientHost::reconcile() {
     }
     float error = mine ? std::sqrt(distanceSq(mine->after.position, ack_.state.position)) : 1e9f;
     float velocityError = mine ? std::sqrt(distanceSq(mine->after.velocity, ack_.state.velocity)) : 1e9f;
+    // what drives the character (MoveDrive.h): the server's memo after that command, and whether it was final
+    const bool memoDiffers = mine && !mine->memo.agrees(ack_.memo);
+    if (ack_.time != 0) {
+        confirmedTime_ = ack_.time;
+        confirmedMemo_ = ack_.memo;
+        confirmedFinal_ = ack_.final;
+    }
     while (!steps_.empty() && steps_.front().command.sequence <= ack_.command) steps_.pop_front();
-    if (error <= settings_.correctionThreshold && velocityError <= 0.25f) return;  // we were right
+    if (error <= settings_.correctionThreshold && velocityError <= 0.25f && !memoDiffers) return;  // we were right
 
-    // Wrong (pushed by something, blocked by another player, teleported, ...): start from the
-    // server's state and replay what the server has not processed yet.
+    // Wrong (pushed by something, blocked by another player, teleported, an action it started or did not start, ...):
+    // start from the server's state and replay what the server has not processed yet, from its memo and time.
     const auto* params = static_cast<const CharacterController*>(world_.get(characterId_, predicted_));
     const Vec3 shownBefore = current_.position;
     physics_->setCharacterState(predicted_, ack_.state);
     previous_ = current_ = ack_.state;
+    DriveMemo memo = ack_.memo;
+    NetTime previousTime = ack_.time;
     for (auto& s : steps_) {
         previous_ = current_;
-        current_ = physics_->moveCharacter(predicted_, *params, intentOf(s.command), kCommandDt);
+        current_ = predictStep(*params, s.command, previousTime, memo);
+        if (s.command.time != 0) previousTime = s.command.time;
         s.after = current_;
+        s.memo = memo;
     }
+    driveMemo_ = memo;
     renderOffset_ = renderOffset_ + (shownBefore - current_.position);
     if (lengthSq(renderOffset_) > settings_.snapDistance * settings_.snapDistance) renderOffset_ = {};
     ++predictionStats_.corrections;

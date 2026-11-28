@@ -34,6 +34,25 @@ struct RaycastHit {
     float distance = 0.0f;
 };
 
+// Movement a step takes from something other than the player's stick: the root motion of an action (package
+// me.actions: a dash, a launch, a knockback), the same on the server and in the owner's prediction. Empty (flags 0):
+// the character walks as usual. Every value is for one step and in world space.
+struct MoveDrive {
+    enum : uint8_t {
+        Horizontal = 1,  // velocity.x / z replace walking (no MoveSpeed limit); the stick adds wish * control
+        Vertical = 2,    // velocity.y replaces falling: no gravity this step
+        Impulse = 4,     // impulse changes the velocity before gravity (set: replaces it, else: adds to it)
+        NoJump = 8,      // the jump button does nothing this step
+    };
+    uint8_t flags = 0;
+    bool impulseSet = false;
+    Vec3 velocity;             // m/s (Horizontal: x, z; Vertical: y)
+    Vec3 impulse;              // m/s
+    float gravityScale = 1.0f;  // times CharacterController.gravityScale (when not Vertical)
+    float control = 0.0f;       // 0..1: how much of the player's walking is added to a Horizontal drive
+    bool active() const { return flags != 0 || gravityScale != 1.0f; }
+};
+
 // What a character wants to do during one movement step.
 struct MoveIntent {
     float x = 0.0f;  // wanted direction on the ground (world space), length 0..1
@@ -41,6 +60,7 @@ struct MoveIntent {
     bool jump = false;
     bool hasFacing = false;  // face `facing` (yaw, radians) instead of the walking direction (strafing, lock-on)
     float facing = 0.0f;
+    MoveDrive drive;         // root motion of an action (empty: none)
 };
 
 // Full movement state of a character (what prediction compares and restores).

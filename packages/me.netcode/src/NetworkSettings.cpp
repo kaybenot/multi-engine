@@ -33,7 +33,8 @@ json NetworkSettings::write() const {
               {"maxInputAgeMs", realtime.maxInputAgeMs},
               {"inputFutureMs", realtime.inputFutureMs},
               {"inputRatePerSecond", realtime.inputRatePerSecond},
-              {"inputRateBurst", realtime.inputRateBurst}}},
+              {"inputRateBurst", realtime.inputRateBurst},
+              {"commandsWaitForInputs", realtime.commandsWaitForInputs}}},
             {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
@@ -60,6 +61,7 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "inputFutureMs", realtime.inputFutureMs);
         jsonRead(*it, "inputRatePerSecond", realtime.inputRatePerSecond);
         jsonRead(*it, "inputRateBurst", realtime.inputRateBurst);
+        jsonRead(*it, "commandsWaitForInputs", realtime.commandsWaitForInputs);
     }
     realtime.inputSendRate = std::clamp(realtime.inputSendRate, 10.0f, 500.0f);
     realtime.maxInputAgeMs = std::clamp(realtime.maxInputAgeMs, 50.0f, 5000.0f);
@@ -127,6 +129,7 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.inputFutureMs = network.realtime.inputFutureMs;
     s.inputRatePerSecond = network.realtime.inputRatePerSecond;
     s.inputRateBurst = network.realtime.inputRateBurst;
+    s.commandsWaitForInputs = network.realtime.commandsWaitForInputs;
     return s;
 }
 
