@@ -97,7 +97,7 @@ const ActionVolume* ActionDef::volume(uint32_t nameHash) const {
     return nullptr;
 }
 
-bool ActionDef::sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<Capsule>& out) const {
+bool ActionDef::sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<Capsule>& out, uint32_t aimValue) const {
     const ActionVolume* v = volume(volumeHash);
     if (!v) return false;
     if (v->samples.empty() || p1 < p0) return true;
@@ -109,12 +109,76 @@ bool ActionDef::sweep(uint32_t volumeHash, NetTime p0, NetTime p1, std::vector<C
         const double f = fraction((it - 1)->time, it->time, p);
         return {lerpV((it - 1)->a, it->a, f), lerpV((it - 1)->b, it->b, f), v->radius};
     };
+    // the start's aim: each bone of the chain turns about its joint, the capsule's ends (and the joints below) follow
+    const bool aimed = aimValue != 0 && aim.enabled && !aim.samples.empty() && aim.bones() > 0;
+    auto turned = [&](Capsule c, NetTime p) -> Capsule {
+        if (!aimed) return c;
+        float pitch = 0.0f, yaw = 0.0f;
+        aim.anglesAt(aimValue, p, pitch, yaw);
+        if (pitch == 0.0f && yaw == 0.0f) return c;
+        Vec3 joints[kMaxAimBones];
+        aim.jointsAt(p, joints);
+        const int n = aim.bones();
+        const Quat whole = quatFromYawPitchRoll(yaw, pitch);
+        for (int i = 0; i < n; ++i) {
+            const Quat r = slerp(Quat{}, whole, aim.weights[i]);
+            c.a = joints[i] + rotate(r, c.a - joints[i]);
+            c.b = joints[i] + rotate(r, c.b - joints[i]);
+            for (int k = i + 1; k < n; ++k) joints[k] = joints[i] + rotate(r, joints[k] - joints[i]);
+        }
+        return c;
+    };
     // the two ends, and every sample in between: consecutive capsules form the swept volume
-    out.push_back(at(p0));
+    out.push_back(turned(at(p0), p0));
     for (const VolumeSample& s : v->samples)
-        if (s.time > p0 && s.time < p1) out.push_back({s.a, s.b, v->radius});
-    if (p1 > p0) out.push_back(at(p1));
+        if (s.time > p0 && s.time < p1) out.push_back(turned({s.a, s.b, v->radius}, s.time));
+    if (p1 > p0) out.push_back(turned(at(p1), p1));
     return true;
+}
+
+float ActionAim::weightAt(NetTime phase) const {
+    if (!enabled || phase < range.begin || phase > range.end) return 0.0f;
+    double w = 1.0;
+    if (blend > 0) w = std::min(fraction(0, blend, phase - range.begin), fraction(0, blend, range.end - phase));
+    w = std::clamp(w, 0.0, 1.0);
+    return static_cast<float>(w * w * (3.0 - 2.0 * w));
+}
+
+void ActionAim::anglesAt(uint32_t value, NetTime phase, float& pitch, float& yaw) const {
+    unpackAim(value, pitch, yaw);
+    const float w = weightAt(phase);
+    pitch = std::clamp(pitch, pitchMin, pitchMax) * w;
+    yaw = std::clamp(yaw, yawMin, yawMax) * w;
+}
+
+bool ActionAim::jointsAt(NetTime p, Vec3 (&out)[kMaxAimBones]) const {
+    if (samples.empty()) return false;
+    const AimSample* a = &samples.front();
+    const AimSample* b = a;
+    double f = 0.0;
+    if (p >= samples.back().time) {
+        a = b = &samples.back();
+    } else if (p > samples.front().time) {
+        auto it = std::upper_bound(samples.begin(), samples.end(), p, [](NetTime q, const AimSample& x) { return q < x.time; });
+        a = &*(it - 1);
+        b = &*it;
+        f = fraction(a->time, b->time, p);
+    }
+    for (int i = 0; i < kMaxAimBones; ++i) out[i] = lerpV(a->joints[i], b->joints[i], f);
+    return true;
+}
+
+uint32_t packAim(float pitch, float yaw) {
+    auto q = [](float a) {
+        const long v = std::lround(std::clamp(a, -3.2767f, 3.2767f) * 10000.0f);
+        return static_cast<uint32_t>(static_cast<uint16_t>(static_cast<int16_t>(v)));
+    };
+    return q(pitch) | (q(yaw) << 16);
+}
+
+void unpackAim(uint32_t aim, float& pitch, float& yaw) {
+    pitch = static_cast<float>(static_cast<int16_t>(aim & 0xFFFFu)) / 10000.0f;
+    yaw = static_cast<float>(static_cast<int16_t>(aim >> 16)) / 10000.0f;
 }
 
 void ActionDef::resolveTags(std::span<const std::string> projectTags) {
@@ -196,6 +260,49 @@ json driveToJson(const ActionDrive& d) {
             {"jump", d.jump},
             {"direction", directionName(d.direction)},
             {"impulses", impulses}};
+}
+
+void parseAim(const json& j, NetTime length, ActionAim& a) {
+    a = ActionAim{};
+    if (auto c = j.find("chain"); c != j.end() && c->is_array())
+        for (const json& b : *c)
+            if (b.is_string() && a.chain.size() < static_cast<size_t>(kMaxAimBones)) a.chain.push_back(b.get<std::string>());
+    a.enabled = !a.chain.empty();
+    const int n = a.bones();
+    bool given = false;
+    if (auto w = j.find("weights"); w != j.end() && w->is_array())
+        for (int i = 0; i < n && i < static_cast<int>(w->size()); ++i)
+            if ((*w)[static_cast<size_t>(i)].is_number()) a.weights[i] = (*w)[static_cast<size_t>(i)].get<float>(), given = true;
+    if (!given)
+        for (int i = 0; i < n; ++i) a.weights[i] = 1.0f / static_cast<float>(n);
+    auto limits = [&](const char* key, float& lo, float& hi) {
+        if (auto r = j.find(key); r != j.end() && r->is_array() && r->size() >= 2 && (*r)[0].is_number() && (*r)[1].is_number()) {
+            lo = (*r)[0].get<float>();
+            hi = (*r)[1].get<float>();
+            if (hi < lo) std::swap(lo, hi);
+        }
+    };
+    limits("pitch", a.pitchMin, a.pitchMax);
+    limits("yaw", a.yawMin, a.yawMax);
+    a.range = {0, length};
+    if (auto r = j.find("range"); r != j.end() && r->is_array() && r->size() >= 2) {
+        a.range.begin = std::clamp<NetTime>(seconds((*r)[0]), 0, length);
+        a.range.end = std::clamp<NetTime>(seconds((*r)[1]), 0, length);
+        if (a.range.end < a.range.begin) std::swap(a.range.begin, a.range.end);
+    }
+    a.blend = std::clamp<NetTime>(seconds(j.value("blend", json(0.0))), 0, (a.range.end - a.range.begin) / 2);
+}
+
+json aimToJson(const ActionAim& a) {
+    auto sec = [](NetTime t) { return netTimeToSeconds(t); };
+    json weights = json::array();
+    for (int i = 0; i < a.bones(); ++i) weights.push_back(a.weights[i]);
+    return {{"chain", a.chain},
+            {"weights", weights},
+            {"pitch", {a.pitchMin, a.pitchMax}},
+            {"yaw", {a.yawMin, a.yawMax}},
+            {"range", {sec(a.range.begin), sec(a.range.end)}},
+            {"blend", sec(a.blend)}};
 }
 
 }  // namespace
@@ -283,6 +390,7 @@ bool parseActionJson(const json& j, ActionDef& out, std::string* error) {
             std::sort(vol.samples.begin(), vol.samples.end(), [](const VolumeSample& a, const VolumeSample& b) { return a.time < b.time; });
             d.volumes.push_back(std::move(vol));
         }
+    if (auto a = j.find("aim"); a != j.end() && a->is_object()) parseAim(*a, d.length, d.aim);
     out = std::move(d);
     return true;
 }
@@ -332,6 +440,7 @@ json actionToJson(const ActionDef& d) {
                            {"samples", samples}});
     }
     if (!volumes.empty()) j["volumes"] = volumes;
+    if (d.aim.enabled) j["aim"] = aimToJson(d.aim);
     return j;
 }
 
@@ -435,6 +544,20 @@ bool writeActionFile(const std::filesystem::path& file, const ActionDef& d, std:
         o.pod(i.velocity);
         o.pod(static_cast<uint8_t>(i.set ? 1 : 0));
     }
+    // 4: the aim
+    const ActionAim& a = d.aim;
+    o.pod(static_cast<uint8_t>(a.enabled ? 1 : 0));
+    o.pod(static_cast<uint32_t>(a.chain.size()));
+    for (const std::string& b : a.chain) o.str(b);
+    o.pod(a.weights);
+    o.pod(a.pitchMin);
+    o.pod(a.pitchMax);
+    o.pod(a.yawMin);
+    o.pod(a.yawMax);
+    o.pod(a.range);
+    o.pod(a.blend);
+    o.pod(static_cast<uint32_t>(a.samples.size()));
+    for (const AimSample& sample : a.samples) o.pod(sample);
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
     const std::filesystem::path tmp = file.string() + ".tmp";
@@ -526,6 +649,19 @@ bool readActionFile(const std::filesystem::path& file, ActionDef& out, std::stri
         i.velocity = in.pod<Vec3>();
         i.set = in.pod<uint8_t>() != 0;
     }
+    ActionAim& a = d.aim;
+    a.enabled = in.pod<uint8_t>() != 0;
+    a.chain.resize(in.count(kMaxAimBones));
+    for (std::string& b : a.chain) b = in.str();
+    for (float& w : a.weights) w = in.pod<float>();
+    a.pitchMin = in.pod<float>();
+    a.pitchMax = in.pod<float>();
+    a.yawMin = in.pod<float>();
+    a.yawMax = in.pod<float>();
+    a.range = in.pod<PhaseRange>();
+    a.blend = in.pod<NetTime>();
+    a.samples.resize(in.count(1 << 20));
+    for (AimSample& sample : a.samples) sample = in.pod<AimSample>();
     if (!in.ok) {
         if (error) *error = file.string() + ": damaged compiled action";
         return false;

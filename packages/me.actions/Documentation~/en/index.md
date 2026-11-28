@@ -98,6 +98,42 @@ Actions.Start(hero, Dodge, at: e.Time, param: e.Word(0));
 
 Prefer `param` or `facing` for actions the player starts: `start` reads the rotation each side had when it called `Start`, which may differ by a frame. An action the server starts by itself (a knockback from a hit) reaches the owner a round trip later: its prediction is corrected once and blended on its screen. A start the server refuses (its game code does not start it) costs one correction back. Network settings: **Movement waits for inputs** (Project Settings → Network → Network time and input stream, on by default) makes the server move a player's character only after its game code has seen that player's inputs up to the movement's time, so an action started from an input is there for the right step; without it a start the server learns late enters at the next step (one correction). `play_status` shows each client's corrections and driven steps; `net_telemetry` the server's `drivenSteps` and `commandsHeld`.
 
+## Aim: an action that turns towards its target
+
+An action with **aim** (`"aim"`, the **Aim** section of the Action window) turns a chain of bones (usually the spine) by an angle given at the start: an attack in the air tilts down at an enemy below, a thrust turns up at a taller one. The angle travels with the start like `param`; every client turns the pose it shows (package me.animation: `AnimationAim`) and `Actions.Sweep` turns the volumes the chain carries the same way, so the server's hits follow what players see.
+
+```json
+"aim": {
+  "chain": ["mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2"],
+  "weights": [0.25, 0.35, 0.4],
+  "pitch": [-0.6, 0.2],
+  "yaw": [0, 0],
+  "range": [0.1, 0.5],
+  "blend": 0.08
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `chain` | up to 4 bones, parents first; each turns about its own joint, the bones below follow |
+| `weights` | each bone's share of the rotation (default: equal shares) |
+| `pitch`, `yaw` | limits of the start's angles (radians; pitch: up +, yaw: left +); the start's aim is clamped to them |
+| `range`, `blend` | the phases it turns in, blending in from the beginning and out before the end over `blend` seconds |
+
+The chain's joints are baked from the clip with the volumes (bake again after changing the chain). Start the action on the owner's client and on the server with the same aim, recorded with the input:
+
+```csharp
+// client: tilt down at the enemy's chest
+var to = enemyChest - myChest;
+uint aim = Actions.Aim(MathF.Atan2(to.Y, new Vector2(to.X, to.Z).Length()));
+Inputs.Record(_attack, BitConverter.GetBytes(aim));
+Actions.Start(hero, AirSlash, at: NetTime.Now, aim: aim);
+// server, from the input (validate it: the action clamps it to its limits)
+Actions.Start(hero, AirSlash, at: e.Time, aim: e.Word(0));
+// server: the blade's capsules turned as every client shows them
+int n = Actions.Sweep(run.Action, "blade", from, to, capsules, run.Aim);
+```
+
 ## API
 
 | You want | Use |

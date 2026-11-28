@@ -40,7 +40,8 @@ bool bakeAction(ActionDef& def, uint64_t skeletonModel, std::string* error) {
     using namespace me::anim;
     const bool wantsRoot = def.rootMotionBaked;
     const bool wantsVolumes = std::any_of(def.volumes.begin(), def.volumes.end(), [](const ActionVolume& v) { return !v.bone.empty(); });
-    if (!wantsRoot && !wantsVolumes) return true;
+    const bool wantsAim = def.aim.enabled && def.aim.bones() > 0;
+    if (!wantsRoot && !wantsVolumes && !wantsAim) return true;
     if (!def.clip) {
         if (error) *error = "nothing to bake from: the action has no clip";
         return false;
@@ -62,7 +63,7 @@ bool bakeAction(ActionDef& def, uint64_t skeletonModel, std::string* error) {
             if (p == def.length) break;
         }
     }
-    if (wantsVolumes) {
+    if (wantsVolumes || wantsAim) {
         auto skeleton = AnimationAssets::instance().skeleton(skeletonModel ? skeletonModel : def.clip);
         if (!skeleton) {
             if (error) *error = "no skeleton to bake the volumes with (give the model: bakeModel)";
@@ -91,6 +92,34 @@ bool bakeAction(ActionDef& def, uint64_t skeletonModel, std::string* error) {
                 const Quat q = rotationOf(m);
                 const Vec3 origin = m.translation();
                 v.samples.push_back({p, origin + rotate(q, v.from) + root, origin + rotate(q, v.to) + root});
+                if (p == def.length) break;
+            }
+        }
+        // the aim's joints, at the volumes' times: where the chain's bones turn about
+        def.aim.samples.clear();
+        if (wantsAim) {
+            int bones[kMaxAimBones] = {-1, -1, -1, -1};
+            for (int i = 0; i < def.aim.bones(); ++i) {
+                bones[i] = skeleton->find(def.aim.chain[static_cast<size_t>(i)]);
+                if (bones[i] < 0) {
+                    if (error) *error = "aim: no bone '" + def.aim.chain[static_cast<size_t>(i)] + "' in the skeleton";
+                    return false;
+                }
+                if (i > 0 && bones[i] <= bones[i - 1]) {
+                    if (error) *error = "aim: the chain's bones must be parents first ('" + def.aim.chain[static_cast<size_t>(i)] + "')";
+                    return false;
+                }
+            }
+            for (NetTime t = 0;; t += kStep) {
+                const NetTime p = std::min(t, def.length);
+                const float clipTime = static_cast<float>(netTimeToSeconds(p)) * def.clipSpeed;
+                sampleClip(*clip, tracks, *skeleton, clipTime, false, pose);
+                localToModel(*skeleton, pose, model);
+                const Vec3 root = def.rootMotionAt(p).position;
+                AimSample sample;
+                sample.time = p;
+                for (int i = 0; i < def.aim.bones(); ++i) sample.joints[i] = model[static_cast<size_t>(bones[i])].translation() + root;
+                def.aim.samples.push_back(sample);
                 if (p == def.length) break;
             }
         }

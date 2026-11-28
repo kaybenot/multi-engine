@@ -17,6 +17,7 @@
 
 #if __has_include("me/animation/AnimationComponents.h")
 #include "me/animation/AnimationComponents.h"
+#include "me/animation/AnimMath.h"
 #define ME_ACTIONS_ANIMATION 1
 #endif
 
@@ -46,6 +47,7 @@ void registerActionComponents(ComponentRegistry& r) {
                                              ME_FIELD(ActionState, yaw, Float, Reliable),
                                              ME_FIELD(ActionState, seed, UInt, Reliable),
                                              ME_FIELD(ActionState, param, UInt, Reliable),
+                                             ME_FIELD(ActionState, aim, UInt, Reliable),
                                              ME_FIELD(ActionState, sequence, UInt, Reliable),
                                              ME_FIELD(ActionState, interrupted, UInt, Reliable),
                                              ME_FIELD(ActionState, flags, UInt, Reliable),
@@ -132,11 +134,12 @@ void ActionTimeline::record(EntityId e, const ActionState& s) {
             last.interrupted = s.interrupted;
             last.seed = s.seed;
             last.param = s.param;
+            last.aim = s.aim;
             return;
         }
     }
     ActionRecord& r = ring.runs[ring.count % kPerEntity];
-    r = {s.action, s.start, s.end, s.seed, s.param, s.sequence, s.interrupted, s.origin, s.yaw, ActionLibrary::instance().get(s.action)};
+    r = {s.action, s.start, s.end, s.seed, s.param, s.aim, s.sequence, s.interrupted, s.origin, s.yaw, ActionLibrary::instance().get(s.action)};
     ++ring.count;
 }
 
@@ -288,7 +291,7 @@ ActionsServerSystem::~ActionsServerSystem() { instance_.setMoveDriveProvider({})
 
 ActionsServerSystem* ActionsServerSystem::of(MapInstance& instance) { return instance.findSystem<ActionsServerSystem>(); }
 
-NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param) {
+NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param, uint32_t aim) {
     World& world = instance_.world();
     if (stateId_ == kInvalidComponent || !world.alive(e)) return kNoNetTime;
     auto def = ActionLibrary::instance().get(action);
@@ -302,6 +305,7 @@ NetTime ActionsServerSystem::start(EntityId e, uint64_t action, NetTime at, uint
     s->end = when + def->length;
     s->seed = seed;
     s->param = param;
+    s->aim = aim;
     s->interrupted = 0;
     ++s->sequence;
     if (const auto* t = static_cast<const Transform*>(world.get(transformId_, e))) {
@@ -397,6 +401,9 @@ ActionsClientSystem::ActionsClientSystem(ClientHost& client) : client_(client) {
     const ComponentRegistry& r = client.world().registry();
     stateId_ = r.idOf(kActionStateName);
     playerId_ = r.idOf("MultiEngine.AnimationPlayer");
+#ifdef ME_ACTIONS_ANIMATION
+    aimId_ = r.idOf(me::kAnimationAimName);
+#endif
     eventType_ = registerEvent(client.world());
     client.enableRealtime();
     // a group whose member is in a window of its action is not slowed down (the window would stretch on screen)
@@ -422,7 +429,7 @@ ActionsClientSystem* ActionsClientSystem::of(ClientHost& client) { return client
 
 NetTime ActionsClientSystem::viewTime(EntityId e) const { return client_.viewTime(e); }
 
-NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param) {
+NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed, uint32_t param, uint32_t aim) {
     World& world = client_.world();
     auto def = ActionLibrary::instance().get(action);
     if (!def || !world.alive(e)) return kNoNetTime;
@@ -439,6 +446,7 @@ NetTime ActionsClientSystem::predictStart(EntityId e, uint64_t action, NetTime a
     p.state.end = when + def->length;
     p.state.seed = seed;
     p.state.param = param;
+    p.state.aim = aim;
     p.state.interrupted = 0;
     ++p.state.sequence;
     if (const auto* t = world.get<Transform>(e)) {
@@ -566,6 +574,39 @@ void ActionsClientSystem::update(World& world, float) {
         timeline_.forget(kv.first);
         return true;
     });
+    aimPoses(world);
+}
+
+// The aim of the run each entity is shown in (its view time): its pose turns the way its volumes turn on the server.
+void ActionsClientSystem::aimPoses(World& world) {
+#ifdef ME_ACTIONS_ANIMATION
+    if (aimId_ == kInvalidComponent) return;
+    world.forEachWith(aimId_, [](EntityId, void* data) {
+        auto& a = *static_cast<me::AnimationAim*>(data);
+        a.pitch = a.yaw = 0.0f;
+    });
+    for (const auto& [e, seen] : seen_) {
+        if (seen.action == 0) continue;
+        const NetTime view = viewTime(e);
+        const ActionRecord* run = timeline_.at(e, view);
+        if (!run || !run->def || !run->def->aim.enabled || run->aim == 0) continue;
+        const ActionAim& aim = run->def->aim;
+        float pitch = 0.0f, yaw = 0.0f;
+        aim.anglesAt(run->aim, view - run->start, pitch, yaw);
+        if (pitch == 0.0f && yaw == 0.0f) continue;
+        auto* a = static_cast<me::AnimationAim*>(world.has(aimId_, e) ? world.get(aimId_, e) : world.add(aimId_, e));
+        if (!a) continue;
+        for (int i = 0; i < me::AnimationAim::kBones; ++i) {
+            const bool used = i < aim.bones();
+            (&a->bone0)[i] = used ? me::anim::nameHash(aim.chain[static_cast<size_t>(i)]) : 0u;
+            (&a->weight0)[i] = used ? aim.weights[i] : 0.0f;
+        }
+        a->pitch = pitch;
+        a->yaw = yaw;
+    }
+#else
+    (void)world;
+#endif
 }
 
 }  // namespace me::actions

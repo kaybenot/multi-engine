@@ -198,6 +198,27 @@ Klip encji z modelem ze szkieletem pokazuje w widoku sceny kości: kliknięcie s
 - **Onion skin** (szkielet kilka klatek przed i po kursorze) i **Trajektoria** zaznaczonej kości (kliknięcie drogi ustawia czas).
 - **Biblioteka póz** (Okno → Animacja → Pose Library, plik `.poselib`): pozy z miniaturami, wstawiane do klipu z wagą albo odbite.
 
+## IK w czasie gry
+
+Każdy klient może w czasie gry wyginać pokazywaną pozę **kinematyką odwrotną**: głowa patrzy na wroga z lock-onem, ręka trzyma krawędź, stopy stoją na nierównym terenie. Komponent `AnimationIk` ma cztery cele, rozwiązywane po kolei po warstwach Animatora i klipie akcji:
+
+| Solver | Co robi | Kości, które się obracają (`chain`, 0 = domyślnie) |
+|---|---|---|
+| `TwoBone` | kość końcowa sięga celu, środkowy staw (łokieć, kolano) zgina się w stronę bieguna (bez bieguna: tak, jak zgina go klip) | jej rodzic i dziadek (2) |
+| `Chain` | FABRIK: kość końcowa sięga celu | kości nad nią (3) |
+| `Ccd` | CCD: to samo, staw po stawie | kości nad nią (3) |
+| `Aim` | oś `axis` kości końcowej wskazuje cel, obrót rozłożony na łańcuch | kość końcowa i kości nad nią (1) |
+
+```csharp
+// klient, co klatkę: głowa (oraz szyja i górna część kręgosłupa) patrzy na głowę wroga
+Animation.SetIkGoal(hero, 0, "mixamorig:Head", IkSolver.Aim, enemyHead, weight: 0.8f, chain: 3, axis: new Vector3(0, 0, 1));
+// lewa ręka na krawędzi, łokieć na bok
+Animation.SetIkGoal(hero, 1, "mixamorig:LeftHand", IkSolver.TwoBone, ledgePoint, pole: elbowHint);
+Animation.ClearIkGoal(hero, 1);   // wygasa przez AnimationIk.Fade (0,15 s)
+```
+
+Cele i bieguny to pozycje w świecie. Waga celu dochodzi do ustawionej przez `Fade` i tak samo wygasa po wyłączeniu celu. `AnimationIk` nie jest replikowany: każdy klient ma własny (prefab może go nieść z wyłączonymi celami). Zmienia **tylko to, co pokazuje klient**: serwer nigdy nie pozuje kości, więc trafienia i reszta rozgrywki go nie widzą. Jeśli cios ma trafiać tam, gdzie celuje, użyj **celowania akcji** (pakiet me.actions, `"aim"` w pliku .action): serwer obraca zamiatane objętości ciosu tak samo, jak każdy klient obraca pozę (`AnimationAim`, zapisywany przez me.actions; kod gry go nie rusza).
+
 ## Animacje z plików: warstwa poprawek i narzędzia
 
 Klipu z FBX czy BVH nie edytuje się w miejscu, bo ponowny import by go nadpisał. Inspektor modelu → *Animation* daje dla każdego klipu:

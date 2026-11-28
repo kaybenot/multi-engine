@@ -51,6 +51,7 @@ struct ActionState {
     float yaw = 0.0f;       // its rotation around +Y at the start (radians)
     uint32_t seed = 0;
     uint32_t param = 0;     // game data
+    uint32_t aim = 0;       // the start's aim (packAim: pitch, yaw) for an action with "aim"; 0: none
     uint16_t sequence = 0;  // every start
     uint8_t interrupted = 0;  // 0: runs to its end; else the game's reason (end = when)
     uint8_t flags = 0;
@@ -81,6 +82,7 @@ struct ActionRecord {
     NetTime end = 0;
     uint32_t seed = 0;
     uint32_t param = 0;
+    uint32_t aim = 0;
     uint16_t sequence = 0;
     uint8_t interrupted = 0;
     Vec3 origin;
@@ -164,7 +166,7 @@ public:
 
     // Starts an action at `at` (kNoNetTime: now), clamped to [now - maxBackdate, now]. Returns the start used, or
     // kNoNetTime (no such action, no entity).
-    NetTime start(EntityId e, uint64_t action, NetTime at = kNoNetTime, uint32_t seed = 0, uint32_t param = 0);
+    NetTime start(EntityId e, uint64_t action, NetTime at = kNoNetTime, uint32_t seed = 0, uint32_t param = 0, uint32_t aim = 0);
     // Interrupts the running action at `at` (kNoNetTime: now); false: nothing runs.
     bool interrupt(EntityId e, uint8_t reason, NetTime at = kNoNetTime);
     const ActionTimeline& timeline() const { return timeline_; }
@@ -204,7 +206,7 @@ public:
     static ActionsClientSystem* of(ClientHost& client);
 
     // The owner predicts a start (game code, at the time of the input that starts it).
-    NetTime predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed = 0, uint32_t param = 0);
+    NetTime predictStart(EntityId e, uint64_t action, NetTime at, uint32_t seed = 0, uint32_t param = 0, uint32_t aim = 0);
     void predictInterrupt(EntityId e, uint8_t reason, NetTime at);
     // The time axis the entity is shown on: its own (predicted) entities at the network time, others behind it.
     // (Package code may replace it: me.netcode's groups show their members with one delay per group.)
@@ -229,8 +231,10 @@ private:
     ActionTimeline timeline_;
     ComponentId stateId_ = kInvalidComponent;
     ComponentId playerId_ = kInvalidComponent;
+    ComponentId aimId_ = kInvalidComponent;  // AnimationAim (me.animation), if registered
     int32_t eventType_ = -1;
     std::vector<Prediction> predictions_;
+    void aimPoses(World& world);
     struct Seen {
         uint16_t sequence = 0;
         int64_t start = 0, end = 0;
