@@ -183,16 +183,26 @@ void EditorApp::drawProjectSettings() {
         guard("settingsPages", [&] { names = m.module->settingsPages(); });
         for (auto& n : names) pages.push_back({n, m.module.get()});
     }
+    // pages of the game's (and packages') C# editor code: ProjectSettingsPage
+    const size_t firstManaged = pages.size();
+    for (const ManagedSettingsPage& p : managedSettingsPages_)
+        if (std::none_of(pages.begin(), pages.end(), [&](const Page& q) { return q.name == p.name; })) pages.push_back({p.name, nullptr});
     if (std::none_of(pages.begin(), pages.end(), [&](const Page& p) { return p.name == settingsPage_; })) settingsPage_ = "Player";
 
     if (ImGui::BeginChild("pages", ImVec2(170, 0), ImGuiChildFlags_Borders)) {
-        for (const Page& p : pages)
-            if (ImGui::Selectable(tr(p.name.c_str()), settingsPage_ == p.name)) settingsPage_ = p.name;
+        for (size_t i = 0; i < pages.size(); ++i) {
+            const Page& p = pages[i];
+            if (i == firstManaged) ImGui::Separator();  // the game's own pages
+            // the game's pages keep their names (no translation of the engine's texts)
+            if (ImGui::Selectable(i >= firstManaged ? p.name.c_str() : tr(p.name.c_str()), settingsPage_ == p.name)) settingsPage_ = p.name;
+        }
     }
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("page");
-    ImGui::TextUnformatted(tr(settingsPage_.c_str()));
+    const bool managedPage = std::any_of(pages.begin() + static_cast<std::ptrdiff_t>(firstManaged), pages.end(),
+                                         [&](const Page& p) { return p.name == settingsPage_; });
+    ImGui::TextUnformatted(managedPage ? settingsPage_.c_str() : tr(settingsPage_.c_str()));
     ImGui::Separator();
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
 
@@ -475,6 +485,11 @@ void EditorApp::drawProjectSettings() {
         ImGui::Spacing();
         for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
         for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
+    } else if (managedPage) {
+        changed |= drawManagedSettingsPage(settingsPage_, s);
+        for (const ManagedSettingsPage& p : managedSettingsPages_)
+            if (p.name == settingsPage_)
+                ImGui::TextDisabled("%s", trf("Section {} (C#: ProjectSettings.Get(\"{}\", ...))", p.section, p.section).c_str());
     } else {
         for (const Page& p : pages)
             if (p.name == settingsPage_ && p.module) {

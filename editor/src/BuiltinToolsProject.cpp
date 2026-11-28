@@ -758,7 +758,8 @@ void EditorApp::registerProjectTools() {
     tools_.add({
         .name = "project_settings_set",
         .title = "Change project settings",
-        .description = "Changes values of one project settings section (only the given keys; nested objects are merged). "
+        .description = "Changes values of one project settings section (only the given keys; nested objects are merged; a key set to "
+                       "null is removed). A new section (the game's own, e.g. 'Game': ProjectSettings/Game.json) is created. "
                        "The editor validates and applies them at once, like Edit > Project Settings. Packages are switched "
                        "with packages_set_enabled.",
         .input = ToolSchema()
@@ -775,8 +776,11 @@ void EditorApp::registerProjectTools() {
                     if (lowerCase(name) == lowerCase(section)) section = name;
                 if (section == "Packages") throw ToolError("Use packages_set_enabled for packages.");
                 json merged = all.contains(section) ? all[section] : json::object();
-                merged.merge_patch(values);
-                project_.settings.fromJson(json{{section, merged}});
+                merged.merge_patch(values);  // null removes a key
+                // the engine's own sections are parsed from JSON; the others (packages', the game's) are kept as JSON: set as a
+                // whole, so a key removed with null is gone (fromJson would merge it back)
+                if (ProjectSettings().toJson().contains(section)) project_.settings.fromJson(json{{section, merged}});
+                else project_.settings.section(section) = merged;
                 saveProjectSettings();
                 json after = project_.settings.toJson();
                 return ToolResult::json({{section, after.contains(section) ? after[section] : merged}});

@@ -91,7 +91,7 @@ struct EditorGuiApi {
     void (*undoChanged)(const char* stepName);
 };
 
-enum EditorOp : int32_t { kDrawWindows = 1, kRunMenu = 2, kDrawToolbar = 3, kDrawInspector = 4 };
+enum EditorOp : int32_t { kDrawWindows = 1, kRunMenu = 2, kDrawToolbar = 3, kDrawInspector = 4, kDrawSettingsPage = 5 };
 
 EditorApp* g_app = nullptr;
 
@@ -413,6 +413,7 @@ void EditorApp::refreshManagedEditor() {
     managedMenus_.clear();
     managedToolbars_.clear();
     managedInspectors_.clear();
+    managedSettingsPages_.clear();
     managedFieldHints_ = json::object();
 #ifdef ME_WITH_DOTNET
     if (!managedModule_ || !managedModule_->exports().editorCall) return;
@@ -425,6 +426,18 @@ void EditorApp::refreshManagedEditor() {
     for (const json& i : answer.value("inspectors", json::array()))
         if (i.is_string()) managedInspectors_.insert(i.get<std::string>());
     if (answer.contains("fields") && answer["fields"].is_object()) managedFieldHints_ = answer["fields"];
+    // pages of Project Settings: never one of the engine's sections (they have their own pages)
+    const json known = ProjectSettings().toJson();
+    for (const json& p : answer.value("pages", json::array())) {
+        ManagedSettingsPage page{p.value("name", ""), p.value("section", "")};
+        if (page.name.empty() || page.section.empty()) continue;
+        if (known.contains(page.section) || page.section == "Packages") {
+            logError("{}: the section {} belongs to the engine: give the page a section of its own ([ProjectSettingsPage(..., Section = \"...\")])",
+                     p.value("type", page.name), page.section);
+            continue;
+        }
+        managedSettingsPages_.push_back(std::move(page));
+    }
     // windows open when the editor was last closed (per project)
     if (!managedWindowsRestored_) {
         managedWindowsRestored_ = true;
@@ -549,6 +562,33 @@ bool EditorApp::drawManagedInspector(World& world, EntityId e, const ComponentDe
     replaced = (result & 2) != 0;
     data = static_cast<uint8_t*>(world.get(desc.id, e));
     return data && std::memcmp(before.data(), data, desc.size) != 0;  // the C# code changed the component
+}
+
+bool EditorApp::drawManagedSettingsPage(const std::string& page, ProjectSettings& settings) {
+#ifdef ME_WITH_DOTNET
+    auto it = std::find_if(managedSettingsPages_.begin(), managedSettingsPages_.end(), [&](const ManagedSettingsPage& p) { return p.name == page; });
+    if (it == managedSettingsPages_.end() || !editorCallReady()) return false;
+    const std::string section = it->section;
+    const json* current = settings.findSection(section);
+    const std::string request = json{{"page", page}, {"settings", current && current->is_object() ? *current : json::object()}}.dump();
+    ImGuiErrorRecoveryState state;
+    ImGui::ErrorRecoveryStoreState(&state);
+    resetState(false);
+    ImGui::PushID("cs-settings");
+    const int32_t result = editorCall(kDrawSettingsPage, 0, 0, request.c_str());
+    closeGrid();
+    ImGui::PopID();
+    if (result & 4) ImGui::ErrorRecoveryTryToRecoverState(&state);
+    if (!(result & 2)) return false;
+    const json answer = json::parse(managedModule_->packageRequest("me.editor.ui", json{{"op", "page.settings"}, {"page", page}}.dump()), nullptr, false);
+    if (answer.is_discarded() || !answer.value("ok", false) || !answer.contains("settings") || !answer["settings"].is_object()) return false;
+    settings.section(section) = answer["settings"];  // as a whole: keys the page removed go too
+    return true;
+#else
+    (void)page;
+    (void)settings;
+    return false;
+#endif
 }
 
 void EditorApp::applyManagedFieldHints(const ComponentDesc& desc, const FieldDesc& field, FieldWidget& widget) const {

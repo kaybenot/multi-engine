@@ -555,6 +555,8 @@ private:
     std::vector<std::string> managedTopMenus() const;  // menus of their own ("MyGame/...")
     // C# ComponentInspector<T> for a component; `replaced`: draw no default fields.
     bool drawManagedInspector(World& world, EntityId e, const ComponentDesc& desc, bool& replaced);
+    // C# ProjectSettingsPage (Project Settings window): true when it changed its section in `settings`.
+    bool drawManagedSettingsPage(const std::string& page, ProjectSettings& settings);
     // C# field attributes ([Range], [Tooltip], [Header], [AssetType], ...) of a component's field.
     void applyManagedFieldHints(const ComponentDesc& desc, const FieldDesc& field, FieldWidget& widget) const;
     // A reference to a project file of the kinds in `mask` (AssetPicker.cpp). Returns true if changed.
@@ -928,6 +930,11 @@ private:
     void runManagedMenuItem(const std::string& path);
     std::unordered_set<std::string> managedToolbars_;
     std::unordered_set<std::string> managedInspectors_;
+    struct ManagedSettingsPage {
+        std::string name;     // in the list of pages
+        std::string section;  // ProjectSettings/<section>.json
+    };
+    std::vector<ManagedSettingsPage> managedSettingsPages_;
     nlohmann::json managedFieldHints_ = nlohmann::json::object();
     bool managedWindowsRestored_ = false;
 

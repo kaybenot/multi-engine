@@ -92,6 +92,7 @@ internal static partial class Program
         Test("world: queries without allocations, singletons, characters", QueryWithoutAllocations);
         Test("performance: statistics, history, spikes and metrics without allocations", PerformanceWithoutAllocations);
         Test("Color32: packing, hex, lerp", ColorValues);
+        Test("project settings: the game's sections, settings pages, server-only keys", ProjectSettingsAccess);
         Test("auth: settings, profiles, ${NAME}", AuthSettings);
         Test("auth: session tickets", AuthSessionTickets);
         Test("auth: the server's pipeline (providers, bans, admission, duplicates, no blocking)", AuthServerPipeline);

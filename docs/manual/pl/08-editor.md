@@ -279,6 +279,40 @@ public sealed class SpawnerInspector : ComponentInspector<Spawner>
 
 Inspektor jest rysowany nad zwykłymi polami komponentu, dla każdej encji z tym komponentem (sceny, prefaby, tryb gry).
 
+### Strony Project Settings
+
+Własne ustawienia gry (domyślny adres serwera, limity, zachowanie trybu gry) dostają stronę w Edit → Project Settings, za stronami silnika. Strona edytuje własną sekcję, `ProjectSettings/<Sekcja>.json`:
+
+```csharp
+// Scripts/Editor/GameSettingsPage.cs
+[ProjectSettingsPage("Moja Gra", Section = "Game")]   // nazwa strony, plik ProjectSettings/Game.json
+public sealed class GameSettingsPage : ProjectSettingsPage
+{
+    public override IReadOnlyCollection<string> ServerOnly => ["admin.password"];   // pomijane w buildzie klienta
+
+    protected override void OnGui()
+    {
+        Gui.Header("Postacie");
+        int max = Get("characters.maxPerAccount", 4);                 // ścieżka z kropkami w sekcji
+        if (Gui.Slider("Postacie na konto", ref max, 1, 20)) Set("characters.maxPerAccount", max);
+        string address = Get("server.defaultAddress", "127.0.0.1:7777");
+        if (Gui.Field("Adres serwera", ref address)) Set("server.defaultAddress", address.Trim());
+    }
+}
+```
+
+- `Settings` to sekcja jako JSON; `Get`, `Set` i `Remove` czytają i zmieniają ją po ścieżce z kropkami. Edytor widzi zmianę po `OnGui`, zapisuje plik po zakończeniu edycji, a Edit → Undo ją cofa, jak na stronach silnika.
+- Tę samą sekcję czytają i zmieniają `project_settings_get` / `project_settings_set` (asystenci AI), więc wartość można ustawić na oba sposoby.
+- Strona znika na czas przebudowy skryptów i wraca z nowym kodem. Sekcje silnika (Player, Network, ...) nie mogą być sekcją strony.
+- Gra czyta wartości w każdym procesie (tryb gry, serwer dedykowany, klient) przez `ProjectSettings`:
+
+```csharp
+int max = ProjectSettings.Get("Game", "characters.maxPerAccount", 4);   // wartość domyślna, gdy klucza brak
+JsonObject? all = ProjectSettings.Section("Game");                       // kopia całej sekcji
+```
+
+Buildy gry niosą każdą sekcję do serwera i klienta. Kopia klienta pomija klucze, które strona wymienia w `ServerOnly` (klucz w obiekcie albo cały obiekt): sekrety i reguły serwera zostają na serwerze.
+
 ### Pakiety C++
 
 Biblioteka edytora pakietu (`EditorPackage`, zob. Pakiety) ma te same możliwości w C++: menu, okna, widżety inspektora (`customizeField`, `drawComponentExtras`), rysowanie na scenie i importery assetów. `me/editor/EditorUi.h` zawiera klocki edytora (ikony, paski narzędzi, siatkę właściwości, nagłówki sekcji, ramki z komunikatami, motywy), więc okna pakietu wyglądają jak okna edytora.

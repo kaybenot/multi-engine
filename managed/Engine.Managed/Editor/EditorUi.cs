@@ -239,6 +239,7 @@ internal static unsafe class EditorUi
         s_inspectorTypes = inspectors;
         s_windowTypes = windows;
         s_fieldHints = hints;
+        SettingsPages.TypesLoaded(types);  // pages of Project Settings
         // windows that were open before the build
         foreach (var name in s_reopen.ToArray())
             if (s_windowTypes.TryGetValue(name, out var type)) TryOpen(type);
@@ -255,6 +256,7 @@ internal static unsafe class EditorUi
         s_inspectorTypes = new(StringComparer.Ordinal);
         s_windowTypes = new(StringComparer.Ordinal);
         s_fieldHints = new();
+        SettingsPages.TypesUnloading();
         s_failed.Clear();
     }
 
@@ -308,7 +310,25 @@ internal static unsafe class EditorUi
                         ["inspectors"] = new JsonArray(s_inspectorTypes.Keys.Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
                         ["fields"] = JsonNode.Parse(s_fieldHints.ToJsonString()),
                         ["windows"] = new JsonArray(s_open.Keys.Concat(s_reopen).Distinct().Select(k => (JsonNode)JsonValue.Create(k)!).ToArray()),
+                        ["pages"] = new JsonArray(SettingsPages.All.Select(p => (JsonNode)new JsonObject
+                        {
+                            ["name"] = p.Name,
+                            ["section"] = p.Section,
+                            ["type"] = p.Type.FullName,
+                        }).ToArray()),
                     }.ToJsonString();
+                case "page.settings":  // the section as the page left it (after OpDrawSettingsPage said "changed")
+                {
+                    string name = root.TryGetProperty("page", out var pg) ? pg.GetString() ?? "" : "";
+                    if (SettingsPages.Instance(name) is not { } page) return Error($"no settings page {name}");
+                    return new JsonObject { ["ok"] = true, ["section"] = page.SectionName, ["settings"] = page.Settings.DeepClone() }.ToJsonString();
+                }
+                case "build.side":  // a game build: the client's copy of the pages' sections without their server-only keys
+                {
+                    string side = root.TryGetProperty("side", out var sd) ? sd.GetString() ?? "" : "";
+                    var sections = side == "client" ? SettingsPages.ClientSections(Runtime.EngineEnvironment.Section) : new JsonObject();
+                    return new JsonObject { ["ok"] = true, ["sections"] = sections }.ToJsonString();
+                }
                 case "undoCapture":  // the own undo of a window (EditorWindow.CaptureUndoState)
                 case "undoRestore":
                 {
@@ -353,7 +373,7 @@ internal static unsafe class EditorUi
 
     // ---- calls from the editor every frame (main thread)
 
-    private const int OpDrawWindows = 1, OpRunMenu = 2, OpDrawToolbar = 3, OpDrawInspector = 4;
+    private const int OpDrawWindows = 1, OpRunMenu = 2, OpDrawToolbar = 3, OpDrawInspector = 4, OpDrawSettingsPage = 5;
 
     public static int Call(int op, long a, long b, string text)
     {
@@ -363,6 +383,7 @@ internal static unsafe class EditorUi
             case OpRunMenu: return RunMenu(text) ? 1 : 0;
             case OpDrawToolbar: return DrawToolbar(text) ? 1 : 0;
             case OpDrawInspector: return DrawInspector((void*)a, (uint)b, text);
+            case OpDrawSettingsPage: return DrawSettingsPage(text);
             default: return 0;
         }
     }
@@ -454,6 +475,27 @@ internal static unsafe class EditorUi
             return 1 | 4;  // the default fields stay usable
         }
         return 1 | (inspector.ReplaceDefaultFields ? 2 : 0);
+    }
+
+    // 1: drawn, 2: the settings changed (ask "page.settings"), 4: failed. text: {"page": name, "settings": {...}}
+    private static int DrawSettingsPage(string text)
+    {
+        string name = "";
+        try
+        {
+            var request = JsonNode.Parse(text) as JsonObject;
+            name = (string?)request?["page"] ?? "";
+            if (SettingsPages.Instance(name) is not { } page) return 0;
+            page.Settings = request?["settings"] is JsonObject s ? (JsonObject)s.DeepClone() : new JsonObject();
+            string before = page.Settings.ToJsonString();
+            page.OnGui();
+            return 1 | (page.Settings.ToJsonString() != before ? 2 : 0);
+        }
+        catch (Exception ex)
+        {
+            Report($"settings page {name}", ex);
+            return 1 | 4;
+        }
     }
 
     // ---- windows

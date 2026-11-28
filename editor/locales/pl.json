@@ -972,6 +972,7 @@
     "Save scene as": "Zapisz scenę jako",
     "Save the map first: its cells are kept next to its .map file.": "Najpierw zapisz mapę: jej komórki leżą obok pliku .map.",
     "Saved in {}": "Zapisane w {}",
+    "Section {} (C#: ProjectSettings.Get(\"{}\", ...))": "Sekcja {} (C#: ProjectSettings.Get(\"{}\", ...))",
     "Saved {}": "Zapisano {}",
     "Scale": "Skala",
     "scale": "skala",

@@ -279,6 +279,40 @@ public sealed class SpawnerInspector : ComponentInspector<Spawner>
 
 The inspector is drawn above the component's usual fields, for every entity with that component (scenes, prefabs, play mode).
 
+### Project Settings pages
+
+The game's own settings (a default server address, limits, what play mode does) get a page in Edit → Project Settings, after the engine's pages. The page edits a section of its own, `ProjectSettings/<Section>.json`:
+
+```csharp
+// Scripts/Editor/GameSettingsPage.cs
+[ProjectSettingsPage("My Game", Section = "Game")]   // the page's name, the file ProjectSettings/Game.json
+public sealed class GameSettingsPage : ProjectSettingsPage
+{
+    public override IReadOnlyCollection<string> ServerOnly => ["admin.password"];   // left out of client builds
+
+    protected override void OnGui()
+    {
+        Gui.Header("Characters");
+        int max = Get("characters.maxPerAccount", 4);                 // a dotted path into the section
+        if (Gui.Slider("Characters per account", ref max, 1, 20)) Set("characters.maxPerAccount", max);
+        string address = Get("server.defaultAddress", "127.0.0.1:7777");
+        if (Gui.Field("Server address", ref address)) Set("server.defaultAddress", address.Trim());
+    }
+}
+```
+
+- `Settings` is the section as JSON; `Get`, `Set` and `Remove` read and change it by a dotted path. The editor sees a change after `OnGui`, writes the file when the edit is finished and Edit → Undo takes it back, like the engine's pages.
+- The section is also what `project_settings_get` / `project_settings_set` (AI assistants) read and change, so a value can be set either way.
+- The page goes away while the scripts are rebuilt and comes back with the new code. The engine's sections (Player, Network, ...) cannot be a page's section.
+- The game reads the values in every process (play mode, the dedicated server, the client) with `ProjectSettings`:
+
+```csharp
+int max = ProjectSettings.Get("Game", "characters.maxPerAccount", 4);   // the default when the key is missing
+JsonObject? all = ProjectSettings.Section("Game");                       // a copy of the whole section
+```
+
+Game builds carry every section to the server and the client. The client's copy leaves out the keys a page lists in `ServerOnly` (a key inside an object, or a whole object): secrets and server rules stay on the server.
+
 ### C++ packages
 
 A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
