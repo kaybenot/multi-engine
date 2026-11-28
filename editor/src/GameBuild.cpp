@@ -580,6 +580,17 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
                 log("build:   " + f.value("to", std::string()) + " (" + f.value("why", std::string("sign-in")) + ")");
             }
         }
+        // Settings pages of the game's C# editor code (ProjectSettingsPage): the client's copy of their sections without
+        // the keys a page marks as server-only.
+        if (in.packageRequest && client && !localServer) {  // a client with a local server runs the server's code too
+            const nlohmann::json answer =
+                nlohmann::json::parse(in.packageRequest("me.editor.ui", nlohmann::json{{"op", "build.side"}, {"side", side.label}}.dump()), nullptr, false);
+            if (answer.is_object() && answer.value("ok", false) && answer.contains("sections") && answer["sections"].is_object())
+                for (const auto& [name, section] : answer["sections"].items()) {
+                    sideConfig.settings.section(name) = section;
+                    log("build:   settings " + name + ": server-only keys left out of the client");
+                }
+        }
         if (!sideConfig.save(side.dir / "game.json", error)) return false;
         // the server address (client) and the listening port (server), for people to edit: see NetworkSettings.h
         if (dedicated) {
