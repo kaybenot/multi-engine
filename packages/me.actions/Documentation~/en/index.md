@@ -52,6 +52,52 @@ Create one with **Create → Action** in the Project window. Double-click opens 
 
 The file is readable JSON (`length`, `clip`, `tracks`, `events`, `rootMotion`, `volumes`); the editor compiles it into `Library/Imported/<id>.action` (game builds copy compiled actions to the server and the clients). An AI assistant changes it with the MCP tool `action_asset`.
 
+## Root motion that moves the character (drive)
+
+With a **drive** (`rootMotion.drive`, the **Drive** section of the Action window) the action's root motion moves the entity's `CharacterController`: a dash, a dodge, a launch, a knockback. The owner's client predicts that movement in its own steps, the server moves the character the same way in the same steps, so the dash is on the owner's screen at once and the server confirms it without a correction.
+
+```json
+"rootMotion": {
+  "source": "manual",
+  "keys": [[0, 0,0,0, 0], [0.28, 0,0,-3, 0], [0.4, 0,0,-3, 0]],
+  "drive": {
+    "mode": "controller",
+    "range": [0, 0.28],
+    "horizontal": "curve",
+    "vertical": "none",
+    "gravity": 1,
+    "control": 0,
+    "jump": false,
+    "direction": "param",
+    "impulses": [{ "time": 0, "velocity": [0, 7, 0], "set": true }]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `range` | the phases (seconds) in which the curve drives; outside it the character walks and falls as usual (default: the whole action) |
+| `horizontal` | `curve`: the curve's x/z movement replaces walking; `none`: walking stays (an action with only impulses) |
+| `vertical` | `curve`: the curve's y movement replaces falling (no gravity); `none`: gravity works |
+| `gravity` | gravity scale while the curve drives (with `vertical: none`) |
+| `control` | 0..1: how much of the player's walking is added to the curve |
+| `jump` | whether the jump button works while the curve drives |
+| `direction` | where the curve's forward (−z) points: `param` (the yaw in the start's `param`, [Actions.DirectionParam](api:Actions.DirectionParam)), `facing` (the character's yaw when the drive begins), `start` (the entity's rotation when the action was started), `world` (−z of the world) |
+| `impulses` | at a phase the velocity is set to (`set`) or gets added this vector, in the drive's space (x right, y up, −z forward); each fires exactly once, also when the server learned of the start late. A launch of 7 m/s up reaches exactly v²/2g |
+
+Start such an action on the owner's client and on the server **at the time of the same input** (as in the example above), with the same `param`. A dodge to where the stick points carries its direction in the param:
+
+```csharp
+// client
+uint param = Actions.DirectionParam(MathF.Atan2(-move.X, -move.Z));
+Inputs.Record(_dodge, BitConverter.GetBytes(param));
+Actions.Start(hero, Dodge, at: NetTime.Now, param: param);
+// server, from the input
+Actions.Start(hero, Dodge, at: e.Time, param: e.Word(0));
+```
+
+Prefer `param` or `facing` for actions the player starts: `start` reads the rotation each side had when it called `Start`, which may differ by a frame. An action the server starts by itself (a knockback from a hit) reaches the owner a round trip later: its prediction is corrected once and blended on its screen. A start the server refuses (its game code does not start it) costs one correction back. Network settings: **Movement waits for inputs** (Project Settings → Network → Network time and input stream, on by default) makes the server move a player's character only after its game code has seen that player's inputs up to the movement's time, so an action started from an input is there for the right step; without it a start the server learns late enters at the next step (one correction). `play_status` shows each client's corrections and driven steps; `net_telemetry` the server's `drivenSteps` and `commandsHeld`.
+
 ## API
 
 | You want | Use |
@@ -61,6 +107,7 @@ The file is readable JSON (`length`, `clip`, `tracks`, `events`, `rootMotion`, `
 | the time a client shows an entity at (its own: now, others: behind) | [Actions.ViewTime](api:Actions.ViewTime) |
 | the run of an action at time T (start, end, seed, parameter) | [Actions.RunAt](api:Actions.RunAt) |
 | root motion between phases | [Actions.RootMotion](api:Actions.RootMotion) |
+| whether an action moves the character controller; a direction in a start's param | [Actions.HasDrive](api:Actions.HasDrive), [Actions.DirectionParam](api:Actions.DirectionParam), [Actions.ParamDirection](api:Actions.ParamDirection) |
 | the capsules of a volume between phases (for sweeps) | [Actions.Sweep](api:Actions.Sweep) |
 | an action's events | `[Handler] void OnAction(in ActionEvent e)` ([ActionEvent](api:ActionEvent)) |
 

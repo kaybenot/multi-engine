@@ -2510,6 +2510,113 @@ static void testPhysicsWorld() {
     CHECK(physics.bodyCount() == 2);
 }
 
+// Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
+// an impulse rises v^2 / 2g (also with another gravity scale), a wall stops a dash, NoJump keeps it on the ground.
+static void testCharacterDrive() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);  // top at y = 0
+    addBox(world, {20, 0, 0}, {1, 3, 10}, BodyMotion::Static, false);     // a wall: x = 19.5 .. 20.5
+    EntityId hero = world.create();
+    world.add<Transform>(hero)->position = {0, 0.5f, 0};
+    auto* cc = world.add<CharacterController>(hero);
+    *cc = CharacterController{};
+    physics.sync(world, 1.0f / 20);
+    CharacterState s;
+    for (int i = 0; i < 60; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+    CHECK(s.grounded);
+
+    // a dash of 11 m/s for 0.28 s towards +Z: every step gets its part of the curve (the last one a partial step)
+    auto dash = [&](Vec3 direction, float speed, float seconds, float control, MoveIntent walk) {
+        const int steps = static_cast<int>(std::ceil(seconds / kCommandDt)) + 1;
+        for (int k = 0; k < steps; ++k) {
+            const float t0 = k * kCommandDt, t1 = std::min(seconds, (k + 1) * kCommandDt);
+            MoveIntent intent = walk;
+            if (t1 > t0) {
+                const float v = speed * (t1 - t0) / kCommandDt;
+                intent.drive.flags = MoveDrive::Horizontal | MoveDrive::NoJump;
+                intent.drive.velocity = direction * v;
+                intent.drive.control = control;
+            }
+            s = physics.moveCharacter(hero, *cc, intent, kCommandDt);
+        }
+    };
+    const Vec3 before = s.position;
+    dash({0, 0, 1}, 11.0f, 0.28f, 0.0f, {});
+    CHECK(std::abs((s.position.z - before.z) - 3.08f) < 0.01f);  // 11 * 0.28, not limited by MoveSpeed
+    CHECK(std::abs(s.position.x - before.x) < 1e-3f && s.grounded);
+    // the stick does nothing with control 0, half of walking with 0.5
+    const Vec3 before2 = s.position;
+    dash({0, 0, 1}, 11.0f, 0.28f, 0.0f, MoveIntent{1, 0, false});
+    const float sideways0 = s.position.x - before2.x;
+    const Vec3 before3 = s.position;
+    dash({0, 0, -1}, 11.0f, 0.28f, 0.5f, MoveIntent{1, 0, false});
+    const float sideways5 = s.position.x - before3.x;
+    CHECK(std::abs(sideways0 - cc->moveSpeed * kCommandDt) < 0.02f);  // only the step after the dash walked
+    CHECK(sideways5 > cc->moveSpeed * 0.5f * 0.28f - 0.03f);
+
+    // an impulse up: rises v^2 / 2g (gravity scale 1, then 2)
+    for (float scale : {1.0f, 2.0f}) {
+        for (int i = 0; i < 60; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+        const float ground = s.position.y;
+        MoveIntent launch;
+        launch.drive.flags = MoveDrive::Impulse;
+        launch.drive.impulseSet = true;
+        launch.drive.impulse = {0, 7, 0};
+        launch.drive.gravityScale = scale;
+        s = physics.moveCharacter(hero, *cc, launch, kCommandDt);
+        float peak = s.position.y;
+        MoveIntent air;
+        air.drive.gravityScale = scale;
+        for (int i = 0; i < 120; ++i) peak = std::max(peak, physics.moveCharacter(hero, *cc, air, kCommandDt).position.y);
+        const float expected = 49.0f / (2.0f * 9.81f * scale);
+        std::printf("  impulse 7 m/s, gravity x%.0f: peak %.3f m (v^2/2g %.3f m)\n", scale, peak - ground, expected);
+        CHECK(std::abs((peak - ground) - expected) < 0.02f);
+        for (int i = 0; i < 120; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+        CHECK(s.grounded);
+    }
+    // a vertical curve: no gravity while it lasts (holds the height)
+    {
+        MoveIntent hold;
+        hold.drive.flags = MoveDrive::Vertical;
+        hold.drive.velocity = {0, 3, 0};
+        for (int i = 0; i < 20; ++i) s = physics.moveCharacter(hero, *cc, hold, kCommandDt);
+        const float top = s.position.y;
+        CHECK(std::abs(top - 3.0f * 20 * kCommandDt) < 0.05f);
+        hold.drive.velocity = {};
+        for (int i = 0; i < 20; ++i) s = physics.moveCharacter(hero, *cc, hold, kCommandDt);
+        CHECK(std::abs(s.position.y - top) < 1e-3f);
+        for (int i = 0; i < 120; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+        CHECK(s.grounded);
+    }
+    // a wall stops a dash: towards +X from x = 17 (3.08 m would go through x = 19.5)
+    {
+        CharacterState at = physics.characterState(hero);
+        at.position = {17.0f, at.position.y, 0.0f};
+        at.velocity = {};
+        physics.setCharacterState(hero, at);
+        dash({1, 0, 0}, 11.0f, 0.28f, 0.0f, {});
+        CHECK(s.position.x < 19.5f - cc->radius + 0.05f && s.position.x > 19.0f - cc->radius);
+    }
+    // NoJump: the jump button does nothing while a drive says so
+    {
+        for (int i = 0; i < 30; ++i) s = physics.moveCharacter(hero, *cc, {}, kCommandDt);
+        const float ground = s.position.y;
+        MoveIntent jump{0, 0, true};
+        jump.drive.flags = MoveDrive::NoJump;
+        float top = ground;
+        for (int i = 0; i < 10; ++i) top = std::max(top, physics.moveCharacter(hero, *cc, jump, kCommandDt).position.y);
+        CHECK(top - ground < 0.01f);
+        s = physics.moveCharacter(hero, *cc, MoveIntent{0, 0, true}, kCommandDt);  // without it: jumps
+        for (int i = 0; i < 10; ++i) top = std::max(top, physics.moveCharacter(hero, *cc, {}, kCommandDt).position.y);
+        CHECK(top - ground > 0.5f);
+    }
+}
+
 // Zones (Collider.trigger): entries and exits of bodies and characters, in a deterministic order,
 // when something inside is destroyed, when the zone goes away; on a client for its own character.
 static void testPhysicsTriggers() {
@@ -4977,6 +5084,7 @@ int main(int argc, char** argv) {
         {"gameplay over UDP (ENet)", testEnetGameplay},
         {"scenes, prefabs and assets", testScenesAndAssets},
         {"physics world (Jolt)", testPhysicsWorld},
+        {"character drive (root motion of actions)", testCharacterDrive},
         {"physics zones (triggers)", testPhysicsTriggers},
         {"physics collision layers", testPhysicsLayers},
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},

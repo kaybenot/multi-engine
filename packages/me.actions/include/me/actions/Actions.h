@@ -18,6 +18,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "me/actions/ActionAsset.h"
+#include "me/netcode/MoveDrive.h"
 #include "me/netcode/NetTime.h"
 #include "me/replication/HostSystem.h"
 #include "me/world/ComponentRegistry.h"
@@ -144,6 +145,12 @@ private:
 // Is the entity's action (the run active at `time`) in a range of the tag at that time?
 bool isInWindow(const ActionTimeline& timeline, EntityId e, int tagIndex, NetTime time);
 
+// What drives a character in one movement step (rootMotion.drive of the run that is its action at the end of the
+// window; me/netcode/MoveDrive.h): pure, from the timeline, the window and the memo of the previous step, so the server
+// and the owner's prediction compute the same. False: nothing drives it (drive left empty). The systems install it as
+// the host's MoveDriveProvider.
+bool evaluateDrive(const ActionTimeline& timeline, const MoveDriveQuery& query, DriveMemo& memo, MoveDrive& drive);
+
 // ================================================================ server
 
 // A map instance's actions: starts (back-dated to the input time, at most maxBackdateMs), interruptions, the
@@ -152,6 +159,7 @@ bool isInWindow(const ActionTimeline& timeline, EntityId e, int tagIndex, NetTim
 class ActionsServerSystem final : public HostSystem {
 public:
     ActionsServerSystem(MapInstance& instance, const ActionsSettings& settings);
+    ~ActionsServerSystem() override;
     static ActionsServerSystem* of(MapInstance& instance);
 
     // Starts an action at `at` (kNoNetTime: now), clamped to [now - maxBackdate, now]. Returns the start used, or

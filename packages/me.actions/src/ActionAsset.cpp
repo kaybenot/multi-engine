@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/core/Hash.h"
+#include "me/replication/Protocol.h"
 
 namespace me::actions {
 
@@ -129,7 +130,75 @@ void ActionDef::resolveTags(std::span<const std::string> projectTags) {
     }
 }
 
+float paramDirection(uint32_t param) { return proto::yawValue(static_cast<uint16_t>(param & 0xFFFFu)); }
+
+uint32_t directionParam(float yaw, uint16_t extra) { return static_cast<uint32_t>(proto::quantizeYaw(yaw)) | (static_cast<uint32_t>(extra) << 16); }
+
+const char* directionName(ActionDrive::Direction d) {
+    switch (d) {
+        case ActionDrive::Direction::Param: return "param";
+        case ActionDrive::Direction::Start: return "start";
+        case ActionDrive::Direction::Facing: return "facing";
+        case ActionDrive::Direction::World: return "world";
+    }
+    return "start";
+}
+
 // ---------------------------------------------------------------- JSON
+
+namespace {
+
+void parseDrive(const json& j, NetTime length, ActionDrive& d) {
+    d = ActionDrive{};
+    d.enabled = j.value("mode", std::string("controller")) == "controller";
+    d.range = {0, length};
+    if (auto r = j.find("range"); r != j.end() && r->is_array() && r->size() >= 2) {
+        d.range.begin = std::clamp<NetTime>(seconds((*r)[0]), 0, length);
+        d.range.end = std::clamp<NetTime>(seconds((*r)[1]), 0, length);
+        if (d.range.end < d.range.begin) std::swap(d.range.begin, d.range.end);
+    }
+    d.horizontal = j.value("horizontal", std::string("curve")) == "curve";
+    d.vertical = j.value("vertical", std::string("none")) == "curve";
+    d.gravity = std::max(0.0f, j.value("gravity", 1.0f));
+    d.control = std::clamp(j.value("control", 0.0f), 0.0f, 1.0f);
+    d.jump = j.value("jump", false);
+    const std::string dir = j.value("direction", std::string("start"));
+    d.direction = dir == "param" ? ActionDrive::Direction::Param
+                  : dir == "facing" ? ActionDrive::Direction::Facing
+                  : dir == "world" ? ActionDrive::Direction::World
+                                   : ActionDrive::Direction::Start;
+    if (auto im = j.find("impulses"); im != j.end() && im->is_array())
+        for (const json& ij : *im) {
+            if (!ij.is_object()) continue;
+            ActionImpulse impulse;
+            impulse.time = std::clamp<NetTime>(seconds(ij.value("time", json(0.0))), 0, length);
+            if (auto v = ij.find("velocity"); v != ij.end()) impulse.velocity = vec3(*v, 0);
+            impulse.set = ij.value("set", false);
+            d.impulses.push_back(impulse);
+        }
+    std::stable_sort(d.impulses.begin(), d.impulses.end(), [](const ActionImpulse& a, const ActionImpulse& b) { return a.time < b.time; });
+}
+
+json driveToJson(const ActionDrive& d) {
+    auto sec = [](NetTime t) { return netTimeToSeconds(t); };
+    json impulses = json::array();
+    for (const ActionImpulse& i : d.impulses) {
+        json ij = {{"time", sec(i.time)}, {"velocity", {i.velocity.x, i.velocity.y, i.velocity.z}}};
+        if (i.set) ij["set"] = true;
+        impulses.push_back(ij);
+    }
+    return {{"mode", d.enabled ? "controller" : "none"},
+            {"range", {sec(d.range.begin), sec(d.range.end)}},
+            {"horizontal", d.horizontal ? "curve" : "none"},
+            {"vertical", d.vertical ? "curve" : "none"},
+            {"gravity", d.gravity},
+            {"control", d.control},
+            {"jump", d.jump},
+            {"direction", directionName(d.direction)},
+            {"impulses", impulses}};
+}
+
+}  // namespace
 
 bool parseActionJson(const json& j, ActionDef& out, std::string* error) {
     auto fail = [&](const char* why) {
@@ -196,6 +265,7 @@ bool parseActionJson(const json& j, ActionDef& out, std::string* error) {
                 if (kj.is_array() && kj.size() >= 5)
                     d.rootMotion.push_back({std::clamp<NetTime>(seconds(kj[0]), 0, d.length), vec3(kj, 1), kj[4].get<float>()});
         std::sort(d.rootMotion.begin(), d.rootMotion.end(), [](const RootMotionKey& a, const RootMotionKey& b) { return a.time < b.time; });
+        if (auto dr = r->find("drive"); dr != r->end() && dr->is_object()) parseDrive(*dr, d.length, d.drive);
     }
     if (auto v = j.find("volumes"); v != j.end() && v->is_array())
         for (const json& vj : *v) {
@@ -244,10 +314,11 @@ json actionToJson(const ActionDef& d) {
         events.push_back(ej);
     }
     j["events"] = events;
-    if (!d.rootMotion.empty() || d.rootMotionBaked) {
+    if (!d.rootMotion.empty() || d.rootMotionBaked || d.drive.enabled) {
         json keys = json::array();
         for (const RootMotionKey& k : d.rootMotion) keys.push_back({sec(k.time), k.position.x, k.position.y, k.position.z, k.yaw});
-        j["rootMotion"] = {{"source", d.rootMotionBaked ? "baked" : "manual"}, {"keys", keys}};
+        j["rootMotion"] = {{"source", d.rootMotionBaked ? "baked" : (d.rootMotion.empty() ? "none" : "manual")}, {"keys", keys}};
+        if (d.drive.enabled) j["rootMotion"]["drive"] = driveToJson(d.drive);
     }
     json volumes = json::array();
     for (const ActionVolume& v : d.volumes) {
@@ -350,6 +421,20 @@ bool writeActionFile(const std::filesystem::path& file, const ActionDef& d, std:
         o.pod(static_cast<uint32_t>(v.samples.size()));
         for (const VolumeSample& s : v.samples) o.pod(s);
     }
+    // 3: the drive
+    const ActionDrive& dr = d.drive;
+    o.pod(static_cast<uint8_t>(dr.enabled ? 1 : 0));
+    o.pod(dr.range);
+    o.pod(static_cast<uint8_t>((dr.horizontal ? 1 : 0) | (dr.vertical ? 2 : 0) | (dr.jump ? 4 : 0)));
+    o.pod(dr.gravity);
+    o.pod(dr.control);
+    o.pod(static_cast<uint8_t>(dr.direction));
+    o.pod(static_cast<uint32_t>(dr.impulses.size()));
+    for (const ActionImpulse& i : dr.impulses) {
+        o.pod(i.time);
+        o.pod(i.velocity);
+        o.pod(static_cast<uint8_t>(i.set ? 1 : 0));
+    }
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
     const std::filesystem::path tmp = file.string() + ".tmp";
@@ -424,6 +509,22 @@ bool readActionFile(const std::filesystem::path& file, ActionDef& out, std::stri
         v.to = in.pod<Vec3>();
         v.samples.resize(in.count(1 << 20));
         for (VolumeSample& s : v.samples) s = in.pod<VolumeSample>();
+    }
+    ActionDrive& dr = d.drive;
+    dr.enabled = in.pod<uint8_t>() != 0;
+    dr.range = in.pod<PhaseRange>();
+    const uint8_t driveFlags = in.pod<uint8_t>();
+    dr.horizontal = (driveFlags & 1) != 0;
+    dr.vertical = (driveFlags & 2) != 0;
+    dr.jump = (driveFlags & 4) != 0;
+    dr.gravity = in.pod<float>();
+    dr.control = in.pod<float>();
+    dr.direction = static_cast<ActionDrive::Direction>(std::min<uint8_t>(in.pod<uint8_t>(), 3));
+    dr.impulses.resize(in.count(1024));
+    for (ActionImpulse& i : dr.impulses) {
+        i.time = in.pod<NetTime>();
+        i.velocity = in.pod<Vec3>();
+        i.set = in.pod<uint8_t>() != 0;
     }
     if (!in.ok) {
         if (error) *error = file.string() + ": damaged compiled action";

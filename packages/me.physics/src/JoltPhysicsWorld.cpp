@@ -978,7 +978,14 @@ CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterContro
         z /= len;
     }
     const JPH::Vec3 wish(x * cc.moveSpeed, 0.0f, z * cc.moveSpeed);
-    const JPH::Vec3 gravity = im.system.GetGravity() * cc.gravityScale;
+    // Root motion of an action (MoveDrive): its velocity instead of walking / falling, impulses, its gravity.
+    const MoveDrive& drive = intent.drive;
+    auto finite = [](float v) { return std::isfinite(v) ? v : 0.0f; };
+    const bool driveH = (drive.flags & MoveDrive::Horizontal) != 0;
+    const bool driveV = (drive.flags & MoveDrive::Vertical) != 0;
+    const float gravityScale = driveV ? 0.0f : cc.gravityScale * (std::isfinite(drive.gravityScale) ? std::max(0.0f, drive.gravityScale) : 1.0f);
+    const JPH::Vec3 gravity = im.system.GetGravity() * gravityScale;
+    const bool jump = intent.jump && !(drive.flags & MoveDrive::NoJump);
 
     ch.UpdateGroundVelocity();
     const JPH::Vec3 current = ch.GetLinearVelocity();
@@ -989,13 +996,26 @@ CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterContro
     JPH::Vec3 velocity;
     if (onGround && towardsGround) {
         velocity = ground + wish;
-        if (intent.jump && cc.jumpSpeed > 0.0f) velocity += JPH::Vec3(0, cc.jumpSpeed, 0);
+        if (jump && cc.jumpSpeed > 0.0f) velocity += JPH::Vec3(0, cc.jumpSpeed, 0);
     } else {
         JPH::Vec3 horizontal(current.GetX(), 0, current.GetZ());
         float k = std::clamp(cc.airControl * 10.0f * dt, 0.0f, 1.0f);
         velocity = horizontal + (wish - horizontal) * k + JPH::Vec3(0, current.GetY(), 0);
     }
-    velocity += gravity * dt;
+    if (driveH) {  // the drive's velocity, not limited by MoveSpeed, plus a part of the player's walking
+        const float control = std::clamp(finite(drive.control), 0.0f, 1.0f);
+        const JPH::Vec3 base = onGround && towardsGround ? JPH::Vec3(ground.GetX(), 0, ground.GetZ()) : JPH::Vec3::sZero();
+        velocity = JPH::Vec3(base.GetX() + finite(drive.velocity.x) + wish.GetX() * control, velocity.GetY(),
+                             base.GetZ() + finite(drive.velocity.z) + wish.GetZ() * control);
+    }
+    if (driveV) velocity.SetY(finite(drive.velocity.y));
+    float gravitySteps = 1.0f;
+    if (drive.flags & MoveDrive::Impulse) {  // before gravity: a launch of v rises v^2 / 2g
+        const JPH::Vec3 impulse(finite(drive.impulse.x), finite(drive.impulse.y), finite(drive.impulse.z));
+        velocity = drive.impulseSet ? impulse : velocity + impulse;
+        gravitySteps = 0.5f;  // the impulse comes in the middle of the step's gravity (no v*dt/2 lost from the height)
+    }
+    velocity += gravity * (dt * gravitySteps);
     ch.SetLinearVelocity(velocity);
 
     JPH::CharacterVirtual::ExtendedUpdateSettings update;

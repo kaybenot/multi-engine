@@ -155,6 +155,17 @@ extern "C" ME_EXPORT uint32_t meActionsSweep(uint64_t action, const char* volume
     return static_cast<uint32_t>(capsules.size());
 }
 
+// Whether the action's root motion moves the CharacterController (rootMotion.drive).
+extern "C" ME_EXPORT int32_t meActionsHasDrive(uint64_t action) {
+    auto def = ActionLibrary::instance().get(action);
+    return def && def->drive.enabled ? 1 : 0;
+}
+
+// The param of a start that carries a direction (drive direction "param"): the yaw in the low 16 bits (quantized as
+// movement commands quantize a facing), game data in the high 16 bits.
+extern "C" ME_EXPORT uint32_t meActionsDirectionParam(float yaw, uint32_t extra) { return directionParam(yaw, static_cast<uint16_t>(extra)); }
+extern "C" ME_EXPORT float meActionsParamDirection(uint32_t param) { return paramDirection(param); }
+
 // The events of an action: (phase, name) pairs, as JSON text into buffer; returns the length needed.
 extern "C" ME_EXPORT uint32_t meActionsEvents(uint64_t action, char* buffer, uint32_t capacity) {
     auto def = ActionLibrary::instance().get(action);

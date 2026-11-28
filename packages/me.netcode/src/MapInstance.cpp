@@ -364,6 +364,8 @@ void MapInstance::moveCharacters() {
     // Players: their commands, at most as many per tick as real time allows (+ a little slack
     // for jitter). Extra ones wait for the next tick, so a hacked client cannot run faster.
     const size_t perTick = static_cast<size_t>(std::ceil(kCommandRate * tickDt)) + 2;
+    const NetTime now = netNow();
+    const NetTime future = msToNetTime(settings_.inputFutureMs);
     std::vector<EntityId> playerControlled;
     for (auto& [cid, c] : members_) {
         EntityId e = controlledCharacter(c);
@@ -372,20 +374,63 @@ void MapInstance::moveCharacters() {
             continue;
         }
         playerControlled.push_back(e);
+        if (c.driveEntity != e) {  // another character (spawned, respawned): nothing drives it yet
+            c.driveEntity = e;
+            c.driveMemo = {};
+            c.lastCommandTime = kNoNetTime;
+        }
+        // Commands wait for the inputs of their time (ServerSettings::commandsWaitForInputs): game code reads this tick's
+        // inputs after the characters moved, so a command at or after one of them waits a tick (what the input starts,
+        // e.g. an action that drives the character, is then there for its step, as on the client); so does a command
+        // later than the watermark (its inputs are not all here). At most the player's maximum input age.
+        const bool wait = settings_.commandsWaitForInputs && c.inputs && c.inputs->started();
+        const NetTime maxAge = wait ? inputLimits(cid).maxAge : 0;
+        NetTime earliestFresh = kNoNetTime;
+        if (wait)
+            for (const InputEvent& ev : c.newInputs) {
+                if (ev.channel >= kInputChannelEngine && ev.channel < kInputChannelPackage) continue;  // the engine's own (view offsets)
+                if (ev.flags & kInputEventRejected) continue;
+                if (earliestFresh == kNoNetTime || ev.time < earliestFresh) earliestFresh = ev.time;
+            }
         size_t processed = 0;
+        bool final = false;  // game code had seen every input up to the last command's time (MoveDriveQuery::confirmedFinal)
         for (size_t n = 0; n < perTick && !c.commands.empty(); ++n) {
             // A command missing in front (its packets were overtaken): the next packets repeat it, wait a little;
             // with more queued than that (it is lost for good), go on without it.
             if (c.lastProcessedCommand != 0 && c.commands.front().sequence != c.lastProcessedCommand + 1 && c.commands.size() < 6) break;
-            proto::MoveCommand cmd = c.commands.front();
+            const proto::MoveCommand& next = c.commands.front();
+            const bool inputsSeen = wait && next.time != 0 && (earliestFresh == kNoNetTime || earliestFresh > next.time) &&
+                                    next.time <= c.inputs->watermark();
+            if (wait && next.time != 0 && !inputsSeen && now - next.time <= maxAge) {
+                ++c.commandsHeld;
+                break;
+            }
+            final = inputsSeen;
+            proto::MoveCommand cmd = next;
             c.commands.pop_front();
             const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
             MoveIntent intent{proto::axisValue(cmd.x), proto::axisValue(cmd.z), (cmd.buttons & proto::kButtonJump) != 0};
             if (cmd.buttons & proto::kButtonFacing) intent.hasFacing = true, intent.facing = proto::yawValue(cmd.facing);
+            // The command's window of time [previous command, this one): what drives the character in it (an action).
+            // Its time never runs backwards nor ahead of the server (a client's claim; an honest one never is).
+            NetTime time = cmd.time;
+            if (time != 0) {
+                time = std::min(time, now + future);
+                if (c.lastCommandTime != kNoNetTime && time <= c.lastCommandTime) time = c.lastCommandTime + 1;
+                if (driveProvider_) {
+                    MoveDriveQuery q;
+                    q.entity = e;
+                    q.from = driveWindowStart(c.lastCommandTime, time);
+                    q.to = time;
+                    q.dt = kCommandDt;
+                    q.before = physics_->characterState(e);
+                    if (driveProvider_(q, c.driveMemo, intent.drive)) ++c.drivenSteps;
+                }
+            }
             CharacterState state = physics_->moveCharacter(e, *cc, intent, kCommandDt);
             physics_->writeCharacter(world_, e, state, Vec3{intent.x, 0.0f, intent.z});
             c.lastProcessedCommand = cmd.sequence;
-            if (cmd.time != 0) c.lastCommandTime = cmd.time;
+            if (time != 0) c.lastCommandTime = time;
             ++processed;
         }
         // Where the character is after the last command: the client compares it with its prediction. Only right
@@ -398,19 +443,40 @@ void MapInstance::moveCharacters() {
         w.writeU32(c.lastProcessedCommand);
         for (float v : {s.position.x, s.position.y, s.position.z, s.velocity.x, s.velocity.y, s.velocity.z, s.yaw}) w.writeFloat(v);
         w.writeBool(s.grounded);
+        // the command's time and the drive memo after it: the client replays from there
+        w.writeVarInt(c.lastCommandTime == kNoNetTime ? 0 : c.lastCommandTime);
+        w.writeVarInt(c.driveMemo.run);
+        w.writeFloat(c.driveMemo.yaw);
+        w.writeBool(final);
     }
 
     // Everything else with a CharacterController (NPCs): one step per tick towards `move`, while
-    // their cell is awake (nobody near: they stand still).
+    // their cell is awake (nobody near: they stand still). What drives them: the tick's window of time.
     std::vector<EntityId> npcs(world_.entitiesWith(characterId_).begin(), world_.entitiesWith(characterId_).end());
+    const NetTime tickTime = secondsToNetTime(tickDt);
     for (EntityId e : npcs) {
         if (std::find(playerControlled.begin(), playerControlled.end(), e) != playerControlled.end() || !physics_->hasCharacter(e)) continue;
         if (const auto* t = static_cast<const Transform*>(world_.get(transformId_, e)); t && !simulation_.awake(t->position)) continue;
         const auto* cc = static_cast<const CharacterController*>(world_.get(characterId_, e));
         Vec3 move = cc->move;
-        CharacterState state = physics_->moveCharacter(e, *cc, MoveIntent{move.x, move.z, false}, tickDt);
+        MoveIntent intent{move.x, move.z, false};
+        if (driveProvider_) {
+            auto it = npcDrive_.find(e);
+            DriveMemo memo = it != npcDrive_.end() ? it->second : DriveMemo{};
+            MoveDriveQuery q;
+            q.entity = e;
+            q.from = now - tickTime;
+            q.to = now;
+            q.dt = tickDt;
+            q.before = physics_->characterState(e);
+            driveProvider_(q, memo, intent.drive);
+            if (it != npcDrive_.end()) it->second = memo;
+            else if (memo != DriveMemo{}) npcDrive_.emplace(e, memo);
+        }
+        CharacterState state = physics_->moveCharacter(e, *cc, intent, tickDt);
         physics_->writeCharacter(world_, e, state, move);
     }
+    if (npcDrive_.size() > 64) std::erase_if(npcDrive_, [&](const auto& kv) { return !world_.alive(kv.first); });
 }
 
 void MapInstance::updateSimulation() {

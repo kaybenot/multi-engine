@@ -44,6 +44,9 @@ struct NetworkSettings {
         float inputFutureMs = 30.0f;   // an input later than the server's time by more than this is moved back
         float inputRatePerSecond = 0.0f;  // events of one game channel per second at most (0: no limit)
         float inputRateBurst = 8.0f;      // ...and at once
+        // A movement command waits for the inputs of its time: the server moves the character by it only once game
+        // code has seen every input up to then (an action started from an input drives that step, as predicted).
+        bool commandsWaitForInputs = true;
     } realtime;
     struct Local {
         uint32_t tickRate = 60;             // Hz

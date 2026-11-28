@@ -5,6 +5,7 @@ me_add_package(
     TARGET me_actions
     SOURCES
         src/ActionAsset.cpp
+        src/ActionDrive.cpp
         src/ActionsSystem.cpp
         src/ActionsExports.cpp
         src/ActionsPackage.cpp

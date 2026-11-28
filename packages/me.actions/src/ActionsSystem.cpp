@@ -279,7 +279,12 @@ ActionsServerSystem::ActionsServerSystem(MapInstance& instance, const ActionsSet
     transformId_ = r.idOf(kTransformName);
     playerId_ = r.idOf("MultiEngine.AnimationPlayer");
     eventType_ = registerEvent(instance.world());
+    // root motion of actions moves characters (rootMotion.drive): every step of a player's command, every NPC tick
+    instance.setMoveDriveProvider(
+        [this](const MoveDriveQuery& q, DriveMemo& memo, MoveDrive& drive) { return evaluateDrive(timeline_, q, memo, drive); });
 }
+
+ActionsServerSystem::~ActionsServerSystem() { instance_.setMoveDriveProvider({}); }
 
 ActionsServerSystem* ActionsServerSystem::of(MapInstance& instance) { return instance.findSystem<ActionsServerSystem>(); }
 
@@ -403,9 +408,15 @@ ActionsClientSystem::ActionsClientSystem(ClientHost& client) : client_(client) {
         }
         return false;
     });
+    // the own character's predicted steps: what the server's steps will do with the same timeline
+    client.setMoveDriveProvider(
+        [this](const MoveDriveQuery& q, DriveMemo& memo, MoveDrive& drive) { return evaluateDrive(timeline_, q, memo, drive); });
 }
 
-ActionsClientSystem::~ActionsClientSystem() { client_.setGroupBusy({}); }
+ActionsClientSystem::~ActionsClientSystem() {
+    client_.setGroupBusy({});
+    client_.setMoveDriveProvider({});
+}
 
 ActionsClientSystem* ActionsClientSystem::of(ClientHost& client) { return client.findSystem<ActionsClientSystem>(); }
 

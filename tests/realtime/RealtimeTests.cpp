@@ -862,6 +862,402 @@ void testRejectedPredictionReplaysServerClip() {
     SC_CHECK(run && run->action == kDeathClip);
 }
 
+// ---------------------------------------------------------------- actions drive the character controller (E27)
+
+// Test actions whose root motion moves the CharacterController (rootMotion.drive): a dash of 3 m in 0.28 s to the
+// direction in the param, a launch (an impulse of 7 m/s up), a knockback of 1.5 m backwards over 0.5 s.
+constexpr uint64_t kDriveIds = 0x5A5A000000000000ull;
+constexpr uint64_t kDash = kDriveIds | 0xD1;
+constexpr uint64_t kLaunch = kDriveIds | 0xD2;
+constexpr uint64_t kKnockback = kDriveIds | 0xD3;
+constexpr float kLaunchPeak = 49.0f / (2.0f * 9.81f);  // v^2 / 2g
+constexpr float kHalfPi = 1.5707963f;
+
+void addDriveActions() {
+    using namespace me::actions;
+    addTestActions();  // the tags
+    auto add = [](uint64_t id, const char* text) {
+        ActionDef def;
+        std::string error;
+        SC_CHECK(parseActionJson(nlohmann::json::parse(text), def, &error));
+        ActionLibrary::instance().add(id, def);
+    };
+    add(kDash, R"({"length": 0.4, "rootMotion": {"source": "manual", "keys": [[0, 0,0,0, 0], [0.28, 0,0,-3, 0], [0.4, 0,0,-3, 0]],
+                   "drive": {"mode": "controller", "range": [0, 0.28], "horizontal": "curve", "direction": "param", "control": 0}}})");
+    add(kLaunch, R"({"length": 0.8, "rootMotion": {"source": "none",
+                     "drive": {"horizontal": "none", "direction": "facing", "impulses": [{"time": 0, "velocity": [0, 7, 0], "set": true}]}}})");
+    add(kKnockback, R"({"length": 0.5, "rootMotion": {"source": "manual", "keys": [[0, 0,0,0, 0], [0.5, 0,0,1.5, 0]],
+                        "drive": {"direction": "start"}}})");
+}
+
+// A floor, a CharacterController per player; the owner presses (records an input with the action and its param, and
+// predicts the start at its time), the server starts it from that input at the input's time (unless it refuses).
+struct DriveGame {
+    ArenaModule game;
+    uint64_t pressAction = 0;
+    uint32_t pressParam = 0;
+    bool press = false;
+    bool refuse = false;    // the server does not start what the input asks for
+    int serverStarts = 0;
+    DriveGame() {
+        game.serverStart = [](MapInstance& s) {
+            World& w = s.world();
+            const EntityId ground = w.create();
+            w.add<Transform>(ground)->position = {0, -1, 0};
+            Collider* col = w.add<Collider>(ground);
+            *col = Collider{};
+            col->size = {400, 1, 400};
+            col->center = {0, 0.5f, 0};
+            w.add<AlwaysRelevant>(ground);
+        };
+        game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) { *s.world().add<CharacterController>(e) = CharacterController{}; };
+        game.clientTick = [this](ClientHost& c, int index, float) {
+            if (index != 0 || !press || c.predictedEntity() == kInvalidEntity) return;
+            press = false;
+            const uint32_t data[2] = {static_cast<uint32_t>(pressAction & 0xFFFFFFFFu), pressParam};
+            c.recordInput(4, data, 8);
+            me::actions::ActionsClientSystem::of(c)->predictStart(c.predictedEntity(), pressAction, c.netNow(), 0, pressParam);
+        };
+        game.serverTick = [this](MapInstance& s, float) {
+            auto* actions = me::actions::ActionsServerSystem::of(s);
+            for (ClientId c : s.clients())
+                for (const InputEvent& e : s.newInputs(c)) {
+                    if (e.channel != 4 || refuse) continue;
+                    actions->start(game.players[c], kDriveIds | e.u(0), e.time, 0, e.u(1));
+                    ++serverStarts;
+                }
+        };
+    }
+};
+
+// The drive as a pure function: the source and the compiled file keep it; windows of any size add up to the whole
+// curve in the param's direction; an impulse fires exactly once (also when the first window comes late); a run the
+// server's final steps passed by is left out.
+void testActionDriveEvaluation() {
+    std::printf("actions drive: the format, windows, impulses, directions\n");
+    using namespace me::actions;
+    addDriveActions();
+    auto dash = ActionLibrary::instance().get(kDash);
+    auto launch = ActionLibrary::instance().get(kLaunch);
+    SC_CHECK(dash && launch && dash->drive.enabled && launch->drive.enabled);
+    if (!dash || !launch) return;
+    SC_CHECK(dash->drive.direction == ActionDrive::Direction::Param && dash->drive.range.end == 280'000 && dash->drive.horizontal && !dash->drive.vertical);
+    SC_CHECK(launch->drive.impulses.size() == 1 && launch->drive.impulses[0].set && !launch->drive.horizontal);
+    // the source again, and the compiled file (v3)
+    ActionDef again;
+    SC_CHECK(parseActionJson(actionToJson(*dash), again) && again.drive.enabled && again.drive.range.end == dash->drive.range.end &&
+             again.drive.direction == ActionDrive::Direction::Param && again.rootMotion.size() == dash->rootMotion.size());
+    const std::filesystem::path file = std::filesystem::temp_directory_path() / "me_realtime_drive.action";
+    ActionDef back;
+    SC_CHECK(writeActionFile(file, *launch, nullptr) && readActionFile(file, back, nullptr));
+    SC_CHECK(back.drive.enabled && back.drive.impulses.size() == 1 && back.drive.impulses[0].velocity.y == 7.0f && back.drive.impulses[0].set &&
+             !back.drive.horizontal && back.drive.direction == ActionDrive::Direction::Facing);
+    std::filesystem::remove(file);
+    // a direction in the param survives its 16 bits
+    for (float yaw : {0.0f, 1.0f, -2.0f, 3.1f}) SC_CHECK(std::abs(std::remainder(paramDirection(directionParam(yaw, 7)) - yaw, 6.2831853f)) < 1e-3f);
+    SC_CHECK((directionParam(0.5f, 7) >> 16) == 7);
+
+    // windows of uneven size from before the start to after the end add up to the curve, turned to +X
+    ActionTimeline timeline;
+    const EntityId e = 5;
+    ActionState s;
+    s.action = kDash;
+    s.start = 1'000'000;
+    s.end = s.start + dash->length;
+    s.param = directionParam(-kHalfPi);  // forward (-sin yaw, -cos yaw) = +X
+    s.sequence = 1;
+    timeline.record(e, s);
+    Vec3 moved;
+    DriveMemo memo;
+    int driven = 0;
+    std::mt19937 rng(3);
+    std::uniform_int_distribution<int> size(4'000, 30'000);
+    for (NetTime t = s.start - 50'000; t < s.end + 50'000;) {
+        const NetTime next = t + size(rng);
+        MoveDriveQuery q;
+        q.entity = e;
+        q.from = t;
+        q.to = next;
+        q.dt = 1.0f / 60.0f;
+        MoveDrive d;
+        if (evaluateDrive(timeline, q, memo, d)) {
+            ++driven;
+            if (d.flags & MoveDrive::Horizontal) moved = moved + d.velocity * q.dt;
+            SC_CHECK((d.flags & MoveDrive::NoJump) != 0);
+        }
+        t = next;
+    }
+    std::printf("  dash over %d windows: (%.4f, %.4f, %.4f)\n", driven, moved.x, moved.y, moved.z);
+    SC_CHECK(std::abs(moved.x - 3.0f) < 1e-3f && std::abs(moved.z) < 1e-3f && memo.run == s.start);
+    // the launch: its impulse once, whether the first window covers the start or comes 100 ms late
+    for (NetTime late : {NetTime(0), NetTime(100'000)}) {
+        ActionTimeline tl;
+        ActionState ls = s;
+        ls.action = kLaunch;
+        ls.end = ls.start + launch->length;
+        tl.record(e, ls);
+        DriveMemo m;
+        int impulses = 0;
+        for (NetTime t = ls.start - 20'000 + late; t < ls.end; t += 16'667) {
+            MoveDriveQuery q;
+            q.entity = e;
+            q.from = t;
+            q.to = t + 16'667;
+            q.dt = 1.0f / 60.0f;
+            MoveDrive d;
+            evaluateDrive(tl, q, m, d);
+            if (d.flags & MoveDrive::Impulse) {
+                ++impulses;
+                SC_CHECK(d.impulseSet && d.impulse.y == 7.0f);
+            }
+        }
+        SC_CHECK(impulses == 1);
+    }
+    // the owner's client: the server's final steps went past the start without entering it: rejected, nothing drives
+    {
+        MoveDriveQuery q;
+        q.entity = e;
+        q.from = s.start + 10'000;
+        q.to = s.start + 26'667;
+        q.dt = 1.0f / 60.0f;
+        q.confirmedTime = s.start + 5'000;
+        q.confirmedFinal = true;
+        DriveMemo m;
+        MoveDrive d;
+        SC_CHECK(!evaluateDrive(timeline, q, m, d));
+        q.confirmedFinal = false;  // not final: the server may still start it late
+        SC_CHECK(evaluateDrive(timeline, q, m, d));
+        q.confirmedFinal = true;
+        q.confirmed.run = s.start;  // the server entered it
+        m = {};
+        SC_CHECK(evaluateDrive(timeline, q, m, d));
+    }
+}
+
+// The owner dashes at 150 ms ping (jitter, loss): it moves at once on its screen, the server moves it the same 3 m a
+// ping later, and the prediction is never corrected.
+void testDrivenDashAt150() {
+    std::printf("actions drive: a dash at 150 ms ping, predicted without corrections\n");
+    addDriveActions();
+    DriveGame g;
+    Scenario sc(g.game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    ClientHost& client = sc.client(0);
+    const EntityId own = client.predictedEntity();
+    SC_CHECK(own != kInvalidEntity);
+    if (own == kInvalidEntity) return;
+    World& sw = sc.instance().world();
+    const uint64_t corrections = client.predictionStats().corrections;
+    float worstDiff = 0.0f;
+    for (float yaw : {-kHalfPi, 2.0f, 0.0f}) {
+        const Vec3 c0 = client.world().get<Transform>(own)->position, s0 = sw.get<Transform>(own)->position;
+        g.pressAction = kDash;
+        g.pressParam = me::actions::directionParam(yaw);
+        g.press = true;
+        sc.run(0.05);
+        const Vec3 c1 = client.world().get<Transform>(own)->position, s1 = sw.get<Transform>(own)->position;
+        sc.run(1.0);
+        const Vec3 c2 = client.world().get<Transform>(own)->position, s2 = sw.get<Transform>(own)->position;
+        const Vec3 dir{-std::sin(yaw), 0.0f, -std::cos(yaw)};
+        auto along = [&](Vec3 a, Vec3 b) { return (b.x - a.x) * dir.x + (b.z - a.z) * dir.z; };
+        const float diff = std::sqrt(distanceSq(c2, s2));
+        worstDiff = std::max(worstDiff, diff);
+        std::printf("  yaw %.2f: after 50 ms client %.2f m, server %.2f m; in the end client %.3f m, server %.3f m, apart %.3f m\n", yaw,
+                    along(c0, c1), along(s0, s1), along(c0, c2), along(s0, s2), diff);
+        // at once on the owner's screen: the press's frame predicts the start, the next frame's step moves (a whole
+        // step: 3 m / 0.28 s / 60 Hz = 0.18 m), the shown pose is that step's
+        SC_CHECK(along(c0, c1) > 0.12f);
+        SC_CHECK(std::abs(along(s0, s1)) < 0.01f);  // the server a ping later
+        SC_CHECK(std::abs(along(c0, c2) - 3.0f) < 0.05f);
+        SC_CHECK(std::abs(along(s0, s2) - 3.0f) < 0.05f);
+        SC_CHECK(diff < 0.05f);
+    }
+    MapInstance::PlayerTelemetry t;
+    sc.instance().telemetry(client.id(), t);
+    std::printf("  corrections %llu, predicted driven steps %llu, the server's %llu, commands held %llu\n",
+                static_cast<unsigned long long>(client.predictionStats().corrections - corrections),
+                static_cast<unsigned long long>(client.predictionStats().drivenSteps), static_cast<unsigned long long>(t.drivenSteps),
+                static_cast<unsigned long long>(t.commandsHeld));
+    SC_CHECK(client.predictionStats().corrections == corrections);
+    SC_CHECK(client.predictionStats().drivenSteps >= 3 * 16 && t.drivenSteps >= 3 * 16);
+    SC_CHECK(g.serverStarts == 3);
+}
+
+// A launch (an impulse up) at 150 ms ping: the same height on the owner's screen and on the server, no corrections.
+void testDrivenLaunchAt150() {
+    std::printf("actions drive: a launch at 150 ms ping, the same height, no corrections\n");
+    addDriveActions();
+    DriveGame g;
+    Scenario sc(g.game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    ClientHost& client = sc.client(0);
+    const EntityId own = client.predictedEntity();
+    if (own == kInvalidEntity) {
+        SC_CHECK(own != kInvalidEntity);
+        return;
+    }
+    World& sw = sc.instance().world();
+    const uint64_t corrections = client.predictionStats().corrections;
+    const float ground = sw.get<Transform>(own)->position.y;
+    for (int i = 0; i < 2; ++i) {
+        g.pressAction = kLaunch;
+        g.press = true;
+        float clientPeak = -1e9f, serverPeak = -1e9f;
+        for (int f = 0; f < 120; ++f) {
+            sc.step();
+            clientPeak = std::max(clientPeak, client.world().get<Transform>(own)->position.y - ground);
+            serverPeak = std::max(serverPeak, sw.get<Transform>(own)->position.y - ground);
+        }
+        std::printf("  peak: client %.3f m, server %.3f m (v^2/2g %.3f m)\n", clientPeak, serverPeak, kLaunchPeak);
+        SC_CHECK(std::abs(clientPeak - kLaunchPeak) < 0.05f);
+        SC_CHECK(std::abs(serverPeak - kLaunchPeak) < 0.03f);
+        sc.run(0.5);
+    }
+    std::printf("  corrections %llu\n", static_cast<unsigned long long>(client.predictionStats().corrections - corrections));
+    SC_CHECK(client.predictionStats().corrections == corrections);
+}
+
+// The server knocks the player back (game code, no input): the owner learns of it a ping later, so its prediction is
+// corrected once or twice, blended on its screen; both end in the same place.
+void testServerKnockback() {
+    std::printf("actions drive: a knockback the server starts, corrected and blended\n");
+    addDriveActions();
+    DriveGame g;
+    std::vector<float> shown;
+    auto clientTick = g.game.clientTick;
+    g.game.clientTick = [&](ClientHost& c, int index, float dt) {
+        clientTick(c, index, dt);
+        Transform t;
+        if (index == 0 && c.predictedEntity() != kInvalidEntity && c.sampleTransform(c.predictedEntity(), t)) shown.push_back(t.position.z);
+    };
+    Scenario sc(g.game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    ClientHost& client = sc.client(0);
+    const EntityId own = client.predictedEntity();
+    if (own == kInvalidEntity) {
+        SC_CHECK(own != kInvalidEntity);
+        return;
+    }
+    World& sw = sc.instance().world();
+    const uint64_t corrections = client.predictionStats().corrections;
+    const Vec3 s0 = sw.get<Transform>(own)->position;
+    const size_t from = shown.size();
+    me::actions::ActionsServerSystem::of(sc.instance())->start(own, kKnockback);  // now, facing -Z: 1.5 m towards +Z
+    sc.run(1.5);
+    float worst = 0.0f;
+    for (size_t i = from + 1; i < shown.size(); ++i) worst = std::max(worst, std::abs(shown[i] - shown[i - 1]));
+    const Vec3 s1 = sw.get<Transform>(own)->position, c1 = client.world().get<Transform>(own)->position;
+    const uint64_t made = client.predictionStats().corrections - corrections;
+    std::printf("  server moved %.3f m, client and server apart %.3f m; corrections %llu, worst visible step %.3f m\n", s1.z - s0.z,
+                std::sqrt(distanceSq(s1, c1)), static_cast<unsigned long long>(made), worst);
+    SC_CHECK(std::abs((s1.z - s0.z) - 1.5f) < 0.05f);
+    SC_CHECK(distanceSq(s1, c1) < 0.05f * 0.05f);
+    SC_CHECK(made >= 1 && made <= 2);
+    SC_CHECK(worst < 0.2f);
+}
+
+// A start the server refuses: the owner dashed on its screen; the server's first step past the input (it had seen the
+// input) does not enter it, so one correction brings it back and nothing more.
+void testRejectedDrive() {
+    std::printf("actions drive: a dash the server refuses costs one correction\n");
+    addDriveActions();
+    DriveGame g;
+    g.refuse = true;
+    // the player has an ActionState (as a game's do): the client sees there that the server did not start the dash
+    g.game.playerSpawned = [](MapInstance& s, ClientId, EntityId e) {
+        World& w = s.world();
+        *w.add<CharacterController>(e) = CharacterController{};
+        w.add(w.registry().idOf(me::actions::kActionStateName), e);
+    };
+    Scenario sc(g.game, {.clients = 1, .tickRate = 60, .project = actionsProject()});
+    sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+    SC_CHECK(sc.start());
+    sc.run(2.0);
+    ClientHost& client = sc.client(0);
+    const EntityId own = client.predictedEntity();
+    if (own == kInvalidEntity) {
+        SC_CHECK(own != kInvalidEntity);
+        return;
+    }
+    World& sw = sc.instance().world();
+    const uint64_t corrections = client.predictionStats().corrections;
+    const Vec3 s0 = sw.get<Transform>(own)->position;
+    g.pressAction = kDash;
+    g.pressParam = me::actions::directionParam(-kHalfPi);
+    g.press = true;
+    sc.run(1.5);
+    const Vec3 s1 = sw.get<Transform>(own)->position, c1 = client.world().get<Transform>(own)->position;
+    const uint64_t made = client.predictionStats().corrections - corrections;
+    auto* actions = me::actions::ActionsClientSystem::of(client);
+    std::printf("  server moved %.3f m, apart %.3f m, corrections %llu, rejected %llu\n", std::sqrt(distanceSq(s0, s1)),
+                std::sqrt(distanceSq(s1, c1)), static_cast<unsigned long long>(made), static_cast<unsigned long long>(actions->stats().rejected));
+    SC_CHECK(distanceSq(s0, s1) < 0.01f * 0.01f);
+    SC_CHECK(distanceSq(s1, c1) < 0.05f * 0.05f);
+    SC_CHECK(made == 1);
+    SC_CHECK(actions->stats().rejected == 1);
+}
+
+// The waiting rule at a 20 Hz server (several client packets per tick): with it, commands at or after an input wait
+// for the tick in which game code started the action (held, counted), and nothing is corrected. Without it the server
+// learns of a start late (after it moved the steps past it): the memo enters the run at its next step, the impulse is
+// not lost nor doubled, and every late start costs at most one correction.
+void testDriveWaitRuleAndLateStart() {
+    std::printf("actions drive: commands wait for inputs; a late start (memo) without the rule\n");
+    for (bool wait : {true, false}) {
+        addDriveActions();  // the end of every session clears the actions it had
+        DriveGame g;
+        Scenario sc(g.game, {.clients = 1, .tickRate = 20, .project = actionsProject(), .commandsWaitForInputs = wait});
+        sc.setNet(0, {.latencyMs = 75, .jitterMs = 15, .lossPercent = 2});
+        SC_CHECK(sc.start());
+        sc.run(2.0);
+        ClientHost& client = sc.client(0);
+        const EntityId own = client.predictedEntity();
+        if (own == kInvalidEntity) {
+            SC_CHECK(own != kInvalidEntity);
+            return;
+        }
+        World& sw = sc.instance().world();
+        const uint64_t corrections = client.predictionStats().corrections;
+        const float ground = sw.get<Transform>(own)->position.y;
+        int good = 0;
+        const int launches = 6;
+        for (int i = 0; i < launches; ++i) {
+            g.pressAction = kLaunch;
+            g.press = true;
+            float serverPeak = -1e9f;
+            for (int f = 0; f < 90; ++f) {
+                sc.step();
+                serverPeak = std::max(serverPeak, sw.get<Transform>(own)->position.y - ground);
+            }
+            if (std::abs(serverPeak - kLaunchPeak) < 0.03f) ++good;
+            sc.run(0.4 + 0.013 * i);  // the presses fall on other moments of the server's ticks
+        }
+        const uint64_t made = client.predictionStats().corrections - corrections;
+        MapInstance::PlayerTelemetry t;
+        sc.instance().telemetry(client.id(), t);
+        const Vec3 s1 = sw.get<Transform>(own)->position, c1 = client.world().get<Transform>(own)->position;
+        std::printf("  %s: %d of %d launches at the full height on the server, corrections %llu, commands held %llu, apart %.3f m\n",
+                    wait ? "waiting" : "not waiting", good, launches, static_cast<unsigned long long>(made),
+                    static_cast<unsigned long long>(t.commandsHeld), std::sqrt(distanceSq(s1, c1)));
+        SC_CHECK(good == launches);  // never lost, never doubled
+        SC_CHECK(distanceSq(s1, c1) < 0.05f * 0.05f);
+        if (wait) {
+            SC_CHECK(made == 0);
+            SC_CHECK(t.commandsHeld > 0);
+        } else {
+            SC_CHECK(made >= 1);  // some starts were late at 20 Hz: one correction each at most
+            SC_CHECK(made <= static_cast<uint64_t>(launches));
+            SC_CHECK(t.commandsHeld == 0);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- stage 4: groups, history, view tiers
 
 // Groups form from reach, merge (the older id stays), split (the part with the longest member keeps the id), and
@@ -1880,6 +2276,12 @@ int main(int argc, char** argv) {
         {"testPredictedActionStart", testPredictedActionStart},
         {"testPredictedInterruptAfterConfirm", testPredictedInterruptAfterConfirm},
         {"testRejectedPredictionReplaysServerClip", testRejectedPredictionReplaysServerClip},
+        {"testActionDriveEvaluation", testActionDriveEvaluation},
+        {"testDrivenDashAt150", testDrivenDashAt150},
+        {"testDrivenLaunchAt150", testDrivenLaunchAt150},
+        {"testServerKnockback", testServerKnockback},
+        {"testRejectedDrive", testRejectedDrive},
+        {"testDriveWaitRuleAndLateStart", testDriveWaitRuleAndLateStart},
         {"testActionClipAndEvents", testActionClipAndEvents},
         {"testGroupsFormMergeSplit", testGroupsFormMergeSplit},
         {"testStateHistory", testStateHistory},

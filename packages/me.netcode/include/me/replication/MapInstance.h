@@ -16,6 +16,7 @@
 #include "me/net/Transport.h"
 #include "me/netcode/GroupViews.h"
 #include "me/netcode/InputStream.h"
+#include "me/netcode/MoveDrive.h"
 #include "me/netcode/NetGroups.h"
 #include "me/netcode/StateHistory.h"
 #include "me/netcode/NetTime.h"
@@ -61,6 +62,11 @@ struct ServerSettings {
     // events per second of one game channel at most (0: no limit; MapInstance::setInputRate per channel), burst
     float inputRatePerSecond = 0.0f;
     float inputRateBurst = 8.0f;
+    // A movement command waits (to the next tick) while game code has not seen every input up to its time: inputs that
+    // arrived in this tick and are earlier than it (game code reads them after the characters moved), or a command later
+    // than the input stream's watermark. What an input starts (an action that drives the character, MoveDrive.h) then
+    // moves the same step the client predicted. Never longer than the player's maximum input age.
+    bool commandsWaitForInputs = true;
     GroupSettings groups;  // high-fidelity groups, their history and view tiers
 };
 
@@ -212,6 +218,9 @@ public:
     void setPhysics(std::unique_ptr<PhysicsWorld> physics) { physics_ = std::move(physics); }
     // Native per-tick systems of packages (HostSystem.h): run every tick after the C# systems.
     void addSystem(std::unique_ptr<HostSystem> system) { systems_.add(std::move(system)); }
+    // What drives characters besides their commands (me/netcode/MoveDrive.h; package me.actions: root motion of
+    // actions). Asked before every movement step of a player (the command's window of time) and of an NPC (the tick).
+    void setMoveDriveProvider(MoveDriveProvider provider) { driveProvider_ = std::move(provider); }
     template <class T>
     T* findSystem() const {
         return systems_.find<T>();
@@ -282,6 +291,8 @@ public:
         bool fastClock = false;     // suspected: two windows in a row more than 3 % fast
         float maxAheadMs = 0.0f;    // the furthest its inputs claimed to be ahead of the server
         uint64_t judged = 0, judgedAtLimit = 0;  // interactions it judged; resolved at the limit without its inputs
+        uint64_t commandsHeld = 0;  // ticks its movement commands waited for its inputs (ServerSettings::commandsWaitForInputs)
+        uint64_t drivenSteps = 0;   // its movement steps a MoveDrive moved (root motion of actions)
     };
     bool telemetry(ClientId client, PlayerTelemetry& out) const;
     void forEachTelemetry(const std::function<void(const PlayerTelemetry&)>& f) const;
@@ -423,6 +434,9 @@ private:
         InputLag lag;
         std::vector<ServerPredicted> predicted;  // its entities computed by predicted game code
         NetTime lastCommandTime = kNoNetTime;     // the owner's time of the last movement command processed
+        DriveMemo driveMemo;                      // what its last step passed on (MoveDrive.h; sent with CharacterAck)
+        EntityId driveEntity = kInvalidEntity;    // the character driveMemo belongs to
+        uint64_t commandsHeld = 0, drivenSteps = 0;
         // high-fidelity groups: what it was told, and the delays it reported (time order)
         std::vector<ClientGroup> sentGroups;
         struct ReportedOffset {
@@ -478,6 +492,8 @@ private:
     ServerSettings settings_;
     World world_;
     std::unique_ptr<PhysicsWorld> physics_;
+    MoveDriveProvider driveProvider_;
+    std::unordered_map<EntityId, DriveMemo> npcDrive_;  // NPCs a drive moved (their memo)
     SystemSchedule systems_;  // by phase, then in the order added (me/runtime/HostSystem.h)
     std::unique_ptr<IServerListener> listener_;
     InterestGrid grid_;

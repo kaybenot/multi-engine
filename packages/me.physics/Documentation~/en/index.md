@@ -150,3 +150,5 @@ Project Settings → **Physics**: gravity, simulation rate (collision steps per 
 ## In C++
 
 Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` returns the world's physics (or null with this package off), with raycasts, impulses and the character movement step used by prediction.
+
+The step's `MoveIntent` may carry a `MoveDrive`: movement that replaces walking (`Horizontal`, a velocity in x/z plus `control` × the walking wish) or falling (`Vertical`: no gravity), an impulse (`Impulse`: the velocity is set or gets it added; half a step of gravity follows it, so a launch of v reaches exactly v²/2g), a gravity scale and `NoJump`. [Actions](package:me.actions) fills it from an action's root motion (`rootMotion.drive`), the same on the server and in the owner's prediction.

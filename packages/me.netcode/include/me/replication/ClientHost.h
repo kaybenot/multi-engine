@@ -15,6 +15,7 @@
 #include "me/net/Transport.h"
 #include "me/netcode/GroupViews.h"
 #include "me/netcode/InputStream.h"
+#include "me/netcode/MoveDrive.h"
 #include "me/netcode/NetTime.h"
 #include "me/netcode/PredictedState.h"
 #include "me/physics/PhysicsWorld.h"
@@ -216,6 +217,9 @@ public:
     // Whether a window of an action is open in a group (package me.actions sets it): the group is not slowed down then.
     using GroupBusy = std::function<bool(uint32_t group, std::span<const EntityId> members)>;
     void setGroupBusy(GroupBusy busy) { groupBusy_ = std::move(busy); }
+    // What drives the own character besides its commands (me/netcode/MoveDrive.h; package me.actions: root motion of
+    // actions): asked for every predicted step and again for every step a correction replays.
+    void setMoveDriveProvider(MoveDriveProvider provider) { driveProvider_ = std::move(provider); }
     // An elastic stop of an entity on this client's screen (hit-stop): it stands still for at least `minimum`, at most
     // `maximum`, until releaseHold(token) after the minimum, then catches up. Not the own entities (they show now).
     void holdEntity(EntityId e, NetTime minimum, NetTime maximum, uint64_t token);
@@ -271,6 +275,7 @@ public:
         float lastError = 0.0f;     // m, size of the last correction
         uint32_t unacknowledged = 0;  // commands the server has not confirmed yet (~ RTT * 60)
         float roundTripMs = 0.0f;     // command sent -> the server confirmed it (smoothed; 0 = not measured yet)
+        uint64_t drivenSteps = 0;     // predicted steps a MoveDrive moved (root motion of actions; replays not counted)
         // predicted game code (steps)
         uint64_t stepsRun = 0;        // final steps run
         uint64_t stepsReplayed = 0;   // steps run again after a correction
@@ -436,13 +441,20 @@ private:
         proto::MoveCommand command;
         CharacterState after;  // predicted state after this command
         double sentAt = 0.0;   // client time it was made (round trip)
+        DriveMemo memo;        // the drive memo after it (MoveDrive.h)
     };
     struct CharacterAck {
         EntityId entity = kInvalidEntity;
         uint32_t command = 0;
         CharacterState state;
+        NetTime time = 0;      // the command's time as the server used it (0: none)
+        DriveMemo memo;        // the server's drive memo after it
+        bool final = false;    // its game code had seen every input up to that time (MoveDriveQuery::confirmedFinal)
         bool pending = false;
     };
+    // One predicted step: the command's window of time, what drives the character in it, the physics step.
+    CharacterState predictStep(const CharacterController& params, const proto::MoveCommand& command, NetTime previousTime, DriveMemo& memo,
+                               bool* driven = nullptr);
     std::unique_ptr<PhysicsWorld> physics_;
     SystemSchedule systems_;  // by phase, then in the order added (me/runtime/HostSystem.h)
     ComponentId characterId_ = kInvalidComponent;
@@ -461,6 +473,12 @@ private:
     float facing_ = 0.0f;
     CharacterAck ack_;
     PredictionStats predictionStats_;
+    MoveDriveProvider driveProvider_;
+    NetTime lastStepTime_ = 0;            // the time of the newest predicted command
+    DriveMemo driveMemo_;                 // the drive memo after it
+    NetTime confirmedTime_ = kNoNetTime;  // the newest CharacterAck: its command's time and memo
+    DriveMemo confirmedMemo_;
+    bool confirmedFinal_ = false;
 
     // ---- network time and the input stream
     bool realtime_ = false;
@@ -469,6 +487,7 @@ private:
     double nextTimeRequestAt_ = 0.0;
     float frameDt_ = 0.0f;  // the current frame's dt (the network is read once a frame)
     double lastStreamAt_ = -1.0;
+    bool commandsSent_ = false;  // this frame sent movement commands: the input stream goes with them
     ClientInputStream inputStream_;
     void updateClock();      // after the network was received
     void writeRealtime();    // flush(): time requests and the input stream

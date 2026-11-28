@@ -144,6 +144,12 @@ public static unsafe class Actions
     private static extern int NativeRootMotion(ulong action, long p0, long p1, float* out4);
     [DllImport("me.actions", EntryPoint = "meActionsSweep")]
     private static extern uint NativeSweep(ulong action, byte* volume, long p0, long p1, float* out7, uint max);
+    [DllImport("me.actions", EntryPoint = "meActionsHasDrive")]
+    private static extern int NativeHasDrive(ulong action);
+    [DllImport("me.actions", EntryPoint = "meActionsDirectionParam")]
+    private static extern uint NativeDirectionParam(float yaw, uint extra);
+    [DllImport("me.actions", EntryPoint = "meActionsParamDirection")]
+    private static extern float NativeParamDirection(uint param);
 
     private static nint Host => CurrentWorld.NativeHost;
     private static int Side => CurrentWorld.IsServer ? 1 : 0;
@@ -242,6 +248,36 @@ public static unsafe class Actions
         yaw = v[3];
         return new Vector3(v[0], v[1], v[2]);
     }
+
+    /// <summary>Whether the action's root motion moves the entity's CharacterController (<c>rootMotion.drive</c> in the
+    /// .action): a dash, a launch, a knockback. The owner's client predicts that movement and the server moves the same, so
+    /// start such an action on the client and on the server at the time of the same input (see <see cref="DirectionParam"/>).</summary>
+    /// <param name="action">The .action.</param>
+    public static bool HasDrive(AssetRef action) => NativeHasDrive(action.Id) != 0;
+
+    /// <summary>The <c>param</c> of a start that carries a direction (a drive with <c>"direction": "param"</c>: a dodge to
+    /// where the stick points): the yaw (radians around +Y, the engine's forward is -Z) in the low 16 bits, quantized the
+    /// way movement commands quantize a facing, and game data in the high 16 bits. Give the same value to the client's and
+    /// the server's <see cref="Start"/> (record it with the input).</summary>
+    /// <param name="yaw">Direction (radians).</param>
+    /// <param name="extra">Game data (0..65535).</param>
+    /// <example>
+    /// <code>
+    /// // client: dodge to where the stick points, relative to the camera
+    /// float yaw = MathF.Atan2(-move.X, -move.Z);
+    /// uint param = Actions.DirectionParam(yaw);
+    /// long at = NetTime.Now;                                  // the input's time (Inputs.Record stamps it with now)
+    /// Inputs.Record(DodgeChannel, BitConverter.GetBytes(param));
+    /// Actions.Start(hero, Dodge, at, param: param);
+    /// // server: from the input, at its time, with its param
+    /// Actions.Start(hero, Dodge, at: input.Time, param: input.Word(0));
+    /// </code>
+    /// </example>
+    public static uint DirectionParam(float yaw, ushort extra = 0) => NativeDirectionParam(yaw, extra);
+
+    /// <summary>The yaw a <see cref="DirectionParam"/> carries (radians, -pi..pi).</summary>
+    /// <param name="param">A start's param.</param>
+    public static float ParamDirection(uint param) => NativeParamDirection(param);
 
     /// <summary>The capsules a volume of the action sweeps from phase <paramref name="from"/> to <paramref name="to"/>, in the
     /// entity's space at the start (consecutive capsules form the swept volume). Baked from the clip: no poses needed.</summary>

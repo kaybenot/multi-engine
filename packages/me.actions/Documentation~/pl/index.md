@@ -52,6 +52,52 @@ Tworzenie: **Utwórz → Action** w oknie Projekt. Dwuklik otwiera okno **Action
 
 Plik jest czytelnym JSON-em (`length`, `clip`, `tracks`, `events`, `rootMotion`, `volumes`); edytor kompiluje go do `Library/Imported/<id>.action` (build gry kopiuje skompilowane akcje serwerowi i klientom). Asystent AI zmienia go narzędziem MCP `action_asset`.
 
+## Root motion, który porusza postać (drive)
+
+Z **drive** (`rootMotion.drive`, sekcja **Drive** okna Action) root motion akcji porusza `CharacterController` encji: doskok, unik, wybicie, odrzut. Klient właściciela przewiduje ten ruch w swoich krokach, a serwer porusza postać tak samo w tych samych krokach. Doskok jest więc od razu na ekranie właściciela, a serwer potwierdza go bez korekty.
+
+```json
+"rootMotion": {
+  "source": "manual",
+  "keys": [[0, 0,0,0, 0], [0.28, 0,0,-3, 0], [0.4, 0,0,-3, 0]],
+  "drive": {
+    "mode": "controller",
+    "range": [0, 0.28],
+    "horizontal": "curve",
+    "vertical": "none",
+    "gravity": 1,
+    "control": 0,
+    "jump": false,
+    "direction": "param",
+    "impulses": [{ "time": 0, "velocity": [0, 7, 0], "set": true }]
+  }
+}
+```
+
+| Pole | Znaczenie |
+|---|---|
+| `range` | fazy (sekundy), w których krzywa steruje; poza nimi postać chodzi i spada jak zwykle (domyślnie: cała akcja) |
+| `horizontal` | `curve`: ruch krzywej w x/z zastępuje chodzenie; `none`: chodzenie zostaje (akcja z samymi impulsami) |
+| `vertical` | `curve`: ruch krzywej w y zastępuje spadanie (bez grawitacji); `none`: grawitacja działa |
+| `gravity` | skala grawitacji, gdy krzywa steruje (przy `vertical: none`) |
+| `control` | 0..1: ile chodzenia gracza dodaje się do krzywej |
+| `jump` | czy przycisk skoku działa, gdy krzywa steruje |
+| `direction` | dokąd wskazuje przód krzywej (−z): `param` (yaw w `param` startu, [Actions.DirectionParam](api:Actions.DirectionParam)), `facing` (yaw postaci, gdy drive się zaczyna), `start` (obrót encji w chwili startu akcji), `world` (−z świata) |
+| `impulses` | w danej fazie prędkość staje się tym wektorem (`set`) albo dostaje go dodany, w przestrzeni drive (x w prawo, y w górę, −z przód); każdy działa dokładnie raz, także gdy serwer dowiedział się o starcie z opóźnieniem. Wybicie 7 m/s w górę osiąga dokładnie v²/2g |
+
+Taką akcję startuj na kliencie właściciela i na serwerze **w czasie tego samego wejścia** (jak w przykładzie wyżej), z tym samym `param`. Unik w stronę, w którą wskazuje gałka, niesie kierunek w parametrze:
+
+```csharp
+// klient
+uint param = Actions.DirectionParam(MathF.Atan2(-move.X, -move.Z));
+Inputs.Record(_dodge, BitConverter.GetBytes(param));
+Actions.Start(hero, Dodge, at: NetTime.Now, param: param);
+// serwer, z wejścia
+Actions.Start(hero, Dodge, at: e.Time, param: e.Word(0));
+```
+
+Przy akcjach startowanych przez gracza lepsze są `param` albo `facing`: `start` czyta obrót, który każda strona miała w chwili wywołania `Start`, a ten może się różnić o klatkę. Akcja, którą serwer startuje sam (odrzut po trafieniu), dociera do właściciela po jednym RTT: jego przewidywanie jest raz korygowane i wygładzane na ekranie. Start, którego serwer odmówi (jego kod gry go nie wystartuje), kosztuje jedną korektę z powrotem. Ustawienie sieci **Ruch czeka na wejścia** (Ustawienia projektu → Sieć → Czas sieciowy i strumień wejść, domyślnie włączone) sprawia, że serwer porusza postać gracza dopiero wtedy, gdy jego kod gry widział wejścia tego gracza do czasu ruchu, więc akcja wystartowana z wejścia jest już na właściwy krok. Bez niego start, o którym serwer dowie się późno, wchodzi w następnym kroku (jedna korekta). `play_status` pokazuje korekty i sterowane kroki każdego klienta, a `net_telemetry` serwerowe `drivenSteps` i `commandsHeld`.
+
 ## API
 
 | Chcesz | Użyj |
@@ -61,6 +107,7 @@ Plik jest czytelnym JSON-em (`length`, `clip`, `tracks`, `events`, `rootMotion`,
 | chwilę, w której klient pokazuje encję (swoje: teraz, cudze: z opóźnieniem) | [Actions.ViewTime](api:Actions.ViewTime) |
 | przebieg akcji w chwili T (start, koniec, seed, parametr) | [Actions.RunAt](api:Actions.RunAt) |
 | root motion między fazami | [Actions.RootMotion](api:Actions.RootMotion) |
+| czy akcja porusza kontroler postaci; kierunek w parametrze startu | [Actions.HasDrive](api:Actions.HasDrive), [Actions.DirectionParam](api:Actions.DirectionParam), [Actions.ParamDirection](api:Actions.ParamDirection) |
 | kapsuły wolumenu między fazami (do sweepów) | [Actions.Sweep](api:Actions.Sweep) |
 | zdarzenia akcji | `[Handler] void OnAction(in ActionEvent e)` ([ActionEvent](api:ActionEvent)) |
 

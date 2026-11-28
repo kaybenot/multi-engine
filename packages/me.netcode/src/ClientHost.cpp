@@ -1035,10 +1035,13 @@ void ClientHost::writeRealtime() {
         nextTimeRequestAt_ = time_ + (clock_.samples() < ClockSync::kWindow ? 0.05 : 0.25);
     }
     // the input stream: every frame (at most inputSendRate a second) once the clock is known, so the server's
-    // watermark follows the client's time even when nothing is pressed
+    // watermark follows the client's time even when nothing is pressed; always in a frame that sent movement
+    // commands, so they arrive with the inputs of their time (the server waits for those: commandsWaitForInputs)
+    const bool withCommands = commandsSent_;
+    commandsSent_ = false;
     if (!clock_.synced()) return;
     const double interval = settings_.inputSendRate > 0.0f ? 1.0 / settings_.inputSendRate : 0.0;
-    if (lastStreamAt_ >= 0.0 && time_ - lastStreamAt_ < interval * 0.999) return;
+    if (!withCommands && lastStreamAt_ >= 0.0 && time_ - lastStreamAt_ < interval * 0.999) return;
     lastStreamAt_ = time_;
     proto::writeMsg(outUnreliable_, Msg::InputStream);
     inputStream_.write(outUnreliable_, netNow_);

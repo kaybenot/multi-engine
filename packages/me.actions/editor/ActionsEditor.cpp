@@ -143,7 +143,12 @@ public:
             .description =
                 "Reads, creates or changes a timed action (.action, package me.actions): length (s), clip {asset (id), name, speed, mask: over an Animator only these bones (upperBody, lowerBody, head, arms, leftArm, rightArm, legs; omitted: all)}, "
                 "priority, tracks [{tag, ranges: [[from, to], ...]}] (tags from Project Settings > Actions), events [{time, name, server, "
-                "params}], rootMotion {source: none|manual|baked, keys: [[t, x, y, z, yaw]]}, volumes [{name, bone, radius, from, to}]. "
+                "params}], rootMotion {source: none|manual|baked, keys: [[t, x, y, z, yaw]], drive: {mode: controller, range: [from, to], "
+                "horizontal: curve|none, vertical: none|curve, gravity (scale), control (0..1: the player's walking added), jump (bool), "
+                "direction: param|start|facing|world, impulses: [{time, velocity: [x, y, -z forward], set}]}}: with a drive the root motion "
+                "moves the CharacterController (dash, launch, knockback), predicted by the owner's client, the same on the server "
+                "(direction param: Actions.DirectionParam(yaw) as the start's param; impulse-only actions: horizontal none), "
+                "volumes [{name, bone, radius, from, to}]. "
                 "Given `action` (JSON) replaces those keys of the file (the rest stays); bake: true bakes root motion and volumes from "
                 "the clip. Returns the file's JSON and what the compiled action holds (ranges in s, tags resolved).",
             .input = ToolSchema()
@@ -185,7 +190,7 @@ private:
             if (auto m = doc.find("bakeModel"); m != doc.end() && m->is_string()) model = std::strtoull(m->get<std::string>().c_str(), nullptr, 16);
             if (!bakeAction(def, model, &error)) return ToolResult::error(error);
             const json baked = actionToJson(def);
-            if (baked.contains("rootMotion")) doc["rootMotion"] = baked["rootMotion"];
+            copyBakedRootMotion(baked, doc);  // keys and source only: the drive stays
             if (baked.contains("volumes")) doc["volumes"] = baked["volumes"];
         }
         if (writes) {
@@ -210,6 +215,7 @@ private:
                                    {"tracks", tracks},
                                    {"events", def.events.size()},
                                    {"rootMotionKeys", def.rootMotion.size()},
+                                   {"drive", def.drive.enabled},
                                    {"volumes", def.volumes.size()}}}});
     }
 
