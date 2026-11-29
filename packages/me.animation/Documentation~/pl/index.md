@@ -289,7 +289,7 @@ protected override void OnClose() => _preview?.Dispose();
 | `TryGetBone(figura, kość, out pozycja, out obrót)` | gdzie jest kość w bieżącej pozie |
 | `Line`, `Capsule` | nakładki, dodawane od nowa w każdej klatce |
 | `Frame(środek, promień)`, `FrameAll()`, `Ground`, `Grid` | kamera (na miejsce albo na wszystko, co zawiera) i podłoga |
-| `SaveImage(ścieżka, rozmiar)` | obraz jako PNG (ikona przedmiotu: bez podłogi i siatki, po narysowaniu klatki lub dwóch) |
+| `SaveImage(ścieżka, rozmiar, przezroczysty)` | obraz jako PNG (ikona przedmiotu: bez podłogi i siatki, po narysowaniu klatki lub dwóch; `przezroczysty`: alfa 0 tam, gdzie nic nie narysowano, z bufora głębokości) |
 
 ## Shader Graph
 

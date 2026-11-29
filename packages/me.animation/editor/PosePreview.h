@@ -94,8 +94,9 @@ public:
     uint64_t renders() const { return renders_; }      // frames rendered so far (none while hidden)
     bool ground = true;
     bool grid = true;
-    // The last rendered picture as RGBA8 rows (top first, opaque); false before the first render.
-    bool readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+    // The last rendered picture as RGBA8 rows (top first); false before the first render. Opaque, or with
+    // `transparent` alpha 0 where nothing was drawn (from the depth; hide the floor and the grid for that).
+    bool readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, bool transparent = false);
     // The rectangle of the last drawn image on the screen (for overlays clipped to it).
     ImVec2 imageMin() const { return imageMin_; }
     ImVec2 imageMax() const { return ImVec2(imageMin_.x + imageSize_.x, imageMin_.y + imageSize_.y); }

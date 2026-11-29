@@ -231,7 +231,8 @@ std::vector<uint8_t> encodePng(const std::vector<uint8_t>& rgba, uint32_t width,
     return png;
 }
 
-// The middle square of a picture, scaled down to size x size (the average of the pixels each one covers).
+// The middle square of a picture, scaled down to size x size (the average of the pixels each one covers; the color
+// weighted by alpha, so transparent pixels leave no fringe of their color on the edges).
 std::vector<uint8_t> squareScaled(const std::vector<uint8_t>& rgba, uint32_t width, uint32_t height, uint32_t size) {
     const uint32_t side = std::min(width, height);
     const uint32_t x0 = (width - side) / 2, y0 = (height - side) / 2;
@@ -240,16 +241,19 @@ std::vector<uint8_t> squareScaled(const std::vector<uint8_t>& rgba, uint32_t wid
         for (uint32_t x = 0; x < size; ++x) {
             const uint32_t sx0 = x0 + x * side / size, sx1 = std::max(sx0 + 1, x0 + (x + 1) * side / size);
             const uint32_t sy0 = y0 + y * side / size, sy1 = std::max(sy0 + 1, y0 + (y + 1) * side / size);
-            uint32_t sum[4] = {0, 0, 0, 0}, count = 0;
+            uint64_t sum[3] = {0, 0, 0}, alpha = 0;
+            uint32_t count = 0;
             for (uint32_t sy = sy0; sy < sy1 && sy < height; ++sy) {
                 for (uint32_t sx = sx0; sx < sx1 && sx < width; ++sx) {
                     const uint8_t* p = &rgba[(static_cast<size_t>(sy) * width + sx) * 4];
-                    for (int c = 0; c < 4; ++c) sum[c] += p[c];
+                    for (int c = 0; c < 3; ++c) sum[c] += uint64_t{p[c]} * p[3];
+                    alpha += p[3];
                     ++count;
                 }
             }
             uint8_t* o = &out[(static_cast<size_t>(y) * size + x) * 4];
-            for (int c = 0; c < 4; ++c) o[c] = static_cast<uint8_t>(count ? sum[c] / count : 0);
+            for (int c = 0; c < 3; ++c) o[c] = static_cast<uint8_t>(alpha ? sum[c] / alpha : 0);
+            o[3] = static_cast<uint8_t>(count ? alpha / count : 0);
         }
     }
     return out;
@@ -485,13 +489,14 @@ extern "C" ME_EXPORT void meAnimPreviewDraw(int32_t handle, float width, float h
 }
 
 // Writes the picture last rendered as a PNG: its middle square scaled to size x size pixels (size 0: the picture as it
-// is). `path` is an absolute file. 1: written; 0: nothing rendered yet, or the file cannot be written.
-extern "C" ME_EXPORT int32_t meAnimPreviewSave(int32_t handle, const char* path, int32_t size) {
+// is); transparent != 0: alpha 0 where nothing was drawn. `path` is an absolute file. 1: written; 0: nothing rendered
+// yet, or the file cannot be written.
+extern "C" ME_EXPORT int32_t meAnimPreviewSave(int32_t handle, const char* path, int32_t size, int32_t transparent) {
     ScriptPreview* p = find(handle);
     if (!p || !path || !*path) return 0;
     std::vector<uint8_t> rgba;
     uint32_t width = 0, height = 0;
-    if (!p->view.readPixels(rgba, width, height)) return 0;
+    if (!p->view.readPixels(rgba, width, height, transparent != 0)) return 0;
     if (size > 0) {
         rgba = squareScaled(rgba, width, height, static_cast<uint32_t>(size));
         width = height = static_cast<uint32_t>(size);

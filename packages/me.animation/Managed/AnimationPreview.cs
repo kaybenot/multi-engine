@@ -66,7 +66,7 @@ public sealed unsafe class AnimationPreview : IDisposable
     [DllImport(Lib, EntryPoint = "meAnimPreviewFrameAll")] private static extern void NativeFrameAll(int handle);
     [DllImport(Lib, EntryPoint = "meAnimPreviewOptions")] private static extern void NativeOptions(int handle, int ground, int grid);
     [DllImport(Lib, EntryPoint = "meAnimPreviewDraw")] private static extern void NativeDraw(int handle, float width, float height);
-    [DllImport(Lib, EntryPoint = "meAnimPreviewSave")] private static extern int NativeSave(int handle, byte* path, int size);
+    [DllImport(Lib, EntryPoint = "meAnimPreviewSave")] private static extern int NativeSave(int handle, byte* path, int size, int transparent);
 
     private int _handle;
     private bool _ground = true, _grid = true;
@@ -225,18 +225,20 @@ public sealed unsafe class AnimationPreview : IDisposable
     /// <summary>
     /// Saves the picture rendered last as a PNG (without the lines): its middle square scaled to
     /// <paramref name="size"/> pixels, or the whole picture with size 0. For icons of items: hide the floor and the
-    /// grid, frame the model, draw a frame or two, then save. False: nothing was rendered yet or the file cannot be
-    /// written. Under <c>Assets/</c> call <see cref="EditorAssets.Refresh"/> afterwards.
+    /// grid, frame the model, draw a frame or two, then save with <paramref name="transparent"/>. False: nothing was
+    /// rendered yet or the file cannot be written. Under <c>Assets/</c> call <see cref="EditorAssets.Refresh"/> afterwards.
     /// </summary>
     /// <param name="path">The file, relative to the project ("Assets/Items/Icons/Sword.png") or absolute.</param>
     /// <param name="size">The picture's side in pixels (0: as rendered).</param>
-    public bool SaveImage(string path, int size = 128)
+    /// <param name="transparent">Where nothing was drawn the picture is transparent (the background color is left
+    /// out; the floor and the grid count as drawn while they are shown); false: opaque, with the background.</param>
+    public bool SaveImage(string path, int size = 128, bool transparent = false)
     {
         if (_handle == 0 || string.IsNullOrEmpty(path)) return false;
         string full = Path.IsPathRooted(path) ? path : Path.Combine(EditorAssets.ProjectFolder, path);
         string? folder = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
-        fixed (byte* p = Utf8(full)) return NativeSave(_handle, p, size) != 0;
+        fixed (byte* p = Utf8(full)) return NativeSave(_handle, p, size, transparent ? 1 : 0) != 0;
     }
 
     /// <summary>Frees the preview (its renderer and pictures). Call it when the window closes.</summary>

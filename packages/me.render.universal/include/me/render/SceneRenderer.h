@@ -230,6 +230,17 @@ public:
     rhi::TextureView colorView() const { return targets_[current_].color.view; }
     rhi::TextureView depthView() const { return targets_[current_].depth.view; }
     rhi::Texture colorImage() const { return targets_[current_].color.image; }  // e.g. to copy it (SHADER_READ_ONLY after render())
+    /// The current target's depth as the last render() left it, e.g. to copy it (it can be a transfer source):
+    /// D32Float, 1 where nothing was drawn, at the render resolution (render scale), in `state`'s layout.
+    struct DepthImage {
+        rhi::Texture image;
+        uint32_t width = 0, height = 0;
+        RGTextureState state;
+    };
+    DepthImage depthImage() const {
+        const Target& t = targets_[current_];
+        return {t.depth.image, t.depthWidth, t.depthHeight, t.depthState};
+    }
     uint32_t width() const { return targets_[current_].width; }
     uint32_t height() const { return targets_[current_].height; }
 
@@ -373,6 +384,7 @@ private:
         uint32_t width = 0;
         uint32_t height = 0;
         uint32_t depthWidth = 0, depthHeight = 0;  // the render resolution (render scale)
+        RGTextureState depthState;                 // the depth's layout after the last render()
         bool used = false;
         // temporal: last frame of this target
         Mat4 prevViewProj = Mat4::identity();  // without jitter
