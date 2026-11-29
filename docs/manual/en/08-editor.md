@@ -228,7 +228,7 @@ A window that says nothing and changes a value is reported by Debug builds of th
 |---|---|
 | `EditorScene` | `World` (the edited scene, null while playing), `ViewedWorld`, `IsPlaying`, `MarkChanged()` (undo step + unsaved), `CreateEntity(name)`, `Instantiate(prefab, position)` |
 | `EditorSelection` | `Entity`, `Entities`, `Select(...)`, `AssetPath` |
-| `EditorAssets` | `PathOf(asset)`, `Find(path)`, `All(kinds)`, `ProjectFolder` |
+| `EditorAssets` | `PathOf(asset)`, `Find(path)`, `All(kinds)`, `ProjectFolder`; files of the game's own data under `Assets/`: `WriteText(path, content, out error)` (creates or overwrites, returns the asset), `Delete(path, out error)`, `Move(path, to, out error)` (ids stay), `Refresh()`, `Open(path)` (as a double click in the Project window), `Select(path)` |
 | `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
 | `Undo` | `Ignore()` (fields that are not data), `MarkChanged(stepName)` (a change of the window's own data made by code) |
 

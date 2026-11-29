@@ -21,6 +21,11 @@ public readonly record struct EntityId(uint Value)
 /// asset onto the field. Stays valid when the asset file is renamed or moved.
 /// </summary>
 /// <param name="Id">The asset's id (from its .meta file); 0 means none.</param>
+/// <remarks>
+/// In JSON (database records, prefs, the game's own data files) it is the id in hex as a text
+/// (<c>"4b44c0b2497cad63"</c>, empty for none), also as a dictionary key.
+/// </remarks>
+[System.Text.Json.Serialization.JsonConverter(typeof(AssetRefJsonConverter))]
 public readonly record struct AssetRef(ulong Id)
 {
     /// <summary>No asset (the default value).</summary>
@@ -29,6 +34,63 @@ public readonly record struct AssetRef(ulong Id)
     public bool IsValid => Id != 0;
     /// <summary>The id in hex, as in the .meta file.</summary>
     public override string ToString() => Id.ToString("x16");
+
+    /// <summary>
+    /// The asset of an id in hex, as <see cref="ToString"/> writes it and .meta files hold it. An empty text is
+    /// <see cref="None"/>; false when the text is not an id.
+    /// </summary>
+    /// <param name="text">Up to 16 hex digits.</param>
+    /// <param name="asset">The asset, or <see cref="None"/>.</param>
+    public static bool TryParse(string? text, out AssetRef asset)
+    {
+        asset = default;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        if (!ulong.TryParse(text.AsSpan().Trim(), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out ulong id))
+            return false;
+        asset = new AssetRef(id);
+        return true;
+    }
+}
+
+/// <summary><see cref="AssetRef"/> in JSON: the id in hex as a text; also reads a number and the older {"Id": n} form.</summary>
+internal sealed class AssetRefJsonConverter : System.Text.Json.Serialization.JsonConverter<AssetRef>
+{
+    public override AssetRef Read(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case System.Text.Json.JsonTokenType.String:
+                return AssetRef.TryParse(reader.GetString(), out var parsed) ? parsed : throw new System.Text.Json.JsonException("not an asset id (hex expected)");
+            case System.Text.Json.JsonTokenType.Number:
+                return new AssetRef(reader.GetUInt64());
+            case System.Text.Json.JsonTokenType.Null:
+                return default;
+            case System.Text.Json.JsonTokenType.StartObject:
+            {
+                ulong id = 0;
+                while (reader.Read() && reader.TokenType != System.Text.Json.JsonTokenType.EndObject)
+                {
+                    if (reader.TokenType != System.Text.Json.JsonTokenType.PropertyName) continue;
+                    bool isId = reader.ValueTextEquals("Id") || reader.ValueTextEquals("id");
+                    reader.Read();
+                    if (isId && reader.TokenType == System.Text.Json.JsonTokenType.Number) id = reader.GetUInt64();
+                    else reader.Skip();
+                }
+                return new AssetRef(id);
+            }
+            default:
+                throw new System.Text.Json.JsonException("not an asset id");
+        }
+    }
+
+    public override void Write(System.Text.Json.Utf8JsonWriter writer, AssetRef value, System.Text.Json.JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.IsValid ? value.ToString() : "");
+
+    public override AssetRef ReadAsPropertyName(ref System.Text.Json.Utf8JsonReader reader, Type typeToConvert, System.Text.Json.JsonSerializerOptions options) =>
+        AssetRef.TryParse(reader.GetString(), out var parsed) ? parsed : throw new System.Text.Json.JsonException("not an asset id (hex expected)");
+
+    public override void WriteAsPropertyName(System.Text.Json.Utf8JsonWriter writer, AssetRef value, System.Text.Json.JsonSerializerOptions options) =>
+        writer.WritePropertyName(value.ToString());
 }
 
 /// <summary>A connected client, as seen by the server.</summary>

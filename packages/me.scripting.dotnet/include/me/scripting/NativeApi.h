@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 23;
+inline constexpr uint32_t kApiVersion = 24;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -221,6 +221,13 @@ struct NativeApi {
     int32_t (*componentSetPredicted)(void* components, const char* name);
     // v23: a message to the players around a position (MapInstance::sendRpcAround)
     void (*serverSendAround)(void* server, const float* position3, float radius, uint32_t rpc, const uint8_t* data, uint32_t length, int32_t reliable);
+    // v24: the project's files for game code (MultiEngine.Assets; me::activeAssets()): in the editor the project,
+    // in a build its Content folder. Paths are relative to the project ("Assets/Data/Items.json").
+    uint32_t (*assetsList)(int32_t type, const char* folder, uint64_t* out, uint32_t capacity);  // me::AssetType (0: all); returns the total
+    uint32_t (*assetPath)(uint64_t id, char* buffer, uint32_t capacity);  // returns the path's length (0: no such asset)
+    uint64_t (*assetByPath)(const char* relative);                         // 0: no such file
+    int32_t (*assetType)(uint64_t id);                                     // me::AssetType (0: no such asset)
+    int64_t (*assetReadText)(uint64_t id, char* buffer, int64_t capacity);  // bytes of a text asset (copied up to capacity); -1: none
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

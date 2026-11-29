@@ -231,6 +231,12 @@ public:
     std::string managedSelectedAsset() const;
     std::string managedProjectFolder() const;
     std::vector<AssetId> managedListAssets(uint32_t kinds) const;
+    // files of the project's content for C# editor code (EditorAssets): relative paths under Assets/ or Audio/
+    std::filesystem::path managedContentPath(const std::string& relative, std::string& error) const;
+    uint64_t managedWriteAsset(const std::string& relative, const std::string& content, std::string& error);
+    bool managedDeleteAsset(const std::string& relative, std::string& error);
+    bool managedMoveAsset(const std::string& relative, const std::string& to, std::string& error);
+    bool managedOpenAsset(const std::string& relative, bool selectOnly);  // open it in its editor / show it in the Project window
     SnapshotUndo& managedUndo(const std::string& window);  // the own undo of a C# window (EditorWindow.CaptureUndoState)
     EntityId createEntity(const char* name) override;
     void destroyEntity(EntityId entity) override {

@@ -368,6 +368,51 @@ static void testJobSystem() {
     CHECK(again.load() == 1 && jobs.workers() >= 1);
 }
 
+// The game's own data files (MultiEngine.Assets): the assets of a type in a folder, and a text asset's content.
+static void testAssetListing() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_test_asset_listing";
+    fs::remove_all(root);
+    fs::create_directories(root / "Assets" / "Items" / "Weapons");
+    fs::create_directories(root / "Assets" / "ItemsOld");
+    std::ofstream(root / "Assets" / "Items" / "b.json", std::ios::binary) << "{\"name\":\"b\"}";
+    std::ofstream(root / "Assets" / "Items" / "Weapons" / "a.json", std::ios::binary) << "\xEF\xBB\xBF{\"name\":\"a\"}";
+    std::ofstream(root / "Assets" / "Items" / "icon.png", std::ios::binary) << "png";
+    std::ofstream(root / "Assets" / "ItemsOld" / "c.json", std::ios::binary) << "{}";
+    std::ofstream(root / "Assets" / "notes.txt", std::ios::binary) << "";
+    AssetDatabase db;
+    CHECK(db.open(root));
+
+    // one type in a folder and the folders in it, sorted by path; another folder starting the same is not it
+    auto paths = [](const std::vector<const AssetInfo*>& list) {
+        std::string s;
+        for (const AssetInfo* i : list) s += i->relative + ";";
+        return s;
+    };
+    CHECK(paths(db.list(AssetType::Text, "Assets/Items")) == "Assets/Items/Weapons/a.json;Assets/Items/b.json;");
+    CHECK(paths(db.list(AssetType::Text, "assets\\items\\")) == "Assets/Items/Weapons/a.json;Assets/Items/b.json;");
+    CHECK(paths(db.list(AssetType::Text, "Assets/Items/Weapons")) == "Assets/Items/Weapons/a.json;");
+    CHECK(db.list(AssetType::Text).size() == 4);
+    CHECK(paths(db.list(AssetType::Texture, "Assets/Items")) == "Assets/Items/icon.png;");
+    CHECK(db.list(AssetType::Text, "Assets/Missing").empty());
+    CHECK(db.list(AssetType::Unknown, "Assets/Items/Weapons").size() == 1);
+
+    // a text asset's content (no byte order mark); other types and unknown ids are refused
+    std::string text = "?";
+    const AssetInfo* a = db.findByPath(root / "Assets" / "Items" / "Weapons" / "a.json");
+    const AssetInfo* icon = db.findByPath(root / "Assets" / "Items" / "icon.png");
+    const AssetInfo* empty = db.findByPath(root / "Assets" / "notes.txt");
+    CHECK(a && icon && empty);
+    if (a && icon && empty) {
+        CHECK(db.readText(a->id, text) && text == "{\"name\":\"a\"}");
+        CHECK(db.readText(empty->id, text) && text.empty());
+        CHECK(!db.readText(icon->id, text));
+        CHECK(!db.readText(0x1234, text));
+    }
+    db.close();
+    fs::remove_all(root);
+}
+
 // Assets are loaded once, shared, loaded in the background, read again when their file changes (hot reload
 // on) and never looked at again when it is off (a built game).
 static void testAssetManager() {
@@ -5187,6 +5232,7 @@ int main(int argc, char** argv) {
         {"world storage (sparse pages, handles, views)", testWorldStorage},
         {"job system (jobs, parallelFor, worker pool)", testJobSystem},
         {"asset manager (loading, hot reload, memory)", testAssetManager},
+        {"assets by type and folder, text assets", testAssetListing},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

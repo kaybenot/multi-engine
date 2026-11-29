@@ -100,9 +100,105 @@ public static unsafe class EditorSelection
     }
 }
 
-/// <summary>The project's files (assets) for editor extensions.</summary>
+/// <summary>
+/// The project's files (assets) for editor extensions: finding them and, for the game's own data files, creating,
+/// writing, moving and deleting them the way the Project window does (asset ids and <c>.meta</c> files stay right).
+/// </summary>
+/// <remarks>
+/// Paths are relative to the project and must be inside <c>Assets/</c> (or <c>Audio/</c>). Game code reads the files
+/// with <see cref="Assets"/> (<see cref="Assets.ReadText"/>, <see cref="Assets.All"/>).
+/// </remarks>
+/// <example>
+/// <code>
+/// // a window that keeps one JSON file per item in Assets/Items
+/// AssetRef item = EditorAssets.WriteText("Assets/Items/Sword.json", json, out string? error);
+/// if (!item.IsValid) Gui.HelpBox(error!, MessageKind.Error);
+/// ...
+/// EditorAssets.Delete("Assets/Items/Sword.json", out _);   // Ctrl+Z in the Project window brings it back
+/// </code>
+/// </example>
 public static unsafe class EditorAssets
 {
+    /// <summary>
+    /// Creates or overwrites a text file under <c>Assets/</c> (folders on the way are created) and returns its asset;
+    /// <see cref="AssetRef.None"/> with <paramref name="error"/> set when it cannot (outside <c>Assets/</c>, C# code,
+    /// a folder of that name, the disk).
+    /// </summary>
+    /// <remarks>
+    /// A new file is an undo step of the Project window. Writing an existing file is not: a window that edits files
+    /// keeps its own undo (<see cref="EditorWindow.UndoMode"/>, <see cref="EditorWindow.CaptureUndoState"/>).
+    /// </remarks>
+    /// <param name="path">The file relative to the project ("Assets/Items/Sword.json").</param>
+    /// <param name="content">The whole content (written as UTF-8).</param>
+    /// <param name="error">Why it failed, or null.</param>
+    public static AssetRef WriteText(string path, string content, out string? error)
+    {
+        using var p = new U8(path);
+        using var c = new U8(content ?? "");
+        byte* why = null;
+        ulong id = EditorNative.Require()->WriteAsset(p.Ptr, c.Ptr, &why);
+        error = id != 0 ? null : EditorNative.String(why) ?? "failed";
+        return new AssetRef(id);
+    }
+
+    /// <summary>
+    /// Deletes a file or folder under <c>Assets/</c> with its <c>.meta</c>, as Delete in the Project window does: an
+    /// undo step there (Ctrl+Z in the Project window brings it back). False with <paramref name="error"/> set when it cannot.
+    /// </summary>
+    /// <param name="path">The file or folder relative to the project.</param>
+    /// <param name="error">Why it failed, or null.</param>
+    public static bool Delete(string path, out string? error)
+    {
+        using var p = new U8(path);
+        byte* why = null;
+        bool ok = EditorNative.Require()->DeleteAsset(p.Ptr, &why) != 0;
+        error = ok ? null : EditorNative.String(why) ?? "failed";
+        return ok;
+    }
+
+    /// <summary>
+    /// Moves or renames a file or folder under <c>Assets/</c>; asset ids stay the same, so references keep working.
+    /// False with <paramref name="error"/> set when it cannot (the target exists, another extension, outside <c>Assets/</c>).
+    /// </summary>
+    /// <param name="path">The file or folder relative to the project.</param>
+    /// <param name="to">The new path, or an existing folder to move it into.</param>
+    /// <param name="error">Why it failed, or null.</param>
+    public static bool Move(string path, string to, out string? error)
+    {
+        using var p = new U8(path);
+        using var t = new U8(to);
+        byte* why = null;
+        bool ok = EditorNative.Require()->MoveAsset(p.Ptr, t.Ptr, &why) != 0;
+        error = ok ? null : EditorNative.String(why) ?? "failed";
+        return ok;
+    }
+
+    /// <summary>Reads the project's folders again and imports what changed (after files were changed without these functions).</summary>
+    public static void Refresh() => EditorNative.Require()->RefreshAssets();
+
+    /// <summary>
+    /// Opens a file the way a double click in the Project window does: a scene opens, an action, a UI document, a shader
+    /// graph or an animation goes to its editor, a prefab or a material to the Inspector. False when the file does not exist.
+    /// </summary>
+    /// <param name="path">The file relative to the project.</param>
+    public static bool Open(string path)
+    {
+        using var p = new U8(path);
+        return EditorNative.Require()->OpenAsset(p.Ptr) != 0;
+    }
+
+    /// <summary>Opens an asset in its editor (<see cref="Open(string)"/>). False when it does not exist.</summary>
+    /// <param name="asset">The asset.</param>
+    public static bool Open(AssetRef asset) => PathOf(asset) is { } path && Open(path);
+
+    /// <summary>Shows a file in the Project window and selects it (a folder: opens it there). False when it does not exist.</summary>
+    /// <param name="path">The file or folder relative to the project.</param>
+    public static bool Select(string path)
+    {
+        using var p = new U8(path);
+        return EditorNative.Require()->SelectAsset(p.Ptr) != 0;
+    }
+
     /// <summary>The project's folder (absolute).</summary>
     public static string ProjectFolder => EditorNative.String(EditorNative.Require()->ProjectFolder()) ?? "";
 

@@ -53,6 +53,13 @@ public:
     // Registers a file (creating its .meta if needed) and returns its id.
     AssetId ensure(const std::filesystem::path& absolutePath);
     std::vector<const AssetInfo*> all() const;
+    // The assets of one type (Unknown: every type) in a folder relative to the project root ("Assets/Data":
+    // that folder and the folders in it; empty: everywhere), sorted by path. Upper / lower case and '\' in
+    // `folder` do not matter.
+    std::vector<const AssetInfo*> list(AssetType type, std::string_view folder = {}) const;
+    // The content of a text asset (AssetType::Text: .txt, .json, .csv, .xml, .md) without a UTF-8 byte order
+    // mark. False: no such asset, another type, or the file cannot be read.
+    bool readText(AssetId id, std::string& out) const;
 
     // Moves/renames a file or folder together with its .meta files. Ids stay the same.
     bool move(const std::filesystem::path& from, const std::filesystem::path& to, std::string* error = nullptr);

@@ -237,6 +237,40 @@ std::vector<const AssetInfo*> AssetDatabase::all() const {
     return out;
 }
 
+std::vector<const AssetInfo*> AssetDatabase::list(AssetType type, std::string_view folder) const {
+    // "Assets\Data/" -> "assets/data/": compared with the start of every asset's path
+    std::string prefix(folder);
+    std::replace(prefix.begin(), prefix.end(), '\\', '/');
+    while (!prefix.empty() && prefix.back() == '/') prefix.pop_back();
+    while (!prefix.empty() && prefix.front() == '/') prefix.erase(prefix.begin());
+    auto lower = [](unsigned char c) { return static_cast<char>(std::tolower(c)); };
+    std::transform(prefix.begin(), prefix.end(), prefix.begin(), lower);
+    if (!prefix.empty()) prefix += '/';
+    std::vector<const AssetInfo*> out;
+    for (const auto& [id, info] : byId_) {
+        if (type != AssetType::Unknown && info.type != type) continue;
+        if (!prefix.empty()) {
+            if (info.relative.size() <= prefix.size()) continue;
+            if (!std::equal(prefix.begin(), prefix.end(), info.relative.begin(), [&](char a, char b) { return a == lower(static_cast<unsigned char>(b)); }))
+                continue;
+        }
+        out.push_back(&info);
+    }
+    std::sort(out.begin(), out.end(), [](auto* a, auto* b) { return a->relative < b->relative; });
+    return out;
+}
+
+bool AssetDatabase::readText(AssetId id, std::string& out) const {
+    out.clear();
+    const AssetInfo* info = find(id);
+    if (!info || info->type != AssetType::Text) return false;
+    std::ifstream in(info->path, std::ios::binary);
+    if (!in) return false;
+    out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (out.size() >= 3 && out.compare(0, 3, "\xEF\xBB\xBF") == 0) out.erase(0, 3);
+    return true;
+}
+
 fs::path AssetDatabase::importedPath(AssetId id, const char* extension) const {
     return libraryDir() / "Imported" / (idToString(id) + extension);
 }

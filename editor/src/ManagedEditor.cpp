@@ -10,11 +10,13 @@
 // EditorGuiApi is mirrored field for field in managed/Engine.Managed/Editor/EditorNative.cs.
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 
 #include <imgui_internal.h>
 
 #include "EditorApp.h"
 #include "EditorHelpers.h"
+#include "ProjectLayout.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Widgets.h"
@@ -89,6 +91,14 @@ struct EditorGuiApi {
     void (*undoWindow)(int32_t mode);
     void (*undoIgnore)(int32_t push);
     void (*undoChanged)(const char* stepName);
+    // files of the project's content (version 3): paths relative to the project, under Assets/ or Audio/.
+    // 0 / false with *error set when it fails (the text is valid until the next call).
+    uint64_t (*writeAsset)(const char* path, const char* content, const char** error);
+    int32_t (*deleteAsset)(const char* path, const char** error);
+    int32_t (*moveAsset)(const char* path, const char* to, const char** error);
+    void (*refreshAssets)();
+    int32_t (*openAsset)(const char* path);
+    int32_t (*selectAsset)(const char* path);
 };
 
 enum EditorOp : int32_t { kDrawWindows = 1, kRunMenu = 2, kDrawToolbar = 3, kDrawInspector = 4, kDrawSettingsPage = 5 };
@@ -163,7 +173,7 @@ const EditorGuiApi& guiApi() {
     static const EditorGuiApi api = [] {
         EditorGuiApi a{};
         a.structSize = sizeof(EditorGuiApi);
-        a.version = 2;
+        a.version = 3;
         a.beginWindow = [](const char* id, const char* title, int32_t* open, float width, float height) -> int32_t {
             if (width > 0 && height > 0) ImGui::SetNextWindowSize(ImVec2(width, height), ImGuiCond_FirstUseEver);
             else ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 24, ImGui::GetFontSize() * 20), ImGuiCond_FirstUseEver);
@@ -393,6 +403,27 @@ const EditorGuiApi& guiApi() {
             for (uint32_t i = 0; out && i < capacity && i < ids.size(); ++i) out[i] = ids[i];
             return static_cast<uint32_t>(ids.size());
         };
+        a.writeAsset = [](const char* path, const char* content, const char** error) -> uint64_t {
+            g_text.clear();
+            const uint64_t id = g_app->managedWriteAsset(path ? path : "", content ? content : "", g_text);
+            if (error) *error = g_text.c_str();
+            return id;
+        };
+        a.deleteAsset = [](const char* path, const char** error) -> int32_t {
+            g_text.clear();
+            const bool ok = g_app->managedDeleteAsset(path ? path : "", g_text);
+            if (error) *error = g_text.c_str();
+            return ok ? 1 : 0;
+        };
+        a.moveAsset = [](const char* path, const char* to, const char** error) -> int32_t {
+            g_text.clear();
+            const bool ok = g_app->managedMoveAsset(path ? path : "", to ? to : "", g_text);
+            if (error) *error = g_text.c_str();
+            return ok ? 1 : 0;
+        };
+        a.refreshAssets = [] { g_app->refreshAssets(); };
+        a.openAsset = [](const char* path) -> int32_t { return g_app->managedOpenAsset(path ? path : "", false) ? 1 : 0; };
+        a.selectAsset = [](const char* path) -> int32_t { return g_app->managedOpenAsset(path ? path : "", true) ? 1 : 0; };
         return a;
     }();
     return api;
@@ -714,6 +745,135 @@ std::vector<AssetId> EditorApp::managedListAssets(uint32_t kinds) const {
     for (const AssetInfo* info : assets_.all())
         if (assetTypeAllowed(kinds, info->type)) ids.push_back(info->id);
     return ids;
+}
+
+// A file or folder of the project's content from a path relative to the project: inside Assets/ or Audio/, never a
+// .meta file. Empty with `error` set otherwise.
+fs::path EditorApp::managedContentPath(const std::string& relative, std::string& error) const {
+    if (!projectOpen_) {
+        error = "no project is open";
+        return {};
+    }
+    fs::path p = (project_.root / pathFromUtf8(relative)).lexically_normal();
+    if (!p.empty() && !p.has_filename()) p = p.parent_path();  // "Assets/Data/" -> "Assets/Data"
+    if (relative.empty() || !inContent(p)) {
+        error = "'" + relative + "' is not inside Assets/ or Audio/";
+        return {};
+    }
+    if (p.extension() == ".meta") {
+        error = ".meta files belong to the editor (they hold asset ids)";
+        return {};
+    }
+    return p;
+}
+
+uint64_t EditorApp::managedWriteAsset(const std::string& relative, const std::string& content, std::string& error) {
+    const fs::path p = managedContentPath(relative, error);
+    if (p.empty()) return 0;
+    std::error_code ec;
+    if (fs::is_directory(p, ec)) {
+        error = "'" + relative + "' is a folder";
+        return 0;
+    }
+    fs::path suggested;
+    const std::string problem = layoutProblem(project_, p, p.extension() == ".cs" ? &content : nullptr, &suggested);
+    if (!problem.empty()) {
+        error = problem;
+        return 0;
+    }
+    const bool existed = fs::exists(p, ec);
+    fs::create_directories(p.parent_path(), ec);
+    {
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (out) out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!out) {
+            error = "cannot write '" + relative + "'";
+            return 0;
+        }
+    }
+    // a new file is an undo step of the Project window; later writes belong to the window that edits the file
+    if (!existed) recordFileCreated(p);
+    AssetId id = 0;
+    if (const AssetInfo* info = existed ? assets_.findByPath(p) : nullptr) id = info->id;
+    if (!id) {
+        id = assets_.ensure(p);
+        invalidateFolderListings();  // the Project window shows the new file
+    }
+    if (id) assetChanged(id);
+    return id;
+}
+
+bool EditorApp::managedDeleteAsset(const std::string& relative, std::string& error) {
+    const fs::path p = managedContentPath(relative, error);
+    if (p.empty()) return false;
+    std::error_code ec;
+    if (!fs::exists(p, ec)) {
+        error = "'" + relative + "' does not exist";
+        return false;
+    }
+    if (play_.running() && p == edit_.file()) {
+        error = "the open scene cannot be deleted while play mode runs";
+        return false;
+    }
+    deletePath(p);
+    if (fs::exists(p, ec)) {
+        error = "'" + relative + "' could not be deleted (see the Console)";
+        return false;
+    }
+    return true;
+}
+
+bool EditorApp::managedMoveAsset(const std::string& relative, const std::string& to, std::string& error) {
+    const fs::path from = managedContentPath(relative, error);
+    if (from.empty()) return false;
+    fs::path target = managedContentPath(to, error);
+    if (target.empty()) return false;
+    std::error_code ec;
+    if (!fs::exists(from, ec)) {
+        error = "'" + relative + "' does not exist";
+        return false;
+    }
+    if (fs::is_directory(target, ec)) target /= from.filename();
+    if (target == from) return true;
+    if (fs::exists(target, ec)) {
+        error = "'" + to + "' already exists";
+        return false;
+    }
+    const bool dir = fs::is_directory(from, ec);
+    if (!dir && target.extension() != from.extension()) {
+        error = "a move keeps the extension (" + pathToUtf8(from.extension()) + ")";
+        return false;
+    }
+    fs::create_directories(target.parent_path(), ec);
+    fs::path at = from;
+    if (target.parent_path() != from.parent_path()) {
+        if (!movePath(from, target.parent_path())) {
+            error = "the move failed (see the Console)";
+            return false;
+        }
+        at = target.parent_path() / from.filename();
+    }
+    if (at.filename() != target.filename() && !renamePath(at, pathToUtf8(dir ? target.filename() : target.stem()))) {
+        error = "the rename failed (see the Console)";
+        return false;
+    }
+    return true;
+}
+
+bool EditorApp::managedOpenAsset(const std::string& relative, bool selectOnly) {
+    std::string error;
+    const fs::path p = managedContentPath(relative, error);
+    std::error_code ec;
+    if (p.empty() || !fs::exists(p, ec)) return false;
+    if (selectOnly) {
+        const bool dir = fs::is_directory(p, ec);
+        contentFolder_ = dir ? p : p.parent_path();
+        if (!dir) selectAsset(p);
+        focusWindow("Content");
+    } else {
+        openPath(p);
+    }
+    return true;
 }
 
 }  // namespace me::editor
