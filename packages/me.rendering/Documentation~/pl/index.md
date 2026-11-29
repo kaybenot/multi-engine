@@ -102,3 +102,19 @@ GraphicsApi chosen = GraphicsSettings.GetApi(Prefs);        // Auto, Vulkan albo
 ```
 
 `Session.Restart()` w trybie gry edytora i na serwerze tylko zapisuje informację w konsoli.
+
+### Tryb okna, rozdzielczość i V-Sync
+
+`DisplaySettings` zmienia okno gry w trakcie gry: **tryb okna** (`Windowed`: okno, `Borderless`: bez ramki na cały ekran w rozdzielczości pulpitu, `Fullscreen`: pełny ekran na wyłączność, monitor przełącza się na wybraną rozdzielczość), **rozdzielczość** (rozmiar okna albo tryb monitora w `Fullscreen`) i **V-Sync** (klatki czekają na monitor: bez rozrywania obrazu, najwyżej tyle klatek, ile odświeża monitor; wyłączony: tyle klatek, ile komputer narysuje, bez rozrywania tam, gdzie monitor na to pozwala). `Apply` zmienia okno przed następną klatką i zapisuje wybór w Prefs klienta (`display.windowMode`, `display.resolution`, `display.vsync`). Klient czyta je przy następnym starcie, zanim otworzy okno. Bez wyboru okno idzie za Project Settings → Player (rozmiar okna, Fullscreen = bez ramki, V-Sync); `--no-vsync` w wierszu poleceń nadal wyłącza V-Sync.
+
+```csharp
+// Ustawienia → Grafika w systemie klienta (Prefs to prefs klienta)
+var now = DisplaySettings.Current;                          // null w trybie gry edytora i na serwerze
+foreach (Resolution r in DisplaySettings.Resolutions)       // monitora, od największej: 2560x1440, 1920x1080, ...
+    Log.Info($"{r.Width} x {r.Height}, {r.RefreshRate:0} Hz");
+DisplaySettings.Apply(Prefs, new DisplayChoice(WindowMode.Fullscreen, new Resolution(1920, 1080), VSync: false));
+DisplayChoice? stored = DisplaySettings.Load(Prefs);        // wybór gracza (null: brak)
+DisplaySettings.Reset(Prefs);                               // od następnego startu znów Project Settings → Player
+```
+
+Rozdzielczość, której monitor nie ma w `Fullscreen`, zamienia się na najbliższą większą (gdy większej nie ma: rozdzielczość pulpitu). W trybie gry edytora nie ma okna gry: `IsAvailable` to false, `Apply` zapisuje wybór i notuje go w konsoli, a okno edytora się nie zmienia. Klient uruchomiony w tle przez narzędzia asystenta AI (`--background`) rysuje poza ekranem: `Windowed` zmienia rozmiar jego klatek, pozostałe tryby widać tylko w `Current`.

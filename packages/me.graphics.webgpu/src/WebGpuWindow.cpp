@@ -49,6 +49,10 @@ public:
     void removeUiTexture(uint64_t) override {}
 
     void resized() override { device_.resized(); }
+    bool setVsync(bool on) override {
+        device_.setVsync(on);
+        return true;
+    }
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override { return device_.beginFrame(commands, frameIndex); }
     void endFrame(ImDrawData* ui) override {
         device_.endFrame([ui](WGPURenderPassEncoder pass) {

@@ -48,6 +48,7 @@
 #include "me/assets/Mesh.h"
 #include "me/rendering/Foliage.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingSettings.h"
 #include "me/runtime/HostSystem.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/replication/InterestGrid.h"
@@ -4974,6 +4975,24 @@ static void testFoliageFiles() {
     fs::remove(file);
 }
 
+// The player's display settings the game client reads from prefs.json at start (C# DisplaySettings writes them).
+static void testDisplayPrefs() {
+    int32_t w = 0, h = 0;
+    CHECK(parseResolution("1920x1080", w, h) && w == 1920 && h == 1080);
+    CHECK(parseResolution(" 2560 X 1440 ", w, h) && w == 2560 && h == 1440);
+    CHECK(!parseResolution("1920x", w, h) && !parseResolution("x1080", w, h) && !parseResolution("100x100", w, h));
+    CHECK(!parseResolution("1920x1080x3", w, h) && !parseResolution("-1920x1080", w, h) && !parseResolution("99999999x1080", w, h));
+
+    DisplayPrefs d;
+    CHECK(!readDisplayPrefs(nlohmann::json::object(), d) && d.mode == -1 && d.width == 0 && d.vsync == -1);
+    CHECK(!readDisplayPrefs(nlohmann::json::array(), d));
+    const nlohmann::json all = {{"display.windowMode", "fullscreen"}, {"display.resolution", "1280x720"}, {"display.vsync", false}, {"volume", 0.5}};
+    CHECK(readDisplayPrefs(all, d) && d.mode == 2 && d.width == 1280 && d.height == 720 && d.vsync == 0);
+    const nlohmann::json wrong = {{"display.windowMode", "huge"}, {"display.resolution", "big"}, {"display.vsync", "yes"}};
+    CHECK(!readDisplayPrefs(wrong, d) && d.mode == -1 && d.width == 0 && d.height == 0 && d.vsync == -1);
+    CHECK(readDisplayPrefs({{"display.windowMode", "borderless"}}, d) && d.mode == 1 && d.width == 0 && d.vsync == -1);
+}
+
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
     CHECK(sizeof(InputState) == 2240);  // = NativeInput.Size in C# (Devices.cs)
@@ -5116,6 +5135,7 @@ int main(int argc, char** argv) {
         {"per-entity view distance (Relevance)", testRelevance},
         {"NPCs in sleeping cells", testSleepingCells},
         {"input controls", testInputControls},
+        {"display settings in the player's prefs", testDisplayPrefs},
         {"system schedule (phases, order)", testSystemSchedule},
         {"world storage (sparse pages, handles, views)", testWorldStorage},
         {"job system (jobs, parallelFor, worker pool)", testJobSystem},

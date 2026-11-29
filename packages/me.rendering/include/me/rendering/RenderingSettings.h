@@ -274,6 +274,38 @@ struct ShaderWarmupBridge {
 void setShaderWarmupBridge(const ShaderWarmupBridge* bridge);  ///< null: none (the bridge must outlive its use)
 const ShaderWarmupBridge* shaderWarmupBridge();
 
+/// The player's display settings (C#: DisplaySettings): stored in the client's prefs.json under these keys and
+/// read by the game client at start, before the window opens (like "graphics.api"). Missing keys: Project
+/// Settings > Player (window size, Fullscreen = borderless, V-Sync).
+inline constexpr const char* kDisplayModePrefsKey = "display.windowMode";    ///< "windowed", "borderless", "fullscreen"
+inline constexpr const char* kDisplayResolutionPrefsKey = "display.resolution";  ///< "1920x1080" (pixels)
+inline constexpr const char* kDisplayVsyncPrefsKey = "display.vsync";          ///< true / false
+struct DisplayPrefs {
+    int32_t mode = -1;    ///< 0 windowed, 1 borderless, 2 fullscreen; -1 not set
+    int32_t width = 0;    ///< 0 not set
+    int32_t height = 0;
+    int32_t vsync = -1;   ///< 0 / 1; -1 not set
+};
+/// Reads the display keys of a prefs.json object; wrong values count as not set. True when any key was set.
+bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out);
+/// "1920x1080" (also "1920 x 1080"): false when it is not a size of 320x200 .. 16384x16384.
+bool parseResolution(std::string_view text, int32_t& width, int32_t& height);
+
+/// What the C# DisplaySettings changes: the game client's window (it registers this bridge; the editor and the
+/// dedicated server do not, so there the C# API only stores the choice). Calls come from game code on the main
+/// thread; a change may take effect at the start of the next frame.
+struct DisplayBridge {
+    /// out4: window mode (0..2), width, height (pixels), vsync (0 / 1).
+    void (*state)(int32_t* out4) = nullptr;
+    /// Up to `max` resolutions of the window's display as (width, height, refresh rate in mHz) triples, largest
+    /// first; returns how many there are.
+    int32_t (*resolutions)(int32_t* out, int32_t max) = nullptr;
+    /// 1 = accepted (applied before the next frame).
+    int32_t (*apply)(int32_t mode, int32_t width, int32_t height, int32_t vsync) = nullptr;
+};
+void setDisplayBridge(const DisplayBridge* bridge);  ///< null: none (the bridge must outlive its use)
+const DisplayBridge* displayBridge();
+
 /// Emitted into the game world when a warm-up has finished (C#: ShaderWarmupCompleted).
 struct ShaderWarmupCompleted {
     uint32_t pipelines = 0;   ///< made while it ran

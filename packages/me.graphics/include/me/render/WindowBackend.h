@@ -88,6 +88,10 @@ public:
 
     /// The window changed size: the swapchain is made again before the next frame.
     virtual void resized() = 0;
+    /// Vertical sync on or off while running: the swapchain is made again before the next frame with
+    /// the new present mode (off: mailbox / immediate when the display offers them, else still synced).
+    /// False: this API cannot change it while running.
+    virtual bool setVsync(bool /*on*/) { return false; }
     /// Starts a frame: the list the scene records into and the frame slot (0..kFramesInFlight-1).
     /// False when nothing can be drawn now (minimized, swapchain being made again).
     virtual bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) = 0;

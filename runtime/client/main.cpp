@@ -61,6 +61,7 @@
 // is not there (yet).
 #include <fstream>
 #include <chrono>
+#include <cmath>
 #include <thread>
 #include <algorithm>
 #include <cstdio>
@@ -152,6 +153,79 @@ bool playerGraphicsApi(const std::filesystem::path& prefs, GraphicsApi& out) {
     if (prefs.empty() || !scene::readJson(prefs, values) || !values.is_object()) return false;
     auto it = values.find("graphics.api");
     return it != values.end() && it->is_string() && graphicsApiFromName(it->get<std::string>(), out);
+}
+
+// The player's display settings (C# DisplaySettings: "display.windowMode", "display.resolution", "display.vsync"
+// in prefs.json). False when none is set.
+bool playerDisplay(const std::filesystem::path& prefs, DisplayPrefs& out) {
+    nlohmann::json values;
+    return !prefs.empty() && scene::readJson(prefs, values) && readDisplayPrefs(values, out);
+}
+
+// The window for C# DisplaySettings (me.rendering's DisplayBridge). Game code asks during the frame; the change
+// waits for the start of the next one (the window belongs to the main loop, the frame is already laid out).
+struct DisplayControl {
+    render::AppWindow* app = nullptr;
+    bool background = false;   // --background: frames offscreen, the window never shows
+    int32_t backgroundMode = 0;  // what the game asked for in the background (it stays offscreen)
+    bool pending = false;
+    int32_t mode = 0, width = 0, height = 0, vsync = 1;
+};
+DisplayControl g_display;
+
+void displayState(int32_t* out) {
+    render::AppWindow& app = *g_display.app;
+    if (g_display.pending) {
+        out[0] = g_display.mode;
+        out[1] = g_display.width;
+        out[2] = g_display.height;
+        out[3] = g_display.vsync;
+        if (out[1] <= 0 || out[2] <= 0) app.sizeInPixels(out[1], out[2]);
+        return;
+    }
+    out[0] = g_display.background ? g_display.backgroundMode : static_cast<int32_t>(app.windowMode());
+    app.sizeInPixels(out[1], out[2]);
+    out[3] = app.vsync() ? 1 : 0;
+}
+
+int32_t displayResolutions(int32_t* out, int32_t max) {
+    const std::vector<render::DisplayResolution> list = g_display.app->displayResolutions();
+    for (int32_t i = 0; i < max && i < static_cast<int32_t>(list.size()); ++i) {
+        out[i * 3] = list[static_cast<size_t>(i)].width;
+        out[i * 3 + 1] = list[static_cast<size_t>(i)].height;
+        out[i * 3 + 2] = static_cast<int32_t>(std::lround(list[static_cast<size_t>(i)].refreshRate * 1000.0f));
+    }
+    return static_cast<int32_t>(list.size());
+}
+
+int32_t displayApply(int32_t mode, int32_t width, int32_t height, int32_t vsync) {
+    g_display.pending = true;
+    g_display.mode = mode;
+    g_display.width = width;
+    g_display.height = height;
+    g_display.vsync = vsync;
+    return 1;
+}
+
+const DisplayBridge kDisplayBridge{displayState, displayResolutions, displayApply};
+
+// At the start of a frame: what game code asked for last frame.
+void applyDisplay(render::AppWindow& app) {
+    if (!g_display.pending) return;
+    g_display.pending = false;
+    const auto mode = static_cast<render::WindowMode>(g_display.mode);
+    std::string why;
+    if (!app.setWindowMode(mode, g_display.width, g_display.height, &why))
+        logWarn("display: {} {}x{} is not possible: {}", render::windowModeName(mode), g_display.width, g_display.height, why);
+    if (g_display.background) {
+        g_display.backgroundMode = g_display.mode;
+        if (mode != render::WindowMode::Windowed) logInfo("display: {} (--background: the frames stay offscreen)", render::windowModeName(mode));
+    }
+    const bool vsync = g_display.vsync != 0;
+    if (vsync != app.vsync() && !app.setVsync(vsync)) logWarn("display: this graphics API cannot change V-Sync while running");
+    int w = 0, h = 0;
+    app.sizeInPixels(w, h);
+    logInfo("display: {}, {}x{}, V-Sync {}", render::windowModeName(mode), w, h, app.vsync() ? "on" : "off");
 }
 
 void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
@@ -247,8 +321,19 @@ int main(int argc, char** argv) {
     settings.title = game.config().productName();
     settings.width = project.player.windowWidth;
     settings.height = project.player.windowHeight;
-    settings.fullscreen = project.player.fullscreen;
+    settings.windowMode = project.player.fullscreen ? render::WindowMode::Borderless : render::WindowMode::Windowed;
     settings.context.vsync = project.player.vsync;
+    // the player's display settings (C# DisplaySettings) over Project Settings > Player; --no-vsync still wins
+    if (DisplayPrefs display; playerDisplay(playerPrefsFile(game, userData), display)) {
+        if (display.mode >= 0) settings.windowMode = static_cast<render::WindowMode>(display.mode);
+        if (display.width > 0 && display.height > 0) {
+            settings.width = display.width;
+            settings.height = display.height;
+        }
+        if (display.vsync >= 0) settings.context.vsync = display.vsync != 0;
+        logInfo("display: the player's settings: {}, {}x{}, V-Sync {}", render::windowModeName(settings.windowMode), settings.width,
+                settings.height, settings.context.vsync ? "on" : "off");
+    }
     settings.shaderDirectory = (game.directory() / "shaders").string();
     // the graphics API and tier: the project's settings, then the player's choice, then the command line
     {
@@ -300,12 +385,15 @@ int main(int argc, char** argv) {
 
     render::AppWindow app;
     if (background) {  // nothing shows: the size of the offscreen frames, no message boxes
-        settings.fullscreen = false;
+        settings.windowMode = render::WindowMode::Windowed;
         settings.width = std::clamp(backgroundWidth, 320, 8192);
         settings.height = std::clamp(backgroundHeight, 240, 8192);
         settings.errorDialogs = false;
     }
     if (!app.init(settings, &error)) return 1;  // logged and shown to the player
+    g_display.app = &app;
+    g_display.background = background;
+    setDisplayBridge(&kDisplayBridge);
     render::SceneRenderer renderer;
     if (!renderer.init(app.device(), settings.shaderDirectory, &error)) {
         logError("renderer: {}", error);
@@ -434,6 +522,7 @@ int main(int argc, char** argv) {
         // statistics and the profiler's frame, changed asset files (nothing in a build), the clock
         const float dt = frame.begin();
         time = frame.time();
+        applyDisplay(app);  // DisplaySettings.Apply of the last frame
         if (toggleProfile) {
             toggleProfile = false;
             if (profiling::Controller* control = profiling::controller()) {
@@ -583,6 +672,7 @@ int main(int argc, char** argv) {
     warmup.shutdown();
     setSessionControl(nullptr);
     session.end();  // the client, then the local server: before the C# runtime and the window go away
+    setDisplayBridge(nullptr);
     app.device().waitIdle();
     renderer.shutdown();
     app.shutdown();

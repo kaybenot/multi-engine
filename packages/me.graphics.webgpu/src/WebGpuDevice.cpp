@@ -503,14 +503,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
 
     logInfo("WebGPU: {} ({}{}; validation {})", caps_.adapterName, caps_.apiVersion, caps_.driver.empty() ? "" : ", " + caps_.driver,
             settings.validation ? "on" : "off");
-    presentMode_ = WGPUPresentMode_Fifo;
-    if (!settings.vsync) {
-        WGPUSurfaceCapabilities sc = WGPU_SURFACE_CAPABILITIES_INIT;
-        wgpuSurfaceGetCapabilities(surface_, adapter_, &sc);
-        for (size_t i = 0; i < sc.presentModeCount; ++i)
-            if (sc.presentModes[i] == WGPUPresentMode_Mailbox || sc.presentModes[i] == WGPUPresentMode_Immediate) presentMode_ = sc.presentModes[i];
-        wgpuSurfaceCapabilitiesFreeMembers(sc);
-    }
+    setVsync(settings.vsync);
     {
         WGPUSurfaceCapabilities sc = WGPU_SURFACE_CAPABILITIES_INIT;
         wgpuSurfaceGetCapabilities(surface_, adapter_, &sc);
@@ -1782,6 +1775,20 @@ void WebGpuDevice::immediate(const std::function<void(rhi::CommandList&)>& recor
 }
 
 // ================================================================================ frames
+
+void WebGpuDevice::setVsync(bool on) {
+    WGPUPresentMode mode = WGPUPresentMode_Fifo;  // always available, = vsync
+    if (!on) {
+        WGPUSurfaceCapabilities sc = WGPU_SURFACE_CAPABILITIES_INIT;
+        wgpuSurfaceGetCapabilities(surface_, adapter_, &sc);
+        for (size_t i = 0; i < sc.presentModeCount; ++i)
+            if (sc.presentModes[i] == WGPUPresentMode_Mailbox || sc.presentModes[i] == WGPUPresentMode_Immediate) mode = sc.presentModes[i];
+        wgpuSurfaceCapabilitiesFreeMembers(sc);
+    }
+    if (mode == presentMode_ && !surfaceDirty_) return;
+    presentMode_ = mode;
+    surfaceDirty_ = true;
+}
 
 bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) {
     using Clock = std::chrono::steady_clock;

@@ -63,6 +63,13 @@ public:
     void endFrame(const Frame& frame);
 
     void requestSwapchainRebuild() { swapchainDirty_ = true; }
+    // Vertical sync for the next swapchain (made again before the next frame).
+    void setVsync(bool on) {
+        if (settings_.vsync == on) return;
+        settings_.vsync = on;
+        swapchainDirty_ = true;
+    }
+    bool vsync() const { return settings_.vsync; }
 
     // Offscreen frames (an editor without a visible window, docs/design/agent-mode.md): while on,
     // beginFrame / endFrame draw into an image of the swapchain's format at width x height instead

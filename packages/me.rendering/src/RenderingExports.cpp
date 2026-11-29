@@ -85,6 +85,23 @@ extern "C" ME_EXPORT void meRenderingLastFrame(float* out3) {
     out3[2] = static_cast<float>(s.triangles);
 }
 
+// The display settings (DisplayBridge): 0 without the game client's window (the editor, the server).
+extern "C" ME_EXPORT int32_t meDisplayState(int32_t* out4) {
+    const DisplayBridge* b = displayBridge();
+    if (!b || !b->state || !out4) return 0;
+    b->state(out4);
+    return 1;
+}
+extern "C" ME_EXPORT int32_t meDisplayResolutions(int32_t* out, int32_t max) {
+    const DisplayBridge* b = displayBridge();
+    return b && b->resolutions ? b->resolutions(out, std::max(max, 0)) : 0;
+}
+extern "C" ME_EXPORT int32_t meDisplayApply(int32_t mode, int32_t width, int32_t height, int32_t vsync) {
+    const DisplayBridge* b = displayBridge();
+    if (!b || !b->apply || mode < 0 || mode > 2) return 0;
+    return b->apply(mode, width, height, vsync ? 1 : 0);
+}
+
 // The shader warm-up (ShaderWarmupBridge, docs/design/pipeline-cache.md): no-ops without a renderer.
 extern "C" ME_EXPORT void meShaderWarmupStatus(ShaderWarmupStatus* out) {
     if (!out) return;
