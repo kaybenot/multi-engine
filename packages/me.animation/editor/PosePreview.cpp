@@ -288,15 +288,20 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
     ++renders_;
 }
 
-bool PosePreview::readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+bool PosePreview::readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, bool transparent) {
     if (!renderer_ || !device_ || renders_ == 0) return false;
     width = renderer_->width();
     height = renderer_->height();
     const rhi::Texture image = renderer_->colorImage();
     if (!image || width == 0 || height == 0) return false;
-    // GPU -> CPU copy (the image is SHADER_READ_ONLY after render())
+    // the depth tells where something was drawn (1: the cleared background)
+    const render::SceneRenderer::DepthImage depth = renderer_->depthImage();
+    const bool withDepth = transparent && depth.image && depth.width > 0 && depth.height > 0 && depth.state.layout != rhi::Layout::Undefined;
+    if (transparent && !withDepth) logWarn("animation preview: no depth to make the picture transparent; it is saved opaque");
+    // GPU -> CPU copy (the color image is SHADER_READ_ONLY after render(), the depth where the last pass left it)
     const uint64_t bytes = uint64_t{width} * height * 4;
-    const rhi::Buffer buffer = device_->createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Animation preview readback"});
+    const uint64_t depthBytes = withDepth ? uint64_t{depth.width} * depth.height * 4 : 0;  // D32Float
+    const rhi::Buffer buffer = device_->createBuffer({bytes + depthBytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Animation preview readback"});
     if (!buffer) return false;
     device_->immediate([&](rhi::CommandList& cmd) {
         rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferSrc, rhi::stage::AllCommands,
@@ -312,16 +317,40 @@ bool PosePreview::readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32
         cmd.copyTextureToBuffer(image, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
         rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::TransferSrc, rhi::Layout::ShaderReadOnly, rhi::stage::Copy, 0,
                           rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
+        if (!withDepth) return;
+        rhi::imageBarrier(cmd, depth.image, rhi::aspect::Depth, depth.state.layout, rhi::Layout::TransferSrc, rhi::stage::AllCommands,
+                          rhi::access::DepthStencilAttachmentWrite, rhi::stage::Copy, rhi::access::TransferRead);
+        rhi::BufferTextureCopy depthCopy = copy;
+        depthCopy.bufferOffset = bytes;
+        depthCopy.texture.aspect = rhi::aspect::Depth;
+        depthCopy.texture.width = depth.width;
+        depthCopy.texture.height = depth.height;
+        cmd.copyTextureToBuffer(depth.image, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&depthCopy, 1));
+        rhi::imageBarrier(cmd, depth.image, rhi::aspect::Depth, rhi::Layout::TransferSrc, depth.state.layout, rhi::stage::Copy, 0,
+                          depth.state.stages, depth.state.access);
     });
-    device_->invalidate(buffer, 0, bytes);
+    device_->invalidate(buffer, 0, bytes + depthBytes);
     const auto* mapped = static_cast<const uint8_t*>(device_->mapped(buffer));
     if (!mapped) {
         device_->destroyBuffer(buffer);
         return false;
     }
     rgba.assign(mapped, mapped + bytes);
+    if (withDepth) {
+        // a pixel is opaque where something is nearer than the far plane (the depth may be at a lower render
+        // resolution: the nearest depth texel)
+        const auto* z = reinterpret_cast<const float*>(mapped + bytes);
+        for (uint32_t y = 0; y < height; ++y) {
+            const uint32_t dy = std::min(depth.height - 1, static_cast<uint32_t>(uint64_t{y} * depth.height / height));
+            for (uint32_t x = 0; x < width; ++x) {
+                const uint32_t dx = std::min(depth.width - 1, static_cast<uint32_t>(uint64_t{x} * depth.width / width));
+                rgba[(size_t{y} * width + x) * 4 + 3] = z[size_t{dy} * depth.width + dx] < 1.0f ? 255 : 0;
+            }
+        }
+    } else {
+        for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;  // an opaque picture
+    }
     device_->destroyBuffer(buffer);
-    for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;  // an opaque picture
     return true;
 }
 

@@ -289,7 +289,7 @@ protected override void OnClose() => _preview?.Dispose();
 | `TryGetBone(figure, bone, out position, out rotation)` | where a bone is in the current pose |
 | `Line`, `Capsule` | overlays, added again every frame |
 | `Frame(center, radius)`, `FrameAll()`, `Ground`, `Grid` | the camera (at a place, or at everything it holds) and the floor |
-| `SaveImage(path, size)` | the picture as a PNG (an item's icon: no floor, no grid, a frame or two drawn first) |
+| `SaveImage(path, size, transparent)` | the picture as a PNG (an item's icon: no floor, no grid, a frame or two drawn first; `transparent`: alpha 0 where nothing was drawn, from the depth) |
 
 ## Shader Graph
 
