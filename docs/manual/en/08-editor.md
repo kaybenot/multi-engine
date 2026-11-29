@@ -231,6 +231,7 @@ A window that says nothing and changes a value is reported by Debug builds of th
 | `EditorAssets` | `PathOf(asset)`, `Find(path)`, `All(kinds)`, `ProjectFolder`; files of the game's own data under `Assets/`: `WriteText(path, content, out error)` (creates or overwrites, returns the asset), `Delete(path, out error)`, `Move(path, to, out error)` (ids stay), `Refresh()`, `Open(path)` (as a double click in the Project window), `Select(path)` |
 | `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
 | `Undo` | `Ignore()` (fields that are not data), `MarkChanged(stepName)` (a change of the window's own data made by code) |
+| `AnimationPreview` (package me.animation) | a 3D preview in the window: posed models, models on bones, lines and capsules over it, `SaveImage` |
 
 Engine components without a C# type are added by name: `world.Add(entity, "MultiEngine.ServerOnly")`.
 

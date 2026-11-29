@@ -139,7 +139,16 @@ void PosePreview::invalidateAsset(uint64_t asset) {
 
 void PosePreview::frame(Vec3 center, float radius) {
     target_ = center;
-    distance_ = std::clamp(radius * 2.6f, 0.8f, 200.0f);
+    distance_ = std::clamp(radius * 2.6f, 0.1f, 200.0f);
+}
+
+bool PosePreview::modelBounds(uint64_t model, Vec3& min, Vec3& max) {
+    if (!renderer_ || !model) return false;
+    const render::MeshHandle mesh = renderer_->meshFor(model);
+    if (renderer_->isErrorMesh(mesh)) return false;
+    renderer_->meshBounds(mesh, min, max);
+    const Vec3 size = max - min;
+    return size.x * size.x + size.y * size.y + size.z * size.z > 1e-10f;
 }
 
 render::SceneView PosePreview::makeView() const {
@@ -151,7 +160,7 @@ render::SceneView PosePreview::makeView() const {
     view.farPlane = 400.0f;
     view.projection = perspective(view.fovY, static_cast<float>(std::max(width_, 1u)) / static_cast<float>(std::max(height_, 1u)), view.nearPlane, view.farPlane);
     view.cameraPosition = eye;
-    view.drawGrid = true;
+    view.drawGrid = grid;
     view.clearColor[0] = view.clearColor[1] = view.clearColor[2] = 0.17f;
     return view;
 }
@@ -248,9 +257,72 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
         item.material = renderer_->materialFor(m.material);
         render::appendModelItems(*renderer_, item, &m, items);
     }
+    for (size_t i = 0; i < props.size(); ++i) {
+        const Prop& p = props[i];
+        if (!p.model) continue;
+        render::DrawItem item;
+        item.entity = static_cast<uint32_t>(figures.size() + i + 1);
+        item.mesh = renderer_->meshFor(p.model);
+        if (renderer_->isErrorMesh(item.mesh)) continue;
+        // position, scale (the columns' lengths) and rotation (the rest) of its transform
+        float r[3][3];
+        for (int col = 0; col < 3; ++col) {
+            const float len = std::sqrt(p.transform.m[0][col] * p.transform.m[0][col] + p.transform.m[1][col] * p.transform.m[1][col] +
+                                        p.transform.m[2][col] * p.transform.m[2][col]);
+            item.instance.scale[col] = len;
+            for (int row = 0; row < 3; ++row) r[row][col] = len > 1e-8f ? p.transform.m[row][col] / len : (row == col ? 1.0f : 0.0f);
+        }
+        toYawPitchRoll(quatFromMatrix(r), item.instance.yaw, item.instance.pitch, item.instance.roll);
+        item.instance.position[0] = p.transform.m[0][3];
+        item.instance.position[1] = p.transform.m[1][3];
+        item.instance.position[2] = p.transform.m[2][3];
+        for (float& c : item.instance.color) c = 1.0f;
+        Model m;
+        m.mesh = p.model;
+        m.material = p.material ? p.material : static_cast<uint64_t>(BuiltinMaterial::DefaultLit);
+        item.material = renderer_->materialFor(m.material);
+        render::appendModelItems(*renderer_, item, &m, items);
+    }
     renderer_->render(cmd, frameIndex, view, items);
     renderMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
     ++renders_;
+}
+
+bool PosePreview::readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height) {
+    if (!renderer_ || !device_ || renders_ == 0) return false;
+    width = renderer_->width();
+    height = renderer_->height();
+    const rhi::Texture image = renderer_->colorImage();
+    if (!image || width == 0 || height == 0) return false;
+    // GPU -> CPU copy (the image is SHADER_READ_ONLY after render())
+    const uint64_t bytes = uint64_t{width} * height * 4;
+    const rhi::Buffer buffer = device_->createBuffer({bytes, rhi::buffer_usage::TransferDst, rhi::Memory::Readback, "Animation preview readback"});
+    if (!buffer) return false;
+    device_->immediate([&](rhi::CommandList& cmd) {
+        rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly, rhi::Layout::TransferSrc, rhi::stage::AllCommands,
+                          rhi::access::ColorAttachmentWrite | rhi::access::ShaderWrite, rhi::stage::Copy, rhi::access::TransferRead);
+        rhi::BufferTextureCopy copy{};
+        copy.texture.aspect = rhi::aspect::Color;
+        copy.texture.mip = 0;
+        copy.texture.baseLayer = 0;
+        copy.texture.layerCount = 1;
+        copy.texture.width = width;
+        copy.texture.height = height;
+        copy.texture.depth = 1;
+        cmd.copyTextureToBuffer(image, rhi::Layout::TransferSrc, buffer, std::span<const rhi::BufferTextureCopy>(&copy, 1));
+        rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::TransferSrc, rhi::Layout::ShaderReadOnly, rhi::stage::Copy, 0,
+                          rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
+    });
+    device_->invalidate(buffer, 0, bytes);
+    const auto* mapped = static_cast<const uint8_t*>(device_->mapped(buffer));
+    if (!mapped) {
+        device_->destroyBuffer(buffer);
+        return false;
+    }
+    rgba.assign(mapped, mapped + bytes);
+    device_->destroyBuffer(buffer);
+    for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;  // an opaque picture
+    return true;
 }
 
 }  // namespace me::editor

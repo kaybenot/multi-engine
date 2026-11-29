@@ -34,6 +34,8 @@
 namespace me::editor {
 namespace fs = std::filesystem;
 void setAnimationEditorContext(EditorContext* context);  // AnimationEditorApi.cpp: the C# editor API's tools
+void setScriptPreviewContext(EditorContext* context);     // ScriptPreview.cpp: 3D previews of C# editor windows
+void renderScriptPreviews(rhi::CommandList& cmd, uint32_t frameIndex);
 using anim::BlendMotion;
 using anim::BlendTree;
 using anim::BlendTreeType;
@@ -122,6 +124,7 @@ public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
         setAnimationEditorContext(&context);
+        setScriptPreviewContext(&context);
         animation_ = std::make_unique<AnimationWindow>(context);
         previewWindow_ = std::make_unique<PreviewWindow>(context);
         inspectorPreview_ = std::make_unique<InspectorPreview>(context);
@@ -130,6 +133,7 @@ public:
     }
     void detach() override {  // the edit world gets its own values back
         setAnimationEditorContext(nullptr);
+        setScriptPreviewContext(nullptr);
         poseLibrary_.reset();
         animation_.reset();
         previewWindow_.reset();
@@ -141,6 +145,7 @@ public:
         previewWindow_->renderOffscreen(cmd, frameIndex);
         inspectorPreview_->renderOffscreen(cmd, frameIndex);
         retarget_->renderOffscreen(cmd, frameIndex);
+        renderScriptPreviews(cmd, frameIndex);  // the ones C# editor windows drew this frame
     }
     void drawAssetInspectorExtras(const AssetInfo& asset) override {
         if (asset.type != AssetType::Model) return;
