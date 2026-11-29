@@ -196,6 +196,8 @@ public:
     // Translates the frame's list, then calls `ui` with a render pass on the swapchain image, submits, presents.
     void endFrame(const std::function<void(WGPURenderPassEncoder)>& ui);
     void resized() { surfaceDirty_ = true; }
+    // Vertical sync for the surface (configured again before the next frame).
+    void setVsync(bool on);
     WGPUDevice device() const { return device_; }
     WGPUTextureFormat surfaceFormat() const { return surfaceFormat_; }
     WGPUTextureView nativeView(rhi::TextureView view) const;

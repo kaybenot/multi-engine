@@ -77,6 +77,7 @@ internal static partial class Program
 
         Test("prefs: values", () => PrefsValues(root));
         Test("prefs: sections, autosave, reload", () => PrefsSections(root));
+        Test("display settings: stored choice, resolutions", () => DisplayPrefs(root));
         Test("prefs: damaged file falls back to the backup", () => PrefsBackup(root));
         Test("await: continues on the world's thread, not after Close", AwaitContinuations);
         Test("query translation", () => Translation());
@@ -212,6 +213,32 @@ internal static partial class Program
         Equal("class,recent,spawn,volume", string.Join(",", again.Keys), "keys");
         again.DeleteAll();
         Equal(0, again.Keys.Count, "delete all");
+    }
+
+    private static void DisplayPrefs(string root)
+    {
+        string file = Path.Combine(root, "display", "prefs.json");
+        var prefs = new Prefs(file);
+        Check(DisplaySettings.Load(prefs) is null, "no choice: null (Project Settings > Player)");
+        var choice = new DisplayChoice(WindowMode.Fullscreen, new Resolution(1920, 1080), VSync: false);
+        DisplaySettings.Store(prefs, choice);
+        Check(File.Exists(file), "stored at once");
+        var again = new Prefs(file);
+        Equal("fullscreen", again.Get<string>(DisplaySettings.WindowModeKey), "mode key as the game client reads it");
+        Equal("1920x1080", again.Get<string>(DisplaySettings.ResolutionKey), "resolution key as the game client reads it");
+        Equal(choice, DisplaySettings.Load(again), "round trip");
+        again.Set(DisplaySettings.WindowModeKey, "huge");
+        again.Set(DisplaySettings.ResolutionKey, "12x7");
+        var fallback = new DisplayChoice(WindowMode.Borderless, new Resolution(1280, 720), true);
+        Equal(new DisplayChoice(WindowMode.Borderless, new Resolution(1280, 720), false), DisplaySettings.Load(again, fallback),
+              "wrong values take the fallback's, good ones stay");
+        DisplaySettings.Reset(again);
+        Check(DisplaySettings.Load(new Prefs(file)) is null, "reset forgets the choice");
+
+        Check(Resolution.TryParse(" 2560 x 1440 ", out var r) && r == new Resolution(2560, 1440), "parse with spaces");
+        Check(!Resolution.TryParse("1920x", out _) && !Resolution.TryParse("100x100", out _) && !Resolution.TryParse("-1920x1080", out _), "bad sizes");
+        Equal("3840x2160", new Resolution(3840, 2160, 60f).ToString(), "to string without the refresh rate");
+        Equal(WindowMode.Windowed, DisplaySettings.ParseMode(DisplaySettings.ModeName(WindowMode.Windowed)), "mode names");
     }
 
     private static void PrefsSections(string root)

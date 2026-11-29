@@ -64,6 +64,10 @@ public:
     }
 
     void resized() override { context_.requestSwapchainRebuild(); }
+    bool setVsync(bool on) override {
+        context_.setVsync(on);
+        return true;
+    }
     bool beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex) override {
         if (!context_.beginFrame(frame_)) return false;
         commands = frame_.commands;

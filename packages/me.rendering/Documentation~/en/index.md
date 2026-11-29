@@ -102,3 +102,19 @@ GraphicsApi chosen = GraphicsSettings.GetApi(Prefs);        // Auto, Vulkan or W
 ```
 
 `Session.Restart()` only notes it in the console in the editor's play mode and on a server.
+
+### Window mode, resolution and V-Sync
+
+`DisplaySettings` changes the game window while the game runs: **window mode** (`Windowed`, `Borderless`: without a frame over the whole display at the desktop's resolution, `Fullscreen`: exclusive, the display switches to the chosen resolution), **resolution** (a window's size, or the display mode in Fullscreen) and **V-Sync** (frames wait for the display: no tearing, at most its refresh rate; off: as many frames as the computer draws, without tearing where the display allows it). `Apply` changes the window before the next frame and stores the choice in the client's Prefs (`display.windowMode`, `display.resolution`, `display.vsync`); the client reads them at its next start, before it opens the window. Without a choice the window follows Project Settings → Player (window size, Fullscreen = borderless, V-Sync); `--no-vsync` on the command line still turns V-Sync off.
+
+```csharp
+// Settings → Graphics in a client system (Prefs is the client's prefs)
+var now = DisplaySettings.Current;                          // null in the editor's play mode and on a server
+foreach (Resolution r in DisplaySettings.Resolutions)       // the display's, largest first: 2560x1440, 1920x1080, ...
+    Log.Info($"{r.Width} x {r.Height} at {r.RefreshRate:0} Hz");
+DisplaySettings.Apply(Prefs, new DisplayChoice(WindowMode.Fullscreen, new Resolution(1920, 1080), VSync: false));
+DisplayChoice? stored = DisplaySettings.Load(Prefs);        // the player's choice (null: none)
+DisplaySettings.Reset(Prefs);                               // back to Project Settings → Player at the next start
+```
+
+A resolution the display does not have in Fullscreen becomes the closest larger one (none larger: the desktop's). In the editor's play mode there is no game window: `IsAvailable` is false, `Apply` stores the choice and notes it in the console, the editor's window does not change. A client started in the background by an AI assistant's tools (`--background`) draws offscreen: `Windowed` changes the size of its frames, the other modes only show in `Current`.

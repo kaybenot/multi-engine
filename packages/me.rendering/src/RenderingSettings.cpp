@@ -309,6 +309,53 @@ std::atomic<const ShaderWarmupBridge*> g_warmupBridge{nullptr};
 void setShaderWarmupBridge(const ShaderWarmupBridge* bridge) { g_warmupBridge.store(bridge); }
 const ShaderWarmupBridge* shaderWarmupBridge() { return g_warmupBridge.load(); }
 
+namespace {
+std::atomic<const DisplayBridge*> g_displayBridge{nullptr};
+}
+void setDisplayBridge(const DisplayBridge* bridge) { g_displayBridge.store(bridge); }
+const DisplayBridge* displayBridge() { return g_displayBridge.load(); }
+
+bool parseResolution(std::string_view text, int32_t& width, int32_t& height) {
+    auto number = [&](size_t& i, int32_t& out) {
+        while (i < text.size() && text[i] == ' ') ++i;
+        const size_t start = i;
+        int64_t v = 0;
+        while (i < text.size() && text[i] >= '0' && text[i] <= '9' && i - start < 6) v = v * 10 + (text[i++] - '0');
+        out = static_cast<int32_t>(v);
+        while (i < text.size() && text[i] == ' ') ++i;
+        return i > start;
+    };
+    size_t i = 0;
+    int32_t w = 0, h = 0;
+    if (!number(i, w) || i >= text.size() || (text[i] != 'x' && text[i] != 'X')) return false;
+    ++i;
+    if (!number(i, h) || i != text.size()) return false;
+    if (w < 320 || h < 200 || w > 16384 || h > 16384) return false;
+    width = w;
+    height = h;
+    return true;
+}
+
+bool readDisplayPrefs(const nlohmann::json& prefs, DisplayPrefs& out) {
+    out = DisplayPrefs{};
+    if (!prefs.is_object()) return false;
+    bool any = false;
+    if (auto it = prefs.find(kDisplayModePrefsKey); it != prefs.end() && it->is_string()) {
+        const std::string& m = it->get_ref<const std::string&>();
+        out.mode = m == "windowed" ? 0 : m == "borderless" ? 1 : m == "fullscreen" ? 2 : -1;
+        any |= out.mode >= 0;
+    }
+    if (auto it = prefs.find(kDisplayResolutionPrefsKey); it != prefs.end() && it->is_string()) {
+        if (parseResolution(it->get_ref<const std::string&>(), out.width, out.height)) any = true;
+        else out.width = out.height = 0;
+    }
+    if (auto it = prefs.find(kDisplayVsyncPrefsKey); it != prefs.end() && it->is_boolean()) {
+        out.vsync = it->get<bool>() ? 1 : 0;
+        any = true;
+    }
+    return any;
+}
+
 int32_t registerShaderWarmupEvent(World& world) {
     return world.events().registerType<ShaderWarmupCompleted>(kShaderWarmupCompletedName, {
                                                                                          ME_FIELD(ShaderWarmupCompleted, pipelines, UInt, None),

@@ -191,7 +191,7 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         std::unique_ptr<WindowBackend> backend = factory();
         SDL_WindowFlags flags = static_cast<SDL_WindowFlags>(backend->windowFlags()) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                                 SDL_WINDOW_HIDDEN;
-        if (settings.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;  // borderless at desktop resolution
+        if (settings.windowMode == WindowMode::Borderless) flags |= SDL_WINDOW_FULLSCREEN;  // at the desktop's resolution
         window_ = SDL_CreateWindow(settings.title.c_str(), settings.width, settings.height, flags);
         if (!window_) {
             // without a Vulkan driver (vulkan-1.dll) SDL cannot make a Vulkan window
@@ -221,6 +221,14 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         return false;
     }
     if (settings.maximized) SDL_MaximizeWindow(window_);
+    vsync_ = context.vsync;
+    if (settings.windowMode == WindowMode::Fullscreen) {
+        std::string why;
+        if (!setWindowMode(WindowMode::Fullscreen, settings.width, settings.height, &why)) {
+            logWarn("window: full screen at {}x{} is not possible ({}): borderless instead", settings.width, settings.height, why);
+            setWindowMode(WindowMode::Borderless, 0, 0);
+        }
+    }
 
     // why this API: what asked for it, what failed before it, which native API WebGPU took
     std::string reason;
@@ -282,6 +290,116 @@ void AppWindow::hide() {
 }
 
 bool AppWindow::hidden() const { return !window_ || (SDL_GetWindowFlags(window_) & SDL_WINDOW_HIDDEN) != 0; }
+
+// ---------------------------------------------------------------------------- window mode, resolution, vsync
+
+const char* windowModeName(WindowMode mode) {
+    switch (mode) {
+        case WindowMode::Borderless: return "borderless";
+        case WindowMode::Fullscreen: return "fullscreen";
+        default: return "windowed";
+    }
+}
+
+WindowMode AppWindow::windowMode() const {
+    if (!window_ || !(SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN)) return WindowMode::Windowed;
+    return SDL_GetWindowFullscreenMode(window_) ? WindowMode::Fullscreen : WindowMode::Borderless;
+}
+
+void AppWindow::sizeInPixels(int& width, int& height) const {
+    width = height = 0;
+    if (offscreen_) {
+        width = static_cast<int>(std::lround(offscreenW_ * offscreenScale_));
+        height = static_cast<int>(std::lround(offscreenH_ * offscreenScale_));
+    } else if (window_) {
+        SDL_GetWindowSizeInPixels(window_, &width, &height);
+    }
+}
+
+std::vector<DisplayResolution> AppWindow::displayResolutions() const {
+    std::vector<DisplayResolution> out;
+    if (!window_) return out;
+    int count = 0;
+    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(window_), &count);
+    if (!modes) return out;
+    for (int i = 0; i < count; ++i) {  // SDL sorts them largest first, the highest refresh rate first
+        const SDL_DisplayMode& m = *modes[i];
+        const int w = static_cast<int>(std::lround(m.w * m.pixel_density));
+        const int h = static_cast<int>(std::lround(m.h * m.pixel_density));
+        const bool seen = std::any_of(out.begin(), out.end(), [&](const DisplayResolution& r) { return r.width == w && r.height == h; });
+        if (!seen) out.push_back({w, h, m.refresh_rate});
+    }
+    SDL_free(modes);
+    std::stable_sort(out.begin(), out.end(), [](const DisplayResolution& a, const DisplayResolution& b) {
+        return a.width != b.width ? a.width > b.width : a.height > b.height;
+    });
+    return out;
+}
+
+bool AppWindow::setWindowMode(WindowMode mode, int width, int height, std::string* error) {
+    if (!window_) {
+        if (error) *error = "no window";
+        return false;
+    }
+    if (offscreen_) {  // nothing on the screen (an agent's background client): only the frame's size follows
+        if (mode == WindowMode::Windowed && width > 0 && height > 0)
+            return setOffscreen(true, static_cast<int>(width / offscreenScale_), static_cast<int>(height / offscreenScale_), offscreenScale_);
+        return true;
+    }
+    const SDL_DisplayID display = SDL_GetDisplayForWindow(window_);
+    bool ok = true;
+    switch (mode) {
+        case WindowMode::Windowed: {
+            ok = SDL_SetWindowFullscreen(window_, false);
+            if (ok && width > 0 && height > 0) {
+                const float density = std::max(SDL_GetWindowPixelDensity(window_), 0.01f);
+                ok = SDL_SetWindowSize(window_, static_cast<int>(std::lround(width / density)), static_cast<int>(std::lround(height / density)));
+                SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+            }
+            break;
+        }
+        case WindowMode::Borderless: ok = SDL_SetWindowFullscreenMode(window_, nullptr) && SDL_SetWindowFullscreen(window_, true); break;
+        case WindowMode::Fullscreen: {
+            // the mode of exactly that size in pixels (the highest refresh rate), else the closest larger one
+            SDL_DisplayMode chosen{};
+            bool found = false;
+            int count = 0;
+            if (SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(display, &count)) {
+                for (int i = 0; i < count && !found; ++i) {
+                    const SDL_DisplayMode& m = *modes[i];
+                    if (std::lround(m.w * m.pixel_density) == width && std::lround(m.h * m.pixel_density) == height) {
+                        chosen = m;
+                        found = true;
+                    }
+                }
+                SDL_free(modes);
+            }
+            if (!found && width > 0 && height > 0) found = SDL_GetClosestFullscreenDisplayMode(display, width, height, 0.0f, false, &chosen);
+            if (!found) {
+                const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(display);
+                if (!desktop) {
+                    if (error) *error = std::string("no display mode: ") + SDL_GetError();
+                    return false;
+                }
+                chosen = *desktop;
+            }
+            ok = SDL_SetWindowFullscreenMode(window_, &chosen) && SDL_SetWindowFullscreen(window_, true);
+            break;
+        }
+    }
+    if (!ok) {
+        if (error) *error = SDL_GetError();
+        return false;
+    }
+    SDL_SyncWindow(window_);  // the new size before the next frame (the swapchain follows its resize event)
+    return true;
+}
+
+bool AppWindow::setVsync(bool on) {
+    if (!backend_ || !backend_->setVsync(on)) return false;
+    vsync_ = on;
+    return true;
+}
 
 void AppWindow::waitEvents(int milliseconds) {
     if (milliseconds > 0) SDL_WaitEventTimeout(nullptr, milliseconds);

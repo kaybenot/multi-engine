@@ -29,12 +29,27 @@ namespace me::render {
 
 class VulkanContext;
 
+// How the window covers the screen (the game client: C# DisplaySettings.WindowMode).
+enum class WindowMode : uint8_t {
+    Windowed = 0,    // a window with a frame, of its own size
+    Borderless = 1,  // without a frame over the whole display, at the desktop's resolution
+    Fullscreen = 2,  // exclusive full screen: the display switches to the chosen resolution
+};
+const char* windowModeName(WindowMode mode);  // "windowed", "borderless", "fullscreen"
+
+// A resolution the window's display offers for exclusive full screen, in pixels.
+struct DisplayResolution {
+    int width = 0;
+    int height = 0;
+    float refreshRate = 0.0f;  // Hz, the highest the display offers at this size (0: unknown)
+};
+
 struct AppWindowSettings {
     std::string title = "Multi Engine";
-    int width = 1600;
+    int width = 1600;   // Windowed: the window's size; Fullscreen: the resolution (pixels)
     int height = 900;
     bool maximized = false;
-    bool fullscreen = false;
+    WindowMode windowMode = WindowMode::Windowed;
     ContextSettings context;
     std::string shaderDirectory;  // compiled shaders of the engine (for the render pipeline)
     std::string imguiIniFile;     // empty = do not save the UI layout
@@ -89,6 +104,20 @@ public:
     // SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN), which a full-screen game keeps.
     void show(bool activate);
     void hide();
+
+    // ---- the window as a player sets it (the game client's display settings; main thread only)
+    WindowMode windowMode() const;
+    // Windowed: the window gets width x height pixels (centered on its display); Fullscreen: the display mode of
+    // that size (the closest larger one when there is none); Borderless: the desktop's resolution (size ignored).
+    // While frames are drawn offscreen only the frame's size follows (Windowed). False: `error` says why.
+    bool setWindowMode(WindowMode mode, int width, int height, std::string* error = nullptr);
+    // The window's size in pixels (Fullscreen: the display mode's).
+    void sizeInPixels(int& width, int& height) const;
+    // The resolutions of the window's display, largest first, one per size.
+    std::vector<DisplayResolution> displayResolutions() const;
+    bool vsync() const { return vsync_; }
+    // False: this graphics API cannot change it while running.
+    bool setVsync(bool on);
     // ImGui's copy / paste use a buffer of their own instead of the system clipboard (an agent
     // working the UI must not overwrite what the user copied). Off: the system clipboard again.
     void setPrivateClipboard(bool on);
@@ -121,6 +150,7 @@ private:
     int offscreenW_ = 0, offscreenH_ = 0;
     float offscreenScale_ = 1.0f;
     bool privateClipboard_ = false;
+    bool vsync_ = true;
     std::string clipboard_;  // the private clipboard
     const char* (*systemGetClipboard_)(::ImGuiContext*) = nullptr;
     void (*systemSetClipboard_)(::ImGuiContext*, const char*) = nullptr;
