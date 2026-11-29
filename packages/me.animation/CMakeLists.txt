@@ -21,7 +21,7 @@ me_add_package(
         src/AnimationPackage.cpp
     RUNTIME_FACTORY createAnimationPackage
     EDITOR_TARGET me_animation_editor
-    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/AnimationWindow.cpp editor/AnimationWindowTools.cpp editor/PosePreview.cpp editor/PreviewWindow.cpp editor/InspectorPreview.cpp editor/RetargetWindow.cpp editor/AnimationWindowPose.cpp editor/PoseLibraryWindow.cpp editor/AnimationEditorApi.cpp
+    EDITOR_SOURCES editor/AnimationEditor.cpp editor/AnimatorWindow.cpp editor/ClipTool.cpp editor/ClipPreview.cpp editor/AnimationWindow.cpp editor/AnimationWindowTools.cpp editor/PosePreview.cpp editor/PreviewWindow.cpp editor/InspectorPreview.cpp editor/RetargetWindow.cpp editor/AnimationWindowPose.cpp editor/PoseLibraryWindow.cpp editor/AnimationEditorApi.cpp editor/ScriptPreview.cpp
     EDITOR_FACTORY createAnimationEditor)
 if(TARGET me_animation_editor)
     # the previews' renderers (Animation Preview window, the Inspector's preview)

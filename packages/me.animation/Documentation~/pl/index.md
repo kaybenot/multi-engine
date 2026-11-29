@@ -257,6 +257,40 @@ var files = Retargeting.Retarget(EditorAssets.Find("Assets/Mocap/walk.bvh"), Edi
 
 Asystenci AI (MCP) mają `animation_clip` (klipy, ścieżki, eventy, narzędzia), `animation_pose` (pozy, IK, lustro, biblioteka póz), `animation_controller` (kontroler z warstwami), `animation_blendtree`, `animation_retarget` i `animation_preview`.
 
+### Podgląd 3D we własnym oknie
+
+[AnimationPreview](api:Editor.AnimationPreview) wstawia obraz okna Animation Preview do okna edytora napisanego w C#: modele ustawione klipem w danej chwili, inne modele zawieszone na ich kościach (broń w dłoni, tak jak `Attachment` z kością ustawia ją w grze) oraz linie i kapsuły rysowane na wierzchu (hitboxy, ścieżki). Mysz obraca i przybliża; renderuje się tylko w klatkach, w których okno go rysuje.
+
+```csharp
+AnimationPreview? _preview;
+
+protected override void OnGui()
+{
+    if (_preview is null)
+    {
+        _preview = new AnimationPreview();
+        int hero = _preview.AddFigure(heroModel);
+        _preview.Attach(swordModel, hero, "RightHand", new Vector3(-0.12f, 0.08f, 0.02f), Quaternion.Identity);
+        _preview.Frame(new Vector3(0, 1, 0), 1.5f);
+    }
+    Gui.Slider("Time", ref _time, 0, length);
+    _preview.SetMotion(0, clips, "slash", _time);                       // poza na tę klatkę
+    _preview.Capsule(bladeGrip, bladeTip, 0.08f, new Vector4(1, 0.4f, 0.3f, 1));   // nakładki tej klatki
+    _preview.Draw(Gui.AvailableWidth, 360);
+}
+
+protected override void OnClose() => _preview?.Dispose();
+```
+
+| | |
+|---|---|
+| `AddFigure(model)`, `SetMotion(figura, ruch, klip, czas)`, `SetOffset` | modele i ich poza: klip z pliku modelu, `.clip` albo `.blendtree` |
+| `Attach(model, figura, kość, pozycja, obrót)` | model na kości (albo osobno, z figurą -1) |
+| `TryGetBone(figura, kość, out pozycja, out obrót)` | gdzie jest kość w bieżącej pozie |
+| `Line`, `Capsule` | nakładki, dodawane od nowa w każdej klatce |
+| `Frame(środek, promień)`, `FrameAll()`, `Ground`, `Grid` | kamera (na miejsce albo na wszystko, co zawiera) i podłoga |
+| `SaveImage(ścieżka, rozmiar)` | obraz jako PNG (ikona przedmiotu: bez podłogi i siatki, po narysowaniu klatki lub dwóch) |
+
 ## Shader Graph
 
 Mesh jest deformowany przed shaderem, więc grafy dostają pozycje i normalne po skinningu i działają bez zmian, łącznie z przesuwaniem wierzchołków w wejściu Vertex. Dwa node'y dają mesh *przed* skinningiem: **Bind Pose Position** i **Bind Pose Normal**. Użyj ich, gdy tekstura proceduralna albo triplanar ma się trzymać skóry zamiast „pływać” podczas ruchu.

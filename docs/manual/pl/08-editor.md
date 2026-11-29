@@ -231,6 +231,7 @@ Okno, które nic nie mówi, a zmienia wartość, jest zgłaszane przez edytor w 
 | `EditorAssets` | `PathOf(asset)`, `Find(ścieżka)`, `All(rodzaje)`, `ProjectFolder`; pliki własnych danych gry w `Assets/`: `WriteText(ścieżka, treść, out błąd)` (tworzy albo nadpisuje, zwraca zasób), `Delete(ścieżka, out błąd)`, `Move(ścieżka, dokąd, out błąd)` (identyfikatory zostają), `Refresh()`, `Open(ścieżka)` (jak dwuklik w oknie Project), `Select(ścieżka)` |
 | `EditorApplication` | `IsEditor`, `FocusWindow(id)` |
 | `Undo` | `Ignore()` (pola, które nie są danymi), `MarkChanged(stepName)` (zmiana własnych danych okna zrobiona przez kod) |
+| `AnimationPreview` (pakiet me.animation) | podgląd 3D w oknie: modele w pozie, modele na kościach, linie i kapsuły na wierzchu, `SaveImage` |
 
 Komponenty silnika bez typu C# dodaje się po nazwie: `world.Add(entity, "MultiEngine.ServerOnly")`.
 

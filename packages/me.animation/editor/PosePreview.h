@@ -69,6 +69,15 @@ public:
     };
     std::vector<Figure> figures;
 
+    // A model drawn as it is at a place (a weapon in a figure's hand, a thing on its own): `transform` puts its
+    // model space into the preview (rotation, scale and position). `material`: 0 = the importer's materials.
+    struct Prop {
+        uint64_t model = 0;
+        uint64_t material = 0;
+        anim::Mat34 transform;
+    };
+    std::vector<Prop> props;
+
     // Draws the image at the cursor (orbit: drag, zoom: wheel, middle drag: up / down); overlays are
     // drawn on it afterwards with project().
     void draw(ImVec2 size);
@@ -78,10 +87,18 @@ public:
     // A figure's bone in world space (model space moved by its offset).
     static Vec3 bonePosition(const Figure& f, const std::vector<anim::Mat34>& model, int bone) { return model[static_cast<size_t>(bone)].translation() + f.offset; }
     void frame(Vec3 center, float radius);  // the camera looks at this
+    // The bounds of a model's mesh in its own space; false while it is not loaded (or there is no such mesh).
+    bool modelBounds(uint64_t model, Vec3& min, Vec3& max);
     void invalidateAsset(uint64_t asset);
     float lastRenderMs() const { return renderMs_; }  // CPU time of the last render (recording)
     uint64_t renders() const { return renders_; }      // frames rendered so far (none while hidden)
     bool ground = true;
+    bool grid = true;
+    // The last rendered picture as RGBA8 rows (top first, opaque); false before the first render.
+    bool readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
+    // The rectangle of the last drawn image on the screen (for overlays clipped to it).
+    ImVec2 imageMin() const { return imageMin_; }
+    ImVec2 imageMax() const { return ImVec2(imageMin_.x + imageSize_.x, imageMin_.y + imageSize_.y); }
 
 private:
     render::SceneView makeView() const;

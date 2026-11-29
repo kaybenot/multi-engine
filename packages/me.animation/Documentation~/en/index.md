@@ -257,6 +257,40 @@ var files = Retargeting.Retarget(EditorAssets.Find("Assets/Mocap/walk.bvh"), Edi
 
 AI assistants (MCP) have `animation_clip` (clips, tracks, events, tools), `animation_pose` (poses, IK, mirroring, the pose library), `animation_controller` (a controller with layers), `animation_blendtree`, `animation_retarget` and `animation_preview`.
 
+### A 3D preview in your own window
+
+[AnimationPreview](api:Editor.AnimationPreview) puts the picture of the Animation Preview window into an editor window written in C#: models posed by a clip at a time, other models hung on their bones (a weapon in a hand, as an `Attachment` with a bone places it in the game), and lines and capsules drawn over it (hit volumes, paths). The mouse orbits and zooms; it renders only in the frames the window draws it.
+
+```csharp
+AnimationPreview? _preview;
+
+protected override void OnGui()
+{
+    if (_preview is null)
+    {
+        _preview = new AnimationPreview();
+        int hero = _preview.AddFigure(heroModel);
+        _preview.Attach(swordModel, hero, "RightHand", new Vector3(-0.12f, 0.08f, 0.02f), Quaternion.Identity);
+        _preview.Frame(new Vector3(0, 1, 0), 1.5f);
+    }
+    Gui.Slider("Time", ref _time, 0, length);
+    _preview.SetMotion(0, clips, "slash", _time);                       // pose it for this frame
+    _preview.Capsule(bladeGrip, bladeTip, 0.08f, new Vector4(1, 0.4f, 0.3f, 1));   // this frame's overlays
+    _preview.Draw(Gui.AvailableWidth, 360);
+}
+
+protected override void OnClose() => _preview?.Dispose();
+```
+
+| | |
+|---|---|
+| `AddFigure(model)`, `SetMotion(figure, motion, clip, time)`, `SetOffset` | models and their pose: a clip of a model file, a `.clip` or a `.blendtree` |
+| `Attach(model, figure, bone, position, rotation)` | a model on a bone (or on its own with figure -1) |
+| `TryGetBone(figure, bone, out position, out rotation)` | where a bone is in the current pose |
+| `Line`, `Capsule` | overlays, added again every frame |
+| `Frame(center, radius)`, `FrameAll()`, `Ground`, `Grid` | the camera (at a place, or at everything it holds) and the floor |
+| `SaveImage(path, size)` | the picture as a PNG (an item's icon: no floor, no grid, a frame or two drawn first) |
+
 ## Shader Graph
 
 The mesh is deformed before the shader runs, so graphs get the skinned positions and normals and work unchanged, Vertex offsets included. Two nodes give the mesh *before* skinning: **Bind Pose Position** and **Bind Pose Normal**, for procedural or triplanar textures that should stick to the skin instead of sliding while the model moves.
