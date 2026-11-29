@@ -87,6 +87,10 @@ public static unsafe class Ui
     [DllImport(Lib, EntryPoint = "meUiChildCount")] private static extern int NativeChildCount(void* host, int isServer, uint doc, uint id);
     [DllImport(Lib, EntryPoint = "meUiChild")] private static extern uint NativeChild(void* host, int isServer, uint doc, uint id, int index);
     [DllImport(Lib, EntryPoint = "meUiGetRect")] private static extern int NativeGetRect(void* host, int isServer, uint doc, uint id, float* xywh);
+    [DllImport(Lib, EntryPoint = "meUiSetPosition")] private static extern void NativeSetPosition(void* host, int isServer, uint doc, uint id, float x, float y);
+    [DllImport(Lib, EntryPoint = "meUiSetSize")] private static extern void NativeSetSize(void* host, int isServer, uint doc, uint id, float width, float height);
+    [DllImport(Lib, EntryPoint = "meUiGetPointer")] private static extern int NativeGetPointer(void* host, int isServer, uint doc, float* xy);
+    [DllImport(Lib, EntryPoint = "meUiElementAt")] private static extern int NativeElementAt(void* host, int isServer, uint doc, float x, float y, uint* id);
     [DllImport(Lib, EntryPoint = "meUiPointerOverUi")] private static extern int NativePointerOverUi(void* host, int isServer);
     [DllImport(Lib, EntryPoint = "meUiTyping")] private static extern int NativeTyping(void* host, int isServer);
 
@@ -581,6 +585,85 @@ public static unsafe class Ui
         y = r[1];
         width = r[2];
         height = r[3];
+        return true;
+    }
+
+    /// <summary>
+    /// Moves an element placed by its anchors: the offset of its pivot from its anchor point, in document units (the
+    /// Position of the UI Builder's Layout). For elements whose parent places children freely (container None) or that
+    /// ignore their parent's layout: an item following the pointer while it is dragged, things laid over a grid.
+    /// </summary>
+    /// <remarks>
+    /// With the anchor and the pivot at the top left (0, 0) the position is the element's top left corner inside its
+    /// parent. Children of a Row, Column, Grid or Wrap are placed by their container: this changes nothing for them
+    /// unless they ignore the layout.
+    /// </remarks>
+    /// <example>
+    /// <code>
+    /// // an icon that follows the pointer while an item is dragged ("Drag": anchor and pivot top left, ignores the pointer)
+    /// if (Ui.TryGetPointer(doc, out float x, out float y)) Ui.SetPosition(doc, UiDocuments.Inventory.Drag, x - 32, y - 32);
+    /// </code>
+    /// </example>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="x">To the right of the anchor point.</param>
+    /// <param name="y">Below the anchor point.</param>
+    public static void SetPosition(EntityId document, UiId element, float x, float y)
+    {
+        var h = Host;
+        if (h != null) NativeSetPosition(h, 0, document.Value, element.Value, x, y);
+    }
+
+    /// <summary>
+    /// Gives an element a fixed size in document units (the Size of the UI Builder's Layout; automatic sizing is
+    /// turned off). An axis the element stretches along between two anchors keeps following its parent.
+    /// </summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="width">Width.</param>
+    /// <param name="height">Height.</param>
+    public static void SetSize(EntityId document, UiId element, float width, float height)
+    {
+        var h = Host;
+        if (h != null) NativeSetSize(h, 0, document.Value, element.Value, width, height);
+    }
+
+    /// <summary>
+    /// Where the pointer is in a document's units (the same as <see cref="GetRect"/> and the pointer events), as of
+    /// the last frame's input. False while it is not over the document's view or a document above has it; the
+    /// position is given all the same.
+    /// </summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="x">From the left.</param>
+    /// <param name="y">From the top.</param>
+    public static bool TryGetPointer(EntityId document, out float x, out float y)
+    {
+        x = y = 0;
+        var h = Host;
+        if (h == null) return false;
+        float* p = stackalloc float[2];
+        bool over = NativeGetPointer(h, 0, document.Value, p) != 0;
+        x = p[0];
+        y = p[1];
+        return over;
+    }
+
+    /// <summary>
+    /// The element at a point of a document (document units): the one the pointer events would name there, i.e. the
+    /// topmost element that takes the pointer. False when there is none.
+    /// </summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="x">From the left.</param>
+    /// <param name="y">From the top.</param>
+    /// <param name="element">The element (<see cref="GetTag"/> gives its data).</param>
+    public static bool ElementAt(EntityId document, float x, float y, out UiId element)
+    {
+        element = default;
+        var h = Host;
+        if (h == null) return false;
+        uint id = 0;
+        if (NativeElementAt(h, 0, document.Value, x, y, &id) == 0) return false;
+        element = new UiId(id);
         return true;
     }
 }

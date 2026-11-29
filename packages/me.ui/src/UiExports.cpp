@@ -235,6 +235,38 @@ extern "C" ME_EXPORT int32_t meUiGetRect(void* host, int32_t isServer, uint32_t 
     return 1;
 }
 
+// Layout from code: the offset from the anchor point and the fixed size of an element placed by its anchors.
+extern "C" ME_EXPORT void meUiSetPosition(void* host, int32_t isServer, uint32_t doc, uint32_t id, float x, float y) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->setPosition(node, {x, y});
+}
+
+extern "C" ME_EXPORT void meUiSetSize(void* host, int32_t isServer, uint32_t doc, uint32_t id, float width, float height) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->setSize(node, {width, height});
+}
+
+// The pointer in document units; 1 while it is over the document's view (and no document above took it).
+extern "C" ME_EXPORT int32_t meUiGetPointer(void* host, int32_t isServer, uint32_t doc, float* xy) {
+    UiInstance* ui = docOf(host, isServer, doc);
+    if (!ui || !xy) return 0;
+    Vec2 p;
+    const bool over = ui->pointer(p);
+    xy[0] = p.x;
+    xy[1] = p.y;
+    return over ? 1 : 0;
+}
+
+// The element at a point of the document (the one pointer events would name); 0 when there is none.
+extern "C" ME_EXPORT int32_t meUiElementAt(void* host, int32_t isServer, uint32_t doc, float x, float y, uint32_t* id) {
+    UiInstance* ui = docOf(host, isServer, doc);
+    if (!ui || !id) return 0;
+    const int node = ui->hitTest({x, y});
+    if (node < 0) return 0;
+    *id = ui->idOf(node);
+    return 1;
+}
+
 // 1 while the mouse is over UI that takes it (the game should not react to clicks then).
 extern "C" ME_EXPORT int32_t meUiPointerOverUi(void* host, int32_t isServer) {
     UiWorld* w = worldOf(host, isServer);

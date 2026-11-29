@@ -104,3 +104,118 @@ public partial struct UiCanceled : IEvent
     /// <summary>The focused element (<see cref="UiId.Root"/>: none).</summary>
     public UiId Element;
 }
+
+/// <summary>The mouse buttons of <see cref="UiPointerPressed"/> and <see cref="UiPointerReleased"/> (<c>Button</c>).</summary>
+public static class UiPointerButton
+{
+    /// <summary>The left button.</summary>
+    public const int Left = 0;
+    /// <summary>The right button.</summary>
+    public const int Right = 1;
+    /// <summary>The middle button (the wheel).</summary>
+    public const int Middle = 2;
+}
+
+/// <summary>
+/// The pointer came over an element of a UI document: any element that takes the pointer (a control, a panel with a
+/// background, an image), not only buttons. For tooltips, highlights and drop targets; <see cref="UiPointerExited"/>
+/// follows when it leaves.
+/// </summary>
+/// <example>
+/// <code>
+/// [Handler] void OnEnter(in UiPointerEntered e) { if (e.Document == inventory) ShowTooltip(slot: e.Tag); }
+/// [Handler] void OnExit(in UiPointerExited e) { if (e.Document == inventory) HideTooltip(); }
+/// </code>
+/// </example>
+[Event("MultiEngine.UiPointerEntered")]
+public partial struct UiPointerEntered : IEvent
+{
+    /// <summary>The document's .meui.</summary>
+    public AssetRef Asset;
+    /// <summary><see cref="Ui.SetTag"/> of the element or its nearest ancestor.</summary>
+    public long Tag;
+    /// <summary>The entity with the <see cref="UiDocument"/>.</summary>
+    public EntityId Document;
+    /// <summary>The element.</summary>
+    public UiId Element;
+}
+
+/// <summary>The pointer left an element of a UI document (see <see cref="UiPointerEntered"/>).</summary>
+[Event("MultiEngine.UiPointerExited")]
+public partial struct UiPointerExited : IEvent
+{
+    /// <summary>The document's .meui.</summary>
+    public AssetRef Asset;
+    /// <summary><see cref="Ui.SetTag"/> of the element or its nearest ancestor.</summary>
+    public long Tag;
+    /// <summary>The entity with the <see cref="UiDocument"/>.</summary>
+    public EntityId Document;
+    /// <summary>The element.</summary>
+    public UiId Element;
+}
+
+/// <summary>
+/// A mouse button went down on an element of a UI document (any element that takes the pointer): the start of a drag,
+/// a context menu on the right button. <see cref="UiPointerReleased"/> follows when the button goes up.
+/// </summary>
+[Event("MultiEngine.UiPointerPressed")]
+public partial struct UiPointerPressed : IEvent
+{
+    /// <summary>The document's .meui.</summary>
+    public AssetRef Asset;
+    /// <summary><see cref="Ui.SetTag"/> of the element or its nearest ancestor.</summary>
+    public long Tag;
+    /// <summary>The entity with the <see cref="UiDocument"/>.</summary>
+    public EntityId Document;
+    /// <summary>The element.</summary>
+    public UiId Element;
+    /// <summary>The button (<see cref="UiPointerButton"/>).</summary>
+    public int Button;
+    /// <summary>The pointer in document units (as <see cref="Ui.GetRect"/>).</summary>
+    public float X;
+    /// <summary>The pointer in document units.</summary>
+    public float Y;
+}
+
+/// <summary>
+/// A mouse button went up over a UI document, or after it went down on it: the end of a drag. A document sends it
+/// when the pointer is over one of its elements (<see cref="Over"/>: a drop there) and when the press began on it
+/// (<see cref="Began"/>), also if the pointer is somewhere else by now (a drop outside the window).
+/// </summary>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnRelease(in UiPointerReleased e)
+/// {
+///     if (e.Button != UiPointerButton.Left || !e.Began) return;
+///     if (e.Over) Net.Send(new MoveItem(from: (int)e.PressedTag, to: (int)e.Tag));   // dropped on another slot
+///     else Net.Send(new DropItem((int)e.PressedTag));                                // dropped outside the window
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.UiPointerReleased")]
+public partial struct UiPointerReleased : IEvent
+{
+    /// <summary>The document's .meui.</summary>
+    public AssetRef Asset;
+    /// <summary><see cref="Ui.SetTag"/> of <see cref="Element"/> or its nearest ancestor (with <see cref="Over"/>).</summary>
+    public long Tag;
+    /// <summary><see cref="Ui.SetTag"/> of <see cref="PressedElement"/> or its nearest ancestor (with <see cref="Began"/>).</summary>
+    public long PressedTag;
+    /// <summary>The entity with the <see cref="UiDocument"/>.</summary>
+    public EntityId Document;
+    /// <summary>The element under the pointer (with <see cref="Over"/>).</summary>
+    public UiId Element;
+    /// <summary>The element the button went down on (with <see cref="Began"/>).</summary>
+    public UiId PressedElement;
+    /// <summary>The button (<see cref="UiPointerButton"/>).</summary>
+    public int Button;
+    /// <summary>The pointer in document units.</summary>
+    public float X;
+    /// <summary>The pointer in document units.</summary>
+    public float Y;
+    /// <summary>The pointer is over <see cref="Element"/>; false: over nothing of this document.</summary>
+    public bool Over;
+    /// <summary>The button went down on <see cref="PressedElement"/> of this document.</summary>
+    public bool Began;
+}

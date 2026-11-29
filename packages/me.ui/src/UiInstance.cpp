@@ -1130,6 +1130,27 @@ void UiInstance::setImage(int i, AssetId image) {
     touched();
 }
 
+void UiInstance::setPosition(int i, Vec2 position) {
+    if (!isAlive(i)) return;
+    LayoutDesc& l = nodes_[static_cast<size_t>(i)].desc.layout;
+    if (l.position == position) return;
+    l.position = position;
+    layoutDirty_ = true;
+    touched();
+}
+
+void UiInstance::setSize(int i, Vec2 size) {
+    if (!isAlive(i)) return;
+    LayoutDesc& l = nodes_[static_cast<size_t>(i)].desc.layout;
+    size.x = std::max(0.0f, size.x);
+    size.y = std::max(0.0f, size.y);
+    if (l.size == size && l.widthMode == SizeMode::Fixed && l.heightMode == SizeMode::Fixed) return;
+    l.size = size;
+    l.widthMode = l.heightMode = SizeMode::Fixed;
+    layoutDirty_ = true;
+    touched();
+}
+
 void UiInstance::setOptions(int i, std::vector<std::string> options) {
     if (!isAlive(i)) return;
     Node& n = nodes_[static_cast<size_t>(i)];
@@ -1366,6 +1387,27 @@ void UiInstance::resetPointer() {
     if (pressed_ >= 0 && isAlive(pressed_)) nodes_[static_cast<size_t>(pressed_)].state &= ~kStatePressed;
     hovered_ = pressed_ = scrollDrag_ = -1;
     dropdownHover_ = -1;
+    // pointer events: the element it was over is left; presses that began here are forgotten (no release follows)
+    const int over = pointerNode_;
+    pointerNode_ = -1;
+    downNode_[0] = downNode_[1] = downNode_[2] = -1;
+    hasPointer_ = false;
+    if (host_ && over >= 0 && isAlive(over)) host_->pointer(*this, {PointerKind::Exit, over, -1, 0, pointer_});
+}
+
+// A button's edges this frame as pointer events: Down on the element under the pointer; Up when the press began
+// on this document or the pointer is over it (a drop here of something dragged from elsewhere).
+void UiInstance::pointerButton(int button, bool pressed, bool released, int over, const UiInputFrame& in) {
+    if (pressed && over >= 0) {
+        downNode_[button] = over;
+        if (host_) host_->pointer(*this, {PointerKind::Down, over, -1, button, in.pointer});
+    }
+    if (released) {
+        const int began = isAlive(downNode_[button]) ? downNode_[button] : -1;
+        const bool here = downNode_[button] >= 0;
+        downNode_[button] = -1;
+        if (host_ && (here || over >= 0)) host_->pointer(*this, {PointerKind::Up, over, began, button, in.pointer});
+    }
 }
 
 void UiInstance::sliderFromPointer(int i, Vec2 p) {
@@ -1528,6 +1570,21 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             dropdownHover_ = h;
             touched();
         }
+    }
+    // pointer events: what the pointer is over (any element that takes it; an open popup covers them) and the buttons
+    {
+        pointer_ = in.pointer;
+        hasPointer_ = in.hasPointer;
+        const int over = overPopup ? -1 : hit;
+        if (over != pointerNode_) {
+            const int before = pointerNode_;
+            pointerNode_ = over;
+            if (host_ && before >= 0 && isAlive(before)) host_->pointer(*this, {PointerKind::Exit, before, -1, 0, in.pointer});
+            if (host_ && over >= 0) host_->pointer(*this, {PointerKind::Enter, over, -1, 0, in.pointer});
+        }
+        pointerButton(0, in.pressed && in.hasPointer, in.released, over, in);
+        pointerButton(1, (in.otherPressed & 2u) != 0 && in.hasPointer, (in.otherReleased & 2u) != 0, over, in);
+        pointerButton(2, (in.otherPressed & 4u) != 0 && in.hasPointer, (in.otherReleased & 4u) != 0, over, in);
     }
     if (in.hasPointer && (in.wheel.x != 0.0f || in.wheel.y != 0.0f) && hit >= 0 && !overPopup) {
         const int sv = scrollAncestor(hit);

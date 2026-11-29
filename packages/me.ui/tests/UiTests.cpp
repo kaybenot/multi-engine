@@ -73,7 +73,17 @@ struct Recorder final : UiHost {
         static const char* names[] = {"click", "change", "submit", "cancel"};
         log.push_back(std::string(names[static_cast<int>(kind)]) + " " + (node >= 0 ? ui.node(node).desc.name : std::string("-")));
     }
+    void pointer(UiInstance& ui, const UiPointerEvent& e) override {
+        auto name = [&](int n) { return n >= 0 ? ui.node(n).desc.name : std::string("-"); };
+        switch (e.kind) {
+            case PointerKind::Enter: log.push_back("enter " + name(e.node)); break;
+            case PointerKind::Exit: log.push_back("exit " + name(e.node)); break;
+            case PointerKind::Down: log.push_back("down" + std::to_string(e.button) + " " + name(e.node)); break;
+            case PointerKind::Up: log.push_back("up" + std::to_string(e.button) + " " + name(e.node) + " from " + name(e.pressed)); break;
+        }
+    }
     bool has(const std::string& s) const { return std::find(log.begin(), log.end(), s) != log.end(); }
+    int count(const std::string& s) const { return static_cast<int>(std::count(log.begin(), log.end(), s)); }
 };
 
 std::shared_ptr<DocumentDesc> parse(const char* json) {
@@ -991,6 +1001,124 @@ static void testCharts() {
     CHECK(ui.chart(node)->series[1].count == 50);  // the editor shows sample values
 }
 
+// Pointer events (enter / exit, every button down / up with where it began) and layout from code: what a slot
+// inventory with drag and drop, tooltips and a dragged icon needs.
+static void testPointerEventsAndLayoutFromCode() {
+    TestResources res;
+    auto doc = parse(R"({
+      "scaler": {"mode": "constantSize", "scale": 1},
+      "root": {"type": "Panel", "name": "Root", "ignorePointer": true, "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]}, "children": [
+        {"type": "Panel", "name": "Bag", "style": {"background": "#202020"},
+         "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [200, 100]}, "children": [
+          {"type": "Button", "name": "A", "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [50, 50]}},
+          {"type": "Button", "name": "B", "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [60, 0], "size": [50, 50]}}
+        ]},
+        {"type": "Panel", "name": "Drag", "ignorePointer": true, "style": {"background": "#ffffff"},
+         "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [10, 10], "size": [20, 20]}}
+      ]}})");
+    Recorder rec;
+    UiInstance ui;
+    ui.setHost(&rec);
+    ui.load(doc, res);
+    ui.setView(1000, 1000);
+    ui.update(0.0f, nullptr);
+    ui.layout();
+    auto frame = [&](float x, float y, const std::function<void(UiInputFrame&)>& set = {}) {
+        UiInputFrame f = at(x, y);
+        if (set) set(f);
+        ui.processInput(f);
+    };
+
+    // enter / exit: any element that takes the pointer (a button, a panel with a background), not one that ignores it
+    frame(25, 25);
+    CHECK(rec.has("enter A") && ui.pointerNode() == ui.find("A"));
+    frame(26, 26);
+    CHECK(rec.count("enter A") == 1);  // moving inside an element says nothing
+    frame(85, 25);
+    CHECK(rec.has("exit A") && rec.has("enter B"));
+    frame(150, 80);
+    CHECK(rec.has("exit B") && rec.has("enter Bag"));
+    frame(500, 500);
+    CHECK(rec.has("exit Bag") && ui.pointerNode() < 0);
+    Vec2 p;
+    CHECK(ui.pointer(p) && p.x == 500 && p.y == 500);
+
+    // a drag with the left button: down on A, up on B (no click: the button went up elsewhere)
+    rec.log.clear();
+    frame(25, 25, [](UiInputFrame& f) { f.pressed = f.down = true; });
+    frame(85, 25, [](UiInputFrame& f) { f.down = true; });
+    frame(85, 25, [](UiInputFrame& f) { f.released = true; });
+    CHECK(rec.has("down0 A") && rec.has("up0 B from A") && !rec.has("click A") && !rec.has("click B"));
+    // a plain click still clicks, with its down and up
+    rec.log.clear();
+    clickOn(ui, "A");
+    CHECK(rec.has("click A") && rec.has("down0 A") && rec.has("up0 A from A"));
+
+    // the right and middle buttons: events, never a click
+    rec.log.clear();
+    frame(85, 25, [](UiInputFrame& f) { f.otherPressed = 2; });
+    frame(85, 25, [](UiInputFrame& f) { f.otherReleased = 2; });
+    frame(150, 80, [](UiInputFrame& f) { f.otherPressed = 4; });
+    frame(25, 25, [](UiInputFrame& f) { f.otherReleased = 4; });
+    CHECK(rec.has("down1 B") && rec.has("up1 B from B") && rec.has("down2 Bag") && rec.has("up2 A from Bag") && !rec.has("click B"));
+
+    // dropped outside everything, and outside the document's view: the press that began here still ends here
+    rec.log.clear();
+    frame(25, 25, [](UiInputFrame& f) { f.pressed = f.down = true; });
+    frame(500, 500, [](UiInputFrame& f) { f.released = true; });
+    CHECK(rec.has("up0 - from A"));
+    rec.log.clear();
+    frame(25, 25, [](UiInputFrame& f) { f.pressed = f.down = true; });
+    frame(2000, 25, [](UiInputFrame& f) {
+        f.hasPointer = false;
+        f.released = true;
+    });
+    CHECK(rec.has("up0 - from A"));
+    Vec2 outside;
+    CHECK(!ui.pointer(outside) && outside.x == 2000);
+    // a drop here of something dragged from elsewhere: up without a down; a release over nothing says nothing
+    rec.log.clear();
+    frame(85, 25, [](UiInputFrame& f) { f.released = true; });
+    CHECK(rec.has("up0 B from -"));
+    rec.log.clear();
+    frame(500, 500, [](UiInputFrame& f) { f.released = true; });
+    CHECK(rec.count("up0 - from -") == 0);
+    // a press without the pointer (another document has it) is not this document's
+    frame(25, 25, [](UiInputFrame& f) {
+        f.hasPointer = false;
+        f.pressed = f.down = true;
+    });
+    CHECK(!rec.has("down0 A"));
+
+    // the document is hidden / the pointer leaves the view: what it was over is left
+    frame(25, 25);
+    rec.log.clear();
+    ui.resetPointer();
+    CHECK(rec.has("exit A") && ui.pointerNode() < 0);
+
+    // layout from code: an element placed by its anchors follows SetPosition / SetSize
+    const int drag = ui.find("Drag");
+    CHECK(rectOf(ui, "Drag") == (Rect{10, 10, 20, 20}));
+    ui.setPosition(drag, {300, 40});
+    ui.setSize(drag, {64, 32});
+    CHECK(ui.layoutDirty());
+    ui.layout();
+    CHECK(rectOf(ui, "Drag") == (Rect{300, 40, 64, 32}));
+    ui.setPosition(drag, {300, 40});
+    ui.setSize(drag, {64, 32});
+    CHECK(!ui.layoutDirty());  // the same values: nothing to lay out again
+    ui.setSize(drag, {-5, 10});
+    ui.layout();
+    CHECK(rectOf(ui, "Drag").w == 0 && rectOf(ui, "Drag").h == 10);
+    // the dragged icon ignores the pointer: what is under it gets the events
+    ui.setPosition(drag, {20, 20});
+    ui.setSize(drag, {20, 20});
+    ui.layout();
+    rec.log.clear();
+    frame(25, 25);
+    CHECK(rec.has("enter A"));
+}
+
 int main() {
     testSampleDocuments();
     testColorsAndJson();
@@ -1002,6 +1130,7 @@ int main() {
     testStyles();
     testInputAndActions();
     testClickWithHiddenButton();
+    testPointerEventsAndLayoutFromCode();
     testTextField();
     testTextEditing();
     testNavigationAndDropdown();

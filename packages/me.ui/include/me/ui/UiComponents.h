@@ -69,6 +69,45 @@ struct UiCanceled {
     uint32_t element = 0;  // the focused element, 0 = none
 };
 
+// The pointer came over an element that takes it (a control, a panel with a background, an image), or left it:
+// tooltips, highlights, drop targets. UiPointerExited has the same fields.
+struct UiPointerEntered {
+    uint64_t asset = 0;
+    int64_t tag = 0;        // Ui.SetTag of the element or the nearest ancestor
+    uint32_t document = 0;
+    uint32_t element = 0;
+};
+struct UiPointerExited : UiPointerEntered {};
+
+// A mouse button went down on an element (0 left, 1 right, 2 middle): the start of a drag, a context menu.
+struct UiPointerPressed {
+    uint64_t asset = 0;
+    int64_t tag = 0;
+    uint32_t document = 0;
+    uint32_t element = 0;
+    int32_t button = 0;
+    float x = 0.0f, y = 0.0f;  // the pointer, document units
+};
+
+// A mouse button went up over the document, or after it went down on it: a drop. `over`: the pointer is over
+// `element` (false: outside everything of this document); `began`: the button went down on `pressedElement`.
+struct UiPointerReleased {
+    uint64_t asset = 0;
+    int64_t tag = 0;            // of `element`
+    int64_t pressedTag = 0;     // of `pressedElement`
+    uint32_t document = 0;
+    uint32_t element = 0;
+    uint32_t pressedElement = 0;
+    int32_t button = 0;
+    float x = 0.0f, y = 0.0f;
+    uint8_t over = 0;
+    uint8_t began = 0;
+};
+
+inline constexpr const char* kUiPointerEnteredName = "MultiEngine.UiPointerEntered";
+inline constexpr const char* kUiPointerExitedName = "MultiEngine.UiPointerExited";
+inline constexpr const char* kUiPointerPressedName = "MultiEngine.UiPointerPressed";
+inline constexpr const char* kUiPointerReleasedName = "MultiEngine.UiPointerReleased";
 inline constexpr const char* kUiDocumentName = "MultiEngine.UiDocument";
 inline constexpr const char* kUiClickedName = "MultiEngine.UiClicked";
 inline constexpr const char* kUiValueChangedName = "MultiEngine.UiValueChanged";
@@ -77,9 +116,10 @@ inline constexpr const char* kUiCanceledName = "MultiEngine.UiCanceled";
 
 void registerUiComponents(ComponentRegistry& registry);
 
-// Registers the four events in a world's EventBus (C# may register them again with the same layout).
+// Registers the UI's events in a world's EventBus (C# may register them again with the same layout).
 struct UiEventTypes {
     int32_t clicked = -1, changed = -1, submitted = -1, canceled = -1;
+    int32_t pointerEntered = -1, pointerExited = -1, pointerPressed = -1, pointerReleased = -1;
 };
 UiEventTypes registerUiEvents(World& world);
 
