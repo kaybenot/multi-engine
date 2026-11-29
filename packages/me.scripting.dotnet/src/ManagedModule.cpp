@@ -346,6 +346,37 @@ const abi::NativeApi& nativeApi() {
         a.componentSetPredicted = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setPredicted(name ? name : "") ? 1 : 0;
         };
+        a.assetsList = [](int32_t type, const char* folder, uint64_t* out, uint32_t capacity) -> uint32_t {
+            const AssetDatabase* assets = activeAssets();
+            if (!assets || type < 0) return 0;
+            const auto list = assets->list(static_cast<AssetType>(type), folder ? folder : "");
+            for (uint32_t i = 0; out && i < capacity && i < list.size(); ++i) out[i] = list[i]->id;
+            return static_cast<uint32_t>(list.size());
+        };
+        a.assetPath = [](uint64_t id, char* buffer, uint32_t capacity) -> uint32_t {
+            const AssetDatabase* assets = activeAssets();
+            const AssetInfo* info = assets ? assets->find(id) : nullptr;
+            return info ? copyText(info->relative, buffer, capacity) : 0;
+        };
+        a.assetByPath = [](const char* relative) -> uint64_t {
+            const AssetDatabase* assets = activeAssets();
+            if (!assets || !relative || !*relative) return 0;
+            const std::u8string_view text(reinterpret_cast<const char8_t*>(relative));
+            const AssetInfo* info = assets->findByPath((assets->root() / std::filesystem::path(text)).lexically_normal());
+            return info ? info->id : 0;
+        };
+        a.assetType = [](uint64_t id) -> int32_t {
+            const AssetDatabase* assets = activeAssets();
+            const AssetInfo* info = assets ? assets->find(id) : nullptr;
+            return info ? static_cast<int32_t>(info->type) : 0;
+        };
+        a.assetReadText = [](uint64_t id, char* buffer, int64_t capacity) -> int64_t {
+            const AssetDatabase* assets = activeAssets();
+            std::string text;
+            if (!assets || !assets->readText(id, text)) return -1;
+            if (buffer && capacity > 0) std::memcpy(buffer, text.data(), std::min<size_t>(static_cast<size_t>(capacity), text.size()));
+            return static_cast<int64_t>(text.size());
+        };
         a.componentSetTransient = [](void* reg, const char* name) -> int32_t {
             return static_cast<ComponentRegistry*>(reg)->setTransient(name ? name : "") ? 1 : 0;
         };
