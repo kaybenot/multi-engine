@@ -5048,6 +5048,53 @@ static void testInputControls() {
         CHECK(client.input().simulatedCount == 0);
         client.setInput(nullptr);
     }
+    // the simulated mouse / keyboard (play_pointer, ui_interact) go in once a frame, at the start of update():
+    // what the UI masks after that (a Modal document) stays masked for every later input() of the frame (E45)
+    {
+        ComponentRegistry reg2;
+        registerBuiltins(reg2);
+        reg2.finalize();
+        LoopbackNetwork net;
+        RpcRegistry rpcs;
+        ClientHost client(net.connect(), reg2, rpcs);
+        for (bool device : {true, false}) {
+            InputState deviceState;
+            deviceState.clear();
+            client.setInput(device ? &deviceState : nullptr);
+            ClientHost::SimulatedStep down;
+            down.kind = ClientHost::SimulatedStep::Kind::Button;
+            down.code = kMouseLeft;
+            down.down = true;
+            client.queueSimulated(down);
+            ClientHost::SimulatedStep key;
+            key.kind = ClientHost::SimulatedStep::Kind::Key;
+            key.code = 44;  // Space
+            key.down = true;
+            client.queueSimulated(key);
+            client.update(0.016f);  // the button goes down
+            InputState& in = client.input();
+            CHECK((in.mouseButtons & (1u << kMouseLeft)) && (in.mousePressed & (1u << kMouseLeft)));
+            in.mouseButtons = in.mousePressed = 0;  // what UiWorld::processInput does under a Modal document
+            CHECK(client.input().mouseButtons == 0 && client.input().mousePressed == 0);  // game code: still masked
+            if (device) deviceState.endFrame();
+            client.update(0.016f);  // the key goes down; the button is still held, written again
+            CHECK((client.input().mouseButtons & (1u << kMouseLeft)) && client.input().mousePressed == 0);
+            CHECK(client.input().keys[44] == 1 && client.input().pressed[44] == 1);
+            std::memset(client.input().keys, 0, sizeof(InputState::keys));
+            std::memset(client.input().pressed, 0, sizeof(InputState::pressed));
+            CHECK(client.input().keys[44] == 0 && client.input().pressed[44] == 0);
+            ClientHost::SimulatedStep release;
+            release.kind = ClientHost::SimulatedStep::Kind::Release;
+            client.queueSimulated(release);
+            if (device) deviceState.endFrame();
+            client.update(0.016f);  // everything goes up
+            CHECK(client.input().mouseButtons == 0 && (client.input().mouseReleased & (1u << kMouseLeft)) && client.input().keys[44] == 0);
+            if (device) deviceState.endFrame();
+            client.update(0.016f);  // the player's devices again
+            CHECK(client.input().simulatedDevices == 0 && !client.simulatingDevices());
+        }
+        client.setInput(nullptr);
+    }
 }
 
 static void testSdkPackage(const std::filesystem::path& project) {

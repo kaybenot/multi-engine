@@ -182,16 +182,21 @@ void ClientHost::sendRpc(RpcId id, std::span<const uint8_t> payload, bool reliab
 }
 
 InputState& ClientHost::input() {
-    InputState* state = input_;
-    if (!state) {
-        noInput_.clear();  // game code may have written into it
-        state = &noInput_;
-    }
-    writeSimulated(*state);
-    return *state;
+    // The simulated mouse / keyboard went in once, in update(), before the UI took what it uses (E45): writing them
+    // again here would undo that. The simulated actions are refreshed (a release takes effect at once).
+    InputState& state = input_ ? *input_ : noInput_;
+    writeSimulatedActions(state);
+    return state;
 }
 
-void ClientHost::writeSimulated(InputState& state) {
+void ClientHost::beginInputFrame() {
+    if (!input_) noInput_.clear();  // game code may have written into it
+    InputState& state = input_ ? *input_ : noInput_;
+    writeSimulatedActions(state);
+    writeSimulatedDevices(state);
+}
+
+void ClientHost::writeSimulatedActions(InputState& state) {
     state.simulatedCount = 0;
     for (SimulatedHold& hold : simulated_) {
         if (state.simulatedCount >= static_cast<uint32_t>(InputState::kSimulatedCount)) break;
@@ -202,7 +207,10 @@ void ClientHost::writeSimulated(InputState& state) {
         slot.y = hold.y;
         hold.seen = true;
     }
-    // the simulated mouse / keyboard: its values replace the device's (written the same way on every call this frame)
+}
+
+void ClientHost::writeSimulatedDevices(InputState& state) {
+    // the simulated mouse / keyboard: its values replace the device's, once a frame (beginInputFrame)
     state.simulatedDevices = (simPointer_ ? kSimulatedPointer : 0u) | (simKeyboard_ ? kSimulatedKeyboard : 0u);
     if (simPointer_) {
         state.mouseX = simX_;
@@ -328,6 +336,7 @@ void ClientHost::update(float dt) {
     } report{*this};
     // timed holds end once game code has seen them (a short press is never lost on a slow frame)
     std::erase_if(simulated_, [&](const SimulatedHold& h) { return h.until > 0.0 && h.seen && time_ >= h.until; });
+    beginInputFrame();  // the simulated devices, before the UI (a system's preUpdate) masks what it takes
     // Local events: whatever is still queued is delivered and the frame ends, on every path out.
     struct EventFrame {
         EventBus& events;

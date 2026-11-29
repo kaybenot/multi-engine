@@ -98,6 +98,8 @@ For what is not an action: `Input.MousePosition` (pixels from the view's top-lef
 
 An action can also be "pressed" without a device: the MCP tool `play_input` (and the `inputs` list of `play_run`) presses, holds and releases actions or sets an axis value for a chosen client of play mode. In C++ it is `ClientHost::simulateAction("Player/Jump", 1, 0, seconds)`. The value is merged with the devices (the stronger wins), works without window focus, and interactions (hold, tap) count as for a key. Game code does not need to know about it.
 
+The simulated mouse and keyboard (`play_pointer`, `ui_interact`, `build_client_ui`, `build_client_input`; in C++ `ClientHost::queueSimulated`) replace the device's values once a frame, at the start of the client's update and before the UI takes its input. What the UI uses is hidden from the game just as for a real mouse: a click on a button, or on anything under a Modal document (a pause menu), never reaches the game's actions.
+
 ## Cameras
 
 A camera is an entity with a [Camera](api:Camera) and a [Transform](api:Transform). The client draws what the camera with the highest `Priority` sees, looking along the entity's forward axis (-Z). Without a camera the screen is black with *No camera*.

@@ -98,6 +98,8 @@ Do rzeczy, które nie są akcjami: `Input.MousePosition` (piksele od lewego gór
 
 Akcję można też „nacisnąć” bez urządzenia: narzędzie MCP `play_input` (i lista `inputs` w `play_run`) wciska, przytrzymuje i puszcza akcje albo ustawia wartość osi wybranemu klientowi trybu gry. W C++ to `ClientHost::simulateAction("Player/Jump", 1, 0, sekundy)`. Wartość jest łączona z urządzeniami (wygrywa silniejsza), działa bez fokusu okna, a interakcje (przytrzymanie, stuknięcie) liczą się jak dla klawisza. Kod gry nie musi nic o tym wiedzieć.
 
+Symulowana mysz i klawiatura (`play_pointer`, `ui_interact`, `build_client_ui`, `build_client_input`; w C++ `ClientHost::queueSimulated`) zastępują wartości urządzenia raz na klatkę, na początku aktualizacji klienta, przed tym, jak UI weźmie swoje wejście. To, czego użyło UI, gra nie widzi, tak samo jak przy prawdziwej myszy: kliknięcie w przycisk albo w cokolwiek pod dokumentem Modal (menu pauzy) nigdy nie dochodzi do akcji gry.
+
 ## Kamery
 
 Kamera to encja z komponentem [Camera](api:Camera) i [Transform](api:Transform). Klient rysuje to, co widzi kamera o najwyższym `Priority`, patrząc wzdłuż osi „do przodu” encji (-Z). Bez kamery widać czarny ekran z napisem *No camera*.

@@ -288,7 +288,9 @@ public:
 
     // Player input for this client (read by C# client systems, which also write cursorLocked
     // into it). nullptr = no input (all zero). The InputState must outlive the host or be reset
-    // to nullptr first.
+    // to nullptr first. input() gives the state as it is now: the simulated mouse / keyboard are
+    // written into it once a frame at the start of update(), before any system's preUpdate (the UI
+    // masks what it takes there), so every later call this frame sees what the UI left.
     void setInput(InputState* input) { input_ = input; }
     InputState& input();
 
@@ -336,7 +338,9 @@ private:
     uint32_t simButtons_ = 0, simPressed_ = 0, simReleased_ = 0;
     std::vector<int> simKeys_, simKeysPressed_, simKeysReleased_;
     std::string simText_;
-    void writeSimulated(InputState& state);
+    void beginInputFrame();  // update(): clears the no-device state, writes the simulated actions and devices
+    void writeSimulatedActions(InputState& state);
+    void writeSimulatedDevices(InputState& state);
     InputState* input_ = nullptr;
     InputState noInput_{};  // what input() gives without input (cleared every frame)
     struct PendingComp {
