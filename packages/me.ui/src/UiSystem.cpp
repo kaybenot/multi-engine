@@ -405,6 +405,10 @@ public:
         if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitSignal(*doc, kind, node);
     }
 
+    void pointer(UiInstance& /*ui*/, const UiPointerEvent& event) override {
+        if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitPointer(*doc, event);
+    }
+
 private:
     UiWorld& world_;
     EntityId entity_;
@@ -618,6 +622,64 @@ void UiWorld::emitSignal(Doc& doc, SignalKind kind, int node) {
     }
 }
 
+// Pointer events of a document for game code (UiPointerEntered / Exited / Pressed / Released).
+void UiWorld::emitPointer(Doc& doc, const UiPointerEvent& event) {
+    if (!interactive_ || !doc.ui) return;
+    UiInstance& ui = *doc.ui;
+    EventBus& bus = world_.events();
+    auto send = [&](int32_t type, const void* data, size_t size) {
+        if (type >= 0 && bus.type(static_cast<uint32_t>(type)).layout.size == size) bus.emit(static_cast<uint32_t>(type), data, "UI");
+    };
+    const bool has = event.node >= 0 && ui.isAlive(event.node);
+    switch (event.kind) {
+        case PointerKind::Enter:
+        case PointerKind::Exit: {
+            if (!has) return;
+            UiPointerEntered e;
+            e.asset = doc.asset;
+            e.tag = ui.tagOf(event.node);
+            e.document = doc.entity;
+            e.element = ui.idOf(event.node);
+            send(event.kind == PointerKind::Enter ? events_.pointerEntered : events_.pointerExited, &e, sizeof(e));
+            break;
+        }
+        case PointerKind::Down: {
+            if (!has) return;
+            UiPointerPressed e;
+            e.asset = doc.asset;
+            e.tag = ui.tagOf(event.node);
+            e.document = doc.entity;
+            e.element = ui.idOf(event.node);
+            e.button = event.button;
+            e.x = event.position.x;
+            e.y = event.position.y;
+            send(events_.pointerPressed, &e, sizeof(e));
+            break;
+        }
+        case PointerKind::Up: {
+            const bool began = event.pressed >= 0 && ui.isAlive(event.pressed);
+            UiPointerReleased e;
+            e.asset = doc.asset;
+            e.document = doc.entity;
+            if (has) {
+                e.tag = ui.tagOf(event.node);
+                e.element = ui.idOf(event.node);
+                e.over = 1;
+            }
+            if (began) {
+                e.pressedTag = ui.tagOf(event.pressed);
+                e.pressedElement = ui.idOf(event.pressed);
+                e.began = 1;
+            }
+            e.button = event.button;
+            e.x = event.position.x;
+            e.y = event.position.y;
+            send(events_.pointerReleased, &e, sizeof(e));
+            break;
+        }
+    }
+}
+
 void UiWorld::subscribeReactions() {
     if (!interactive_) return;
     EventBus& bus = world_.events();
@@ -729,6 +791,9 @@ void UiWorld::processInput(InputState& in, float dt) {
     base.down = down;
     base.pressed = pressed;
     base.released = released;
+    // the right and middle buttons: pointer events only (UiPointerPressed / Released), as bits 1 and 2
+    base.otherPressed = pointerIn ? (in.mousePressed & ((1u << kMouseRight) | (1u << kMouseMiddle))) : 0u;
+    base.otherReleased = pointerIn ? (in.mouseReleased & ((1u << kMouseRight) | (1u << kMouseMiddle))) : 0u;
     base.wheel = {in.wheelX, in.wheel};
     base.dt = dt;
     if (keysIn) {

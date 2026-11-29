@@ -118,6 +118,45 @@ public sealed class HudSystem : ClientSystem
 
 Pozostałe: `Ui.Close`, `Show` / `Hide` / `IsShown` (cały dokument), `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (listy rozwijane), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(encja, dokument)` (tabliczka w świecie 3D na encji).
 
+### Wskaźnik: podpowiedzi, przeciąganie, menu kontekstowe
+
+Każdy element, który przyjmuje wskaźnik (kontrolka, panel z tłem, obraz; nie taki z *Ignore pointer*), zgłasza, co wskaźnik z nim robi, jako zdarzenia obsługiwane w kodzie gry tak jak `UiClicked`:
+
+| Zdarzenie | Kiedy | Pola |
+|---|---|---|
+| `UiPointerEntered` / `UiPointerExited` | wskaźnik wszedł nad element / zszedł z niego | `Document`, `Element`, `Tag` |
+| `UiPointerPressed` | przycisk myszy został wciśnięty na elemencie | + `Button` (`UiPointerButton.Left` / `Right` / `Middle`), `X`, `Y` (jednostki dokumentu) |
+| `UiPointerReleased` | przycisk został puszczony nad dokumentem (`Over`: na `Element`) albo po wciśnięciu na nim (`Began`: na `PressedElement`, `PressedTag`), gdziekolwiek jest wtedy wskaźnik | + `Button`, `X`, `Y` |
+
+`Tag` to `Ui.SetTag` elementu albo najbliższego przodka, więc dane slotu przychodzą razem ze zdarzeniem. Kod sam ustawia elementy przez `Ui.SetPosition` i `Ui.SetSize` (elementy kładzione kotwicami: kontener rodzica *None* albo *Ignore layout*); `Ui.TryGetPointer` daje wskaźnik w jednostkach dokumentu, a `Ui.ElementAt` element w punkcie.
+
+```csharp
+// ekwipunek ze slotami: przeciągnij przedmiot ze slotu na slot, upuść poza oknem, żeby go wyrzucić
+[Handler]
+void OnPress(in UiPointerPressed e)
+{
+    if (e.Document != _bag || e.Button != UiPointerButton.Left) return;
+    Ui.SetImage(_bag, UiDocuments.Bag.Drag, IconOf(slot: e.Tag));   // "Drag": kotwica i pivot w lewym górnym rogu, ignoruje wskaźnik
+    Ui.SetVisible(_bag, UiDocuments.Bag.Drag, true);
+}
+
+public override void OnTick(float dt)
+{
+    if (Ui.TryGetPointer(_bag, out float x, out float y)) Ui.SetPosition(_bag, UiDocuments.Bag.Drag, x - 32, y - 32);
+}
+
+[Handler]
+void OnRelease(in UiPointerReleased e)
+{
+    if (e.Document != _bag || e.Button != UiPointerButton.Left || !e.Began) return;
+    Ui.SetVisible(_bag, UiDocuments.Bag.Drag, false);
+    if (e.Over) Net.Send(new MoveItem((int)e.PressedTag, (int)e.Tag));
+    else Net.Send(new DropItem((int)e.PressedTag));
+}
+```
+
+Kliknięcie nadal przychodzi jako `UiClicked` (wciśnięcie i puszczenie na tym samym przycisku). Prawy i środkowy przycisk dają tylko te zdarzenia; nad UI gra nie widzi też ich wciśnięć.
+
 ## Wykresy
 
 Element `Chart` rysuje wartości w czasie: **Linia**, **Obszar**, **Słupki** (słupek na wartość, np. czas każdej klatki), **Słupki skumulowane** (części całości: CPU i czekanie), **Histogram** (jak często wypadają wartości z każdego przedziału) i **Mini wykres** (mała linia bez osi, obok tekstu). Ma kotwice, kontenery i klasy jak każdy element i zmienia rozmiar razem z rodzicem.

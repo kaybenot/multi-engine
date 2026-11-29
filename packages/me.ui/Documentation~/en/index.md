@@ -118,6 +118,45 @@ public sealed class HudSystem : ClientSystem
 
 Also: `Ui.Close`, `Show` / `Hide` / `IsShown` (a whole document), `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (dropdowns), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(entity, document)` (a panel at an entity in the 3D world).
 
+### The pointer: tooltips, drag and drop, context menus
+
+Every element that takes the pointer (a control, a panel with a background, an image; not one with *Ignore pointer*) reports what the pointer does to it, as events game code handles like `UiClicked`:
+
+| Event | When | Fields |
+|---|---|---|
+| `UiPointerEntered` / `UiPointerExited` | the pointer came over the element / left it | `Document`, `Element`, `Tag` |
+| `UiPointerPressed` | a mouse button went down on it | + `Button` (`UiPointerButton.Left` / `Right` / `Middle`), `X`, `Y` (document units) |
+| `UiPointerReleased` | a button went up over the document (`Over`: on `Element`), or after it went down on it (`Began`: on `PressedElement`, `PressedTag`), wherever the pointer is by then | + `Button`, `X`, `Y` |
+
+`Tag` is `Ui.SetTag` of the element or its nearest ancestor, so a slot's data comes with the event. Code places elements itself with `Ui.SetPosition` and `Ui.SetSize` (elements placed by their anchors: the parent's container is *None*, or *Ignore layout*); `Ui.TryGetPointer` gives the pointer in the document's units and `Ui.ElementAt` the element at a point.
+
+```csharp
+// a slot inventory: drag an item from slot to slot, drop it outside to throw it away
+[Handler]
+void OnPress(in UiPointerPressed e)
+{
+    if (e.Document != _bag || e.Button != UiPointerButton.Left) return;
+    Ui.SetImage(_bag, UiDocuments.Bag.Drag, IconOf(slot: e.Tag));   // "Drag": anchor and pivot top left, ignores the pointer
+    Ui.SetVisible(_bag, UiDocuments.Bag.Drag, true);
+}
+
+public override void OnTick(float dt)
+{
+    if (Ui.TryGetPointer(_bag, out float x, out float y)) Ui.SetPosition(_bag, UiDocuments.Bag.Drag, x - 32, y - 32);
+}
+
+[Handler]
+void OnRelease(in UiPointerReleased e)
+{
+    if (e.Document != _bag || e.Button != UiPointerButton.Left || !e.Began) return;
+    Ui.SetVisible(_bag, UiDocuments.Bag.Drag, false);
+    if (e.Over) Net.Send(new MoveItem((int)e.PressedTag, (int)e.Tag));
+    else Net.Send(new DropItem((int)e.PressedTag));
+}
+```
+
+A click still arrives as `UiClicked` (a press and a release on the same button element). The right and middle buttons only make these events; over the UI the game does not see their presses either.
+
 ## Charts
 
 A `Chart` element draws values over time: **Line**, **Area**, **Bars** (one bar per value, e.g. every frame's time), **Stacked bars** (parts of a whole: CPU and waiting), **Histogram** (how often each range of values occurs) and **Sparkline** (a small line without axes, next to a text). It has anchors, containers and classes like every element and resizes with its parent.

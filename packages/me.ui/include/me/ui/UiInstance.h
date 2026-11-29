@@ -77,6 +77,23 @@ struct ResolvedStyle {
 
 enum class SignalKind : uint8_t { Click, Change, Submit, Cancel };
 
+// What the pointer did to an element of a document: for tooltips, drag and drop, context menus (game code gets
+// these as UiPointerEntered / Exited / Pressed / Released). Any element that takes the pointer counts, not only
+// controls: a panel with a background, an image.
+enum class PointerKind : uint8_t {
+    Enter,  // the pointer came over `node`
+    Exit,   // ...and left it
+    Down,   // a button went down on `node`
+    Up,     // a button went up: `node` is what is under the pointer now, `pressed` where it went down
+};
+struct UiPointerEvent {
+    PointerKind kind = PointerKind::Enter;
+    int node = -1;     // Up: -1 when the pointer is over nothing of this document
+    int pressed = -1;  // Up: -1 when the button did not go down on this document
+    int button = 0;    // 0 left, 1 right, 2 middle
+    Vec2 position;     // document units
+};
+
 class UiInstance;
 
 // Where a document's effects leave it: events for the game, closing the document. Optional.
@@ -89,6 +106,8 @@ public:
     virtual void close(UiInstance& /*ui*/) {}
     // A click, change, submit (node >= 0) or cancel (node = the focused one or -1), after the element's own actions ran.
     virtual void signal(UiInstance& /*ui*/, SignalKind /*kind*/, int /*node*/) {}
+    // The pointer came over / left an element, or a mouse button went down / up (see UiPointerEvent).
+    virtual void pointer(UiInstance& /*ui*/, const UiPointerEvent& /*event*/) {}
 };
 
 // One frame of input for a document, in document units.
@@ -112,6 +131,8 @@ struct UiInputFrame {
     bool hasPointer = false;  // the pointer is over this document (and not over one on top of it)
     Vec2 pointer;
     bool down = false, pressed = false, released = false;  // the primary button (left mouse)
+    // The other buttons' edges, for pointer events only (bit 1: right, bit 2: middle; controls use the primary one).
+    uint32_t otherPressed = 0, otherReleased = 0;
     Vec2 wheel;               // + up / right
     // keyboard (pressed or auto-repeated this frame) and typed text
     std::string_view typed;
@@ -231,6 +252,18 @@ public:
     void setVisible(int i, bool visible);
     void setEnabled(int i, bool enabled);
     void setImage(int i, AssetId image);
+    // Layout from code: the offset from the anchor point and the fixed size (LayoutDesc::position / size), for
+    // elements placed by their anchors (the parent's container is None, or ignoreLayout): a dragged item following
+    // the pointer, things of several cells laid over a grid.
+    void setPosition(int i, Vec2 position);
+    void setSize(int i, Vec2 size);
+    // Where the pointer was at the last processInput (document units); false while it is not over this document's view.
+    bool pointer(Vec2& out) const {
+        out = pointer_;
+        return hasPointer_;
+    }
+    // The element the pointer is over (the one pointer events name), or -1.
+    int pointerNode() const { return pointerNode_; }
     void setOptions(int i, std::vector<std::string> options);
     bool hasClass(int i, std::string_view cls) const;
     void addClass(int i, const std::string& cls);
@@ -356,6 +389,12 @@ private:
     // interaction
     int hovered_ = -1, pressed_ = -1, focused_ = -1, dropdown_ = -1, dropdownHover_ = -1;
     Rect dropdownRect_;
+    // pointer events (UiPointerEvent): the element under the pointer, where each button went down, the last pointer
+    int pointerNode_ = -1;
+    int downNode_[3] = {-1, -1, -1};
+    Vec2 pointer_;
+    bool hasPointer_ = false;
+    void pointerButton(int button, bool pressed, bool released, int over, const UiInputFrame& in);
     int scrollDrag_ = -1;    // a ScrollView whose scrollbar is dragged
     float scrollGrab_ = 0.0f;
     float caretTime_ = 0.0f;

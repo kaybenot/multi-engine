@@ -59,6 +59,36 @@ UiEventTypes registerUiEvents(World& world) {
                                                                    ME_UI_EVENT_FIELD(UiCanceled, document, "Document", UInt),
                                                                    ME_UI_EVENT_FIELD(UiCanceled, element, "Element", UInt),
                                                                });
+    const std::vector<FieldDesc> hover = {
+        ME_UI_EVENT_FIELD(UiPointerEntered, asset, "Asset", Asset),
+        ME_UI_EVENT_FIELD(UiPointerEntered, tag, "Tag", Int),
+        ME_UI_EVENT_FIELD(UiPointerEntered, document, "Document", UInt),
+        ME_UI_EVENT_FIELD(UiPointerEntered, element, "Element", UInt),
+    };
+    t.pointerEntered = bus.registerType<UiPointerEntered>(kUiPointerEnteredName, hover);
+    t.pointerExited = bus.registerType<UiPointerExited>(kUiPointerExitedName, hover);
+    t.pointerPressed = bus.registerType<UiPointerPressed>(kUiPointerPressedName, {
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, asset, "Asset", Asset),
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, tag, "Tag", Int),
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, document, "Document", UInt),
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, element, "Element", UInt),
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, button, "Button", Int),
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, x, "X", Float),
+                                                                                     ME_UI_EVENT_FIELD(UiPointerPressed, y, "Y", Float),
+                                                                                 });
+    t.pointerReleased = bus.registerType<UiPointerReleased>(kUiPointerReleasedName, {
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, asset, "Asset", Asset),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, tag, "Tag", Int),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, pressedTag, "PressedTag", Int),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, document, "Document", UInt),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, element, "Element", UInt),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, pressedElement, "PressedElement", UInt),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, button, "Button", Int),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, x, "X", Float),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, y, "Y", Float),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, over, "Over", Bool),
+                                                                                        ME_UI_EVENT_FIELD(UiPointerReleased, began, "Began", Bool),
+                                                                                    });
     return t;
 }
 

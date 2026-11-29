@@ -148,6 +148,7 @@ private:
     void subscribeReactions();
     void onEvent(int32_t type, const void* data);
     void emitSignal(Doc& doc, SignalKind kind, int node);
+    void emitPointer(Doc& doc, const UiPointerEvent& event);
 
     struct FieldRef {
         ComponentId component = kInvalidComponent;
