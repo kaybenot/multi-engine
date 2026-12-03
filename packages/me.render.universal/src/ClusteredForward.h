@@ -63,8 +63,9 @@ private:
     std::vector<Aabb> bounds_;
     Mat4 boundsProjection_;
     float boundsNear_ = -1, boundsFar_ = -1;
-    // scratch
-    std::vector<std::vector<uint32_t>> perCluster_;
+    // scratch: (cluster, light) of every hit in the order found, and where each cluster's list is filled next
+    std::vector<uint32_t> hits_;
+    std::vector<uint32_t> cursor_;
 };
 
 }  // namespace me::render

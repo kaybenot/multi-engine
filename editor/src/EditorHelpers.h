@@ -21,6 +21,8 @@ bool staticCandidate(const World& world, EntityId e);
 const char* assetTypeName(AssetType type);  // translated ("Model", "Prefab", ...)
 // The Project window caches what is in the folders (ContentBrowser.cpp): read them again.
 void invalidateFolderListings();
+// Stops watching the project's folder for changes (the project closes: its folder may be moved or deleted).
+void stopWatchingProjectFolder();
 
 // Asset fields (AssetPicker.cpp): mask = bits (1 << AssetType), 0 = any kind of file.
 bool assetTypeAllowed(uint32_t mask, AssetType type);

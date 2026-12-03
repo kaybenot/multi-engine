@@ -133,8 +133,13 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
     if (positional.empty()) return;
 
     buildClusterBounds(view);
-    perCluster_.resize(kClusters);
-    for (auto& c : perCluster_) c.clear();
+    // Every hit (cluster, light) goes into one flat list while each cluster counts its own; the clusters' lists are
+    // laid out from the counts afterwards. The loop over a light's clusters runs a few hundred thousand times a frame
+    // with many lights: plain pointers and comparisons there (a vector per cluster and std::max over a list made it
+    // the most expensive thing of the frame in debug builds: checked iterators, calls that are not inlined).
+    const Aabb* bounds = bounds_.data();
+    uint32_t* counts = clusters_.data();  // [cluster * 2 + 1]
+    size_t hitCount = 0;
     for (const SceneLight* l : positional) {
         const uint32_t index = static_cast<uint32_t>(lights_.size());
         const Vec3 c = transformPoint(view.view, l->position);
@@ -182,29 +187,46 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
             y0 = tile(minY, kY);
             y1 = tile(maxY, kY);
         }
-        bool any = false;
+        // room for every cluster of the light's box
+        const size_t cells = static_cast<size_t>(z1 - z0 + 1) * (y1 - y0 + 1) * (x1 - x0 + 1);
+        if (hits_.size() < (hitCount + cells) * 2) hits_.resize(std::max((hitCount + cells) * 2, hits_.size() * 2));
+        uint32_t* hits = hits_.data();
+        const size_t before = hitCount;
+        const float r2 = r * r;
         for (uint32_t z = z0; z <= z1; ++z)
-            for (uint32_t y = y0; y <= y1; ++y)
-                for (uint32_t x = x0; x <= x1; ++x) {
-                    const uint32_t ci = (z * kY + y) * kX + x;
-                    const Aabb& b = bounds_[ci];
-                    const float dx = std::max({b.min.x - c.x, 0.0f, c.x - b.max.x});
-                    const float dy = std::max({b.min.y - c.y, 0.0f, c.y - b.max.y});
-                    const float dz = std::max({b.min.z - c.z, 0.0f, c.z - b.max.z});
-                    if (dx * dx + dy * dy + dz * dz > r * r) continue;
-                    perCluster_[ci].push_back(index);
-                    any = true;
+            for (uint32_t y = y0; y <= y1; ++y) {
+                uint32_t ci = (z * kY + y) * kX + x0;
+                for (uint32_t x = x0; x <= x1; ++x, ++ci) {
+                    const Aabb& b = bounds[ci];
+                    // from the sphere's center to the box, along each axis (0 between its sides)
+                    const float dx = c.x < b.min.x ? b.min.x - c.x : c.x > b.max.x ? c.x - b.max.x : 0.0f;
+                    const float dy = c.y < b.min.y ? b.min.y - c.y : c.y > b.max.y ? c.y - b.max.y : 0.0f;
+                    const float dz = c.z < b.min.z ? b.min.z - c.z : c.z > b.max.z ? c.z - b.max.z : 0.0f;
+                    if (dx * dx + dy * dy + dz * dz > r2) continue;
+                    hits[hitCount * 2] = ci;
+                    hits[hitCount * 2 + 1] = index;
+                    ++hitCount;
+                    ++counts[ci * 2 + 1];
                 }
-        if (!any) {
+            }
+        if (hitCount == before) {  // touches no cluster
             lights_.pop_back();
             sources_.pop_back();
         }
     }
+    // each cluster's range of the flat list, then its lights in the order they were found (ascending indices)
+    cursor_.resize(kClusters);
+    uint32_t* cursor = cursor_.data();
+    uint32_t total = 0;
     for (uint32_t ci = 0; ci < kClusters; ++ci) {
-        clusters_[ci * 2] = static_cast<uint32_t>(indices_.size());
-        clusters_[ci * 2 + 1] = static_cast<uint32_t>(perCluster_[ci].size());
-        indices_.insert(indices_.end(), perCluster_[ci].begin(), perCluster_[ci].end());
+        counts[ci * 2] = total;
+        cursor[ci] = total;
+        total += counts[ci * 2 + 1];
     }
+    indices_.resize(total);
+    uint32_t* indices = indices_.data();
+    const uint32_t* hits = hits_.data();
+    for (size_t i = 0; i < hitCount; ++i) indices[cursor[hits[i * 2]]++] = hits[i * 2 + 1];
 }
 
 }  // namespace me::render

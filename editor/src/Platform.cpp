@@ -784,6 +784,37 @@ void FileLock::release() {
 bool FileLock::held() const { return fd_ >= 0; }
 #endif
 
+// ---------------------------------------------------------------- FolderWatch
+
+#ifdef _WIN32
+void FolderWatch::watch(const fs::path& folder) {
+    if (handle_ && folder == folder_) return;
+    stop();
+    if (folder.empty()) return;
+    const HANDLE h = FindFirstChangeNotificationW(folder.wstring().c_str(), TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+    if (h == INVALID_HANDLE_VALUE) return;
+    handle_ = h;
+    folder_ = folder;
+}
+
+void FolderWatch::stop() {
+    if (handle_) FindCloseChangeNotification(static_cast<HANDLE>(handle_));
+    handle_ = nullptr;
+    folder_.clear();
+}
+
+bool FolderWatch::changed() {
+    if (!handle_ || WaitForSingleObject(static_cast<HANDLE>(handle_), 0) != WAIT_OBJECT_0) return false;
+    // armed again: a change from now on signals the handle (one made meanwhile is kept by the system)
+    if (!FindNextChangeNotification(static_cast<HANDLE>(handle_))) stop();  // the folder is gone: by age from now on
+    return true;
+}
+#else
+void FolderWatch::watch(const fs::path&) {}
+void FolderWatch::stop() {}
+bool FolderWatch::changed() { return false; }
+#endif
+
 fs::path installedEngineDir() {
     static const fs::path dir = [] {
         const fs::path engine = native::executableDirectory().parent_path();

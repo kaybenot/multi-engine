@@ -399,6 +399,7 @@ void EditorApp::closeProject() {
     if (thumbnails_) thumbnails_->setAssets(nullptr);
     projectOpen_ = false;
     projectLock_.release();  // another editor may open it now
+    stopWatchingProjectFolder();
     updateMcpDiscovery();
 }
 

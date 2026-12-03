@@ -73,9 +73,11 @@ TypeStyle styleFor(const fs::path& p, bool directory) {
     }
 }
 
-// What is on disk is read at most every two seconds per folder (and again right after the editor's
-// own file operations: invalidateFolderListings()), not every frame: reading the folders of the
-// tree and the grid every frame was most of the Project window's cost.
+// What is on disk is read when it changed, not every frame (reading the folders of the tree and the grid
+// every frame was most of the Project window's cost): right after the editor's own file operations
+// (invalidateFolderListings()), and after a file or folder was added, removed or renamed in the project's
+// folder by anything else (g_projectWatch: the file system tells, no folder is read to find out). Where
+// the file system does not tell (FolderWatch::watching() is false), at most every two seconds per folder.
 struct FolderListing {
     std::vector<fs::path> entries;  // folders first, then files, each by name
     std::vector<char> isDir;        // per entry
@@ -90,8 +92,38 @@ int g_refreshFrame = -1, g_refreshes = 0;
 std::map<fs::path, FolderListing> g_listings;
 uint64_t g_listingGeneration = 1;
 
+FolderWatch g_projectWatch;
+std::chrono::steady_clock::time_point g_diskChanged = std::chrono::steady_clock::now();  // the last change the watch told
+
+// Once a frame, before the window lists anything: what was read before a change on disk is old.
+void pollProjectFolder(const fs::path& root) {
+    g_projectWatch.watch(root);
+    if (g_projectWatch.changed()) g_diskChanged = std::chrono::steady_clock::now();
+}
+
 bool listingFresh(std::chrono::steady_clock::time_point read, uint64_t generation) {
-    return generation == g_listingGeneration && std::chrono::steady_clock::now() - read < kListingMaxAge;
+    if (generation != g_listingGeneration) return false;
+    if (g_projectWatch.watching()) return read > g_diskChanged;
+    return std::chrono::steady_clock::now() - read < kListingMaxAge;
+}
+
+// fs::is_directory for the few paths the window asks about every frame, asked again like the listings.
+bool isDirectoryCached(const fs::path& path) {
+    struct Entry {
+        bool directory = false;
+        std::chrono::steady_clock::time_point read;
+        uint64_t generation = 0;
+    };
+    static std::map<fs::path, Entry> cache;
+    if (cache.size() > 64 && !cache.count(path)) cache.clear();  // (the selected file changes: not kept forever)
+    Entry& e = cache[path];
+    if (!listingFresh(e.read, e.generation)) {
+        std::error_code ec;
+        e.directory = fs::is_directory(path, ec);
+        e.read = std::chrono::steady_clock::now();
+        e.generation = g_listingGeneration;
+    }
+    return e.directory;
 }
 
 // Stays valid while other folders are listed (a std::map node), until this folder is read again.
@@ -152,6 +184,8 @@ std::string fitText(const std::string& text, float width) {
 }  // namespace
 
 void invalidateFolderListings() { ++g_listingGeneration; }
+
+void stopWatchingProjectFolder() { g_projectWatch.stop(); }
 
 bool EditorApp::acceptMoveDrop(const fs::path& targetFolder) {
     bool done = false;
@@ -333,7 +367,8 @@ void EditorApp::drawContentBrowser() {
     }
     undoService().bind(*filesUndo_);  // renames, moves, new files, deletions
     std::error_code ec;
-    if (contentFolder_.empty() || !fs::is_directory(contentFolder_, ec)) contentFolder_ = project_.assetsDir();
+    pollProjectFolder(project_.root);
+    if (contentFolder_.empty() || !isDirectoryCached(contentFolder_)) contentFolder_ = project_.assetsDir();
     using ui::Icon;
 
     // ---- toolbar: create, import | path | search, kind, view
@@ -424,9 +459,9 @@ void EditorApp::drawContentBrowser() {
     const float statusH = ImGui::GetFrameHeight();
     if (ImGui::BeginChild("tree", ImVec2(treeWidth, -statusH), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
         drawFolderTree(project_.assetsDir(), "Assets");
-        if (fs::is_directory(project_.audioDir(), ec)) drawFolderTree(project_.audioDir(), tr("Audio"));
+        if (isDirectoryCached(project_.audioDir())) drawFolderTree(project_.audioDir(), tr("Audio"));
         drawFolderTree(project_.scriptsDir(), tr("Scripts (C#)"));
-        if (fs::is_directory(project_.packagesDir(), ec)) drawFolderTree(project_.packagesDir(), tr("Packages"));
+        if (isDirectoryCached(project_.packagesDir())) drawFolderTree(project_.packagesDir(), tr("Packages"));
     }
     ImGui::EndChild();
     ImGui::SameLine();
@@ -436,7 +471,7 @@ void EditorApp::drawContentBrowser() {
     {
         const fs::path& shown = selection_.hasFile() ? selection_.file() : contentFolder_;
         const std::string rel = pathToUtf8(shown.lexically_relative(project_.root).generic_u8string());
-        const AssetType type = fs::is_directory(shown, ec) ? AssetType::Folder : AssetDatabase::typeFromExtension(shown);
+        const AssetType type = isDirectoryCached(shown) ? AssetType::Folder : AssetDatabase::typeFromExtension(shown);
         ui::icon(ui::assetIcon(static_cast<int>(type)), ui::assetColor(static_cast<int>(type)), ImGui::GetFontSize() * 0.9f);
         ImGui::SameLine();
         ImGui::AlignTextToFramePadding();

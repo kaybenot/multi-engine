@@ -145,6 +145,28 @@ private:
 #endif
 };
 
+// Tells when a file or folder was added, removed or renamed in a folder or anywhere below it, without reading
+// anything: the file system's change notifications (Windows). Elsewhere nothing is watched (watching() is false) and
+// callers read by age instead. changed() is cheap enough to ask every frame.
+class FolderWatch {
+public:
+    FolderWatch() = default;
+    ~FolderWatch() { stop(); }
+    FolderWatch(const FolderWatch&) = delete;
+    FolderWatch& operator=(const FolderWatch&) = delete;
+
+    // Watches this folder instead of the one before (the same folder again: nothing happens).
+    void watch(const std::filesystem::path& folder);
+    void stop();
+    bool watching() const { return handle_ != nullptr; }
+    // True once after a change (or a burst of changes) since the last call.
+    bool changed();
+
+private:
+    std::filesystem::path folder_;
+    void* handle_ = nullptr;  // change notification handle (Windows)
+};
+
 // Opens a URL (https://... or file:///...#anchor) in the default browser. The anchor of a local
 // file survives (Windows drops it when a file URL is passed to the shell directly).
 void openUrl(const std::string& url);
