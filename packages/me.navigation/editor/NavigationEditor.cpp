@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -83,11 +84,21 @@ public:
             const int64_t stamp = target_.folder.empty() ? 0 : nav::navMeshStamp(target_.folder);
             if (stamp != loadedStamp_ || target_.folder != loadedFolder_) loadFromDisk(stamp);
         }
-        // out-of-date tiles (and auto-bake): hashes of the scene's tiles in the background every few seconds
+        // out-of-date tiles (and auto-bake): hashes of the scene's tiles in the background, when what they are made
+        // from changed. Asking that every few seconds (inputStamp) reads no geometry: the scene's triangles are
+        // copied for the hashes (gather, on this thread) only after a change.
         if ((overlay || settings.bake.autoBake || windowVisible_) && !baking() && !hashing_ && now >= nextHashCheck_ && !target_.folder.empty() &&
             !context_->playSession()) {
             nextHashCheck_ = now + std::chrono::milliseconds(2000);
-            startHashCheck();
+            const uint64_t stamp = inputStamp(settings);
+            if (stamp != checkedStamp_) {
+                checkedStamp_ = stamp;
+                startHashCheck();
+            } else if (settings.bake.autoBake && !stale_.empty() && autoBakedStamp_ != stamp) {
+                // auto-bake: nothing changed since the last check (no edits for a moment) and something is stale
+                autoBakedStamp_ = stamp;  // (once per input: a bake that fails is not started again and again)
+                startBake();
+            }
         }
         finishHashCheck(settings);
     }
@@ -358,6 +369,7 @@ private:
         debug_.clear();
         baked_ = nav::NavMeshBake{};
         stale_.clear();
+        checkedStamp_ = 0;  // another mesh: its tiles are compared with the scene again
         if (!stamp) return;
         std::string error;
         if (!nav::readNavMeshFolder(target_.folder, baked_, false, &error)) {
@@ -378,6 +390,23 @@ private:
         }
         display_->folder = target_.folder;  // (what the bake does not hold, like the graph of long paths, is read from there)
         for (const nav::LoadedAgentMesh& a : display_->agents) debug_.push_back(nav::debugMesh(*a.mesh));
+    }
+
+    // What the tiles' hashes are made from, as one number, without reading any geometry (nav::bakeInputStamp),
+    // with where the mesh goes and the map's other scenes (when their files were written): the same stamp as at
+    // the last check, the same tiles out of date.
+    uint64_t inputStamp(const NavigationSettings& settings) {
+        uint64_t h = nav::bakeInputStamp(context_->editWorld(), settings, &context_->assets());
+        const auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        mix(static_cast<uint64_t>(fs::hash_value(target_.folder)));
+        mix(static_cast<uint64_t>(std::hash<float>{}(target_.mapCellSize)));
+        for (const std::string& rel : target_.otherScenes) {
+            std::error_code ec;
+            const auto written = fs::last_write_time(context_->project().root / pathFromUtf8(rel), ec);
+            mix(static_cast<uint64_t>(std::hash<std::string>{}(rel)));
+            mix(ec ? 0ull : static_cast<uint64_t>(written.time_since_epoch().count()));
+        }
+        return h;
     }
 
     // Everything the bake needs, copied on the main thread.
@@ -539,7 +568,10 @@ private:
         hashJob_.reset();
         hashing_ = false;
         // auto-bake: the scene did not change since the last check (no edits for a moment) and something is stale
-        if (settings.bake.autoBake && !stale_.empty() && fingerprint == lastFingerprint_ && !baking()) startBake();
+        if (settings.bake.autoBake && !stale_.empty() && fingerprint == lastFingerprint_ && !baking()) {
+            autoBakedStamp_ = checkedStamp_;
+            startBake();
+        }
         lastFingerprint_ = fingerprint;
     }
 
@@ -592,6 +624,8 @@ private:
     std::unique_ptr<HashJob> hashJob_;
     bool hashing_ = false;
     uint64_t lastFingerprint_ = 0;
+    uint64_t checkedStamp_ = 0;    // inputStamp() of the last check of the tiles' hashes (0: check again)
+    uint64_t autoBakedStamp_ = 0;  // inputStamp() auto-bake last started a bake for
     std::vector<std::pair<int32_t, int32_t>> stale_;
     std::vector<std::string> notes_, bakeNotes_;
     std::string lastBakeSummary_;

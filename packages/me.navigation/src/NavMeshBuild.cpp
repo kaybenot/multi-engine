@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -370,6 +371,130 @@ BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings
     if (in.skippedNotStatic)
         in.notes.push_back(std::to_string(in.skippedNotStatic) + " colliders are not marked Static and are not part of the navigation mesh");
     return in;
+}
+
+uint64_t bakeInputStamp(const World& world, const NavigationSettings& settings, const AssetDatabase* assets) {
+    uint64_t stamp = hashValue(kAlgorithmVersion, 14695981039346656037ull);
+    for (uint32_t a = 0; a < settings.agentTypes.size(); ++a) {
+        stamp = hashValue(settings.bakeHash(a), stamp);
+        stamp = hashBytes(settings.agentTypes[a].name.data(), settings.agentTypes[a].name.size(), stamp);
+    }
+    stamp = hashValue(settings.bake.physicsLayers, stamp);
+    const ComponentRegistry& reg = world.registry();
+    const ComponentId transformId = reg.idOf(kTransformName);
+    if (transformId == kInvalidComponent) return stamp;
+    const ComponentId colliderId = reg.idOf(kColliderName), bodyId = reg.idOf(kRigidBodyName), characterId = reg.idOf(kCharacterControllerName);
+    const ComponentId staticId = reg.idOf("MultiEngine.Static"), modelId = reg.idOf("MultiEngine.Model");
+    const ComponentId terrainId = reg.idOf("MultiEngine.Terrain"), waterId = reg.idOf("MultiEngine.WaterSurface");
+    const ComponentId modifierId = reg.idOf(kNavModifierName), linkId = reg.idOf(kNavLinkName), obstacleId = reg.idOf(kNavObstacleName);
+    const uint32_t modelMesh = fieldOffset(reg, modelId, "mesh", 8);
+
+    // when an asset's collision file was written (0: none), asked once per asset
+    std::unordered_map<uint64_t, int64_t> times;
+    auto fileTime = [&](uint64_t asset, const char* extension) -> int64_t {
+        if (!assets || !asset || isBuiltinAsset(asset)) return 0;
+        if (auto it = times.find(asset); it != times.end()) return it->second;
+        std::error_code ec;
+        const auto written = std::filesystem::last_write_time(assets->importedPath(asset, extension), ec);
+        const int64_t time = ec ? 0 : static_cast<int64_t>(written.time_since_epoch().count());
+        times[asset] = time;
+        return time;
+    };
+    auto has = [&](ComponentId c, EntityId e) { return c != kInvalidComponent && world.has(c, e); };
+    // Each kind of entity adds the sum of its entities' hashes: the same whatever order the world keeps them in.
+
+    // colliders (gatherBakeInput decides from these which ones count and what their triangles are)
+    if (colliderId != kInvalidComponent) {
+        uint64_t sum = 0;
+        for (EntityId e : world.entitiesWith(colliderId)) {
+            const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!c || !t) continue;
+            uint64_t h = hashValue(e, 0x11ull);
+            h = hashValue(*t, h);
+            h = hashValue(c->shape, h);
+            h = hashValue(c->size, h);
+            h = hashValue(c->radius, h);
+            h = hashValue(c->height, h);
+            h = hashValue(c->center, h);
+            h = hashValue(c->trigger, h);
+            h = hashValue(c->layer, h);
+            const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world.get(bodyId, e)) : nullptr;
+            const uint32_t motion = rb ? rb->motion : 0xFFFFFFFFu;
+            h = hashValue(motion, h);
+            const uint32_t flags = (has(staticId, e) ? 1u : 0u) | (has(characterId, e) ? 2u : 0u) | (has(obstacleId, e) ? 4u : 0u);
+            h = hashValue(flags, h);
+            if (static_cast<ColliderShape>(c->shape) == ColliderShape::Mesh) {
+                uint64_t asset = c->mesh;
+                if (!asset && modelId != kInvalidComponent) asset = readField<uint64_t>(world.get(modelId, e), modelMesh, 0);
+                h = hashValue(asset, h);
+                h = hashValue(fileTime(asset, ".col"), h);
+            }
+            sum += h;
+        }
+        stamp = hashValue(sum, stamp);
+    }
+
+    // terrains
+    if (terrainId != kInvalidComponent) {
+        const uint32_t dataOffset = fieldOffset(reg, terrainId, "data", 8), collisionOffset = fieldOffset(reg, terrainId, "collision", 4);
+        uint64_t sum = 0;
+        for (EntityId e : world.entitiesWith(terrainId)) {
+            const void* terrain = world.get(terrainId, e);
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!terrain || !t) continue;
+            const uint64_t asset = readField<uint64_t>(terrain, dataOffset, 0);
+            uint64_t h = hashValue(e, 0x22ull);
+            h = hashValue(*t, h);
+            h = hashValue(asset, h);
+            h = hashValue(readField<uint32_t>(terrain, collisionOffset, 1), h);
+            const uint32_t ownCollider = has(colliderId, e) ? 1u : 0u;
+            h = hashValue(ownCollider, h);
+            h = hashValue(fileTime(asset, ".hcol"), h);
+            sum += h;
+        }
+        stamp = hashValue(sum, stamp);
+    }
+
+    // area volumes and links
+    if (modifierId != kInvalidComponent) {
+        uint64_t sum = 0;
+        for (EntityId e : world.entitiesWith(modifierId)) {
+            const auto* mod = static_cast<const NavModifier*>(world.get(modifierId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!mod || !t) continue;
+            sum += hashValue(*mod, hashValue(*t, hashValue(e, 0x33ull)));
+        }
+        stamp = hashValue(sum, stamp);
+    }
+    if (linkId != kInvalidComponent) {
+        uint64_t sum = 0;
+        for (EntityId e : world.entitiesWith(linkId)) {
+            const auto* link = static_cast<const NavLink*>(world.get(linkId, e));
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!link || !t) continue;
+            sum += hashValue(*link, hashValue(*t, hashValue(e, 0x44ull)));
+        }
+        stamp = hashValue(sum, stamp);
+    }
+
+    // water
+    if (waterId != kInvalidComponent) {
+        const uint32_t typeOffset = fieldOffset(reg, waterId, "type", 4), sizeOffset = fieldOffset(reg, waterId, "size", 12);
+        uint64_t sum = 0;
+        for (EntityId e : world.entitiesWith(waterId)) {
+            const void* water = world.get(waterId, e);
+            const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+            if (!water || !t) continue;
+            uint64_t h = hashValue(e, 0x55ull);
+            h = hashValue(*t, h);
+            h = hashValue(readField<uint32_t>(water, typeOffset, 0), h);
+            h = hashValue(readField<Vec3>(water, sizeOffset, Vec3{50.0f, 10.0f, 50.0f}), h);
+            sum += h;
+        }
+        stamp = hashValue(sum, stamp);
+    }
+    return stamp;
 }
 
 // ---------------------------------------------------------------- tiles

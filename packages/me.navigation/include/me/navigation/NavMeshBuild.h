@@ -124,6 +124,12 @@ struct BakeInput {
 // (.hcol); without it they are skipped.
 BakeInput gatherBakeInput(const World& world, const NavigationSettings& settings, const AssetDatabase* assets);
 
+// What gatherBakeInput would read, as one number, without reading any geometry: the components the bake
+// looks at, when the collision files (.col, .hcol) were written and what of the settings a mesh depends on.
+// The same stamp: the same input, so the same tile hashes. Cheap enough to ask every few seconds (the
+// editor gathers a big scene's triangles again only when the stamp changes).
+uint64_t bakeInputStamp(const World& world, const NavigationSettings& settings, const AssetDatabase* assets);
+
 // The world-space triangles of a box / sphere / capsule (tests, the benchmark, gatherBakeInput).
 void appendBox(MeshSource& out, Vec3 center, Vec3 halfSize, const Quat& rotation);
 void finishSource(MeshSource& m);  // bounds and hash from the triangles

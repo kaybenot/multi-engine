@@ -638,8 +638,10 @@ void testCharacterAgents() {
     server.simulation.sleep = false;  // nobody is watching: still simulate
     MapInstance instance(host, 1, "Test", reg, server);
     World& world = instance.world();
+    EntityId firstBox = kInvalidEntity;
     for (const navtest::Box& b : navtest::basicBoxes()) {
         const EntityId e = world.create();
+        if (firstBox == kInvalidEntity) firstBox = e;
         Transform* t = world.add<Transform>(e);
         t->position = b.center;
         t->rotation = b.rotation;
@@ -652,6 +654,20 @@ void testCharacterAgents() {
     NavigationSettings settings;
     nav::BakeInput in = nav::gatherBakeInput(world, settings, nullptr);
     CHECK(in.meshes.size() == navtest::basicBoxes().size());
+    // the input's stamp (what the editor asks instead of gathering again): the same until something the bake reads changes
+    {
+        const uint64_t stamp = nav::bakeInputStamp(world, settings, nullptr);
+        CHECK(stamp == nav::bakeInputStamp(world, settings, nullptr));
+        Transform* moved = world.get<Transform>(firstBox);
+        const float y = moved->position.y;
+        moved->position.y = y + 1.0f;
+        CHECK(stamp != nav::bakeInputStamp(world, settings, nullptr));
+        moved->position.y = y;
+        CHECK(stamp == nav::bakeInputStamp(world, settings, nullptr));
+        NavigationSettings coarser = settings;
+        coarser.bake.cellSize *= 2.0f;
+        CHECK(stamp != nav::bakeInputStamp(world, coarser, nullptr));
+    }
     nav::NavMeshBake bake;
     nav::bakeNavMesh(in, nullptr, bake);
     auto meshes = nav::createNavMeshSet(bake);
