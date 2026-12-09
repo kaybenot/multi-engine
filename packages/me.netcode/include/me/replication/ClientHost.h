@@ -286,7 +286,7 @@ public:
     };
     const PredictionStats& predictionStats() const { return predictionStats_; }
 
-    // Player input for this client (read by C# client systems, which also write cursorLocked
+    // Player input for this client (read by C# client systems, which also write cursorMode
     // into it). nullptr = no input (all zero). The InputState must outlive the host or be reset
     // to nullptr first. input() gives the state as it is now: the simulated mouse / keyboard are
     // written into it once a frame at the start of update(), before any system's preUpdate (the UI

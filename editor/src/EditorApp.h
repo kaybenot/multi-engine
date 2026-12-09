@@ -886,7 +886,13 @@ private:
     InputState playInput_{};      // the Game view's keyboard / mouse / gamepad
     render::InputCollector gameInput_;
     ClientHost* inputClient_ = nullptr;
-    bool cursorReleased_ = false;  // Esc while the game had the cursor locked: free until the next click into the view
+    // Shift+Esc, or the editor's window lost the keyboard: the game has no input until a click into the view
+    bool gameReleased_ = false;
+    bool gameHovered_ = false;  // the cursor is over the Game view's image (a free cursor's clicks and wheel count there only)
+    void releaseGameInput();    // the keyboard and mouse are the editor's again (GameView.cpp)
+    void applyGameCursor();     // the cursor follows what the game asked for, inside the Game view
+    // True for an event only the game gets while the Game view has the input: ImGui never sees it
+    bool gameTakesEvent(const SDL_Event& event) const;
 
     // Game view
     int gameClient_ = 0;  // which client it shows (0-based)

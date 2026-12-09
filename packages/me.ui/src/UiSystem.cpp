@@ -759,7 +759,7 @@ void UiWorld::processInput(InputState& in, float dt) {
     const bool pointerIn = focused || (in.simulatedDevices & kSimulatedPointer) != 0;
     const bool keysIn = focused || (in.simulatedDevices & kSimulatedKeyboard) != 0;
     const float px = in.mouseX / inputScale_, py = in.mouseY / inputScale_;
-    bool pointerFree = pointerIn && in.cursorLocked == 0 && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
+    bool pointerFree = pointerIn && in.cursorMode != kCursorLocked && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
     const bool pressed = (in.mousePressed & (1u << kMouseLeft)) != 0;
     const bool released = (in.mouseReleased & (1u << kMouseLeft)) != 0;
     if (!pointerIn) pointerHold_ = {};

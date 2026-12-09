@@ -92,7 +92,19 @@ Zmiany zapisują się w `Prefs` klienta (klucz `input.bindings`), więc przetrwa
 
 Do rzeczy, które nie są akcjami: `Input.MousePosition` (piksele od lewego górnego rogu widoku, np. do wskazywania kursorem), `Input.ViewSize`, `Input.IsDown(Key.F3)` (skróty deweloperskie), `Input.IsDown(GamepadButton.Start)`, `Input.GamepadConnected`. Bez fokusu okna wszystko czyta się jako zero.
 
-`Input.CursorLocked = true` ukrywa kursor i trzyma go w oknie, więc mysz tylko obraca kamerę. W edytorze Esc oddaje mysz, a kliknięcie w okno Gra zabiera ją z powrotem.
+### Kursor
+
+`Input.CursorMode` mówi, co robi kursor, gdy gra ma klawiaturę i mysz (`Input.HasFocus`):
+
+| `CursorMode` | Kursor |
+|---|---|
+| `Free` (domyślnie) | widoczny, może wyjść poza widok: menu, ekwipunek |
+| `Locked` | ukryty i trzymany w miejscu, mysz daje tylko `Input.MouseDelta` (obracanie kamerą); UI gry nie dostaje wskaźnika. Po zdjęciu blokady kursor wraca na środek widoku |
+| `Confined` | widoczny, ale nie wyjdzie poza widok (przewijanie przy krawędzi, gra w oknie obok drugiego ekranu) |
+
+Ustawiaj go przy zmianie stanu gry (otwarte menu: `Free`; powrót do gry: `Locked`); wartość zostaje. `Input.CursorLocked = true / false` to skrót dla `Locked` / `Free`. Bez fokusu (okno w tle) kursor jest zawsze wolny, a gra nie czyta żadnego wejścia; tryb wraca razem z fokusem.
+
+W edytorze tym oknem jest okno Gra. Dopóki ma wejście, każdy klawisz trafia tylko do gry (Tab, strzałki i Alt nie chodzą po edytorze), a zablokowany kursor nie najeżdża na inne panele i w nie nie klika. **Shift+Esc** oddaje klawiaturę i mysz edytorowi; tak samo przejście do innej aplikacji albo kliknięcie w inny panel (przy wolnym kursorze). Kliknięcie w widok zabiera je z powrotem. Klawisze trybu gry działają także wtedy, gdy wejście ma gra: F5 / Ctrl+P zatrzymują, F6 / Ctrl+Shift+P pauzują (gra w pauzie oddaje wejście).
 
 ### Wejście symulowane (testy, asystenci AI)
 
@@ -161,6 +173,6 @@ Ruch względem kamery: `Transform.Forward` / `Transform.Right` kamery albo jej `
 
 - **Scena** zawsze ma kamerę edytora (PPM + WASD/QE lot), także w trybie gry. Pokazuje świat wybrany w Hierarchii (serwer albo klient N): można w nim zaznaczać encje, przesuwać je gizmem i przeglądać ich komponenty. Zmiany w trybie gry znikają po Stop.
   Siatka na wysokości 0 (linie co 1 m i co 10 m, oś X czerwona, Z niebieska) nigdy nie przykrywa powierzchni leżących w jej płaszczyźnie (wbudowany Plane, spód sześcianu, teren na wysokości 0) i nie widać jej pod obiektami; obiekty przechodzące przez y = 0 przecinają ją tam, gdzie przechodzą. Linie gasną tam, gdzie oczko siatki ma tylko kilka pikseli (daleko i przy patrzeniu wzdłuż płaszczyzny), żeby nie tworzyły mory.
-- **Gra** pokazuje to, co widzi gracz: kamerę klienta (wybór klienta na pasku okna, gdy jest ich kilka) z jego regułami rysowania, bez siatki i nakładek edytora. Ma proporcje do wyboru (dowolne, 16:9, 16:10, 4:3, 21:9). W trybie gry to okno gracza: kliknij w nie, żeby klawiatura, mysz i pad szły do tego klienta. Poza trybem gry pokazuje kamerę ze sceny, więc widać kadr przed uruchomieniem.
+- **Gra** pokazuje to, co widzi gracz: kamerę klienta (wybór klienta na pasku okna, gdy jest ich kilka) z jego regułami rysowania, bez siatki i nakładek edytora. Ma proporcje do wyboru (dowolne, 16:9, 16:10, 4:3, 21:9). W trybie gry to okno gracza: kliknij w nie, żeby klawiatura, mysz i pad szły do tego klienta, Shift+Esc oddaje je edytorowi ([Kursor](#kursor)). Poza trybem gry pokazuje kamerę ze sceny, więc widać kadr przed uruchomieniem.
 
 Oba widoki są zakładkami obok siebie, a przeciągnięcie zakładki obok drugiej pozwala oglądać je naraz (np. graj w oknie Gra i zaznaczaj rzeczy w Scenie). Rysowane jest tylko to, co widać.

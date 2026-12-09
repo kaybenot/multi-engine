@@ -1114,7 +1114,7 @@ void EditorApp::startPlay() {
     if (!play_.start(*managedModule_, &packages_)) return;
     inputClient_ = nullptr;
     playInput_.clear();
-    cursorReleased_ = false;
+    gameReleased_ = false;
     // Like a real game: the Game view shows (and controls) the first client; the Scene view and the
     // Hierarchy show the same client's world (PlayService::start).
     gameClient_ = 0;
@@ -1168,7 +1168,9 @@ void EditorApp::stopPlay() {
     inputClient_ = nullptr;
     setActiveQualityLevel(-1);  // the game's quality choice ends with it (a build starts at the default too)
     playInput_.clear();
-    gameInput_.applyCursor(window_, playInput_);  // the mouse is the editor's again
+    gameFocused_ = false;
+    gameReleased_ = false;
+    applyGameCursor();  // the mouse is the editor's again
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
     eventsSeen_.clear();
     eventsSelectedRecord_ = 0;
@@ -1269,10 +1271,8 @@ void EditorApp::update(float dt) {
         return;
     }
     guard("Events", [this] { updateEventTracing(); });
-    // the game may have asked for mouse look (Input.CursorLocked); Esc in the Game view frees the mouse
-    InputState cursor = playInput_;
-    if (cursorReleased_) cursor.cursorLocked = 0;
-    gameInput_.applyCursor(window_, cursor);
+    // what the game asked for (Input.CursorMode: mouse look, confined), while the Game view has the input
+    applyGameCursor();
     // a text field of the game's UI has focus (package me.ui); the editor's own fields manage text input themselves
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);
     playInput_.endFrame();

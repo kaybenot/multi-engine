@@ -555,11 +555,11 @@ int main(int argc, char** argv) {
             session.update(dt);  // requests of the game's code, the local server's ticks, then the client
             if (session.client() != inputOwner) {  // another game (back in the menu, a new one): what the last one asked for ends
                 inputOwner = session.client();
-                input.cursorLocked = 0;
+                input.cursorMode = kCursorFree;
                 input.textInput = 0;
             }
             if (!background) {  // never the user's cursor or IME from the background
-                inputCollector.applyCursor(app.window(), input);  // the game asked for mouse look (Input.CursorLocked)
+                inputCollector.applyCursor(app.window(), input);  // what the game asked for (Input.CursorMode: mouse look, confined)
                 inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
             }
             input.endFrame();

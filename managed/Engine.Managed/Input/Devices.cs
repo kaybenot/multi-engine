@@ -167,6 +167,20 @@ public enum GamepadButton
     DpadRight = 14,
 }
 
+/// <summary>What the cursor does while the game has the keyboard and mouse (<see cref="Input.CursorMode"/>).</summary>
+public enum CursorMode
+{
+    /// <summary>Visible and free: it can leave the view (menus, an inventory).</summary>
+    Free = 0,
+    /// <summary>
+    /// Hidden and held in place: the mouse only gives <see cref="Input.MouseDelta"/> (mouse look) and the
+    /// game's UI gets no pointer. When the lock ends the cursor comes back in the middle of the view.
+    /// </summary>
+    Locked = 1,
+    /// <summary>Visible, but it cannot leave the view (a strategy game's edge scrolling, a windowed game on two screens).</summary>
+    Confined = 2,
+}
+
 /// <summary>Mirrors me::InputState (core/include/me/core/Input.h) field for field.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeInput
@@ -196,7 +210,7 @@ internal unsafe struct NativeInput
     public float ViewHeight;
     public int GamepadConnected;
     public int Focused;
-    public int CursorLocked;
+    public int CursorMode;              // a CursorMode, written by game code
     public fixed byte Text[64];         // typed this frame (UTF-8), for text fields (package me.ui)
     public uint TextLength;
     public fixed ushort Repeated[8];    // scancodes that auto-repeated this frame

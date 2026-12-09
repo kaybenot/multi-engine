@@ -92,7 +92,19 @@ The changes are kept in the client's `Prefs` (key `input.bindings`), so they sur
 
 For what is not an action: `Input.MousePosition` (pixels from the view's top-left corner, e.g. for pointing), `Input.ViewSize`, `Input.IsDown(Key.F3)` (developer shortcuts), `Input.IsDown(GamepadButton.Start)`, `Input.GamepadConnected`. Without window focus everything reads as zero.
 
-`Input.CursorLocked = true` hides the cursor and keeps it in the window, so the mouse only turns the camera. In the editor Esc gives the mouse back and a click into the Game view takes it again.
+### The cursor
+
+`Input.CursorMode` says what the cursor does while the game has the keyboard and mouse (`Input.HasFocus`):
+
+| `CursorMode` | The cursor |
+|---|---|
+| `Free` (default) | visible, can leave the view: menus, an inventory |
+| `Locked` | hidden and held in place, the mouse only gives `Input.MouseDelta` (mouse look); the game's UI gets no pointer. When the lock ends the cursor comes back in the middle of the view |
+| `Confined` | visible, but it cannot leave the view (edge scrolling, a windowed game next to a second screen) |
+
+Set it when the game's state changes (a menu opens: `Free`; back to the game: `Locked`); the value is kept. `Input.CursorLocked = true / false` is the short form for `Locked` / `Free`. Without focus (the window in the background) the cursor is always free and the game reads no input; the mode comes back with the focus.
+
+In the editor the Game view is that window. While it has the input, every key goes to the game only (Tab, arrows and Alt do not move around the editor) and a locked cursor cannot hover or click other panels. **Shift+Esc** gives the keyboard and mouse back to the editor; so does switching to another application or a click on another panel (with a free cursor). A click into the view takes them again. The play mode keys keep working while the game has the input: F5 / Ctrl+P stop, F6 / Ctrl+Shift+P pause (a paused game lets go of the input).
 
 ### Simulated input (tests, AI assistants)
 
@@ -161,6 +173,6 @@ Moving relative to the camera: the camera's `Transform.Forward` / `Transform.Rig
 
 - **Scene** always has the editor's camera (right mouse button + WASD/QE to fly), in play mode too. It shows the world chosen in the Hierarchy (the server or client N): select entities there, move them with the gizmo and look at their components. Play mode changes are gone after Stop.
   The grid at height 0 (lines every 1 m and every 10 m, the X axis red, Z blue) never covers surfaces lying in its plane (a built-in Plane, the bottom of a cube, terrain at height 0) and does not show under objects; objects crossing y = 0 cut it where they cross. Its lines fade where a cell is only a few pixels wide (far away, or looking along the plane), so they never turn into moiré.
-- **Game** shows what the player sees: a client's camera (pick the client in the view's toolbar when there are several) drawn by the game's rules, without the grid and editor overlays, in a chosen aspect ratio (free, 16:9, 16:10, 4:3, 21:9). In play mode it is the player's window: click into it so the keyboard, mouse and gamepad go to that client. Outside play mode it shows the scene's camera, so you can frame the shot before playing.
+- **Game** shows what the player sees: a client's camera (pick the client in the view's toolbar when there are several) drawn by the game's rules, without the grid and editor overlays, in a chosen aspect ratio (free, 16:9, 16:10, 4:3, 21:9). In play mode it is the player's window: click into it so the keyboard, mouse and gamepad go to that client, Shift+Esc gives them back to the editor ([The cursor](#the-cursor)). Outside play mode it shows the scene's camera, so you can frame the shot before playing.
 
 Both views are tabs next to each other; drag one tab beside the other to see both at once (e.g. play in the Game view and select things in the Scene view). Only what is visible is rendered.

@@ -6,6 +6,8 @@
 #include <cmath>
 
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_rect.h>
+#include <SDL3/SDL_video.h>
 #include <imgui.h>
 #include "me/render/ClientFrame.h"
 #include "me/render/AppWindow.h"
@@ -41,11 +43,56 @@ void EditorApp::onSdlEvent(const SDL_Event& event) {
         if (control[0]) heardControl_ = control;
     }
     if (!play_.running()) return;
-    // Esc gives the mouse back to the editor when the game locked it (a click into the view takes it again)
-    if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE && playInput_.cursorLocked) cursorReleased_ = true;
+    // The editor's window lost the keyboard (Alt+Tab, another application): the game lets go as well.
+    if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) releaseGameInput();
     // Gamepads are opened whatever has focus; keys and buttons only count for the focused Game view.
-    const bool device = event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED;
-    if (device || gameFocused_) gameInput_.handleEvent(event, playInput_);
+    if (event.type == SDL_EVENT_GAMEPAD_ADDED || event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        gameInput_.handleEvent(event, playInput_);
+        return;
+    }
+    if (!gameFocused_) return;
+    // Play mode started while another application was in front (a tool): the mouse passing over the editor is not the game's.
+    if (window_ && !(SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS)) return;
+    // Shift+Esc: the one way out by keyboard. The game does not see this Esc (it would open its menu).
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE && (event.key.mod & SDL_KMOD_SHIFT)) {
+        releaseGameInput();
+        return;
+    }
+    // A free cursor: a click or the wheel over another panel is the editor's (the click moves the focus there).
+    if ((event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_WHEEL) && !gameInput_.cursorLocked() && !gameHovered_) return;
+    gameInput_.handleEvent(event, playInput_);
+}
+
+void EditorApp::releaseGameInput() {
+    if (!gameFocused_) return;
+    gameReleased_ = true;  // until a click into the view (drawGameView)
+    gameFocused_ = false;  // from this event on; updateGameInput lets go of what is held and frees the cursor
+}
+
+bool EditorApp::gameTakesEvent(const SDL_Event& event) const {
+    // While the Game view has the input the keyboard is the game's alone, and so is the mouse while the game locked
+    // the cursor: Tab does not walk the editor's widgets, and the hidden cursor does not hover or click the panels
+    // next to the view. Releases always reach ImGui, so nothing stays held in the editor.
+    switch (event.type) {
+        case SDL_EVENT_KEY_DOWN: {
+            // the editor's play mode keys keep working: F5 / Ctrl+P stop, F6 / Ctrl+Shift+P pause (Menus.cpp)
+            const SDL_Scancode key = event.key.scancode;
+            return gameFocused_ && !(key == SDL_SCANCODE_F5 || key == SDL_SCANCODE_F6 || (key == SDL_SCANCODE_P && (event.key.mod & SDL_KMOD_CTRL)));
+        }
+        case SDL_EVENT_TEXT_INPUT:
+        case SDL_EVENT_TEXT_EDITING: return gameFocused_;
+        // (as long as the lock is on, also in the frame the game lets go: the positions are the hidden cursor's)
+        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_WHEEL: return gameInput_.cursorLocked();
+        default: return false;
+    }
+}
+
+void EditorApp::applyGameCursor() {
+    // the Game view's image in the window (ImGui's coordinates are the window's: no extra viewports)
+    const SDL_Rect view{static_cast<int>(gameOrigin_.x), static_cast<int>(gameOrigin_.y), static_cast<int>(gameSize_.x), static_cast<int>(gameSize_.y)};
+    gameInput_.applyCursor(window_, playInput_, &view);
 }
 
 void EditorApp::updateGameInput() {
@@ -74,6 +121,7 @@ void EditorApp::drawGameView() {
     gameVisible_ = false;
     if (!open) {
         gameFocused_ = false;
+        gameHovered_ = false;
         ImGui::End();
         return;
     }
@@ -103,8 +151,8 @@ void EditorApp::drawGameView() {
             ImGui::EndPopup();
         }
         drawManagedToolbarItems("Game");
-        if (play_.running() && gameFocused_) {
-            const char* text = tr("Esc: release the mouse");
+        if (play_.running() && !play_.paused()) {  // who has the keyboard and mouse, and how to change that
+            const char* text = gameFocused_ ? tr("Shift+Esc: back to the editor") : tr("Click the view to play");
             ui::toolbarAlignRight(ImGui::CalcTextSize(text).x + ImGui::GetStyle().ItemSpacing.x);
             ui::toolbarText(text);
         }
@@ -131,12 +179,19 @@ void EditorApp::drawGameView() {
     ImGui::SetCursorScreenPos(gameOrigin_);
     if (gameTexture_ && gameSize_.x > 0) ImGui::Image(ImTextureRef(static_cast<ImTextureID>(static_cast<uint64_t>(gameTexture_))), size);
     else ImGui::Dummy(size);
-    const bool hovered = ImGui::IsItemHovered();
-    if (hovered && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
+    // (not IsItemHovered: a button held in the view makes the window ImGui's active item, and a second button or the
+    // wheel must still count)
+    gameHovered_ = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+                   ImGui::IsMouseHoveringRect(gameOrigin_, ImVec2(gameOrigin_.x + size.x, gameOrigin_.y + size.y));
+    // Who has the keyboard and mouse. The game: play mode runs and this window has the editor's focus (a click into
+    // the view, Play, Ctrl+6). The editor: Shift+Esc or leaving the editor's window (gameReleased_, until a click
+    // into the view or this window is focused anew), a click on another panel, pause.
+    if (!ImGui::IsWindowFocused()) gameReleased_ = false;
+    if (gameHovered_ && (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))) {
         ImGui::SetWindowFocus();
-        cursorReleased_ = false;  // a click into the view: the game may lock the mouse again
+        gameReleased_ = false;
     }
-    gameFocused_ = play_.running() && ImGui::IsWindowFocused();
+    gameFocused_ = play_.running() && !play_.paused() && !gameReleased_ && ImGui::IsWindowFocused();
     gameVisible_ = true;
 
     // --- the camera: what renderScene draws this frame (the steps are a built client's: me/render/ClientFrame.h)

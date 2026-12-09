@@ -79,7 +79,7 @@ struct NativeApi {
 
     // input (v3; v9: InputState with gamepad, mouse position, released keys, cursor lock): the
     // me::InputState of a client (never null; all zero when it has no input). C# writes its
-    // cursorLocked field.
+    // cursorMode field.
     void* (*clientInput)(void* client);
 
     // (v8: raycast / addImpulse moved to package me.physics: its C# assembly calls mePhysicsRaycast

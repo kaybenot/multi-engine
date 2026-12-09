@@ -126,11 +126,39 @@ void InputCollector::update(InputState& s, float cursorX, float cursorY, float v
     s.gamepadAxes[kGamepadRightTrigger] = std::max(0.0f, axisValue(gamepad_, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
 }
 
-void InputCollector::applyCursor(SDL_Window* window, const InputState& s) {
-    const bool lock = s.cursorLocked != 0 && s.focused != 0;
-    if (lock == cursorLocked_ || !window) return;
-    cursorLocked_ = lock;
-    SDL_SetWindowRelativeMouseMode(window, lock);
+void InputCollector::applyCursor(SDL_Window* window, const InputState& s, const SDL_Rect* view) {
+    if (!window) return;
+    int mode = s.focused != 0 ? s.cursorMode : kCursorFree;
+    if (mode != kCursorLocked && mode != kCursorConfined) mode = kCursorFree;
+    SDL_Rect rect{0, 0, 0, 0};
+    if (view) rect = *view;
+    else SDL_GetWindowSize(window, &rect.w, &rect.h);
+
+    if (mode != cursorMode_) {
+        const bool wasLocked = cursorMode_ == kCursorLocked;
+        cursorMode_ = mode;
+        if (wasLocked != (mode == kCursorLocked)) {
+            SDL_SetWindowRelativeMouseMode(window, mode == kCursorLocked);
+            // The lock ended: SDL shows the cursor where the hidden one drifted to. It comes back in the
+            // middle of the view instead; never while another application has the keyboard (its cursor).
+            if (wasLocked && rect.w > 0 && rect.h > 0 && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS))
+                SDL_WarpMouseInWindow(window, static_cast<float>(rect.x) + static_cast<float>(rect.w) * 0.5f,
+                                      static_cast<float>(rect.y) + static_cast<float>(rect.h) * 0.5f);
+        }
+        if (mode != kCursorConfined && confined_[2] > 0) {
+            SDL_SetWindowMouseRect(window, nullptr);
+            confined_[2] = 0;
+        }
+    }
+    // confined: the view may move or change size (the window resized, the editor's panels dragged)
+    if (mode == kCursorConfined && rect.w > 0 && rect.h > 0 &&
+        (rect.x != confined_[0] || rect.y != confined_[1] || rect.w != confined_[2] || rect.h != confined_[3])) {
+        SDL_SetWindowMouseRect(window, &rect);
+        confined_[0] = rect.x;
+        confined_[1] = rect.y;
+        confined_[2] = rect.w;
+        confined_[3] = rect.h;
+    }
 }
 
 void InputCollector::applyTextInput(SDL_Window* window, const InputState& s) {

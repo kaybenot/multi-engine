@@ -171,14 +171,26 @@ public sealed unsafe class Input
     public bool GamepadConnected => State->GamepadConnected != 0;
 
     /// <summary>
-    /// Hides the cursor and keeps it in the view while true, so moving the mouse only turns the
-    /// camera (mouse look). Released while the view does not have focus; in the editor Esc
-    /// releases it too.
+    /// What the cursor does while this client has the keyboard and mouse (<see cref="HasFocus"/>): free,
+    /// locked for mouse look, or confined to the view. Set it whenever the game's state changes (a menu
+    /// opens: <c>Free</c>; back to the game: <c>Locked</c>); the value is kept. Without focus the cursor
+    /// is always free, and the mode comes back with the focus. In the editor the Game view gets focus by
+    /// a click into it and Shift+Esc gives the keyboard and mouse back to the editor.
+    /// </summary>
+    public CursorMode CursorMode
+    {
+        get => (CursorMode)State->CursorMode;
+        set => State->CursorMode = (int)value;
+    }
+
+    /// <summary>
+    /// Mouse look: the same as <see cref="CursorMode"/> = <c>Locked</c> (true) or <c>Free</c> (false).
+    /// Hides the cursor and holds it in place, so moving the mouse only turns the camera.
     /// </summary>
     public bool CursorLocked
     {
-        get => State->CursorLocked != 0;
-        set => State->CursorLocked = value ? 1 : 0;
+        get => State->CursorMode == (int)CursorMode.Locked;
+        set => State->CursorMode = (int)(value ? CursorMode.Locked : CursorMode.Free);
     }
 
     // ------------------------------------------------------------------ engine side

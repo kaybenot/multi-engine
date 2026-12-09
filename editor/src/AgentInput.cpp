@@ -236,8 +236,11 @@ void EditorApp::drawAgentBar() {
 }
 
 void EditorApp::registerAgentActionTool() {
-    // the user's own clicks and keys on the editor's window end an action; their mouse moves do not reach ImGui meanwhile
+    // What ImGui does not see. The game's: keys, and the mouse while the game locked the cursor, when the Game view
+    // has the input (GameView.cpp). An action's: the user's own clicks and keys on the editor's window end it, and
+    // their mouse moves do not reach ImGui meanwhile.
     app_->setUiEventFilter([this](const SDL_Event& e) {
+        if (gameTakesEvent(e)) return false;
         if (!agent_.actionRunning()) return true;
         if (userInputEvent(e)) {
             for (auto& a : agent_.actions) finishAgentAction(*a, "The user is using the editor (clicked or typed in its window): the action stopped. Try again later, "

@@ -55,6 +55,13 @@ enum InputSimulatedDevice : uint32_t {
     kSimulatedKeyboard = 1u << 1,  // keys and their edges, text
 };
 
+// Values of InputState::cursorMode (C#: CursorMode).
+enum InputCursorMode : int32_t {
+    kCursorFree = 0,      // visible, moves freely and can leave the view
+    kCursorLocked = 1,    // hidden and held in place: the mouse only gives mouseDeltaX / Y (mouse look)
+    kCursorConfined = 2,  // visible, but it cannot leave the view
+};
+
 struct InputState {
     static constexpr int kKeyCount = 512;  // SDL scancodes (physical key positions)
     uint8_t keys[kKeyCount];               // 1 while held
@@ -77,7 +84,7 @@ struct InputState {
     float viewHeight;
     int32_t gamepadConnected;              // 1 while a gamepad is there
     int32_t focused;                       // 0: the window / view does not have focus (everything reads as zero)
-    int32_t cursorLocked;                  // set by game code: 1 = hide the cursor and keep it in the view (mouse look)
+    int32_t cursorMode;                    // set by game code: an InputCursorMode; applied only while focused is 1
     // Text typed this frame (UTF-8, zero terminated; the OS keyboard layout and IME applied), for
     // text fields. Filled only while textInput is 1.
     char text[64];
