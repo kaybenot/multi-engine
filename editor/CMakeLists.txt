@@ -49,6 +49,7 @@ add_library(me_editor SHARED
     src/Menus.cpp
     src/PackageManager.cpp
     src/PackageBuild.cpp
+    src/BuildTools.cpp
     src/ProjectSettingsWindow.cpp
     src/ProjectMaps.cpp
     src/InstancesWindow.cpp

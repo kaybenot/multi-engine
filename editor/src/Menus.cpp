@@ -143,9 +143,12 @@ void EditorApp::drawMainMenu() {
             layoutIssues_ = checkProjectLayout(project_);
             focusWindow("ProjectLayout");
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Build Tools..."))) openModal(Modal::BuildTools);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("The compiler found on this computer, rebuilding the engine with a restart, C++ of the project's packages."));
         // An installed engine (deploy.bat) has no sources to rebuild from.
         if (installedEngineDir().empty()) {
-            ImGui::Separator();
             if (ImGui::MenuItem(tr("Rebuild Editor from Source"))) runOrAskToSaveAll([this] { rebuildEditorFromSource(); });
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tr("Closes the editor, compiles the engine and the editor (build.bat) and starts it again."));
@@ -206,6 +209,7 @@ void EditorApp::drawHubMenu() {
     }
     if (ImGui::BeginMenu(tr("Tools"))) {
         if (ImGui::MenuItem(tr("AI Assistants (MCP)"))) focusWindow("AiAssistants");
+        if (ImGui::MenuItem(tr("Build Tools..."))) openModal(Modal::BuildTools);
         if (installedEngineDir().empty() && ImGui::MenuItem(tr("Rebuild Editor from Source"))) rebuildEditorFromSource();
         ImGui::EndMenu();
     }

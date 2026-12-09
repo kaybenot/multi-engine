@@ -63,4 +63,4 @@ Simulated input in play mode takes the player's path: input actions, `Input.Mous
 - The widget tree covers what is drawn: a tab behind another one has no widgets (`editor_focus_window` brings it to the front), long lists show only their visible rows (the assistant scrolls).
 - Field values are the text a field shows (e.g. `-22.9°`); exact numbers come from the scene tools.
 - A built client draws offscreen only with Vulkan graphics; with WebGPU its window shows without taking the focus.
-- An editor in the background cannot rebuild itself ("Rebuild the editor from source"): the assistant closes it (`editor_quit`) and runs `build.bat`.
+- After a change of the engine the assistant calls `engine_rebuild`: the editor closes, `build.bat` runs (in the editor's own configuration unless another is asked for) and the editor starts again with the project, in the background as before. `project_info` of the editor that came back has `engineRebuild`: whether the build passed, and the compiler's errors when it did not (then it is the previous build that runs). It is refused while another editor of the same engine runs: the build overwrites files that editor keeps open.

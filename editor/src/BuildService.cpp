@@ -49,6 +49,22 @@ void runWaiters(std::vector<BuildService::Waiter>& list, bool ok) {
 
 void BuildService::Scripts::notify(bool ok) { runWaiters(waiters, ok); }
 void BuildService::Game::notify(bool ok) { runWaiters(waiters, ok); }
+void BuildService::NativePackages::notify(bool ok) { runWaiters(waiters, ok); }
+
+std::vector<std::string> BuildService::NativePackages::messages() const {
+    std::lock_guard lock(mutex_);
+    return messages_;
+}
+
+void BuildService::NativePackages::clearMessages() {
+    std::lock_guard lock(mutex_);
+    messages_.clear();
+}
+
+void BuildService::NativePackages::addMessage(std::string_view line) {
+    std::lock_guard lock(mutex_);
+    if (messages_.size() < 500) messages_.emplace_back(line);
+}
 
 std::vector<std::string> BuildService::Scripts::messages() const {
     std::lock_guard lock(mutex_);

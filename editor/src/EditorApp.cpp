@@ -174,6 +174,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     registerAgentTools();
     settingsFile_ = options_.userDir / "settings.json";
     settings_.load(settingsFile_);
+    readEngineRebuildResult();  // this start ends an engine rebuild (BuildTools.cpp): its result goes to the Console
     initAgentMode();  // the background (docs/design/agent-mode.md): frame limits, sound, no native windows
     initManagedEditor();
     // the look: a theme (Preferences > Appearance); the monitor's scale was set by the window
@@ -1379,7 +1380,8 @@ void EditorApp::drawUi() {
 
 void EditorApp::drawModals() {
     static const char* ids[] = {"",          "###mNewProject", "###mCreate",     "###mDelete", "###mSaveAs",
-                                "###mUnsaved", "###mClone",      "###mAddPackage", "###mAbout",  "###mRecovery"};
+                                "###mUnsaved", "###mClone",      "###mAddPackage", "###mAbout",  "###mRecovery",
+                                "###mBuildTools"};
     if (requestedModal_ != Modal::None) {
         ImGui::OpenPopup(ids[static_cast<int>(requestedModal_)]);
         requestedModal_ = Modal::None;
@@ -1654,6 +1656,14 @@ void EditorApp::drawModals() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal((std::string(tr("About Multi Engine")) + " " + ids[8]).c_str(), nullptr, flags)) {
         drawAbout();
+        if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // ---- build tools: the compiler on this computer, the engine's rebuild, C++ of packages (BuildTools.cpp)
+    ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal((std::string(tr("Build Tools")) + " " + ids[10]).c_str(), nullptr, flags)) {
+        drawBuildTools();
         if (ui::button(tr("Close"), ui::Icon::None, nullptr, false, 120) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }

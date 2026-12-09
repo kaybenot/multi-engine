@@ -266,39 +266,6 @@ void EditorApp::stopGame() {
     build_.stopRunning();
 }
 
-void EditorApp::rebuildEditorFromSource() {
-    if (options_.background) {  // a console window would pop up, and the agent's editor would close
-        blockedAction("Rebuild the editor from source (it opens a console window): close the editor with editor_quit, then run build.bat");
-        return;
-    }
-    // The running editor.exe cannot be overwritten, so: write a small script that waits for
-    // this editor to close, runs build.bat (engine + editor, in this editor's configuration: a Release editor comes
-    // back as a Release one) and starts the new editor with the same project; then quit.
-#ifdef _WIN32
-    fs::path script = options_.userDir / "rebuild-editor.bat";
-    std::error_code ec;
-    fs::create_directories(options_.userDir, ec);
-    {
-        std::ofstream out(script, std::ios::binary | std::ios::trunc);
-        out << "@echo off\r\n"
-            << "title Multi Engine - rebuilding the editor\r\n"
-            << "cd /d " << quoted(options_.engineDir) << "\r\n"
-            // every editor.exe: the build overwrites the editor's files, which another editor (e.g. one an AI assistant
-            // runs in the background) keeps open too
-            << "echo Waiting for every editor to close (also one in the background: editor_quit)...\r\n"
-            << ":wait\r\n"
-            << "tasklist /FI \"IMAGENAME eq editor.exe\" 2>nul | find /I \"editor.exe\" >nul && (timeout /t 1 /nobreak >nul & goto wait)\r\n"
-            << "call build.bat " << (std::string_view(buildConfig()) == "Debug" ? "debug" : "release") << " editor" << (projectOpen_ ? " --project " + quoted(project_.root) : std::string()) << "\r\n"
-            << "if errorlevel 1 (echo. & echo Build failed - see above. & pause)\r\n";
-    }
-    launchDetached("start \"Multi Engine build\" " + quoted(script));
-    logInfo("{}", tr("Rebuilding the editor: it closes now and starts again when the build is done."));
-    quit_ = true;
-#else
-    logInfo("{}", tr("Rebuild the editor with CMake in the engine folder (cmake --build)."));
-#endif
-}
-
 // ============================================================================ window
 
 void EditorApp::drawBuildSettings() {

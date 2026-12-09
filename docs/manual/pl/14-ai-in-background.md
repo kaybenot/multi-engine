@@ -63,4 +63,4 @@ Wejście symulowane w trybie Play idzie tą samą drogą co gracza: akcje wejśc
 - Drzewo widżetów obejmuje to, co jest narysowane: karta schowana za inną nie ma widżetów (`editor_focus_window` wysuwa ją na wierzch), długie listy pokazują tylko widoczne wiersze (asystent przewija).
 - Wartości pól są tekstem, który pole pokazuje (np. `-22.9°`); dokładne liczby dają narzędzia sceny.
 - Zbudowany klient rysuje poza ekranem tylko z grafiką Vulkan; z WebGPU okno pokazuje się bez zabierania fokusu.
-- Edytor w tle nie może przebudować samego siebie („Przebuduj edytor ze źródeł”): asystent zamyka go (`editor_quit`) i uruchamia `build.bat`.
+- Po zmianie silnika asystent wywołuje `engine_rebuild`: edytor się zamyka, rusza `build.bat` (w konfiguracji edytora, chyba że poproszono o inną) i edytor uruchamia się ponownie z projektem, dalej w tle. `project_info` edytora, który wrócił, ma `engineRebuild`: czy build przeszedł, a jeśli nie, to błędy kompilatora (działa wtedy poprzedni build). Narzędzie odmawia, gdy działa inny edytor tego samego silnika: build nadpisuje pliki, które tamten trzyma otwarte.

@@ -39,7 +39,7 @@ Przeszukane: `SDL_ShowWindow`, `SDL_RaiseWindow`, `SetForegroundWindow`, `ShellE
 | `EditorApp.cpp:1045-1063` `SDL_ShowOpen*Dialog` | natywne dialogi (otwórz projekt, import, scena, pakiet) | w tle nie otwieramy; akcja agenta dostaje błąd „podaj ścieżkę w argumencie narzędzia …” |
 | `me.profiler/editor/ProfilerWindow.cpp:100` | natywny dialog wczytania/zapisu nagrania | to samo (przez `EditorContext::nativeDialogsAllowed()`) |
 | `Platform.cpp` `openUrl` (`ShellExecuteW(SW_SHOWNORMAL)`), `revealInFileManager`, `openWithDefaultApp`, `openInScriptEditor` | przeglądarka, Eksplorator, program domyślny, VS Code | w tle nie uruchamiamy; adres/ścieżka idzie do logu i do „zablokowanych akcji” w odpowiedzi narzędzia |
-| `BuildAndRun.cpp:228` „Przebuduj edytor ze źródeł” | okno konsoli `start "Multi Engine build"`, czeka na zamknięcie *każdego* `editor.exe` | w tle niedostępne (błąd); skrypt czeka teraz na PID tego edytora, nie na wszystkie |
+| `BuildAndRun.cpp:228` „Przebuduj edytor ze źródeł” | okno konsoli `start "Multi Engine build"`, czeka na zamknięcie *każdego* `editor.exe` | w tle bez okna konsoli (narzędzie `engine_rebuild`, `BuildTools.cpp`): skrypt czeka na zamknięcie każdego `editor.exe`, buduje do logu i uruchamia edytor ponownie z `--background`; narzędzie odmawia, gdy działa inny edytor |
 | `ChildProcess::start(newConsole)` | serwer gry z oknem konsoli | etap 6: `CREATE_NO_WINDOW`, log przechwytywany |
 | klient gry (`runClient`) | okno gry na wierzchu | etap 6: `--background` |
 | `me.auth.oidc/Managed/OidcProvider.cs:39` `Process.Start(UseShellExecute)` | logowanie w przeglądarce (gra w trybie Play) | w tle (`ME_BACKGROUND=1`) adres tylko do logu |
@@ -338,7 +338,8 @@ jednego rdzenia procesu edytora (`TotalProcessorTime`), FPS i czasy z `performan
 - **Zrzut UI przy widocznym oknie** (`editor_screenshot`, etap 3) rysuje jedną klatkę offscreen w rozmiarze okna —
   ta klatka nie trafia na ekran (na ekranie zostaje poprzednia). Niewidoczne dla użytkownika przy 60 FPS.
 - **„Przebuduj edytor ze źródeł”** czeka na zamknięcie każdego `editor.exe`, bo build nadpisuje pliki, które trzyma
-  też edytor agenta. W tle opcja jest zablokowana. Propozycja: build do osobnego katalogu i podmiana po zamknięciu.
+  też edytor agenta. Dlatego `engine_rebuild` (i przycisk w Narzędzia → Narzędzia budowania) odmawia, gdy działa inny
+  edytor. Propozycja na później: build do osobnego katalogu i podmiana po zamknięciu.
 - **Katalog użytkownika agenta** dostaje kopię `settings.json` użytkownika przy pierwszym starcie (język, edytor
   kodu); później się rozjeżdżają. Układ okien jest zawsze osobny.
 - **Limit klatek bez fokusu w trybie zwykłym** (Preferences > AI Assistants > Tryb w tle) jest opcją, domyślnie

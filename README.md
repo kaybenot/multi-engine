@@ -44,7 +44,7 @@ build.bat editor           :: buduje i uruchamia edytor (opcjonalnie --project D
 build.bat clean
 ```
 
-Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Domyślna konfiguracja to Release, żeby edytor używany na co dzień był tym szybkim. Edytor Debug ma `[Debug]` w tytule okna, a konfigurację pokazują też okno „O programie” i narzędzia MCP (`project_info`: `editorBuild`, `editor_state`: `window.build`). `Engine.Tools editor start` uruchamia edytor Release, gdy jest zbudowany (`--config debug` albo `ME_EDITOR_CONFIG=Debug`: Debug). Edytor można też przebudować z poziomu edytora: **Narzędzia → Przebuduj edytor ze źródeł** (zamyka się, buduje w swojej konfiguracji i uruchamia ponownie z tym samym projektem). Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
+Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Domyślna konfiguracja to Release, żeby edytor używany na co dzień był tym szybkim. Edytor Debug ma `[Debug]` w tytule okna, a konfigurację pokazują też okno „O programie” i narzędzia MCP (`project_info`: `editorBuild`, `editor_state`: `window.build`). `Engine.Tools editor start` uruchamia edytor Release, gdy jest zbudowany (`--config debug` albo `ME_EDITOR_CONFIG=Debug`: Debug). Edytor można też przebudować z poziomu edytora: **Narzędzia → Przebuduj edytor ze źródeł** (zamyka się, buduje w swojej konfiguracji i uruchamia ponownie z tym samym projektem; wynik i błędy kompilatora trafiają do konsoli edytora, który wrócił, a po nieudanym buildzie wraca poprzedni). To samo robi narzędzie MCP `engine_rebuild`, więc asystent AI po zmianie silnika nie musi nikogo prosić o zamknięcie edytora. Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
 
 ### Linux
 
@@ -115,7 +115,7 @@ Pierwsze budowanie pobiera i kompiluje zależności (SDL3, Vulkan, volk, VMA, De
 | **Encja** | Utwórz pustą (Ctrl+Shift+N), Obiekt 3D, Światło (słońce, ambient, punktowe, reflektor, powierzchniowe), Kamera, znacznik serwera, Przenieś do widoku (Ctrl+Alt+F), Utwórz prefab z encji |
 | **Komponent** | Dodaj komponent do zaznaczonej encji (pogrupowane: Silnik, przestrzenie nazw gry), Nowy komponent C#... |
 | **Okno** | Ogólne (Scena, Gra, Inspektor, Hierarchia, Projekt, Konsola, Akcje wejścia), Multiplayer (Ustawienia gry, Sieć), Menedżer pakietów, Ustawienia buildu, Ustawienia projektu, Analiza (Zdarzenia, Ctrl+8; Prefs; okna pakietów: Profiler, Debugger klatki), Baza danych (Ctrl+9), Kontrola wersji, Przywróć układ okien |
-| **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Przebuduj edytor ze źródeł, pozycje pakietów |
+| **Narzędzia** | Menedżer pakietów, Zbuduj skrypty (Ctrl+R), Otwórz projekt C#, Narzędzia budowania (kompilator na tym komputerze, przebudowa silnika z restartem w Release albo Debug, C++ pakietów projektu), Przebuduj edytor ze źródeł, pozycje pakietów |
 | **Okno → Asystenci AI (MCP)** | Serwer MCP edytora: jak podłączyć Claude Code / Claude Desktop / Cursor / VS Code, podłączeni klienci, włączanie i wyłączanie narzędzi, tryb tylko do odczytu, historia wywołań (opis w „Asystenci AI (MCP)”) |
 | **Pomoc** | Dokumentacja, tutoriale (pierwsze kroki), dokumentacja API C#, przewodnik po skryptach, przewodnik po silniku (ten plik), O programie, folder silnika, logi i raporty awarii |
 

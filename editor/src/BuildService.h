@@ -99,6 +99,17 @@ public:
     struct NativePackages {
         BuildJob job;
         std::atomic<bool> needsRestart{false};  // a package in use was rebuilt next to the loaded library
+        std::vector<std::string> building;      // the ids of the running / last build
+        std::vector<Waiter> waiters;            // tool calls waiting for the build (packages_build)
+        void notify(bool ok);
+        // The compiler's errors and warnings of the last build (the worker adds them).
+        std::vector<std::string> messages() const;
+        void clearMessages();
+        void addMessage(std::string_view line);
+
+    private:
+        mutable std::mutex mutex_;
+        std::vector<std::string> messages_;
     } packages;
 
     bool anyRunning() const { return scripts.job.running() || game.job.running() || packages.job.running(); }

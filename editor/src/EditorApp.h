@@ -354,7 +354,7 @@ private:
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
-    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery };
+    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools };
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
     static constexpr int kDialogKinds = 5;
@@ -684,7 +684,7 @@ private:
     std::filesystem::path sdkCmakeDir() const;  // MultiEngineConfig.cmake of this engine ("" = none)
     static bool hasNativeSource(const PackageManifest& m);  // Packages/<id>/Native/CMakeLists.txt
     bool nativePackageOutdated(const PackageManifest& m) const;
-    void startPackageBuild(const std::vector<std::string>& ids);
+    bool startPackageBuild(const std::vector<std::string>& ids);  // false: nothing to build, or a build runs already
     void buildOutdatedPackages();
     void onPackageBuildFinished(bool ok);
     void swapInRebuiltPackages();
@@ -736,7 +736,40 @@ private:
     // flags: the client's graphics as command-line flags (EditorSettings::runClientGraphics); empty = the game's choice
     void runClient(const std::string& graphics = {});
     void stopGame();
-    void rebuildEditorFromSource();
+    void rebuildEditorFromSource() { rebuildEngine(buildConfig()); }
+
+    // ---- building C++ from the editor (BuildTools.cpp): the build tools found on this computer, the engine's own
+    // rebuild with a restart, and the tools build_environment, engine_rebuild, packages_build
+    struct BuildEnvironment {
+        struct Tool {
+            std::string name;    // "MSVC (C++ compiler)", "CMake", ...
+            std::string detail;  // where it is, or what to do when it is missing
+            bool found = false;
+            bool needed = true;  // false: nice to have (Ninja)
+        };
+        std::vector<Tool> tools;
+        bool checked = false;
+        bool compiler = false, cmake = false, dotnet = false, sdk = false;
+    };
+    struct EngineRebuild {  // what the rebuild that restarted this editor did (read at start)
+        bool happened = false;
+        bool ok = false;
+        std::string config, finished;
+        std::vector<std::string> errors;
+        std::filesystem::path log;
+    };
+    BuildEnvironment buildEnv_;
+    EngineRebuild lastRebuild_;
+    void checkBuildEnvironment();
+    bool engineHasSources() const;  // a source checkout (build.bat), not an installed engine
+    // Why the engine cannot be rebuilt from this editor now ("" = it can).
+    std::string engineRebuildBlocker();
+    void rebuildEngine(const std::string& config);  // closes the editor, builds, starts it again with the project
+    void readEngineRebuildResult();
+    nlohmann::json engineRebuildJson() const;
+    void saveOrDiscardBeforeQuit(const std::string& unsaved);  // 'fail' / 'save' / 'discard' of editor_quit and engine_rebuild
+    void drawBuildTools();
+    void registerBuildTools();
 
     // ---- play mode: the Game view's input goes to the client it shows
     void updateGameInput();

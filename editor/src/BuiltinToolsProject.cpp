@@ -388,7 +388,8 @@ void EditorApp::registerProjectTools() {
         .name = "project_info",
         .title = "Project and editor state",
         .description =
-            "Where things stand: the engine (version, folder, editorBuild: Debug or Release - a Debug editor is several times slower), "
+            "Where things stand: the engine (version, folder, editorBuild: Debug or Release - a Debug editor is several times slower; "
+            "engineRebuild: the result of the engine_rebuild that restarted this editor), "
             "the open project (name, folder, startup scene, maps, game type: multiplayer / singleplayer / both, "
             "start mode), the scene being edited (file, unsaved changes, "
             "entity count, selection), play mode, the C# script build, enabled packages and the game build. Call it first.",
@@ -399,6 +400,8 @@ void EditorApp::registerProjectTools() {
                 out["engineVersion"] = kEngineVersion;
                 out["engineFolder"] = pathToUtf8(options_.engineDir);
                 out["editorBuild"] = buildConfig();
+                // the editor came back from engine_rebuild / Tools > Build Tools: how that build went
+                if (lastRebuild_.happened) out["engineRebuild"] = engineRebuildJson();
                 out["editorLanguage"] = language();
                 if (!projectOpen_) {
                     out["projectOpen"] = false;
@@ -561,16 +564,7 @@ void EditorApp::registerProjectTools() {
                 const std::string unsaved = args.string("unsaved", "fail");
                 const bool sceneDirty = projectOpen_ && edit_.dirty();
                 const bool scriptsDirty = codeEditor_.hasUnsaved();
-                if ((sceneDirty || scriptsDirty) && unsaved != "save" && unsaved != "discard")
-                    throw ToolError(std::string("Unsaved changes (") + (sceneDirty ? "the scene" : "") + (sceneDirty && scriptsDirty ? ", " : "") +
-                                    (scriptsDirty ? "scripts in the code editor" : "") + "): call again with unsaved = 'save' or 'discard'.");
-                if (unsaved == "save") {
-                    if (sceneDirty && (edit_.file().empty() || !scenes_.save())) throw ToolError("The scene could not be saved: save it with scene_save first.");
-                    if (scriptsDirty && !codeEditor_.saveAll()) throw ToolError("Scripts in the code editor could not be saved.");
-                } else if (sceneDirty) {
-                    edit_.resetHistory();  // discarded: nothing to recover next time
-                }
-                if (play_.running()) stopPlay();
+                saveOrDiscardBeforeQuit(unsaved);
                 quitAfter_ = 0.3f;  // the answer goes out first
                 return ToolResult::json({{"closing", true}, {"saved", unsaved == "save" && (sceneDirty || scriptsDirty)}});
             },

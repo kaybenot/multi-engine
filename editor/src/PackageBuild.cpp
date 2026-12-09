@@ -17,8 +17,13 @@ fs::path EditorApp::sdkCmakeDir() const {
     // An installed engine is its own SDK; a source checkout gets one from `build.bat` (cmake --install).
     std::error_code ec;
     if (fs::exists(options_.engineDir / "cmake" / "MultiEngineConfig.cmake", ec)) return options_.engineDir / "cmake";
-    const fs::path built = options_.binDir.parent_path() / "sdk" / "cmake";
-    if (fs::exists(built / "MultiEngineConfig.cmake", ec)) return built;
+    // binDir ends with a separator (SDL_GetBasePath), so its parent_path() is the same folder: take the folder itself
+    // first. Ninja puts the binaries into build/<Config>/bin, the Visual Studio generator into build/<Config>/bin/<Config>.
+    const fs::path bin = options_.binDir.has_filename() ? options_.binDir : options_.binDir.parent_path();
+    for (const fs::path& build : {bin.parent_path(), bin.parent_path().parent_path()}) {
+        const fs::path built = build / "sdk" / "cmake";
+        if (fs::exists(built / "MultiEngineConfig.cmake", ec)) return built;
+    }
     return {};
 }
 
@@ -47,12 +52,12 @@ bool EditorApp::nativePackageOutdated(const PackageManifest& m) const {
     return fs::last_write_time(m.folder / "package.json", ec) > built;
 }
 
-void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
-    if (!projectOpen_ || build_.packages.job.running() || ids.empty()) return;
+bool EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
+    if (!projectOpen_ || build_.packages.job.running() || ids.empty()) return false;
     const fs::path sdk = sdkCmakeDir();
     if (sdk.empty()) {
         logError("{}", tr("Native packages need the engine's SDK: run build.bat (it installs it into build\\<Config>\\sdk)."));
-        return;
+        return false;
     }
     struct Job {
         std::string id;
@@ -71,8 +76,11 @@ void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
         j.loaded = PackageCatalog::instance().isLoaded(*m);
         jobs.push_back(std::move(j));
     }
-    if (jobs.empty()) return;
+    if (jobs.empty()) return false;
     build_.packages.needsRestart = false;
+    build_.packages.clearMessages();
+    build_.packages.building.clear();
+    for (const Job& j : jobs) build_.packages.building.push_back(j.id);
 #ifdef _WIN32
     const fs::path script = options_.engineDir / "scripts" / "build-package.bat";
 #else
@@ -94,11 +102,17 @@ void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
             const std::string cmd = "bash " + quoted(script) + " " + quoted(j.source) + " " + quoted(j.build) + " " +
                                     quoted(j.loaded ? j.output / "next" : j.output) + " " + buildConfig() + " " + quoted(sdk);
 #endif
-            int rc = runCaptured(cmd, [](std::string_view line) {
+            int rc = runCaptured(cmd, [this](std::string_view line) {
                 if (line.empty()) return;
-                if (line.find(": error") != std::string_view::npos || line.find("CMake Error") != std::string_view::npos) logError("{}", line);
-                else if (line.find(": warning") != std::string_view::npos) logWarn("{}", line);
-                else logInfo("[package] {}", line);
+                if (line.find(": error") != std::string_view::npos || line.find("CMake Error") != std::string_view::npos) {
+                    build_.packages.addMessage(line);
+                    logError("{}", line);
+                } else if (line.find(": warning") != std::string_view::npos) {
+                    build_.packages.addMessage(line);
+                    logWarn("{}", line);
+                } else {
+                    logInfo("[package] {}", line);
+                }
             });
             if (rc != 0) {
                 logError("{}", trf("Package {}: the C++ build failed (see above).", j.id));
@@ -111,6 +125,7 @@ void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
         build_.packages.needsRestart = restart;
         return ok;
     });
+    return true;
 }
 
 void EditorApp::buildOutdatedPackages() {
@@ -126,6 +141,7 @@ void EditorApp::onPackageBuildFinished(bool ok) {
     } else if (ok) {
         reloadPackages();
     }
+    build_.packages.notify(ok);  // packages_build answers now
 }
 
 // Called at start: libraries built while a previous editor had the package loaded wait in
