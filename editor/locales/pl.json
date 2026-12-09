@@ -440,6 +440,7 @@
     "engine package": "pakiet silnika",
     "Engine packages": "Pakiety silnika",
     "Engine: {}": "Silnik: {}",
+    "Build: {}": "Kompilacja: {}",
     "Entities that nothing renders (no Model: sounds, effects, volumes, empty entities) are an icon in the Scene view, clickable like lights.": "Encje, których nic nie renderuje (bez Model: dźwięki, efekty, wolumeny, puste encje), są w widoku sceny ikoną, którą klika się jak światła.",
     "Entity": "Encja",
     "Entity #{}": "Encja #{}",

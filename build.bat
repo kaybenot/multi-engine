@@ -2,11 +2,14 @@
 rem ===========================================================================
 rem  Multi Engine - budowanie silnika i edytora ze zrodel, bez IDE
 rem
-rem    build.bat                  silnik C# + C++ (Debug): edytor, GameServer, GameClient, testy
-rem    build.bat release          to samo w Release
+rem    build.bat                  silnik C# + C++ (Release): edytor, GameServer, GameClient, testy
+rem    build.bat debug            to samo w Debug (kilka razy wolniejszy edytor: do debugowania silnika)
 rem    build.bat test             buduje i uruchamia testy silnika (C++ i C#, kod z tutoriali, undo w oknach edytora; testy bazy danych C#
-rem                               ida tez na PostgreSQL / MySQL, gdy ustawione sa ME_TEST_POSTGRES / ME_TEST_MYSQL)
+rem                               ida tez na PostgreSQL / MySQL, gdy ustawione sa ME_TEST_POSTGRES / ME_TEST_MYSQL).
+rem                               Testy ida domyslnie w Debug (asercje silnika wlaczone): build.bat release test - w Release
 rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
+rem
+rem  Release jest domyslny, zeby edytor uruchamiany na co dzien byl tym szybkim; edytor Debug ma "[Debug]" w tytule okna.
 rem    build.bat clean            usuwa build\ i bin\
 rem    build.bat web              proba renderera w przegladarce (Emscripten, WebGPU przegladarki): build\web\me_web_probe.html;
 rem                               wymaga emsdk (zmienna EMSDK albo emcc w PATH) i shaderow .wgsl z wczesniejszego builda
@@ -27,7 +30,7 @@ rem ===========================================================================
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
-set "CONFIG=Debug"
+set "CONFIG="
 set "ACTION=build"
 set "EDITORARGS="
 :args
@@ -46,6 +49,10 @@ set "EDITORARGS=!EDITORARGS! %1"
 shift
 goto collect_editor
 :args_done
+rem No configuration given: Release, except for the tests (Debug: the engine's assertions are on).
+if not defined CONFIG (
+    if /i "%ACTION%"=="test" ( set "CONFIG=Debug" ) else ( set "CONFIG=Release" )
+)
 
 if /i "%ACTION%"=="clean" (
     if exist build rmdir /s /q build

@@ -723,6 +723,7 @@ void EditorApp::drawAbout() {
     ui::hint(tr("Server-authoritative multiplayer engine: C++ core, Vulkan, C# gameplay."));
     ImGui::Separator();
     ImGui::TextUnformatted(trf("Engine: {}", pathToUtf8(options_.engineDir)).c_str());
+    ImGui::TextUnformatted(trf("Build: {}", buildConfig()).c_str());
     ImGui::TextUnformatted(trf("GPU: {}", ctx_->caps().adapterName).c_str());
     ImGui::TextUnformatted(trf("Graphics: {}, tier {}", ctx_->caps().apiVersion, rhi::tierName(ctx_->caps().tier)).c_str());
     ImGui::TextUnformatted(trf("Language: {}", language()).c_str());

@@ -126,6 +126,7 @@ json EditorApp::discoveryInfo() const {
             {"project", projectOpen_ ? pathToUtf8(project_.root) : std::string()},
             {"projectName", projectOpen_ ? project_.name : std::string()},
             {"background", options_.background},
+            {"build", buildConfig()},
             {"userDir", pathToUtf8(options_.userDir)}};
 }
 

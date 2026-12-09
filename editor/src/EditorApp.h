@@ -184,6 +184,9 @@ public:
     void onFocusGained();
     void onFileDropped(const char* path);
     std::string title() const;
+    // "Debug" or "Release": how this editor was compiled. Shown where the user and tools look (the window's title for
+    // Debug, About, project_info, editor_state, the instance file) and what packages and the editor's own rebuild use.
+    static const char* buildConfig();
     // Crash handler: writes an emergency copy of the unsaved scene (best effort).
     void writeRecoveryCopy() noexcept { scenes_.writeRecoveryCopy(); }
 

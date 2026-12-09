@@ -361,10 +361,24 @@ void EditorApp::onFocusGained() {
     }
 }
 
+const char* EditorApp::buildConfig() {
+#ifdef NDEBUG
+    return "Release";
+#else
+    return "Debug";
+#endif
+}
+
 std::string EditorApp::title() const {
-    if (loadTask_) return "Multi Engine - " + trf("Opening {}...", loadTask_->title());
-    if (!projectOpen_) return "Multi Engine";
-    return "Multi Engine - " + project_.name + " - " + scenes_.displayName() + (edit_.dirty() ? "*" : "");
+    // a Debug editor says so: it is several times slower, and which one is running is otherwise hard to tell
+#ifdef NDEBUG
+    const std::string name = "Multi Engine";
+#else
+    const std::string name = "Multi Engine [Debug]";
+#endif
+    if (loadTask_) return name + " - " + trf("Opening {}...", loadTask_->title());
+    if (!projectOpen_) return name;
+    return name + " - " + project_.name + " - " + scenes_.displayName() + (edit_.dirty() ? "*" : "");
 }
 
 // ============================================================================ project

@@ -13,16 +13,6 @@
 namespace me::editor {
 namespace fs = std::filesystem;
 
-namespace {
-
-#ifdef NDEBUG
-constexpr const char* kEngineConfig = "Release";
-#else
-constexpr const char* kEngineConfig = "Debug";
-#endif
-
-}  // namespace
-
 fs::path EditorApp::sdkCmakeDir() const {
     // An installed engine is its own SDK; a source checkout gets one from `build.bat` (cmake --install).
     std::error_code ec;
@@ -99,10 +89,10 @@ void EditorApp::startPackageBuild(const std::vector<std::string>& ids) {
             fs::create_directories(j.output, ec);
 #ifdef _WIN32
             const std::string cmd = "cmd.exe /d /s /c \"" + quoted(script) + " " + quoted(j.source) + " " + quoted(j.build) + " " +
-                                    quoted(j.loaded ? j.output / "next" : j.output) + " " + kEngineConfig + " " + quoted(sdk) + "\"";
+                                    quoted(j.loaded ? j.output / "next" : j.output) + " " + buildConfig() + " " + quoted(sdk) + "\"";
 #else
             const std::string cmd = "bash " + quoted(script) + " " + quoted(j.source) + " " + quoted(j.build) + " " +
-                                    quoted(j.loaded ? j.output / "next" : j.output) + " " + kEngineConfig + " " + quoted(sdk);
+                                    quoted(j.loaded ? j.output / "next" : j.output) + " " + buildConfig() + " " + quoted(sdk);
 #endif
             int rc = runCaptured(cmd, [](std::string_view line) {
                 if (line.empty()) return;

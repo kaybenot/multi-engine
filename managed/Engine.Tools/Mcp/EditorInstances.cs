@@ -7,12 +7,13 @@ namespace MultiEngine.Tools.Mcp;
 /// <summary>
 /// The editors running on this computer and how to start one (docs/design/agent-mode.md). Every editor with its MCP
 /// server on writes &lt;user data&gt;/MultiEngine/Editor/instances/&lt;pid&gt;.json (url, pid, project, background,
-/// userDir); the user's own editor also writes mcp.json next to it. An AI assistant's editor runs in the background
+/// userDir, build: Debug or Release); the user's own editor also writes mcp.json next to it. An AI assistant's editor runs in the background
 /// (editor.exe --background) with its own user folder, on any free port.
 /// </summary>
 internal static class EditorInstances
 {
-    public sealed record Instance(string Url, int Pid, string Project, string ProjectName, bool Background, string UserDir, DateTime Written);
+    public sealed record Instance(string Url, int Pid, string Project, string ProjectName, bool Background, string UserDir, DateTime Written,
+                                  string Build = "");
 
     public static string EditorDataDir()
     {
@@ -61,7 +62,8 @@ internal static class EditorInstances
             string? url = j?["url"]?.GetValue<string>();
             if (url is null) return null;
             return new Instance(url, j?["pid"]?.GetValue<int>() ?? 0, j?["project"]?.GetValue<string>() ?? "", j?["projectName"]?.GetValue<string>() ?? "",
-                j?["background"]?.GetValue<bool>() ?? false, j?["userDir"]?.GetValue<string>() ?? "", File.GetLastWriteTimeUtc(file));
+                j?["background"]?.GetValue<bool>() ?? false, j?["userDir"]?.GetValue<string>() ?? "", File.GetLastWriteTimeUtc(file),
+                j?["build"]?.GetValue<string>() ?? "");
         }
         catch { return null; }
     }
@@ -93,24 +95,31 @@ internal static class EditorInstances
     }
 
     /// <summary>
-    /// editor.exe of this engine: an installed engine has it in bin/, a source checkout in build/&lt;Config&gt;/bin (the
-    /// newest build when there are several).
+    /// editor.exe of this engine: an installed engine has it in bin/, a source checkout in build/&lt;Config&gt;/bin.
+    /// With both configurations built it is the Release one (a Debug editor is several times slower, and "the newest
+    /// build" made it a matter of chance which one started); `config` ("Debug" / "Release", from `--config` or the
+    /// ME_EDITOR_CONFIG variable) asks for one of them, and then only that one will do.
     /// </summary>
-    public static string? FindEditor(string engineDir)
+    public static string? FindEditor(string engineDir, string? config = null) => FindEditor(engineDir, config, out _);
+
+    /// <summary>FindEditor, with a note when the other configuration was built more recently than the one chosen.</summary>
+    public static string? FindEditor(string engineDir, string? config, out string? note)
     {
+        note = null;
         string exe = OperatingSystem.IsWindows() ? "editor.exe" : "editor";
-        var candidates = new[]
-        {
-            Path.Combine(engineDir, "bin", exe),
-            Path.Combine(engineDir, "build", "Release", "bin", exe),
-            Path.Combine(engineDir, "build", "Debug", "bin", exe),
-            Path.Combine(engineDir, "build", "Release", "bin", "Release", exe),
-            Path.Combine(engineDir, "build", "Debug", "bin", "Debug", exe),
-        };
-        return candidates.Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+        string installed = Path.Combine(engineDir, "bin", exe);
+        if (File.Exists(installed)) return installed;
+        string? Built(string c) => new[] { Path.Combine(engineDir, "build", c, "bin", exe), Path.Combine(engineDir, "build", c, "bin", c, exe) }.FirstOrDefault(File.Exists);
+        config ??= Environment.GetEnvironmentVariable("ME_EDITOR_CONFIG");
+        if (!string.IsNullOrWhiteSpace(config))
+            return Built(config.Trim().Equals("debug", StringComparison.OrdinalIgnoreCase) ? "Debug" : "Release");
+        string? release = Built("Release"), debug = Built("Debug");
+        if (release is not null && debug is not null && File.GetLastWriteTimeUtc(debug) > File.GetLastWriteTimeUtc(release))
+            note = "The Debug build of the editor is newer than the Release one that was started: build Release (build.bat) to get the latest engine changes, or ask for the Debug editor (--config debug / ME_EDITOR_CONFIG=Debug).";
+        return release ?? debug;
     }
 
-    public sealed record StartResult(Instance? Instance, string? Error, int Pid, double Seconds);
+    public sealed record StartResult(Instance? Instance, string? Error, int Pid, double Seconds, string? Note = null);
 
     /// <summary>
     /// Starts an editor with `project` and waits until its MCP server is up (its instance file names the project).
@@ -118,16 +127,16 @@ internal static class EditorInstances
     /// An editor that already has the project open is returned as it is.
     /// </summary>
     public static async Task<StartResult> StartAsync(string engineDir, string project, bool background, string? userDir, TimeSpan timeout,
-                                                     CancellationToken cancel = default)
+                                                     CancellationToken cancel = default, string? config = null)
     {
         project = Path.GetFullPath(project);
         if (!Directory.Exists(project)) return new StartResult(null, $"The project folder does not exist: {project}", 0, 0);
         if (!Directory.EnumerateFiles(project, "*.meproject").Any())
             return new StartResult(null, $"{project} is not a Multi Engine project (no .meproject file in it).", 0, 0);
         if (WithProject(project) is { } running) return new StartResult(running, null, running.Pid, 0);
-        string? exe = FindEditor(engineDir);
+        string? exe = FindEditor(engineDir, config, out string? note);
         if (exe is null)
-            return new StartResult(null, $"editor.exe was not found under {engineDir} (bin/ or build/<Config>/bin/): build the engine first (build.bat).", 0, 0);
+            return new StartResult(null, $"editor.exe was not found under {engineDir} (bin/ or build/<Config>/bin/{(string.IsNullOrWhiteSpace(config) ? "" : ", configuration " + config)}): build the engine first (build.bat).", 0, 0);
 
         var start = new ProcessStartInfo(exe)
         {
@@ -179,7 +188,7 @@ internal static class EditorInstances
                 return new StartResult(null, $"The editor exited (code {process.ExitCode}) before it was ready.{(tail.Length > 0 ? "\n" + tail : "")}",
                                        process.Id, watch.Elapsed.TotalSeconds);
             }
-            if (WithProject(project) is { } ready && ready.Pid == process.Id) return new StartResult(ready, null, process.Id, watch.Elapsed.TotalSeconds);
+            if (WithProject(project) is { } ready && ready.Pid == process.Id) return new StartResult(ready, null, process.Id, watch.Elapsed.TotalSeconds, note);
             await Task.Delay(300, cancel).ConfigureAwait(false);
         }
         string lines;
@@ -198,7 +207,7 @@ internal static class EditorInstances
             {
                 var all = new JsonArray();
                 foreach (var i in List())
-                    all.Add(new JsonObject { ["pid"] = i.Pid, ["url"] = i.Url, ["project"] = i.Project, ["background"] = i.Background, ["userDir"] = i.UserDir });
+                    all.Add(new JsonObject { ["pid"] = i.Pid, ["url"] = i.Url, ["project"] = i.Project, ["background"] = i.Background, ["build"] = i.Build, ["userDir"] = i.UserDir });
                 Console.WriteLine(all.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
                 return 0;
             }
@@ -211,21 +220,25 @@ internal static class EditorInstances
                     return 2;
                 }
                 bool background = args.Contains("--background") || !args.Contains("--visible");
-                var result = await StartAsync(engineDir, project, background, option("--user-dir"), TimeSpan.FromSeconds(double.TryParse(option("--timeout"), out double t) ? t : 180));
+                var result = await StartAsync(engineDir, project, background, option("--user-dir"), TimeSpan.FromSeconds(double.TryParse(option("--timeout"), out double t) ? t : 180),
+                                              config: option("--config"));
                 if (result.Instance is null)
                 {
                     Console.Error.WriteLine(result.Error);
                     return 1;
                 }
-                Console.WriteLine(new JsonObject
+                var started = new JsonObject
                 {
                     ["pid"] = result.Instance.Pid,
                     ["url"] = result.Instance.Url,
                     ["project"] = result.Instance.Project,
                     ["background"] = result.Instance.Background,
+                    ["build"] = result.Instance.Build,
                     ["userDir"] = result.Instance.UserDir,
                     ["seconds"] = Math.Round(result.Seconds, 1),
-                }.ToJsonString());
+                };
+                if (result.Note is not null) started["note"] = result.Note;
+                Console.WriteLine(started.ToJsonString());
                 return 0;
             }
             case "show":

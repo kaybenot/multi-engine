@@ -147,6 +147,7 @@ internal sealed class StdioBridge
                 ["project"] = new JsonObject { ["type"] = "string", ["description"] = "The game project's folder (the one with the .meproject file), absolute path" },
                 ["background"] = new JsonObject { ["type"] = "boolean", ["description"] = "Without a window (default true); false: a normal editor window on the user's screen" },
                 ["userDir"] = new JsonObject { ["type"] = "string", ["description"] = "The editor's settings folder (default: its own one per project, next to the user's editor data)" },
+                ["config"] = new JsonObject { ["type"] = "string", ["description"] = "Which build of the editor: 'Release' (default when it is built) or 'Debug' (several times slower: only to debug the engine)" },
             },
             ["required"] = new JsonArray("project"),
         },
@@ -158,7 +159,7 @@ internal sealed class StdioBridge
         if (string.IsNullOrWhiteSpace(project)) return ToolError("Give 'project': the game project's folder.");
         bool background = arguments?["background"]?.GetValue<bool>() ?? true;
         string? userDir = arguments?["userDir"]?.GetValue<string>();
-        var result = await EditorInstances.StartAsync(_engineDir, project, background, userDir, TimeSpan.FromSeconds(240));
+        var result = await EditorInstances.StartAsync(_engineDir, project, background, userDir, TimeSpan.FromSeconds(240), config: arguments?["config"]?.GetValue<string>());
         if (result.Instance is null) return ToolError(result.Error ?? "The editor did not start.");
         lock (_lock)
         {
@@ -173,6 +174,7 @@ internal sealed class StdioBridge
             ["url"] = result.Instance.Url,
             ["project"] = result.Instance.Project,
             ["background"] = result.Instance.Background,
+            ["build"] = result.Instance.Build,
             ["userDir"] = result.Instance.UserDir,
             ["alreadyRunning"] = result.Seconds == 0,
             ["seconds"] = Math.Round(result.Seconds, 1),

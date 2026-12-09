@@ -2,10 +2,11 @@
 # ===========================================================================
 #  Multi Engine - build on Linux (the counterpart of build.bat; no IDE needed)
 #
-#    ./build.sh                     engine + editor + tests (Debug)
-#    ./build.sh release             the same in Release
+#    ./build.sh                     engine + editor + tests (Release)
+#    ./build.sh debug               the same in Debug (a several times slower editor: to debug the engine)
 #    ./build.sh test                build and run the engine tests (C++ and C#; the C# database tests
-#                                   also run on PostgreSQL / MySQL when ME_TEST_POSTGRES / ME_TEST_MYSQL are set)
+#                                   also run on PostgreSQL / MySQL when ME_TEST_POSTGRES / ME_TEST_MYSQL are set).
+#                                   Tests run in Debug by default (the engine's assertions on): ./build.sh release test
 #    ./build.sh runtime             only the game executables (GameServer + GameClient)
 #    ./build.sh server              only the dedicated server (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
@@ -24,7 +25,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-CONFIG=Debug
+CONFIG=
 ACTION=build
 TARGETS=()
 GRAPHICS=ON
@@ -44,6 +45,10 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# No configuration given: Release, except for the tests (Debug: the engine's assertions are on).
+if [ -z "$CONFIG" ]; then
+    if [ "$ACTION" = test ]; then CONFIG=Debug; else CONFIG=Release; fi
+fi
 LOWER=$(echo "$CONFIG" | tr '[:upper:]' '[:lower:]')
 BUILDDIR="build/linux-$LOWER"
 

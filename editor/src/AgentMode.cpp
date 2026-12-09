@@ -135,6 +135,7 @@ json EditorApp::windowStatus() const {
     float scale = 1.0f;
     app_->windowSize(w, h, scale);
     json out{{"mode", options_.background ? "background" : "normal"},
+             {"build", buildConfig()},
              {"window", state},
              {"drawing", app_->offscreen() ? "offscreen" : ((flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) ? "nothing" : "window")},
              {"windowSize", {w, h}},

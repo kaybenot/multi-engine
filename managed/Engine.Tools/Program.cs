@@ -44,13 +44,14 @@ internal static class Program
               else the newest running one. Its tool editor_start starts an editor in the background (no
               window, no focus taken, no sound) when none runs, and connects to it.
 
-          Engine.Tools editor start --project <folder> [--visible] [--user-dir <dir>] [--timeout <s>]
+          Engine.Tools editor start --project <folder> [--visible] [--config debug|release] [--user-dir <dir>] [--timeout <s>]
           Engine.Tools editor list
           Engine.Tools editor show [--project <folder>]
           Engine.Tools editor quit [--project <folder>] [--discard]
               start: an editor with the project, in the background (--visible: with its window), waiting
-              until its MCP server is up; prints its pid, MCP address and settings folder as JSON. An editor
-              that already has the project open is reused. list: the running editors as JSON. show: an editor
+              until its MCP server is up; prints its pid, MCP address, build (Debug / Release) and settings
+              folder as JSON. From a source checkout it is the Release editor when that is built (--config or
+              the ME_EDITOR_CONFIG variable picks one). An editor that already has the project open is reused. list: the running editors as JSON. show: an editor
               in the background (the one with --project) comes onto the screen and to the front - the user takes
               it over. quit: it closes (unsaved changes saved, --discard: dropped).
 

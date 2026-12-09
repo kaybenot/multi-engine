@@ -388,7 +388,8 @@ void EditorApp::registerProjectTools() {
         .name = "project_info",
         .title = "Project and editor state",
         .description =
-            "Where things stand: the open project (name, folder, startup scene, maps, game type: multiplayer / singleplayer / both, "
+            "Where things stand: the engine (version, folder, editorBuild: Debug or Release - a Debug editor is several times slower), "
+            "the open project (name, folder, startup scene, maps, game type: multiplayer / singleplayer / both, "
             "start mode), the scene being edited (file, unsaved changes, "
             "entity count, selection), play mode, the C# script build, enabled packages and the game build. Call it first.",
         .readOnly = true,
@@ -397,6 +398,7 @@ void EditorApp::registerProjectTools() {
                 json out;
                 out["engineVersion"] = kEngineVersion;
                 out["engineFolder"] = pathToUtf8(options_.engineDir);
+                out["editorBuild"] = buildConfig();
                 out["editorLanguage"] = language();
                 if (!projectOpen_) {
                     out["projectOpen"] = false;

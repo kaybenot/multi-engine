@@ -37,14 +37,14 @@ Rdzeń jest prawie pusty: wszystko poza nim to **pakiety**, które projekt włą
 Wymagania: .NET 8+ SDK, CMake 3.20+ i kompilator MSVC. Wystarczą darmowe „Build Tools for Visual Studio 2022” z komponentem C++. Pełne IDE nie jest potrzebne. `build.bat` sam znajduje MSVC przez `vswhere` i ustawia środowisko.
 
 ```bat
-build.bat                  :: silnik C# + C++ (Debug): edytor, GameServer, GameClient, testy
-build.bat release          :: to samo w Release
-build.bat test             :: buduje i uruchamia testy silnika
+build.bat                  :: silnik C# + C++ (Release): edytor, GameServer, GameClient, testy
+build.bat debug            :: to samo w Debug (do debugowania silnika: edytor kilka razy wolniejszy)
+build.bat test             :: buduje i uruchamia testy silnika (domyślnie w Debug; build.bat release test: w Release)
 build.bat editor           :: buduje i uruchamia edytor (opcjonalnie --project D:\Gry\MojaGra)
 build.bat clean
 ```
 
-Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Edytor można też przebudować z poziomu edytora: **Narzędzia → Przebuduj edytor ze źródeł** (zamyka się, buduje i uruchamia ponownie z tym samym projektem). Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
+Pliki wynikowe trafiają do `build\<Config>\bin\` (C++) oraz `bin\managed\` (C#). Domyślna konfiguracja to Release, żeby edytor używany na co dzień był tym szybkim. Edytor Debug ma `[Debug]` w tytule okna, a konfigurację pokazują też okno „O programie” i narzędzia MCP (`project_info`: `editorBuild`, `editor_state`: `window.build`). `Engine.Tools editor start` uruchamia edytor Release, gdy jest zbudowany (`--config debug` albo `ME_EDITOR_CONFIG=Debug`: Debug). Edytor można też przebudować z poziomu edytora: **Narzędzia → Przebuduj edytor ze źródeł** (zamyka się, buduje w swojej konfiguracji i uruchamia ponownie z tym samym projektem). Skrypty gier i buildy gier robi edytor, `build.bat` ich nie dotyka.
 
 ### Linux
 
