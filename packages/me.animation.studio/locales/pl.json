@@ -151,6 +151,24 @@
     "position": "pozycja",
     "rotation": "obrót",
     "tween %.0f%%": "tween %.0f%%",
-    "weight %.2f": "waga %.2f"
+    "weight %.2f": "waga %.2f",
+    "Automatic": "Automatycznie",
+    "Bones (locked)": "Kości (zablokowane)",
+    "Clip": "Klip",
+    "Converted from": "Skonwertowany z",
+    "Edited: a new import of the model keeps your keys.": "Edytowany: ponowny import modelu zachowa twoje klucze.",
+    "Keep mine": "Zostaw moje",
+    "Keep your keys and stop asking for this version of the take": "Zachowaj swoje klucze i nie pytaj więcej o tę wersję take'a",
+    "Make the clip again from the model's take (undo brings your edits back)": "Utwórz klip od nowa z take'a modelu (cofnij przywraca twoje zmiany)",
+    "Make the clip again from the new take (your edits are lost; undo brings them back)": "Utwórz klip od nowa z nowego take'a (twoje zmiany znikną; cofnij je przywraca)",
+    "Not edited: a new import of the model updates it.": "Nieedytowany: ponowny import modelu go zaktualizuje.",
+    "Region: the bones the clip drives when it plays on a layer without a mask (Automatic: the bones that have keys)": "Region: kości, którymi klip steruje na warstwie bez maski (Automatycznie: kości z kluczami)",
+    "Replace": "Zastąp",
+    "Revert to the import": "Przywróć z importu",
+    "Selected bones": "Wybrane kości",
+    "The model has no such take any more: ": "Model nie ma już takiego take'a: ",
+    "The model was imported again with a changed take.": "Model zaimportowano ponownie ze zmienionym take'iem.",
+    "The model's takes as imported are missing: reimport the model": "Brakuje zaimportowanych take'ów modelu: zaimportuj model ponownie",
+    "Whole body": "Całe ciało"
   }
 }

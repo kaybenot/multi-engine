@@ -33,6 +33,9 @@ struct ImportSettings {
     // "restFrame", BVH motion capture: the frame of the motion that is the skeleton's rest pose (-1: the file's
     // offsets without rotation; many captures stand in a T-pose at frame 0)
     int restFrame = -1;
+    // "animation": {"convert": false} turns off converting the takes to Studio clips (on by default, existing projects
+    // included: docs/design/animation-studio.md)
+    bool convertClips = true;
 };
 
 // A model file this package imports: AssetType::Model but not the modeler's .polymesh.

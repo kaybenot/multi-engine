@@ -265,6 +265,7 @@ void StudioWindow::drawInspector() {
     } else {
         ui::hint(tr("Select a joint in the viewport, the picker or the list."));
     }
+    drawClipPanel();
     drawRigPanel();
 }
 

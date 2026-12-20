@@ -83,6 +83,9 @@ struct Skeleton;
 // Per bone of a skeleton: 1 when the mask takes it, 0 when not (an empty mask takes every bone). Presets find
 // the humanoid's bones by name; a preset whose bones are not there takes nothing.
 std::vector<float> resolveMask(const BoneMask& mask, const Skeleton& skeleton);
+struct AnimationClip;
+// A clip's region as a mask (AnimationClip::regionPreset / regionBones / regionExclude); empty region: every bone.
+BoneMask clipRegionMask(const AnimationClip& clip);
 
 struct AnimatorLayer;
 

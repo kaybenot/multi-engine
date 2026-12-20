@@ -98,6 +98,11 @@ bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, 
         }
         propertyOffsetAt.push_back(w.size());
         w.u64(0);  // where its property keys start
+        w.str(c.regionPreset);
+        w.u32(static_cast<uint32_t>(c.regionBones.size()));
+        for (const std::string& b : c.regionBones) w.str(b);
+        w.u32(static_cast<uint32_t>(c.regionExclude.size()));
+        for (const std::string& b : c.regionExclude) w.str(b);
     }
     // property keys: what the server reads
     for (size_t i = 0; i < set.clips.size(); ++i) {
@@ -204,6 +209,15 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoa
                 p.type = static_cast<PropertyType>(type);
             }
             propertyOffsets[i] = r.u64();
+        }
+        if (version >= 4) {
+            c.regionPreset = r.str();
+            for (std::vector<std::string>* list : {&c.regionBones, &c.regionExclude}) {
+                const uint32_t n = r.u32();
+                if (!r.ok() || n > 65535) return r.fail("not a valid .anim file: ", path, error);
+                list->resize(n);
+                for (std::string& b : *list) b = r.str();
+            }
         }
         if (!r.ok() || c.frameCount == 0 || c.frameCount > kMaxFrames || trackCounts[i] > 65535 || !(c.sampleRate > 0))
             return r.fail("not a valid .anim file: ", path, error);

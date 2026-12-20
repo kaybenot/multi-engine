@@ -99,6 +99,12 @@ public:
                 ImGui::SetTooltip("%s", tr("In place: walks and runs stay on their entity (game code moves it); how fast they moved is kept "
                                            "as the clip's root speed (Animation.ClipVelocity)."));
         }
+        if (skinned || !animationInfo(context_->assets(), info.id).clips.empty()) {
+            changed |= ImGui::Checkbox(tr("Convert animations to Studio clips"), &settings.convertClips);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("On: each take becomes an editable .clip in \"<Model> Animations\" and the model plays those clips "
+                                           "(edits survive reimports). Off: the takes play as imported (large motion capture libraries)."));
+        }
         if (info.path.extension() == ".bvh" || info.path.extension() == ".BVH") {  // motion capture: which frame is the rest pose
             int rest = settings.restFrame;
             ImGui::SetNextItemWidth(120);
@@ -202,6 +208,7 @@ public:
                          .number("scale", "New import scale (kept in the model's .meta)")
                          .number("rotateY", "New rotation around Y in degrees (0, 90, 180, 270): Mixamo / glTF characters face +Z, the engine's forward is -Z, so 180")
                          .boolean("convertUnits", "Convert the file's unit to meters (default on; FBX in centimeters)")
+                         .boolean("convertClips", "Convert the takes to editable Studio clips in '<Model> Animations' (default on)")
                          .choice("rootMotion", "inPlace (default: walks stay on their entity, their speed is kept as rootSpeed) or keep", {"inPlace", "keep"})
                          .stringArray("excludeNodes", "Nodes whose meshes are left out, by name (* and ? match): packs that put every weapon / helmet variant in one file. [] = none. The result lists meshNodes"),
             .timeoutSeconds = 120,
@@ -222,6 +229,7 @@ public:
                     }
                     if (args.has("rotateY")) settings.rotateY = static_cast<float>(args.number("rotateY")), changed = true;
                     if (args.has("convertUnits")) settings.convertUnits = args.boolean("convertUnits", true), changed = true;
+                    if (args.has("convertClips")) settings.convertClips = args.boolean("convertClips", true), changed = true;
                     if (args.has("excludeNodes")) {
                         settings.excludeNodes.clear();
                         for (const auto& name : args.get("excludeNodes"))
@@ -251,6 +259,7 @@ public:
                                        {"assetId", AssetDatabase::idToString(info->id)},
                                        {"scale", settings.scale},
                                        {"convertUnits", settings.convertUnits},
+                                       {"convertClips", settings.convertClips},
                                        {"fileUnitInMeters", model.fileScale},
                                        {"rotateY", settings.rotateY},
                                        {"vertices", mesh.vertices.size()},

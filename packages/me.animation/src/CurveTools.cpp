@@ -384,4 +384,42 @@ bool characterClip(const ClipSource& clip) {
     return std::all_of(clip.tracks.begin(), clip.tracks.end(), [](const SourceTrack& t) { return t.isBone(); });
 }
 
+bool updateRegion(ClipSource& clip, const Skeleton* skeleton) {
+    if (clip.region.locked) return false;
+    std::vector<std::string> keyed;
+    for (const SourceTrack& t : clip.tracks) {
+        if (!t.isBone() || t.muted) continue;
+        const bool any = std::any_of(t.curves.begin(), t.curves.end(), [](const Curve& c) { return !c.empty(); });
+        if (any && std::find(keyed.begin(), keyed.end(), t.bone) == keyed.end()) keyed.push_back(t.bone);
+    }
+    std::vector<std::string> bones;
+    bool whole = keyed.empty();
+    if (skeleton && !whole) {
+        auto isKeyed = [&](int b) { return std::find(keyed.begin(), keyed.end(), skeleton->bones[static_cast<size_t>(b)].name) != keyed.end(); };
+        for (size_t b = 0; b < skeleton->bones.size() && !whole; ++b) {
+            if (!isKeyed(static_cast<int>(b))) continue;
+            int p = skeleton->bones[b].parent;
+            if (p < 0) {
+                whole = true;  // the root moves everything
+                break;
+            }
+            bool parentKeyed = false;
+            for (; p >= 0 && !parentKeyed; p = skeleton->bones[static_cast<size_t>(p)].parent) parentKeyed = isKeyed(p);
+            if (!parentKeyed) bones.push_back(skeleton->bones[b].name);
+        }
+        // keyed bones the skeleton does not have stay listed (another skeleton's names)
+        for (const std::string& k : keyed)
+            if (skeleton->find(k) < 0) bones.push_back(k);
+    } else if (!whole) {
+        bones = keyed;
+    }
+    if (whole) bones.clear();
+    std::sort(bones.begin(), bones.end());
+    const bool changed = bones != clip.region.bones || !clip.region.preset.empty() || !clip.region.exclude.empty();
+    clip.region.bones = std::move(bones);
+    clip.region.preset.clear();
+    clip.region.exclude.clear();
+    return changed;
+}
+
 }  // namespace me::anim

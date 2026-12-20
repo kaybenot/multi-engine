@@ -60,6 +60,7 @@ void StudioWindow::restore(const json& state) {
 }
 
 bool StudioWindow::saveFiles(std::string* error) {
+    if (hasClip_ && !skeleton_.bones.empty()) updateRegion(clip_, &skeleton_);  // the region follows the keyed bones unless locked
     if (hasClip_ && !writeClipSource(clipPath_, clip_, error)) return false;
     if (hasRig_) {
         if (!writeRig(rigPath_, rig_, error)) return false;

@@ -111,6 +111,12 @@ struct AnimationClip {
     std::vector<ClipMarker> markers;  // by time
     std::vector<PropertyTrack> properties;  // addresses always; samples unless only the metadata was read
     std::vector<AnimationTrack> tracks;     // bones; empty unless everything was read
+    // The part of the body the clip is about (a .clip's "region", file version 4): a humanoid preset of
+    // kAnimationMaskPresets and / or bones (each with the bones below it), minus excluded ones. Empty: the whole body.
+    // An animator layer without a mask of its own, and an action's clip over a machine, take only these bones.
+    std::string regionPreset;
+    std::vector<std::string> regionBones, regionExclude;
+    bool hasRegion() const { return !regionPreset.empty() || !regionBones.empty(); }
     bool loops() const { return (flags & kClipLoop) != 0; }
 };
 
@@ -126,8 +132,9 @@ enum class ClipLoad : uint8_t {
     All,         // + bone keys (clients, the editor)
 };
 
-// 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone (versions 1 and 2 are still read).
-inline constexpr uint32_t kClipFileVersion = 3;
+// 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone. 4: the clip's region (older
+// versions are still read; importers redo them).
+inline constexpr uint32_t kClipFileVersion = 4;
 bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error = nullptr);
 // Format version of an .anim file (0 if it is not one): importers redo older files.
 uint32_t clipFileVersion(const std::filesystem::path& path);
