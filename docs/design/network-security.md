@@ -1,6 +1,6 @@
 # Network security: limits, encryption, lag compensation, NAT traversal
 
-Status: **stages 1–3 implemented** (limits against abusive clients, the ENet slot fix, encrypted connections, lag compensation for hitscan). Stage 4 is planned below.
+Status: **implemented**: limits against abusive clients and the ENet slot fix (stage 1), encrypted connections (2), lag compensation for hitscan (3), router port mapping for host co-op (4, first part). Hole punching and a relay are open (section 6).
 Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Project Settings → Network, `runtime/server`,
 `runtime/client`.
 
@@ -124,18 +124,36 @@ its screen showed it (2.5 m behind the target's place on the server when the sho
 client's view time; the same ray at the target's current place misses; a view time claimed a second back is clamped to
 250 ms; a wall added in between stops the shot (and `worldLayers = 0` passes it); a shot from the future is moved to now.
 
-## 6. Stage 4: NAT traversal for host co-op (planned)
+## 6. Stage 4: NAT traversal for host co-op
 
-1. **Port mapping** (no service needed): NAT-PMP / PCP, then UPnP IGD, asked by the host when it opens the game to friends;
-   the mapping is removed when it closes. Covers most home routers.
-2. **Hole punching** for the rest: the host and the guest learn their public address from a STUN server and exchange them
-   through a rendezvous (an endpoint of `templates/services/AccountService`, or the game's own lobby: Steam, Epic), then both
-   send to each other at once.
-3. A relay (TURN-like) for symmetric NATs is out of scope here; games on Steam get it from a Steam Networking transport
-   package.
+### 6.1 Port mapping (implemented)
+
+- `me/net/PortMapping.h` (me.net.enet): on a worker thread, NAT-PMP (RFC 6886, to the default gateway on UDP 5351; PCP
+  routers answer it too) and, if that fails, UPnP IGD (SSDP search, the device description, `WANIPConnection:2/1` or
+  `WANPPPConnection:1`, SOAP `AddPortMapping` and `GetExternalIPAddress`). The mapping lives two hours, is renewed at half
+  its life and removed (`DeletePortMapping`, or a NAT-PMP request with lifetime 0) when the object is destroyed.
+- `withPortMapping(transport, options)` wraps the server transport of host co-op (`runtime/client` `listenRemote`); the
+  mapping goes when the game closes to the network. The result is logged: the external address and port to give friends,
+  or both methods' reasons.
+- Setting: Network → Local game → Forward the port on the router (`Network.json` `local.mapPort`, on by default).
+- The default gateway comes from `GetIpForwardTable` (Windows) and `/proc/net/route` (Linux); on macOS only UPnP is tried.
+- Test: "port mapping (NAT-PMP, UPnP) for host co-op": packet and XML parsing, then the whole UPnP exchange against a
+  pretend router (the engine's `HttpServer`) after NAT-PMP gets no answer, the removal on destruction, and the error text
+  when neither works.
+
+### 6.2 Open
+
+1. **The address in the game.** The external address is only in the log; `Session` needs a property (a new entry in the
+   native API) so a game can show "your friends can join at ...".
+2. **Hole punching** for routers without NAT-PMP / UPnP: both sides learn their public address from a STUN server and
+   exchange it through a rendezvous (an endpoint of `templates/services/AccountService`, or a platform lobby), then send to
+   each other at once. ENet's socket can send the punching packets (`enet_socket_send` on the host's socket) before the
+   guest connects.
+3. **A relay** (TURN-like) for symmetric and carrier-grade NAT; games on Steam get it from a Steam Networking transport.
 
 ## 7. Progress
 
 - Stage 1: done.
 - Stage 2: done.
 - Stage 3: done.
+- Stage 4: port mapping done; hole punching, a relay and the address in the C# API open (6.2).

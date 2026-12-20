@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 
+#include "me/net/PortMapping.h"
 #include "me/net/SecureChannel.h"
 #include "me/net/Transport.h"
 
@@ -44,5 +45,9 @@ std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::
 // Disconnected's data may hold the reason for people (UTF-8: a wrong server key, an encryption mismatch).
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, std::string* error = nullptr);
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, const EnetClientSettings& settings, std::string* error = nullptr);
+
+// A server transport that also asks the router to forward its port (PortMapping.h) while it exists: host co-op. The
+// result is logged when it is known (the address friends can use).
+std::unique_ptr<ITransport> withPortMapping(std::unique_ptr<ITransport> transport, PortMappingOptions options);
 
 }  // namespace me

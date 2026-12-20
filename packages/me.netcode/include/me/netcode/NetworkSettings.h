@@ -63,6 +63,7 @@ struct NetworkSettings {
         uint32_t tickRate = 60;             // Hz
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
         uint32_t snapshotBudgetBytes = 0;   // 0: no limit
+        bool mapPort = true;                // host co-op: ask the router to forward the port (NAT-PMP, UPnP)
     } local;
 
     void read(const nlohmann::json& j);

@@ -414,6 +414,9 @@ void EditorApp::drawProjectSettings() {
             n.local.tickRate = static_cast<uint32_t>(localTick);
             changed = true;
         }
+        changed |= ImGui::Checkbox(tr("Forward the port on the router"), &n.local.mapPort);
+        help(tr("Co-op with a host (Session.OpenToNetwork): ask the player's router to forward the port (NAT-PMP, UPnP) while the game is open, "
+                "so friends on the internet can join. The log shows the address to give them, or why it did not work."));
         changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 20.0f, 0.1f);
         help(tr("How far behind the server the client shows other entities, in ticks. 1.5 ticks at 60 Hz = 25 ms."));
         ImGui::TextDisabled("%s", trf("= {:.0f} ms", 1000.0f * n.local.interpolationTicks / static_cast<float>(std::max(1u, n.local.tickRate))).c_str());

@@ -507,15 +507,22 @@ int main(int argc, char** argv) {
     setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
     setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients,
                           perAddress = network.security.maxConnectionsPerAddress,
-                          encrypt = network.security.encryption](uint16_t port, std::string* err) {
+                          encrypt = network.security.encryption, mapPort = network.local.mapPort,
+                          product = project.player.productName](uint16_t port, std::string* err) {
         EnetServerSettings listen;
         listen.port = port ? port : defaultPort;
         listen.maxConnectionsPerAddress = perAddress;
         listen.encrypt = encrypt;  // a new key every time: encrypted, friends cannot verify the host
         listen.maxClients = std::min<uint32_t>(maxClients, 64);  // GUESS: a co-op host is a player's PC, not a server
         auto transport = listenEnet(listen, err);
-        if (transport) logInfo("local game: listening for friends on UDP port {}", listen.port);
-        return transport;
+        if (!transport) return transport;
+        logInfo("local game: listening for friends on UDP port {}", listen.port);
+        if (!mapPort) return transport;
+        // friends on the internet: ask the router to forward the port while the game is open (NAT-PMP, UPnP)
+        PortMappingOptions mapping;
+        mapping.port = listen.port;
+        mapping.description = product.empty() ? std::string("Multi Engine game") : product;
+        return withPortMapping(std::move(transport), std::move(mapping));
     };
     setup.prepareClient = [&loadMap, &input, &game](ClientHost& client) {
         client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)

@@ -33,6 +33,8 @@
 #include "me/core/Performance.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/net/HttpServer.h"
+#include "me/net/PortMapping.h"
 #include "me/net/SecureChannel.h"
 #include "me/net/JoinedTransport.h"
 #include "me/runtime/RemoteProfiler.h"
@@ -2026,6 +2028,103 @@ static void testEnetEncryption() {
     CHECK(play(false, {.encrypt = false}, &reason));                                 // both off
     setLogSink(nullptr);
     setLogLevel(prevLevel);
+}
+
+// ---------------------------------------------------------------- port mapping for host co-op (me/net/PortMapping.h)
+
+static void testPortMapping() {
+    // NAT-PMP packets
+    const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
+    CHECK(request.size() == 12 && request[1] == 1 && request[4] == 0x1E && request[5] == 0x61);
+    const uint8_t mapped[16] = {0, 129, 0, 0, 0, 0, 0, 5, 0x1E, 0x61, 0x1E, 0x62, 0, 0, 0x1C, 0x20};
+    uint16_t external = 0;
+    uint32_t lifetime = 0;
+    std::string error;
+    CHECK(PortMapping::parseNatPmpMap(mapped, sizeof(mapped), external, lifetime, &error) && external == 7778 && lifetime == 7200);
+    uint8_t refused[16];
+    std::memcpy(refused, mapped, 16);
+    refused[3] = 2;
+    CHECK(!PortMapping::parseNatPmpMap(refused, sizeof(refused), external, lifetime, &error) && error.find("not authorized") != std::string::npos);
+    const uint8_t address[12] = {0, 128, 0, 0, 0, 0, 0, 5, 203, 0, 113, 7};
+    std::string text;
+    CHECK(PortMapping::parseNatPmpAddress(address, sizeof(address), text) && text == "203.0.113.7");
+    // SSDP and the device description
+    CHECK(PortMapping::ssdpLocation("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nLocation: http://192.168.1.1:5000/rootDesc.xml \r\n\r\n") ==
+          "http://192.168.1.1:5000/rootDesc.xml");
+    CHECK(PortMapping::ssdpLocation("HTTP/1.1 200 OK\r\n\r\n").empty());
+    const std::string description = R"(<?xml version="1.0"?><root><device><serviceList>
+        <service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service>
+        <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                 <controlURL>ctl/IPConn</controlURL></service></serviceList></device></root>)";
+    std::string control, service;
+    CHECK(PortMapping::findWanService(description, "http://192.168.1.1:5000/rootDesc.xml", control, service));
+    CHECK(control == "http://192.168.1.1:5000/ctl/IPConn" && service == "urn:schemas-upnp-org:service:WANIPConnection:1");
+    CHECK(PortMapping::xmlValue("<s:Body><u:R><NewExternalIPAddress> 198.51.100.4 </NewExternalIPAddress></u:R></s:Body>", "NewExternalIPAddress") ==
+          "198.51.100.4");
+
+    // The whole UPnP exchange with a pretend router; NAT-PMP first gets no answer (nothing listens there).
+    std::mutex m;
+    std::vector<std::string> actions;
+    std::string addBody;
+    HttpServer router;
+    const bool started = router.start(0, [&](const HttpRequest& req, HttpConnection& conn) {
+        HttpResponse r;
+        r.contentType = "text/xml";
+        if (req.method == "GET" && req.path == "/desc.xml") {
+            r.body = R"(<root><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                       <controlURL>/ctl</controlURL></service></serviceList></device></root>)";
+        } else if (req.method == "POST" && req.path == "/ctl") {
+            std::string action = req.header("soapaction");
+            action = action.substr(action.find('#') + 1);
+            action.erase(std::remove(action.begin(), action.end(), '"'), action.end());
+            std::lock_guard lock(m);
+            actions.push_back(action);
+            if (action == "AddPortMapping") addBody = req.body;
+            r.body = action == "GetExternalIPAddress"
+                         ? "<s:Envelope><s:Body><u:GetExternalIPAddressResponse><NewExternalIPAddress>198.51.100.4</NewExternalIPAddress>"
+                           "</u:GetExternalIPAddressResponse></s:Body></s:Envelope>"
+                         : "<s:Envelope><s:Body/></s:Envelope>";
+        } else {
+            r.status = 404;
+        }
+        conn.respond(r);
+    }, &error);
+    CHECK(started);
+    if (!started) return;
+    {
+        PortMappingOptions options;
+        options.port = 47397;
+        options.gateway = "127.0.0.1";
+        options.natPmpPort = 47398;  // nobody answers
+        options.timeoutMs = 600;
+        options.upnpLocation = "http://127.0.0.1:" + std::to_string(router.port()) + "/desc.xml";
+        options.description = "Test <game>";
+        PortMapping mapping(options);
+        for (int i = 0; i < 300 && !mapping.done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(mapping.done());
+        const PortMappingResult r = mapping.result();
+        CHECK(r.ok && r.method == "UPnP" && r.externalAddress == "198.51.100.4" && r.externalPort == 47397);
+        std::lock_guard lock(m);
+        CHECK(addBody.find("<NewProtocol>UDP</NewProtocol>") != std::string::npos);
+        CHECK(addBody.find("<NewInternalClient>127.0.0.1</NewInternalClient>") != std::string::npos);
+        CHECK(addBody.find("Test &lt;game&gt;") != std::string::npos);
+    }  // destroyed: the mapping is removed
+    {
+        std::lock_guard lock(m);
+        CHECK(actions.size() == 3 && actions[0] == "AddPortMapping" && actions[1] == "GetExternalIPAddress" && actions[2] == "DeletePortMapping");
+    }
+    // Nothing answers at all: a reason for the log.
+    PortMappingOptions none;
+    none.port = 47399;
+    none.gateway = "127.0.0.1";
+    none.natPmpPort = 47398;
+    none.timeoutMs = 300;
+    none.upnpLocation = "http://127.0.0.1:" + std::to_string(router.port()) + "/missing.xml";
+    PortMapping failing(none);
+    for (int i = 0; i < 300 && !failing.done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const PortMappingResult f = failing.result();
+    CHECK(failing.done() && !f.ok && f.error.find("NAT-PMP") != std::string::npos && f.error.find("UPnP") != std::string::npos);
+    router.stop();
 }
 
 // Player > Game type and Start mode, Network > Local: saved, read back, defaults for old projects.
@@ -5652,6 +5751,7 @@ int main(int argc, char** argv) {
         {"a refused client frees its slot (ENet)", testEnetRefusedClientFreesSlot},
         {"secure channel (key exchange, sealed packets, replays)", testSecureChannel},
         {"encrypted connections over ENet", testEnetEncryption},
+        {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},

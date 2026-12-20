@@ -43,7 +43,11 @@ json NetworkSettings::write() const {
               {"maxConnectionsPerAddress", security.maxConnectionsPerAddress},
               {"encryption", security.encryption},
               {"maxRewindMs", security.maxRewindMs}}},
-            {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
+            {"local",
+             {{"tickRate", local.tickRate},
+              {"interpolationTicks", local.interpolationTicks},
+              {"snapshotBudgetBytes", local.snapshotBudgetBytes},
+              {"mapPort", local.mapPort}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -95,6 +99,7 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
         jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
+        jsonRead(*it, "mapPort", local.mapPort);
     }
     local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
     local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);

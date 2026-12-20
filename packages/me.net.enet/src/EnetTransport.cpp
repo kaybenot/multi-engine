@@ -457,7 +457,47 @@ private:
     std::deque<NetEvent> inbox_;
 };
 
+// ---------------------------------------------------------------- with a port mapping
+
+class MappedTransport final : public ITransport {
+public:
+    MappedTransport(std::unique_ptr<ITransport> inner, PortMappingOptions options)
+        : inner_(std::move(inner)), port_(options.port), mapping_(std::make_unique<PortMapping>(std::move(options))) {}
+    ~MappedTransport() override {
+        mapping_.reset();  // removes the mapping first (the router forgets this machine)
+        inner_.reset();
+    }
+    void send(ConnectionId c, Channel ch, std::span<const uint8_t> data) override { inner_->send(c, ch, data); }
+    bool poll(NetEvent& out) override { return inner_->poll(out); }
+    void disconnect(ConnectionId c) override { inner_->disconnect(c); }
+    void update() override {
+        inner_->update();
+        if (!reported_ && mapping_->done()) {
+            reported_ = true;
+            const PortMappingResult r = mapping_->result();
+            if (r.ok)
+                logInfo("port mapping ({}): friends can join at {}:{}", r.method, r.externalAddress.empty() ? "<this router's address>" : r.externalAddress,
+                        r.externalPort);
+            else
+                logWarn("port mapping failed, friends outside this network need port {} forwarded (UDP): {}", port_, r.error);
+        }
+    }
+    void flush() override { inner_->flush(); }
+    bool stats(ConnectionId c, TransportStats& out) const override { return inner_->stats(c, out); }
+
+private:
+    std::unique_ptr<ITransport> inner_;
+    uint16_t port_ = 0;
+    std::unique_ptr<PortMapping> mapping_;
+    bool reported_ = false;
+};
+
 }  // namespace
+
+std::unique_ptr<ITransport> withPortMapping(std::unique_ptr<ITransport> transport, PortMappingOptions options) {
+    if (!transport) return nullptr;
+    return std::make_unique<MappedTransport>(std::move(transport), std::move(options));
+}
 
 std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::string* error, PublicKey* identity) {
     if (!acquireEnet()) {
