@@ -46,12 +46,12 @@ internal static partial class Program
 
         // split screen: a camera with the right half of the screen takes points of the whole screen; the middle of
         // its half is its forward axis, its own aspect ratio is half the screen's
-        var right = new Camera { FieldOfView = 60, NearClip = 0.1f };
-        right.SetViewport(0.5f, 0, 0.5f, 1);
-        Check(!right.FillsScreen && camera.FillsScreen, "a viewport smaller than the screen");
-        right.ScreenPointToRay(t, new Vector2(1200, 450), view, out _, out d);
+        var rightHalf = new Camera { FieldOfView = 60, NearClip = 0.1f };
+        rightHalf.SetViewport(0.5f, 0, 0.5f, 1);
+        Check(!rightHalf.FillsScreen && camera.FillsScreen, "a viewport smaller than the screen");
+        rightHalf.ScreenPointToRay(t, new Vector2(1200, 450), view, out _, out d);
         Check(Near(d, t.Forward), "the middle of the camera's part of the screen = its forward axis");
-        right.ScreenPointToRay(t, new Vector2(1600, 0), view, out _, out d);  // its top right corner
+        rightHalf.ScreenPointToRay(t, new Vector2(1600, 0), view, out _, out d);  // its top right corner
         up = Vector3.Dot(d, t.Up);
         float rightward = Vector3.Dot(d, t.Right);
         forward = Vector3.Dot(d, t.Forward);
