@@ -11,7 +11,7 @@ if(DEFINED ENV{CMAKE_CXX_COMPILER_LAUNCHER} OR CMAKE_CXX_COMPILER_LAUNCHER)
         set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
     endif()
 endif()
-project(MultiEngine VERSION 0.4.0 LANGUAGES C CXX)
+project(MultiEngine VERSION 0.5.0 LANGUAGES C CXX)
 
 # The engine version lives in two places (C++ needs it as a constant); releases change both (scripts/release).
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/core/include/me/core/EngineVersion.h _me_version_line REGEX "kEngineVersion = \"")
