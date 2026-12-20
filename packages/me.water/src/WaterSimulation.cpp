@@ -23,7 +23,7 @@ struct Pcg {
         state = old * 6364136223846793005ull + 1442695040888963407ull;
         const uint32_t xorshifted = static_cast<uint32_t>(((old >> 18u) ^ old) >> 27u);
         const uint32_t rot = static_cast<uint32_t>(old >> 59u);
-        return (xorshifted >> rot) | (xorshifted << ((-rot) & 31));
+        return (xorshifted >> rot) | (xorshifted << ((32u - rot) & 31u));
     }
     double uniform() { return (next() + 0.5) / 4294967296.0; }
     // two independent standard normal numbers (Box-Muller)

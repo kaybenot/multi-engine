@@ -134,6 +134,7 @@ internal sealed class QueryTranslator
             Expression? collection = null, item = null;
             if (method.IsStatic && call.Arguments.Count == 2) (collection, item) = (call.Arguments[0], call.Arguments[1]);
             else if (!method.IsStatic && call.Arguments.Count == 1) (collection, item) = (call.Object, call.Arguments[0]);
+            if (collection != null) collection = StripSpanConversion(collection);
             if (collection != null && item != null && !References(collection, p) && TryMember(StripConvert(item), p, out var target))
             {
                 var values = ((IEnumerable?)Evaluate(collection))?.Cast<object?>().ToList() ?? new List<object?>();
@@ -223,6 +224,19 @@ internal sealed class QueryTranslator
         var finder = new ParameterFinder(p);
         finder.Visit(e);
         return finder.Found;
+    }
+
+    // C# 14 (the .NET 10 SDK with LangVersion latest) binds array.Contains(x) to MemoryExtensions.Contains(ReadOnlySpan<T>, T):
+    // the array arrives wrapped in its implicit conversion to a span, which can't be evaluated (a span can't be boxed).
+    private static Expression StripSpanConversion(Expression e)
+    {
+        static bool IsSpan(Type t) => t.IsGenericType && (t.GetGenericTypeDefinition() == typeof(ReadOnlySpan<>) || t.GetGenericTypeDefinition() == typeof(Span<>));
+        while (true)
+        {
+            if (e is MethodCallExpression { Method.Name: "op_Implicit", Arguments.Count: 1 } call && IsSpan(call.Type)) e = call.Arguments[0];
+            else if (e is UnaryExpression { NodeType: ExpressionType.Convert } convert && IsSpan(convert.Type)) e = convert.Operand;
+            else return e;
+        }
     }
 
     private static object? Evaluate(Expression e)

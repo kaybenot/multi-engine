@@ -276,7 +276,7 @@ internal static partial class Program
         client.Rejected(RejectCodes.Banned, "cheating", "");
         client.HostStarted();
         Check((string?)client.Poll()["state"] == "needsUser" && client.LastError!.Code == RejectCodes.Banned, "banned: the login screen shows why");
-        Check(client.LastError.Text.Contains("cheating"), "the error's text has the detail");
+        Check(client.LastError!.Text.Contains("cheating"), "the error's text has the detail");
 
         // The login screen signs in with a provider that needs parameters.
         var login = client.LoginAsync("slow", new Dictionary<string, string> { ["who"] = "ola" }, CancellationToken.None);
@@ -325,7 +325,7 @@ internal static partial class Program
         Check(verify.Accepted && verify.Account!.AccountId.StartsWith("guest:") && verify.Account.DisplayName == "Zuza", "a guest account");
         var again = guest.AcquireAsync(new AcquireContext("guest", new ProviderSettings(null), game, 0, false, new Dictionary<string, string>(), guestStore), default).Result!;
         var verify2 = guest.VerifyAsync(new VerifyContext("guest", again.Bytes, new ProviderSettings(null), game, new Player(2), new ReplayCache()), default).Result;
-        Check(verify2.Account!.AccountId == verify.Account.AccountId, "the same guest account next time on this device");
+        Check(verify2.Account!.AccountId == verify.Account!.AccountId, "the same guest account next time on this device");
 
         var bans = new FileBanStore(Path.Combine(root, "bans.json"));
         var list = new BanList(bans);

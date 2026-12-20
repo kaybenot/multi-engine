@@ -288,9 +288,9 @@ void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint
     if (volumeId == kInvalidComponent || transformId == kInvalidComponent) return;
     uint32_t layers = 0xFFFFFFFFu;
     if (const ComponentId cameraId = c.camera.id; cameraId != kInvalidComponent && camera != kInvalidEntity) {
-        if (const auto* c = static_cast<const Camera*>(world.get(cameraId, camera))) {
-            layers = c->volumeLayers;
-            const EntityId trigger = c->volumeTrigger;
+        if (const auto* cam = static_cast<const Camera*>(world.get(cameraId, camera))) {
+            layers = cam->volumeLayers;
+            const EntityId trigger = cam->volumeTrigger;
             if (trigger != kInvalidEntity && trigger != camera)
                 if (const auto* stored = static_cast<const Transform*>(world.get(transformId, trigger))) {
                     Transform t = *stored;
@@ -325,7 +325,6 @@ void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint
 }
 
 EntityId findActiveCamera(const World& world) {
-    const ComponentRegistry& reg = world.registry();
     const ComponentId cameraId = viewComponents(world).camera.id;
     const ComponentId transformId = viewComponents(world).transform.id;
     if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return kInvalidEntity;
@@ -374,7 +373,6 @@ SceneView cameraView(const Transform& t, const Camera& c, float aspect) {
 }
 
 bool cameraView(const World& world, EntityId camera, float aspect, SceneView& out, const ClientHost* client) {
-    const ComponentRegistry& reg = world.registry();
     const ComponentId cameraId = viewComponents(world).camera.id;
     const ComponentId transformId = viewComponents(world).transform.id;
     if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return false;

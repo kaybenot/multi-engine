@@ -1516,7 +1516,6 @@ void FrameDebuggerView::drawPreviewImage(Preview& p, const char* id, float width
 }
 
 void FrameDebuggerView::drawPassTab() {
-    const CaptureGraph& g = *graph();
     const CapturePass& p = *pass();
     ImGui::Text("%s", p.name.c_str());
     ImGui::SameLine();

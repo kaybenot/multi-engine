@@ -470,7 +470,7 @@ json UiRecording::toJson(int window, int maxItems, int maxDepth, bool visibleOnl
         if (!w.onTop) jw["onTop"] = false, jw["hint"] = "a tab behind another one (or collapsed): its widgets are not drawn; editor_focus_window brings it to the front";
         if (!w.opener.empty()) jw["openedBy"] = w.opener;
         if (!w.text.empty() && (w.kind == "modal" || w.kind == "popup")) jw["text"] = w.text;
-        json items = json::array();
+        json listed = json::array();
         std::vector<uint32_t> seen;
         for (int index : w.items) {
             const UiItem& it = this->items[static_cast<size_t>(index)];
@@ -485,9 +485,9 @@ json UiRecording::toJson(int window, int maxItems, int maxDepth, bool visibleOnl
                 truncated = true;
                 break;
             }
-            items.push_back(itemJson(index));
+            listed.push_back(itemJson(index));
         }
-        jw["items"] = std::move(items);
+        jw["items"] = std::move(listed);
         list.push_back(std::move(jw));
         if (truncated) break;
     }

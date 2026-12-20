@@ -341,7 +341,7 @@ void ProjectilesServer::update(World& world, float) {
             const bool player = target.player != kNoClient;
             {
                 const Vec3 a = player ? pBack : pTick;
-                const float reach = p.radius + 3.0f + (player ? 8.0f * netTimeToSeconds(lookback) : 0.0f);  // a capsule, moving at most 8 m/s
+                const float reach = p.radius + 3.0f + (player ? 8.0f * static_cast<float>(netTimeToSeconds(lookback)) : 0.0f);  // a capsule, moving at most 8 m/s
                 if (segmentDistance(target.position, target.position, a, pNow) > reach) continue;
             }
             NetTime upTo = t1;  // projectile time

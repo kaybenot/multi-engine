@@ -1068,9 +1068,9 @@ void EditorApp::registerAssetTools() {
                 json list = json::array();
                 bool truncated = false;
                 std::error_code ec;
-                std::function<void(const fs::path&)> walk = [&](const fs::path& dir) {
+                std::function<void(const fs::path&)> walk = [&](const fs::path& at) {
                     std::vector<fs::directory_entry> entries;
-                    for (const auto& entry : fs::directory_iterator(dir, fs::directory_options::skip_permission_denied, ec)) entries.push_back(entry);
+                    for (const auto& entry : fs::directory_iterator(at, fs::directory_options::skip_permission_denied, ec)) entries.push_back(entry);
                     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.path() < b.path(); });
                     for (const auto& entry : entries) {
                         const std::string name = pathToUtf8(entry.path().filename());

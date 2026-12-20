@@ -6,7 +6,7 @@ internal sealed class TestItemDefinition
 {
     public string Name = "";
     public AssetRef Icon;
-    public AssetRef Prefab;
+    public AssetRef Prefab = default;
     public Dictionary<AssetRef, int> Parts = new();
 }
 

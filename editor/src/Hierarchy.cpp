@@ -920,7 +920,7 @@ void EditorApp::drawPlayHierarchy() {
                                                                         : ui::color(ui::Role::Info);
                 ImGui::PushID(static_cast<int>(row.e));
                 const ImVec2 start = ImGui::GetCursorScreenPos();
-                if (ImGui::Selectable("##row", selection_.isPrimary(row.e), ImGuiSelectableFlags_AllowDoubleClick | ImGuiSelectableFlags_SpanAvailWidth)) {
+                if (ImGui::Selectable("##row", selection_.isPrimary(row.e), ImGuiSelectableFlags{ImGuiSelectableFlags_AllowDoubleClick} | ImGuiSelectableFlags_SpanAvailWidth)) {
                     selection_.select(row.e);
                     if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) focusRequested_ = true;
                 }

@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: windows-2022
+    # Visual Studio 2026 (MSVC 14.50+): the prebuilt Dawn release is built with it and doesn't link with an older STL
+    runs-on: windows-2025
     # a cold run compiles the third-party libraries too (Jolt, Assimp, SDL, Dawn...)
     timeout-minutes: 240
     env:
@@ -23,23 +24,44 @@ jobs:
       ME_TEST_SKIP_GPU: "1"
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      # Compiler cache: CMake takes the launcher from these variables, CMakeLists.txt then puts the debug info into
+      # the objects (/Z7), which sccache can cache. Kept between runs by the two cache steps around the build.
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_DIR: ${{ github.workspace }}\.sccache
+      SCCACHE_CACHE_SIZE: 4G
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
       # Third-party sources and prebuilt libraries CMake downloads (cmake/Dependencies*.cmake pin the versions).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build/Debug/_deps
           key: deps-windows-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      # Newest compiler cache of this branch or of main; every run saves its own (GitHub drops the oldest).
+      - uses: actions/cache/restore@v5
+        with:
+          path: .sccache
+          key: sccache-windows-${{ github.run_id }}
+          restore-keys: sccache-windows-
+      # The log goes to the job's output live (Ninja's [n/N] lines show the progress) and to build-test.log.
       - name: Build and test
-        shell: cmd
-        run: call build.bat test > build-test.log 2>&1
-      - name: Log
+        shell: pwsh
+        run: |
+          cmd /c "call build.bat test 2>&1" | Tee-Object -FilePath build-test.log
+          exit $LASTEXITCODE
+      - name: Compiler cache stats
         if: always()
         shell: pwsh
-        run: Get-Content build-test.log
+        run: sccache --show-stats
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .sccache
+          key: sccache-windows-${{ github.run_id }}
       # build.bat can end with exit code 0 after a test that failed or crashed without a word, so the log decides:
       # no failed check, and the run reached its last step.
       - name: Verify the log
@@ -57,7 +79,7 @@ jobs:
           if ($run.Count -gt 0 -and ($ok.Count -eq 0 -or $ok[-1].LineNumber -lt $run[-1].LineNumber)) {
             Write-Host "::error::a test started and did not end: $($run[-1].Line)"; exit 1
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: windows-build-log
@@ -67,10 +89,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build/linux-release/_deps
           key: deps-linux-server-${{ hashFiles('cmake/DependenciesCore.cmake', 'packages/*/CMakeLists.txt') }}
