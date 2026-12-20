@@ -25,6 +25,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Mesh.h"
 #include "me/assets/Scene.h"
+#include "me/core/EngineVersion.h"
 #include "me/core/Hash.h"
 #include "me/core/Input.h"
 #include "me/core/InputControls.h"

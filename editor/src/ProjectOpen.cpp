@@ -13,6 +13,7 @@
 #include "mcp/McpServer.h"
 #include "EditorHelpers.h"
 #include "LogBuffer.h"
+#include "me/core/EngineVersion.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/assets/Scene.h"

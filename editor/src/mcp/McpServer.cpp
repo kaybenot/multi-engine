@@ -9,6 +9,7 @@
 #include <future>
 #include <random>
 
+#include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
 #include "me/core/Version.h"
 #include "me/editor/Platform.h"

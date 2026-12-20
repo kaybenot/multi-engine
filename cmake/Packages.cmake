@@ -143,6 +143,7 @@ function(me_add_package)
         endif()
         me_write_generated(${gen}/PackageEntry.cpp
 "// Generated from package.json by me_add_package() - do not edit.
+#include \"me/core/EngineVersion.h\"
 #include \"me/packages/Package.h\"
 ${decl}
 extern \"C\" ME_EXPORT const me::PackageEntry* mePackageEntry() {
@@ -197,6 +198,7 @@ extern \"C\" ME_EXPORT const me::PackageEntry* mePackageEntry() {
         endif()
         me_write_generated(${gen}/EditorPackageEntry.cpp
 "// Generated from package.json by me_add_package() - do not edit.
+#include \"me/core/EngineVersion.h\"
 #include \"me/editor/EditorPackage.h\"
 ${decl}
 extern \"C\" ME_EXPORT const me::editor::EditorPackageEntry* mePackageEditorEntry() {
@@ -251,8 +253,29 @@ endfunction()
 # sampler becomes a texture and a sampler, and me.graphics.webgpu maps both back to the one RHI slot) and 15205
 # (an undefined macro in #if, reported even behind defined(): #if defined(X) && X).
 set(ME_SLANG_WARNINGS -warnings-disable 39001,15205)
+# One slangc call. With Ninja or Makefiles slangc writes the files a shader includes into a depfile, so editing one
+# file of the shader library recompiles only the shaders that include it; other generators fall back to every
+# library file.
+function(_me_slangc out src comment)
+    if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+        set(_deps DEPFILE ${out}.d)
+        set(_depfile_args -depfile ${out}.d)
+    else()
+        file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
+        set(_deps DEPENDS ${_shader_lib})
+        set(_depfile_args)
+    endif()
+    add_custom_command(
+        OUTPUT ${out}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
+        COMMAND ${ME_SLANGC} ${src} -I ${ME_SHADER_LIB_DIR} ${ARGN} -fvk-use-entrypoint-name ${ME_SLANG_WARNINGS} ${_depfile_args} -o ${out}
+        DEPENDS ${src}
+        ${_deps}
+        COMMENT "${comment}"
+        VERBATIM)
+endfunction()
+
 function(me_add_shaders name source_dir)
-    file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
     set(_spv_outputs)
     foreach(entry IN LISTS ARGN)
         string(REPLACE ":" ";" _parts ${entry})
@@ -261,34 +284,19 @@ function(me_add_shaders name source_dir)
         list(GET _parts 2 _stage)
         set(_src ${source_dir}/${_file}.slang)
         set(_out ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.spv)
-        add_custom_command(
-            OUTPUT ${_out}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
-            COMMAND ${ME_SLANGC} ${_src} -I ${ME_SHADER_LIB_DIR} -target spirv -fvk-use-entrypoint-name ${ME_SLANG_WARNINGS} -entry ${_entry} -stage ${_stage} -o ${_out}
-            DEPENDS ${_src} ${_shader_lib}
-            COMMENT "slangc ${_file}.slang (${_entry})"
-            VERBATIM)
+        _me_slangc(${_out} ${_src} "slangc ${_file}.slang (${_entry})"
+            -target spirv -entry ${_entry} -stage ${_stage})
         list(APPEND _spv_outputs ${_out})
         # the Compat tier (docs/design/rhi.md): SPIR-V 1.3 (Vulkan 1.1) with ME_TIER_COMPAT defined
         set(_compat ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.compat.spv)
-        add_custom_command(
-            OUTPUT ${_compat}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
-            COMMAND ${ME_SLANGC} ${_src} -I ${ME_SHADER_LIB_DIR} -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1 -fvk-use-entrypoint-name ${ME_SLANG_WARNINGS} -entry ${_entry} -stage ${_stage} -o ${_compat}
-            DEPENDS ${_src} ${_shader_lib}
-            COMMENT "slangc ${_file}.slang (${_entry}, Compat)"
-            VERBATIM)
+        _me_slangc(${_compat} ${_src} "slangc ${_file}.slang (${_entry}, Compat)"
+            -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1 -entry ${_entry} -stage ${_stage})
         list(APPEND _spv_outputs ${_compat})
         # WebGPU (me.graphics.webgpu): WGSL, Compat tier, ME_BACKEND_WEBGPU=1
         if(ME_WITH_WEBGPU)
             set(_wgsl ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.wgsl)
-            add_custom_command(
-                OUTPUT ${_wgsl}
-                COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
-                COMMAND ${ME_SLANGC} ${_src} -I ${ME_SHADER_LIB_DIR} -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -fvk-use-entrypoint-name ${ME_SLANG_WARNINGS} -entry ${_entry} -stage ${_stage} -o ${_wgsl}
-                DEPENDS ${_src} ${_shader_lib}
-                COMMENT "slangc ${_file}.slang (${_entry}, WGSL)"
-                VERBATIM)
+            _me_slangc(${_wgsl} ${_src} "slangc ${_file}.slang (${_entry}, WGSL)"
+                -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -entry ${_entry} -stage ${_stage})
             list(APPEND _spv_outputs ${_wgsl})
         endif()
     endforeach()

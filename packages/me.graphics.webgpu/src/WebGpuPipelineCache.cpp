@@ -17,6 +17,7 @@
 #include <system_error>
 
 #include "WebGpuDevice.h"
+#include "me/core/EngineVersion.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"

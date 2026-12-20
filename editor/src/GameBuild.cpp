@@ -8,6 +8,7 @@
 #include <sstream>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/core/EngineVersion.h"
 #include "me/editor/Git.h"
 #include "me/editor/Platform.h"
 #include "me/packages/Package.h"
