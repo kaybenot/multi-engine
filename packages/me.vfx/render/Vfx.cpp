@@ -795,8 +795,8 @@ void Vfx::begin(const ExtensionFrame& in) {
                 float scale = quality.vfxSpawnScale * (distance > kBudgetNear ? budgetScale_ : 1.0f);
                 if (s.lodDistance > 0.0f) {
                     const float full = s.lodDistance * quality.vfxDistanceScale;
-                    const float t = std::clamp((distance - full) / full, 0.0f, 1.0f);  // all until LOD Distance, none at twice it
-                    scale *= 1.0f - t * t * (3.0f - 2.0f * t);
+                    const float fade = std::clamp((distance - full) / full, 0.0f, 1.0f);  // all until LOD Distance, none at twice it
+                    scale *= 1.0f - fade * fade * (3.0f - 2.0f * fade);
                 }
                 if (scale < 0.999f) {
                     sys.spawnCarry += static_cast<float>(count) * scale;

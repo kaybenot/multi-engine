@@ -791,7 +791,7 @@ struct BuilderPanels {
         if (editor::ui::beginProperties("##id")) {
             editor::ui::propertyRow(tr("Name"), tr("How code (UiDocuments.<Document>.<Name>), actions and bindings find it. Unique in the document."));
             c |= uib::inputText("##name", e->name);
-            const long same = std::count(names.begin(), names.end(), e->name);
+            const auto same = std::count(names.begin(), names.end(), e->name);
             editor::ui::propertyRow(tr("Type"));
             ImGui::TextUnformatted(tr(elementTypeName(e->type)));
             editor::ui::endProperties();

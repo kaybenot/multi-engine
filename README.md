@@ -30,7 +30,7 @@ This repository holds the engine and its editor. Every game is a separate projec
 
 ## Quick start
 
-**Windows.** Install the .NET 8+ SDK, CMake 3.20+ and the free "Build Tools for Visual Studio 2022" with the C++ component (no IDE needed), then:
+**Windows.** Install the .NET 8+ SDK, CMake 3.20+ and the free "Build Tools for Visual Studio 2026" with the C++ component (no IDE needed; Visual Studio 2022 also works, but without the WebGPU backend), then:
 
 ```bat
 build.bat                  :: engine, editor, server and client (Release)

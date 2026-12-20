@@ -10,6 +10,7 @@ namespace MultiEngine.Tests;
 // (component sets by id, owners), enough for Query, Get, Destroy and the like.
 internal static unsafe partial class Program
 {
+#pragma warning disable CS0649  // the test components only need a size, nothing reads or writes the field
     private struct QA : IComponent
     {
         public int Value;
@@ -23,6 +24,7 @@ internal static unsafe partial class Program
         public static string ComponentName => "Test.QB";
         public static FieldLayout[] GetFieldLayout() => Array.Empty<FieldLayout>();
     }
+#pragma warning restore CS0649
 
     private struct QSingle : IComponent
     {

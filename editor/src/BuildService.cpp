@@ -113,12 +113,12 @@ bool BuildService::startScripts(const Project& project) {
 
 // ============================================================================ running games
 
-void BuildService::addRunning(RunningGame game) {
-    if (game.clientIndex >= 0) {
+void BuildService::addRunning(RunningGame started) {
+    if (started.clientIndex >= 0) {
         std::lock_guard lock(endpointsMutex_);
-        endpoints_[game.clientIndex] = game.automationFile;
+        endpoints_[started.clientIndex] = started.automationFile;
     }
-    running.push_back(std::move(game));
+    running.push_back(std::move(started));
 }
 
 void BuildService::stopRunning() {

@@ -599,10 +599,10 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
             case Msg::Groups: readGroups(r); break;
             case Msg::Extension: {
                 const uint32_t extension = r.readU32();
-                const std::span<const uint8_t> data = r.readBlob(proto::kMaxExtensionBytes);
+                const std::span<const uint8_t> payload = r.readBlob(proto::kMaxExtensionBytes);
                 if (!r.ok()) break;
                 if (auto it = extensionHandlers_.find(extension); it != extensionHandlers_.end()) {
-                    BitReader inner(data);
+                    BitReader inner(payload);
                     it->second(inner);
                 }
                 break;

@@ -38,7 +38,7 @@ The core is almost empty: everything outside it is a **package** that a project 
 
 ### Windows (no IDE needed)
 
-Requirements: .NET 8+ SDK, CMake 3.20+ and the MSVC compiler. The free "Build Tools for Visual Studio 2022" with the C++ component are enough; the full IDE is not needed. `build.bat` finds MSVC through `vswhere` and sets up the environment itself.
+Requirements: .NET 8+ SDK, CMake 3.20+ and the MSVC compiler. The free "Build Tools for Visual Studio 2026" with the C++ component are enough (Visual Studio 2022 builds the engine too, but without the WebGPU backend: the prebuilt Dawn needs MSVC 14.50+); the full IDE is not needed. `build.bat` finds MSVC through `vswhere` and sets up the environment itself.
 
 ```bat
 build.bat                  :: C# + C++ engine (Release): editor, GameServer, GameClient, tests
