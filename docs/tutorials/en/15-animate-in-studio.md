@@ -1,4 +1,4 @@
-# 11. Animate a character in the Studio: a two-punch combo
+# 14. Animate a character in the Studio: a two-punch combo
 
 A character throws a jab and then a cross, rests a second, and starts again. You pose both punches in **Animation Studio** by dragging the character's hands (the arms bend with IK and stay within the joint limits of its rig), chain them so the cross takes over smoothly from the jab, check the whole combo in the Sequence view, and play it from game code. No 3D program is needed.
 

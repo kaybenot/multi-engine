@@ -1,25 +1,32 @@
 #pragma once
 // The Audio Designer window: the editor's sound designer.
 //
-// Left: the events of Audio/Events (folders, search, a play button on every event, a mark on events with a
-// problem: a missing sound file, a bus that is not in the mixer; "Find uses" lists the scenes and prefabs that
-// name an event).
+// The layout (docs/design/audio-workstation.md, section 10):
 //
-// Right: the open event.
-//   - transport: play from the playhead (Space), stop, release the loop, the 3D preview pad;
-//   - parameters: sliders that drive the preview;
-//   - the timeline (me/editor/Timeline.h: Ctrl + wheel zooms at the cursor, the middle button pans, F fits):
-//     click or drag in the ruler to move the playhead (while it plays the sound follows); tracks with clips
-//     (the instruments) that show their sound's shape; drag a clip to move it (to another track too), its right
-//     edge for its length, the handles at its top corners for its fades; drag over empty space to select
-//     several, Ctrl / Shift + click to add; Ctrl+C / Ctrl+V / Ctrl+D copy, paste at the playhead, duplicate;
-//     clips snap to the grid and to each other's edges (Shift: freely); the loop region on the ruler;
-//   - a track's header: mute, solo (for listening: not saved), volume, and its automation as a lane under it;
-//   - below: the selected clip, the selected track, the event's macros.
+//   toolbar   transport (Space, Home), the playhead's time, snapping and its step, the tools (select, knife),
+//             fit, the loop region, the 3D preview, rendering to a file, the list of shortcuts, save
+//   left      the browser: Events (folders, search, a play button on every event, a mark on events with a
+//             problem; "Find uses") and Sounds (Audio/Sources: one click hears it, drag it onto a track)
+//   middle    the parameters of the event (sliders that drive the preview), the arrangement and, under it, the
+//             clip editor of the selected clip (its whole sound, the part it plays, handles for its offset,
+//             end and fades)
+//   right     the inspector of what is selected: the clip, its track, the event
+//
+// The arrangement (me/editor/Timeline.h: Ctrl + wheel zooms at the cursor, the middle button pans, F fits): click
+// or drag in the ruler to move the playhead (while it plays the sound follows); tracks with clips that show their
+// sound's shape. A clip: drag it to move it (to another track too), its left edge to trim it (the content stays
+// where it is), its right edge for its length (past the end of its sound it loops), Alt + drag to slip its content,
+// the bar at its top middle for its gain, the handles at its top corners for its fades; the knife (K, or S at the
+// playhead) cuts it in two. Drag over empty space to select several, Ctrl / Shift + click to add; Ctrl+C / Ctrl+V /
+// Ctrl+D copy, paste at the playhead, duplicate; Ctrl+J joins two clips that follow each other; the context menu
+// reverses, normalizes, picks fade curves and renders a clip to a new file. Clips snap to the grid and to each
+// other's edges (Shift: freely). A track's header: mute, solo (for listening: not saved), automation (a lane
+// under the track), volume and a meter of the preview.
 //
 // Changes are kept until saved (Ctrl+S; undo / redo, the unsaved marker and the question before they are lost
 // come from AssetDocument); previews play what is on screen. The Inspector's view of an audio event
 // (drawInspector) edits this same document: there is one place an event is written from.
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -28,9 +35,11 @@
 #include <utility>
 #include <vector>
 
+#include "NotesUi.h"
 #include "Waveforms.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/Loudness.h"
 #include "me/editor/AssetDocument.h"
 #include "me/editor/Timeline.h"
 
@@ -59,26 +68,51 @@ private:
     using Clip = std::pair<int, int>;  // track, instrument
 
     void drawBrowser(EditorContext& context);
+    void drawEventList(EditorContext& context);
+    void drawSoundList(EditorContext& context);
     void drawTransport(EditorContext& context);
+    void drawInspectorPanel(EditorContext& context);
+    void drawClipEditor(EditorContext& context);
+    void drawEffectsPanel(EditorContext& context);
+    void drawModulationPanel(EditorContext& context);
+    std::shared_ptr<audio::AudioEventDesc> previewDesc() const;  // what the preview plays (solo mutes the other tracks)
+    void drawShortcuts();
+    // export: the event, a range of it, a track or every track apart (stems) to files, with their loudness
+    void drawExport(EditorContext& context);
+    void exportAudio(EditorContext& context);
+    // freezing: a track plays from its render (Library/AudioFreeze) while nothing it depends on changes
+    void freeze(EditorContext& context, int track);
+    void unfreeze(int track);
+    // The render of a frozen track that is up to date (empty: none; it plays live), and its latency in frames.
+    std::filesystem::path frozenRender(int track, uint32_t* latency = nullptr) const;
+    void newEvent(EditorContext& context, int kind);
+    // clip edits
+    bool splitClip(int track, int clip, double at);  // false when `at` is not inside it
+    void splitAtPlayhead();
+    bool joinSelection();
+    void normalizeSelection(EditorContext& context, bool loudness);
+    void renderToFile(EditorContext& context, bool clipOnly);
+    void playClip(EditorContext& context, int track, int clip);
+    double frameTime(double t) const;  // `t` on the engine's frame grid
+    float contentLength(const audio::AudioClip& in) const;  // seconds of its sound (0: unknown)
     void drawParameters(EditorContext& context);
     void drawTimeline(EditorContext& context);
     void drawTrackRow(EditorContext& context, int track, ImVec2 origin, float headerWidth, float laneWidth, bool& changed);
     void drawAutomationLane(EditorContext& context, int track, ImVec2 origin, float headerWidth, float laneWidth, bool& changed);
-    void drawDetails(EditorContext& context);
     void drawPreviewPad();
     void draw(EditorContext& context);
     void load(EditorContext& context, const std::filesystem::path& file);
     void play(EditorContext& context, double from);
     void togglePlay(EditorContext& context);
     void save(EditorContext& context);  // marks an edit (the file is written by Ctrl+S)
-    float instrumentLength(const audio::AudioInstrument& in) const;
+    float instrumentLength(const audio::AudioClip& in) const;
     float timelineEnd() const;
     Vec3 previewPosition() const;
 
     // selection
     bool selected(int track, int instrument) const { return selection_.count({track, instrument}) != 0; }
     void selectOnly(int track, int instrument);
-    audio::AudioInstrument* primary();
+    audio::AudioClip* primary();
     void fixSelection();
     void deleteSelection();
     void copySelection();
@@ -108,8 +142,45 @@ private:
     TimelineView view_;
     bool fit_ = true;        // fit the event into the window at the next frame
     double cursor_ = 0.0;    // the playhead while nothing plays
-    // drag on the timeline
-    enum class Drag { None, Move, Resize, FadeIn, FadeOut, LoopStart, LoopEnd, LoopMove, Scrub };
+    // tools
+    enum class Tool { Select, Knife };
+    Tool tool_ = Tool::Select;
+    int browserTab_ = 0;  // events, sounds
+    std::string soundFilter_;
+    bool shortcutsOpen_ = false;
+    struct ExportSettings {
+        int range = 0;   // the whole event, the loop region, a section, from .. to
+        int section = 0;
+        float from = 0.0f, to = 10.0f;
+        int tracks = 0;  // the mix, the selected track, every track apart (stems)
+        int format = 1;  // WAV 16-bit, 24-bit, 32-bit float, Ogg Vorbis
+        float quality = 0.6f;
+        float tail = 1.0f;     // seconds after the end (reverbs ring out)
+        bool toSources = false;  // into Audio/Sources (sounds of the project) instead of Exports/
+    };
+    ExportSettings export_;
+    bool exportOpen_ = false;
+    struct Exported {
+        std::string name;
+        float seconds = 0.0f;
+        audio::Loudness loudness;
+    };
+    std::vector<Exported> exported_;
+    std::filesystem::path exportedDir_;
+    std::filesystem::path freezeDir_;  // Library/AudioFreeze
+    // frozen renders found for the event's tracks (by track id): what the hash was, and when it was looked at
+    struct FrozenLook {
+        double at = -1.0;
+        std::filesystem::path file;
+        uint32_t latency = 0;
+    };
+    mutable std::map<std::string, FrozenLook> frozenLooks_;
+    int effectsTarget_ = -2;  // the Effects panel shows: -2 the selected track, -1 the event's chain, >= 0 that track
+    // meters of the preview's tracks: peak per channel, falling back
+    std::vector<std::array<float, 2>> trackPeaks_;
+    double meterTime_ = 0.0;
+    // drag on the timeline (and in the clip editor)
+    enum class Drag { None, Move, Resize, TrimLeft, Slip, Gain, FadeIn, FadeOut, LoopStart, LoopEnd, LoopMove, Scrub };
     Drag drag_ = Drag::None;
     double dragOffset_ = 0.0;
     double grabTime_ = 0.0;
@@ -118,7 +189,9 @@ private:
     struct Origin {
         Clip clip;
         float start;
+        float offset = 0.0f, length = 0.0f, volumeDb = 0.0f;
     };
+    float grabY_ = 0.0f;
     std::vector<Origin> origins_;
     BoxSelect box_;
     std::set<Clip> boxBase_;  // what was selected when the box began (Ctrl: kept)
@@ -135,6 +208,24 @@ private:
     float previewAngle_ = 60.0f, previewDistance_ = 3.0f;
     std::map<std::string, float> previewParams_;
     std::string newParameter_;
+    int modSelected_ = -1;  // the Modulation tab's selected modulation
+    // music
+    audio::TempoMap tempoMap_;  // the event's, this frame
+    bool metronome_ = false, countIn_ = false;
+    int laneDrag_ = -1;         // the marker or section being dragged in the arrangement lane
+    int laneDragKind_ = 0;      // 1 marker, 2 section start, 3 section end, 4 whole section
+    double laneDragOffset_ = 0.0;
+    int laneMenuMarker_ = -1, laneMenuSection_ = -1;
+    double laneMenuTime_ = 0.0;
+    void drawArrangementLane(ImVec2 min, ImVec2 max, bool& changed);
+    // instruments and notes
+    audioui::NotesView notesView_;
+    std::string notesPattern_;  // the pattern the Notes tab shows (its view is reset when it changes)
+    void drawNotesPanel(EditorContext& context);
+    void importMidi(EditorContext& context, const std::filesystem::path& file, bool newTracks);
+    std::string newPattern(float beats);
+    void makeUnique(int track, int clip);
+    void drawTransitionsPanel(EditorContext& context);
     WaveformCache waves_;
     // browser
     std::map<AssetId, std::string> problems_;

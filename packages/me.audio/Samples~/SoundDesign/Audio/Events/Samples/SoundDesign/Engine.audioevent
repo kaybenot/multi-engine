@@ -1,0 +1,183 @@
+{
+  "spatial": true,
+  "bus": "SFX",
+  "minDistance": 2,
+  "maxDistance": 60,
+  "priority": 70,
+  "fadeIn": 0.2,
+  "fadeOut": 0.3,
+  "volumeDb": -16,
+  "parameters": [
+    {
+      "name": "Rpm",
+      "min": 800,
+      "max": 6000,
+      "default": 1000,
+      "seekSpeed": 4000
+    },
+    {
+      "name": "Load",
+      "min": 0,
+      "max": 1,
+      "default": 0.2,
+      "seekSpeed": 2
+    }
+  ],
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Engine",
+      "crossfade": true,
+      "clips": [
+        {
+          "id": "c1",
+          "start": 0.0,
+          "length": 0.0,
+          "loop": true,
+          "sounds": [
+            {
+              "source": "a0d10f0000000101"
+            }
+          ],
+          "playlist": "random"
+        }
+      ],
+      "chain": [
+        {
+          "id": "drive",
+          "plugin": "me.distortion",
+          "params": {
+            "drive": 6,
+            "output": -3,
+            "shape": 2
+          }
+        },
+        {
+          "id": "tone",
+          "plugin": "me.lowpass",
+          "params": {
+            "frequency": 1800
+          }
+        }
+      ]
+    }
+  ],
+  "chain": [
+    {
+      "id": "far",
+      "plugin": "me.lowpass",
+      "params": {
+        "frequency": 18000
+      }
+    }
+  ],
+  "modulations": [
+    {
+      "id": "m1",
+      "target": "t1.pitch",
+      "source": "parameter",
+      "parameter": "Rpm",
+      "points": [
+        [
+          800,
+          -3.86
+        ],
+        [
+          1000,
+          0
+        ],
+        [
+          2000,
+          12
+        ],
+        [
+          4000,
+          24
+        ],
+        [
+          6000,
+          31.0
+        ]
+      ],
+      "shape": "smooth"
+    },
+    {
+      "id": "m2",
+      "target": "t1.volume",
+      "source": "parameter",
+      "parameter": "Load",
+      "points": [
+        [
+          0,
+          -6
+        ],
+        [
+          1,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "m3",
+      "target": "t1.tone.frequency",
+      "source": "parameter",
+      "parameter": "Load",
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          1.5
+        ]
+      ]
+    },
+    {
+      "id": "m4",
+      "target": "t1.drive.drive",
+      "source": "parameter",
+      "parameter": "Load",
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0.3
+        ]
+      ]
+    },
+    {
+      "id": "m5",
+      "target": "t1.pitch",
+      "source": "lfo",
+      "depth": 0.15,
+      "lfoShape": "sampleAndHold",
+      "rate": 9
+    },
+    {
+      "id": "m6",
+      "target": "far.frequency",
+      "source": "parameter",
+      "parameter": "Distance",
+      "points": [
+        [
+          2,
+          0
+        ],
+        [
+          20,
+          -2
+        ],
+        [
+          60,
+          -4.5
+        ]
+      ],
+      "shape": "smooth"
+    }
+  ],
+  "version": 3
+}

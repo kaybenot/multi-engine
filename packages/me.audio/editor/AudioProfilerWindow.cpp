@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include "AudioUi.h"
+#include "me/audio/Plugin.h"
 #include "me/editor/Colors.h"
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
@@ -63,6 +64,13 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
     ::me::editor::undoService().bindNone();  // nothing here is an edit of the project
     sample();
     const AudioStats& st = stats_;
+    if (!lateKnown_) lateAtOpen_ = st.lateBlocks, lateKnown_ = true;
+    if (const double now = ImGui::GetTime(); !paused_ && now - lastCosts_ >= 0.5) {
+        lastCosts_ = now;
+        costs_.clear();
+        for (CostInfo& c : AudioEngine::instance().costs()) costs_[c.id] = std::move(c);
+    }
+    auto percent = [&](float ms) { return st.blockMs > 0.0f ? 100.0f * ms / st.blockMs : 0.0f; };
     ImGui::Checkbox(tr("Pause"), &paused_);
     ImGui::SameLine();
     ImGui::Checkbox(tr("Show in the scene"), &overlay_);
@@ -79,9 +87,11 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
     if (ImGui::BeginTable("graphs", 2, ImGuiTableFlags_SizingStretchSame)) {
         ImGui::TableNextColumn();
         char text[128];
-        std::snprintf(text, sizeof(text), "%s", trf("Mixing a block: {:.2f} ms (worst of the last second {:.2f}) of {:.1f}", st.mixMs, st.mixPeakMs, st.blockMs).c_str());
+        std::snprintf(text, sizeof(text), "%s",
+                      trf("Mixing a block: {:.2f} ms (worst of the last second {:.2f}) of {:.1f}, {} late", st.mixMs, st.mixPeakMs, st.blockMs, st.lateBlocks - lateAtOpen_).c_str());
         plot("##mix", mixMs_, std::max(st.blockMs, 1.0f), text, st.blockMs);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Time the audio thread takes per block. At the red line it takes as long as the block lasts: sound breaks up."));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Time the audio thread takes per block. At the red line it takes as long as the block lasts: sound breaks up. Late: blocks that took longer than they last since the window opened."));
         std::snprintf(text, sizeof(text), "%s", trf("Decoded sounds: {} in {:.1f} of {:.0f} MB ({} loading)", st.cachedSounds, static_cast<double>(st.cacheBytes) / 1048576.0,
                                                     static_cast<double>(st.cacheBudget) / 1048576.0, st.loadingSounds).c_str());
         plot("##cache", cacheMb_, std::max(1.0f, static_cast<float>(st.cacheBudget) / 1048576.0f), text);
@@ -119,6 +129,54 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
         }
     }
 
+    // ---- what each event costs, by track and effect
+    if (ImGui::CollapsingHeader(tr("Cost by track and effect"))) {
+        ui::hint(tr("Milliseconds of the audio thread per block (and the share of the block's time), measured while this window is open. A track's time is its instrument and effects; the event's also counts its clips and its own effects."));
+        auto row = [&](const char* name, float ms, const char* extra) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(name);
+            ImGui::TableNextColumn();
+            ImGui::Text("%.3f ms", ms);
+            ImGui::TableNextColumn();
+            const float share = std::min(1.0f, percent(ms) / 100.0f);
+            ImGui::ProgressBar(share, ImVec2(-FLT_MIN, 0), trf("{:.1f}%", percent(ms)).c_str());
+            ImGui::TableNextColumn();
+            if (extra) ImGui::TextDisabled("%s", extra);
+        };
+        if (costs_.empty()) ImGui::TextDisabled("%s", tr("Nothing is mixed now."));
+        else if (ImGui::BeginTable("costs", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn(tr("Event, track, effect"), ImGuiTableColumnFlags_WidthStretch, 3.0f);
+            ImGui::TableSetupColumn(tr("Time"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn(tr("Of a block"), ImGuiTableColumnFlags_WidthStretch, 2.0f);
+            ImGui::TableSetupColumn(tr("Voices"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableHeadersRow();
+            std::vector<const CostInfo*> sorted;
+            for (const auto& [id, c] : costs_) sorted.push_back(&c);
+            std::sort(sorted.begin(), sorted.end(), [](const CostInfo* a, const CostInfo* b) { return a->ms > b->ms; });
+            for (const CostInfo* c : sorted) {
+                const std::string name = eventName(context, c->event);
+                row(name.c_str(), c->ms, nullptr);
+                for (const CostInfo::Track& t : c->tracks) {
+                    if (t.ms <= 0.0f && t.elements.empty()) continue;
+                    const std::string trackName = "    " + t.name;
+                    const std::string voices = t.voices >= 0 ? trf("{} voices", t.voices) : std::string();
+                    row(trackName.c_str(), t.ms, voices.empty() ? nullptr : voices.c_str());
+                    for (const CostInfo::Element& e : t.elements) {
+                        const PluginFactory* f = findPlugin(e.plugin);
+                        const std::string label = "        " + std::string(f ? tr(f->info->name) : e.plugin.c_str());
+                        row(label.c_str(), e.ms, nullptr);
+                    }
+                }
+                for (const CostInfo::Element& e : c->chain) {
+                    const PluginFactory* f = findPlugin(e.plugin);
+                    const std::string label = "    " + std::string(f ? tr(f->info->name) : e.plugin.c_str()) + " " + tr("(event)");
+                    row(label.c_str(), e.ms, nullptr);
+                }
+            }
+            ImGui::EndTable();
+        }
+    }
     // ---- what plays
     ImGui::SeparatorText(trf("Playing events ({})", instances_.size()).c_str());
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
@@ -126,7 +184,7 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
     std::string lowerFilter = filter_;
     std::transform(lowerFilter.begin(), lowerFilter.end(), lowerFilter.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const ImGuiTableFlags flags = ImGuiTableFlags_Sortable | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_Resizable;
-    if (ImGui::BeginTable("instances", 8, flags)) {
+    if (ImGui::BeginTable("instances", 9, flags)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn(tr("Event"), ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn(tr("State"));
@@ -136,6 +194,7 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
         ImGui::TableSetupColumn(tr("Voices"));
         ImGui::TableSetupColumn(tr("Bus"));
         ImGui::TableSetupColumn(tr("Timeline"));
+        ImGui::TableSetupColumn(tr("Cost"));
         ImGui::TableHeadersRow();
         std::vector<const InstanceInfo*> rows;
         for (const InstanceInfo& i : instances_) rows.push_back(&i);
@@ -151,6 +210,10 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
                         case 4: return i->priority;
                         case 5: return i->voices;
                         case 7: return i->timeline;
+                        case 8: {
+                            const auto c = costs_.find(i->id);
+                            return c != costs_.end() ? c->second.ms : 0.0;
+                        }
                         default: return static_cast<double>(i->id);
                     }
                 };
@@ -186,9 +249,17 @@ void AudioProfilerWindow::drawWindow(EditorContext& context, bool& open) {
             ImGui::TextUnformatted(i->bus.c_str());
             ImGui::TableNextColumn();
             ImGui::Text("%.2f s", i->timeline);
+            ImGui::TableNextColumn();
+            if (const auto c = costs_.find(i->id); c != costs_.end()) {
+                ImGui::Text("%.3f ms", c->second.ms);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("{:.1f}% of a block's time", percent(c->second.ms)).c_str());
+            } else {
+                ImGui::TextDisabled("-");
+            }
         }
         ImGui::EndTable();
     }
+
     ImGui::End();
 }
 

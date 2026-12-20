@@ -3,13 +3,18 @@
 // engine playing real .wav files of a temporary project: panning, limits, buses, the focus, timeline
 // scheduling with a loop region and release, conditions, automation, seeking parameters, global
 // parameters, instrument fades, snapshots (volume and lowpass).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
+#include <set>
 #include <fstream>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <random>
 #include <thread>
@@ -21,9 +26,27 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
+#include "me/audio/Bake.h"
+#ifdef ME_AUDIO_BAKE
+#include "AudioBake.h"
+#endif
+#include "me/audio/Loudness.h"
+#include "me/audio/Midi.h"
+#include "me/audio/OfflineRender.h"
+#include "me/audio/Plugin.h"
+#include "me/packages/Package.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
+#include "ModProgram.h"
 #include "me/testing/Check.h"
+
+#if defined(_WIN32) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
+
+namespace me::audio::detail {
+bool mixing();  // EventNode.cpp: true on a thread while it mixes
+}
 
 using namespace me;
 using namespace me::audio;
@@ -83,7 +106,7 @@ void testDistance() {
 
 void testEventJson() {
     AudioEventDesc d;
-    AudioInstrument& in = d.simpleInstrument();
+    AudioClip& in = d.simpleInstrument();
     in.sounds = {{0x1234, 1.0f}, {0xabcd, 3.0f}};
     in.playlist = Playlist::Shuffle;
     in.loop = true;
@@ -95,8 +118,8 @@ void testEventJson() {
     d.stealing = Stealing::None;
     CHECK(d.isSimple() && d.loops());
     AudioEventDesc r = AudioEventDesc::fromJson(d.toJson());
-    CHECK(r.isSimple() && r.tracks.size() == 1 && r.tracks[0].instruments.size() == 1);
-    const AudioInstrument& ri = r.simpleInstrument();
+    CHECK(r.isSimple() && r.tracks.size() == 1 && r.tracks[0].clips.size() == 1);
+    const AudioClip& ri = r.simpleInstrument();
     CHECK(ri.sounds.size() == 2 && ri.sounds[1].source == 0xabcd && near(ri.sounds[1].weight, 3.0f));
     CHECK(ri.playlist == Playlist::Shuffle && ri.loop && near(r.volumeDb, -3.0f) && near(r.pitchRandomSemitones, 2.0f));
     CHECK(r.bus == "SFX" && r.rolloff == Rolloff::Linear && r.maxInstances == 4 && r.stealing == Stealing::None);
@@ -104,9 +127,9 @@ void testEventJson() {
     // stage-1 files: {"sounds", "playlist", "loop"} = one track with one instrument
     const AudioEventDesc h = AudioEventDesc::fromJson(
         nlohmann::json{{"sounds", {"00000000000000ff"}}, {"loop", true}, {"playlist", "sequential"}, {"minDistance", 5}, {"maxDistance", 2}});
-    CHECK(h.tracks.size() == 1 && h.tracks[0].instruments.size() == 1);
+    CHECK(h.tracks.size() == 1 && h.tracks[0].clips.size() == 1);
     CHECK(h.allSounds().size() == 1 && h.allSounds()[0] == 0xff);
-    CHECK(h.tracks[0].instruments[0].loop && h.tracks[0].instruments[0].playlist == Playlist::Sequential && h.loops());
+    CHECK(h.tracks[0].clips[0].loop && h.tracks[0].clips[0].playlist == Playlist::Sequential && h.loops());
     CHECK(near(h.minDistance, 5.0f) && near(h.maxDistance, 5.0f) && h.spatial);  // nonsense is clamped
 
     // a timeline: tracks, parameters, automation, a condition, the loop region
@@ -115,7 +138,7 @@ void testEventJson() {
     AudioTrack a;
     a.name = "Engine";
     a.volumeDb = -2.0f;
-    AudioInstrument i1;
+    AudioClip i1;
     i1.start = 0.5f;
     i1.length = 2.0f;
     i1.sounds = {{0x10, 1.0f}};
@@ -124,7 +147,7 @@ void testEventJson() {
     i1.conditionParameter = "Speed";
     i1.conditionMin = 20.0f;
     i1.conditionMax = 80.0f;
-    a.instruments.push_back(i1);
+    a.clips.push_back(i1);
     AutomationCurve c;
     c.target = AutomationTarget::Pitch;
     c.parameter = "Speed";
@@ -142,7 +165,7 @@ void testEventJson() {
     CHECK(tr.parameters.size() == 1 && tr.findParameter("Speed") && near(tr.findParameter("Speed")->max, 100.0f) &&
           near(tr.findParameter("Speed")->defaultValue, 10.0f) && near(tr.findParameter("Speed")->seekSpeed, 50.0f));
     CHECK(!tr.findParameter("Nope"));
-    const AudioInstrument& ti = tr.tracks[0].instruments[0];
+    const AudioClip& ti = tr.tracks[0].clips[0];
     CHECK(near(ti.start, 0.5f) && near(ti.length, 2.0f) && near(ti.fadeIn, 0.1f) && near(ti.probability, 0.5f));
     CHECK(ti.conditionParameter == "Speed" && near(ti.conditionMin, 20.0f) && near(ti.conditionMax, 80.0f));
     CHECK(tr.loopRegion && near(tr.loopStart, 0.5f) && near(tr.loopEnd, 2.5f));
@@ -228,8 +251,8 @@ std::shared_ptr<AudioEventDesc> timelineEvent() {
     d->tracks.push_back(AudioTrack{});
     return d;
 }
-AudioInstrument instrument(AssetId sound, float start, float length) {
-    AudioInstrument in;
+AudioClip instrument(AssetId sound, float start, float length) {
+    AudioClip in;
     in.sounds = {{sound, 1.0f}};
     in.start = start;
     in.length = length;
@@ -244,9 +267,9 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // two tracks: 0 .. 0.3 s, and 0.6 s .. the end of the 1 s sound
     {
         auto d = timelineEvent();
-        d->tracks[0].instruments.push_back(instrument(shortId, 0.0f, 0.3f));
+        d->tracks[0].clips.push_back(instrument(shortId, 0.0f, 0.3f));
         d->tracks.push_back(AudioTrack{});
-        d->tracks[1].instruments.push_back(instrument(shortId, 0.6f, 0.0f));
+        d->tracks[1].clips.push_back(instrument(shortId, 0.6f, 0.0f));
         const InstanceId id = engine.play(0x5001, d, p);
         CHECK(id != 0);
         const auto e = run(2.0f);
@@ -261,7 +284,7 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // a loop region 0 .. 0.5 s around an instrument of 0.2 s: it plays every 0.5 s until released
     {
         auto d = timelineEvent();
-        d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.2f));
+        d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.2f));
         d->loopRegion = true;
         d->loopStart = 0.0f;
         d->loopEnd = 0.5f;
@@ -287,8 +310,8 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // its start; released, it plays its 2 s sound to the end
     {
         auto d = timelineEvent();
-        AudioInstrument in = instrument(toneId, 0.0f, 0.0f);
-        d->tracks[0].instruments.push_back(in);
+        AudioClip in = instrument(toneId, 0.0f, 0.0f);
+        d->tracks[0].clips.push_back(in);
         d->loopRegion = true;
         d->loopEnd = 0.4f;
         const InstanceId id = engine.play(0x5003, d, p);
@@ -304,10 +327,10 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // an instrument's fade-in, then its end with a fade-out
     {
         auto d = timelineEvent();
-        AudioInstrument in = instrument(toneId, 0.0f, 0.6f);
+        AudioClip in = instrument(toneId, 0.0f, 0.6f);
         in.fadeIn = 0.3f;
         in.fadeOut = 0.2f;
-        d->tracks[0].instruments.push_back(in);
+        d->tracks[0].clips.push_back(in);
         engine.play(0x5004, d, p);
         const auto e = run(0.8f);
         const double full = energyAt(e, 0.32f, 0.38f);
@@ -321,11 +344,11 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     {
         auto d = timelineEvent();
         d->tracks[0].mute = true;
-        d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.5f));
+        d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.5f));
         d->tracks.push_back(AudioTrack{});
-        AudioInstrument never = instrument(toneId, 0.0f, 0.5f);
+        AudioClip never = instrument(toneId, 0.0f, 0.5f);
         never.probability = 0.0f;
-        d->tracks[1].instruments.push_back(never);
+        d->tracks[1].clips.push_back(never);
         engine.play(0x5005, d, p);
         const auto e = run(0.3f);
         CHECK(energyAt(e, 0.0f, 0.3f) < 1e-6);
@@ -340,11 +363,11 @@ void testParameters(AssetId toneId) {
     // a condition: plays only while Speed is in 0.5 .. 1 when the playhead reaches it
     auto c = timelineEvent();
     c->parameters.push_back({"Speed", 0.0f, 1.0f, 0.0f, 0.0f});
-    AudioInstrument in = instrument(toneId, 0.0f, 0.3f);
+    AudioClip in = instrument(toneId, 0.0f, 0.3f);
     in.conditionParameter = "Speed";
     in.conditionMin = 0.5f;
     in.conditionMax = 1.0f;
-    c->tracks[0].instruments.push_back(in);
+    c->tracks[0].clips.push_back(in);
     engine.play(0x6001, c, p);
     CHECK(energyAt(run(0.2f), 0.0f, 0.2f) < 1e-6);
     PlayParams fast = p;
@@ -357,7 +380,7 @@ void testParameters(AssetId toneId) {
     // automation: the track's volume against Speed (0 dB at 0, -20 dB at 1)
     auto a = timelineEvent();
     a->parameters.push_back({"Speed", 0.0f, 1.0f, 0.0f, 0.0f});
-    a->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 1.5f));
+    a->tracks[0].clips.push_back(instrument(toneId, 0.0f, 1.5f));
     AutomationCurve curve;
     curve.parameter = "Speed";
     curve.points = {{0.0f, 0.0f}, {1.0f, -20.0f}};
@@ -375,8 +398,8 @@ void testParameters(AssetId toneId) {
     // seeking: the value moves 2 units per second towards what is set
     auto s = timelineEvent();
     s->parameters.push_back({"Rpm", 0.0f, 10.0f, 0.0f, 2.0f});
-    s->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.0f));
-    s->tracks[0].instruments.back().loop = true;
+    s->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.0f));
+    s->tracks[0].clips.back().loop = true;
     const InstanceId si = engine.play(0x6003, s, p);
     engine.setParameter(si, "Rpm", 10.0f);
     run(1.0f);
@@ -390,11 +413,11 @@ void testParameters(AssetId toneId) {
     // a global parameter (audio.project.json) drives a condition of any event
     CHECK(near(engine.globalParameter("Danger"), 0.0f));
     auto g = timelineEvent();
-    AudioInstrument gi = instrument(toneId, 0.0f, 0.3f);
+    AudioClip gi = instrument(toneId, 0.0f, 0.3f);
     gi.conditionParameter = "Danger";
     gi.conditionMin = 0.5f;
     gi.conditionMax = 1.0f;
-    g->tracks[0].instruments.push_back(gi);
+    g->tracks[0].clips.push_back(gi);
     engine.play(0x6004, g, p);
     CHECK(energyAt(run(0.2f), 0.0f, 0.2f) < 1e-6);
     engine.setGlobalParameter("Danger", 1.0f, true);
@@ -412,8 +435,8 @@ void testSnapshots(AssetId toneId, AssetId highId) {
     p.owner = &g_owner;
     auto d = timelineEvent();
     d->bus = "SFX";
-    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.0f));
-    d->tracks[0].instruments.back().loop = true;
+    d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.0f));
+    d->tracks[0].clips.back().loop = true;
     const InstanceId id = engine.play(0x7001, d, p);
     const double full = energyAt(run(0.2f), 0.05f, 0.2f);
     CHECK(full > 1.0);
@@ -433,8 +456,8 @@ void testSnapshots(AssetId toneId, AssetId highId) {
     // Muffle: Master lowpass at 300 Hz: a 6 kHz tone all but vanishes
     const InstanceId h = engine.play(0x7002, [&] {
         auto hd = timelineEvent();
-        hd->tracks[0].instruments.push_back(instrument(highId, 0.0f, 0.0f));
-        hd->tracks[0].instruments.back().loop = true;
+        hd->tracks[0].clips.push_back(instrument(highId, 0.0f, 0.0f));
+        hd->tracks[0].clips.back().loop = true;
         return hd;
     }(), p);
     const double bright = energyAt(run(0.2f), 0.05f, 0.2f);
@@ -545,7 +568,7 @@ void testAcoustics(AssetId toneId) {
     auto d = timelineEvent();
     d->spatial = true;
     d->reverb = false;
-    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.1f));
+    d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.1f));
     PlayParams p;
     p.owner = &other;
     p.positioned = true;
@@ -563,6 +586,15 @@ void testAcoustics(AssetId toneId) {
 }
 
 #include "EngineTests.inl"
+#include "LegacyRender.inl"
+#include "ClipTests.inl"
+#include "ChainTests.inl"
+#include "EffectTests.inl"
+#include "ModTests.inl"
+#include "MusicTests.inl"
+#ifdef ME_AUDIO_BAKE
+#include "BakeTests.inl"
+#endif
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -691,11 +723,177 @@ void testEngine() {
 
 }  // namespace
 
-int main() {
+// The sample Custom Effect, built against the SDK by build.bat test: the package loads, its effect is registered
+// and sound goes through it; unloaded, the effect is gone and the chain passes the sound through.
+int testSamplePackage(const fs::path& project) {
+    PackageCatalog& catalog = PackageCatalog::instance();
+    catalog.scanProject(project);
+    const PackageManifest* m = catalog.find("com.example.audiogain");
+    CHECK(m != nullptr);
+    if (!m) return 1;
+    std::string error;
+    const PackageEntry* entry = catalog.loadRuntime(*m, &error);
+    if (!entry) std::printf("  %s\n", error.c_str());
+    CHECK(entry && entry->create);
+    if (!entry || !entry->create) return 1;
+    ClipProject p;
+    CHECK(clipProject(p));
+    setActiveAssets(&p.assets);
+    {
+        std::unique_ptr<Package> package = entry->create();
+        CHECK(findPlugin("com.example.gain") != nullptr);
+        CHECK(startClean());
+        auto plain = oneTrack({clipOf(p.tone, 0.0f, 0.5f)});
+        const float before = rmsOf(renderStereo(plain, 9600), 2 * 4800, 2 * 9600);
+        auto through = oneTrack({clipOf(p.tone, 0.0f, 0.5f)});
+        through->chain = {element("fx1", "com.example.gain", {{"gain", -6.0206f}})};
+        const float after = rmsOf(renderStereo(through, 9600), 2 * 4800, 2 * 9600);
+        CHECK(near(after, before * 0.5f, 0.005f));
+        std::printf("  sample package: %.4f through com.example.gain at -6 dB, %.4f without\n", after, before);
+        // its instrument: a note on an instrument track sounds, at the note's pitch
+        CHECK(findPlugin("com.example.bell") != nullptr);
+        {
+            auto bell = std::make_shared<AudioEventDesc>();
+            bell->tempo = 120.0f;
+            AudioTrack t;
+            t.instrument = element("inst", "com.example.bell");
+            AudioClip c;
+            c.length = 1.0f;
+            c.pattern = "p1";
+            t.clips.push_back(c);
+            bell->tracks.push_back(t);
+            AudioPattern pattern;
+            pattern.id = "p1";
+            pattern.length = 4.0f;
+            pattern.notes = {{69, 0.0f, 1.0f, 120}};
+            bell->patterns.push_back(pattern);
+            bell->assignIds();
+            const std::vector<float> rang = renderStereo(bell, 24000);
+            const float level = rmsOf(rang, 2 * 2400, 2 * 24000);
+            CHECK(level > 0.01f);
+            std::printf("  sample package: com.example.bell rings at %.3f rms\n", level);
+        }
+        package.reset();  // unregisters the effect: the engine drops its instances first
+        CHECK(findPlugin("com.example.gain") == nullptr);
+        const float gone = rmsOf(renderStereo(through, 9600), 2 * 4800, 2 * 9600);
+        CHECK(near(gone, before, 0.005f));  // a missing plugin passes the sound through
+        AudioEngine::instance().shutdown();
+    }
+    setActiveAssets(nullptr);
+    p.assets.close();
+    std::error_code ec;
+    fs::remove_all(p.root, ec);
+    std::printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
+// The English UI texts of every registered plugin (names, categories, descriptions, parameters, groups, choices,
+// presets), one per line: what the editor's locales must translate.
+// The built-in plugins as Markdown (Documentation~/en/effects.md is written with it: audio_tests --plugin-reference).
+static int printPluginReference() {
+    const char* kinds[] = {"effect", "instrument", "modulator"};
+    std::map<std::string, std::vector<const PluginInfo*>> byCategory;
+    for (const PluginFactory& f : plugins())
+        if (!(f.info->flags & kPluginHidden)) byCategory[f.info->category ? f.info->category : ""].push_back(f.info);
+    std::printf("# Audio effects\n\nEvery effect that comes with the Audio package, by category: what it does, and its parameters with their ids (what\n"
+                "modulation targets, snapshots, `Audio.SetBusEffectParameter` and the `audio_event` tool name), units, ranges and\n"
+                "defaults. Generated from the plugins' own descriptions (`audio_tests --plugin-reference`). Effects of project\n"
+                "packages describe themselves the same way: the `audio_plugins` tool lists every one registered.\n");
+    for (const auto& [category, list] : byCategory) {
+        std::printf("\n## %s\n", category.c_str());
+        for (const PluginInfo* i : list) {
+            std::printf("\n### %s (`%s`)\n\n%s", i->name, i->id, i->description ? i->description : "");
+            std::string flags;
+            if (i->flags & kPluginHasTail) flags += ", rings on after its input stops";
+            if (i->flags & kPluginHasLatency) flags += ", late (the other tracks wait for it)";
+            if (i->flags & kPluginSidechain) flags += ", can be keyed by another track or bus";
+            if (i->flags & kPluginSpatial) flags += ", spatial (3D to stereo)";
+            if (i->flags & kPluginStereoOnly) flags += ", stereo";
+            if (i->kind != PluginKind::Effect) flags = std::string(", ") + kinds[static_cast<int>(i->kind)] + flags;
+            if (!flags.empty()) std::printf(" (%s)", flags.c_str() + 2);
+            std::printf("\n\n| Parameter | Id | Range | Default |\n|---|---|---|---|\n");
+            for (int p = 0; p < i->paramCount; ++p) {
+                const ParamInfo& pi = i->params[p];
+                std::string name = pi.group ? std::string(pi.group) + ": " + pi.name : pi.name;
+                std::string range;
+                char buf[160];
+                if (pi.type == ParamType::Toggle) {
+                    range = "off / on";
+                    std::snprintf(buf, sizeof(buf), "%s", pi.defaultValue > 0.5f ? "on" : "off");
+                } else if (pi.type == ParamType::Choice && pi.choiceCount > 0) {
+                    for (int c = 0; c < pi.choiceCount; ++c) range += (c ? ", " : "") + std::to_string(c) + " " + pi.choices[c];
+                    const int d = std::clamp(static_cast<int>(pi.defaultValue), 0, pi.choiceCount - 1);
+                    std::snprintf(buf, sizeof(buf), "%s", pi.choices[d]);
+                } else if (pi.unit && std::strcmp(pi.unit, "%") == 0) {  // a share: 0..1 in files, shown as percent
+                    char r[96];
+                    std::snprintf(r, sizeof(r), "%g .. %g (%g .. %g %%)", pi.min, pi.max, pi.min * 100.0f, pi.max * 100.0f);
+                    range = r;
+                    std::snprintf(buf, sizeof(buf), "%g (%g %%)", pi.defaultValue, pi.defaultValue * 100.0f);
+                } else {
+                    char r[96];
+                    std::snprintf(r, sizeof(r), "%g .. %g%s%s", pi.min, pi.max, pi.unit && *pi.unit ? " " : "", pi.unit ? pi.unit : "");
+                    range = r;
+                    std::snprintf(buf, sizeof(buf), "%g%s%s", pi.defaultValue, pi.unit && *pi.unit ? " " : "", pi.unit ? pi.unit : "");
+                }
+                std::printf("| %s | `%s` | %s | %s |\n", name.c_str(), pi.id, range.c_str(), buf);
+            }
+            if (i->presetCount > 0) {
+                std::printf("\nPresets:");
+                for (int p = 0; p < i->presetCount; ++p) std::printf("%s %s", p ? "," : "", i->presets[p].name);
+                std::printf(".\n");
+            }
+        }
+    }
+    return 0;
+}
+
+static int printPluginStrings() {
+    // (plugins() registers the built-in ones)
+    std::set<std::string> out;
+    auto add = [&](const char* s) {
+        if (s && *s) out.insert(s);
+    };
+    for (const PluginFactory& f : plugins()) {
+        const PluginInfo& i = *f.info;
+        add(i.name);
+        add(i.category);
+        add(i.description);
+        for (int p = 0; p < i.paramCount; ++p) {
+            add(i.params[p].name);
+            add(i.params[p].group);
+            for (int c = 0; c < i.params[p].choiceCount; ++c) add(i.params[p].choices[c]);
+        }
+        for (int p = 0; p < i.presetCount; ++p) add(i.presets[p].name);
+    }
+    for (const std::string& s : out) std::printf("%s\n", s.c_str());
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--plugin-strings") == 0) return printPluginStrings();
+    if (argc > 1 && std::strcmp(argv[1], "--plugin-reference") == 0) return printPluginReference();
+    if (argc > 2 && std::strcmp(argv[1], "--sample-package") == 0) return testSamplePackage(argv[2]);
+    // audio_tests --write-legacy-render: renders tests/data/legacy-render.bin again (see LegacyRender.inl)
+    if (argc > 1 && std::strcmp(argv[1], "--write-legacy-render") == 0) {
+        testLegacyRender(true);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     testDistance();
     testEventJson();
     testPanner();
     testEngine();
+    testLegacyRender(false);
+    testClips();
+    testChains();
+    testEffects();
+    testModulation();
+    testMusic();
+    testMusicTiming();
+    testMidi();
+#ifdef ME_AUDIO_BAKE
+    testBake();
+#endif
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

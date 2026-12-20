@@ -18,7 +18,7 @@ namespace MultiEngine;
 /// sound, never a late copy of it); <see cref="Play(EntityId, AssetRef, float)"/> / <see cref="Stop(EntityId)"/>
 /// set the entity's <see cref="AudioEmitter"/> instead, a sound state that replicates (loops, ambiences,
 /// machines: players that come later hear it too).</para>
-/// <para>Parameters drive what the event's designer automated: <see cref="AudioInstance.SetParameter"/> on a
+/// <para>Parameters drive what the event's designer automated: <see cref="AudioInstance.SetParameter(string, float, bool)"/> on a
 /// sound, <see cref="SetParameter(EntityId, string, float)"/> on an emitter (replicates), and
 /// <see cref="SetGlobalParameter"/> for every event. Snapshots of Audio/Mixer.json change the mix
 /// (<see cref="StartSnapshot"/>: "Underwater", "Pause").</para>
@@ -116,6 +116,12 @@ public static unsafe class Audio
 
     [DllImport("me.audio", EntryPoint = "meAudioGetBusVolume")]
     private static extern float NativeGetBusVolume(byte* bus);
+
+    [DllImport("me.audio", EntryPoint = "meAudioBusLevel")]
+    private static extern int NativeBusLevel(byte* bus, float* peak, float* rms, float* gainReduction);
+
+    [DllImport("me.audio", EntryPoint = "meAudioSetBusEffectParameter")]
+    private static extern int NativeSetBusEffectParameter(void* host, int isServer, byte* bus, byte* element, byte* param, float value);
 
     [DllImport("me.audio", EntryPoint = "meAudioStartSnapshot")]
     private static extern void NativeStartSnapshot(void* host, int isServer, byte* name, float intensity);
@@ -311,6 +317,44 @@ public static unsafe class Audio
         finally { Marshal.FreeHGlobal((nint)n); }
     }
 
+    /// <summary>What a bus of Audio/Mixer.json sounds like now (client): its meters, for a level display or for game
+    /// logic that follows the music's loudness.</summary>
+    /// <param name="bus">"Music", "SFX", ... or "Master".</param>
+    /// <returns>The bus's levels (all silent when there is no such bus or the audio has not started).</returns>
+    public static AudioBusLevel GetBusLevel(string bus)
+    {
+        byte* n = Utf8(bus);
+        try
+        {
+            float peak = 0f, rms = 0f, reduction = 0f;
+            if (NativeBusLevel(n, &peak, &rms, &reduction) == 0) return default;
+            return new AudioBusLevel(peak, rms, reduction);
+        }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>Sets a parameter of an effect on a bus of Audio/Mixer.json (client), e.g. a low-pass that muffles
+    /// "SFX" while the player is stunned, or a compressor's threshold from an options menu. It holds until the
+    /// mixer is loaded again; an active snapshot that moves the same parameter wins. The ids are the element's id
+    /// in the bus's chain (the Audio Mixer shows them) and the parameter's id (see the effect's page).</summary>
+    /// <param name="bus">"Music", "SFX", ... or "Master".</param>
+    /// <param name="element">The effect's id in the bus's chain, e.g. "fx1".</param>
+    /// <param name="parameter">The parameter's id, e.g. "frequency".</param>
+    /// <param name="value">The value in the parameter's unit (clamped to its range).</param>
+    /// <returns>False when the bus, the effect or the parameter is not there.</returns>
+    public static bool SetBusEffectParameter(string bus, string element, string parameter, float value)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer) return false;
+        byte* b = Utf8(bus), e = Utf8(element), p = Utf8(parameter);
+        try { return NativeSetBusEffectParameter((void*)CurrentWorld.NativeHost, 0, b, e, p, value) != 0; }
+        finally
+        {
+            Marshal.FreeHGlobal((nint)b);
+            Marshal.FreeHGlobal((nint)e);
+            Marshal.FreeHGlobal((nint)p);
+        }
+    }
+
     /// <summary>Pauses or resumes everything that plays into a bus of Audio/Mixer.json or a bus under it (client):
     /// the sounds stand still and go on from the same place. Sounds started on a paused bus wait. Typical: pause
     /// "SFX" and "Ambience" with the game, leave "Music" and "UI" running.</summary>
@@ -437,6 +481,26 @@ public static unsafe class Audio
         finally { Marshal.FreeHGlobal((nint)n); }
     }
 
+    /// <summary>Engine seconds now (client): the clock <see cref="AudioBeat.AudioTime"/> and the other music events
+    /// count in.</summary>
+    public static double Time => AudioMusicNative.Time();
+
+    /// <summary>Seconds from mixing a sample to hearing it (the output device's buffer; 0 without a device). A rhythm
+    /// game adds it to <see cref="AudioBeat.AudioTime"/> to know when a beat is heard.</summary>
+    public static double OutputLatency => AudioMusicNative.OutputLatency();
+
+    /// <summary>Plays an event in time with a playing piece of music: on its next beat or bar (client).</summary>
+    /// <param name="stinger">An .audioevent (a short phrase, a hit).</param>
+    /// <param name="music">The playing music it follows (an event with a tempo).</param>
+    /// <param name="on">On its next beat, bar, ...</param>
+    /// <param name="volume">Multiplies the event's volume.</param>
+    /// <returns>The stinger (invalid when the music does not play, or on the server).</returns>
+    public static AudioInstance PlayStinger(AssetRef stinger, AudioInstance music, Quantize on = Quantize.Bar, float volume = 1f)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer || !music.IsValid) return default;
+        return new AudioInstance(AudioMusicNative.PlayStinger((void*)CurrentWorld.NativeHost, 0, music.Id, stinger.Id, (int)on, volume));
+    }
+
     /// <summary>True if the asset is an audio event that plays until stopped (a loop region or a looping
     /// instrument). Works on clients (the server has no Audio/ folder).</summary>
     /// <param name="audioEvent">An .audioevent.</param>
@@ -497,6 +561,41 @@ public readonly record struct AudioInstance(ulong Id)
         finally { Marshal.FreeHGlobal((nint)n); }
     }
 
+    /// <summary>Sets a labeled parameter by its label (a state: "State" = "Combat"); transitions and layers that
+    /// wait for that label follow.</summary>
+    /// <param name="name">The parameter's name.</param>
+    /// <param name="label">One of its labels, as in the event.</param>
+    /// <param name="immediate">True: no seek speed.</param>
+    /// <returns>False when the parameter has no such label.</returns>
+    public unsafe bool SetParameter(string name, string label, bool immediate = false)
+    {
+        if (Id == 0) return false;
+        byte* n = Audio.Utf8(name);
+        byte* l = Audio.Utf8(label);
+        try { return AudioMusicNative.SetParameterLabel(Id, n, l, immediate ? 1 : 0) != 0; }
+        finally
+        {
+            Marshal.FreeHGlobal((nint)n);
+            Marshal.FreeHGlobal((nint)l);
+        }
+    }
+
+    /// <summary>Goes to a section or marker of the event (set in the Audio Designer): by the event's transition to
+    /// it (its quantization, crossfade or cut), or on the next bar when it has none.</summary>
+    /// <param name="target">The section's or marker's name ("Combat").</param>
+    /// <param name="on">Overrides the quantization (null: the transition's).</param>
+    /// <returns>False when the event has no such section or marker, or it does not play.</returns>
+    public unsafe bool TransitionTo(string target, Quantize? on = null)
+    {
+        if (Id == 0) return false;
+        byte* t = Audio.Utf8(target);
+        try { return AudioMusicNative.TransitionTo(Id, t, on.HasValue ? (int)on.Value : -1) != 0; }
+        finally { Marshal.FreeHGlobal((nint)t); }
+    }
+
+    /// <summary>Where it is in its music: tempo, bar, beat, section (null when it does not play).</summary>
+    public AudioMusicPosition? Music => Id != 0 ? AudioMusicNative.Position(Id) : null;
+
     /// <summary>A parameter's value now (seeking towards what was set).</summary>
     /// <param name="name">The parameter's name.</param>
     /// <returns>The value.</returns>
@@ -516,4 +615,31 @@ public readonly record struct AudioInstance(ulong Id)
         float* xyz = stackalloc float[3] { position.X, position.Y, position.Z };
         Audio.NativeSetPosition(Id, xyz);
     }
+}
+
+/// <summary>A bus's meters at one moment (<see cref="Audio.GetBusLevel"/>).</summary>
+public readonly struct AudioBusLevel
+{
+    /// <summary>The highest sample of the last block of its louder channel (linear, 1 = full scale).</summary>
+    public readonly float Peak;
+    /// <summary>The RMS level of its louder channel (linear).</summary>
+    public readonly float Rms;
+    /// <summary>How many dB its compressors and limiter turn it down now (0 = none).</summary>
+    public readonly float GainReductionDb;
+
+    /// <summary>Makes a level.</summary>
+    /// <param name="peak">Peak, linear.</param>
+    /// <param name="rms">RMS, linear.</param>
+    /// <param name="gainReductionDb">Gain reduction in dB.</param>
+    public AudioBusLevel(float peak, float rms, float gainReductionDb)
+    {
+        Peak = peak;
+        Rms = rms;
+        GainReductionDb = gainReductionDb;
+    }
+
+    /// <summary>The peak in dBFS (-120 for silence).</summary>
+    public float PeakDb => Peak > 1e-6f ? 20f * MathF.Log10(Peak) : -120f;
+    /// <summary>The RMS level in dBFS (-120 for silence).</summary>
+    public float RmsDb => Rms > 1e-6f ? 20f * MathF.Log10(Rms) : -120f;
 }

@@ -4,7 +4,9 @@
 //     virtual, the memory of decoded sounds;
 //   - the level of every bus over the last seconds;
 //   - every playing event: where, how far, how loud it is heard, whether it is mixed or virtual, how many
-//     voices it takes, where its timeline is. The quietest are the ones that go virtual first.
+//     voices it takes, where its timeline is, what it costs the audio thread. The quietest are the ones that go
+//     virtual first;
+//   - what each playing event costs, by track (instrument and effects) and effect, and an instrument's voices.
 // Its scene overlay draws every playing 3D event of the world in the view: where it is and how far it reaches.
 #include <string>
 #include <unordered_map>
@@ -43,6 +45,11 @@ private:
     bool paused_ = false;
     std::string filter_;
     double lastSample_ = 0.0;
+    // costs: measured while the window is open (AudioEngine::costs), averaged over half a second
+    std::unordered_map<audio::InstanceId, audio::CostInfo> costs_;
+    double lastCosts_ = 0.0;
+    uint64_t lateAtOpen_ = 0;
+    bool lateKnown_ = false;
 };
 
 }  // namespace me::editor

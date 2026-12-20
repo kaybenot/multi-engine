@@ -14,7 +14,10 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 | [8. Your own performance overlay](performance-overlay.md) | `Performance` (FPS, frame time, ping, your own metrics), `DebugHud`, a `Chart` in a UI document, the ready-made overlay, `--benchmark` |
 | [9. Your first animation](first-animation.md) | a clip with keys made in the editor, tracks of fields and bones, clip events, the same motion on every client with no network traffic |
 | [10. Fast interactions over the network](fast-interactions.md) | actions with windows (`.action`), inputs with their times, an interaction judged as the target saw it, predicted results, elastic stops |
-| [11. Animate a character in the Studio](animate-in-studio.md) | a rig with joint limits, posing by dragging limbs, keys and ease, chaining clips (follows, entry variants, exit poses, the Sequence view), root motion |
+| [11. Your first song](first-song.md) | an event with a tempo, drums on the sampler in the step sequencer, bass on the synthesizer in the piano roll, effects, a layer and a filter that follow a parameter, export with loudness, the music player in C# |
+| [12. Music that reacts to the game](reactive-music.md) | sections, transitions on bar lines, stingers, layers, the music's clock (`AudioBar`) in C# |
+| [13. Your own effect](custom-effect.md) | an audio effect (and an instrument) in C++ in a project package, the rules of the audio thread |
+| [14. Animate a character in the Studio](animate-in-studio.md) | a rig with joint limits, posing by dragging limbs, keys and ease, chaining clips (follows, entry variants, exit poses, the Sequence view), root motion |
 
 ## Before you start
 

@@ -8,17 +8,19 @@
 //     Sources/             the sound files (wav, ogg, flac, mp3), any subfolders
 //     Events/              *.audioevent: what game code plays (AudioEmitter, Audio.PlayOneShot)
 //
-// An audio event is a small timeline: tracks of instruments placed in time
-// (each instrument plays one of its sounds: random, shuffle or sequential), an optional loop region,
-// parameters (game code sets them: "Speed", "Health") that drive automation curves (a track's volume
-// or pitch against a parameter) and trigger conditions (an instrument plays only while a parameter
-// is in a range). Around it the event's macros: volume and pitch with randomization, the bus, 3D
-// (distance attenuation, HRTF), voice limits, cooldown, fades.
+// An audio event is a small timeline: tracks of clips placed in time (each clip plays one of its sounds:
+// random, shuffle or sequential, from an offset into the sound, forwards or reversed, with fades of a chosen
+// curve; clips that overlap on a track crossfade), an optional loop region, parameters (game code sets them:
+// "Speed", "Health") that drive automation curves (a track's volume or pitch against a parameter) and trigger
+// conditions (a clip plays only while a parameter is in a range). Around it the event's macros: volume and pitch
+// with randomization, the bus, 3D (distance attenuation, HRTF), voice limits, cooldown, fades.
 //
-// A simple event (one sound or a few to pick from) is one track with one instrument at 0 s; files
-// of stage 1 ({"sounds": [...]} without tracks) are read that way. Every file is JSON written by the
-// editor (Audio Designer, Audio Event inspector) and readable / editable by hand or by AI tools.
-// Missing keys keep defaults.
+// A simple event (one sound or a few to pick from) is one track with one clip at 0 s; files of stage 1
+// ({"sounds": [...]} without tracks) are read that way. Every file is JSON written by the editor (Audio Designer,
+// Audio Event inspector) and readable / editable by hand or by AI tools. Missing keys keep defaults.
+//
+// Versions: 3 (me.audio 0.5) names a track's clips "clips" and gives tracks and clips stable ids; version 2
+// ("instruments", no ids) is read as it always sounded: its tracks do not crossfade overlapping clips.
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -30,6 +32,8 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/audio/Modulation.h"
+#include "me/audio/Music.h"
 
 namespace me::audio {
 
@@ -46,6 +50,10 @@ enum class LoadPolicy : uint8_t { OnDemand, Preload };
 // is there, from where it would be by then (Offset), or not at all (Skip: short one-shots that make no
 // sense late). Looping sounds always start.
 enum class LatePolicy : uint8_t { Offset, Skip };
+// What a game build does with the event (Bake.h): Auto renders the tracks that sound the same every time into one
+// sound and keeps the others live, Always renders every track (at the parameters' default values), Never keeps it
+// as it is.
+enum class BakeMode : uint8_t { Auto, Always, Never };
 
 struct AudioEventSound {
     AssetId source = 0;   // a sound file under Audio/
@@ -53,16 +61,54 @@ struct AudioEventSound {
 };
 
 // A value game code sets on a playing event (local) or for every event (global, audio.project.json).
+// Continuous: any value in the range; Discrete: whole numbers; Labeled: one of `labels` (the value is its index,
+// game code can name it: "State" = "Combat").
+enum class ParameterKind : uint8_t { Continuous, Discrete, Labeled };
 struct AudioParameterDesc {
     std::string name;
     float min = 0.0f;
     float max = 1.0f;
     float defaultValue = 0.0f;
     float seekSpeed = 0.0f;  // units per second the value moves towards what is set; 0 = at once
+    ParameterKind kind = ParameterKind::Continuous;
+    std::vector<std::string> labels;  // Labeled (min 0, max labels - 1)
+
+    // A value set by game code as this parameter takes it: clamped, whole for Discrete and Labeled.
+    float constrain(float value) const;
+    // The index of a label, or -1.
+    int labelIndex(std::string_view label) const;
 
     nlohmann::json toJson() const;
     static AudioParameterDesc fromJson(const nlohmann::json& j);
 };
+
+// An element of an effect chain (of a track, of an event, of a bus): which plugin (me/audio/Plugin.h), its
+// parameters by id, its own state, and what keys it. A plugin that is not registered (its package is off) keeps
+// everything as it was read and passes the sound through.
+struct EffectElement {
+    std::string id;      // stable within its chain's owner ("fx1"): addresses of automation and snapshots use it
+    std::string plugin;  // "me.compressor", "com.studio.myfx"
+    bool bypass = false;
+    std::vector<std::pair<std::string, float>> params;  // parameter id -> value; missing: the plugin's default
+    nlohmann::json state;  // the plugin's own settings (AudioEffect::saveState), null when none
+    // What keys it (a compressor's sidechain): on a bus, another bus; on an event's track, another track's id.
+    std::string sidechain;
+
+    float param(std::string_view id, float fallback) const;
+    void setParam(std::string_view id, float value);
+    nlohmann::json toJson() const;
+    static EffectElement fromJson(const nlohmann::json& j);
+};
+
+// A copy of a signal sent to a bus of the mixer at a level: a track's send to a shared reverb, a bus's send.
+struct SendDesc {
+    std::string bus;
+    float levelDb = 0.0f;
+};
+
+// The shape of a fade: Linear (gain rises evenly), EqualPower (sine: two of them crossfading keep the loudness),
+// Exponential (slow start: even in decibels), SCurve (smooth at both ends).
+enum class FadeCurve : uint8_t { Linear, EqualPower, Exponential, SCurve };
 
 // A curve of a track's property against a parameter: points (parameter value, value), linear in
 // between, flat beyond the ends. Volume in dB, pitch in semitones.
@@ -76,21 +122,52 @@ struct AutomationCurve {
     void sort();
 };
 
+// A note of a pattern: its key (MIDI number, 60 = middle C, A4 = 69 = 440 Hz), where it starts and how long it is
+// in beats from the pattern's start, its velocity (1..127).
+struct PatternNote {
+    int key = 60;
+    float start = 0.0f;
+    float length = 1.0f;
+    int velocity = 100;
+};
+// Notes that clips of instrument tracks play: shared data, so editing a pattern changes every clip that plays it.
+struct AudioPattern {
+    std::string id;    // stable within the event ("p1")
+    std::string name;
+    float length = 4.0f;  // beats; the pattern repeats after this
+    std::vector<PatternNote> notes;  // sorted by start
+};
+
 // Something placed on a track's timeline that plays one of its sounds.
-struct AudioInstrument {
+struct AudioClip {
+    std::string id;  // stable within the event ("c1"); assignIds() gives one to clips without
     std::string name;
     float start = 0.0f;   // seconds on the event's timeline
-    float length = 0.0f;  // seconds it may play; 0 = the sound's own length (a looping one: until the event stops)
+    float length = 0.0f;  // seconds it may play; 0 = the rest of the sound (a looping one: until the event stops)
+    // Seconds into the sound where the clip begins (trimming its left edge, slipping its content). With `reverse`,
+    // seconds into the reversed sound (0 = its last sample). A looping clip wraps around the sound.
+    float offset = 0.0f;
+    bool reverse = false;  // the sound plays backwards (not for streamed events)
     std::vector<AudioEventSound> sounds;
     Playlist playlist = Playlist::Random;
-    bool loop = false;  // repeat the sound while the instrument plays
-    float volumeDb = 0.0f;
+    bool loop = false;  // repeat the sound while the clip plays
+    float volumeDb = 0.0f;  // the clip's gain (also what normalization sets)
     float volumeRandomDb = 0.0f;
     float pitchSemitones = 0.0f;
     float pitchRandomSemitones = 0.0f;
     float fadeIn = 0.0f;   // seconds
-    float fadeOut = 0.0f;  // seconds, before the instrument's end (length > 0)
+    float fadeOut = 0.0f;  // seconds, before the clip's end (length > 0)
+    FadeCurve fadeInCurve = FadeCurve::Linear;
+    FadeCurve fadeOutCurve = FadeCurve::Linear;  // streamed events fade linearly whatever the curve
     float probability = 1.0f;  // chance to play when the playhead reaches it
+    // Time stretching without changing the pitch: the sound plays `stretch` times as long (0.25 .. 4). With
+    // `sourceTempo` (the tempo the recording was made at) and an event tempo, it is fitted to the event's tempo
+    // instead. Not for streamed events.
+    float stretch = 1.0f;
+    float sourceTempo = 0.0f;
+    // A note clip (on an instrument track): the pattern it plays (AudioEventDesc::patterns), repeated over the
+    // clip's length. Empty: an audio clip.
+    std::string pattern;
     // Trigger condition: plays only if this parameter is within
     // [conditionMin, conditionMax] when the playhead reaches the instrument. Empty = always.
     std::string conditionParameter;
@@ -99,18 +176,69 @@ struct AudioInstrument {
 
     float end() const { return start + length; }
 };
+using AudioInstrument = AudioClip;  // the name before me.audio 0.5
 
 struct AudioTrack {
+    std::string id;  // stable within the event ("t1"); assignIds() gives one to tracks without
     std::string name = "Audio 1";
     float volumeDb = 0.0f;
     bool mute = false;
-    std::vector<AudioInstrument> instruments;
+    // Clips that overlap on this track crossfade over the overlap (the earlier one fades out, the later one in,
+    // with `crossfadeCurve`, at least as long as their own fades). Tracks of version 2 files: off.
+    bool crossfade = true;
+    FadeCurve crossfadeCurve = FadeCurve::EqualPower;
+    std::vector<AudioClip> clips;
     std::vector<AutomationCurve> automation;
+    std::vector<EffectElement> chain;  // effects on the track's sound, after its volume
+    // Copies of the track's sound (after its chain) to buses of the mixer, e.g. a shared reverb. They leave before
+    // the event's chain: what is sent is not spatialized.
+    std::vector<SendDesc> sends;
+    LayerCondition layer;  // plays only while this holds (adaptive music)
+    // An instrument track: the instrument (a plugin of kind Instrument, me/audio/Plugin.h) that its note clips play.
+    // Empty plugin: an audio track.
+    EffectElement instrument;
+    bool isInstrument() const { return !instrument.plugin.empty(); }
+    // The editor plays it from a render of it (Library/AudioFreeze) while nothing that the render depends on
+    // changes: a track of heavy instruments and effects costs nothing while the rest is worked on. A game ignores it.
+    bool frozen = false;
+    // Seconds its sound is late already: a render of tracks whose chains had latency (a frozen or baked track). The
+    // engine lines the tracks up as if its chain had this latency.
+    float latency = 0.0f;
+    // What the track's sound goes through: the instrument (when it has one), then its chain.
+    std::vector<EffectElement> elements() const;
 };
 
 struct AudioEventDesc {
     std::vector<AudioTrack> tracks;
     std::vector<AudioParameterDesc> parameters;  // local parameters
+    // Effects on the sum of the tracks. Two elements the engine places itself when the chain does not have them:
+    // the fader ("me.fader": the event's volume and fades) first, and for a 3D event a spatializer (a plugin with
+    // kPluginSpatial: the panner, Steam Audio) last, set up from the 3D fields below. Placed explicitly, effects
+    // before the spatializer work on the source, after it on the stereo picture.
+    std::vector<EffectElement> chain;
+    // Modulations of the event's properties (Modulation.h): curves against parameters and in time, LFOs,
+    // envelopes, random values, followers. (Curves of a track's volume and pitch against a parameter can also be
+    // the track's `automation`, as in version 2 files; both add up.)
+    std::vector<Modulation> modulations;
+    // music (Music.h): tempo (0 = none: the timeline counts in seconds) and meter, markers, sections, transitions.
+    // An event with sections plays them instead of the loop region.
+    float tempo = 0.0f;
+    int meterBeats = 4, meterNote = 4;
+    std::vector<AudioMarker> markers;
+    std::vector<AudioSection> sections;
+    std::vector<AudioTransition> transitions;
+    std::vector<AudioPattern> patterns;  // notes of instrument tracks' clips
+    TempoMap tempoMap() const { return TempoMap(tempo, meterBeats, meterNote, markers); }
+    // The tempo map notes are placed by: the event's, or 120 bpm in 4/4 when it has no tempo.
+    TempoMap noteMap() const { return TempoMap(tempo > 0.0f ? tempo : 120.0f, meterBeats, meterNote, markers); }
+    const AudioPattern* findPattern(std::string_view id) const;
+    const AudioSection* findSection(std::string_view name) const;
+    const AudioMarker* findMarker(std::string_view name) const;
+    // How many times as long a clip's sound plays (its stretch, or its tempo fitted to the event's); 1 when it is
+    // not stretched.
+    float clipStretch(const AudioClip& clip) const;
+    // The section the timeline time is in (the last one that starts at or before it and ends after it), or null.
+    const AudioSection* sectionAt(float time) const;
     // The playhead jumps from loopEnd back to loopStart until the event is released or stopped.
     bool loopRegion = false;
     float loopStart = 0.0f;
@@ -127,6 +255,10 @@ struct AudioEventDesc {
     // A game build keeps the event's sound files as they are instead of compressing them (SoundFile.h): for
     // sounds where a faint hiss would be heard (quiet, pure tones; music that is not streamed).
     bool lossless = false;
+    BakeMode bake = BakeMode::Auto;
+    // Sounds that are files rather than assets of the project (not saved): the renders of frozen tracks the editor
+    // plays. Looked up before the project's assets.
+    std::vector<std::pair<AssetId, std::filesystem::path>> files;
     std::string bus;      // a bus of Mixer.json ("" = Master)
     // 3D
     bool spatial = true;  // false: 2D (UI, music): same volume everywhere, no panning
@@ -153,14 +285,18 @@ struct AudioEventDesc {
     float fadeIn = 0.0f;    // seconds
     float fadeOut = 0.05f;  // seconds, when stopped (Audio.Stop, the entity goes away)
 
-    // ---- simple events: one track, one instrument at 0 s, no loop region, no automation / conditions
+    // ---- simple events: one track, one clip at 0 s, no loop region, no automation / conditions
     bool isSimple() const;
-    // The instrument a simple event edits (created if there is none).
-    AudioInstrument& simpleInstrument();
+    // The clip a simple event edits (created if there is none).
+    AudioClip& simpleInstrument();
+    AudioClip& simpleClip() { return simpleInstrument(); }
+    // Gives every track, clip, modulation, transition and pattern without an id (or with one already used) a new one:
+    // "t<n>", "c<n>", "m<n>", "x<n>", "p<n>".
+    void assignIds();
     // Plays until stopped: a loop region or a looping instrument without a length.
     bool loops() const;
-    // Seconds of the timeline: the end of the last instrument with a length, or of the loop region
-    // (instruments without a length count as `soundLength`).
+    // Seconds of the timeline: the end of the last clip with a length, or of the loop region
+    // (clips without a length count as `soundLength`).
     float timelineLength(float soundLength = 0.0f) const;
     const AudioParameterDesc* findParameter(const std::string& name) const;
     // Every sound the event can play.
@@ -177,6 +313,12 @@ struct AudioEventDesc {
 bool readAudioEvent(const std::filesystem::path& file, AudioEventDesc& out, std::string* error = nullptr);
 bool writeAudioEvent(const std::filesystem::path& file, const AudioEventDesc& desc, std::string* error = nullptr);
 
+// The gain of a fade at `t` (0..1 of the way: 0 = silent, 1 = full) for each curve.
+float fadeGain(FadeCurve curve, float t);
+// The name of a fade curve in files ("linear", "equalPower", "exponential", "sCurve") and back.
+const char* fadeCurveName(FadeCurve curve);
+FadeCurve fadeCurveFrom(std::string_view name);
+
 // Loudness (0..1) of a sound `distance` meters away:
 //   Inverse: min / distance (physical: -6 dB per doubling), held at its value beyond maxDistance
 //   Linear:  1 at minDistance down to 0 at maxDistance
@@ -187,7 +329,8 @@ inline float dbToGain(float db) { return db <= -80.0f ? 0.0f : std::pow(10.0f, d
 inline float semitonesToPitch(float semitones) { return std::pow(2.0f, semitones / 12.0f); }
 
 // ---- Mixer.json
-// An effect in a bus's chain. Which fields count depends on the type; the others keep their defaults.
+// An effect of a bus in Mixer.json version 3 (still read; version 4 writes EffectElement chains). Which fields
+// count depends on the type; the others keep their defaults.
 enum class EffectType : uint8_t { Lowpass, Highpass, Peak, LowShelf, HighShelf, Compressor, Limiter, Reverb, Delay };
 struct EffectDesc {
     EffectType type = EffectType::Lowpass;
@@ -218,19 +361,17 @@ struct EffectDesc {
     static EffectDesc make(EffectType type);
 };
 
-// A copy of a bus's output (after its fader and effects) mixed into another bus: a shared reverb.
-struct SendDesc {
-    std::string bus;
-    float levelDb = 0.0f;
-};
+// The element of a chain an effect of Mixer.json version 3 becomes ("lowpass" -> "me.lowpass", its fields as
+// parameters): `index` makes its id ("fx<index + 1>").
+EffectElement effectToElement(const EffectDesc& effect, int index);
 
 struct BusDesc {
     std::string name;
     float volumeDb = 0.0f;
     std::string parent;  // the bus it plays into ("" = Master)
     bool mute = false;
-    std::vector<EffectDesc> effects;  // in order, after the fader
-    std::vector<SendDesc> sends;
+    std::vector<EffectElement> chain;  // in order, after the fader
+    std::vector<SendDesc> sends;       // copies of its output (after its fader and chain) into other buses
 };
 
 // A mixer state that blends in on top of the designed one: e.g. "Underwater" (everything quieter and
@@ -239,6 +380,9 @@ struct SnapshotBus {
     std::string bus;         // "Master" or a bus
     float volumeDb = 0.0f;   // added at full intensity
     float lowpassHz = 0.0f;  // 0 = unchanged; else the bus is muffled down to this frequency
+    // Parameters of the bus's effects at full intensity ("<element id>.<parameter id>" -> value), blended in from
+    // the bus's own values with the snapshot's intensity.
+    std::vector<std::pair<std::string, float>> params;
 };
 struct SnapshotDesc {
     std::string name;
@@ -249,11 +393,13 @@ struct SnapshotDesc {
 
 struct MixerDesc {
     float masterVolumeDb = 0.0f;
-    std::vector<EffectDesc> masterEffects;
+    std::vector<EffectElement> masterChain;
     // A limiter at the very end of Master (after masterEffects): many loud sounds at once do not clip.
     bool limiter = true;
     float limiterCeilingDb = -0.3f;
     std::vector<BusDesc> buses;  // a tree under Master (BusDesc::parent)
+    // Version 4 writes chains ("chain": [{"id", "plugin", "params", ...}]); versions 2 and 3 ("effects": [{"type",
+    // ...}]) are read into chains that sound the same.
     std::vector<SnapshotDesc> snapshots;
 
     const SnapshotDesc* findSnapshot(const std::string& name) const;
@@ -281,6 +427,10 @@ struct AudioProjectSettings {
     int cacheMb = 256;  // memory for decoded sounds; the least recently played ones are dropped beyond it
     std::string device;  // the output device by name ("" = the system's default)
     bool compressInBuilds = true;  // game builds write sounds as ADPCM at `sampleRate` (me/audio/SoundFile.h)
+    // game builds bake the events that ask for it (AudioEventDesc::bake, me/audio/Bake.h) into Ogg Vorbis sounds of
+    // this quality (-0.1 .. 1; 0.5 is about 160 kbit/s for stereo)
+    bool bakeInBuilds = true;
+    float bakeQuality = 0.5f;
     std::vector<AudioParameterDesc> globalParameters;  // e.g. "TimeOfDay": every event can use them
     nlohmann::json spatializer;  // settings of the spatializer package (e.g. Steam Audio: HRTF file)
 

@@ -15,12 +15,23 @@
 //   view.scrollbar("scroll", width, length);
 //
 // The same keys and mouse in every editor is the point: do not handle zoom or pan next to it.
+#include <functional>
 #include <string>
 #include <vector>
 
 #include <imgui.h>
 
 namespace me::editor {
+
+// A tempo map for a timeline that counts in bars and beats (music): the beat and bar (both continuous, 0-based) at
+// a time and back. Beats are the meter's beat.
+struct MusicalGrid {
+    std::function<double(double seconds)> beatAt;
+    std::function<double(double beat)> timeOfBeat;
+    std::function<double(double seconds)> barAt;
+    std::function<double(double bar)> timeOfBar;
+    explicit operator bool() const { return beatAt && timeOfBeat && barAt && timeOfBar; }
+};
 
 class TimelineView {
 public:
@@ -30,6 +41,10 @@ public:
     double snapStep = 0.05;  // seconds of the grid things snap to
     // > 0: the ruler and the grid count frames at this rate (animation clips) instead of seconds.
     double frameRate = 0.0;
+    // Set: the ruler counts bars (1, 2, 3 ...) and beats, the grid follows them, and things snap to `snapBeats`
+    // (1 = a beat, 0.5 = half a beat, 1/3 = a triplet, 0 = a bar) instead of `snapStep`.
+    MusicalGrid music;
+    double snapBeats = 1.0;
 
     // Once per frame, with the rectangle of the lanes (where time is drawn) and the length of what is shown:
     // handles zoom (Ctrl + wheel, at the cursor), pan (middle button drag; Shift + wheel or a horizontal wheel)

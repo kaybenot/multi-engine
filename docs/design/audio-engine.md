@@ -1,148 +1,232 @@
-# Audio engine: voices, cache, control, mixer
+# The audio engine: voices, the sound cache, control, the mixer
 
-Design note and work log for stages 1a–1c of the plan from the architecture audit (November 2026). Package pages: `me.audio` (engine, mixer, C# API) and `me.audio.steamaudio` (spatializer).
+Design note and work log of stages 1a-1c of the plan from the architecture audit (November 2026). Package pages:
+`me.audio` (the engine, the mixer, the C# API) and `me.audio.steamaudio` (the spatializer).
 
-The event format (`.audioevent`), the `Spatializer` interface and the game API were kept; every new file field has a default value, so old projects load unchanged.
+The `.audioevent` format, the `Spatializer` interface and the game API were kept; every new field of the files has
+a default, so old projects read without changes.
+
+**Since then** the audio workstation work ([audio-workstation.md](audio-workstation.md)) changed how an instance is
+mixed: one `EventNode` per real instance renders its clips, track chains and spatializer instead of a `ma_sound` per
+voice, a sound group per instance and a `VoiceNode` per 3D instance; effects are plugins in chains on tracks, events
+and buses (`Mixer.json` version 4); `.audioevent` is version 3. The sections below say where that applies.
 
 ## 1. What was wrong (checked in the code)
 
 | # | Problem | Solution |
 |---|---|---|
-| A1 | A file was decoded on the game thread on every one-shot after a pause, with no cache. | `SoundCache`: decoding in the background (since stage 4: `Background` jobs of the shared `JobSystem`), a memory budget, preload (§3). |
-| A2 | `maxVoices` counted instances; once it was exceeded a new sound did not start. No priorities and no culling by audibility. | Real and virtual voices, ranking by audibility and priority (§2). |
-| A3 | The timeline, parameters and automation were stepped once per game frame. | A control thread with its own 5 ms tick (§4). |
-| A4 | `AudioEngine::update()` was called by every client world and by the editor. | `update()` only does what depends on the game frame (positions for the spatializer) and tolerates being called many times (§4). |
-| A5 | A flat mixer, the only effect was the snapshot filter. | A bus tree, effects, sends, sidechain, a limiter on Master, meters, mute / solo (§5). |
-| A6 | Steam Audio: a reverb effect per voice, stereo input for mono files, no HRTF limit, geometry only from boxes. | Shared reverb, a mono graph, `maxSpatialVoices`, geometry from collision meshes and terrain (§7). |
+| A1 | Decoding a file on the game thread at every one-shot after a pause, without a cache. | `SoundCache`: decoding in the background (since stage 4: `Background` jobs of the shared `JobSystem`), a memory budget, preloading (§3). |
+| A2 | `maxVoices` counted instances; beyond it a new sound did not start. No priorities, no culling by audibility. | Real and virtual voices, ranked by audibility and priority (§2). |
+| A3 | Timeline, parameters and automation stepped once per game frame. | A control thread with its own 5 ms tick (§4). |
+| A4 | `AudioEngine::update()` called by every client world and by the editor. | `update()` only does what depends on the game's frame (positions for the spatializer) and does not mind being called more than once (§4). |
+| A5 | A flat mixer whose only effect was the snapshot filter. | A bus tree, effects, sends, sidechain, a limiter on Master, meters, mute / solo (§5). |
+| A6 | Steam Audio: a reverb effect per voice, stereo input for mono files, no HRTF limit, geometry only from boxes. | A shared reverb, a mono graph, `maxSpatialVoices`, geometry from collision meshes and terrain (§7). |
 | A7 | No pause, seek, device choice or handling of a lost device. | §6. |
 | A8 | Server-side `Audio.PlayOneShot` with its own list of players. | `ServerNet.SendAround` / `MapInstance::sendRpcAround` in netcode (§8). |
-| A9 | A one-shot set by `Audio.Play(entity, event)` played again for anyone who saw the entity later. | `AudioEmitter::playedAt` stamped by the server (§8). |
+| A9 | A one-shot set by `Audio.Play(entity, event)` played again for everyone who saw the entity later. | `AudioEmitter::playedAt` stamped by the server (§8). |
 | A10 | `removeWorld` did not clear playlists, cooldowns or listeners. | It clears everything the engine kept for the world; there is a test. |
-| A11 | `last_write_time` every 0.5 s even in a built game; the build copied `Audio/` 1:1. | File checks only with `setHotReload(true)` (the editor); compression in the build (§9). |
-| — | **Found along the way:** a single "stray" sample (a click) when a sound started after a pause in the same instance. | The instance group's resampler kept the last sample of the previous sound and released it once the next one was attached. Groups no longer resample at all (`MA_SOUND_FLAG_NO_PITCH`); the instance's pitch is applied to the voices. A test checks for silence to within 1e-9. |
+| A11 | `last_write_time` every 0.5 s in a built game too; the build copied `Audio/` 1:1. | Files are checked only with `setHotReload(true)` (the editor); compression in builds (§9). |
+| - | **Found on the way:** a single stray sample (a click) when a sound starts after a pause in the same instance. | The instance group's resampler kept the last sample of the previous sound and let it out when the next one was attached. Groups do not resample any more (`MA_SOUND_FLAG_NO_PITCH`), the instance's pitch is applied to the voices. A test checks the silence to 1e-9. (With `EventNode` there are no instance groups.) |
 
 ## 2. Instances and voices
 
-An **instance** is the logic of a playing event: timeline, parameters, automation, conditions. A **voice** is an instrument the timeline started; it remembers the engine frame in which its first sample falls. A voice is *real* when it has an `ma_sound` (and its instance a group in the graph); then it is mixed.
+An **instance** is the logic of a playing event: the timeline, parameters, automation, conditions. A **voice** is a
+clip the timeline started; it remembers the engine frame its first sample falls on. A voice is *real* when it is
+mixed: a slot in its instance's `EventNode` (decoded sounds) or a `ma_sound` playing into that node (streamed
+sounds).
 
-Making a voice real at any later moment (`realizeVoice`) skips the sound forward by the time that has passed. That lets one mechanism handle virtual voices, pause, sounds whose file arrives late, `seek()` and starting from a position.
+Making a voice real at any later moment (`realizeVoice`) seeks the sound by the time that passed. That one mechanism
+handles virtual voices, pause, sounds whose file arrives late, `seek()` and starting from a position.
 
-- **Ranking** every tick: audibility = volume × distance attenuation (`AudioEventDesc::gainAt`), key = audibility × 10^((priority − 50) / 25). Event priority 0..100, 50 = neutral, 25 points = 20 dB.
-- **Budget** `maxVoices` (audio.project.json) counts mixed voices, not instances. The most audible instances that fit in the budget are real, the rest virtual. What is already playing gets a 25% bonus over something new (hysteresis).
-- **Threshold** `virtualBelowDb` (default −60 dB): an instance heard more quietly is virtual regardless of the budget.
-- **A one-shot nobody would hear does not start** (`play()` returns 0): out of range, or quieter than everything filling the budget. A loop out of range starts as virtual and decodes nothing.
-- **Range**: a new event field `cullDistance` (0 = automatic: `maxDistance` for Linear, 1.5 × `maxDistance` for Inverse, never for None). The Inverse rolloff still holds its level up to `maxDistance`, then fades to zero over the distance to `cullDistance`. `distanceGain()` is unchanged.
-- **Hard limit**: the budget is also checked when an `ma_sound` is created (`makeRoom`), so the number of voices never exceeds it, also between ticks.
-- **HRTF budget** `maxSpatialVoices` (default 32): this many of the most audible 3D instances go through the spatializer, the rest through the built-in panner.
+- **Ranking** every tick: audibility = volume x distance attenuation (`AudioEventDesc::gainAt`), key = audibility x
+  10^((priority - 50) / 25). An event's priority is 0..100, 50 = neutral, 25 points = 20 dB.
+- **Budget** `maxVoices` (audio.project.json) counts mixed voices, not instances. The most audible instances that fit
+  in the budget are real, the rest virtual. What plays has a 25% bonus against a newcomer (hysteresis).
+- **Threshold** `virtualBelowDb` (default -60 dB): an instance heard more quietly is virtual whatever the budget.
+- **A one-shot nobody would hear does not start** (`play()` returns 0): out of range, or quieter than everything that
+  fills the budget. A loop out of range starts virtual and decodes nothing.
+- **Reach**: the event field `cullDistance` (0 = automatic: `maxDistance` for Linear, 1.5 x `maxDistance` for
+  Inverse, never for None). Inverse keeps its level up to `maxDistance`, then fades to zero over the stretch to
+  `cullDistance`. `distanceGain()` is unchanged.
+- **Hard limit**: the budget is also checked when a voice becomes real (`makeRoom`), so the number of voices never
+  exceeds it, between ticks too.
+- **HRTF budget** `maxSpatialVoices` (default 32): that many of the most audible 3D instances go through the
+  spatializer, the others through the built-in panner.
 
-`AudioStats::voices` are mixed voices, `maxVoices` is their budget (the former `sounds` / "instances" had names opposite to their meaning).
+`AudioStats::voices` are mixed voices, `maxVoices` their budget.
 
-## 3. Sound cache (`SoundCache`)
+## 3. The sound cache (`SoundCache`)
 
-- Every non-streamed file is decoded once (float 32, the file's channels, the engine's sample rate) and kept. A voice plays it through `ma_audio_buffer_ref`, without a copy.
-- Background jobs decode (initially a dedicated loading thread, since stage 4 `Background` jobs of the `JobSystem` pool, several sounds at once); `get()` returns null until the sound is there, and the voice waits (`waiting`) and starts with an offset. Synchronous mode is for tests and offline mixing (`Loading::Sync`; `Auto` = asynchronous with a device, synchronous without one).
-- Budget `cacheMb` (default 256): above it, the least recently played sounds that nothing is playing and nothing has pinned are evicted. A sound's length stays known after its samples are evicted (virtual voices need it).
-- **Event policy:** `"load": "preload"` (decoded when the engine starts), `"onDemand"` (on first playback, in the background), `"stream"` as before. `"late": "skip"` drops a one-shot that arrived too late (over 50 ms), `"offset"` (default) plays it from where it would be.
+- Every file that is not streamed is decoded once (float 32, the file's channels, the engine's rate) and kept. A voice
+  reads it directly (in its `EventNode`), without a copy.
+- Background jobs decode (at first a loader thread of its own, since stage 4 `Background` jobs of the `JobSystem`
+  pool, several sounds at once); `get()` returns null until the sound is there, and the voice waits (`waiting`) and
+  starts at an offset. Synchronous mode is for tests and offline mixing (`Loading::Sync`; `Auto` = asynchronous with a
+  device, synchronous without).
+- Budget `cacheMb` (default 256): beyond it the sounds played longest ago that nothing plays or pinned are dropped. A
+  sound's length stays known after its samples are dropped (virtual voices need it).
+- **An event's policy:** `"load": "preload"` (decoded when the engine starts), `"onDemand"` (at the first play, in the
+  background), `"stream"` as before. `"late": "skip"` drops a one-shot that came too late (over 50 ms), `"offset"`
+  (default) plays it from where it would be.
 - API: `AudioEngine::preload / unload / loaded`, C#: `Audio.Preload / Unload / IsLoaded`.
 - Streams are opened by miniaudio's job thread (`MA_SOUND_FLAG_ASYNC`), not by the calling thread.
-- The control thread does not touch the asset database: an event's file paths are resolved in `play()` on the calling thread.
+- The control thread does not touch the asset database: an event's file paths are resolved in `play()` on the calling
+  thread.
 
-## 4. Control independent of the game frame
+## 4. Control independent of the game's frames
 
-- One recursive lock protects the engine state. Every 5 ms the **control thread** runs a tick: the timeline with 100 ms of lookahead, parameters, automation, snapshots, voice selection, results from the loading thread. The thread only *tries* to take the lock, so a long call from the game delays the tick but does not block the thread or stopping it.
-- The audio thread (the device callback) never takes the lock.
-- The engine's clock is mixed frames, not wall time: fades, cooldowns and parameters do not depend on how game frames fall.
-- `update()` (once per frame, from any thread) passes positions, geometry and the listener to the spatializer. Without a control thread (`noDevice`) it also runs the tick.
-- **Deviation from the plan:** the plan called for a lock-free command queue and a state snapshot. A lock was used instead, because it keeps synchronous API results (`play()` returns 0 during a cooldown, `playing()` is true at once), and the critical sections are short: since nothing decodes or opens files under the lock, `play()` is a few miniaudio calls. The stage's criterion (rhythm at a 500 ms frame) is met.
+- One recursive lock guards the engine's state. The **control thread** ticks every 5 ms: the timeline 100 ms ahead,
+  parameters, automation, snapshots, voice selection, results of the loader. The thread only *tries* the lock, so a
+  long call from the game delays a tick but never blocks the thread or its stopping.
+- The audio thread (the device callback) never takes the lock. It talks to each `EventNode` through a lock-free ring
+  of commands stamped with engine frames (audio-workstation.md, section 3).
+- The engine's clock is the mixed frames, not the wall clock: fades, cooldowns and parameters do not depend on how the
+  game's frames fall. The graph is read in pieces of at most 512 frames (`readEngine`), so every node knows the exact
+  frame of its processing call.
+- `update()` (once a frame, from any thread) hands the spatializer positions, geometry and the listener. Without a
+  control thread (`noDevice`) it also ticks.
+- **Departure from the plan:** the plan spoke of a lock-free command queue and a state snapshot. The engine keeps a
+  lock because it keeps the API's results synchronous (`play()` returns 0 on a cooldown, `playing()` is true at once),
+  and its critical sections are short: since nothing decodes or opens files under it, `play()` is a few calls. The
+  stage's criterion (the rhythm with a 500 ms frame) is met.
 
-## 5. Mixer
+## 5. The mixer
 
-`Mixer.json` version 3; version 2 loads unchanged.
+`Mixer.json` version 4 (chains of effect elements, see audio-workstation.md); versions 2 and 3 read without changes
+and sound the same.
 
-- **Bus tree:** `"parent"` (empty = Master). `MixerDesc::sanitize()` makes sure the parents form a tree and that sends and sidechains do not form loops.
-- **Effects** (`"effects"`, in order, after the fader): `lowpass`, `highpass`, `peak`, `lowShelf`, `highShelf`, `compressor` (with an optional `sidechain`: the bus whose level drives it), `limiter`, `reverb`, `delay`.
-- **Sends** (`"sends"`): a copy of the bus output to another bus with a level in dB.
-- **Limiter on Master** enabled by default (`"limiter": true`, `"limiterCeilingDb": -0.3`). No lookahead, so it adds no latency; a signal below the threshold passes untouched.
-- **Meters**: peak and RMS on every bus, computed on the mix thread, plus a clipping flag and the compressors' gain reduction: `AudioEngine::busInfos()`.
+- **Bus tree:** `"parent"` (empty = Master). `MixerDesc::sanitize()` keeps parents a tree and makes sure sends and
+  sidechains close no loop.
+- **Effects** (`"chain"`, in order, after the fader): plugins of `me/audio/Plugin.h`; the effects of version 3
+  (`lowpass`, `highpass`, `peak`, `lowShelf`, `highShelf`, `compressor` with an optional `sidechain`, `limiter`,
+  `reverb`, `delay`) are the built-in plugins `me.<type>` with the same parameters and the same DSP.
+- **Sends** (`"sends"`): a copy of the bus's output to another bus at a level in dB. Tracks of events have sends too.
+- **Limiter on Master**, on by default (`"limiter": true`, `"limiterCeilingDb": -0.3`). No look-ahead, so no added
+  latency; a signal under the threshold passes untouched.
+- **Meters**, peak and RMS of every bus, computed in the mixing thread, plus a clip flag and the gain reduction of
+  compressors: `AudioEngine::busInfos()`.
 - **Mute / solo / pause** of buses: `setBusMute`, `setBusSolo`, `setBusPaused`.
-- **Graph:** the bus group (fader) → a `BusStrip` node (effects, snapshot filter, meter) → the parent's group; a bus with sends or one keying another bus's compressor goes through a splitter. Changing values works in place; changing the shape (buses, effect types, sends) rebuilds the graph, and playing instances come back in the next tick where they would be.
-- `setMixerOverride()` lets the editor listen to a mixer that is not saved yet.
+- **Graph:** the bus's group (fader) -> a `BusStrip` node (its chain, the snapshot low-pass, the meter) -> the
+  parent's group; a bus with sends or one that keys another bus's compressor goes through a splitter. A change of
+  values works in place; a change of shape (buses, plugins of a chain, sends) rebuilds the graph, and playing
+  instances come back at the next tick where they would be.
+- **Snapshots** set volume, a low-pass and, in version 4, any parameter of a bus's effects.
+- `setMixerOverride()` lets the editor hear a mixer that is not saved yet.
 
 ## 6. Pause, seek, devices
 
-- `pause(id)`, `setBusPaused(bus)`, `setOwnerPaused(owner)`, `setPaused()` (everything). A paused instance stands still and resumes exactly where it was. `AudioSystem` pauses the world's sounds when the server is paused.
-- `seek(id, seconds)` and `PlayParams::startTime`: plays what would sound at that point of the timeline, from the right place in the sound.
-- `devices()`, `setDevice(name)`, `audio.project.json: "device"`. Changing the device does not stop what is playing.
-- **No device or a lost device:** the engine keeps running silently (the control thread mixes "into nothing" in real time, so `playing()` and timelines behave normally) and checks every 3 s whether a device has appeared.
+- `pause(id)`, `setBusPaused(bus)`, `setOwnerPaused(owner)`, `setPaused()` (everything). A paused instance stands
+  still and comes back exactly there. `AudioSystem` pauses a world's sounds while the server is paused.
+- `seek(id, seconds)` and `PlayParams::startTime`: what would sound at that place of the timeline sounds, from the
+  right place of the sound.
+- `devices()`, `setDevice(name)`, `audio.project.json: "device"`. Changing the device does not stop what plays.
+- **No device, or a lost one:** the engine goes on silently (the control thread mixes "into nothing" in real time, so
+  `playing()` and timelines behave normally) and checks every 3 s whether a device appeared.
 
 ## 7. Spatialization (Steam Audio)
 
-- **Shared reverb:** one `iplReflectionEffect` per process instead of one per voice. Voices send their signal to a shared buffer, and the engine mixes the result once per block through `Spatializer::processReverb()`, into the `Reverb` bus if the mixer has one, otherwise into Master. The reverb tail continues after the sound and its voice end.
-- **Mono graph:** a 3D instance whose sounds are all mono gets a group and a spatializer voice with one channel.
-- **Geometry from meshes:** `AcousticGeometry` has a `shape` field: `Box` (as before), `Mesh` (the model's collision mesh, `Library/Imported/<id>.col`) and `Terrain` (the terrain heightfield, `.hcol`, thinned to 96 samples per side). `Spatializer::setGeometry(boxes, meshes)`; Steam Audio rebuilds only the meshes whose `revision` changed.
+- **The spatializer is an element** of a 3D event's chain (audio-workstation.md, stage 2): "me.steamaudio" is
+  registered by the package, the built-in panner is "me.panner".
+- **Shared reverb:** one `iplReflectionEffect` per process instead of one per voice. Voices feed their signal to a
+  shared buffer, and the engine mixes the result once per block through `Spatializer::processReverb()`, into the bus
+  `Reverb` if the mixer has one, else into Master. The reverb's tail goes on after the sound and its voice ended.
+- **Mono graph:** a 3D instance whose sounds are all mono is mixed and spatialized with one channel.
+- **Geometry from meshes:** `AcousticGeometry` has a `shape`: `Box` (as before), `Mesh` (a model's collision mesh,
+  `Library/Imported/<id>.col`) and `Terrain` (the terrain's height field, `.hcol`, thinned to 96 samples a side).
+  `Spatializer::setGeometry(boxes, meshes)`; Steam Audio rebuilds only meshes whose `revision` changed.
 
-### Measurement: mix block time
+### Measured: the time of a mixing block
 
-Release, MSVC, `steamaudio_bench`, a closed concrete room of 12 × 5 × 12 m, mono loops around the listener, a 512-sample block (10.67 ms of sound), 600 blocks.
+Release, MSVC, `steamaudio_bench`, a closed concrete room 12 x 5 x 12 m, mono loops around the listener, blocks of 512
+samples (10.67 ms of sound), 600 blocks.
 
-| 3D sounds | Before (commit `a0757dc`) | After, default (32 HRTF + the rest panner) | After, all through HRTF |
+| 3D sounds | Before (commit `a0757dc`) | After, default (32 HRTF + the rest panned) | After, everything through HRTF |
 |---|---|---|---|
 | 64 | 4.08 ms (38% of real time) | 0.82 ms (7.7%) | 1.01 ms (9.4%) |
-| 256 | 17.30 ms (162%: the audio thread cannot keep up) | 2.47 ms (23%) | not measured |
+| 256 | 17.30 ms (162%: the audio thread falls behind) | 2.47 ms (23%) | not measured |
 
-"Before" is the tree from before the changes, built with the same benchmark file.
+"Before" is the tree before the changes, built with the same benchmark file. With `EventNode` (audio workstation,
+stage 2) the default case is 0.54 ms (5.0%).
 
-## 8. Network
+## 8. The network
 
-- `MapInstance::sendRpcAround(position, radius, ...)` and C# `ServerNet.SendAround`: a message to the players whose viewer is within the radius (on the plane, like interest management; radius ≤ 0 = the map's interest radius). `Audio.PlayOneShot` on the server uses it instead of its own player list. The C# ↔ C++ call table is at version 23.
-- `AudioEmitter::playedAt`: the server time at which the emitter was last played. The server-side `AudioEmitterClock` stamps it (when the emitter appears and when `sequence` changes). A client that receives the entity later: plays a loop, plays a one-shot from where it would be (if it is still going), and does not play one that has finished. `playedAt == 0` (a client-local entity) plays from the start.
+- `MapInstance::sendRpcAround(position, radius, ...)` and C# `ServerNet.SendAround`: a message to the players whose
+  viewer is within the radius (on the plane, as interest management; radius <= 0 = the map's interest radius).
+  `Audio.PlayOneShot` on the server uses it instead of its own list of players. The C# <-> C++ call table has
+  version 23.
+- `AudioEmitter::playedAt`: the server time the emitter was last played. The server's `AudioEmitterClock` stamps it
+  (when the emitter appears and when `sequence` changes). A client that gets the entity later: a loop plays, a
+  one-shot plays from where it would be (if it still lasts), a finished one does not play. `playedAt == 0` (a
+  client's local entity) plays from the start.
 
-## 9. Game build
+## 9. Game builds
 
-- Editor packages take part in the build through `EditorPackage::buildContent` (package ABI 10). `GameBuild` no longer knows anything about the `Audio/` folder: `me.audio` copies it.
-- `.wav` (PCM) and `.flac` sounds are written as IMA ADPCM at the project's sample rate: about 1/4 the size of 16-bit PCM, and the game does not resample on load. Measured signal-to-noise ratio for a 440 Hz tone: 46 dB.
-- Left unchanged: already compressed files (ogg, mp3), sounds of streamed events, of looping events (an encoded sound can be up to 7 samples longer, so the loop would not be seamless) and of events with `"lossless": true`. Switch: `audio.project.json: "compressInBuilds": false`.
-- **Deviation from the plan:** the plan called for Vorbis / Opus and per-map banks. A Vorbis or Opus encoder is a new dependency (libvorbis / libopus); ADPCM is decoded by miniaudio, which is already there, so compression adds no library. Bank containers are not done: they make sense together with the `AssetManager` pack format (stage 4 of the plan).
+- Editor packages take part in a build through `EditorPackage::buildContent` (package ABI 10). `GameBuild` knows
+  nothing about the `Audio/` folder any more: `me.audio` copies it.
+- `.wav` (PCM) and `.flac` sounds are written as IMA ADPCM at the project's rate: about 1/4 of 16-bit PCM, and the game
+  does not resample while loading. Measured signal to noise for a 440 Hz tone: 46 dB.
+- Unchanged: files that are compressed already (ogg, mp3), sounds of streamed events, of looping events (an encoded
+  sound may be up to 7 samples longer, so a loop would not be seamless) and of events with `"lossless": true`. Switch:
+  `audio.project.json: "compressInBuilds": false`.
+- **Departure from the plan:** the plan spoke of Vorbis / Opus and per-map banks. A Vorbis or Opus encoder is a new
+  dependency (libvorbis / libopus); miniaudio, which is already there, decodes ADPCM, so the compression adds no
+  library. Bank containers are not done: they make sense together with the `AssetManager` package format (stage 4 of
+  the plan). The audio workstation plans a Vorbis encoder in the editor for music (audio-workstation.md, D7).
 
 ## 10. Tests
 
-`audio_tests` (256 checks) and `steamaudio_tests` (45), without a sound card.
+`audio_tests` and `steamaudio_tests`, without a sound card.
 
-| Plan criterion | Test | Result |
+| Criterion of the plan | Test | Result |
 |---|---|---|
-| 500 one-shots per second without decoding in the game frame | `testVoices` | 0 files decoded by the calling thread, 2 in the background |
-| The voice budget is never exceeded | `testVoices` | at most 16 of 16 |
-| The loudest always play | `testVoices` | no virtual instance is louder than a real one by more than the hysteresis bonus |
-| A loop keeps its rhythm at a 500 ms frame | `testTiming` | intervals of 12000 ± 2 frames for 1.5 s without `update()` |
-| Meters available from the API | `testMixer` | peak 0.488 for a tone with amplitude 16000 / 32768 |
+| 500 one-shots a second without decoding in the game's frame | `testVoices` | 0 files decoded by the calling thread, 2 in the background |
+| The voice budget never exceeded | `testVoices` | at most 16 of 16 |
+| The loudest always play | `testVoices` | no virtual instance louder than a real one by more than the hysteresis bonus |
+| A loop keeps its rhythm with a 500 ms frame | `testTiming` | intervals of 12000 +- 2 frames over 1.5 s without `update()` |
+| Meters available from the API | `testMixer` | peak 0.488 for a tone of amplitude 16000 / 32768 |
 
-`testTiming` mixes in real time on its own thread; if that thread stalls for more than 80 ms (a busy machine), the test skips itself and says so.
+`testTiming` mixes in real time on a thread of its own; if that thread stalls for more than 80 ms (a busy machine),
+the test skips and says so. The audio workstation added the legacy render test, clip and chain tests
+(audio-workstation.md).
 
 ## 11. GUI (stage 2)
 
-Shared widgets in the editor library (`editor/include/me/editor/`), for any package to use:
+Shared widgets in the editor library (`editor/include/me/editor/`), for every package:
 
-| Header | What it provides |
+| Header | What it gives |
 |---|---|
-| `Colors.h` | `ui::color(Role)` and `ui::seriesColor(n)`: colors by meaning (playhead, loop, selection, meter, waveform), computed from the theme. The new audio code has not a single `IM_COL32`. |
-| `Timeline.h` | `TimelineView`: time ↔ pixels, zoom at the cursor (Ctrl + wheel), panning (middle button), ruler, grid, playhead, snapping to the grid and to edges, scrollbar; `BoxSelect`. |
-| `CurveEditor.h` | `ui::curveEditor` (a curve from points), `ui::levelMeter` (RMS, peak, clip light, reduction), `ui::fader` (a fader in dB with a mixing-console scale). |
+| `Colors.h` | `ui::color(Role)` and `ui::seriesColor(n)`: colors by meaning (playhead, loop, selection, meter, waveform), computed from the theme. |
+| `Timeline.h` | `TimelineView`: time <-> pixels, zoom at the cursor (Ctrl + wheel), panning (middle button), a ruler, a grid, the playhead, snapping to the grid and to edges, a scrollbar; `BoxSelect`. |
+| `CurveEditor.h` | `ui::curveEditor` (a curve of points), `ui::levelMeter` (RMS, peak, clip lamp, reduction), `ui::fader` (a fader in dB with a console's scale). |
+| `Controls.h` | `ui::knob`, `ui::valueSlider`: values with units and scales (audio workstation, stage 1). |
 
-Windows of the `me.audio` package:
+The windows of `me.audio` (the Audio Designer's layout is described in audio-workstation.md, section 10):
 
-- **Audio Mixer** (`AudioMixerWindow`): channel strips, effects, sends, the bus tree, mute / solo, live meters, a snapshot mode on the same faders with monitoring. The document goes through `AssetDocument` (Ctrl+S, undo); edits are audible before saving (`setMixerOverride`).
-- **Audio Designer** (`AudioDesigner`): waveforms on clips (`WaveformCache`: peaks computed on a worker thread and kept in `Library/AudioPeaks/`), a playhead set in the ruler and scrubbing during playback (`seek`), multi-selection and box selection of clips, copy / paste / duplicate, moving between tracks, fade handles, track solo in preview, automation in a lane under the track, a top-down 3D preview, preview playback and error markers in the browser, "Find usages".
-- **The event inspector** edits the Designer's document (`AudioDesigner::drawInspector`): one path for saving the file.
-- **Audio Profiler** (`AudioProfilerWindow`): charts of mix block time, voices and memory, bus levels over time, a table of playing events, an overlay in the scene view.
+- **Audio Mixer** (`AudioMixerWindow`): channel strips, effect chains, sends, the bus tree, mute / solo, live meters,
+  a snapshot mode on the same faders with audition. A document through `AssetDocument` (Ctrl+S, undo); an edit is
+  heard before it is saved (`setMixerOverride`).
+- **Audio Designer** (`AudioDesigner`): waveforms on clips (`WaveformCache`: peaks computed on a worker thread and
+  kept in `Library/AudioPeaks/`), the playhead set in the ruler and moved while it plays (`seek`), selecting several
+  clips and with a box, copy / paste / duplicate, moving between tracks, fade handles, solo of tracks in the preview,
+  automation in a lane under a track, a 3D preview from above, audition and problem marks in the browser, "Find uses".
+- **The event Inspector** edits the Designer's document (`AudioDesigner::drawInspector`): one place an event is
+  written from.
+- **Audio Profiler** (`AudioProfilerWindow`): graphs of the mixing block's time, voices and memory, bus levels over
+  time, a table of playing events, an overlay in the scene view.
 
-Deviations from the plan: the profiler is a window of the `me.audio` package, not a tab of `me.profiler` (that one does not depend on audio, and the profiler has no extension API for packages yet). The animation, actions and profiler timelines do not use `TimelineView` yet (stage 6 of the plan).
+Departures from the plan: the profiler is a window of `me.audio`, not a tab of `me.profiler` (which does not depend
+on audio and has no extension API for packages yet). The timelines of animation, actions and the profiler do not use
+`TimelineView` yet (stage 6 of the plan).
 
-Checked in a running editor (background mode, MCP tools `editor_screenshot` / `editor_ui_action`): all three windows draw and respond; the `--self-test undo` autotest confirms undo in the mixer.
+Checked in the running editor (background mode, MCP tools `editor_screenshot` / `editor_ui_action`): all three
+windows draw and respond; the `--self-test undo` self-test confirms undo in the mixer.
 
-## 12. What is missing
+## 12. What is not there
 
-- A lock-free command queue (§4) and banks (§9).
-- Meters on event tracks: meters are on buses.
-- An `AudioWorld` handle instead of `Owner = const void*`: the pointer stayed, but `removeWorld` clears the world's whole state.
-- Asynchronous reading of collision meshes for acoustic geometry: the `.col` / `.hcol` file is read on the game thread when the entity first appears (to be moved to `AssetManager`).
-- Instanced meshes in Steam Audio: a moved mesh is rebuilt from scratch.
+- A lock-free command queue of the engine's API (§4) and banks (§9).
+- An `AudioWorld` handle instead of `Owner = const void*`: the pointer stayed, but `removeWorld` clears all of a
+  world's state.
+- Asynchronous reading of collision meshes for acoustic geometry: the `.col` / `.hcol` file is read on the game thread
+  when the entity first appears (to move to the `AssetManager`).
+- Instanced meshes in Steam Audio: a moved mesh is built again.
+- (Meters on an event's tracks came with the audio workstation, in the Designer's preview.)

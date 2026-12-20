@@ -24,6 +24,7 @@
 // has its own listener. It starts on the first sound (a process that never plays one - the dedicated server,
 // tests - never opens a device) and reads the project's Audio/ folder through the active AssetDatabase. When
 // no device can be opened, or the device goes away, the engine keeps running silently and tries again.
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -58,6 +59,9 @@ struct PlayParams {
     float volume = 1.0f;  // multiplies the event's volume
     float pitch = 1.0f;   // multiplies the event's pitch
     float startTime = 0.0f;  // seconds of the event's timeline to start from
+    int64_t atFrame = -1;    // the engine frame its timeline starts at (a stinger on another's bar); -1: now
+    float startDelay = 0.0f; // seconds from now its timeline starts (a count-in)
+    float fadeIn = -1.0f;    // seconds of fade-in instead of the event's (< 0: the event's); music crossfades
     bool paused = false;     // starts paused (pause(id, false) lets it go)
     std::vector<std::pair<std::string, float>> parameters;  // start values of local parameters
 };
@@ -74,6 +78,9 @@ struct StartOptions {
     // With noDevice: run the control thread anyway (the caller only mixes with readFrames(), like a device
     // would; update() does not tick). Tests of the engine's timing.
     bool controlThread = false;
+    // Seed of the engine's random numbers (playlists, randomized volume and pitch); 0 = a new one every start.
+    // Tests and offline renders that must sound the same every time pass one.
+    uint32_t seed = 0;
 };
 
 struct AudioStats {
@@ -101,8 +108,36 @@ struct AudioStats {
     float mixMs = 0.0f;
     float mixPeakMs = 0.0f;
     float blockMs = 0.0f;
+    uint64_t lateBlocks = 0;  // blocks that took longer to mix than they last (the sound broke up), since the start
     std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
     std::string acoustics;  // the spatializer's acoustics now (Spatializer::status())
+};
+
+// The music clock of a playing event with a tempo, markers or sections, for game code: a beat, a bar line, a marker
+// or the section changing. `audioTime`: engine seconds (audioTime()) when it is mixed; it is heard
+// `outputLatency()` later.
+struct MusicEvent {
+    enum class Kind : uint8_t { Beat, Bar, Marker, SectionChanged };
+    InstanceId instance = 0;
+    Owner owner = nullptr;  // the instance's owner (the client world that plays it)
+    Kind kind = Kind::Beat;
+    int bar = 0;   // 0-based
+    int beat = 0;  // 0-based within the bar
+    std::string name;  // Marker, SectionChanged
+    double audioTime = 0.0;
+};
+
+// Where a playing event is in its music.
+struct MusicPosition {
+    double timeline = 0.0;   // seconds
+    double tempo = 0.0;      // beats per minute (0: no tempo)
+    int beatsPerBar = 4, beatNote = 4;
+    int bar = 0, beat = 0;   // 0-based
+    double barPhase = 0.0;   // 0..1 through the bar
+    std::string section;     // "" outside every section
+    double sectionTime = 0.0;  // seconds since the section's start
+    std::string pendingTransition;  // where a quantized transition will go ("" = none)
+    double audioTime = 0.0;  // engine seconds this position is of (timeline 0 was at audioTime - timeline, before loops)
 };
 
 // One playing event, for tools (the profiler's Audio module, the scene overlay).
@@ -125,6 +160,27 @@ struct InstanceInfo {
     std::string bus;
 };
 
+// What a playing event costs the audio thread (AudioEngine::costs): milliseconds per block on average since the
+// previous call, for the event, each of its tracks (instrument and effects) and each effect.
+struct CostInfo {
+    struct Element {
+        std::string id;      // the element's id in its chain ("inst" for an instrument)
+        std::string plugin;  // "me.synth"
+        float ms = 0.0f;
+    };
+    struct Track {
+        std::string name;
+        float ms = 0.0f;
+        int voices = -1;  // an instrument's voices playing (its readout 0); -1: not an instrument track
+        std::vector<Element> elements;
+    };
+    InstanceId id = 0;
+    AssetId event = 0;
+    float ms = 0.0f;  // the whole event (voices, tracks, its chain)
+    std::vector<Track> tracks;
+    std::vector<Element> chain;
+};
+
 // A bus as the engine runs it.
 struct BusInfo {
     std::string name;
@@ -143,6 +199,11 @@ struct BusInfo {
 class AudioEngine {
 public:
     static AudioEngine& instance();
+    // An engine of its own for rendering without a device (me/audio/OfflineRender.h): start() it with
+    // StartOptions::noDevice, mix with readFrames(). It never opens a device, is never muted, and pans 3D sounds
+    // with the built-in panner (the spatializer belongs to the process's engine).
+    static std::unique_ptr<AudioEngine> createOffline();
+    ~AudioEngine();  // the engine of instance() is never destroyed (shutdown() closes its device)
 
     // Opens the output device with the project's settings (Audio/audio.project.json). play() starts
     // the engine by itself; call this to choose options (tests) or to restart with new settings.
@@ -175,6 +236,8 @@ public:
     // Plays a sound file as it is (2D, Master): the editor's preview of Audio/Sources.
     InstanceId playSound(AssetId sound, const PlayParams& params);
     void stop(InstanceId id, bool immediate = false);  // with the event's fade-out unless immediate
+    // Stops it with a fade of `fade` seconds that begins at engine frame `atFrame` (-1: now): music switching on a bar.
+    void stopAt(InstanceId id, float fade, int64_t atFrame = -1);
     void stopOwner(Owner owner, bool immediate = false);
     void stopAll(bool immediate = true);
     bool playing(InstanceId id) const;
@@ -204,9 +267,57 @@ public:
     void setParameter(InstanceId id, std::string_view name, float value, bool immediate = false);
     float parameter(InstanceId id, std::string_view name) const;  // the value it is at now (seeking)
     void setGlobalParameter(std::string_view name, float value, bool immediate = false);
+    // A labeled parameter (the instance's own, else a global one) by its label ("State" = "Combat"); false when
+    // the parameter has no such label.
+    bool setParameterLabel(InstanceId id, std::string_view name, std::string_view label, bool immediate = false);
     float globalParameter(std::string_view name) const;
     // Where the instance's playhead is on the event's timeline (seconds; -1: not playing).
     float timelinePosition(InstanceId id) const;
+
+    // ---- music (Music.h)
+    // Goes to a section or marker of the event: by the event's transition to it from where the playhead is (its
+    // quantization, kind and fade), or, when it has none, on the next bar with a short crossfade. `quantize`
+    // >= 0 overrides the quantization (a Quantize). False when the event has no such section or marker.
+    bool transitionTo(InstanceId id, std::string_view target, int quantize = -1);
+    // Plays `stinger` (an event) starting on the next beat or bar of `music`'s clock (another playing instance);
+    // 0 when it cannot.
+    InstanceId playStinger(InstanceId music, AssetId stinger, Quantize quantize, const PlayParams& params);
+    InstanceId playStinger(InstanceId music, AssetId key, std::shared_ptr<const AudioEventDesc> stinger, Quantize quantize, const PlayParams& params);
+    bool musicPosition(InstanceId id, MusicPosition& out) const;
+    // Clicks on the beats of a playing event with a tempo (the editor's preview), and before its timeline starts
+    // (a count-in when it was started with a startDelay).
+    void setMetronome(InstanceId id, bool on);
+    // The music clock's events since the last call (beats, bars, markers, sections), oldest first: of instances
+    // that `owner` plays (null: of all).
+    std::vector<MusicEvent> takeMusicEvents(Owner owner = nullptr);
+    // The frame a quantization point of a playing instance falls on (the next beat, bar, ...), at least `lead`
+    // seconds from now; -1 when it does not play.
+    int64_t quantizedFrame(InstanceId id, Quantize quantize, float lead = 0.02f) const;
+    // Engine seconds now (what MusicEvent::audioTime counts in), and how long the device takes until a mixed sample
+    // is heard (its buffer; 0 without a device).
+    double audioTime() const;
+    double outputLatency() const;
+
+    // The event of a playing instance changed (the editor's preview of what it edits): values of effects, track
+    // volumes and sends change in place, a chain of another shape crossfades, clips added or moved play where
+    // they are; a change of tracks, sends, bus or 3D makes the instance's node again (a short fade).
+    void updateEvent(InstanceId id, std::shared_ptr<const AudioEventDesc> desc);
+    // A number an effect of a bus shows (its gain reduction, ...): AudioEffect::readout.
+    float busReadout(std::string_view bus, const std::string& elementId, int index);
+    // A parameter of an effect of a bus, from game code (an options menu's "dialogue clarity", a muffle while
+    // stunned): until the mixer is loaded again. An active snapshot that moves the same parameter wins. False when
+    // the bus, the element or the parameter is not there.
+    bool setBusEffectParameter(std::string_view bus, const std::string& elementId, const std::string& paramId, float value);
+    // The same for an effect of a playing instance: of a track's chain (track >= 0) or of the event's (-1).
+    float readout(InstanceId id, int track, const std::string& elementId, int index);
+    // A plugin is unregistered: every chain that has it is made again without it (PluginRegistry calls it).
+    void pluginRemoved(const char* id);
+
+    // ---- meters of an instance's tracks (the editor's preview; off by default, they cost a little in the mix)
+    void setTrackMetering(InstanceId id, bool on);
+    // The highest sample of each track's two channels since the last call (linear, 1 = full scale), after the
+    // track's volume and before the event's. Empty while the instance is not mixed.
+    std::vector<std::array<float, 2>> takeTrackPeaks(InstanceId id);
 
     // ---- snapshots of Mixer.json: blend in / out with their fades
     void startSnapshot(std::string_view name, float intensity = 1.0f);
@@ -265,6 +376,12 @@ public:
     void setHotReload(bool enabled);
 
     AudioStats stats() const;
+    // What every real instance costs, averaged since the previous call. The first call turns the measurement on
+    // (a clock read around each part of a block); it goes off by itself 3 seconds after the last call.
+    std::vector<CostInfo> costs();
+    // Frames by which an instance's tracks are delayed to line up behind their chains' latency (look-ahead
+    // limiters, pitch shifters): an offline render of tracks starts that late. 0 when it is not real.
+    uint32_t trackLatency(InstanceId id) const;
     // Every playing event (tools: the Audio Profiler, the scene overlay).
     std::vector<InstanceInfo> instanceInfos() const;
 
@@ -279,7 +396,6 @@ public:
 
 private:
     AudioEngine();
-    ~AudioEngine();  // never: the engine lives until the process ends (shutdown() closes the device)
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

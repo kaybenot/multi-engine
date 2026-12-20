@@ -119,6 +119,62 @@ AudioSystem::AudioSystem(WorldHost& client) : client_(client), world_(client.hos
     terrainData_ = fieldOf(registry, terrainId_, "data");
     listenerPriority_ = fieldOf(registry, listenerId_, "priority");
     cameraPriority_ = fieldOf(registry, cameraId_, "priority");
+    // the music clock's events on the world's EventBus
+    const char* names[4] = {kAudioBeatName, kAudioBarName, kAudioMarkerName, kAudioSectionChangedName};
+    for (int k = 0; k < 4; ++k)
+        musicTypes_[k] = world_.events().registerType<AudioMusicEvent>(names[k], {
+                                                                                     ME_FIELD(AudioMusicEvent, instance, UInt, None),
+                                                                                     ME_FIELD(AudioMusicEvent, bar, Int, None),
+                                                                                     ME_FIELD(AudioMusicEvent, beat, Int, None),
+                                                                                     ME_FIELD(AudioMusicEvent, audioTime, Float, None),
+                                                                                     ME_FIELD(AudioMusicEvent, latency, Float, None),
+                                                                                     ME_FIELD(AudioMusicEvent, name, String, None),
+                                                                                 });
+}
+
+void AudioSystem::emitMusicEvents(World& world) {
+    AudioEngine& engine = AudioEngine::instance();
+    const std::vector<MusicEvent> events = engine.takeMusicEvents(owner());
+    if (events.empty()) return;
+    const float latency = static_cast<float>(engine.outputLatency());
+    for (const MusicEvent& e : events) {
+        const int32_t type = musicTypes_[static_cast<int>(e.kind)];
+        if (type < 0 || world.events().type(static_cast<uint32_t>(type)).layout.size != sizeof(AudioMusicEvent)) continue;
+        AudioMusicEvent ev;
+        ev.instance = e.instance;
+        ev.bar = e.bar;
+        ev.beat = e.beat;
+        ev.audioTime = e.audioTime;
+        ev.latency = latency;
+        std::snprintf(ev.name, sizeof(ev.name), "%s", e.name.c_str());
+        world.events().emit(static_cast<uint32_t>(type), &ev, "Audio");
+    }
+}
+
+InstanceId AudioSystem::playMusic(const std::string& channel, AssetId event, float crossfade, int quantize) {
+    AudioEngine& engine = AudioEngine::instance();
+    InstanceId& current = music_[channel];
+    if (current && !engine.playing(current)) current = 0;
+    PlayParams p;
+    p.owner = owner();
+    p.fadeIn = std::max(0.0f, crossfade);
+    if (current && quantize >= 0) p.atFrame = engine.quantizedFrame(current, static_cast<Quantize>(std::clamp(quantize, 0, 4)));
+    const InstanceId next = event ? engine.play(event, p) : 0;
+    if (current) engine.stopAt(current, std::max(0.01f, crossfade), p.atFrame);
+    current = next;
+    return next;
+}
+
+void AudioSystem::stopMusic(const std::string& channel, float fade) {
+    auto it = music_.find(channel);
+    if (it == music_.end()) return;
+    if (it->second) AudioEngine::instance().stopAt(it->second, std::max(0.0f, fade));
+    music_.erase(it);
+}
+
+InstanceId AudioSystem::music(const std::string& channel) const {
+    auto it = music_.find(channel);
+    return it != music_.end() && AudioEngine::instance().playing(it->second) ? it->second : 0;
 }
 
 AudioSystem::~AudioSystem() {
@@ -345,7 +401,11 @@ void AudioSystem::update(World& world, float /*dt*/) {
         static const perf::MetricId sounds = perf::metric("Audio: voices", perf::Unit::Count, perf::Kind::Value, "Audio");
         static const perf::MetricId virtualEvents = perf::metric("Audio: virtual events", perf::Unit::Count, perf::Kind::Value, "Audio");
         static const perf::MetricId voices3d = perf::metric("Audio: 3D voices", perf::Unit::Count, perf::Kind::Value, "Audio");
+        static const perf::MetricId mixing = perf::metric("Audio: mixing a block", perf::Unit::Milliseconds, perf::Kind::Value, "Audio");
+        static const perf::MetricId late = perf::metric("Audio: late blocks", perf::Unit::Count, perf::Kind::Value, "Audio");
         const AudioStats st = engine.stats();
+        perf::set(mixing, st.mixPeakMs);
+        perf::set(late, static_cast<float>(st.lateBlocks));
         perf::set(instances, st.instances);
         perf::set(sounds, st.voices);
         perf::set(virtualEvents, st.virtualInstances);
@@ -359,6 +419,7 @@ void AudioSystem::update(World& world, float /*dt*/) {
     updateListener(world);
     updateEmitters(world);
     updateGeometry(world);
+    emitMusicEvents(world);
     for (auto it = attached_.begin(); it != attached_.end();) {
         Vec3 position, forward;
         if (!engine.playing(it->first)) {
