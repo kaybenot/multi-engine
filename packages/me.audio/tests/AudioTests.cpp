@@ -3,10 +3,13 @@
 // engine playing real .wav files of a temporary project: panning, limits, buses, the focus, timeline
 // scheduling with a loop region and release, conditions, automation, seeking parameters, global
 // parameters, instrument fades, snapshots (volume and lowpass).
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <atomic>
 #include <chrono>
@@ -563,6 +566,7 @@ void testAcoustics(AssetId toneId) {
 }
 
 #include "EngineTests.inl"
+#include "LegacyRender.inl"
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -691,11 +695,18 @@ void testEngine() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // audio_tests --write-legacy-render: renders tests/data/legacy-render.bin again (see LegacyRender.inl)
+    if (argc > 1 && std::strcmp(argv[1], "--write-legacy-render") == 0) {
+        testLegacyRender(true);
+        std::printf("%d checks, %d failed\n", g_checks, g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     testDistance();
     testEventJson();
     testPanner();
     testEngine();
+    testLegacyRender(false);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

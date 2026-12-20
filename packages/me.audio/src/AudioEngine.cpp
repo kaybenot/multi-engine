@@ -1551,6 +1551,7 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
     std::lock_guard lock(m.mutex);
     shutdown();
     m.options = options;
+    if (options.seed) m.rng.seed(options.seed);
     m.audioDir = options.audioDir;
     if (m.audioDir.empty())
         if (AssetDatabase* assets = activeAssets()) m.audioDir = assets->audioDir();

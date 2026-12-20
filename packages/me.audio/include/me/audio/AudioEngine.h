@@ -74,6 +74,9 @@ struct StartOptions {
     // With noDevice: run the control thread anyway (the caller only mixes with readFrames(), like a device
     // would; update() does not tick). Tests of the engine's timing.
     bool controlThread = false;
+    // Seed of the engine's random numbers (playlists, randomized volume and pitch); 0 = a new one every start.
+    // Tests and offline renders that must sound the same every time pass one.
+    uint32_t seed = 0;
 };
 
 struct AudioStats {

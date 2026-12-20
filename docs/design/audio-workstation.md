@@ -1,0 +1,362 @@
+# Audio workstation: effects, modulation, clip editing, music, adaptive music
+
+Design note and work log of turning `me.audio` from an event editor into a complete tool for designing game sound
+and composing game music inside the editor: effect chains with a public plugin API, modulation of every property,
+clip editing, tempo and notes, instruments, adaptive music, freezing and export, and a new Audio Designer.
+
+Measurements: [audio-workstation-benchmark.md](audio-workstation-benchmark.md). The engine as it was before this
+work: [audio-engine.md](audio-engine.md).
+
+Status: **stage 0** (survey, design, benchmark, reference render) done. The sections below are the plan as
+decided in stage 0; "Changes during implementation" at the end records where later stages depart from it.
+
+## 1. Where we start (checked in the code, commit `1e77e7f`)
+
+The description in the task matches the code. Details that matter for the design:
+
+- **Every real voice is a `ma_sound`** (one miniaudio engine node with its own resampler, fader and volume),
+  playing into a **sound group per real instance** (`MA_SOUND_FLAG_NO_PITCH`: groups never resample, the instance's
+  pitch is multiplied into each voice). A 3D instance adds a `VoiceNode` (the `SpatialVoice`, mono or stereo in,
+  stereo out) between its group and its bus. A bus is a group (fader) + a `StripNode` (`BusStrip`) + an optional
+  splitter for sends and sidechains.
+- **Volume, pitch, fades.** Track volume, automation and pitch are applied once per control tick with
+  `ma_sound_set_volume` / `ma_sound_set_pitch`. miniaudio applies them from the next processed frame with no
+  smoothing (`volumeSmoothTimeInPCMFrames` = 0), so a moving parameter gives small steps every 5-10 ms. Fades use
+  miniaudio's linear fader and only one fade runs at a time (a fade-out waits for the fade-in to end). Pitch
+  resampling is linear interpolation without a low-pass filter (`lpfOrder = 0` in miniaudio 0.11.26).
+- **Scheduling.** The control thread looks 100 ms ahead every 5 ms and starts voices at an exact engine frame
+  (`ma_sound_set_start_time_in_pcm_frames`). Making a voice real later seeks into the sound by the time that
+  passed (`realizeVoice`): virtual voices, pause, late files and `seek` share that one mechanism, and the new design
+  keeps it.
+- **Bus effects** are a closed `enum EffectType` with one struct of all fields (`EffectDesc`); `BusStrip` fixes the
+  kinds of effects when it is made (`kMaxEffects = 16`). Filter coefficients jump once per block (no ramp).
+- **Randomness** comes from one `std::mt19937` seeded from `std::random_device`. Stage 0 added
+  `StartOptions::seed` so tests and offline renders are repeatable (no change to what plays when it is 0).
+- **The engine is a singleton** (`AudioEngine::instance()`). Offline rendering for export cannot use it while the
+  editor plays through it (decision D12).
+- `docs/design/audio-engine.md` is still in Polish; it is translated when stage 1 updates it.
+
+## 2. Decisions and changes to the plan
+
+| # | Question | Decision |
+|---|---|---|
+| D1 | Graph: a chain as a node, or processing inside one node per instance? | **One node per real instance (`EventNode`)** that renders the whole event: its voices, track chains and meters, the event chain with the fader and spatializer element. No group per instance, no `ma_sound` per voice. Details in section 3. |
+| D2 | Parameters and notes to the audio thread | **Single-producer / single-consumer rings** per node (control thread writes, audio thread reads at the start of a block), commands carry absolute engine frames. Values change per block with a linear ramp. Nothing on the audio thread allocates, locks or waits. |
+| D3 | Notes against the 5 ms tick and 100 ms look-ahead | **Same as clips**: the control thread schedules note-on / note-off with absolute frames inside the look-ahead window; the instrument receives them with a sample offset inside its block. Transitions that cut notes send a note-off at the jump frame. |
+| D4 | Packages | **Confirmed**: `me.audio` (engine, plugin API, chains, built-in effects and modulators, clip editing, tempo, sections, transitions, the instrument API and note data, Designer / Mixer / Profiler), **`me.audio.music`** (sampler, synthesizer, piano roll, step sequencer, MIDI / SFZ / SF2 import), `me.audio.steamaudio` (registers its spatializer element and shared reverb through the registry). |
+| D5 | Naming: clip vs instrument | The timeline item is renamed **`AudioClip`** (`using AudioInstrument = AudioClip;` stays for old code; the track's list is `clips`). "Instrument" means only a plugin that turns notes into sound. JSON v3 writes `"clips"`, v2's `"instruments"` is still read. |
+| D6 | Latency compensation | Effects report latency. **Inside an event** the tracks are aligned (the node delays tracks with less latency; delay lines are allocated when the instance becomes real). Between buses there is no compensation; the Mixer shows each bus's latency. Only look-ahead limiting and the pitch shifter have latency. |
+| D7 | Music compression in builds | ADPCM stays for effects. For music and baked tracks: **Vorbis** encoded by libvorbis + libogg (BSD-3-Clause) in the **editor library only** (encoding happens at build time); the game decodes with stb_vorbis, which miniaudio already contains. Measured in stage 7. |
+| D8 | Time stretching and pitch shifting | **Signalsmith Stretch** (MIT, header-only C++) for offline clip stretching (cached in `Library/AudioStretch/`, baked into builds) and the real-time pitch shifter effect. License and quality checked in stage 5 before it goes in. |
+| D9 | FFT | The FFT of Signalsmith's DSP headers (MIT) once D8 is in; until then (stage 3: spectrum analyzer, convolution reverb) **an own radix-2 real FFT** (small, no dependency). |
+| D10 | SoundFont / SFZ / MIDI | SF2 through **TinySoundFont** (MIT, one header) used as a parser at import; SFZ and Standard MIDI Files with **own parsers** (small text / binary formats). Live MIDI input needs a system API (WinMM / ALSA): last step of stage 6 or an open issue. |
+| D11 | Allocation counter | Debug builds on Windows count allocations made by the mixing thread with a CRT allocation hook (`_CrtSetAllocHook`), which sees every module that shares the debug CRT; `me.audio` marks the mixing call with a thread-local flag (`audio::detail::mixing()`). Other platforms skip the check. |
+| D12 | Offline render (export, freezing, `audio_render`, build baking) | `AudioEngine` gets **offline instances** (`AudioEngine::createOffline(...)`: no device, own cache, own mixer copy, deterministic seed), used by the editor next to the singleton that plays. The spatializer element renders through the panner offline unless the spatializer reports that it can run a second context. |
+| D13 | Effects written in C# | Gated by measurement in stage 8 (worst block under GC pressure); designed so a late managed block passes the signal dry and counts a miss in the Profiler. |
+| D14 | Lock-free command queue in the engine | Out of scope (as the task says). The control side keeps its lock; only the new audio-thread paths are lock-free. |
+
+## 3. The event graph (D1)
+
+### Why one node per instance
+
+Measured in stage 0 (`audio_bench`, benchmark doc): the built-in panner's extra node per 3D instance costs about as
+much as the voice itself, and each bus with a chain costs a group + a node. A chain per track as graph nodes would
+add a group and a node per track per instance, and every change of a chain's shape would mean rebuilding the graph
+while it plays. Rendering the event inside one node instead:
+
+- costs nothing for what an event does not use (no chain: no buffer, no loop over effects);
+- makes every per-sample feature possible: clip offsets, reverse, fade curves, crossfades, sample-accurate
+  transitions, automation ramps, notes with offsets inside a block;
+- lets the node swap a chain with a short crossfade without touching the graph;
+- replaces today's `ma_sound` + group (+ `VoiceNode`) per instance by one node, so the event without effects is
+  expected to cost the same or less.
+
+### Inside an `EventNode`
+
+```
+ clip voices ─┐                                          ┌─> output 0: the event's bus
+ (offset,     ├─> track: gain/pan ramp ─> [track chain] ─┤
+  reverse,    │       meter, sends ──────────────────────┼─> output k: send target bus k
+  fades,      │                                          │
+  pitch)      │   sum of tracks ─> [event chain: ... Fader ... Spatializer ...] ─> output 0
+ instrument ──┘
+ (notes)
+```
+
+- **Voices** read decoded sound data (`SoundCache`) directly: offset, loop, reverse (reads backwards), linear
+  interpolation for pitch (the same as miniaudio's, see section 1), per-sample gain curves for fades and
+  crossfades. Streamed sounds read a `ma_resource_manager_data_source` opened on the control thread (miniaudio's
+  job thread decodes its pages; reading it is safe on the audio thread, which is what `ma_sound` does today).
+- **Commands** (start voice at frame F with data, offset, rate, gain and fades; stop at frame F with a fade; set
+  ramp targets; note on / off; swap chain) come through a fixed-size ring. A voice slot is returned to the control
+  thread through a second ring when it ends, and only then does the control side drop its reference to the sound
+  data. Chains replaced while playing go back the same way to be freed on the control thread.
+- **Time**: the node reads the node graph's time at the start of each processing call (the first frame of the
+  chunk), so commands land on exact frames whatever chunk size miniaudio uses.
+- **Outputs**: output 0 goes to the event's bus; tracks with sends get one more output per target bus (output
+  buses are fixed when the node is made; a change of sends makes the instance real again, as a change of bus does
+  today).
+- **Channels**: up to the spatializer element a chain runs mono when every source of the event is mono (as the
+  mono graph does today), else stereo; after it, stereo. An effect declares the layouts it supports; an effect that
+  needs stereo makes the chain stereo from where it sits.
+- **Virtual instances** have no node: nothing is processed. When an instance becomes real again, its chains start
+  from a clean state (`reset()`), and the node fades in over 10 ms as today.
+- **Tails**: an instance lives on while any element of its chains reports a tail (reverb, delay), up to the
+  longest reported tail plus a limit (`maxTail`, default 10 s). This generalizes `SpatialVoice::ringing()`.
+- **Pool**: `EventNode`s with their scratch buffers are kept in a pool by channel layout and output count, so a
+  one-shot that starts takes a ready node; nothing is allocated by the audio thread at any time.
+
+### Buses
+
+`BusStrip` is rewritten on the same `EffectChain` (any number and kind of elements, no fixed list); the nine
+current effects are built-in plugins with the same JSON names. The snapshot low-pass becomes an implicit element at
+the end. Snapshots can target **any parameter of a bus effect** (`"params": {"<element id>.<param id>": value}`)
+next to volume and low-pass.
+
+## 4. The plugin API (`me/audio/Plugin.h`, in the SDK)
+
+One registry for three kinds, checked against `kAudioPluginAbi` (an integer the header defines and the registry
+compares, as the package ABI is compared):
+
+```cpp
+namespace me::audio {
+enum class PluginKind : uint8_t { Effect, Instrument, Modulator };
+enum class ParamScale : uint8_t { Linear, Log, Decibel };
+enum class ParamType : uint8_t { Float, Toggle, Choice };
+
+struct ParamInfo {
+    const char* id;          // stable: "frequency"
+    const char* name;        // English UI text: "Frequency" (translated like every UI text)
+    const char* unit;        // "Hz", "dB", "ms", "%", ""
+    float min, max, defaultValue;
+    ParamScale scale = ParamScale::Linear;
+    ParamType type = ParamType::Float;
+    const char* const* choices = nullptr;  // ParamType::Choice
+    int choiceCount = 0;
+    bool modulatable = true;
+    float smoothingSeconds = 0.02f;
+    const char* group = nullptr;           // panel grouping
+};
+
+struct PluginInfo {
+    const char* id;           // "me.compressor", "com.studio.myfx"
+    const char* name;
+    const char* category;     // "Dynamics", "Space", ...
+    uint32_t version;
+    PluginKind kind;
+    uint32_t flags;           // HasTail, HasLatency, Sidechain, Spatial, Mono, Stereo
+    const ParamInfo* params;
+    int paramCount;
+};
+
+struct Transport { double tempo; double beat; double bar; int beatsPerBar; bool playing; };
+struct NoteEvent { uint32_t offset; uint8_t key, velocity; bool on; uint16_t channel; };
+
+struct ProcessContext {
+    const float* const* in; float* const* out;     // planar, `channels` each
+    uint32_t frames, channels;
+    const float* const* params;                    // per parameter: `frames` ramped values, or a pointer to one
+    const uint8_t* paramIsBlock;                   //   value held for the block (cheap when nothing moves)
+    const float* const* sidechain;                 // null if none
+    const Transport* transport;
+    const NoteEvent* notes; uint32_t noteCount;    // instruments
+    const SpatialParams* spatial;                  // spatial effects
+    SharedReverb* reverb;                          // spatial effects
+};
+
+class AudioEffect {                                // also the base of instruments (no input)
+public:
+    virtual ~AudioEffect() = default;
+    virtual void prepare(uint32_t sampleRate, uint32_t maxFrames, uint32_t channels) = 0;  // control thread
+    virtual void reset() = 0;                                                          // control thread
+    virtual void process(const ProcessContext& c) = 0;                                 // audio thread
+    virtual uint32_t tailFrames() const { return 0; }
+    virtual uint32_t latencyFrames() const { return 0; }
+    virtual bool saveState(nlohmann::json& out) const { return false; }   // non-modulatable state (IR file, sample map)
+    virtual bool loadState(const nlohmann::json& in) { return true; }     // control thread
+};
+
+struct PluginFactory {
+    const PluginInfo* info;
+    std::unique_ptr<AudioEffect> (*create)();
+};
+bool registerPlugin(const PluginFactory& factory, uint32_t abi = kAudioPluginAbi);
+void unregisterPlugin(const char* id);
+}
+```
+
+- A package registers its plugins in its constructor and unregisters them in its destructor; the editor part of a
+  package may register a **custom panel** (ImGui) for a plugin id, else the generic panel built from `ParamInfo`
+  is used. From the same info the editor builds automation lanes, JSON and the MCP description.
+- **Missing plugins** (package disabled or absent): the chain element stays in the document with its id, params and
+  state untouched, passes audio through, and is drawn as "missing" with the plugin id. Saving writes it back as it
+  was read.
+- **Faulty plugins**: after each `process()` the chain checks the output for NaN / Inf (one pass, vectorizable);
+  a faulty element is muted with a short fade, marked, and logged once (through a ring the control thread drains:
+  the audio thread never logs).
+- **Spatializers** are effects with the `Spatial` flag; the built-in panner and Steam Audio register through this
+  registry. `maxSpatialVoices` and the fallback to the panner stay: when the budget is used, a spatial element of
+  a lower-ranked instance runs the panner. The old `Spatializer` interface remains the internal layer of
+  `me.audio.steamaudio` for its shared reverb and acoustics.
+- **Parameters on the audio thread** arrive as ramps for one block; a parameter that did not change is passed as
+  one value (most of the time), so a plugin that only reads `params[i][0]` stays correct.
+
+## 5. Modulation (stage 4)
+
+Every modulatable property has a base value and any number of sources, summed in the property's natural unit
+(dB, semitones, octaves for frequencies, normalized for the rest) and clamped to its range:
+
+| Source | Evaluated | Notes |
+|---|---|---|
+| Curve against a parameter (local, global, built-in) | control thread, per tick | generalizes `AutomationCurve`; segments linear, smooth or step |
+| Automation in time | audio thread, per block, from the instance's timeline position | loops with the loop region / sections |
+| LFO (Hz or synced to tempo) | audio thread | shape, rate, phase, depth (itself modulatable) |
+| AHDSR envelope | audio thread | from the event's start or release |
+| Random (drawn at start) | control thread, once | generalizes `volumeRandomDb` / `pitchRandomSemitones` |
+| Level follower of a track or bus | audio thread | sidechain as a source for any property |
+
+Addresses are resolved once when the instance starts (`owner id + param id` to an index), never by name while
+playing. Ids are short and stable in the file (`"t1"`, `"c4"`, `"fx2"`); removing a target marks the modulation
+as orphaned (shown in the UI, kept in the file until removed).
+
+**Event parameters** get kinds: continuous (today), discrete (integers) and labeled (`"State": ["Explore",
+"Combat", "Boss"]`, constants in the generated C# class). **Built-in parameters** for positioned instances, set
+by the engine every tick: `Distance`, `Direction`, `Elevation`, `Speed`, `Occlusion` (when the spatializer reports
+it).
+
+## 6. Clips (stage 1)
+
+`AudioClip` gains `offset` (seconds into the sound), `reverse`, `gainDb` (clip gain, separate from `volumeDb` for
+compatibility), `fadeInCurve` / `fadeOutCurve` (`linear`, `equalPower`, `exponential`, `sCurve`), a clip loop
+(length beyond the sound repeats it), `normalize` (as gain, to peak or LUFS) and `stretch` (stage 5). Overlapping
+clips on one track crossfade over the overlap with the clips' curves. Markers in the sound (loop and slice points)
+live in the sound's `.meta`. "Render to new file" writes `Audio/Sources/<name>.wav`.
+
+## 7. Tempo, sections, transitions (stage 5)
+
+- `tempo` (BPM), `meter` (`[4, 4]`), tempo / meter changes at markers; a timeline in seconds stays as today when
+  there is no tempo.
+- `markers` (named points) and `sections` (named ranges, each with its own loop); `loopRegion` of v2 is read as
+  one section named "Loop".
+- `transitions`: from (section or any) → to (marker or section), condition (parameter range or label, or only on
+  request from code), quantization (now, beat, bar, section end, next marker), how (cut with a short fade,
+  crossfade of a given length, let ring). The control thread computes the target frame; if it is closer than one
+  block plus a tick, the next quantization point is used.
+- Layers (track conditions checked at bar lines), stingers (an event started on another instance's next beat or
+  bar), the music clock for game code (`AudioBeat`, `AudioBar`, `AudioMarker`, `AudioSectionChanged` with the exact
+  audio time and the device latency).
+
+## 8. Instruments and notes (stage 6, `me.audio.music`)
+
+Instrument tracks: an instrument plugin + note clips + a chain. A **pattern** (notes: key, start and length in
+beats, velocity) is shared data: clips refer to it, "Make unique" splits it. Sampler (zones, round robin, drum kit
+mode with choke groups, SFZ subset, SF2), subtractive synthesizer (PolyBLEP oscillators, filter, envelopes, LFOs,
+modulation matrix, unison, glide, mono / poly), voice limits with stealing, presets as `Audio/Instruments/
+*.audioinstrument`; effect chain presets as `Audio/Presets/*.audiofx`. Piano roll and step sequencer in the
+Designer's bottom panel; MIDI import / export.
+
+## 9. Formats
+
+All files stay JSON; missing keys keep defaults; old versions are read.
+
+**`.audioevent` v3** (excerpt):
+
+```json
+{
+  "version": 3,
+  "tempo": 120, "meter": [4, 4],
+  "tracks": [
+    {"id": "t1", "name": "Steps", "kind": "audio", "volumeDb": 0, "pan": 0,
+     "clips": [{"id": "c1", "start": 0, "length": 0.4, "offset": 0.05, "reverse": false, "gainDb": 0,
+                "fadeIn": 0.01, "fadeInCurve": "linear", "fadeOut": 0.1, "fadeOutCurve": "equalPower",
+                "sounds": ["…"], "playlist": "random"}],
+     "chain": [{"id": "fx1", "plugin": "me.eq", "bypass": false, "params": {"band1.gain": -3}}],
+     "sends": [{"bus": "Reverb", "levelDb": -12}]},
+    {"id": "t2", "name": "Bass", "kind": "instrument",
+     "instrument": {"plugin": "me.synth", "params": {}, "state": {}},
+     "clips": [{"id": "c2", "start": 0, "length": 4, "pattern": "p1"}]}
+  ],
+  "patterns": [{"id": "p1", "length": 4, "notes": [[36, 0, 0.5, 100]]}],
+  "chain": [{"id": "fx2", "plugin": "me.fader"}, {"id": "fx3", "plugin": "me.spatializer", "params": {"hrtf": 1}}],
+  "modulations": [{"target": "fx1.band1.gain", "source": {"kind": "parameter", "name": "Distance"},
+                   "points": [[0, 0], [30, -12]]}],
+  "markers": [], "sections": [], "transitions": [],
+  "parameters": [{"name": "State", "kind": "labeled", "labels": ["Explore", "Combat"]}]
+}
+```
+
+A v2 file is read as: tracks of kind `audio` with ids `t1..`, `instruments` as `clips` with ids, `automation` as
+modulations of the track's volume / pitch, `loopRegion` as one section, the 3D fields as the settings of an
+implicit spatializer element at the end of the event chain. Writing v3 keeps those defaults implicit, so a v2
+event that is opened and saved without changes still means the same.
+
+**`Mixer.json` v4**: bus `effects` become chain elements `{"id", "plugin", "bypass", "params", "state"}`
+(`"type": "lowpass"` of v3 maps to `"plugin": "me.lowpass"` with the same parameter names); snapshots gain
+`"params"`. v2 and v3 are read.
+
+**`.audioinstrument`**: `{"version": 1, "plugin": "me.sampler", "params": {}, "state": {"zones": [...]}}`.
+**`.audiofx`**: `{"version": 1, "chain": [ ...elements... ]}`. **Sound `.meta`**: `"audio": {"markers": [...],
+"slices": [...], "tempo": 0}`.
+
+## 10. The Designer's layout (stage 1, kept in all stages)
+
+Current windows before the change (background editor, stage 0): `docs/design/audio-workstation/before-*.png`.
+
+```
+┌─────────────────────────────────────────────────────────────────────────────────────────────┐
+│ ▶ ■ ⟲  12.3.2 | 0:06.25   ♩120  4/4   snap: 1/16 ▾  metronome   [select|draw|knife|mute]  ⊕⊖ │  toolbar
+├──────────────┬───────────────────────────────────────────────────────────┬──────────────────┤
+│ Browser      │ parameters: Speed ▬▬▬●▬▬  State [Explore ▾]  Distance ▬●▬▬ │ Inspector        │
+│ [Events|     ├──────────────┬────────────────────────────────────────────┤ (selection:      │
+│  Sounds|     │ ▣ Steps  M S │ ▕▔▔clip▔▔▔▏   ▕▔▔clip▔▔▏                  │  clip, track,    │
+│  Instruments|│   ◐ -3 dB ▮▮ │                                            │  event, param)   │
+│  Effects|    │ ♪ Bass   M S │ ▕▔pattern▔▏▕▔pattern▔▏                     │                  │
+│  Presets]    │   ◐  0 dB ▮▮ │                                            │                  │
+│ search…      │ ★ Master     │ automation lanes …                         │                  │
+│              ├──────────────┴────────────────────────────────────────────┤                  │
+│              │ [Clip | Notes | Effects | Modulation]                      │                  │
+│              │  EQ ▸ Compressor ▸ Delay ▸ (+)   each: bypass, preset, I/O │                  │
+└──────────────┴───────────────────────────────────────────────────────────┴──────────────────┘
+```
+
+Panels dock inside the Designer and remember their sizes. Track headers: name, color (theme series), kind icon,
+mute, solo, arm, fader, pan, meter, chain shortcut; resizable heights, groups. Shared controls (knob, slider with
+unit, typed values, double click = default, Shift = fine, wheel; base and modulated value drawn; right click:
+"Add automation", "Drive by parameter…", "Add modulator", "Remove modulation") go into the editor library
+(`me/editor/Widgets.h`). Templates for a new event: one-shot, loop / ambience, music (tempo), adaptive music
+(sections). A shortcuts window lists every shortcut.
+
+## 11. Stages
+
+| Stage | Content | State |
+|---|---|---|
+| 0 | Survey, this design, `audio_bench` baseline, legacy reference render, screenshots | done |
+| 1 | New Designer layout, shared controls, templates, shortcuts; `EventNode` renderer; clip editing (offset, slip, cut, clip loop, reverse, gain, normalize, fade curves, crossfade, clip editor, render to file) | |
+| 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | |
+| 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | |
+| 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | |
+| 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | |
+| 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | |
+| 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | |
+| 8 | C# effects (measured), editor C# API, MCP tools, documentation, samples, UX review | |
+
+## 12. Third-party code
+
+| Library | License | Where | Why | Stage |
+|---|---|---|---|---|
+| miniaudio 0.11.26 (already used) | public domain / MIT-0 | runtime | device, decoding, graph | — |
+| libvorbis + libogg | BSD-3-Clause | editor only | Vorbis encoder for music in builds | 7 |
+| Signalsmith Stretch (+ its DSP headers) | MIT | runtime + editor | time stretching, pitch shifter, FFT | 5 |
+| TinySoundFont | MIT | editor (import) | SF2 parsing | 6 |
+
+Each is checked again (license file, version) when it goes in.
+
+## 13. Open issues
+
+- Out of scope (task): VST / CLAP hosting, microphone recording, destructive sample editing, FM / wavetable /
+  granular synthesis, tempo curves, notation, 5.1 / 7.1 / ambisonic output, music sync between players over the
+  network, per-map sound banks (with the `AssetManager` package format), a lock-free command queue in the engine.
+
+## 14. Changes during implementation
+
+(Filled in as stages land.)
