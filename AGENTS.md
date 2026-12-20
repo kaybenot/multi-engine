@@ -74,7 +74,7 @@ The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP 
 
 ## Conventions
 
-**Language.** Code, comments, commit messages and documentation are in English. The editor's UI texts are English in the code (`tr("Save")`) and translated in `editor/locales/<code>.json` and `packages/<id>/locales/<code>.json`; keep `{}` / `%d` placeholders intact.
+**Language.** Everything in the repository and on GitHub is in English: code, comments, documentation, commit messages, branch names, pull requests, issues and reviews. The only other languages are the translations of the engine's UI. The editor's UI texts are English in the code (`tr("Save")`) and translated in `editor/locales/<code>.json` and `packages/<id>/locales/<code>.json`; keep `{}` / `%d` placeholders intact.
 
 **Documentation.**
 
@@ -91,7 +91,7 @@ The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP 
 - Game state is data in components; logic lives in systems. Anything a client sends must be validated on the server.
 - Add tests next to the code they cover (`tests/` or `packages/<id>/tests/`), and keep CI green.
 
-**Branches and commits.** Larger pieces of work are developed on a feature branch and merged into `main`. Commit messages describe what changed and why, in English.
+**Branches and commits.** Larger pieces of work are developed on a feature branch and merged into `main` through a pull request. Commit messages and pull request descriptions say what changed and why, in English.
 
 ## AI assistants and the editor
 
