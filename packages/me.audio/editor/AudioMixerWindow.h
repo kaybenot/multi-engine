@@ -46,6 +46,7 @@ private:
     AssetDocument doc_;
     std::filesystem::path file_;
     audio::MixerDesc mixer_;
+    std::vector<std::pair<std::string, std::string>> sounds_;  // the project's sounds (audioui::soundChoices)
     bool loaded_ = false;
     bool live_ = false;      // the engine plays mixer_ (not the file)
     int snapshot_ = -1;      // -1: the mix; else the snapshot being edited

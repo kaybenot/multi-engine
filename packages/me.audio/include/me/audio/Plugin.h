@@ -72,6 +72,17 @@ enum PluginFlags : uint32_t {
     kPluginHidden = 1u << 6,      // not offered in the editor's lists (the engine places it)
 };
 
+// A preset of a plugin: a name and the values it sets (by parameter id; the others go to their defaults).
+struct PresetValue {
+    const char* id;
+    float value;
+};
+struct PluginPreset {
+    const char* name;  // English UI text
+    const PresetValue* values;
+    int count;
+};
+
 struct PluginInfo {
     const char* id;        // "me.compressor", "com.studio.myfx"
     const char* name;      // "Compressor"
@@ -82,6 +93,8 @@ struct PluginInfo {
     const ParamInfo* params = nullptr;
     int paramCount = 0;
     const char* description = nullptr;  // one line for tooltips and assistants
+    const PluginPreset* presets = nullptr;  // offered in the editor's device menu
+    int presetCount = 0;
 };
 
 // Where the music is (instruments, tempo-synced effects). Without tempo: tempo 0 and positions in seconds.

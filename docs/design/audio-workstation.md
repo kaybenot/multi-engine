@@ -333,7 +333,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | 0 | Survey, this design, `audio_bench` baseline, legacy reference render, screenshots | done |
 | 1 | New Designer layout, shared controls, templates, shortcuts; `EventNode` renderer; clip editing (offset, slip, cut, clip loop, reverse, gain, normalize, fade curves, crossfade, clip editor, render to file) | done |
 | 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | done |
-| 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | |
+| 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | done |
 | 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | |
 | 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | |
 | 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | |
@@ -445,3 +445,47 @@ Each is checked again (license file, version) when it goes in.
   into the project's `Packages/` (the Custom Effect sample). `build.bat test` builds that sample against the SDK and
   plays sound through its effect (`audio_tests --sample-package`).
 - **Versions**: me.audio 0.5.0 (the plugin API is new), me.audio.steamaudio 0.5.0; `kAudioPluginAbi` 1.
+
+### Stage 3: the effect set
+
+- **Twenty-seven effects**, nine of them the effects of 0.4 (`src/BuiltinEffects.cpp`), the others new
+  (`src/EffectsLibrary.cpp`): gain, stereo, an eight-band EQ, a state-variable filter, gate / expander, multiband
+  compressor, look-ahead limiter, room reverb (an FDN of 8 lines), convolution reverb, chorus, flanger, phaser,
+  tremolo / auto-pan, distortion, bitcrusher, pitch shifter, spectrum analyzer and loudness meter. Shared DSP pieces
+  are in `src/DspKit.h` (biquads, SVF, delay lines, LFOs, tempo-synced lengths, the spectrum tap), the FFT in
+  `src/Fft.h` (D9: an own radix-2 FFT until Signalsmith's headers come in stage 5). `audio_tests` checks each one
+  by what it must do (the EQ's +6 dB at its bell, the filter's slope, the limiters' ceiling, the reverbs' decay,
+  the identity of a convolution with an impulse, the pitch shifter's ratio, the meters' numbers), and that at
+  mix 0 or bypassed they change nothing.
+- **The effects of 0.4 keep their sound**: new parameters have defaults that do what 0.4 did (the compressor's
+  knee 0 dB, the delay's sync off, no ping-pong, low cut 20 Hz and high cut 20 kHz), and with those settings the
+  compressor and the delay run the code path of 0.4 (also for speed, see the benchmark). The legacy render test is
+  unchanged. The limiter of 0.4 stays as it was; the **look-ahead limiter is a plugin of its own**, because its
+  5 ms of latency would change the timing of every old mixer that has a limiter.
+- **Latency**: the look-ahead limiter (5 ms), the pitch shifter (half its 50 ms window) and the convolution reverb
+  (one partition, 128 frames) report it. An event's tracks are aligned: each track whose chain has less latency
+  than the latest one goes through a delay line of the difference (`EventNode`, set up with the chain). Chains on
+  buses are not aligned with each other (a bus with a look-ahead limiter is 5 ms late against the others); the
+  event's own chain only delays the whole event.
+- **The pitch shifter** is a two-head delay-line shifter (crossfaded with a raised cosine), not a phase vocoder.
+  It is cheap and good for effects (+-12 semitones on hits and voices); transients smear a little. Stage 5 brings
+  Signalsmith Stretch for clips, and the pitch shifter may switch to it there.
+- **A sidechain from a track**: on an event's track, *Driven by* names another track of the event; the key is that
+  track's signal in the same block. On buses it stays another bus, as in stage 2.
+- **Presets** are part of `PluginInfo` (`PluginPreset`: a name and the values it sets, the rest go to defaults),
+  so a project's plugins bring theirs too. The editor offers them in the device menu.
+- **An element's state is part of its chain's shape**: a new impulse response (the convolution reverb's state)
+  makes a new chain, which loads it on the control thread and crossfades over 10 ms, also while the preview plays.
+- **Panels of their own** (`audioui::registerEffectPanel`): the EQ (its curve over the live spectrum, handles per
+  band, the controls of one band at a time), the compressor (transfer curve, gain reduction), the filter
+  (response), the analyzer and the loudness meter. The curves come from `me/audio/EffectMath.h`, the same math the
+  effects run with. Live values reach the editor through `AudioEngine::readout` (an instance's chain) and
+  `busReadout`; the spectrum tap computes its FFT only while it is read (it stops a short while after the last
+  read). Screenshots: `docs/design/audio-workstation/stage3-effects.png`, `stage3-mixer-snapshot.png`.
+- **Snapshots of effect parameters** are edited in the Mixer: in snapshot mode a strip shows its bus's effects
+  with only their values editable; what differs from the bus's own values is stored in the snapshot
+  (`SnapshotBus::params`, `"fx1.cutoff"`). A choice or a toggle in a snapshot switches at half intensity (it
+  cannot be blended).
+- **Translations**: the editor translates the English texts of `PluginInfo` (names, categories, descriptions,
+  parameters, groups, choices, presets) like any UI text; `audio_tests --plugin-strings` lists them for the
+  locale files.

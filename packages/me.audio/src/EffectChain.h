@@ -36,6 +36,9 @@ public:
         // a spatializer element (explicit or implicit) uses this plugin instead of its own (the engine's choice
         // within the budget of spatial voices); empty: its own
         std::string spatialOverride;
+        // an element's `sidechain` as the index of a track of the event (chains of events); null or -1: not a track
+        int (*trackOf)(const std::string& id, const void* user) = nullptr;
+        const void* trackUser = nullptr;
     };
 
     EffectChain(const std::vector<EffectElement>& elements, const Setup& setup);
@@ -64,6 +67,8 @@ public:
     uint32_t latencyFrames() const { return latency_; }
     bool ringing() const;  // an element says it still sounds (a spatializer's room reverb)
     bool needsSidechain(int element) const;
+    // The track of the event that keys an element (-1: none).
+    int keyTrack(int element) const;
     // Any thread: an element's readout (gain reduction ...).
     float readout(int element, int index) const;
     // Any thread: the index of an element that went faulty since the last call (-1: none).
@@ -78,7 +83,7 @@ public:
     // the same). `fader`: the fader's gain per frame (null: 1). `sidechain[i]`: the key input (interleaved
     // stereo) of element i, null when nothing is routed to it. `spatial`: the 3D view of this block.
     void process(const float* io, float* out, uint32_t frames, const float* fader = nullptr, const float* const* sidechain = nullptr,
-                 const SpatialParams* spatial = nullptr, const Transport* transport = nullptr);
+                 const SpatialParams* spatial = nullptr, const Transport* transport = nullptr, uint32_t keyChannels = 2);
 
 private:
     void copyValues(const std::vector<EffectElement>& elements, std::vector<float>& values, std::vector<uint8_t>& bypass) const;

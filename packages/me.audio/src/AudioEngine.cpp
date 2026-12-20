@@ -1025,6 +1025,8 @@ struct AudioEngine::Impl {
         const std::string plugin = spatialPlugin(inst);
         if (inst.positioned) cs.spatialPlugin = defaultSpatialPlugin();
         cs.spatialOverride = plugin;
+        cs.trackOf = &trackIndexOf;
+        cs.trackUser = &d;
         std::vector<EffectElement> chain = d.chain;
         if (!inst.positioned)  // a 2D play of a 3D event (at the listener): its spatializer element is left out
             std::erase_if(chain, [](const EffectElement& e) {
@@ -1034,11 +1036,21 @@ struct AudioEngine::Impl {
         return std::make_unique<EffectChain>(chain, cs);
     }
 
-    std::unique_ptr<EffectChain> makeTrackChain(const AudioTrack& track, uint32_t channels) const {
+    // The index of the track with this id in an event (a sidechain of a chain of the event), or -1.
+    static int trackIndexOf(const std::string& id, const void* user) {
+        const AudioEventDesc& d = *static_cast<const AudioEventDesc*>(user);
+        for (size_t t = 0; t < d.tracks.size(); ++t)
+            if (d.tracks[t].id == id || d.tracks[t].name == id) return static_cast<int>(t);
+        return -1;
+    }
+
+    std::unique_ptr<EffectChain> makeTrackChain(const AudioEventDesc& d, const AudioTrack& track, uint32_t channels) const {
         EffectChain::Setup cs;
         cs.sampleRate = rate;
         cs.maxFrames = 512;
         cs.channels = channels;
+        cs.trackOf = &trackIndexOf;
+        cs.trackUser = &d;
         // a track's chain hands the mix on in the mix's channels (a stereo-only effect on a mono 3D event's track
         // is fed the mono signal twice and mixed down after)
         return std::make_unique<EffectChain>(track.chain, cs);
@@ -1093,7 +1105,12 @@ struct AudioEngine::Impl {
         inst.spatialized = inst.positioned && setup.chain && spatialPlugin(inst) != std::string("me.panner");
         setup.trackChains.resize(setup.tracks);
         for (size_t t = 0; t < d.tracks.size(); ++t)
-            if (!d.tracks[t].chain.empty()) setup.trackChains[t] = makeTrackChain(d.tracks[t], setup.channels);
+            if (!d.tracks[t].chain.empty()) setup.trackChains[t] = makeTrackChain(d, d.tracks[t], setup.channels);
+        // tracks line up for the latency of their chains (look-ahead limiters, pitch shifters, convolution)
+        uint32_t latest = 0;
+        for (const auto& c : setup.trackChains) latest = std::max(latest, c ? c->latencyFrames() : 0u);
+        setup.trackDelays.assign(setup.tracks, 0);
+        for (size_t t = 0; t < setup.trackChains.size(); ++t) setup.trackDelays[t] = latest - (setup.trackChains[t] ? setup.trackChains[t]->latencyFrames() : 0u);
         // sends: one output per bus a track sends to
         std::vector<Bus*> sendBuses;
         setup.sends.resize(setup.tracks);
@@ -1710,6 +1727,15 @@ namespace {
 void onPluginRemoved(const char* id) { AudioEngine::instance().pluginRemoved(id); }
 }  // namespace
 
+// A sound an effect's state names (a convolution reverb's impulse response), decoded at `sampleRate` through the
+// active asset database. Control thread (EffectChain builds chains there).
+std::shared_ptr<SoundData> loadPluginSound(AssetId id, uint32_t sampleRate) {
+    AssetDatabase* assets = activeAssets();
+    const AssetInfo* info = assets && id ? assets->find(id) : nullptr;
+    if (!info || info->type != AssetType::Audio) return nullptr;
+    return decodeSoundFile(info->path, sampleRate);
+}
+
 void AudioEngine::pluginRemoved(const char* id) {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
@@ -2309,13 +2335,30 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
     for (size_t t = 0; t < d.tracks.size(); ++t) {
         const AudioTrack& track = d.tracks[t];
         if (EffectChain* c = inst.node->trackChain(static_cast<int>(t))) {
-            if (c->sameShape(track.chain)) c->setValues(track.chain);
-            else inst.node->swapChain(static_cast<int>(t), m.makeTrackChain(track, channels));
+            if (c->sameShape(track.chain)) {
+                c->setValues(track.chain);
+            } else {
+                auto next = m.makeTrackChain(d, track, channels);
+                if (next->latencyFrames() != c->latencyFrames()) {  // the tracks' alignment changes: the node is made again
+                    m.unrealize(inst);
+                    return;
+                }
+                inst.node->swapChain(static_cast<int>(t), std::move(next));
+            }
         }
         for (size_t s = 0; s < track.sends.size(); ++s)
             if (track.sends[s].levelDb != old->tracks[t].sends[s].levelDb) inst.node->setSendGain(static_cast<int>(t), static_cast<int>(s), dbToGain(track.sends[s].levelDb));
     }
     for (auto& v : inst.voices) m.applyVoice(inst, *v);  // track volumes
+}
+
+float AudioEngine::readout(InstanceId id, int track, const std::string& elementId, int index) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    auto it = m.instances.find(id);
+    if (it == m.instances.end() || !it->second->node) return 0.0f;
+    EffectChain* c = track < 0 ? it->second->node->chain() : it->second->node->trackChain(track);
+    return c ? c->readout(c->find(elementId), index) : 0.0f;
 }
 
 float AudioEngine::busReadout(std::string_view bus, const std::string& elementId, int index) {

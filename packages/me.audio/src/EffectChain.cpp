@@ -26,6 +26,7 @@ struct EffectChain::Element {
     Kind kind = Kind::Missing;
     std::string id;
     std::string pluginId;
+    std::string state;  // the element's state as written (a new one makes a new chain: an impulse response loads)
     const PluginInfo* info = nullptr;
     std::unique_ptr<AudioEffect> effect;
     uint32_t inChannels = 2, outChannels = 2;
@@ -38,6 +39,7 @@ struct EffectChain::Element {
     bool faulty = false;
     bool spatial = false;
     bool sidechain = false;
+    int keyTrack = -1;
     bool primed = false;             // the first block takes the values as they are (no ramp from defaults)
 };
 
@@ -68,6 +70,7 @@ EffectChain::EffectChain(const std::vector<EffectElement>& elements, const Setup
         el->id = e.id;
         el->pluginId = e.plugin;
         el->sidechain = !e.sidechain.empty();
+        if (el->sidechain && setup.trackOf) el->keyTrack = setup.trackOf(e.sidechain, setup.trackUser);
         std::string pluginId = e.plugin;
         const PluginFactory* factory = findPlugin(pluginId);
         if (factory && (factory->info->flags & kPluginSpatial) && !setup.spatialOverride.empty()) {
@@ -101,6 +104,7 @@ EffectChain::EffectChain(const std::vector<EffectElement>& elements, const Setup
             } else {
                 el->effect->prepare(rate_, maxFrames_, el->inChannels);
                 if (!e.state.is_null()) el->effect->loadState(e.state);
+                if (!e.state.is_null()) el->state = e.state.dump();
                 el->paramCount = factory->info->paramCount;
                 el->current.resize(static_cast<size_t>(el->paramCount));
                 el->block.resize(static_cast<size_t>(el->paramCount));
@@ -139,7 +143,7 @@ EffectChain::~EffectChain() = default;
 
 std::string EffectChain::signature(const std::vector<EffectElement>& elements) {
     std::string s;
-    for (const EffectElement& e : elements) s += e.id + ':' + e.plugin + ':' + e.sidechain + ';';
+    for (const EffectElement& e : elements) s += e.id + ':' + e.plugin + ':' + e.sidechain + ':' + (e.state.is_null() ? std::string() : e.state.dump()) + ';';
     return s;
 }
 
@@ -150,6 +154,7 @@ bool EffectChain::sameShape(const std::vector<EffectElement>& elements) const {
         if (el->id == "fader" && el->pluginId == "me.fader") continue;
         if (el->id == "spatializer" && i == elements.size()) continue;
         if (i >= elements.size() || elements[i].id != el->id || elements[i].plugin != el->pluginId || elements[i].sidechain.empty() == el->sidechain) return false;
+        if (el->kind == Element::Kind::Plugin && (elements[i].state.is_null() ? std::string() : elements[i].state.dump()) != el->state) return false;
         ++i;
     }
     return i == elements.size();
@@ -232,6 +237,10 @@ bool EffectChain::ringing() const {
     return false;
 }
 
+int EffectChain::keyTrack(int element) const {
+    return element >= 0 && element < static_cast<int>(elements_.size()) ? elements_[static_cast<size_t>(element)]->keyTrack : -1;
+}
+
 bool EffectChain::needsSidechain(int element) const {
     return element >= 0 && element < static_cast<int>(elements_.size()) && elements_[static_cast<size_t>(element)]->sidechain;
 }
@@ -291,7 +300,7 @@ bool EffectChain::processDirect(const float* io, float* out, uint32_t frames, co
 }
 
 void EffectChain::process(const float* io, float* out, uint32_t frames, const float* fader, const float* const* sidechain, const SpatialParams* spatial,
-                          const Transport* transport) {
+                          const Transport* transport, uint32_t keyChannels) {
     frames = std::min(frames, maxFrames_);
     if (!lock_.test_and_set(std::memory_order_acquire)) {
         if (sharedVersion_ != audioVersion_) {
@@ -368,9 +377,10 @@ void EffectChain::process(const float* io, float* out, uint32_t frames, const fl
         if (el.sidechain) {
             const float* src = sidechain ? sidechain[k] : nullptr;
             if (src) {
+                const uint32_t kc = std::max<uint32_t>(1, keyChannels);
                 for (uint32_t i = 0; i < frames; ++i) {
-                    key_[0][i] = src[i * 2];
-                    key_[1][i] = src[i * 2 + 1];
+                    key_[0][i] = src[i * kc];
+                    key_[1][i] = src[i * kc + (kc > 1 ? 1 : 0)];
                 }
                 keyPtr[0] = key_[0].data();
                 keyPtr[1] = key_[1].data();

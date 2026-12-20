@@ -21,6 +21,8 @@ std::filesystem::path uniqueFile(const std::filesystem::path& folder, const std:
 
 // The bus names of Audio/Mixer.json.
 std::vector<std::string> busNames(EditorContext& context);
+// The project's sounds as (asset id as text, path): what an effect may name in its state (an impulse response).
+std::vector<std::pair<std::string, std::string>> soundChoices(EditorContext& context);
 // Local (the event's) and global (audio.project.json) parameters, for pickers.
 std::vector<audio::AudioParameterDesc> parametersOf(EditorContext& context, const audio::AudioEventDesc& event);
 const audio::AudioParameterDesc* findParameter(const std::vector<audio::AudioParameterDesc>& params, const std::string& name);

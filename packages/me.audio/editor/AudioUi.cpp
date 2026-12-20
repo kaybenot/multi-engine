@@ -121,6 +121,14 @@ static bool acceptSoundDrop(EditorContext& context, AudioClip& instrument, Audio
     return changed;
 }
 
+std::vector<std::pair<std::string, std::string>> soundChoices(EditorContext& context) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const AssetInfo* a : context.assets().all())
+        if (a->type == AssetType::Audio) out.emplace_back(AssetDatabase::idToString(a->id), a->relative);
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
+    return out;
+}
+
 bool soundsList(EditorContext& context, AudioClip& in, void (*playSound)(void*, AssetId), void* user) {
     AssetDatabase& assets = context.assets();
     bool changed = false;

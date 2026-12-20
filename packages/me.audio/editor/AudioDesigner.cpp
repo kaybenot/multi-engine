@@ -1661,6 +1661,16 @@ void AudioDesigner::drawEffectsPanel(EditorContext& context) {
                                          : tr("Effects on this track's sound, after its volume."));
     audioui::ChainContext ctx;
     ctx.allowSpatial = target < 0;
+    ctx.sounds = audioui::soundChoices(context);
+    {
+        AudioEngine& engine = AudioEngine::instance();
+        if (const uint32_t rate = engine.stats().sampleRate) ctx.sampleRate = static_cast<float>(rate);
+        // the effects' live numbers (gain reduction, spectrum, loudness) while the preview plays
+        if (preview_ && engine.playing(preview_)) {
+            const audio::InstanceId id = preview_;
+            ctx.readout = [id, target](const std::string& element, int index) { return AudioEngine::instance().readout(id, target, element, index); };
+        }
+    }
     for (const std::string& bus : audioui::busNames(context)) {
         ctx.sidechainValues.push_back(bus);
         ctx.sidechainLabels.push_back(bus);

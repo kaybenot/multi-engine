@@ -26,6 +26,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/Plugin.h"
 #include "me/core/Log.h"
 
 using namespace me;
@@ -328,8 +329,64 @@ std::vector<Scene> scenes() {
 
 }  // namespace
 
+// Microseconds one block of 512 frames takes in every built-in effect, mono and stereo (the EQ with all eight bands on).
+int benchEffects() {
+    std::printf("| Effect | Mono us / block | Stereo us / block | %% of real time (stereo) |\n|---|---|---|---|\n");
+    std::vector<float> noise(512 * 2);
+    uint32_t seed = 1;
+    for (float& v : noise) {
+        seed = seed * 1664525u + 1013904223u;
+        v = 0.3f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f);
+    }
+    for (const PluginFactory& f : plugins()) {
+        if (f.info->kind != PluginKind::Effect || (f.info->flags & kPluginHidden) || std::string(f.info->id).rfind("me.", 0) != 0) continue;
+        double us[2] = {-1.0, -1.0};
+        for (uint32_t channels = 1; channels <= 2; ++channels) {
+            if ((f.info->flags & kPluginStereoOnly) && channels == 1) continue;
+            std::unique_ptr<AudioEffect> fx = f.create();
+            fx->prepare(kRate, kBlock, channels);
+            std::vector<ParamValue> params(static_cast<size_t>(f.info->paramCount));
+            for (int p = 0; p < f.info->paramCount; ++p) {
+                float v = f.info->params[p].defaultValue;
+                if (std::string(f.info->params[p].id).find(".on") != std::string::npos) v = 1.0f;  // every band of the EQ
+                params[static_cast<size_t>(p)] = {v, v};
+            }
+            std::vector<float> in[2] = {std::vector<float>(noise.begin(), noise.begin() + kBlock), std::vector<float>(noise.begin() + kBlock, noise.end())};
+            std::vector<float> out[2] = {std::vector<float>(kBlock), std::vector<float>(kBlock)};
+            const float* inPtr[2] = {in[0].data(), in[1].data()};
+            float* outPtr[2] = {out[0].data(), out[1].data()};
+            SpatialParams spatial;
+            spatial.source = {2, 0, -1};
+            ProcessContext ctx;
+            ctx.in = inPtr;
+            ctx.out = outPtr;
+            ctx.frames = kBlock;
+            ctx.channels = channels;
+            ctx.outChannels = (f.info->flags & kPluginSpatial) ? 2 : channels;
+            ctx.sampleRate = kRate;
+            ctx.params = params.data();
+            ctx.spatial = &spatial;
+            for (int i = 0; i < 200; ++i) fx->process(ctx);
+            const auto t0 = std::chrono::steady_clock::now();
+            const int runs = 2000;
+            for (int i = 0; i < runs; ++i) fx->process(ctx);
+            us[channels - 1] = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / runs;
+        }
+        auto cell = [](double v) {
+            char b[32];
+            if (v < 0) return std::string("-");
+            std::snprintf(b, sizeof(b), "%.1f", v);
+            return std::string(b);
+        };
+        const double blockUs = 1e6 * kBlock / kRate;
+        std::printf("| %s | %s | %s | %.2f%% |\n", f.info->id, cell(us[0]).c_str(), cell(us[1]).c_str(), 100.0 * (us[1] > 0 ? us[1] : us[0]) / blockUs);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     setLogLevel(LogLevel::Warn);
+    if (argc > 1 && std::strcmp(argv[1], "--effects") == 0) return benchEffects();
     std::vector<std::string> wanted;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--list") == 0) {

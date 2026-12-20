@@ -29,6 +29,7 @@ me_add_package(
         src/EventNode.cpp
         src/EffectChain.cpp
         src/BuiltinEffects.cpp
+        src/EffectsLibrary.cpp
         src/PluginRegistry.cpp
         src/Loudness.cpp
         src/OfflineRender.cpp

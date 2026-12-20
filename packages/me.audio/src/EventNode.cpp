@@ -80,6 +80,13 @@ EventNode::EventNode(Setup setup)
     for (EffectChain* c : trackChains_) split = split || c;
     if (split) trackMix_.assign(static_cast<size_t>(maxFrames_) * 2 * tracks_, 0.0f);
     fader_.assign(maxFrames_, 1.0f);
+    keys_.assign(64, nullptr);
+    align_.resize(tracks_);
+    for (uint32_t t = 0; t < tracks_ && t < setup.trackDelays.size(); ++t)
+        if (setup.trackDelays[t] > 0) {
+            align_[t].frames = setup.trackDelays[t];
+            align_[t].line.assign(static_cast<size_t>(setup.trackDelays[t]) * 2, 0.0f);
+        }
     swapIn_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
     swapOut_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
     out2_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
@@ -384,7 +391,19 @@ void EventNode::runChain(int slot, float* io, float* out, uint32_t frames, const
     const uint32_t inCh = chain ? chain->channels() : (f.old ? f.old->channels() : channels_);
     const uint32_t outCh = chain ? chain->outChannels() : (f.old ? f.old->outChannels() : inCh);
     if (f.old) std::memcpy(swapIn_.data(), io, sizeof(float) * frames * inCh);
-    if (chain) chain->process(io, out, frames, fader, nullptr, &spatialAudio_);
+    // what keys its elements: tracks of this event (their buffers, before their own chains if they come later)
+    const float* const* keys = nullptr;
+    if (chain) {
+        const int n = std::min<int>(chain->count(), static_cast<int>(keys_.size()));
+        bool any = false;
+        for (int e = 0; e < n; ++e) {
+            const int t = chain->keyTrack(e);
+            keys_[static_cast<size_t>(e)] = t >= 0 && t < static_cast<int>(tracks_) ? (trackMix_.empty() ? mix_.data() : trackMix_.data() + static_cast<size_t>(t) * maxFrames_ * 2) : nullptr;
+            any = any || keys_[static_cast<size_t>(e)];
+        }
+        if (any) keys = keys_.data();
+    }
+    if (chain) chain->process(io, out, frames, fader, keys, &spatialAudio_, nullptr, channels_);
     else if (out != io) std::memcpy(out, io, sizeof(float) * frames * inCh);
     if (!f.old) return;
     // crossfade from the chain this one replaced (its output in swapOut_)
@@ -518,6 +537,19 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     for (uint32_t t = 0; t < (split ? tracks_ : 1u); ++t) {
         float* tb = split ? trackMix_.data() + t * stride : mix;
         if (split && (audioTracks_[t] || fades_[t + 1].old)) runChain(static_cast<int>(t), tb, tb, frames, nullptr);
+        // a track whose chain has less latency than another's waits for it
+        if (Align& a = align_[t]; a.frames > 0) {
+            const uint32_t ch = channels_;
+            for (uint32_t k = 0; k < frames; ++k) {
+                for (uint32_t c = 0; c < ch; ++c) {
+                    float& slot = a.line[static_cast<size_t>(a.at) * 2 + c];
+                    const float delayed = slot;
+                    slot = tb[k * ch + c];
+                    tb[k * ch + c] = delayed;
+                }
+                if (++a.at >= a.frames) a.at = 0;
+            }
+        }
         // what the track sends to buses (outputs 1..), after its chain
         if (split)
             for (const auto& [output, gain] : sends_[t]) {

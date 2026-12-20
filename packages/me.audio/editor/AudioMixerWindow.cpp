@@ -117,6 +117,7 @@ SnapshotBus* AudioMixerWindow::snapshotBus(const std::string& bus, bool create) 
 
 void AudioMixerWindow::drawWindow(EditorContext& context, bool& open) {
     if (!loaded_) load(context);
+    sounds_ = audioui::soundChoices(context);  // for an impulse response of a convolution reverb
     ImGui::SetNextWindowSize(ImVec2(900, 560), ImGuiCond_FirstUseEver);
     if (ImGui::Begin(doc_.title(tr("Audio Mixer"), "AudioMixer").c_str(), &open)) {
         doc_.handleShortcuts();
@@ -279,6 +280,7 @@ bool AudioMixerWindow::drawEffects(std::vector<EffectElement>& chain, const std:
                 ctx.sidechainValues.push_back(b.name);
                 ctx.sidechainLabels.push_back(b.name);
             }
+    ctx.sounds = sounds_;
     const std::string bus = busName;
     ctx.readout = [bus](const std::string& element, int index) { return AudioEngine::instance().busReadout(bus, element, index); };
     return audioui::chainList("effects", chain, ctx, ImGui::GetContentRegionAvail().x);
@@ -378,6 +380,42 @@ void AudioMixerWindow::drawStrip(EditorContext& context, int index, const BusInf
             step = "Snapshot low-pass";
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Muffles the bus down to this frequency while the snapshot is on (drag; 0 = off)."));
+        // the bus's effects as the snapshot sets them: a value changed here is the snapshot's, blended in with its
+        // intensity (the effects themselves are added and removed on the mix)
+        {
+            std::vector<EffectElement>& own = master ? mixer_.masterChain : mixer_.buses[static_cast<size_t>(index)].chain;
+            if (!own.empty()) {
+                std::vector<EffectElement> view = own;
+                if (sb)
+                    for (const auto& [key, value] : sb->params) {
+                        const size_t dot = key.find('.');
+                        if (dot == std::string::npos) continue;
+                        for (EffectElement& e : view)
+                            if (e.id == key.substr(0, dot)) e.setParam(key.substr(dot + 1), value);
+                    }
+                audioui::ChainContext ctx;
+                ctx.valuesOnly = true;
+                const std::string busName = name;
+                ctx.readout = [busName](const std::string& element, int i) { return AudioEngine::instance().busReadout(busName, element, i); };
+                if (audioui::chainList("snapshotEffects", view, ctx, inner)) {
+                    sb = snapshotBus(name, true);
+                    // keep what differs from the bus's own values
+                    sb->params.clear();
+                    for (size_t k = 0; k < view.size() && k < own.size(); ++k) {
+                        const PluginFactory* f = findPlugin(own[k].plugin);
+                        if (!f) continue;
+                        for (int p = 0; p < f->info->paramCount; ++p) {
+                            const ParamInfo& pi = f->info->params[p];
+                            const float mine = own[k].param(pi.id, pi.defaultValue), theirs = view[k].param(pi.id, pi.defaultValue);
+                            if (std::fabs(mine - theirs) > 1e-6f) sb->params.emplace_back(own[k].id + "." + pi.id, theirs);
+                        }
+                    }
+                    changed = true;
+                    step = "Snapshot effect";
+                }
+                if (sb && !sb->params.empty()) ImGui::TextDisabled("%s", trf("Values changed: {}", sb->params.size()).c_str());
+            }
+        }
         if (sb && ui::button(tr("Clear"), ui::Icon::Close, tr("The snapshot leaves this bus alone"), false, inner)) {
             SnapshotDesc& s = mixer_.snapshots[static_cast<size_t>(snapshot_)];
             std::erase_if(s.buses, [&](const SnapshotBus& b) { return b.bus == name; });

@@ -54,12 +54,29 @@ Effects sit in **chains**, and there are three places for a chain: a **track** o
 
 - In the **Audio Designer**: the *Effects* tab under the arrangement shows the chain of the selected track (or another track, or the event's) as a rack of devices from left to right. *+ Effect* adds one from the list (by category: Filter, Dynamics, Space, ...); a device has a bypass button, a menu (move, remove), and its parameters as knobs (drag, Shift: finer, wheel, double-click: default, Ctrl+click: type a value). Drag a device by its title to move it. Next to a track's chain are its **sends**: copies of the track's sound to buses of the mixer, e.g. a shared reverb. While the preview plays, every change is heard at once.
 - In the **Audio Mixer**: a strip's effects are buttons; click one for its knobs, right-click to move, bypass or remove it.
+- **Presets**: the menu of a device (the *...* button, or right-click in the mixer) has *Presets* for most effects: *Telephone* or *Low cut 80 Hz* for the EQ, *Behind a wall* for the filter, *Slapback* for the delay, *Cave* for the room reverb, and so on. A preset sets every parameter of the effect (the ones it does not name to their defaults).
+- **Panels of their own**: the *EQ* draws its curve over the live spectrum (drag a numbered handle to set a band's frequency and gain, the buttons 1-8 pick the band whose controls are shown), the *Compressor* its transfer curve and gain reduction, the *Filter* its response, the *Spectrum analyzer* its bands and the *Loudness meter* its numbers. Live values appear while the preview (or, in the mixer, the game) plays.
+- **Driven by** on a track's compressor can name another track of the same event: the music track ducks under the voice track of one event.
 - **The fader and the spatializer** are elements of an event's chain too. Without them in the list, the event's volume and fades come first and, for a 3D event, the spatializer (the built-in panner, or Steam Audio with `me.audio.steamaudio`) comes last, set up from the event's 3D settings. Add *Panner* or *Steam Audio* (Spatial) to the event's chain to put effects after the spatializer (they then work on the stereo picture) or to set its options there.
 - **Tails**: an event with a reverb or a delay keeps sounding after its last sound ended, until the tail has died away.
 - **Effects of your own**: a project package with C++ code registers them (`me/audio/Plugin.h`); they appear in the same lists, with a panel made from their parameters, and work on tracks, events and buses. The sample *Custom Effect* (Package Manager → Audio → Samples) is a complete package with one such effect. An event or mixer that uses an effect whose package is off still opens: the effect is shown as missing, passes the sound through, and its settings stay in the file.
 - An effect that puts out NaN or infinity is taken out of its chain (the sound goes past it) and named in the console.
 
-The built-in effects: *Low-pass*, *High-pass*, *EQ band*, *Low shelf*, *High shelf*, *Compressor* (with *Driven by*: ducking by another bus), *Limiter*, *Reverb*, *Delay*. More come with the next versions.
+The built-in effects, by category:
+
+| Category | Effects |
+|---|---|
+| Filter | *EQ* (eight bands: bell, shelves, low and high cuts of 12 or 24 dB per octave, notch), *Filter* (resonant low-pass, high-pass, band-pass or notch that sweeps smoothly), *Low-pass*, *High-pass*, *EQ band*, *Low shelf*, *High shelf* |
+| Dynamics | *Compressor* (threshold, ratio, knee, attack, release, make-up, *Driven by*), *Limiter*, *Look-ahead limiter* (nothing passes its ceiling; 5 ms late), *Gate* (noise gate or expander), *Multiband compressor* (three bands) |
+| Space | *Reverb*, *Room reverb* (dense: size, decay, pre-delay, damping, modulation), *Convolution reverb* (the reverb of a recorded space: pick a WAV of Audio/Sources as its impulse response), *Delay* (synced to the tempo, ping-pong, low and high cut on the echoes) |
+| Modulation | *Chorus*, *Flanger*, *Phaser*, *Tremolo / auto-pan* |
+| Distortion | *Distortion* (soft, hard, tube, fold, with a tone control), *Bitcrusher* |
+| Pitch | *Pitch shifter* (semitones and cents without changing the length; 25 ms late) |
+| Utility | *Gain* (and phase), *Stereo* (pan, width, swap, mono) |
+| Meter | *Spectrum analyzer*, *Loudness meter* (momentary, short-term, integrated LUFS, range, true peak); they change nothing |
+| Spatial | *Panner*, *Steam Audio* (with `me.audio.steamaudio`), *Spatializer* |
+
+**Effects that are late** (the look-ahead limiter, the pitch shifter, the convolution reverb by 128 frames) delay only their own track: the other tracks of the event are delayed by as much, so they stay together. Most effects cost well under 1% of the audio thread per instance; the convolution reverb costs more the longer its impulse response is.
 
 ## Mixer and snapshots
 
@@ -68,7 +85,7 @@ Window → **Audio Mixer**: `Mixer.json` as a console. Every bus has a channel s
 - **Bus tree**: a bus can play into another bus (e.g. *Footsteps* into *SFX*); the parent's fader acts on everything under it.
 - **Ducking**: a compressor on *Music* with *Driven by* = *Dialogue* turns the music down while someone speaks.
 - **A shared reverb**: a bus with a *Reverb* effect (Mix = 1) and sends to it from other buses. A bus named `Reverb` also gets the room reverb of Steam Audio.
-- **Snapshots**: pick a snapshot in the toolbar and the same faders show what it adds to each bus (0 dB = it leaves the bus alone); below the name you set its low-pass. In `Mixer.json` a snapshot can also move any parameter of a bus's effects (`"params": {"fx1.frequency": 400}`), blended in with its intensity. *Audition* blends it in at the chosen intensity so you hear what you edit. Examples: *Underwater* (everything quieter and muffled), *Pause* (only music and UI remain). Game code: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
+- **Snapshots**: pick a snapshot in the toolbar and the same faders show what it adds to each bus (0 dB = it leaves the bus alone); below the name you set its low-pass, and below that are the bus's effects: a value you change there is the snapshot's (the filter of *SFX* closes to 500 Hz under water), blended in from the bus's own value with the snapshot's intensity. In `Mixer.json` these are `"params": {"fx1.cutoff": 500}`. Effects are added and removed on the mix, not in a snapshot. *Audition* blends it in at the chosen intensity so you hear what you edit. Examples: *Underwater* (everything quieter and muffled), *Pause* (only music and UI remain). Game code: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
 
 What is on screen is heard at once, before it is saved too; **Ctrl+S** writes `Mixer.json`, and undo works. Game code: `Audio.SetBusVolume`, `Audio.SetBusMute`, `Audio.SetBusPaused`.
 

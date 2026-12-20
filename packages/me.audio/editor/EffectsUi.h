@@ -20,7 +20,21 @@ struct ChainContext {
     // the live readout of an element (gain reduction in dB), or null
     std::function<float(const std::string& elementId, int index)> readout;
     bool allowSpatial = false;  // an event's chain may hold a spatializer element
+    // only values change (a snapshot's view of a bus): no adding, removing, moving or bypassing
+    bool valuesOnly = false;
+    float sampleRate = 48000.0f;  // for the curves of panels
+    // sounds of the project an element may name in its state (the convolution reverb's impulse response):
+    // asset id as text, path shown
+    std::vector<std::pair<std::string, std::string>> sounds;
 };
+
+// A panel of its own for a plugin, drawn above (or instead of) the controls made from its parameters: the EQ's
+// curve, the compressor's transfer curve, the meters. Returns true when it changed the element. `full`: the
+// generic controls are still drawn under it.
+using EffectPanel = bool (*)(audio::EffectElement& e, const audio::PluginInfo& info, const ChainContext& ctx, bool& full);
+void registerEffectPanel(const char* pluginId, EffectPanel panel);
+// Sets an element's parameters to a preset of its plugin (the others to their defaults).
+void applyPreset(audio::EffectElement& e, const audio::PluginInfo& info, const audio::PluginPreset& preset);
 
 // A new element of a plugin, with an id not used in `chain` and the plugin's defaults.
 audio::EffectElement newElement(const std::vector<audio::EffectElement>& chain, const audio::PluginInfo& info);

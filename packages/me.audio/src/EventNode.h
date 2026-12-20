@@ -48,6 +48,8 @@ public:
         // per track: the outputs (1..) it sends to, with their gain
         std::vector<std::vector<std::pair<int, float>>> sends;
         uint32_t outputs = 1;  // 1 + the buses tracks send to
+        // frames each track is delayed by so that tracks whose chains have less latency line up with the latest
+        std::vector<uint32_t> trackDelays;
     };
 
     // What a voice plays (decoded data; owned by the engine, kept alive until the voice is retired).
@@ -212,6 +214,12 @@ private:
     std::vector<Retired> retired_;  // control thread
     std::vector<std::vector<std::pair<int, float>>> sends_;  // audio thread copy of the sends (gains change by command)
     std::vector<float> fader_, swapIn_, swapOut_, out2_;
+    std::vector<const float*> keys_;  // per element of the chain being run (audio thread)
+    struct Align {  // a track's delay line for latency (audio thread)
+        std::vector<float> line;
+        uint32_t frames = 0, at = 0;
+    };
+    std::vector<Align> align_;
     uint32_t silentFrames_ = 0;
     uint32_t chainTail_ = 0;
     std::atomic<bool> ringing_{false};

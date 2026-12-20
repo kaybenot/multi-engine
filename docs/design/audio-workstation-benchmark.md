@@ -109,3 +109,66 @@ chain and 64 voices.
 - **Virtual instances process no effects**: 1000 instances with that chain and 64 voices cost what 64 real chains
   cost (0.95 ms, about twice `chains-32`); the 936 virtual ones add only the control tick's 0.1 ms.
 - Steam Audio, 64 sounds in a room (`steamaudio_bench`): 0.54 ms (stage 0, after the audio-engine work: 0.82 ms).
+
+## Stage 3: the effect set
+
+The scenes again with the stage 3 code (the compressor's knee, the delay's sync, ping-pong and filters, track
+sidechains, latency alignment of tracks). The first run was 20% slower in the chain scenes: the compressor and the
+delay checked their new options per sample. Both now take the path of 0.4 when the new options are off (hard knee;
+no filter and no ping-pong), and the scenes are back where stage 2 left them. The 2D one-shots vary between runs by
+about 0.1 ms (0.74 to 0.82 ms here) with the same code.
+
+| Scene | What | Voices (virtual) | Mix avg ms | 99% ms | Worst ms | % of real time | Tick avg ms | Tick worst ms |
+|---|---|---|---|---|---|---|---|---|
+| oneshots-64 | 64 sounds, 2D, mono | 64 (0) | 0.236 | 0.385 | 0.410 | 2.2% | 0.007 | 0.046 |
+| oneshots-256 | 256 sounds, 2D, mono | 256 (0) | 0.823 | 1.496 | 1.836 | 7.7% | 0.030 | 0.185 |
+| oneshots-64-3d | 64 sounds, 3D (built-in panner), mono | 64 (0) | 0.367 | 0.548 | 0.628 | 3.4% | 0.011 | 0.161 |
+| oneshots-256-3d | 256 sounds, 3D (built-in panner), mono | 256 (0) | 1.233 | 1.558 | 1.675 | 11.6% | 0.042 | 0.086 |
+| oneshots-256-stereo | 256 sounds, 2D, stereo | 256 (0) | 0.832 | 1.181 | 1.724 | 7.8% | 0.027 | 0.113 |
+| chains-32 | 32 3D sounds, each with EQ (3 bands) + compressor + delay in its event's chain | 32 (0) | 0.482 | 0.779 | 1.129 | 4.5% | 0.025 | 0.201 |
+| chains-32-buses | 32 3D sounds, each into a bus of its own with EQ (3 bands) + compressor + delay | 32 (0) | 0.650 | 0.797 | 0.839 | 6.1% | 0.006 | 0.033 |
+| virtual-1000-chains | 1000 3D sounds with that chain, 64 voices (936 virtual) | 64 (936) | 0.949 | 1.234 | 1.308 | 8.9% | 0.131 | 0.253 |
+| chain-shared | 32 sounds into one bus with EQ (3 bands) + compressor + delay | 32 (0) | 0.185 | 0.245 | 0.287 | 1.7% | 0.004 | 0.011 |
+| virtual-1000 | 1000 3D sounds, 64 voices (936 virtual) | 64 (936) | 0.322 | 0.482 | 0.509 | 3.0% | 0.087 | 0.166 |
+| automation-100 | 100 sounds, volume + pitch automation on a moving parameter | 100 (0) | 0.295 | 0.442 | 0.507 | 2.8% | 0.013 | 0.024 |
+
+Every effect on its own, one block of 512 frames at 48 kHz (`audio_bench --effects`): its default settings, the EQ
+with all eight bands on, the convolution reverb without an impulse response (with one, its cost grows with the
+response's length: one complex multiply-add per partition of 128 frames and frequency bin).
+
+| Effect | Mono us / block | Stereo us / block | % of real time (stereo) |
+|---|---|---|---|
+| me.gain | 0.5 | 1.0 | 0.01% |
+| me.stereo | - | 1.0 | 0.01% |
+| me.eq | 10.3 | 20.5 | 0.19% |
+| me.filter | 2.7 | 4.7 | 0.04% |
+| me.gate | 2.2 | 2.5 | 0.02% |
+| me.multiband | 24.6 | 49.3 | 0.46% |
+| me.lookaheadLimiter | 30.6 | 31.3 | 0.29% |
+| me.roomReverb | - | 33.3 | 0.31% |
+| me.convolution | - | 2.1 | 0.02% |
+| me.chorus | 6.9 | 13.2 | 0.12% |
+| me.flanger | 6.9 | 13.4 | 0.13% |
+| me.phaser | 24.4 | 45.5 | 0.43% |
+| me.tremolo | 4.1 | 4.5 | 0.04% |
+| me.distortion | 9.6 | 13.8 | 0.13% |
+| me.bitcrusher | 1.0 | 1.7 | 0.02% |
+| me.pitchShift | 8.1 | 12.6 | 0.12% |
+| me.analyzer | 0.5 | 1.0 | 0.01% |
+| me.loudness | 2.8 | 4.9 | 0.05% |
+| me.lowpass | 1.3 | 2.6 | 0.02% |
+| me.highpass | 1.3 | 2.6 | 0.02% |
+| me.peak | 1.3 | 2.6 | 0.02% |
+| me.lowShelf | 1.4 | 2.6 | 0.02% |
+| me.highShelf | 1.6 | 3.1 | 0.03% |
+| me.compressor | 5.9 | 6.2 | 0.06% |
+| me.limiter | 1.2 | 1.8 | 0.02% |
+| me.reverb | - | 14.0 | 0.13% |
+| me.delay | 0.5 | 1.1 | 0.01% |
+| me.panner | 3.5 | 3.7 | 0.04% |
+
+- **All of them together** on one stereo track would take about 3% of a core; most cost well under 0.1% each.
+- **The dearest** are the multiband compressor (three bands of two Linkwitz-Riley crossovers), the phaser (up to 12
+  all-passes per channel) and the room reverb (8 delay lines with a Householder matrix): 0.3 to 0.5% each.
+- **Meters cost nothing while no one looks**: the spectrum analyzer computes its FFT only while the editor reads
+  it.

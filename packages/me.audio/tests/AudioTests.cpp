@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <set>
 #include <fstream>
 #include <atomic>
 #include <chrono>
@@ -581,6 +582,7 @@ void testAcoustics(AssetId toneId) {
 #include "LegacyRender.inl"
 #include "ClipTests.inl"
 #include "ChainTests.inl"
+#include "EffectTests.inl"
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -750,7 +752,32 @@ int testSamplePackage(const fs::path& project) {
     return g_failures == 0 ? 0 : 1;
 }
 
+// The English UI texts of every registered plugin (names, categories, descriptions, parameters, groups, choices,
+// presets), one per line: what the editor's locales must translate.
+static int printPluginStrings() {
+    // (plugins() registers the built-in ones)
+    std::set<std::string> out;
+    auto add = [&](const char* s) {
+        if (s && *s) out.insert(s);
+    };
+    for (const PluginFactory& f : plugins()) {
+        const PluginInfo& i = *f.info;
+        add(i.name);
+        add(i.category);
+        add(i.description);
+        for (int p = 0; p < i.paramCount; ++p) {
+            add(i.params[p].name);
+            add(i.params[p].group);
+            for (int c = 0; c < i.params[p].choiceCount; ++c) add(i.params[p].choices[c]);
+        }
+        for (int p = 0; p < i.presetCount; ++p) add(i.presets[p].name);
+    }
+    for (const std::string& s : out) std::printf("%s\n", s.c_str());
+    return 0;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--plugin-strings") == 0) return printPluginStrings();
     if (argc > 2 && std::strcmp(argv[1], "--sample-package") == 0) return testSamplePackage(argv[2]);
     // audio_tests --write-legacy-render: renders tests/data/legacy-render.bin again (see LegacyRender.inl)
     if (argc > 1 && std::strcmp(argv[1], "--write-legacy-render") == 0) {
@@ -765,6 +792,7 @@ int main(int argc, char** argv) {
     testLegacyRender(false);
     testClips();
     testChains();
+    testEffects();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
