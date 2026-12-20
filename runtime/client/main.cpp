@@ -490,9 +490,11 @@ int main(int argc, char** argv) {
     // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP.
     const NetworkSettings& network = project.get<NetworkSettings>();
     setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
-    setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients](uint16_t port, std::string* err) {
+    setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients,
+                          perAddress = network.security.maxConnectionsPerAddress](uint16_t port, std::string* err) {
         EnetServerSettings listen;
         listen.port = port ? port : defaultPort;
+        listen.maxConnectionsPerAddress = perAddress;
         listen.maxClients = std::min<uint32_t>(maxClients, 64);  // GUESS: a co-op host is a player's PC, not a server
         auto transport = listenEnet(listen, err);
         if (transport) logInfo("local game: listening for friends on UDP port {}", listen.port);

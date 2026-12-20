@@ -35,6 +35,12 @@ json NetworkSettings::write() const {
               {"inputRatePerSecond", realtime.inputRatePerSecond},
               {"inputRateBurst", realtime.inputRateBurst},
               {"commandsWaitForInputs", realtime.commandsWaitForInputs}}},
+            {"security",
+             {{"rpcsPerSecond", security.rpcsPerSecond},
+              {"rpcBurst", security.rpcBurst},
+              {"kilobytesPerSecond", security.kilobytesPerSecond},
+              {"maxStrikes", security.maxStrikes},
+              {"maxConnectionsPerAddress", security.maxConnectionsPerAddress}}},
             {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
@@ -68,6 +74,18 @@ void NetworkSettings::read(const json& j) {
     realtime.inputFutureMs = std::clamp(realtime.inputFutureMs, 0.0f, 1000.0f);
     realtime.inputRatePerSecond = std::clamp(realtime.inputRatePerSecond, 0.0f, 10000.0f);
     realtime.inputRateBurst = std::clamp(realtime.inputRateBurst, 1.0f, 1000.0f);
+    if (auto it = j.find("security"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "rpcsPerSecond", security.rpcsPerSecond);
+        jsonRead(*it, "rpcBurst", security.rpcBurst);
+        jsonRead(*it, "kilobytesPerSecond", security.kilobytesPerSecond);
+        jsonRead(*it, "maxStrikes", security.maxStrikes);
+        jsonRead(*it, "maxConnectionsPerAddress", security.maxConnectionsPerAddress);
+    }
+    security.rpcsPerSecond = std::clamp(security.rpcsPerSecond, 0.0f, 100000.0f);
+    security.rpcBurst = std::clamp(security.rpcBurst, 1.0f, 100000.0f);
+    security.kilobytesPerSecond = std::clamp(security.kilobytesPerSecond, 0.0f, 1000000.0f);
+    security.maxStrikes = std::clamp(security.maxStrikes, 0.0f, 100000.0f);
+    security.maxConnectionsPerAddress = std::min<uint32_t>(security.maxConnectionsPerAddress, 4095);
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
@@ -130,6 +148,11 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.inputRatePerSecond = network.realtime.inputRatePerSecond;
     s.inputRateBurst = network.realtime.inputRateBurst;
     s.commandsWaitForInputs = network.realtime.commandsWaitForInputs;
+    s.limits.rpcsPerSecond = network.security.rpcsPerSecond;
+    s.limits.rpcBurst = network.security.rpcBurst;
+    s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;
+    s.limits.bytesBurst = std::max(64.0f * 1024.0f, s.limits.bytesPerSecond * 4.0f);  // a few seconds' worth
+    s.limits.maxStrikes = network.security.maxStrikes;
     return s;
 }
 

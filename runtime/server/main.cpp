@@ -127,6 +127,12 @@ int main(int argc, char** argv) {
     else if (!fileError.empty()) logWarn("{} (ignored)", fileError);
     net.port = listen.port;
     net.bindAddress = listen.bind;
+    {
+        const NetworkSettings& network = config.settings.get<NetworkSettings>();
+        // ENet's peers: the players and the connections still in the handshake (ENet takes at most 4095)
+        net.maxClients = std::min<uint32_t>(4095, network.maxClients + network.maxPendingConnections);
+        net.maxConnectionsPerAddress = network.security.maxConnectionsPerAddress;
+    }
     std::string sceneOverride, mapOverride;
     AdminChannel::Settings admin;
     admin.port = 0;  // 0: no admin channel

@@ -1434,6 +1434,17 @@
     "Input events at once": "Zdarzenia wejścia naraz",
     "How many events of a channel may come at once before the rate applies.": "Ile zdarzeń kanału może przyjść naraz, zanim zacznie działać limit.",
     "Movement waits for inputs": "Ruch czeka na wejścia",
-    "The server moves a player's character by a movement command only once game code has seen every input up to the command's time (at most one tick later). An action started from an input (a dash, a jump off an enemy) then drives the same steps the player's client predicted: no correction.": "Serwer porusza postacią gracza według komendy ruchu dopiero wtedy, gdy kod gry zobaczył wszystkie wejścia do czasu tej komendy (najwyżej tick później). Akcja startowana z wejścia (zryw, wybicie od wroga) porusza wtedy tymi samymi krokami, które przewidział klient gracza: bez korekty."
+    "The server moves a player's character by a movement command only once game code has seen every input up to the command's time (at most one tick later). An action started from an input (a dash, a jump off an enemy) then drives the same steps the player's client predicted: no correction.": "Serwer porusza postacią gracza według komendy ruchu dopiero wtedy, gdy kod gry zobaczył wszystkie wejścia do czasu tej komendy (najwyżej tick później). Akcja startowana z wejścia (zryw, wybicie od wroga) porusza wtedy tymi samymi krokami, które przewidział klient gracza: bez korekty.",
+    "Security": "Bezpieczeństwo",
+    "RPCs per second": "RPC na sekundę",
+    "How many RPCs a player may call a second (0: no limit). More are dropped, and each one dropped is a strike.": "Ile RPC gracz może wywołać na sekundę (0: bez limitu). Nadmiarowe są odrzucane, a każde odrzucone to punkt karny.",
+    "RPCs at once": "RPC naraz",
+    "How many RPCs may come at once before the rate applies.": "Ile RPC może przyjść naraz, zanim zacznie obowiązywać limit na sekundę.",
+    "Upload per player": "Wysyłanie na gracza",
+    "What a player may send a second (0: no limit). More is dropped, and each message dropped is a strike.": "Ile gracz może wysłać na sekundę (0: bez limitu). Nadmiar jest odrzucany, a każda odrzucona wiadomość to punkt karny.",
+    "Strikes before a kick": "Punkty karne do wyrzucenia",
+    "A malformed message or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2; points fade at 1 a second. At this many the player is removed (Reject code protocol). 0: never. The player of a local game has no limits.": "Uszkodzona wiadomość lub nieznane RPC to 5 punktów, odrzucone RPC 1, odrzucona wiadomość do 2; punkty maleją o 1 na sekundę. Przy tylu gracz zostaje usunięty (kod Reject protocol). 0: nigdy. Gracz gry lokalnej nie ma limitów.",
+    "Connections per IP address": "Połączeń z jednego adresu IP",
+    "Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address.": "Połączenia z jednego adresu IP naraz. Gracze za jednym routerem (LAN party, akademik) mają wspólny adres."
   }
 }

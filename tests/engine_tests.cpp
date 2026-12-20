@@ -1688,6 +1688,221 @@ static void testHandshakeWithoutAuthentication() {
     CHECK(failing.closed() && failing.closeReason() == "no route");
 }
 
+// ---------------------------------------------------------------- limits against abusive clients (ServerSettings::limits)
+
+namespace limitstest {
+struct RpcCounter final : IServerListener {
+    int* count;
+    explicit RpcCounter(int* c) : count(c) {}
+    void onRpc(ClientId, RpcId, std::span<const uint8_t>) override { ++*count; }
+};
+// Steps the server and the clients until `done` (at most `frames`).
+template <typename Done>
+void run(LoopbackNetwork& net, double& t, ServerHost& server, std::initializer_list<ClientHost*> clients, int frames, Done done) {
+    for (int i = 0; i < frames && !done(); ++i) {
+        t += 0.02;
+        net.setTime(t);
+        server.tick();
+        for (ClientHost* c : clients) c->update(0.02f);
+    }
+}
+std::vector<uint8_t> helloBytes(uint64_t schemaHash) {
+    BitWriter w;
+    proto::writeMsg(w, proto::Msg::Hello);
+    w.writeU32(proto::kVersion);
+    w.writeBits(schemaHash, 64);
+    w.writeString("");
+    w.writeBlob({});
+    proto::writeMsg(w, proto::Msg::End);
+    return {w.bytes().begin(), w.bytes().end()};
+}
+}  // namespace limitstest
+
+// RPC floods are dropped and end in a kick; malformed messages are strikes; a trusted connection (the player of a
+// local game) is never limited; the slot of a removed client is free again at once.
+static void testClientLimits() {
+    using namespace limitstest;
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.finalize();
+    CHECK(rpcs.add("Fire", RpcDirection::ToServer));
+    const RpcId fire = fnv1a32("Fire");
+    const uint8_t payload[4] = {1, 2, 3, 4};
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+
+    ServerSettings settings;
+    settings.limits.rpcsPerSecond = 1.0f;  // a burst of 5, then about one a second
+    settings.limits.rpcBurst = 5.0f;
+    settings.maxClients = 2;
+    {
+        LoopbackNetwork net;
+        ServerHost server(net.server(), components, rpcs, settings);
+        int handled = 0;
+        MapInstance& main = server.createInstance("Main");
+        main.setListener(std::make_unique<RpcCounter>(&handled));
+        main.start();
+        double t = 0;
+        ClientHost flooder(net.connect(), components, rpcs);
+        ClientHost calm(net.connect(), components, rpcs);
+        run(net, t, server, {&flooder, &calm}, 50, [&] { return flooder.connected() && calm.connected() && server.clients().size() == 2; });
+        CHECK(flooder.connected() && calm.connected());
+        // 4 RPCs: within the burst.
+        for (int i = 0; i < 4; ++i) calm.sendRpc(fire, payload);
+        // 30 at once: 5 are taken, the rest are dropped, 1 strike each: removed at the 20th drop.
+        for (int i = 0; i < 30; ++i) flooder.sendRpc(fire, payload);
+        ServerHost::AbuseStats before;
+        run(net, t, server, {&flooder, &calm}, 50, [&] { return flooder.closed(); });
+        CHECK(flooder.closed());
+        CHECK(flooder.rejectCode() == reject::kProtocol);
+        CHECK(handled == 4 + 5);
+        CHECK(server.clients().size() == 1);
+        CHECK(server.abuseStats(server.clients()[0], before) && before.rpcsDropped == 0 && before.malformed == 0);
+        CHECK(calm.connected());
+
+        // The flooder's place is free again: a new player gets in although maxClients is 2.
+        ClientHost next(net.connect(), components, rpcs);
+        run(net, t, server, {&calm, &next}, 50, [&] { return next.connected(); });
+        CHECK(next.connected());
+        CHECK(server.clients().size() == 2);
+    }
+    {
+        // Malformed messages from a raw connection: 5 points each (fading at 1 a second), removed at 20.
+        LoopbackNetwork net;
+        ServerHost server(net.server(), components, rpcs, settings);
+        server.createInstance("Main").start();
+        auto raw = net.connect();
+        double t = 0;
+        auto pump = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                t += 0.02;
+                net.setTime(t);
+                server.tick();
+                raw->update();
+            }
+        };
+        bool welcomed = false, rejected = false, disconnected = false;
+        auto readAll = [&] {
+            NetEvent ev;
+            while (raw->poll(ev)) {
+                if (ev.type == NetEvent::Type::Disconnected) disconnected = true;
+                if (ev.type != NetEvent::Type::Message || ev.data.empty()) continue;
+                if (ev.data[0] == static_cast<uint8_t>(proto::Msg::Welcome)) welcomed = true;
+                if (ev.data[0] == static_cast<uint8_t>(proto::Msg::Reject)) {
+                    BitReader r(ev.data);
+                    r.readU8();
+                    rejected = r.readString() == reject::kProtocol;
+                }
+            }
+        };
+        pump(2);
+        readAll();
+        const std::vector<uint8_t> hello = helloBytes(combinedSchemaHash(components, rpcs));
+        raw->send(1, Channel::Reliable, hello);
+        pump(5);
+        readAll();
+        CHECK(welcomed && server.clients().size() == 1);
+        const ClientId id = server.clients().empty() ? kNoClient : server.clients()[0];
+        const uint8_t garbage[3] = {0xEE, 0x01, 0x02};                       // an unknown message type
+        const uint8_t truncated[2] = {static_cast<uint8_t>(proto::Msg::RpcToServer), 0x01};  // an RPC cut short
+        raw->send(1, Channel::Reliable, garbage);
+        raw->send(1, Channel::Reliable, truncated);
+        raw->send(1, Channel::Unreliable, garbage);                              // no Epoch record
+        pump(3);
+        readAll();
+        ServerHost::AbuseStats stats;
+        CHECK(server.abuseStats(id, stats) && stats.malformed == 3 && stats.strikes > 10.0f);
+        CHECK(!rejected && server.clients().size() == 1);
+        raw->send(1, Channel::Reliable, garbage);
+        raw->send(1, Channel::Reliable, garbage);
+        pump(5);
+        readAll();
+        CHECK(rejected && disconnected);
+        CHECK(server.clients().empty());
+        CHECK(server.pendingConnections() == 0);
+
+        // Before the handshake nothing bigger than a credential is taken.
+        auto big = net.connect();
+        pump(2);
+        std::vector<uint8_t> huge(proto::kMaxCredentialBytes + 8192, 0);
+        huge[0] = static_cast<uint8_t>(proto::Msg::Hello);
+        big->send(1, Channel::Reliable, huge);
+        pump(5);
+        big->update();
+        NetEvent ev;
+        bool bigRejected = false;
+        while (big->poll(ev))
+            if (ev.type == NetEvent::Type::Disconnected) bigRejected = true;
+        CHECK(bigRejected);
+        CHECK(server.pendingConnections() == 0);
+    }
+    {
+        // A trusted connection is not limited (a local game's own player).
+        LoopbackNetwork net;
+        ServerHost server(net.server(), components, rpcs, settings);
+        server.setTrustedConnections([](ConnectionId) { return true; });
+        int handled = 0;
+        MapInstance& main = server.createInstance("Main");
+        main.setListener(std::make_unique<RpcCounter>(&handled));
+        main.start();
+        double t = 0;
+        ClientHost player(net.connect(), components, rpcs);
+        run(net, t, server, {&player}, 50, [&] { return player.connected(); });
+        for (int i = 0; i < 30; ++i) player.sendRpc(fire, payload);
+        run(net, t, server, {&player}, 10, [&] { return handled == 30; });
+        CHECK(handled == 30);
+        CHECK(player.connected());
+    }
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
+// A refused client (here: built from other code) leaves the server at once, over real UDP too: its place in
+// maxClients is free for the next player (ENet reported no Disconnected for a connection the server closed).
+static void testEnetRefusedClientFreesSlot() {
+    TestState s1, s2;
+    TestModule good(s1), bad(s2, /*alteredSchema*/ true);
+    ComponentRegistry cGood, cBad;
+    RpcRegistry rGood, rBad;
+    registerBuiltins(cGood);
+    registerBuiltins(cBad);
+    good.registerTypes(cGood, rGood);
+    bad.registerTypes(cBad, rBad);
+    cGood.finalize();
+    cBad.finalize();
+
+    std::string error;
+    EnetServerSettings net{.port = 47393, .maxClients = 8, .bindAddress = "127.0.0.1"};
+    auto serverTransport = listenEnet(net, &error);
+    CHECK(serverTransport != nullptr);
+    if (!serverTransport) return;
+    ServerSettings settings;
+    settings.maxClients = 1;
+    ServerHost server(*serverTransport, cGood, rGood, settings);
+    server.createInstance("Main").start();
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+    auto step = [&](std::initializer_list<ClientHost*> clients, int frames, auto done) {
+        for (int i = 0; i < frames && !done(); ++i) {
+            server.tick();
+            for (ClientHost* c : clients) c->update(0.01f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    ClientHost wrong(connectEnet("127.0.0.1", net.port, &error), cBad, rBad);
+    step({&wrong}, 300, [&] { return wrong.closed(); });
+    CHECK(wrong.rejectCode() == reject::kSchema);
+    step({}, 5, [] { return false; });
+    CHECK(server.pendingConnections() == 0);
+    ClientHost right(connectEnet("127.0.0.1", net.port, &error), cGood, rGood);
+    step({&right}, 300, [&] { return right.connected() || right.closed(); });
+    CHECK(right.connected());
+    CHECK(right.rejectCode().empty());
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
 // Player > Game type and Start mode, Network > Local: saved, read back, defaults for old projects.
 // client.json / server.json next to a built game: hand-edited, so missing, partial and broken files are fine.
 static void testConnectionFiles() {
@@ -5308,6 +5523,8 @@ int main(int argc, char** argv) {
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},
+        {"limits against abusive clients", testClientLimits},
+        {"a refused client frees its slot (ENet)", testEnetRefusedClientFreesSlot},
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},

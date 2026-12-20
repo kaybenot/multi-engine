@@ -1,5 +1,6 @@
 #include "me/net/EnetTransport.h"
 
+#include <algorithm>
 #include <deque>
 #include <mutex>
 #include <unordered_map>
@@ -77,6 +78,11 @@ public:
             if (error) *error = "cannot listen on UDP port " + std::to_string(settings.port) + " (already in use?)";
             return false;
         }
+        // ENet's defaults let one peer make the server hold 32 MB per message and 32 MB of unread data, and
+        // take every slot from one address.
+        host_->maximumPacketSize = std::max<size_t>(settings.maxMessageBytes, 1024);
+        host_->maximumWaitingData = std::max<size_t>(settings.maxWaitingBytes, host_->maximumPacketSize);
+        if (settings.maxConnectionsPerAddress > 0) host_->duplicatePeers = settings.maxConnectionsPerAddress;
         return true;
     }
 
@@ -134,8 +140,14 @@ public:
         auto it = peers_.find(connection);
         if (it == peers_.end()) return;
         enet_peer_disconnect_later(it->second, 0);  // after queued (reliable) data, e.g. a kick reason
-        it->second->data = nullptr;
+        it->second->data = nullptr;                 // ENet's own DISCONNECT for it (later) is ignored
         peers_.erase(it);
+        // Like the in-memory network: the server gets a Disconnected for a connection it closed itself, so it
+        // has one cleanup path (without it a refused connection kept its place and counted toward maxClients).
+        NetEvent out;
+        out.type = NetEvent::Type::Disconnected;
+        out.connection = connection;
+        inbox_.push_back(std::move(out));
     }
 
     void flush() override { enet_host_flush(host_); }

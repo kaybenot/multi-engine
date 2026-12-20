@@ -68,6 +68,19 @@ struct ServerSettings {
     // moves the same step the client predicted. Never longer than the player's maximum input age.
     bool commandsWaitForInputs = true;
     GroupSettings groups;  // high-fidelity groups, their history and view tiers
+    // Limits against a client that floods or fuzzes the server (docs/design/network-security.md). They do not apply to
+    // trusted connections (ServerHost::setTrustedConnections: the player of a local game).
+    struct ClientLimits {
+        float rpcsPerSecond = 60.0f;  // RPCs to the server per second per player (0: no limit); more are dropped
+        float rpcBurst = 120.0f;      // ...and at once
+        float bytesPerSecond = 256.0f * 1024.0f;  // what one connection may send a second (0: no limit); more is dropped
+        float bytesBurst = 1024.0f * 1024.0f;     // ...and at once
+        // Strikes: a malformed message, an unknown message type or RPC 5 points, a dropped RPC 1, a dropped reliable
+        // message 2, a dropped unreliable one 0.5. They fade at strikeDecay a second; at maxStrikes the player is
+        // removed (Reject code "protocol"). 0: never.
+        float maxStrikes = 20.0f;
+        float strikeDecay = 1.0f;
+    } limits;
 };
 
 // Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge

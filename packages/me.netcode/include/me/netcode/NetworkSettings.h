@@ -48,6 +48,15 @@ struct NetworkSettings {
         // code has seen every input up to then (an action started from an input drives that step, as predicted).
         bool commandsWaitForInputs = true;
     } realtime;
+    // Limits against clients that flood or fuzz the server (docs/design/network-security.md; ServerSettings::limits).
+    // Not for the player of a local game. JSON: "security": {...}.
+    struct Security {
+        float rpcsPerSecond = 60.0f;        // RPCs a player may call a second (0: no limit); more are dropped
+        float rpcBurst = 120.0f;            // ...and at once
+        float kilobytesPerSecond = 256.0f;  // what a player may send a second (0: no limit); more is dropped
+        float maxStrikes = 20.0f;           // points for malformed or dropped messages before a kick (0: never)
+        uint32_t maxConnectionsPerAddress = 16;  // connections from one IP address at once (0: no limit)
+    } security;
     struct Local {
         uint32_t tickRate = 60;             // Hz
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)

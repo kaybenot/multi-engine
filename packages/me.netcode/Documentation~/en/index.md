@@ -174,6 +174,19 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
 | a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 
+## Security
+
+The server protects itself from clients that flood or fuzz it (Project Settings → Network → **Security**):
+
+- **RPCs:** at most 60 a second per player (120 at once); more are dropped.
+- **Upload:** at most 256 KB a second per player; more is dropped.
+- **Strikes:** a malformed message, an unknown message type or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2. Points fade at 1 a second; at 20 the player is removed with the Reject code `protocol` (`RejectCodes.Protocol` in [me.auth](package:me.auth)).
+- **Connections:** at most 16 from one IP address; before the handshake a message may be at most 20 KB.
+
+The player of a local game has no limits; friends who join it over the network (co-op with a host) do. Play mode in the editor is limited like a dedicated server, so a game that calls too many RPCs shows a warning in the log there first. Raise the limits for a game that really needs more (an RPC per frame from every player), or send such data in the input stream instead.
+
+Connections are not encrypted yet; see [the design note](https://github.com/kaybenot/multi-engine/blob/main/docs/design/network-security.md) for what is planned.
+
 ## In C++: hooking into server and client worlds
 
 A native package hears about every map instance (a server world) and client world created in its process by also deriving from `me::NetcodeHooks` (`onServerCreated` is for the server process as a whole) - that is how [Physics](package:me.physics) gives each world its simulation:
