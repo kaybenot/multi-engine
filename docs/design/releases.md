@@ -96,7 +96,8 @@ it does not know. `schema` changes only when a change would break existing hubs.
 ## Stages
 
 1. Release workflow, manifest, changelog (this note).
-2. The engine's editor: `--create-project`, and the editor started without `--project` points to the hub.
+2. The engine's editor: `--create-project` (with stage 1, so the first release already has it), and the editor
+   started without `--project` points to the hub.
 3. The standalone hub (multi-engine-hub).
 4. The hub is removed from the editor (Hub.cpp, its menus, the documentation).
 
