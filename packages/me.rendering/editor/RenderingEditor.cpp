@@ -549,7 +549,7 @@ private:
         for (int s : kSizes) {
             ImGui::SameLine();
             const std::string label = std::to_string(s);
-            if (ImGui::SmallButton(label.c_str())) {
+            if (ui::button(label.c_str(), ui::Icon::None)) {
                 size[0] = size[1] = s;
                 changed = true;
             }
@@ -569,7 +569,7 @@ private:
         ImGui::Spacing();
         if (cameras == 0) ui::hint(tr("No camera of the open scene draws into it."));
         else ImGui::TextUnformatted(trf("Cameras of the open scene that draw into it: {}", cameras).c_str());
-        if (ImGui::Button(tr("Create a Camera That Draws Into It"))) {
+        if (ui::button(tr("Create a Camera That Draws Into It"), ui::Icon::None)) {
             const EntityId e = context_->createEntity((pathToUtf8(info.path.stem()) + " Camera").c_str());
             if (e != kInvalidEntity && cameraId != kInvalidComponent) {
                 if (auto* c = static_cast<Camera*>(world.add(cameraId, e))) c->targetTexture = info.id;
