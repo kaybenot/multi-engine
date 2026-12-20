@@ -127,6 +127,14 @@ struct ClipRegion {
     bool empty() const { return preset.empty() && bones.empty(); }
 };
 
+// A clip this one is made to continue ("follows"): the Studio plays it before this clip (a greyed lead-in) and
+// "Match start" sets this clip's first keys to its pose at `at` (seconds; < 0: its end). Editor data.
+struct ClipFollow {
+    uint64_t clip = 0;  // its file (a .clip, or a model)
+    std::string name;   // its clip in that file (empty: the file's first)
+    float at = -1.0f;
+};
+
 struct ClipSource {
     std::string name;
     // A correction layer over a clip of an import ("base"): the tracks change that clip, and a new import of
@@ -135,6 +143,10 @@ struct ClipSource {
     ClipBase base;
     ClipOrigin source;  // converted from an import (ClipConversion.h)
     ClipRegion region;
+    std::vector<ClipFollow> follows;
+    // Entry variants (AnimationClip.h: ClipEntry): per clip before it, a correction from that clip's pose that fades
+    // out; the run time uses it when this clip starts right after that one ("entries").
+    std::vector<ClipEntry> entries;
     float length = 1.0f;      // seconds
     float sampleRate = 30.0f; // what the compiled clip is sampled at: 30 or 60
     bool loop = true;

@@ -76,11 +76,12 @@ void enterState(const AnimatorController& c, MachineState& m, int state, float f
         return;
     }
     float fade = fallbackFade;
-    bool found = false;
+    bool found = false, crossFade = false;
     for (int pass = 0; pass < 2 && !found; ++pass)  // current -> state first, then any -> state
         for (const AnimatorTransition& t : c.transitions)
             if (t.to == state && (pass == 0 ? t.from == m.state : t.from < 0)) {
                 fade = t.duration;
+                crossFade = t.crossFade;
                 found = true;
                 break;
             }
@@ -88,6 +89,8 @@ void enterState(const AnimatorController& c, MachineState& m, int state, float f
     m.nextTime = 0.0f;
     m.fade = 0.0f;
     m.fadeDuration = fade;
+    m.inertialFade = !crossFade;
+    ++m.transitions;
     if (fade <= 0.0f) {
         m.state = state;
         m.time = 0.0f;
@@ -104,7 +107,11 @@ void stepMachine(const AnimatorController& c, const AnimationParameters* params,
         for (size_t i = 0; i < c.parameters.size(); ++i) m.consumed[i] = paramValue(c, params, c.parameters[i].hash);
     }
     if (m.state < 0 || static_cast<size_t>(m.state) >= c.states.size()) {
-        m = MachineState{std::clamp(c.defaultState, 0, static_cast<int>(c.states.size()) - 1), 0.0f, -1, 0.0f, 0.0f, 0.0f, m.consumed};
+        MachineState fresh;
+        fresh.state = std::clamp(c.defaultState, 0, static_cast<int>(c.states.size()) - 1);
+        fresh.transitions = m.transitions;
+        fresh.consumed = std::move(m.consumed);
+        m = std::move(fresh);
         out.entered = true;
         out.enteredState = m.state;
         passEvents(c, m.state, -1e-6f, 0.0f, out);  // events at time 0
@@ -139,6 +146,8 @@ void stepMachine(const AnimatorController& c, const AnimationParameters* params,
             m.nextTime = 0.0f;
             m.fade = 0.0f;
             m.fadeDuration = t.duration;
+            m.inertialFade = !t.crossFade;
+            ++m.transitions;
             out.entered = true;
             out.enteredState = t.to;
             out.enterFade = t.duration;

@@ -18,6 +18,8 @@ struct MachineState {
     int next = -1;           // the state being faded to (-1: none)
     float nextTime = 0.0f;
     float fade = 0.0f, fadeDuration = 0.0f;  // seconds into / of the cross-fade
+    bool inertialFade = false;  // the fade to `next` is inertialized: poses show `next` only (Inertialization.h)
+    uint32_t transitions = 0;   // counts fades started (the pose system notices new ones)
     std::vector<float> consumed;  // per controller parameter: the trigger count already used
 };
 

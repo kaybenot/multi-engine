@@ -18,6 +18,7 @@ me_add_package(
         src/Bvh.cpp
         src/PropertyAnimation.cpp
         src/BlendTree.cpp
+        src/Inertialization.cpp
         src/AnimatorController.cpp
         src/StateMachine.cpp
         src/AnimationComponents.cpp

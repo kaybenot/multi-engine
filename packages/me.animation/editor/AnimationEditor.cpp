@@ -449,11 +449,11 @@ public:
             .title = "Create / change an animator controller",
             .description =
                 "Writes an .animator under Assets/: a state machine of animations. The server runs it "
-                "(state, gameplay events), clients follow its state and cross-fade the poses. Give the whole controller: parameters "
+                "(state, gameplay events), clients follow its state and blend the poses. Give the whole controller: parameters "
                 "[{name, type: float|bool|trigger, default}], states [{name, motion: a model file (+ clip) or a .blendtree, speed, loop, "
                 "position: [x, y] in the graph, events: [{name, time: 0..1 of the state, server: true = gameplay event on the server, false = "
                 "cosmetic on clients}]}], defaultState, transitions [{from: state or 'Any', to, conditions: [{parameter, op: > < == != true "
-                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade)}]. layers: up to 3 more state "
+                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade), blend (inertial by default: only the new state plays and the pose difference decays; crossfade: both play, mixed)}]. layers: up to 3 more state "
                 "machines over the base, on the same parameters [{name, blend: override|additive, weight 0..1, weightParameter (a float "
                 "parameter multiplying it), mask: {preset: upperBody|lowerBody|head|arms|leftArm|rightArm|legs, bones: [names, each with "
                 "the bones below], exclude: [...]}, states, transitions, defaultState}] - e.g. an upper-body attack layer over walking. "

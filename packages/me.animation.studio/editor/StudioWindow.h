@@ -26,6 +26,7 @@
 #include "PosePreview.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/CurveTools.h"
+#include "me/animation/Inertialization.h"
 #include "me/animation/PoseTools.h"
 #include "me/animation/Rig.h"
 #include "me/animation/RigPosing.h"
@@ -94,6 +95,17 @@ private:
     void replaceFromTake();           // the converted clip made again from its model's take as imported now
     void applyPoseEdit(const std::vector<anim::BoneTransform>& pose);  // a whole-pose change (library, mirror)
     void afterKeyEdit(const char* step);  // undo step, recompile, the pose at the cursor
+
+    // ---- chaining clips: follows, lead-in, Match start, entry variants (StudioFollows.cpp)
+    void drawFollowsPanel();  // the inspector
+    const anim::AnimationClip* followClip(const anim::ClipFollow& f, std::shared_ptr<const anim::AnimationClipSet>& keep) const;
+    // The pose of a clip this one follows, `before` seconds before it hands over (false: it could not be loaded).
+    bool followPose(const anim::ClipFollow& f, float before, std::vector<anim::BoneTransform>& out) const;
+    const anim::ClipEntry* entryFor(const anim::ClipFollow& f) const;
+    void matchStart(const anim::ClipFollow& f);
+    void makeEntryFrom(const anim::ClipFollow& f);
+    void playLeadIn(int follow);
+    void updateLeadIn(float dt);
 
     // ---- viewport (StudioViewport.cpp)
     void drawViewport(ImVec2 size);
@@ -174,6 +186,14 @@ private:
     CurveKeyRef curveKey_;      // the selected key of the curve editor
     int curveDragPart_ = 0;     // 0 none, 1 the key, 2 its in handle, 3 its out handle
     float curveMin_ = -1.0f, curveMax_ = 1.0f;  // the value range shown (kept while dragging)
+
+    // playback with a lead-in (the end of a clip this one follows, then the hand-over)
+    int leadFollow_ = -1;   // -1: plain playback
+    float leadLeft_ = 0.0f; // seconds of the lead-in still to play
+    float leadDt_ = 0.0f;
+    anim::EntryCorrection leadEntry_;
+    anim::Inertializer leadInertial_;
+    std::vector<anim::BoneTransform> leadShown_, leadShownBefore_;
 
     // pose libraries
     std::filesystem::path poseLibraryPath_;

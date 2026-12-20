@@ -169,6 +169,24 @@
     "The model has no such take any more: ": "Model nie ma już takiego take'a: ",
     "The model was imported again with a changed take.": "Model zaimportowano ponownie ze zmienionym take'iem.",
     "The model's takes as imported are missing: reimport the model": "Brakuje zaimportowanych take'ów modelu: zaimportuj model ponownie",
-    "Whole body": "Całe ciało"
+    "Whole body": "Całe ciało",
+    "+ Follows clip...": "+ Następuje po klipie...",
+    "After %s": "Po %s",
+    "Clips this one continues (combo steps, sit -> stand): preview the hand-over, match the first frame to their pose, or make an entry variant for each of them.": "Klipy, które ten kontynuuje (kroki kombosa, siad -> wstawanie): podejrzyj przejście, dopasuj pierwszą klatkę do ich pozy albo zrób wariant wejścia dla każdego z nich.",
+    "Entry from": "Wejście z",
+    "Entry: %d bones over": "Wejście: %d kości przez",
+    "Follows": "Następuje po",
+    "From its end": "Od jego końca",
+    "Key this clip's first frame to that clip's pose (exact continuity from that clip only)": "Kluczuj pierwszą klatkę tego klipu pozą tamtego (dokładna ciągłość, tylko z tamtym klipem)",
+    "Lead-in: %s (%.2f s)": "Wstęp: %s (%.2f s)",
+    "Make entry": "Zrób wejście",
+    "Match start": "Dopasuj początek",
+    "Play the end of that clip, then this one, with the transition a game shows": "Odtwórz koniec tamtego klipu, a potem ten, z przejściem takim jak w grze",
+    "Remove (its entry variant stays until you remove it)": "Usuń (jego wariant wejścia zostaje, dopóki go nie usuniesz)",
+    "Remove entry": "Usuń wejście",
+    "Store a correction from that clip's pose that fades out: the clip keeps its own start and plays smoothly after that clip (and after others with their own entries)": "Zapisz wygasającą korektę od pozy tamtego klipu: klip zachowuje własny początek i płynnie gra po tamtym klipie (i po innych z własnymi wejściami)",
+    "The clip before it could not be loaded": "Nie udało się wczytać poprzedniego klipu",
+    "Update entry": "Odśwież wejście",
+    "Where that clip hands over to this one": "Gdzie tamten klip przechodzi w ten"
   }
 }
