@@ -56,6 +56,9 @@ public:
     virtual ~ExpressionScope() = default;
     // False when it does not exist (the expression then uses 0 / "").
     virtual bool lookup(std::string_view reference, Value& out) = 0;
+    // Templates escape '<' in what they insert (rich text elements: a player's name cannot add tags), except
+    // localized strings.
+    virtual bool escapesMarkup() const { return false; }
 };
 
 class Expression {
@@ -92,6 +95,7 @@ private:
         std::string literal;
         Expression expression;
         std::string key;        // a whole-text localization key ("@menu.play" -> "menu.play")
+        bool trusted = false;   // reads only localized strings: never escaped
         bool isExpression = false;
         int decimals = -1;
         bool percent = false;

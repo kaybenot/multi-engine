@@ -373,6 +373,8 @@ void WorldResources::wrapLines(AssetId font, float size, std::string_view text, 
 
 float WorldResources::lineHeight(AssetId font, float size) { return fonts ? fonts->lineHeight(font, size) : size * 1.2f; }
 
+float WorldResources::ascent(AssetId font, float size) { return fonts ? fonts->ascent(font, size) : size * 0.8f; }
+
 bool WorldResources::imageSize(AssetId image, Vec2& out) { return fonts && fonts->imageSize(image, out); }
 
 std::shared_ptr<const DocumentDesc> WorldResources::document(AssetId id) {
@@ -445,6 +447,10 @@ public:
 
     void pointer(UiInstance& /*ui*/, const UiPointerEvent& event) override {
         if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitPointer(*doc, event);
+    }
+
+    void link(UiInstance& /*ui*/, int node, const std::string& link) override {
+        if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitLink(*doc, node, link);
     }
 
 private:
@@ -662,6 +668,20 @@ void UiWorld::emitSignal(Doc& doc, SignalKind kind, int node) {
 }
 
 // Pointer events of a document for game code (UiPointerEntered / Exited / Pressed / Released).
+void UiWorld::emitLink(Doc& doc, int node, const std::string& link) {
+    if (!interactive_ || !doc.ui || events_.linkClicked < 0 || !doc.ui->isAlive(node)) return;
+    UiInstance& ui = *doc.ui;
+    UiLinkClicked e;
+    e.asset = doc.asset;
+    e.tag = ui.tagOf(node);
+    e.document = doc.entity;
+    e.element = ui.idOf(node);
+    copyName(e.name, ui.node(node).desc.name);
+    copyName(e.link, link);
+    EventBus& bus = world_.events();
+    if (bus.type(static_cast<uint32_t>(events_.linkClicked)).layout.size == sizeof(e)) bus.emit(static_cast<uint32_t>(events_.linkClicked), &e, "UI");
+}
+
 void UiWorld::emitPointer(Doc& doc, const UiPointerEvent& event) {
     if (!interactive_ || !doc.ui) return;
     UiInstance& ui = *doc.ui;

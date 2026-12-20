@@ -66,6 +66,7 @@ public:
     Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) override;
     void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out) override;
     float lineHeight(AssetId font, float size) override;
+    float ascent(AssetId font, float size) override;
     bool imageSize(AssetId image, Vec2& out) override;
     std::shared_ptr<const DocumentDesc> document(AssetId id) override;
     std::shared_ptr<const StyleSheetDesc> styleSheet(AssetId id) override;
@@ -154,6 +155,7 @@ private:
     void onEvent(int32_t type, const void* data);
     void emitSignal(Doc& doc, SignalKind kind, int node);
     void emitPointer(Doc& doc, const UiPointerEvent& event);
+    void emitLink(Doc& doc, int node, const std::string& link);
 
     struct FieldRef {
         ComponentId component = kInvalidComponent;

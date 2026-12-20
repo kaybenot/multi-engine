@@ -247,7 +247,10 @@ public static unsafe class Ui
     }
 
     /// <summary>Sets what a text, button, toggle label, progress bar label or text field shows. A binding of the element
-    /// (bind.text) overwrites it every frame.</summary>
+    /// (bind.text) overwrites it every frame. A text that starts with <c>@</c> is a localization key (<see cref="Loc"/>): it
+    /// shows the key's string and follows <see cref="Loc.Language"/> (<c>@@</c> shows a literal <c>@</c>; text fields take
+    /// any text as it is). In a rich text element tags work (<c>&lt;b&gt;</c>, <c>&lt;color=...&gt;</c>, <c>&lt;icon=...&gt;</c>): pass text
+    /// from players through <see cref="EscapeRichText"/>.</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The element.</param>
     /// <param name="text">The new text.</param>
@@ -273,6 +276,12 @@ public static unsafe class Ui
         fixed (byte* p = buffer) NativeGetText(h, 0, document.Value, element.Value, p, buffer.Length);
         return Encoding.UTF8.GetString(buffer, 0, length);
     }
+
+    /// <summary>Text from players (names, chat) for a rich text element: every <c>&lt;</c> doubled, so it cannot add tags.
+    /// Bindings escape what they insert by themselves.</summary>
+    /// <param name="text">Any text.</param>
+    /// <returns>The text with <c>&lt;</c> as <c>&lt;&lt;</c>.</returns>
+    public static string EscapeRichText(string text) => string.IsNullOrEmpty(text) ? "" : text.Replace("<", "<<");
 
     /// <summary>Sets a slider's or progress bar's value (clamped to its min / max, snapped to its step) or a dropdown's
     /// selected index.</summary>

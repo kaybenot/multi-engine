@@ -23,6 +23,7 @@
 #include "me/ui/UiChart.h"
 #include "me/ui/UiExpression.h"
 #include "me/ui/UiModel.h"
+#include "me/ui/UiRichText.h"
 
 namespace me::ui {
 
@@ -49,7 +50,9 @@ public:
     virtual Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) = 0;
     // The lines the text breaks into at wrapWidth (views into `text`). Default: split at '\n'.
     virtual void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out);
-    virtual float lineHeight(AssetId font, float size) { return size * 1.2f; }
+    virtual float lineHeight(AssetId /*font*/, float size) { return size * 1.2f; }
+    // From a line's top to its baseline (rich text with several sizes lines them up on it).
+    virtual float ascent(AssetId /*font*/, float size) { return size * 0.8f; }
     // The pixel size of a texture asset (false: unknown / not loaded).
     virtual bool imageSize(AssetId /*image*/, Vec2& /*out*/) { return false; }
     virtual std::shared_ptr<const DocumentDesc> document(AssetId /*id*/) { return nullptr; }
@@ -66,8 +69,9 @@ struct ResolvedStyle {
     Color handleColor{0.88f, 0.9f, 0.93f, 1.0f};
     Color shadowColor;
     float borderWidth = 0.0f, radius = 0.0f, fontSize = 24.0f, opacity = 1.0f, shadowSize = 0.0f, transition = 0.0f;
+    float lineSpacing = 1.0f;
     Vec2 shadowOffset;
-    AssetId font = 0, image = 0;
+    AssetId font = 0, image = 0, boldFont = 0, italicFont = 0;
     ImageMode imageMode = ImageMode::Stretch;
     Edges slice;
     TextAlign textAlign = TextAlign::Left;
@@ -104,6 +108,8 @@ public:
     virtual void emit(UiInstance& /*ui*/, int /*node*/, const ActionDesc& /*action*/, ExpressionScope* /*extra*/) {}
     // A "close" action.
     virtual void close(UiInstance& /*ui*/) {}
+    // A rich text link (<link=id>) was clicked.
+    virtual void link(UiInstance& /*ui*/, int /*node*/, const std::string& /*link*/) {}
     // A click, change, submit (node >= 0) or cancel (node = the focused one or -1), after the element's own actions ran.
     virtual void signal(UiInstance& /*ui*/, SignalKind /*kind*/, int /*node*/) {}
     // The pointer came over / left an element, or a mouse button went down / up (see UiPointerEvent).
@@ -180,6 +186,14 @@ public:
         Vec2 contentSize;       // ScrollView: the size of its children
         int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
         std::shared_ptr<ChartData> chart;  // Chart: its series (bound ones refreshed by update())
+        // the text laid out (rich text, multi-line fields), kept while text, width and style stay the same
+        struct TextCache {
+            TextLayout layout;
+            std::string source;
+            float wrap = -1.0f, align = -1.0f;
+            uint64_t style = 0, tokens = 0;
+        };
+        std::shared_ptr<TextCache> textCache;
         Rect rect;              // layout result, document units
         ResolvedStyle target;   // where the style is going (state changes)
         ResolvedStyle shown;    // what is drawn (blends toward target)
@@ -310,6 +324,7 @@ public:
     public:
         Scope(const UiInstance& ui, int node, ExpressionScope* outer) : ui_(ui), node_(node), outer_(outer) {}
         bool lookup(std::string_view reference, Value& out) override;
+        bool escapesMarkup() const override { return node_ >= 0 && ui_.isRichText(node_); }
 
     private:
         const UiInstance& ui_;
@@ -319,6 +334,17 @@ public:
 
     // Text shown by an element (password dots, a dropdown's option).
     std::string displayText(int i) const;
+    // Whether an element's label is rich text, and its layout at a width (wrapWidth <= 0: no wrapping; alignWidth:
+    // the width lines are aligned in, 0 = the widest line). Kept until the text, the widths or the style change.
+    bool isRichText(int i) const;
+    const TextLayout& textLayout(int i, std::string_view text, float wrapWidth, float alignWidth);
+    // The layout of a label as it is drawn (Text, Button, Toggle) and the top left corner it is drawn at.
+    const TextLayout& labelLayout(int i, Vec2& origin);
+    // A rich text icon by name (document, then style sheets; 0 = none).
+    AssetId icon(std::string_view name) const;
+    // The link under the pointer (rich text): its element and index into the layout's links, or -1.
+    int hoveredLinkNode() const { return linkNode_; }
+    int hoveredLink() const { return link_; }
     // Value 0..1 of sliders and progress bars.
     float normalizedValue(int i) const;
     uint64_t version() const { return version_; }  // bumps on every change (editor previews)
@@ -379,6 +405,7 @@ private:
     // style classes: name -> rules in increasing priority (sheets in order, then documents)
     std::unordered_map<std::string, std::vector<const StyleRule*>> classes_;
     std::vector<std::pair<std::string, Color>> tokens_;  // later wins
+    std::vector<std::pair<std::string, AssetId>> icons_;  // later wins
     std::vector<std::pair<std::string, Value>> vars_;
     std::vector<Reaction> reactions_;
     std::vector<std::string> problems_;
@@ -399,6 +426,9 @@ private:
     int downNode_[3] = {-1, -1, -1};
     Vec2 pointer_;
     bool hasPointer_ = false;
+    int linkNode_ = -1, link_ = -1;          // the rich text link under the pointer
+    int linkDownNode_ = -1, linkDown_ = -1;  // where the left button went down on a link
+    int linkUnder(int node, Vec2 p);
     void pointerButton(int button, bool pressed, bool released, int over, const UiInputFrame& in);
     int scrollDrag_ = -1;    // a ScrollView whose scrollbar is dragged
     float scrollGrab_ = 0.0f;

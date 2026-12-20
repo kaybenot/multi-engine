@@ -141,7 +141,10 @@ struct StyleProps {
     std::optional<float> radius;
     std::optional<ColorValue> color;       // text, check marks, carets
     std::optional<AssetId> font;           // a .ttf / .otf asset (0 = the default font)
+    std::optional<AssetId> boldFont;       // rich text <b> (0 / none: the font drawn thicker)
+    std::optional<AssetId> italicFont;     // rich text <i> (0 / none: the font slanted)
     std::optional<float> fontSize;
+    std::optional<float> lineSpacing;      // times the font's line height (1 = as the font says)
     std::optional<TextAlign> textAlign;
     std::optional<VerticalAlign> verticalAlign;
     std::optional<bool> wrap;              // text wraps at the element's width
@@ -304,6 +307,7 @@ struct ElementDesc {
     float step = 0.0f;        // Slider: 0 = continuous
     bool checked = false;     // Toggle
     std::vector<std::string> options;  // Dropdown
+    bool richText = false;    // Text, Button, Toggle: tags in the text (<b>, <color=...>, <icon=...>, UiRichText.h)
     bool scrollHorizontal = false, scrollVertical = true;  // ScrollView
     AssetId templateDocument = 0;     // Template: a .meui
     ChartDesc chart;                  // Chart
@@ -350,6 +354,7 @@ struct DocumentDesc {
     std::vector<AssetId> styleSheets;                        // .meuss, applied in order (later wins)
     std::vector<std::pair<std::string, Color>> tokens;       // "accent" -> color
     std::vector<StyleClass> classes;                         // the document's own classes (win over sheets)
+    std::vector<std::pair<std::string, AssetId>> icons;      // rich text <icon=name> -> a texture (win over sheets)
     std::vector<std::pair<std::string, std::string>> variables;  // initial values of $variables
     bool navigation = false;   // gamepad / arrow keys move the focus between controls (menus)
     std::string firstFocus;    // the element focused first when navigation starts
@@ -367,6 +372,7 @@ struct StyleSheetDesc {
     int version = 1;
     std::vector<std::pair<std::string, Color>> tokens;
     std::vector<StyleClass> classes;
+    std::vector<std::pair<std::string, AssetId>> icons;  // rich text <icon=name>: gamepad buttons, currencies
     bool operator==(const StyleSheetDesc&) const = default;
 };
 

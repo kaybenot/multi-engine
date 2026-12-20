@@ -8,6 +8,7 @@
 #include "me/testing/Check.h"
 #include "me/ui/UiInstance.h"
 #include "me/ui/UiLocalization.h"
+#include "me/ui/UiRichText.h"
 #include "UiTestSupport.h"
 
 using namespace me::ui;
@@ -102,6 +103,167 @@ void testLocalization() {
     loc.setLanguage("");
 }
 
+// Glyphs are half the font size wide (TestResources), lines as high as the font.
+void testRichTextLayout() {
+    TestResources res;
+    res.images[7] = {64, 32};  // a 2:1 icon
+    TextLayoutParams p;
+    p.size = 20.0f;
+    p.rich = true;
+    p.token = [](std::string_view name, Color& out) {
+        if (name != "accent") return false;
+        out = {0, 0, 1, 1};
+        return true;
+    };
+    p.icon = [](std::string_view name) -> AssetId { return name == "coin" ? 7 : 0; };
+    TextLayout l;
+
+    layoutText("a <b>bold</b> <color=#ff0000>red</color> <color=$accent>tok</color>", p, res, l);
+    CHECK(l.text == "a bold red tok");
+    CHECK(l.lines.size() == 1 && near(l.size.x, 14 * 10 + 20 * 0.04f));  // 14 characters; faux bold is a little wider
+    bool bold = false, red = false, token = false;
+    for (const TextRun& r : l.runs) {
+        const std::string t = l.text.substr(r.begin, r.end - r.begin);
+        if (t == "bold") bold = (r.flags & kRunFauxBold) != 0 && (r.flags & kRunBold) != 0;
+        if (t == "red") red = r.hasColor && r.color.r == 1.0f;
+        if (t == "tok") token = r.hasColor && r.color.b == 1.0f;
+    }
+    CHECK(bold && red && token);
+
+    // literal '<', unknown tags, unclosed and stray tags
+    layoutText("1 << 2, <3, <wave>x</wave>, </b>, <color=nope>c", p, res, l);
+    CHECK(l.text == "1 < 2, <3, <wave>x</wave>, </b>, <color=nope>c");
+    CHECK(stripRichText("<i>it<u>al</u></i>ic<<") == "italic<");
+    CHECK(escapeRichText("<b>x") == "<<b>x");
+
+    // sizes: absolute and relative; the line is as high as its biggest run and they share a baseline
+    layoutText("x<size=40>Y</size><size=50%>z</size>", p, res, l);
+    CHECK(l.runs.size() == 3 && l.runs[1].size == 40.0f && l.runs[2].size == 10.0f);
+    CHECK(near(l.lines[0].height, 40.0f) && near(l.lines[0].baseline, 32.0f));
+    CHECK(near(l.runs[1].x, 10.0f) && near(l.runs[2].x, 30.0f));
+
+    // icons: as high as the text, their own width; by name or by id; unknown ones show nothing
+    layoutText("50<icon=coin> <icon=0000000000000007><icon=nothing>", p, res, l);
+    CHECK(l.runs.size() >= 3);
+    int icons = 0;
+    for (const TextRun& r : l.runs)
+        if (r.icon == 7) {
+            ++icons;
+            CHECK(near(r.iconSize.x, 40.0f) && near(r.iconSize.y, 20.0f));
+        }
+    CHECK(icons == 2);
+    CHECK(near(l.size.x, 20 + 40 + 10 + 40));
+
+    // wrapping across styles: "<b>He</b>llo" is one word
+    p.wrapWidth = 80.0f;
+    layoutText("abcd <b>He</b>llo", p, res, l);
+    CHECK(l.lines.size() == 2);
+    CHECK(l.text.substr(l.lines[1].begin, l.lines[1].end - l.lines[1].begin) == "Hello");
+    CHECK(near(l.lines[0].width, 40.0f));  // the blank after "abcd" does not count
+    p.wrapWidth = 70.0f;
+    // a word longer than a line breaks between characters
+    layoutText("abcdefghij", p, res, l);
+    CHECK(l.lines.size() == 2 && l.lines[0].end == 7);
+    // '\n' breaks, empty lines keep their height
+    p.wrapWidth = 0.0f;
+    layoutText("one\n\nthree", p, res, l);
+    CHECK(l.lines.size() == 3 && near(l.size.y, 60.0f) && l.lines[2].begin == 5);
+    // line spacing and alignment
+    p.lineSpacing = 1.5f;
+    p.align = TextAlign::Right;
+    p.alignWidth = 100.0f;
+    layoutText("ab\nabcd", p, res, l);
+    CHECK(near(l.size.y, 60.0f) && near(l.lines[0].x, 80.0f) && near(l.lines[1].x, 60.0f));
+    CHECK(near(l.lines[1].baseline, 30.0f + 5.0f + 16.0f));
+    p.lineSpacing = 1.0f;
+    p.align = TextAlign::Left;
+    p.alignWidth = 0.0f;
+
+    // carets and links
+    layoutText("go <link=north>north</link> now", p, res, l);
+    CHECK(l.links.size() == 1 && l.links[0] == "north");
+    CHECK(l.linkAt({35, 10}) == 0 && l.linkAt({5, 10}) == -1 && l.linkAt({35, 30}) == -1);
+    CHECK(near(l.caretX(4, res), 40.0f));
+    CHECK(l.caretAt({41, 5}, res) == 4 && l.caretAt({44, 5}, res) == 4 && l.caretAt({46, 5}, res) == 5);
+    CHECK(l.caretAt({500, 5}, res) == static_cast<uint32_t>(l.text.size()));
+
+    // plain text: tags are text
+    p.rich = false;
+    layoutText("<b>x</b>", p, res, l);
+    CHECK(l.text == "<b>x</b>" && l.runs.size() == 1 && l.runs[0].flags == 0);
+}
+
+void testRichTextElements() {
+    TestResources res;
+    res.images[7] = {32, 32};
+    auto sheet = std::make_shared<StyleSheetDesc>();
+    sheet->icons.push_back({"coin", 7});
+    res.sheets[3] = sheet;
+    auto doc = parse(R"({"styleSheets": ["0000000000000003"], "tokens": {"link": "#00ff00"},
+      "root": {"type": "Panel", "name": "Root", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]}, "children": [
+        {"type": "Text", "name": "Rich", "richText": true, "text": "<b>Gold</b> <icon=coin>", "layout": {"position": [0, -300], "size": ["auto", "auto"]},
+         "style": {"fontSize": 20}},
+        {"type": "Text", "name": "Chat", "richText": true, "bind": {"text": "<b>{$player}</b>: {$line}"}},
+        {"type": "Text", "name": "Plain", "bind": {"text": "{$line}"}},
+        {"type": "Text", "name": "Quest", "richText": true, "text": "Go to <link=bridge>the bridge</link>.",
+         "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [400, 40]}, "style": {"fontSize": 20, "verticalAlign": "top"}}
+      ]}})");
+    // round trip of the new fields
+    ojson j = toJson(*doc);
+    DocumentDesc back;
+    CHECK(fromJson(j, back) && back == *doc && back.root.children[0].richText);
+    StyleSheetDesc sheetBack;
+    CHECK(fromJson(toJson(*sheet), sheetBack) && sheetBack.icons == sheet->icons);
+
+    UiInstance ui;
+    Recorder rec;
+    ui.setHost(&rec);
+    ui.load(doc, res);
+    ui.setView(1920, 1080);
+    ui.setVar("player", Value::str("<i>Mallory"));
+    ui.setVar("line", Value::str("a < b"));
+    ui.update(0.0f, nullptr);
+    ui.layout();
+    // auto size from the rich layout: "Gold" (faux bold) + blank + a square icon as high as the text
+    const Rect rich = rectOf(ui, "Rich");
+    CHECK(near(rich.w, 5 * 10 + 20 * 0.04f + 20) && near(rich.h, 20));
+    CHECK(ui.icon("coin") == 7);
+    // what bindings insert cannot add tags in rich text; plain text stays as it is
+    CHECK(ui.node(ui.find("Chat")).text == "<b><<i>Mallory</b>: a << b");
+    CHECK(ui.node(ui.find("Plain")).text == "a < b");
+    Vec2 origin;
+    const TextLayout& chat = ui.labelLayout(ui.find("Chat"), origin);
+    CHECK(chat.text == "<i>Mallory: a < b");
+
+    // a link: hover, then a click on it sends its id
+    const int quest = ui.find("Quest");
+    const TextLayout& q = ui.labelLayout(quest, origin);
+    CHECK(q.links.size() == 1 && near(origin.x, 0) && near(origin.y, 0));
+    UiInputFrame f = at(80, 10);  // over "the bridge" (x 60..160)
+    ui.processInput(f);
+    CHECK(ui.hoveredLinkNode() == quest && ui.hoveredLink() == 0);
+    f.pressed = f.down = true;
+    UiInputResult r = ui.processInput(f);
+    CHECK(r.pointerOver);
+    f.pressed = f.down = false;
+    f.released = true;
+    ui.processInput(f);
+    CHECK(rec.has("link bridge"));
+    // pressed on the link, released elsewhere: nothing
+    rec.log.clear();
+    f = at(80, 10);
+    f.pressed = f.down = true;
+    ui.processInput(f);
+    f = at(20, 10);
+    f.released = true;
+    ui.processInput(f);
+    CHECK(!rec.has("link bridge") && ui.hoveredLinkNode() == -1);
+}
+
 }  // namespace
 
-void runTextTests() { testLocalization(); }
+void runTextTests() {
+    testLocalization();
+    testRichTextLayout();
+    testRichTextElements();
+}

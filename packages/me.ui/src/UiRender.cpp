@@ -12,6 +12,7 @@
 #include "me/core/Log.h"
 #include "me/ui/UiChartDraw.h"
 #include "me/ui/UiLocalization.h"
+#include "me/ui/UiTextDraw.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/ViewOverlay.h"
@@ -110,6 +111,12 @@ void ImGuiResources::wrapLines(AssetId fontId, float size, std::string_view text
 }
 
 float ImGuiResources::lineHeight(AssetId /*font*/, float size) { return size; }
+
+float ImGuiResources::ascent(AssetId fontId, float size) {
+    ImFont* f = font(fontId);
+    const ImFontBaked* baked = f ? f->GetFontBaked(f->LegacySize) : nullptr;
+    return baked && f->LegacySize > 0 ? baked->Ascent / f->LegacySize * size : size * 0.8f;
+}
 
 ImTextureID ImGuiResources::texture(AssetId id, Vec2* size) {
     if (!id || !renderer_) return ImTextureID{};
@@ -222,7 +229,7 @@ private:
         if (!f) return;
         lines_.clear();
         res_.wrapLines(s.font, s.fontSize, t, s.wrap ? r.w : 0.0f, lines_);
-        const float lineH = s.fontSize;
+        const float lineH = s.fontSize * s.lineSpacing;
         const float total = lineH * static_cast<float>(lines_.size());
         float y = r.y;
         if (s.verticalAlign == VerticalAlign::Middle) y += (r.h - total) * 0.5f;
@@ -236,10 +243,28 @@ private:
                 const float w = f->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, line.data(), line.data() + line.size()).x;
                 x += s.textAlign == TextAlign::Center ? (r.w - w) * 0.5f : r.w - w;
             }
-            const ImVec2 at = pt(x, y);
+            const ImVec2 at = pt(x, y + (lineH - s.fontSize) * 0.5f);
             p_.draw->AddText(f, s.fontSize * p_.scale, ImVec2(std::round(at.x), std::round(at.y)), col, line.data(), line.data() + line.size(), 0.0f, &clip);
             y += lineH;
         }
+    }
+
+    // A Text / Button / Toggle label with tags (UiRichText.h), laid out by the document like its size was.
+    void richLabel(int i, const ResolvedStyle& s, float opacity) {
+        Vec2 origin;
+        const TextLayout& layout = ui_.labelLayout(i, origin);
+        TextDrawStyle st;
+        st.origin = pt(origin.x, origin.y);
+        st.scale = p_.scale;
+        st.color = toU32(s.color, 1.0f);
+        st.opacity = opacity;
+        Color link;
+        st.linkColor = toU32(ui_.token("link", link) ? link : Color{0.29f, 0.56f, 0.89f, 1.0f}, 1.0f);
+        st.hoveredLink = ui_.hoveredLinkNode() == i ? ui_.hoveredLink() : -1;
+        st.clip = p_.clip;
+        st.font = [this](AssetId id) { return res_.font(id); };
+        st.texture = [this](AssetId id) { return res_.texture(id); };
+        drawTextLayout(p_.draw, layout, st);
     }
 
     Rect content(const UiInstance::Node& n) const {
@@ -268,7 +293,8 @@ private:
             default:
                 box(r, s, opacity);
                 if (s.image && n.desc.type != ElementType::ScrollView) image(content(n), s, opacity);
-                if (n.desc.type == ElementType::Text || n.desc.type == ElementType::Button) text(content(n), s, n.text, opacity);
+                if (ui_.isRichText(i)) richLabel(i, s, opacity);
+                else if (n.desc.type == ElementType::Text || n.desc.type == ElementType::Button) text(content(n), s, n.text, opacity);
                 break;
         }
         const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
@@ -335,7 +361,7 @@ private:
         return v.color.a > 0.0f ? toU32(v.color, 1.0f) : 0u;
     }
 
-    void toggle(int /*i*/, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+    void toggle(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
         const Rect c = content(n);
         const float b = s.fontSize * 1.1f;
         const Rect boxRect{c.x, c.y + (c.h - b) * 0.5f, b, b};
@@ -347,6 +373,10 @@ private:
             const ImVec2 pts[3] = {pt(fill.x + fill.w * 0.18f, fill.y + fill.h * 0.52f), pt(fill.x + fill.w * 0.42f, fill.y + fill.h * 0.76f),
                                    pt(fill.x + fill.w * 0.84f, fill.y + fill.h * 0.26f)};
             p_.draw->AddPolyline(pts, 3, toU32(s.color, opacity), std::max(1.5f, b * 0.12f * p_.scale));
+        }
+        if (ui_.isRichText(i)) {
+            richLabel(i, s, opacity);
+            return;
         }
         ResolvedStyle label = s;
         label.textAlign = TextAlign::Left;

@@ -52,6 +52,13 @@ public:
     }
     std::map<AssetId, std::shared_ptr<const DocumentDesc>> docs;
     std::map<AssetId, std::shared_ptr<const StyleSheetDesc>> sheets;
+    std::map<AssetId, Vec2> images;
+    bool imageSize(AssetId id, Vec2& out) override {
+        auto it = images.find(id);
+        if (it == images.end()) return false;
+        out = it->second;
+        return true;
+    }
 };
 
 struct Recorder final : UiHost {
@@ -73,6 +80,7 @@ struct Recorder final : UiHost {
             case PointerKind::Up: log.push_back("up" + std::to_string(e.button) + " " + name(e.node) + " from " + name(e.pressed)); break;
         }
     }
+    void link(UiInstance&, int, const std::string& l) override { log.push_back("link " + l); }
     bool has(const std::string& s) const { return std::find(log.begin(), log.end(), s) != log.end(); }
     int count(const std::string& s) const { return static_cast<int>(std::count(log.begin(), log.end(), s)); }
 };

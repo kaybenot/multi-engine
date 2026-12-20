@@ -46,6 +46,7 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.step = e.step;
     c.checked = e.checked;
     c.options = e.options;
+    c.richText = e.richText;
     c.scrollHorizontal = e.scrollHorizontal;
     c.scrollVertical = e.scrollVertical;
     c.templateDocument = e.templateDocument;
@@ -118,6 +119,14 @@ int prevWord(const std::string& s, int i) {
     return i;
 }
 
+// Measuring when a document has no resources yet: half an em per character.
+class EstimateResources final : public UiResources {
+public:
+    Vec2 measureText(AssetId, float size, std::string_view text, float) override {
+        return {size * 0.5f * static_cast<float>(utf8Count(text)), size};
+    }
+};
+
 }  // namespace
 
 size_t utf8Count(std::string_view s) {
@@ -150,12 +159,14 @@ void UiInstance::load(std::shared_ptr<const DocumentDesc> doc, UiResources& reso
     nameCount_.clear();
     classes_.clear();
     tokens_.clear();
+    icons_.clear();
     vars_.clear();
     reactions_.clear();
     problems_.clear();
     templates_.clear();
     sheets_.clear();
     hovered_ = pressed_ = focused_ = dropdown_ = dropdownHover_ = scrollDrag_ = -1;
+    linkNode_ = link_ = linkDownNode_ = linkDown_ = -1;
     navigating_ = false;
     doc_ = std::move(doc);
     resources_ = &resources;
@@ -172,6 +183,7 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
     // sheets in order, then the document's own classes; templates' styles go below the host's
     std::vector<std::pair<std::string, const StyleRule*>> rules;
     std::vector<std::pair<std::string, Color>> tokens;
+    std::vector<std::pair<std::string, AssetId>> icons;
     for (AssetId id : doc.styleSheets) {
         auto sheet = resources_ ? resources_->styleSheet(id) : nullptr;
         if (!sheet) {
@@ -181,9 +193,11 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
         sheets_.push_back(sheet);
         for (const StyleClass& c : sheet->classes) rules.emplace_back(c.name, &c.rule);
         for (const auto& t : sheet->tokens) tokens.push_back(t);
+        for (const auto& t : sheet->icons) icons.push_back(t);
     }
     for (const StyleClass& c : doc.classes) rules.emplace_back(c.name, &c.rule);
     for (const auto& t : doc.tokens) tokens.push_back(t);
+    for (const auto& t : doc.icons) icons.push_back(t);
     if (front) {
         std::unordered_map<std::string, std::vector<const StyleRule*>> added;
         for (const auto& [name, rule] : rules) added[name].push_back(rule);
@@ -192,9 +206,11 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
             dst.insert(dst.begin(), list.begin(), list.end());
         }
         tokens_.insert(tokens_.begin(), tokens.begin(), tokens.end());
+        icons_.insert(icons_.begin(), icons.begin(), icons.end());
     } else {
         for (const auto& [name, rule] : rules) classes_[name].push_back(rule);
         tokens_.insert(tokens_.end(), tokens.begin(), tokens.end());
+        icons_.insert(icons_.end(), icons.begin(), icons.end());
     }
     ++styleVersion_;
 }
@@ -462,6 +478,87 @@ bool UiInstance::token(std::string_view name, Color& out) const {
     return false;
 }
 
+AssetId UiInstance::icon(std::string_view name) const {
+    for (auto it = icons_.rbegin(); it != icons_.rend(); ++it)
+        if (it->first == name) return it->second;
+    return 0;
+}
+
+bool UiInstance::isRichText(int i) const {
+    if (!isAlive(i)) return false;
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    const ElementType t = n.desc.type;
+    return n.desc.richText && (t == ElementType::Text || t == ElementType::Button || t == ElementType::Toggle);
+}
+
+const TextLayout& UiInstance::textLayout(int i, std::string_view text, float wrapWidth, float alignWidth) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.styled || n.styleVersion != styleVersion_) resolveStyle(n, 0.0f);
+    if (!n.textCache) n.textCache = std::make_shared<Node::TextCache>();
+    Node::TextCache& c = *n.textCache;
+    if (c.source == text && c.wrap == wrapWidth && c.align == alignWidth && c.style == styleVersion_ && c.tokens == styleVersion_ && c.layout.lines.size())
+        return c.layout;
+    const ResolvedStyle& s = n.target;
+    TextLayoutParams p;
+    p.font = s.font;
+    p.boldFont = s.boldFont;
+    p.italicFont = s.italicFont;
+    p.size = s.fontSize;
+    p.wrapWidth = wrapWidth;
+    p.alignWidth = alignWidth;
+    p.align = s.textAlign;
+    p.lineSpacing = s.lineSpacing;
+    p.rich = isRichText(i);
+    p.token = [this](std::string_view name, Color& out) { return token(name, out); };
+    p.icon = [this](std::string_view name) { return icon(name); };
+    static EstimateResources fallback;
+    layoutText(text, p, resources_ ? *resources_ : static_cast<UiResources&>(fallback), c.layout);
+    c.source.assign(text);
+    c.wrap = wrapWidth;
+    c.align = alignWidth;
+    c.style = c.tokens = styleVersion_;
+    return c.layout;
+}
+
+const TextLayout& UiInstance::labelLayout(int i, Vec2& origin) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.styled || n.styleVersion != styleVersion_) resolveStyle(n, 0.0f);
+    const ResolvedStyle& s = n.target;
+    const Edges& pad = n.desc.layout.padding;
+    Rect r{n.rect.x + pad.left, n.rect.y + pad.top, std::max(0.0f, n.rect.w - pad.horizontal()), std::max(0.0f, n.rect.h - pad.vertical())};
+    bool wrap = s.wrap;
+    if (n.desc.type == ElementType::Toggle) {  // right of the box
+        const float box = s.fontSize * 1.1f + s.fontSize * 0.4f;
+        r.x += box;
+        r.w = std::max(0.0f, r.w - box);
+        wrap = false;
+    }
+    const TextLayout& l = textLayout(i, n.text, wrap ? r.w : 0.0f, r.w);
+    float y = r.y;
+    if (s.verticalAlign == VerticalAlign::Middle) y += (r.h - l.size.y) * 0.5f;
+    else if (s.verticalAlign == VerticalAlign::Bottom) y += r.h - l.size.y;
+    origin = {r.x, y};
+    return l;
+}
+
+int UiInstance::linkUnder(int i, Vec2 p) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.alive || !n.visible) return -1;
+    const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
+    if (clips && !n.rect.contains(p)) return -1;
+    for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
+        const int found = linkUnder(*it, p);
+        if (found >= 0) return found;
+    }
+    if (!isRichText(i) || !n.rect.contains(p) || n.desc.ignorePointer || !n.textCache || n.textCache->layout.links.empty()) return -1;
+    Vec2 origin;
+    const TextLayout& l = labelLayout(i, origin);
+    const int k = l.linkAt({p.x - origin.x, p.y - origin.y});
+    if (k < 0) return -1;
+    link_ = k;  // (the caller compares and stores)
+    return i;
+}
+
 Color UiInstance::resolveColor(const ColorValue& c) const {
     if (c.token.empty()) return c.color;
     for (auto it = tokens_.rbegin(); it != tokens_.rend(); ++it)
@@ -496,6 +593,9 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         t.shadowOffset = p.shadowOffset.value_or(Vec2{});
         t.transition = p.transition.value_or(0.0f);
         t.font = p.font.value_or(0);
+        t.boldFont = p.boldFont.value_or(0);
+        t.italicFont = p.italicFont.value_or(0);
+        t.lineSpacing = std::clamp(p.lineSpacing.value_or(1.0f), 0.1f, 10.0f);
         t.image = p.image.value_or(0);
         t.imageMode = p.imageMode.value_or(ImageMode::Stretch);
         t.slice = p.slice.value_or(Edges{});
@@ -503,7 +603,8 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         t.verticalAlign = p.verticalAlign.value_or(VerticalAlign::Middle);
         t.wrap = p.wrap.value_or(true);
         // what changes the size of the content needs a new layout
-        if (!n.styled || t.fontSize != n.target.fontSize || t.font != n.target.font || t.image != n.target.image || t.wrap != n.target.wrap)
+        if (!n.styled || t.fontSize != n.target.fontSize || t.font != n.target.font || t.image != n.target.image || t.wrap != n.target.wrap ||
+            t.lineSpacing != n.target.lineSpacing || t.boldFont != n.target.boldFont || t.italicFont != n.target.italicFont)
             layoutDirty_ = true;
         n.target = t;
         n.styleState = state;
@@ -703,10 +804,14 @@ Vec2 UiInstance::measure(int i, float maxWidth) {
         if (t == ElementType::Dropdown) extra = s.fontSize * 1.0f;
         const float lineH = resources_ ? resources_->lineHeight(s.font, s.fontSize) : s.fontSize * 1.2f;
         Vec2 ts{0.0f, lineH};
-        if (!text.empty()) {
+        if (isRichText(i)) {
+            const bool wrap = s.wrap && t != ElementType::Toggle;
+            ts = textLayout(i, text, wrap && innerMax > 0 ? std::max(1.0f, innerMax - extra) : 0.0f, 0.0f).size;
+        } else if (!text.empty()) {
             const float wrapW = s.wrap && innerMax > 0 ? std::max(1.0f, innerMax - extra) : 0.0f;
             ts = resources_ ? resources_->measureText(s.font, s.fontSize, text, wrapW)
                             : Vec2{s.fontSize * 0.5f * static_cast<float>(utf8Count(text)), lineH};
+            ts.y *= s.lineSpacing;
         }
         cw = ts.x + extra;
         ch = std::max(ts.y, lineH);
@@ -1235,6 +1340,8 @@ void UiInstance::destroy(int i) {
         if (pressed_ == k) pressed_ = -1;
         if (dropdown_ == k) dropdown_ = -1;
         if (scrollDrag_ == k) scrollDrag_ = -1;
+        if (linkNode_ == k) linkNode_ = link_ = -1;
+        if (linkDownNode_ == k) linkDownNode_ = linkDown_ = -1;
         stack.insert(stack.end(), n.children.begin(), n.children.end());
     }
     auto& siblings = nodes_[static_cast<size_t>(nodes_[static_cast<size_t>(i)].parent)].children;
@@ -1599,6 +1706,30 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
         if (overPopup && h != dropdownHover_) {
             dropdownHover_ = h;
             touched();
+        }
+    }
+    // rich text links: hover, and a click (press and release on the same link)
+    {
+        int link = -1, node = -1;
+        if (in.hasPointer && !overPopup && pressed_ < 0) {
+            link_ = -1;
+            node = linkUnder(0, in.pointer);
+            link = node >= 0 ? link_ : -1;
+        }
+        if (node != linkNode_ || link != link_) touched();
+        linkNode_ = node;
+        link_ = link;
+        if (node >= 0) r.pointerOver = true;
+        if (in.pressed && in.hasPointer) {
+            linkDownNode_ = node;
+            linkDown_ = link;
+        }
+        if (in.released) {
+            if (node >= 0 && node == linkDownNode_ && link == linkDown_ && host_ && nodes_[static_cast<size_t>(node)].textCache) {
+                const std::vector<std::string>& links = nodes_[static_cast<size_t>(node)].textCache->layout.links;
+                if (link >= 0 && static_cast<size_t>(link) < links.size()) host_->link(*this, node, std::string(links[static_cast<size_t>(link)]));
+            }
+            linkDownNode_ = linkDown_ = -1;
         }
     }
     // pointer events: what the pointer is over (any element that takes it; an open popup covers them) and the buttons

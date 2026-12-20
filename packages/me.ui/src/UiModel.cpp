@@ -174,7 +174,10 @@ void writeProps(const StyleProps& s, ojson& o) {
     if (s.radius) o["radius"] = *s.radius;
     if (s.color) o["color"] = colorValue(*s.color);
     if (s.font) o["font"] = assetToString(*s.font);
+    if (s.boldFont) o["boldFont"] = assetToString(*s.boldFont);
+    if (s.italicFont) o["italicFont"] = assetToString(*s.italicFont);
     if (s.fontSize) o["fontSize"] = *s.fontSize;
+    if (s.lineSpacing) o["lineSpacing"] = *s.lineSpacing;
     if (s.textAlign) o["textAlign"] = enumName(kTextAligns, *s.textAlign);
     if (s.verticalAlign) o["verticalAlign"] = enumName(kVerticalAligns, *s.verticalAlign);
     if (s.wrap) o["wrap"] = *s.wrap;
@@ -220,7 +223,10 @@ void readProps(const ojson& j, StyleProps& s, const Reader& r) {
     number("radius", s.radius);
     color("color", s.color);
     asset("font", s.font);
+    asset("boldFont", s.boldFont);
+    asset("italicFont", s.italicFont);
     number("fontSize", s.fontSize);
+    number("lineSpacing", s.lineSpacing);
     r.with(j, "textAlign", [&](const ojson& v) {
         TextAlign a;
         if (!readEnum(kTextAligns, v, a)) return false;
@@ -312,6 +318,21 @@ void classesFromJson(const ojson& j, std::vector<StyleClass>& out, const Reader&
         ruleFromJson(it.value(), c.rule, Reader{r.warnings, "class " + c.name});
         out.push_back(std::move(c));
     }
+}
+
+ojson iconsToJson(const std::vector<std::pair<std::string, AssetId>>& icons) {
+    ojson o = ojson::object();
+    for (const auto& [name, id] : icons) o[name] = assetToString(id);
+    return o;
+}
+void iconsFromJson(const ojson& j, std::vector<std::pair<std::string, AssetId>>& out, const Reader& r) {
+    if (!j.is_object()) {
+        r.warn("\"icons\" must be an object: {\"name\": \"<texture id>\"}");
+        return;
+    }
+    for (auto it = j.begin(); it != j.end(); ++it)
+        if (AssetId id = assetFromJson(it.value())) out.emplace_back(it.key(), id);
+        else r.warn("icon " + it.key() + ": not a texture id");
 }
 
 ojson tokensToJson(const std::vector<std::pair<std::string, Color>>& tokens) {
@@ -708,7 +729,10 @@ void StyleProps::overlay(const StyleProps& o) {
     take(radius, o.radius);
     take(color, o.color);
     take(font, o.font);
+    take(boldFont, o.boldFont);
+    take(italicFont, o.italicFont);
     take(fontSize, o.fontSize);
+    take(lineSpacing, o.lineSpacing);
     take(textAlign, o.textAlign);
     take(verticalAlign, o.verticalAlign);
     take(wrap, o.wrap);
@@ -987,6 +1011,7 @@ ojson toJson(const ElementDesc& e) {
     if (e.step != d.step) o["step"] = e.step;
     if (e.checked) o["checked"] = true;
     if (!e.options.empty()) o["options"] = e.options;
+    if (e.richText) o["richText"] = true;
     if (e.scrollHorizontal != d.scrollHorizontal) o["scrollHorizontal"] = e.scrollHorizontal;
     if (e.scrollVertical != d.scrollVertical) o["scrollVertical"] = e.scrollVertical;
     if (e.templateDocument) o["template"] = assetToString(e.templateDocument);
@@ -1065,6 +1090,7 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
     r.get(j, "step", e.step);
     r.get(j, "checked", e.checked);
     r.get(j, "options", e.options);
+    r.get(j, "richText", e.richText);
     r.get(j, "scrollHorizontal", e.scrollHorizontal);
     r.get(j, "scrollVertical", e.scrollVertical);
     if (auto it = j.find("template"); it != j.end()) e.templateDocument = assetFromJson(*it);
@@ -1133,6 +1159,7 @@ ojson toJson(const DocumentDesc& d) {
     }
     if (!d.tokens.empty()) o["tokens"] = tokensToJson(d.tokens);
     if (!d.classes.empty()) o["classes"] = classesToJson(d.classes);
+    if (!d.icons.empty()) o["icons"] = iconsToJson(d.icons);
     if (!d.variables.empty()) o["variables"] = argsToJson(d.variables);
     if (d.navigation) o["navigation"] = true;
     if (!d.firstFocus.empty()) o["firstFocus"] = d.firstFocus;
@@ -1159,6 +1186,7 @@ bool fromJson(const ojson& j, DocumentDesc& d, std::vector<std::string>* warning
             if (AssetId id = assetFromJson(s)) d.styleSheets.push_back(id);
     if (auto it = j.find("tokens"); it != j.end()) tokensFromJson(*it, d.tokens, r);
     if (auto it = j.find("classes"); it != j.end()) classesFromJson(*it, d.classes, r);
+    if (auto it = j.find("icons"); it != j.end()) iconsFromJson(*it, d.icons, r);
     if (auto it = j.find("variables"); it != j.end()) d.variables = argsFromJson(*it);
     r.get(j, "navigation", d.navigation);
     r.get(j, "firstFocus", d.firstFocus);
@@ -1178,6 +1206,7 @@ ojson toJson(const StyleSheetDesc& s) {
     o["version"] = s.version;
     o["tokens"] = tokensToJson(s.tokens);
     o["classes"] = classesToJson(s.classes);
+    if (!s.icons.empty()) o["icons"] = iconsToJson(s.icons);
     return o;
 }
 
@@ -1188,6 +1217,7 @@ bool fromJson(const ojson& j, StyleSheetDesc& s, std::vector<std::string>* warni
     r.get(j, "version", s.version);
     if (auto it = j.find("tokens"); it != j.end()) tokensFromJson(*it, s.tokens, r);
     if (auto it = j.find("classes"); it != j.end()) classesFromJson(*it, s.classes, r);
+    if (auto it = j.find("icons"); it != j.end()) iconsFromJson(*it, s.icons, r);
     return true;
 }
 

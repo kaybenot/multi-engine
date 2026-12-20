@@ -475,6 +475,10 @@ bool TextTemplate::parse(std::string_view text, std::string* error) {
             return false;
         }
         part.isExpression = true;
+        {
+            const std::vector<std::string> refs = part.expression.references();
+            part.trusted = !refs.empty() && std::all_of(refs.begin(), refs.end(), [](const std::string& r) { return !r.empty() && r[0] == '@'; });
+        }
         parts_.push_back(std::move(part));
         i = j + 1;
     }
@@ -492,7 +496,9 @@ bool TextTemplate::constant() const {
 
 std::string TextTemplate::evaluate(ExpressionScope& scope) const {
     std::string out;
+    const bool escape = scope.escapesMarkup();
     for (const Part& p : parts_) {
+        const size_t start = out.size();
         if (!p.isExpression) {
             out += p.literal;
             continue;
@@ -517,6 +523,14 @@ std::string TextTemplate::evaluate(ExpressionScope& scope) const {
             out += formatNumber(v.number, p.decimals);
         } else {
             out += v.asText();
+        }
+        if (escape && !p.trusted && out.find('<', start) != std::string::npos) {
+            std::string inserted = out.substr(start);
+            out.resize(start);
+            for (char c : inserted) {
+                out += c;
+                if (c == '<') out += '<';
+            }
         }
     }
     return out;

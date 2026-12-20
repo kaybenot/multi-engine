@@ -1,4 +1,4 @@
-// Image tests of the Chart drawing (UiChartDraw.h): every kind is drawn with ImGui into a draw list,
+// Image tests of the Chart drawing (UiChartDraw.h) and of rich text (UiTextDraw.h): every chart kind is drawn with ImGui into a draw list,
 // the triangles are rasterized on the CPU (vertex colors times the font atlas, alpha blended) and
 // pixels where the chart must show something are checked: bar colors by thresholds, stacked parts,
 // filled areas, histogram bins, lines and sparklines, theme colors, labels. No GPU: the same image
@@ -6,6 +6,7 @@
 //
 //   chart_tests [--images DIR]     DIR: writes every image as .ppm (to look at)
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -19,6 +20,9 @@
 
 #include "me/core/Performance.h"
 #include "me/ui/UiChartDraw.h"
+#include "me/ui/UiInstance.h"
+#include "me/ui/UiRichText.h"
+#include "me/ui/UiTextDraw.h"
 #include "me/testing/Check.h"
 
 using namespace me::ui;
@@ -322,6 +326,86 @@ void testCost() {
 
 }  // namespace
 
+// Text measured with ImGui's default font, like the game measures it.
+class ImGuiMeasure final : public UiResources {
+public:
+    Vec2 measureText(AssetId, float size, std::string_view text, float) override {
+        const ImVec2 s = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text.data(), text.data() + text.size());
+        return {s.x, size};
+    }
+    float lineHeight(AssetId, float size) override { return size; }
+};
+
+// Rich text: colors, faux italic (slanted glyphs), links (underlined in the link color), inline icons.
+void testRichText() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(W, H);
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImGuiMeasure res;
+    TextLayoutParams p;
+    p.size = 40.0f;
+    p.rich = true;
+    p.icon = [](std::string_view) -> AssetId { return 5; };
+    TextLayout red, italic, upright, link;
+    layoutText("<color=#ff0000>IIII</color>", p, res, red);
+    layoutText("<i>I</i>", p, res, italic);
+    layoutText("I", p, res, upright);
+    layoutText("<link=a>__</link><icon=x>", p, res, link);
+    ImDrawList* d = ImGui::GetBackgroundDrawList();
+    TextDrawStyle st;
+    st.color = IM_COL32(255, 255, 255, 255);
+    st.linkColor = IM_COL32(0, 255, 0, 255);
+    st.origin = ImVec2(10, 10);
+    drawTextLayout(d, red, st);
+    st.origin = ImVec2(10, 60);
+    drawTextLayout(d, upright, st);
+    st.origin = ImVec2(60, 60);
+    drawTextLayout(d, italic, st);
+    st.origin = ImVec2(10, 110);
+    drawTextLayout(d, link, st);
+    ImGui::Render();
+    Image img;
+    rasterize(ImGui::GetDrawData(), img);
+    writePpm(img, "rich-text");
+
+    // the red run is red
+    int redPixels = 0, whiteInRed = 0;
+    for (int y = 10; y < 50; ++y)
+        for (int x = 10; x < 10 + static_cast<int>(red.size.x); ++x) {
+            const Rgba c = img.at(x, y);
+            if (c.a > 0.5f && c.r > 0.8f && c.g < 0.2f) ++redPixels;
+            if (c.a > 0.5f && c.g > 0.8f) ++whiteInRed;
+        }
+    CHECK(redPixels > 20 && whiteInRed == 0);
+    // an upright 'I' has its ink at the same x at the top and the bottom; a slanted one leans right at the top
+    auto inkX = [&](int x0, int x1, int y) {
+        float sum = 0.0f, n = 0.0f;
+        for (int x = x0; x < x1; ++x)
+            if (img.at(x, y).a > 0.5f) {
+                sum += static_cast<float>(x);
+                n += 1.0f;
+            }
+        return n > 0 ? sum / n - static_cast<float>(x0) : -1.0f;
+    };
+    const float top = 60.0f + upright.lines[0].baseline - 18.0f, bottom = 60.0f + upright.lines[0].baseline - 7.0f;  // the stem
+    const float uTop = inkX(10, 50, static_cast<int>(top)), uBottom = inkX(10, 50, static_cast<int>(bottom));
+    const float iTop = inkX(60, 110, static_cast<int>(top)), iBottom = inkX(60, 110, static_cast<int>(bottom));
+    CHECK(uTop >= 0 && uBottom >= 0 && iTop >= 0 && iBottom >= 0);
+    CHECK(std::fabs(uTop - uBottom) < 1.0f);
+    CHECK(iTop - iBottom > 1.5f);  // 0.2 per unit of height over 11 pixels
+    // the link is underlined in the link color; the icon without a texture is a box in the text's color
+    const int underline = 110 + static_cast<int>(std::round(link.lines[0].baseline + 4.0f));
+    bool green = false;
+    for (int y = underline - 2; y <= underline + 2; ++y) green |= near(img.at(15, y), IM_COL32(0, 255, 0, 255), 0.1f);
+    CHECK(green);
+    const TextRun& icon = link.runs.back();
+    CHECK(icon.icon == 5 && std::fabs(icon.iconSize.x - 40.0f) < 0.01f);
+    bool box = false;
+    for (int y = 110; y < 160; ++y) box |= img.at(10 + static_cast<int>(icon.x) + 1, y).a > 0.5f;
+    CHECK(box);
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--images") == 0) g_images = argv[i + 1];
@@ -336,6 +420,7 @@ int main(int argc, char** argv) {
     testSparklineAndTheme();
     testLabelsAndLegend();
     testCost();
+    testRichText();
     ImGui::DestroyContext();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

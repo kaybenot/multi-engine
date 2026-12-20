@@ -89,6 +89,14 @@ UiEventTypes registerUiEvents(World& world) {
                                                                                         ME_UI_EVENT_FIELD(UiPointerReleased, over, "Over", Bool),
                                                                                         ME_UI_EVENT_FIELD(UiPointerReleased, began, "Began", Bool),
                                                                                     });
+    t.linkClicked = bus.registerType<UiLinkClicked>(kUiLinkClickedName, {
+                                                                            ME_UI_EVENT_FIELD(UiLinkClicked, asset, "Asset", Asset),
+                                                                            ME_UI_EVENT_FIELD(UiLinkClicked, tag, "Tag", Int),
+                                                                            ME_UI_EVENT_FIELD(UiLinkClicked, document, "Document", UInt),
+                                                                            ME_UI_EVENT_FIELD(UiLinkClicked, element, "Element", UInt),
+                                                                            ME_UI_EVENT_FIELD(UiLinkClicked, name, "Name", String),
+                                                                            ME_UI_EVENT_FIELD(UiLinkClicked, link, "Link", String),
+                                                                        });
     return t;
 }
 
