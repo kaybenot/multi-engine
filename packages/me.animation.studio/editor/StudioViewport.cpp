@@ -128,7 +128,7 @@ void StudioWindow::drawOverlay() {
                                                                       static_cast<float>((c.color >> 8) & 0xff) / 255.0f,
                                                                       static_cast<float>(c.color & 0xff) / 255.0f, 0.88f));
             const ImVec2 at = screen[static_cast<size_t>(bone)];
-            if (!c.chain.empty()) dl->AddRect(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), color, 2.0f, 0, 2.0f);
+            if (!c.chain.empty()) dl->AddRect(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), color, 2.0f, 2.0f);
             else dl->AddCircle(at, 11.0f, color, 24, 2.0f);
         }
     // joints: filled by side, orange ring at a limit, white for the selection
@@ -176,7 +176,7 @@ void StudioWindow::drawOverlay() {
                     dl->AddLine(o, points.front(), color, 1.5f);
                     dl->AddLine(o, points.back(), color, 1.5f);
                 }
-                if (points.size() > 1) dl->AddPolyline(points.data(), static_cast<int>(points.size()), color, 0, 2.0f);
+                if (points.size() > 1) dl->AddPolyline(points.data(), static_cast<int>(points.size()), color, 2.0f);
             } else {
                 const Vec3 axis = unit(l->axis), u = swingAxisOf(*l), v = cross3(axis, u);
                 for (int i = 0; i <= 32; ++i) {
@@ -186,7 +186,7 @@ void StudioWindow::drawOverlay() {
                     const Vec3 heading = u * std::cos(phi) + v * std::sin(phi);
                     addPoint(rotate(axisAngle(unit(cross3(axis, heading)), r), axis));
                 }
-                if (points.size() > 1) dl->AddPolyline(points.data(), static_cast<int>(points.size()), color, ImDrawFlags_Closed, 2.0f);
+                if (points.size() > 1) dl->AddPolyline(points.data(), static_cast<int>(points.size()), color, 2.0f, ImDrawFlags_Closed);
                 ImVec2 o, tip;
                 if (preview_.project(origin, o) && preview_.project(origin + rotate(frame, axis) * length, tip)) dl->AddLine(o, tip, color, 1.0f);
             }

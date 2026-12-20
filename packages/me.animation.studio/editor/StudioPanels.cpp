@@ -168,7 +168,7 @@ void StudioWindow::drawOutliner() {
     if (hasRig_ && !rig_.sets.empty()) {
         for (size_t i = 0; i < rig_.sets.size(); ++i) {
             if (i > 0) ImGui::SameLine();
-            if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(rig_.sets[i].name.c_str()).x + 20 > ImGui::GetContentRegionMax().x) ImGui::NewLine();
+            if (i > 0 && ImGui::CalcTextSize(rig_.sets[i].name.c_str()).x + 20 > ImGui::GetContentRegionAvail().x) ImGui::NewLine();
             const bool active = selectedSet_ == static_cast<int>(i);
             if (ui::smallButton((rig_.sets[i].name + "##set" + std::to_string(i)).c_str(), tr("Select the set (K keys all its bones)")))
                 selectedSet_ = active ? -1 : static_cast<int>(i);
