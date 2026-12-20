@@ -363,3 +363,20 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   forward as back), an asymmetric cone is a later refinement. The quadruped template moved to stage 2 (with the rig editor,
   where its legs can be checked visually). A rig edited after import applies at the model's next import until stage 2
   re-bakes on save.
+* Stage 2: done: posing operations in `me.animation` (`RigPosing.h`: `chainForBone` picks the rig chain that ends at or
+  passes through a bone, else the bone and its parents; `dragBone` with limits, full body (the body chain solved first,
+  each bone weighted by its joint's stiffness, then the limb again), pins, symmetry and an automatic pole from the hinge
+  axis for straight limbs; `rotateBone`, `applyPins`). `PosePreview` got a picking ray and an option to keep left drags for
+  posing. The new editor package `me.animation.studio` 0.1.0: the Animation Studio window (toolbar, humanoid picker,
+  outliner with search and selection sets, viewport with side-coloured bones, rig controls, pins, at-limit rings and a
+  hinge arc / ball cone gizmo, inspector, timeline with key rows), posing in the viewport (Move / Rotate, Shift ignores
+  limits, Ctrl full body, double click pins), keying (auto key or K, the first key of a bone also keys frame 0 with its
+  previous pose), the rig editor (templates, live joint limits, assign to a model, rebuild; saving re-bakes every model that
+  uses the rig, which closes stage 1's re-bake gap), one undo history for the clip and the rig, the MCP tool
+  `animation_rig` (show, create, setLimit, assign), context menu entries and a Polish translation. Tests: posing on the
+  procedural humanoid (a hand dragged within reach lands on the target with the elbow inside its hinge, out of reach the
+  body closes part of the gap, lowering the hips with both feet pinned bends the knees forward within their hinges, symmetry mirrors the other arm).
+  Changes against the plan: the old Animation, Pose Library and Preview windows are not moved in yet; they keep working
+  on the same files and move in with stage 3, where the curve editor replaces their timeline. The quadruped template moves
+  with them (it needs a way to tell front from hind legs that the chains template does not give yet). Only the container's
+  g++ harness and syntax checks ran locally; the editor build is checked by CI.

@@ -10,6 +10,7 @@ me_add_package(
         src/IkSolvers.cpp
         src/JointLimits.cpp
         src/Rig.cpp
+        src/RigPosing.cpp
         src/RuntimeIk.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
