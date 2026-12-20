@@ -74,6 +74,11 @@ endforeach()
 # assimp would put its own ccache in front of every compiler call (a global launch rule) and adds /Zi (a shared
 # PDB) to its flags, which a compiler cache can't store: it is built without the launcher (CI's sccache).
 set(ASSIMP_BUILD_USE_CCACHE OFF CACHE BOOL "" FORCE)
+# With a launcher the debug info format comes from CMAKE_MSVC_DEBUG_INFORMATION_FORMAT (CMakeLists.txt), which
+# assimp's older policies ignore: it builds without debug info, so there is no .pdb for its install rule.
+if(CMAKE_CXX_COMPILER_LAUNCHER)
+    set(ASSIMP_INSTALL_PDB OFF CACHE BOOL "" FORCE)
+endif()
 set(_me_c_launcher "${CMAKE_C_COMPILER_LAUNCHER}")
 set(_me_cxx_launcher "${CMAKE_CXX_COMPILER_LAUNCHER}")
 set(CMAKE_C_COMPILER_LAUNCHER "")
