@@ -1,38 +1,38 @@
-# Pomiary: cienie słońca (i wycofane GI na sondach)
+# Measurements: sun shadows (and the withdrawn probe GI)
 
-Punkt odniesienia i pomiary po każdym etapie prac z [shadows-gi.md](shadows-gi.md).
+The baseline and the measurements after each stage of the work in [shadows-gi.md](shadows-gi.md).
 
-## Metoda
+## Method
 
-- Program: `build\Release\bin\render_bench.exe` (źródło `packages/me.render.universal/tests/RenderBench.cpp`), Release, 1920×1080, vsync wyłączony, 2 ramki w locie, stały zegar 1/60 s na klatkę. Metoda (p10, najlepszy przebieg, naprzemienne A/B) jak w [rhi-benchmark.md](rhi-benchmark.md).
-- Sprzęt: **NVIDIA GeForce RTX 3070** (8 GB, karta klasy średniej-wyższej z 2020 r.), sterownik NVIDIA 616.92, Vulkan 1.3; Windows 11 Pro 10.0.26200. Taktowanie karty nie jest zablokowane (zob. otwarte sprawy w `rhi.md`), więc porównania idą naprzemiennie A/B w jednej sesji.
-- Sceny:
-  - `simple`, `many`, `outdoor`, `vfx` — jak w `rhi-benchmark.md` (scena prosta; 6000 obiektów + 400 świateł; teren + woda + chmury + mgła; efekty VFX z MultiShowcase),
-  - **`interior`** (nowa): pokój 10 × 8 × 3,5 m z oknem, czerwoną ścianą, meblami i lampą z cieniem; słońce wpada przez okno, przez okno widać teren do ~150 m; kamera w środku,
-  - **`forest`** (nowa): 2500 drzew (pień, 3 kule korony, 6 cienkich „kart” liści po 2 cm), 4000 krzaków; kamera na wysokości oczu; ~29 000 instancji, 3,2 mln trójkątów,
-  - **`crowd`** (nowa): ~200 postaci ze skinningiem (kapsuła z 3 kośćmi, chodzą po okręgach, kołyszą się) na placu między 40 budynkami, 12 lamp z cieniami (4 reflektory, 8 punktowych),
-  - wariant **`<scena>_sun`** każdej (poza `vfx`): **ruchome słońce**, pełny obrót w 60 s (azymut 360°, wysokość 15–65°, `--moving-sun 60`).
-- MultiShowcase: mapy projektu wymagają pełnego świata ECS i assetów edytora, a `render_bench` rysuje listy elementów bez ECS; z MultiShowcase biorę efekty VFX (jak dotąd), a sceny „wnętrze / las / tłum” są syntetyczne, żeby były powtarzalne i niezależne od projektu.
-- Kopia punktu odniesienia: `build\sgi-baseline\bin` + `shaders` (commit 56ce550 + nowe sceny benchmarku).
-- Polecenia:
+- Program: `build\Release\bin\render_bench.exe` (source `packages/me.render.universal/tests/RenderBench.cpp`), Release, 1920×1080, vsync off, 2 frames in flight, a fixed clock of 1/60 s per frame. Method (p10, best run, alternating A/B) as in [rhi-benchmark.md](rhi-benchmark.md).
+- Hardware: **NVIDIA GeForce RTX 3070** (8 GB, an upper-mid-range card from 2020), NVIDIA driver 616.92, Vulkan 1.3; Windows 11 Pro 10.0.26200. The card's clocks are not locked (see the open issues in `rhi.md`), so comparisons are made alternately A/B in one session.
+- Scenes:
+  - `simple`, `many`, `outdoor`, `vfx`: as in `rhi-benchmark.md` (a simple scene; 6000 objects + 400 lights; terrain + water + clouds + fog; VFX effects from MultiShowcase),
+  - **`interior`** (new): a 10 × 8 × 3.5 m room with a window, a red wall, furniture and a lamp with a shadow; the sun shines in through the window, terrain up to ~150 m is visible through it; the camera is inside,
+  - **`forest`** (new): 2500 trees (a trunk, 3 crown spheres, 6 thin 2 cm leaf "cards"), 4000 bushes; the camera at eye height; ~29,000 instances, 3.2 million triangles,
+  - **`crowd`** (new): ~200 skinned characters (a capsule with 3 bones, walking in circles, swaying) in a square between 40 buildings, 12 lamps with shadows (4 spot, 8 point),
+  - a **`<scene>_sun`** variant of each (except `vfx`): a **moving sun**, a full rotation in 60 s (azimuth 360°, elevation 15–65°, `--moving-sun 60`).
+- MultiShowcase: the project's maps need a full ECS world and editor assets, and `render_bench` draws item lists without ECS; from MultiShowcase only the VFX effects are taken (as before), and the "interior / forest / crowd" scenes are synthetic, so they are repeatable and independent of the project.
+- Baseline copy: `build\sgi-baseline\bin` + `shaders` (commit 56ce550 + the new benchmark scenes).
+- Commands:
 
 ```bat
-render_bench.exe --runs 5 --frames 400 --vfx D:\important\MultiShowcase\Library\Imported --moving-sun 60 --out <folder>
-render_bench.exe --runs 3 --frames 300 --cascades N --no-images          :: koszt kaskad
-render_bench.exe --runs 3 --frames 300 --tier=compat --moving-sun 60     :: Compat na tej samej karcie
+render_bench.exe --runs 5 --frames 400 --vfx <MultiShowcase>\Library\Imported --moving-sun 60 --out <folder>
+render_bench.exe --runs 3 --frames 300 --cascades N --no-images          :: cost of cascades
+render_bench.exe --runs 3 --frames 300 --tier=compat --moving-sun 60     :: Compat on the same card
 render_bench.exe --runs 3 --frames 300 --rhi=webgpu --scene new          :: WebGPU (Dawn, D3D12)
 powershell -File scripts\render-bench-ab.ps1 -Baseline build\sgi-baseline -Rounds 6 -BenchArgs "--moving-sun 60"
 ```
 
-Nowe przełączniki `render_bench`: `--scene base|new|all|<nazwa>`, `--moving-sun [s]`, `--cascades N`, `--no-fit`, `--staggered`, `--contact`, `--sun-step <°>`, `--crowd-static`, `--no-shadow-cache`. Druga tabela wyniku (`(shadows)`) to średnio na klatkę: kaskady narysowane / zachowane z wcześniejszych klatek, kafelki atlasu narysowane / z cache, draw calle i trójkąty cieni.
+New `render_bench` switches: `--scene base|new|all|<name>`, `--moving-sun [s]`, `--cascades N`, `--no-fit`, `--staggered`, `--contact`, `--sun-step <°>`, `--crowd-static`, `--no-shadow-cache`. The second output table (`(shadows)`) is per-frame averages: cascades drawn / kept from earlier frames, atlas tiles drawn / from the cache, shadow draw calls and triangles.
 
-## Punkt odniesienia (etap 0)
+## Baseline (stage 0)
 
 ### Full (Vulkan 1.3)
 
-`--runs 5 --frames 400 --moving-sun 60`, najlepszy przebieg (mediana) i p10 (ms):
+`--runs 5 --frames 400 --moving-sun 60`, best run (median) and p10 (ms):
 
-| scena | CPU | GPU | CPU p10 | GPU p10 | passy | draw calls | instancje | trójkąty |
+| scene | CPU | GPU | CPU p10 | GPU p10 | passes | draw calls | instances | triangles |
 |---|---|---|---|---|---|---|---|---|
 | simple | 0.161 | 0.786 | 0.142 | 0.762 | 28 | 1 | 5 | 60 |
 | many | 3.245 | 6.917 | 2.889 | 5.918 | 31 | 49 | 6001 | 8 687 584 |
@@ -48,9 +48,9 @@ Nowe przełączniki `render_bench`: `--scene base|new|all|<nazwa>`, `--moving-su
 | forest_sun | 6.508 | 3.809 | 6.238 | 3.678 | 31 | 2 | 28 981 | 3 152 308 |
 | crowd_sun | 0.826 | 2.472 | 0.744 | 2.238 | 33 | 201 | 241 | 480 492 |
 
-Cienie (średnio na klatkę):
+Shadows (per-frame average):
 
-| scena | kaskady | kafelki atlasu rysowane | kafelki z cache | draw calle cieni | trójkąty cieni |
+| scene | cascades | atlas tiles drawn | tiles from cache | shadow draw calls | shadow triangles |
 |---|---|---|---|---|---|
 | simple | 4 | 0 | 0 | 4 | 216 |
 | many | 4 | 0 | 58 | 148 | 13 022 766 |
@@ -59,11 +59,11 @@ Cienie (średnio na klatkę):
 | forest | 4 | 0 | 0 | 8 | 4 024 912 |
 | crowd | 4 | **44** | 8 | 1224 | 2 825 136 |
 
-Warianty z ruchomym słońcem mają te same liczby (± kilka % trójkątów: inne castery w kaskadach). **Ruchome słońce nie zmienia kosztu** (cienie i tak są rysowane co klatkę), ale `crowd` pokazuje, że postać w zasięgu lampy unieważnia jej kafelki: 44 z 52 kafelków co klatkę.
+The moving-sun variants have the same numbers (± a few % of triangles: different casters in the cascades). **The moving sun does not change the cost** (shadows are drawn every frame anyway), but `crowd` shows that a character within a lamp's range invalidates its tiles: 44 of 52 tiles every frame.
 
-GPU passów związanych z cieniami i efektami ekranowymi (mediana, najlepszy przebieg, ms):
+GPU time of the passes related to shadows and screen-space effects (median, best run, ms):
 
-| scena | Shadows | Depth Prepass | GTAO + blur | Opaque | Skinning |
+| scene | Shadows | Depth Prepass | GTAO + blur | Opaque | Skinning |
 |---|---|---|---|---|---|
 | simple | 0.044 | — | — | 0.138 | — |
 | many | 2.915 | 1.113 | 0.184 | 1.897 | — |
@@ -72,11 +72,11 @@ GPU passów związanych z cieniami i efektami ekranowymi (mediana, najlepszy prz
 | forest | 1.475 | 0.549 | 0.217 | 0.616 | — |
 | crowd | 0.607 | 0.118 | 0.207 | 0.554 | 0.044 |
 
-### Koszt kaskad (Full)
+### Cost of cascades (Full)
 
-`--cascades N --runs 3 --frames 300`; GPU passa „Shadows” (z atlasem, który w tych scenach jest w cache albo pusty, poza `crowd`) i p10 CPU klatki (ms):
+`--cascades N --runs 3 --frames 300`; GPU time of the "Shadows" pass (with an atlas that in these scenes is cached or empty, except `crowd`) and the frame's CPU p10 (ms):
 
-| scena | GPU 1 kask. | 2 | 3 | 4 | CPU p10 1 kask. | 2 | 3 | 4 |
+| scene | GPU 1 casc. | 2 | 3 | 4 | CPU p10 1 casc. | 2 | 3 | 4 |
 |---|---|---|---|---|---|---|---|---|
 | many | 1.839 | 2.008 | 2.673 | 3.052 | 2.633 | 2.741 | 2.905 | 2.762 |
 | outdoor | 0.061 | 0.100 | 0.135 | 0.156 | 0.396 | 0.405 | 0.431 | 0.426 |
@@ -84,27 +84,27 @@ GPU passów związanych z cieniami i efektami ekranowymi (mediana, najlepszy prz
 | forest | 0.927 | 1.082 | 1.214 | 1.511 | 4.799 | 5.980 | 5.465 | 5.595 |
 | crowd | 0.349 | 0.459 | 0.569 | 0.637 | 0.656 | 0.688 | 0.703 | 0.732 |
 
-- Najdroższa jest kaskada 0 (blisko kamery, najwięcej casterów na texel): `many` 1,84 ms z 3,05; kolejne kaskady +0,1…0,7 ms GPU.
-- CPU na kaskadę (culling sfer + nagranie): w `forest` (29 000 instancji) ~0,2–0,3 ms na kaskadę (szum przebiegów ±0,5 ms), w pozostałych scenach w szumie.
-- Wniosek dla harmonogramu kaskad: przy 4 kaskadach co klatkę idą kaskada 0 + jedna z trzech dalszych, czyli średnio ~1/3 kosztu kaskad 1–3 (w `many` ~0,8 ms GPU mniej, w `forest` ~0,4 ms).
+- Cascade 0 is the most expensive (close to the camera, the most casters per texel): `many` 1.84 ms of 3.05; each further cascade +0.1…0.7 ms GPU.
+- CPU per cascade (sphere culling + recording): in `forest` (29,000 instances) ~0.2–0.3 ms per cascade (run noise ±0.5 ms), in the other scenes within the noise.
+- Conclusion for cascade scheduling: with 4 cascades, every frame draws cascade 0 + one of the three farther ones, i.e. on average ~1/3 of the cost of cascades 1–3 (in `many` ~0.8 ms less GPU, in `forest` ~0.4 ms).
 
-### Atlas świateł lokalnych przy ruchomych postaciach (`crowd`)
+### Local light atlas with moving characters (`crowd`)
 
-Bez dopasowania do głębi, `--runs 3 --frames 300`:
+Without depth fitting, `--runs 3 --frames 300`:
 
-| wariant | Shadows GPU | CPU p10 | kafelki rysowane / z cache | draw calle cieni |
+| variant | Shadows GPU | CPU p10 | tiles drawn / from cache | shadow draw calls |
 |---|---|---|---|---|
-| postacie rzucają cień (domyślnie) | 0.605 | 0.679 | 44 / 8 | 1225 |
-| postacie bez cienia (`--crowd-static`) | 0.133 | 0.439 | 0 / 52 | 4 |
-| postacie bez cienia, bez cache (`--crowd-static --no-shadow-cache`) | 0.237 | 0.474 | 52 / 0 | 56 |
+| characters cast shadows (default) | 0.605 | 0.679 | 44 / 8 | 1225 |
+| characters without shadows (`--crowd-static`) | 0.133 | 0.439 | 0 / 52 | 4 |
+| characters without shadows, no cache (`--crowd-static --no-shadow-cache`) | 0.237 | 0.474 | 52 / 0 | 56 |
 
-Statyczne castery we wszystkich 52 kafelkach (podłoże, budynki) kosztują 0,104 ms GPU i 0,035 ms CPU na klatkę; postacie — 0,47 ms GPU i 0,24 ms CPU. Rozdzielenie kafelka na część statyczną i dynamiczną (§3.4 projektu) zaoszczędziłoby najwyżej ~0,09 ms GPU / 0,03 ms CPU, a dołożyłoby kopię głębi na kafelek (pełnoekranowy trójkąt — koszt rzędu tego, co oszczędza) i drugi atlas (+64 MB). **Decyzja: bez rozdzielania** (zapis w otwartych sprawach `shadows-gi.md` z tym, co dałoby zysk).
+Static casters in all 52 tiles (ground, buildings) cost 0.104 ms GPU and 0.035 ms CPU per frame; the characters 0.47 ms GPU and 0.24 ms CPU. Splitting a tile into a static and a dynamic part (§3.4 of the design) would save at most ~0.09 ms GPU / 0.03 ms CPU, while adding a depth copy per tile (a full-screen triangle, costing about as much as it saves) and a second atlas (+64 MB). **Decision: no splitting** (recorded in the open issues of `shadows-gi.md` together with what would make it pay off).
 
-### Compat (Vulkan, ta sama karta, `--tier=compat`)
+### Compat (Vulkan, the same card, `--tier=compat`)
 
-`--runs 3 --frames 300 --moving-sun 60` (maks. 2 kaskady, bez GTAO / SSR / prepassu):
+`--runs 3 --frames 300 --moving-sun 60` (at most 2 cascades, no GTAO / SSR / prepass):
 
-| scena | CPU | GPU | CPU p10 | GPU p10 | trójkąty cieni |
+| scene | CPU | GPU | CPU p10 | GPU p10 | shadow triangles |
 |---|---|---|---|---|---|
 | simple | 0.141 | 0.773 | 0.132 | 0.748 | 120 |
 | many | 2.785 | 4.820 | 2.519 | 4.669 | 9 352 782 |
@@ -119,23 +119,23 @@ Statyczne castery we wszystkich 52 kafelkach (podłoże, budynki) kosztują 0,10
 | forest_sun | 5.209 | 2.500 | 4.935 | 2.440 | 3 454 542 |
 | crowd_sun | 0.692 | 1.852 | 0.648 | 1.832 | 2 260 998 |
 
-### WebGPU (Dawn, D3D12, ta sama karta)
+### WebGPU (Dawn, D3D12, the same card)
 
 `--runs 3 --frames 300 --rhi=webgpu --scene new`:
 
-| scena | CPU | GPU | CPU p10 | GPU p10 |
+| scene | CPU | GPU | CPU p10 | GPU p10 |
 |---|---|---|---|---|
 | interior | 0.449 | 1.901 | 0.408 | 1.835 |
 | forest | 5.941 | 2.753 | 5.634 | 2.359 |
 | crowd | 1.402 | 3.080 | 1.336 | 2.818 |
 
-Uwaga do pomiaru z walidacją: z `--validation` scena `crowd` kosztuje ~10 ms CPU (warstwa walidacji przy ~1500 draw callach) — do pomiarów tylko bez walidacji.
+A note on measuring with validation: with `--validation` the `crowd` scene costs ~10 ms of CPU (the validation layer at ~1500 draw calls), so measure only without validation.
 
-## Etap 1: ostrzejsze cienie słońca
+## Stage 1: sharper sun shadows
 
-A = punkt odniesienia (`build\sgi-baseline`), B = etap 1; `scripts\render-bench-ab.ps1 -Rounds 4 -Frames 300 -BenchArgs "--moving-sun 60 --no-images" -BArgs "<przełączniki B>"`, p10, najlepszy z 4 przebiegów, A i B na przemian w jednej sesji.
+A = baseline (`build\sgi-baseline`), B = stage 1; `scripts\render-bench-ab.ps1 -Rounds 4 -Frames 300 -BenchArgs "--moving-sun 60 --no-images" -BArgs "<B switches>"`, p10, best of 4 runs, A and B alternately in one session.
 
-### Bez nowych funkcji (`--no-fit`; harmonogram co klatkę, bez contact shadows)
+### Without the new features (`--no-fit`; every-frame schedule, no contact shadows)
 
 | scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
@@ -153,7 +153,7 @@ A = punkt odniesienia (`build\sgi-baseline`), B = etap 1; `scripts\render-bench-
 | forest_sun | 5.577 | 5.628 | +0.9% | 3.696 | 3.660 | -1.0% |
 | crowd_sun | 0.701 | 0.697 | -0.6% | 2.184 | 2.203 | +0.9% |
 
-### Domyślne ustawienia etapu 1: dopasowanie do głębi + naprzemienne kaskady (`--staggered`)
+### Stage 1 defaults: depth fitting + staggered cascades (`--staggered`)
 
 | scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
@@ -171,7 +171,7 @@ A = punkt odniesienia (`build\sgi-baseline`), B = etap 1; `scripts\render-bench-
 | forest_sun | 5.690 | 4.944 | -13.1% | 3.710 | 2.450 | -34.0% |
 | crowd_sun | 0.702 | 0.659 | -6.1% | 2.239 | 2.134 | -4.7% |
 
-### Contact shadows (`--no-fit --contact`, 12 kroków, pełna rozdzielczość)
+### Contact shadows (`--no-fit --contact`, 12 steps, full resolution)
 
 | scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
@@ -189,21 +189,21 @@ A = punkt odniesienia (`build\sgi-baseline`), B = etap 1; `scripts\render-bench-
 | forest_sun | 5.646 | 5.529 | -2.1% | 3.717 | 3.844 | +3.4% |
 | crowd_sun | 0.702 | 0.702 | +0.0% | 2.243 | 2.402 | +7.1% |
 
-Uwaga: przebiegi „bez nowych funkcji” zostały zmierzone przed zmianą domyślnej wartości `cascadeUpdate` na *Staggered* (wtedy *Every frame*) — to dokładnie ścieżka bez nowych funkcji.
+Note: the "without the new features" runs were measured before the default of `cascadeUpdate` changed to *Staggered* (it was *Every frame* then), which is exactly the path without the new features.
 
-Wnioski:
+Conclusions:
 
-- **Bez nowych funkcji**: GPU −1,0…+2,7%, CPU −0,6…+3,9%. Dwa wyniki tuż ponad progiem (simple GPU +2,6%, outdoor_sun +2,7%; simple / many CPU +3,7 / +3,9%) przy wariantach `_sun` tych samych scen w granicach (−0,3…+1,4% GPU, 0,0…+2,2% CPU) — w zakresie rozrzutu przebiegów A (np. many: CPU A 2,79–3,17 ms). Ścieżka bez nowych funkcji wykonuje te same passy; w shaderze doszło sprawdzenie, czy punkt mieści się w mapie kaskady (kilka instrukcji), i wiązanie 20.
-- **Samo dopasowanie do głębi** (bez harmonogramu, pomiar pośredni): ostrzej, ale **drożej**: `many` +41% GPU (25 mln zamiast 13 mln trójkątów cieni), bo kaskady, które wcześniej obejmowały pustą przestrzeń przed kamerą, zaczynają obejmować gęstą geometrię tam, gdzie są piksele. Dlatego domyślnie dopasowanie idzie **razem** z naprzemiennymi kaskadami.
-- **Dopasowanie + naprzemienne kaskady (domyślne)**: GPU `forest` −35%, `many` −11…−13%, `crowd` −5%, `interior` −1,5…−3%, `outdoor` ±0; w najprostszej scenie +2,5…+3,9% (pass zakresu głębi: ~0,026 ms). CPU: `forest` −11…−13% (mniej cullingu na klatkę), małe sceny +7% (+10 µs: trzy dodatkowe passy grafu i podział programowaniem dynamicznym).
-- **Contact shadows**: +0,10…0,20 ms GPU (`simple` +0,17 ms razem z prepassem, którego ta scena wcześniej nie miała), w budżecie 0,3 ms. Pełna rozdzielczość zostaje (połowa rozdzielczości nie jest potrzebna przy tym koszcie).
-- Ruchome słońce: koszty takie same jak przy statycznym (warianty `_sun`).
+- **Without the new features**: GPU −1.0…+2.7%, CPU −0.6…+3.9%. Two results just above the threshold (simple GPU +2.6%, outdoor_sun +2.7%; simple / many CPU +3.7 / +3.9%), while the `_sun` variants of the same scenes are within limits (−0.3…+1.4% GPU, 0.0…+2.2% CPU): within the spread of the A runs (e.g. many: CPU A 2.79–3.17 ms). The path without the new features runs the same passes; the shader gained a check whether the point fits in the cascade map (a few instructions) and binding 20.
+- **Depth fitting alone** (without the schedule, an intermediate measurement): sharper but **more expensive**: `many` +41% GPU (25 million instead of 13 million shadow triangles), because cascades that used to cover empty space in front of the camera start covering dense geometry where the pixels are. That is why fitting is on by default **together** with staggered cascades.
+- **Fitting + staggered cascades (default)**: GPU `forest` −35%, `many` −11…−13%, `crowd` −5%, `interior` −1.5…−3%, `outdoor` ±0; in the simplest scene +2.5…+3.9% (the depth range pass: ~0.026 ms). CPU: `forest` −11…−13% (less culling per frame), small scenes +7% (+10 µs: three extra graph passes and the dynamic-programming split).
+- **Contact shadows**: +0.10…0.20 ms GPU (`simple` +0.17 ms together with the prepass this scene did not have before), within the 0.3 ms budget. Full resolution stays (half resolution is not needed at this cost).
+- Moving sun: the same costs as a static one (the `_sun` variants).
 
-## Etap 2: GI na sondach — historia (kod usunięty)
+## Stage 2: probe GI, history (code removed)
 
-> **Wycofane.** GI na sondach zostało usunięte (zob. `shadows-gi.md` §4 i §9); poniższe wyniki zostają jako zapis tego, ile kosztowało. Przełącznik `--gi` już nie istnieje. Oświetlenie pośrednie i jego pomiary: [ssgi.md](ssgi.md), [ssgi-benchmark.md](ssgi-benchmark.md).
+> **Withdrawn.** Probe GI was removed (see `shadows-gi.md` §4 and §9); the results below remain as a record of what it cost. The `--gi` switch no longer exists. Indirect lighting and its measurements: [ssgi.md](ssgi.md), [ssgi-benchmark.md](ssgi-benchmark.md).
 
-### GI wyłączone (ścieżka bez nowych funkcji: `--no-fit --every-frame`), A/B z punktem odniesienia
+### GI disabled (the path without the new features: `--no-fit --every-frame`), A/B against the baseline
 
 | scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
@@ -221,10 +221,11 @@ Wnioski:
 | forest_sun | 5.409 | 5.367 | -0.8% | 3.663 | 3.336 | -8.9% |
 | crowd_sun | 0.701 | 0.682 | -2.7% | 2.194 | 2.213 | +0.9% |
 
-GPU −9,5…+2,8% (w `forest` szybciej, bo kaskady w tym przebiegu A miały wyższe taktowanie — p10 A z przebiegów 3,48–3,66), CPU do +5–7% w małych scenach (+10–30 µs: wiązania 20–23 w zestawie klatki, większe `FrameData`); po etapie 2 wyłączone GI nie dodaje passów (wywołanie `record` z pustymi wejściami).
+GPU −9.5…+2.8% (faster in `forest` because the cascades in this A run had higher clocks: A's p10 across runs 3.48–3.66), CPU up to +5–7% in small scenes (+10–30 µs: bindings 20–23 in the frame set, a larger `FrameData`); after stage 2, disabled GI adds no passes (a `record` call with empty inputs).
 
-### GI włączone, wysoka jakość (po poprawkach z testu użytkownika), `--gi`, p10, najlepszy z 2 przebiegów (ms)
-| scena | CPU p10 bez GI | GPU p10 bez GI | CPU p10 z GI | GPU p10 z GI | koszt GPU |
+### GI enabled, high quality (after the fixes from the user test), `--gi`, p10, best of 2 runs (ms)
+
+| scene | CPU p10 without GI | GPU p10 without GI | CPU p10 with GI | GPU p10 with GI | GPU cost |
 |---|---|---|---|---|---|
 | simple | 0.151 | 0.801 | 0.202 | 1.597 | +0.80 |
 | many | 2.860 | 5.332 | 3.085 | 6.475 | +1.14 |
@@ -233,8 +234,8 @@ GPU −9,5…+2,8% (w `forest` szybciej, bo kaskady w tym przebiegu A miały wy�
 | forest | 4.968 | 2.110 | 5.324 | 3.281 | +1.17 |
 | crowd | 0.713 | 2.138 | 0.754 | 3.284 | +1.15 |
 
-Passy GI (mediana, ms): wokselizacja 0,13 (`many`) – 0,35 (`forest`) – 0,31 (`interior`; podłogi i ściany to duże trójkąty), odległości 3 × 0,01, stan sond 0,01, śledzenie 0,12–0,24, historia 0,04, mieszanie 0,11; reszta to próbkowanie sond w materiałach (pass opaque +0,3…0,8 ms). Wszystkie sceny w budżecie 1,5 ms. CPU: +0,03…0,36 ms (lista instancji poziomu i ich wgranie; `forest`: 29 tys. elementów).
+GI passes (median, ms): voxelization 0.13 (`many`) – 0.35 (`forest`) – 0.31 (`interior`; floors and walls are large triangles), distances 3 × 0.01, probe state 0.01, tracing 0.12–0.24, history 0.04, blending 0.11; the rest is probe sampling in materials (opaque pass +0.3…0.8 ms). All scenes within the 1.5 ms budget. CPU: +0.03…0.36 ms (the level's instance list and its upload; `forest`: 29 thousand items).
 
-Przed poprawkami z testu użytkownika (siatka 16 × 8 × 16, odstęp ×2, wokselizacja wszystkich trójkątów) wokselizacja kosztowała do 2,6 ms (`many`: gęste kule na grubych poziomach), a pierwsza wersja shadera (jeden wątek na trójkąt) ~3 ms w scenach z dużymi trójkątami — stąd grupy dzielące pracę trójkątów i pudełka z granic.
+Before the fixes from the user test (a 16 × 8 × 16 grid, ×2 spacing, voxelizing all triangles) voxelization cost up to 2.6 ms (`many`: dense spheres on the coarse levels), and the first shader version (one thread per triangle) ~3 ms in scenes with large triangles; hence groups that share the work of triangles, and boxes from bounds.
 
-Test obrazem i ruchu (`render_tests --gpu`): Full / Compat / WebGPU — kąt pokoju z oknem 0,26 / 0,25 / 0,25 (bez GI 0,99), podłoga przy czerwonej ścianie r/g 1,20 / 0,98 / 0,98 (bez GI 0,82), zamknięty pokój 0,008 / 0,02 / 0,02, największy skok jasności przy przejściu 3 m 0,014 / 0,021 / 0,021 (bez GI 0,0015). Compat i WebGPU: niska jakość (odstęp 1,5 / 4,5 m) daje słabsze odbicie koloru.
+Image and motion test (`render_tests --gpu`): Full / Compat / WebGPU: corner of the room with a window 0.26 / 0.25 / 0.25 (without GI 0.99), floor next to the red wall r/g 1.20 / 0.98 / 0.98 (without GI 0.82), closed room 0.008 / 0.02 / 0.02, the largest luminance jump when walking 3 m 0.014 / 0.021 / 0.021 (without GI 0.0015). Compat and WebGPU: low quality (spacing 1.5 / 4.5 m) gives weaker color bleeding.
