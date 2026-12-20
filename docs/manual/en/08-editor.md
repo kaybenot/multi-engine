@@ -28,6 +28,22 @@ The same lists come from **Entity** in the menu bar, the Hierarchy's **+** butto
 
 AI assistants use the tool `scene_organize` (and `folder` in `scene_create_entities`, `scene_list_entities`).
 
+## Prefab instances and nested prefabs
+
+A prefab placed in a scene (dragged in, **Place in scene**, or `scene_create_entity` with a prefab) is an **instance**: its entities stay linked to the prefab. Change the prefab and every instance follows, in every scene and in every other prefab that contains it, except what the instance changed itself (its **overrides**). Where an instance stands is always its own, and so is where an attached part hangs.
+
+| Where | What |
+|---|---|
+| **Inspector** of an instance | The prefab's name with **Select** (the prefab in the inspector), **Open** (edit it in the Scene view), **Overrides (n)** and **Unpack** (plain entities that no longer follow it). Overrides lists every changed field, added and removed component and deleted part, each with **Revert** and **Apply** (writes it into the prefab, so every instance gets it), plus **Revert all** / **Apply all**. |
+| Overridden fields | Their names are drawn in the accent colour. Right-click the name: **Revert to prefab value** or **Apply to prefab**. |
+| **Prefab inspector** (a `.prefab` selected in Project) | Edits the root's components; saved changes reach every instance. **Open in Scene view** edits the whole prefab. |
+| **Open in Scene view** (also in the prefab's right-click menu) | The prefab opens like a scene: add parts, attach them, place other prefabs into it (**nested prefabs**). Save (Ctrl+S) and its instances everywhere follow. A prefab cannot be placed into itself, directly or through another prefab. |
+| **Create prefab** | The entity and everything attached to it becomes a prefab, and the entities in the scene become its instance. Instances of other prefabs among them stay linked inside the new prefab: a prefab made from a placed `Goblin` is a variant of `Goblin` and follows it. |
+| **Duplicate** (Ctrl+D) the root of an instance | Another instance with the same overrides and all its parts. |
+| **Assets → Update Prefab Instances** | Brings every scene, map cell and prefab of the project up to date (the editor does this by itself whenever it sees a prefab change, also one made outside it). |
+
+Scene files still contain every entity in full, with the link next to the entity's folder under `"editor"`, so the game and the server load them as before. Opening a scene whose prefabs changed while it was closed updates it (save to keep that), and a game build packs the scenes up to date with their prefabs. In a streaming map each cell is updated on its own: a part a prefab gained appears when the whole map is opened in the editor. Scenes from before links keep their copies as they were; place a prefab again to get a linked instance.
+
 ## Inspector
 
 Every component is a section with its icon; **…** (or right-click on the header) has *Reset values*, *Copy / Paste values*, *Edit script* (C# components) and *Remove component*. Fields are in two columns, names left. The colored bar in front of a name says how the field reaches clients (green: reliable, blue: unreliable, yellow: only the owner, grey: server only); hover the name for details.

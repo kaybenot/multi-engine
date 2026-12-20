@@ -429,9 +429,25 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             ImGui::Dummy(ImVec2(3, 1));
             ImGui::SameLine(0, fs * 0.4f);
         }
+        // a prefab instance's own value (an override): marked, with revert / apply on right-click
+        const json* prefabValue = nullptr;
+        if (inspectorPrefab_ && !readOnly && !(desc.name == kAttachmentName && f.name == "parent") &&
+            !(inspectorPrefabRoot_ && desc.name == kTransformName && (f.name == "position" || f.name == "rotation")))
+            if (auto pc = inspectorPrefab_->find(desc.name); pc != inspectorPrefab_->end() && pc->is_object())
+                if (auto pv = pc->find(f.name); pv != pc->end() && !scene::prefabValuesEqual(scene::fieldValue(f, p), *pv)) prefabValue = &*pv;
         if (differs) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
+        else if (prefabValue) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Accent));
         ImGui::TextUnformatted(shownName.c_str());
-        if (differs) ImGui::PopStyleColor();
+        if (differs || prefabValue) ImGui::PopStyleColor();
+        if (prefabValue && ImGui::BeginPopupContextItem("prefabOverride")) {
+            ImGui::TextDisabled("%s", trf("Prefab: {}", prefabValue->dump()).c_str());
+            if (ImGui::MenuItem(tr("Revert to prefab value"))) changed |= scene::setFieldValue(f, *prefabValue, p);
+            if (ImGui::MenuItem(tr("Apply to prefab"))) {
+                prefabApplyComponent_ = desc.name;
+                prefabApplyField_ = f.name;
+            }
+            ImGui::EndPopup();
+        }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::BeginTooltip();
             ImGui::TextUnformatted(f.name.c_str());
@@ -439,6 +455,7 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
             if (!widget.tooltipText.empty()) ImGui::TextUnformatted(widget.tooltipText.c_str());
             if (showSync) ImGui::TextColored(syncColor(f.mode), "%s", syncDescription(f.mode));
             if (differs) ImGui::TextUnformatted(tr("Differs from the server: the update has not arrived yet\n(or the field is OwnerOnly and this client is not the owner)."));
+            if (prefabValue) ImGui::TextColored(ui::colorVec(ui::Role::Accent), "%s", tr("Overridden in this instance (right-click: revert or apply to the prefab)."));
             ImGui::EndTooltip();
         }
         // ---- value column
@@ -931,7 +948,10 @@ void EditorApp::drawEntityHeader(World& world, EntityId e, bool editable, const 
     else if (!where) chip(tr("Server + clients"), ui::hueColor(ui::Hue::Green), tr("Created on the server; clients that see it get its [Sync] fields."));
     if (&world == &edit_.world() && !play_.running()) {
         const EntityMeta& meta = edit_.meta(e);
-        if (meta.prefab) chip(trf("Prefab: {}", assets_.displayName(meta.prefab)).c_str(), ui::assetColor(5), tr("Placed from this prefab (a copy: changing the prefab does not change it)."));
+        if (meta.prefab)
+            chip(trf("Prefab: {}", assets_.displayName(meta.prefab)).c_str(), ui::assetColor(5),
+                 meta.prefabLink() ? tr("An instance of this prefab: changes to the prefab reach it, except the values it overrides.")
+                                   : tr("Placed from this prefab before instances were linked (a copy: changing the prefab does not change it). Place it again to link it."));
         if (!meta.folder.empty()) chip(meta.folder.c_str(), ui::assetColor(1), tr("Folder in the Hierarchy (editor only)"));
         if (meta.hidden) chip(tr("Hidden"), ui::hueColor(ui::Hue::Gray), tr("Hidden in the Scene view (editor only)"));
         if (meta.locked) chip(tr("Locked"), ui::hueColor(ui::Hue::Gray), tr("Not clickable in the Scene view (editor only)"));
@@ -966,8 +986,24 @@ void EditorApp::drawEditEntityInspector(EntityId e) {
         ImGui::Spacing();
     }
 
+    // an instance of a prefab: which one, its overrides; fields it overrides are marked (drawComponentFields)
+    drawPrefabInstanceBar(e);
+    if (!world.alive(e)) return;  // (unpacking or reverting reloads the scene)
+    const json* prefabEntity = prefabEntityOf(e);
+    inspectorPrefab_ = prefabEntity && prefabEntity->contains("components") ? &(*prefabEntity)["components"] : nullptr;
+    // where it stands is its own when it is the instance's root or hangs on another entity: never marked
+    const Attachment* hanging = world.get<Attachment>(e);
+    inspectorPrefabRoot_ = inspectorPrefab_ && (edit_.meta(e).prefabLink()->instance == e || (hanging && hanging->parent != kInvalidEntity));
     bool changed = drawEditableComponents(world, e, edit_.missing(e), [this, e](const std::string& n) { edit_.removeMissing(e, n); });
+    inspectorPrefab_ = nullptr;
     if (changed) edit_.markChanged();
+    if (!prefabApplyComponent_.empty()) {  // "Apply to prefab" on a field
+        const std::string component = std::move(prefabApplyComponent_), field = std::move(prefabApplyField_);
+        prefabApplyComponent_.clear();
+        prefabApplyField_.clear();
+        edit_.commit();  // (the value is part of the scene before it goes into the prefab)
+        applyToPrefab(e, component, field, false);
+    }
 }
 
 void EditorApp::drawPlayEntityInspector() {
@@ -1021,7 +1057,13 @@ void EditorApp::drawPrefabInspector() {
         return;
     }
     drawEntityHeader(*prefabWorld_, prefabEntity_, true, tr("Prefab"));
-    ui::hint(tr("Changes are saved to the prefab file. Spawners and World.Instantiate use the new values; entities already placed in scenes are copies and stay as they are."));
+    ui::hint(tr("Changes are saved to the prefab file and reach every instance in scenes and other prefabs, except the values an instance overrides. Spawners and World.Instantiate use the new values."));
+    if (ui::button(tr("Open in Scene view"), ui::Icon::Prefab, tr("Edit the whole prefab: its parts, and other prefabs placed into it (nested prefabs)")))
+        openPrefab(prefabFile_);
+    if (prefabData_.is_object() && prefabData_["entities"].size() > 1) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", trf("the root of {} entities", prefabData_["entities"].size()).c_str());
+    }
     ImGui::Spacing();
     json* missing = prefabMissing_.empty() ? nullptr : &prefabMissing_;
     if (drawEditableComponents(*prefabWorld_, prefabEntity_, missing, [this](const std::string& n) { prefabMissing_.erase(n); }))

@@ -975,8 +975,9 @@ void EditorApp::registerSceneTools() {
     tools_.add({
         .name = "prefab_create",
         .title = "Create prefab",
-        .description = "Saves an entity of the edited scene as a prefab file (.prefab: one entity, position reset) that spawners "
-                       "and scene_create_entity(asset=...) can instantiate.",
+        .description = "Saves an entity of the edited scene, with everything attached to it, as a prefab file (.prefab, the root's "
+                       "position reset) that spawners and scene_create_entity(asset=...) can instantiate. The entities become an "
+                       "instance of the new prefab; instances of other prefabs among them stay linked inside it (nested prefabs).",
         .input = ToolSchema().integer("id", "Entity id", true).string("folder", "Folder under Assets/ (default 'Assets/Prefabs')"),
         .handler =
             [this](const ToolArgs& args, ToolCall&) {
@@ -994,6 +995,22 @@ void EditorApp::registerSceneTools() {
                 const AssetInfo* info = assets_.findByPath(expected);
                 return ToolResult::json({{"path", relativePath(expected)},
                                          {"assetId", info ? AssetDatabase::idToString(info->id) : std::string()}});
+            },
+    });
+
+    tools_.add({
+        .name = "prefab_update_instances",
+        .title = "Update prefab instances",
+        .description = "Brings every prefab instance in the project's scenes, streaming cells and prefabs (nested prefabs) up to "
+                       "date with its prefab, keeping each instance's overrides. The editor does this by itself when a prefab "
+                       "is saved in the editor or its file changes; call it after editing .prefab files outside the editor "
+                       "while it was closed.",
+        .input = ToolSchema(),
+        .handler =
+            [this](const ToolArgs&, ToolCall&) {
+                requireEditMode();
+                updateAllPrefabInstances();
+                return ToolResult::text("Prefab instances updated (see console_read for how many files changed).");
             },
     });
 }

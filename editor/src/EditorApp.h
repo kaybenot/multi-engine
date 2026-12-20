@@ -39,6 +39,7 @@
 #include "UiRecorder.h"
 #include "code/CodeEditor.h"
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/PrefabInstances.h"
 #include "me/core/Input.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
@@ -452,6 +453,29 @@ private:
     // ---- prefab editing (inspector)
     void loadPrefabForEditing(const std::filesystem::path& file);
     void savePrefabIfChanged();
+
+    // ---- prefab instances and nested prefabs (PrefabEditing.cpp, me/assets/PrefabInstances.h)
+    // A prefab's entities with every field of the components the editor knows (instances compare against it).
+    void normalizePrefab(nlohmann::json& prefab) const;
+    // Prefab files changed (written by the editor, or on disk): the open scene and every scene and prefab file
+    // that holds instances of them follow, nested prefabs first.
+    void prefabsChanged(const std::vector<AssetId>& changed);
+    // The files under Assets/ with instances of `changed` (all prefabs when empty) brought up to date; returns how
+    // many were written. Prefab files that changed on the way are added to `changed`.
+    int updatePrefabInstanceFiles(std::vector<AssetId>& changed, bool all);
+    void updateAllPrefabInstances();  // Assets > Update Prefab Instances
+    void checkPrefabFiles(float dt);  // now and then: prefab files changed outside the editor
+    // The prefab entity an entity of the scene was placed from (its resolved components), or nullptr.
+    const nlohmann::json* prefabEntityOf(EntityId e);
+    // Changes the lists of overrides of an instance's entity (or of all its entities) and rebuilds the instance:
+    // what the lists no longer name comes back from the prefab.
+    void editPrefabLinks(EntityId e, bool wholeInstance, const std::function<void(scene::PrefabLink& link, bool root)>& edit);
+    // Writes an instance's override into its prefab file: a field (component + field), a component the instance
+    // added (field empty) or removed (remove). wholeInstance with an empty component: every override.
+    bool applyToPrefab(EntityId e, const std::string& component, const std::string& field, bool remove, bool wholeInstance = false);
+    void unpackPrefab(EntityId e);
+    void openPrefab(const std::filesystem::path& file);  // edit it in the Scene view (parts, nested prefabs)
+    void drawPrefabInstanceBar(EntityId e);
 
     // ---- play mode (PlayService.h: the session, pause / step, which world is viewed)
     void startPlay();
@@ -951,8 +975,23 @@ private:
     std::unique_ptr<World> prefabWorld_;
     EntityId prefabEntity_ = kInvalidEntity;
     nlohmann::json prefabMissing_;
+    nlohmann::json prefabData_;  // the whole file: its other entities and links are written back as they were
     std::filesystem::path prefabFile_;
     bool prefabChanged_ = false;
+
+    // prefab instances: resolved prefabs (nested ones brought up to date), what the inspector marks
+    scene::PrefabLibrary prefabs_{[this](AssetId id) {
+                                      const AssetInfo* info = assets_.find(id);
+                                      return info && info->type == AssetType::Prefab ? info->path : std::filesystem::path();
+                                  },
+                                  [this](nlohmann::json& prefab) { normalizePrefab(prefab); }};
+    float prefabCheckTimer_ = 0;
+    const nlohmann::json* inspectorPrefab_ = nullptr;  // drawComponentFields: the prefab components of the entity shown
+    bool inspectorPrefabRoot_ = false;                 // its position and rotation are its own (root, attached)
+    std::string prefabApplyComponent_, prefabApplyField_;  // "Apply to prefab" chosen on a field (done after drawing)
+    uint64_t prefabListsRevision_ = ~0ull;             // the instance bar's lists, worked out once per scene change
+    EntityId prefabListsEntity_ = kInvalidEntity;
+    nlohmann::json prefabLists_;                       // the instance's entities as saved (with their links)
 
     // content browser
     std::filesystem::path contentFolder_;

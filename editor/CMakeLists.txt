@@ -31,6 +31,7 @@ add_library(me_editor SHARED
     src/ConsolePanel.cpp
     src/NetworkPanel.cpp
     src/Hierarchy.cpp
+    src/PrefabEditing.cpp
     src/AssetPicker.cpp
     src/ThemeEditor.cpp
     src/ProjectLayout.cpp
