@@ -25,6 +25,8 @@
 
 #include "PosePreview.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/CurveTools.h"
+#include "me/animation/PoseTools.h"
 #include "me/animation/Rig.h"
 #include "me/animation/RigPosing.h"
 #include "me/editor/AssetDocument.h"
@@ -76,6 +78,20 @@ private:
     void drawTimeline(float height);
     void handleShortcuts();
     std::vector<uint64_t> skinnedModels() const;
+
+    // ---- keys, curves, poses (StudioCurves.cpp)
+    std::vector<int> editTracks() const;    // the tracks of the selected bones (none selected: every track)
+    std::vector<float> editTimes() const;   // the selected key times, else the cursor
+    void applyPreset(anim::EasePreset preset);
+    void insertBreakdownAtCursor();
+    void toSpline();
+    void drawEaseMenu();
+    void drawKeyRows(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float x0, float width, float length);
+    void drawCurveEditor(ImDrawList* dl, ImVec2 min, ImVec2 max, float x0, float width, float length);
+    void drawRotationMode(int bone);  // the inspector: Euler / quaternion, Euler filter
+    void drawPoseLibrary();
+    void applyPoseEdit(const std::vector<anim::BoneTransform>& pose);  // a whole-pose change (library, mirror)
+    void afterKeyEdit(const char* step);  // undo step, recompile, the pose at the cursor
 
     // ---- viewport (StudioViewport.cpp)
     void drawViewport(ImVec2 size);
@@ -138,6 +154,30 @@ private:
     ImVec2 dragLastMouse_{};
     std::vector<anim::BoneTransform> dragStartPose_;
     std::vector<int> dragChanged_;
+
+    // keys and curves
+    bool blocking_ = false;    // the clip shown stepped (a view: keys unchanged)
+    bool curvesView_ = false;  // the timeline shows curves instead of key rows
+    float breakdown_ = 0.5f;
+    std::vector<float> selectedTimes_;  // selected key columns (times) on the timeline
+    bool keyDragging_ = false;
+    bool scrubbing_ = false;  // the timeline drag started on the ruler
+    float keyDragStart_ = 0.0f;   // mouse time where the key drag began
+    float keyDragOffset_ = 0.0f;  // snapped offset shown while dragging
+    std::vector<int> keyDragTracks_;
+    struct CurveKeyRef {
+        int track = -1, curve = -1, key = -1;
+        bool valid() const { return track >= 0; }
+    };
+    CurveKeyRef curveKey_;      // the selected key of the curve editor
+    int curveDragPart_ = 0;     // 0 none, 1 the key, 2 its in handle, 3 its out handle
+    float curveMin_ = -1.0f, curveMax_ = 1.0f;  // the value range shown (kept while dragging)
+
+    // pose libraries
+    std::filesystem::path poseLibraryPath_;
+    anim::PoseLibrary poseLibrary_;
+    float poseWeight_ = 1.0f;
+    std::string newPoseName_;
 };
 
 }  // namespace me::editor

@@ -17,6 +17,7 @@
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/ClipTools.h"
+#include "me/animation/CurveTools.h"
 #include "me/animation/Retarget.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
@@ -24,6 +25,7 @@
 #include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
 #include "me/core/Log.h"
+#include "me/packages/Package.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
@@ -202,6 +204,11 @@ public:
     bool openAsset(const AssetInfo& asset) override {
         if (asset.type != AssetType::Animation) return false;
         if (asset.path.extension() == ".clip") {
+            // character clips open in Animation Studio when it is enabled (it is the main animation editor)
+            if (context_->packages().enabled("me.animation.studio")) {
+                anim::ClipSource clip;
+                if (anim::readClipSource(asset.path, clip) && anim::characterClip(clip)) return false;
+            }
             openClip(asset.path);
             return true;
         }

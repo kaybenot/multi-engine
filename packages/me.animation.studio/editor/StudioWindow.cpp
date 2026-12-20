@@ -195,7 +195,7 @@ void StudioWindow::recompile() {
     compiledOk_ = false;
     if (!hasClip_ || clip_.base.valid()) return;  // correction layers are edited in the Animation window
     std::string error;
-    if (!compileClip(clip_, compiled_, &error)) {
+    if (!compileClip(blocking_ ? steppedView(clip_) : clip_, compiled_, &error)) {  // blocking: every key held
         status_ = error;
         return;
     }
@@ -379,8 +379,18 @@ void StudioWindow::drawWindow(bool& open) {
         const float middleHeight = std::max(120.0f, avail.y - timelineHeight - ImGui::GetStyle().ItemSpacing.y);
 
         ImGui::BeginChild("##left", ImVec2(leftWidth, middleHeight), ImGuiChildFlags_Borders);
-        if (skeleton_.hasHumanoid() || (hasRig_ && rig_.picker == "humanoid")) drawPicker(250.0f);
-        drawOutliner();
+        if (ImGui::BeginTabBar("##leftTabs")) {
+            if (ImGui::BeginTabItem(tr("Bones"))) {
+                if (skeleton_.hasHumanoid() || (hasRig_ && rig_.picker == "humanoid")) drawPicker(250.0f);
+                drawOutliner();
+                ImGui::EndTabItem();
+            }
+            if (ImGui::BeginTabItem(tr("Poses"))) {
+                drawPoseLibrary();
+                ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
+        }
         ImGui::EndChild();
         ImGui::SameLine();
         const float viewWidth = std::max(120.0f, avail.x - leftWidth - rightWidth - ImGui::GetStyle().ItemSpacing.x * 2);

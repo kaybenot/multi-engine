@@ -6,6 +6,7 @@ me_add_package(
         src/Skeleton.cpp
         src/AnimationClip.cpp
         src/ClipSource.cpp
+        src/CurveTools.cpp
         src/ClipTools.cpp
         src/IkSolvers.cpp
         src/JointLimits.cpp

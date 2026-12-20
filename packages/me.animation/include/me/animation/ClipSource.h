@@ -58,6 +58,10 @@ enum class BoneChannel : uint8_t { Position, Rotation, Scale };
 // turn further, positions move by the value, scales multiply), Override replaces it with `weight`.
 enum class LayerMode : uint8_t { Additive, Override };
 enum class RotationMode : uint8_t { Euler, Quaternion };
+// How a quaternion track goes from key to key: Curves = each of x, y, z, w on its own curve, normalized
+// (motion capture: a key every frame); Slerp = as rotations (the key's interpolation: Constant holds, Linear
+// slerps, Cubic runs a squad through the neighbours). Keys of a Slerp track are at the same times on all four.
+enum class QuatInterp : uint8_t { Curves, Slerp };
 const char* boneChannelName(BoneChannel c);  // "position", "rotation", "scale"
 
 struct SourceTrack {
@@ -76,6 +80,7 @@ struct SourceTrack {
     // engine's order: quatFromYawPitchRoll), unwrapped so they never jump by 360; Quaternion = 4 curves
     // x, y, z, w (motion capture).
     RotationMode rotation = RotationMode::Euler;
+    QuatInterp interp = QuatInterp::Curves;  // quaternion tracks only ("interp": "slerp")
     std::vector<Curve> curves;  // curveCount() of them; an empty curve is not animated (0, scale 1)
     // A correction layer's track (ClipSource::base): how it changes the base, how much and when (seconds; `to`
     // < 0: the end), ramped in and out over `blend` seconds. Ignored by clips without a base.
