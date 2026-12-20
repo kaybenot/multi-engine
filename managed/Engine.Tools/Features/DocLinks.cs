@@ -22,10 +22,10 @@ internal sealed class DocLinks
         _language = language;
     }
 
-    /// <summary>The folder of the site in the current language (falls back to English, then any).</summary>
+    /// <summary>The folder of the site in the current language (the documentation is in English, so: English).</summary>
     private string? SiteDir()
     {
-        foreach (var lang in new[] { _language(), "en", "pl" })
+        foreach (var lang in new[] { _language(), "en" })
         {
             string dir = Path.Combine(_docsRoot, lang);
             if (File.Exists(Path.Combine(dir, "index.html"))) return dir;

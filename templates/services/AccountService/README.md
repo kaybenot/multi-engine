@@ -2,8 +2,6 @@
 
 Your game's own accounts, for games that do not sign in with Steam or a service like Supabase: players register and sign in with an email and a password, and the game gets short-lived **game tickets** that the game server checks with the provider `ticket` of the engine (package `me.auth.ticket`). This folder is a template: copy it out of the engine, change what you like, host it next to your website.
 
-[Polski: README.pl.md](README.pl.md)
-
 ## Run it
 
 You need the .NET 8 SDK (or newer). No IDE.

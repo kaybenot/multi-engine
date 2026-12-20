@@ -1,0 +1,49 @@
+Multi Engine - first steps
+==========================
+
+This folder is a ready-to-use engine with its editor (without the source code). You can keep it
+anywhere, e.g. C:\MultiEngine or D:\Tools\MultiEngine. The version is in VERSION.txt.
+
+
+Requirements
+------------
+
+- Windows 10 or 11, 64-bit.
+- A GPU with Vulkan 1.1 or newer and up-to-date drivers. The full renderer (the Full tier) needs Vulkan 1.3 (or 1.2 with the VK_KHR_dynamic_rendering and VK_KHR_synchronization2 extensions): NVIDIA, AMD, Intel from recent years. Older GPUs get the Compat tier (the same scenes, simpler clouds, water and fog, no GTAO and SSR).
+- .NET SDK 8 or newer (the SDK, not just the runtime): https://dotnet.microsoft.com/download/dotnet/8.0
+  The editor compiles the game's C# scripts with it. MultiEngine.bat checks for it at startup.
+
+Optional:
+- Git (https://git-scm.com) - the Version Control window and cloning projects in the hub.
+- Visual Studio 2022 Build Tools with the C++ component, and CMake - only if a project has its own
+  C++ packages (Packages/<id>/Native). Ordinary C# games do not need them.
+
+
+Starting
+--------
+
+1. Run MultiEngine.bat (or bin\editor.exe).
+2. In the project hub: "New project" (from a template) or open an existing project folder.
+   Keep projects outside the engine folder.
+3. F5 - play mode in the editor (server + clients in one process).
+   Ctrl+B / F7 - build the game and start the server and clients as separate processes.
+
+Documentation: the Help menu in the editor (engine guide, C# API reference, packages).
+Logs and crash reports: Help -> logs and crash reports (the folder %APPDATA%\MultiEngine\Editor).
+
+
+What this package does not do
+-----------------------------
+
+- It does not rebuild the editor from source (that item is not in the Tools menu).
+- It does not build games for Linux (that needs the engine's sources and WSL). Windows builds work.
+- Game builds (Builds/...) run on another computer only with the .NET 8 runtime and the
+  Visual C++ Redistributable x64 there (https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
+
+Updating
+--------
+
+A new version is a new folder: unpack it next to the old one and open your projects from the new
+editor. Projects do not contain the path to the engine (the editor writes it to
+Library/Engine.props when it opens a project).

@@ -1650,12 +1650,11 @@ void EditorApp::registerPlayTools() {
         .description = "Pages of the engine's manual, tutorials and every package's manual (how scripting works, components, systems, "
                        "networking, single-player games, physics, rendering, database, ...). Read one with docs_read. Pages of packages "
                        "the project does not use are marked packageDisabled. Without the editor: Engine.Tools docs list.",
-        .input = ToolSchema().choice("language", "Language of the pages (default 'en')", {"en", "pl"}),
         .readOnly = true,
         .timeoutSeconds = 60,
         .handler =
             [this, failed](const ToolArgs& args, ToolCall& call) {
-                return runEngineTools(call, {"docs", "list", "--json", "--language", args.string("language", "en")},
+                return runEngineTools(call, {"docs", "list", "--json"},
                                       [failed](int code, const std::string& output) {
                                           if (code != 0) return failed(code, output);
                                           const json pages = json::parse(output, nullptr, false);
@@ -1670,12 +1669,12 @@ void EditorApp::registerPlayTools() {
         .title = "Read documentation",
         .description = "One page of the documentation (Markdown), by id from docs_list, e.g. 'manual/02-scripting' or "
                        "'packages/me.physics/index'. Without the editor: Engine.Tools docs read <id>.",
-        .input = ToolSchema().string("id", "Page id", true).choice("language", "Language (default 'en')", {"en", "pl"}),
+        .input = ToolSchema().string("id", "Page id", true),
         .readOnly = true,
         .timeoutSeconds = 60,
         .handler =
             [this, failed](const ToolArgs& args, ToolCall& call) {
-                return runEngineTools(call, {"docs", "read", args.string("id"), "--language", args.string("language", "en")},
+                return runEngineTools(call, {"docs", "read", args.string("id")},
                                       [failed](int code, const std::string& output) {
                                           if (code == 1) return ToolResult::error(output);  // no such page
                                           if (code != 0) return failed(code, output);

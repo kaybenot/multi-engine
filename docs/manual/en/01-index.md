@@ -11,7 +11,7 @@ The Multi Engine documentation has these parts:
 - **[AI assistants (MCP)](ai-assistants.md)**: Claude, Cursor or VS Code connected to the editor work on the scene, scripts and play mode through the tools of the editor and the packages. [Working with an AI assistant in the background](ai-in-background.md): an editor without a window, focus or sound while you do something else.
 - **[The analyzer rules](rules.md)**: mistakes the engine finds while you type (ME001…ME109), and why they are mistakes.
 
-The full tour of the engine (building, the editor, networking, physics, packages) is the [engine guide](engine.md), i.e. the repository's README (in Polish).
+The full tour of the engine (building, the editor, networking, physics, packages) is the [engine guide](engine.md).
 
 ## Help while you type
 
