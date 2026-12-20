@@ -141,10 +141,22 @@ public:
     void click(Frame frame, bool accent);
     // A note for a track's instrument at `frame`: on (velocity 1..127), off (velocity 0), or every note off (key 255).
     void note(int track, Frame frame, int key, int velocity);
+    // The gain of an instrument track's instrument (its volume, automation, mute and layer): ramps over one block; the
+    // first one given is taken at once.
+    void setTrackGain(int track, float gain);
     // Any thread: something of the event still sounds though nothing plays into it (a tail of its effects).
     bool ringing() const { return ringing_.load(std::memory_order_relaxed); }
     // The plugin id of an element that went faulty since the last call ("" = none).
     std::string takeFault();
+    // Any thread: nanoseconds the node took (all of it, and a track's instrument and effects) and the blocks it
+    // processed since the last call (measured while g_audioCosts is on).
+    uint64_t takeCost(uint32_t& blocks) {
+        blocks = costBlocks_.exchange(0, std::memory_order_relaxed);
+        return costNs_.exchange(0, std::memory_order_relaxed);
+    }
+    uint64_t takeTrackCost(int track) {
+        return track >= 0 && track < static_cast<int>(tracks_) ? trackCostNs_[static_cast<size_t>(track)].exchange(0, std::memory_order_relaxed) : 0;
+    }
     // Sequence number of the last command the audio thread applied; commands up to it are done.
     uint32_t applied() const { return applied_.load(std::memory_order_acquire); }
     uint32_t issued() const { return issued_; }
@@ -158,7 +170,7 @@ public:
     void process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
 private:
-    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click, Note };
+    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click, Note, TrackGain };
     struct Command {
         Op op = Op::Start;
         uint32_t seq = 0;
@@ -206,8 +218,13 @@ private:
     void runMods(Frame now, uint32_t frames);
     // Runs a chain on `io` (in place when the channels stay), crossfading from the chain it replaced.
     void runChain(int slot, float* io, float* out, uint32_t frames, const float* fader);
+    void processBlock(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
     ma_node_base base_;  // first member: miniaudio passes the node as ma_node*
+    std::atomic<uint64_t> costNs_{0};
+    std::atomic<uint32_t> costBlocks_{0};
+    std::unique_ptr<std::atomic<uint64_t>[]> trackCostNs_;
+    bool costing_ = false;  // audio thread: measuring this block
     ma_node_graph* graph_ = nullptr;
     bool valid_ = false;
     uint32_t channels_ = 2;
@@ -258,6 +275,7 @@ private:
     int clockPass_ = INT_MAX;
     Frame releaseFrame_ = -1;
     std::vector<float> trackGainNow_, trackGainTo_;  // linear, per track (ramped over a block)
+    std::vector<float> instGainNow_, instGainTo_;    // an instrument track's own gain (setTrackGain); < 0: none given yet
     std::vector<double> trackRate_;                  // per track
     float eventGainNow_ = 1.0f, eventGainTo_ = 1.0f;
     double eventRate_ = 1.0;

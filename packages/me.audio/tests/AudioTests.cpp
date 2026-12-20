@@ -25,6 +25,10 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
+#include "me/audio/Bake.h"
+#ifdef ME_AUDIO_BAKE
+#include "AudioBake.h"
+#endif
 #include "me/audio/Loudness.h"
 #include "me/audio/Midi.h"
 #include "me/audio/OfflineRender.h"
@@ -587,6 +591,9 @@ void testAcoustics(AssetId toneId) {
 #include "EffectTests.inl"
 #include "ModTests.inl"
 #include "MusicTests.inl"
+#ifdef ME_AUDIO_BAKE
+#include "BakeTests.inl"
+#endif
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -801,6 +808,9 @@ int main(int argc, char** argv) {
     testMusic();
     testMusicTiming();
     testMidi();
+#ifdef ME_AUDIO_BAKE
+    testBake();
+#endif
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

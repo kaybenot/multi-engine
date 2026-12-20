@@ -28,7 +28,7 @@ Sounds outside `Audio/` (e.g. in `Assets/`) are in the wrong place: Tools → Ch
 Window → **Audio Designer** (or double-click an event). A toolbar across the top, the **browser** on the left, the **arrangement** with the **clip editor** under it in the middle, the **inspector** of what is selected on the right. The ⓘ button of the toolbar lists every key and mouse gesture.
 
 - **Browser**: *Events* lists `Audio/Events` with a search field. The ▶ button of an event plays it with one click, a warning triangle marks a problem (a missing sound file, a bus that is not in the mixer), and right-click → *Find uses* lists the scenes and prefabs that use it. Drag events from here onto an emitter's field. *Sounds* lists `Audio/Sources`: ▶ hears a sound, dragging it onto a track makes a clip. *New event* starts from a template: **One-shot sound** (3D, SFX bus, a little random volume and pitch), **Loop / ambience** (a looping clip, Ambience bus, fades), **Music** (2D, streamed, Music bus) or an empty event.
-- **Toolbar**: *Play* / *Stop* (Space) plays what is on screen **from the playhead** (click or drag in the ruler to move it; while it plays, the sound follows); *Release* lets the event leave its loop region and end (like `AudioInstance.Release`); the playhead's time; the **select** (V) and **knife** (K) tools; *Snap* and the grid step; *Fit* (F); the **loop region**; *3D* opens a view from above where you drag the source around the listener; *Render* writes the event, or the selected clip, to a new 24-bit `.wav` in `Audio/Sources` and reports its loudness (LUFS) and true peak.
+- **Toolbar**: *Play* / *Stop* (Space) plays what is on screen **from the playhead** (click or drag in the ruler to move it; while it plays, the sound follows); *Release* lets the event leave its loop region and end (like `AudioInstance.Release`); the playhead's time; the **select** (V) and **knife** (K) tools; *Snap* and the grid step; *Fit* (F); the **loop region**; *3D* opens a view from above where you drag the source around the listener; *Export* writes the event, a part of it or its tracks to files (see [Export, freezing and baking](#export-freezing-and-baking)), or renders the event or the selected clip to a new sound in `Audio/Sources`.
 - **Parameters** (above the arrangement): sliders of the event's parameters drive the preview live. The gear: name, range, default and *seek speed* (e.g. engine RPM rises smoothly even when game code sets it in jumps). Next to them sliders of the global parameters.
 - **Arrangement**: tracks of **clips**; a clip shows the waveform of its sound from where it begins in it (backwards when reversed; a looping clip repeats it, with a mark where each round begins). Drag a clip to move it (to another track too). Drag its **left edge to trim** it: the start and the offset into the sound move together, so the content stays where it is. Drag its **right edge** for its length; past the end of its sound the clip **loops**. **Alt + drag** slips the content inside the clip. The bar at its top middle is its **gain** (drag up / down, double-click: 0 dB); the handles at its top corners are its **fades**, drawn in the shape of their curve. The **knife** cuts a clip where you click; **S** cuts the selected clips (or every clip) at the playhead; **Ctrl+J** joins two clips that follow each other. Right-click: cut, join, **reverse**, loop, fade curves (*linear*, *equal power*, *exponential*, *S-curve*), **normalize** (peak to -1 dBFS, or loudness to -16 LUFS, as the clip's gain: the file stays as it is), play the clip alone, render it to a new file. Clips that overlap on a track **crossfade** over the overlap (an X shows where). Drag over empty space to select with a box, Ctrl / Shift + click to add to the selection. Ctrl+C / Ctrl+V / Ctrl+D: copy, paste at the playhead, duplicate; Delete removes. Clips snap to the grid, to each other's edges and to the playhead (Shift: freely). Double-click or drop a sound file to add a clip. The orange bar on the ruler is the loop region: drag its ends or its middle. Ctrl + wheel zooms at the cursor, the middle mouse button pans.
 - **Track header**: *M* mutes (saved with the event), *S* is solo (for listening only), *A* opens the track's **automation** in a lane under it (curves of volume in dB or pitch in semitones against a parameter: click adds a point, drag moves it, right-click deletes it; a vertical line shows the parameter's value now), the **volume** slider (drag, Shift: finer, wheel, double-click: 0 dB, Ctrl+click: type) and a **meter** of the preview.
@@ -186,6 +186,44 @@ void OnBar(in AudioBar e)
 }
 ```
 
+## Export, freezing and baking
+
+**Export** (Audio Designer → *Export* → *Export audio...*): the whole event, its loop region, a section or a range
+(from .. to; clips are cut at its end and tails ring out into the *Tail* seconds), as the mix, the selected track
+or every track apart (**stems**: one file per track, each through the event's own effects), in WAV (16-bit, 24-bit,
+32-bit float) or Ogg Vorbis. Files go to the project's `Exports/<event>/` folder (not part of the game) or, with
+*Into Audio/Sources*, become sounds of the project. Each file is listed with its length, peak, true peak and
+loudness (integrated LUFS; the tooltip has the loudest 3 seconds and the loudness range). Rendering is offline and
+faster than real time, and the same event always gives the same samples.
+
+**Freezing** a track (the *F* button in its header, or *Freeze* in the inspector) renders it into
+`Library/AudioFreeze` and plays the render instead of its clips, instrument and effects, so a heavy track costs
+nothing while you work on the rest. Its volume (before its effects) is in the render; its mute, sends and layer
+condition stay live. The render is tied to everything it depends on: edit the track (or a sound it plays, or a
+parameter it follows) and it plays live again until you freeze it again (*frozen, changed* on its lane). A game
+ignores freezing.
+
+**Baking** happens when a game is built: tracks that sound the same every time are rendered into one Ogg Vorbis
+sound of the build (`Audio/Sources/Baked/`), and the event in the build plays it instead, streamed when it is
+longer than 15 seconds. The event's effects, volume, fades and 3D stay live around it, and so does every track that
+reacts to the game. Each event chooses (*Bake in builds* in its settings):
+
+- **Auto** (default): the tracks without a reason to stay live. A track stays live when it follows a parameter (a
+  layer, automation, a modulation by a parameter), has random parts (random volume or pitch, several sounds, chance),
+  loops until the event stops, sends to a bus, keys or is keyed by a sidechain, is followed by a follower, or is
+  modulated by an envelope (it follows the event's release). The event settings say how many tracks are baked;
+  their tooltip says why the others are not.
+- **Always**: every track that sounds, at the parameters' default values; layers stay live.
+- **Never**: nothing.
+
+The build's log lists each baked event: what was baked, its length and size, the tracks that stay live and why, and
+the share of a core the event takes while it plays before and after (measured on the building machine). Project
+Settings → Audio: *Bake events in game builds* (on by default) and the Vorbis quality (0.5, about 160 kbit/s).
+
+A render of tracks whose effects have latency (a look-ahead limiter, a pitch shifter) keeps that latency, and the
+frozen or baked track says so (`latency` in the file), so it lines up with the live tracks to the sample. Sounds that
+only baked tracks played still go into the build (game code may play them directly).
+
 ## Mixer and snapshots
 
 Window → **Audio Mixer**: `Mixer.json` as a console. Every bus has a channel strip: its name, the bus it plays into, its **effects** (a chain, see *Effects*), **sends** to other buses, *M* (mute) and *S* (solo, for listening only), a **meter** (an RMS bar, a peak line, a clip lamp, the compressor's gain reduction) and a **fader** in dB. Master comes last and has a **limiter** on by default, so many loud sounds at once do not clip.
@@ -206,7 +244,7 @@ What is on screen is heard at once, before it is saved too; **Ctrl+S** writes `M
 
 ## Audio Profiler
 
-Window → **Audio Profiler**: the audio thread's time per block (the red line is the block's length), mixed and virtual voices, the memory of decoded sounds, bus levels over time and a table of the playing events (state, how many dB it is heard at, distance, priority, voices, bus, timeline position). *Show in the scene* draws every playing 3D sound with its reach in the Scene and Game views.
+Window → **Audio Profiler**: the audio thread's time per block (the red line is the block's length) and the blocks that took longer than they last, mixed and virtual voices, the memory of decoded sounds, bus levels over time, **what each event costs by track and effect** (milliseconds per block and the share of the block's time; an instrument track also shows its voices playing) and a table of the playing events (state, how many dB it is heard at, distance, priority, voices, bus, timeline position, cost). Costs are measured only while the window is open. The Profiler's *Audio* module records the mixing time and the late blocks with the rest of the frame. *Show in the scene* draws every playing 3D sound with its reach in the Scene and Game views.
 
 ## Game code
 
@@ -255,5 +293,6 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
   accelerando), and a bridge played between two sections is not there yet. Curves draw straight lines between their points in the editor whatever their shape (*Smooth* and *Steps* are heard as set).
 - Meters are on buses and, in the Audio Designer's preview, on an event's tracks.
 - Streamed events fade linearly whatever curve a clip asks for, and cannot play clips backwards.
+- Baking renders the timeline straight through: a baked event that loops plays its render from the loop's start again, so a reverb tail that crossed the loop's end live is cut there.
 - A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. There are no banks (one file per map) yet.
 - Baked acoustic probes and pathing are a later stage.

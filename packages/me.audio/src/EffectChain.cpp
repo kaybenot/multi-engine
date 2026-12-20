@@ -41,6 +41,7 @@ struct EffectChain::Element {
     bool sidechain = false;
     int keyTrack = -1;
     bool primed = false;             // the first block takes the values as they are (no ramp from defaults)
+    std::atomic<uint64_t> costNs{0}; // its processing time (g_audioCosts)
 };
 
 EffectChain::EffectChain(const std::vector<EffectElement>& elements, const Setup& setup)
@@ -280,6 +281,17 @@ float EffectChain::readout(int element, int index) const {
 
 int EffectChain::takeFault() { return fault_.exchange(-1); }
 
+uint64_t EffectChain::takeCost(int element) {
+    if (element < 0 || element >= static_cast<int>(elements_.size())) return 0;
+    return elements_[static_cast<size_t>(element)]->costNs.exchange(0, std::memory_order_relaxed);
+}
+
+const std::string& EffectChain::elementId(int element) const {
+    static const std::string none;
+    if (element < 0 || element >= static_cast<int>(elements_.size())) return none;
+    return elements_[static_cast<size_t>(element)]->id;
+}
+
 void EffectChain::reset() {
     for (auto& el : elements_)
         if (el->effect) el->effect->reset();
@@ -434,7 +446,21 @@ void EffectChain::process(const float* io, float* out, uint32_t frames, const fl
             ctx.notes = notes_;
             ctx.noteCount = noteCount_;
         }
-        el.effect->process(ctx);
+        if (g_audioCosts.load(std::memory_order_relaxed)) {
+            const uint64_t t0 = audioClockNs();
+            el.effect->process(ctx);
+            el.costNs.fetch_add(audioClockNs() - t0, std::memory_order_relaxed);
+        } else {
+            el.effect->process(ctx);
+        }
+        if (el.info && el.info->kind == PluginKind::Instrument && (instGainFrom_ != 1.0f || instGainTo_ != 1.0f)) {
+            const float step = (instGainTo_ - instGainFrom_) / static_cast<float>(frames);
+            for (uint32_t c = 0; c < outCh; ++c) {
+                float* o = next + c * stride;
+                float g = instGainFrom_;
+                for (uint32_t i = 0; i < frames; ++i) o[i] *= (g += step);
+            }
+        }
         // an effect that outputs NaN or infinity is taken out (its input goes on) and reported once
         bool finite = true;
         for (uint32_t c = 0; c < outCh && finite; ++c) finite = isFinite(next + c * stride, frames);

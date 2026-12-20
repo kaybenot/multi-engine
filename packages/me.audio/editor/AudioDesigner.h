@@ -39,6 +39,7 @@
 #include "Waveforms.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
+#include "me/audio/Loudness.h"
 #include "me/editor/AssetDocument.h"
 #include "me/editor/Timeline.h"
 
@@ -76,6 +77,14 @@ private:
     void drawModulationPanel(EditorContext& context);
     std::shared_ptr<audio::AudioEventDesc> previewDesc() const;  // what the preview plays (solo mutes the other tracks)
     void drawShortcuts();
+    // export: the event, a range of it, a track or every track apart (stems) to files, with their loudness
+    void drawExport(EditorContext& context);
+    void exportAudio(EditorContext& context);
+    // freezing: a track plays from its render (Library/AudioFreeze) while nothing it depends on changes
+    void freeze(EditorContext& context, int track);
+    void unfreeze(int track);
+    // The render of a frozen track that is up to date (empty: none; it plays live), and its latency in frames.
+    std::filesystem::path frozenRender(int track, uint32_t* latency = nullptr) const;
     void newEvent(EditorContext& context, int kind);
     // clip edits
     bool splitClip(int track, int clip, double at);  // false when `at` is not inside it
@@ -139,6 +148,33 @@ private:
     int browserTab_ = 0;  // events, sounds
     std::string soundFilter_;
     bool shortcutsOpen_ = false;
+    struct ExportSettings {
+        int range = 0;   // the whole event, the loop region, a section, from .. to
+        int section = 0;
+        float from = 0.0f, to = 10.0f;
+        int tracks = 0;  // the mix, the selected track, every track apart (stems)
+        int format = 1;  // WAV 16-bit, 24-bit, 32-bit float, Ogg Vorbis
+        float quality = 0.6f;
+        float tail = 1.0f;     // seconds after the end (reverbs ring out)
+        bool toSources = false;  // into Audio/Sources (sounds of the project) instead of Exports/
+    };
+    ExportSettings export_;
+    bool exportOpen_ = false;
+    struct Exported {
+        std::string name;
+        float seconds = 0.0f;
+        audio::Loudness loudness;
+    };
+    std::vector<Exported> exported_;
+    std::filesystem::path exportedDir_;
+    std::filesystem::path freezeDir_;  // Library/AudioFreeze
+    // frozen renders found for the event's tracks (by track id): what the hash was, and when it was looked at
+    struct FrozenLook {
+        double at = -1.0;
+        std::filesystem::path file;
+        uint32_t latency = 0;
+    };
+    mutable std::map<std::string, FrozenLook> frozenLooks_;
     int effectsTarget_ = -2;  // the Effects panel shows: -2 the selected track, -1 the event's chain, >= 0 that track
     // meters of the preview's tracks: peak per channel, falling back
     std::vector<std::array<float, 2>> trackPeaks_;

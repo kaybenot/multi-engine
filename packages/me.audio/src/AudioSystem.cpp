@@ -401,7 +401,11 @@ void AudioSystem::update(World& world, float /*dt*/) {
         static const perf::MetricId sounds = perf::metric("Audio: voices", perf::Unit::Count, perf::Kind::Value, "Audio");
         static const perf::MetricId virtualEvents = perf::metric("Audio: virtual events", perf::Unit::Count, perf::Kind::Value, "Audio");
         static const perf::MetricId voices3d = perf::metric("Audio: 3D voices", perf::Unit::Count, perf::Kind::Value, "Audio");
+        static const perf::MetricId mixing = perf::metric("Audio: mixing a block", perf::Unit::Milliseconds, perf::Kind::Value, "Audio");
+        static const perf::MetricId late = perf::metric("Audio: late blocks", perf::Unit::Count, perf::Kind::Value, "Audio");
         const AudioStats st = engine.stats();
+        perf::set(mixing, st.mixPeakMs);
+        perf::set(late, static_cast<float>(st.lateBlocks));
         perf::set(instances, st.instances);
         perf::set(sounds, st.voices);
         perf::set(virtualEvents, st.virtualInstances);

@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "AudioBake.h"
 #include "AudioDesigner.h"
 #include "AudioMixerWindow.h"
 #include "AudioProfilerWindow.h"
@@ -85,14 +86,26 @@ public:
     bool buildContent(BuildContent& build, std::string* error) override {
         if (!build.client) return true;
         AudioBuildReport report;
-        bool compress = true;
+        AudioProjectSettings settings;
         nlohmann::json j;
-        if (readJsonFile(build.projectRoot / "Audio" / "audio.project.json", j) && j.is_object()) compress = j.value("compressInBuilds", true);
-        if (!buildAudioFolder(build.projectRoot / "Audio", build.content / "Audio", compress, report, error)) return false;
+        if (readJsonFile(build.projectRoot / "Audio" / "audio.project.json", j) && j.is_object()) settings = AudioProjectSettings::fromJson(j);
+        if (!buildAudioFolder(build.projectRoot / "Audio", build.content / "Audio", settings.compressInBuilds, report, error)) return false;
         build.files += report.files;
         if (report.compressed > 0 && build.log)
             build.log("build:   audio: " + std::to_string(report.compressed) + " sounds compressed, " + std::to_string(report.bytesBefore / 1024) + " kB -> " +
                       std::to_string(report.bytesAfter / 1024) + " kB");
+        // events whose tracks sound the same every time: rendered into one sound each (me/audio/Bake.h)
+        if (settings.bakeInBuilds) {
+            BakeOptions bo;
+            bo.projectAudio = build.projectRoot / "Audio";
+            bo.buildAudio = build.content / "Audio";
+            bo.quality = settings.bakeQuality;
+            BakeReport baked;
+            if (!bakeAudioEvents(bo, baked, error)) return false;
+            build.files += static_cast<int>(baked.events.size()) * 2;
+            if (build.log)
+                for (const std::string& line : bakeReportLines(baked)) build.log("build:   audio: " + line);
+        }
         return true;
     }
 
@@ -323,6 +336,13 @@ public:
         changed |= ImGui::Checkbox(tr("Compress sounds in game builds"), &settings_.compressInBuilds);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Builds write .wav and .flac sounds as ADPCM at the project's sample rate (about a quarter of the size). Streamed, looping and lossless events keep their files."));
+        changed |= ImGui::Checkbox(tr("Bake events in game builds"), &settings_.bakeInBuilds);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Tracks that sound the same every time (no parameters, nothing random) are rendered into one Ogg Vorbis sound per event, so the game plays a stream instead of computing instruments and effects. Each event chooses: Auto, Always or Never (its Bake in builds)."));
+        if (settings_.bakeInBuilds) {
+            changed |= ui::dragFloat(tr("Baked sound quality"), &settings_.bakeQuality, 0.01f, -0.1f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Ogg Vorbis quality: 0.3 is about 110 kbit/s, 0.5 about 160, 0.8 about 250 (stereo, 48 kHz)."));
+        }
         changed |= drawGlobalParameters();
         if (context_->packages().enabled("me.audio.steamaudio")) {
             ImGui::SeparatorText("Steam Audio");

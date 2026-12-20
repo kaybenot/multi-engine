@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -10,10 +12,13 @@
 #include "EffectsUi.h"
 #include "ModulationUi.h"
 #include "NotesUi.h"
+#include "AudioBake.h"
+#include "me/audio/Bake.h"
 #include "me/audio/Midi.h"
 #include "me/audio/Loudness.h"
 #include "me/audio/OfflineRender.h"
 #include "me/audio/SoundFile.h"
+#include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Controls.h"
@@ -336,7 +341,258 @@ std::shared_ptr<AudioEventDesc> AudioDesigner::previewDesc() const {
     if (!solo_.empty())  // solo is for listening: the preview's copy mutes the other tracks
         for (size_t t = 0; t < desc->tracks.size(); ++t)
             if (!solo_.count(static_cast<int>(t))) desc->tracks[t].mute = true;
+    // frozen tracks whose render is up to date play it
+    for (size_t t = 0; t < desc->tracks.size(); ++t) {
+        if (!desc->tracks[t].frozen) continue;
+        uint32_t latency = 0;
+        const fs::path file = frozenRender(static_cast<int>(t), &latency);
+        SoundFileInfo info;
+        if (file.empty() || !readSoundFileInfo(file, info) || !info.sampleRate) continue;
+        const AssetId sound = static_cast<AssetId>(fnv1a64(file.generic_string()) | 1);
+        freezeTrack(*desc, t, sound, static_cast<float>(info.frames) / static_cast<float>(info.sampleRate), renderLatency(latency, info.sampleRate));
+        desc->files.emplace_back(sound, file);
+    }
     return desc;
+}
+
+// ------------------------------------------------------------------------------------ freezing
+
+namespace {
+std::string freezePrefix(AssetId event, const AudioTrack& track) { return AssetDatabase::idToString(event) + "-" + track.id + "-"; }
+}  // namespace
+
+fs::path AudioDesigner::frozenRender(int track, uint32_t* latency) const {
+    if (track < 0 || track >= static_cast<int>(event_.tracks.size()) || freezeDir_.empty()) return {};
+    const AudioTrack& t = event_.tracks[static_cast<size_t>(track)];
+    FrozenLook& look = frozenLooks_[t.id];
+    const double now = ImGui::GetTime();
+    if (look.at < 0.0 || now - look.at > 0.25) {  // (the hash is a few hundred microseconds: not every frame)
+        look.at = now;
+        look.file.clear();
+        std::vector<std::pair<std::string, float>> params(previewParams_.begin(), previewParams_.end());
+        char hash[24];
+        std::snprintf(hash, sizeof(hash), "%016llx", static_cast<unsigned long long>(stemHash(event_, {track}, params)));
+        const std::string prefix = freezePrefix(asset_, t) + hash + "-";
+        std::error_code ec;
+        for (auto it = fs::directory_iterator(freezeDir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+            const std::string name = pathToUtf8(it->path().filename());
+            if (name.rfind(prefix, 0) != 0 || it->path().extension() != ".wav") continue;
+            look.file = it->path();
+            look.latency = static_cast<uint32_t>(std::strtoul(name.c_str() + prefix.size(), nullptr, 10));
+        }
+    }
+    if (latency) *latency = look.latency;
+    return look.file;
+}
+
+void AudioDesigner::freeze(EditorContext& context, int track) {
+    if (track < 0 || track >= static_cast<int>(event_.tracks.size())) return;
+    AudioTrack& t = event_.tracks[static_cast<size_t>(track)];
+    std::vector<std::pair<std::string, float>> params(previewParams_.begin(), previewParams_.end());
+    MixerDesc empty;
+    empty.limiter = false;
+    RenderOptions o;
+    o.mixer = &empty;
+    o.maxSeconds = 1800.0f;
+    o.parameters = params;
+    RenderResult r;
+    std::string error;
+    if (!renderEvent(stemEvent(event_, {track}), o, r, &error)) {
+        logError("{}", trf("Freeze: {}", error));
+        return;
+    }
+    // the render drops the frame a clip adds when it plays (Bake.h), the hash and latency go into its name
+    const uint64_t skip = std::min<uint64_t>(kPlaybackDelayFrames, r.frames);
+    std::error_code ec;
+    fs::create_directories(freezeDir_, ec);
+    const std::string prefix = freezePrefix(asset_, t);
+    for (auto it = fs::directory_iterator(freezeDir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+        if (pathToUtf8(it->path().filename()).rfind(prefix, 0) == 0) fs::remove(it->path(), ec);  // earlier renders
+    char name[96];
+    std::snprintf(name, sizeof(name), "%016llx-%u.wav", static_cast<unsigned long long>(stemHash(event_, {track}, params)), r.latencyFrames);
+    const fs::path file = freezeDir_ / (prefix + name);
+    if (!writeWavFile(file, r.samples.data() + skip * 2, r.frames - skip, 2, r.sampleRate, 32, &error)) {
+        logError("{}", trf("Freeze: {}", error));
+        return;
+    }
+    frozenLooks_.erase(t.id);
+    if (!t.frozen) {
+        t.frozen = true;
+        save(context);
+    }
+    logInfo("{}", trf("Froze {}: {:.1f} s rendered", t.name, static_cast<double>(r.frames) / r.sampleRate));
+    if (preview_ && AudioEngine::instance().playing(preview_)) play(context, AudioEngine::instance().timelinePosition(preview_));
+}
+
+void AudioDesigner::unfreeze(int track) {
+    if (track < 0 || track >= static_cast<int>(event_.tracks.size())) return;
+    AudioTrack& t = event_.tracks[static_cast<size_t>(track)];
+    t.frozen = false;
+    std::error_code ec;
+    const std::string prefix = freezePrefix(asset_, t);
+    for (auto it = fs::directory_iterator(freezeDir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+        if (pathToUtf8(it->path().filename()).rfind(prefix, 0) == 0) fs::remove(it->path(), ec);
+    frozenLooks_.erase(t.id);
+}
+
+// ------------------------------------------------------------------------------------ export
+
+namespace {
+
+// The event as it plays up to `to` seconds: clips cut there (their tails still ring), no loops.
+void cropAt(AudioEventDesc& d, float to) {
+    d.loopRegion = false;
+    for (AudioSection& s : d.sections) s.loop = false;
+    d.transitions.clear();
+    for (AudioTrack& t : d.tracks) {
+        t.clips.erase(std::remove_if(t.clips.begin(), t.clips.end(), [&](const AudioClip& c) { return c.start >= to; }), t.clips.end());
+        for (AudioClip& c : t.clips)
+            if (c.length <= 0.0f || c.start + c.length > to) c.length = to - c.start;
+    }
+}
+
+}  // namespace
+
+void AudioDesigner::exportAudio(EditorContext& context) {
+    exported_.clear();
+    const ExportSettings& s = export_;
+    AudioEventDesc d = event_;
+    d.spatial = false;  // as heard in front of the listener
+    d.cooldown = 0.0f;
+    for (size_t t = 0; t < d.tracks.size(); ++t) d.tracks[t].frozen = false;
+    float from = 0.0f, to = -1.0f;
+    if (s.range == 1 && event_.loopRegion) from = event_.loopStart, to = event_.loopEnd;
+    else if (s.range == 2 && s.section >= 0 && s.section < static_cast<int>(event_.sections.size()))
+        from = event_.sections[static_cast<size_t>(s.section)].start, to = event_.sections[static_cast<size_t>(s.section)].end;
+    else if (s.range == 3) from = std::max(0.0f, s.from), to = std::max(s.from + 0.01f, s.to);
+    if (to > 0.0f) cropAt(d, to);
+    RenderOptions base;
+    base.startTime = from;
+    base.maxSeconds = to > 0.0f ? (to - from) + s.tail : 1800.0f;
+    base.tailSeconds = s.tail;
+    for (const auto& [name, value] : previewParams_) base.parameters.emplace_back(name, value);
+    // which renders: the mix, the selected track, or one per track
+    std::vector<std::pair<std::string, std::vector<int>>> jobs;
+    const std::string stem = pathToUtf8(path_.stem());
+    if (s.tracks == 1 && track_ >= 0 && track_ < static_cast<int>(d.tracks.size())) {
+        jobs.push_back({stem + " - " + d.tracks[static_cast<size_t>(track_)].name, {track_}});
+    } else if (s.tracks == 2) {
+        for (size_t t = 0; t < d.tracks.size(); ++t)
+            if (!d.tracks[t].mute) jobs.push_back({stem + " - " + d.tracks[t].name, {static_cast<int>(t)}});
+    } else {
+        jobs.push_back({stem, {}});
+    }
+    const fs::path dir = s.toSources ? context.project().audioDir() / "Sources" : context.project().root / "Exports" / stem;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    exportedDir_ = dir;
+    const char* extension = s.format == 3 ? ".ogg" : ".wav";
+    for (const auto& [name, tracks] : jobs) {
+        RenderOptions o = base;
+        o.tracks = tracks;
+        RenderResult r;
+        std::string error;
+        if (!renderEvent(d, o, r, &error)) {
+            logError("{}", trf("Export {}: {}", name, error));
+            continue;
+        }
+        const fs::path file = audioui::uniqueFile(dir, name, extension);
+        const bool ok = s.format == 3 ? writeOggVorbis(file, r.samples.data(), r.frames, 2, r.sampleRate, s.quality, &error)
+                                      : writeWavFile(file, r.samples.data(), r.frames, 2, r.sampleRate, s.format == 0 ? 16 : s.format == 1 ? 24 : 32, &error);
+        if (!ok) {
+            logError("{}", trf("Export {}: {}", name, error));
+            continue;
+        }
+        exported_.push_back({pathToUtf8(file.filename()), static_cast<float>(static_cast<double>(r.frames) / r.sampleRate), r.loudness});
+    }
+    if (s.toSources) context.refreshAssets();
+    logInfo("{}", trf("Exported {} files to {}", exported_.size(), pathToUtf8(dir)));
+}
+
+void AudioDesigner::drawExport(EditorContext& context) {
+    const float fs = ImGui::GetFontSize();
+    const std::string title = std::string(tr("Export audio")) + "###AudioExport";
+    if (!ImGui::IsPopupOpen(title.c_str())) ImGui::OpenPopup(title.c_str());
+    if (!ImGui::BeginPopupModal(title.c_str(), &exportOpen_, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::PushItemWidth(fs * 18);
+    ExportSettings& s = export_;
+    ImGui::TextDisabled("%s", pathToUtf8(path_.stem()).c_str());
+    // what
+    {
+        std::vector<const char*> ranges = {tr("The whole event"), tr("The loop region"), tr("A section"), tr("From .. to")};
+        if (ImGui::BeginCombo(tr("Range"), ranges[static_cast<size_t>(std::clamp(s.range, 0, 3))])) {
+            for (int i = 0; i < 4; ++i) {
+                const bool can = i != 1 ? (i != 2 || !event_.sections.empty()) : event_.loopRegion;
+                if (ImGui::Selectable(ranges[static_cast<size_t>(i)], s.range == i, can ? 0 : ImGuiSelectableFlags_Disabled)) s.range = i;
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A looping event plays its loop once, then the rest of its timeline. A range is cut at its end; tails still ring out."));
+        if (s.range == 2 && !event_.sections.empty()) {
+            s.section = std::clamp(s.section, 0, static_cast<int>(event_.sections.size()) - 1);
+            if (ImGui::BeginCombo(tr("Section"), event_.sections[static_cast<size_t>(s.section)].name.c_str())) {
+                for (int i = 0; i < static_cast<int>(event_.sections.size()); ++i)
+                    if (ImGui::Selectable(event_.sections[static_cast<size_t>(i)].name.c_str(), s.section == i)) s.section = i;
+                ImGui::EndCombo();
+            }
+        }
+        if (s.range == 3) {
+            ui::dragFloat(tr("From (s)"), &s.from, 0.05f, 0.0f, 3600.0f, "%.2f");
+            ui::dragFloat(tr("To (s)"), &s.to, 0.05f, 0.0f, 3600.0f, "%.2f");
+        }
+        const char* tracks[3] = {tr("The mix"), tr("The selected track"), tr("Every track apart (stems)")};
+        audioui::combo(tr("Tracks"), s.tracks, tracks, 3);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Stems: one file per track, each through the event's own effects (so they add up to the mix unless those effects compress)."));
+        if (s.tracks == 1 && (track_ < 0 || track_ >= static_cast<int>(event_.tracks.size())))
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No track selected: the mix is exported."));
+    }
+    // how
+    {
+        const char* formats[4] = {"WAV 16-bit", "WAV 24-bit", "WAV 32-bit float", "Ogg Vorbis"};
+        audioui::combo(tr("Format"), s.format, formats, 4);
+        if (s.format == 3) {
+            ui::dragFloat(tr("Quality"), &s.quality, 0.01f, -0.1f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Ogg Vorbis quality: 0.3 is about 110 kbit/s, 0.5 about 160, 0.8 about 250 (stereo, 48 kHz)."));
+        }
+        ui::dragFloat(tr("Tail (s)"), &s.tail, 0.05f, 0.0f, 30.0f, "%.2f");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Silence after the end, so that reverbs and delays ring out into the file."));
+        ImGui::Checkbox(tr("Into Audio/Sources (a sound of the project)"), &s.toSources);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Off: into the project's Exports folder, which is not part of the game."));
+    }
+    ImGui::PopItemWidth();
+    if (ui::button(tr("Export"), ui::Icon::File, nullptr, false, fs * 28)) exportAudio(context);
+    if (!exported_.empty()) {
+        ImGui::SeparatorText(trf("{} files in {}", exported_.size(), pathToUtf8(exportedDir_)).c_str());
+        if (ImGui::BeginTable("exported", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn(tr("File"), ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn(tr("Length"));
+            ImGui::TableSetupColumn(tr("Peak"));
+            ImGui::TableSetupColumn(tr("True peak"));
+            ImGui::TableSetupColumn(tr("Loudness"));
+            ImGui::TableHeadersRow();
+            for (const Exported& e : exported_) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(e.name.c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%.2f s", e.seconds);
+                ImGui::TableNextColumn();
+                ImGui::Text("%.1f dBFS", e.loudness.samplePeakDb);
+                ImGui::TableNextColumn();
+                if (e.loudness.truePeakDb > -1.0f) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%.1f dBTP", e.loudness.truePeakDb);
+                else ImGui::Text("%.1f dBTP", e.loudness.truePeakDb);
+                if (ImGui::IsItemHovered() && e.loudness.truePeakDb > -1.0f)
+                    ImGui::SetTooltip("%s", tr("Above -1 dBTP: lossy encoding or another device may clip it."));
+                ImGui::TableNextColumn();
+                ImGui::Text("%.1f LUFS", e.loudness.integrated);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", trf("Integrated {:.1f} LUFS, loudest 3 s {:.1f} LUFS, range {:.1f} LU", e.loudness.integrated, e.loudness.shortTermMax, e.loudness.range).c_str());
+            }
+            ImGui::EndTable();
+        }
+        if (ui::button(tr("Show the folder"))) revealInFileManager(exportedDir_);
+    }
+    ImGui::EndPopup();
 }
 
 void AudioDesigner::togglePlay(EditorContext& context) {
@@ -353,6 +609,7 @@ void AudioDesigner::togglePlay(EditorContext& context) {
 
 void AudioDesigner::draw(EditorContext& context) {
     const float fs = ImGui::GetFontSize();
+    freezeDir_ = context.project().libraryDir() / "AudioFreeze";
     // an event with a tempo counts in bars and beats
     tempoMap_ = event_.tempoMap();
     if (!tempoMap_.empty()) {
@@ -422,6 +679,7 @@ void AudioDesigner::draw(EditorContext& context) {
     }
     ImGui::EndChild();
     if (shortcutsOpen_) drawShortcuts();
+    if (exportOpen_ && loaded_) drawExport(context);
 }
 
 const std::string& AudioDesigner::problemsOf(EditorContext& context, const AssetInfo& info) {
@@ -861,11 +1119,12 @@ void AudioDesigner::drawTransport(EditorContext& context) {
     }
     if (event_.loopRegion && ui::toolbarButton("playLoop", ui::Icon::Play, nullptr, tr("Play the loop region"))) play(context, event_.loopStart);
     ui::toolbarSeparator();
-    if (ui::toolbarDropdown("render", ui::Icon::File, tr("Render"), tr("Writes the sound of the event (or the selected clip) to a new file in Audio/Sources")))
+    if (ui::toolbarDropdown("render", ui::Icon::File, tr("Export"), tr("Writes the sound of the event, a part of it or its tracks to files")))
         ImGui::OpenPopup("renderMenu");
     if (ImGui::BeginPopup("renderMenu")) {
-        if (ImGui::MenuItem(tr("Render the event to a new file"))) renderToFile(context, false);
-        if (ImGui::MenuItem(tr("Render the selected clip to a new file"), nullptr, false, primary() != nullptr)) renderToFile(context, true);
+        if (ImGui::MenuItem(tr("Export audio..."))) exportOpen_ = true;
+        if (ImGui::MenuItem(tr("Render the event to a new sound"))) renderToFile(context, false);
+        if (ImGui::MenuItem(tr("Render the selected clip to a new sound"), nullptr, false, primary() != nullptr)) renderToFile(context, true);
         ImGui::EndPopup();
     }
     if (ui::toolbarButton("shortcuts", ui::Icon::Info, nullptr, tr("Keys and mouse of the Audio Designer"))) shortcutsOpen_ = true;
@@ -1223,6 +1482,21 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     if (automation) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Automation: curves of the track's volume or pitch against a parameter, in a lane under the track."));
     ImGui::SameLine(0, 3);
+    {
+        const bool fresh = track.frozen && !frozenRender(ti).empty();
+        if (track.frozen) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(fresh ? ui::Role::Accent : ui::Role::Warn, 0.75f));
+        if (ui::smallButton("F")) {
+            if (track.frozen) unfreeze(ti);
+            else freeze(context, ti);
+            changed = true;
+        }
+        if (track.frozen) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", !track.frozen ? tr("Freeze: the track plays from a render of it while you work on the rest (its instrument and effects cost nothing).")
+                                    : fresh      ? tr("Frozen: it plays from its render. Click to play it live again.")
+                                                 : tr("Frozen, but changed since: it plays live until it is frozen again (Track > Freeze again)."));
+    }
+    ImGui::SameLine(0, 3);
     const float meterW = 9.0f;
     {
         ui::ValueSpec volume;
@@ -1258,6 +1532,12 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     const bool laneActive = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
     dl->PushClipRect(ImVec2(l0.x, std::max(l0.y, dl->GetClipRectMin().y)), ImVec2(l1.x, std::min(l1.y, dl->GetClipRectMax().y)), true);
     dl->AddRectFilled(l0, l1, ui::color(ti % 2 ? ui::Role::LaneAlt : ui::Role::Lane, 0.6f));
+    if (track.frozen) {
+        const bool fresh = !frozenRender(ti).empty();
+        const char* label = fresh ? tr("frozen") : tr("frozen, changed: plays live");
+        const ImVec2 size = ImGui::CalcTextSize(label);
+        dl->AddText(ImVec2(l1.x - size.x - 6, l1.y - size.y - 2), ui::color(fresh ? ui::Role::Accent : ui::Role::Warn, 0.9f), label);
+    }
     if (event_.loopRegion) dl->AddRectFilled(ImVec2(view_.x(event_.loopStart), l0.y), ImVec2(view_.x(event_.loopEnd), l1.y), ui::color(ui::Role::Loop, 0.10f));
 
     // the clips
@@ -1787,6 +2067,7 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
         changed |= ImGui::Checkbox(tr("Mute"), &track.mute);
         ImGui::SameLine(0, ImGui::GetFontSize());
         changed |= ImGui::Checkbox(tr("Crossfade overlaps"), &track.crossfade);
+
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Clips that overlap on this track fade into each other over the overlap (tracks of older files add them up)."));
         if (track.crossfade) {
@@ -1795,6 +2076,19 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
             ImGui::SetNextItemWidth(-FLT_MIN);
             if (audioui::combo("##crossfadeCurve", curve, kCurves, 4)) track.crossfadeCurve = static_cast<FadeCurve>(curve), changed = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Crossfade curve"));
+        }
+        // freezing
+        if (!track.frozen) {
+            if (ui::button(tr("Freeze"), ui::Icon::None, tr("The track plays from a render of it while you work on the rest: its instrument and effects cost nothing. Editing it plays it live until it is frozen again.")))
+                freeze(context, track_);
+        } else {
+            const bool fresh = !frozenRender(track_).empty();
+            ImGui::TextColored(ui::colorVec(fresh ? ui::Role::Good : ui::Role::Warn), "%s", fresh ? tr("Frozen: plays from its render") : tr("Frozen, changed since: plays live"));
+            if (!fresh) {
+                if (ui::button(tr("Freeze again"))) freeze(context, track_);
+                ImGui::SameLine();
+            }
+            if (ui::button(tr("Unfreeze"))) unfreeze(track_), changed = true;
         }
         // a layer of adaptive music: plays only while a parameter is in range (checked at bar lines)
         ImGui::SeparatorText(tr("Layer"));
@@ -1855,6 +2149,10 @@ void AudioDesigner::drawClipEditor(EditorContext& context) {
     AudioClip* in = primary();
     if (!in) {
         ui::emptyState(tr("No clip selected"), tr("Click a clip in the arrangement to see its sound here: drag the edges of the bright part to trim it."), ui::Icon::Audio);
+        return;
+    }
+    if (!in->pattern.empty()) {
+        ui::emptyState(tr("A note clip"), tr("It plays notes, not a sound: they are in the Notes tab."), ui::Icon::Audio);
         return;
     }
     const float fs = ImGui::GetFontSize();

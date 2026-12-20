@@ -17,6 +17,12 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/music/Instruments.h"
+#include "me/audio/Bake.h"
+#include "me/audio/OfflineRender.h"
+#include "me/audio/SoundFile.h"
+#ifdef ME_AUDIO_BAKE
+#include "AudioBake.h"
+#endif
 #include "me/core/Log.h"
 
 using namespace me;
@@ -158,43 +164,125 @@ int main() {
     d->modulations = {open};
     d->assignIds();
 
-    StartOptions o;
-    o.noDevice = true;
-    o.loading = Loading::Sync;
-    AudioEngine& engine = AudioEngine::instance();
-    engine.start(o);
-    PlayParams p;
-    p.owner = &g_owner;
-    p.parameters = {{"Intensity", 1.0f}};
-    const InstanceId id = engine.play(0xB001, d, p);
-    std::vector<float> block(512 * 2);
-    using clock = std::chrono::steady_clock;
-    for (int i = 0; i < 100; ++i) {  // warm up: the sounds decoded, the reverb filled
-        engine.update();
-        engine.readFrames(block.data(), 512);
+    // the audio thread's time per block while `desc` plays (one engine start each)
+    struct Stats {
+        double avg = 0, p99 = 0, worst = 0;
+        float peak = 0;
+    };
+    auto measure = [&](std::shared_ptr<AudioEventDesc> desc) {
+        StartOptions o;
+        o.noDevice = true;
+        o.loading = Loading::Sync;
+        AudioEngine& engine = AudioEngine::instance();
+        engine.start(o);
+        PlayParams p;
+        p.owner = &g_owner;
+        p.parameters = {{"Intensity", 1.0f}};
+        const InstanceId id = engine.play(0xB001, desc, p);
+        std::vector<float> block(512 * 2);
+        using clock = std::chrono::steady_clock;
+        for (int i = 0; i < 100; ++i) {  // warm up: the sounds decoded, the reverb filled
+            engine.update();
+            engine.readFrames(block.data(), 512);
+        }
+        std::vector<double> ms;
+        Stats st;
+        for (int i = 0; i < 1500; ++i) {  // 16 s: the whole song once, and half of it again
+            engine.update();
+            const auto t0 = clock::now();
+            engine.readFrames(block.data(), 512);
+            ms.push_back(std::chrono::duration<double, std::milli>(clock::now() - t0).count());
+            for (float v : block) st.peak = std::max(st.peak, std::fabs(v));
+        }
+        engine.stop(id, true);
+        engine.shutdown();
+        std::sort(ms.begin(), ms.end());
+        double sum = 0.0;
+        for (double v : ms) sum += v;
+        st.avg = sum / static_cast<double>(ms.size());
+        st.p99 = ms[ms.size() * 99 / 100];
+        st.worst = ms.back();
+        return st;
+    };
+    const double block_ms = 512.0 / 48.0;
+    std::printf("| Scene | What | Mix avg ms | 99%% ms | Worst ms | %% of real time |\n|---|---|---|---|---|---|\n");
+    auto row = [&](const char* scene, const char* what, const Stats& st) {
+        std::printf("| %s | %s | %.3f | %.3f | %.3f | %.1f%% |\n", scene, what, st.avg, st.p99, st.worst, 100.0 * st.avg / block_ms);
+    };
+    const Stats live = measure(d);
+    row("song", "16 bars: drums (sampler), bass, pad (5 unison), lead (synth), EQ / compressor / reverb / delay, compressor + limiter, Intensity modulation", live);
+#ifdef ME_AUDIO_BAKE
+    // baked: what a build plays (the Ogg Vorbis render of the tracks that sound the same every time, streamed)
+    auto bake = [&](BakeMode mode, const char* name) {
+        AudioEventDesc copy = *d;
+        copy.bake = mode;
+        const std::vector<int> tracks = tracksToBake(copy);
+        MixerDesc empty;
+        empty.limiter = false;
+        RenderOptions ro;
+        ro.mixer = &empty;
+        ro.maxSeconds = 120.0f;
+        ro.parameters = {{"Intensity", 0.0f}};
+        RenderResult r;
+        renderEvent(stemEvent(copy, tracks), ro, r);
+        const fs::path file = root / (std::string(name) + ".ogg");
+        writeOggVorbis(file, r.samples.data() + 2 * kPlaybackDelayFrames, r.frames - kPlaybackDelayFrames, 2, r.sampleRate, 0.5f);
+        auto baked = std::make_shared<AudioEventDesc>(copy);
+        const AssetId sound = 0xBA4EDull;
+        replaceWithBaked(*baked, tracks, sound, static_cast<float>(r.frames) / r.sampleRate, renderLatency(r.latencyFrames, r.sampleRate));
+        baked->stream = true;
+        baked->files = {{sound, file}};
+        return std::make_pair(baked, tracks.size());
+    };
+    {
+        auto [autoBaked, n] = bake(BakeMode::Auto, "auto");
+        char what[160];
+        std::snprintf(what, sizeof(what), "the song baked (Auto: %zu of 4 tracks into a streamed Ogg Vorbis, pad and lead live)", n);
+        row("song-baked", what, measure(autoBaked));
+        auto [allBaked, m] = bake(BakeMode::Always, "always");
+        std::snprintf(what, sizeof(what), "the song baked (Always: %zu of 4 tracks, the lead layer live)", m);
+        row("song-baked-always", what, measure(allBaked));
     }
-    std::vector<double> ms;
-    float peak = 0.0f;
-    for (int i = 0; i < 1500; ++i) {  // 16 s: the whole song once, and half of it again
-        engine.update();
-        const auto t0 = clock::now();
-        engine.readFrames(block.data(), 512);
-        ms.push_back(std::chrono::duration<double, std::milli>(clock::now() - t0).count());
-        for (float s : block) peak = std::max(peak, std::fabs(s));
+    // the codec: the whole mix at Vorbis qualities, against 16-bit WAV: size, error, decoding
+    {
+        RenderOptions ro;
+        ro.maxSeconds = 32.0f;
+        ro.parameters = {{"Intensity", 1.0f}};
+        RenderResult mix;
+        renderEvent(*d, ro, mix);
+        const fs::path wav = root / "mix.wav";
+        writeWavFile(wav, mix.samples.data(), mix.frames, 2, mix.sampleRate, 16);
+        std::error_code e2;
+        const double seconds = static_cast<double>(mix.frames) / mix.sampleRate;
+        auto decodeMs = [&](const fs::path& f) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto data = decodeSoundFile(f, 0);
+            return std::make_pair(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), data);
+        };
+        const auto [wavMs, wavData] = decodeMs(wav);
+        std::printf("\n| Format | Size (kB) | kbit/s | Error (dB under the signal) | Decoding %.0f s (ms) |\n|---|---|---|---|---|\n", seconds);
+        std::printf("| WAV 16-bit | %.0f | %.0f | - | %.1f |\n", static_cast<double>(fs::file_size(wav, e2)) / 1024.0,
+                    static_cast<double>(fs::file_size(wav, e2)) * 8.0 / 1000.0 / seconds, wavMs);
+        for (float q : {0.0f, 0.3f, 0.5f, 0.8f}) {
+            const fs::path ogg = root / ("mix" + std::to_string(static_cast<int>(q * 10)) + ".ogg");
+            writeOggVorbis(ogg, mix.samples.data(), mix.frames, 2, mix.sampleRate, q);
+            const auto [ms, data] = decodeMs(ogg);
+            double signal = 0.0, error = 0.0;
+            if (data && wavData) {
+                // the decoder may give a few frames more or less at the ends: the middle is compared
+                for (size_t i = 48000 * 2; i + 48000 * 2 < std::min(data->samples.size(), mix.samples.size()); ++i) {
+                    signal += static_cast<double>(mix.samples[i]) * mix.samples[i];
+                    error += static_cast<double>(data->samples[i] - mix.samples[i]) * (data->samples[i] - mix.samples[i]);
+                }
+            }
+            std::printf("| Ogg Vorbis q%.1f | %.0f | %.0f | %.1f | %.1f |\n", q, static_cast<double>(fs::file_size(ogg, e2)) / 1024.0,
+                        static_cast<double>(fs::file_size(ogg, e2)) * 8.0 / 1000.0 / seconds, 10.0 * std::log10(signal / std::max(1e-20, error)), ms);
+        }
     }
-    engine.stop(id, true);
-    engine.shutdown();
+#endif
     setActiveAssets(nullptr);
     assets.close();
     fs::remove_all(root, ec);
-    std::sort(ms.begin(), ms.end());
-    double sum = 0.0;
-    for (double v : ms) sum += v;
-    const double avg = sum / static_cast<double>(ms.size()), p99 = ms[ms.size() * 99 / 100], worst = ms.back();
-    const double block_ms = 512.0 / 48.0;
-    std::printf("| Scene | What | Mix avg ms | 99%% ms | Worst ms | %% of real time |\n|---|---|---|---|---|---|\n");
-    std::printf("| song | 16 bars: drums (sampler), bass, pad (5 unison), lead (synth), EQ / compressor / reverb / delay, compressor + limiter, Intensity modulation | %.3f | %.3f | %.3f | %.1f%% |\n",
-                avg, p99, worst, 100.0 * avg / block_ms);
-    std::printf("(peak %.2f)\n", peak);
+    std::printf("(peak %.2f)\n", live.peak);
     return 0;
 }

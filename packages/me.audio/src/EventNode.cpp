@@ -50,6 +50,7 @@ EventNode::EventNode(Setup setup)
       endedFlags_(std::max<uint32_t>(1, setup.maxVoices)),
       trackPeaks_(static_cast<size_t>(std::max<uint32_t>(1, setup.tracks)) * 2),
       slots_(std::max<uint32_t>(1, setup.maxVoices)) {
+    trackCostNs_ = std::make_unique<std::atomic<uint64_t>[]>(tracks_);
     std::memset(&base_, 0, sizeof(base_));
     for (auto& f : endedFlags_) f.store(0, std::memory_order_relaxed);
     for (auto& p : trackPeaks_) p.store(0.0f, std::memory_order_relaxed);
@@ -86,6 +87,8 @@ EventNode::EventNode(Setup setup)
     blockNotes_.reserve(1024);
     trackGainNow_.assign(tracks_, 1.0f);
     trackGainTo_.assign(tracks_, 1.0f);
+    instGainNow_.assign(tracks_, -1.0f);
+    instGainTo_.assign(tracks_, 1.0f);
     trackRate_.assign(tracks_, 1.0);
     trackLevels_.assign(tracks_, 0.0f);
     if (setup.mods && !setup.mods->empty()) {
@@ -215,6 +218,14 @@ void EventNode::setVoiceGain(int slot, float gain) {
     Command c;
     c.op = Op::Gain;
     c.slot = slot;
+    c.value = gain;
+    push(c);
+}
+
+void EventNode::setTrackGain(int track, float gain) {
+    Command c;
+    c.op = Op::TrackGain;
+    c.slot = track;
     c.value = gain;
     push(c);
 }
@@ -413,6 +424,12 @@ void EventNode::apply(const Command& c, Frame now) {
         case Op::Gain:
             if (v) v->gainTarget = c.value;
             break;
+        case Op::TrackGain:
+            if (c.slot >= 0 && c.slot < static_cast<int>(tracks_)) {
+                instGainTo_[static_cast<size_t>(c.slot)] = c.value;
+                if (instGainNow_[static_cast<size_t>(c.slot)] < 0.0f) instGainNow_[static_cast<size_t>(c.slot)] = c.value;
+            }
+            break;
         case Op::Rate:
             if (v) v->rate = c.rate;
             break;
@@ -487,6 +504,14 @@ void EventNode::apply(const Command& c, Frame now) {
 }
 
 void EventNode::runChain(int slot, float* io, float* out, uint32_t frames, const float* fader) {
+    if (costing_ && slot >= 0) {
+        costing_ = false;
+        const uint64_t t0 = audioClockNs();
+        runChain(slot, io, out, frames, fader);
+        trackCostNs_[static_cast<size_t>(slot)].fetch_add(audioClockNs() - t0, std::memory_order_relaxed);
+        costing_ = true;
+        return;
+    }
     EffectChain* chain = slot < 0 ? audioChain_ : audioTracks_[static_cast<size_t>(slot)];
     Fade& f = fades_[static_cast<size_t>(slot + 1)];
     const uint32_t inCh = chain ? chain->channels() : (f.old ? f.old->channels() : channels_);
@@ -653,6 +678,15 @@ bool EventNode::render(Voice& v, Frame now, uint32_t frames, float* buffer, doub
 }
 
 void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
+    costing_ = g_audioCosts.load(std::memory_order_relaxed);
+    if (!costing_) return processBlock(framesIn, frameCountIn, framesOut, frameCountOut);
+    const uint64_t t0 = audioClockNs();
+    processBlock(framesIn, frameCountIn, framesOut, frameCountOut);
+    costNs_.fetch_add(audioClockNs() - t0, std::memory_order_relaxed);
+    costBlocks_.fetch_add(1, std::memory_order_relaxed);
+}
+
+void EventNode::processBlock(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
     const uint32_t frames = std::min<uint32_t>(*frameCountOut, maxFrames_);
     const Frame now = static_cast<Frame>(ma_node_graph_get_time(graph_));
     drain(now);
@@ -722,6 +756,11 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
                 }
             std::stable_sort(blockNotes_.begin(), blockNotes_.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.offset < b.offset; });
             audioTracks_[t]->setNotes(blockNotes_.data(), static_cast<uint32_t>(blockNotes_.size()));
+        }
+        if (split && audioTracks_[t] && audioTracks_[t]->instrument()) {  // its volume, mute, layer and modulated volume
+            const float from = std::max(0.0f, instGainNow_[t]) * trackGainNow_[t], to = instGainTo_[t] * trackGainTo_[t];
+            audioTracks_[t]->setInstrumentGain(instGainNow_[t] < 0.0f ? to : from, to);
+            instGainNow_[t] = instGainTo_[t];
         }
         if (split && (audioTracks_[t] || fades_[t + 1].old)) runChain(static_cast<int>(t), tb, tb, frames, nullptr);
         if (split && audioTracks_[t]) audioTracks_[t]->setNotes(nullptr, 0);

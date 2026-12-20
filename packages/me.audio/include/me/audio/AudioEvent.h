@@ -50,6 +50,10 @@ enum class LoadPolicy : uint8_t { OnDemand, Preload };
 // is there, from where it would be by then (Offset), or not at all (Skip: short one-shots that make no
 // sense late). Looping sounds always start.
 enum class LatePolicy : uint8_t { Offset, Skip };
+// What a game build does with the event (Bake.h): Auto renders the tracks that sound the same every time into one
+// sound and keeps the others live, Always renders every track (at the parameters' default values), Never keeps it
+// as it is.
+enum class BakeMode : uint8_t { Auto, Always, Never };
 
 struct AudioEventSound {
     AssetId source = 0;   // a sound file under Audio/
@@ -194,6 +198,12 @@ struct AudioTrack {
     // Empty plugin: an audio track.
     EffectElement instrument;
     bool isInstrument() const { return !instrument.plugin.empty(); }
+    // The editor plays it from a render of it (Library/AudioFreeze) while nothing that the render depends on
+    // changes: a track of heavy instruments and effects costs nothing while the rest is worked on. A game ignores it.
+    bool frozen = false;
+    // Seconds its sound is late already: a render of tracks whose chains had latency (a frozen or baked track). The
+    // engine lines the tracks up as if its chain had this latency.
+    float latency = 0.0f;
     // What the track's sound goes through: the instrument (when it has one), then its chain.
     std::vector<EffectElement> elements() const;
 };
@@ -245,6 +255,10 @@ struct AudioEventDesc {
     // A game build keeps the event's sound files as they are instead of compressing them (SoundFile.h): for
     // sounds where a faint hiss would be heard (quiet, pure tones; music that is not streamed).
     bool lossless = false;
+    BakeMode bake = BakeMode::Auto;
+    // Sounds that are files rather than assets of the project (not saved): the renders of frozen tracks the editor
+    // plays. Looked up before the project's assets.
+    std::vector<std::pair<AssetId, std::filesystem::path>> files;
     std::string bus;      // a bus of Mixer.json ("" = Master)
     // 3D
     bool spatial = true;  // false: 2D (UI, music): same volume everywhere, no panning
@@ -413,6 +427,10 @@ struct AudioProjectSettings {
     int cacheMb = 256;  // memory for decoded sounds; the least recently played ones are dropped beyond it
     std::string device;  // the output device by name ("" = the system's default)
     bool compressInBuilds = true;  // game builds write sounds as ADPCM at `sampleRate` (me/audio/SoundFile.h)
+    // game builds bake the events that ask for it (AudioEventDesc::bake, me/audio/Bake.h) into Ogg Vorbis sounds of
+    // this quality (-0.1 .. 1; 0.5 is about 160 kbit/s for stereo)
+    bool bakeInBuilds = true;
+    float bakeQuality = 0.5f;
     std::vector<AudioParameterDesc> globalParameters;  // e.g. "TimeOfDay": every event can use them
     nlohmann::json spatializer;  // settings of the spatializer package (e.g. Steam Audio: HRTF file)
 

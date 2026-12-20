@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/audio/Bake.h"
 #include "me/core/Log.h"
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
@@ -491,6 +492,28 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
         for (const std::string& b : buses)
             if (ImGui::Selectable(b.c_str(), b == d.bus)) d.bus = b, changed = true;
         ImGui::EndCombo();
+    }
+    {  // what a game build does with it (me/audio/Bake.h)
+        const char* modes[3] = {tr("Auto"), tr("Always"), tr("Never")};
+        int mode = static_cast<int>(d.bake);
+        if (ImGui::Combo(tr("Bake in builds"), &mode, modes, 3)) d.bake = static_cast<BakeMode>(mode), changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("A game build renders tracks into one sound, so the game plays a stream instead of computing them. Auto: the tracks that sound the same every time. Always: every track but layers, at the parameters' default values. Never: all live."));
+        const std::vector<int> baked = tracksToBake(d);
+        if (d.bake != BakeMode::Never && d.tracks.size() > 0) {
+            ImGui::TextDisabled("%s", baked.empty() ? tr("Nothing is baked: every track reacts to the game.")
+                                                    : trf("{} of {} tracks are baked.", baked.size(), d.tracks.size()).c_str());
+            if (ImGui::IsItemHovered()) {
+                std::string why;
+                if (const std::string e = eventLiveReason(d); !e.empty() && d.bake == BakeMode::Auto) why = trf("The event: {}", e);
+                for (size_t t = 0; t < d.tracks.size(); ++t) {
+                    if (std::find(baked.begin(), baked.end(), static_cast<int>(t)) != baked.end()) continue;
+                    if (!why.empty()) why += "\n";
+                    why += d.tracks[t].name + ": " + (d.bake == BakeMode::Always ? std::string(tr("a layer, or silent")) : trackLiveReason(d, t));
+                }
+                if (!why.empty()) ImGui::SetTooltip("%s", why.c_str());
+            }
+        }
     }
 
     ImGui::SeparatorText(tr("3D"));

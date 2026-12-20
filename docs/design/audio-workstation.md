@@ -337,7 +337,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | done |
 | 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | done |
 | 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | done |
-| 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | |
+| 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | done |
 | 8 | C# effects (measured), editor C# API, MCP tools, documentation, samples, UX review | |
 
 ## 12. Third-party code
@@ -353,6 +353,8 @@ Each is checked again (license file, version) when it goes in.
 
 ## 13. Open issues
 
+- Sounds that only baked tracks played still go into the build (game code may play them directly): a reference scan
+  of scenes, prefabs and scripts could leave them out. Baked loops cut reverb tails at the loop's end.
 - MIDI keyboard input and recording notes (a system MIDI library), a sampler panel that draws the zones as a keyboard
   map.
 - A bridge segment between two sections (a transition that plays a short section on the way), gradual tempo
@@ -613,3 +615,49 @@ Each is checked again (license file, version) when it goes in.
 - **Presets**: `Audio/Instruments/*.audioinstrument` (an instrument element) and `Audio/Presets/*.audiofx` (a chain),
   saved and loaded from the Effects tab.
 - Screenshots: `docs/design/audio-workstation/stage6-notes.png`.
+
+### Stage 7: export, freezing, baking, costs
+
+- **One way to render tracks** (`me/audio/Bake.h`): `stemEvent()` is the event that renders some tracks as one stereo
+  sound (the other tracks, the event's chain, volume, fades, 3D, loops, transitions and the tracks' sends taken
+  away; the event's pitch kept), rendered 2D with an empty mixer. Freezing, baking and stems use it. The analysis
+  of what can be baked (`trackLiveReason`, `tracksToBake`) is in the runtime library, so tests and tools share it.
+- **Exactness**: a frozen track sounds like the live one to the sample (the test compares at 0.0 difference). Two
+  details were needed: a render of tracks whose chains have latency keeps it at its start, and the frozen or baked
+  track carries it (`AudioTrack::latency`) so that the engine lines the tracks up as it did live; and a clip's sound
+  comes out one frame after the clip starts (the interpolation runs one source frame behind, kept from the engine
+  before stage 1), so a render that is played as a clip again drops its first frame (`kPlaybackDelayFrames`).
+- **Freezing** writes `Library/AudioFreeze/<event>-<track>-<hash>-<latency>.wav` (32-bit float). The hash
+  (`stemHash`) covers the stem's description, the parameter values it was rendered at and the sizes and times of
+  its sound files, but not the track's name, mute, sends or layer, which stay live. The Designer looks for the file
+  of the current hash when it plays (at most every quarter second while drawing); no file means the track plays live
+  and its lane says *frozen, changed*. Renders are files rather than assets: an event's `files` (not saved) maps a
+  made-up sound id to a file, looked up before the project's assets.
+- **Baking** (`AudioBake.h`, a static library of the editor with the encoder, also linked by the tests): after the
+  build copies `Audio/`, every event with tracks to bake is rendered, its tail of silence cut, written as Ogg Vorbis
+  with a `.meta` whose id is derived from the event's (the same in every build), and the event in the build is
+  written with the baked track instead of the baked ones. Longer than 15 s: the event streams, unless a live clip
+  needs decoded data (reverse, stretching). A 3D event whose render is the same in both channels is baked mono.
+  The report measures the event's CPU share by rendering its first 10 seconds before and after.
+- **Event pitch**: the render keeps the event's pitch, and the baked clip plays at minus that pitch, so the event's
+  own pitch does not apply twice. Random or modulated event pitch keeps every track live.
+- **Vorbis** (D7): libogg 1.3.6 and libvorbis 1.3.7 compiled from their sources into `me_vorbisenc` (their own CMake
+  files are not used: `config_types.h` is written by our CMake), only when the editor is built. The encoder uses a
+  fixed stream serial number, so the same samples give the same file. Measurements in the benchmark document:
+  q0.5 is about 144 kbit/s for the test song, a tenth of 16-bit WAV, and decoding 32 seconds takes 52 ms (on
+  miniaudio's job thread when streamed).
+- **Costs**: `AudioEngine::costs()` turns on a clock read around each event's processing, each track's chain and each
+  effect (a global flag the audio thread reads once per block); it goes off 3 seconds after the last call. The
+  Audio Profiler window shows them (a column and a breakdown by track and effect, an instrument's voices from its
+  readout 0); `AudioStats::lateBlocks` counts blocks that took longer than they last; the Profiler's Audio module
+  records the mixing time and the late blocks. The prompt asked for this in "the Profiler": the general Profiler
+  window cannot depend on me.audio, so the breakdown lives in the Audio Profiler and only the numbers go to the
+  Profiler's modules.
+- **Found while checking stage 7 in the editor**: an instrument track's volume, volume automation, mute and layer did
+  not reach its instrument (they were applied to clip voices only). Fixed: the engine sends an instrument track's gain
+  to the node (`setTrackGain`), and the chain applies it to the instrument's output before the track's effects
+  (`music_tests` checks -6 dB, mute and a layer that is off).
+- Export (Designer → *Export audio...*): a modal window; range, tracks (mix, selected, stems), format (WAV
+  16/24/32-bit float, Ogg Vorbis), tail; to `Exports/<event>/` or `Audio/Sources`; a table of the files with peak,
+  true peak and loudness.
+- Screenshots: `docs/design/audio-workstation/stage7-export.png`.

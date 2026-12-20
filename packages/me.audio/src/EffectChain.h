@@ -11,6 +11,7 @@
 // values while a write is in progress), as BusStrip's parameters did. A change of the chain's shape (elements
 // added, removed, moved, another plugin) makes a new EffectChain; its owner crossfades from the old one.
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -20,6 +21,13 @@
 #include "me/audio/Plugin.h"
 
 namespace me::audio {
+
+// The audio thread measures what events, tracks and effects cost while this is on (AudioEngine::costs() turns it on
+// and it goes off again when nobody asks for a while): a clock read around each part of a block.
+inline std::atomic<bool> g_audioCosts{false};
+inline uint64_t audioClockNs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 class EffectChain {
 public:
@@ -65,6 +73,12 @@ public:
         noteCount_ = count;
     }
     bool instrument() const { return instrument_; }
+    // Audio thread: the gain of the instrument's output in this block (from .. to, a straight line): the track's
+    // volume, automation, mute and layer, applied before the track's effects.
+    void setInstrumentGain(float from, float to) {
+        instGainFrom_ = from;
+        instGainTo_ = to;
+    }
     int find(const std::string& elementId) const;
     int count() const;
     const PluginInfo* info(int element) const;  // null for a missing plugin or the fader
@@ -83,6 +97,9 @@ public:
     int keyTrack(int element) const;
     // Any thread: an element's readout (gain reduction ...).
     float readout(int element, int index) const;
+    // Any thread: nanoseconds the element's processing took since the last call (measured while g_audioCosts is on).
+    uint64_t takeCost(int element);
+    const std::string& elementId(int element) const;
     // Any thread: the index of an element that went faulty since the last call (-1: none).
     int takeFault();
     void reset();  // control thread: forget what sounded
@@ -123,6 +140,7 @@ private:
     const NoteEvent* notes_ = nullptr;
     uint32_t noteCount_ = 0;
     bool instrument_ = false;
+    float instGainFrom_ = 1.0f, instGainTo_ = 1.0f;
     float target(const Element& el, int p) const;
     uint32_t sharedVersion_ = 0, audioVersion_ = 0;
     std::atomic<int> fault_{-1};

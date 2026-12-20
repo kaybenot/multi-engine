@@ -67,6 +67,7 @@ bool renderEvent(const AudioEventDesc& event, const RenderOptions& options, Rend
         }
         engine->update();
         engine->readFrames(block.data(), kBlock);
+        out.latencyFrames = std::max(out.latencyFrames, engine->trackLatency(id));
         const uint64_t take = std::min<uint64_t>(kBlock, maxFrames - out.frames);
         out.samples.insert(out.samples.end(), block.begin(), block.begin() + static_cast<std::ptrdiff_t>(take * 2));
         out.frames += take;

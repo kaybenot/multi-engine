@@ -212,3 +212,37 @@ drums, a compressor and the look-ahead limiter on the event, and the pad's cutof
 
 The target was under 20% of a core: met with room. Most of it is the pad: 4 notes x 5 unison voices x 2 oscillators,
 each voice with its own filter computed per sample.
+
+## Stage 7: baking and the Vorbis codec
+
+`music_bench` again (the song of stage 6), then the same song as a build plays it: the tracks that sound the same
+every time rendered into one Ogg Vorbis sound (q0.5) and streamed. With Intensity modulating the pad's cutoff and
+bringing in the lead, Auto bakes drums and bass; Always also bakes the pad (at the parameter's default) and keeps the
+lead, a layer, live. The numbers of the live song are a little lower than in stage 6 (0.88 against 0.98 ms): the same
+code but for the instrument tracks' gain, measured on another run; take the difference as noise.
+
+| Scene | What | Mix avg ms | 99% ms | Worst ms | % of real time |
+|---|---|---|---|---|---|
+| song | 16 bars: drums (sampler), bass, pad (5 unison), lead (synth), EQ / compressor / reverb / delay, compressor + limiter, Intensity modulation | 0.880 | 1.266 | 1.825 | 8.2% |
+| song-baked | the song baked (Auto: 2 of 4 tracks into a streamed Ogg Vorbis, pad and lead live) | 0.797 | 1.191 | 1.515 | 7.5% |
+| song-baked-always | the song baked (Always: 3 of 4 tracks, the lead layer live) | 0.117 | 0.197 | 0.330 | 1.1% |
+
+The pad is most of the song's cost, so baking it is what pays; a pad that follows a parameter stays live under Auto.
+Decoding the stream runs on miniaudio's job thread, not in these numbers: about 52 ms per 32 s of audio (below).
+
+The whole mix (32 s, Intensity 1) encoded at Vorbis qualities, against 16-bit WAV. The error column is the
+waveform difference, which a perceptual codec does not try to keep small (it is no measure of how it sounds); it is
+there to show that the files decode to the same music in the same place.
+
+| Format | Size (kB) | kbit/s | Error (dB under the signal) | Decoding 32 s (ms) |
+|---|---|---|---|---|
+| WAV 16-bit | 6000 | 1536 | - | 4.6 |
+| Ogg Vorbis q0.0 | 245 | 63 | 15.6 | 39.2 |
+| Ogg Vorbis q0.3 | 403 | 103 | 19.3 | 46.6 |
+| Ogg Vorbis q0.5 | 561 | 144 | 21.4 | 52.0 |
+| Ogg Vorbis q0.8 | 954 | 244 | 28.3 | 59.3 |
+
+Decision (D7): baked sounds are Vorbis at q0.5 by default (a tenth of WAV, about a third of what ADPCM would take, without
+ADPCM's hiss on quiet passages); the quality is a project setting. Decoding costs about 0.16% of a core per stream.
+Costs measurement itself (`AudioEngine::costs()`, a clock read per event, track and effect) is off unless the Audio
+Profiler is open.

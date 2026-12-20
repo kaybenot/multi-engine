@@ -40,6 +40,7 @@ struct RenderResult {
     uint32_t sampleRate = 0;
     uint64_t frames = 0;
     Loudness loudness;
+    uint32_t latencyFrames = 0;  // the tracks' sound starts this late (their chains' latency, AudioEngine::trackLatency)
 };
 
 // Renders `event` (an .audioevent's description). False with `error` when the engine cannot start.

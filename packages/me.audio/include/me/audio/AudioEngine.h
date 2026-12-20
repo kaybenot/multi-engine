@@ -108,6 +108,7 @@ struct AudioStats {
     float mixMs = 0.0f;
     float mixPeakMs = 0.0f;
     float blockMs = 0.0f;
+    uint64_t lateBlocks = 0;  // blocks that took longer to mix than they last (the sound broke up), since the start
     std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
     std::string acoustics;  // the spatializer's acoustics now (Spatializer::status())
 };
@@ -157,6 +158,27 @@ struct InstanceInfo {
     int voices = 0;
     float timeline = 0.0f;  // seconds
     std::string bus;
+};
+
+// What a playing event costs the audio thread (AudioEngine::costs): milliseconds per block on average since the
+// previous call, for the event, each of its tracks (instrument and effects) and each effect.
+struct CostInfo {
+    struct Element {
+        std::string id;      // the element's id in its chain ("inst" for an instrument)
+        std::string plugin;  // "me.synth"
+        float ms = 0.0f;
+    };
+    struct Track {
+        std::string name;
+        float ms = 0.0f;
+        int voices = -1;  // an instrument's voices playing (its readout 0); -1: not an instrument track
+        std::vector<Element> elements;
+    };
+    InstanceId id = 0;
+    AssetId event = 0;
+    float ms = 0.0f;  // the whole event (voices, tracks, its chain)
+    std::vector<Track> tracks;
+    std::vector<Element> chain;
 };
 
 // A bus as the engine runs it.
@@ -350,6 +372,12 @@ public:
     void setHotReload(bool enabled);
 
     AudioStats stats() const;
+    // What every real instance costs, averaged since the previous call. The first call turns the measurement on
+    // (a clock read around each part of a block); it goes off by itself 3 seconds after the last call.
+    std::vector<CostInfo> costs();
+    // Frames by which an instance's tracks are delayed to line up behind their chains' latency (look-ahead
+    // limiters, pitch shifters): an offline render of tracks starts that late. 0 when it is not real.
+    uint32_t trackLatency(InstanceId id) const;
     // Every playing event (tools: the Audio Profiler, the scene overlay).
     std::vector<InstanceInfo> instanceInfos() const;
 

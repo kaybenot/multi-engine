@@ -193,6 +193,33 @@ void testSynth() {
         CHECK(near(a, 880.0, 1.0) && near(b, 880.0, 1.0));
         std::printf("  synth: a shared pattern edited once: %.1f Hz and %.1f Hz in its two clips\n", a, b);
     }
+    // ---- an instrument track's volume, mute and layer apply to its instrument (as to a clip's sound)
+    {
+        AudioPattern p;
+        p.length = 4.0f;
+        p.notes = {{69, 0.0f, 4.0f, 100}};
+        auto rms = [](const std::vector<float>& s) {
+            double e = 0.0;
+            for (size_t i = 20000; i < 40000; ++i) e += static_cast<double>(s[i]) * s[i];
+            return std::sqrt(e / 20000.0);
+        };
+        const double full = rms(render(noteEvent("me.synth", sine, p, 1.0f), 1.0f));
+        auto quieter = noteEvent("me.synth", sine, p, 1.0f);
+        quieter->tracks[0].volumeDb = -6.0206f;
+        const double half = rms(render(quieter, 1.0f));
+        auto muted = noteEvent("me.synth", sine, p, 1.0f);
+        muted->tracks[0].mute = true;
+        const double none = rms(render(muted, 1.0f));
+        auto layered = noteEvent("me.synth", sine, p, 1.0f);
+        AudioParameterDesc intensity;
+        intensity.name = "Intensity";
+        layered->parameters = {intensity};
+        layered->tracks[0].layer.parameter = "Intensity";
+        layered->tracks[0].layer.min = 0.5f;
+        const double off = rms(render(layered, 1.0f));
+        CHECK(full > 0.1 && near(half, full * 0.5, full * 0.01) && none < 1e-6 && off < 1e-6);
+        std::printf("  synth: track at 0 dB %.3f rms, at -6 dB %.3f, muted %.1e, a layer that is off %.1e\n", full, half, none, off);
+    }
 }
 
 void testSampler(const fs::path& root, AssetDatabase& assets) {

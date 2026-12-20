@@ -77,6 +77,8 @@ double now() {
 // ---- what the audio thread tells the engine
 std::atomic<float> g_mixMs{0.0f};
 std::atomic<float> g_mixPeakMs{0.0f};
+std::atomic<uint64_t> g_lateBlocks{0};
+std::atomic<double> g_costsAsked{0.0};  // when costs() was last called (now())
 std::atomic<bool> g_deviceStopped{false};
 std::atomic<bool> g_expectStop{false};
 
@@ -87,6 +89,7 @@ void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint3
     readEngine(static_cast<ma_engine*>(device->pUserData), static_cast<float*>(output), frameCount, nullptr);
     const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     g_mixMs.store(ms, std::memory_order_relaxed);
+    if (ms * static_cast<float>(device->sampleRate) > 1000.0f * static_cast<float>(frameCount)) g_lateBlocks.fetch_add(1, std::memory_order_relaxed);
     windowPeak = std::max(windowPeak, ms);
     windowFrames += frameCount;
     if (windowFrames >= device->sampleRate) {  // the worst block of the last second
@@ -263,6 +266,8 @@ struct Instance {
     bool spatialized = false;  // through the spatializer's voice (else the panner's)
     bool wantSpatial = false;
     std::unique_ptr<EventNode> node;
+    uint32_t trackLatency = 0;  // frames its tracks are delayed by (the latest of their chains)
+    std::vector<float> sentTrackGain;  // instrument tracks: the gain the node was told (volume, mute, layer)
     float appliedGain = -1.0f, appliedPitch = -1.0f;
     bool faded = false;  // the event's fade-in was applied
     bool metering = false;  // per-track meters (setTrackMetering)
@@ -1240,9 +1245,16 @@ struct AudioEngine::Impl {
             if (!d.tracks[t].chain.empty() || d.tracks[t].isInstrument()) setup.trackChains[t] = makeTrackChain(d, d.tracks[t], setup.channels);
         // tracks line up for the latency of their chains (look-ahead limiters, pitch shifters, convolution)
         uint32_t latest = 0;
-        for (const auto& c : setup.trackChains) latest = std::max(latest, c ? c->latencyFrames() : 0u);
+        // (a frozen or baked track's render is late by the latency it was rendered with)
+        std::vector<uint32_t> latency(setup.trackChains.size(), 0u);
+        for (size_t t = 0; t < latency.size(); ++t) {
+            latency[t] = setup.trackChains[t] ? setup.trackChains[t]->latencyFrames() : 0u;
+            if (t < d.tracks.size() && d.tracks[t].latency > 0.0f) latency[t] += static_cast<uint32_t>(std::lround(d.tracks[t].latency * static_cast<float>(setup.sampleRate)));
+            latest = std::max(latest, latency[t]);
+        }
         setup.trackDelays.assign(setup.tracks, 0);
-        for (size_t t = 0; t < setup.trackChains.size(); ++t) setup.trackDelays[t] = latest - (setup.trackChains[t] ? setup.trackChains[t]->latencyFrames() : 0u);
+        for (size_t t = 0; t < latency.size(); ++t) setup.trackDelays[t] = latest - latency[t];
+        inst.trackLatency = latest;
         // sends: one output per bus a track sends to
         std::vector<Bus*> sendBuses;
         setup.sends.resize(setup.tracks);
@@ -1264,6 +1276,7 @@ struct AudioEngine::Impl {
             setup.mods = makeMods(inst, setup.chain.get(), tracks, nullptr);
         }
         inst.node = std::make_unique<EventNode>(std::move(setup));
+        inst.sentTrackGain.clear();
         inst.noteFrame = INT64_MIN;
         inst.sentBase = INT64_MIN;
         inst.sentPass = -2;
@@ -1314,7 +1327,9 @@ struct AudioEngine::Impl {
     // The files of an event's sounds (the caller's thread: the asset database is not the control thread's).
     void resolveFiles(AssetId eventId, const AudioEventDesc& d, std::unordered_map<AssetId, fs::path>& out) {
         AssetDatabase* assets = activeAssets();
+        for (const auto& [sound, file] : d.files) out.emplace(sound, file);  // renders of frozen tracks
         for (AssetId sound : d.allSounds()) {
+            if (out.count(sound)) continue;
             const AssetInfo* source = assets ? assets->find(sound) : nullptr;
             if (!source || source->type != AssetType::Audio) {
                 if (warnedMissing.insert(sound).second)
@@ -1860,6 +1875,26 @@ struct AudioEngine::Impl {
 
     // The notes of instrument tracks for the next lookahead: walks the timeline as the clock does, and sends each
     // note that starts in it with its frame and the frame of its end (clipped to its clip).
+    // Instrument tracks: their volume, volume automation, mute and layer gain, as clip voices get them (voiceLevels).
+    void instrumentGains(Instance& inst) {
+        if (!inst.node) return;
+        const AudioEventDesc& d = *inst.desc;
+        if (inst.sentTrackGain.size() != d.tracks.size()) inst.sentTrackGain.assign(d.tracks.size(), -1.0f);
+        for (size_t t = 0; t < d.tracks.size(); ++t) {
+            const AudioTrack& track = d.tracks[t];
+            if (!track.isInstrument()) continue;
+            float db = track.volumeDb;
+            for (const AutomationCurve& c : track.automation)
+                if (c.target == AutomationTarget::Volume) db += c.evaluate(paramValue(inst, c.parameter));
+            float gain = track.mute ? 0.0f : dbToGain(db);
+            if (t < inst.layerGain.size()) gain *= inst.layerGain[t];
+            if (gain != inst.sentTrackGain[t]) {
+                inst.node->setTrackGain(static_cast<int>(t), gain);
+                inst.sentTrackGain[t] = gain;
+            }
+        }
+    }
+
     void scheduleNotes(Instance& inst, Frame nowFrame) {
         const AudioEventDesc& d = *inst.desc;
         const Frame upTo = nowFrame + frames(kLookahead);
@@ -2009,6 +2044,7 @@ struct AudioEngine::Impl {
         if (inst.music || inst.metronome || !inst.desc->transitions.empty()) tickMusic(inst, nowFrame, dt);
         inst.pending = schedule(inst, nowFrame);
         if (inst.real && !inst.desc->patterns.empty()) {
+            instrumentGains(inst);  // (before the notes: the node takes the first gain at once)
             scheduleNotes(inst, instanceNow(inst, nowFrame));
             // an event of notes plays on while its timeline has notes to come (or loops)
             if (!inst.pending) inst.pending = inst.loop.on ? inst.releasedPass == INT_MAX : timelineAtFrame(inst, instanceNow(inst, nowFrame)).second < notesEnd(*inst.desc);
@@ -3219,6 +3255,7 @@ void AudioEngine::update() {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
     if (!m.running) return;
+    if (g_audioCosts.load(std::memory_order_relaxed) && now() - g_costsAsked.load(std::memory_order_relaxed) > 3.0) g_audioCosts.store(false, std::memory_order_relaxed);
     if (!m.threaded) m.tick();
     // several callers a frame (every client world, the editor): the acoustics run once
     const double t = now();
@@ -3363,12 +3400,63 @@ AudioStats AudioEngine::stats() const {
     s.decodedByCaller = c.decodedByCaller;
     if (m.running && !m.noDevice && !m.silent) {
         s.mixMs = g_mixMs.load(std::memory_order_relaxed);
+        s.lateBlocks = g_lateBlocks.load(std::memory_order_relaxed);
         s.mixPeakMs = g_mixPeakMs.load(std::memory_order_relaxed);
     }
     s.blockMs = m.rate ? 1000.0f * static_cast<float>(m.settings.frameSize) / static_cast<float>(m.rate) : 0.0f;
     for (const auto& [name, snap] : m.snapshots) s.snapshots.emplace_back(name, snap.current);
     if (m.startedSpatializer) s.acoustics = m.startedSpatializer->status();
     return s;
+}
+
+std::vector<CostInfo> AudioEngine::costs() {
+    Impl& m = *impl_;
+    g_costsAsked.store(now(), std::memory_order_relaxed);
+    g_audioCosts.store(true, std::memory_order_relaxed);
+    std::lock_guard lock(m.mutex);
+    std::vector<CostInfo> out;
+    if (!m.running) return out;
+    auto elements = [](EffectChain* chain, uint32_t blocks, std::vector<CostInfo::Element>& to) {
+        if (!chain) return;
+        for (int e = 0; e < chain->count(); ++e) {
+            const uint64_t ns = chain->takeCost(e);
+            const PluginInfo* info = chain->info(e);
+            if (!info) continue;  // the fader, a missing plugin
+            to.push_back({chain->elementId(e), info->id, blocks ? static_cast<float>(static_cast<double>(ns) / 1e6 / blocks) : 0.0f});
+        }
+    };
+    for (const auto& [id, inst] : m.instances) {
+        if (!inst->real || !inst->node) continue;
+        EventNode& node = *inst->node;
+        uint32_t blocks = 0;
+        const uint64_t ns = node.takeCost(blocks);
+        CostInfo c;
+        c.id = id;
+        c.event = inst->event;
+        c.ms = blocks ? static_cast<float>(static_cast<double>(ns) / 1e6 / blocks) : 0.0f;
+        const AudioEventDesc& d = *inst->desc;
+        for (size_t t = 0; t < d.tracks.size(); ++t) {
+            CostInfo::Track track;
+            track.name = d.tracks[t].name;
+            const uint64_t tn = node.takeTrackCost(static_cast<int>(t));
+            track.ms = blocks ? static_cast<float>(static_cast<double>(tn) / 1e6 / blocks) : 0.0f;
+            EffectChain* chain = node.trackChain(static_cast<int>(t));
+            if (d.tracks[t].isInstrument() && chain && chain->instrument()) track.voices = static_cast<int>(std::lround(chain->readout(0, 0)));
+            elements(chain, blocks, track.elements);
+            c.tracks.push_back(std::move(track));
+        }
+        elements(node.chain(), blocks, c.chain);
+        out.push_back(std::move(c));
+    }
+    std::sort(out.begin(), out.end(), [](const CostInfo& a, const CostInfo& b) { return a.id < b.id; });
+    return out;
+}
+
+uint32_t AudioEngine::trackLatency(InstanceId id) const {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    const auto it = m.instances.find(id);
+    return it != m.instances.end() && it->second->real ? it->second->trackLatency : 0u;
 }
 
 std::vector<InstanceInfo> AudioEngine::instanceInfos() const {

@@ -397,6 +397,8 @@ json AudioEventDesc::toJson() const {
         if (t.mute) tj["mute"] = true;
         tj["crossfade"] = t.crossfade;
         if (t.crossfadeCurve != FadeCurve::EqualPower) tj["crossfadeCurve"] = fadeCurveName(t.crossfadeCurve);
+        if (t.frozen) tj["frozen"] = true;
+        if (t.latency > 0.0f) tj["latency"] = t.latency;
         if (!t.chain.empty()) tj["chain"] = chainToJson(t.chain);
         if (t.isInstrument()) tj["instrument"] = t.instrument.toJson();
         if (t.layer.active()) {
@@ -443,6 +445,7 @@ json AudioEventDesc::toJson() const {
         {"fadeIn", fadeIn},
         {"fadeOut", fadeOut},
     };
+    if (bake != BakeMode::Auto) j["bake"] = bake == BakeMode::Always ? "always" : "never";
     if (loopRegion) j["loopRegion"] = {{"start", loopStart}, {"end", loopEnd}};
     if (!chain.empty()) j["chain"] = chainToJson(chain);
     if (!modulations.empty()) {
@@ -542,6 +545,8 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
         t.crossfade = version >= 3;  // version 2 overlapped clips without crossfading: they sound as they did
         jsonRead(tj, "crossfade", t.crossfade);
         t.crossfadeCurve = fadeCurveFrom(readValue<std::string>(tj, "crossfadeCurve", "equalPower"));
+        t.frozen = readValue<bool>(tj, "frozen", false);
+        t.latency = std::max(0.0f, readValue<float>(tj, "latency", 0.0f));
         for (const json& ij : arrayOf(tj, "clips")) t.clips.push_back(instrumentFromJson(ij));
         for (const json& ij : arrayOf(tj, "instruments")) t.clips.push_back(instrumentFromJson(ij));  // version 2
         t.chain = chainFromJson(arrayOf(tj, "chain"));
@@ -632,6 +637,10 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     d.load = readValue<std::string>(j, "load", "onDemand") == "preload" ? LoadPolicy::Preload : LoadPolicy::OnDemand;
     d.late = readValue<std::string>(j, "late", "offset") == "skip" ? LatePolicy::Skip : LatePolicy::Offset;
     jsonRead(j, "lossless", d.lossless);
+    {
+        const std::string bake = readValue<std::string>(j, "bake", "auto");
+        d.bake = bake == "always" ? BakeMode::Always : bake == "never" ? BakeMode::Never : BakeMode::Auto;
+    }
     jsonRead(j, "priority", d.priority);
     jsonRead(j, "cullDistance", d.cullDistance);
     jsonRead(j, "bus", d.bus);
@@ -1094,7 +1103,9 @@ json AudioProjectSettings::toJson() const {
            {"virtualBelowDb", virtualBelowDb},
            {"cacheMb", cacheMb},
            {"device", device},
-           {"compressInBuilds", compressInBuilds}};
+           {"compressInBuilds", compressInBuilds},
+           {"bakeInBuilds", bakeInBuilds},
+           {"bakeQuality", bakeQuality}};
     j["parameters"] = parametersToJson(globalParameters);
     j["spatializer"] = spatializer.is_object() ? spatializer : json::object();
     return j;
@@ -1110,6 +1121,9 @@ AudioProjectSettings AudioProjectSettings::fromJson(const json& j) {
     jsonRead(j, "cacheMb", s.cacheMb);
     jsonRead(j, "device", s.device);
     jsonRead(j, "compressInBuilds", s.compressInBuilds);
+    jsonRead(j, "bakeInBuilds", s.bakeInBuilds);
+    jsonRead(j, "bakeQuality", s.bakeQuality);
+    s.bakeQuality = std::clamp(s.bakeQuality, -0.1f, 1.0f);
     s.maxSpatialVoices = std::clamp(s.maxSpatialVoices, 0, 1024);
     s.virtualBelowDb = std::clamp(s.virtualBelowDb, -120.0f, -20.0f);
     s.cacheMb = std::clamp(s.cacheMb, 8, 65536);
