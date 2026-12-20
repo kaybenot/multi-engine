@@ -1,15 +1,15 @@
 @echo off
-rem Multi Engine - uruchamia edytor z tej paczki (argumenty ida do edytora, np. --project D:\Gry\MojaGra).
+rem Multi Engine - starts the editor from this package (arguments go to the editor, e.g. --project D:\Games\MyGame).
 setlocal
 cd /d "%~dp0"
 
-rem Edytor kompiluje skrypty C# gier przez "dotnet build", wiec potrzebny jest .NET SDK (nie sam runtime), 8 lub nowszy.
+rem The editor compiles games' C# scripts with "dotnet build", so it needs the .NET SDK (not just the runtime), 8 or newer.
 set "HAVE_SDK="
 for /f "tokens=1 delims=." %%v in ('dotnet --list-sdks 2^>nul') do if %%v GEQ 8 set "HAVE_SDK=1"
 if not defined HAVE_SDK (
-    echo Multi Engine potrzebuje .NET SDK w wersji 8 lub nowszej ^(nie samego runtime^).
-    echo Otwieram strone pobierania: https://dotnet.microsoft.com/download/dotnet/8.0
-    echo Po instalacji uruchom MultiEngine.bat jeszcze raz.
+    echo Multi Engine needs the .NET SDK, version 8 or newer ^(not just the runtime^).
+    echo Opening the download page: https://dotnet.microsoft.com/download/dotnet/8.0
+    echo After installing it, run MultiEngine.bat again.
     start "" "https://dotnet.microsoft.com/download/dotnet/8.0"
     pause
     exit /b 1
