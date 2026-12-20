@@ -1,6 +1,6 @@
 # Gry jednoosobowe na silniku sieciowym: ocena i plan
 
-Status: **wdrożone** (etapy 1–6 z sekcji 5; etap 7, kooperacja z hostem, czeka). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji. Odstępstwa od tego projektu: sekcja 7.
+Status: **wdrożone** (etapy 1–6 z sekcji 5; etap 7, kooperacja z hostem: pierwsza wersja, sekcja 8). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji. Odstępstwa od tego projektu: sekcja 7.
 
 ## 1. Werdykt
 
@@ -166,3 +166,25 @@ Opis dla użytkownika: podręcznik [Gry jedno- i wieloosobowe](../manual/pl/09-s
 - **Zapis gry** (4.5): `LocalGame.Save` to slot gry (kontynuacja albo nowa gra zapisywana tam przy wyjściu i zamknięciu), wczytany gracz dostaje swoją encję przez `OnPlayerArrived`, a `SaveGames.Loaded` mówi instancji, że świat pochodzi z zapisu. Folder: `Saves/` obok Prefs (folder użytkownika, `Saved/` gry przenośnej i serwera), `Saved/SaveGames` w edytorze. Plik `.mesave` to dwie linie JSON (nagłówek, stan), więc lista slotów czyta tylko nagłówki. `[Transient]` jest czytany przy rejestracji komponentów (refleksja), bez zmian w generatorze. Miniatura to PNG podany przez kod gry (`SaveOptions.Thumbnail`), a silnik sam nie robi zrzutu ekranu.
 - **Ustawienia gry lokalnej** (4.6) są w sekcji `Network` (`"local": {...}`), a nie w osobnej sekcji. `snapshotBudgetBytes = 0` oznacza brak limitu.
 - **`play_run`** nie dostał osobnej informacji o typie gry: `project_info` zwraca `gameType` i `startMode`, a tryb gry sam dobiera ustawienia (4.8).
+
+## 8. Etap 7: kooperacja z hostem (pierwsza wersja)
+
+Gracz otwiera swoją grę lokalną dla znajomych (`Session.OpenToNetwork(port)`, `CloseToNetwork`, `IsOpenToNetwork`). Znajomi łączą się zwykłym `Session.Connect`.
+
+- **`JoinedTransport` (me.netcode).** `ServerHost` czyta jeden transport, więc `LocalServer` od startu daje mu transport złożony z dwóch: sieci w pamięci (zawsze) i drugiego transportu, który można dołączyć i odłączyć w trakcie gry (`LocalServer::openToNetwork` / `closeToNetwork`). Identyfikatory połączeń drugiego transportu mają ustawiony najwyższy bit (`kRemoteBit`), więc się nie mieszają. Odłączenie daje serwerowi zdarzenie `Disconnected` dla każdego połączenia z sieci, a rozłączenie przez serwer (kick) też, jak w sieci w pamięci.
+- **ENet tylko w `GameClient`.** `GameSession::Setup::listenRemote` otwiera port (w kliencie gry `listenEnet`, port `0` = port z sekcji Network, najwyżej 64 połączenia). me.netcode nie zależy od me.net.enet, a test w `engine_tests` podstawia drugą sieć w pamięci.
+- **Konta.** Bez me.auth gracz w pamięci ma konto `local` (zapis gry go odnajduje), a znajomi konta gości `guest-<id klienta>`. Z me.auth decyduje autoryzacja gry, jak na serwerze dedykowanym.
+- **Budżet snapshotów per połączenie.** `IInstanceHost::snapshotBudget(client, fallback)`; `LocalServer` ustawia `ServerHost::setConnectionBudget`: w pamięci bez limitu (ustawienie lokalne), przez sieć `Network.snapshotBudgetBytes`. Tick serwera zostaje lokalny (60 Hz), interpolacja klientów znajomych jest sieciowa (ich własne ustawienia).
+- **Typ gry `both`.** Znajomy potrzebuje `Session.Connect`, którego gra jednoosobowa nie ma, więc `OpenToNetwork` w grze `singleplayer` odmawia.
+- **Tryb gry edytora** nie otwiera gry (`ISessionControl::openToNetwork` domyślnie odmawia): klienci testowi i tak są w jednej grze.
+- Sample „Main Menu”: klawisz O otwiera i zamyka grę dla znajomych.
+
+### Otwarte sprawy (zgadywane w pierwszej wersji, do decyzji)
+
+1. **Stałe konto znajomego.** Gość dostaje nowe konto przy każdym połączeniu, więc po ponownym dołączeniu (albo po wczytaniu zapisu) nie odzyskuje swojej postaci. Propozycja: klient znajomego wysyła stały identyfikator z Prefs jako poświadczenie dostawcy `guest`.
+2. **Typ gry.** Czy gra `singleplayer` też ma pozwalać na kooperację (wtedy `Connect` musiałby działać w grze jednoosobowej albo potrzebny jest osobny przełącznik w Ustawieniach projektu → Player)?
+3. **`Net.IsLocal` przy otwartej grze** zostaje `true`: pauza na prośbę każdego gracza, kody „tylko lokalnie” dostępne też dla znajomych. Może potrzebne `Net.IsRemotePlayer(client)` albo `Net.IsOpenToNetwork` dla kodu serwera.
+4. **Limit połączeń** (64) i tick 60 Hz przez sieć: bez pomiarów, wartości na oko.
+5. **NAT.** Bez przebijania NAT i bez serwera pośredniczącego; znajomi potrzebują sieci lokalnej, przekierowania portu albo VPN.
+6. Bez zmian z sekcji 4.6: osobny wątek serwera lokalnego i tick zaraz po komendach gracza.
+

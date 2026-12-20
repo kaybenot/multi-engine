@@ -487,6 +487,17 @@ int main(int argc, char** argv) {
         parseAddress(address, host, port);
         return connectEnet(host, port, err);
     };
+    // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP.
+    const NetworkSettings& network = project.get<NetworkSettings>();
+    setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
+    setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients](uint16_t port, std::string* err) {
+        EnetServerSettings listen;
+        listen.port = port ? port : defaultPort;
+        listen.maxClients = std::min<uint32_t>(maxClients, 64);  // GUESS: a co-op host is a player's PC, not a server
+        auto transport = listenEnet(listen, err);
+        if (transport) logInfo("local game: listening for friends on UDP port {}", listen.port);
+        return transport;
+    };
     setup.prepareClient = [&loadMap, &input, &game](ClientHost& client) {
         client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)
         client.setMapLoader(loadMap);

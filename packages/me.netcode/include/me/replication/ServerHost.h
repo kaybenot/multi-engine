@@ -131,6 +131,14 @@ public:
     void setLocal(bool local) { local_ = local; }
     bool isLocal() const override { return local_; }
 
+    // The snapshot budget of a player by its transport connection (fallback: ServerSettings::snapshotBudgetBytes).
+    // A local game opened to friends (LocalServer::openToNetwork): no limit in memory, a limit over ENet.
+    using ConnectionBudget = std::function<uint32_t(ConnectionId connection, uint32_t fallback)>;
+    void setConnectionBudget(ConnectionBudget budget) { connectionBudget_ = std::move(budget); }
+    uint32_t snapshotBudget(ClientId client, uint32_t fallback) const override;
+    // The transport connection of a player (0: none), e.g. to tell an in-memory player from one over ENet.
+    ConnectionId connectionOfClient(ClientId client) const;
+
     // Pause: no ticks (instances, global game code, physics, the tick counter) until resumed. Clients
     // are told (SimulationState): they keep drawing, their interpolation and prediction stop too.
     void setPaused(bool paused) override;
@@ -243,6 +251,7 @@ private:
     uint64_t schemaHash_ = 0;
     InstanceCallback setup_, teardown_;
     JoinPlacement joinPlacement_;
+    ConnectionBudget connectionBudget_;
     World processWorld_;
     std::unique_ptr<IProcessListener> process_;
     const MapRegistry* maps_ = nullptr;

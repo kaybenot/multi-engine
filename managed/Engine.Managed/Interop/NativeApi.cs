@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 24;
+    public const uint CurrentVersion = 25;
 
     public uint StructSize;
     public uint Version;
@@ -175,6 +175,10 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<byte*, ulong> AssetByPath;
     public delegate* unmanaged<ulong, int> AssetType;
     public delegate* unmanaged<ulong, byte*, long, long> AssetReadText;
+    // v25: host co-op (Session.OpenToNetwork)
+    public delegate* unmanaged<void*, uint, byte*, uint, int> SessionOpenToNetwork;
+    public delegate* unmanaged<void*, void> SessionCloseToNetwork;
+    public delegate* unmanaged<void*, int> SessionOpenToNetworkActive;
 }
 
 /// <summary>Mirrors me::perf::SpikeZone.</summary>
