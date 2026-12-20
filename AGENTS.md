@@ -24,6 +24,7 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP), web/: renderer in the browser (build.bat web)
   me.render.universal/     SceneRenderer, clustered forward, shadows, renderer features, Slang shaders, MultiEngine.Rendering.Universal (C#)
   me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)
+  me.animation.studio/     Animation Studio: the workspace for posing (IK within joint limits), keying and rig editing (editor only)
   me.audio/                AudioEngine (miniaudio), sound events, mixer and snapshots, Audio Designer, MultiEngine.Audio (C#)
   me.audio.steamaudio/     Steam Audio as the me.audio spatializer
   me.ui/                   game UI: .meui documents and .meuss sheets, layout, styles, bindings, UI Builder, MultiEngine.UI (C#)

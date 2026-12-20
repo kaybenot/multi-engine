@@ -4,6 +4,8 @@
 #include "me/animation/JointLimits.h"
 #include "me/animation/Retarget.h"
 #include "me/animation/Rig.h"
+#include "me/animation/RigPosing.h"
+#include "me/animation/PoseTools.h"
 
 #include "BinaryIO.h"
 
@@ -252,11 +254,84 @@ void testRigFiles() {
     CHECK(s.limits.empty() && warnings.size() == 1 && s.human(HumanBone::LeftHand) == s.find("hand_l"));
 }
 
+float distance(Vec3 a, Vec3 b) { return std::sqrt(lengthSq(a - b)); }
+
+void testPosing() {
+    std::printf("rig posing: chains, drag, pins, symmetry, full body\n");
+    Skeleton s = retarget::makeHuman(retarget::kMixamo, 0, 1.0f, false);
+    Rig rig;
+    CHECK(makeRig(s, RigTemplate::Humanoid, rig));
+    applyRig(rig, s);
+    std::vector<BoneTransform> rest(s.bones.size());
+    for (size_t i = 0; i < rest.size(); ++i) rest[i] = s.bones[i].rest;
+    const int hand = s.find("LeftHand"), fore = s.find("LeftForeArm"), arm = s.find("LeftArm"), hips = s.find("Hips");
+    RigSolver solver;
+    CHECK(chainForBone(s, &rig, hand, 2, solver) == (std::vector<int>{arm, fore, hand}) && solver == RigSolver::TwoBone);
+    CHECK(chainForBone(s, &rig, fore, 2, solver) == (std::vector<int>{arm, fore}) && solver == RigSolver::Fabrik);
+    CHECK(chainForBone(s, nullptr, hand, 2, solver) == (std::vector<int>{arm, fore, hand}));
+    CHECK(chainForBone(s, &rig, hips, 2, solver).empty());
+
+    // the hand to a point in front: reached, only the arm changes
+    const Vec3 shoulder = bonePosition(s, rest, arm);
+    const Vec3 target = shoulder + Vec3{0.3f, -0.1f, 0.25f};
+    std::vector<BoneTransform> pose = rest;
+    PoseEditOptions options;
+    std::vector<int> changed = dragBone(s, &rig, pose, hand, target, {}, options);
+    CHECK(distance(bonePosition(s, pose, hand), target) < 2e-3f);
+    CHECK(!changed.empty() && std::all_of(changed.begin(), changed.end(), [&](int b) { return b == arm || b == fore; }));
+
+    // symmetry: the right hand goes to the mirrored point
+    const std::vector<int> mirror = mirrorMap(s, nullptr);
+    options.symmetry = true;
+    options.mirror = &mirror;
+    pose = rest;
+    dragBone(s, &rig, pose, hand, target, {}, options);
+    CHECK(distance(bonePosition(s, pose, s.find("RightHand")), Vec3{-target.x, target.y, target.z}) < 2e-3f);
+    options.symmetry = false;
+
+    // the hips down with both feet pinned: the feet stay, the knees bend (forward, within their limits)
+    const int footL = s.find("LeftFoot"), footR = s.find("RightFoot");
+    const std::vector<PosePin> pins{{footL, bonePosition(s, rest, footL)}, {footR, bonePosition(s, rest, footR)}};
+    pose = rest;
+    const Vec3 hipsAt = bonePosition(s, rest, hips);
+    dragBone(s, &rig, pose, hips, hipsAt + Vec3{0, -0.2f, 0}, pins, options);
+    CHECK(distance(bonePosition(s, pose, hips), hipsAt + Vec3{0, -0.2f, 0}) < 1e-4f);
+    CHECK(distance(bonePosition(s, pose, footL), pins[0].position) < 2e-3f && distance(bonePosition(s, pose, footR), pins[1].position) < 2e-3f);
+    const int knee = s.find("LeftLeg");
+    CHECK(sameRotation(limitRotation(*s.limit(knee), s.bones[static_cast<size_t>(knee)].rest.rotation, pose[static_cast<size_t>(knee)].rotation),
+                       pose[static_cast<size_t>(knee)].rotation));
+    CHECK(bonePosition(s, pose, knee).z > bonePosition(s, rest, knee).z + 0.05f);  // the character faces +Z: knees go forward
+
+    // out of the arm's reach: the body leans in with full body, the arm alone stops short
+    const Vec3 far = shoulder + Vec3{0.9f, 0.0f, 0.3f};
+    std::vector<BoneTransform> armOnly = rest, body = rest;
+    dragBone(s, &rig, armOnly, hand, far, {}, options);
+    options.fullBody = true;
+    changed = dragBone(s, &rig, body, hand, far, pins, options);
+    const float missArm = distance(bonePosition(s, armOnly, hand), far), missBody = distance(bonePosition(s, body, hand), far);
+    std::printf("  out of reach: %.3f m short with the arm, %.3f m with the body\n", missArm, missBody);
+    CHECK(missBody < missArm - 0.02f);
+    CHECK(std::find(changed.begin(), changed.end(), s.find("Spine")) != changed.end());
+    CHECK(distance(bonePosition(s, body, footL), pins[0].position) < 2e-3f);  // the pinned feet did not move
+    options.fullBody = false;
+
+    // turning the elbow the wrong way: stopped at its limit; without limits it turns
+    pose = rest;
+    const Vec3 hingeModel = rotate(s.bones[static_cast<size_t>(fore)].rest.rotation, s.limit(fore)->axis);  // rest is identity above it
+    rotateBone(s, &rig, pose, fore, axisAngle(hingeModel, -60 * kDeg), {}, options);
+    CHECK(near(hingeAngle(s, pose, fore), -5 * kDeg, 1e-3f));
+    options.limits = false;
+    pose = rest;
+    rotateBone(s, &rig, pose, fore, axisAngle(hingeModel, -60 * kDeg), {}, options);
+    CHECK(near(hingeAngle(s, pose, fore), -60 * kDeg, 1e-3f));
+}
+
 void run() {
     testLimits();
     testSkeletonFile();
     testHumanoidRig();
     testRigFiles();
+    testPosing();
 }
 
 }  // namespace rig
