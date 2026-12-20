@@ -28,9 +28,6 @@ namespace me::audio {
 
 struct SoundData;
 
-// Gain of a fade at `t` (0..1 of the fade: 0 = silent, 1 = full), for each curve.
-float fadeGain(FadeCurve curve, float t);
-
 class EventNode {
 public:
     using Frame = int64_t;

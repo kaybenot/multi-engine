@@ -7,8 +7,12 @@
 #include <iterator>
 
 #include "AudioUi.h"
+#include "me/audio/Loudness.h"
+#include "me/audio/OfflineRender.h"
+#include "me/audio/SoundFile.h"
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
+#include "me/editor/Controls.h"
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
@@ -25,8 +29,9 @@ namespace {
 
 constexpr float kRulerHeight = 26.0f;
 constexpr float kTrackHeight = 62.0f;
-constexpr float kEdge = 6.0f;    // pixels of a clip's right edge that resize it
+constexpr float kEdge = 6.0f;    // pixels of a clip's edges that trim / resize it
 constexpr float kHandle = 5.0f;  // radius of a fade handle
+constexpr float kMeterFall = 24.0f;  // dB per second a track meter falls back
 
 // What was copied (Ctrl+C): clips with their start relative to the earliest one and their track relative to
 // the topmost one. Shared by every event, so clips can be carried from one event to another.
@@ -127,6 +132,7 @@ void AudioDesigner::filesChanged() {
 }
 
 void AudioDesigner::save(EditorContext& context) {
+    event_.assignIds();  // new tracks and clips get theirs
     if (loaded_) doc_.changed();
     (void)context;
 }
@@ -308,6 +314,7 @@ void AudioDesigner::play(EditorContext& context, double from) {
         for (size_t t = 0; t < desc->tracks.size(); ++t)
             if (!solo_.count(static_cast<int>(t))) desc->tracks[t].mute = true;
     preview_ = AudioEngine::instance().play(asset_, std::move(desc), p);
+    if (preview_) AudioEngine::instance().setTrackMetering(preview_, true);
     if (!preview_ && !AudioEngine::instance().running()) logWarn("{}", tr("No sound: the audio engine could not start (see the console)."));
     (void)context;
 }
@@ -326,27 +333,35 @@ void AudioDesigner::togglePlay(EditorContext& context) {
 
 void AudioDesigner::draw(EditorContext& context) {
     const float fs = ImGui::GetFontSize();
+    if (preview_ && !AudioEngine::instance().playing(preview_)) preview_ = 0;
+    drawTransport(context);
     if (ImGui::BeginChild("browser", ImVec2(fs * 15, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) drawBrowser(context);
     ImGui::EndChild();
     ImGui::SameLine();
-    if (ImGui::BeginChild("event", ImVec2(0, 0))) {
+    const float middleW = std::max(fs * 20, ImGui::GetContentRegionAvail().x - fs * 19);
+    if (ImGui::BeginChild("event", ImVec2(middleW, 0), ImGuiChildFlags_ResizeX)) {
         if (!loaded_) {
             if (!error_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error_.c_str());
-            ui::emptyState(tr("Open an audio event"), tr("Pick one on the left, or create one with New event."), ui::Icon::Audio);
+            ui::emptyState(tr("Open an audio event"), tr("Pick one on the left, or make one with New event (one-shot, loop, music)."), ui::Icon::Audio);
         } else {
-            if (preview_ && !AudioEngine::instance().playing(preview_)) preview_ = 0;
-            drawTransport(context);
             drawParameters(context);
-            const float timelineH = std::max(fs * 9, ImGui::GetContentRegionAvail().y * 0.55f);
+            const float timelineH = std::max(fs * 9, ImGui::GetContentRegionAvail().y * 0.62f);
             if (ImGui::BeginChild("timeline", ImVec2(0, timelineH), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY,
                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
                 drawTimeline(context);
             ImGui::EndChild();
-            if (ImGui::BeginChild("details", ImVec2(0, 0))) drawDetails(context);
+            if (ImGui::BeginChild("clipEditor", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) drawClipEditor(context);
             ImGui::EndChild();
         }
     }
     ImGui::EndChild();
+    ImGui::SameLine();
+    if (ImGui::BeginChild("inspector", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
+        if (loaded_) drawInspectorPanel(context);
+        else ui::emptyState(tr("Nothing selected"), nullptr, ui::Icon::Info);
+    }
+    ImGui::EndChild();
+    if (shortcutsOpen_) drawShortcuts();
 }
 
 const std::string& AudioDesigner::problemsOf(EditorContext& context, const AssetInfo& info) {
@@ -391,21 +406,124 @@ void AudioDesigner::findUses(EditorContext& context, const AssetInfo& info) {
     usesOpen_ = true;
 }
 
+void AudioDesigner::newEvent(EditorContext& context, int kind) {
+    const fs::path eventsDir = context.project().audioDir() / "Events";
+    AudioEventDesc d;
+    d.tracks.push_back(AudioTrack{});
+    const char* stem = "New Audio Event";
+    switch (kind) {
+        case 1:  // a one-shot: a sound at a place, a little variation
+            stem = "New One-shot";
+            d.tracks[0].name = "Sound";
+            d.bus = "SFX";
+            d.volumeRandomDb = 1.5f;
+            d.pitchRandomSemitones = 0.5f;
+            break;
+        case 2:  // a loop or an ambience: plays until stopped, far sounds fade
+            stem = "New Loop";
+            d.tracks[0].name = "Loop";
+            d.tracks[0].clips.push_back(AudioClip{});
+            d.tracks[0].clips.back().loop = true;
+            d.bus = "Ambience";
+            d.fadeIn = 0.5f;
+            d.fadeOut = 1.0f;
+            break;
+        case 3:  // music: 2D, streamed, on the music bus, a loop region over the whole piece
+            stem = "New Music";
+            d.tracks[0].name = "Music";
+            d.spatial = false;
+            d.stream = true;
+            d.bus = "Music";
+            d.fadeOut = 2.0f;
+            d.priority = 90;
+            break;
+        default: break;
+    }
+    d.assignIds();
+    const fs::path file = audioui::uniqueFile(eventsDir, stem, ".audioevent");
+    std::string error;
+    if (writeAudioEvent(file, d, &error)) {
+        context.refreshAssets();
+        open(context, file);
+    } else {
+        logError("{}", error);
+    }
+}
+
 void AudioDesigner::drawBrowser(EditorContext& context) {
+    if (ui::button(tr("New event"), ui::Icon::Plus)) ImGui::OpenPopup("newEvent");
+    if (ImGui::BeginPopup("newEvent")) {
+        if (ImGui::MenuItem(tr("One-shot sound"))) newEvent(context, 1);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A sound at a place: steps, hits, impacts. 3D, on the SFX bus, with a little random volume and pitch."));
+        if (ImGui::MenuItem(tr("Loop / ambience"))) newEvent(context, 2);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays until stopped: an engine, wind, a machine. A looping clip, on the Ambience bus, with fades."));
+        if (ImGui::MenuItem(tr("Music"))) newEvent(context, 3);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("2D, streamed, on the Music bus, high priority."));
+        ImGui::Separator();
+        if (ImGui::MenuItem(tr("Empty event"))) newEvent(context, 0);
+        ImGui::EndPopup();
+    }
+    if (ImGui::BeginTabBar("browserTabs")) {
+        if (ImGui::BeginTabItem(tr("Events"))) {
+            browserTab_ = 0;
+            drawEventList(context);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(tr("Sounds"))) {
+            browserTab_ = 1;
+            drawSoundList(context);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+}
+
+void AudioDesigner::drawSoundList(EditorContext& context) {
+    AudioEngine& engine = AudioEngine::instance();
+    const fs::path sourcesDir = context.project().audioDir() / "Sources";
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    {
+        ::me::editor::UndoService::Ignore search;
+        audioui::inputText("##soundFilter", soundFilter_);
+    }
+    if (soundFilter_.empty() && !ImGui::IsItemActive()) {
+        const ImVec2 r = ImGui::GetItemRectMin();
+        ImGui::GetWindowDrawList()->AddText(ImVec2(r.x + ImGui::GetStyle().FramePadding.x, r.y + ImGui::GetStyle().FramePadding.y),
+                                            ImGui::GetColorU32(ImGuiCol_TextDisabled), tr("Search"));
+    }
+    const std::string lowerFilter = lower(soundFilter_);
+    ImGui::Separator();
+    int shown = 0;
+    for (const AssetInfo* info : context.assets().all()) {
+        if (info->type != AssetType::Audio) continue;
+        const fs::path rel = info->path.lexically_relative(sourcesDir);
+        const bool inSources = !rel.empty() && *rel.begin() != "..";
+        const std::string name = pathToUtf8(inSources ? fs::path(rel).replace_extension() : info->path.stem());
+        if (!lowerFilter.empty() && lower(name).find(lowerFilter) == std::string::npos) continue;
+        ++shown;
+        ImGui::PushID(info->relative.c_str());
+        if (ui::iconButton("audition", ui::Icon::Play, tr("Play it"))) {
+            stopPreview();
+            PlayParams p;
+            p.owner = this;
+            preview_ = engine.playSound(info->id, p);
+        }
+        ImGui::SameLine();
+        ImGui::Selectable(name.c_str(), false);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", trf("{:.2f} s. Drag it onto a track: a new clip.", engine.soundLength(info->id)).c_str());
+        if (ImGui::BeginDragDropSource()) {  // onto a track of the arrangement
+            ImGui::SetDragDropPayload("ME_ASSET", &info->id, sizeof(AssetId));
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        ImGui::PopID();
+    }
+    if (shown == 0) ui::hint(tr("No sounds: put .wav, .ogg, .flac or .mp3 files into Audio/Sources (drag them into the Project window)."));
+}
+
+void AudioDesigner::drawEventList(EditorContext& context) {
     AudioEngine& engine = AudioEngine::instance();
     const fs::path eventsDir = context.project().audioDir() / "Events";
-    if (ui::button(tr("New event"), ui::Icon::Plus)) {
-        AudioEventDesc d;
-        d.tracks.push_back(AudioTrack{});
-        const fs::path file = audioui::uniqueFile(eventsDir, "New Audio Event", ".audioevent");
-        std::string error;
-        if (writeAudioEvent(file, d, &error)) {
-            context.refreshAssets();
-            open(context, file);
-        } else {
-            logError("{}", error);
-        }
-    }
     ImGui::SetNextItemWidth(-FLT_MIN);
     {
         ::me::editor::UndoService::Ignore search;
@@ -514,27 +632,53 @@ void AudioDesigner::drawPreviewPad() {
 void AudioDesigner::drawTransport(EditorContext& context) {
     AudioEngine& engine = AudioEngine::instance();
     const bool playing = preview_ && engine.playing(preview_);
-    ImGui::TextUnformatted(pathToUtf8(path_.stem()).c_str());
-    ImGui::SameLine();
-    if (ui::button(playing ? tr("Stop") : tr("Play"), playing ? ui::Icon::Stop : ui::Icon::Play)) togglePlay(context);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays what is on screen from the playhead (Space). Click the ruler to move the playhead."));
+    if (!ui::beginToolbar("toolbar")) return;
+    if (!loaded_) {
+        ui::toolbarText(tr("No event open"));
+        ui::endToolbar();
+        return;
+    }
+    ui::toolbarText(pathToUtf8(path_.stem()).c_str(), false);
+    ui::toolbarSeparator();
+    if (ui::toolbarButton("play", playing ? ui::Icon::Stop : ui::Icon::Play, playing ? tr("Stop") : tr("Play"),
+                          tr("Plays what is on screen from the playhead (Space). Click the ruler to move the playhead.")))
+        togglePlay(context);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Space) && !ImGui::GetIO().WantTextInput) togglePlay(context);
-    ImGui::SameLine();
-    if (ui::iconButton("toStart", ui::Icon::Step, tr("Playhead to the start (Home)"))) {
+    if (ui::toolbarButton("toStart", ui::Icon::Step, nullptr, tr("Playhead to the start (Home)"))) {
         cursor_ = 0.0;
         if (playing) engine.seek(preview_, 0.0f);
     }
-    ImGui::SameLine();
     ImGui::BeginDisabled(!playing);
-    if (ui::button(tr("Release loop"))) engine.release(preview_);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("%s", tr("Lets it end: the playhead leaves the loop region (game code: AudioInstance.Release)."));
+    if (ui::toolbarButton("release", ui::Icon::Refresh, tr("Release"), tr("Lets it end: the playhead leaves the loop region (game code: AudioInstance.Release).")))
+        engine.release(preview_);
     ImGui::EndDisabled();
-    ImGui::SameLine();
     const double t = playing ? engine.timelinePosition(preview_) : cursor_;
-    ImGui::TextDisabled("%7.2f s", t);
-    ImGui::SameLine();
-    if (ui::button(tr("3D"), ui::Icon::None, tr("Where the preview is heard from"), preview3d_)) ImGui::OpenPopup("pad");
+    const int minutes = static_cast<int>(t / 60.0);
+    ui::toolbarText(trf("{}:{:06.3f}", minutes, t - minutes * 60.0).c_str(), false);
+    ui::toolbarSeparator();
+    // tools
+    if (ui::toolbarToggle("select", ui::Icon::Move, nullptr, tool_ == Tool::Select, tr("Select and move clips (V)"))) tool_ = Tool::Select;
+    if (ui::toolbarToggle("knife", ui::Icon::Tool, nullptr, tool_ == Tool::Knife, tr("Knife: click a clip to cut it in two (K). S cuts at the playhead.")))
+        tool_ = Tool::Knife;
+    ui::toolbarSeparator();
+    {
+        ::me::editor::UndoService::Ignore view;
+        if (ui::toolbarToggle("snap", ui::Icon::Snap, tr("Snap"), view_.snapping,
+                              tr("Clips move in steps of the grid and stick to each other's edges and the playhead (hold Shift to move freely).")))
+            view_.snapping = !view_.snapping;
+        ui::toolbarNextItem();
+        static const double kSteps[] = {0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0};
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.5f);
+        if (ImGui::BeginCombo("##grid", trf("{:g} s", view_.snapStep).c_str())) {
+            for (double s : kSteps)
+                if (ImGui::Selectable(trf("{:g} s", s).c_str(), view_.snapStep == s)) view_.snapStep = s;
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The grid clips snap to"));
+    }
+    if (ui::toolbarButton("fit", ui::Icon::Expand, nullptr, tr("Shows the whole event (F). Ctrl + wheel zooms at the cursor, the middle button pans."))) fit_ = true;
+    ui::toolbarSeparator();
+    if (ui::toolbarToggle("3d", ui::Icon::World, tr("3D"), preview3d_, tr("Where the preview is heard from"))) ImGui::OpenPopup("pad");
     if (ImGui::BeginPopup("pad")) {
         ::me::editor::UndoService::Ignore previewOnly;
         if (ImGui::Checkbox(tr("Preview in 3D"), &preview3d_) && playing) play(context, t);  // another kind of voice: started again
@@ -544,31 +688,30 @@ void AudioDesigner::drawTransport(EditorContext& context) {
         if (!event_.spatial) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The event is 2D (Event > 3D sound)."));
         ImGui::EndPopup();
     }
-    ImGui::SameLine();
-    ::me::editor::UndoService::Ignore view;  // how the event is shown and heard, not what it is (the loop region below marks its own edit)
-    ImGui::Checkbox(tr("Snap"), &view_.snapping);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Clips move in steps of 0.05 s and stick to each other's edges and the playhead (hold Shift to move freely)."));
-    ImGui::SameLine();
-    if (ui::button(tr("Fit"), ui::Icon::None, tr("Shows the whole event (F). Ctrl + wheel zooms at the cursor, the middle button pans."))) fit_ = true;
-    ImGui::SameLine();
-    bool loop = event_.loopRegion;
-    if (ImGui::Checkbox(tr("Loop region"), &loop)) {
-        event_.loopRegion = loop;
-        if (loop && event_.loopEnd <= event_.loopStart + 0.01f) {
+    if (ui::toolbarToggle("loop", ui::Icon::Refresh, tr("Loop region"), event_.loopRegion,
+                          tr("The playhead jumps back from its end to its start until the event is released or stopped. Drag its ends on the ruler."))) {
+        event_.loopRegion = !event_.loopRegion;
+        if (event_.loopRegion && event_.loopEnd <= event_.loopStart + 0.01f) {
             event_.loopStart = 0.0f;
             event_.loopEnd = std::max(1.0f, timelineEnd());
         }
         save(context);
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The playhead jumps back from its end to its start until the event is released or stopped. Drag its ends on the ruler."));
-    if (event_.loopRegion) {
-        ImGui::SameLine();
-        if (ui::iconButton("playLoop", ui::Icon::Refresh, tr("Play the loop region"))) play(context, event_.loopStart);
+    if (event_.loopRegion && ui::toolbarButton("playLoop", ui::Icon::Play, nullptr, tr("Play the loop region"))) play(context, event_.loopStart);
+    ui::toolbarSeparator();
+    if (ui::toolbarDropdown("render", ui::Icon::File, tr("Render"), tr("Writes the sound of the event (or the selected clip) to a new file in Audio/Sources")))
+        ImGui::OpenPopup("renderMenu");
+    if (ImGui::BeginPopup("renderMenu")) {
+        if (ImGui::MenuItem(tr("Render the event to a new file"))) renderToFile(context, false);
+        if (ImGui::MenuItem(tr("Render the selected clip to a new file"), nullptr, false, primary() != nullptr)) renderToFile(context, true);
+        ImGui::EndPopup();
     }
+    if (ui::toolbarButton("shortcuts", ui::Icon::Info, nullptr, tr("Keys and mouse of the Audio Designer"))) shortcutsOpen_ = true;
     if (doc_.dirty()) {
-        ImGui::SameLine();
-        if (ui::button(tr("Save"), ui::Icon::Check, tr("Writes the event (Ctrl+S)"))) doc_.save();
+        ui::toolbarSeparator();
+        if (ui::toolbarButton("save", ui::Icon::Check, tr("Save"), tr("Writes the event (Ctrl+S)"))) doc_.save();
     }
+    ui::endToolbar();
 }
 
 void AudioDesigner::drawParameters(EditorContext& context) {
@@ -732,6 +875,20 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         drag_ = Drag::None;
     }
 
+    // ---- the preview's track meters: the newest peaks, falling back
+    {
+        const double now = ImGui::GetTime();
+        const float fall = std::pow(10.0f, -kMeterFall * static_cast<float>(std::clamp(now - meterTime_, 0.0, 0.5)) / 20.0f);
+        meterTime_ = now;
+        trackPeaks_.resize(event_.tracks.size(), {0.0f, 0.0f});
+        for (auto& p : trackPeaks_) p = {p[0] * fall, p[1] * fall};
+        if (playing) {
+            const auto peaks = engine.takeTrackPeaks(preview_);
+            for (size_t t = 0; t < peaks.size() && t < trackPeaks_.size(); ++t)
+                for (int c = 0; c < 2; ++c) trackPeaks_[t][c] = std::max(trackPeaks_[t][c], peaks[t][c]);
+        }
+    }
+
     // ---- the tracks (they scroll up and down; time scrolls with the view)
     ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + kRulerHeight));
     clipRects_.clear();
@@ -777,6 +934,10 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
             cursor_ = 0.0;
             if (playing) engine.seek(preview_, 0.0f);
         }
+        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) splitAtPlayhead(), changed = true;
+        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) tool_ = Tool::Knife;
+        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) tool_ = Tool::Select;
+        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_J, false) && joinSelection()) changed = true;
     }
     if (changed) save(context);
 }
@@ -824,12 +985,30 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     if (automation) ImGui::PopStyleColor();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Automation: curves of the track's volume or pitch against a parameter, in a lane under the track."));
     ImGui::SameLine(0, 3);
-    ImGui::SetNextItemWidth(std::max(30.0f, origin.x + headerW - 6 - ImGui::GetCursorScreenPos().x - fs * 1.6f));
-    if (ImGui::DragFloat("##volume", &track.volumeDb, 0.1f, -80.0f, 24.0f, "%+.1f dB")) changed = true;
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The track's volume (drag; double-click to type)."));
+    const float meterW = 9.0f;
+    {
+        ui::ValueSpec volume;
+        volume.min = -60.0f;
+        volume.max = 12.0f;
+        volume.defaultValue = 0.0f;
+        volume.scale = ui::ValueScale::Decibel;
+        volume.unit = "dB";
+        volume.decimals = 1;
+        if (ui::valueSlider("##volume", &track.volumeDb, volume, std::max(30.0f, origin.x + headerW - 10 - meterW - ImGui::GetCursorScreenPos().x - fs * 1.6f)))
+            changed = true;
+        if (ImGui::IsItemHovered() && !ImGui::IsItemActive())
+            ImGui::SetTooltip("%s", tr("The track's volume: drag (Shift: finer), wheel, double-click for 0 dB, Ctrl+click to type."));
+    }
     ImGui::SameLine(0, 3);
     bool removeTrack = false;
     if (ui::iconButton("delete", ui::Icon::Close, tr("Delete the track"), false, fs * 1.2f)) removeTrack = true;
+    // the preview's level on this track
+    if (static_cast<size_t>(ti) < trackPeaks_.size()) {
+        const float peak[2] = {trackPeaks_[static_cast<size_t>(ti)][0], trackPeaks_[static_cast<size_t>(ti)][1]};
+        const float rms[2] = {peak[0] * 0.7f, peak[1] * 0.7f};
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + headerW - meterW - 3, origin.y + 2));
+        ui::levelMeter("meter", peak, rms, 2, peak[0] > 1.0f || peak[1] > 1.0f, ImVec2(meterW, rowH - 10));
+    }
 
     // ---- the lane
     const ImVec2 l0(origin.x + headerW, origin.y);
@@ -845,7 +1024,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
 
     // the clips
     int hovered = -1;
-    enum class Zone { Body, Edge, FadeIn, FadeOut } zone = Zone::Body;
+    enum class Zone { Body, Edge, LeftEdge, Gain, FadeIn, FadeOut } zone = Zone::Body;
     for (size_t i = 0; i < track.clips.size(); ++i) {
         const AudioClip& in = track.clips[i];
         const float len = instrumentLength(in);
@@ -857,29 +1036,65 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         const bool isSelected = selected(ti, static_cast<int>(i));
         const float round = ui::rounding(ui::Shape::Frame);
         dl->AddRectFilled(c0, c1, ui::seriesColor(ti, track.mute ? 0.18f : 0.38f), round);
-        // the sound's shape: the first sound of the clip (a looping one repeats)
+        // the sound's shape: the first sound of the clip, from its offset (reversed: backwards); a looping clip
+        // repeats it, with a mark where each round begins
+        const float ratio = semitonesToPitch(in.pitchSemitones);
         if (!in.sounds.empty()) {
             if (const Waveform* wave = waves_.get(context, in.sounds.front().source); wave && wave->seconds > 0.0f) {
                 const ImU32 waveColor = ui::color(ui::Role::Waveform, track.mute ? 0.35f : 0.8f);
                 const float gain = dbToGain(std::min(in.volumeDb, 12.0f));
                 dl->PushClipRect(ImVec2(std::max(c0.x, l0.x), c0.y), ImVec2(std::min(c1.x, l1.x), c1.y), true);
-                if (in.loop) {
-                    for (float at = 0.0f; at < len; at += wave->seconds)
-                        WaveformCache::draw(dl, *wave, ImVec2(view_.x(in.start + at), c0.y), ImVec2(view_.x(in.start + at + wave->seconds), c1.y), 0.0f, wave->seconds,
-                                            waveColor, gain);
-                } else {
-                    const float shown = std::min(len, wave->seconds);
-                    WaveformCache::draw(dl, *wave, c0, ImVec2(view_.x(in.start + shown), c1.y), 0.0f, shown, waveColor, gain);
+                auto drawPart = [&](float timelineFrom, float contentFrom, float contentTo) {  // content seconds of the sound
+                    const float a = in.reverse ? wave->seconds - contentTo : contentFrom, b = in.reverse ? wave->seconds - contentFrom : contentTo;
+                    const float t0 = in.start + timelineFrom, t1 = t0 + (contentTo - contentFrom) / ratio;
+                    WaveformCache::draw(dl, *wave, ImVec2(view_.x(t0), c0.y), ImVec2(view_.x(t1), c1.y), a, b, waveColor, gain, in.reverse);
+                };
+                float content = std::fmod(in.offset, wave->seconds);
+                if (!in.loop) content = in.offset;
+                float at = 0.0f;
+                while (at < len && content < wave->seconds) {
+                    const float part = std::min((wave->seconds - content) / ratio, len - at);
+                    drawPart(at, content, content + part * ratio);
+                    at += part;
+                    if (!in.loop) break;
+                    content = 0.0f;
+                    if (at < len) {  // a new round of the loop
+                        const float mx = view_.x(in.start + at);
+                        dl->AddLine(ImVec2(mx, c0.y + 2), ImVec2(mx, c1.y - 2), ui::color(ui::Role::Loop, 0.8f), 1.0f);
+                    }
                 }
                 dl->PopClipRect();
             }
         }
-        // fades: the corners they take off
+        // overlapping the next clip on a crossfading track: an X over the overlap
+        if (track.crossfade)
+            for (size_t j = 0; j < track.clips.size(); ++j) {
+                const AudioClip& o = track.clips[j];
+                if (j == i || o.start <= in.start || o.start >= in.start + len) continue;
+                const float ox0 = view_.x(o.start), ox1 = view_.x(std::min(in.start + len, o.start + instrumentLength(o)));
+                if (ox1 - ox0 < 3.0f) continue;
+                dl->AddLine(ImVec2(ox0, c0.y), ImVec2(ox1, c1.y), ui::color(ui::Role::Handle, 0.8f), 1.5f);
+                dl->AddLine(ImVec2(ox0, c1.y), ImVec2(ox1, c0.y), ui::color(ui::Role::Handle, 0.8f), 1.5f);
+            }
+        // fades: the part of the clip they take off, in the shape of their curve
         const float fadeIn = std::min(in.fadeIn, len) * view_.pxPerSecond;
         const float fadeOut = in.length > 0.0f ? std::min(in.fadeOut, len) * view_.pxPerSecond : 0.0f;
         const ImU32 shade = ImGui::GetColorU32(ImGuiCol_WindowBg, 0.7f);
-        if (fadeIn > 1.0f) dl->AddTriangleFilled(c0, ImVec2(c0.x + fadeIn, c0.y), ImVec2(c0.x, c1.y), shade);
-        if (fadeOut > 1.0f) dl->AddTriangleFilled(ImVec2(c1.x - fadeOut, c0.y), ImVec2(c1.x, c0.y), c1, shade);
+        auto fadeShape = [&](float fx0, float fx1, bool rising, FadeCurve curve) {
+            const int steps = std::clamp(static_cast<int>((fx1 - fx0) / 4.0f), 2, 32);
+            for (int s = 0; s < steps; ++s) {
+                const float u0 = static_cast<float>(s) / steps, u1 = static_cast<float>(s + 1) / steps;
+                const float g0 = audio::fadeGain(curve, rising ? u0 : 1.0f - u0), g1 = audio::fadeGain(curve, rising ? u1 : 1.0f - u1);
+                const float xa = fx0 + (fx1 - fx0) * u0, xb = fx0 + (fx1 - fx0) * u1;
+                const float h = c1.y - c0.y;
+                dl->AddQuadFilled(ImVec2(xa, c0.y), ImVec2(xb, c0.y), ImVec2(xb, c0.y + h * (1.0f - g1)), ImVec2(xa, c0.y + h * (1.0f - g0)), shade);
+            }
+        };
+        if (fadeIn > 1.0f) fadeShape(c0.x, c0.x + fadeIn, true, in.fadeInCurve);
+        if (fadeOut > 1.0f) fadeShape(c1.x - fadeOut, c1.x, false, in.fadeOutCurve);
+        // the gain handle: a bar at the top middle, lower the quieter the clip
+        const float gainY = c0.y + 3.0f + std::clamp(-in.volumeDb, 0.0f, 24.0f) / 24.0f * (c1.y - c0.y - 8.0f);
+        const ImVec2 gain0((c0.x + c1.x) * 0.5f - 7.0f, gainY), gain1((c0.x + c1.x) * 0.5f + 7.0f, gainY + 3.0f);
         dl->AddRect(c0, c1, isSelected ? ui::color(ui::Role::Selection) : ui::seriesColor(ti), round, isSelected ? 2.0f : 1.0f);
         // label: name or the first sound, the condition below
         std::string label = in.name;
@@ -887,6 +1102,8 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             if (const AssetInfo* s = context.assets().find(in.sounds.front().source)) label = pathToUtf8(s->path.stem());
         if (in.sounds.size() > 1) label += " (" + std::to_string(in.sounds.size()) + ")";
         if (in.loop) label += "  ~";
+        if (in.reverse) label += "  <<";
+        if (in.volumeDb != 0.0f) label += trf("  {:+.1f} dB", in.volumeDb);
         dl->PushClipRect(ImVec2(std::max(c0.x, l0.x), c0.y), ImVec2(std::min(c1.x - 2, l1.x), c1.y), true);
         dl->AddText(ImVec2(c0.x + 5, c0.y + 3), ui::color(ui::Role::Text), label.empty() ? tr("(no sound)") : label.c_str());
         if (!in.conditionParameter.empty())
@@ -901,25 +1118,42 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         if (isSelected || (inside && laneHovered)) {
             dl->AddCircleFilled(inHandle, kHandle - 1, ui::color(ui::Role::Handle, 0.9f));
             if (in.length > 0.0f) dl->AddCircleFilled(outHandle, kHandle - 1, ui::color(ui::Role::Handle, 0.9f));
+            if (c1.x - c0.x > 40.0f) dl->AddRectFilled(gain0, gain1, ui::color(ui::Role::Handle, 0.9f), ui::rounding(ui::Shape::Grab));
         }
         if (inside && laneHovered) {
             hovered = static_cast<int>(i);
             const auto near = [&](ImVec2 h) { return std::fabs(mouse.x - h.x) <= kHandle + 2 && std::fabs(mouse.y - h.y) <= kHandle + 2; };
             if (in.length > 0.0f && near(outHandle)) zone = Zone::FadeOut;
             else if (near(inHandle)) zone = Zone::FadeIn;
+            else if (c1.x - c0.x > 40.0f && mouse.x >= gain0.x - 2 && mouse.x <= gain1.x + 2 && std::fabs(mouse.y - gainY) <= 5.0f) zone = Zone::Gain;
             else if (mouse.x >= c1.x - kEdge) zone = Zone::Edge;
+            else if (mouse.x <= c0.x + kEdge && c1.x - c0.x > 3 * kEdge) zone = Zone::LeftEdge;
             else zone = Zone::Body;
         }
     }
+    const double mouseTime = std::max(0.0, view_.time(mouse.x));
+    // the knife: where it would cut
+    if (tool_ == Tool::Knife && laneHovered && hovered >= 0) {
+        const float kx = view_.x(frameTime(io.KeyShift ? mouseTime : view_.snap(mouseTime)));
+        dl->AddLine(ImVec2(kx, l0.y), ImVec2(kx, l1.y), ui::color(ui::Role::Playhead), 1.5f);
+    }
     dl->PopClipRect();
     if (laneHovered && hovered >= 0) {
-        if (zone == Zone::Edge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        if (tool_ == Tool::Knife) ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+        else if (zone == Zone::Edge || zone == Zone::LeftEdge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+        else if (zone == Zone::Gain) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         else if (zone != Zone::Body) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        else if (io.KeyAlt) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        if (zone == Zone::Gain && !ImGui::IsItemActive()) ImGui::SetTooltip("%s", tr("Drag up or down: the clip's gain (double-click: 0 dB)"));
     }
-    const double mouseTime = std::max(0.0, view_.time(mouse.x));
 
-    // ---- press: select, start a drag
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
+    // ---- press: cut (knife), select, start a drag
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && tool_ == Tool::Knife && hovered >= 0) {
+        if (splitClip(ti, hovered, io.KeyShift ? mouseTime : view_.snap(mouseTime))) changed = true;
+    } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && zone == Zone::Gain && hovered >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        track.clips[static_cast<size_t>(hovered)].volumeDb = 0.0f;
+        changed = true;
+    } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
         if (hovered >= 0) {
             const Clip clip{ti, hovered};
             if (io.KeyCtrl) {  // add or take away
@@ -933,12 +1167,22 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             track_ = ti;
             instrument_ = hovered;
             if (selection_.count(clip)) {
-                drag_ = zone == Zone::Edge ? Drag::Resize : zone == Zone::FadeIn ? Drag::FadeIn : zone == Zone::FadeOut ? Drag::FadeOut : Drag::Move;
+                drag_ = zone == Zone::Edge       ? Drag::Resize
+                        : zone == Zone::LeftEdge ? Drag::TrimLeft
+                        : zone == Zone::Gain     ? Drag::Gain
+                        : zone == Zone::FadeIn   ? Drag::FadeIn
+                        : zone == Zone::FadeOut  ? Drag::FadeOut
+                        : io.KeyAlt              ? Drag::Slip
+                                                 : Drag::Move;
                 grabTime_ = mouseTime;
+                grabY_ = mouse.y;
                 grabTrack_ = ti;
                 moved_ = false;
                 origins_.clear();
-                for (const Clip& c : selection_) origins_.push_back({c, event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].start});
+                for (const Clip& c : selection_) {
+                    const AudioClip& o = event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)];
+                    origins_.push_back({c, o.start, o.offset, o.length, o.volumeDb});
+                }
             }
         } else {
             boxBase_ = io.KeyCtrl || io.KeyShift ? selection_ : std::set<Clip>{};
@@ -968,6 +1212,43 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             }
         } else if (in && drag_ == Drag::Resize) {
             in->length = std::max(0.02f, static_cast<float>(view_.snap(mouseTime, &edges)) - in->start);
+            // past the end of its sound it repeats the sound
+            const float content = contentLength(*in);
+            if (!in->loop && content > 0.0f && !in->reverse && in->length > (content - in->offset) / semitonesToPitch(in->pitchSemitones) + 0.01f) in->loop = true;
+            moved_ = true;
+        } else if (in && drag_ == Drag::TrimLeft && !origins_.empty()) {
+            // the left edge: start and offset move together, the content stays where it is on the timeline
+            const Origin* o = &origins_.front();
+            for (const Origin& x : origins_)
+                if (x.clip == Clip{track_, instrument_}) o = &x;
+            const float ratio = semitonesToPitch(in->pitchSemitones);
+            double newStart = frameTime(view_.snap(mouseTime, &edges));
+            const double earliest = o->start - o->offset / ratio;  // the sound's first sample
+            if (!in->loop) newStart = std::max(newStart, earliest);
+            const double end = o->length > 0.0f ? o->start + o->length : o->start + instrumentLength(*in);
+            newStart = std::clamp(newStart, 0.0, end - 0.01);
+            const float delta = static_cast<float>(newStart - o->start);
+            in->start = static_cast<float>(newStart);
+            in->offset = std::max(0.0f, o->offset + delta * ratio);
+            if (o->length > 0.0f) in->length = std::max(0.01f, o->length - delta);
+            moved_ = true;
+        } else if (in && drag_ == Drag::Slip && !origins_.empty()) {
+            // the content slides inside the clip; the clip stays
+            const Origin* o = &origins_.front();
+            for (const Origin& x : origins_)
+                if (x.clip == Clip{track_, instrument_}) o = &x;
+            const float ratio = semitonesToPitch(in->pitchSemitones);
+            float offset = o->offset - static_cast<float>(mouseTime - grabTime_) * ratio;
+            const float content = contentLength(*in);
+            if (in->loop && content > 0.0f) offset = std::fmod(std::fmod(offset, content) + content, content);
+            in->offset = std::clamp(offset, 0.0f, content > 0.0f ? content : 3600.0f);
+            moved_ = true;
+        } else if (in && drag_ == Drag::Gain && !origins_.empty()) {
+            const float dy = mouse.y - grabY_;
+            for (const Origin& o : origins_)
+                event_.tracks[static_cast<size_t>(o.clip.first)].clips[static_cast<size_t>(o.clip.second)].volumeDb =
+                    std::clamp(std::round((o.volumeDb - dy * (io.KeyShift ? 0.02f : 0.2f)) * 10.0f) / 10.0f, -60.0f, 24.0f);
+            ImGui::SetTooltip("%s", trf("{:+.1f} dB", in->volumeDb).c_str());
             moved_ = true;
         } else if (in && drag_ == Drag::FadeIn) {
             in->fadeIn = std::clamp(static_cast<float>(mouseTime) - in->start, 0.0f, instrumentLength(*in));
@@ -989,7 +1270,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         origins_.clear();
     }
     // double-click on empty space: a new clip
-    if (laneHovered && hovered < 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+    if (laneHovered && hovered < 0 && tool_ == Tool::Select && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         AudioClip in;
         in.start = static_cast<float>(view_.snap(mouseTime));
         track.clips.push_back(in);
@@ -1027,6 +1308,41 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             if (AudioClip* in = primary(); in && ImGui::MenuItem(tr("Length of the sound"), nullptr, false, in->length > 0.0f)) {
                 for (const Clip& c : selection_) event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].length = 0.0f;
                 changed = true;
+            }
+            if (ImGui::MenuItem(tr("Cut at the playhead"), "S")) splitAtPlayhead(), changed = true;
+            if (ImGui::MenuItem(tr("Join"), "Ctrl+J", false, selection_.size() == 2) && joinSelection()) changed = true;
+            if (AudioClip* in = primary()) {
+                if (ImGui::MenuItem(tr("Reverse"), nullptr, in->reverse, !event_.stream)) {
+                    const bool reverse = !in->reverse;
+                    for (const Clip& c : selection_) event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].reverse = reverse;
+                    changed = true;
+                }
+                if (ImGui::MenuItem(tr("Loop"), nullptr, in->loop)) {
+                    const bool loop = !in->loop;
+                    for (const Clip& c : selection_) event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].loop = loop;
+                    changed = true;
+                }
+                static const char* kCurves[] = {TR_NOOP("Linear"), TR_NOOP("Equal power"), TR_NOOP("Exponential"), TR_NOOP("S-curve")};
+                for (int side = 0; side < 2; ++side) {
+                    if (!ImGui::BeginMenu(side == 0 ? tr("Fade in curve") : tr("Fade out curve"))) continue;
+                    const FadeCurve shownCurve = side == 0 ? in->fadeInCurve : in->fadeOutCurve;
+                    for (int k = 0; k < 4; ++k)
+                        if (ImGui::MenuItem(tr(kCurves[k]), nullptr, static_cast<int>(shownCurve) == k)) {
+                            for (const Clip& c : selection_) {
+                                AudioClip& x = event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)];
+                                (side == 0 ? x.fadeInCurve : x.fadeOutCurve) = static_cast<FadeCurve>(k);
+                            }
+                            changed = true;
+                        }
+                    ImGui::EndMenu();
+                }
+                if (ImGui::BeginMenu(tr("Normalize"))) {
+                    if (ImGui::MenuItem(tr("Peak to -1 dBFS"))) normalizeSelection(context, false), changed = true;
+                    if (ImGui::MenuItem(tr("Loudness to -16 LUFS"))) normalizeSelection(context, true), changed = true;
+                    ImGui::EndMenu();
+                }
+                if (ImGui::MenuItem(tr("Play the clip alone"))) playClip(context, track_, instrument_);
+                if (ImGui::MenuItem(tr("Render the clip to a new file"))) renderToFile(context, true);
             }
             if (ImGui::MenuItem(tr("Delete"), "Del")) deleteSelection(), changed = true;
             ImGui::Separator();
@@ -1139,13 +1455,13 @@ void AudioDesigner::drawAutomationLane(EditorContext& context, int ti, ImVec2 or
     ImGui::PopID();
 }
 
-void AudioDesigner::drawDetails(EditorContext& context) {
-    if (!ImGui::BeginTabBar("details")) return;
+void AudioDesigner::drawInspectorPanel(EditorContext& context) {
     const bool hasTrack = track_ >= 0 && track_ < static_cast<int>(event_.tracks.size());
     AudioClip* in = primary();
-    if (in && ImGui::BeginTabItem(selection_.size() > 1 ? trf("Clip ({} selected)", selection_.size()).c_str() : tr("Clip"))) {
-        bool changed = false;
-        ImGui::SeparatorText(tr("Sounds"));
+    bool changed = false;
+    if (in) {
+        ImGui::SeparatorText(selection_.size() > 1 ? trf("Clip ({} selected)", selection_.size()).c_str() : tr("Clip"));
+        ImGui::PushID("clip");
         changed |= audioui::soundsList(context, *in, [](void* self, AssetId id) {
             auto* d = static_cast<AudioDesigner*>(self);
             d->stopPreview();
@@ -1153,23 +1469,30 @@ void AudioDesigner::drawDetails(EditorContext& context) {
             p.owner = d;
             d->preview_ = AudioEngine::instance().playSound(id, p);
         }, this);
-        ImGui::SeparatorText(tr("Clip"));
         changed |= audioui::instrumentSettings(context, event_, *in);
-        if (changed) save(context);
-        ImGui::EndTabItem();
+        ImGui::PopID();
     }
-    if (hasTrack && ImGui::BeginTabItem(tr("Track"))) {
+    if (hasTrack) {
         AudioTrack& track = event_.tracks[static_cast<size_t>(track_)];
-        bool changed = false;
+        ImGui::SeparatorText(tr("Track"));
+        ImGui::PushID("track");
         changed |= audioui::inputText(tr("Name"), track.name);
         changed |= ui::sliderFloat(tr("Volume (dB)"), &track.volumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
         changed |= ImGui::Checkbox(tr("Mute"), &track.mute);
+        changed |= ImGui::Checkbox(tr("Crossfade overlapping clips"), &track.crossfade);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Clips that overlap on this track fade into each other over the overlap (tracks of older files add them up)."));
+        if (track.crossfade) {
+            static const char* kCurves[] = {TR_NOOP("Linear"), TR_NOOP("Equal power"), TR_NOOP("Exponential"), TR_NOOP("S-curve")};
+            int curve = static_cast<int>(track.crossfadeCurve);
+            if (audioui::combo(tr("Crossfade curve"), curve, kCurves, 4)) track.crossfadeCurve = static_cast<FadeCurve>(curve), changed = true;
+        }
         ui::hint(tr("Automation (the A button of the track): curves of its volume or pitch against a parameter. Game code sets the parameter, the sound follows."));
-        if (changed) save(context);
-        ImGui::EndTabItem();
+        ImGui::PopID();
     }
-    if (ImGui::BeginTabItem(tr("Event"))) {
-        bool changed = audioui::eventMacros(context, event_);
+    if (ImGui::CollapsingHeader(tr("Event"), in || hasTrack ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::PushID("event");
+        changed |= audioui::eventMacros(context, event_);
         if (event_.loopRegion) {
             ImGui::SeparatorText(tr("Loop region"));
             float range[2] = {event_.loopStart, event_.loopEnd};
@@ -1180,10 +1503,329 @@ void AudioDesigner::drawDetails(EditorContext& context) {
             }
         }
         ui::hint(tr("Game code: Audio.PlayOneShot(AudioEvents.Name, position), Audio.Start(AudioEvents.Name, entity), or the AudioEmitter component."));
-        if (changed) save(context);
-        ImGui::EndTabItem();
+        ImGui::PopID();
     }
-    ImGui::EndTabBar();
+    if (changed) save(context);
+}
+
+// ------------------------------------------------------------------------------------ the clip editor
+
+// The selected clip's whole sound across the panel, the part the clip plays bright, the rest dimmed; handles for
+// its offset (the left edge: trims), its end (its length), its fades; marks where a looping clip begins again.
+void AudioDesigner::drawClipEditor(EditorContext& context) {
+    AudioClip* in = primary();
+    if (!in) {
+        ui::emptyState(tr("No clip selected"), tr("Click a clip in the arrangement to see its sound here: drag the edges of the bright part to trim it."), ui::Icon::Audio);
+        return;
+    }
+    const float fs = ImGui::GetFontSize();
+    bool changed = false;
+    // the strip above the sound
+    std::string name = in->name;
+    if (name.empty() && !in->sounds.empty())
+        if (const AssetInfo* s = context.assets().find(in->sounds.front().source)) name = pathToUtf8(s->path.stem());
+    ImGui::TextUnformatted(name.empty() ? tr("(no sound)") : name.c_str());
+    ImGui::SameLine();
+    if (ui::smallButton(tr("Play clip"), tr("Plays this clip alone, from its start"))) playClip(context, track_, instrument_);
+    ImGui::SameLine();
+    const float ratio = semitonesToPitch(in->pitchSemitones);
+    const float content = contentLength(*in);
+    const float len = instrumentLength(*in);
+    ImGui::TextDisabled("%s", trf("offset {:.3f} s   length {:.3f} s   gain {:+.1f} dB{}{}", in->offset, len, in->volumeDb, in->loop ? tr("   loops") : "",
+                                  in->reverse ? tr("   reversed") : "").c_str());
+    if (in->sounds.empty() || content <= 0.0f) {
+        ui::hint(tr("Drop a sound on the clip (or pick one in the inspector) to see it here."));
+        return;
+    }
+    const Waveform* wave = waves_.get(context, in->sounds.front().source);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const ImVec2 size(std::max(40.0f, avail.x), std::max(fs * 4.0f, avail.y - 4.0f));
+    const ImVec2 p1(p0.x + size.x, p0.y + size.y);
+    ImGui::InvisibleButton("sound", size);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, p1, ui::color(ui::Role::Canvas), ui::rounding(ui::Shape::Frame));
+    // content seconds (of the sound as the clip reads it: reversed when it plays backwards) <-> x
+    auto xOf = [&](float t) { return p0.x + t / content * size.x; };
+    auto tOf = [&](float x) { return std::clamp((x - p0.x) / size.x * content, 0.0f, content); };
+    // what the clip plays: from its offset for its length (in content seconds), bright; the rest of the sound dim
+    const float played = len * ratio;
+    const float from = in->loop ? std::fmod(in->offset, content) : std::min(in->offset, content);
+    const float to = in->loop ? std::min(content, from + played) : std::min(content, from + played);
+    const float gain = dbToGain(std::min(in->volumeDb, 12.0f));
+    dl->AddRectFilled(ImVec2(xOf(from), p0.y), ImVec2(xOf(to), p1.y), ui::color(ui::Role::Selection, 0.10f));
+    if (wave) {
+        WaveformCache::draw(dl, *wave, p0, p1, 0.0f, wave->seconds, ui::color(ui::Role::Waveform, 0.25f), gain, in->reverse);
+        dl->PushClipRect(ImVec2(xOf(from), p0.y), ImVec2(xOf(to), p1.y), true);
+        WaveformCache::draw(dl, *wave, p0, p1, 0.0f, wave->seconds, ui::color(ui::Role::Waveform, 0.95f), gain, in->reverse);
+        dl->PopClipRect();
+    }
+    if (in->loop && played > content - from + 1e-3f) {  // it comes round again: the rest of its rounds start at 0
+        dl->AddRectFilled(p0, ImVec2(xOf(std::min(content, played - (content - from))), p1.y), ui::color(ui::Role::Loop, 0.12f));
+        ImGui::SetCursorScreenPos(ImVec2(p0.x + 4, p1.y - fs - 4));
+        ImGui::TextColored(ui::colorVec(ui::Role::Loop), "%s", trf("loops {:.1f} times", played / content).c_str());
+    }
+    const ImU32 edge = ui::color(ui::Role::Selection);
+    dl->AddLine(ImVec2(xOf(from), p0.y), ImVec2(xOf(from), p1.y), edge, 2.0f);
+    dl->AddLine(ImVec2(xOf(to), p0.y), ImVec2(xOf(to), p1.y), edge, 2.0f);
+    // fades as lines from the corners
+    const float fadeInX = xOf(std::min(to, from + in->fadeIn * ratio));
+    const float fadeOutX = xOf(std::max(from, to - (in->length > 0.0f ? in->fadeOut * ratio : 0.0f)));
+    dl->AddLine(ImVec2(xOf(from), p1.y), ImVec2(fadeInX, p0.y), ui::color(ui::Role::Handle), 1.5f);
+    if (in->length > 0.0f) dl->AddLine(ImVec2(fadeOutX, p0.y), ImVec2(xOf(to), p1.y), ui::color(ui::Role::Handle), 1.5f);
+    dl->AddCircleFilled(ImVec2(fadeInX, p0.y + kHandle + 1), kHandle, ui::color(ui::Role::Handle));
+    if (in->length > 0.0f) dl->AddCircleFilled(ImVec2(fadeOutX, p0.y + kHandle + 1), kHandle, ui::color(ui::Role::Handle));
+    // dragging: the nearest of the handles when the press began
+    static int grabbed = -1;  // 0 offset (trim), 1 end, 2 fade in, 3 fade out
+    static float grabStart = 0.0f, grabOffset = 0.0f, grabLength = 0.0f;
+    const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool hovered = ImGui::IsItemHovered();
+    int near = -1;
+    if (hovered || ImGui::IsItemActive()) {
+        const float d[4] = {std::fabs(mouse.x - xOf(from)), std::fabs(mouse.x - xOf(to)),
+                            mouse.y < p0.y + 3 * kHandle ? std::fabs(mouse.x - fadeInX) : 1e9f, mouse.y < p0.y + 3 * kHandle && in->length > 0.0f ? std::fabs(mouse.x - fadeOutX) : 1e9f};
+        float best = 8.0f;
+        for (int k = 0; k < 4; ++k)
+            if (d[k] < best) best = d[k], near = k;
+    }
+    if (hovered && near >= 0) ImGui::SetMouseCursor(near < 2 ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
+    if (ImGui::IsItemActivated()) {
+        grabbed = near;
+        grabStart = in->start;
+        grabOffset = in->offset;
+        grabLength = in->length > 0.0f ? in->length : len;
+    }
+    if (ImGui::IsItemActive() && grabbed >= 0) {
+        const float t = tOf(mouse.x);
+        if (grabbed == 0 && !in->loop) {  // the left edge: trim, the content stays on the timeline
+            const float delta = std::clamp((t - grabOffset) / ratio, -grabStart, grabLength - 0.01f);
+            in->start = static_cast<float>(frameTime(grabStart + delta));
+            in->offset = std::max(0.0f, grabOffset + (in->start - grabStart) * ratio);
+            in->length = std::max(0.01f, grabLength - (in->start - grabStart));
+        } else if (grabbed == 0) {  // a looping clip: slip where it begins in the sound
+            in->offset = t;
+        } else if (grabbed == 1) {
+            in->length = std::max(0.01f, (t - from) / ratio);
+        } else if (grabbed == 2) {
+            in->fadeIn = std::clamp((t - from) / ratio, 0.0f, len);
+        } else {
+            in->fadeOut = std::clamp((to - t) / ratio, 0.0f, len);
+        }
+        changed = true;
+    }
+    if (ImGui::IsItemDeactivated()) grabbed = -1;
+    if (changed) save(context);
+}
+
+// ------------------------------------------------------------------------------------ clip edits
+
+double AudioDesigner::frameTime(double t) const {
+    const AudioStats st = AudioEngine::instance().stats();
+    const double rate = st.sampleRate ? st.sampleRate : 48000.0;
+    return std::round(t * rate) / rate;
+}
+
+float AudioDesigner::contentLength(const AudioClip& in) const {
+    return in.sounds.empty() ? 0.0f : AudioEngine::instance().soundLength(in.sounds.front().source);
+}
+
+// Cuts a clip in two at `at` (on the frame grid): the first part keeps its fade in, the second its fade out, and
+// the second begins in the sound exactly where the first stops, so together they play what the clip played.
+bool AudioDesigner::splitClip(int track, int clip, double at) {
+    if (track < 0 || track >= static_cast<int>(event_.tracks.size())) return false;
+    auto& clips = event_.tracks[static_cast<size_t>(track)].clips;
+    if (clip < 0 || clip >= static_cast<int>(clips.size())) return false;
+    AudioClip& a = clips[static_cast<size_t>(clip)];
+    const float len = instrumentLength(a);
+    at = frameTime(at);
+    if (at <= a.start + 0.005 || at >= a.start + len - 0.005) return false;
+    const float first = static_cast<float>(at - a.start);
+    AudioClip b = a;
+    b.id.clear();
+    b.start = static_cast<float>(at);
+    b.offset = a.offset + first * semitonesToPitch(a.pitchSemitones);
+    if (a.loop) {
+        const float content = contentLength(a);
+        if (content > 0.0f) b.offset = std::fmod(b.offset, content);
+    }
+    b.length = a.length > 0.0f ? a.length - first : (a.loop ? 0.0f : 0.0f);
+    b.fadeIn = 0.0f;
+    a.length = first;
+    a.fadeOut = 0.0f;
+    clips.insert(clips.begin() + clip + 1, std::move(b));
+    // the selection's indexes on this track after the new clip move up by one
+    std::set<Clip> moved;
+    for (const Clip& c : selection_) moved.insert(c.first == track && c.second > clip ? Clip{c.first, c.second + 1} : c);
+    selection_ = moved;
+    selection_.insert({track, clip + 1});
+    return true;
+}
+
+// S: the selected clips the playhead is inside are cut there; with nothing selected, every clip under the playhead.
+void AudioDesigner::splitAtPlayhead() {
+    std::vector<Clip> targets;
+    for (size_t t = 0; t < event_.tracks.size(); ++t)
+        for (size_t i = 0; i < event_.tracks[t].clips.size(); ++i) {
+            const AudioClip& c = event_.tracks[t].clips[i];
+            if (cursor_ <= c.start || cursor_ >= c.start + instrumentLength(c)) continue;
+            if (!selection_.empty() && !selected(static_cast<int>(t), static_cast<int>(i))) continue;
+            targets.push_back({static_cast<int>(t), static_cast<int>(i)});
+        }
+    // from the back, so earlier indexes stay valid
+    for (auto it = targets.rbegin(); it != targets.rend(); ++it) splitClip(it->first, it->second, cursor_);
+}
+
+// Ctrl+J: two selected clips on one track that follow each other in the sound and on the timeline become one.
+bool AudioDesigner::joinSelection() {
+    if (selection_.size() != 2) return false;
+    Clip a = *selection_.begin(), b = *std::next(selection_.begin());
+    if (a.first != b.first) return false;
+    auto& clips = event_.tracks[static_cast<size_t>(a.first)].clips;
+    if (clips[static_cast<size_t>(b.second)].start < clips[static_cast<size_t>(a.second)].start) std::swap(a, b);
+    AudioClip& x = clips[static_cast<size_t>(a.second)];
+    const AudioClip& y = clips[static_cast<size_t>(b.second)];
+    const float ratio = semitonesToPitch(x.pitchSemitones);
+    const bool sameSound = x.sounds.size() == y.sounds.size() && !x.sounds.empty() && x.sounds.front().source == y.sounds.front().source;
+    const float xLen = instrumentLength(x);
+    const bool follows = std::fabs(x.start + xLen - y.start) < 0.002f && std::fabs(x.offset + xLen * ratio - y.offset) < 0.002f;
+    if (!sameSound || !follows || x.reverse != y.reverse || x.pitchSemitones != y.pitchSemitones || x.loop != y.loop) {
+        logWarn("{}", tr("Join: the two clips must be the same sound, one right after the other (as a cut leaves them)."));
+        return false;
+    }
+    x.length = y.length > 0.0f ? xLen + y.length : 0.0f;
+    x.fadeOut = y.fadeOut;
+    x.fadeOutCurve = y.fadeOutCurve;
+    clips.erase(clips.begin() + b.second);
+    selectOnly(a.first, a.second);
+    return true;
+}
+
+// The clip's gain so that the part of its sound it plays peaks at -1 dBFS, or is -16 LUFS loud.
+void AudioDesigner::normalizeSelection(EditorContext& context, bool loudness) {
+    for (const Clip& c : selection_) {
+        AudioClip& in = event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)];
+        if (in.sounds.empty()) continue;
+        const AssetInfo* info = context.assets().find(in.sounds.front().source);
+        if (!info) continue;
+        const auto sound = decodeSoundFile(info->path, 0);
+        if (!sound || sound->frames == 0) continue;
+        const double rate = sound->sampleRate;
+        uint64_t first = std::min<uint64_t>(sound->frames - 1, static_cast<uint64_t>(in.offset * rate));
+        uint64_t count = static_cast<uint64_t>(instrumentLength(in) * semitonesToPitch(in.pitchSemitones) * rate);
+        if (in.reverse) first = sound->frames - std::min(sound->frames, first + count);  // the same samples, from the other end
+        count = std::max<uint64_t>(1, std::min(count, sound->frames - first));
+        const Loudness l = measureLoudness(sound->samples.data() + first * sound->channels, count, sound->channels, sound->sampleRate);
+        if (loudness && l.integrated > -70.0f) in.volumeDb = std::clamp(-16.0f - l.integrated, -60.0f, 24.0f);
+        else if (!loudness && l.samplePeakDb > -120.0f) in.volumeDb = std::clamp(-1.0f - l.samplePeakDb, -60.0f, 24.0f);
+        logInfo("{}", trf("Normalized {}: {:+.1f} dB (peak {:.1f} dBFS, {:.1f} LUFS)", pathToUtf8(info->path.stem()), in.volumeDb, l.samplePeakDb, l.integrated));
+    }
+}
+
+// The event (or the selected clip alone) rendered offline to Audio/Sources/<name> render.wav, 24-bit.
+void AudioDesigner::renderToFile(EditorContext& context, bool clipOnly) {
+    AudioEventDesc d = event_;
+    std::string stem = pathToUtf8(path_.stem());
+    if (clipOnly) {
+        const AudioClip* in = primary();
+        if (!in) return;
+        AudioTrack track = event_.tracks[static_cast<size_t>(track_)];
+        track.clips = {*in};
+        track.clips[0].start = 0.0f;
+        track.mute = false;
+        track.automation.clear();
+        d.tracks = {track};
+        d.loopRegion = false;
+        d.fadeIn = 0.0f;
+        std::string name = in->name;
+        if (name.empty() && !in->sounds.empty())
+            if (const AssetInfo* s = context.assets().find(in->sounds.front().source)) name = pathToUtf8(s->path.stem());
+        stem = name.empty() ? stem + " clip" : name + " clip";
+    }
+    d.spatial = false;  // as heard in front of the listener
+    d.cooldown = 0.0f;
+    RenderOptions options;
+    options.maxSeconds = 600.0f;
+    options.tailSeconds = 0.5f;
+    for (const auto& [name, value] : previewParams_) options.parameters.emplace_back(name, value);
+    RenderResult result;
+    std::string error;
+    if (!renderEvent(d, options, result, &error)) {
+        logError("{}", trf("Render: {}", error));
+        return;
+    }
+    const fs::path file = audioui::uniqueFile(context.project().audioDir() / "Sources", stem + " render", ".wav");
+    if (!writeWavFile(file, result.samples.data(), result.frames, 2, result.sampleRate, 24, &error)) {
+        logError("{}", trf("Render: {}", error));
+        return;
+    }
+    context.refreshAssets();
+    logInfo("{}", trf("Rendered {}: {:.2f} s, {:.1f} LUFS, true peak {:.1f} dBTP", pathToUtf8(file.filename()), static_cast<double>(result.frames) / result.sampleRate,
+                      result.loudness.integrated, result.loudness.truePeakDb));
+}
+
+void AudioDesigner::playClip(EditorContext& context, int track, int clip) {
+    if (track < 0 || track >= static_cast<int>(event_.tracks.size())) return;
+    const auto& clips = event_.tracks[static_cast<size_t>(track)].clips;
+    if (clip < 0 || clip >= static_cast<int>(clips.size())) return;
+    stopPreview();
+    auto d = std::make_shared<AudioEventDesc>(event_);
+    AudioTrack t = event_.tracks[static_cast<size_t>(track)];
+    t.clips = {clips[static_cast<size_t>(clip)]};
+    t.clips[0].start = 0.0f;
+    t.mute = false;
+    d->tracks = {t};
+    d->loopRegion = false;
+    d->spatial = false;
+    PlayParams p;
+    p.owner = this;
+    for (const auto& [name, value] : previewParams_) p.parameters.emplace_back(name, value);
+    preview_ = AudioEngine::instance().play(asset_, d, p);
+    (void)context;
+}
+
+void AudioDesigner::drawShortcuts() {
+    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 30, 0), ImGuiCond_Appearing);
+    if (!ImGui::Begin(tr("Audio Designer: keys and mouse"), &shortcutsOpen_, ImGuiWindowFlags_NoCollapse)) {
+        ImGui::End();
+        return;
+    }
+    struct Row {
+        const char* keys;
+        const char* what;
+    };
+    static const Row kRows[] = {
+        {"Space", TR_NOOP("Play / stop from the playhead")},
+        {"Home", TR_NOOP("Playhead to the start")},
+        {"F", TR_NOOP("Fit the whole event")},
+        {"Ctrl + wheel", TR_NOOP("Zoom at the cursor")},
+        {TR_NOOP("Middle button drag"), TR_NOOP("Pan")},
+        {"V / K", TR_NOOP("Select tool / knife")},
+        {"S", TR_NOOP("Cut at the playhead (the selected clips, or all under it)")},
+        {"Ctrl+J", TR_NOOP("Join two clips that follow each other")},
+        {"Ctrl+C / Ctrl+V / Ctrl+D", TR_NOOP("Copy / paste at the playhead / duplicate")},
+        {"Ctrl+A / Del", TR_NOOP("Select all / delete")},
+        {"Ctrl+Z / Ctrl+Y / Ctrl+S", TR_NOOP("Undo / redo / save")},
+        {TR_NOOP("Drag a clip"), TR_NOOP("Move it (to another track too); Shift: without snapping")},
+        {TR_NOOP("Drag its left edge"), TR_NOOP("Trim it: the content stays where it is")},
+        {TR_NOOP("Drag its right edge"), TR_NOOP("Its length; past the end of its sound it loops")},
+        {TR_NOOP("Alt + drag a clip"), TR_NOOP("Slip its content inside it")},
+        {TR_NOOP("Drag the bar at its top"), TR_NOOP("Its gain (double-click: 0 dB)")},
+        {TR_NOOP("Drag a corner handle"), TR_NOOP("Its fade in / out (right-click the clip for the curve)")},
+        {TR_NOOP("Double-click empty space"), TR_NOOP("A new clip")},
+        {TR_NOOP("Drop a sound on a track"), TR_NOOP("A new clip with it")},
+        {TR_NOOP("Knobs and sliders"), TR_NOOP("Drag, Shift: finer, wheel, double-click: default, Ctrl+click: type")},
+    };
+    if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+        for (const Row& r : kRows) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(tr(r.keys));
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", tr(r.what));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
 }
 
 // ------------------------------------------------------------------------------------ the Inspector

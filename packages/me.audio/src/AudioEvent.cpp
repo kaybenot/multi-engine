@@ -409,6 +409,17 @@ void AudioEventDesc::assignIds() {
     }
 }
 
+float fadeGain(FadeCurve curve, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    switch (curve) {
+        case FadeCurve::EqualPower: return std::sin(t * 1.57079632679f);
+        case FadeCurve::Exponential: return t * t * t;  // slow at first: about even in decibels over the useful range
+        case FadeCurve::SCurve: return t * t * (3.0f - 2.0f * t);
+        case FadeCurve::Linear:
+        default: return t;
+    }
+}
+
 const char* fadeCurveName(FadeCurve curve) {
     switch (curve) {
         case FadeCurve::EqualPower: return "equalPower";

@@ -10,7 +10,6 @@ namespace {
 
 constexpr uint32_t kRing = 256;          // commands in flight per node (more wait in `overflow_`)
 constexpr ma_uint64 kEngineChunk = 512;  // frames per graph read (readEngine)
-constexpr float kHalfPi = 1.57079632679f;
 
 void eventNodeProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
     // the ma_node_base is the first member of EventNode
@@ -26,17 +25,6 @@ ma_node_vtable g_inputVtable = {eventNodeProcess, nullptr, MA_NODE_BUS_COUNT_UNK
 bool seqDone(uint32_t applied, uint32_t seq) { return static_cast<int32_t>(applied - seq) >= 0; }
 
 }  // namespace
-
-float fadeGain(FadeCurve curve, float t) {
-    t = std::clamp(t, 0.0f, 1.0f);
-    switch (curve) {
-        case FadeCurve::EqualPower: return std::sin(t * kHalfPi);
-        case FadeCurve::Exponential: return t * t * t;  // about linear in decibels over the useful range
-        case FadeCurve::SCurve: return t * t * (3.0f - 2.0f * t);
-        case FadeCurve::Linear:
-        default: return t;
-    }
-}
 
 EventNode::EventNode(Setup setup)
     : graph_(setup.graph),

@@ -331,7 +331,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | Stage | Content | State |
 |---|---|---|
 | 0 | Survey, this design, `audio_bench` baseline, legacy reference render, screenshots | done |
-| 1 | New Designer layout, shared controls, templates, shortcuts; `EventNode` renderer; clip editing (offset, slip, cut, clip loop, reverse, gain, normalize, fade curves, crossfade, clip editor, render to file) | |
+| 1 | New Designer layout, shared controls, templates, shortcuts; `EventNode` renderer; clip editing (offset, slip, cut, clip loop, reverse, gain, normalize, fade curves, crossfade, clip editor, render to file) | done |
 | 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | |
 | 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | |
 | 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | |
@@ -389,3 +389,17 @@ Each is checked again (license file, version) when it goes in.
 - **A cut lands on a frame**: the second half's offset is the first half's plus the frames between them, so the
   two halves are the clip sample for sample (test). A cut between frames would interpolate the second half by a
   fraction of a frame.
+- **Offline renders** (`AudioEngine::createOffline`, `me/audio/OfflineRender.h`) came in stage 1 instead of 7:
+  "Render to new file" needs them. Loudness (`me/audio/Loudness.h`, BS.1770-4 with true peak) came with them, for
+  normalizing clips; the meters and export reports of later stages use the same code.
+- **Clip gain is the clip's `volumeDb`** (normalization writes it); there is no second gain field.
+- **A looping clip loops its whole sound**; its offset is where in the sound it begins (a phase), not the start of
+  a shorter loop. A loop of part of a sound is a later step (markers in the sound's `.meta`, stage 5).
+- **Streamed events** keep linear fades and cannot reverse clips (their pages are read forwards by miniaudio).
+- **The Designer's layout** (`docs/design/audio-workstation/stage1-designer.png`): toolbar, browser with
+  *Events* and *Sounds* (the tabs *Instruments*, *Effects* and *Presets* come with the stages that make them),
+  arrangement, clip editor in the bottom panel (its tabs *Effects*, *Notes* and *Modulation* come with stages 2, 6
+  and 4), inspector on the right. Panels are resizable children of the window, not docked windows of their own:
+  ImGui's docking inside a document window would split its undo and focus handling.
+- **Shared controls** in the editor library: `me/editor/Controls.h` (`ui::knob`, `ui::valueSlider`,
+  `formatValue` / `parseValue` with units and scales).

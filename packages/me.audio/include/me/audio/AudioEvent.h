@@ -199,6 +199,8 @@ struct AudioEventDesc {
 bool readAudioEvent(const std::filesystem::path& file, AudioEventDesc& out, std::string* error = nullptr);
 bool writeAudioEvent(const std::filesystem::path& file, const AudioEventDesc& desc, std::string* error = nullptr);
 
+// The gain of a fade at `t` (0..1 of the way: 0 = silent, 1 = full) for each curve.
+float fadeGain(FadeCurve curve, float t);
 // The name of a fade curve in files ("linear", "equalPower", "exponential", "sCurve") and back.
 const char* fadeCurveName(FadeCurve curve);
 FadeCurve fadeCurveFrom(std::string_view name);

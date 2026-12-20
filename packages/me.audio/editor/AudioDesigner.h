@@ -1,25 +1,32 @@
 #pragma once
 // The Audio Designer window: the editor's sound designer.
 //
-// Left: the events of Audio/Events (folders, search, a play button on every event, a mark on events with a
-// problem: a missing sound file, a bus that is not in the mixer; "Find uses" lists the scenes and prefabs that
-// name an event).
+// The layout (docs/design/audio-workstation.md, section 10):
 //
-// Right: the open event.
-//   - transport: play from the playhead (Space), stop, release the loop, the 3D preview pad;
-//   - parameters: sliders that drive the preview;
-//   - the timeline (me/editor/Timeline.h: Ctrl + wheel zooms at the cursor, the middle button pans, F fits):
-//     click or drag in the ruler to move the playhead (while it plays the sound follows); tracks with clips
-//     (the instruments) that show their sound's shape; drag a clip to move it (to another track too), its right
-//     edge for its length, the handles at its top corners for its fades; drag over empty space to select
-//     several, Ctrl / Shift + click to add; Ctrl+C / Ctrl+V / Ctrl+D copy, paste at the playhead, duplicate;
-//     clips snap to the grid and to each other's edges (Shift: freely); the loop region on the ruler;
-//   - a track's header: mute, solo (for listening: not saved), volume, and its automation as a lane under it;
-//   - below: the selected clip, the selected track, the event's macros.
+//   toolbar   transport (Space, Home), the playhead's time, snapping and its step, the tools (select, knife),
+//             fit, the loop region, the 3D preview, rendering to a file, the list of shortcuts, save
+//   left      the browser: Events (folders, search, a play button on every event, a mark on events with a
+//             problem; "Find uses") and Sounds (Audio/Sources: one click hears it, drag it onto a track)
+//   middle    the parameters of the event (sliders that drive the preview), the arrangement and, under it, the
+//             clip editor of the selected clip (its whole sound, the part it plays, handles for its offset,
+//             end and fades)
+//   right     the inspector of what is selected: the clip, its track, the event
+//
+// The arrangement (me/editor/Timeline.h: Ctrl + wheel zooms at the cursor, the middle button pans, F fits): click
+// or drag in the ruler to move the playhead (while it plays the sound follows); tracks with clips that show their
+// sound's shape. A clip: drag it to move it (to another track too), its left edge to trim it (the content stays
+// where it is), its right edge for its length (past the end of its sound it loops), Alt + drag to slip its content,
+// the bar at its top middle for its gain, the handles at its top corners for its fades; the knife (K, or S at the
+// playhead) cuts it in two. Drag over empty space to select several, Ctrl / Shift + click to add; Ctrl+C / Ctrl+V /
+// Ctrl+D copy, paste at the playhead, duplicate; Ctrl+J joins two clips that follow each other; the context menu
+// reverses, normalizes, picks fade curves and renders a clip to a new file. Clips snap to the grid and to each
+// other's edges (Shift: freely). A track's header: mute, solo (for listening: not saved), automation (a lane
+// under the track), volume and a meter of the preview.
 //
 // Changes are kept until saved (Ctrl+S; undo / redo, the unsaved marker and the question before they are lost
 // come from AssetDocument); previews play what is on screen. The Inspector's view of an audio event
 // (drawInspector) edits this same document: there is one place an event is written from.
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -59,12 +66,26 @@ private:
     using Clip = std::pair<int, int>;  // track, instrument
 
     void drawBrowser(EditorContext& context);
+    void drawEventList(EditorContext& context);
+    void drawSoundList(EditorContext& context);
     void drawTransport(EditorContext& context);
+    void drawInspectorPanel(EditorContext& context);
+    void drawClipEditor(EditorContext& context);
+    void drawShortcuts();
+    void newEvent(EditorContext& context, int kind);
+    // clip edits
+    bool splitClip(int track, int clip, double at);  // false when `at` is not inside it
+    void splitAtPlayhead();
+    bool joinSelection();
+    void normalizeSelection(EditorContext& context, bool loudness);
+    void renderToFile(EditorContext& context, bool clipOnly);
+    void playClip(EditorContext& context, int track, int clip);
+    double frameTime(double t) const;  // `t` on the engine's frame grid
+    float contentLength(const audio::AudioClip& in) const;  // seconds of its sound (0: unknown)
     void drawParameters(EditorContext& context);
     void drawTimeline(EditorContext& context);
     void drawTrackRow(EditorContext& context, int track, ImVec2 origin, float headerWidth, float laneWidth, bool& changed);
     void drawAutomationLane(EditorContext& context, int track, ImVec2 origin, float headerWidth, float laneWidth, bool& changed);
-    void drawDetails(EditorContext& context);
     void drawPreviewPad();
     void draw(EditorContext& context);
     void load(EditorContext& context, const std::filesystem::path& file);
@@ -108,8 +129,17 @@ private:
     TimelineView view_;
     bool fit_ = true;        // fit the event into the window at the next frame
     double cursor_ = 0.0;    // the playhead while nothing plays
-    // drag on the timeline
-    enum class Drag { None, Move, Resize, FadeIn, FadeOut, LoopStart, LoopEnd, LoopMove, Scrub };
+    // tools
+    enum class Tool { Select, Knife };
+    Tool tool_ = Tool::Select;
+    int browserTab_ = 0;  // events, sounds
+    std::string soundFilter_;
+    bool shortcutsOpen_ = false;
+    // meters of the preview's tracks: peak per channel, falling back
+    std::vector<std::array<float, 2>> trackPeaks_;
+    double meterTime_ = 0.0;
+    // drag on the timeline (and in the clip editor)
+    enum class Drag { None, Move, Resize, TrimLeft, Slip, Gain, FadeIn, FadeOut, LoopStart, LoopEnd, LoopMove, Scrub };
     Drag drag_ = Drag::None;
     double dragOffset_ = 0.0;
     double grabTime_ = 0.0;
@@ -118,7 +148,9 @@ private:
     struct Origin {
         Clip clip;
         float start;
+        float offset = 0.0f, length = 0.0f, volumeDb = 0.0f;
     };
+    float grabY_ = 0.0f;
     std::vector<Origin> origins_;
     BoxSelect box_;
     std::set<Clip> boxBase_;  // what was selected when the box began (Ctrl: kept)

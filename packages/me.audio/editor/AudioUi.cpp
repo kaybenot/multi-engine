@@ -171,15 +171,27 @@ bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, Aud
     changed |= inputText(tr("Name"), in.name);
     changed |= ui::dragFloat(tr("Start (s)"), &in.start, 0.01f, 0.0f, 3600.0f, "%.2f");
     changed |= ui::dragFloat(tr("Length (s)"), &in.length, 0.01f, 0.0f, 3600.0f, in.length > 0.0f ? "%.2f" : "auto");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How long it may play; 0 = the sound's own length (a looping one: until the event stops)."));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How long it may play; 0 = the rest of the sound (a looping one: until the event stops)."));
+    changed |= ui::dragFloat(tr("Offset (s)"), &in.offset, 0.001f, 0.0f, 3600.0f, "%.3f");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Where in the sound the clip begins (drag the clip's left edge to trim it, Alt + drag to slip its content)."));
     changed |= ImGui::Checkbox(tr("Loop"), &in.loop);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(event.stream);
+    changed |= ImGui::Checkbox(tr("Reverse"), &in.reverse);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", event.stream ? tr("Streamed events cannot play backwards.") : tr("The sound plays backwards (the offset counts from its end)."));
     changed |= ui::sliderFloat(tr("Volume (dB)"), &in.volumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
     changed |= ui::sliderFloat(tr("Random volume (dB)"), &in.volumeRandomDb, 0.0f, 12.0f, "%.1f", 0.0f, 48.0f);
     changed |= ui::sliderFloat(tr("Pitch (semitones)"), &in.pitchSemitones, -24.0f, 24.0f, "%.1f", -48.0f, 48.0f);
     changed |= ui::sliderFloat(tr("Random pitch (semitones)"), &in.pitchRandomSemitones, 0.0f, 6.0f, "%.2f", 0.0f, 24.0f);
     changed |= ui::sliderFloat(tr("Fade in (s)"), &in.fadeIn, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
     changed |= ui::sliderFloat(tr("Fade out (s)"), &in.fadeOut, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Before the instrument's end (when it has a length)."));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Before the clip's end (when it has a length)."));
+    static const char* kCurves[] = {TR_NOOP("Linear"), TR_NOOP("Equal power"), TR_NOOP("Exponential"), TR_NOOP("S-curve")};
+    int inCurve = static_cast<int>(in.fadeInCurve), outCurve = static_cast<int>(in.fadeOutCurve);
+    if (combo(tr("Fade in curve"), inCurve, kCurves, 4)) in.fadeInCurve = static_cast<FadeCurve>(inCurve), changed = true;
+    if (combo(tr("Fade out curve"), outCurve, kCurves, 4)) in.fadeOutCurve = static_cast<FadeCurve>(outCurve), changed = true;
     float percent = in.probability * 100.0f;
     if (ui::sliderFloat(tr("Probability (%)"), &percent, 0.0f, 100.0f, "%.0f", 0.0f, 100.0f)) in.probability = percent / 100.0f, changed = true;
     // trigger condition
@@ -195,7 +207,7 @@ bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, Aud
             }
         ImGui::EndCombo();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays only if this parameter is in the range when the playhead reaches the instrument."));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays only if this parameter is in the range when the playhead reaches the clip."));
     if (!in.conditionParameter.empty()) {
         const AudioParameterDesc* p = findParameter(params, in.conditionParameter);
         const float lo = p ? p->min : 0.0f, hi = p ? p->max : 1.0f;

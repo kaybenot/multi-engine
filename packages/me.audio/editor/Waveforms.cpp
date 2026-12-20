@@ -136,7 +136,7 @@ void WaveformCache::clear() {
     entries_.clear();
 }
 
-void WaveformCache::draw(ImDrawList* dl, const Waveform& wave, ImVec2 min, ImVec2 max, float from, float to, ImU32 color, float gain) {
+void WaveformCache::draw(ImDrawList* dl, const Waveform& wave, ImVec2 min, ImVec2 max, float from, float to, ImU32 color, float gain, bool reverse) {
     if (wave.peaks.empty() || to <= from || max.x <= min.x) return;
     const ImVec2 clipMin = dl->GetClipRectMin(), clipMax = dl->GetClipRectMax();
     const float x0 = std::max(min.x, clipMin.x), x1 = std::min(max.x, clipMax.x);
@@ -146,7 +146,8 @@ void WaveformCache::draw(ImDrawList* dl, const Waveform& wave, ImVec2 min, ImVec
     const double secondsPerPixel = static_cast<double>(to - from) / static_cast<double>(max.x - min.x);
     const size_t count = wave.count();
     for (float x = std::floor(x0); x < x1; x += 1.0f) {
-        const double t0 = from + static_cast<double>(x - min.x) * secondsPerPixel, t1 = t0 + secondsPerPixel;
+        const double t0 = reverse ? to - static_cast<double>(x + 1.0f - min.x) * secondsPerPixel : from + static_cast<double>(x - min.x) * secondsPerPixel;
+        const double t1 = t0 + secondsPerPixel;
         if (t1 < 0.0 || t0 > wave.seconds) continue;
         size_t a = static_cast<size_t>(std::max(0.0, t0 * peaksPerSecond));
         size_t b = static_cast<size_t>(std::max(0.0, t1 * peaksPerSecond)) + 1;
