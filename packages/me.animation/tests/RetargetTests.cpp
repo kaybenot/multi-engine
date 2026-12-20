@@ -193,7 +193,7 @@ void testIk() {
     CHECK(chain.size() == 5);
     for (auto solve : {solveFabrik, solveCcd}) {
         for (size_t i = 0; i < local.size(); ++i) local[i] = s.bones[i].rest;
-        const float left = solve(s, local, chain, Vec3{0.4f, 1.6f, -0.3f}, 32, 1e-3f);
+        const float left = solve(s, local, chain, Vec3{0.4f, 1.6f, -0.3f}, 32, 1e-3f, true);
         CHECK(left < 2e-3f);
     }
 }

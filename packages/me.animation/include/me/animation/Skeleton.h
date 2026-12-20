@@ -1,6 +1,9 @@
 #pragma once
 // The skeleton of a skinned model: Library/Imported/<id>.skel, written by the model importer
-// next to the model's .mesh (whose SkinVertex::joints index these bones).
+// next to the model's .mesh (whose SkinVertex::joints index these bones). Version 2 adds what the bones are
+// (the humanoid profile and named chains) and their joint limits, baked from the model's settings and rig
+// (docs/design/animation-studio.md): one kind of skeleton, the profile only turns on presets.
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -8,6 +11,8 @@
 #include <vector>
 
 #include "me/animation/AnimMath.h"
+#include "me/animation/HumanBones.h"
+#include "me/animation/JointLimits.h"
 
 namespace me::anim {
 
@@ -26,12 +31,28 @@ struct Bone {
 
 struct Skeleton {
     std::vector<Bone> bones;  // parents before children
+    // The humanoid profile: the bone of each HumanBone (-1: none). All -1: not a humanoid.
+    std::array<int32_t, kHumanBones> humanoid = emptyHumanoid();
+    std::vector<BoneChainDef> chains;  // named chains (tails, tentacles, a quadruped's legs)
+    std::vector<JointLimit> limits;    // empty, or one per bone (from the model's rig)
 
     int find(std::string_view name) const;  // -1 when missing
     int findHash(uint32_t hash) const;
+    bool hasHumanoid() const;
+    int human(HumanBone b) const { return humanoid[static_cast<size_t>(b)]; }
+    // The limit of a bone, or null when it has none.
+    const JointLimit* limit(int bone) const {
+        return bone >= 0 && static_cast<size_t>(bone) < limits.size() && limits[static_cast<size_t>(bone)].any() ? &limits[static_cast<size_t>(bone)] : nullptr;
+    }
+    static std::array<int32_t, kHumanBones> emptyHumanoid() {
+        std::array<int32_t, kHumanBones> a;
+        a.fill(-1);
+        return a;
+    }
 };
 
-inline constexpr uint32_t kSkeletonFileVersion = 1;
+// 2: the humanoid profile, chains and joint limits (version 1 files are still read: no profile, no limits).
+inline constexpr uint32_t kSkeletonFileVersion = 2;
 bool writeSkeleton(const std::filesystem::path& path, const Skeleton& skeleton, std::string* error = nullptr);
 bool readSkeleton(const std::filesystem::path& path, Skeleton& skeleton, std::string* error = nullptr);
 

@@ -1,0 +1,262 @@
+// Tests of rigs and joint limits (JointLimits.h, Rig.h, .skel v2, constrained IK) on the procedural humans of
+// RetargetTests.cpp. Included by AnimationTests.cpp after RetargetTests.cpp (one test program).
+#include "me/animation/IkSolvers.h"
+#include "me/animation/JointLimits.h"
+#include "me/animation/Retarget.h"
+#include "me/animation/Rig.h"
+
+#include "BinaryIO.h"
+
+namespace rig {
+
+using namespace me;
+using namespace me::anim;
+using retarget::kDeg;
+
+float angleOf(Quat q) { return 2.0f * std::acos(std::fmin(std::fabs(q.w), 1.0f)); }
+Vec3 unit3(Vec3 v) {
+    const float l = std::sqrt(lengthSq(v));
+    return l > 1e-9f ? v * (1.0f / l) : Vec3{};
+}
+
+void testLimits() {
+    std::printf("joint limits: hinge, ball, locks\n");
+    // a hinge about +X from 0 to 90 degrees
+    JointLimit h;
+    h.type = JointType::Hinge;
+    h.axis = {1, 0, 0};
+    h.minAngle = 0;
+    h.maxAngle = 90 * kDeg;
+    const Quat rest{};
+    CHECK(sameRotation(limitRotation(h, rest, axisAngle({1, 0, 0}, 45 * kDeg)), axisAngle({1, 0, 0}, 45 * kDeg)));
+    CHECK(sameRotation(limitRotation(h, rest, axisAngle({1, 0, 0}, 120 * kDeg)), axisAngle({1, 0, 0}, 90 * kDeg)));
+    CHECK(sameRotation(limitRotation(h, rest, axisAngle({1, 0, 0}, -30 * kDeg)), Quat{}));
+    CHECK(sameRotation(limitRotation(h, rest, axisAngle({0, 0, 1}, 40 * kDeg)), Quat{}));  // off the hinge's axis: nothing left
+    CHECK(atLimit(h, rest, axisAngle({1, 0, 0}, 90 * kDeg)) && !atLimit(h, rest, axisAngle({1, 0, 0}, 45 * kDeg)));
+    // limits are relative to the rest rotation
+    const Quat bent = axisAngle({0, 1, 0}, 90 * kDeg);
+    CHECK(sameRotation(limitRotation(h, bent, bent * axisAngle({1, 0, 0}, 120 * kDeg)), bent * axisAngle({1, 0, 0}, 90 * kDeg)));
+
+    // a ball along +Y: a 30 x 60 degree cone (30 towards +X), twist -10..10
+    JointLimit b;
+    b.type = JointType::Ball;
+    b.axis = {0, 1, 0};
+    b.swingAxis = {1, 0, 0};
+    b.swing[0] = 30 * kDeg;
+    b.swing[1] = 60 * kDeg;
+    b.twistMin = -10 * kDeg;
+    b.twistMax = 10 * kDeg;
+    auto direction = [&](Quat q) { return rotate(q, {0, 1, 0}); };
+    auto swingAngle = [&](Quat q) { return std::acos(std::clamp(direction(q).y, -1.0f, 1.0f)); };
+    // towards +X (turn about Z) the cone is 30 degrees, towards +Z (turn about X) 60
+    CHECK(near(swingAngle(limitRotation(b, rest, axisAngle({0, 0, -1}, 50 * kDeg))), 30 * kDeg, 1e-3f));
+    CHECK(near(swingAngle(limitRotation(b, rest, axisAngle({1, 0, 0}, 50 * kDeg))), 50 * kDeg, 1e-3f));
+    CHECK(near(swingAngle(limitRotation(b, rest, axisAngle({1, 0, 0}, 80 * kDeg))), 60 * kDeg, 1e-3f));
+    // the direction keeps its heading when clamped (only the angle shrinks)
+    const Vec3 d = direction(limitRotation(b, rest, axisAngle({0, 0, -1}, 50 * kDeg)));
+    CHECK(d.x > 0 && near(d.z, 0.0f, 1e-4f));
+    // twist clamped, swing untouched
+    Quat swing, twist;
+    swingTwist(limitRotation(b, rest, axisAngle({0, 1, 0}, 40 * kDeg)), {0, 1, 0}, swing, twist);
+    CHECK(near(twistAngle(twist, {0, 1, 0}), 10 * kDeg, 1e-3f) && angleOf(swing) < 1e-3f);
+    CHECK(near(twistAngle(axisAngle({0, 1, 0}, -170 * kDeg), {0, 1, 0}), -170 * kDeg, 1e-3f));
+    // a free joint with a locked axis: no turn about it
+    JointLimit l;
+    l.lockRotation[1] = true;
+    l.lockTranslation[0] = true;
+    CHECK(l.any() && !JointLimit{}.any());
+    swingTwist(limitRotation(l, rest, axisAngle({0, 1, 0}, 40 * kDeg) * axisAngle({1, 0, 0}, 20 * kDeg)), {0, 1, 0}, swing, twist);
+    CHECK(angleOf(twist) < 1e-3f);
+    CHECK(near(limitTranslation(l, {1, 2, 3}, {5, 6, 7}), Vec3{1, 6, 7}));
+}
+
+void testSkeletonFile() {
+    std::printf(".skel v2: profile, chains, limits\n");
+    Skeleton s = retarget::makeHuman(retarget::kMixamo, 0, 1.0f, false);
+    setHumanoid(s, detectHumanoid(s));
+    CHECK(s.hasHumanoid() && s.human(HumanBone::LeftLowerArm) == s.find("LeftForeArm"));
+    s.chains.push_back({"Tail", "Spine", "Head"});
+    s.limits.assign(s.bones.size(), JointLimit{});
+    JointLimit& elbow = s.limits[static_cast<size_t>(s.find("LeftForeArm"))];
+    elbow.type = JointType::Hinge;
+    elbow.axis = {0, 1, 0};
+    elbow.minAngle = -0.1f;
+    elbow.maxAngle = 2.5f;
+    elbow.lockTranslation[2] = true;
+    elbow.stiffness = 0.5f;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "me_rig_tests";
+    std::filesystem::create_directories(dir);
+    CHECK(writeSkeleton(dir / "a.skel", s));
+    Skeleton r;
+    CHECK(readSkeleton(dir / "a.skel", r));
+    CHECK(r.bones.size() == s.bones.size() && r.humanoid == s.humanoid);
+    CHECK(r.chains.size() == 1 && r.chains[0].name == "Tail" && r.chains[0].end == "Head");
+    const JointLimit* e = r.limit(r.find("LeftForeArm"));
+    CHECK(e && e->type == JointType::Hinge && near(e->maxAngle, 2.5f) && e->lockTranslation[2] && !e->lockTranslation[0] && near(e->stiffness, 0.5f));
+    CHECK(!r.limit(r.find("RightForeArm")) && !r.limit(-1) && !r.limit(9999));
+    CHECK(humanoidOf(r)[HumanBone::LeftHand] == "LeftHand");
+    // a version 1 file (no profile, no limits) still reads; humanoidOf finds the bones by name
+    Writer w;
+    w.u32(0x4B53454D);
+    w.u32(1);
+    w.u32(static_cast<uint32_t>(s.bones.size()));
+    for (const Bone& b : s.bones) {
+        w.str(b.name);
+        w.i32(b.parent);
+        w.transform(b.rest);
+        w.raw(&b.inverseBind, sizeof(Mat34));
+        w.vec3(b.boundsMin);
+        w.vec3(b.boundsMax);
+    }
+    CHECK(w.save(dir / "v1.skel", nullptr));
+    Skeleton v1;
+    CHECK(readSkeleton(dir / "v1.skel", v1));
+    CHECK(v1.bones.size() == s.bones.size() && !v1.hasHumanoid() && v1.limits.empty() && v1.chains.empty());
+    CHECK(humanoidOf(v1).complete());
+    std::filesystem::remove_all(dir);
+}
+
+// The bend of a hinge joint now (radians about its axis, relative to rest).
+float hingeAngle(const Skeleton& s, const std::vector<BoneTransform>& local, int bone) {
+    const JointLimit* l = s.limit(bone);
+    Quat swing, twist;
+    swingTwist(normalize(conjugate(s.bones[static_cast<size_t>(bone)].rest.rotation) * local[static_cast<size_t>(bone)].rotation), l->axis, swing, twist);
+    return twistAngle(twist, l->axis);
+}
+
+void testHumanoidRig() {
+    std::printf("rig: humanoid template, constrained IK\n");
+    for (bool aPose : {false, true}) {
+        Skeleton s = retarget::makeHuman(retarget::kMixamo, aPose ? 40.0f : 0.0f, 1.0f, false);
+        Rig rig;
+        std::string error;
+        CHECK(makeRig(s, RigTemplate::Humanoid, rig, &error));
+        CHECK(rig.picker == "humanoid" && rig.chains.size() == 5 && rig.controls.size() == 7);
+        const RigJoint* elbow = rig.joint("LeftForeArm");
+        const RigJoint* knee = rig.joint("RightLeg");
+        CHECK(elbow && elbow->limit.type == JointType::Hinge && knee && knee->limit.type == JointType::Hinge);
+        CHECK(rig.joint("LeftArm") && rig.joint("LeftArm")->limit.type == JointType::Ball);
+        CHECK(applyRig(rig, s).empty());
+
+        const int upper = s.find("LeftArm"), lower = s.find("LeftForeArm"), hand = s.find("LeftHand");
+        std::vector<BoneTransform> rest(s.bones.size());
+        for (size_t i = 0; i < rest.size(); ++i) rest[i] = s.bones[i].rest;
+        std::vector<Mat34> model;
+        localToModel(s, rest, model);
+        const Vec3 shoulder = model[static_cast<size_t>(upper)].translation();
+        const Vec3 armDir = unit3(model[static_cast<size_t>(hand)].translation() - shoulder);
+        // the character faces +Z (its left leg is on +X). The pole is where the elbow points: behind is how an
+        // arm bends (the forearm turns forward, a positive bend of the hinge)
+        const Vec3 target = shoulder + armDir * 0.3f + Vec3{0, 0, 0.3f};
+        std::vector<BoneTransform> pose = rest;
+        CHECK(solveTwoBone(s, pose, upper, lower, hand, target, shoulder + Vec3{0, 0, -1}));
+        const float natural = hingeAngle(s, pose, lower);
+        CHECK(natural > 20 * kDeg && natural <= 150 * kDeg + 1e-3f);
+        // the elbow pointing forward: without limits the arm bends the wrong way ...
+        std::vector<BoneTransform> free = rest;
+        solveTwoBone(s, free, upper, lower, hand, target, shoulder + Vec3{0, 0, 1}, false);
+        CHECK(hingeAngle(s, free, lower) < -20 * kDeg);
+        // ... with them it stays within -5..150 degrees, and the hand still gets there (the shoulder turns instead)
+        std::vector<BoneTransform> limited = rest;
+        solveTwoBone(s, limited, upper, lower, hand, target, shoulder + Vec3{0, 0, 1});
+        const float bend = hingeAngle(s, limited, lower);
+        CHECK(bend >= -5 * kDeg - 1e-3f && bend <= 150 * kDeg + 1e-3f);
+        localToModel(s, limited, model);
+        const float miss = std::sqrt(lengthSq(model[static_cast<size_t>(hand)].translation() - target));
+        std::printf("  %s: elbow %.1f deg bending naturally, %.1f deg free / %.1f deg limited with the pole in front (hand %.4f m off)\n",
+                    aPose ? "A-pose" : "T-pose", natural / kDeg, hingeAngle(s, free, lower) / kDeg, bend / kDeg, miss);
+        CHECK(miss < 0.01f);
+        // every limited bone of the solved pose is within its limit
+        for (size_t i = 0; i < s.bones.size(); ++i)
+            if (const JointLimit* l = s.limit(static_cast<int>(i)))
+                CHECK(sameRotation(limitRotation(*l, s.bones[i].rest.rotation, limited[i].rotation), limited[i].rotation));
+        // run-time poses pasted from elsewhere are brought within the limits too
+        std::vector<BoneTransform> wild = rest;
+        wild[static_cast<size_t>(lower)].rotation = s.bones[static_cast<size_t>(lower)].rest.rotation * axisAngle(s.limit(lower)->axis, -90 * kDeg);
+        applyJointLimits(s, wild);
+        CHECK(near(hingeAngle(s, wild, lower), -5 * kDeg, 1e-3f));
+    }
+    // not a person: no humanoid rig, and why
+    Skeleton tentacle;
+    for (int i = 0; i < 5; ++i) {
+        Bone b;
+        b.name = "T" + std::to_string(i);
+        b.nameHash = nameHash(b.name);
+        b.parent = i - 1;
+        b.rest.translation = {0, i ? 0.2f : 0.0f, 0};
+        tentacle.bones.push_back(b);
+    }
+    Rig rig;
+    std::string error;
+    CHECK(!makeRig(tentacle, RigTemplate::Humanoid, rig, &error) && error.find("Hips") != std::string::npos);
+    // the chains template: one FABRIK chain over the run, ball joints (a 60 degree cone, 30 degrees of twist)
+    CHECK(makeRig(tentacle, RigTemplate::Chains, rig, &error));
+    CHECK(rig.chains.size() == 1 && rig.chains[0].start == "T0" && rig.chains[0].end == "T4" && rig.joints.size() == 4);
+    applyRig(rig, tentacle);
+    std::vector<BoneTransform> pose(tentacle.bones.size());
+    for (size_t i = 0; i < pose.size(); ++i) pose[i] = tentacle.bones[i].rest;
+    const std::vector<int> chain = boneChain(tentacle, 0, 4);
+    solveFabrik(tentacle, pose, chain, {0.0f, 0.05f, 0.1f});  // curled back on itself: needs > 60 degrees a joint
+    for (int b : chain)
+        if (const JointLimit* l = tentacle.limit(b)) {
+            const Quat r = pose[static_cast<size_t>(b)].rotation;
+            CHECK(sameRotation(limitRotation(*l, tentacle.bones[static_cast<size_t>(b)].rest.rotation, r), r));
+        }
+    std::vector<BoneTransform> reach = pose;
+    for (size_t i = 0; i < reach.size(); ++i) reach[i] = tentacle.bones[i].rest;
+    CHECK(solveFabrik(tentacle, reach, chain, {0.3f, 0.6f, 0.0f}) < 2e-3f);  // within the limits: reached
+    CHECK(makeRig(tentacle, RigTemplate::Empty, rig, &error) && rig.joints.empty());
+}
+
+void testRigFiles() {
+    std::printf("rig: file, model settings\n");
+    Skeleton s = retarget::makeHuman(retarget::kUnreal, 0, 1.0f, true);
+    Rig rig;
+    CHECK(makeRig(s, RigTemplate::Humanoid, rig));
+    rig.skeleton = 0x1234abcd5678ef00ull;
+    const nlohmann::json j = rig.toJson();
+    Rig back;
+    CHECK(Rig::fromJson(j, back));
+    CHECK(back.toJson() == j);
+    CHECK(back.skeleton == rig.skeleton && back.joints.size() == rig.joints.size() && back.sets.size() == rig.sets.size());
+    const RigJoint* a = rig.joint("lowerarm_l");
+    const RigJoint* b = back.joint("lowerarm_l");
+    CHECK(a && b && near(a->limit.maxAngle, b->limit.maxAngle) && near(a->limit.axis, b->limit.axis));
+    CHECK(back.controls[0].color == rig.controls[0].color && back.controls[1].rollHeel == "foot_l");
+    CHECK(!Rig::fromJson(nlohmann::json{{"version", 2}}, back));
+    CHECK(!Rig::fromJson(nlohmann::json{{"chains", {{{"name", "x"}}}}}, back));
+
+    // the model's settings: the humanoid as set by hand, chains, the rig's limits
+    nlohmann::json meta{{"rig", "00000000000000aa"}, {"chains", {{{"name", "Arm"}, {"start", "upperarm_l"}, {"end", "hand_l"}}}}};
+    auto loader = [&](uint64_t id, Rig& out, std::string& error) {
+        if (id != 0xaa) {
+            error = "no such rig";
+            return false;
+        }
+        out = rig;
+        out.joints.push_back({"tail_01", JointLimit{}});  // a bone this skeleton lacks
+        return true;
+    };
+    std::vector<std::string> warnings;
+    applyModelSettings(s, meta, loader, &warnings);
+    CHECK(s.hasHumanoid() && s.human(HumanBone::LeftUpperArm) == s.find("upperarm_l"));
+    CHECK(s.chains.size() == 1 && s.limit(s.find("lowerarm_l")) && s.limit(s.find("lowerarm_l"))->type == JointType::Hinge);
+    CHECK(warnings.size() == 1 && warnings[0].find("tail_01") != std::string::npos);
+    // a humanoid set by hand wins over the names
+    meta["humanoid"] = {{"Hips", "spine_01"}};
+    applyModelSettings(s, meta, loader, &warnings);
+    CHECK(s.human(HumanBone::Hips) == s.find("spine_01") && s.human(HumanBone::LeftHand) == -1);
+    // a rig that is not there: no limits and a warning
+    warnings.clear();
+    applyModelSettings(s, nlohmann::json{{"rig", "00000000000000bb"}}, loader, &warnings);
+    CHECK(s.limits.empty() && warnings.size() == 1 && s.human(HumanBone::LeftHand) == s.find("hand_l"));
+}
+
+void run() {
+    testLimits();
+    testSkeletonFile();
+    testHumanoidRig();
+    testRigFiles();
+}
+
+}  // namespace rig

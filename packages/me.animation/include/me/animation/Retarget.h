@@ -23,22 +23,10 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "me/animation/AnimationClip.h"
+#include "me/animation/HumanBones.h"
 #include "me/animation/Skeleton.h"
 
 namespace me::anim {
-
-enum class HumanBone : uint8_t {
-    Hips, Spine, Chest, UpperChest, Neck, Head,
-    LeftShoulder, LeftUpperArm, LeftLowerArm, LeftHand,
-    RightShoulder, RightUpperArm, RightLowerArm, RightHand,
-    LeftUpperLeg, LeftLowerLeg, LeftFoot, LeftToes,
-    RightUpperLeg, RightLowerLeg, RightFoot, RightToes,
-    Count
-};
-inline constexpr size_t kHumanBones = static_cast<size_t>(HumanBone::Count);
-const char* humanBoneName(HumanBone b);  // "Hips", "LeftUpperArm", ...
-// Bones a humanoid needs (the others are optional: upper chest, shoulders, neck, toes).
-bool humanBoneRequired(HumanBone b);
 
 struct Humanoid {
     std::array<std::string, kHumanBones> bones;  // the skeleton's bone for each (empty: none)
@@ -51,6 +39,10 @@ struct Humanoid {
 };
 // The humanoid bones of a skeleton found by their names (empty where nothing fits).
 Humanoid detectHumanoid(const Skeleton& skeleton);
+// The skeleton's humanoid profile (.skel v2) when it has one, else detectHumanoid.
+Humanoid humanoidOf(const Skeleton& skeleton);
+// Stores a humanoid description as the skeleton's profile (bones it names that the skeleton lacks are left out).
+void setHumanoid(Skeleton& skeleton, const Humanoid& humanoid);
 
 // A bone's name made comparable: prefixes ("mixamorig:", "DEF-", "ORG-", "Bip01 ", "J_Bip_C_"...) and
 // separators gone, lower case, the side as a trailing ".l" / ".r" ("LeftArm", "Arm_L", "arm.L" -> "arm.l").
@@ -58,9 +50,6 @@ std::string normalizeBoneName(std::string_view name);
 // Source -> target bones whose normalized names match.
 std::vector<std::pair<std::string, std::string>> autoMapNames(const Skeleton& source, const Skeleton& target);
 
-struct BoneChainDef {
-    std::string name, start, end;  // end: a descendant of start
-};
 enum class ChainRotation : uint8_t { Relative, Copy, Off };  // relative to the rest poses / the source's local rotations / none
 enum class ChainTranslation : uint8_t { None, Scaled, Absolute };  // the chain start's movement
 struct ChainMap {

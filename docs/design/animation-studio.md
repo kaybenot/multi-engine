@@ -6,7 +6,7 @@ interpolation curves, with imported animation converted into editable keys by de
 engine can be animated in the engine, not in Blender or Maya.
 
 It builds on what `me.animation` already has ([animation-editing.md](animation-editing.md), stages 0–8). This note
-lists what exists, what is missing, the decisions, the formats, the UI and the stages. Status: **design, not started.**
+lists what exists, what is missing, the decisions, the formats, the UI and the stages. Status: **approved 2026-12-20, stage 1 in progress.**
 
 ---
 
@@ -120,8 +120,8 @@ The curve model exists and stays (Hermite keys with tangents and weights). Addit
 
 Kamil wants imported animation converted into the Studio's keys by default. Decision:
 
-* A model's import settings gain **"Animation: Convert to Studio clips"** (default **on** for new imports; existing projects keep
-  their setting until changed). Each take becomes `Assets/<model folder>/<Model>.anim/<Take>.clip` (a folder next to the model):
+* A model's import settings gain **"Animation: Convert to Studio clips"**, **on by default in every project, existing ones
+  included** (Kamil, 2026-12-20: existing projects adapt; the next import of each model converts its takes). Each take becomes `Assets/<model folder>/<Model>.anim/<Take>.clip` (a folder next to the model):
   a key per frame reduced with the existing `reduceKeys` (0.25° / 2 mm default), events and markers kept, foot contacts detected
   for humanoids. The `.clip` remembers its source: `"source": {"model": "<id>", "take": "Run", "hash": "<content hash>"}`.
 * **Reimport**: a clip nobody edited (its content still matches the hash it was written with) is regenerated silently; an
@@ -335,8 +335,31 @@ Each stage is a commit series on its own branch and a pull request (merged only 
 
 ## 8. Open questions
 
-* Default for **existing projects**: keep "Convert to Studio clips" off until the user turns it on (proposed), or convert on upgrade?
+* ~~Default for existing projects~~: decided (Kamil, 2026-12-20): conversion is on in existing projects too.
 * Whether the old Animation window should remain as a compact "property clip" editor for doors/lamps (proposed: the Studio handles
   both; property tracks show as their own group).
 * Full-body solver quality is the main technical risk; stage 1 includes a test set of poses (reach, crouch with planted feet, look-at)
   with expected joint ranges, and the solver can be swapped behind the same rig API.
+
+## 9. Progress
+
+* Stage 0: done: this note (approved by Kamil on 2026-12-20, with import conversion on in existing projects too).
+* Stage 1: done: `HumanBones.h` (the humanoid bone list and `BoneChainDef`, split out of `Retarget.h`), `JointLimits.h`
+  (hinge, ball with an elliptical swing cone and a twist range, locked rotation / translation axes, stiffness; swing-twist
+  decomposition; `limitRotation`, `atLimit`), `.skel` v2 (the humanoid profile, chains and per-bone limits; v1 files still
+  read), `humanoidOf` / `setHumanoid` (layer mask presets and retargeting use the stored profile first), `Rig.h` (`.rig`
+  JSON, templates humanoid / chains / empty, `applyRig`, `applyModelSettings`), `.rig` as an `Animation` asset. The solvers
+  keep to the limits (two-bone: a pole on the wrong side of a hinge flips the bend, then clamped CCD passes; FABRIK: a pass,
+  the joints clamped, a clamped CCD pass, repeated; CCD: clamped per step), with `limits = false` to ignore them. Run-time
+  `AnimationIk` and the Animation window's posing pick the limits up from the skeleton with no change of their own. The model
+  import bakes the `.meta`'s humanoid (or the one found by name, kept only when complete), chains and the rig named by
+  `"rig"` into the `.skel`; saving a humanoid or chains in the Retarget window patches the `.skel` too. Tests
+  (`RigTests.cpp`, procedural skeletons): limit math, `.skel` v2 round trip and v1 reading, the humanoid template on T- and
+  A-pose skeletons (an elbow with the pole in front: -79° free, +79° limited, the hand still on the target), the chains
+  template keeping a curled tentacle within its cones, `.rig` round trip, model settings with a missing rig and missing bones.
+  me.animation 0.6.0.
+  Changes against the plan: the ball joint got an explicit `swingAxis` (the direction its first half-angle is measured
+  towards) so the humanoid template can orient hip and shoulder cones anatomically; cones are symmetric per axis (as far
+  forward as back), an asymmetric cone is a later refinement. The quadruped template moved to stage 2 (with the rig editor,
+  where its legs can be checked visually). A rig edited after import applies at the model's next import until stage 2
+  re-bakes on save.

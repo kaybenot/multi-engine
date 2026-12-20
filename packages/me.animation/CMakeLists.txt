@@ -8,6 +8,8 @@ me_add_package(
         src/ClipSource.cpp
         src/ClipTools.cpp
         src/IkSolvers.cpp
+        src/JointLimits.cpp
+        src/Rig.cpp
         src/RuntimeIk.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
