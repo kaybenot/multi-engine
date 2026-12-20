@@ -131,7 +131,10 @@ jobs:
           path: .ccache
           key: ccache-linux-release-${{ github.run_id }}
           restore-keys: ccache-linux-release-
+      # the tests are CI's job (the Windows job of ci.yml); the release builds only what it ships
       - name: Build
+        env:
+          ME_CMAKE_ARGS: -DME_BUILD_TESTS=OFF
         run: bash ./build.sh release
       - name: Package
         run: |
