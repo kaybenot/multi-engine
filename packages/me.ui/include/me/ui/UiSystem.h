@@ -54,6 +54,11 @@ public:
     static void unregisterLoaders();
 };
 
+// The project's string tables (Assets/Localization/<code>.json, UiLocalization.h) in Localization: read when a
+// project opens and again when a file changes (checked about once a second). The first time it picks the
+// system's language unless game code chose one.
+void refreshLocalization(bool force = false);
+
 // The UiResources of a world: documents from UiAssets (recording which ones a document used, so it
 // reloads when any of them changes), text and images from whoever draws (UiRender sets them).
 class WorldResources final : public UiResources {

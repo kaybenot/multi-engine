@@ -1,4 +1,5 @@
 #include "me/ui/UiInstance.h"
+#include "me/ui/UiLocalization.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
@@ -206,7 +207,10 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     n.classes = e.classes;
     n.visible = e.visible;
     n.enabled = e.interactable;
-    n.text = e.text;
+    std::string_view key;
+    n.text = e.type != ElementType::InputField && isLocalizationKey(e.text, &key) ? Localization::instance().get(key)
+             : e.type != ElementType::InputField && e.text.size() > 1 && e.text[0] == '@' && e.text[1] == '@' ? e.text.substr(1)
+                                                                                                               : e.text;
     n.value = e.value;
     n.checked = e.checked;
     n.caret = n.anchor = static_cast<int>(n.text.size());
@@ -262,6 +266,10 @@ void UiInstance::compileBindings(Node& n) {
     if (!b.text.empty()) {
         if (!n.bindText.parse(b.text, &err)) problems_.push_back(who + " (bind.text): " + err);
         else n.hasBindings = true;
+    }
+    if (n.desc.type != ElementType::InputField && isLocalizationKey(n.desc.text)) {
+        n.keyText.parse(n.desc.text);
+        n.hasBindings = true;
     }
     expr(b.value, n.bindValue, "value");
     expr(b.visible, n.bindVisible, "visible");
@@ -363,7 +371,7 @@ std::string UiInstance::displayText(int i) const {
             return n.text;
         case ElementType::Dropdown: {
             const int k = static_cast<int>(std::lround(n.value));
-            if (k >= 0 && k < static_cast<int>(n.desc.options.size())) return n.desc.options[static_cast<size_t>(k)];
+            if (k >= 0 && k < static_cast<int>(n.desc.options.size())) return localize(n.desc.options[static_cast<size_t>(k)]);
             return n.text;
         }
         default: return n.text;
@@ -400,6 +408,7 @@ bool UiInstance::var(std::string_view name, Value& out) const {
 bool UiInstance::Scope::lookup(std::string_view ref, Value& out) {
     if (ref.empty()) return false;
     if (ref[0] == '$') return ui_.var(ref.substr(1), out);
+    if (ref[0] == '@' && ref.size() > 1) return lookupLocalized(ref.substr(1), *this, out);  // may hold bindings of its own
     auto prop = [&](int i, std::string_view p) {
         const Node& n = ui_.node(i);
         if (p == "value" || p == "index") out = Value::num(n.value);
@@ -584,6 +593,11 @@ void UiInstance::update(float dt, ExpressionScope* game) {
     ExpressionScope* saved = game_;
     if (game) game_ = game;
     caretTime_ += dt;
+    if (localization_ != Localization::instance().version()) {  // another language: options and placeholders too
+        localization_ = Localization::instance().version();
+        layoutDirty_ = true;
+        touched();
+    }
     for (size_t idx = 0; idx < nodes_.size(); ++idx) {
         Node& n = nodes_[idx];
         if (!n.alive) continue;
@@ -614,9 +628,9 @@ void UiInstance::update(float dt, ExpressionScope* game) {
         if (!n.hasBindings) continue;
         const int i = static_cast<int>(idx);
         Scope scope(*this, i, game_);
-        if (!n.bindText.empty()) {
-            std::string t = n.bindText.evaluate(scope);
-            if (t != nodes_[idx].text) setText(i, std::move(t));
+        if (const TextTemplate* source = !n.bindText.empty() ? &n.bindText : !n.keyText.empty() ? &n.keyText : nullptr) {
+            std::string t = source->evaluate(scope);
+            if (t != nodes_[idx].text) assignText(i, std::move(t));
         }
         Node& m = nodes_[idx];
         if (!m.bindValue.empty()) {
@@ -683,7 +697,7 @@ Vec2 UiInstance::measure(int i, float maxWidth) {
     const ElementType t = n.desc.type;
     if (hasLabel(t)) {
         std::string text = displayText(i);
-        if (t == ElementType::InputField && text.empty()) text = n.desc.placeholder;
+        if (t == ElementType::InputField && text.empty()) text = localize(n.desc.placeholder);
         float extra = 0.0f;
         if (t == ElementType::Toggle) extra = s.fontSize * 1.1f + s.fontSize * 0.4f;
         if (t == ElementType::Dropdown) extra = s.fontSize * 1.0f;
@@ -1050,6 +1064,22 @@ bool UiInstance::scrollbar(int i, Rect& track, Rect& thumb) const {
 
 void UiInstance::setText(int i, std::string text) {
     if (!isAlive(i)) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (n.desc.type != ElementType::InputField) {
+        if (isLocalizationKey(text)) {
+            n.keyText.parse(text);
+            n.hasBindings = true;
+            Scope scope(*this, i, game_);
+            text = n.keyText.evaluate(scope);
+        } else {
+            n.keyText = TextTemplate{};
+            if (text.size() > 1 && text[0] == '@' && text[1] == '@') text.erase(0, 1);
+        }
+    }
+    assignText(i, std::move(text));
+}
+
+void UiInstance::assignText(int i, std::string text) {
     Node& n = nodes_[static_cast<size_t>(i)];
     if (n.text == text) return;
     n.text = std::move(text);

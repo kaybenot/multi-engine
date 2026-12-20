@@ -188,6 +188,7 @@ public:
         uint64_t styleVersion = 0;
         // compiled bindings
         TextTemplate bindText;
+        TextTemplate keyText;   // the text is a localization key ("@menu.play"): resolved every frame like a binding
         Expression bindValue, bindVisible, bindEnabled, bindChecked;
         std::vector<std::pair<std::string, Expression>> classIf;
         bool hasBindings = false;
@@ -246,6 +247,7 @@ public:
     int hitTest(Vec2 p) const;
 
     // Changes from code (Ui.* in C#) and actions. Layout / style are updated as needed.
+    // A text that starts with '@' is a localization key (UiLocalization.h), except in a text field.
     void setText(int i, std::string text);
     void setValue(int i, float value, bool notify = false);
     void setChecked(int i, bool checked, bool notify = false);
@@ -362,6 +364,8 @@ private:
     void editText(Node& n, const UiInputFrame& in, UiInputResult& r);
     int targetOf(int node, const std::string& name) const;
     void touched() { ++version_; }
+    void assignText(int i, std::string text);
+
 
     std::shared_ptr<const DocumentDesc> doc_;
     std::vector<std::shared_ptr<const DocumentDesc>> templates_;  // kept alive (their descs are copied, styles referenced)
@@ -379,6 +383,7 @@ private:
     std::vector<Reaction> reactions_;
     std::vector<std::string> problems_;
     uint64_t styleVersion_ = 1;
+    uint64_t localization_ = 0;  // Localization::version() the texts were resolved for
     uint64_t version_ = 1;
     bool preview_ = false;
     float scale_ = 1.0f;

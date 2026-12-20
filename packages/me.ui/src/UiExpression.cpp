@@ -371,6 +371,17 @@ bool TextTemplate::parse(std::string_view text, std::string* error) {
     parts_.clear();
     std::string literal;
     size_t i = 0;
+    if (text.size() > 1 && text[0] == '@') {
+        if (text[1] != '@') {  // the whole text is a localization key: its string, whatever characters the key has
+            Part part;
+            part.key = std::string(text.substr(1));
+            part.isExpression = true;
+            parts_.push_back(std::move(part));
+            return true;
+        }
+        literal += '@';  // "@@...": a literal '@'
+        i = 2;
+    }
     while (i < text.size()) {
         const char c = text[i];
         if (c == '{' && i + 1 < text.size() && text[i + 1] == '{') {
@@ -484,6 +495,12 @@ std::string TextTemplate::evaluate(ExpressionScope& scope) const {
     for (const Part& p : parts_) {
         if (!p.isExpression) {
             out += p.literal;
+            continue;
+        }
+        if (!p.key.empty()) {
+            Value v;
+            if (scope.lookup("@" + p.key, v)) out += v.asText();
+            else out += p.key;
             continue;
         }
         const Value v = p.expression.evaluate(scope);

@@ -9,6 +9,7 @@
 
 #include "me/core/Export.h"
 #include "me/replication/ClientHost.h"
+#include "me/ui/UiLocalization.h"
 #include "me/ui/UiSystem.h"
 
 using namespace me;
@@ -32,6 +33,16 @@ UiInstance* docOf(void* host, int32_t isServer, uint32_t doc) {
         ui = w->instance(doc);
     }
     return ui;
+}
+
+// Copies a text (zero terminated, cut to capacity) and returns its full length in bytes.
+int32_t copyOut(const std::string& t, char* buffer, int32_t capacity) {
+    if (buffer && capacity > 0) {
+        const size_t n = std::min(t.size(), static_cast<size_t>(capacity - 1));
+        std::memcpy(buffer, t.data(), n);
+        buffer[n] = 0;
+    }
+    return static_cast<int32_t>(t.size());
 }
 
 int nodeOf(UiInstance* ui, uint32_t id) {
@@ -373,3 +384,38 @@ extern "C" ME_EXPORT void meUiHudSettings(void* host, int32_t isServer, int32_t 
     if (corner >= 0 && corner <= 3) hud->setCorner(static_cast<DebugHud::Corner>(corner));
     if (visible >= 0) hud->setVisible(visible != 0);
 }
+
+// ---------------------------------------------------------------- localization (C# Loc; no world needed)
+
+// A key's string in the current language with {$name} values filled in; returns its full length in bytes.
+extern "C" ME_EXPORT int32_t meUiLocGet(const char* key, const char** names, const char** values, int32_t count, char* buffer, int32_t capacity) {
+    if (!key) return 0;
+    std::vector<std::pair<std::string, std::string>> v;
+    for (int32_t i = 0; i < count; ++i)
+        if (names && values && names[i]) v.emplace_back(names[i], values[i] ? values[i] : "");
+    return copyOut(formatLocalized(key, v), buffer, capacity);
+}
+
+extern "C" ME_EXPORT int32_t meUiLocHas(const char* key) { return key && Localization::instance().find(key) ? 1 : 0; }
+
+extern "C" ME_EXPORT void meUiLocSetLanguage(const char* code) {
+    refreshLocalization();  // the tables first, so the first choice is not replaced by the system's language
+    Localization::instance().setLanguage(code ? code : "");
+}
+
+extern "C" ME_EXPORT int32_t meUiLocLanguage(char* buffer, int32_t capacity) {
+    refreshLocalization();
+    Localization& loc = Localization::instance();
+    const int match = Localization::bestMatch(loc.tables(), loc.language());
+    return copyOut(match >= 0 ? loc.tables()[static_cast<size_t>(match)].code : loc.fallback(), buffer, capacity);
+}
+
+// The languages with a table: "code\tname\tenglish name\n" each.
+extern "C" ME_EXPORT int32_t meUiLocLanguages(char* buffer, int32_t capacity) {
+    refreshLocalization();
+    std::string out;
+    for (const StringTable& t : Localization::instance().tables()) out += t.code + "\t" + t.name + "\t" + t.englishName + "\n";
+    return copyOut(out, buffer, capacity);
+}
+
+extern "C" ME_EXPORT uint64_t meUiLocVersion() { return Localization::instance().version(); }

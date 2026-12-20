@@ -16,6 +16,7 @@
 #include "me/core/Input.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/ui/UiLocalization.h"
 #include "me/replication/ClientHost.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -304,6 +305,43 @@ std::vector<std::string> UiAssets::warnings(AssetId id) const {
     return {};
 }
 
+// ============================================================================ localization
+
+void refreshLocalization(bool force) {
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last{};
+    static const AssetDatabase* lastDb = nullptr;
+    static std::vector<std::pair<fs::path, fs::file_time_type>> stamps;
+    static bool chosen = false;
+    const AssetDatabase* db = activeAssets();
+    const Clock::time_point now = Clock::now();
+    if (!force && db == lastDb && now - last < std::chrono::seconds(1)) return;
+    last = now;
+    std::vector<std::pair<fs::path, fs::file_time_type>> files;
+    if (db)
+        for (const AssetInfo* a : db->list(AssetType::Text, "Assets/Localization")) {
+            if (a->path.extension() != ".json") continue;
+            std::error_code ec;
+            files.emplace_back(a->path, fs::last_write_time(a->path, ec));
+        }
+    if (!force && db == lastDb && files == stamps) return;
+    lastDb = db;
+    stamps = files;
+    std::vector<StringTable> tables;
+    for (const auto& [path, stamp] : files) {
+        StringTable t;
+        std::string error;
+        if (readStringTable(path, t, &error)) tables.push_back(std::move(t));
+        else logWarn("UI: {}", error);
+    }
+    Localization& loc = Localization::instance();
+    loc.setTables(std::move(tables));
+    if (!chosen && !loc.tables().empty()) {  // the player's language, unless the game already picked one
+        chosen = true;
+        if (loc.language().empty()) loc.setLanguage(Localization::systemLanguage());
+    }
+}
+
 // ============================================================================ WorldResources
 
 Vec2 WorldResources::measureText(AssetId font, float size, std::string_view text, float wrapWidth) {
@@ -477,6 +515,7 @@ void UiWorld::load(Doc& doc, const UiDocument& component) {
 
 void UiWorld::sync() {
     UiAssets::instance().poll();
+    refreshLocalization();
     const ComponentId id = documentId(world_);
     for (Doc& d : docs_) d.seen = false;
     if (id != kInvalidComponent) {

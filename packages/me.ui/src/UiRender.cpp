@@ -11,6 +11,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/ui/UiChartDraw.h"
+#include "me/ui/UiLocalization.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
 #include "me/render/ViewOverlay.h"
@@ -413,7 +414,7 @@ private:
             if (!n.desc.placeholder.empty()) {
                 Color ph = s.color;
                 ph.a *= 0.45f;
-                text(c, st, n.desc.placeholder, opacity, &ph);
+                text(c, st, localize(n.desc.placeholder), opacity, &ph);
             }
         } else {
             st.textAlign = TextAlign::Left;
@@ -469,7 +470,7 @@ private:
             st.textAlign = TextAlign::Left;
             st.wrap = false;
             const Edges& pad = n.desc.layout.padding;
-            text({row.x + pad.left, row.y, std::max(0.0f, row.w - pad.horizontal()), row.h}, st, n.desc.options[k], 1.0f);
+            text({row.x + pad.left, row.y, std::max(0.0f, row.w - pad.horizontal()), row.h}, st, localize(n.desc.options[k]), 1.0f);
         }
     }
 

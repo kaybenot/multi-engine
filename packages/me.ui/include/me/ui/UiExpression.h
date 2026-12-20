@@ -16,6 +16,8 @@
 //   "{$speed:1} m/s"                       1 decimal
 //   "{$time:t}"                            a duration as m:ss ("3:07")
 //   "{{literal braces}}"
+//   "{@menu.play}"                         a localized string (UiLocalization.h); a whole template "@menu.play"
+//                                          is the same, and "@@..." at the start is a literal '@'
 #include <memory>
 #include <string>
 #include <string_view>
@@ -89,6 +91,7 @@ private:
     struct Part {
         std::string literal;
         Expression expression;
+        std::string key;        // a whole-text localization key ("@menu.play" -> "menu.play")
         bool isExpression = false;
         int decimals = -1;
         bool percent = false;
