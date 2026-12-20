@@ -70,5 +70,17 @@ class Manifest(unittest.TestCase):
         self.assertEqual(m["assets"][0]["editor"], "bin/editor")
 
 
+class GitHubUrls(unittest.TestCase):
+    def test_urls(self):
+        import os
+        from unittest import mock
+        env = {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "o/r", "GITHUB_API_URL": "https://api.github.com"}
+        with mock.patch.dict(os.environ, env):
+            gh = release.GitHub()
+        self.assertEqual(gh.url(""), "https://api.github.com/repos/o/r")
+        self.assertEqual(gh.url("pulls"), "https://api.github.com/repos/o/r/pulls")
+        self.assertEqual(gh.url("https://example.com/x"), "https://example.com/x")
+
+
 if __name__ == "__main__":
     unittest.main()
