@@ -128,7 +128,7 @@ void StudioWindow::drawOverlay() {
                                                                       static_cast<float>((c.color >> 8) & 0xff) / 255.0f,
                                                                       static_cast<float>(c.color & 0xff) / 255.0f, 0.88f));
             const ImVec2 at = screen[static_cast<size_t>(bone)];
-            if (!c.chain.empty()) dl->AddRect(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), color, 2.0f, 2.0f);
+            if (!c.chain.empty()) dl->AddRect(ImVec2(at.x - 8, at.y - 8), ImVec2(at.x + 8, at.y + 8), color, ui::rounding(ui::Shape::Frame), 2.0f);
             else dl->AddCircle(at, 11.0f, color, 24, 2.0f);
         }
     // joints: filled by side, orange ring at a limit, white for the selection
