@@ -1,0 +1,539 @@
+{
+  "chains": [
+    {
+      "end": "LeftHand",
+      "name": "LeftArm",
+      "pole": "auto",
+      "solver": "twoBone",
+      "start": "LeftArm"
+    },
+    {
+      "end": "LeftFoot",
+      "name": "LeftLeg",
+      "pole": "auto",
+      "solver": "twoBone",
+      "start": "LeftUpLeg"
+    },
+    {
+      "end": "RightHand",
+      "name": "RightArm",
+      "pole": "auto",
+      "solver": "twoBone",
+      "start": "RightArm"
+    },
+    {
+      "end": "RightFoot",
+      "name": "RightLeg",
+      "pole": "auto",
+      "solver": "twoBone",
+      "start": "RightUpLeg"
+    },
+    {
+      "end": "Head",
+      "name": "Spine",
+      "solver": "fabrik",
+      "start": "Spine"
+    }
+  ],
+  "controls": [
+    {
+      "chain": "LeftArm",
+      "color": "#3fa9f5",
+      "name": "LeftHandIK",
+      "shape": "cube"
+    },
+    {
+      "chain": "LeftLeg",
+      "color": "#3fa9f5",
+      "name": "LeftFootIK",
+      "roll": {
+        "ball": "LeftToeBase",
+        "heel": "LeftFoot"
+      },
+      "shape": "foot"
+    },
+    {
+      "chain": "RightArm",
+      "color": "#f5533f",
+      "name": "RightHandIK",
+      "shape": "cube"
+    },
+    {
+      "chain": "RightLeg",
+      "color": "#f5533f",
+      "name": "RightFootIK",
+      "roll": {
+        "ball": "RightToeBase",
+        "heel": "RightFoot"
+      },
+      "shape": "foot"
+    },
+    {
+      "bone": "Hips",
+      "color": "#f5c33f",
+      "name": "Hips",
+      "shape": "box"
+    },
+    {
+      "bone": "Spine1",
+      "color": "#f5c33f",
+      "name": "Chest",
+      "shape": "circle"
+    },
+    {
+      "bone": "Head",
+      "color": "#f5c33f",
+      "lookAt": true,
+      "name": "Head",
+      "shape": "circle"
+    }
+  ],
+  "joints": {
+    "Head": {
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swing": [
+        40.0,
+        35.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -40.0,
+        40.0
+      ],
+      "type": "ball"
+    },
+    "LeftArm": {
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "swing": [
+        100.0,
+        95.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -90.0,
+        90.0
+      ],
+      "type": "ball"
+    },
+    "LeftFoot": {
+      "axis": [
+        0.0,
+        -0.44721364974975586,
+        0.8944272994995117
+      ],
+      "swing": [
+        45.0,
+        30.000001907348633
+      ],
+      "swingAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "twist": [
+        -15.000000953674316,
+        15.000000953674316
+      ],
+      "type": "ball"
+    },
+    "LeftForeArm": {
+      "axis": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "max": 150.0,
+      "min": -5.0,
+      "type": "hinge"
+    },
+    "LeftHand": {
+      "axis": [
+        0.9761871099472046,
+        0.0,
+        0.21693046391010284
+      ],
+      "swing": [
+        70.0,
+        35.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -20.0,
+        20.0
+      ],
+      "type": "ball"
+    },
+    "LeftLeg": {
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "max": 150.0,
+      "min": -5.0,
+      "type": "hinge"
+    },
+    "LeftShoulder": {
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "swing": [
+        20.0,
+        25.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -10.0,
+        10.0
+      ],
+      "type": "ball"
+    },
+    "LeftToeBase": {
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "max": 40.0,
+      "min": -40.0,
+      "type": "hinge"
+    },
+    "LeftUpLeg": {
+      "axis": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "swing": [
+        100.0,
+        50.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -45.0,
+        45.0
+      ],
+      "type": "ball"
+    },
+    "Neck": {
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swing": [
+        40.0,
+        35.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -50.0,
+        50.0
+      ],
+      "type": "ball"
+    },
+    "RightArm": {
+      "axis": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "swing": [
+        100.0,
+        95.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -90.0,
+        90.0
+      ],
+      "type": "ball"
+    },
+    "RightFoot": {
+      "axis": [
+        0.0,
+        -0.44721364974975586,
+        0.8944272994995117
+      ],
+      "swing": [
+        45.0,
+        30.000001907348633
+      ],
+      "swingAxis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "twist": [
+        -15.000000953674316,
+        15.000000953674316
+      ],
+      "type": "ball"
+    },
+    "RightForeArm": {
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "max": 150.0,
+      "min": -5.0,
+      "type": "hinge"
+    },
+    "RightHand": {
+      "axis": [
+        -0.9761871099472046,
+        0.0,
+        0.21693046391010284
+      ],
+      "swing": [
+        70.0,
+        35.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -20.0,
+        20.0
+      ],
+      "type": "ball"
+    },
+    "RightLeg": {
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "max": 150.0,
+      "min": -5.0,
+      "type": "hinge"
+    },
+    "RightShoulder": {
+      "axis": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "swing": [
+        20.0,
+        25.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -10.0,
+        10.0
+      ],
+      "type": "ball"
+    },
+    "RightToeBase": {
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "max": 40.0,
+      "min": -40.0,
+      "type": "hinge"
+    },
+    "RightUpLeg": {
+      "axis": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "swing": [
+        100.0,
+        50.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -45.0,
+        45.0
+      ],
+      "type": "ball"
+    },
+    "Spine": {
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swing": [
+        30.000001907348633,
+        25.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -30.000001907348633,
+        30.000001907348633
+      ],
+      "type": "ball"
+    },
+    "Spine1": {
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swing": [
+        25.0,
+        20.0
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -25.0,
+        25.0
+      ],
+      "type": "ball"
+    },
+    "Spine2": {
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "swing": [
+        20.0,
+        15.000000953674316
+      ],
+      "swingAxis": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "twist": [
+        -20.0,
+        20.0
+      ],
+      "type": "ball"
+    }
+  },
+  "picker": "humanoid",
+  "selectionSets": [
+    {
+      "bones": [
+        "Hips",
+        "Spine",
+        "Spine1",
+        "Spine2",
+        "Neck",
+        "Head"
+      ],
+      "name": "Spine"
+    },
+    {
+      "bones": [
+        "LeftShoulder",
+        "LeftArm",
+        "LeftForeArm",
+        "LeftHand"
+      ],
+      "name": "Left arm"
+    },
+    {
+      "bones": [
+        "LeftUpLeg",
+        "LeftLeg",
+        "LeftFoot",
+        "LeftToeBase"
+      ],
+      "name": "Left leg"
+    },
+    {
+      "bones": [
+        "LeftHandIndex1",
+        "LeftHandIndex2",
+        "LeftHandThumb1",
+        "LeftHandThumb2"
+      ],
+      "name": "Left fingers"
+    },
+    {
+      "bones": [
+        "RightShoulder",
+        "RightArm",
+        "RightForeArm",
+        "RightHand"
+      ],
+      "name": "Right arm"
+    },
+    {
+      "bones": [
+        "RightUpLeg",
+        "RightLeg",
+        "RightFoot",
+        "RightToeBase"
+      ],
+      "name": "Right leg"
+    },
+    {
+      "bones": [
+        "RightHandIndex1",
+        "RightHandIndex2",
+        "RightHandThumb1",
+        "RightHandThumb2"
+      ],
+      "name": "Right fingers"
+    }
+  ],
+  "skeleton": "5c0b1a2e00000001",
+  "template": "humanoid",
+  "version": 1
+}

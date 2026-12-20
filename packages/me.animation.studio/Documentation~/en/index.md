@@ -79,13 +79,31 @@ The **region** says which part of the body the clip drives on a layer without a 
 
 ## Chaining clips: follows and entry variants
 
-Some clips continue another one: the second step of a combo, standing up after sitting. The inspector's **Follows** section lists the clips this one continues (**+ Follows clip...**), each handing over at its end or at a time you set. For each of them:
+Some clips continue another one: the second step of a combo, standing up after sitting. The inspector's **Follows** section lists the clips this one continues (**+ Follows clip...**), each handing over at a time you set, or by default at that clip's first exit pose (else its end). For each of them:
 
 - **Play** (the triangle) plays the last 0.6 s of that clip, then this clip once, with the transition a game would show: the entry variant if there is one, otherwise the default inertialized transition (see [transitions](package:me.animation)). The timeline shows *Lead-in* while the other clip plays.
 - **Match start** keys this clip's first frame to the other clip's pose where it hands over: exact continuity, the right choice when the clip only ever follows that one clip.
 - **Make entry** keeps this clip's own start and stores an *entry variant* instead: a correction from the other clip's pose that fades out over the time shown next to it (0.25 s by default; drag to change it). A clip can have an entry for each clip it follows, and the run time picks the one for the clip that just played; after any other clip it falls back to the inertialized transition. Make the entry again (**Update entry**) after changing the clip's first frame or the other clip.
 
 Follows are editor data (`"follows"` in the `.clip`); entries are compiled into the clip (`"entries"` in the `.clip`, `.anim` version 5) and work for `AnimationPlayer` and for the base layer of an Animator.
+
+### Exit poses
+
+**Exit pose** on the timeline toolbar marks the cursor (or removes the mark there) as a place where the next clip can take over: the end of a punch's recovery, the moment a foot is down. Exit poses are drawn as orange flags on the ruler. They are markers named `exitPose` in the `.clip`, compiled with it, so game code can use the same moment (put a gameplay event there too, as the Combo Chain sample does, to start the next clip). A follows link without its own time hands over at the first exit pose of the clip before it.
+
+### The Sequence view
+
+**Sequence** on the timeline toolbar switches the timeline from the open clip to the chain it is in: back through each clip's first follows link, then forward through the clips that follow it (A → B → C). The clips are laid end to end; each one plays until its hand-over (the orange line), and the part after it is shaded. **Space** plays the whole chain once with the transitions a game shows: each clip's entry variant for the clip before it, else the inertialized transition. Drag on the bars to scrub (without transitions), double-click a clip to open it, and **+ Then clip...** adds a clip after the last one (it gets a follows link to it). Posing is off in this view; switch back with **Clip**.
+
+## Root motion
+
+A walk or a lunge moves the character. Games built with the engine usually play such clips **in place** and move the character in game code at the clip's **root velocity** (`Animation.ClipVelocity`, blend tree thresholds), which is what the importer does with walks. The Clip section's **Root motion** part does the same for Studio clips:
+
+- **Make in place** takes the travel out of the hips' keys (the straight line from the first frame to the last; sway and bobbing stay) and adds it to the root velocity.
+- **Put motion back** does the opposite: the root velocity goes back into the hips' keys and becomes zero. The two undo each other exactly, so animate with the motion in the keys (easier to judge the feet) and make it in place at the end.
+- **From feet** measures how fast a planted foot slides in an in-place clip and sets the root velocity that cancels it.
+- The velocity can also be typed (m/s, in the model's space).
+- **Show travel** draws the path on the floor of the viewport and moves the character along it while the clip plays, so sliding feet are easy to see.
 
 ## Pose library
 
@@ -94,6 +112,25 @@ The **Poses** tab on the left works with `.poselib` files: choose or create a li
 ## AI assistants
 
 The MCP tool `animation_rig` reads and changes rigs: `show` (joints, chains, limits of a model's rig), `create` (a rig from a template for a model: `humanoid`, `quadruped`, `chains`, `empty`), `setLimit` (one joint's limit) and `assign` (a rig to a model).
+
+The MCP tool `animation_studio` does to a `.clip` what the window does, without it: `pose` (a bone to a point at a time, with IK within the rig's limits, keyed), `follow` (a follows link, optionally with an entry variant; `remove` drops it), `exitPose` (add or remove one), `sequence` (the chain a clip is in) and `rootMotion` (`measure`, `inPlace`, `restore`, `fromFeet`, `set`).
+
+## Editor scripts (C#)
+
+`MultiEngine.Editor.AnimationStudio` gives editor C# code (an `[EditorTool]`, a menu item, an import step) the same operations: `CreateRig`, `AssignRig`, `SetHingeLimit`, `SetBallLimit`, `ClearLimit`, `PoseBone`, `Follow`, `Unfollow`, `ToggleExitPose`, `ExitPoses`, `Sequence`, `MeasureRootMotion`, `MakeInPlace`, `RestoreRootMotion`, `RootVelocityFromFeet` and `SetRootVelocity`. Clips are created and keyed by hand with `AnimationClips` (package `me.animation`).
+
+```csharp
+// a punch: the right hand forward at 0.2 s, the arm bent by IK within the rig's limits
+AnimationClips.Create("Assets/Animations/Punch.clip", length: 0.5f, loop: false);
+var result = AnimationStudio.PoseBone("Assets/Animations/Punch.clip", "RightHand", new Vector3(-0.1f, 1.5f, 0.5f), 0.2f,
+                                      model: "Assets/Characters/Hero.fbx");
+if (result.Miss > 0.02f) Log.Warn($"the hand stopped {result.Miss:0.00} m short (a joint limit)");
+AnimationStudio.ToggleExitPose("Assets/Animations/Punch.clip", 0.35f);
+```
+
+## Sample
+
+**Combo Chain** (Package Manager → Animation Studio → Samples): a rigged mannequin and three punches (Jab, Cross, Hook) posed in the studio, chained with follows links, exit poses and entry variants. Open `Cross.clip` and switch the timeline to **Sequence** to play the combo; press Play to see the game throw it (a server system plays the next punch at each clip's `ComboNext` event). The tutorial [Animate a character in the Studio](animate-in-studio.md) builds the same kind of combo step by step.
 
 ## Animation Studio and the Animation window
 

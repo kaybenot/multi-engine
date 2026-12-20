@@ -13,6 +13,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Timeline.h"
 
@@ -189,7 +190,10 @@ void StudioWindow::drawOutliner() {
     ImGui::SetNextItemWidth(-1);
     char buffer[128];
     std::snprintf(buffer, sizeof buffer, "%s", search_.c_str());
-    if (ImGui::InputTextWithHint("##search", tr("Search bones"), buffer, sizeof buffer)) search_ = buffer;
+    {
+        UndoService::Ignore view;  // a filter, not an edit
+        if (ImGui::InputTextWithHint("##search", tr("Search bones"), buffer, sizeof buffer)) search_ = buffer;
+    }
     ImGui::BeginChild("##bones", ImVec2(0, 0));
     const size_t n = skeleton_.bones.size();
     if (!search_.empty()) {
@@ -404,13 +408,19 @@ void StudioWindow::drawTimeline(float height) {
     const float length = hasClip_ ? std::max(clip_.length, 1e-3f) : 1.0f;
     const float fps = hasClip_ ? std::max(clip_.sampleRate, 1.0f) : 30.0f;
     // transport
-    if (ui::iconButton("##play", playing_ ? ui::Icon::Pause : ui::Icon::Play, playing_ ? tr("Pause (Space)") : tr("Play (Space)"))) playing_ = !playing_;
+    if (ui::iconButton("##play", playing_ ? ui::Icon::Pause : ui::Icon::Play, playing_ ? tr("Pause (Space)") : tr("Play (Space)"))) {
+        playing_ = !playing_;
+        if (playing_ && sequenceView_) startSequencePlayback();
+    }
     ImGui::SameLine();
     if (ui::iconButton("##prev", ui::Icon::Step, tr("Previous frame (,)"))) time_ = std::max(0.0f, time_ - 1.0f / fps), unkeyed_.clear(), samplePose();
     ImGui::SameLine();
     ImGui::SetNextItemWidth(90);
     float t = time_;
-    if (ImGui::DragFloat("##time", &t, 0.01f, 0.0f, length, "%.2f s")) time_ = std::clamp(t, 0.0f, length), unkeyed_.clear(), samplePose();
+    {
+        UndoService::Ignore view;  // the cursor, not an edit
+        if (ImGui::DragFloat("##time", &t, 0.01f, 0.0f, length, "%.2f s")) time_ = std::clamp(t, 0.0f, length), unkeyed_.clear(), samplePose();
+    }
     ImGui::SameLine();
     ImGui::TextDisabled("/ %.2f s   %s %d", length, tr("frame"), static_cast<int>(std::lround(time_ * fps)));
     if (hasClip_) {
@@ -423,6 +433,19 @@ void StudioWindow::drawTimeline(float height) {
         if (ImGui::Checkbox(tr("Loop"), &clip_.loop)) changed("Loop");
     }
     if (hasClip_) {
+        ImGui::SameLine();
+        if (ui::smallButton(sequenceView_ ? tr("Clip") : tr("Sequence"),
+                            tr("Switch the timeline between this clip and the sequence it is in (the clips it follows and the clips that follow it)"))) {
+            sequenceView_ = !sequenceView_;
+            sequenceDirty_ = true;
+            playing_ = false;
+            if (!sequenceView_) unkeyed_.clear(), samplePose();
+        }
+    }
+    if (hasClip_ && sequenceView_) {
+        ImGui::SameLine();
+        drawSequenceControls();
+    } else if (hasClip_) {
         ImGui::SameLine();
         if (ui::smallButton(curvesView_ ? tr("Keys") : tr("Curves"), tr("Switch the timeline between key rows and the curves of the selected bone")))
             curvesView_ = !curvesView_;
@@ -440,6 +463,9 @@ void StudioWindow::drawTimeline(float height) {
         ImGui::SetItemTooltip("%s", tr("Breakdown: how far between the previous and the next pose (over 100%: overshoot)"));
         ImGui::SameLine();
         if (ui::smallButton(tr("Insert"), tr("Key a breakdown at the cursor on the selected bones"))) insertBreakdownAtCursor();
+        ImGui::SameLine();
+        if (ui::smallButton(tr("Exit pose"), tr("Mark (or unmark) the cursor as a place where the next clip of a sequence can take over")))
+            toggleExitPoseAtCursor();
     }
     if (!unkeyed_.empty()) {
         ImGui::SameLine();
@@ -459,6 +485,11 @@ void StudioWindow::drawTimeline(float height) {
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const float nameWidth = 150.0f, rulerHeight = 20.0f;
     const float x0 = origin.x + nameWidth, width = std::max(10.0f, avail.x - nameWidth - 8.0f);
+    if (hasClip_ && sequenceView_) {
+        drawSequenceView(dl, origin, avail, x0, width);
+        ImGui::EndChild();
+        return;
+    }
     auto timeToX = [&](float time) { return x0 + time / length * width; };
     ImGui::InvisibleButton("##ruler", ImVec2(avail.x, std::max(rulerHeight, avail.y)));
     const bool active = ImGui::IsItemActive();
@@ -473,6 +504,7 @@ void StudioWindow::drawTimeline(float height) {
         std::snprintf(label, sizeof label, "%d", f);
         dl->AddText(ImVec2(x + 2, origin.y + 2), ui::color(ui::Role::TextDim), label);
     }
+    drawExitPoses(dl, x0, width, length, origin.y, avail.y);
     if (hasClip_) {
         if (curvesView_) drawCurveEditor(dl, ImVec2(origin.x, origin.y + rulerHeight + 2), ImVec2(origin.x + avail.x, origin.y + avail.y), x0, width, length);
         else drawKeyRows(dl, origin, avail, x0, width, length);
@@ -507,7 +539,10 @@ void StudioWindow::handleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_K, false)) keyAll();
     if (ImGui::IsKeyPressed(ImGuiKey_P, false) && selectedBone_ >= 0) togglePin(selectedBone_);
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteKeysAt(selectedSet());
-    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) playing_ = !playing_;
+    if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        playing_ = !playing_;
+        if (playing_ && sequenceView_) startSequencePlayback();
+    }
     if (ImGui::IsKeyPressed(ImGuiKey_Comma)) time_ = std::max(0.0f, time_ - 1.0f / fps), unkeyed_.clear(), samplePose();
     if (ImGui::IsKeyPressed(ImGuiKey_Period)) time_ = std::min(hasClip_ ? clip_.length : 1.0f, time_ + 1.0f / fps), unkeyed_.clear(), samplePose();
 }

@@ -128,7 +128,8 @@ struct ClipRegion {
 };
 
 // A clip this one is made to continue ("follows"): the Studio plays it before this clip (a greyed lead-in) and
-// "Match start" sets this clip's first keys to its pose at `at` (seconds; < 0: its end). Editor data.
+// "Match start" sets this clip's first keys to its pose at `at` (seconds; < 0: its first "exitPose" marker, else its
+// end: ClipSequence.h handOverTime). Editor data.
 struct ClipFollow {
     uint64_t clip = 0;  // its file (a .clip, or a model)
     std::string name;   // its clip in that file (empty: the file's first)

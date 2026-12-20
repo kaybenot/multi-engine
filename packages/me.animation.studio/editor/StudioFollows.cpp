@@ -9,6 +9,7 @@
 
 #include "StudioWindow.h"
 #include "me/animation/AnimationSystem.h"
+#include "me/animation/ClipSequence.h"
 #include "me/animation/Inertialization.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
@@ -37,7 +38,7 @@ bool StudioWindow::followPose(const ClipFollow& f, float before, std::vector<Bon
     std::shared_ptr<const AnimationClipSet> keep;
     const AnimationClip* c = followClip(f, keep);
     if (!c) return false;
-    const float at = f.at < 0.0f ? c->duration : std::min(f.at, c->duration);
+    const float at = handOverTime(*c, f.at);
     out.resize(skeleton_.bones.size());
     sampleClip(*c, mapTracks(*c, skeleton_), skeleton_, std::max(0.0f, at - before), false, out);
     return true;
@@ -153,13 +154,15 @@ void StudioWindow::drawFollowsPanel() {
         ImGui::SameLine();
         if (ui::iconButton("##remove", ui::Icon::Close, tr("Remove (its entry variant stays until you remove it)"))) remove = static_cast<int>(i);
         bool atEnd = f.at < 0.0f;
-        if (ImGui::Checkbox(tr("From its end"), &atEnd)) f.at = atEnd ? -1.0f : 0.0f, changed("Follows");
+        if (ImGui::Checkbox(tr("From its exit pose"), &atEnd)) f.at = atEnd ? -1.0f : 0.0f, changed("Follows");
         if (!atEnd) {
             ImGui::SameLine();
             ImGui::SetNextItemWidth(80);
             ImGui::DragFloat("##at", &f.at, 0.01f, 0.0f, 600.0f, "%.2f s");
             if (ImGui::IsItemDeactivatedAfterEdit()) changed("Follows");
             ImGui::SetItemTooltip("%s", tr("Where that clip hands over to this one"));
+        } else {
+            ImGui::SetItemTooltip("%s", tr("That clip's first exit pose marker, else its end"));
         }
         if (ui::smallButton(tr("Match start"), tr("Key this clip's first frame to that clip's pose (exact continuity from that clip only)")))
             matchStart(f);

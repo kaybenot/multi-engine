@@ -73,7 +73,7 @@ void StudioWindow::drawViewport(ImVec2 size) {
     }
     localToModel(skeleton_, pose_, modelPose_);
     preview_.figures.clear();
-    preview_.figures.push_back({model_, imported_, pose_, {}, false});
+    preview_.figures.push_back({model_, imported_, pose_, travelOffset(), false});
     addGhosts();
     addProps();
     if (!framed_) {
@@ -111,6 +111,11 @@ void StudioWindow::drawViewport(ImVec2 size) {
 void StudioWindow::drawOverlay() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->PushClipRect(preview_.imageMin(), preview_.imageMax(), true);
+    drawRootPath(dl);
+    if (lengthSq(travelOffset()) > 0.0f) {  // the figure has moved along its path: the joints are not where it is
+        dl->PopClipRect();
+        return;
+    }
     const size_t n = modelPose_.size();
     std::vector<ImVec2> screen(n);
     std::vector<char> visible(n, 0);

@@ -603,6 +603,7 @@ void StudioWindow::drawClipPanel() {
         for (const std::string& b : shown.bones) list += (list.empty() ? "" : ", ") + b;
         ImGui::TextWrapped("%s", list.c_str());
     }
+    drawRootMotionPanel();
 }
 
 }  // namespace me::editor

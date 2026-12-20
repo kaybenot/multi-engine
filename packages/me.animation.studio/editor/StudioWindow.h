@@ -24,6 +24,7 @@
 #include <imgui.h>
 
 #include "PosePreview.h"
+#include "me/animation/ClipSequence.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/CurveTools.h"
 #include "me/animation/Inertialization.h"
@@ -118,6 +119,23 @@ private:
     void drawPropsPanel();             // the inspector: props and their parent switches
     const anim::RigControl* lookAtControl(int bone) const;
     const anim::RigChain* chainEndingAt(int bone) const;
+
+    // ---- sequences, exit poses, root motion (StudioSequence.cpp)
+    void toggleExitPoseAtCursor();
+    void drawExitPoses(ImDrawList* dl, float x0, float width, float length, float top, float height);  // markers on the ruler
+    uint64_t openClipId() const;
+    void rebuildSequence();
+    // The pose of a step of the sequence at a time in it (clipOut: that step's compiled clip).
+    bool sequencePose(int step, float local, std::vector<anim::BoneTransform>& out, const anim::AnimationClip** clipOut = nullptr) const;
+    void showSequenceAt(float time, float dt, bool transitions);
+    void updateSequence(float dt);
+    void startSequencePlayback();
+    void appendToSequence(uint64_t clip);
+    void drawSequenceView(ImDrawList* dl, ImVec2 origin, ImVec2 avail, float x0, float width);
+    void drawSequenceControls();  // the timeline's toolbar in the Sequence view
+    Vec3 travelOffset() const;    // where root motion has moved the character (while playing with Show travel)
+    void drawRootPath(ImDrawList* dl);
+    void drawRootMotionPanel();   // the inspector's Clip section
 
     // ---- viewport (StudioViewport.cpp)
     void drawViewport(ImVec2 size);
@@ -221,6 +239,20 @@ private:
     std::vector<int> rollChanged_;
     bool lookDrag_ = false;  // the drag turns a look-at control's bones
     Vec3 lookOrigin_, lookForward_, lookAim_;
+
+    // the Sequence view: the chain of clips the follows links make, played with the game's transitions
+    bool sequenceView_ = false;
+    bool sequenceDirty_ = true;
+    std::vector<anim::SequenceStep> sequence_;
+    float sequenceTime_ = 0.0f;
+    int sequenceStep_ = -1;  // the step shown last (-1: none: the next one starts without a transition)
+    float sequenceDt_ = 0.0f;
+    anim::EntryCorrection sequenceEntry_;
+    anim::Inertializer sequenceInertial_;
+    std::vector<anim::BoneTransform> sequenceShown_, sequenceShownBefore_;
+    mutable std::shared_ptr<const anim::AnimationClipSet> sequenceKeep_;
+    // root motion
+    bool showTravel_ = true;
 
     // pose libraries
     std::filesystem::path poseLibraryPath_;

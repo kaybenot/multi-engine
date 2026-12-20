@@ -14,6 +14,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 | [8. Your own performance overlay](performance-overlay.md) | `Performance` (FPS, frame time, ping, your own metrics), `DebugHud`, a `Chart` in a UI document, the ready-made overlay, `--benchmark` |
 | [9. Your first animation](first-animation.md) | a clip with keys made in the editor, tracks of fields and bones, clip events, the same motion on every client with no network traffic |
 | [10. Fast interactions over the network](fast-interactions.md) | actions with windows (`.action`), inputs with their times, an interaction judged as the target saw it, predicted results, elastic stops |
+| [11. Animate a character in the Studio](animate-in-studio.md) | a rig with joint limits, posing by dragging limbs, keys and ease, chaining clips (follows, entry variants, exit poses, the Sequence view), root motion |
 
 ## Before you start
 
