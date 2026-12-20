@@ -352,6 +352,7 @@ internal sealed class GameWorkspace : IDisposable
         Add(assets, "*.meui.meta");
         Add(assets, "*.map");
         Add(Path.Combine(Root, "Audio", "Events"), "*.audioevent.meta");
+        Add(Path.Combine(Root, "Audio", "Events"), "*.audioevent");
         foreach (string settings in new[] { "Input.json", "Physics.json", "Navigation.json", "Actions.json", "Interactions.json" })
         {
             string file = Path.Combine(Root, "ProjectSettings", settings);

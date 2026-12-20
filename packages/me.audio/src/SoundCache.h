@@ -51,9 +51,10 @@ public:
 
     // The decoded sound, or null: it is not decoded yet (then it is queued; watch ready()) or cannot be read
     // (failed()).
-    std::shared_ptr<const SoundData> get(AssetId id, const std::filesystem::path& file);
+    // `stretch` != 1: the sound stretched in time by that factor (Stretch.h), cached under `id` (stretchedKey()).
+    std::shared_ptr<const SoundData> get(AssetId id, const std::filesystem::path& file, float stretch = 1.0f);
     // Queues the sound without waiting for it (synchronous mode: decodes it now).
-    void request(AssetId id, const std::filesystem::path& file);
+    void request(AssetId id, const std::filesystem::path& file, float stretch = 1.0f);
     bool failed(AssetId id) const;
     bool loaded(AssetId id) const;
     // Frames of the sound at the cache's sample rate, and its channels; false while it has never been decoded.
@@ -83,6 +84,8 @@ private:
         uint64_t lastUsed = 0;
         int pins = 0;
         uint64_t generation = 0;  // results of an older request are thrown away
+        float stretch = 1.0f;     // a stretched version of a sound
+        std::filesystem::path file;  // (to forget stretched versions with their file)
     };
     struct Result {
         AssetId id;

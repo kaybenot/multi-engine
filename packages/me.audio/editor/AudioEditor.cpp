@@ -11,6 +11,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include "AudioBake.h"
+#include "me/audio/Bake.h"
+#include "me/audio/Loudness.h"
+#include "me/audio/OfflineRender.h"
+#include "me/audio/Plugin.h"
 #include "AudioDesigner.h"
 #include "AudioMixerWindow.h"
 #include "AudioProfilerWindow.h"
@@ -38,6 +43,7 @@
 
 namespace me::editor {
 namespace fs = std::filesystem;
+void setAudioEditorContext(EditorContext* context);  // AudioEditorApi.cpp: the C# editor API's tools
 using namespace me::audio;
 
 namespace {
@@ -50,6 +56,7 @@ class AudioEditor final : public EditorPackage {
 public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
+        setAudioEditorContext(&context);
         // events and sounds edited outside (or by the editor's own windows) are heard at the next play
         AudioEngine::instance().setHotReload(true);
         // The sound project of the game: Audio/ next to Assets/.
@@ -60,6 +67,7 @@ public:
     }
 
     void detach() override {
+        setAudioEditorContext(nullptr);
         AudioEngine::instance().stopOwner(previewOwner(), true);
         designer_.stopPreview();
         mixerWindow_.close();
@@ -85,14 +93,26 @@ public:
     bool buildContent(BuildContent& build, std::string* error) override {
         if (!build.client) return true;
         AudioBuildReport report;
-        bool compress = true;
+        AudioProjectSettings settings;
         nlohmann::json j;
-        if (readJsonFile(build.projectRoot / "Audio" / "audio.project.json", j) && j.is_object()) compress = j.value("compressInBuilds", true);
-        if (!buildAudioFolder(build.projectRoot / "Audio", build.content / "Audio", compress, report, error)) return false;
+        if (readJsonFile(build.projectRoot / "Audio" / "audio.project.json", j) && j.is_object()) settings = AudioProjectSettings::fromJson(j);
+        if (!buildAudioFolder(build.projectRoot / "Audio", build.content / "Audio", settings.compressInBuilds, report, error)) return false;
         build.files += report.files;
         if (report.compressed > 0 && build.log)
             build.log("build:   audio: " + std::to_string(report.compressed) + " sounds compressed, " + std::to_string(report.bytesBefore / 1024) + " kB -> " +
                       std::to_string(report.bytesAfter / 1024) + " kB");
+        // events whose tracks sound the same every time: rendered into one sound each (me/audio/Bake.h)
+        if (settings.bakeInBuilds) {
+            BakeOptions bo;
+            bo.projectAudio = build.projectRoot / "Audio";
+            bo.buildAudio = build.content / "Audio";
+            bo.quality = settings.bakeQuality;
+            BakeReport baked;
+            if (!bakeAudioEvents(bo, baked, error)) return false;
+            build.files += static_cast<int>(baked.events.size()) * 2;
+            if (build.log)
+                for (const std::string& line : bakeReportLines(baked)) build.log("build:   audio: " + line);
+        }
         return true;
     }
 
@@ -323,6 +343,13 @@ public:
         changed |= ImGui::Checkbox(tr("Compress sounds in game builds"), &settings_.compressInBuilds);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Builds write .wav and .flac sounds as ADPCM at the project's sample rate (about a quarter of the size). Streamed, looping and lossless events keep their files."));
+        changed |= ImGui::Checkbox(tr("Bake events in game builds"), &settings_.bakeInBuilds);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Tracks that sound the same every time (no parameters, nothing random) are rendered into one Ogg Vorbis sound per event, so the game plays a stream instead of computing instruments and effects. Each event chooses: Auto, Always or Never (its Bake in builds)."));
+        if (settings_.bakeInBuilds) {
+            changed |= ui::dragFloat(tr("Baked sound quality"), &settings_.bakeQuality, 0.01f, -0.1f, 1.0f, "%.2f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Ogg Vorbis quality: 0.3 is about 110 kbit/s, 0.5 about 160, 0.8 about 250 (stereo, 48 kHz)."));
+        }
         changed |= drawGlobalParameters();
         if (context_->packages().enabled("me.audio.steamaudio")) {
             ImGui::SeparatorText("Steam Audio");
@@ -353,18 +380,27 @@ public:
             .description =
                 "Writes an .audioevent under Audio/ (the project's sound project; sounds live in Audio/Sources, events in Audio/Events). "
                 "An event is what game code plays: Audio.PlayOneShot(eventRef, position), Audio.Start(eventRef, entity), or the "
-                "AudioEmitter component (Audio.Play(entity) on the server). Give only what changes. A simple event (one instrument): "
-                "sounds (paths of wav/ogg/flac/mp3 under Audio/, or asset ids; replaces the list), playlist (random | shuffle | "
-                "sequential), loop. Macros in settings: volumeDb, volumeRandomDb, pitchSemitones, pitchRandomSemitones, stream (music / "
-                "long ambiences), bus (a bus of Audio/Mixer.json: Music, SFX, Ambience, UI, ...; empty = Master), spatial (false = 2D: "
-                "UI, music), spatialBlend 0..1, minDistance / maxDistance (m), rolloff (inverse | linear | none), hrtf, airAbsorption, "
-                "occlusion, reverb (Steam Audio, from AcousticGeometry), maxInstances (0 = unlimited), stealing (oldest | none), cooldown (s), fadeIn / fadeOut (s). A timeline event "
-                "in settings: parameters [{name, min, max, default, seekSpeed}], tracks [{name, volumeDb, mute, instruments: "
-                "[{name, start, length (0 = the sound's), sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
-                "volumeRandomDb, pitchSemitones, pitchRandomSemitones, fadeIn, fadeOut, probability 0..1, condition: {parameter, min, "
-                "max}}], automation: [{target: volume | pitch, parameter, points: [[x, dB or semitones], ...]}]}], loopRegion {start, "
-                "end} (null = none). Game code sets parameters with AudioInstance.SetParameter / Audio.SetParameter(entity, ...). "
-                "Returns the event with its asset id.",
+                "AudioEmitter component (Audio.Play(entity) on the server). Give only what changes: top-level keys of settings replace "
+                "the event's. A simple event (one clip): sounds (paths of wav/ogg/flac/mp3 under Audio/, or asset ids; replaces the "
+                "list), playlist (random | shuffle | sequential), loop. Settings: volumeDb, volumeRandomDb, pitchSemitones, "
+                "pitchRandomSemitones, stream (music / long ambiences), bus (a bus of Audio/Mixer.json; empty = Master), spatial (false = "
+                "2D: UI, music), spatialBlend, minDistance / maxDistance (m), rolloff (inverse | linear | none), hrtf, airAbsorption, "
+                "occlusion, reverb, maxInstances, stealing (oldest | none), cooldown, fadeIn / fadeOut (s), bake (auto | always | never: "
+                "what a game build renders into one sound). Timeline: parameters [{name, min, max, default, seekSpeed, kind: "
+                "continuous | discrete | labeled, labels}]; tracks [{id ('t1'), name, volumeDb, mute, clips: [{id, name, start, length "
+                "(0 = the sound's), offset (s into the sound), reverse, sounds: [{source: path or id, weight}], playlist, loop, volumeDb, "
+                "volumeRandomDb, pitchSemitones, pitchRandomSemitones, fadeIn, fadeOut, fadeInCurve / fadeOutCurve (linear | equalPower | "
+                "exponential | sCurve), probability, stretch, sourceTempo, pattern (a note clip), condition: {parameter, min, max}}], "
+                "chain: [{id, plugin (see audio_plugins), params: {id: value}, bypass, sidechain}], instrument: {id 'inst', plugin "
+                "'me.synth' | 'me.sampler' | ..., params, state} (an instrument track), sends: [{bus, levelDb}], layer: {parameter, min, max "
+                "| label, fade}, automation: [{target: volume | pitch, parameter, points: [[x, y], ...]}]}]; chain (the event's effects); "
+                "modulations [{target ('t1.volume', 't1.eq.frequency', 'comp.threshold', 'event.pitch'), source: parameter | time | lfo | "
+                "envelope | random | follower, parameter, points, shape, depth, rate, sync, ...}]; tempo, meterBeats, meterNote, markers "
+                "[{name, time, tempo, meterBeats}], sections [{name, start, end, loop}], transitions [{from, to, quantize: now | beat | "
+                "bar | sectionEnd | marker, kind: cut | crossfade | ring, fade, parameter, min, max, label}], patterns [{id, name, "
+                "length (beats), notes: [[key, start, length, velocity], ...]}]; loopRegion {start, end} (null = none). Game code: "
+                "AudioInstance.SetParameter, TransitionTo, Audio.PlayStinger. Returns the event with its asset id and which tracks a "
+                "build bakes (and why the others stay live). Listen to the result with audio_render.",
             .input = ToolSchema()
                          .string("path", "The .audioevent, e.g. 'Audio/Events/Footsteps.audioevent' (created if missing)", true)
                          .stringArray("sounds", "Sound files, e.g. ['Audio/Sources/step1.wav', 'Audio/Sources/step2.wav']")
@@ -373,11 +409,56 @@ public:
             .handler = [this](const ToolArgs& args, ToolCall&) { return runEventTool(args); },
         });
         tools.add({
+            .name = "audio_plugins",
+            .title = "Audio effects and instruments",
+            .description = "The effects, instruments and modulators registered now (built-in ones, me.audio.music's synthesizer and sampler, "
+                           "and those of project packages): id (what an event's chain or instrument names), name, kind, category, "
+                           "description, flags (tail, latency, sidechain, spatial), presets and parameter ids. Give id for one plugin's "
+                           "parameters with their units, ranges, defaults and choices.",
+            .input = ToolSchema()
+                         .choice("kind", "Only effects, instruments or modulators", {"all", "effect", "instrument", "modulator"})
+                         .string("id", "One plugin, e.g. 'me.compressor', with its parameters"),
+            .readOnly = true,
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runPluginsTool(args); },
+        });
+        tools.add({
+            .name = "audio_render",
+            .title = "Listen to an audio event",
+            .description = "Renders an .audioevent offline (2D, faster than real time, the same every time) and tells what it sounds like "
+                           "in numbers: length, peak and true peak (dBFS / dBTP), loudness (integrated LUFS, loudest 3 s, range), the level "
+                           "in octave bands from 31.5 Hz to 16 kHz, the level every quarter second, where sound starts and ends. "
+                           "Parameters set the event's parameters ({\"Intensity\": 1}); from / to render a range of the timeline (a "
+                           "looping event plays its loop once, then the rest); tracks renders some tracks only (names or ids). file "
+                           "(.wav or .ogg, inside the project, e.g. 'Exports/Battle.wav') also writes it.",
+            .input = ToolSchema()
+                         .string("path", "The .audioevent, e.g. 'Audio/Events/Battle.audioevent'", true)
+                         .object("parameters", "Values of its parameters, e.g. {\"Intensity\": 0.8}")
+                         .number("from", "Seconds of the timeline to start at (default 0)")
+                         .number("to", "Seconds of the timeline to stop at (clips still ring out for tail)")
+                         .number("seconds", "Seconds to render at most (default 30, or to - from + tail)")
+                         .number("tail", "Seconds after the end (default 1)")
+                         .stringArray("tracks", "Only these tracks (names or ids)")
+                         .string("file", "Also write it: a .wav (24-bit) or .ogg inside the project"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runRenderTool(args); },
+        });
+        tools.add({
+            .name = "audio_mixer",
+            .title = "Audio mixer",
+            .description = "Reads or changes Audio/Mixer.json: masterVolumeDb, masterChain (effects on Master: [{id, plugin, params, bypass}]), "
+                           "limiter, limiterCeilingDb, buses [{name, parent, volumeDb, mute, chain, sends: [{bus, levelDb}], sidechain}], "
+                           "snapshots [{name, fadeIn, fadeOut, priority, buses: [{bus, volumeDb, lowpassHz}], effects: [{bus, element, param, "
+                           "value}]}]. Top-level keys of mixer replace the file's; routing is made valid (parents form a tree, no loops). "
+                           "Also returns every bus's level now. Effects: see audio_plugins.",
+            .input = ToolSchema().object("mixer", "Keys to replace, e.g. {\"buses\": [...]}; omitted: only read"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runMixerTool(args); },
+        });
+        tools.add({
             .name = "audio_status",
             .title = "Audio state",
-            .description = "The audio engine: device, sample rate, spatializer (Steam Audio or the built-in panner), sounds playing, buses of "
-                           "Audio/Mixer.json and its snapshots, global parameters, and every audio event of the project with its sounds, "
-                           "parameters and whether it is a timeline.",
+            .description = "The audio engine: device, sample rate, spatializer (Steam Audio or the built-in panner), sounds playing, the audio "
+                           "thread's time per block and its late blocks, what each playing event costs (ms per block, by track and effect), "
+                           "buses of Audio/Mixer.json and its snapshots, global parameters, and every audio event of the project with its "
+                           "sounds, parameters, tempo and sections, whether it is a timeline and what a build bakes of it.",
             .input = ToolSchema(),
             .readOnly = true,
             .handler = [this](const ToolArgs&, ToolCall&) { return runStatusTool(); },
@@ -535,7 +616,7 @@ private:
         const fs::path audioDir = context_->project().audioDir();
         const fs::path target = isUnder(folder, audioDir / "Events") ? folder : audioDir / "Events";
         AudioEventDesc d;
-        AudioInstrument& in = d.simpleInstrument();
+        AudioClip& in = d.simpleInstrument();
         for (AssetId id : sounds) in.sounds.push_back({id, 1.0f});
         std::string stem = "New Audio Event";
         if (!sounds.empty())
@@ -626,23 +707,25 @@ private:
                 else if (it.key() == "loopRegion" && it.value().is_null()) j.erase("loopRegion");
                 else j[it.key()] = it.value();
             }
-            // sounds of instruments may be paths
+            // sounds of clips may be paths
             if (auto tracks = j.find("tracks"); tracks != j.end() && tracks->is_array())
                 for (nlohmann::json& t : *tracks)
-                    if (auto ins = t.find("instruments"); ins != t.end() && ins->is_array())
-                        for (nlohmann::json& in : *ins)
-                            if (auto snd = in.find("sounds"); snd != in.end() && snd->is_array())
-                                for (nlohmann::json& sj : *snd) {
-                                    if (sj.is_string()) sj = {{"source", sj}};
-                                    if (sj.is_object() && sj.contains("source")) sj["source"] = soundId(sj["source"]);
-                                }
+                    for (const char* key : {"clips", "instruments"})
+                        if (auto ins = t.find(key); ins != t.end() && ins->is_array())
+                            for (nlohmann::json& in : *ins)
+                                if (auto snd = in.find("sounds"); snd != in.end() && snd->is_array())
+                                    for (nlohmann::json& sj : *snd) {
+                                        if (sj.is_string()) sj = {{"source", sj}};
+                                        if (sj.is_object() && sj.contains("source")) sj["source"] = soundId(sj["source"]);
+                                    }
         }
         AudioEventDesc d = AudioEventDesc::fromJson(j);
+        d.assignIds();
         if (args.has("sounds") || !instrumentKeys.empty()) {
             if (!d.isSimple())
                 throw ToolError("This event is a timeline (several instruments, a loop region, automation or conditions): change its "
                                 "instruments with settings.tracks.");
-            AudioInstrument& in = d.simpleInstrument();
+            AudioClip& in = d.simpleInstrument();
             if (args.has("sounds")) {
                 in.sounds.clear();
                 for (const nlohmann::json& sj : args.get("sounds")) in.sounds.push_back({AssetDatabase::idFromString(soundId(sj)), 1.0f});
@@ -666,8 +749,149 @@ private:
             if (std::find(buses.begin(), buses.end(), d.bus) == buses.end())
                 out["warning"] = "bus '" + d.bus + "' is not in Audio/Mixer.json: the event plays on Master";
         }
+        // what a build does with it, and what is missing
+        nlohmann::json bake{{"mode", d.bake == BakeMode::Always ? "always" : d.bake == BakeMode::Never ? "never" : "auto"}};
+        const std::vector<int> baked = tracksToBake(d);
+        nlohmann::json bakedNames = nlohmann::json::array(), live = nlohmann::json::array();
+        for (size_t t = 0; t < d.tracks.size(); ++t) {
+            if (std::find(baked.begin(), baked.end(), static_cast<int>(t)) != baked.end()) bakedNames.push_back(d.tracks[t].name);
+            else live.push_back({{"track", d.tracks[t].name}, {"why", trackLiveReason(d, t)}});
+        }
+        bake["baked"] = bakedNames;
+        bake["live"] = live;
+        out["bake"] = bake;
+        nlohmann::json missing = nlohmann::json::array();
+        for (const AudioTrack& t : d.tracks) {
+            for (const EffectElement& e : t.elements())
+                if (!findPlugin(e.plugin)) missing.push_back(t.name + ": " + e.plugin);
+        }
+        for (const EffectElement& e : d.chain)
+            if (!findPlugin(e.plugin)) missing.push_back("event: " + e.plugin);
+        if (!missing.empty()) out["missingPlugins"] = missing;
         designer_.reloadIfChanged(*context_, path);
         designer_.filesChanged();
+        return ToolResult::json(out);
+    }
+
+    // ---- audio_plugins
+    ToolResult runPluginsTool(const ToolArgs& args) {
+        const std::string kind = args.string("kind", "all"), id = args.string("id", "");
+        nlohmann::json list = nlohmann::json::array();
+        for (const PluginFactory& f : plugins()) {
+            if (!id.empty() && id != f.info->id) continue;
+            if (id.empty() && (f.info->flags & kPluginHidden)) continue;
+            nlohmann::json j;
+            describePlugin(*f.info, j);
+            if (kind != "all" && j["kind"] != kind) continue;
+            if (id.empty()) j.erase("parameters"), j["parameterIds"] = nlohmann::json::array();
+            if (id.empty())
+                for (int p = 0; p < f.info->paramCount; ++p) j["parameterIds"].push_back(f.info->params[p].id);
+            list.push_back(std::move(j));
+        }
+        if (!id.empty() && list.empty()) throw ToolError("No plugin '" + id + "' is registered (its package may be off).");
+        return ToolResult::json({{"plugins", list}, {"note", id.empty() ? "Give id for one plugin's parameters (ranges, units, choices)." : ""}});
+    }
+
+    // ---- audio_render: listen to an event without speakers
+    ToolResult runRenderTool(const ToolArgs& args) {
+        const fs::path path = resolvePath(args.string("path"));
+        AudioEventDesc d;
+        std::string error;
+        if (!readAudioEvent(path, d, &error)) throw ToolError(error.empty() ? "Cannot read " + pathToUtf8(path) : error);
+        d.spatial = false;
+        d.cooldown = 0.0f;
+        RenderOptions o;
+        const float from = static_cast<float>(args.number("from", 0.0));
+        const float to = static_cast<float>(args.number("to", -1.0));
+        o.startTime = from;
+        o.maxSeconds = static_cast<float>(std::clamp(args.number("seconds", to > from ? to - from + args.number("tail", 1.0) : 30.0), 0.1, 600.0));
+        o.tailSeconds = static_cast<float>(args.number("tail", 1.0));
+        if (const nlohmann::json& p = args.get("parameters"); p.is_object())
+            for (auto it = p.begin(); it != p.end(); ++it)
+                if (it.value().is_number()) o.parameters.emplace_back(it.key(), it.value().get<float>());
+        for (const std::string& name : args.strings("tracks")) {
+            int found = -1;
+            for (size_t t = 0; t < d.tracks.size(); ++t)
+                if (d.tracks[t].name == name || d.tracks[t].id == name) found = static_cast<int>(t);
+            if (found < 0) throw ToolError("No track '" + name + "' in the event.");
+            o.tracks.push_back(found);
+        }
+        RenderResult r;
+        if (!renderEvent(d, o, r, &error)) throw ToolError(error);
+        const double seconds = static_cast<double>(r.frames) / r.sampleRate;
+        nlohmann::json out{{"seconds", seconds},
+                           {"sampleRate", r.sampleRate},
+                           {"peakDb", r.loudness.samplePeakDb},
+                           {"truePeakDb", r.loudness.truePeakDb},
+                           {"lufs", r.loudness.integrated},
+                           {"shortTermMaxLufs", r.loudness.shortTermMax},
+                           {"rangeLu", r.loudness.range}};
+        const BandLevels bands = measureBands(r.samples.data(), r.frames, 2, r.sampleRate);
+        nlohmann::json bandsJson = nlohmann::json::object();
+        for (int b = 0; b < BandLevels::kBands; ++b) {
+            char name[16];
+            std::snprintf(name, sizeof(name), BandLevels::kCenters[b] < 1000 ? "%gHz" : "%gkHz", BandLevels::kCenters[b] < 1000 ? BandLevels::kCenters[b] : BandLevels::kCenters[b] / 1000.0f);
+            bandsJson[name] = std::round(bands.db[b] * 10.0f) / 10.0f;
+        }
+        out["bandsDb"] = bandsJson;
+        // the level over time (RMS dBFS of each quarter second) and where sound starts and ends
+        nlohmann::json levels = nlohmann::json::array();
+        const uint64_t step = r.sampleRate / 4;
+        double firstSound = -1.0, lastSound = -1.0;
+        for (uint64_t at = 0; at < r.frames; at += step) {
+            double e = 0.0;
+            const uint64_t n = std::min<uint64_t>(step, r.frames - at);
+            for (uint64_t i = 0; i < n * 2; ++i) e += static_cast<double>(r.samples[at * 2 + i]) * r.samples[at * 2 + i];
+            const double rms = std::sqrt(e / static_cast<double>(n * 2));
+            levels.push_back(rms > 1e-6 ? std::round(200.0 * std::log10(rms)) / 10.0 : -120.0);
+        }
+        for (uint64_t i = 0; i < r.frames; ++i)
+            if (std::fabs(r.samples[i * 2]) > 1e-4f || std::fabs(r.samples[i * 2 + 1]) > 1e-4f) {
+                if (firstSound < 0.0) firstSound = static_cast<double>(i) / r.sampleRate;
+                lastSound = static_cast<double>(i) / r.sampleRate;
+            }
+        out["levelsDbPerQuarterSecond"] = levels;
+        out["soundFrom"] = firstSound;
+        out["soundTo"] = lastSound;
+        if (r.loudness.truePeakDb > -1.0f) out["warning"] = "true peak above -1 dBTP: it may clip after lossy encoding";
+        if (args.has("file")) {
+            const fs::path file = resolvePath(args.string("file"));
+            if (!isUnder(file, context_->project().root)) throw ToolError("The file must be inside the project.");
+            std::error_code ec;
+            fs::create_directories(file.parent_path(), ec);
+            const bool ogg = file.extension() == ".ogg";
+            if (!(ogg ? writeOggVorbis(file, r.samples.data(), r.frames, 2, r.sampleRate, 0.6f, &error)
+                      : writeWavFile(file, r.samples.data(), r.frames, 2, r.sampleRate, 24, &error)))
+                throw ToolError(error);
+            out["file"] = pathToUtf8(file);
+            context_->refreshAssets();
+        }
+        return ToolResult::json(out);
+    }
+
+    // ---- audio_mixer
+    ToolResult runMixerTool(const ToolArgs& args) {
+        const fs::path file = context_->project().audioDir() / "Mixer.json";
+        nlohmann::json j = mixerWindow_.mixer(*context_).toJson();
+        if (args.has("mixer")) {
+            const nlohmann::json m = args.get("mixer");
+            if (!m.is_object()) throw ToolError("mixer must be an object.");
+            for (auto it = m.begin(); it != m.end(); ++it) j[it.key()] = it.value();
+            MixerDesc desc = MixerDesc::fromJson(j);  // (sanitized: names, tree, no loops)
+            std::string error;
+            if (!writeJsonFile(file, desc.toJson(), &error)) throw ToolError(error);
+            mixerWindow_.filesChanged(*context_);
+            AudioEngine::instance().reloadProject();
+            j = desc.toJson();
+        }
+        nlohmann::json out{{"mixer", j}};
+        nlohmann::json live = nlohmann::json::array();
+        for (const BusInfo& b : AudioEngine::instance().busInfos())
+            live.push_back({{"name", b.name},
+                            {"peakDb", std::max(b.peak[0], b.peak[1]) > 1e-6f ? 20.0f * std::log10(std::max(b.peak[0], b.peak[1])) : -120.0f},
+                            {"gainReductionDb", b.gainReductionDb},
+                            {"audible", b.audible}});
+        out["buses"] = live;
         return ToolResult::json(out);
     }
 
@@ -679,7 +903,7 @@ private:
         nlohmann::json buses = nlohmann::json::array();
         for (const BusDesc& b : mixer.buses) {
             nlohmann::json effects = nlohmann::json::array();
-            for (const EffectDesc& e : b.effects) effects.push_back(EffectDesc::typeName(e.type));
+            for (const EffectElement& e : b.chain) effects.push_back(e.plugin);
             buses.push_back({{"name", b.name}, {"parent", b.parent.empty() ? "Master" : b.parent}, {"volumeDb", b.volumeDb}, {"effects", effects}});
         }
         nlohmann::json globals = nlohmann::json::array();
@@ -694,6 +918,8 @@ private:
             for (AssetId s : d.allSounds()) sounds.push_back(assets.find(s) ? assets.find(s)->relative : "(missing)");
             nlohmann::json params = nlohmann::json::array();
             for (const AudioParameterDesc& p : d.parameters) params.push_back(p.name);
+            nlohmann::json sections = nlohmann::json::array();
+            for (const AudioSection& s : d.sections) sections.push_back(s.name);
             events.push_back({{"path", info->relative},
                               {"assetId", AssetDatabase::idToString(info->id)},
                               {"sounds", sounds},
@@ -701,8 +927,24 @@ private:
                               {"timeline", !d.isSimple()},
                               {"tracks", d.tracks.size()},
                               {"parameters", params},
+                              {"tempo", d.tempo},
+                              {"sections", sections},
+                              {"bakedTracks", tracksToBake(d).size()},
                               {"spatial", d.spatial},
                               {"bus", d.bus}});
+        }
+        nlohmann::json costs = nlohmann::json::array();
+        for (const CostInfo& c : AudioEngine::instance().costs()) {
+            nlohmann::json tracks = nlohmann::json::array();
+            for (const CostInfo::Track& t : c.tracks) {
+                nlohmann::json effects = nlohmann::json::object();
+                for (const CostInfo::Element& e : t.elements) effects[e.plugin] = e.ms;
+                nlohmann::json tj{{"name", t.name}, {"ms", t.ms}, {"effects", effects}};
+                if (t.voices >= 0) tj["voices"] = t.voices;
+                tracks.push_back(tj);
+            }
+            const AssetInfo* ev = assets.find(c.event);
+            costs.push_back({{"event", ev ? ev->relative : std::string("(preview)")}, {"ms", c.ms}, {"tracks", tracks}});
         }
         return ToolResult::json({{"running", st.running},
                                  {"device", st.device},
@@ -714,6 +956,13 @@ private:
                                  {"voices", st.voices},
                                  {"maxVoices", st.maxVoices},
                                  {"virtual", st.virtualInstances},
+                                 {"mixMs", st.mixMs},
+                                 {"mixPeakMs", st.mixPeakMs},
+                                 {"blockMs", st.blockMs},
+                                 {"lateBlocks", st.lateBlocks},
+                                 {"costs", costs},
+                                 {"costsNote", "costs are measured from the first call: call again a moment later for numbers"},
+                                 {"plugins", plugins().size()},
                                  {"buses", buses},
                                  {"snapshots", snapshots},
                                  {"globalParameters", globals},

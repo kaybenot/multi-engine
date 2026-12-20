@@ -1,0 +1,751 @@
+{
+  "tempo": 112,
+  "meter": [
+    4,
+    4
+  ],
+  "spatial": false,
+  "bus": "Music",
+  "stream": false,
+  "fadeOut": 1.0,
+  "volumeDb": -7,
+  "parameters": [
+    {
+      "name": "Intensity",
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "seekSpeed": 0.5
+    }
+  ],
+  "sections": [
+    {
+      "name": "Explore",
+      "start": 0.0,
+      "end": 8.571428571428571,
+      "loop": true
+    },
+    {
+      "name": "Combat",
+      "start": 8.571428571428571,
+      "end": 17.142857142857142,
+      "loop": true
+    }
+  ],
+  "transitions": [
+    {
+      "id": "x1",
+      "from": "Explore",
+      "to": "Combat",
+      "quantize": "bar",
+      "kind": "crossfade",
+      "fade": 0.3
+    },
+    {
+      "id": "x2",
+      "from": "Combat",
+      "to": "Explore",
+      "quantize": "sectionEnd",
+      "kind": "crossfade",
+      "fade": 1.5
+    }
+  ],
+  "markers": [
+    {
+      "name": "Explore",
+      "time": 0.0
+    },
+    {
+      "name": "Combat",
+      "time": 8.571428571428571
+    }
+  ],
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Drums",
+      "crossfade": true,
+      "instrument": {
+        "id": "inst",
+        "plugin": "me.sampler",
+        "params": {
+          "release": 0.05
+        },
+        "state": {
+          "drumKit": true,
+          "zones": [
+            {
+              "sound": "a0d10f0000000001",
+              "keyLow": 36,
+              "keyHigh": 36,
+              "rootKey": 36
+            },
+            {
+              "sound": "a0d10f0000000002",
+              "keyLow": 38,
+              "keyHigh": 38,
+              "rootKey": 38
+            },
+            {
+              "sound": "a0d10f0000000003",
+              "keyLow": 42,
+              "keyHigh": 42,
+              "rootKey": 42
+            }
+          ]
+        }
+      },
+      "clips": [
+        {
+          "id": "c1",
+          "start": 0.0,
+          "length": 8.571428571428571,
+          "pattern": "p1",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        },
+        {
+          "id": "c2",
+          "start": 8.571428571428571,
+          "length": 8.571428571428571,
+          "pattern": "p2",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        }
+      ],
+      "chain": [
+        {
+          "id": "eq",
+          "plugin": "me.eq",
+          "params": {
+            "band1.on": 1,
+            "band1.frequency": 70,
+            "band1.gain": 3
+          }
+        },
+        {
+          "id": "comp",
+          "plugin": "me.compressor",
+          "params": {
+            "threshold": -16,
+            "ratio": 3,
+            "attack": 0.005
+          }
+        }
+      ]
+    },
+    {
+      "id": "t2",
+      "name": "Bass",
+      "crossfade": true,
+      "instrument": {
+        "id": "inst",
+        "plugin": "me.synth",
+        "params": {
+          "mono": 1,
+          "osc2Semitones": -12,
+          "sub": 0.5,
+          "cutoff": 500,
+          "filterEnv": 2.5,
+          "filtDecay": 0.18,
+          "gain": -4
+        }
+      },
+      "clips": [
+        {
+          "id": "c3",
+          "start": 0.0,
+          "length": 8.571428571428571,
+          "pattern": "p3",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        },
+        {
+          "id": "c4",
+          "start": 8.571428571428571,
+          "length": 8.571428571428571,
+          "pattern": "p4",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        }
+      ]
+    },
+    {
+      "id": "t3",
+      "name": "Pad",
+      "crossfade": true,
+      "instrument": {
+        "id": "inst",
+        "plugin": "me.synth",
+        "params": {
+          "unison": 4,
+          "unisonDetune": 15,
+          "cutoff": 900,
+          "ampAttack": 0.6,
+          "ampRelease": 1.2,
+          "gain": -10
+        }
+      },
+      "clips": [
+        {
+          "id": "c5",
+          "start": 0.0,
+          "length": 17.142857142857142,
+          "pattern": "p5",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        }
+      ],
+      "chain": [
+        {
+          "id": "rv",
+          "plugin": "me.roomReverb",
+          "params": {
+            "mix": 0.35
+          }
+        }
+      ]
+    },
+    {
+      "id": "t4",
+      "name": "Lead",
+      "crossfade": true,
+      "instrument": {
+        "id": "inst",
+        "plugin": "me.synth",
+        "params": {
+          "cutoff": 2600,
+          "mono": 1,
+          "glide": 0.04,
+          "gain": -9
+        }
+      },
+      "clips": [
+        {
+          "id": "c6",
+          "start": 0.0,
+          "length": 17.142857142857142,
+          "pattern": "p6",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        }
+      ],
+      "chain": [
+        {
+          "id": "dl",
+          "plugin": "me.delay",
+          "params": {
+            "mix": 0.25,
+            "sync": 6,
+            "feedback": 0.35
+          }
+        }
+      ],
+      "layer": {
+        "parameter": "Intensity",
+        "min": 0.6,
+        "max": 1.0,
+        "fade": 0.5
+      }
+    }
+  ],
+  "patterns": [
+    {
+      "id": "p1",
+      "name": "Drums (explore)",
+      "length": 4,
+      "notes": [
+        [
+          36,
+          0,
+          0.25,
+          110
+        ],
+        [
+          36,
+          2,
+          0.25,
+          110
+        ],
+        [
+          42,
+          0.0,
+          0.1,
+          70
+        ],
+        [
+          42,
+          0.5,
+          0.1,
+          70
+        ],
+        [
+          42,
+          1.0,
+          0.1,
+          70
+        ],
+        [
+          42,
+          1.5,
+          0.1,
+          70
+        ],
+        [
+          42,
+          2.0,
+          0.1,
+          70
+        ],
+        [
+          42,
+          2.5,
+          0.1,
+          70
+        ],
+        [
+          42,
+          3.0,
+          0.1,
+          70
+        ],
+        [
+          42,
+          3.5,
+          0.1,
+          70
+        ]
+      ]
+    },
+    {
+      "id": "p2",
+      "name": "Drums (combat)",
+      "length": 4,
+      "notes": [
+        [
+          36,
+          0.0,
+          0.25,
+          120
+        ],
+        [
+          36,
+          0.5,
+          0.25,
+          120
+        ],
+        [
+          36,
+          1.5,
+          0.25,
+          120
+        ],
+        [
+          36,
+          2.0,
+          0.25,
+          120
+        ],
+        [
+          36,
+          2.5,
+          0.25,
+          120
+        ],
+        [
+          36,
+          3.5,
+          0.25,
+          120
+        ],
+        [
+          38,
+          1,
+          0.25,
+          115
+        ],
+        [
+          38,
+          3,
+          0.25,
+          115
+        ],
+        [
+          42,
+          0.0,
+          0.1,
+          100
+        ],
+        [
+          42,
+          0.25,
+          0.1,
+          65
+        ],
+        [
+          42,
+          0.5,
+          0.1,
+          100
+        ],
+        [
+          42,
+          0.75,
+          0.1,
+          65
+        ],
+        [
+          42,
+          1.0,
+          0.1,
+          100
+        ],
+        [
+          42,
+          1.25,
+          0.1,
+          65
+        ],
+        [
+          42,
+          1.5,
+          0.1,
+          100
+        ],
+        [
+          42,
+          1.75,
+          0.1,
+          65
+        ],
+        [
+          42,
+          2.0,
+          0.1,
+          100
+        ],
+        [
+          42,
+          2.25,
+          0.1,
+          65
+        ],
+        [
+          42,
+          2.5,
+          0.1,
+          100
+        ],
+        [
+          42,
+          2.75,
+          0.1,
+          65
+        ],
+        [
+          42,
+          3.0,
+          0.1,
+          100
+        ],
+        [
+          42,
+          3.25,
+          0.1,
+          65
+        ],
+        [
+          42,
+          3.5,
+          0.1,
+          100
+        ],
+        [
+          42,
+          3.75,
+          0.1,
+          65
+        ]
+      ]
+    },
+    {
+      "id": "p3",
+      "name": "Bass (explore)",
+      "length": 4,
+      "notes": [
+        [
+          36,
+          0.0,
+          0.9,
+          90
+        ],
+        [
+          36,
+          1.0,
+          0.9,
+          90
+        ],
+        [
+          43,
+          2.0,
+          0.9,
+          90
+        ],
+        [
+          41,
+          3.0,
+          0.9,
+          90
+        ]
+      ]
+    },
+    {
+      "id": "p4",
+      "name": "Bass (combat)",
+      "length": 4,
+      "notes": [
+        [
+          36,
+          0.0,
+          0.4,
+          110
+        ],
+        [
+          48,
+          0.5,
+          0.4,
+          110
+        ],
+        [
+          36,
+          1.0,
+          0.4,
+          110
+        ],
+        [
+          48,
+          1.5,
+          0.4,
+          110
+        ],
+        [
+          43,
+          2.0,
+          0.4,
+          110
+        ],
+        [
+          55,
+          2.5,
+          0.4,
+          110
+        ],
+        [
+          41,
+          3.0,
+          0.4,
+          110
+        ],
+        [
+          53,
+          3.5,
+          0.4,
+          110
+        ]
+      ]
+    },
+    {
+      "id": "p5",
+      "name": "Chords",
+      "length": 16,
+      "notes": [
+        [
+          60,
+          0,
+          7.8,
+          70
+        ],
+        [
+          63,
+          0,
+          7.8,
+          70
+        ],
+        [
+          67,
+          0,
+          7.8,
+          70
+        ],
+        [
+          70,
+          0,
+          7.8,
+          70
+        ],
+        [
+          58,
+          8,
+          7.8,
+          70
+        ],
+        [
+          62,
+          8,
+          7.8,
+          70
+        ],
+        [
+          65,
+          8,
+          7.8,
+          70
+        ],
+        [
+          69,
+          8,
+          7.8,
+          70
+        ]
+      ]
+    },
+    {
+      "id": "p6",
+      "name": "Melody",
+      "length": 16,
+      "notes": [
+        [
+          72,
+          0.0,
+          0.9,
+          95
+        ],
+        [
+          75,
+          1.0,
+          0.9,
+          95
+        ],
+        [
+          77,
+          2.0,
+          0.9,
+          95
+        ],
+        [
+          79,
+          3.0,
+          0.9,
+          95
+        ],
+        [
+          77,
+          4.0,
+          0.9,
+          95
+        ],
+        [
+          75,
+          5.0,
+          0.9,
+          95
+        ],
+        [
+          72,
+          6.0,
+          0.9,
+          95
+        ],
+        [
+          70,
+          7.0,
+          0.9,
+          95
+        ],
+        [
+          72,
+          8.0,
+          0.9,
+          95
+        ],
+        [
+          75,
+          9.0,
+          0.9,
+          95
+        ],
+        [
+          79,
+          10.0,
+          0.9,
+          95
+        ],
+        [
+          82,
+          11.0,
+          0.9,
+          95
+        ],
+        [
+          79,
+          12.0,
+          0.9,
+          95
+        ],
+        [
+          77,
+          13.0,
+          0.9,
+          95
+        ],
+        [
+          75,
+          14.0,
+          0.9,
+          95
+        ],
+        [
+          72,
+          15.0,
+          0.9,
+          95
+        ]
+      ]
+    }
+  ],
+  "chain": [
+    {
+      "id": "glue",
+      "plugin": "me.compressor",
+      "params": {
+        "threshold": -12,
+        "ratio": 2
+      }
+    }
+  ],
+  "modulations": [
+    {
+      "id": "m1",
+      "target": "t3.inst.cutoff",
+      "source": "parameter",
+      "parameter": "Intensity",
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    }
+  ],
+  "version": 3
+}

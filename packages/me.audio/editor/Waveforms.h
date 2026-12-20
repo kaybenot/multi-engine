@@ -39,8 +39,9 @@ public:
     // Forgets everything (the project's files changed): shapes are read again, from Library/ when still current.
     void clear();
 
-    // Draws the part [from, to] seconds of a sound into a rectangle. `gain` scales it (a clip's volume).
-    static void draw(ImDrawList* draw, const Waveform& wave, ImVec2 min, ImVec2 max, float from, float to, ImU32 color, float gain = 1.0f);
+    // Draws the part [from, to] seconds of a sound into a rectangle. `gain` scales it (a clip's volume). `reverse`:
+    // `to` at the left edge, `from` at the right (a clip that plays its sound backwards).
+    static void draw(ImDrawList* draw, const Waveform& wave, ImVec2 min, ImVec2 max, float from, float to, ImU32 color, float gain = 1.0f, bool reverse = false);
 
 private:
     struct Entry {

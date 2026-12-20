@@ -46,6 +46,8 @@
 #include <nlohmann/json.hpp>
 #include <phonon.h>
 
+#include "me/audio/Plugin.h"
+#include "me/audio/SpatialEffect.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/Log.h"
 #include "me/packages/Package.h"
@@ -191,6 +193,8 @@ public:
     IPLSource source() const { return source_; }
 
     // Main thread: where the source is for the next direct simulation.
+    // how much of the direct sound the geometry takes away (Steam Audio's occlusion is what gets through)
+    float occlusion() const override { return simulated_.load(std::memory_order_acquire) ? 1.0f - occlusion_.load(std::memory_order_relaxed) : 0.0f; }
     void update(const SpatialParams& p) override {
         if (!source_) return;
         const Acoustics& a = *acoustics_;
@@ -349,15 +353,29 @@ private:
     size_t ringCount_ = 0;  // frames in the ring
 };
 
+// Steam Audio's voices as the spatializer element of 3D events' chains (me/audio/SpatialEffect.h): "me.steamaudio".
+std::unique_ptr<SpatialVoice> steamAudioVoice(uint32_t channels) {
+    Spatializer* s = spatializer();
+    return s ? s->createVoice(channels) : nullptr;
+}
+std::unique_ptr<AudioEffect> makeSteamAudioEffect() { return std::make_unique<SpatialVoiceEffect>(&steamAudioVoice); }
+const PluginInfo kSteamAudioInfo{"me.steamaudio", "Steam Audio", "Spatial", 1, PluginKind::Effect, kPluginSpatial, spatialParams(), kSpatialParamCount,
+                                 "Binaural 3D (HRTF), air absorption, occlusion through the scene's acoustic geometry and the room's reverb."};
+
 class SteamAudioPackage final : public Package, public Spatializer {
 public:
-    SteamAudioPackage() { setSpatializer(this); }
+    SteamAudioPackage() {
+        registerPlugin({&kSteamAudioInfo, &makeSteamAudioEffect});
+        setSpatializer(this);
+    }
     ~SteamAudioPackage() override {
         if (spatializer() == this) setSpatializer(nullptr);  // stops the sounds using our voices, then stop()
+        unregisterPlugin("me.steamaudio");
         stop();
     }
 
     const char* name() const override { return "Steam Audio"; }
+    const char* pluginId() const override { return "me.steamaudio"; }
 
     bool start(const SpatializerSetup& setup, std::string* error) override {
         stop();

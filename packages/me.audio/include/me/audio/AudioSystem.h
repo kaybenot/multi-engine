@@ -40,6 +40,12 @@ public:
     Owner owner() const { return &world_; }
     const Listener& listener() const { return listener_; }
 
+    // The music player (C#: Audio.Music): one piece per channel. Starting another crossfades over `crossfade`
+    // seconds, at once or on the playing piece's next beat / bar (quantize >= 0, a Quantize).
+    InstanceId playMusic(const std::string& channel, AssetId event, float crossfade, int quantize);
+    void stopMusic(const std::string& channel, float fade);
+    InstanceId music(const std::string& channel) const;
+
 private:
     struct EmitterState {
         uint32_t sequence = 0;
@@ -77,6 +83,9 @@ private:
     const FieldDesc* terrainData_ = nullptr;
     std::unordered_map<AssetId, float> eventLengths_;  // seconds of an event's timeline (one-shots)
     bool paused_ = false;
+    std::unordered_map<std::string, InstanceId> music_;  // the music player's channels
+    int32_t musicTypes_[4] = {-1, -1, -1, -1};           // EventBus types: beat, bar, marker, section
+    void emitMusicEvents(World& world);
     // component ids and fields of this world's registry, looked up once
     ComponentId listenerId_ = kInvalidComponent, cameraId_ = kInvalidComponent, emitterId_ = kInvalidComponent;
     ComponentId paramsId_ = kInvalidComponent, geometryId_ = kInvalidComponent, transformId_ = kInvalidComponent;

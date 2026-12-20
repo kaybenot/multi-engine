@@ -95,6 +95,9 @@ public:
     // Any thread: the voice still has sound of its own to give (a reverb tail) though its input went
     // silent. The engine keeps the sound alive (silent input) until this is false.
     virtual bool ringing() const { return false; }
+    // Any thread: how much the scene's geometry occludes the source now (0 = not at all, 1 = fully), for the
+    // built-in Occlusion parameter of events; 0 when the spatializer does not simulate it.
+    virtual float occlusion() const { return 0.0f; }
 };
 
 struct SpatializerSetup {
@@ -110,6 +113,9 @@ class Spatializer {
 public:
     virtual ~Spatializer() = default;
     virtual const char* name() const = 0;  // "Steam Audio"
+    // The id of the spatializer plugin (me/audio/SpatialEffect.h) this spatializer registered for its voices: what
+    // the spatializer element of a 3D event plays with. Null: the built-in panner.
+    virtual const char* pluginId() const { return nullptr; }
     // When the audio engine starts (main thread). False: not usable (`error` says why); the built-in
     // panner is used instead.
     virtual bool start(const SpatializerSetup& setup, std::string* error) = 0;

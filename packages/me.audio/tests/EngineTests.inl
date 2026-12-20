@@ -35,8 +35,8 @@ float peakOf(float seconds) {
 std::shared_ptr<AudioEventDesc> loopEvent(AssetId sound, const char* bus = "") {
     auto d = timelineEvent();
     d->bus = bus;
-    d->tracks[0].instruments.push_back(instrument(sound, 0.0f, 0.0f));
-    d->tracks[0].instruments.back().loop = true;
+    d->tracks[0].clips.push_back(instrument(sound, 0.0f, 0.0f));
+    d->tracks[0].clips.back().loop = true;
     return d;
 }
 
@@ -46,7 +46,7 @@ std::shared_ptr<AudioEventDesc> spatialOneShot(AssetId sound) {
     d->rolloff = Rolloff::Linear;
     d->minDistance = 1.0f;
     d->maxDistance = 40.0f;
-    d->tracks[0].instruments.push_back(instrument(sound, 0.0f, 0.0f));
+    d->tracks[0].clips.push_back(instrument(sound, 0.0f, 0.0f));
     return d;
 }
 
@@ -61,7 +61,7 @@ void testLoading(const fs::path& root, AssetId shortId, AssetId highId, AssetId 
 
     // the first play: nothing is decoded by the caller, the voice waits for the loader thread
     auto d = timelineEvent();
-    d->tracks[0].instruments.push_back(instrument(shortId, 0.0f, 0.0f));
+    d->tracks[0].clips.push_back(instrument(shortId, 0.0f, 0.0f));
     const InstanceId a = engine.play(0x9001, d, p);
     CHECK(a != 0 && engine.stats().decodedByCaller == 0);
     CHECK(waitFor([&] { return engine.stats().voices == 1; }));
@@ -131,7 +131,7 @@ void testVoices(const fs::path& root, AssetId toneId, AssetId shortId) {
     p.position = {0, 0, -100};
     CHECK(engine.play(0xA001, shot, p) == 0);  // a one-shot nobody hears does not start
     auto loop = spatialOneShot(toneId);
-    loop->tracks[0].instruments[0].loop = true;
+    loop->tracks[0].clips[0].loop = true;
     const InstanceId far = engine.play(0xA002, loop, p);
     CHECK(far != 0);  // a loop waits as a virtual voice
     engine.update();
@@ -196,7 +196,7 @@ void testVoices(const fs::path& root, AssetId toneId, AssetId shortId) {
     PlayParams flat;
     flat.owner = &world;
     auto second = timelineEvent();
-    second->tracks[0].instruments.push_back(instrument(shortId, 0.0f, 0.0f));
+    second->tracks[0].clips.push_back(instrument(shortId, 0.0f, 0.0f));
     const InstanceId v = engine.play(0xA003, second, flat);
     CHECK(energyAt(run(0.2f), 0.05f, 0.2f) > 0.1);
     engine.setVolume(v, 0.0f);
@@ -244,7 +244,7 @@ void testVoices(const fs::path& root, AssetId toneId, AssetId shortId) {
     // ---- a world that goes away takes its cooldowns and playlists with it
     auto cooled = timelineEvent();
     cooled->cooldown = 10.0f;
-    cooled->tracks[0].instruments.push_back(instrument(shortId, 0.0f, 0.0f));
+    cooled->tracks[0].clips.push_back(instrument(shortId, 0.0f, 0.0f));
     CHECK(engine.play(0xA300, cooled, flat) != 0);
     CHECK(engine.play(0xA300, cooled, flat) == 0);
     engine.removeWorld(&world);
@@ -300,7 +300,7 @@ void testPauseAndSeek(AssetId toneId, AssetId shortId) {
 
     // ---- seek: silence up to 0.6 s, then a 1 s sound
     auto gap = timelineEvent();
-    gap->tracks[0].instruments.push_back(instrument(shortId, 0.6f, 0.0f));
+    gap->tracks[0].clips.push_back(instrument(shortId, 0.6f, 0.0f));
     const InstanceId s = engine.play(0xB003, gap, p);
     CHECK(energyAt(run(0.1f), 0.02f, 0.1f) < 1e-6);  // the first block may still hold what was mixed before the stop
     engine.seek(s, 1.1f);  // inside the sound: half a second of it is left
@@ -352,7 +352,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
         duck.attack = 0.005f;
         duck.release = 0.05f;
         duck.sidechain = "Dialogue";
-        bus("Music").effects.push_back(duck);
+        bus("Music").chain.push_back(effectToElement(duck, 0));
     }
     bus("Dialogue");
     bus("SFX");
@@ -360,7 +360,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
     {
         EffectDesc lowpass = EffectDesc::make(EffectType::Lowpass);
         lowpass.frequency = 300.0f;
-        bus("Muffled").effects.push_back(lowpass);
+        bus("Muffled").chain.push_back(effectToElement(lowpass, 0));
     }
     bus("Dry").sends.push_back({"Echo", 0.0f});
     {
@@ -368,7 +368,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
         delay.time = 0.1f;
         delay.feedback = 0.0f;
         delay.mix = 1.0f;
-        bus("Echo").effects.push_back(delay);
+        bus("Echo").chain.push_back(effectToElement(delay, 0));
     }
     // what the file cannot hold is dropped: a send to itself, a sidechain loop, a parent that is not there
     m.buses[1].sends.push_back({"Dialogue", 0.0f});
@@ -377,8 +377,8 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
         const MixerDesc back = MixerDesc::fromJson(m.toJson());
         CHECK(back.buses.size() == 7 && back.limiter && back.findBus("Footsteps")->parent == "SFX");
         CHECK(back.findBus("Dialogue")->sends.empty() && back.findBus("SFX")->parent.empty());
-        CHECK(back.findBus("Music")->effects.size() == 1 && back.findBus("Music")->effects[0].sidechain == "Dialogue");
-        CHECK(back.findBus("Echo")->effects[0].type == EffectType::Delay && near(back.findBus("Echo")->effects[0].time, 0.1f));
+        CHECK(back.findBus("Music")->chain.size() == 1 && back.findBus("Music")->chain[0].sidechain == "Dialogue");
+        CHECK(back.findBus("Echo")->chain[0].plugin == "me.delay" && near(back.findBus("Echo")->chain[0].param("time", 0.0f), 0.1f));
         CHECK(back.isUnder("Footsteps", "SFX") && !back.isUnder("SFX", "Footsteps") && back.isUnder("Music", "Master"));
     }
     CHECK(writeJsonFile(root / "Audio" / "Mixer.json", m.toJson()));
@@ -441,7 +441,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
     // ---- a send: a burst of 50 ms comes back 0.1 s later from the bus it is sent to
     auto burst = timelineEvent();
     burst->bus = "Dry";
-    burst->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.05f));
+    burst->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.05f));
     engine.play(0xC005, burst, p);
     const auto echo = run(0.3f);
     CHECK(energyAt(echo, 0.0f, 0.05f) > 0.1 && energyAt(echo, 0.06f, 0.09f) < 1e-6 && energyAt(echo, 0.11f, 0.14f) > 0.05 &&
@@ -531,7 +531,7 @@ void testTiming(AssetId toneId) {
     });
     // a burst of 50 ms every 0.25 s
     auto d = timelineEvent();
-    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.05f));
+    d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.05f));
     d->loopRegion = true;
     d->loopStart = 0.0f;
     d->loopEnd = 0.25f;
