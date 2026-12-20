@@ -1,13 +1,13 @@
 {
   "id": "me.animation.studio",
   "displayName": "Animation Studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engine": "0.4.0",
   "category": "Animation",
-  "description": "Character animation in the editor: a workspace with a 3D viewport where you pose a rigged skinned model by dragging its limbs (IK within configurable joint limits, full-body pulls, pins, symmetry) or turning bones, a body picker and a bone outliner, an inspector with the joint limits edited live, rigs made from templates (humanoid, chains) and assigned to models, and a timeline that keys the poses into .clip files. Editor only: games play the clips through me.animation.",
+  "description": "Character animation in the editor: a workspace with a 3D viewport where you pose a rigged skinned model by dragging its limbs (IK within configurable joint limits, full-body pulls, pins, symmetry) or turning bones, a body picker and a bone outliner, an inspector with the joint limits edited live, rigs made from templates (humanoid, chains) and assigned to models, a timeline that keys the poses into .clip files, ease presets, blocking and breakdowns, a curve editor, quaternion (slerp) rotation tracks and a pose library panel. Editor only: games play the clips through me.animation.",
   "author": "Multi Engine",
   "dependencies": {
-    "me.animation": "^0.6.0"
+    "me.animation": "^0.6.1"
   },
   "editorDependencies": {
     "me.graphics": "^0.4.0",

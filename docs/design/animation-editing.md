@@ -129,7 +129,8 @@ Assumptions from the task that look different after reading the code (or needed 
   for assignment hints), `component`, `field`, optionally `axis` (0/1/2: one axis of a `Vec3`), `side`.
 * Curves: as many as there are components: `Float`/axis/`Bool`/`Int`/`UInt`/`Asset` 1, `Vec3` 3, rotation `euler` 3
   (degrees, X = pitch, Y = yaw, Z = roll, the engine's order: `quatFromYawPitchRoll`), rotation `quaternion` 4
-  (x, y, z, w; e.g. after a mocap import). An empty curve = an unanimated component (the value from the rest pose /
+  (x, y, z, w; e.g. after a mocap import; with `"interp": "slerp"` the keys interpolate as rotations: held, slerp or
+  squad by the key's interpolation, see [animation-studio.md](animation-studio.md)). An empty curve = an unanimated component (the value from the rest pose /
   the field's current value).
 * Key: `t` (s), `v`, optionally `in`/`out` (tangents, units/s), `inWeight`/`outWeight`
   (0..1, default 1/3), `interp` (`constant` / `linear` / `cubic`, default `cubic`), `tangent` (`auto` /

@@ -1,5 +1,6 @@
 #include "me/assets/AssetManager.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/CurveTools.h"
 
 #include <algorithm>
 #include <cmath>
@@ -239,6 +240,7 @@ json ClipSource::toJson() const {
             if (t.side != TrackSide::Auto) tj["side"] = trackSideName(t.side);
         }
         if (t.isRotation()) tj["rotation"] = t.rotation == RotationMode::Euler ? "euler" : "quaternion";
+        if (t.isRotation() && t.rotation == RotationMode::Quaternion && t.interp == QuatInterp::Slerp) tj["interp"] = "slerp";
         if (base.valid()) {  // a correction layer's track
             tj["mode"] = t.mode == LayerMode::Additive ? "additive" : "override";
             if (t.weight != 1.0f) tj["weight"] = t.weight;
@@ -332,6 +334,7 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
             t.side = trackSideFrom(tj.value("side", std::string("auto")));
         }
         t.rotation = tj.value("rotation", std::string("euler")) == "quaternion" ? RotationMode::Quaternion : RotationMode::Euler;
+        t.interp = tj.value("interp", std::string()) == "slerp" ? QuatInterp::Slerp : QuatInterp::Curves;
         t.mode = tj.value("mode", std::string("additive")) == "override" ? LayerMode::Override : LayerMode::Additive;
         t.weight = std::clamp(tj.value("weight", 1.0f), 0.0f, 1.0f);
         t.from = tj.value("from", 0.0f);
@@ -476,14 +479,7 @@ void sampleRotations(const SourceTrack& t, uint32_t frames, float rate, std::vec
     out.resize(frames);
     for (uint32_t f = 0; f < frames; ++f) {
         const float time = static_cast<float>(f) / rate;
-        Quat q;
-        if (t.rotation == RotationMode::Euler) {
-            q = eulerToQuat({t.curves[0].evaluate(time), t.curves[1].evaluate(time), t.curves[2].evaluate(time)});
-        } else {
-            q = {t.curves[0].empty() ? 0.0f : t.curves[0].evaluate(time), t.curves[1].empty() ? 0.0f : t.curves[1].evaluate(time),
-                 t.curves[2].empty() ? 0.0f : t.curves[2].evaluate(time), t.curves[3].empty() ? 1.0f : t.curves[3].evaluate(time)};
-            q = dot(q, q) > 1e-12f ? normalize(q) : Quat{};
-        }
+        Quat q = sampleRotation(t, time);  // CurveTools.cpp: Euler, quaternion curves, slerp / squad
         if (f > 0 && dot(q, out[f - 1]) < 0.0f) q = {-q.x, -q.y, -q.z, -q.w};
         out[f] = q;
     }

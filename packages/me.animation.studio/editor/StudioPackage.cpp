@@ -39,6 +39,13 @@ public:
     void renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) override { studio_->renderOffscreen(cmd, frameIndex); }
 
     bool openAsset(const AssetInfo& asset) override {
+        if (asset.path.extension() == ".clip") {  // character clips (me.animation passes them on)
+            anim::ClipSource clip;
+            if (!anim::readClipSource(asset.path, clip) || !anim::characterClip(clip)) return false;
+            studio_->openClip(asset.path);
+            show();
+            return true;
+        }
         if (asset.path.extension() != ".rig") return false;
         studio_->openRig(asset.path);
         show();

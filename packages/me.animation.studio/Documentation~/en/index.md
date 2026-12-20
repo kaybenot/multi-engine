@@ -18,10 +18,10 @@ The run-time parts (skeletons, rigs, joint limits, the IK solvers, posing operat
 | Area | What it holds |
 |---|---|
 | Toolbar | model and clip, tools (Select **Q**, Move **W**, Rotate **E**), Symmetry, Limits, Auto key, Key |
-| Left | the picker (a figure of the humanoid: click a body part to select its bone) and the outliner (bone tree with search and selection sets) |
+| Left | **Bones** tab: the picker (a figure of the humanoid: click a body part to select its bone) and the outliner (bone tree with search and selection sets); **Poses** tab: the pose library |
 | Viewport | the posed model; bones coloured by side (left, right, centre), rig controls, pins, orange rings on joints at their limit, an arc or a cone showing the selected joint's limit |
 | Right | the inspector: rotation and position of the selected bone, Pin, Rest pose, its joint limit; the Rig panel |
-| Bottom | the timeline: transport, length, loop, a row with all keys and a row per selected bone |
+| Bottom | the timeline: transport, length, loop, Curves / Keys, Ease, the breakdown slider, a row with all keys and a row per selected bone (or the curve editor) |
 
 Mouse in the viewport: left click selects a bone and left drag poses it; right drag or **Alt** + left drag orbits, middle drag moves the camera up and down, the wheel zooms.
 
@@ -44,10 +44,23 @@ In the studio, select a joint and edit its limit in the inspector: the viewport 
 
 Keys are stored as rotation curves (Euler or quaternion, following the track) at the current frame. A bone keyed for the first time also gets a key at frame 0 that holds its previous pose, so a clip never jumps.
 
+## Timing and curves
+
+- **Key rows**: click a key to select its column (**Shift** adds), drag to move the selected columns in time (snapped to frames). On a bone's row the drag moves that bone's keys; on *All keys* it moves every track. Right-click a key for ease presets and **Delete keys**.
+- **Ease presets** (**Ease** above the timeline, or the key menu) shape the motion around the selected keys (or the keys at the cursor) of the selected bones: *Smooth*, *Linear*, *Ease in*, *Ease out*, *Ease in and out*, *Stepped*, *Overshoot* (arrives past the pose and comes back), *Settle* (overshoots and wobbles to rest; adds two keys), *Match previous / next key*. A preset only sets tangents and interpolation, so the clip plays the same way everywhere.
+- **Blocking** (toolbar) shows every key held until the next one, the usual way to block out poses first. The clip itself does not change; **To spline** turns the keys of the selected bones (none selected: all) into smooth splines.
+- **Breakdown**: set the *tween* slider (0 % = the previous pose, 100 % = the next, beyond: overshoot) and **Insert** to key an in-between pose at the cursor on the selected bones.
+- **Curves** switches the timeline to the curves of the selected bone (rotation X / Y / Z in degrees and position). Drag a key up and down (**Ctrl**: whole numbers) and drag its tangent handles; **Alt** on a handle breaks the tangent so the two sides differ.
+- **Rotation interpolation** (inspector, per bone): *Euler curves* (three editable curves; **Euler filter** removes 360° jumps) or *Quaternion (slerp)*: the shortest turn between keys with no gimbal flips, smooth through the neighbours (squad), at the cost of editable curves.
+
+## Pose library
+
+The **Poses** tab on the left works with `.poselib` files: choose or create a library, pose the model and **Capture** the selected bones (none selected: the whole pose) under a name. Click a pose to apply it with the chosen weight (keyed like any other pose change); right-click for **Apply mirrored**. **Mirror pose** swaps the left and right side of the whole pose.
+
 ## AI assistants
 
 The MCP tool `animation_rig` reads and changes rigs: `show` (joints, chains, limits of a model's rig), `create` (a rig from a template for a model), `setLimit` (one joint's limit) and `assign` (a rig to a model).
 
-## Current limits
+## Animation Studio and the Animation window
 
-The older Animation, Pose Library and Preview windows of `me.animation` still exist and work on the same files; they move into the studio in a later stage, together with curve editing, ease presets, ghosting and the default conversion of imported animations.
+Double-clicking a clip of a character (bone tracks only) opens it in the studio. The **Animation** window of `me.animation` stays the editor for clips that animate scene objects and component fields, and for correction layers over imported clips; **Open in Animation Studio** on any `.clip` also works.

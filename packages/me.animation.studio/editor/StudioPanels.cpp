@@ -107,6 +107,15 @@ void StudioWindow::drawToolbar() {
         limits_ = !limits_;
     if (ui::toolbarToggle("##autokey", ui::Icon::Check, tr("Auto key"), autoKey_, tr("Every pose change becomes keys at the cursor"))) autoKey_ = !autoKey_;
     if (ui::toolbarButton("##key", ui::Icon::Plus, tr("Key"), tr("Key the selected bones and every unkeyed change (K)"))) keyAll();
+    ui::toolbarSeparator();
+    if (ui::toolbarToggle("##blocking", ui::Icon::Grid, tr("Blocking"), blocking_, tr("Show every key held until the next (the clip itself does not change)"))) {
+        blocking_ = !blocking_;
+        recompile();
+        unkeyed_.clear();
+        samplePose();
+    }
+    if (blocking_ && ui::toolbarButton("##spline", ui::Icon::Animation, tr("To spline"), tr("Turn the keys of the selected bones (none selected: all) into smooth splines")))
+        toSpline();
     if (!unkeyed_.empty()) {
         ImGui::SameLine();
         ui::badge(tr("unkeyed"), ui::color(ui::Role::Warn));
@@ -250,6 +259,7 @@ void StudioWindow::drawInspector() {
                 t = bone.rest;
                 poseEdited({b});
             }
+            drawRotationMode(b);
         }
         if (hasRig_) drawLimitEditor(b);
     } else {
@@ -406,6 +416,25 @@ void StudioWindow::drawTimeline(float height) {
         ImGui::SameLine();
         if (ImGui::Checkbox(tr("Loop"), &clip_.loop)) changed("Loop");
     }
+    if (hasClip_) {
+        ImGui::SameLine();
+        if (ui::smallButton(curvesView_ ? tr("Keys") : tr("Curves"), tr("Switch the timeline between key rows and the curves of the selected bone")))
+            curvesView_ = !curvesView_;
+        ImGui::SameLine();
+        if (ui::smallButton(tr("Ease"), tr("Ease presets for the selected keys (or the keys at the cursor) of the selected bones")))
+            ImGui::OpenPopup("##easeMenu");
+        if (ImGui::BeginPopup("##easeMenu")) {
+            drawEaseMenu();
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        float pct = breakdown_ * 100.0f;
+        if (ImGui::SliderFloat("##breakdown", &pct, -50.0f, 150.0f, tr("tween %.0f%%"))) breakdown_ = pct / 100.0f;
+        ImGui::SetItemTooltip("%s", tr("Breakdown: how far between the previous and the next pose (over 100%: overshoot)"));
+        ImGui::SameLine();
+        if (ui::smallButton(tr("Insert"), tr("Key a breakdown at the cursor on the selected bones"))) insertBreakdownAtCursor();
+    }
     if (!unkeyed_.empty()) {
         ImGui::SameLine();
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color(ui::Role::Warn)), "%s", tr("Unkeyed changes: K keys them, moving the time drops them"));
@@ -415,11 +444,12 @@ void StudioWindow::drawTimeline(float height) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float nameWidth = 150.0f, rulerHeight = 20.0f, rowHeight = 18.0f;
+    const float nameWidth = 150.0f, rulerHeight = 20.0f;
     const float x0 = origin.x + nameWidth, width = std::max(10.0f, avail.x - nameWidth - 8.0f);
     auto timeToX = [&](float time) { return x0 + time / length * width; };
     ImGui::InvisibleButton("##ruler", ImVec2(avail.x, std::max(rulerHeight, avail.y)));
     const bool active = ImGui::IsItemActive();
+    if (ImGui::IsItemActivated()) scrubbing_ = ImGui::GetIO().MousePos.y <= origin.y + rulerHeight;
     dl->AddRectFilled(ImVec2(x0, origin.y), ImVec2(x0 + width, origin.y + rulerHeight), ui::color(ui::Role::Canvas));
     const int frames = static_cast<int>(std::ceil(length * fps));
     const int step = std::max(1, static_cast<int>(std::ceil(frames / (width / 40.0f))));
@@ -430,41 +460,13 @@ void StudioWindow::drawTimeline(float height) {
         std::snprintf(label, sizeof label, "%d", f);
         dl->AddText(ImVec2(x + 2, origin.y + 2), ui::color(ui::Role::TextDim), label);
     }
-    // rows
-    std::vector<std::pair<std::string, std::vector<float>>> rows;
     if (hasClip_) {
-        std::vector<float> all;
-        for (const SourceTrack& track : clip_.tracks)
-            for (const Curve& c : track.curves)
-                for (const CurveKey& k : c.keys) all.push_back(k.time);
-        rows.emplace_back(tr("All keys"), std::move(all));
-        for (int b : selectedSet()) {
-            std::vector<float> keys;
-            for (const SourceTrack& track : clip_.tracks)
-                if (track.bone == skeleton_.bones[static_cast<size_t>(b)].name)
-                    for (const Curve& c : track.curves)
-                        for (const CurveKey& k : c.keys) keys.push_back(k.time);
-            rows.emplace_back(skeleton_.bones[static_cast<size_t>(b)].name, std::move(keys));
-        }
-    }
-    float y = origin.y + rulerHeight + 2;
-    for (size_t r = 0; r < rows.size() && y + rowHeight < origin.y + avail.y; ++r) {
-        dl->AddRectFilled(ImVec2(origin.x, y), ImVec2(x0 + width, y + rowHeight), ui::color(r % 2 ? ui::Role::LaneAlt : ui::Role::Lane));
-        dl->AddText(ImVec2(origin.x + 4, y + 1), ui::color(r == 0 ? ui::Role::TextDim : ui::Role::Text), rows[r].first.c_str());
-        std::vector<float>& keys = rows[r].second;
-        std::sort(keys.begin(), keys.end());
-        keys.erase(std::unique(keys.begin(), keys.end(), [&](float a, float b) { return std::fabs(a - b) < 0.25f / fps; }), keys.end());
-        for (float k : keys) {
-            const float x = timeToX(k), cy = y + rowHeight * 0.5f, s = 4.5f;
-            const bool atCursor = std::fabs(k - time_) < 0.5f / fps;
-            dl->AddQuadFilled(ImVec2(x, cy - s), ImVec2(x + s, cy), ImVec2(x, cy + s), ImVec2(x - s, cy),
-                              atCursor ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Handle));
-        }
-        y += rowHeight;
+        if (curvesView_) drawCurveEditor(dl, ImVec2(origin.x, origin.y + rulerHeight + 2), ImVec2(origin.x + avail.x, origin.y + avail.y), x0, width, length);
+        else drawKeyRows(dl, origin, avail, x0, width, length);
     }
     if (!hasClip_) dl->AddText(ImVec2(x0 + 8, origin.y + rulerHeight + 6), ui::color(ui::Role::TextDim), tr("Open or create a clip in the toolbar to key poses."));
     // scrubbing (snapped to frames)
-    if (active && ImGui::GetIO().MousePos.x >= x0 - 4) {
+    if (active && scrubbing_ && ImGui::GetIO().MousePos.x >= x0 - 4) {
         const float clicked = std::clamp((ImGui::GetIO().MousePos.x - x0) / width * length, 0.0f, length);
         const float snapped = std::round(clicked * fps) / fps;
         if (std::fabs(snapped - time_) > 1e-5f) {

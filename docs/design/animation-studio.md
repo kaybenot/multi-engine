@@ -380,3 +380,21 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   on the same files and move in with stage 3, where the curve editor replaces their timeline. The quadruped template moves
   with them (it needs a way to tell front from hind legs that the chains template does not give yet). Only the container's
   g++ harness and syntax checks ran locally; the editor build is checked by CI.
+* Stage 3: done: `CurveTools.h` in `me.animation` (ease presets as tangents, weights and interpolation: smooth, linear,
+  ease in / out / in-out, stepped, overshoot, settle (two ordinary keys after the key), match previous / next;
+  `setBlocking` / `steppedView`; `insertBreakdown` with rotations blended as rotations and overshoot past 100 %;
+  `eulerFilter`; `setRotationMode`; `moveKeys`; quaternion tracks with `"interp": "slerp"`: Constant holds, Linear slerps,
+  Cubic runs a squad through the neighbours, used by `compileClip` too). In the studio: key columns selected and dragged
+  in time on the timeline, the ease menu (timeline and key context menu), the blocking view and To spline, the breakdown
+  slider, a curve editor for the selected bone (keys and tangent handles, Alt breaks a tangent), the rotation mode and
+  Euler filter in the inspector, and the pose library as a Poses tab (capture, apply with a weight, apply mirrored,
+  mirror the whole pose). Character clips (bone tracks only, no base) open in the studio by default when the package is
+  enabled. Tests (`CurveToolsTests.cpp`): every preset's shape, blocking and stepped view, breakdowns (45° halfway,
+  past 90° at 120 %), moving keys, the Euler filter (170° -> -170° becomes 190°), Euler <-> quaternion round trips,
+  squad smoothness (no step over 3° between 1/100 s samples), linear = slerp, `"interp"` in files and compiling.
+  me.animation 0.6.1, me.animation.studio 0.2.0.
+  Changes against the plan: the Animation window is not absorbed. It stays the editor of clips of scene objects and
+  component fields and of correction layers, which the studio does not edit; the studio takes character clips. The
+  Preview window stays too (previewing any clip on any model, including imported ones). IK / FK channels and their bake
+  move to stage 6 with foot roll, look-at and the parent constraint, which need the same per-frame constraint
+  evaluation. The time-warp curve per clip is left out for now: dragging key columns covers retiming in practice.
