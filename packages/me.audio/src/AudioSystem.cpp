@@ -119,6 +119,7 @@ AudioSystem::AudioSystem(WorldHost& client) : client_(client), world_(client.hos
     terrainData_ = fieldOf(registry, terrainId_, "data");
     listenerPriority_ = fieldOf(registry, listenerId_, "priority");
     cameraPriority_ = fieldOf(registry, cameraId_, "priority");
+    cameraTexture_ = fieldOf(registry, cameraId_, "targetTexture");
     // the music clock's events on the world's EventBus
     const char* names[4] = {kAudioBeatName, kAudioBarName, kAudioMarkerName, kAudioSectionChangedName};
     for (int k = 0; k < 4; ++k)
@@ -206,9 +207,10 @@ InstanceId AudioSystem::play(AssetId event, const PlayParams& params, EntityId a
 void AudioSystem::updateListener(World& world) {
     EntityId best = kInvalidEntity;
     int32_t bestPriority = 0;
-    auto consider = [&](ComponentId id, const FieldDesc* priorityField) {
+    auto consider = [&](ComponentId id, const FieldDesc* priorityField, const FieldDesc* textureField) {
         if (id == kInvalidComponent) return;
         for (EntityId e : world.entitiesWith(id)) {
+            if (textureField && readAssetField(world, id, e, textureField) != 0) continue;  // a camera that draws into a render texture
             int32_t priority = 0;
             readIntField(world, id, e, priorityField, priority);
             if (best == kInvalidEntity || priority > bestPriority || (priority == bestPriority && e < best)) {
@@ -217,8 +219,8 @@ void AudioSystem::updateListener(World& world) {
             }
         }
     };
-    consider(listenerId_, listenerPriority_);
-    if (best == kInvalidEntity) consider(cameraId_, cameraPriority_);  // no AudioListener: hear from the camera that draws
+    consider(listenerId_, listenerPriority_, nullptr);
+    if (best == kInvalidEntity) consider(cameraId_, cameraPriority_, cameraTexture_);  // no AudioListener: hear from the camera that draws
     Listener l;
     if (best != kInvalidEntity) worldPose(world, best, l.position, l.forward, &l.up);
     listener_ = l;

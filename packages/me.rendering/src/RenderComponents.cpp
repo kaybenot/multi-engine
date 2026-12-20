@@ -131,6 +131,11 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                           ME_FIELD(Camera, clearColor, UInt, None),
                                           ME_FIELD(Camera, volumeLayers, UInt, None),
                                           ME_FIELD(Camera, volumeTrigger, UInt, None),
+                                          ME_FIELD(Camera, viewportX, Float, None),
+                                          ME_FIELD(Camera, viewportY, Float, None),
+                                          ME_FIELD(Camera, viewportWidth, Float, None),
+                                          ME_FIELD(Camera, viewportHeight, Float, None),
+                                          ME_FIELD_ASSET(Camera, targetTexture, None, ME_ASSET_TYPE(RenderTexture)),
                                       });
     // Replicated when the server owns them (weather); usually ClientOnly scene entities.
     registry.add<Volume>(kVolumeName, {
@@ -166,6 +171,22 @@ void registerRenderComponents(ComponentRegistry& registry) {
     registry.setCategory(kAmbientLightName, "Rendering/Lights");
     registry.setCategory(kVolumeName, "Rendering/Environment");
     registry.setCategory(kLocalFogVolumeName, "Rendering/Environment");
+}
+
+CameraViewport cameraViewport(const Camera& c) {
+    auto finite = [](float v, float fallback) { return std::isfinite(v) ? v : fallback; };
+    CameraViewport v;
+    v.x = std::clamp(finite(c.viewportX, 0.0f), 0.0f, 1.0f);
+    v.y = std::clamp(finite(c.viewportY, 0.0f), 0.0f, 1.0f);
+    v.width = std::clamp(finite(c.viewportWidth, 1.0f), 0.0f, 1.0f - v.x);
+    v.height = std::clamp(finite(c.viewportHeight, 1.0f), 0.0f, 1.0f - v.y);
+    return v;
+}
+
+bool cameraFillsScreen(const Camera& c) {
+    constexpr float kEpsilon = 1.0f / 40000.0f;  // a tenth of a pixel of a 4K screen
+    const CameraViewport v = cameraViewport(c);
+    return v.x <= kEpsilon && v.y <= kEpsilon && v.width >= 1.0f - kEpsilon && v.height >= 1.0f - kEpsilon;
 }
 
 float volumeWeight(const Volume& v, const Transform& t, Vec3 p) {

@@ -368,7 +368,9 @@ private:
                     if (ImGui::BeginCombo("##tex", label.c_str())) {
                         if (ImGui::Selectable(tr("(none)"), t == 0)) material_.textures[p.reference] = 0, write = true;
                         for (const AssetInfo* info : context_->assets().all())
-                            if (info->type == AssetType::Texture && ImGui::Selectable(info->relative.c_str(), info->id == t))
+                            // a render texture too: what a camera draws (mirrors, monitors)
+                            if ((info->type == AssetType::Texture || info->type == AssetType::RenderTexture) &&
+                                ImGui::Selectable(info->relative.c_str(), info->id == t))
                                 material_.textures[p.reference] = info->id, write = true;
                         ImGui::EndCombo();
                     }
@@ -376,7 +378,8 @@ private:
                         if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("ME_ASSET")) {
                             const AssetId id = *static_cast<const AssetId*>(payload->Data);
                             const AssetInfo* info = context_->assets().find(id);
-                            if (info && info->type == AssetType::Texture) material_.textures[p.reference] = id, write = true;
+                            if (info && (info->type == AssetType::Texture || info->type == AssetType::RenderTexture))
+                                material_.textures[p.reference] = id, write = true;
                         }
                         ImGui::EndDragDropTarget();
                     }

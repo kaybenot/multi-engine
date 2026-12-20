@@ -55,8 +55,25 @@ public:
     void meshBounds(MeshHandle mesh, Vec3& min, Vec3& max) const;
     // The parts of a mesh with their own materials (empty: one part, the default material).
     const std::vector<SubMesh>& submeshes(MeshHandle mesh) const;
-    // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews.
+    // A texture asset as loaded for drawing ({} if missing), e.g. for UI previews. Render textures too.
     rhi::TextureView textureView(uint64_t assetId, uint32_t* width = nullptr, uint32_t* height = nullptr);
+
+    // ---- render textures: what cameras draw into (Camera::targetTexture, .rendertexture assets)
+    // A render texture is a texture like the others for materials and UI images (textureFor(), textureView()): an
+    // RGBA8 sRGB image, black until a camera draws. A frame's camera draws into a render target of its own and
+    // copies the picture into it (SceneRenderer::copyToRenderTexture), so a material that shows the texture to the
+    // same camera (a mirror that sees itself) reads the last picture and never the one being drawn.
+    /// The size of a render texture: of its .rendertexture asset, or what defineRenderTexture() said. False: no
+    /// render texture.
+    bool renderTextureSize(uint64_t assetId, uint32_t& width, uint32_t& height) const;
+    /// A render texture that is no asset (tests, tools): `assetId` is one of this size from now on.
+    void defineRenderTexture(uint64_t assetId, uint32_t width, uint32_t height);
+    /// The image of a texture loaded for drawing ({} if it is not loaded), e.g. to read a render texture back
+    /// (SHADER_READ_ONLY between frames).
+    rhi::Texture textureImage(uint64_t assetId) const {
+        const auto it = texturesByAsset_.find(assetId);
+        return it != texturesByAsset_.end() && it->second < textures_.size() ? textures_[it->second].image.image : rhi::Texture{};
+    }
 
     // ---- for renderer extensions (me/render/RendererExtension.h) and other code that draws with this renderer
     /// The GPU side of a mesh: MeshVertex vertices and 32-bit indices.
@@ -113,6 +130,7 @@ protected:
         Image image;
         uint32_t width = 1, height = 1;
         uint64_t asset = 0;
+        bool renderTexture = false;  // what cameras draw into (a copy destination), not a file
     };
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
@@ -121,6 +139,9 @@ protected:
     TextureHandle textureFor(uint64_t assetId);
     TextureHandle uploadTexture(const TextureData& data, uint64_t asset);
     TextureHandle storeTexture(const TextureData& data, uint64_t assetId);  // upload into a free slot
+    // A render texture's image (black) in a free slot, or in `slot` (its size changed).
+    TextureHandle createRenderTexture(uint64_t assetId, uint32_t width, uint32_t height, TextureHandle slot = 0);
+    std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> definedRenderTextures_;
     void destroyTexture(GpuTexture& texture);
 
     rhi::Device* ctx_ = nullptr;

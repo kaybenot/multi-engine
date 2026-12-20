@@ -101,8 +101,33 @@ void collectEnvironment(const World& world, EntityId camera, Vec3 position, uint
                         const ClientHost* client = nullptr);
 
 // The camera that draws: an entity with a Camera and a Transform, the highest priority first
-// (ties: the lowest id). kInvalidEntity when the world has no camera.
+// (ties: the lowest id). Cameras that draw into a render texture (Camera::targetTexture) are never it.
+// kInvalidEntity when the world has no camera.
 EntityId findActiveCamera(const World& world);
+
+// Every camera of a world and where it draws this frame (Camera::targetTexture, Camera::viewport*).
+struct CameraPlan {
+    // Cameras that draw into render textures, lower priority first: drawn before the screen, so the screen (and a
+    // camera that sees another one's texture, later in the list) shows this frame's picture. Two cameras with the
+    // same texture: the later one's picture stays.
+    std::vector<EntityId> textures;
+    // The highest-priority camera whose viewport is the whole screen (kInvalidEntity: none, the screen starts black).
+    EntityId screen = kInvalidEntity;
+    // Cameras with a smaller viewport, drawn over it, lower priority first (split screen, picture in picture).
+    std::vector<EntityId> overlays;
+    bool empty() const { return textures.empty() && screen == kInvalidEntity && overlays.empty(); }
+    // Something is drawn on the screen.
+    bool showsScreen() const { return screen != kInvalidEntity || !overlays.empty(); }
+};
+void planCameras(const World& world, CameraPlan& out);
+
+// The pixels of a viewport in a picture of width x height (rounded to whole pixels, inside the picture). Empty
+// (0 x 0) only for an empty viewport.
+struct PixelRect {
+    uint32_t x = 0, y = 0, width = 0, height = 0;
+    bool operator==(const PixelRect&) const = default;
+};
+PixelRect viewportPixels(const CameraViewport& viewport, uint32_t width, uint32_t height);
 
 // What a camera sees (aspect = width / height): view and projection from its Transform (looking
 // along -Z) and its Camera settings, its background, no editor grid. Lighting is filled

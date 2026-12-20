@@ -43,5 +43,21 @@ internal static partial class Program
         narrow.ScreenPointToRay(t, new Vector2(800, 0), view, out var oNarrow, out d);
         float half = MathF.Atan(Vector3.Dot(d, t.Up) / Vector3.Dot(d, t.Forward)) * 180f / MathF.PI;
         Check(Near(half, 0.5f, 1e-3f) && Vector3.Distance(oNarrow, t.Position) > 0, "field of view and near plane clamped like the renderer");
+
+        // split screen: a camera with the right half of the screen takes points of the whole screen; the middle of
+        // its half is its forward axis, its own aspect ratio is half the screen's
+        var rightHalf = new Camera { FieldOfView = 60, NearClip = 0.1f };
+        rightHalf.SetViewport(0.5f, 0, 0.5f, 1);
+        Check(!rightHalf.FillsScreen && camera.FillsScreen, "a viewport smaller than the screen");
+        rightHalf.ScreenPointToRay(t, new Vector2(1200, 450), view, out _, out d);
+        Check(Near(d, t.Forward), "the middle of the camera's part of the screen = its forward axis");
+        rightHalf.ScreenPointToRay(t, new Vector2(1600, 0), view, out _, out d);  // its top right corner
+        up = Vector3.Dot(d, t.Up);
+        float rightward = Vector3.Dot(d, t.Right);
+        forward = Vector3.Dot(d, t.Forward);
+        Check(Near(up / forward, tan) && Near(rightward / forward, tan * 8f / 9f), "a viewport's corners follow its own aspect ratio");
+        // a camera that draws into a render texture does not take the screen: its whole picture
+        var monitor = new Camera { FieldOfView = 60, NearClip = 0.1f, TargetTexture = new AssetRef(42) };
+        Check(!monitor.FillsScreen, "a camera with a target texture does not draw on the screen");
     }
 }

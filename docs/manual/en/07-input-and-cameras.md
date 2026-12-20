@@ -124,6 +124,8 @@ A camera is an entity with a [Camera](api:Camera) and a [Transform](api:Transfor
 | `NearClip`, `FarClip` | the range of distances that is drawn |
 | `Priority` | with several cameras the highest draws; changing priorities switches cameras |
 | `ClearColor` | the background |
+| `ViewportX`, `ViewportY`, `ViewportWidth`, `ViewportHeight` | the part of the screen it draws, 0..1 from the top-left corner (0, 0, 1, 1: the whole screen); see [split screen](#split-screen-and-picture-in-picture) |
+| `TargetTexture` | a render texture it draws into instead of the screen; see [render textures](#render-textures-mirrors-monitors-minimaps) |
 
 ### The camera is client-side
 
@@ -168,6 +170,71 @@ public sealed class CameraSystem : ClientSystem
 ```
 
 Moving relative to the camera: the camera's `Transform.Forward` / `Transform.Right`, or its `Yaw`. The cursor as a ray into the world: `camera.ScreenPointToRay(transform, Input.MousePosition, Input.ViewSize, out origin, out direction)`; the whole chain up to a unit's destination on the navigation mesh: [From a click to a point in the world](click-to-world.md).
+
+### Render textures: mirrors, monitors, minimaps
+
+A camera can draw into a texture instead of the screen. **Create → Render Texture** in the Project window makes a `.rendertexture` asset (its inspector sets the size in pixels and has **Create a Camera That Draws Into It**). Set it as a camera's **Target Texture**, then use the texture like any other:
+
+- in a **material** (a texture slot of a `.mat` or a shader graph property): a monitor showing a security camera, a mirror, a portal;
+- in a **UI image** (UI Builder → Image): a minimap from an orthographic camera above the player.
+
+Such a camera draws every frame, before the screen, so the screen shows this frame's picture. A material that the same camera sees (a mirror that sees itself) shows the picture of the frame before. It never takes the screen: it is never `Camera.FindActive`, the audio listener or the centre of map streaming, whatever its priority. Each one costs a whole extra view (shadows, post-processing), so keep render textures small and their number low.
+
+```csharp
+// Scripts/Client/MinimapSystem.cs: an orthographic camera that follows the player from above
+public sealed class MinimapSystem : ClientSystem
+{
+    EntityId camera;
+
+    public override void OnStart()
+    {
+        camera = World.Create();
+        World.Add(camera, new Transform());
+        World.Add(camera, new Camera
+        {
+            Projection = CameraProjection.Orthographic,
+            OrthographicSize = 40,
+            TargetTexture = Assets.Find("Assets/Textures/Minimap.rendertexture"),  // the texture a UI image shows
+        });
+    }
+
+    public override void OnTick(float dt)
+    {
+        var player = Camera.FindActive(World);  // the screen's camera: the minimap camera is never it
+        if (!player.IsValid) return;
+        ref var view = ref World.Get<Transform>(camera);
+        view.Position = World.Get<Transform>(player).Position + new Vector3(0, 100, 0);
+        view.LookAt(view.Position - Vector3.UnitY);  // straight down
+    }
+}
+```
+
+### Split screen and picture in picture
+
+A camera's **viewport** is the part of the screen it draws (`SetViewport(x, y, width, height)`, 0..1 from the top-left corner). The screen shows the highest-priority camera that fills the whole screen, and over it every camera with a smaller viewport, lower priority first:
+
+- **split screen**: one camera per local player, each with its part (`SetViewport(0, 0, 0.5f, 1)` and `SetViewport(0.5f, 0, 0.5f, 1)`); without a full-screen camera the rest of the screen is black;
+- **picture in picture**: a full-screen camera and a small one over it (a rear-view mirror, a camera following a rocket).
+
+Each camera keeps its own field of view and gets the aspect ratio of its part of the screen. `ScreenPointToRay` takes a point of the whole screen for every camera and goes through it as that camera shows it. The game's UI is drawn once over the whole screen: lay out each player's HUD in their part of it. Several gamepads on one client (one per local player) are not there yet: see the [roadmap](https://github.com/kaybenot/multi-engine/blob/main/ROADMAP.md).
+
+```csharp
+// Scripts/Client/SplitScreenSystem.cs: two local players, left and right half
+public sealed class SplitScreenSystem : ClientSystem
+{
+    public override void OnStart()
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            var camera = World.Create();
+            World.Add(camera, new Transform { Position = new Vector3(i * 4 - 2, 3, 8) });
+            var c = new Camera();
+            c.SetViewport(i * 0.5f, 0, 0.5f, 1);
+            World.Add(camera, c);
+        }
+    }
+}
+```
 
 ## Editor: the Scene and Game views
 

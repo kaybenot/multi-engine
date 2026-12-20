@@ -21,6 +21,11 @@ public enum CameraProjection : uint
 /// entity (Entity &gt; Camera in the editor) or create it in a client system; nothing about it is
 /// replicated. With several cameras the one with the highest <see cref="Priority"/> draws
 /// (<see cref="FindActive"/>), so switching cameras is changing priorities.</para>
+/// <para>A camera with a <see cref="TargetTexture"/> draws into that render texture instead of the screen, every
+/// frame before the screen: materials and UI images that use the texture show its picture (mirrors, monitors of
+/// security cameras, minimaps). A camera with a smaller <see cref="SetViewport">viewport</see> draws only that
+/// part of the screen, over the full-screen camera: two or four of them make split screen, a small one a
+/// picture in picture.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -29,6 +34,12 @@ public enum CameraProjection : uint
 /// ref var view = ref World.Get&lt;Transform&gt;(camera);
 /// view.Position = playerPosition + new Vector3(0, 6, 10);
 /// view.LookAt(playerPosition + Vector3.UnitY);
+///
+/// // split screen for two local players: the left and the right half
+/// ref var left = ref World.Get&lt;Camera&gt;(playerOneCamera);
+/// left.SetViewport(0, 0, 0.5f, 1);
+/// ref var right = ref World.Get&lt;Camera&gt;(playerTwoCamera);
+/// right.SetViewport(0.5f, 0, 0.5f, 1);
 /// </code>
 /// </example>
 [Component("MultiEngine.Camera")]
@@ -56,8 +67,22 @@ public partial struct Camera : IComponent
     /// <c>camera.VolumeTrigger = player.Value;</c>
     /// </summary>
     public uint VolumeTrigger;
+    /// <summary>Where on the screen the camera draws: the left edge of its viewport (0..1 of the screen's width, 0 = left).</summary>
+    public float ViewportX;
+    /// <summary>The top edge of the viewport (0..1 of the screen's height, 0 = top).</summary>
+    public float ViewportY;
+    /// <summary>The viewport's width (0..1 of the screen's width; 1 with <see cref="ViewportHeight"/> 1: the whole screen).</summary>
+    public float ViewportWidth;
+    /// <summary>The viewport's height (0..1 of the screen's height).</summary>
+    public float ViewportHeight;
+    /// <summary>
+    /// A render texture (.rendertexture) the camera draws into instead of the screen; <see cref="AssetRef.None"/>:
+    /// the screen. Use the texture in a material or a UI image to show the picture. Such a camera is never the
+    /// active one (<see cref="FindActive"/>): it does not take the screen, the audio listener or map streaming.
+    /// </summary>
+    [AssetType(AssetKind.RenderTexture)] public AssetRef TargetTexture;
 
-    /// <summary>Perspective, 60° field of view, 0.1–2000 m, priority 0, a dark grey background.</summary>
+    /// <summary>Perspective, 60° field of view, 0.1–2000 m, priority 0, a dark grey background, the whole screen.</summary>
     public Camera()
     {
         Projection = CameraProjection.Perspective;
@@ -69,9 +94,38 @@ public partial struct Camera : IComponent
         ClearColor = 0xFF241F1C;
         VolumeLayers = 0xFFFFFFFF;
         VolumeTrigger = 0;
+        ViewportX = 0;
+        ViewportY = 0;
+        ViewportWidth = 1;
+        ViewportHeight = 1;
+        TargetTexture = AssetRef.None;
     }
 
-    /// <summary>The camera that draws: the highest <see cref="Priority"/> (ties: the oldest entity), or <see cref="EntityId.None"/>.</summary>
+    /// <summary>
+    /// The part of the screen the camera draws, in 0..1 of the screen from its top-left corner:
+    /// <c>SetViewport(0, 0, 0.5f, 1)</c> is the left half. The screen shows the highest-priority camera with the
+    /// whole screen, and over it every camera with a smaller viewport, lower priority first.
+    /// </summary>
+    /// <param name="x">Left edge (0 = the screen's left).</param>
+    /// <param name="y">Top edge (0 = the screen's top).</param>
+    /// <param name="width">Width (1 = the screen's).</param>
+    /// <param name="height">Height (1 = the screen's).</param>
+    public void SetViewport(float x, float y, float width, float height)
+    {
+        ViewportX = x;
+        ViewportY = y;
+        ViewportWidth = width;
+        ViewportHeight = height;
+    }
+
+    /// <summary>True when the camera draws on the whole screen (no <see cref="TargetTexture"/>, viewport 0, 0, 1, 1).</summary>
+    public readonly bool FillsScreen =>
+        !TargetTexture.IsValid && ViewportX <= 1e-4f && ViewportY <= 1e-4f && ViewportX + ViewportWidth >= 1 - 1e-4f && ViewportY + ViewportHeight >= 1 - 1e-4f;
+
+    /// <summary>
+    /// The camera that draws: the highest <see cref="Priority"/> (ties: the oldest entity) of the cameras that draw on
+    /// the screen (not into a <see cref="TargetTexture"/>), or <see cref="EntityId.None"/>.
+    /// </summary>
     /// <param name="world">The client's world.</param>
     public static EntityId FindActive(World world)
     {
@@ -80,7 +134,9 @@ public partial struct Camera : IComponent
         foreach (var e in world.Query<Camera>())
         {
             if (!world.Has<Transform>(e)) continue;
-            int p = world.Get<Camera>(e).Priority;
+            ref readonly var camera = ref world.Get<Camera>(e);
+            if (camera.TargetTexture.IsValid) continue;  // draws into a texture, not on the screen
+            int p = camera.Priority;
             if (!best.IsValid || p > bestPriority || (p == bestPriority && e.Value < best.Value))
             {
                 best = e;
@@ -93,6 +149,8 @@ public partial struct Camera : IComponent
     /// <summary>
     /// The ray through a point of the screen, e.g. to find what is under the cursor:
     /// <c>camera.ScreenPointToRay(cameraTransform, Input.MousePosition, Input.ViewSize, out var origin, out var direction)</c>.
+    /// A camera with a smaller viewport (split screen) takes the point on the whole screen too: the ray goes
+    /// through it as that camera shows it (a point outside its part of the screen gives a ray outside its view).
     /// </summary>
     /// <param name="transform">The camera entity's transform.</param>
     /// <param name="screenPoint">Pixels from the top-left corner of the view.</param>
@@ -101,9 +159,13 @@ public partial struct Camera : IComponent
     /// <param name="direction">Its direction (length 1).</param>
     public readonly void ScreenPointToRay(in Transform transform, Vector2 screenPoint, Vector2 viewSize, out Vector3 origin, out Vector3 direction)
     {
-        float aspect = viewSize.Y > 0 ? viewSize.X / viewSize.Y : 1;
-        float u = viewSize.X > 0 ? screenPoint.X / viewSize.X * 2 - 1 : 0;   // -1 left .. 1 right
-        float v = viewSize.Y > 0 ? 1 - screenPoint.Y / viewSize.Y * 2 : 0;   // -1 bottom .. 1 top
+        // the camera's part of the screen (the whole screen for most cameras), clamped like the renderer does
+        float vx = Math.Clamp(ViewportX, 0f, 1f), vy = Math.Clamp(ViewportY, 0f, 1f);
+        float vw = Math.Clamp(ViewportWidth, 0f, 1f - vx), vh = Math.Clamp(ViewportHeight, 0f, 1f - vy);
+        if (TargetTexture.IsValid || vw <= 0 || vh <= 0) { vx = vy = 0; vw = vh = 1; }
+        float aspect = viewSize.Y > 0 ? viewSize.X * vw / (viewSize.Y * vh) : 1;
+        float u = viewSize.X > 0 ? (screenPoint.X / viewSize.X - vx) / vw * 2 - 1 : 0;   // -1 left .. 1 right
+        float v = viewSize.Y > 0 ? 1 - (screenPoint.Y / viewSize.Y - vy) / vh * 2 : 0;   // -1 bottom .. 1 top
         Vector3 forward = transform.Forward, right = transform.Right, up = transform.Up;
         // the renderer's limits (cameraView in me.render.universal): what is drawn is what the ray goes through
         float near = MathF.Max(NearClip, 0.001f);
