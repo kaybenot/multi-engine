@@ -68,7 +68,7 @@ jobs:
         shell: pwsh
         run: |
           $log = Get-Content build-test.log
-          $bad = $log | Select-String -Pattern '^\s*FAILED[: ]', '^\[ FAIL \]', 'BLAD:', 'checks, [1-9]\d* (failed|failures)', ': (fatal )?error (C|LNK)\d+'
+          $bad = $log | Select-String -Pattern '^\s*FAILED[: ]', '^\[ FAIL \]', '^ERROR: ', 'checks, [1-9]\d* (failed|failures)', ': (fatal )?error (C|LNK)\d+'
           if ($bad) { $bad | ForEach-Object { Write-Host "::error::$($_.Line)" }; exit 1 }
           if (-not ($log | Select-String -SimpleMatch 'tutorial snippets: ok')) {
             Write-Host '::error::the test run did not reach its last step (tutorial snippets)'; exit 1

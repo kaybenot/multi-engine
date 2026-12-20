@@ -1,120 +1,119 @@
-# Edycja animacji: pomiary
+# Animation editing: measurements
 
-Pomiary do [animation-editing.md](animation-editing.md). Program: `build\Release\bin\animation_bench.exe`
-(źródło: `packages/me.animation/tests/AnimationBench.cpp`), bez okna i GPU. Każdy przypadek: świat klienta
-z N encjami, 10 klatek rozgrzewki, potem średnia z 300 klatek `AnimationSystem::update` (60 Hz). Release,
-jeden wątek, AMD Ryzen 7 5800X, Windows 11. Wyniki to mediana z trzech przebiegów.
+Measurements for [animation-editing.md](animation-editing.md). Program: `build\Release\bin\animation_bench.exe`
+(source: `packages/me.animation/tests/AnimationBench.cpp`), with no window and no GPU. Each case: a client world
+with N entities, 10 warm-up frames, then the average of 300 frames of `AnimationSystem::update` (60 Hz). Release,
+one thread, AMD Ryzen 7 5800X, Windows 11. The results are the median of three runs.
 
-Cele (z zadania, do zweryfikowania):
+Goals (from the task, to be verified):
 
-* klient: 10 000 encji × 4 ścieżki właściwości poniżej ~1 ms na klatkę (1 wątek),
-* koszt postaci z kośćmi nie rośnie o więcej niż kilka procent względem wersji wyjściowej,
-* pola sterowane klipem nie zużywają pasma, dopóki klip gra.
+* client: 10,000 entities × 4 property tracks under ~1 ms per frame (1 thread),
+* the cost of skinned characters does not grow by more than a few percent over the starting version,
+* fields driven by a clip use no bandwidth while the clip plays.
 
-Szkielet testowy: 60 kości (kręgosłup + 9 kończyn po 6), klipy 1 s, 30 Hz, wszystkie kości z animowaną rotacją.
+Test skeleton: 60 bones (a spine + 9 limbs of 6), clips of 1 s, 30 Hz, every bone with an animated rotation.
 
-## Etap 0: wersja wyjściowa (0.4, przed zmianami)
+## Stage 0: the starting version (0.4, before the changes)
 
-| przypadek | encje | ms / klatkę (klient) | µs / encję |
+| case | entities | ms / frame (client) | µs / entity |
 |---|---:|---:|---:|
-| kości (jeden klip) | 100 | 0,214 | 2,14 |
-| kości (cross-fade) | 100 | 0,345 | 3,45 |
-| kości (blend tree, 2 klipy) | 100 | 0,371 | 3,71 |
-| kości (jeden klip) | 1000 | 2,184 | 2,18 |
-| kości (cross-fade) | 1000 | 3,494 | 3,49 |
-| kości (blend tree, 2 klipy) | 1000 | 3,886 | 3,89 |
+| bones (one clip) | 100 | 0.214 | 2.14 |
+| bones (cross-fade) | 100 | 0.345 | 3.45 |
+| bones (blend tree, 2 clips) | 100 | 0.371 | 3.71 |
+| bones (one clip) | 1000 | 2.184 | 2.18 |
+| bones (cross-fade) | 1000 | 3.494 | 3.49 |
+| bones (blend tree, 2 clips) | 1000 | 3.886 | 3.89 |
 
-„Cross-fade”: klip zmienia się co 0,1 s, przenikanie trwa 0,2 s, więc przez cały czas mieszane są dwa klipy.
-Właściwości i sieć: od etapu 1 (tych funkcji jeszcze nie ma).
+"Cross-fade": the clip changes every 0.1 s and the fade lasts 0.2 s, so two clips are mixed all the time.
+Properties and networking: from stage 1 (those features do not exist yet).
 
-## Etap 1: klipy `.clip`, ścieżki właściwości, sieć
+## Stage 1: `.clip` clips, property tracks, networking
 
-Ten sam program i maszyna; mediana z trzech przebiegów. „Właściwości”: encje bez szkieletu z `AnimationPlayer`
-grającym zapętlony klip `.clip` (2 s, 4 ścieżki `Float` komponentu testowego, po 9 kluczy Hermite'a), czas klipu
-przesunięty dla każdej encji. Serwer: `AnimationServerSystem::update` (tick 20 Hz), bez `MapInstance` (czas z `dt`).
+The same program and machine; median of three runs. "Properties": entities without a skeleton, with an `AnimationPlayer`
+playing a looping `.clip` (2 s, 4 `Float` tracks of a test component, 9 Hermite keys each), the clip time
+offset for each entity. Server: `AnimationServerSystem::update` (20 Hz tick), without a `MapInstance` (time from `dt`).
 
-| przypadek | encje | ms / klatkę lub tick | µs / encję | zmiana względem etapu 0 |
+| case | entities | ms / frame or tick | µs / entity | change from stage 0 |
 |---|---:|---:|---:|---:|
-| kości (jeden klip) | 100 | 0,200 | 2,00 | −7% |
-| kości (cross-fade) | 100 | 0,336 | 3,36 | −3% |
-| kości (blend tree, 2 klipy) | 100 | 0,335 | 3,35 | −10% |
-| kości (jeden klip) | 1000 | 2,015 | 2,02 | −8% |
-| kości (cross-fade) | 1000 | 3,425 | 3,43 | −2% |
-| kości (blend tree, 2 klipy) | 1000 | 3,393 | 3,39 | −13% |
-| właściwości, 4 ścieżki (klient) | 1000 | 0,086 | 0,086 | nowe |
-| właściwości, 4 ścieżki (tick serwera) | 1000 | 0,078 | 0,078 | nowe |
-| właściwości, 4 ścieżki (klient) | 10 000 | 0,861 | 0,086 | nowe |
-| właściwości, 4 ścieżki (tick serwera) | 10 000 | 0,760 | 0,076 | nowe |
-| `AnimationPlayer` bez klipu | 10 000 | 0,226 | 0,023 | nowe |
+| bones (one clip) | 100 | 0.200 | 2.00 | −7% |
+| bones (cross-fade) | 100 | 0.336 | 3.36 | −3% |
+| bones (blend tree, 2 clips) | 100 | 0.335 | 3.35 | −10% |
+| bones (one clip) | 1000 | 2.015 | 2.02 | −8% |
+| bones (cross-fade) | 1000 | 3.425 | 3.43 | −2% |
+| bones (blend tree, 2 clips) | 1000 | 3.393 | 3.39 | −13% |
+| properties, 4 tracks (client) | 1000 | 0.086 | 0.086 | new |
+| properties, 4 tracks (server tick) | 1000 | 0.078 | 0.078 | new |
+| properties, 4 tracks (client) | 10,000 | 0.861 | 0.086 | new |
+| properties, 4 tracks (server tick) | 10,000 | 0.760 | 0.076 | new |
+| `AnimationPlayer` without a clip | 10,000 | 0.226 | 0.023 | new |
 
-* Cel „10 000 encji × 4 ścieżki < ~1 ms na klatkę klienta” osiągnięty (0,86 ms).
-* Kości nie zdrożały, tylko potaniały: system nie szuka już co klatkę szkieletu i komponentów w haszach
-  (indeks w gęstej puli sprawdzany w O(1), pliki sprawdzane raz na sekundę w `AnimationAssets::poll`).
-* Droga do celu (przyczyny znalezione po pierwszym pomiarze 1,44 ms przy 10 000 encji):
-  1. slot ścieżki miał ~200 B (adres jako trzy `std::string` w gorącej pętli) → gorąca część w jednej linii cache,
-     adres i wartość „sprzed klipu” w osobnej tablicy: 1,44 → 1,34 ms;
-  2. `std::fmod` w `clipFrame` (kilkadziesiąt ns w MSVC) → `floor`; jeden ruch o wadze 1 zapisuje pola w jednym
-     przejściu (`writeDirect`), bez akumulacji i osobnego zapisu: 1,34 → 0,86 ms.
-* Koszt bazowy encji z `AnimationPlayer`, która nic nie gra: 23 ns (iteracja po gęstej puli i sprawdzenie zmian).
+* The goal "10,000 entities × 4 tracks < ~1 ms per client frame" is met (0.86 ms).
+* Bones did not get more expensive, they got cheaper: the system no longer looks up the skeleton and components in hashes every frame
+  (an index into the dense pool checked in O(1), files checked once a second in `AnimationAssets::poll`).
+* The way to the goal (causes found after the first measurement of 1.44 ms with 10,000 entities):
+  1. a track slot was ~200 B (the address as three `std::string`s in the hot loop) → the hot part in one cache line,
+     the address and the "before the clip" value in a separate array: 1.44 → 1.34 ms;
+  2. `std::fmod` in `clipFrame` (dozens of ns in MSVC) → `floor`; a single motion with weight 1 writes the fields in one
+     pass (`writeDirect`), without accumulation and a separate write: 1.34 → 0.86 ms.
+* Base cost of an entity with an `AnimationPlayer` that plays nothing: 23 ns (iterating the dense pool and checking for changes).
 
-Krzywe w runtime — próbki czy segmenty Hermite'a (jeden kanał `Float`, klip 2 s, 9 kluczy):
+Curves at run time: samples or Hermite segments (one `Float` channel, a 2 s clip, 9 keys):
 
-| reprezentacja | ns / wartość | bajty / kanał |
+| representation | ns / value | bytes / channel |
 |---|---:|---:|
-| segmenty Hermite'a (wyszukanie segmentu + wielomian, `Curve::evaluate`) | 8,8 | 360 |
-| próbki 30 Hz (dwa odczyty + `lerp`, `sampleProperty`) | 6,4 | 244 |
+| Hermite segments (segment search + polynomial, `Curve::evaluate`) | 8.8 | 360 |
+| 30 Hz samples (two reads + `lerp`, `sampleProperty`) | 6.4 | 244 |
 
-Próbki są szybsze i przy typowych klipach właściwości (kilka sekund, kilka–kilkanaście kluczy) mniejsze. Segmenty
-wygrałyby pamięcią przy bardzo długich klipach z rzadkimi kluczami (np. 60 s, 4 klucze: 48 B vs 7 kB). Zostają
-próbki (jak dla kości); długie klipy właściwości są w „Otwartych sprawach” razem z kompresją klipów.
+Samples are faster and, for typical property clips (a few seconds, a few to a dozen keys), smaller. Segments
+would win on memory for very long clips with sparse keys (e.g. 60 s, 4 keys: 48 B vs 7 kB). Samples
+stay (as for bones); long property clips are in "Open issues" together with clip compression.
 
-### Sieć (test `animation_tests`, drzwi z `Transform` sterowanym klipem)
+### Networking (the `animation_tests` test, a door with a clip-driven `Transform`)
 
-2 klienci + trzeci dołączający w połowie ruchu, opóźnienie 40 ms ± 10 ms, 20 Hz, klip 2 s (obrót o 90°).
-Bajty wysłane przez serwer w tickach od 3. do 38. po starcie klipu (sam ruch drzwi):
+2 clients + a third joining halfway through the motion, latency 40 ms ± 10 ms, 20 Hz, a 2 s clip (a 90° turn).
+Bytes sent by the server in ticks 3 to 38 after the clip starts (the door motion alone):
 
-| ścieżka | bajty zawodne | bajty niezawodne | B/s |
+| track | unreliable bytes | reliable bytes | B/s |
 |---|---:|---:|---:|
-| `side: auto` (liczą obie strony, pole sterowane) | 0 | 117 (spawn spóźnionego gracza) | 0 dla ruchu |
-| `side: server` (liczy serwer i wysyła) | 1445 | 0 | ≈ 800 |
+| `side: auto` (both sides compute, the field is driven) | 0 | 117 (spawn for the late player) | 0 for the motion |
+| `side: server` (the server computes and sends) | 1445 | 0 | ≈ 800 |
 
-Kąt drzwi u klientów i u spóźnionego gracza zgadza się z serwerem w czasie interpolacji (największa różnica 0,000°,
-bo obie strony liczą ten sam wzór na tych samych próbkach). Start klipu to jedna wiadomość niezawodna
-`AnimationPlayer` (o 8 B dłuższa niż w 0.4: `startTick`, `startTime`).
+The door's angle on the clients and on the late player matches the server within the interpolation time (the largest difference 0.000°,
+because both sides compute the same formula on the same samples). Starting a clip is one reliable
+`AnimationPlayer` message (8 B longer than in 0.4: `startTick`, `startTime`).
 
-## Etap 3: koszt okna Animation Preview
+## Stage 3: the cost of the Animation Preview window
 
-Edytor Release, RTX 3070, okno Preview 760×560 z macką (Waving Tentacles, 8 kości) grającą klip; pomiar przez
+Release editor, RTX 3070, a 760×560 Preview window with a tentacle (Waving Tentacles, 8 bones) playing a clip; measured with
 `animation_preview` (`renders`, `lastRenderMs`):
 
-| stan okna | renderów / s | CPU na render (nagranie) |
+| window state | renders / s | CPU per render (recording) |
 |---|---:|---:|
-| widoczne | ≈ 250 (edytor bez limitu klatek) | 0,03–0,05 ms |
-| karta w tle / zamknięte | 0 | 0 |
+| visible | ≈ 250 (editor without a frame limit) | 0.03–0.05 ms |
+| tab in the background / closed | 0 | 0 |
 
-Renderer okna rysuje tylko w klatce, w której okno wywołało `draw()` (wzór z podglądu VFX), więc zasłonięte okno nic
-nie kosztuje. To samo dotyczy małego podglądu w Inspektorze (rysuje się tylko, gdy zaznaczony jest plik z klipami).
+The window's renderer draws only in a frame in which the window called `draw()` (the pattern from the VFX preview), so a hidden window costs
+nothing. The same goes for the small preview in the Inspector (it draws only while a file with clips is selected).
 
-## Etap 7: warstwy Animatora
+## Stage 7: Animator layers
 
-`animation_bench` (Release, ta sama maszyna co etap 1), klient, postacie z 60 kośćmi, Animator z kontrolerem:
+`animation_bench` (Release, the same machine as stage 1), client, characters with 60 bones, an Animator with a controller:
 
-| przypadek | 100 postaci, ms / klatkę | 1000 postaci, ms / klatkę | µs / postać |
+| case | 100 characters, ms / frame | 1000 characters, ms / frame | µs / character |
 |---|---:|---:|---:|
-| `AnimationPlayer`, jeden klip (dla porównania) | 0,205 | 2,004 | 2,0 |
-| Animator, tylko warstwa bazowa | 0,221 | 2,231 | 2,2 |
-| + warstwa nadpisująca (maska: połowa kości) | 0,313 | 3,261 | 3,3 |
-| + warstwa addytywna (waga 0,5, zwykły klip: zmiana względem jego klatki 0) | 0,417 | 4,439 | 4,4 |
-| + obie warstwy | 0,508 | 5,304 | 5,3 |
+| `AnimationPlayer`, one clip (for comparison) | 0.205 | 2.004 | 2.0 |
+| Animator, base layer only | 0.221 | 2.231 | 2.2 |
+| + an override layer (mask: half of the bones) | 0.313 | 3.261 | 3.3 |
+| + an additive layer (weight 0.5, an ordinary clip: the change relative to its frame 0) | 0.417 | 4.439 | 4.4 |
+| + both layers | 0.508 | 5.304 | 5.3 |
 
-Koszt kości bez warstw się nie zmienił (jeden klip 2,00 ms / 1000 postaci, etap 1: 2,02 ms). Warstwa nadpisująca
-kosztuje tyle co cross-fade (jedno próbkowanie klipu + mieszanie kości z maski); addytywna — próbkowanie, zmiana
-względem pozy odniesienia (odwrotność liczona raz na ruch) i dodanie z wagą (nlerp, bez slerp). Pierwsza wersja
-(slerp w dodawaniu, `poseDelta` z normalizacją) kosztowała 3,2 µs zamiast 2,2 µs na postać za warstwę addytywną.
-Serwer warstw nie pozuje: liczy ich maszyny stanów (koszt jak dla warstwy bazowej) i ścieżki pól.
+The cost of bones without layers did not change (one clip 2.00 ms / 1000 characters, stage 1: 2.02 ms). An override layer
+costs as much as a cross-fade (one clip sample + mixing the masked bones); an additive one: sampling, the change
+relative to the reference pose (its inverse computed once per motion) and adding with a weight (nlerp, no slerp). The first version
+(slerp in the addition, `poseDelta` with normalisation) cost 3.2 µs instead of 2.2 µs per character for the additive layer.
+The server does not pose layers: it evaluates their state machines (the same cost as the base layer) and field tracks.
 
-Test sieciowy (`animation_tests`, „layers in a game”): 2 klientów, 40 ± 10 ms. Atak górnej połowy ciała na
-wyzwalacz: event gameplay `Hit` raz na serwerze 6 ticków po wyzwalaczu (0,25 s klipu przy 20 Hz), event kosmetyczny
-`Whoosh` raz na każdym kliencie, ręka w pozie warstwy (60,0°), nogi z chodu (maska), oddech dodany (10,0°); po
-`SetLayerWeight(..., 0)` drugi atak gra w maszynie serwera, ale bez eventów i bez wpływu na pozę (ręka 70,0° z chodu).
-
+Network test (`animation_tests`, "layers in a game"): 2 clients, 40 ± 10 ms. An upper-body attack on
+a trigger: the gameplay event `Hit` once on the server 6 ticks after the trigger (0.25 s of the clip at 20 Hz), the cosmetic event
+`Whoosh` once on every client, the arm in the layer's pose (60.0°), the legs from the walk (mask), breathing added (10.0°); after
+`SetLayerWeight(..., 0)` a second attack plays in the server's machine, but without events and without affecting the pose (the arm at 70.0° from the walk).

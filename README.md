@@ -57,7 +57,7 @@ More in [Building](docs/engine-guide.md#building).
 | [Manual](docs/manual/en/01-index.md) | Scripting, input and cameras, saving data, single- and multiplayer, the editor, graphics, performance. |
 | [Engine guide](docs/engine-guide.md) | The full tour: building, the editor, rendering, networking, every system and package, AI tools, profiling. |
 | `packages/<id>/Documentation~/en` | One section per package, with a usage example. |
-| [Design notes](docs/design) | Design documents and benchmarks for individual features (still being translated from Polish). |
+| [Design notes](docs/design) | Design documents and benchmarks for individual features. |
 | [Roadmap](ROADMAP.md) | What is planned next. |
 
 `build.bat` also generates a documentation site with the complete C# API reference in `bin/docs`; in the editor it opens from Help → Documentation or with F1 in the code editor.
