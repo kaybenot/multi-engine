@@ -260,10 +260,140 @@ void testRichTextElements() {
     CHECK(!rec.has("link bridge") && ui.hoveredLinkNode() == -1);
 }
 
+// Multi-line text fields: Enter makes lines, Ctrl+Enter submits, lines wrap, Up / Down / Home / End by lines, the
+// pointer places the caret and drags a selection, a double click selects a word, the wheel and the caret scroll.
+void testMultilineField() {
+    TestResources res;  // glyphs 10 wide at font size 20, lines 20 high
+    auto doc = parse(R"({"scaler": {"mode": "constantSize", "scale": 1},
+      "root": {"type": "Panel", "name": "Root", "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]}, "children": [
+        {"type": "InputField", "name": "Notes", "multiline": true, "style": {"fontSize": 20},
+         "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "size": [100, 60]}},
+        {"type": "InputField", "name": "Line", "style": {"fontSize": 20},
+         "layout": {"anchorMin": [0, 0], "anchorMax": [0, 0], "pivot": [0, 0], "position": [0, 100], "size": [100, 40]}}
+      ]}})");
+    CHECK(doc && doc->root.children[0].multiline);
+    Recorder rec;
+    UiInstance ui;
+    ui.setHost(&rec);
+    ui.load(doc, res);
+    ui.setView(800, 600);
+    ui.layout();
+    const int notes = ui.find("Notes");
+    clickOn(ui, "Notes");
+    CHECK(ui.focused() == notes);
+    auto& n = ui.node(notes);
+    UiInputFrame f;
+    f.typed = "ab";
+    ui.processInput(f);
+    f = {};
+    f.enter = true;  // a new line, not a submit
+    ui.processInput(f);
+    f = {};
+    f.typed = "cdef";
+    ui.processInput(f);
+    CHECK(n.text == "ab\ncdef" && !rec.has("submit Notes"));
+    f = {};
+    f.enter = f.ctrl = true;
+    ui.processInput(f);
+    CHECK(rec.has("submit Notes") && n.text == "ab\ncdef");
+    // pasted line breaks stay (CR LF too); tabs are blanks
+    f = {};
+    f.paste = true;
+    f.clipboard = "\r\nx\ty";
+    ui.processInput(f);
+    CHECK(n.text == "ab\ncdef\nx y");
+    // Up keeps the x it started at: from the end of "x y" (x 30) up to "cdef" (after "cde"), then to "ab" (its end)
+    f = {};
+    f.lineUp = true;
+    ui.processInput(f);
+    CHECK(n.caret == 6);
+    ui.processInput(f);
+    CHECK(n.caret == 2);
+    f = {};
+    f.lineDown = true;
+    ui.processInput(f);
+    CHECK(n.caret == 6);  // back to x 30, not x 20
+    // Home / End: of the line; Ctrl: of the text
+    f = {};
+    f.home = true;
+    ui.processInput(f);
+    CHECK(n.caret == 3);
+    f = {};
+    f.end = f.shift = true;
+    ui.processInput(f);
+    CHECK(n.caret == 7 && n.anchor == 3);
+    f = {};
+    f.home = f.ctrl = true;
+    ui.processInput(f);
+    CHECK(n.caret == 0 && n.anchor == 0);
+    // wrapping at the field's width: "0123456789abcdef" is 16 characters, 10 fit a line
+    ui.setText(notes, "0123456789abcdef");
+    ui.focus(-1);
+    ui.focus(notes);
+    Vec2 origin;
+    const TextLayout& wrapped = ui.fieldLayout(notes, origin);
+    CHECK(wrapped.lines.size() == 2 && wrapped.lines[1].begin == 10);
+    // the pointer: a click on the second line, 3 characters in; a drag selects; Shift extends
+    UiInputFrame p = at(30, 25);
+    p.pressed = p.down = true;
+    ui.processInput(p);
+    CHECK(n.caret == 13 && n.anchor == 13);
+    p = at(50, 5);
+    p.down = true;
+    ui.processInput(p);
+    CHECK(n.caret == 5 && n.anchor == 13);
+    p.down = false;
+    p.released = true;
+    ui.processInput(p);
+    // a double click selects a word
+    ui.setText(notes, "one two three");
+    p = at(1, 1);
+    p.dt = 1.0f;
+    ui.processInput(p);
+    for (int k = 0; k < 2; ++k) {
+        UiInputFrame c = at(55, 5);  // inside "two"
+        c.dt = 0.05f;
+        c.pressed = c.down = true;
+        ui.processInput(c);
+        c.pressed = c.down = false;
+        c.released = true;
+        ui.processInput(c);
+    }
+    CHECK(n.anchor == 4 && n.caret == 7);
+    // more lines than fit: the caret's line scrolls into view; the wheel scrolls
+    ui.setText(notes, "1\n2\n3\n4\n5\n6");
+    f = {};
+    f.end = f.ctrl = true;
+    ui.processInput(f);
+    CHECK(near(n.scroll.y, 60.0f));  // 6 lines of 20 in a 60 high field
+    UiInputFrame w = at(50, 30);
+    w.wheel.y = 1.0f;
+    ui.processInput(w);
+    CHECK(near(n.scroll.y, 0.0f));
+
+    // a one-line field: the caret keeps in view horizontally, a click maps through the scroll
+    const int line = ui.find("Line");
+    clickOn(ui, "Line");
+    f = {};
+    f.typed = "abcdefghijklmno";  // 150 wide in a 100 wide field
+    ui.processInput(f);
+    auto& l = ui.node(line);
+    CHECK(near(l.scroll.x, 52.0f));
+    p = at(8, 120);  // 8 + 52 = 60: after "abcdef"
+    p.pressed = p.down = true;
+    ui.processInput(p);
+    CHECK(l.caret == 6);
+    f = {};
+    f.enter = true;
+    ui.processInput(f);
+    CHECK(rec.has("submit Line") && l.text.find('\n') == std::string::npos);
+}
+
 }  // namespace
 
 void runTextTests() {
     testLocalization();
     testRichTextLayout();
     testRichTextElements();
+    testMultilineField();
 }

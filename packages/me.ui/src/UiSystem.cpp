@@ -806,7 +806,7 @@ void UiWorld::onEvent(int32_t type, const void* data) {
 namespace {
 // SDL scancodes of the keys the UI uses (me/core/Input.h: keys are SDL scancodes)
 constexpr int kKeyA = 4, kKeyC = 6, kKeyV = 25, kKeyX = 27, kKeyReturn = 40, kKeyEscape = 41, kKeyBackspace = 42, kKeyTab = 43,
-              kKeySpace = 44, kKeyHome = 74, kKeyDelete = 76, kKeyEnd = 77, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82,
+              kKeySpace = 44, kKeyHome = 74, kKeyPageUp = 75, kKeyDelete = 76, kKeyEnd = 77, kKeyPageDown = 78, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82,
               kKeyPadEnter = 88, kKeyLCtrl = 224, kKeyLShift = 225, kKeyLAlt = 226, kKeyRCtrl = 228, kKeyRShift = 229, kKeyRAlt = 230;
 }  // namespace
 
@@ -863,6 +863,10 @@ void UiWorld::processInput(InputState& in, float dt) {
         base.right = key(kKeyRight);
         base.home = key(kKeyHome);
         base.end = key(kKeyEnd);
+        base.lineUp = key(kKeyUp);
+        base.lineDown = key(kKeyDown);
+        base.pageUp = key(kKeyPageUp);
+        base.pageDown = key(kKeyPageDown);
         base.enter = in.pressed[kKeyReturn] || in.pressed[kKeyPadEnter];
         base.escape = in.pressed[kKeyEscape] != 0;
         base.tab = key(kKeyTab);
@@ -901,6 +905,7 @@ void UiWorld::processInput(InputState& in, float dt) {
         if (keyboard) {  // one text field types
             f.typed = {};
             f.backspace = f.del = f.left = f.right = f.home = f.end = f.enter = f.escape = f.tab = false;
+            f.lineUp = f.lineDown = f.pageUp = f.pageDown = false;
             f.selectAll = f.copy = f.cut = f.paste = false;
             f.clipboard = {};
         }

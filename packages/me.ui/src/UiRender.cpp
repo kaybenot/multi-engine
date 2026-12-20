@@ -417,43 +417,52 @@ private:
     void input(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
         box(n.rect, s, opacity);
         const Rect c = content(n);
-        ResolvedStyle st = s;
-        st.wrap = false;
-        const std::string shown = ui_.displayText(i);
         const bool focused = ui_.focused() == i;
-        ImFont* f = res_.font(s.font);
-        // x of a byte offset in the shown text (a password shows one '*' per character)
-        auto xAt = [&](int pos) {
-            pos = std::clamp(pos, 0, static_cast<int>(n.text.size()));
-            const std::string before = n.desc.password ? std::string(utf8Count(std::string_view(n.text).substr(0, static_cast<size_t>(pos))), '*')
-                                                       : n.text.substr(0, static_cast<size_t>(pos));
-            return f->CalcTextSizeA(s.fontSize, FLT_MAX, 0.0f, before.c_str()).x;
-        };
-        // keep the caret in view: long text scrolls left
-        const float caretX = focused && f ? xAt(n.caret) : 0.0f;
-        const float scroll = std::max(0.0f, caretX - c.w + 2.0f);
+        const bool multi = n.desc.multiline && !n.desc.password;
         pushClip(c);
-        if (focused && f && n.anchor != n.caret) {  // the selection, under the text
-            const float x0 = c.x + xAt(std::min(n.anchor, n.caret)) - scroll, x1 = c.x + xAt(std::max(n.anchor, n.caret)) - scroll;
-            const float h = s.fontSize;
-            const float y = c.y + (c.h - h) * 0.5f;
-            const Color selection = Color::rgba(0x4a, 0x90, 0xe2, 102);  // #4a90e2, alpha 0.4
-            p_.draw->AddRectFilled(pt(x0, y), pt(x1, y + h), toU32(selection, opacity));
-        }
-        if (shown.empty()) {
+        if (n.text.empty()) {
             if (!n.desc.placeholder.empty()) {
+                ResolvedStyle st = s;
+                st.wrap = multi;
+                if (multi) st.verticalAlign = VerticalAlign::Top;
                 Color ph = s.color;
                 ph.a *= 0.45f;
                 text(c, st, localize(n.desc.placeholder), opacity, &ph);
             }
-        } else {
-            st.textAlign = TextAlign::Left;
-            text(c, st, shown, opacity, nullptr, scroll);
         }
-        if (focused && std::fmod(ui_.caretTime(), 1.0f) < 0.55f) {
-            const float x = c.x + caretX - scroll;
-            const float h = s.fontSize;
-            const float y = c.y + (c.h - h) * 0.5f;
+        Vec2 origin;
+        const TextLayout& layout = ui_.fieldLayout(i, origin);
+        if (focused && n.anchor != n.caret) {  // the selection, under the text (line by line; a selected line break shows as a little more)
+            const uint32_t lo = ui_.shownOffset(i, std::min(n.anchor, n.caret)), hi = ui_.shownOffset(i, std::max(n.anchor, n.caret));
+            const Color selection = Color::rgba(0x4a, 0x90, 0xe2, 102);  // #4a90e2, alpha 0.4
+            for (size_t k = 0; k < layout.lines.size(); ++k) {
+                const TextLine& line = layout.lines[k];
+                const bool last = k + 1 == layout.lines.size();
+                const uint32_t a = std::max(lo, line.begin), b = std::min(hi, line.end);
+                const bool pastEnd = !last && hi > line.end;
+                if (a > b || (a == b && !pastEnd)) continue;
+                const float x0 = layout.caretX(a, res_);
+                float x1 = layout.caretX(b, res_);
+                if (pastEnd) x1 += s.fontSize * 0.3f;
+                p_.draw->AddRectFilled(pt(origin.x + x0, origin.y + line.y), pt(origin.x + x1, origin.y + line.y + line.height), toU32(selection, opacity));
+            }
+        }
+        if (!n.text.empty()) {
+            TextDrawStyle st;
+            st.origin = pt(origin.x, origin.y);
+            st.scale = p_.scale;
+            st.color = toU32(s.color, 1.0f);
+            st.opacity = opacity;
+            st.clip = p_.clip;
+            st.font = [this](AssetId id) { return res_.font(id); };
+            drawTextLayout(p_.draw, layout, st);
+        }
+        if (focused && std::fmod(ui_.caretTime(), 1.0f) < 0.55f && !layout.lines.empty()) {
+            const uint32_t at = ui_.shownOffset(i, n.caret);
+            const TextLine& line = layout.lines[static_cast<size_t>(layout.lineOf(at))];
+            const float x = origin.x + layout.caretX(at, res_);
+            const float h = std::min(line.height, s.fontSize * 1.15f);
+            const float y = origin.y + line.y + (line.height - h) * 0.5f;
             p_.draw->AddLine(pt(x, y), pt(x, y + h), toU32(s.color, opacity), std::max(1.0f, p_.scale * 1.5f));
         }
         popClip();

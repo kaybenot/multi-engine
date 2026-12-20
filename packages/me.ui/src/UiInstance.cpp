@@ -39,6 +39,7 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.placeholder = e.placeholder;
     c.chart = e.chart;
     c.password = e.password;
+    c.multiline = e.multiline;
     c.maxLength = e.maxLength;
     c.value = e.value;
     c.min = e.min;
@@ -511,8 +512,7 @@ const TextLayout& UiInstance::textLayout(int i, std::string_view text, float wra
     p.rich = isRichText(i);
     p.token = [this](std::string_view name, Color& out) { return token(name, out); };
     p.icon = [this](std::string_view name) { return icon(name); };
-    static EstimateResources fallback;
-    layoutText(text, p, resources_ ? *resources_ : static_cast<UiResources&>(fallback), c.layout);
+    layoutText(text, p, measurer(), c.layout);
     c.source.assign(text);
     c.wrap = wrapWidth;
     c.align = alignWidth;
@@ -539,6 +539,66 @@ const TextLayout& UiInstance::labelLayout(int i, Vec2& origin) {
     else if (s.verticalAlign == VerticalAlign::Bottom) y += r.h - l.size.y;
     origin = {r.x, y};
     return l;
+}
+
+UiResources& UiInstance::measurer() {
+    static EstimateResources fallback;
+    return resources_ ? *resources_ : static_cast<UiResources&>(fallback);
+}
+
+uint32_t UiInstance::shownOffset(int i, int byte) const {
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    byte = std::clamp(byte, 0, static_cast<int>(n.text.size()));
+    if (!n.desc.password) return static_cast<uint32_t>(byte);
+    return static_cast<uint32_t>(utf8Count(std::string_view(n.text).substr(0, static_cast<size_t>(byte))));  // one '*' per character
+}
+
+int UiInstance::textOffset(int i, uint32_t shown) const {
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.desc.password) return std::min(static_cast<int>(shown), static_cast<int>(n.text.size()));
+    int byte = 0;
+    for (uint32_t k = 0; k < shown && byte < static_cast<int>(n.text.size()); ++k) byte = nextCodepoint(n.text, byte);
+    return byte;
+}
+
+const TextLayout& UiInstance::fieldLayout(int i, Vec2& origin) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.styled || n.styleVersion != styleVersion_) resolveStyle(n, 0.0f);
+    const Edges& pad = n.desc.layout.padding;
+    const Rect c{n.rect.x + pad.left, n.rect.y + pad.top, std::max(0.0f, n.rect.w - pad.horizontal()), std::max(0.0f, n.rect.h - pad.vertical())};
+    const bool multi = n.desc.multiline && !n.desc.password;
+    const TextLayout& l = textLayout(i, displayText(i), multi ? std::max(1.0f, c.w) : 0.0f, multi ? c.w : 0.0f);
+    origin = {c.x - n.scroll.x, multi ? c.y - n.scroll.y : c.y + (c.h - l.size.y) * 0.5f};
+    return l;
+}
+
+void UiInstance::scrollToCaret(int i) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (n.desc.type != ElementType::InputField) return;
+    Vec2 origin;
+    const TextLayout& l = fieldLayout(i, origin);
+    const Edges& pad = n.desc.layout.padding;
+    const float w = std::max(0.0f, n.rect.w - pad.horizontal()), h = std::max(0.0f, n.rect.h - pad.vertical());
+    const uint32_t shown = shownOffset(i, n.caret);
+    const float x = l.caretX(shown, measurer());
+    if (x - n.scroll.x > w - 2.0f) n.scroll.x = x - w + 2.0f;
+    if (x < n.scroll.x) n.scroll.x = x;
+    n.scroll.x = std::clamp(n.scroll.x, 0.0f, std::max(0.0f, l.size.x - w + 2.0f));
+    if (n.desc.multiline && !n.desc.password && !l.lines.empty()) {
+        const TextLine& line = l.lines[static_cast<size_t>(l.lineOf(shown))];
+        if (line.y + line.height - n.scroll.y > h) n.scroll.y = line.y + line.height - h;
+        if (line.y < n.scroll.y) n.scroll.y = line.y;
+        n.scroll.y = std::clamp(n.scroll.y, 0.0f, std::max(0.0f, l.size.y - h));
+    } else {
+        n.scroll.y = 0.0f;
+    }
+    touched();
+}
+
+int UiInstance::caretFromPointer(int i, Vec2 p) {
+    Vec2 origin;
+    const TextLayout& l = fieldLayout(i, origin);
+    return textOffset(i, l.caretAt({p.x - origin.x, p.y - origin.y}, measurer()));
 }
 
 int UiInstance::linkUnder(int i, Vec2 p) {
@@ -804,7 +864,9 @@ Vec2 UiInstance::measure(int i, float maxWidth) {
         if (t == ElementType::Dropdown) extra = s.fontSize * 1.0f;
         const float lineH = resources_ ? resources_->lineHeight(s.font, s.fontSize) : s.fontSize * 1.2f;
         Vec2 ts{0.0f, lineH};
-        if (isRichText(i)) {
+        if (t == ElementType::InputField && n.desc.multiline && !n.desc.password) {
+            ts = textLayout(i, text, innerMax > 0 ? std::max(1.0f, innerMax) : 0.0f, 0.0f).size;
+        } else if (isRichText(i)) {
             const bool wrap = s.wrap && t != ElementType::Toggle;
             ts = textLayout(i, text, wrap && innerMax > 0 ? std::max(1.0f, innerMax - extra) : 0.0f, 0.0f).size;
         } else if (!text.empty()) {
@@ -1606,12 +1668,14 @@ void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
         changed = true;
         return true;
     };
+    const bool multi = n.desc.multiline && !password;
     auto insertText = [&](std::string_view s) {
         std::string add;
         for (size_t k = 0; k < s.size(); ++k) {
             const char ch = s[k];
-            if (ch == '\r' && k + 1 < s.size() && s[k + 1] == '\n') continue;  // CR LF: one space
-            if (ch == '\n' || ch == '\r' || ch == '\t') add += ' ';
+            if (ch == '\r' && k + 1 < s.size() && s[k + 1] == '\n') continue;  // CR LF: one space (one line break)
+            if (ch == '\n' || ch == '\r') add += multi ? '\n' : ' ';
+            else if (ch == '\t') add += ' ';
             else if (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F) add += ch;
         }
         if (n.desc.maxLength > 0) {  // whole characters only; the selection makes room
@@ -1672,10 +1736,40 @@ void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
         else if (a != c && !in.shift) moveCaret(selHi(), false);
         else moveCaret(nextCodepoint(t, c), in.shift);
     }
-    if (in.home) moveCaret(0, in.shift);
-    if (in.end) moveCaret(static_cast<int>(t.size()), in.shift);
+    const bool lines = multi && (in.home || in.end || in.lineUp || in.lineDown || in.pageUp || in.pageDown);
+    if (lines) {  // by lines: Home / End of the line (Ctrl: of the text), Up / Down keep the x they started at
+        Vec2 origin;
+        const TextLayout& l = fieldLayout(i, origin);
+        UiResources& res = measurer();
+        const uint32_t shown = shownOffset(i, c);
+        const int line = l.lineOf(shown);
+        const bool vertical = in.lineUp || in.lineDown || in.pageUp || in.pageDown;
+        if (!vertical) n.caretGoal = -1.0f;
+        else if (n.caretGoal < 0.0f) n.caretGoal = l.caretX(shown, res);
+        if (in.home) moveCaret(word ? 0 : textOffset(i, l.lines[static_cast<size_t>(line)].begin), in.shift);
+        if (in.end) moveCaret(word ? static_cast<int>(t.size()) : textOffset(i, l.caretOnLine(line, 1e30f, res)), in.shift);
+        if (vertical) {
+            const float viewH = std::max(1.0f, n.rect.h - n.desc.layout.padding.vertical());
+            const float lineH = std::max(1.0f, l.lines[static_cast<size_t>(line)].height);
+            const int page = std::max(1, static_cast<int>(viewH / lineH) - 1);
+            const int step = in.lineUp ? -1 : in.lineDown ? 1 : in.pageUp ? -page : page;
+            const int target = line + step;
+            if (target < 0) moveCaret(0, in.shift);
+            else if (target >= static_cast<int>(l.lines.size())) moveCaret(static_cast<int>(t.size()), in.shift);
+            else moveCaret(textOffset(i, l.caretOnLine(target, n.caretGoal, res)), in.shift);
+        }
+    } else {
+        if (in.home) moveCaret(0, in.shift);
+        if (in.end) moveCaret(static_cast<int>(t.size()), in.shift);
+    }
+    if (!lines || !(in.lineUp || in.lineDown || in.pageUp || in.pageDown)) {
+        if (in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || in.paste || in.cut) n.caretGoal = -1.0f;
+    }
+    const bool newline = multi && in.enter && !word;  // Enter: a new line; Ctrl+Enter submits
+    if (newline) insertText("\n");
     const bool shortcut = shortcuts && (in.selectAll || in.copy || in.cut || in.paste);
-    if (in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || shortcut) {
+    const bool acted = in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || shortcut || lines || newline;
+    if (acted) {
         caretTime_ = 0.0f;
         touched();
     }
@@ -1683,7 +1777,8 @@ void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
         layoutDirty_ = true;
         change(i);
     }
-    if (in.enter && isAlive(i)) submit(i);
+    if (acted && isAlive(i)) scrollToCaret(i);  // (the wheel may have scrolled it away: that stays until the caret moves)
+    if (in.enter && !newline && isAlive(i)) submit(i);
     if (in.escape) focus(-1);
 }
 
@@ -1747,7 +1842,17 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
         pointerButton(1, (in.otherPressed & 2u) != 0 && in.hasPointer, (in.otherReleased & 2u) != 0, over, in);
         pointerButton(2, (in.otherPressed & 4u) != 0 && in.hasPointer, (in.otherReleased & 4u) != 0, over, in);
     }
-    if (in.hasPointer && (in.wheel.x != 0.0f || in.wheel.y != 0.0f) && hit >= 0 && !overPopup) {
+    clickClock_ += in.dt;
+    const bool wheel = in.hasPointer && (in.wheel.x != 0.0f || in.wheel.y != 0.0f) && hit >= 0 && !overPopup;
+    const int wheelField = wheel ? interactiveAncestor(hit) : -1;
+    if (wheelField >= 0 && nodes_[static_cast<size_t>(wheelField)].desc.type == ElementType::InputField && nodes_[static_cast<size_t>(wheelField)].desc.multiline) {
+        Node& f = nodes_[static_cast<size_t>(wheelField)];  // a multi-line text field scrolls its lines
+        Vec2 origin;
+        const TextLayout& l = fieldLayout(wheelField, origin);
+        const float viewH = std::max(0.0f, f.rect.h - f.desc.layout.padding.vertical());
+        f.scroll.y = std::clamp(f.scroll.y - in.wheel.y * kWheelStep, 0.0f, std::max(0.0f, l.size.y - viewH));
+        touched();
+    } else if (wheel) {
         const int sv = scrollAncestor(hit);
         if (sv >= 0) {
             Node& n = nodes_[static_cast<size_t>(sv)];
@@ -1786,6 +1891,27 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             if (t == ElementType::InputField || t == ElementType::Slider) focus(target);
             else if (focused_ >= 0 && nodes_[static_cast<size_t>(focused_)].desc.type == ElementType::InputField) focus(-1);
             if (t == ElementType::Slider) sliderFromPointer(target, in.pointer);
+            if (t == ElementType::InputField) {  // the caret where it was clicked (Shift: the selection grows); a double click selects a word
+                Node& f = nodes_[static_cast<size_t>(target)];
+                f.caret = caretFromPointer(target, in.pointer);
+                if (!in.shift) f.anchor = f.caret;
+                const bool twice = lastClickNode_ == target && clickClock_ - lastClick_ < 0.4f &&
+                                   std::fabs(in.pointer.x - lastClickAt_.x) < 6.0f && std::fabs(in.pointer.y - lastClickAt_.y) < 6.0f;
+                if (twice && !f.desc.password) {
+                    f.anchor = f.caret > 0 && charClass(f.text[static_cast<size_t>(f.caret - 1)]) == CharClass::Word ? prevWord(f.text, f.caret) : f.caret;
+                    int e = f.caret;
+                    while (e < static_cast<int>(f.text.size()) && charClass(f.text[static_cast<size_t>(e)]) == CharClass::Word) ++e;
+                    f.caret = e;
+                    lastClickNode_ = -1;
+                } else {
+                    lastClickNode_ = target;
+                    lastClick_ = clickClock_;
+                    lastClickAt_ = in.pointer;
+                }
+                f.caretGoal = -1.0f;
+                caretTime_ = 0.0f;
+                scrollToCaret(target);
+            }
             touched();
         } else if (focused_ >= 0) {
             focus(-1);  // a click on nothing takes the focus away (text fields stop typing)
@@ -1793,6 +1919,15 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
     }
     if (in.down && pressed_ >= 0 && isAlive(pressed_) && nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::Slider && in.hasPointer)
         sliderFromPointer(pressed_, in.pointer);
+    if (in.down && !in.pressed && pressed_ >= 0 && isAlive(pressed_) && pressed_ == focused_ && in.hasPointer &&
+        nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::InputField) {  // dragging selects
+        Node& f = nodes_[static_cast<size_t>(pressed_)];
+        const int c = caretFromPointer(pressed_, in.pointer);
+        if (c != f.caret) {
+            f.caret = c;
+            scrollToCaret(pressed_);
+        }
+    }
     if (in.down && scrollDrag_ >= 0 && isAlive(scrollDrag_) && in.hasPointer) {
         Rect track, thumb;
         if (scrollbar(scrollDrag_, track, thumb)) {

@@ -1004,6 +1004,7 @@ ojson toJson(const ElementDesc& e) {
     if (!e.text.empty()) o["text"] = e.text;
     if (!e.placeholder.empty()) o["placeholder"] = e.placeholder;
     if (e.password) o["password"] = true;
+    if (e.multiline) o["multiline"] = true;
     if (e.maxLength != 0) o["maxLength"] = e.maxLength;
     if (e.value != d.value) o["value"] = e.value;
     if (e.min != d.min) o["min"] = e.min;
@@ -1083,6 +1084,7 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
     r.get(j, "text", e.text);
     r.get(j, "placeholder", e.placeholder);
     r.get(j, "password", e.password);
+    r.get(j, "multiline", e.multiline);
     r.get(j, "maxLength", e.maxLength);
     r.get(j, "value", e.value);
     r.get(j, "min", e.min);

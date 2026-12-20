@@ -301,6 +301,7 @@ struct ElementDesc {
     std::string text;         // Text, Button, Toggle (label), InputField (its text), Dropdown (shown with no option)
     std::string placeholder;  // InputField, shown while empty
     bool password = false;    // InputField: shown as dots
+    bool multiline = false;   // InputField: Enter starts a new line (Ctrl+Enter submits), lines wrap at the width
     int maxLength = 0;        // InputField: 0 = no limit (characters)
     float value = 0.0f;       // Slider, ProgressBar; Dropdown: the option's index
     float min = 0.0f, max = 1.0f;

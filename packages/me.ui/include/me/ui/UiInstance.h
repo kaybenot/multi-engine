@@ -143,6 +143,7 @@ struct UiInputFrame {
     // keyboard (pressed or auto-repeated this frame) and typed text
     std::string_view typed;
     bool backspace = false, del = false, left = false, right = false, home = false, end = false;
+    bool lineUp = false, lineDown = false, pageUp = false, pageDown = false;  // arrow keys up / down, Page Up / Down (multi-line text fields)
     bool enter = false, escape = false, tab = false, shift = false, ctrl = false, alt = false;
     // text field shortcuts (Ctrl+A / C / X / V, not with Alt: AltGr is Ctrl+Alt)
     bool selectAll = false, copy = false, cut = false, paste = false;
@@ -182,7 +183,8 @@ public:
         bool checked = false;
         int caret = 0;          // InputField: byte offset
         int anchor = 0;         // InputField: the other end of the selection (none when == caret)
-        Vec2 scroll;            // ScrollView
+        float caretGoal = -1.0f;  // InputField: the x Up / Down keep to (-1: the caret's)
+        Vec2 scroll;            // ScrollView; InputField: how far its text is scrolled
         Vec2 contentSize;       // ScrollView: the size of its children
         int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
         std::shared_ptr<ChartData> chart;  // Chart: its series (bound ones refreshed by update())
@@ -340,6 +342,11 @@ public:
     const TextLayout& textLayout(int i, std::string_view text, float wrapWidth, float alignWidth);
     // The layout of a label as it is drawn (Text, Button, Toggle) and the top left corner it is drawn at.
     const TextLayout& labelLayout(int i, Vec2& origin);
+    // A text field's text as it is drawn (password dots, wrapped when multi-line) and the top left corner it is
+    // drawn at (scrolling included). Caret positions in it: shownOffset / textOffset convert (password dots).
+    const TextLayout& fieldLayout(int i, Vec2& origin);
+    uint32_t shownOffset(int i, int textByte) const;
+    int textOffset(int i, uint32_t shownByte) const;
     // A rich text icon by name (document, then style sheets; 0 = none).
     AssetId icon(std::string_view name) const;
     // The link under the pointer (rich text): its element and index into the layout's links, or -1.
@@ -429,6 +436,12 @@ private:
     int linkNode_ = -1, link_ = -1;          // the rich text link under the pointer
     int linkDownNode_ = -1, linkDown_ = -1;  // where the left button went down on a link
     int linkUnder(int node, Vec2 p);
+    void scrollToCaret(int i);
+    UiResources& measurer();  // resources_, or an estimate when there are none
+    int caretFromPointer(int i, Vec2 p);
+    float clickClock_ = 0.0f, lastClick_ = -1.0f;  // double clicks in text fields
+    Vec2 lastClickAt_;
+    int lastClickNode_ = -1;
     void pointerButton(int button, bool pressed, bool released, int over, const UiInputFrame& in);
     int scrollDrag_ = -1;    // a ScrollView whose scrollbar is dragged
     float scrollGrab_ = 0.0f;
