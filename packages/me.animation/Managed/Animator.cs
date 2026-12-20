@@ -14,7 +14,7 @@ public partial struct Animator : IComponent
     /// <summary>The .animator asset.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Controller;
     /// <summary>Hash of the state the server entered last (<see cref="AnimationParameters.Hash"/> of its name; 0 = not started).
-    /// <see cref="Animation.IsInState"/> compares it for you.</summary>
+    /// <see cref="Animation.IsInState(EntityId, string)"/> compares it for you.</summary>
     [Sync(SyncMode.Reliable)] public uint State;
     /// <summary>Counts state entries (re-entering the same state too): clients restart the state when it changes.</summary>
     [Sync(SyncMode.Reliable)] public uint Sequence;

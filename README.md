@@ -34,7 +34,7 @@ Rdzeń jest prawie pusty: wszystko poza nim to **pakiety**, które projekt włą
 
 ## Budowanie (Windows, bez IDE)
 
-Wymagania: .NET 8+ SDK, CMake 3.20+ i kompilator MSVC. Wystarczą darmowe „Build Tools for Visual Studio 2022” z komponentem C++. Pełne IDE nie jest potrzebne. `build.bat` sam znajduje MSVC przez `vswhere` i ustawia środowisko.
+Wymagania: .NET 8+ SDK, CMake 3.20+ i kompilator MSVC. Wystarczą darmowe „Build Tools for Visual Studio 2026” z komponentem C++ (z Visual Studio 2022 silnik też się zbuduje, ale bez backendu WebGPU: gotowy Dawn wymaga MSVC 14.50+). Pełne IDE nie jest potrzebne. `build.bat` sam znajduje MSVC przez `vswhere` i ustawia środowisko.
 
 ```bat
 build.bat                  :: silnik C# + C++ (Release): edytor, GameServer, GameClient, testy
