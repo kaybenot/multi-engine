@@ -103,6 +103,18 @@ bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, 
         for (const std::string& b : c.regionBones) w.str(b);
         w.u32(static_cast<uint32_t>(c.regionExclude.size()));
         for (const std::string& b : c.regionExclude) w.str(b);
+        w.u32(static_cast<uint32_t>(c.entries.size()));
+        for (const ClipEntry& e : c.entries) {
+            w.u64(e.from);
+            w.u32(e.fromClip);
+            w.f32(e.duration);
+            w.u32(static_cast<uint32_t>(e.bones.size()));
+            for (const ClipEntry::Bone& b : e.bones) {
+                w.str(b.name);
+                w.vec3(b.translation);
+                w.f32(b.rotation.x), w.f32(b.rotation.y), w.f32(b.rotation.z), w.f32(b.rotation.w);
+            }
+        }
     }
     // property keys: what the server reads
     for (size_t i = 0; i < set.clips.size(); ++i) {
@@ -217,6 +229,25 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoa
                 if (!r.ok() || n > 65535) return r.fail("not a valid .anim file: ", path, error);
                 list->resize(n);
                 for (std::string& b : *list) b = r.str();
+            }
+        }
+        if (version >= 5) {
+            const uint32_t entries = r.u32();
+            if (!r.ok() || entries > 1024) return r.fail("not a valid .anim file: ", path, error);
+            c.entries.resize(entries);
+            for (ClipEntry& e : c.entries) {
+                e.from = r.u64();
+                e.fromClip = r.u32();
+                e.duration = r.f32();
+                const uint32_t bones = r.u32();
+                if (!r.ok() || bones > 65535) return r.fail("not a valid .anim file: ", path, error);
+                e.bones.resize(bones);
+                for (ClipEntry::Bone& b : e.bones) {
+                    b.name = r.str();
+                    b.hash = nameHash(b.name);
+                    b.translation = r.vec3();
+                    b.rotation.x = r.f32(), b.rotation.y = r.f32(), b.rotation.z = r.f32(), b.rotation.w = r.f32();
+                }
             }
         }
         if (!r.ok() || c.frameCount == 0 || c.frameCount > kMaxFrames || trackCounts[i] > 65535 || !(c.sampleRate > 0))

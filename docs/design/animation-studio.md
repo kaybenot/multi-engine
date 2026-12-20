@@ -417,3 +417,31 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   clip was converted from, which is gone once the file changed; the studio offers Replace and Keep mine instead, and
   undo after Replace keeps the user's version. Foot contacts are not detected during conversion (the Animation
   window's tool still does it on demand). Regions are not matched to presets automatically.
+* Stage 5: done: `Inertialization.h` in `me.animation`: `InertialCurve` (the quintic of Bollo's GDC 2018 talk: starts
+  at the offset with the pose's velocity, ends at zero with zero velocity and acceleration; a velocity away from zero is
+  dropped, a fast approach shortens the decay) and `Inertializer` (per bone a translation offset along its direction
+  and a rotation offset about its axis, decayed over the transition and added to the new pose before IK). It is the
+  default for `AnimationPlayer` (`kAnimationCrossFade` / `FlagCrossFade` opts out) and for animator transitions
+  (`"blend": "crossfade"` opts out; the Animator window has a Blend combo, the MCP tool documents the key). The
+  machine itself is unchanged: `MachineState` counts started fades (`transitions`) and says whether the fade is
+  inertialized; at pose level the layer shows only the state it goes to and the pose pass starts the inertializer from
+  the pose shown the frame before (and the one before that for velocity). Fields and events still fade by weight, so the
+  server's timing is the same either way. Entry variants: `ClipEntry` (the clip before it by file and name hash, a
+  duration and a per-bone delta at the clip's start), `.clip` `"entries"`, `.anim` v5, `makeEntry`, `findEntry` and
+  `EntryCorrection` (the delta fading out with a smoothstep); used instead of the inertializer when the clip that just
+  played matches, on an `AnimationPlayer` and in the base layer of an Animator. `.clip` `"follows"` (file, clip name, hand-over time or the end).
+  In the studio: a Follows section in the inspector (add a clip it follows, hand-over time, Match start, Make / Update /
+  Remove entry with its duration) and playback with a lead-in (the end of the clip before, then this clip with the
+  entry or the default inertialized transition, as a game shows it). Tests (`InertializationTests.cpp`): the curve's
+  ends, monotony, start velocity, dropped and shortened cases; the inertializer's first frame (the pose on screen),
+  halfway, exact end, the offset riding on a moving target, velocity carried over, size mismatches; entries made,
+  stored in `.clip` and `.anim`, picked by name then by file, applied and finished, bones a skeleton lacks; the state
+  machine's `"blend"` round trip and transition counter. me.animation 0.8.0 (dependents updated), me.animation.studio
+  0.4.0.
+  Changes against the plan: an entry variant is one delta pose that fades out with a fixed smoothstep over its
+  duration, not a keyed additive track: it covers the "first N frames decaying to zero" case, and its duration is
+  editable, but its shape is not keyed yet. Entries apply only on the base layer of an Animator (a masked layer's
+  correction would need the layer's mask at pose level) and not on zero-time transitions (the state before is gone by
+  then). The lead-in is a playback mode with a label on the timeline rather than greyed frames drawn left of frame 0.
+  The Sequence panel and `"exitPose"` markers are left for stage 7, where they fit with the tutorial and sample (a
+  combo authored end to end); pose matching at the transition stays a later stage, as planned.

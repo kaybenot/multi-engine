@@ -601,13 +601,21 @@ bool AnimationSystem::refreshModel(World& world, Instance& inst) {
 
 void AnimationSystem::start(Instance& inst, const AnimationPlayer& player, double initialTime) {
     const float fade = inst.started ? player.fade : 0.0f;
+    // the clip that played before (for an entry variant of the new one)
+    const bool hadClip = inst.started && inst.current.valid() && inst.current.single.clip;
+    const uint64_t beforeAsset = hadClip ? inst.current.asset : 0;
+    const uint32_t beforeClip = hadClip ? inst.current.single.clip->nameHash : 0;
     if (inst.current.valid() && fade > 0.0f) {  // what was playing fades out (only if something was visible)
         inst.previous = std::move(inst.current);
         inst.fadeElapsed = 0.0f;
         inst.fadeDuration = fade;
+        // bones: an inertialized transition from the pose on screen (fields and events still cross-fade)
+        inst.inertialFade = !(player.flags & kAnimationCrossFade);
+        if (inst.inertialFade) inst.inertialStart = true, inst.inertialDuration = fade;
     } else {
         inst.previous = Motion{};
         inst.fadeDuration = 0.0f;
+        inst.inertialFade = false;
     }
     std::memcpy(inst.clipName, player.clip, sizeof(inst.clipName));
     inst.clipName[sizeof(inst.clipName) - 1] = 0;
@@ -621,6 +629,14 @@ void AnimationSystem::start(Instance& inst, const AnimationPlayer& player, doubl
     inst.current.speed = player.speed;
     inst.current.time = initialTime;
     if (initialTime > 0.05) inst.current.eventsStarted = true, inst.current.eventsAt = initialTime;  // joined late: no events from before
+    inst.entryStart = false;
+    if (hadClip && inst.current.single.clip && !(player.flags & kAnimationCrossFade))
+        if (const ClipEntry* e = findEntry(*inst.current.single.clip, beforeAsset, beforeClip)) {
+            inst.pendingEntry = *e;
+            inst.entryStart = true;
+            inst.inertialStart = false;
+            inst.inertialFade = inst.previous.valid();  // the entry makes the transition: `previous` only fades fields
+        }
 }
 
 void AnimationSystem::updatePlayer(World& world, Instance& inst, const AnimationPlayer& player, float dt) {
@@ -701,6 +717,7 @@ void AnimationSystem::updatePlayer(World& world, Instance& inst, const Animation
     // bones: sampled in the pose pass at the end of update(), with every other entity's
     if (skinned && (inst.current.valid() || inst.previous.valid())) {
         inst.pose = Instance::Pose::Player;
+        inst.poseDt = paused ? 0.0f : dt;
         inst.poseWeight = w;
     } else {
         inst.posed = false;
@@ -813,7 +830,7 @@ void AnimationSystem::poseInstance(Instance& inst) {
             inst.local.resize(skeleton.bones.size());
             for (size_t i = 0; i < skeleton.bones.size(); ++i) inst.local[i] = skeleton.bones[i].rest;
         }
-        if (inst.previous.valid()) {
+        if (inst.previous.valid() && !(inst.inertialFade && inst.current.valid())) {
             sampleMotion(inst.previous, skeleton, inst.blendFrom, inst.scratch);
             const float w = inst.poseWeight;
             for (size_t i = 0; i < inst.local.size(); ++i) inst.local[i] = blend(inst.blendFrom[i], inst.local[i], w);
@@ -872,8 +889,38 @@ void AnimationSystem::poseInstance(Instance& inst) {
             }
         }
     }
+    inertialize(inst);
     solveIk(inst);
     finishPose(inst);
+}
+
+// An inertialized transition over the pose just made (before IK: IK targets are reached exactly), and the pose kept
+// for the next one.
+void AnimationSystem::inertialize(Instance& inst) {
+    if (inst.entryStart) {
+        inst.entryStart = false;
+        inst.inertialStart = false;
+        inst.inertial.stop();
+        inst.entry.start(inst.pendingEntry, *inst.skeleton);
+        inst.entry.apply(inst.local, 0.0f);
+    } else if (inst.inertialStart) {
+        inst.entry.stop();
+        inst.inertialStart = false;
+        const bool shownLast = inst.shownFrame + 1 == frame_;
+        if (shownLast) {
+            const bool before = inst.shownBefore.size() == inst.shown.size();
+            static const std::vector<BoneTransform> none;
+            inst.inertial.start(inst.shown, before ? inst.shownBefore : none, inst.shownDt, inst.local, inst.inertialDuration);
+        }
+        inst.inertial.apply(inst.local, 0.0f);
+    } else {
+        inst.inertial.apply(inst.local, inst.poseDt);
+        inst.entry.apply(inst.local, inst.poseDt);
+    }
+    inst.shownBefore.swap(inst.shown);
+    inst.shown = inst.local;
+    inst.shownDt = inst.poseDt;
+    inst.shownFrame = frame_;
 }
 
 void AnimationSystem::gatherIk(World& world, Instance& inst, float dt) {
@@ -1197,11 +1244,37 @@ bool AnimationSystem::updateAnimator(World& world, Instance& inst, const Animato
         if (!stepLayer(world, inst, l, state, sequence, startTick, animator.speed, dt, params, local, weights[l], frames[l])) weights[l] = 0.0f;
     }
 
-    // bones: what the layers play is sampled in the pose pass at the end of update(), with every other entity's
+    // bones: what the layers play is sampled in the pose pass at the end of update(), with every other entity's.
+    // An inertialized transition shows only the state it goes to; the pose pass decays the difference from the pose
+    // on screen (fields and events still cross-fade: the machine and the server's timing are the same either way).
     if (inst.skeleton) {
-        inst.poseLayers[0] = {base.cur, base.next, base.w, 1.0f};
-        for (int l = 1; l < count; ++l) inst.poseLayers[l] = {frames[l].cur, frames[l].next, frames[l].w, weights[l]};
+        frames[0] = base;
+        weights[0] = 1.0f;
+        for (int l = 0; l < count; ++l) {
+            const MachineState& m = l == 0 ? inst.machine : inst.layers[static_cast<size_t>(l) - 1].machine;
+            if (m.transitions != inst.seenTransitions[l]) {
+                inst.seenTransitions[l] = m.transitions;
+                // the base layer: an entry variant of the state's clip for the clip of the state before it
+                const LayerFrame& f = frames[l];
+                const ClipEntry* entry = nullptr;
+                if (l == 0 && m.inertialFade && f.next && f.cur && f.cur->single.clip && f.next->single.clip)
+                    entry = findEntry(*f.next->single.clip, f.cur->asset, f.cur->single.clip->nameHash);
+                if (entry) {
+                    inst.pendingEntry = *entry;
+                    inst.entryStart = true;
+                    inst.inertialStart = false;
+                } else if (m.inertialFade && m.next >= 0 && m.fadeDuration > 0.0f && !inst.entryStart) {
+                    // two layers in one frame: the longer of their times
+                    inst.inertialDuration = inst.inertialStart ? std::max(inst.inertialDuration, m.fadeDuration) : m.fadeDuration;
+                    inst.inertialStart = true;
+                }
+            }
+            const LayerFrame& f = frames[l];
+            inst.poseLayers[l] = m.inertialFade && f.next ? Instance::PoseLayer{f.next, nullptr, 0.0f, weights[l]}
+                                                          : Instance::PoseLayer{f.cur, f.next, f.w, weights[l]};
+        }
         inst.poseLayerCount = count;
+        inst.poseDt = dt * animator.speed;
     }
     // property tracks: the base, then each layer over what is under it (its weight of the way)
     Motion* cur = base.cur && base.cur->valid() ? base.cur : nullptr;

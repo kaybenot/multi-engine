@@ -318,6 +318,31 @@ json ClipSource::toJson() const {
         if (region.locked) rj["locked"] = true;
         j["region"] = std::move(rj);
     }
+    if (!follows.empty()) {
+        json fj = json::array();
+        for (const ClipFollow& f : follows) {
+            json one{{"clip", AssetDatabase::idToString(f.clip)}};
+            if (!f.name.empty()) one["name"] = f.name;
+            if (f.at < 0.0f) one["at"] = "end";
+            else one["at"] = f.at;
+            fj.push_back(std::move(one));
+        }
+        j["follows"] = std::move(fj);
+    }
+    if (!entries.empty()) {
+        json ej = json::array();
+        for (const ClipEntry& e : entries) {
+            json bones = json::array();
+            for (const ClipEntry::Bone& b : e.bones)
+                bones.push_back({{"bone", b.name},
+                                 {"position", {b.translation.x, b.translation.y, b.translation.z}},
+                                 {"rotation", {b.rotation.x, b.rotation.y, b.rotation.z, b.rotation.w}}});
+            json one{{"from", AssetDatabase::idToString(e.from)}, {"duration", e.duration}, {"bones", std::move(bones)}};
+            if (!e.fromName.empty()) one["name"] = e.fromName;
+            ej.push_back(std::move(one));
+        }
+        j["entries"] = std::move(ej);
+    }
     if (rootVelocity.x != 0.0f || rootVelocity.y != 0.0f || rootVelocity.z != 0.0f)
         j["rootVelocity"] = {rootVelocity.x, rootVelocity.y, rootVelocity.z};
     return j;
@@ -360,6 +385,43 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
         out.region.bones = rj->value("bones", std::vector<std::string>());
         out.region.exclude = rj->value("exclude", std::vector<std::string>());
         out.region.locked = rj->value("locked", false);
+    }
+    auto floats = [](const json& a, float* v, size_t n) {
+        if (!a.is_array() || a.size() != n) return false;
+        for (size_t i = 0; i < n; ++i) {
+            if (!a[i].is_number()) return false;
+            v[i] = a[i].get<float>();
+        }
+        return true;
+    };
+    for (const json& fj : j.value("follows", json::array())) {
+        if (!fj.is_object()) continue;
+        ClipFollow f;
+        f.clip = AssetDatabase::idFromString(fj.value("clip", std::string()));
+        f.name = fj.value("name", std::string());
+        if (const auto at = fj.find("at"); at != fj.end() && at->is_number()) f.at = std::max(0.0f, at->get<float>());
+        if (f.clip) out.follows.push_back(std::move(f));
+    }
+    for (const json& ej : j.value("entries", json::array())) {
+        if (!ej.is_object()) continue;
+        ClipEntry e;
+        e.from = AssetDatabase::idFromString(ej.value("from", std::string()));
+        e.fromName = ej.value("name", std::string());
+        e.fromClip = e.fromName.empty() ? 0 : nameHash(e.fromName);
+        e.duration = std::max(0.0f, ej.value("duration", 0.25f));
+        for (const json& bj : ej.value("bones", json::array())) {
+            if (!bj.is_object()) continue;
+            ClipEntry::Bone b;
+            b.name = bj.value("bone", std::string());
+            b.hash = nameHash(b.name);
+            float t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+            if (const auto p = bj.find("position"); p != bj.end()) floats(*p, t, 3);
+            if (const auto r = bj.find("rotation"); r != bj.end()) floats(*r, q, 4);
+            b.translation = {t[0], t[1], t[2]};
+            b.rotation = normalize(Quat{q[0], q[1], q[2], q[3]});
+            if (!b.name.empty()) e.bones.push_back(std::move(b));
+        }
+        if (e.from) out.entries.push_back(std::move(e));
     }
     for (const json& tj : j.value("tracks", json::array())) {
         if (!tj.is_object()) continue;
@@ -563,6 +625,7 @@ bool compileClip(const ClipSource& source, AnimationClip& out, std::string* erro
     out.regionPreset = source.region.preset;
     out.regionBones = source.region.bones;
     out.regionExclude = source.region.exclude;
+    out.entries = source.additive ? std::vector<ClipEntry>{} : source.entries;  // an additive clip adds; it has no start pose to enter
     out.events = source.events;
     for (ClipEvent& e : out.events) e.nameHash = nameHash(e.name), e.time = std::clamp(e.time, 0.0f, source.length);
     out.markers = source.markers;

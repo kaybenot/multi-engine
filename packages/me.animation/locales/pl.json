@@ -401,6 +401,9 @@
     "Server (sent to clients)": "Serwer (wysyła klientom)",
     "Clients only (cosmetic)": "Tylko klienci (kosmetyczne)",
     "Both": "Obie strony",
-    "Track Side": "Strona ścieżki"
+    "Track Side": "Strona ścieżki",
+    "Cross-fade": "Przenikanie",
+    "Inertialized": "Inercjalizowane",
+    "Inertialized: only the new state plays and the difference from the pose on screen fades out. Cross-fade: both states play and are mixed.": "Inercjalizowane: gra tylko nowy stan, a różnica od pozy na ekranie płynnie wygasa. Przenikanie: grają oba stany i są mieszane."
   }
 }

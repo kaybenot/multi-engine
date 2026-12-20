@@ -359,12 +359,18 @@ void StudioWindow::drawWindow(bool& open) {
     }
     // playback
     const double t = nowSeconds();
+    if (!playing_) leadFollow_ = -1;
     if (playing_ && hasClip_) {
-        const float length = std::max(clip_.length, 1e-3f);
-        time_ += lastFrame_ > 0 ? static_cast<float>(t - lastFrame_) : 0.0f;
-        if (time_ > length) time_ = clip_.loop ? std::fmod(time_, length) : length;
-        unkeyed_.clear();
-        samplePose();
+        const float dt = lastFrame_ > 0 ? static_cast<float>(t - lastFrame_) : 0.0f;
+        if (leadFollow_ >= 0) {
+            updateLeadIn(dt);
+        } else {
+            const float length = std::max(clip_.length, 1e-3f);
+            time_ += dt;
+            if (time_ > length) time_ = clip_.loop ? std::fmod(time_, length) : length;
+            unkeyed_.clear();
+            samplePose();
+        }
     }
     lastFrame_ = t;
 

@@ -227,7 +227,7 @@ void testStateMachine() {
             {"name": "Jump", "speed": 1, "loop": false, "events": [{"name": "Takeoff", "time": 0}, {"name": "Land", "time": 0.9}]}
         ],
         "transitions": [
-            {"from": "Idle", "to": "Walk", "conditions": [{"parameter": "Speed", "op": ">", "value": 0.5}], "duration": 0.2},
+            {"from": "Idle", "to": "Walk", "conditions": [{"parameter": "Speed", "op": ">", "value": 0.5}], "duration": 0.2, "blend": "crossfade"},
             {"from": "Walk", "to": "Idle", "conditions": [{"parameter": "Speed", "op": "<", "value": 0.5}], "duration": 0},
             {"from": "Any", "to": "Jump", "conditions": [{"parameter": "Jump", "op": "trigger"}, {"parameter": "Grounded", "op": "true"}], "duration": 0},
             {"from": "Jump", "to": "Idle", "exitTime": 1, "duration": 0},
@@ -242,6 +242,7 @@ void testStateMachine() {
     CHECK(c.transitions[2].from == -1 && c.transitions[2].conditions[0].op == ConditionOp::Triggered);
     AnimatorController back;  // JSON round trip
     CHECK(AnimatorController::fromJson(c.toJson(), back) && back.transitions.size() == 4 && back.states[2].events.size() == 2 && !back.states[2].loop);
+    CHECK(c.transitions[0].crossFade && !c.transitions[1].crossFade && back.transitions[0].crossFade && !back.transitions[3].crossFade);
 
     const StateLength oneSecond = [](int) { return 1.0f; };
     AnimationParameters params;
@@ -302,8 +303,10 @@ void testStateMachine() {
     MachineState client;
     enterState(c, client, idle);
     CHECK(client.state == idle && client.next < 0);
+    const uint32_t before = client.transitions;
     enterState(c, client, walk);
     CHECK(client.next == walk && near(client.fadeDuration, 0.2f));
+    CHECK(client.transitions == before + 1 && !client.inertialFade);  // Idle -> Walk asks for a cross-fade
     stepMachine(c, &params, client, 0.25f, oneSecond, false, step);
     CHECK(client.state == walk && client.next < 0);
 }
@@ -317,6 +320,7 @@ void testStateMachine() {
 #include "RigTests.cpp"
 #include "CurveToolsTests.cpp"
 #include "ConversionTests.cpp"
+#include "InertializationTests.cpp"
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed (which test)
@@ -333,6 +337,7 @@ int main() {
     rig::run();
     curvetools::run();
     conversion::run();
+    inertial::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

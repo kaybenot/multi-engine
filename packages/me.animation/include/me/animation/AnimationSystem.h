@@ -27,6 +27,7 @@
 #include "me/animation/AnimationClip.h"
 #include "me/animation/AnimationComponents.h"
 #include "me/animation/BlendTree.h"
+#include "me/animation/Inertialization.h"
 #include "me/animation/PropertyAnimation.h"
 #include "me/animation/RuntimeIk.h"
 #include "me/animation/StateMachine.h"
@@ -191,6 +192,23 @@ private:
         enum class Pose : uint8_t { None, Player, Animator };
         Pose pose = Pose::None;
         float poseWeight = 1.0f;
+        // Inertialized transitions (Inertialization.h): the pose shown in the last two frames (before IK), how long
+        // ago, and a transition waiting for this frame's pose (inertialDuration seconds). While one runs, a player's
+        // `previous` still fades its fields and events but is not sampled for bones.
+        Inertializer inertial;
+        std::vector<BoneTransform> shown, shownBefore;
+        uint64_t shownFrame = 0;   // the frame `shown` is from (older than the last frame: no pose to start from)
+        float shownDt = 0.0f;      // between shownBefore and shown
+        float poseDt = 0.0f;       // this frame's time step of the pose (0 while paused)
+        bool inertialStart = false;
+        bool inertialFade = false;  // a player's fade is inertialized: `previous` is not sampled for bones
+        float inertialDuration = 0.0f;
+        uint32_t seenTransitions[AnimatorController::kMaxLayers] = {};  // MachineState::transitions per layer
+        // An entry variant of the clip that just started (AnimationClip::entries) for the clip before it: used
+        // instead of the inertialized transition.
+        EntryCorrection entry;
+        ClipEntry pendingEntry;
+        bool entryStart = false;
         struct PoseLayer {  // a layer of the animator this frame (stepLayer's result and the layer's weight)
             Motion* cur = nullptr;
             Motion* next = nullptr;
@@ -255,6 +273,7 @@ private:
     void updatePlayer(World& world, Instance& inst, const AnimationPlayer& player, float dt);
     void updateOverlay(World& world, Instance& inst, const AnimationPlayer& player, float dt);
     void poseInstance(Instance& inst);  // (any thread: touches nothing but the instance)
+    void inertialize(Instance& inst);
     bool updateAnimator(World& world, Instance& inst, const Animator& animator, float dt);
     // One layer's machine this frame: follows the server's state (or runs here for a local entity), its events
     // (`weight`: the layer's), and what it plays now.

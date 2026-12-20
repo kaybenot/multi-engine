@@ -266,6 +266,7 @@ void StudioWindow::drawInspector() {
         ui::hint(tr("Select a joint in the viewport, the picker or the list."));
     }
     drawClipPanel();
+    drawFollowsPanel();
     drawRigPanel();
 }
 
@@ -439,6 +440,13 @@ void StudioWindow::drawTimeline(float height) {
     if (!unkeyed_.empty()) {
         ImGui::SameLine();
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color(ui::Role::Warn)), "%s", tr("Unkeyed changes: K keys them, moving the time drops them"));
+    }
+
+    if (leadFollow_ >= 0 && static_cast<size_t>(leadFollow_) < clip_.follows.size()) {
+        ImGui::SameLine();
+        const std::string name = context_.assets().displayName(clip_.follows[static_cast<size_t>(leadFollow_)].clip);
+        if (leadLeft_ > 0.0f) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color(ui::Role::TextDim)), tr("Lead-in: %s (%.2f s)"), name.c_str(), leadLeft_);
+        else ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color(ui::Role::TextDim)), tr("After %s"), name.c_str());
     }
 
     // the ruler and the key rows: the clip (every key), then each bone of the selection

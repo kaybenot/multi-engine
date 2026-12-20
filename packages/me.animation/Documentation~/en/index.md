@@ -6,7 +6,7 @@ Skeletal animation and animation of component fields: models with a skeleton (ch
 |---|---|
 | import (editor) | FBX / glTF with bones or animated nodes → `.mesh` with weights, `.skel` (skeleton) and `.anim` (clips, sampled 30 times a second) |
 | server | sets `AnimationPlayer` (which clip, speed, looping) and knows clip lengths ([Animation.ClipLength](api:Animation.ClipLength)), but never computes poses |
-| client | plays the clip every frame, cross-fades to a new one, computes the bone matrices and the model's bounds |
+| client | plays the clip every frame, blends to a new one ([transitions](#transitions)), computes the bone matrices and the model's bounds |
 | both sides | fields of components from clips (`Transform`, lights, the game's fields) are computed by the sides that have them: nothing goes over the network while they move |
 | GPU | one compute pass deforms the mesh; every pass (camera, shadows, renderer features) draws the result like a static mesh |
 
@@ -100,7 +100,7 @@ Parameters live in the [AnimationParameters](api:AnimationParameters) component 
 An animator controller (`.animator`, Project → Create → Animation → Animator Controller) is a state machine of animations: states play a clip or a blend tree, and transitions move between them when conditions on parameters hold. Double-clicking it opens the **Animator** window (also Window → Animator):
 
 - **States** play a model's clip or a blend tree (the *Motion* field; a file can be dropped from the Project panel), with a speed and looping. The orange state is the default one. Right-click the background: new state; a state: *Make transition*, *Set as default state*, *Delete state*. The middle mouse button pans.
-- **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip) and a cross-fade time. **Any State** gives transitions from every state (a jump, a hit reaction).
+- **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip), a fade time and a *blend*: inertialized (the default) or cross-fade (see [transitions](#transitions)). **Any State** gives transitions from every state (a jump, a hit reaction).
 - **Parameters**: `float`, `bool` and `trigger`. A trigger is a counter: [Animation.SetTrigger](api:Animation.SetTrigger) increments it and a transition uses one increment up. They all live in [AnimationParameters](api:AnimationParameters) (eight per entity), together with the parameters of the states' blend trees.
 - **Events** of a state ("Hit" at 40 % of an attack): with *server* checked it is a gameplay event emitted in the server's world (damage, logic), unchecked a cosmetic one emitted in every client's world (footsteps, particles).
 
@@ -133,9 +133,20 @@ public sealed class HeroAnimationSystem : ServerSystem
 }
 ```
 
-Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client cross-fades to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. So does a client's **own predicted character** (the one its movement intent drives): its machine runs on this client without waiting for the server, so its states follow the predicted movement at once; set its parameters on the client too (a client system calling `Animation.SetFloat` for `ClientNet.OwnCharacter` every frame, from the predicted `CharacterController`) and its blend trees do not lag a round trip either. Its gameplay (server) events still happen only on the server; other players see the server's machine. `Animator` takes precedence over `AnimationPlayer` on the same entity.
+Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client blends to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. So does a client's **own predicted character** (the one its movement intent drives): its machine runs on this client without waiting for the server, so its states follow the predicted movement at once; set its parameters on the client too (a client system calling `Animation.SetFloat` for `ClientNet.OwnCharacter` every frame, from the predicted `CharacterController`) and its blend trees do not lag a round trip either. Its gameplay (server) events still happen only on the server; other players see the server's machine. `Animator` takes precedence over `AnimationPlayer` on the same entity.
 
 The MCP tool `animation_controller` creates or changes a whole controller from JSON (states with a model and clip or a `.blendtree`, transitions, parameters, events).
+
+## Transitions
+
+When a new clip or state starts, its pose is blended in over the fade time. There are two ways, and the default changed in me.animation 0.8:
+
+- **Inertialized** (the default): only the new clip plays. On the first frame the engine records how far each bone is from the pose that was on screen (and how fast it was moving), then that difference decays to zero over the fade time with a smooth curve that keeps the motion's speed at the start and ends at rest. The new clip's own pose is reached exactly when the fade ends, the result never averages two moving poses into mush, and it fits any pose before it: a blend tree, layers, a transition that was still running. It is also cheaper: one clip is sampled instead of two.
+- **Cross-fade**: both clips play and their poses are mixed by weight for the fade time (how every transition worked before 0.8). Choose it per transition in the Animator window (*Blend*, or `"blend": "crossfade"` in the `.animator`), or with the [FlagCrossFade](api:AnimationPlayer.FlagCrossFade) flag of an `AnimationPlayer`.
+
+Only poses change: fields animated by clips and events still fade by weight, and the server's machine (states, timing, gameplay events) is the same either way.
+
+**Entry variants.** A clip made in the [Animation Studio](package:me.animation.studio) can carry an *entry* for a given clip before it: a correction from that clip's pose that fades out over a time you choose. When the clip starts right after that clip (on an `AnimationPlayer`, or in the base layer of an Animator when one state's clip hands over to another's), the entry is used instead of the inertialized transition, so a combo step or a sit → stand plays exactly as it was authored. After any other clip, the transition is inertialized as usual.
 
 ## Animator layers
 

@@ -59,6 +59,16 @@ The inspector's **Clip** section shows where a clip converted from an import cam
 
 The **region** says which part of the body the clip drives on a layer without a mask: *Automatic* (the bones that have keys, each with the bones below it; keys on the root mean the whole body), *Whole body*, a humanoid preset (`upperBody`, `leftArm`, ...) or the selected bones. Picking anything but *Automatic* locks it.
 
+## Chaining clips: follows and entry variants
+
+Some clips continue another one: the second step of a combo, standing up after sitting. The inspector's **Follows** section lists the clips this one continues (**+ Follows clip...**), each handing over at its end or at a time you set. For each of them:
+
+- **Play** (the triangle) plays the last 0.6 s of that clip, then this clip once, with the transition a game would show: the entry variant if there is one, otherwise the default inertialized transition (see [transitions](package:me.animation)). The timeline shows *Lead-in* while the other clip plays.
+- **Match start** keys this clip's first frame to the other clip's pose where it hands over: exact continuity, the right choice when the clip only ever follows that one clip.
+- **Make entry** keeps this clip's own start and stores an *entry variant* instead: a correction from the other clip's pose that fades out over the time shown next to it (0.25 s by default; drag to change it). A clip can have an entry for each clip it follows, and the run time picks the one for the clip that just played; after any other clip it falls back to the inertialized transition. Make the entry again (**Update entry**) after changing the clip's first frame or the other clip.
+
+Follows are editor data (`"follows"` in the `.clip`); entries are compiled into the clip (`"entries"` in the `.clip`, `.anim` version 5) and work for `AnimationPlayer` and for the base layer of an Animator.
+
 ## Pose library
 
 The **Poses** tab on the left works with `.poselib` files: choose or create a library, pose the model and **Capture** the selected bones (none selected: the whole pose) under a name. Click a pose to apply it with the chosen weight (keyed like any other pose change); right-click for **Apply mirrored**. **Mirror pose** swaps the left and right side of the whole pose.

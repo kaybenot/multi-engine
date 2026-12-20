@@ -65,7 +65,8 @@ struct AnimatorTransition {
     int to = 0;
     std::vector<AnimatorCondition> conditions;
     float exitTime = -1.0f;  // normalized time the state must have reached (< 0: none)
-    float duration = 0.2f;   // seconds of cross-fade
+    float duration = 0.2f;   // seconds of the transition
+    bool crossFade = false;  // "blend": "crossfade" (both states evaluated); default "inertial" (Inertialization.h)
 };
 
 enum class LayerBlend : uint8_t { Override, Additive };

@@ -409,6 +409,11 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         }
         ImGui::DragFloat(tr("Fade (s)"), &t.duration, 0.01f, 0.0f, 5.0f, "%.2f");
         changed |= ImGui::IsItemDeactivatedAfterEdit();
+        int blend = t.crossFade ? 1 : 0;
+        const char* blends[] = {tr("Inertialized"), tr("Cross-fade")};
+        if (ImGui::Combo(tr("Blend"), &blend, blends, 2)) t.crossFade = blend == 1, changed = true;
+        ImGui::SetItemTooltip("%s", tr("Inertialized: only the new state plays and the difference from the pose on screen fades out. "
+                                       "Cross-fade: both states play and are mixed."));
         ImGui::SeparatorText(tr("Conditions"));
         int remove = -1;
         for (size_t i = 0; i < t.conditions.size(); ++i) {

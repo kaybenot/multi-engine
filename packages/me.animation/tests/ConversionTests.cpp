@@ -180,7 +180,7 @@ void testRegions() {
     const fs::path file = fs::temp_directory_path() / "me_region_test.anim";
     AnimationClipSet set;
     set.clips.push_back(compiled);
-    CHECK(writeClips(file, set) && clipFileVersion(file) == 4);
+    CHECK(writeClips(file, set) && clipFileVersion(file) == kClipFileVersion);
     AnimationClipSet back;
     CHECK(readClips(file, back, ClipLoad::Metadata) && back.clips.size() == 1);
     CHECK(back.clips[0].regionBones == std::vector<std::string>{"Arm"} && back.clips[0].regionExclude == std::vector<std::string>{"Hand"});
