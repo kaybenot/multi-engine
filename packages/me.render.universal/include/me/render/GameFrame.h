@@ -25,10 +25,11 @@ struct GameViewParams {
     uint64_t defaultVolumeProfile = 0;   // Project Settings > Rendering
     float time = 0.0f;                   // seconds, for animated materials
     float deltaTime = 0.0f;
+    EntityId camera = kInvalidEntity;    // the camera to look through (kInvalidEntity: the active one, findActiveCamera)
 };
 
-// What the world's active camera sees this frame: the camera, lighting and environment (volumes) of `view`,
-// and its time. False without a world or a camera: `view` keeps what it had, except for the time.
+// What the world's active camera (or params.camera) sees this frame: the camera, lighting and environment (volumes)
+// of `view`, and its time. False without a world or a camera: `view` keeps what it had, except for the time.
 bool buildGameView(const GameViewParams& params, SceneView& view);
 
 // The quality a game draws with: the level its code picked (C#: GraphicsSettings.QualityLevel; the project's

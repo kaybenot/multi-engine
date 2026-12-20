@@ -371,10 +371,71 @@ TextureHandle GpuResources::storeTexture(const TextureData& data, uint64_t asset
     return uploadTexture(data, assetId);
 }
 
+bool GpuResources::renderTextureSize(uint64_t assetId, uint32_t& width, uint32_t& height) const {
+    if (assetId == 0) return false;
+    if (auto it = definedRenderTextures_.find(assetId); it != definedRenderTextures_.end()) {
+        width = it->second.first;
+        height = it->second.second;
+        return true;
+    }
+    const std::shared_ptr<const RenderTextureAsset> asset = renderTextureAsset(assetId);
+    if (!asset) return false;
+    width = asset->width;
+    height = asset->height;
+    return true;
+}
+
+void GpuResources::defineRenderTexture(uint64_t assetId, uint32_t width, uint32_t height) {
+    if (assetId == 0) return;
+    definedRenderTextures_[assetId] = {std::clamp(width, RenderTextureAsset::kMinSize, RenderTextureAsset::kMaxSize),
+                                       std::clamp(height, RenderTextureAsset::kMinSize, RenderTextureAsset::kMaxSize)};
+}
+
+TextureHandle GpuResources::createRenderTexture(uint64_t assetId, uint32_t width, uint32_t height, TextureHandle slot) {
+    GpuTexture tex;
+    tex.width = width;
+    tex.height = height;
+    tex.asset = assetId;
+    tex.renderTexture = true;
+    // sRGB: the cameras' pictures are sRGB-encoded RGBA8 (the copy keeps the bytes), materials read linear colors
+    if (!createImage(tex.image, "Render Texture", rhi::Format::RGBA8Srgb, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst, rhi::aspect::Color,
+                     width, height)) {
+        logError("render texture {}: cannot create a {}x{} image", AssetDatabase::idToString(assetId), width, height);
+        destroyImageLater(tex.image);
+        return 0;
+    }
+    rhi::Texture image = tex.image.image;
+    ctx_->immediate([image](rhi::CommandList& cmd) {  // black until a camera draws
+        const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::Undefined, rhi::Layout::TransferDst, rhi::stage::None, 0, rhi::stage::Clear,
+                          rhi::access::TransferWrite);
+        cmd.clearColor(image, rhi::Layout::TransferDst, black);
+        rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::TransferDst, rhi::Layout::ShaderReadOnly, rhi::stage::Clear,
+                          rhi::access::TransferWrite, rhi::stage::VertexShader | rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
+    });
+    if (slot >= 4 && slot < textures_.size()) {
+        destroyTexture(textures_[slot]);
+        textures_[slot] = tex;
+        return slot;
+    }
+    for (TextureHandle i = 4; i < textures_.size(); ++i)
+        if (!textures_[i].image.image) {
+            textures_[i] = tex;
+            return i;
+        }
+    textures_.push_back(tex);
+    return static_cast<TextureHandle>(textures_.size() - 1);
+}
+
 TextureHandle GpuResources::textureFor(uint64_t assetId) {
     if (assetId == 0) return 0;
     auto it = texturesByAsset_.find(assetId);
     if (it != texturesByAsset_.end()) return it->second;
+    if (uint32_t width = 0, height = 0; renderTextureSize(assetId, width, height)) {  // drawn by cameras, not read from a file
+        const TextureHandle handle = createRenderTexture(assetId, width, height);
+        texturesByAsset_[assetId] = handle;
+        return handle;
+    }
     if (managedAssets()) {
         // the project's texture: the AssetManager reads it (once for every renderer of the process)
         if (managedLoads_ && managedLoads_->textures.contains(assetId)) return 0;  // uploaded by applyAsyncLoads()

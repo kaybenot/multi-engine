@@ -11,11 +11,11 @@ What the world looks like, as plain data that every process shares. This package
 | [AmbientLight](api:AmbientLight) | sky / equator / ground colors lighting everything a little |
 | [Volume](api:Volume) | post-processing, sky, fog and clouds for a place or everywhere, from a `.volume` profile. See [Volumes](volumes.md) |
 | [LocalFogVolume](api:LocalFogVolume) | a box of volumetric fog |
-| [Camera](api:Camera) | the player's view: perspective or orthographic, field of view, range, priority, background. Clients only (a `ClientOnly` entity or created by client code), nothing is replicated; the camera with the highest priority draws. See [Input and cameras](input-and-cameras.md) |
+| [Camera](api:Camera) | the player's view: perspective or orthographic, field of view, range, priority, background, the part of the screen it draws (split screen) or a render texture it draws into (mirrors, monitors, minimaps). Clients only (a `ClientOnly` entity or created by client code), nothing is replicated; the camera with the highest priority draws. See [Input and cameras](input-and-cameras.md) |
 
 Light units are physical (lux, lumens, EV100): see [Volumes](volumes.md#units).
 
-Assets: `.volume` (volume profiles), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
+Assets: `.volume` (volume profiles), `.rendertexture` (render textures: a size in pixels; a camera draws the picture, materials and UI images show it), `.mesh` (imported models, see [Model import](package:me.modelimport.assimp)), `.mat` materials and shader graphs ([Shader Graph](package:me.shadergraph)).
 
 ## A model's mesh and material
 

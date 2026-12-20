@@ -702,16 +702,25 @@ void ClientHost::setCellStreamer(std::unique_ptr<CellStreamer> streamer) {
 }
 
 Vec3 ClientHost::streamingCenter() const {
-    // the camera with the highest priority (package me.rendering's Camera, found by name)
+    // the camera with the highest priority (package me.rendering's Camera, found by name), not one that draws into a
+    // render texture (a security camera far away)
     if (const ComponentDesc* camera = components_.find("MultiEngine.Camera")) {
-        uint32_t priorityOffset = UINT32_MAX;
-        for (const FieldDesc& f : camera->fields)
+        uint32_t priorityOffset = UINT32_MAX, textureOffset = UINT32_MAX;
+        for (const FieldDesc& f : camera->fields) {
             if (f.name == "priority" && f.size == sizeof(int32_t)) priorityOffset = f.offset;
+            if (f.name == "targetTexture" && f.size == sizeof(uint64_t)) textureOffset = f.offset;
+        }
         EntityId best = kInvalidEntity;
         int32_t bestPriority = INT32_MIN;
         for (EntityId e : world_.entitiesWith(camera->id)) {
+            const auto* data = static_cast<const uint8_t*>(world_.get(camera->id, e));
+            if (textureOffset != UINT32_MAX) {
+                uint64_t texture = 0;
+                std::memcpy(&texture, data + textureOffset, sizeof(texture));
+                if (texture != 0) continue;
+            }
             int32_t priority = 0;
-            if (priorityOffset != UINT32_MAX) std::memcpy(&priority, static_cast<const uint8_t*>(world_.get(camera->id, e)) + priorityOffset, sizeof(priority));
+            if (priorityOffset != UINT32_MAX) std::memcpy(&priority, data + priorityOffset, sizeof(priority));
             if (world_.has(transformId_, e) && (best == kInvalidEntity || priority > bestPriority)) {
                 best = e;
                 bestPriority = priority;

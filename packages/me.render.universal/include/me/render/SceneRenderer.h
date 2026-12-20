@@ -146,12 +146,24 @@ public:
     TargetHandle target() const { return current_; }
 
     // (Re)creates the current target if the size changed. Returns true when it was recreated — the
-    // previous image view stays valid until the GPU is done with it (deferred destruction).
+    // previous image view stays valid until the GPU is done with it (deferred destruction). Cheap when the size
+    // is the same; may be called while a frame is recorded (a new image is made ready with Device::immediate).
     bool ensureTarget(uint32_t width, uint32_t height);
 
     // Records drawing into `cmd`. Afterwards the color image is in SHADER_READ_ONLY_OPTIMAL. Positions
     // are world positions; the GPU gets them relative to a render origin near the camera (see SceneView::renderOrigin).
     void render(rhi::CommandList& cmd, uint32_t frameIndex, const SceneView& view, std::span<const DrawItem> items);
+
+    // ---- pictures of several cameras (render::ClientFrame puts a game's cameras together with these)
+    // Each records into `cmd` after render() and leaves the images in SHADER_READ_ONLY_OPTIMAL, like render().
+    /// The current target's picture into a render texture (GpuResources::renderTextureSize, Camera::targetTexture),
+    /// from its top-left corner (the target has the texture's size). A texture whose size changed is made again
+    /// here (the materials that show it pick up the new image). False: no render texture.
+    bool copyToRenderTexture(rhi::CommandList& cmd, uint64_t assetId);
+    /// The current target's picture into `target`'s at pixel (x, y), cut at its edges: a camera's part of the screen.
+    void copyToTarget(rhi::CommandList& cmd, TargetHandle target, uint32_t x, uint32_t y);
+    /// Fills the current target's picture with a color (sRGB-encoded, 0..1): the screen where no camera draws.
+    void clearPicture(rhi::CommandList& cmd, const float color[4]);
 
     // Renderer features (Project Settings > Rendering > Renderer Features). Cheap to call every
     // frame: features are recreated only when the list (or a registered type) changes.

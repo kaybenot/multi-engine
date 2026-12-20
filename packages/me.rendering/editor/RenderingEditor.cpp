@@ -1,5 +1,6 @@
 // Editor part of package me.rendering: volume profiles (.volume) in the Create menus and the
-// inspector (add effects, override parameters, live preview while dragging), Entity > Volume,
+// inspector (add effects, override parameters, live preview while dragging), render textures
+// (.rendertexture: Create menu, inspector, a camera that draws into one), Entity > Volume,
 // the Volume / LocalFogVolume components in the inspector and the scene view, Project Settings >
 // Quality (quality levels and the default volume profile), and tools for AI assistants
 // (render_volume_profile, render_environment).
@@ -20,6 +21,7 @@
 #include "me/editor/Platform.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingAssets.h"
 #include "me/rendering/RenderingSettings.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/Builtins.h"
@@ -81,9 +83,17 @@ public:
             const fs::path file = createProfile(folder, "New Volume Profile", VolumeProfile{});
             if (!file.empty()) context_->selectFile(file);
         }
+        if (ImGui::MenuItem(tr("Render Texture"))) {
+            const fs::path file = createRenderTexture(folder, "New Render Texture");
+            if (!file.empty()) context_->selectFile(file);
+        }
     }
 
     bool drawAssetInspector(const AssetInfo& info) override {
+        if (info.type == AssetType::RenderTexture) {
+            renderTextureInspector(info);
+            return true;
+        }
         if (info.type != AssetType::VolumeProfile) return false;
         profileInspector(info);
         return true;
@@ -177,10 +187,22 @@ public:
             return true;
         }
         if (c.name == kCameraName) {
+            const auto* camera = reinterpret_cast<const Camera*>(data);
+            const bool toTexture = camera && camera->targetTexture != 0;
             if (f.name == "volumeLayers") out.tooltip = "Which Volume layers affect this camera (bit mask).";
             else if (f.name == "volumeTrigger")
                 out.tooltip = "Entity whose position picks box / sphere volumes (0 = the camera). Games set the local player here.";
-            else return false;
+            else if (f.name == "viewportX" || f.name == "viewportY" || f.name == "viewportWidth" || f.name == "viewportHeight") {
+                out.kind = toTexture ? FieldWidget::Kind::Hidden : FieldWidget::Kind::Slider;  // a texture is drawn whole
+                out.min = 0.0f;
+                out.max = 1.0f;
+                out.tooltip = "The part of the screen this camera draws (0..1 from the top-left corner; 0, 0, 1, 1: the whole screen). "
+                              "Cameras with a smaller part are drawn over the full-screen camera: split screen, picture in picture.";
+            } else if (f.name == "targetTexture") {
+                out.assetTypes = bit(AssetType::RenderTexture);
+                out.tooltip = "A render texture (.rendertexture) this camera draws into instead of the screen, every frame. Materials and UI images "
+                              "that use the texture show the picture: mirrors, monitors, minimaps.";
+            } else return false;
             return true;
         }
         return false;
@@ -494,6 +516,67 @@ private:
         }
         context_->refreshAssets();
         return file;
+    }
+
+    // ---- render textures
+    fs::path createRenderTexture(const fs::path& folder, const std::string& stem) {
+        std::error_code ec;
+        fs::create_directories(folder, ec);
+        const fs::path file = uniqueFile(folder, stem, ".rendertexture");
+        std::string error;
+        if (!writeRenderTexture(file, RenderTextureAsset{}, &error)) {
+            logError("{}", error);
+            return {};
+        }
+        context_->refreshAssets();
+        return file;
+    }
+
+    void renderTextureInspector(const AssetInfo& info) {
+        RenderTextureAsset asset;
+        std::string error;
+        if (!readRenderTexture(info.path, asset, &error)) {
+            ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error.c_str());
+            return;
+        }
+        ui::hint(tr("A texture that a camera draws into every frame. Set it as the camera's Target Texture, then use it in a material "
+                    "(a mirror, a monitor) or a UI image (a minimap)."));
+        int size[2] = {static_cast<int>(asset.width), static_cast<int>(asset.height)};
+        bool changed = false;
+        if (ImGui::InputInt2(tr("Size"), size, ImGuiInputTextFlags_EnterReturnsTrue)) changed = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Width and height in pixels. Bigger is sharper and costs more: the camera draws them all."));
+        static const int kSizes[] = {128, 256, 512, 1024, 2048};
+        for (int s : kSizes) {
+            ImGui::SameLine();
+            const std::string label = std::to_string(s);
+            if (ImGui::SmallButton(label.c_str())) {
+                size[0] = size[1] = s;
+                changed = true;
+            }
+        }
+        if (changed) {
+            asset.width = static_cast<uint32_t>(std::clamp(size[0], static_cast<int>(RenderTextureAsset::kMinSize), static_cast<int>(RenderTextureAsset::kMaxSize)));
+            asset.height = static_cast<uint32_t>(std::clamp(size[1], static_cast<int>(RenderTextureAsset::kMinSize), static_cast<int>(RenderTextureAsset::kMaxSize)));
+            if (!writeRenderTexture(info.path, asset, &error)) logError("{}", error);
+        }
+        // the cameras of the open scene that draw into it
+        World& world = context_->editWorld();
+        const ComponentId cameraId = context_->registry().idOf(kCameraName);
+        int cameras = 0;
+        if (cameraId != kInvalidComponent)
+            for (EntityId e : world.entitiesWith(cameraId))
+                if (const auto* c = static_cast<const Camera*>(world.get(cameraId, e)); c && c->targetTexture == info.id) ++cameras;
+        ImGui::Spacing();
+        if (cameras == 0) ui::hint(tr("No camera of the open scene draws into it."));
+        else ImGui::TextUnformatted(trf("Cameras of the open scene that draw into it: {}", cameras).c_str());
+        if (ImGui::Button(tr("Create a Camera That Draws Into It"))) {
+            const EntityId e = context_->createEntity((pathToUtf8(info.path.stem()) + " Camera").c_str());
+            if (e != kInvalidEntity && cameraId != kInvalidComponent) {
+                if (auto* c = static_cast<Camera*>(world.add(cameraId, e))) c->targetTexture = info.id;
+                world.add(context_->registry().idOf(kClientOnly), e);  // cameras are client-side
+                context_->markSceneChanged();
+            }
+        }
     }
 
     void createVolume(VolumeShape shape, const char* name, bool outdoor) {
