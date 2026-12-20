@@ -9,14 +9,17 @@
 namespace me {
 
 namespace {
-// Takes every player at once with the same account: a local game without package me.auth.
+// Takes every player at once: a local game without package me.auth. The player in memory always has the
+// same account ("local"), so a saved game finds them again; friends who came over the network
+// (openToNetwork) are guests.
 class LocalAuthenticator final : public IServerAuthenticator {
 public:
     explicit LocalAuthenticator(ServerHost& server) : server_(server) {}
     void begin(const AuthRequest& request) override {
         AuthDecision decision;
         decision.accepted = true;
-        decision.account = localPlayerAccount();
+        const bool remote = JoinedTransport::isRemote(server_.connectionOfClient(request.client));
+        decision.account = remote ? guestPlayerAccount(request.client) : localPlayerAccount();
         server_.completeAuth(request.client, decision);
     }
 
@@ -24,6 +27,18 @@ private:
     ServerHost& server_;
 };
 }  // namespace
+
+// GUESS (first version): a guest's account is new for every connection, so a friend who joins again
+// (or a saved game) does not get their character back. A stable id kept by the friend's client is
+// listed in the design doc's open questions.
+PlayerAccount guestPlayerAccount(ClientId client) {
+    PlayerAccount account;
+    account.accountId = "guest-" + std::to_string(client);
+    account.displayName = "Guest " + std::to_string(client);
+    account.provider = "guest";
+    account.claimsJson = "{}";
+    return account;
+}
 
 PlayerAccount localPlayerAccount() {
     PlayerAccount account;
@@ -48,8 +63,13 @@ bool LocalServer::start() {
     network_->setConditions(settings_.network);
     time_ = accumulator_ = 0.0;
 
+    joined_ = std::make_unique<JoinedTransport>(network_->server());
     server_ = std::make_unique<ServerHost>(serverTransport(), components_, rpcs_, settings_.server);
     server_->setLocal(settings_.local);
+    // In memory no limit (server.snapshotBudgetBytes, usually 0); over the network the network's budget.
+    server_->setConnectionBudget([remote = settings_.remoteSnapshotBudgetBytes](ConnectionId connection, uint32_t fallback) {
+        return JoinedTransport::isRemote(connection) ? remote : fallback;
+    });
     notifyServerCreated(packages_, *server_);
     if (maps_ && !maps_->empty()) server_->setMaps(maps_);
     // Every map instance: the packages attach to it, its map's scenes become its initial state (clients
@@ -92,16 +112,39 @@ bool LocalServer::start() {
 
 void LocalServer::stop() {
     if (!server_) {
+        joined_.reset();
         network_.reset();
         return;
     }
     server_->closeAllInstances();
     notifyServerDestroyed(packages_, *server_);
     server_.reset();
+    joined_.reset();  // friends over the network are disconnected (their client tries again later)
     network_.reset();
 }
 
 std::unique_ptr<ITransport> LocalServer::connect() { return network_ ? network_->connect() : nullptr; }
+
+bool LocalServer::openToNetwork(std::unique_ptr<ITransport> listener, std::string* error) {
+    if (!server_ || !joined_) {
+        if (error) *error = "the local server is not running";
+        return false;
+    }
+    if (!listener) {
+        if (error && error->empty()) *error = "no network transport";
+        return false;
+    }
+    joined_->attach(std::move(listener));
+    logInfo("local game: open to the network");
+    return true;
+}
+
+void LocalServer::closeToNetwork() {
+    if (!joined_ || !joined_->attached()) return;
+    const size_t players = joined_->remoteConnections();
+    joined_->detach();  // the server sees them disconnect on its next tick
+    logInfo("local game: closed to the network ({} connection(s) dropped)", players);
+}
 
 void LocalServer::update(float dt) {
     if (!server_) return;

@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/maps/Maps.h"
+#include "me/net/JoinedTransport.h"
 #include "me/net/LoopbackTransport.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/GameModule.h"
@@ -25,9 +26,9 @@ namespace me {
 //
 // The owner keeps the type registries, the maps and the packages alive for as long as the server.
 //
-// Co-op later (docs/design/singleplayer.md, "open the game to friends"): the ServerHost reads one
-// transport, serverTransport(). A second one (ENet) would be joined to the loopback network's
-// endpoint by a transport that merges both (connection ids kept apart); everything else here stays.
+// Host co-op (docs/design/singleplayer.md, "open the game to friends"): openToNetwork() joins a second
+// transport (ENet in the game client) to the in-memory one while the server runs (JoinedTransport); the
+// server, the maps and the game code stay as they are. Friends join with Session.Connect like to any server.
 class LocalServer {
 public:
     // Gives the scenes of a map to `load`, in order, for every new instance of the map (whole
@@ -48,6 +49,9 @@ public:
         // ServerHost::isLocal (C#: Net.IsLocal): the server of a local game. Play mode sets it by the
         // project's game type (it stands in for the dedicated server of a multiplayer game).
         bool local = true;
+        // Players over the network (openToNetwork): unreliable bytes per tick each (the network setting,
+        // NetworkSettings::snapshotBudgetBytes), while the in-memory player keeps server.snapshotBudgetBytes.
+        uint32_t remoteSnapshotBudgetBytes = 1200;
     };
 
     // maps: may be null or empty (an empty world, the instance "Main"); scenes: may be empty.
@@ -67,14 +71,25 @@ public:
     // A new client link into the server (in memory). Null before start().
     std::unique_ptr<ITransport> connect();
 
+    // Host co-op: players can also come over `listener` (a server transport, e.g. listenEnet) until
+    // closeToNetwork(). Without package me.auth they get a guest account ("guest-<n>"), the in-memory
+    // player keeps "local". False before start().
+    bool openToNetwork(std::unique_ptr<ITransport> listener, std::string* error = nullptr);
+    // Disconnects the players who came over the network and stops listening; the local game goes on.
+    void closeToNetwork();
+    bool openToNetworkActive() const { return joined_ && joined_->attached(); }
+    // Players connected over the network now (handshake included).
+    size_t remoteConnections() const { return joined_ ? joined_->remoteConnections() : 0; }
+
     // Advances the server clock by dt: fixed ticks (1 / tickRate), catching up at most 8 ticks after
     // a hitch. Call it on the client's thread before the clients update (deterministic order).
     void update(float dt);
 
     ServerHost& server() { return *server_; }
     LoopbackNetwork& network() { return *network_; }
-    // The transport the ServerHost reads (today the loopback network's server endpoint).
-    ITransport& serverTransport() { return network_->server(); }
+    // The transport the ServerHost reads: the loopback network's server endpoint and, opened to
+    // friends, the second transport (JoinedTransport).
+    ITransport& serverTransport() { return *joined_; }
     void setNetworkConditions(const NetConditions& c) { network_->setConditions(c); }
     double time() const { return time_; }
     const Settings& settings() const { return settings_; }
@@ -88,6 +103,7 @@ private:
     Settings settings_;
     const PackageSet* packages_;
     std::unique_ptr<LoopbackNetwork> network_;
+    std::unique_ptr<JoinedTransport> joined_;  // over network_->server()
     std::unique_ptr<ServerHost> server_;
     double time_ = 0.0;
     double accumulator_ = 0.0;
@@ -95,5 +111,7 @@ private:
 
 // The account players of a local game get without package me.auth.
 PlayerAccount localPlayerAccount();
+// The account of a friend who joined a local game over the network (host co-op) without package me.auth.
+PlayerAccount guestPlayerAccount(ClientId client);
 
 }  // namespace me

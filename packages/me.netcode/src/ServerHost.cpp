@@ -330,6 +330,17 @@ bool ServerHost::transportStats(ClientId client, TransportStats& out) const {
     return it != clientConnections_.end() && transport_.stats(it->second, out);
 }
 
+uint32_t ServerHost::snapshotBudget(ClientId client, uint32_t fallback) const {
+    if (!connectionBudget_) return fallback;
+    const ConnectionId connection = connectionOfClient(client);
+    return connection ? connectionBudget_(connection, fallback) : fallback;
+}
+
+ConnectionId ServerHost::connectionOfClient(ClientId client) const {
+    auto it = clientConnections_.find(client);
+    return it == clientConnections_.end() ? 0 : it->second;
+}
+
 uint32_t ServerHost::epochOf(ClientId client) const {
     auto it = clientConnections_.find(client);
     if (it == clientConnections_.end()) return 0;

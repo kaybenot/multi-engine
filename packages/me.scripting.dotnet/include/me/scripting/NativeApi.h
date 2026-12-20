@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 24;
+inline constexpr uint32_t kApiVersion = 25;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8
@@ -228,6 +228,11 @@ struct NativeApi {
     uint64_t (*assetByPath)(const char* relative);                         // 0: no such file
     int32_t (*assetType)(uint64_t id);                                     // me::AssetType (0: no such asset)
     int64_t (*assetReadText)(uint64_t id, char* buffer, int64_t capacity);  // bytes of a text asset (copied up to capacity); -1: none
+    // v25: host co-op (ISessionControl::openToNetwork): the local game takes players over the network too.
+    // 1 = open, 0 = refused with the reason in error (UTF-8, as much as fits). port 0: the project's port.
+    int32_t (*sessionOpenToNetwork)(void* client, uint32_t port, char* error, uint32_t capacity);
+    void (*sessionCloseToNetwork)(void* client);
+    int32_t (*sessionOpenToNetworkActive)(void* client);
 };
 
 // Filled in by C# (MultiEngine.Interop.Bootstrap.Init). Mirrors ManagedExports.cs.

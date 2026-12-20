@@ -130,6 +130,10 @@ public:
     virtual const PlayerAccount* accountOf(ClientId /*client*/) const { return nullptr; }
     // The server runs inside a game client: a local game (gameType singleplayer / both). C#: Net.IsLocal.
     virtual bool isLocal() const { return false; }
+    // Unreliable bytes the player gets per tick (snapshots); `fallback` is the instance's own setting
+    // (ServerSettings::snapshotBudgetBytes, 0: no limit). A local game opened to friends limits only the
+    // players who come over the network. Thread-safe while the instances tick.
+    virtual uint32_t snapshotBudget(ClientId /*client*/, uint32_t fallback) const { return fallback; }
     // Pause and time scale of the whole server (C#: Simulation.Paused / TimeScale). A change asked while
     // instances tick happens after the tick.
     virtual bool paused() const { return false; }

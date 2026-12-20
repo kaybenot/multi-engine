@@ -5,6 +5,7 @@ me_add_package(
     SOURCES
         src/BitStream.cpp
         src/LoopbackTransport.cpp
+        src/JoinedTransport.cpp
         src/Protocol.cpp
         src/RpcRegistry.cpp
         src/Maps.cpp

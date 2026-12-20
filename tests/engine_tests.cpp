@@ -32,6 +32,7 @@
 #include "me/core/Performance.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/net/JoinedTransport.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/maps/CellStreamer.h"
 #include "me/maps/MapCells.h"
@@ -1861,6 +1862,127 @@ static void testLocalServerGame() {
     for (int i = 0; i < 60; ++i) menuSession.update(dt);
     CHECK(menuSession.mode(*menuSession.client()) == SessionMode::Local && menuSession.client()->connected());
     CHECK(menuSession.localServer()->server().isLocal());
+}
+
+// Host co-op (Session.OpenToNetwork): the local server of a game client takes a second transport
+// while it runs (ENet in the game; here a second in-memory network), a friend joins as a guest, and
+// closing the game to the network (or leaving it) drops the friend while the host plays on.
+static void testHostCoop() {
+    demo::NativeDemoModule module({.npcCount = 40, .areaSize = 120.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+
+    // What listenEnet would give: a server transport. It forwards to the friends' in-memory network.
+    struct Forward final : ITransport {
+        ITransport& to;
+        explicit Forward(ITransport& t) : to(t) {}
+        void send(ConnectionId c, Channel ch, std::span<const uint8_t> d) override { to.send(c, ch, d); }
+        bool poll(NetEvent& out) override { return to.poll(out); }
+        void disconnect(ConnectionId c) override { to.disconnect(c); }
+        void update() override { to.update(); }
+        void flush() override { to.flush(); }
+    };
+    auto friends = std::make_unique<LoopbackNetwork>(7);
+    int listens = 0;
+    uint16_t askedPort = 1;
+
+    ProjectSettings project;
+    project.player.gameType = GameType::Both;
+    GameSession::Setup setup;
+    setup.module = &module;
+    setup.components = &components;
+    setup.rpcs = &rpcs;
+    setup.gameType = GameType::Both;
+    setup.localServer = serverSettings(project, true);
+    setup.localClient = clientSettings(project, true);
+    setup.remoteClient = clientSettings(project);
+    setup.remoteSnapshotBudgetBytes = 200;  // small: the friend's snapshots are cut, the host's are not
+    setup.listenRemote = [&](uint16_t port, std::string*) -> std::unique_ptr<ITransport> {
+        ++listens;
+        askedPort = port;
+        return std::make_unique<Forward>(friends->server());
+    };
+    GameSession session(std::move(setup));
+    std::string error;
+    CHECK(!session.openToNetwork(0, &error) && !error.empty());  // not in a local game yet
+    session.begin(StartMode::Menu, {});
+    CHECK(session.startLocal(LocalGame{}, &error));
+    CHECK(!session.openToNetwork(0, &error));  // requested, not started yet (next frame)
+    const float dt = 1.0f / 60.0f;
+    double time = 0.0;
+    std::unique_ptr<ClientHost> guest;
+    auto frame = [&] {
+        time += dt;
+        friends->setTime(time);
+        session.update(dt);
+        if (guest) guest->update(dt);
+    };
+    for (int i = 0; i < 120; ++i) frame();
+    ClientHost* host = session.client();
+    CHECK(host && host->connected() && host->account().accountId == "local");
+    if (!host || !host->connected()) return;
+    ServerHost& server = session.localServer()->server();
+    MapInstance& instance = *server.defaultInstance();
+    CHECK(instance.stats().snapshotsTruncated == 0);
+
+    CHECK(session.openToNetwork(*host, 0, &error));  // C#: Session.OpenToNetwork()
+    CHECK(session.openToNetworkActive() && listens == 1 && askedPort == 0);
+    CHECK(session.openToNetwork(0, &error) && listens == 1);  // already open: nothing new
+
+    guest = std::make_unique<ClientHost>(friends->connect(), components, rpcs, clientSettings(project));
+    for (int i = 0; i < 180; ++i) frame();
+    CHECK(guest->connected());
+    if (!guest->connected()) return;
+    CHECK(guest->account().accountId.starts_with("guest-") && guest->account().provider == "guest");
+    CHECK(host->account().accountId == "local");
+    CHECK(server.clients().size() == 2 && session.localServer()->remoteConnections() == 1);
+    CHECK(JoinedTransport::isRemote(server.connectionOfClient(guest->id())));
+    CHECK(!JoinedTransport::isRemote(server.connectionOfClient(host->id())));
+    CHECK(server.snapshotBudget(guest->id(), 0) == 200 && server.snapshotBudget(host->id(), 0) == 0);
+    size_t known = 0;
+    instance.world().forEachEntity([&](EntityId e) { known += instance.knows(guest->id(), e) && guest->world().alive(e) ? 1 : 0; });
+    std::printf("  host co-op: the guest knows %zu entities\n", known);
+    CHECK(known > 5);
+    CHECK(instance.stats().snapshotsTruncated > 0);  // only the guest has a budget
+    CHECK(session.status().find("open to the network") != std::string::npos);
+
+    // Closed to the network: the guest is dropped, the host plays on.
+    session.closeToNetwork(*host);
+    CHECK(!session.openToNetworkActive());
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.clients().size() == 1 && host->connected());
+    CHECK(guest->closed() || !guest->connected());
+
+    // Open again, a guest joins, the host leaves the game: the server goes, the guest with it.
+    CHECK(session.openToNetwork(0, &error) && listens == 2);
+    guest = std::make_unique<ClientHost>(friends->connect(), components, rpcs, clientSettings(project));
+    for (int i = 0; i < 180; ++i) frame();
+    CHECK(guest->connected());
+    session.leave();
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(session.localServer() == nullptr && session.mode() == SessionMode::None);
+    CHECK(guest->closed() || !guest->connected());
+    guest.reset();
+
+    // A singleplayer game has no Session.Connect for friends: no host co-op either (first version).
+    GameSession::Setup solo;
+    solo.module = &module;
+    solo.components = &components;
+    solo.rpcs = &rpcs;
+    solo.gameType = GameType::Singleplayer;
+    solo.localServer = serverSettings(project, true);
+    solo.localClient = clientSettings(project, true);
+    solo.listenRemote = [&](uint16_t, std::string*) -> std::unique_ptr<ITransport> { return std::make_unique<Forward>(friends->server()); };
+    GameSession single(std::move(solo));
+    single.begin(StartMode::Auto, {});
+    for (int i = 0; i < 30; ++i) single.update(dt);
+    CHECK(single.mode() == SessionMode::Local);
+    CHECK(!single.openToNetwork(0, &error) && error.find("both") != std::string::npos);
+    single.end();
+    session.end();
 }
 
 // Session (C#) in play mode: test clients start as the built game would (Player > Start mode), the
@@ -5188,6 +5310,7 @@ int main(int argc, char** argv) {
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
+        {"local game: host co-op (a second transport, guests)", testHostCoop},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"pause and time scale", testPauseAndTimeScale},
         {"saved games (slots, Transient, load, .bak, other versions)", testSaveGames},
