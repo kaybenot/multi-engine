@@ -324,6 +324,7 @@ void EditorApp::writeEngineProps() {
             "       ActionTags (package me.actions) and InteractionTypes / ProjectileTypes (package me.interactions) classes. -->\n"
             "  <ItemGroup Condition=\"'$(MSBuildProjectName)' == 'Game.Shared'\">\n"
             "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\Audio\\Events\\**\\*.audioevent.meta\" />\n"
+            "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\Audio\\Events\\**\\*.audioevent\" />\n"
             "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\ProjectSettings\\Input.json\" />\n"
             "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\ProjectSettings\\Physics.json\" />\n"
             "    <AdditionalFiles Include=\"$(MSBuildThisFileDirectory)..\\ProjectSettings\\Navigation.json\"\n"

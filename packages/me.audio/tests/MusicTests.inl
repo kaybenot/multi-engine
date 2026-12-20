@@ -184,6 +184,37 @@ void testMusic() {
         CHECK(onset != SIZE_MAX && onset >= 96000 && onset <= 96002);
         std::printf("  music: stinger on the bar: frame %zu (96000 expected)\n", onset);
     }
+    // ---- the metronome with a count-in: started 1 s late (two beats at 120 bpm), clicks on every beat from now on
+    {
+        auto d = std::make_shared<AudioEventDesc>();
+        d->tracks.resize(1);
+        d->tracks[0].clips = {clipOf(p.tone, 0.0f, 0.1f)};
+        d->tracks[0].mute = true;
+        d->tempo = 120.0f;
+        d->sections = {{"Loop", 0.0f, 2.0f, true}};
+        d->spatial = false;
+        d->fadeOut = 0.0f;
+        d->assignIds();
+        PlayParams pp;
+        pp.owner = &g_owner;
+        pp.startDelay = 1.0f;
+        const InstanceId id = engine.play(0x8e01, d, pp);
+        engine.setMetronome(id, true);
+        std::vector<float> out, block(512 * 2);
+        for (uint32_t done = 0; done < static_cast<uint32_t>(sr * 2.2f); done += 512) {
+            engine.update();
+            engine.readFrames(block.data(), 512);
+            out.insert(out.end(), block.begin(), block.end());
+        }
+        engine.stop(id, true);
+        bool clicks = true;
+        for (int b = 0; b < 4; ++b) {  // 0 and 0.5 s: the count-in; 1.0 and 1.5 s: beats 1 and 2 of the bar
+            const size_t at = static_cast<size_t>(b) * 24000;
+            clicks = clicks && firstSound(out, at, 1e-3f) <= at + 2 && rmsOf(out, (at + 4000) * 2, (at + 20000) * 2) < 1e-4f;
+        }
+        CHECK(clicks);
+        std::printf("  music: metronome with a count-in: %s\n", clicks ? "clicks at 0, 0.5, 1.0, 1.5 s" : "clicks missing or late");
+    }
     // ---- a layer (track 2 while Intensity >= 0.5) comes in at the bar line after the parameter rose
     {
         auto d = std::make_shared<AudioEventDesc>();

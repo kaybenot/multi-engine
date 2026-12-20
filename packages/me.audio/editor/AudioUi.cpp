@@ -271,6 +271,27 @@ bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, Aud
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", event.stream ? tr("Streamed events cannot play backwards.") : tr("The sound plays backwards (the offset counts from its end)."));
+    // stretched in time, the pitch kept: by a factor, or fitted to the event's tempo from the recording's
+    ImGui::BeginDisabled(event.stream);
+    if (ImGui::BeginTable("stretch", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        ImGui::BeginDisabled(in.sourceTempo > 0.0f && event.tempo > 0.0f);
+        float percent = in.stretch * 100.0f;
+        ImGui::TextDisabled("%s", tr("Stretch"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ui::dragFloat("##stretch", &percent, 0.5f, 25.0f, 400.0f, "%.0f %%")) in.stretch = percent / 100.0f, changed = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("The sound plays this much longer (200 %) or shorter (50 %) at the same pitch."));
+        ImGui::EndDisabled();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("%s", tr("Recorded at"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ui::dragFloat("##sourceTempo", &in.sourceTempo, 0.1f, 0.0f, 400.0f, in.sourceTempo > 0.0f ? "%.1f bpm" : tr("no tempo"))) changed = true;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", tr("The tempo of the recording (a drum loop at 100 bpm): in an event with a tempo the clip is stretched to fit it."));
+        ImGui::EndTable();
+    }
+    ImGui::EndDisabled();
 
     // ---- level and pitch: knobs
     ImGui::SeparatorText(tr("Level and pitch"));

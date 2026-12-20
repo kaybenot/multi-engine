@@ -60,6 +60,8 @@ struct PlayParams {
     float pitch = 1.0f;   // multiplies the event's pitch
     float startTime = 0.0f;  // seconds of the event's timeline to start from
     int64_t atFrame = -1;    // the engine frame its timeline starts at (a stinger on another's bar); -1: now
+    float startDelay = 0.0f; // seconds from now its timeline starts (a count-in)
+    float fadeIn = -1.0f;    // seconds of fade-in instead of the event's (< 0: the event's); music crossfades
     bool paused = false;     // starts paused (pause(id, false) lets it go)
     std::vector<std::pair<std::string, float>> parameters;  // start values of local parameters
 };
@@ -116,6 +118,7 @@ struct AudioStats {
 struct MusicEvent {
     enum class Kind : uint8_t { Beat, Bar, Marker, SectionChanged };
     InstanceId instance = 0;
+    Owner owner = nullptr;  // the instance's owner (the client world that plays it)
     Kind kind = Kind::Beat;
     int bar = 0;   // 0-based
     int beat = 0;  // 0-based within the bar
@@ -211,6 +214,8 @@ public:
     // Plays a sound file as it is (2D, Master): the editor's preview of Audio/Sources.
     InstanceId playSound(AssetId sound, const PlayParams& params);
     void stop(InstanceId id, bool immediate = false);  // with the event's fade-out unless immediate
+    // Stops it with a fade of `fade` seconds that begins at engine frame `atFrame` (-1: now): music switching on a bar.
+    void stopAt(InstanceId id, float fade, int64_t atFrame = -1);
     void stopOwner(Owner owner, bool immediate = false);
     void stopAll(bool immediate = true);
     bool playing(InstanceId id) const;
@@ -257,8 +262,15 @@ public:
     InstanceId playStinger(InstanceId music, AssetId stinger, Quantize quantize, const PlayParams& params);
     InstanceId playStinger(InstanceId music, AssetId key, std::shared_ptr<const AudioEventDesc> stinger, Quantize quantize, const PlayParams& params);
     bool musicPosition(InstanceId id, MusicPosition& out) const;
-    // The music clock's events since the last call (beats, bars, markers, sections), oldest first.
-    std::vector<MusicEvent> takeMusicEvents();
+    // Clicks on the beats of a playing event with a tempo (the editor's preview), and before its timeline starts
+    // (a count-in when it was started with a startDelay).
+    void setMetronome(InstanceId id, bool on);
+    // The music clock's events since the last call (beats, bars, markers, sections), oldest first: of instances
+    // that `owner` plays (null: of all).
+    std::vector<MusicEvent> takeMusicEvents(Owner owner = nullptr);
+    // The frame a quantization point of a playing instance falls on (the next beat, bar, ...), at least `lead`
+    // seconds from now; -1 when it does not play.
+    int64_t quantizedFrame(InstanceId id, Quantize quantize, float lead = 0.02f) const;
     // Engine seconds now (what MusicEvent::audioTime counts in), and how long the device takes until a mixed sample
     // is heard (its buffer; 0 without a device).
     double audioTime() const;

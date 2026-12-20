@@ -2,6 +2,7 @@
 // host: the WorldHost of the calling world (a client's when isServer == 0): the server plays
 // nothing, so its calls do nothing (the AudioEmitter component replicates instead).
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -42,6 +43,53 @@ extern "C" ME_EXPORT uint64_t meAudioPlay(void* host, int32_t isServer, uint64_t
 }
 
 extern "C" ME_EXPORT void meAudioStop(uint64_t id, int32_t immediate) { AudioEngine::instance().stop(id, immediate != 0); }
+
+// Music (stage 5 of the audio workstation): transitions, the clock, stingers, the music player, labels.
+extern "C" ME_EXPORT int32_t meAudioTransitionTo(uint64_t id, const char* target, int32_t quantize) {
+    return target && AudioEngine::instance().transitionTo(id, target, quantize) ? 1 : 0;
+}
+// out: timeline, tempo, bar, beat, beatsPerBar, beatNote, barPhase, sectionTime (8 values); section: its name
+// (UTF-8, up to size - 1 bytes). 0 when it does not play.
+extern "C" ME_EXPORT int32_t meAudioMusicPosition(uint64_t id, double* out8, char* section, int32_t size) {
+    MusicPosition p;
+    if (!AudioEngine::instance().musicPosition(id, p)) return 0;
+    if (out8) {
+        out8[0] = p.timeline;
+        out8[1] = p.tempo;
+        out8[2] = p.bar;
+        out8[3] = p.beat;
+        out8[4] = p.beatsPerBar;
+        out8[5] = p.beatNote;
+        out8[6] = p.barPhase;
+        out8[7] = p.sectionTime;
+    }
+    if (section && size > 0) std::snprintf(section, static_cast<size_t>(size), "%s", p.section.c_str());
+    return 1;
+}
+extern "C" ME_EXPORT uint64_t meAudioPlayStinger(void* host, int32_t isServer, uint64_t music, uint64_t event, int32_t quantize, float volume) {
+    AudioSystem* system = systemOf(host, isServer);
+    if (!system) return 0;
+    PlayParams p;
+    p.owner = system->owner();
+    p.volume = volume;
+    return AudioEngine::instance().playStinger(music, event, static_cast<Quantize>(std::clamp(quantize, 0, 4)), p);
+}
+extern "C" ME_EXPORT int32_t meAudioSetParameterLabel(uint64_t id, const char* name, const char* label, int32_t immediate) {
+    return name && label && AudioEngine::instance().setParameterLabel(id, name, label, immediate != 0) ? 1 : 0;
+}
+extern "C" ME_EXPORT double meAudioTime() { return AudioEngine::instance().audioTime(); }
+extern "C" ME_EXPORT double meAudioOutputLatency() { return AudioEngine::instance().outputLatency(); }
+extern "C" ME_EXPORT uint64_t meAudioMusicPlay(void* host, int32_t isServer, const char* channel, uint64_t event, float crossfade, int32_t quantize) {
+    AudioSystem* system = systemOf(host, isServer);
+    return system ? system->playMusic(channel ? channel : "Music", event, crossfade, quantize) : 0;
+}
+extern "C" ME_EXPORT void meAudioMusicStop(void* host, int32_t isServer, const char* channel, float fade) {
+    if (AudioSystem* system = systemOf(host, isServer)) system->stopMusic(channel ? channel : "Music", fade);
+}
+extern "C" ME_EXPORT uint64_t meAudioMusicCurrent(void* host, int32_t isServer, const char* channel) {
+    AudioSystem* system = systemOf(host, isServer);
+    return system ? system->music(channel ? channel : "Music") : 0;
+}
 extern "C" ME_EXPORT void meAudioRelease(uint64_t id) { AudioEngine::instance().release(id); }
 extern "C" ME_EXPORT int32_t meAudioIsPlaying(uint64_t id) { return AudioEngine::instance().playing(id) ? 1 : 0; }
 extern "C" ME_EXPORT void meAudioSetVolume(uint64_t id, float volume) { AudioEngine::instance().setVolume(id, volume); }

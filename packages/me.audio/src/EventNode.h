@@ -137,6 +137,8 @@ public:
     void setClock(Frame baseFrame, bool loopRegion, double loopStart, double loopEnd, int releasedPass);
     // The event was released or is stopping (envelopes go to their release), from `frame` on.
     void setRelease(Frame frame);
+    // A metronome click at `frame` (accented: the first beat of a bar), mixed into the output (the editor's preview).
+    void click(Frame frame, bool accent);
     // Any thread: something of the event still sounds though nothing plays into it (a tail of its effects).
     bool ringing() const { return ringing_.load(std::memory_order_relaxed); }
     // The plugin id of an element that went faulty since the last call ("" = none).
@@ -154,7 +156,7 @@ public:
     void process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
 private:
-    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release };
+    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click };
     struct Command {
         Op op = Op::Start;
         uint32_t seq = 0;
@@ -259,7 +261,13 @@ private:
     double eventRate_ = 1.0;
     std::vector<float> trackLevels_;  // RMS of each track's last block (followers)
     bool modsActive_ = false;
-    bool modsPrimed_ = false;  // the first block of a program (after none) starts at its values, without a ramp
+    bool modsPrimed_ = false;
+    struct Click {  // a metronome click (audio thread)
+        Frame frame = 0;
+        bool accent = false;
+        bool active = false;
+    };
+    Click clicks_[8];  // the first block of a program (after none) starts at its values, without a ramp
     uint32_t silentFrames_ = 0;
     uint32_t chainTail_ = 0;
     std::atomic<bool> ringing_{false};

@@ -76,6 +76,22 @@ struct AcousticGeometry {
 
 enum class AcousticShape : uint32_t { Box = 0, Mesh = 1, Terrain = 2 };
 
+// The music clock of a playing event, emitted into the client world's EventBus every frame (C#: AudioBeat,
+// AudioBar, AudioMarker, AudioSectionChanged): which sound, where in its music, and when it is mixed (engine
+// seconds; heard `latency` seconds later).
+struct AudioMusicEvent {
+    uint64_t instance = 0;
+    int32_t bar = 0;
+    int32_t beat = 0;
+    double audioTime = 0.0;
+    float latency = 0.0f;
+    char name[64] = {};  // the marker or section (AudioMarker, AudioSectionChanged)
+};
+inline constexpr const char* kAudioBeatName = "MultiEngine.AudioBeat";
+inline constexpr const char* kAudioBarName = "MultiEngine.AudioBar";
+inline constexpr const char* kAudioMarkerName = "MultiEngine.AudioMarker";
+inline constexpr const char* kAudioSectionChangedName = "MultiEngine.AudioSectionChanged";
+
 inline constexpr const char* kAudioEmitterName = "MultiEngine.AudioEmitter";
 inline constexpr const char* kAudioListenerName = "MultiEngine.AudioListener";
 inline constexpr const char* kAudioParametersName = "MultiEngine.AudioParameters";

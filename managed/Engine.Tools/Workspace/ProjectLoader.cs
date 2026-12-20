@@ -179,7 +179,8 @@ internal static class ProjectLoader
 
         // the audio events: Engine.Generators makes the AudioEvents class of them (Library/Engine.props)
         if (name == "Game.Shared" && projectRoot != null && Directory.Exists(Path.Combine(projectRoot, "Audio", "Events")))
-            data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Audio", "Events"), "*.audioevent.meta", SearchOption.AllDirectories)
+            data.AdditionalFiles.AddRange(Directory.EnumerateFiles(Path.Combine(projectRoot, "Audio", "Events"), "*.audioevent*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".audioevent", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".audioevent.meta", StringComparison.OrdinalIgnoreCase))
                 .Select(Path.GetFullPath));
         // the input actions and the maps: the InputActions and MapNames classes (Library/Engine.props)
         // (and the collision layers, nav agents / areas, action tags, interaction types: the same files as Engine.props)

@@ -301,6 +301,14 @@ void EventNode::setClock(Frame baseFrame, bool loopRegion, double loopStart, dou
     push(c);
 }
 
+void EventNode::click(Frame frame, bool accent) {
+    Command c;
+    c.op = Op::Click;
+    c.frame = frame;
+    c.send = accent ? 1 : 0;
+    push(c);
+}
+
 void EventNode::setRelease(Frame frame) {
     Command c;
     c.op = Op::Release;
@@ -452,6 +460,13 @@ void EventNode::apply(const Command& c, Frame now) {
             break;
         case Op::Release:
             if (releaseFrame_ < 0) releaseFrame_ = c.frame;
+            break;
+        case Op::Click:
+            for (Click& k : clicks_)
+                if (!k.active) {
+                    k = {c.frame, c.send != 0, true};
+                    break;
+                }
             break;
     }
 }
@@ -781,6 +796,23 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
         std::memcpy(out, mix, sizeof(float) * frames * 2);
     } else {
         for (uint32_t k = 0; k < frames; ++k) out[k * 2] = out[k * 2 + 1] = mix[k];
+    }
+    // metronome clicks (the preview): a short decaying sine, higher on the bar
+    for (Click& k : clicks_) {
+        if (!k.active) continue;
+        const Frame length = static_cast<Frame>(sampleRate_ / 25);  // 40 ms
+        if (k.frame + length <= now) {
+            k.active = false;
+            continue;
+        }
+        const double w = 2.0 * 3.14159265358979 * (k.accent ? 1600.0 : 1000.0) / sampleRate_;
+        for (uint32_t i = 0; i < frames; ++i) {
+            const Frame f = now + i - k.frame;
+            if (f < 0 || f >= length) continue;
+            const float x = static_cast<float>(std::sin(w * static_cast<double>(f)) * std::exp(-static_cast<double>(f) / (sampleRate_ * 0.008))) * (k.accent ? 0.35f : 0.25f);
+            out[i * 2] += x;
+            out[i * 2 + 1] += x;
+        }
     }
     bool ringing = silentFrames_ < chainTail_;
     if (audioChain_ && audioChain_->ringing()) ringing = true;

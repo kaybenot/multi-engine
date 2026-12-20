@@ -290,11 +290,13 @@ float AudioDesigner::instrumentLength(const AudioClip& in) const {
     if (in.length > 0.0f) return in.length;
     float longest = 0.0f;
     for (const AudioEventSound& s : in.sounds) longest = std::max(longest, AudioEngine::instance().soundLength(s.source));
-    return longest > 0.0f ? longest : 1.0f;
+    return longest > 0.0f ? longest * event_.clipStretch(in) : 1.0f;
 }
 
 float AudioDesigner::timelineEnd() const {
     float end = event_.loopRegion ? event_.loopEnd : 0.0f;
+    for (const AudioSection& s : event_.sections) end = std::max(end, s.end);
+    for (const AudioMarker& m : event_.markers) end = std::max(end, m.time);
     for (const AudioTrack& t : event_.tracks)
         for (const AudioClip& in : t.clips) end = std::max(end, in.start + instrumentLength(in));
     return std::max(2.0f, end);
@@ -313,8 +315,11 @@ void AudioDesigner::play(EditorContext& context, double from) {
     p.position = previewPosition();
     p.startTime = static_cast<float>(std::max(0.0, from));
     for (const auto& [name, value] : previewParams_) p.parameters.emplace_back(name, value);
+    const TempoMap map = event_.tempoMap();
+    if (countIn_ && !map.empty()) p.startDelay = static_cast<float>(map.timeOfBar(1.0));  // one bar of clicks first
     preview_ = AudioEngine::instance().play(asset_, previewDesc(), p);
     if (preview_) AudioEngine::instance().setTrackMetering(preview_, true);
+    if (preview_ && (metronome_ || countIn_) && !map.empty()) AudioEngine::instance().setMetronome(preview_, true);
     if (!preview_ && !AudioEngine::instance().running()) logWarn("{}", tr("No sound: the audio engine could not start (see the console)."));
     (void)context;
 }
@@ -341,6 +346,17 @@ void AudioDesigner::togglePlay(EditorContext& context) {
 
 void AudioDesigner::draw(EditorContext& context) {
     const float fs = ImGui::GetFontSize();
+    // an event with a tempo counts in bars and beats
+    tempoMap_ = event_.tempoMap();
+    if (!tempoMap_.empty()) {
+        const TempoMap* map = &tempoMap_;
+        view_.music.beatAt = [map](double s) { return map->beatAt(s); };
+        view_.music.timeOfBeat = [map](double b) { return map->timeOfBeat(b); };
+        view_.music.barAt = [map](double s) { return map->barAt(s); };
+        view_.music.timeOfBar = [map](double b) { return map->timeOfBar(b); };
+    } else {
+        view_.music = {};
+    }
     if (preview_ && !AudioEngine::instance().playing(preview_)) preview_ = 0;
     drawTransport(context);
     if (ImGui::BeginChild("browser", ImVec2(fs * 15, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) drawBrowser(context);
@@ -370,6 +386,10 @@ void AudioDesigner::draw(EditorContext& context) {
                     }
                     if (ImGui::BeginTabItem(tr("Effects"))) {
                         drawEffectsPanel(context);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem(event_.transitions.empty() ? tr("Transitions") : trf("Transitions ({})", event_.transitions.size()).c_str())) {
+                        drawTransitionsPanel(context);
                         ImGui::EndTabItem();
                     }
                     const std::string modTab = event_.modulations.empty() ? std::string(tr("Modulation")) : trf("Modulation ({})", event_.modulations.size());
@@ -466,6 +486,45 @@ void AudioDesigner::newEvent(EditorContext& context, int kind) {
             d.fadeOut = 2.0f;
             d.priority = 90;
             break;
+        case 4:  // music with a tempo: bars and beats, one looping section
+            stem = "New Song";
+            d.tracks[0].name = "Drums";
+            d.tracks.push_back(AudioTrack{});
+            d.tracks[1].name = "Bass";
+            d.spatial = false;
+            d.bus = "Music";
+            d.fadeOut = 2.0f;
+            d.priority = 90;
+            d.tempo = 120.0f;
+            d.sections = {{"Loop", 0.0f, 8.0f, true}};
+            break;
+        case 5: {  // adaptive music: two sections, a labeled State that moves between them on the bar
+            stem = "New Adaptive Music";
+            d.tracks[0].name = "Base";
+            d.tracks.push_back(AudioTrack{});
+            d.tracks[1].name = "Intensity layer";
+            d.tracks[1].layer.parameter = "Intensity";
+            d.tracks[1].layer.min = 0.5f;
+            d.spatial = false;
+            d.bus = "Music";
+            d.fadeOut = 2.0f;
+            d.priority = 90;
+            d.tempo = 120.0f;
+            d.sections = {{"Explore", 0.0f, 8.0f, true}, {"Combat", 8.0f, 16.0f, true}};
+            AudioParameterDesc state;
+            state.name = "State";
+            state.kind = ParameterKind::Labeled;
+            state.labels = {"Explore", "Combat"};
+            state.max = 1.0f;
+            AudioParameterDesc intensity;
+            intensity.name = "Intensity";
+            d.parameters = {state, intensity};
+            AudioTransition toCombat, toExplore;
+            toCombat.from = "Explore", toCombat.to = "Combat", toCombat.parameter = "State", toCombat.label = "Combat";
+            toExplore.from = "Combat", toExplore.to = "Explore", toExplore.parameter = "State", toExplore.label = "Explore", toExplore.fade = 2.0f;
+            d.transitions = {toCombat, toExplore};
+            break;
+        }
         default: break;
     }
     d.assignIds();
@@ -488,6 +547,11 @@ void AudioDesigner::drawBrowser(EditorContext& context) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays until stopped: an engine, wind, a machine. A looping clip, on the Ambience bus, with fades."));
         if (ImGui::MenuItem(tr("Music"))) newEvent(context, 3);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("2D, streamed, on the Music bus, high priority."));
+        if (ImGui::MenuItem(tr("Music with a tempo"))) newEvent(context, 4);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bars and beats: 120 bpm in 4/4, a looping section of four bars, tracks for drums and bass."));
+        if (ImGui::MenuItem(tr("Adaptive music"))) newEvent(context, 5);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Sections Explore and Combat, a State parameter that moves between them on the bar, and a layer that comes in with Intensity."));
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Empty event"))) newEvent(context, 0);
         ImGui::EndPopup();
@@ -683,6 +747,13 @@ void AudioDesigner::drawTransport(EditorContext& context) {
     ImGui::EndDisabled();
     const double t = playing ? engine.timelinePosition(preview_) : cursor_;
     const int minutes = static_cast<int>(t / 60.0);
+    if (!tempoMap_.empty()) {  // bar.beat, then seconds
+        int beats = 4, note = 4;
+        tempoMap_.meterAt(t, beats, note);
+        const double bar = tempoMap_.barAt(std::max(0.0, t)) + 1e-9;
+        const int beat = static_cast<int>(std::floor((bar - std::floor(bar)) * beats));
+        ui::toolbarText(trf("{}.{}", static_cast<int>(std::floor(bar)) + 1, beat + 1).c_str(), false);
+    }
     ui::toolbarText(trf("{}:{:06.3f}", minutes, t - minutes * 60.0).c_str(), false);
     ui::toolbarSeparator();
     // tools
@@ -697,8 +768,20 @@ void AudioDesigner::drawTransport(EditorContext& context) {
             view_.snapping = !view_.snapping;
         ui::toolbarNextItem();
         static const double kSteps[] = {0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0};
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.5f);
-        if (ImGui::BeginCombo("##grid", trf("{:g} s", view_.snapStep).c_str())) {
+        // with a tempo: bars, beats and their divisions (with triplets)
+        static const double kBeats[] = {0.0, 1.0, 0.5, 0.25, 1.0 / 3.0, 1.0 / 6.0};
+        static const char* const kBeatNames[] = {TR_NOOP("Bar"), TR_NOOP("Beat"), TR_NOOP("1/2 beat"), TR_NOOP("1/4 beat"), TR_NOOP("Beat triplet"), TR_NOOP("1/2 triplet")};
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.5f);
+        if (!tempoMap_.empty()) {
+            int current = 1;
+            for (int k = 0; k < 6; ++k)
+                if (std::fabs(view_.snapBeats - kBeats[k]) < 1e-6) current = k;
+            if (ImGui::BeginCombo("##grid", tr(kBeatNames[current]))) {
+                for (int k = 0; k < 6; ++k)
+                    if (ImGui::Selectable(tr(kBeatNames[k]), k == current)) view_.snapBeats = kBeats[k];
+                ImGui::EndCombo();
+            }
+        } else if (ImGui::BeginCombo("##grid", trf("{:g} s", view_.snapStep).c_str())) {
             for (double s : kSteps)
                 if (ImGui::Selectable(trf("{:g} s", s).c_str(), view_.snapStep == s)) view_.snapStep = s;
             ImGui::EndCombo();
@@ -706,6 +789,39 @@ void AudioDesigner::drawTransport(EditorContext& context) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The grid clips snap to"));
     }
     if (ui::toolbarButton("fit", ui::Icon::Expand, nullptr, tr("Shows the whole event (F). Ctrl + wheel zooms at the cursor, the middle button pans."))) fit_ = true;
+    ui::toolbarSeparator();
+    // tempo and meter, metronome and count-in
+    {
+        const std::string label = event_.tempo > 0.0f ? trf("{:g} bpm  {}/{}", event_.tempo, event_.meterBeats, event_.meterNote) : std::string(tr("No tempo"));
+        if (ui::toolbarDropdown("tempo", ui::Icon::None, label.c_str(), tr("Tempo and meter: the ruler counts bars and clips snap to beats. Without a tempo the event counts in seconds.")))
+            ImGui::OpenPopup("tempoMenu");
+        if (ImGui::BeginPopup("tempoMenu")) {
+            bool on = event_.tempo > 0.0f;
+            if (ImGui::Checkbox(tr("Tempo"), &on)) {
+                event_.tempo = on ? 120.0f : 0.0f;
+                save(context);
+            }
+            if (on) {
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+                if (ImGui::DragFloat(tr("Beats per minute"), &event_.tempo, 0.2f, 20.0f, 400.0f, "%.1f")) save(context);
+                int meter[2] = {event_.meterBeats, event_.meterNote};
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6);
+                if (ImGui::InputInt2(tr("Meter"), meter)) {
+                    event_.meterBeats = std::clamp(meter[0], 1, 32);
+                    event_.meterNote = std::clamp(meter[1], 1, 32);
+                    save(context);
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Beats in a bar / the note of a beat: 4/4, 3/4, 6/8. The tempo counts that note."));
+                ::me::editor::UndoService::Ignore previewOnly;
+                if (ImGui::Checkbox(tr("Metronome"), &metronome_) && playing) engine.setMetronome(preview_, metronome_);
+                ImGui::SameLine();
+                ImGui::Checkbox(tr("Count-in"), &countIn_);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Play starts after one bar of clicks."));
+                ImGui::TextDisabled("%s", tr("Tempo and meter changes: right-click a marker in the lane under the ruler."));
+            }
+            ImGui::EndPopup();
+        }
+    }
     ui::toolbarSeparator();
     if (ui::toolbarToggle("3d", ui::Icon::World, tr("3D"), preview3d_, tr("Where the preview is heard from"))) ImGui::OpenPopup("pad");
     if (ImGui::BeginPopup("pad")) {
@@ -717,7 +833,7 @@ void AudioDesigner::drawTransport(EditorContext& context) {
         if (!event_.spatial) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The event is 2D (Event > 3D sound)."));
         ImGui::EndPopup();
     }
-    if (ui::toolbarToggle("loop", ui::Icon::Refresh, tr("Loop region"), event_.loopRegion,
+    if (event_.sections.empty() && ui::toolbarToggle("loop", ui::Icon::Refresh, tr("Loop region"), event_.loopRegion,
                           tr("The playhead jumps back from its end to its start until the event is released or stopped. Drag its ends on the ruler."))) {
         event_.loopRegion = !event_.loopRegion;
         if (event_.loopRegion && event_.loopEnd <= event_.loopStart + 0.01f) {
@@ -956,6 +1072,10 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         drag_ = Drag::None;
     }
 
+    // ---- markers and sections, in a lane under the ruler
+    const float laneH = std::round(fs * 1.4f);
+    drawArrangementLane(ImVec2(lanesMin.x, r1.y), ImVec2(lanesMax.x, r1.y + laneH), changed);
+
     // ---- the preview's track meters: the newest peaks, falling back
     {
         const double now = ImGui::GetTime();
@@ -971,11 +1091,11 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
     }
 
     // ---- the tracks (they scroll up and down; time scrolls with the view)
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + kRulerHeight));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + kRulerHeight + laneH));
     clipRects_.clear();
     rowsLast_.swap(rows_);
     rows_.clear();
-    if (ImGui::BeginChild("tracks", ImVec2(avail.x, std::max(1.0f, avail.y - kRulerHeight - scrollbar)), ImGuiChildFlags_None,
+    if (ImGui::BeginChild("tracks", ImVec2(avail.x, std::max(1.0f, avail.y - kRulerHeight - laneH - scrollbar)), ImGuiChildFlags_None,
                           ImGuiWindowFlags_AlwaysVerticalScrollbar | (io.KeyCtrl || io.KeyShift ? ImGuiWindowFlags_NoScrollWithMouse : 0))) {
         ImDrawList* lanes = ImGui::GetWindowDrawList();
         const ImVec2 childOrigin = ImGui::GetCursorScreenPos();
@@ -996,7 +1116,7 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         view_.drawPlayhead(lanes, playhead, ImGui::GetWindowPos().y, ImGui::GetWindowPos().y + ImGui::GetWindowHeight(), false);
     }
     ImGui::EndChild();
-    view_.drawPlayhead(dl, playhead, r0.y, r1.y, true);
+    view_.drawPlayhead(dl, playhead, r0.y, r1.y + laneH, true);
     ImGui::SetCursorScreenPos(ImVec2(lanesMin.x, lanesMax.y));
     view_.scrollbar("time", laneW, length);
 
@@ -1574,6 +1694,37 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
             if (audioui::combo("##crossfadeCurve", curve, kCurves, 4)) track.crossfadeCurve = static_cast<FadeCurve>(curve), changed = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Crossfade curve"));
         }
+        // a layer of adaptive music: plays only while a parameter is in range (checked at bar lines)
+        ImGui::SeparatorText(tr("Layer"));
+        const auto params = audioui::parametersOf(context, event_);
+        LayerCondition& layer = track.layer;
+        std::string when = layer.active() ? layer.parameter : std::string(tr("always plays"));
+        if (layer.active()) when += !layer.label.empty() ? " = " + layer.label : trf(" in {:g}..{:g}", layer.min, layer.max);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##layer", when.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable(tr("always plays"), !layer.active())) layer.parameter.clear(), layer.label.clear(), changed = true;
+            for (const AudioParameterDesc& p : params) {
+                if (p.kind == ParameterKind::Labeled) {
+                    for (const std::string& l : p.labels)
+                        if (ImGui::Selectable((p.name + " = " + l).c_str(), layer.parameter == p.name && layer.label == l)) layer.parameter = p.name, layer.label = l, changed = true;
+                } else if (ImGui::Selectable(p.name.c_str(), layer.parameter == p.name && layer.label.empty())) {
+                    layer.parameter = p.name, layer.label.clear(), layer.min = p.min + (p.max - p.min) * 0.5f, layer.max = p.max;
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("The track plays only while this holds: a layer that comes in with Intensity. It is checked at bar lines (always, without a tempo)."));
+        if (layer.active()) {
+            if (layer.label.empty()) {
+                float range[2] = {layer.min, layer.max};
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+                if (ImGui::DragFloat2(tr("Range"), range, 0.01f)) layer.min = std::min(range[0], range[1]), layer.max = std::max(range[0], range[1]), changed = true;
+            }
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+            changed |= ImGui::DragFloat(tr("Fade (s)"), &layer.fade, 0.01f, 0.0f, 10.0f, "%.2f");
+        }
         ImGui::PopID();
     }
     if (ImGui::CollapsingHeader(tr("Event"), in || hasTrack ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1704,6 +1855,280 @@ void AudioDesigner::drawClipEditor(EditorContext& context) {
 }
 
 // ------------------------------------------------------------------------------------ the effects panel
+
+// Markers (named points, which may change the tempo or meter) and sections (named ranges with their own loops) in a
+// lane under the ruler: drag them, right-click to add, rename, loop or remove; double-click a section to put the
+// playhead at its start.
+void AudioDesigner::drawArrangementLane(ImVec2 min, ImVec2 max, bool& changed) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImGuiIO& io = ImGui::GetIO();
+    const float fs = ImGui::GetFontSize();
+    dl->AddRectFilled(min, max, ui::color(ui::Role::LaneAlt));
+    dl->PushClipRect(min, max, true);
+    int hoverMarker = -1, hoverSection = -1, hoverEdge = 0;
+    const float mx = io.MousePos.x;
+    const bool inLane = io.MousePos.y >= min.y && io.MousePos.y < max.y && mx >= min.x && mx < max.x;
+    const float textY = min.y + (max.y - min.y - fs) * 0.5f;
+    for (size_t i = 0; i < event_.sections.size(); ++i) {
+        const AudioSection& s = event_.sections[i];
+        const float x0 = view_.x(s.start), x1 = view_.x(s.end);
+        dl->AddRectFilled(ImVec2(x0, min.y + 2), ImVec2(x1, max.y - 2), ui::seriesColor(static_cast<int>(i), 0.45f), ui::rounding(ui::Shape::Frame));
+        dl->AddRect(ImVec2(x0, min.y + 2), ImVec2(x1, max.y - 2), ui::seriesColor(static_cast<int>(i)), ui::rounding(ui::Shape::Frame));
+        const std::string label = s.loop ? s.name + "  " + tr("(loops)") : s.name;
+        dl->AddText(ImVec2(x0 + 5, textY), ui::color(ui::Role::Text), label.c_str());
+        if (inLane && mx >= x0 - 4 && mx <= x1 + 4) {
+            hoverSection = static_cast<int>(i);
+            hoverEdge = std::fabs(mx - x0) < 5 ? 2 : std::fabs(mx - x1) < 5 ? 3 : 4;
+        }
+    }
+    for (size_t i = 0; i < event_.markers.size(); ++i) {
+        const AudioMarker& m = event_.markers[i];
+        const float x = view_.x(m.time);
+        dl->AddLine(ImVec2(x, min.y), ImVec2(x, max.y), ui::color(ui::Role::Accent), 2.0f);
+        dl->AddTriangleFilled(ImVec2(x, min.y), ImVec2(x + 8, min.y), ImVec2(x, min.y + 8), ui::color(ui::Role::Accent));
+        std::string label = m.name;
+        if (m.tempo > 0.0f) label += trf("  {:g} bpm", m.tempo);
+        if (m.meterBeats > 0) label += trf("  {}/{}", m.meterBeats, m.meterNote);
+        dl->AddText(ImVec2(x + 10, textY), ui::color(ui::Role::Text), label.c_str());
+        if (inLane && std::fabs(mx - x) < 6) hoverMarker = static_cast<int>(i);
+    }
+    if (event_.sections.empty() && event_.markers.empty())
+        dl->AddText(ImVec2(min.x + 6, textY), ui::color(ui::Role::TextDim), tr("Markers and sections: right-click to add one"));
+    dl->PopClipRect();
+    ImGui::SetCursorScreenPos(min);
+    ImGui::InvisibleButton("lane", ImVec2(std::max(1.0f, max.x - min.x), std::max(1.0f, max.y - min.y)));
+    const double t = std::max(0.0, view_.time(mx));
+    if (ImGui::IsItemHovered() && (hoverMarker >= 0 || (hoverSection >= 0 && hoverEdge != 4))) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    if (ImGui::IsItemActivated()) {
+        laneDrag_ = -1;
+        if (hoverMarker >= 0) laneDrag_ = hoverMarker, laneDragKind_ = 1;
+        else if (hoverSection >= 0) laneDrag_ = hoverSection, laneDragKind_ = hoverEdge, laneDragOffset_ = t - event_.sections[static_cast<size_t>(hoverSection)].start;
+    }
+    if (ImGui::IsItemActive() && laneDrag_ >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+        const std::vector<double> edges = snapEdges();
+        if (laneDragKind_ == 1 && laneDrag_ < static_cast<int>(event_.markers.size())) {
+            event_.markers[static_cast<size_t>(laneDrag_)].time = static_cast<float>(std::max(0.0, view_.snap(t, &edges)));
+        } else if (laneDragKind_ > 1 && laneDrag_ < static_cast<int>(event_.sections.size())) {
+            AudioSection& s = event_.sections[static_cast<size_t>(laneDrag_)];
+            if (laneDragKind_ == 2) s.start = std::clamp(static_cast<float>(view_.snap(t, &edges)), 0.0f, s.end - 0.05f);
+            else if (laneDragKind_ == 3) s.end = std::max(static_cast<float>(view_.snap(t, &edges)), s.start + 0.05f);
+            else {
+                const float len = s.end - s.start;
+                s.start = std::max(0.0f, static_cast<float>(view_.snap(t - laneDragOffset_, &edges)));
+                s.end = s.start + len;
+            }
+        }
+    }
+    if (ImGui::IsItemDeactivated() && laneDrag_ >= 0) {
+        laneDrag_ = -1;
+        changed = true;
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && hoverSection >= 0) cursor_ = event_.sections[static_cast<size_t>(hoverSection)].start;
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+        laneMenuMarker_ = hoverMarker;
+        laneMenuSection_ = hoverMarker >= 0 ? -1 : hoverSection;
+        laneMenuTime_ = view_.snap(t);
+        ImGui::OpenPopup("laneMenu");
+    }
+    if (ImGui::BeginPopup("laneMenu")) {
+        if (laneMenuMarker_ >= 0 && laneMenuMarker_ < static_cast<int>(event_.markers.size())) {
+            AudioMarker& m = event_.markers[static_cast<size_t>(laneMenuMarker_)];
+            ImGui::SetNextItemWidth(fs * 10);
+            changed |= audioui::inputText(tr("Name"), m.name);
+            bool tempo = m.tempo > 0.0f, meter = m.meterBeats > 0;
+            if (ImGui::Checkbox(tr("Tempo from here"), &tempo)) m.tempo = tempo ? std::max(20.0f, event_.tempo > 0.0f ? event_.tempo : 120.0f) : 0.0f, changed = true;
+            if (tempo) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(fs * 5);
+                changed |= ImGui::DragFloat("##tempo", &m.tempo, 0.2f, 20.0f, 400.0f, "%.1f bpm");
+            }
+            if (ImGui::Checkbox(tr("Meter from here"), &meter)) m.meterBeats = meter ? event_.meterBeats : 0, m.meterNote = meter ? event_.meterNote : 0, changed = true;
+            if (meter) {
+                ImGui::SameLine();
+                int v[2] = {m.meterBeats, m.meterNote};
+                ImGui::SetNextItemWidth(fs * 5);
+                if (ImGui::InputInt2("##meter", v)) m.meterBeats = std::clamp(v[0], 1, 32), m.meterNote = std::clamp(v[1], 1, 32), changed = true;
+            }
+            if (ImGui::MenuItem(tr("Remove the marker"))) {
+                event_.markers.erase(event_.markers.begin() + laneMenuMarker_);
+                laneMenuMarker_ = -1;
+                changed = true;
+            }
+        } else if (laneMenuSection_ >= 0 && laneMenuSection_ < static_cast<int>(event_.sections.size())) {
+            AudioSection& s = event_.sections[static_cast<size_t>(laneMenuSection_)];
+            ImGui::SetNextItemWidth(fs * 10);
+            std::string name = s.name;
+            if (audioui::inputText(tr("Name"), name) && !name.empty() && !event_.findSection(name)) {
+                for (AudioTransition& x : event_.transitions) {  // the transitions follow the rename
+                    if (x.from == s.name) x.from = name;
+                    if (x.to == s.name) x.to = name;
+                }
+                s.name = name;
+                changed = true;
+            }
+            changed |= ImGui::Checkbox(tr("Loops"), &s.loop);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The playhead repeats the section until a transition leaves it (or the event is released)."));
+            if (ImGui::MenuItem(tr("Play from here"))) cursor_ = s.start;
+            if (ImGui::MenuItem(tr("Remove the section"))) {
+                event_.sections.erase(event_.sections.begin() + laneMenuSection_);
+                laneMenuSection_ = -1;
+                changed = true;
+            }
+        } else {
+            if (ImGui::MenuItem(tr("Add a marker here"))) {
+                AudioMarker m;
+                m.time = static_cast<float>(laneMenuTime_);
+                m.name = trf("Marker {}", event_.markers.size() + 1);
+                event_.markers.push_back(m);
+                changed = true;
+            }
+            if (ImGui::MenuItem(tr("Add a section here"))) {
+                AudioSection s;
+                s.start = static_cast<float>(laneMenuTime_);
+                const double length = tempoMap_.empty() ? 4.0 : tempoMap_.timeOfBar(tempoMap_.barAt(s.start) + 4.0) - s.start;  // four bars
+                s.end = s.start + static_cast<float>(length);
+                for (int n = static_cast<int>(event_.sections.size()) + 1;; ++n) {
+                    s.name = trf("Section {}", n);
+                    if (!event_.findSection(s.name)) break;
+                }
+                event_.sections.push_back(s);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Four bars from here (four seconds without a tempo). An event with sections plays them instead of its loop region."));
+        }
+        ImGui::EndPopup();
+    }
+    if (changed && laneDrag_ < 0) {
+        std::sort(event_.markers.begin(), event_.markers.end(), [](const AudioMarker& a, const AudioMarker& b) { return a.time < b.time; });
+        std::stable_sort(event_.sections.begin(), event_.sections.end(), [](const AudioSection& a, const AudioSection& b) { return a.start < b.start; });
+    }
+}
+
+// The rules that move the music between sections and markers, and buttons that try them on the preview.
+void AudioDesigner::drawTransitionsPanel(EditorContext& context) {
+    AudioEngine& engine = AudioEngine::instance();
+    const float fs = ImGui::GetFontSize();
+    bool changed = false;
+    const bool playing = preview_ && engine.playing(preview_);
+    if (event_.sections.empty() && event_.markers.empty()) {
+        ui::emptyState(tr("No sections yet"), tr("Right-click the lane under the ruler to add sections (Explore, Combat) and markers; transitions move the music between them."),
+                       ui::Icon::Info);
+        return;
+    }
+    // try them on the preview
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", tr("Go to (while the preview plays):"));
+    MusicPosition pos;
+    const bool known = playing && engine.musicPosition(preview_, pos);
+    auto goTo = [&](const std::string& name) {
+        ImGui::SameLine();
+        const bool pending = known && pos.pendingTransition == name;
+        ImGui::BeginDisabled(!playing);
+        ImGui::PushID(name.c_str());
+        if (ui::button(name.c_str(), ui::Icon::None, pending ? tr("Waiting for its quantization point") : nullptr, pending || (known && pos.section == name)))
+            engine.transitionTo(preview_, name);
+        ImGui::PopID();
+        ImGui::EndDisabled();
+    };
+    for (const AudioSection& s : event_.sections) goTo(s.name);
+    for (const AudioMarker& m : event_.markers) goTo(m.name);
+    if (known && !pos.section.empty()) {
+        ImGui::SameLine(0, fs);
+        ImGui::TextDisabled("%s", trf("now: {}, bar {}.{}", pos.section, pos.bar + 1, pos.beat + 1).c_str());
+    }
+    ImGui::Separator();
+    static const char* const kQuantize[] = {TR_NOOP("At once"), TR_NOOP("Next beat"), TR_NOOP("Next bar"), TR_NOOP("Section end"), TR_NOOP("Next marker")};
+    static const char* const kKinds[] = {TR_NOOP("Cut"), TR_NOOP("Crossfade"), TR_NOOP("Let it ring")};
+    const auto params = audioui::parametersOf(context, event_);
+    int remove = -1;
+    if (ImGui::BeginTable("transitions", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV)) {
+        ImGui::TableSetupColumn(tr("From"));
+        ImGui::TableSetupColumn(tr("To"));
+        ImGui::TableSetupColumn(tr("When"));
+        ImGui::TableSetupColumn(tr("Lands on"));
+        ImGui::TableSetupColumn(tr("How"));
+        ImGui::TableSetupColumn(tr("Fade"));
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 1.6f);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < event_.transitions.size(); ++i) {
+            AudioTransition& t = event_.transitions[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##from", t.from.empty() ? tr("anywhere") : t.from.c_str())) {
+                if (ImGui::Selectable(tr("anywhere"), t.from.empty())) t.from.clear(), changed = true;
+                for (const AudioSection& s : event_.sections)
+                    if (ImGui::Selectable(s.name.c_str(), s.name == t.from)) t.from = s.name, changed = true;
+                ImGui::EndCombo();
+            }
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            const bool missing = !event_.findSection(t.to) && !event_.findMarker(t.to);
+            if (missing) ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Bad));
+            if (ImGui::BeginCombo("##to", t.to.empty() ? tr("(choose)") : t.to.c_str())) {
+                for (const AudioSection& s : event_.sections)
+                    if (ImGui::Selectable(s.name.c_str(), s.name == t.to)) t.to = s.name, changed = true;
+                for (const AudioMarker& m : event_.markers)
+                    if (ImGui::Selectable(trf("{} (marker)", m.name).c_str(), m.name == t.to)) t.to = m.name, changed = true;
+                ImGui::EndCombo();
+            }
+            if (missing) ImGui::PopStyleColor();
+            // when: by a parameter, or only when game code asks
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            std::string when = t.parameter.empty() ? std::string(tr("game code asks")) : t.parameter;
+            if (!t.parameter.empty()) when += !t.label.empty() ? " = " + t.label : trf(" in {:g}..{:g}", t.min, t.max);
+            if (ImGui::BeginCombo("##when", when.c_str(), ImGuiComboFlags_HeightLarge)) {
+                if (ImGui::Selectable(tr("game code asks"), t.parameter.empty())) t.parameter.clear(), t.label.clear(), changed = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Only AudioInstance.TransitionTo starts it."));
+                for (const AudioParameterDesc& p : params) {
+                    if (p.kind == ParameterKind::Labeled) {
+                        for (const std::string& l : p.labels)
+                            if (ImGui::Selectable((p.name + " = " + l).c_str(), t.parameter == p.name && t.label == l)) t.parameter = p.name, t.label = l, changed = true;
+                    } else if (ImGui::Selectable(p.name.c_str(), t.parameter == p.name && t.label.empty())) {
+                        t.parameter = p.name, t.label.clear(), t.min = p.min + (p.max - p.min) * 0.5f, t.max = p.max;
+                        changed = true;
+                    }
+                }
+                if (!t.parameter.empty() && t.label.empty()) {
+                    ImGui::Separator();
+                    float range[2] = {t.min, t.max};
+                    if (ImGui::DragFloat2(tr("Range"), range, 0.01f)) t.min = std::min(range[0], range[1]), t.max = std::max(range[0], range[1]), changed = true;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            int q = static_cast<int>(t.quantize);
+            if (audioui::combo("##q", q, kQuantize, 5)) t.quantize = static_cast<Quantize>(q), changed = true;
+            ImGui::TableNextColumn();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            int k = static_cast<int>(t.kind);
+            if (audioui::combo("##kind", k, kKinds, 3)) t.kind = static_cast<TransitionKind>(k), changed = true;
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(t.kind != TransitionKind::Crossfade);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            changed |= ImGui::DragFloat("##fade", &t.fade, 0.01f, 0.0f, 10.0f, "%.2f s");
+            ImGui::EndDisabled();
+            ImGui::TableNextColumn();
+            if (ui::iconButton("remove", ui::Icon::Close, tr("Remove the transition"))) remove = static_cast<int>(i);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (remove >= 0) event_.transitions.erase(event_.transitions.begin() + remove), changed = true;
+    if (ui::button(tr("+ Transition"))) {
+        AudioTransition t;
+        t.to = event_.sections.empty() ? event_.markers.front().name : event_.sections.back().name;
+        event_.transitions.push_back(t);
+        event_.assignIds();
+        changed = true;
+    }
+    ui::hint(tr("A transition goes to its target at its quantization point (the next bar, ...). Without a condition, game code starts it with AudioInstance.TransitionTo."));
+    if (changed) save(context);
+}
 
 // The event's modulations: the list and the editor of the selected one (ModulationUi.h).
 void AudioDesigner::drawModulationPanel(EditorContext& context) {

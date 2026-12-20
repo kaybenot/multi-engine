@@ -97,6 +97,73 @@ The built-in effects, by category:
 
 **Effects that are late** (the look-ahead limiter, the pitch shifter, the convolution reverb by 128 frames) delay only their own track: the other tracks of the event are delayed by as much, so they stay together. Most effects cost well under 1% of the audio thread per instance; the convolution reverb costs more the longer its impulse response is.
 
+## Music: tempo, sections, transitions
+
+An event with a **tempo** (the toolbar's tempo button: beats per minute and meter, e.g. 120 bpm in 4/4 or 6/8)
+counts in bars and beats: the ruler shows bars, clips snap to bars, beats or their divisions (with triplets), and
+the toolbar shows the playhead as bar.beat. *Metronome* clicks on the beats while the preview plays, *Count-in*
+plays one bar of clicks first. A marker can change the tempo or the meter from where it is (right-click it). An
+event without a tempo counts in seconds, as before.
+
+**Markers and sections** live in the lane under the ruler (right-click it to add one, drag to move, right-click to
+rename or remove). A section is a named range (*Explore*, *Combat*) that loops until something leaves it; an event
+with sections plays them instead of its loop region.
+
+**Transitions** (the *Transitions* tab) move the music between sections and markers:
+
+| | |
+|---|---|
+| From | a section, or anywhere |
+| To | a section or a marker |
+| When | a parameter in a range or at a label (`State` = `Combat`), or only when game code asks |
+| Lands on | at once, the next beat, the next bar, the end of the section, the next marker |
+| How | a cut (10 ms fade), a crossfade of the given length, or *let it ring* (what plays ends by itself) |
+
+A transition lands on its exact sample whatever the game's frame rate. The buttons above the table try each target
+on the preview (a transition with a condition may take the music back while the parameter says otherwise).
+
+**Layers**: a track can play only while a condition holds (the track's *Layer* in the inspector: `Intensity` from
+0.5 up). It is checked at bar lines and fades in or out over its fade time. Together with modulation (volumes and
+effects that follow a parameter) this gives vertical layering.
+
+**Stretching clips**: *Stretch* plays a clip longer or shorter at the same pitch (25 to 400 %). *Recorded at* is the
+tempo of a recording (a drum loop at 100 bpm): in an event with a tempo the clip is stretched to fit it, and follows
+when the tempo changes. The stretched sound is made once, when it is first needed, and then costs what any clip
+costs. Streamed events are not stretched.
+
+**Templates**: *New event* offers *Music with a tempo* (120 bpm, a looping section, tracks for drums and bass) and
+*Adaptive music* (sections *Explore* and *Combat*, a labeled `State` that moves between them on the bar, a layer
+that comes in with `Intensity`).
+
+### Music in game code
+
+```csharp
+var music = Audio.PlayOneShot(AudioEvents.Music.Battle);           // 2D, a sound you keep (client)
+music.SetParameter(AudioEvents.Music.BattleMusic.State.Name, AudioEvents.Music.BattleMusic.State.Combat); // a labeled parameter
+music.TransitionTo(AudioEvents.Music.BattleMusic.Sections.Combat);       // by the event's transition, or on the next bar
+music.TransitionTo("Drop", Quantize.Beat);                                // another quantization
+Audio.PlayStinger(AudioEvents.Music.Fanfare, music, Quantize.Bar);        // on the music's next bar
+AudioMusicPosition? where = music.Music;                                  // tempo, bar, beat, section
+
+AudioMusic.Play(AudioEvents.Music.Town);                                  // the music player: one piece per channel
+AudioMusic.Play(AudioEvents.Music.Battle, crossfade: 0.5f, on: Quantize.Bar);
+```
+
+The generated `AudioEvents` class has, for every event with labeled parameters, sections or markers, a class
+`<Name>Music` with their names as constants, so a renamed label is a compile error.
+
+The music clock comes as events on the client's EventBus every frame: `AudioBeat`, `AudioBar`, `AudioMarker` and
+`AudioSectionChanged`, each with the sound, the bar and beat, the name (markers, sections), the audio time it is
+mixed at and the device's output latency. A rhythm game compares `e.AudioTime + e.Latency` with `Audio.Time`.
+
+```csharp
+[Handler]
+void OnBar(in AudioBar e)
+{
+    if (e.Bar % 4 == 0) FlashTheLights();
+}
+```
+
 ## Mixer and snapshots
 
 Window → **Audio Mixer**: `Mixer.json` as a console. Every bus has a channel strip: its name, the bus it plays into, its **effects** (a chain, see *Effects*), **sends** to other buses, *M* (mute) and *S* (solo, for listening only), a **meter** (an RMS bar, a peak line, a clip lamp, the compressor's gain reduction) and a **fader** in dB. Master comes last and has a **limiter** on by default, so many loud sounds at once do not clip.
@@ -162,7 +229,8 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
 
 ## Limits of this version
 
-- Nested events (an event inside an event) are a later stage. Curves draw straight lines between their points in the editor whatever their shape (*Smooth* and *Steps* are heard as set).
+- Nested events (an event inside an event) are a later stage. Tempo changes are steps at markers (no gradual
+  accelerando), and a bridge played between two sections is not there yet. Curves draw straight lines between their points in the editor whatever their shape (*Smooth* and *Steps* are heard as set).
 - Meters are on buses and, in the Audio Designer's preview, on an event's tracks.
 - Streamed events fade linearly whatever curve a clip asks for, and cannot play clips backwards.
 - A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. There are no banks (one file per map) yet.

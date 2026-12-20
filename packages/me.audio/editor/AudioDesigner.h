@@ -172,6 +172,16 @@ private:
     std::map<std::string, float> previewParams_;
     std::string newParameter_;
     int modSelected_ = -1;  // the Modulation tab's selected modulation
+    // music
+    audio::TempoMap tempoMap_;  // the event's, this frame
+    bool metronome_ = false, countIn_ = false;
+    int laneDrag_ = -1;         // the marker or section being dragged in the arrangement lane
+    int laneDragKind_ = 0;      // 1 marker, 2 section start, 3 section end, 4 whole section
+    double laneDragOffset_ = 0.0;
+    int laneMenuMarker_ = -1, laneMenuSection_ = -1;
+    double laneMenuTime_ = 0.0;
+    void drawArrangementLane(ImVec2 min, ImVec2 max, bool& changed);
+    void drawTransitionsPanel(EditorContext& context);
     WaveformCache waves_;
     // browser
     std::map<AssetId, std::string> problems_;

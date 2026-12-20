@@ -335,7 +335,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | done |
 | 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | done |
 | 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | done |
-| 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | |
+| 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | done |
 | 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | |
 | 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | |
 | 8 | C# effects (measured), editor C# API, MCP tools, documentation, samples, UX review | |
@@ -353,6 +353,8 @@ Each is checked again (license file, version) when it goes in.
 
 ## 13. Open issues
 
+- A bridge segment between two sections (a transition that plays a short section on the way), gradual tempo
+  changes, curves drawn with their shape (smooth, steps) in the editor.
 - Out of scope (task): VST / CLAP hosting, microphone recording, destructive sample editing, FM / wavetable /
   granular synthesis, tempo curves, notation, 5.1 / 7.1 / ambisonic output, music sync between players over the
   network, per-map sound banks (with the `AssetManager` package format), a lock-free command queue in the engine.
@@ -527,3 +529,48 @@ Each is checked again (license file, version) when it goes in.
 - **The Designer's layout**: the inspector is now a quarter of the window (19 to 30 lines of text wide) computed
   each frame; as a resizable child it kept the pixel width it had in a smaller window and squeezed the arrangement.
 - Screenshot: `docs/design/audio-workstation/stage4-modulation.png`.
+
+### Stage 5: tempo, sections, transitions
+
+- **Format**: `tempo`, `meter`, `markers` (a marker may carry `tempo` / `meter` from where it is), `sections`,
+  `transitions` on the event, `layer` on a track, `stretch` / `sourceTempo` on a clip (`me/audio/Music.h`). The
+  version 2 `loopRegion` is not turned into a section on reading: an event without sections keeps exactly its loop
+  region and its code path; an event with sections plays them and ignores the loop region.
+- **Beats** are the meter's beat (the eighth in 6/8) and the tempo counts that note. A meter change starts a new
+  bar where it is (an unfinished bar counts as whole). `TempoMap` (beats and bars at a time and back, next beat /
+  bar) is shared by the engine, the editor's ruler and the clock.
+- **The scheduler's loop is per instance** (`LoopRange`): the loop region, or the looping section the playhead is
+  in or reaches first. A jump (a transition) sets a new timeline base at its frame, the loop of the target, and
+  clears the passes, so sections reuse the loop-pass machinery that already scheduled sample-accurately. The legacy
+  render test is unchanged.
+- **A jump** is decided as soon as it is asked for (its frame on the quantization grid, at least a block and a tick
+  ahead) and carried out when the frame comes within the scheduling horizon (100 ms): what the old timeline starts
+  before that frame is scheduled first, then what plays is stopped at the frame (a cut fades over the last 10 ms
+  before it, a crossfade fades over the transition's length after it, *ring* leaves voices alone), then the target
+  starts at the frame from the right place (a voice inside the target starts in the middle, fading in with the
+  crossfade). With the engine's control thread the jump lands to the sample also when the game does not tick for
+  500 ms (test). A quantization point past the end of a looping section lands at the loop end.
+- **The clock** walks the timeline between ticks in linear pieces (loop passes and the last jump split it: the
+  timeline before a jump is kept until its frame) and reports beats, bars, markers and section changes, each once,
+  with its frame. Events are queued per owner and emitted into the client world's EventBus by `AudioSystem`
+  (`AudioBeat`, `AudioBar`, `AudioMarker`, `AudioSectionChanged`); `audioTime` is engine seconds when mixed,
+  `latency` the device buffer (period x periods).
+- **Layers** are checked at bar lines on the control thread and fade through the voices' gain (ramped by the node),
+  so a layer comes in within a tick (5 ms) of the bar line. Doing it at the exact frame would need per-track gain
+  commands with frames; not needed for musical layering.
+- **Stingers** start another instance with its timeline 0 at the music's quantization point (`PlayParams::atFrame`).
+  The music player is per client world and channel (`AudioSystem::playMusic`): the new piece fades in from the
+  quantization point (`PlayParams::fadeIn`), the old one fades out from there (`AudioEngine::stopAt`).
+- **Metronome and count-in** (the editor's preview): the control thread sends click commands with frames to the
+  node, which synthesizes short decaying sines on top of its output; the count-in is a start delay of one bar with
+  clicks before timeline 0.
+- **Clip stretching** uses Signalsmith Stretch 1.4.0 (MIT) with Signalsmith Linear 0.6.4 (MIT), header-only, fetched
+  by CMake. A stretched sound is made once, offline (`SignalsmithStretch::exact`), by the sound cache's decoding job
+  and cached under its own key, so a stretched clip costs what any clip costs; the first play waits for it like for
+  a decode. The pitch shifter effect keeps its own delay-line method (cheap enough for many voices).
+- **Generated constants**: the `AudioEvents` generator also reads the `.audioevent` files (Library/Engine.props now
+  passes them) and writes `<Name>Music` with the labels of labeled parameters, the sections and the markers.
+- **Not done**: a bridge segment played between two sections (a transition with a "via" section) and the editor's
+  curve of tempo changes; both are in the open issues. Sound markers in the sound's `.meta` and transient slicing
+  move to stage 6 with the sampler, where slices become zones.
+- Screenshot: `docs/design/audio-workstation/stage5-music.png`.

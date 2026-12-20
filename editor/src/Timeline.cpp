@@ -51,6 +51,10 @@ void TimelineView::fit(double from, double to) {
 double TimelineView::snap(double t, const std::vector<double>* edges) const {
     if (!snapping || ImGui::GetIO().KeyShift) return t;
     double best = snapStep > 0.0 ? std::round(t / snapStep) * snapStep : t;
+    if (music) {
+        if (snapBeats <= 0.0) best = music.timeOfBar(std::max(0.0, std::round(music.barAt(t))));
+        else best = music.timeOfBeat(std::max(0.0, std::round(music.beatAt(t) / snapBeats) * snapBeats));
+    }
     if (edges) {
         double bestDistance = static_cast<double>(kSnapPixels) / pxPerSecond;
         for (double e : *edges) {
@@ -89,6 +93,36 @@ double TimelineView::tickStep(double* labelStep) const {
 
 void TimelineView::drawRuler(ImDrawList* draw, ImVec2 min, ImVec2 max) const {
     draw->AddRectFilled(min, max, ImGui::GetColorU32(ImGuiCol_TableHeaderBg));
+    if (music) {  // bars (labelled 1, 2, 3 ...) and their beats
+        const ImU32 tick = ui::color(ui::Role::TextDim);
+        draw->PushClipRect(min, max, true);
+        const double t0 = std::max(0.0, origin), t1 = origin + visibleSeconds();
+        const double barWidth = (music.timeOfBar(music.barAt(t0) + 1.0) - music.timeOfBar(music.barAt(t0))) * pxPerSecond;
+        const int every = barWidth >= 28.0 ? 1 : barWidth >= 14.0 ? 2 : barWidth >= 6.0 ? 4 : 16;  // labels that fit
+        for (double bar = std::floor(music.barAt(t0)); ; bar += 1.0) {
+            const double tb = music.timeOfBar(bar);
+            if (tb > t1) break;
+            const float sx = x(tb);
+            const bool labelled = static_cast<long long>(bar) % every == 0;
+            draw->AddLine(ImVec2(sx, max.y - (labelled ? 12.0f : 7.0f)), ImVec2(sx, max.y), tick);
+            if (labelled) {
+                char text[16];
+                std::snprintf(text, sizeof(text), "%lld", static_cast<long long>(bar) + 1);
+                draw->AddText(ImVec2(sx + 3.0f, min.y + 2.0f), tick, text);
+            }
+            // its beats, when there is room
+            const double tn = music.timeOfBar(bar + 1.0);
+            for (double beat = std::floor(music.beatAt(tb)) + 1.0;; beat += 1.0) {
+                const double bt = music.timeOfBeat(beat);
+                if (bt >= tn - 1e-9 || bt > t1) break;
+                if ((tn - tb) * pxPerSecond < 40.0) break;
+                const float bx = x(bt);
+                draw->AddLine(ImVec2(bx, max.y - 4.0f), ImVec2(bx, max.y), tick);
+            }
+        }
+        draw->PopClipRect();
+        return;
+    }
     double labelStep = 1.0;
     const double minor = tickStep(&labelStep);
     const ImU32 tick = ui::color(ui::Role::TextDim);
@@ -113,6 +147,25 @@ void TimelineView::drawRuler(ImDrawList* draw, ImVec2 min, ImVec2 max) const {
 }
 
 void TimelineView::drawGrid(ImDrawList* draw, float top, float bottom) const {
+    if (music) {  // bar lines strong, beats faint (when they are far enough apart)
+        const ImU32 line = ui::color(ui::Role::Grid), strong = ui::color(ui::Role::GridMajor);
+        const double t0 = std::max(0.0, origin), t1 = origin + visibleSeconds();
+        for (double bar = std::floor(music.barAt(t0));; bar += 1.0) {
+            const double tb = music.timeOfBar(bar);
+            if (tb > t1) break;
+            const float sx = x(tb);
+            if (sx >= min_.x && sx <= max_.x) draw->AddLine(ImVec2(sx, top), ImVec2(sx, bottom), strong);
+            const double tn = music.timeOfBar(bar + 1.0);
+            if ((tn - tb) * pxPerSecond < 60.0) continue;
+            for (double beat = std::floor(music.beatAt(tb)) + 1.0;; beat += 1.0) {
+                const double bt = music.timeOfBeat(beat);
+                if (bt >= tn - 1e-9 || bt > t1) break;
+                const float bx = x(bt);
+                if (bx >= min_.x && bx <= max_.x) draw->AddLine(ImVec2(bx, top), ImVec2(bx, bottom), line);
+            }
+        }
+        return;
+    }
     double labelStep = 1.0;
     const double minor = tickStep(&labelStep);
     const ImU32 line = ui::color(ui::Role::Grid), strong = ui::color(ui::Role::GridMajor);

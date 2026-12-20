@@ -18,7 +18,7 @@ namespace MultiEngine;
 /// sound, never a late copy of it); <see cref="Play(EntityId, AssetRef, float)"/> / <see cref="Stop(EntityId)"/>
 /// set the entity's <see cref="AudioEmitter"/> instead, a sound state that replicates (loops, ambiences,
 /// machines: players that come later hear it too).</para>
-/// <para>Parameters drive what the event's designer automated: <see cref="AudioInstance.SetParameter"/> on a
+/// <para>Parameters drive what the event's designer automated: <see cref="AudioInstance.SetParameter(string, float, bool)"/> on a
 /// sound, <see cref="SetParameter(EntityId, string, float)"/> on an emitter (replicates), and
 /// <see cref="SetGlobalParameter"/> for every event. Snapshots of Audio/Mixer.json change the mix
 /// (<see cref="StartSnapshot"/>: "Underwater", "Pause").</para>
@@ -437,6 +437,26 @@ public static unsafe class Audio
         finally { Marshal.FreeHGlobal((nint)n); }
     }
 
+    /// <summary>Engine seconds now (client): the clock <see cref="AudioBeat.AudioTime"/> and the other music events
+    /// count in.</summary>
+    public static double Time => AudioMusicNative.Time();
+
+    /// <summary>Seconds from mixing a sample to hearing it (the output device's buffer; 0 without a device). A rhythm
+    /// game adds it to <see cref="AudioBeat.AudioTime"/> to know when a beat is heard.</summary>
+    public static double OutputLatency => AudioMusicNative.OutputLatency();
+
+    /// <summary>Plays an event in time with a playing piece of music: on its next beat or bar (client).</summary>
+    /// <param name="stinger">An .audioevent (a short phrase, a hit).</param>
+    /// <param name="music">The playing music it follows (an event with a tempo).</param>
+    /// <param name="on">On its next beat, bar, ...</param>
+    /// <param name="volume">Multiplies the event's volume.</param>
+    /// <returns>The stinger (invalid when the music does not play, or on the server).</returns>
+    public static AudioInstance PlayStinger(AssetRef stinger, AudioInstance music, Quantize on = Quantize.Bar, float volume = 1f)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer || !music.IsValid) return default;
+        return new AudioInstance(AudioMusicNative.PlayStinger((void*)CurrentWorld.NativeHost, 0, music.Id, stinger.Id, (int)on, volume));
+    }
+
     /// <summary>True if the asset is an audio event that plays until stopped (a loop region or a looping
     /// instrument). Works on clients (the server has no Audio/ folder).</summary>
     /// <param name="audioEvent">An .audioevent.</param>
@@ -496,6 +516,41 @@ public readonly record struct AudioInstance(ulong Id)
         try { Audio.NativeSetParameter(Id, n, value, immediate ? 1 : 0); }
         finally { Marshal.FreeHGlobal((nint)n); }
     }
+
+    /// <summary>Sets a labeled parameter by its label (a state: "State" = "Combat"); transitions and layers that
+    /// wait for that label follow.</summary>
+    /// <param name="name">The parameter's name.</param>
+    /// <param name="label">One of its labels, as in the event.</param>
+    /// <param name="immediate">True: no seek speed.</param>
+    /// <returns>False when the parameter has no such label.</returns>
+    public unsafe bool SetParameter(string name, string label, bool immediate = false)
+    {
+        if (Id == 0) return false;
+        byte* n = Audio.Utf8(name);
+        byte* l = Audio.Utf8(label);
+        try { return AudioMusicNative.SetParameterLabel(Id, n, l, immediate ? 1 : 0) != 0; }
+        finally
+        {
+            Marshal.FreeHGlobal((nint)n);
+            Marshal.FreeHGlobal((nint)l);
+        }
+    }
+
+    /// <summary>Goes to a section or marker of the event (set in the Audio Designer): by the event's transition to
+    /// it (its quantization, crossfade or cut), or on the next bar when it has none.</summary>
+    /// <param name="target">The section's or marker's name ("Combat").</param>
+    /// <param name="on">Overrides the quantization (null: the transition's).</param>
+    /// <returns>False when the event has no such section or marker, or it does not play.</returns>
+    public unsafe bool TransitionTo(string target, Quantize? on = null)
+    {
+        if (Id == 0) return false;
+        byte* t = Audio.Utf8(target);
+        try { return AudioMusicNative.TransitionTo(Id, t, on.HasValue ? (int)on.Value : -1) != 0; }
+        finally { Marshal.FreeHGlobal((nint)t); }
+    }
+
+    /// <summary>Where it is in its music: tempo, bar, beat, section (null when it does not play).</summary>
+    public AudioMusicPosition? Music => Id != 0 ? AudioMusicNative.Position(Id) : null;
 
     /// <summary>A parameter's value now (seeking towards what was set).</summary>
     /// <param name="name">The parameter's name.</param>
