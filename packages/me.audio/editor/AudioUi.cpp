@@ -11,6 +11,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
+#include "me/editor/Controls.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
 #include "me/editor/Widgets.h"
@@ -174,39 +175,146 @@ bool soundsList(EditorContext& context, AudioClip& in, void (*playSound)(void*, 
     return changed;
 }
 
+namespace {
+
+// Knobs side by side, as many on a row as fit (each about four lines of text wide); call next() before each.
+struct KnobRow {
+    float width = 0.0f, used = 0.0f, right = 0.0f;
+    bool first = true;
+    explicit KnobRow(float knobWidth) : width(knobWidth), right(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x) {}
+    void next() {
+        if (!first && used + width <= right) {
+            ImGui::SameLine(used);
+        } else {
+            used = ImGui::GetCursorPosX();
+        }
+        used += width;
+        first = false;
+    }
+};
+
+ui::ValueSpec spec(float min, float max, float def, const char* unit, ui::ValueScale scale = ui::ValueScale::Linear, int decimals = -1) {
+    ui::ValueSpec s;
+    s.min = min;
+    s.max = max;
+    s.defaultValue = def;
+    s.unit = unit;
+    s.scale = scale;
+    s.decimals = decimals;
+    return s;
+}
+
+// A small label over a field that fills its column.
+bool labeledDrag(const char* label, const char* id, float* v, float speed, float min, const char* format, const char* tooltip) {
+    ImGui::TextDisabled("%s", label);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    const bool changed = ui::dragFloat(id, v, speed, min, 3600.0f, format);
+    if (tooltip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+    return changed;
+}
+
+// The clip's level over its length: the fades with their curves (what the two fade knobs set).
+void fadePicture(const AudioClip& in, float soundLength) {
+    const float fs = ImGui::GetFontSize();
+    const float width = ImGui::GetContentRegionAvail().x, height = fs * 2.2f;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(width, height));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p0, ImVec2(p0.x + width, p0.y + height), ui::color(ui::Role::Canvas), ui::rounding(ui::Shape::Frame));
+    const float length = in.length > 0.0f ? in.length : std::max(soundLength, in.fadeIn + in.fadeOut + 0.1f);
+    if (length <= 0.0f) return;
+    ImVec2 prev;
+    const int n = std::max(8, static_cast<int>(width / 2.0f));
+    for (int i = 0; i <= n; ++i) {
+        const float t = length * static_cast<float>(i) / static_cast<float>(n);
+        float g = 1.0f;
+        if (in.fadeIn > 0.0f && t < in.fadeIn) g *= fadeGain(in.fadeInCurve, t / in.fadeIn);
+        if (in.fadeOut > 0.0f && in.length > 0.0f && t > length - in.fadeOut) g *= fadeGain(in.fadeOutCurve, (length - t) / in.fadeOut);
+        const ImVec2 pt(p0.x + width * static_cast<float>(i) / static_cast<float>(n), p0.y + height - 2.0f - g * (height - 4.0f));
+        if (i > 0) {
+            dl->AddQuadFilled(ImVec2(prev.x, p0.y + height), prev, pt, ImVec2(pt.x, p0.y + height), ui::color(ui::Role::Waveform, 0.25f));
+            dl->AddLine(prev, pt, ui::color(ui::Role::Accent), 1.5f);
+        }
+        prev = pt;
+    }
+}
+
+}  // namespace
+
 bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, AudioClip& in) {
     bool changed = false;
-    changed |= inputText(tr("Name"), in.name);
-    changed |= ui::dragFloat(tr("Start (s)"), &in.start, 0.01f, 0.0f, 3600.0f, "%.2f");
-    changed |= ui::dragFloat(tr("Length (s)"), &in.length, 0.01f, 0.0f, 3600.0f, in.length > 0.0f ? "%.2f" : "auto");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How long it may play; 0 = the rest of the sound (a looping one: until the event stops)."));
-    changed |= ui::dragFloat(tr("Offset (s)"), &in.offset, 0.001f, 0.0f, 3600.0f, "%.3f");
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Where in the sound the clip begins (drag the clip's left edge to trim it, Alt + drag to slip its content)."));
+    const float fs = ImGui::GetFontSize();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    changed |= inputText("##clipName", in.name);
+    if (in.name.empty() && !ImGui::IsItemActive()) {
+        const ImVec2 r = ImGui::GetItemRectMin();
+        ImGui::GetWindowDrawList()->AddText(ImVec2(r.x + ImGui::GetStyle().FramePadding.x, r.y + ImGui::GetStyle().FramePadding.y), ui::color(ui::Role::TextDim), tr("Clip name (optional)"));
+    }
+
+    // ---- where it plays: start, length, offset in three columns; loop and reverse
+    ImGui::SeparatorText(tr("Timing"));
+    if (ImGui::BeginTable("timing", 3, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        changed |= labeledDrag(tr("Start"), "##start", &in.start, 0.01f, 0.0f, "%.2f s", tr("Where the clip starts on the event's timeline."));
+        ImGui::TableNextColumn();
+        changed |= labeledDrag(tr("Length"), "##length", &in.length, 0.01f, 0.0f, in.length > 0.0f ? "%.2f s" : tr("whole sound"),
+                               tr("How long it may play; 0 = the rest of the sound (a looping one: until the event stops)."));
+        ImGui::TableNextColumn();
+        changed |= labeledDrag(tr("Offset"), "##offset", &in.offset, 0.001f, 0.0f, "%.3f s",
+                               tr("Where in the sound the clip begins (drag the clip's left edge to trim it, Alt + drag to slip its content)."));
+        ImGui::EndTable();
+    }
     changed |= ImGui::Checkbox(tr("Loop"), &in.loop);
-    ImGui::SameLine();
+    ImGui::SameLine(0, fs);
     ImGui::BeginDisabled(event.stream);
     changed |= ImGui::Checkbox(tr("Reverse"), &in.reverse);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("%s", event.stream ? tr("Streamed events cannot play backwards.") : tr("The sound plays backwards (the offset counts from its end)."));
-    changed |= ui::sliderFloat(tr("Volume (dB)"), &in.volumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
-    changed |= ui::sliderFloat(tr("Random volume (dB)"), &in.volumeRandomDb, 0.0f, 12.0f, "%.1f", 0.0f, 48.0f);
-    changed |= ui::sliderFloat(tr("Pitch (semitones)"), &in.pitchSemitones, -24.0f, 24.0f, "%.1f", -48.0f, 48.0f);
-    changed |= ui::sliderFloat(tr("Random pitch (semitones)"), &in.pitchRandomSemitones, 0.0f, 6.0f, "%.2f", 0.0f, 24.0f);
-    changed |= ui::sliderFloat(tr("Fade in (s)"), &in.fadeIn, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
-    changed |= ui::sliderFloat(tr("Fade out (s)"), &in.fadeOut, 0.0f, 5.0f, "%.2f", 0.0f, 600.0f);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Before the clip's end (when it has a length)."));
+
+    // ---- level and pitch: knobs
+    ImGui::SeparatorText(tr("Level and pitch"));
+    KnobRow row(fs * 4.2f);
+    row.next();
+    changed |= ui::knob(tr("Volume"), &in.volumeDb, spec(-40.0f, 12.0f, 0.0f, "dB", ui::ValueScale::Linear, 1));
+    row.next();
+    changed |= ui::knob(tr("Vary vol."), &in.volumeRandomDb, spec(0.0f, 12.0f, 0.0f, "dB", ui::ValueScale::Linear, 1));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Each play is up to this much quieter (random)."));
+    row.next();
+    changed |= ui::knob(tr("Pitch"), &in.pitchSemitones, spec(-24.0f, 24.0f, 0.0f, "st", ui::ValueScale::Linear, 1));
+    row.next();
+    changed |= ui::knob(tr("Vary pitch"), &in.pitchRandomSemitones, spec(0.0f, 6.0f, 0.0f, "st", ui::ValueScale::Linear, 2));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Each play is up to this much higher or lower (random)."));
+    row.next();
+    changed |= ui::knob(tr("Chance"), &in.probability, spec(0.0f, 1.0f, 1.0f, "%"));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How likely the clip plays when the playhead reaches it."));
+
+    // ---- fades: a picture of them, a knob and a curve for each
+    ImGui::SeparatorText(tr("Fades"));
+    fadePicture(in, 0.0f);
     static const char* kCurves[] = {TR_NOOP("Linear"), TR_NOOP("Equal power"), TR_NOOP("Exponential"), TR_NOOP("S-curve")};
-    int inCurve = static_cast<int>(in.fadeInCurve), outCurve = static_cast<int>(in.fadeOutCurve);
-    if (combo(tr("Fade in curve"), inCurve, kCurves, 4)) in.fadeInCurve = static_cast<FadeCurve>(inCurve), changed = true;
-    if (combo(tr("Fade out curve"), outCurve, kCurves, 4)) in.fadeOutCurve = static_cast<FadeCurve>(outCurve), changed = true;
-    float percent = in.probability * 100.0f;
-    if (ui::sliderFloat(tr("Probability (%)"), &percent, 0.0f, 100.0f, "%.0f", 0.0f, 100.0f)) in.probability = percent / 100.0f, changed = true;
-    // trigger condition
-    ImGui::SeparatorText(tr("Condition"));
+    if (ImGui::BeginTable("fades", 2, ImGuiTableFlags_SizingStretchSame)) {
+        for (int k = 0; k < 2; ++k) {
+            ImGui::TableNextColumn();
+            ImGui::PushID(k);
+            float& seconds = k == 0 ? in.fadeIn : in.fadeOut;
+            FadeCurve& curve = k == 0 ? in.fadeInCurve : in.fadeOutCurve;
+            changed |= ui::knob(k == 0 ? tr("Fade in") : tr("Fade out"), &seconds, spec(0.0f, 5.0f, 0.0f, "s", ui::ValueScale::Log));
+            if (k == 1 && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Before the clip's end (when it has a length)."));
+            int c = static_cast<int>(curve);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (combo("##curve", c, kCurves, 4)) curve = static_cast<FadeCurve>(c), changed = true;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    // ---- condition: one line
+    ImGui::SeparatorText(tr("Plays when"));
     const auto params = parametersOf(context, event);
-    if (ImGui::BeginCombo(tr("Parameter"), in.conditionParameter.empty() ? tr("(always plays)") : in.conditionParameter.c_str())) {
-        if (ImGui::Selectable(tr("(always plays)"), in.conditionParameter.empty())) in.conditionParameter.clear(), changed = true;
+    ImGui::SetNextItemWidth(in.conditionParameter.empty() ? -FLT_MIN : ImGui::GetContentRegionAvail().x * 0.45f);
+    if (ImGui::BeginCombo("##condition", in.conditionParameter.empty() ? tr("always") : in.conditionParameter.c_str())) {
+        if (ImGui::Selectable(tr("always"), in.conditionParameter.empty())) in.conditionParameter.clear(), changed = true;
         for (const AudioParameterDesc& p : params)
             if (ImGui::Selectable(p.name.c_str(), p.name == in.conditionParameter)) {
                 if (in.conditionParameter.empty()) in.conditionMin = p.min, in.conditionMax = p.max;
@@ -220,7 +328,11 @@ bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, Aud
         const AudioParameterDesc* p = findParameter(params, in.conditionParameter);
         const float lo = p ? p->min : 0.0f, hi = p ? p->max : 1.0f;
         float range[2] = {in.conditionMin, in.conditionMax};
-        if (ImGui::DragFloat2(tr("Range"), range, (hi - lo) / 200.0f, lo, hi, "%.2f")) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", tr("is in"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::DragFloat2("##range", range, (hi - lo) / 200.0f, lo, hi, "%.2f")) {
             in.conditionMin = std::min(range[0], range[1]);
             in.conditionMax = std::max(range[0], range[1]);
             changed = true;

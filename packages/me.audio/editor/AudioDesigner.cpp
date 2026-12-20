@@ -1557,18 +1557,23 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
         AudioTrack& track = event_.tracks[static_cast<size_t>(track_)];
         ImGui::SeparatorText(tr("Track"));
         ImGui::PushID("track");
-        changed |= audioui::inputText(tr("Name"), track.name);
-        changed |= ui::sliderFloat(tr("Volume (dB)"), &track.volumeDb, -40.0f, 12.0f, "%.1f", -80.0f, 24.0f);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        changed |= audioui::inputText("##trackName", track.name);
+        ui::ValueSpec volume;
+        volume.min = -40.0f, volume.max = 12.0f, volume.defaultValue = 0.0f, volume.unit = "dB", volume.scale = ui::ValueScale::Decibel, volume.decimals = 1;
+        changed |= ui::valueSlider("##trackVolume", &track.volumeDb, volume, ImGui::GetContentRegionAvail().x);
         changed |= ImGui::Checkbox(tr("Mute"), &track.mute);
-        changed |= ImGui::Checkbox(tr("Crossfade overlapping clips"), &track.crossfade);
+        ImGui::SameLine(0, ImGui::GetFontSize());
+        changed |= ImGui::Checkbox(tr("Crossfade overlaps"), &track.crossfade);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Clips that overlap on this track fade into each other over the overlap (tracks of older files add them up)."));
         if (track.crossfade) {
             static const char* kCurves[] = {TR_NOOP("Linear"), TR_NOOP("Equal power"), TR_NOOP("Exponential"), TR_NOOP("S-curve")};
             int curve = static_cast<int>(track.crossfadeCurve);
-            if (audioui::combo(tr("Crossfade curve"), curve, kCurves, 4)) track.crossfadeCurve = static_cast<FadeCurve>(curve), changed = true;
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (audioui::combo("##crossfadeCurve", curve, kCurves, 4)) track.crossfadeCurve = static_cast<FadeCurve>(curve), changed = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Crossfade curve"));
         }
-        ui::hint(tr("Automation (the A button of the track): curves of its volume or pitch against a parameter. Game code sets the parameter, the sound follows."));
         ImGui::PopID();
     }
     if (ImGui::CollapsingHeader(tr("Event"), in || hasTrack ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) {
