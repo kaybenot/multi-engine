@@ -186,13 +186,13 @@ internal static partial class Program
             "/jwks" => TestHttpServer.Json(new JsonObject { ["keys"] = rotated ? new JsonArray(jwk2.DeepClone()) : new JsonArray(jwk1.DeepClone()) }),
             "/token" when r.Form.GetValueOrDefault("grant_type") == "authorization_code" =>
                 Base64Url.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(r.Form["code_verifier"]))) == challenge && r.Form["code"] == "c0de"
-                    ? TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-7", k1, "k1", idp.Url), ["refresh_token"] = "rt" })
+                    ? TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-7", k1, "k1", idp!.Url), ["refresh_token"] = "rt" })
                     : TestHttpServer.Json(new JsonObject { ["error"] = "invalid_grant" }, 400),
             "/token" when r.Form.GetValueOrDefault("grant_type") == "refresh_token" && r.Form["refresh_token"] == "rt" =>
-                TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-7", k1, "k1", idp.Url), ["refresh_token"] = "rt" }),
-            "/device" => TestHttpServer.Json(new JsonObject { ["device_code"] = "dev", ["user_code"] = "ABCD-1234", ["verification_uri"] = idp.Url + "/activate", ["interval"] = 0.05, ["expires_in"] = 60 }),
+                TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-7", k1, "k1", idp!.Url), ["refresh_token"] = "rt" }),
+            "/device" => TestHttpServer.Json(new JsonObject { ["device_code"] = "dev", ["user_code"] = "ABCD-1234", ["verification_uri"] = idp!.Url + "/activate", ["interval"] = 0.05, ["expires_in"] = 60 }),
             "/token" when r.Form.GetValueOrDefault("grant_type")?.EndsWith("device_code") == true =>
-                idp.Requests.Count(x => x.Path == "/token") < 3
+                idp!.Requests.Count(x => x.Path == "/token") < 3
                     ? TestHttpServer.Json(new JsonObject { ["error"] = "authorization_pending" }, 400)
                     : TestHttpServer.Json(new JsonObject { ["id_token"] = IdToken("u-8", k1, "k1", idp.Url) }),
             _ => (404, "{}"),

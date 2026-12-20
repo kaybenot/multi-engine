@@ -772,7 +772,6 @@ void EditorApp::drawContentGrid() {
     }
 
     if (gridFocused && !ImGui::GetIO().WantTextInput && renaming_.empty()) {
-        ImGuiIO& io = ImGui::GetIO();
         const bool hasSelection = selection_.hasFile();
         if (hasSelection && ImGui::IsKeyPressed(ImGuiKey_Delete)) {
             deleteTarget_ = selection_.file();

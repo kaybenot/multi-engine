@@ -260,8 +260,8 @@ json EditorApp::drawServerStatus(const json& status, bool local) {
                                     ImGui::TextDisabled("%s", account.c_str());
                                     const std::pair<const char*, const char*> durations[] = {
                                         {tr("1 hour"), "1h"}, {tr("1 day"), "1d"}, {tr("7 days"), "7d"}, {tr("30 days"), "30d"}, {tr("Forever"), ""}};
-                                    for (const auto& [label, duration] : durations)
-                                        if (ImGui::MenuItem(label))
+                                    for (const auto& [name, duration] : durations)
+                                        if (ImGui::MenuItem(name))
                                             command = {{"command", "ban"}, {"player", player}, {"duration", duration}, {"reason", "banned from the editor"}, {"by", "editor"}};
                                     ImGui::EndPopup();
                                 }

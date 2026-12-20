@@ -31,18 +31,18 @@ jobs:
       SCCACHE_DIR: ${{ github.workspace }}\.sccache
       SCCACHE_CACHE_SIZE: 4G
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
       # Third-party sources and prebuilt libraries CMake downloads (cmake/Dependencies*.cmake pin the versions).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build/Debug/_deps
           key: deps-windows-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
       - uses: mozilla-actions/sccache-action@v0.0.11
       # Newest compiler cache of this branch or of main; every run saves its own (GitHub drops the oldest).
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v5
         with:
           path: .sccache
           key: sccache-windows-${{ github.run_id }}
@@ -57,7 +57,7 @@ jobs:
         if: always()
         shell: pwsh
         run: sccache --show-stats
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: always()
         with:
           path: .sccache
@@ -79,7 +79,7 @@ jobs:
           if ($run.Count -gt 0 -and ($ok.Count -eq 0 -or $ok[-1].LineNumber -lt $run[-1].LineNumber)) {
             Write-Host "::error::a test started and did not end: $($run[-1].Line)"; exit 1
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: windows-build-log
@@ -89,10 +89,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: build/linux-release/_deps
           key: deps-linux-server-${{ hashFiles('cmake/DependenciesCore.cmake', 'packages/*/CMakeLists.txt') }}

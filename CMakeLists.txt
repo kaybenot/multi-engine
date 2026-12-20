@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
+# Downloaded archives get the time of extraction, so a changed URL rebuilds what came from it (and no CMP0135 warning).
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 # With a compiler cache (sccache, ccache) as the launcher, e.g. in CI: MSVC's debug info goes into the objects (/Z7),
 # because a shared PDB (/Zi) can't be cached. Without one nothing changes.
 if(DEFINED ENV{CMAKE_CXX_COMPILER_LAUNCHER} OR CMAKE_CXX_COMPILER_LAUNCHER)

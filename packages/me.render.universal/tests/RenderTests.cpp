@@ -1345,15 +1345,15 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.environment.ambientOcclusion.radius = 1.0f;
         const Image ao = frame({}, 1.0f);
         ao.writePpm(outPrefix + "_ao.ppm");
-        const Vec3 contact{-0.62f, 0, -0.3f}, open{2, 0, 2.5f};
-        std::printf("  ambient occlusion: contact %.3f (without %.3f), open ground %.3f (without %.3f)\n", lum(ao, contact), lum(plain, contact),
+        const Vec3 contactPoint{-0.62f, 0, -0.3f}, open{2, 0, 2.5f};
+        std::printf("  ambient occlusion: contact %.3f (without %.3f), open ground %.3f (without %.3f)\n", lum(ao, contactPoint), lum(plain, contactPoint),
                     lum(ao, open), lum(plain, open));
         if (compat) {  // no GTAO on the Compat tier: the same image
             CHECK(!passRan("GTAO"));
-            CHECK(std::abs(lum(ao, contact) - lum(plain, contact)) < 0.01f);
+            CHECK(std::abs(lum(ao, contactPoint) - lum(plain, contactPoint)) < 0.01f);
         } else {
             CHECK(passRan("Depth Prepass") && passRan("GTAO") && passRan("GTAO Blur"));
-            CHECK(lum(ao, contact) < lum(plain, contact) - 0.01f);
+            CHECK(lum(ao, contactPoint) < lum(plain, contactPoint) - 0.01f);
         }
         CHECK(std::abs(lum(ao, open) - lum(plain, open)) < 0.02f);
         view.environment.ambientOcclusion = AmbientOcclusionSettings{};
@@ -1393,10 +1393,10 @@ int testGpu(const std::string& outPrefix, bool validation) {
         const Image blurred = frame({}, 1.0f);
         blurred.writePpm(outPrefix + "_motionblur.ppm");
         view.environment.motionBlur = MotionBlurSettings{};
-        const Image moved = frame({}, 1.0f);
+        const Image unblurred = frame({}, 1.0f);
         CHECK(passRan("Camera Motion") || true);
-        std::printf("  motion blur: edges %.0f (without %.0f)\n", sharpness(blurred), sharpness(moved));
-        CHECK(sharpness(blurred) < 0.9 * sharpness(moved));
+        std::printf("  motion blur: edges %.0f (without %.0f)\n", sharpness(blurred), sharpness(unblurred));
+        CHECK(sharpness(blurred) < 0.9 * sharpness(unblurred));
         view.view = still;
         view.environment = EnvironmentSettings{};
     }
@@ -1475,16 +1475,16 @@ int testGpu(const std::string& outPrefix, bool validation) {
         box.meanFreePath = 0.5f;
         box.blendDistance = 0.2f;
         view.lighting.fogVolumes = {box};
-        const Image local = frame({}, 1.0f);
-        local.writePpm(outPrefix + "_fog_local.ppm");
+        const Image localFog = frame({}, 1.0f);
+        localFog.writePpm(outPrefix + "_fog_local.ppm");
         view.lighting.fogVolumes.clear();
         int bx, by;
         pixel(Vec3{-4, 0.5f, 6}, bx, by);
         auto greenness = [](std::array<float, 3> c) { return c[1] - 0.5f * (c[0] + c[2]); };
-        std::printf("  local fog volume: greenness %.3f (without %.3f), outside %.3f (without %.3f)\n", greenness(local.color(bx, by)),
-                    greenness(thinVol.color(bx, by)), greenness(local.color(nx, ny)), greenness(thinVol.color(nx, ny)));
-        CHECK(greenness(local.color(bx, by)) > greenness(thinVol.color(bx, by)) + 0.1f);
-        CHECK(std::abs(greenness(local.color(nx, ny)) - greenness(thinVol.color(nx, ny))) < 0.03f);
+        std::printf("  local fog volume: greenness %.3f (without %.3f), outside %.3f (without %.3f)\n", greenness(localFog.color(bx, by)),
+                    greenness(thinVol.color(bx, by)), greenness(localFog.color(nx, ny)), greenness(thinVol.color(nx, ny)));
+        CHECK(greenness(localFog.color(bx, by)) > greenness(thinVol.color(bx, by)) + 0.1f);
+        CHECK(std::abs(greenness(localFog.color(nx, ny)) - greenness(thinVol.color(nx, ny))) < 0.03f);
         view.environment = EnvironmentSettings{};
     }
 
