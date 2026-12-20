@@ -62,24 +62,6 @@ Po stronie serwera [Net.IsLocal](api:ServerNet.IsLocal) mówi, że serwer dział
 
 **W trybie gry edytora** sesja odgrywa zbudowaną grę: przy trybie startu `auto` klienci testowi od razu są w grze (`Local` przy grze jednoosobowej, `Remote` przy pozostałych), przy `menu` zostają offline. `Connect` łączy klienta testowego z serwerem trybu gry (adres jest pomijany), a `Leave` uruchamia tego klienta od nowa offline, przy czym serwer trybu gry działa dalej (tryb gry kończy Stop). `Net.IsLocal` serwera trybu gry: `true` przy grze jednoosobowej, `false` przy wieloosobowej (serwer trybu gry zastępuje dedykowany), przy obu zależnie od ostatniej prośby klienta.
 
-## Kooperacja z hostem
-
-Gracz może otworzyć swoją grę lokalną dla znajomych: serwer lokalny dostaje wtedy drugi transport (ENet, UDP) obok sieci w pamięci. Znajomi dołączają przez `Session.Connect("adres:port")` jak do każdego serwera, a kod gry się nie zmienia.
-
-```csharp
-// klient hosta, w grze lokalnej
-if (Input.WasPressed(Key.O) && Session.IsLocal)
-    if (Session.IsOpenToNetwork) Session.CloseToNetwork(); else Session.OpenToNetwork();
-```
-
-- [Session.OpenToNetwork](api:Session.OpenToNetwork)`(port)`: działa tylko w grze lokalnej (`Session.IsLocal`) i przy typie gry `both`, bo znajomi potrzebują `Session.Connect`. Port `0` to port z Ustawień projektu → Network. Zwraca `false` (z ostrzeżeniem w logu), gdy port jest zajęty.
-- `Session.CloseToNetwork()` rozłącza znajomych, a gra hosta trwa dalej. Wyjście hosta z gry (`Leave`, zamknięcie) też ich rozłącza.
-- Bez pakietu me.auth host ma konto `local`, a znajomi konta gości `guest-<n>` (nowe przy każdym połączeniu). Z me.auth decyduje jak zwykle autoryzacja.
-- Gracze w pamięci nie mają limitu snapshotów, a znajomi dostają limit `snapshotBudgetBytes` z sekcji Network. Tick serwera zostaje lokalny (domyślnie 60 Hz), a klienci znajomych interpolują jak w sieci.
-- `Net.IsLocal` zostaje `true`, więc pauza na prośbę dowolnego gracza jest przyjmowana (chyba że zdecyduje inaczej `GlobalSystem.OnPauseRequested`). Kody i inne rzeczy dozwolone „tylko lokalnie” są wtedy dostępne także dla znajomych.
-- Port musi być osiągalny dla znajomych (sieć lokalna, przekierowanie portu albo VPN). Silnik nie przebija NAT.
-- W trybie gry edytora `OpenToNetwork` zwraca `false`: klienci testowi i tak dołączają do serwera trybu gry.
-
 ## Pauza i skala czasu
 
 ```csharp
@@ -152,5 +134,7 @@ Przy grze jednoosobowej i obu okno buildu ostrzega, że kod serwera trafia do gr
 - **Logika na serwerze, prezentacja na kliencie, stan w komponentach.** To, co psuje grę dopiero w sieci, warto omijać od początku: stan potrzebny logice trzymany w systemie klienta, założenie, że klient widzi każdą encję (widzi tylko te w zasięgu), decyzje (trafienie, podniesienie przedmiotu) podejmowane na kliencie.
 - **Sprawdzanie wiadomości od klienta zostaje.** Nic nie kosztuje, a gra jest gotowa na kooperację.
 - **`[Sync]` i `OwnerOnly` dalej decydują**, co widzi klient. W grze jednoosobowej nie chodzi o bezpieczeństwo, tylko o to, żeby kod działał tak samo w obu trybach.
+
+Kooperacja z hostem (gracz otwiera swoją grę lokalną dla znajomych) to przyszły etap: serwer lokalny dostanie drugi transport (ENet) obok sieci w pamięci, a kod gry się nie zmieni.
 
 Samouczek krok po kroku: [6. Gra jednoosobowa](singleplayer.md). Przykład do zaimportowania: pakiet [Netcode](package:me.netcode) → **Main Menu**.
