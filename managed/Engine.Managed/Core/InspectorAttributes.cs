@@ -43,7 +43,7 @@ public enum AssetKind
     Foliage = 21,
     /// <summary>Timed action (.action: ranges, events, root motion, volumes; package me.actions).</summary>
     Action = 22,
-    /// <summary>Render textures (.rendertexture: what a <see cref="Camera"/> with a target texture draws into; package me.rendering).</summary>
+    /// <summary>Render textures (.rendertexture: what a camera with a target texture draws into; package me.rendering).</summary>
     RenderTexture = 23,
 }
 
