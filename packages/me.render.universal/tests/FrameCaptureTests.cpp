@@ -43,9 +43,9 @@
 #include "me/rhi/Debug.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/testing/Check.h"
 #ifdef ME_WEBGPU_BACKEND
 #include "me/render/WebGpuBackend.h"
-#include "me/testing/Check.h"
 #endif
 
 using namespace me;

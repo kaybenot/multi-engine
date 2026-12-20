@@ -6,7 +6,7 @@ Skeletal animation and animation of component fields: models with a skeleton (ch
 |---|---|
 | import (editor) | FBX / glTF with bones or animated nodes → `.mesh` with weights, `.skel` (skeleton) and `.anim` (clips, sampled 30 times a second) |
 | server | sets `AnimationPlayer` (which clip, speed, looping) and knows clip lengths ([Animation.ClipLength](api:Animation.ClipLength)), but never computes poses |
-| client | plays the clip every frame, cross-fades to a new one, computes the bone matrices and the model's bounds |
+| client | plays the clip every frame, blends to a new one ([transitions](#transitions)), computes the bone matrices and the model's bounds |
 | both sides | fields of components from clips (`Transform`, lights, the game's fields) are computed by the sides that have them: nothing goes over the network while they move |
 | GPU | one compute pass deforms the mesh; every pass (camera, shadows, renderer features) draws the result like a static mesh |
 
@@ -56,6 +56,8 @@ Step by step: the tutorial [Your first animation](first-animation.md).
 ## Models and clips
 
 - **Import.** Every model with bones or animation is imported with its skeleton. The model's Inspector → *Animation* shows the bone count and the clips with their lengths: these are the names for `AnimationPlayer.Clip` / `Animation.Play`. A clip with a name its exporter gave every take ("mixamo.com", "Take 001") is named after the file (e.g. `Strut Walking`). Parts without weights (a sword parented to a hand in the file) move with their node.
+- **Takes become editable clips.** By default (*Convert animations to Studio clips* in the import settings, on in every project) each take of a model is converted to a `.clip` in a `<Model> Animations` folder next to the model: keys reduced within 0.25° / 2 mm, events and markers kept, and a `source` record of the take. The model then plays those clips under the take's names, so `Animation.Play(entity, "Run")` plays the `Run.clip` you can open and change in [Animation Studio](package:me.animation.studio). A new import of the model regenerates the clips nobody edited and keeps the edited ones (the studio shows when the take changed and offers *Replace* or *Keep mine*). Turn the setting off for large motion-capture libraries nobody will hand-edit: the takes then play as imported.
+- **Clip regions.** A `.clip` records the part of the body it is about (`region`: a humanoid preset such as `upperBody`, or bones with everything below them, minus excluded bones). The studio sets it from the bones that have keys unless you lock it. An [animator layer](#animator-layers) without a mask of its own, and an action's clip laid over a state machine, move only the region's bones, so a waving clip plays on a layer without writing a mask.
 - **Import settings** (the model's Inspector → Import, kept in its `.meta`): *Scale*; *Convert units to meters* (FBX from Mixamo and Maya is in centimeters: without it a character would be 170 m tall); *Rotate Y*: the engine's forward is -Z while Mixamo and glTF characters face +Z, so use **180**; *Root motion* (below).
 - **Root motion.** Walk and run clips from Mixamo (without "In Place") move the hips forward. By default (*In place*) the import removes the horizontal movement of the root bone (the shallowest bone with animated position, e.g. the hips), keeps the vertical movement and stores the clip's average velocity. Game code moves the character, and [Animation.ClipVelocity](api:Animation.ClipVelocity) tells at which speed to play the clip so the feet do not slide: `speed = characterSpeed / ClipVelocity(...).Length()`. The Inspector shows it as *Root speed*. *Keep* leaves the movement as authored.
 - **Clips from other files.** A clip's tracks find their bones by name, so a clip plays on every skeleton with the same bone names. Animations can live in files of their own (an FBX with only animation): set `AnimationPlayer.Clips` to that file.
@@ -98,7 +100,7 @@ Parameters live in the [AnimationParameters](api:AnimationParameters) component 
 An animator controller (`.animator`, Project → Create → Animation → Animator Controller) is a state machine of animations: states play a clip or a blend tree, and transitions move between them when conditions on parameters hold. Double-clicking it opens the **Animator** window (also Window → Animator):
 
 - **States** play a model's clip or a blend tree (the *Motion* field; a file can be dropped from the Project panel), with a speed and looping. The orange state is the default one. Right-click the background: new state; a state: *Make transition*, *Set as default state*, *Delete state*. The middle mouse button pans.
-- **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip) and a cross-fade time. **Any State** gives transitions from every state (a jump, a hit reaction).
+- **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip), a fade time and a *blend*: inertialized (the default) or cross-fade (see [transitions](#transitions)). **Any State** gives transitions from every state (a jump, a hit reaction).
 - **Parameters**: `float`, `bool` and `trigger`. A trigger is a counter: [Animation.SetTrigger](api:Animation.SetTrigger) increments it and a transition uses one increment up. They all live in [AnimationParameters](api:AnimationParameters) (eight per entity), together with the parameters of the states' blend trees.
 - **Events** of a state ("Hit" at 40 % of an attack): with *server* checked it is a gameplay event emitted in the server's world (damage, logic), unchecked a cosmetic one emitted in every client's world (footsteps, particles).
 
@@ -131,9 +133,20 @@ public sealed class HeroAnimationSystem : ServerSystem
 }
 ```
 
-Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client cross-fades to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. So does a client's **own predicted character** (the one its movement intent drives): its machine runs on this client without waiting for the server, so its states follow the predicted movement at once; set its parameters on the client too (a client system calling `Animation.SetFloat` for `ClientNet.OwnCharacter` every frame, from the predicted `CharacterController`) and its blend trees do not lag a round trip either. Its gameplay (server) events still happen only on the server; other players see the server's machine. `Animator` takes precedence over `AnimationPlayer` on the same entity.
+Over the network: the **server** runs the state machine (without poses: it only knows the lengths of clips and blend trees), so it decides when a state is entered and when gameplay events happen. Clients receive the [Animator](api:Animator) component: the state's name and an entry counter (a few bytes, only when they change). A client blends to that state and computes the pose and the cosmetic events itself. A client's local entities (e.g. a preview in a menu) run the machine locally. So does a client's **own predicted character** (the one its movement intent drives): its machine runs on this client without waiting for the server, so its states follow the predicted movement at once; set its parameters on the client too (a client system calling `Animation.SetFloat` for `ClientNet.OwnCharacter` every frame, from the predicted `CharacterController`) and its blend trees do not lag a round trip either. Its gameplay (server) events still happen only on the server; other players see the server's machine. `Animator` takes precedence over `AnimationPlayer` on the same entity.
 
 The MCP tool `animation_controller` creates or changes a whole controller from JSON (states with a model and clip or a `.blendtree`, transitions, parameters, events).
+
+## Transitions
+
+When a new clip or state starts, its pose is blended in over the fade time. There are two ways, and the default changed in me.animation 0.8:
+
+- **Inertialized** (the default): only the new clip plays. On the first frame the engine records how far each bone is from the pose that was on screen (and how fast it was moving), then that difference decays to zero over the fade time with a smooth curve that keeps the motion's speed at the start and ends at rest. The new clip's own pose is reached exactly when the fade ends, the result never averages two moving poses into mush, and it fits any pose before it: a blend tree, layers, a transition that was still running. It is also cheaper: one clip is sampled instead of two.
+- **Cross-fade**: both clips play and their poses are mixed by weight for the fade time (how every transition worked before 0.8). Choose it per transition in the Animator window (*Blend*, or `"blend": "crossfade"` in the `.animator`), or with the [FlagCrossFade](api:AnimationPlayer.FlagCrossFade) flag of an `AnimationPlayer`.
+
+Only poses change: fields animated by clips and events still fade by weight, and the server's machine (states, timing, gameplay events) is the same either way.
+
+**Entry variants.** A clip made in the [Animation Studio](package:me.animation.studio) can carry an *entry* for a given clip before it: a correction from that clip's pose that fades out over a time you choose. When the clip starts right after that clip (on an `AnimationPlayer`, or in the base layer of an Animator when one state's clip hands over to another's), the entry is used instead of the inertialized transition, so a combo step or a sit → stand plays exactly as it was authored. After any other clip, the transition is inertialized as usual.
 
 ## Animator layers
 
@@ -198,6 +211,28 @@ A clip of an entity whose model has a skeleton shows the bones in the Scene view
 - **Onion skin** (the skeleton a few frames before and after the cursor) and the selected bone's **Trajectory** (clicking the path sets the time).
 - **Pose library** (Window → Animation → Pose Library, a `.poselib` file): poses with thumbnails, inserted into the clip with a weight or mirrored.
 
+## Rigs and joint limits
+
+A **rig** (`.rig`, Create from a template or by hand) says how a skeleton is animated: the **joint limits** of its bones, its IK chains, the controls you drag and selection sets. It belongs to Animation Studio, the character animation workspace being built (see the design note `docs/design/animation-studio.md`); the file and the limits work today.
+
+- **Joint limits** per bone, relative to its rest pose: `hinge` (turns only about one axis, between a minimum and a maximum angle: elbows, knees, fingers), `ball` (a cone of swing with two half-angles and a twist range: shoulders, hips, the spine), locked rotation or position axes, and a stiffness.
+- A model uses a rig through its `.meta`: `"rig": "<the .rig's asset id>"`. The model's import bakes the rig's limits into its skeleton, so **every IK solver keeps to them**: posing in the Animation window and run-time IK (`AnimationIk`) alike. An elbow no longer bends backwards when the pole is on the wrong side; the solver bends it the right way and turns the shoulder instead.
+- Templates: **humanoid** (needs a complete humanoid: two-bone arms and legs with hinge elbows and knees, ball joints with human ranges elsewhere, a FABRIK spine, hand and foot IK handles, a look-at head), **quadruped** (four legs found by their shape: runs of bones that reach the ground, named front / hind and left / right; two-bone IK for three-bone legs, FABRIK for longer ones, hinges below the hip and shoulder, a spine chain to the head with a look-at control, and a tail chain), **chains** (every chain of the skeleton, or each unbranched run of 3+ bones, with ball joints) and **empty**.
+
+```json
+{ "version": 1, "skeleton": "<model id>", "template": "humanoid",
+  "joints": {
+    "LeftForeArm": {"type": "hinge", "axis": [0, -1, 0], "min": -5, "max": 150},
+    "LeftArm": {"type": "ball", "axis": [1, 0, 0], "swing": [100, 95], "twist": [-90, 90]}
+  },
+  "chains": [{"name": "LeftArm", "start": "LeftArm", "end": "LeftHand", "solver": "twoBone", "pole": "auto"}],
+  "controls": [{"name": "LeftHandIK", "chain": "LeftArm", "shape": "cube", "color": "#3fa9f5"}],
+  "selectionSets": [{"name": "Left arm", "bones": ["LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand"]}],
+  "picker": "humanoid" }
+```
+
+Angles are degrees, axes are in the bone's own frame. **Humanoid** is not a kind of skeleton but a profile of one: the import finds the humanoid bones by name (or takes the description set in the Retarget window) and stores them with the skeleton, which turns on presets (layer masks, mirroring, retargeting, the humanoid rig). A skeleton without a profile works the same, without those presets.
+
 ## Run-time IK
 
 Each client can bend the pose it shows with **inverse kinematics** while the game runs: a head that looks at the locked-on enemy, a hand on a ledge, feet on uneven ground. The `AnimationIk` component holds four goals, solved in order after the Animator's layers and an action's clip:
@@ -208,6 +243,8 @@ Each client can bend the pose it shows with **inverse kinematics** while the gam
 | `Chain` | FABRIK: the end bone reaches the target | the bones above it (3) |
 | `Ccd` | CCD: the same, one joint at a time | the bones above it (3) |
 | `Aim` | the end bone's `axis` points at the target, the turn spread over the chain | the end bone and the ones above it (1) |
+
+Solvers keep to the skeleton's [joint limits](#rigs-and-joint-limits) when its model has a rig.
 
 ```csharp
 // client, every frame: the head (and the neck, the upper spine) look at the enemy's head
@@ -305,7 +342,8 @@ The mesh is deformed before the shader runs, so graphs get the skinned positions
 ## In C++
 
 - `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimatorLayers`, `AnimationTarget`, `AnimationEvent` (the same layouts as in C#).
-- `me/animation/ClipSource.h`, `me/animation/ClipTools.h`: the `.clip` source (curves, tracks, events), compiling to `.anim` v3, correction layers, additive clips, reduction / smoothing / loops / trimming / retiming / foot contacts.
+- `me/animation/ClipConversion.h`: takes converted to Studio clips, edit detection, patching a model's compiled clips. `me/animation/CurveTools.h`: ease presets, blocking, breakdowns, rotation modes, regions.
+- `me/animation/ClipSource.h`, `me/animation/ClipTools.h`: the `.clip` source (curves, tracks, events), compiling to `.anim` v4, correction layers, additive clips, reduction / smoothing / loops / trimming / retiming / foot contacts.
 - `me/animation/PropertyAnimation.h`: tracks of component fields (addresses, mixing, who computes a field).
 - `me/animation/Retarget.h`, `me/animation/Bvh.h`, `me/animation/IkSolvers.h`, `me/animation/PoseTools.h`: retargeting, BVH, IK (two-bone, FABRIK, CCD), mirroring and pose libraries.
 - `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: the `.animator` format (with layers and masks) and the state machine without poses (`stepMachine`, `enterState`); `AnimatorServerSystem` in `AnimationSystem.h` runs the machines of every layer on the server.

@@ -1,6 +1,8 @@
 #include "ModelImporter.h"
 
 #include "me/animation/Bvh.h"
+#include "me/animation/ClipConversion.h"
+#include "me/animation/Rig.h"
 
 #include <algorithm>
 #include <cctype>
@@ -606,6 +608,7 @@ ImportSettings readImportSettings(const fs::path& modelFile) {
         s.rotateY = j.value("rotateY", 0.0f);
         s.rootMotion = j.value("rootMotion", std::string("inPlace")) == "keep" ? RootMotion::Keep : RootMotion::InPlace;
         s.restFrame = j.value("restFrame", -1);
+        s.convertClips = anim::convertsTakes(j);
         if (const auto it = j.find("excludeNodes"); it != j.end() && it->is_array())
             for (const auto& name : *it)
                 if (name.is_string() && !name.get<std::string>().empty()) s.excludeNodes.push_back(name.get<std::string>());
@@ -625,6 +628,15 @@ void writeImportSettings(const fs::path& modelFile, const ImportSettings& settin
     else j.erase("restFrame");
     if (settings.excludeNodes.empty()) j.erase("excludeNodes");
     else j["excludeNodes"] = settings.excludeNodes;
+    if (settings.convertClips) {
+        if (j.contains("animation") && j["animation"].is_object()) {
+            j["animation"].erase("convert");
+            if (j["animation"].empty()) j.erase("animation");
+        }
+    } else {
+        if (!j.contains("animation") || !j["animation"].is_object()) j["animation"] = nlohmann::json::object();
+        j["animation"]["convert"] = false;
+    }
     scene::writeJson(metaOf(modelFile), j);
 }
 
@@ -848,13 +860,56 @@ bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std
         return writeCollisionMesh(collision, col, error);
     }
     fs::remove(collision, ec);  // skinned: no mesh collider (the bind pose is not what you see)
+    // what the model's settings add to its skeleton (.skel v2): the humanoid profile, chains and the joint limits
+    // of its rig (docs/design/animation-studio.md)
+    const AssetInfo* info = assets.find(id);
+    nlohmann::json meta;
+    if (info) {
+        scene::readJson(metaOf(info->path), meta);
+        std::vector<std::string> warnings;
+        const auto loadRig = [&](uint64_t rigId, anim::Rig& rig, std::string& rigError) {
+            const AssetInfo* rigInfo = assets.find(rigId);
+            if (!rigInfo) {
+                rigError = "no such asset";
+                return false;
+            }
+            return anim::readRig(rigInfo->path, rig, &rigError);
+        };
+        anim::applyModelSettings(model.skeleton, meta, loadRig, &warnings);
+        for (const std::string& w : warnings) logWarn("import: {}: {}", info->path.filename().string(), w);
+    }
     if (!anim::writeSkeleton(skel, model.skeleton, error)) return false;
+    const fs::path takes = assets.importedPath(id, ".source.anim");
     if (model.clips.clips.empty()) {
         fs::remove(clips, ec);
+        fs::remove(takes, ec);
         return true;
     }
+    // the takes become Studio clips ("<Model> Animations/<Take>.clip") and the model plays those (docs/design/animation-studio.md):
+    // the takes as imported are kept in .source.anim for "Replace" in the studio
+    if (info && anim::convertsTakes(meta)) {
+        if (!anim::writeClips(takes, model.clips, error)) return false;
+        anim::AnimationClipSet play;
+        const anim::ConvertReport report = anim::convertModelTakes(info->path, id, model.clips, play);
+        for (const std::string& w : report.warnings) logWarn("import: {}: {}", info->relative, w);
+        for (const fs::path& file : report.files) assets.ensure(file);
+        if (report.written > 0) g_createdAssets = true;
+        if (report.written > 0 || report.stale > 0)
+            logInfo("import: {}: {} clips converted, {} edited clips kept ({} with a newer take)", info->relative, report.written, report.kept, report.stale);
+        return anim::writeClips(clips, play, error);
+    }
+    fs::remove(takes, ec);
     return anim::writeClips(clips, model.clips, error);
 }
+
+namespace {
+// The model's "Convert to Studio clips" setting (on unless its .meta turns it off).
+bool convertsTakesOf(const fs::path& model) {
+    nlohmann::json meta;
+    scene::readJson(metaOf(model), meta);
+    return anim::convertsTakes(meta);
+}
+}  // namespace
 
 bool isAssimpModel(const fs::path& file) {
     if (AssetDatabase::typeFromExtension(file) != AssetType::Model) return false;
@@ -873,7 +928,8 @@ std::vector<AssetId> importOutdatedModels(AssetDatabase& assets, bool force) {
         // (static models made before collision meshes existed have no .col: import them once more)
         bool outdated = force || !fs::exists(target, ec) || meshFileVersion(target) < kMeshFileVersion ||
                         (!fs::exists(assets.importedPath(info->id, ".skel"), ec) && !fs::exists(assets.importedPath(info->id, ".col"), ec)) ||
-                        (fs::exists(clips, ec) && anim::clipFileVersion(clips) < anim::kClipFileVersion);
+                        (fs::exists(clips, ec) && anim::clipFileVersion(clips) < anim::kClipFileVersion) ||
+                        (fs::exists(clips, ec) && !fs::exists(assets.importedPath(info->id, ".source.anim"), ec) && convertsTakesOf(info->path));
         if (!outdated) {
             auto built = fs::last_write_time(target, ec);
             outdated = fs::last_write_time(info->path, ec) > built || fs::last_write_time(metaOf(info->path), ec) > built;

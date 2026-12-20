@@ -1,544 +1,544 @@
-# Audyt architektury: etapy 3–7 (fundamenty)
+# Architecture audit: stages 3–7 (foundations)
 
-Dokument projektowy i dziennik prac etapów 3–7 planu z audytu architektury (listopad 2026). Etapy 0–2 (zabezpieczenia, dźwięk) opisuje [audio-engine.md](audio-engine.md); magazyn encji i jego pomiary ma własny dokument: [ecs.md](ecs.md).
+The design document and work log of stages 3–7 of the plan from the architecture audit (November 2026). Stages 0–2 (safeguards, audio) are described in [audio-engine.md](audio-engine.md); the entity storage and its measurements have their own document: [ecs.md](ecs.md).
 
-Każdy etap kończył się pełnym `build.bat test` (17 zestawów testów C++, testy edytora w trybie agenta i cofania, testy C#, przykłady z dokumentacji) i osobnym commitem. Sekcja 6 mówi wprost, czego z planu **nie** zrobiono.
+Every stage ended with a full `build.bat test` (17 C++ test suites, editor tests in agent and undo mode, C# tests, documentation samples) and a separate commit. Section 6 says plainly what from the plan was **not** done.
 
-Prace mają dwie tury: pierwsza (commity `e5df6bc`…`06687f6` na `main`) zrobiła fundamenty, druga (gałąź `audyt-dokonczenie`) dokańcza to, co pierwsza zostawiła w sekcji 6. Fragmenty dopisane w drugiej turze są oznaczone „(dokończenie)".
+The work has two rounds: the first (commits `e5df6bc`…`06687f6` on `main`) built the foundations, the second (the `audyt-dokonczenie` branch) finishes what the first left in section 6. Parts added in the second round are marked "(completion)".
 
-## 1. Etap 3: runtime poza `me.netcode`
+## 1. Stage 3: the runtime outside `me.netcode`
 
-**Problem.** Pakiety, które nie mają nic wspólnego z siecią (dźwięk, woda, efekty, teren), zależały od `me.netcode`, bo tam mieszkały `ClientHost`, `MapInstance`, `HostSystem` i punkty zaczepienia pakietów. Interfejs fizyki należał do pakietu, który ją implementuje.
+**Problem.** Packages that have nothing to do with networking (audio, water, effects, terrain) depended on `me.netcode`, because `ClientHost`, `MapInstance`, `HostSystem` and the package hooks lived there. The physics interface belonged to the package that implements it.
 
-**Rozwiązanie.**
+**Solution.**
 
-- `core/include/me/runtime/WorldHost.h`: `WorldHost` to świat, który działa (jego `World`, czas, pauza, transformacje do rysowania, fizyka, systemy). `ClientHost` i `MapInstance` go implementują; pakiety spoza sieci widzą tylko ten interfejs. `WorldHooks` to odpowiednik `NetcodeHooks` dla takich pakietów (świat serwera / klienta powstał, znika).
-- `core/include/me/runtime/HostSystem.h`: `HostSystem` ma fazę (`Input`, `PrePhysics`, `Gameplay`, `PostPhysics`, `Animation`, `Audio`, `PreRender`), nazwę i listę systemów, po których ma działać. `SystemSchedule` układa je: faza, potem kolejność dodania, z uwzględnieniem `after()`.
-- Interfejs fizyki (`PhysicsWorld.h`, komponenty, formaty plików kolizji) jest w `core/include/me/physics`. Pakiet `me.physics` został implementacją na Jolt.
-- `package.json` ma nowe pole `editorDependencies`: pakiety potrzebne tylko kodowi edytora danego pakietu. Czyta je CMake (`cmake/Packages.cmake`), `PackageManifest` i test zależności.
-- Kolejność ładowania pakietów znosi wzajemne zależności opcjonalne (dwa pakiety, z których każdy używa drugiego, gdy jest włączony).
+- `core/include/me/runtime/WorldHost.h`: `WorldHost` is a running world (its `World`, time, pause, transforms for drawing, physics, systems). `ClientHost` and `MapInstance` implement it; packages outside networking see only this interface. `WorldHooks` is the equivalent of `NetcodeHooks` for such packages (a server / client world was created, is going away).
+- `core/include/me/runtime/HostSystem.h`: a `HostSystem` has a phase (`Input`, `PrePhysics`, `Gameplay`, `PostPhysics`, `Animation`, `Audio`, `PreRender`), a name and a list of systems it must run after. `SystemSchedule` orders them: phase, then the order of addition, taking `after()` into account.
+- The physics interface (`PhysicsWorld.h`, components, collision file formats) is in `core/include/me/physics`. The `me.physics` package became the Jolt implementation.
+- `package.json` has a new `editorDependencies` field: packages needed only by the package's editor code. It is read by CMake (`cmake/Packages.cmake`), `PackageManifest` and the dependency test.
+- The package loading order tolerates mutual optional dependencies (two packages, each of which uses the other when it is enabled).
 
-**Wynik.** `me.audio`, `me.water`, `me.vfx`, `me.terrain` nie zależą od `me.netcode`. Lista znanych naruszeń w `tests/dependency_exceptions.txt` skurczyła się z 20 pozycji do jednej (cykl renderer ↔ `me.vfx`), a po etapie 5 jest pusta.
+**Result.** `me.audio`, `me.water`, `me.vfx`, `me.terrain` do not depend on `me.netcode`. The list of known violations in `tests/dependency_exceptions.txt` shrank from 20 entries to one (the renderer ↔ `me.vfx` cycle), and after stage 5 it is empty.
 
-## 2. Etap 4: usługi wspólne
+## 2. Stage 4: shared services
 
 ### 2.1 `JobSystem` (`core/include/me/core/JobSystem.h`)
 
-Jedna pula wątków procesu. Wątek roboczy ma własną kolejkę (bierze najnowsze zadanie, bezczynne wątki kradną najstarsze od innych), do tego kolejki zadań oddanych z innych wątków, według priorytetu.
+One thread pool per process. A worker thread has its own queue (it takes the newest job, idle threads steal the oldest from others), plus queues of jobs submitted from other threads, by priority.
 
-- `run()` + `wait()`: zadanie wykonane później; czekający wątek pomaga przy innych zadaniach.
-- `parallelFor(count, grain, fn, maxThreads)`: stałe zakresy po `grain` elementów, więc wynik nie zależy od liczby wątków. `worker` przekazywany do `fn` jest unikalny wśród wątków jednego wywołania (indeks pamięci roboczej).
-- Priorytet `Background` (ładowanie, dekodowanie): tylko bezczynne wątki robocze, nigdy wątek, który na coś czeka. Klatka nie zaczyna długiego ładowania dlatego, że czekała na krótkie zadanie.
+- `run()` + `wait()`: a job executed later; the waiting thread helps with other jobs.
+- `parallelFor(count, grain, fn, maxThreads)`: fixed ranges of `grain` elements, so the result does not depend on the number of threads. The `worker` passed to `fn` is unique among the threads of one call (a scratch memory index).
+- The `Background` priority (loading, decoding): only idle worker threads, never a thread that is waiting for something. A frame does not start a long load because it was waiting for a short job.
 
-Klienci puli:
+Pool clients:
 
-| Kto | Przedtem | Teraz |
+| Who | Before | Now |
 |---|---|---|
-| `WorkerPool` serwera (`me.netcode`) | własne wątki na serwer | limit wątków nad wspólną pulą; API bez zmian |
-| pula grafu terenu (edytor) | własne wątki | `JobSystem::parallelFor` |
-| `SoundCache` (`me.audio`) | wątek ładujący | zadania `Background`, kilka dźwięków naraz |
-| ładowarka siatek i tekstur renderera | wątek „Asset loader" | jedno zadanie `Background` naraz, w kolejności zgłoszeń |
-| budowanie siatki nawigacji | wątki tworzone na każde budowanie | zadania puli |
-| `AssetManager` | – | zadania `Background` |
+| the server's `WorkerPool` (`me.netcode`) | its own threads per server | a thread limit over the shared pool; API unchanged |
+| the terrain graph pool (editor) | its own threads | `JobSystem::parallelFor` |
+| `SoundCache` (`me.audio`) | a loading thread | `Background` jobs, several sounds at once |
+| the renderer's mesh and texture loader | an "Asset loader" thread | one `Background` job at a time, in request order |
+| navigation mesh building | threads created for every build | pool jobs |
+| `AssetManager` | – | `Background` jobs |
 
-#### Pozostałe wątki na puli (dokończenie)
+#### The remaining threads on the pool (completion)
 
-`core/include/me/core/SerialJobs.h`: kolejka prac wykonywanych jedna po drugiej jako jedno zadanie `Background` naraz. Zastępuje wzorzec „własny wątek, który czyta pliki": prace nie nakładają się na siebie (nie potrzebują blokad między sobą), a destruktor porzuca to, co nie ruszyło, i czeka na pracę w toku.
+`core/include/me/core/SerialJobs.h`: a queue of work items executed one after another as one `Background` job at a time. It replaces the "own thread that reads files" pattern: work items do not overlap (they need no locks between them), and the destructor abandons what has not started and waits for the work in progress.
 
-| Kto | Przedtem | Teraz |
+| Who | Before | Now |
 |---|---|---|
-| `PipelineLibrary` (`me.graphics`, kompilacja potoków w tle) | do 8 własnych wątków na urządzenie | do tylu samych zadań `Background` naraz („runnerów"), każde opróżnia kolejkę i kończy się; `stopPipelineThreads()` kompiluje resztę kolejki na miejscu i czeka na runnery |
-| `NavMeshStreamer` (komórki siatki nawigacji mapy ze streamingiem) | wątek na streamer | `SerialJobs` |
-| `CellStreamer` (komórki mapy klienta) | wątek na streamer | `SerialJobs`, każda praca bierze najbliższą komórkę z kolejki |
-| `EditorTask` (kroki `Where::Worker`: otwieranie projektu, import, wypalanie) | `std::thread` na krok | zadanie `Background` na krok |
-| kompilator Shader Graph i kompilator VFX w tle (edytor) | wątek na serię kompilacji | `SerialJobs` |
-| podgląd grafu terenu (`PreviewWorker`) | wątek na okno | `SerialJobs`; `Evaluator` z pamięcią podręczną jest polem obiektu |
-| wypalanie siatki nawigacji i sprawdzanie nieaktualnych kafli (edytor) | `std::thread` na zadanie | zadanie `Background` |
-| kształty fal w edytorze dźwięku (`WaveformCache`) | wątek | `SerialJobs` |
+| `PipelineLibrary` (`me.graphics`, background pipeline compilation) | up to 8 own threads per device | up to as many `Background` jobs at once ("runners"), each drains the queue and ends; `stopPipelineThreads()` compiles the rest of the queue in place and waits for the runners |
+| `NavMeshStreamer` (navigation mesh cells of a streamed map) | a thread per streamer | `SerialJobs` |
+| `CellStreamer` (the client's map cells) | a thread per streamer | `SerialJobs`, each work item takes the nearest cell from the queue |
+| `EditorTask` (`Where::Worker` steps: opening a project, import, baking) | a `std::thread` per step | a `Background` job per step |
+| the background Shader Graph compiler and VFX compiler (editor) | a thread per compilation series | `SerialJobs` |
+| the terrain graph preview (`PreviewWorker`) | a thread per window | `SerialJobs`; the `Evaluator` with its cache is a field of the object |
+| navigation mesh baking and checking stale tiles (editor) | a `std::thread` per job | a `Background` job |
+| waveforms in the audio editor (`WaveformCache`) | a thread | `SerialJobs` |
 
-Wszystkie długie prace idą priorytetem `Background`: biorą je tylko wątki robocze bez innego zajęcia, a wątek, który na coś czeka (`wait`, `parallelFor`), nigdy nie zaczyna cudzej kompilacji ani importu.
+All long work goes with the `Background` priority: only worker threads with nothing else to do take it, and a thread that is waiting for something (`wait`, `parallelFor`) never starts someone else's compilation or import.
 
-**Co zostało osobnym wątkiem i dlaczego.** Kryterium: wątek urządzenia, blokujące wejście / wyjście albo oczekiwanie na proces potomny. Taka praca trzymałaby wątek puli bezczynnie przez cały czas oczekiwania.
+**What stayed a separate thread and why.** The criterion: a device thread, blocking input / output or waiting for a child process. Such work would keep a pool thread idle for the whole wait.
 
-| Wątek | Powód |
+| Thread | Reason |
 |---|---|
-| sterowanie dźwiękiem (`AudioEngine`) | wątek urządzenia: budzi się w rytmie bloków miksera i nie może czekać na wolny wątek puli |
-| odbicia Steam Audio | własna pętla symulacji taktowana czasem, żyje tak długo jak spatializer |
-| `HttpServer` (akceptowanie i obsługa połączeń) | blokujące gniazda |
-| próbnik profilera (`Sampler`) | musi działać niezależnie od puli, którą próbkuje |
-| konsola serwera (`runtime/server/main.cpp`) | blokujące czytanie stdin |
-| LSP (`LspClient`), czytniki potoków procesów (`Platform.cpp`) | blokujące czytanie potoków |
-| Git, build skryptów / gry / pakietów (`EditorApp`, `BuildAndRun`, `PackageBuild`), narzędzia uruchamiające polecenia (`BuiltinToolsProject`), `slangc` w kompilatorach (`std::async` na proces) | oczekiwanie na proces potomny |
-| rejestr pakietów, okno instancji, zdalny profiler, edytor bazy danych | blokujące połączenia sieciowe |
-| narzędzia MCP z `ToolThread::Worker` (`ToolRegistryImpl`) | wywołanie może blokować do limitu czasu narzędzia (sieć, procesy) |
-| zapis stanu gry (`SaveGames`, `std::async`) i sprawdzenie układu projektu (`ContentBrowser`) | blokujący zapis / przegląd plików, na którego wynik ktoś czeka przez `future` |
-| `AgentSelfTest` | klient HTTP testu samego edytora, z definicji poza nim |
+| audio control (`AudioEngine`) | a device thread: it wakes up at the rhythm of the mixer's blocks and cannot wait for a free pool thread |
+| Steam Audio reflections | its own time-driven simulation loop, lives as long as the spatializer |
+| `HttpServer` (accepting and handling connections) | blocking sockets |
+| the profiler's sampler (`Sampler`) | must run independently of the pool it samples |
+| the server console (`runtime/server/main.cpp`) | blocking stdin reads |
+| LSP (`LspClient`), process pipe readers (`Platform.cpp`) | blocking pipe reads |
+| Git, building scripts / the game / packages (`EditorApp`, `BuildAndRun`, `PackageBuild`), tools that run commands (`BuiltinToolsProject`), `slangc` in the compilers (`std::async` per process) | waiting for a child process |
+| the package registry, the instance window, the remote profiler, the database editor | blocking network connections |
+| MCP tools with `ToolThread::Worker` (`ToolRegistryImpl`) | a call may block up to the tool's time limit (network, processes) |
+| saving game state (`SaveGames`, `std::async`) and checking the project layout (`ContentBrowser`) | blocking file writes / scans whose result someone waits for through a `future` |
+| `AgentSelfTest` | the HTTP client of the editor's self-test, outside the editor by definition |
 
-Kryterium „`std::thread` tylko w `JobSystem` i tam, gdzie wątek blokuje się na urządzeniu, wejściu / wyjściu albo procesie" jest spełnione.
+The criterion "`std::thread` only in `JobSystem` and where a thread blocks on a device, input / output or a process" is met.
 
-#### `parallelFor` w animacji i w cullingu cieni (dokończenie)
+#### `parallelFor` in animation and in shadow culling (completion)
 
-Oba miejsca zmierzono w Release na tej samej maszynie (16 wątków sprzętowych, RTX 3070) przed zmianą i po niej.
+Both places were measured in Release on the same machine (16 hardware threads, RTX 3070) before and after the change.
 
-**Animacja.** `AnimationSystem::update` robi teraz dwa przebiegi: szeregowy (stan odtwarzania, automaty, zdarzenia, pola komponentów) i równoległy „pozowanie" (`poseInstance`: próbkowanie klipów i warstw, mieszanie, przestrzeń modelu, paleta skinningu, granice), w którym encja zależy tylko od siebie. Kawałki po 16 encji, więc wynik nie zależy od liczby wątków. `animation_bench --frames 300`, ms na klatkę:
+**Animation.** `AnimationSystem::update` now makes two passes: a serial one (playback state, state machines, events, component fields) and a parallel "posing" one (`poseInstance`: sampling clips and layers, blending, model space, the skinning palette, bounds), in which an entity depends only on itself. Chunks of 16 entities, so the result does not depend on the number of threads. `animation_bench --frames 300`, ms per frame:
 
-| Przypadek | 100 encji przed | 100 po | 1000 encji przed | 1000 po |
+| Case | 100 entities before | 100 after | 1000 entities before | 1000 after |
 |---|---:|---:|---:|---:|
-| kości (jeden klip) | 0,194 | 0,065 | 2,140 | 0,329 |
-| kości (przenikanie) | 0,330 | 0,103 | 3,469 | 0,715 |
-| kości (drzewo mieszania, 2 klipy) | 0,326 | 0,089 | 3,519 | 0,607 |
-| animator, warstwa bazowa | 0,261 | 0,091 | 2,772 | 0,626 |
-| animator + warstwa nadpisująca | 0,396 | 0,129 | 4,348 | 0,982 |
-| animator + warstwa addytywna | 0,466 | 0,144 | 5,119 | 1,052 |
-| animator + obie warstwy | 0,594 | 0,182 | 6,378 | 1,414 |
+| bones (one clip) | 0.194 | 0.065 | 2.140 | 0.329 |
+| bones (crossfade) | 0.330 | 0.103 | 3.469 | 0.715 |
+| bones (blend tree, 2 clips) | 0.326 | 0.089 | 3.519 | 0.607 |
+| animator, base layer | 0.261 | 0.091 | 2.772 | 0.626 |
+| animator + override layer | 0.396 | 0.129 | 4.348 | 0.982 |
+| animator + additive layer | 0.466 | 0.144 | 5.119 | 1.052 |
+| animator + both layers | 0.594 | 0.182 | 6.378 | 1.414 |
 
-**Culling.** Renderer nie odrzuca obiektów kamery na CPU (robi to GPU); na CPU liczy granice rzucających cień i testuje je z kaskadami (`SceneRenderer::planShadows`). Granice i testy kaskad rysowanych w tej klatce idą przez `parallelFor` w kawałkach po 2048 obiektów (maska kaskad na obiekt, listy rzucających składane potem po kolei, więc kolejność rysowania jest ta sama). `render_bench`, 200 klatek:
+**Culling.** The renderer does not cull camera objects on the CPU (the GPU does that); on the CPU it computes the bounds of shadow casters and tests them against the cascades (`SceneRenderer::planShadows`). Bounds and tests of the cascades drawn in this frame go through `parallelFor` in chunks of 2048 objects (a cascade mask per object, the caster lists assembled afterwards in order, so the drawing order is the same). `render_bench`, 200 frames:
 
-| Scena | obiektów | culling cieni przed | po | CPU klatki przed | po |
+| Scene | objects | shadow culling before | after | frame CPU before | after |
 |---|---:|---:|---:|---:|---:|
-| forest | 28 981 | 1,20 ms | 0,37 ms | 4,83 ms | 4,19 ms |
-| crowd | 241 | 0,145 ms | 0,141 ms | 0,84 ms | 0,78 ms (szum) |
+| forest | 28,981 | 1.20 ms | 0.37 ms | 4.83 ms | 4.19 ms |
+| crowd | 241 | 0.145 ms | 0.141 ms | 0.84 ms | 0.78 ms (noise) |
 
-Sceny poniżej 2048 obiektów liczą się jak dotąd na wątku renderera (jeden kawałek). Testy kafli atlasu świateł lokalnych zostały szeregowe: skrót zawartości kafla zależy od kolejności obiektów.
+Scenes below 2048 objects are computed as before on the renderer thread (one chunk). The tests of local light atlas tiles stayed serial: the hash of a tile's contents depends on the order of objects.
 
 ### 2.2 `AssetManager` (`core/include/me/assets/AssetManager.h`)
 
-- Pakiet rejestruje loader typu C++ (`registerLoader<T>`), kod prosi o zasób po identyfikatorze: `load<T>(id)` wraca od razu z `AssetRef<T>` (stan: ładowany / gotowy / błąd), `get<T>(id)` czyta przed powrotem, `preload<T>(ids)` zaczyna wiele naraz.
-- Zasób proszony dwa razy czyta się raz; żyje, dopóki ktoś go trzyma, `trim()` zwalnia nieużywane.
-- **Jedno miejsce decyzji o plikach.** Hot reload jest domyślnie włączony (edytor, narzędzia, testy): `pollChanges()` kilka razy na sekundę sprawdza pliki załadowanych zasobów. Zbudowana gra (`GameRuntime::load`) go wyłącza i od tej chwili żaden cache nie pyta dysku o czas pliku.
-- W kodzie runtime nie ma ani jednego `last_write_time` poza `AssetManager.cpp`.
+- A package registers a loader for a C++ type (`registerLoader<T>`), code asks for an asset by id: `load<T>(id)` returns immediately with an `AssetRef<T>` (state: loading / ready / error), `get<T>(id)` reads before returning, `preload<T>(ids)` starts many at once.
+- An asset requested twice is read once; it lives as long as someone holds it, `trim()` frees unused ones.
+- **One place that decides about files.** Hot reload is on by default (editor, tools, tests): `pollChanges()` checks the files of loaded assets a few times per second. A built game (`GameRuntime::load`) turns it off, and from then on no cache asks the disk for a file's time.
+- There is not a single `last_write_time` in runtime code outside `AssetManager.cpp`.
 
-#### Cache pakietów na `AssetManager` (dokończenie)
+#### Package caches on `AssetManager` (completion)
 
-Wszystkie cache zasobów pakietów trzymają teraz dane w `AssetManager`. Klasy, których używa reszta kodu (`ActionLibrary`, `AnimationAssets`, `UiAssets`, `VolumeProfileCache`, `TerrainStore`, `NavMeshLibrary`, `AudioEngine::event`), zostały jako cienkie fasady z tym samym API, więc systemy, edytor i C# nie wymagały zmian.
+All package asset caches now keep their data in `AssetManager`. The classes used by the rest of the code (`ActionLibrary`, `AnimationAssets`, `UiAssets`, `VolumeProfileCache`, `TerrainStore`, `NavMeshLibrary`, `AudioEngine::event`) stayed as thin facades with the same API, so the systems, the editor and C# needed no changes.
 
-Co doszło w `AssetManager`, żeby to było możliwe:
+What was added to `AssetManager` to make this possible:
 
-| Funkcja | Po co |
+| Function | What for |
 |---|---|
-| `AssetLoaderOptions` | skąd loader bierze plik (`importedExtension`: dane pochodne `Library/Imported/<id>.skel`, nie wymagają wpisu w bazie), jakiego rodzaju zasoby czyta (`kind`, `extension`), czy brak pliku jest normalny (`optional`), czy plik ma być obserwowany (`watch`), budżet, prefiks ostrzeżeń |
-| `loadNow<T>` / `get<T>` | synchroniczne wczytanie tam, gdzie kod dziś czyta plik od razu (tick serwera, narzędzia, testy) |
-| `loadFresh<T>` | jak `loadNow`, ale przy włączonym hot reloadzie najpierw sprawdza czas pliku (patrz decyzje niżej) |
-| `loadFile<T>` / `getFile<T>` | zasób, który jest plikiem spoza bazy (indeks siatki nawigacji, prefab z bazy innej niż aktywna) |
-| `find<T>` | zasób, jeśli jest w pamięci; nigdy nie czyta |
-| `put<T>` | zasób podany z pamięci (edytor pokazuje to, co jest edytowane; test bez pliku); bez pliku zostaje „przypięty" |
-| `generation<T>()` | licznik zmian typu (ponowne wczytanie, `put`, unieważnienie): systemy, które trzymają rzeczy zrobione z zasobów, porównują go raz na klatkę |
-| `refresh()` | to samo sprawdzenie co `pollChanges()`, ale natychmiast i na wątku wywołującego (testy, narzędzia) |
-| `setBudget<T>` / `typeStats<T>` | budżet pamięci typu: ponad budżetem wypadają zasoby, których nikt nie trzyma i których nie użyto w dwóch ostatnich klatkach, od najdawniej używanych |
-| `preloadSet(ids)` → `AssetSet` | wczytanie w tle wszystkiego, co zarejestrowane loadery robią z listy zasobów (wg rodzaju zasobu), trzymane w pamięci, dopóki żyje zestaw |
-| `AssetLoaderSet` | rejestracja loaderów pakietu: przy starcie obiektu `Package`, wyrejestrowanie w jego destruktorze; fasady wołają `ensure()`, żeby kod bez obiektu pakietu (testy, narzędzia) też działał |
+| `AssetLoaderOptions` | where the loader gets the file from (`importedExtension`: derived data `Library/Imported/<id>.skel`, needs no database entry), what kind of assets it reads (`kind`, `extension`), whether a missing file is normal (`optional`), whether the file should be watched (`watch`), the budget, the warning prefix |
+| `loadNow<T>` / `get<T>` | a synchronous load where code reads the file immediately today (server tick, tools, tests) |
+| `loadFresh<T>` | like `loadNow`, but with hot reload on it checks the file time first (see the decisions below) |
+| `loadFile<T>` / `getFile<T>` | an asset that is a file outside the database (the navigation mesh index, a prefab from a database other than the active one) |
+| `find<T>` | the asset if it is in memory; never reads |
+| `put<T>` | an asset given from memory (the editor shows what is being edited; a test without a file); without a file it stays "pinned" |
+| `generation<T>()` | a per-type change counter (reload, `put`, invalidation): systems that keep things made from assets compare it once per frame |
+| `refresh()` | the same check as `pollChanges()`, but immediately and on the calling thread (tests, tools) |
+| `setBudget<T>` / `typeStats<T>` | a per-type memory budget: over the budget, assets that nobody holds and that were not used in the last two frames are dropped, least recently used first |
+| `preloadSet(ids)` → `AssetSet` | a background load of everything the registered loaders make from a list of assets (by asset kind), kept in memory as long as the set lives |
+| `AssetLoaderSet` | registering a package's loaders: when the `Package` object starts, unregistered in its destructor; the facades call `ensure()` so that code without a package object (tests, tools) works too |
 
-Wersje (`AssetRef::version()`) są unikalne w procesie, więc porównanie wersji wykrywa też slot utworzony od nowa. Zmiana aktywnej bazy zasobów (`setActiveAssets`, `AssetDatabase::close`) unieważnia wszystko, co ma plik.
+Versions (`AssetRef::version()`) are unique in the process, so comparing versions also detects a slot created anew. Changing the active asset database (`setActiveAssets`, `AssetDatabase::close`) invalidates everything that has a file.
 
-| Cache | Typ w `AssetManager` | Uwagi |
+| Cache | Type in `AssetManager` | Notes |
 |---|---|---|
-| foliage (`WorldView.cpp`) | `FoliageAsset` | `foliageAsset(id)` w `me.rendering` |
-| `VolumeProfileCache` | `VolumeProfile` | cache trzyma już tylko profil z nadpisaniami z C# na wierzchu; `put()` edytora to `AssetManager::put` |
-| `ActionLibrary` | `ActionDef` (`.action` z `Library/Imported`) | tagi rozwiązuje loader; definicje z `add()` są przypięte; zmiana tagów unieważnia typ |
-| `AnimationAssets` | `Skeleton`, trzy warianty zestawu klipów (wszystko / właściwości / metadane), `BlendTree`, `AnimatorController` | `generation()` to suma generacji typów |
-| `UiAssets` | dokument i arkusz stylów razem z ostrzeżeniami z czytania | plik, którego nie da się sparsować, też jest zasobem (ostrzeżenia dla edytora) |
-| prefaby (`Scene.cpp`) | `PrefabAsset` (JSON) | po id, gdy baza jest aktywna; po ścieżce w przeciwnym razie |
-| kształty kolizji (`JoltPhysicsWorld.cpp`) | siatka, otoczka wypukła, pole wysokości jako osobne typy | każdy powstaje dopiero, gdy ciało go potrzebuje; rozmiar z `Shape::GetStats()` |
-| eventy dźwięku (`AudioEngine`) | `AudioEventDesc` | `reloadProject()` unieważnia typ |
-| `NavMeshLibrary` | `NavMeshSet` (po pliku indeksu folderu) | budżet 1 bajt: w pamięci zostają tylko siatki używane (jak wcześniej `weak_ptr`) |
-| `TerrainStore` | `TerrainData`, `TerrainMaterial` | `watch = false` (patrz decyzje) |
-| renderer: siatki, tekstury | `MeshData` (budżet 32 MB), `TextureData` (budżet 64 MB) | patrz niżej |
-| renderer: materiały, shadery, efekty | `MaterialFile`, `CompiledShader`, `vfx::CompiledEffect` | przez `defaultAssetLoader` |
+| foliage (`WorldView.cpp`) | `FoliageAsset` | `foliageAsset(id)` in `me.rendering` |
+| `VolumeProfileCache` | `VolumeProfile` | the cache now only keeps the profile with overrides from C# on top; the editor's `put()` is `AssetManager::put` |
+| `ActionLibrary` | `ActionDef` (`.action` from `Library/Imported`) | the loader resolves tags; definitions from `add()` are pinned; a tag change invalidates the type |
+| `AnimationAssets` | `Skeleton`, three variants of the clip set (everything / properties / metadata), `BlendTree`, `AnimatorController` | `generation()` is the sum of the types' generations |
+| `UiAssets` | the document and the style sheet together with the warnings from reading | a file that cannot be parsed is also an asset (warnings for the editor) |
+| prefabs (`Scene.cpp`) | `PrefabAsset` (JSON) | by id when the database is active; by path otherwise |
+| collision shapes (`JoltPhysicsWorld.cpp`) | mesh, convex hull, height field as separate types | each is created only when a body needs it; the size from `Shape::GetStats()` |
+| sound events (`AudioEngine`) | `AudioEventDesc` | `reloadProject()` invalidates the type |
+| `NavMeshLibrary` | `NavMeshSet` (by the folder's index file) | a 1-byte budget: only meshes in use stay in memory (like the earlier `weak_ptr`) |
+| `TerrainStore` | `TerrainData`, `TerrainMaterial` | `watch = false` (see the decisions) |
+| renderer: meshes, textures | `MeshData` (32 MB budget), `TextureData` (64 MB budget) | see below |
+| renderer: materials, shaders, effects | `MaterialFile`, `CompiledShader`, `vfx::CompiledEffect` | through `defaultAssetLoader` |
 
-**Renderer.** Publiczne API się nie zmieniło: `SceneRenderer` dalej dostaje `setMeshLoader` / `setAssetLoader` (testy i podglądy podają własne loadery). `defaultAssetLoader(assets)` zapisuje w `AssetLoader::project` bazę, z której czyta; dopóki jest ona aktywną bazą procesu, renderer bierze siatki i tekstury wprost z `AssetManager` (`load<MeshData>` w tle albo `loadNow` bez trybu asynchronicznego) i wgrywa je na GPU w `applyAsyncLoads()` w tym samym budżecie 4 ms na wywołanie. Dane w pamięci głównej są wspólne dla wszystkich rendererów procesu (widok sceny, widok gry, miniatury czytają plik raz, jeśli proszą w tym samym czasie) i znikają niedługo po wgraniu (budżety). Zasoby GPU zostają własnością renderera. Kolejka `AsyncLoads` została dla loaderów podanych z zewnątrz.
+**The renderer.** The public API did not change: `SceneRenderer` still gets `setMeshLoader` / `setAssetLoader` (tests and previews pass their own loaders). `defaultAssetLoader(assets)` records in `AssetLoader::project` the database it reads from; as long as it is the process's active database, the renderer takes meshes and textures straight from `AssetManager` (`load<MeshData>` in the background, or `loadNow` without asynchronous mode) and uploads them to the GPU in `applyAsyncLoads()` within the same 4 ms budget per call. The data in main memory is shared by all renderers of the process (the scene view, the game view and thumbnails read a file once if they ask at the same time) and disappears shortly after the upload (budgets). GPU resources remain the renderer's property. The `AsyncLoads` queue stayed for loaders passed in from outside.
 
-**Preload mapy.** `GameWarmup` (klient i tryb Play) przy zmianie mapy woła `AssetManager::trim(1)` i `preloadSet()` dla zasobów, do których odwołują się sceny mapy (`mapAssetReferences`): siatki, tekstury, szkielety i klipy modeli, prefaby, eventy dźwięku, dokumenty UI, tereny… ładują się w tle za ekranem ładowania zamiast pojedynczo w pierwszej klatce, która ich potrzebuje. Zestaw jest zwalniany, gdy gra przechodzi w fazę `Gameplay`. Mapy ze streamingiem są pomijane (ich pliki wymieniają o wiele więcej, niż klient ma naraz w pamięci).
+**Map preload.** `GameWarmup` (the client and play mode) calls `AssetManager::trim(1)` and `preloadSet()` on a map change for the assets the map's scenes refer to (`mapAssetReferences`): meshes, textures, model skeletons and clips, prefabs, sound events, UI documents, terrains… load in the background behind the loading screen instead of one by one in the first frame that needs them. The set is released when the game enters the `Gameplay` phase. Streamed maps are skipped (their files list far more than the client holds in memory at once).
 
-**Decyzje.**
+**Decisions.**
 
-- *Ponowne wczytanie przychodzi przez `pollChanges()`*, które wołają pętle klienta i edytora oraz fasady (`ActionLibrary::poll()`, `AnimationAssets::poll()`, `UiAssets::poll()` wołane przez systemy co tick, więc serwer deweloperski i testy też sprawdzają pliki). Różnica wobec starych cache: zmieniony plik jest czytany w tle, a nie na wątku, który pierwszy o niego zapyta; do tego czasu wszyscy widzą poprzednią wersję. Plik, który zniknął, zostawia ostatnią wczytaną wersję (wcześniej `AnimationAssets` zwracało wtedy brak zasobu).
-- *Trzy miejsca używają `loadFresh` zamiast czekać na `pollChanges()`*: prefaby (`instantiatePrefab`), kształty kolizji i siatki nawigacji. Stary kod sprawdzał tam czas pliku przy każdym użyciu i zależą od tego przepływy edytora (zapis prefabu i natychmiastowy spawn, reimport modelu i odtworzenie ciał) oraz test `NavigationTests` (nowy wypiek widoczny dla następnej instancji). W zbudowanej grze `loadFresh` nie dotyka dysku.
-- *Zasoby GPU renderera* są unieważniane tak jak dotąd, przez edytor po imporcie (`invalidateAsset` / `invalidateMesh`), a renderer unieważnia wtedy także dane w `AssetManager`. Nie da się tego oprzeć na `pollChanges()`, bo kopie siatek i tekstur w pamięci głównej celowo nie są trzymane (budżety), więc nie ma czego obserwować. Materiały, shadery i efekty czytane są przez `loadFresh` w chwili tworzenia obiektu GPU.
-- *`TerrainStore` ma `watch = false`*: teren jest edytowany w pamięci (pędzle), a edytor sam zapisuje plik, więc automatyczne wczytanie zmienionego pliku podmieniłoby obiekt, który ktoś właśnie rzeźbi. O ponownym czytaniu decyduje, jak dotąd, `TerrainStore::fileChanged()`. W trybie edycji magazyn trzyma `AssetRef` wszystkiego, co wydał, więc `trim()` ani budżet niczego mu nie zabiorą. `AssetManager` daje tu wczytywanie, statystyki pamięci i preload z mapą.
-- *`VfxRuntime` nie jest cache zasobów* (to kolejka żądań: eventy, nadpisania, one-shoty), więc nie było czego przenosić; skompilowane efekty czyta renderer przez `defaultAssetLoader` (wiersz wyżej).
-- *`SoundCache`* (zdekodowane próbki) zostaje własnym cache `me.audio`: ma własne przypinanie eventów, strumieniowanie długich plików i limit pamięci z etapu 2, a jego praca już idzie przez `JobSystem`.
-- *Format paczek* nie powstał; projekt jest w sekcji 6.
-- `kPackageAbiVersion` = 12 (zmienił się układ `detail::AssetSlot` i klas fasad).
+- *Reloads come through `pollChanges()`*, which the client and editor loops call, and so do the facades (`ActionLibrary::poll()`, `AnimationAssets::poll()`, `UiAssets::poll()` called by systems every tick, so the development server and tests check files too). The difference from the old caches: a changed file is read in the background, not on the thread that asks for it first; until then everyone sees the previous version. A file that disappeared leaves the last loaded version (previously `AnimationAssets` returned a missing asset in that case).
+- *Three places use `loadFresh` instead of waiting for `pollChanges()`*: prefabs (`instantiatePrefab`), collision shapes and navigation meshes. The old code checked the file time there on every use, and editor flows depend on it (saving a prefab and spawning it immediately, reimporting a model and recreating bodies), as does the `NavigationTests` test (a new bake visible to the next instance). In a built game `loadFresh` does not touch the disk.
+- *The renderer's GPU resources* are invalidated as before, by the editor after an import (`invalidateAsset` / `invalidateMesh`), and the renderer then also invalidates the data in `AssetManager`. This cannot be based on `pollChanges()`, because copies of meshes and textures in main memory are deliberately not kept (budgets), so there is nothing to watch. Materials, shaders and effects are read through `loadFresh` when the GPU object is created.
+- *`TerrainStore` has `watch = false`*: terrain is edited in memory (brushes), and the editor saves the file itself, so automatically loading a changed file would replace the object someone is sculpting. Rereading is decided, as before, by `TerrainStore::fileChanged()`. In edit mode the store holds an `AssetRef` to everything it handed out, so neither `trim()` nor the budget takes anything from it. `AssetManager` provides loading, memory statistics and the map preload here.
+- *`VfxRuntime` is not an asset cache* (it is a request queue: events, overrides, one-shots), so there was nothing to move; compiled effects are read by the renderer through `defaultAssetLoader` (the row above).
+- *`SoundCache`* (decoded samples) stays `me.audio`'s own cache: it has its own event pinning, streaming of long files and the memory limit from stage 2, and its work already goes through `JobSystem`.
+- *A pack format* was not created; the design is in section 6.
+- `kPackageAbiVersion` = 12 (the layout of `detail::AssetSlot` and the facade classes changed).
 
-### 2.3 Wspólna klatka widoku gry (`me/render/GameFrame.h`)
+### 2.3 The shared game view frame (`me/render/GameFrame.h`)
 
-Kroki, które osobno składały `runtime/client/main.cpp`, `GameView.cpp` i `EditorViewport.cpp`: `buildGameView` (kamera, światła, środowisko, czas), `applyGameQuality` / `applyProjectQuality` (poziom jakości wybrany przez grę i opcje cieni gracza), `renderGameView` (rysowanie z klatką rozgrzewki shaderów). Build i tryb Play w edytorze używają tych samych funkcji.
+The steps that `runtime/client/main.cpp`, `GameView.cpp` and `EditorViewport.cpp` each assembled separately: `buildGameView` (camera, lights, environment, time), `applyGameQuality` / `applyProjectQuality` (the quality level chosen by the game and the player's shadow options), `renderGameView` (drawing with a shader warm-up frame). The build and play mode in the editor use the same functions.
 
-#### `ClientFrame`: jedna pętla klatki (dokończenie)
+#### `ClientFrame`: one frame loop (completion)
 
-`me/render/ClientFrame.h` (`render::ClientFrame`) składa te kroki w jedną klasę. Właściciel ją konfiguruje (renderer, pakiety, nazwa klatki w profilerze, czy to edytor) i woła kroki po kolei:
+`me/render/ClientFrame.h` (`render::ClientFrame`) puts these steps into one class. The owner configures it (renderer, packages, the frame name in the profiler, whether it is the editor) and calls the steps in order:
 
-| Krok | Co robi | Kto woła |
+| Step | What it does | Who calls it |
 |---|---|---|
-| `begin()` | `perf::frame()`, znacznik klatki profilera, `AssetManager::pollChanges()`, zegar (`dt` ≤ 0,25 s) | `runtime/client/main.cpp`, `editor/src/main.cpp` |
-| `endUpdate(dt)` | praca pakietów raz na klatkę po aktualizacji światów (`FrameHooks`) | oba, po `session.update` / `EditorApp::update` |
-| `prepareGameView(in)` | kamera, światła, środowisko, cięcie obrazu po zmianie mapy, krok rozgrzewki shaderów | klient, `GameView.cpp` |
-| `drawGameOverlays(o)` | UI gry i nakładki pakietów | klient, `GameView.cpp` |
-| `renderGameView(cmd, i)` | obiekty do narysowania, jakość gry, faza potoków, klatka rozgrzewki, obraz (bez kamery: czarny) | klient, `EditorViewport.cpp` |
-| `endRender()` | statystyki klatki (profiler, `GraphicsSettings.LastFrame`) | klient, `EditorViewport.cpp` |
+| `begin()` | `perf::frame()`, the profiler's frame marker, `AssetManager::pollChanges()`, the clock (`dt` ≤ 0.25 s) | `runtime/client/main.cpp`, `editor/src/main.cpp` |
+| `endUpdate(dt)` | package work once per frame after the worlds update (`FrameHooks`) | both, after `session.update` / `EditorApp::update` |
+| `prepareGameView(in)` | camera, lights, environment, the image cut after a map change, the shader warm-up step | the client, `GameView.cpp` |
+| `drawGameOverlays(o)` | the game UI and package overlays | the client, `GameView.cpp` |
+| `renderGameView(cmd, i)` | objects to draw, game quality, the pipeline phase, the warm-up frame, the image (without a camera: black) | the client, `EditorViewport.cpp` |
+| `endRender()` | frame statistics (profiler, `GraphicsSettings.LastFrame`) | the client, `EditorViewport.cpp` |
 
-Różnice między buildem a edytorem są w jednym miejscu (`Config::editor`): edytor ustawia jakość gry i fazę potoków tylko wokół rysowania widoku gry i rysuje go także w trakcie rozgrzewki, a zbudowany klient pokazuje wtedy ekran ładowania. Widok sceny edytora (kamera edytora, podświetlenia, znaczniki) zostaje w `EditorViewport.cpp`; z `ClientFrame` bierze kroki procesu (`begin`, `endUpdate`, `endRender`) i rysowanie widoku gry.
+The differences between the build and the editor are in one place (`Config::editor`): the editor sets the game quality and the pipeline phase only around drawing the game view and also draws it during the warm-up, while the built client shows a loading screen then. The editor's scene view (the editor camera, highlights, gizmos) stays in `EditorViewport.cpp`; from `ClientFrame` it takes the process steps (`begin`, `endUpdate`, `endRender`) and drawing the game view.
 
-**Jedno `AudioEngine::update()`.** Nowy interfejs `me/runtime/FrameHooks.h` (core): pakiet, który ma coś do zrobienia raz na klatkę procesu, implementuje `onFrameUpdated(dt)`. `AudioPackage` woła w nim `AudioEngine::update()` i przełącza silnik w tryb `frameDriven`; `AudioSystem` każdego świata klienta i edytor dźwięku przestają wtedy wołać `update()` same. Przy dwóch klientach w trybie Play pozycje 3D idą do spatializera raz na klatkę, a nie trzy razy. Kod bez takiej klatki (testy, narzędzia) działa jak dotąd: `AudioSystem` woła `update()` po swoim świecie.
+**One `AudioEngine::update()`.** A new interface `me/runtime/FrameHooks.h` (core): a package that has something to do once per process frame implements `onFrameUpdated(dt)`. `AudioPackage` calls `AudioEngine::update()` in it and switches the engine to `frameDriven` mode; each client world's `AudioSystem` and the audio editor then stop calling `update()` themselves. With two clients in play mode, 3D positions go to the spatializer once per frame, not three times. Code without such a frame (tests, tools) works as before: `AudioSystem` calls `update()` after its world.
 
-**Decyzje.**
+**Decisions.**
 
-- Klasa jest w `me.render.universal`, nie w `runtime/common`: edytor nie linkuje biblioteki `me_game_runtime`, a wszystkie kroki, które klasa składa (`GameFrame.h`, `WorldView.h`, `ViewOverlay.h`, `GameWarmup.h`), już tam są.
-- Zdarzenia okna, wejście i sesja zostają u właściciela pętli (SDL w kliencie, ImGui i `PlaySession` w edytorze): ich wspólna część to kolejność, którą wymusza `begin` → aktualizacja → `endUpdate`.
-- Edytor przed rysowaniem sprawdza, czy przygotowany widok jest nadal aktualny (`gameViewIs`): przycisk Stop jest częścią tej samej klatki UI, więc świat klienta może już nie istnieć.
+- The class is in `me.render.universal`, not in `runtime/common`: the editor does not link the `me_game_runtime` library, and all the steps the class assembles (`GameFrame.h`, `WorldView.h`, `ViewOverlay.h`, `GameWarmup.h`) are already there.
+- Window events, input and the session stay with the loop's owner (SDL in the client, ImGui and `PlaySession` in the editor): their shared part is the order enforced by `begin` → update → `endUpdate`.
+- Before drawing, the editor checks whether the prepared view is still current (`gameViewIs`): the Stop button is part of the same UI frame, so the client world may no longer exist.
 
-Sprawdzone w działającym edytorze (tryb Play, widok gry) i w zbudowanej grze uruchomionej z edytora (`game_build`: menu, nowa gra, HUD, dźwięk): [widok gry w Play](architecture-audit/etap3-widok-gry-play.png), [klient z buildu](architecture-audit/etap3-klient-z-buildu.png).
+Checked in the running editor (play mode, the game view) and in a built game launched from the editor (`game_build`: menu, new game, HUD, sound): [the game view in play mode](architecture-audit/stage3-game-view-play.png), [the client from a build](architecture-audit/stage3-client-from-build.png).
 
-## 3. Etap 5: renderer
+## 3. Stage 5: the renderer
 
-- **Cykl renderer ↔ `me.vfx` usunięty.** Format skompilowanego efektu (`VfxEffect.h/.cpp`) i interfejs usług (`VfxRenderServices.h`) przeszły do `me.rendering` (`me/rendering/…`): to format zasobu renderowania, jak siatka czy materiał (interfejs usług zniknął w 3.2: odkąd cząstki są w pakiecie, renderer niczego od `me.vfx` nie woła). Renderer nie wymienia już `me.vfx` w manifeście, `me.vfx` opcjonalnie używa renderera. Lista wyjątków testu zależności jest pusta.
-- **`SceneRenderer.cpp` (3941 linii) podzielony tematycznie**, bez zmiany zachowania (podział samej klasy: 3.1):
+- **The renderer ↔ `me.vfx` cycle removed.** The compiled effect format (`VfxEffect.h/.cpp`) and the services interface (`VfxRenderServices.h`) moved to `me.rendering` (`me/rendering/…`): it is a rendering asset format, like a mesh or a material (the services interface disappeared in 3.2: since particles are in the package, the renderer calls nothing from `me.vfx`). The renderer no longer lists `me.vfx` in its manifest, `me.vfx` optionally uses the renderer. The dependency test's exception list is empty.
+- **`SceneRenderer.cpp` (3941 lines) split by topic**, without a change in behaviour (splitting the class itself: 3.1):
 
-| Plik | Zawartość |
+| File | Contents |
 |---|---|
-| `SceneRenderer.cpp` | klatka (`render`, `renderView`), `shutdown` |
-| `SceneRendererInit.cpp` | `init`: układy, wbudowane potoki i zasoby |
-| `SceneRendererPipelines.cpp` | potoki i ich warianty (materiały, cienie, prepass) |
-| `SceneRendererAssets.cpp` | bufory, siatki, tekstury, shadery i materiały, ładowanie w tle |
-| `SceneRendererTargets.cpp` | cele renderowania, mapy cieni, zestawy zasobów klatki, limity jakości |
-| `SceneRendererDraw.cpp` | rysowanie zakresów, wektory ruchu, skinning GPU, rozszerzenia, siatka edytora |
-| `SceneRendererShadows.cpp` | planowanie i nagrywanie przebiegu cieni |
-| `SceneRendererInternal.h` | wspólne nagłówki, małe funkcje pomocnicze, ładowarka w tle |
+| `SceneRenderer.cpp` | the frame (`render`, `renderView`), `shutdown` |
+| `SceneRendererInit.cpp` | `init`: layouts, built-in pipelines and resources |
+| `SceneRendererPipelines.cpp` | pipelines and their variants (materials, shadows, prepass) |
+| `SceneRendererAssets.cpp` | buffers, meshes, textures, shaders and materials, background loading |
+| `SceneRendererTargets.cpp` | render targets, shadow maps, frame resource sets, quality limits |
+| `SceneRendererDraw.cpp` | drawing ranges, motion vectors, GPU skinning, extensions, the editor grid |
+| `SceneRendererShadows.cpp` | planning and recording the shadow pass |
+| `SceneRendererInternal.h` | shared headers, small helper functions, the background loader |
 
-  Największy plik renderera ma teraz 1486 linii (`Vfx.cpp`); `SceneRenderer.cpp` 1370.
-- Nagłówki `PostProcess.h`, `Shadows.h`, `ScreenEffects.h` są publiczne (`me/render/…`), a `RendererExtension::collect` dostaje `WorldHost` (etap 3): rozszerzenia renderera nie sięgają do katalogu `src/` ani do `me.netcode`.
+  The largest renderer file now has 1486 lines (`Vfx.cpp`); `SceneRenderer.cpp` 1370.
+- The headers `PostProcess.h`, `Shadows.h`, `ScreenEffects.h` are public (`me/render/…`), and `RendererExtension::collect` gets a `WorldHost` (stage 3): renderer extensions do not reach into the `src/` directory or into `me.netcode`.
 
-Testy obrazów (`render_tests`, `frame_capture_tests`, `pipeline_cache_tests`) przechodzą bez zmian obrazów referencyjnych.
+Image tests (`render_tests`, `frame_capture_tests`, `pipeline_cache_tests`) pass without changes to the reference images.
 
-### 3.1 Klasa `SceneRenderer` w warstwach (dokończenie)
+### 3.1 The `SceneRenderer` class in layers (completion)
 
-Klasa została podzielona według odpowiedzialności na cztery warstwy i fasadę. Każda warstwa jest osobną klasą w osobnym nagłówku, ma własny stan i własne metody i widzi tylko warstwy pod sobą (dziedziczenie liniowe):
+The class was split by responsibility into four layers and a facade. Each layer is a separate class in a separate header, has its own state and its own methods and sees only the layers below it (linear inheritance):
 
-| Klasa (`me/render/…`) | Odpowiedzialność | Stan |
+| Class (`me/render/…`) | Responsibility | State |
 |---|---|---|
-| `GpuResources` | obiekty urządzenia: bufory, obrazy, siatki, tekstury i ich ładowanie (przy pierwszym użyciu albo w tle) | `meshes_`, `textures_`, loadery, kolejki ładowania, zasoby skinningu siatek |
-| `PipelineCache` | shadery i potoki z nich: główny, warianty, prepass, cienie; układy wspólne wszystkim shaderom; zapis „przepisów" potoków | `shaders_`, układy, polityka brakującego potoku |
-| `MaterialSystem` | materiały: shader, wartości właściwości, tekstury; który potok shadera rysuje materiał | `materials_`, pula zestawów tekstur, materiały wbudowane |
-| `VisibilitySystem` | co klatka rysuje i gdzie: posortowane obiekty, obiekty ze skinningiem i w ruchu, rzucający cień w każdej kaskadzie i kaflu atlasu | `sorted_`, listy rzucających, `ShadowPlanner` |
-| `SceneRenderer` | klatka: cele, mapy cieni, przebiegi, cechy renderera, rozszerzenia (w tym cząstki `me.vfx`: 3.2) | reszta |
+| `GpuResources` | device objects: buffers, images, meshes, textures and their loading (on first use or in the background) | `meshes_`, `textures_`, loaders, load queues, mesh skinning resources |
+| `PipelineCache` | shaders and the pipelines made from them: main, variants, prepass, shadows; layouts shared by all shaders; saving pipeline "recipes" | `shaders_`, layouts, the missing pipeline policy |
+| `MaterialSystem` | materials: shader, property values, textures; which shader pipeline draws a material | `materials_`, the texture set pool, built-in materials |
+| `VisibilitySystem` | what the frame draws and where: sorted objects, skinned and moving objects, shadow casters in every cascade and atlas tile | `sorted_`, caster lists, `ShadowPlanner` |
+| `SceneRenderer` | the frame: targets, shadow maps, passes, renderer features, extensions (including `me.vfx` particles: 3.2) | the rest |
 
-- **Publiczne API bez zmian.** Publiczne metody warstw są publicznymi metodami `SceneRenderer` (dziedziczenie publiczne), więc pakiety, edytor i testy nie wymagały żadnej zmiany. Typy zagnieżdżone (`SceneRenderer::PipelineRecipe`, `MeshLoader`, `kMeshLoading`…) nadal są dostępne pod starymi nazwami.
-- **Zależności w górę są jawne.** Tam, gdzie niższa warstwa potrzebowała czegoś od klatki, powstał wąski punkt styku: `GpuResources::uploadLoaded()` mówi, co doszło (klatka sama unieważnia pamięć cieni i zestawy tekstur materiałów), `PipelineCache` pyta klatkę przez trzy funkcje wirtualne (układ potoków cząstek, format map cieni, antyaliasing), a `VisibilitySystem::selectShadowCasters()` dostaje widok, ustawienia cieni i statystyki jako argumenty.
-- **Nagłówki.** `SceneRenderer.h` ma 438 linii (było 904); typy, które podaje wołający (`DrawItem`, `SceneView`, `SceneLight`, `AssetLoader`…), są w `SceneTypes.h`. Największy plik renderera to `SceneRenderer.cpp` (1413 linii); `Vfx.cpp` (1487) wyszedł z renderera do `me.vfx` (3.2).
-- **Decyzja: warstwy zamiast osobnych obiektów.** Audyt mówił o czterech obiektach, które fasada składa. Kod renderera i zaprzyjaźnione klasy (`RenderContext`, `TerrainRenderer` w `me.terrain`, rozszerzenie wody, a do 3.2 także `Vfx`) sięgają do pól renderera w kilkuset miejscach; zamiana na pola-obiekty wymagałaby zmiany każdego z nich, także w pakietach, czego zadanie zabraniało („pakiety i edytor nie wymagają zmian"). Warstwy dają podział odpowiedzialności, jawny kierunek zależności i mniejsze nagłówki bez dotykania tych miejsc. Czego nie dają: warstwy nie da się utworzyć ani przetestować bez pozostałych.
+- **Public API unchanged.** The layers' public methods are public methods of `SceneRenderer` (public inheritance), so packages, the editor and tests needed no change at all. Nested types (`SceneRenderer::PipelineRecipe`, `MeshLoader`, `kMeshLoading`…) are still available under the old names.
+- **Upward dependencies are explicit.** Where a lower layer needed something from the frame, a narrow contact point was created: `GpuResources::uploadLoaded()` says what arrived (the frame itself invalidates the shadow cache and material texture sets), `PipelineCache` asks the frame through three virtual functions (the particle pipeline layout, the shadow map format, anti-aliasing), and `VisibilitySystem::selectShadowCasters()` gets the view, the shadow settings and the statistics as arguments.
+- **Headers.** `SceneRenderer.h` has 438 lines (it was 904); the types the caller passes (`DrawItem`, `SceneView`, `SceneLight`, `AssetLoader`…) are in `SceneTypes.h`. The largest renderer file is `SceneRenderer.cpp` (1413 lines); `Vfx.cpp` (1487) left the renderer for `me.vfx` (3.2).
+- **Decision: layers instead of separate objects.** The audit spoke of four objects that the facade assembles. The renderer code and friend classes (`RenderContext`, `TerrainRenderer` in `me.terrain`, the water extension, and until 3.2 also `Vfx`) reach into the renderer's fields in several hundred places; replacing them with object fields would require changing every one of them, also in packages, which the task forbade ("packages and the editor need no changes"). Layers give a division of responsibility, an explicit direction of dependencies and smaller headers without touching those places. What they do not give: a layer cannot be created or tested without the others.
 
-Sprawdzenie: `render_tests`, `render_tests --gpu`, `frame_capture_tests --stress`, `pipeline_cache_tests` z tym samym wynikiem co przed zmianą (w `--gpu` te same dwa niepowodzenia, AO i SSGI, które są w logach od 2026-11-16: nie dotyczą tej pracy); edytor (widok sceny, tryb Play) obejrzany w trybie agenta.
+Check: `render_tests`, `render_tests --gpu`, `frame_capture_tests --stress`, `pipeline_cache_tests` with the same result as before the change (in `--gpu` the same two failures, AO and SSGI, which have been in the logs since 2026-11-16: unrelated to this work); the editor (scene view, play mode) looked at in agent mode.
 
-### 3.2 Cząstki jako rozszerzenie renderera w `me.vfx` (dokończenie)
+### 3.2 Particles as a renderer extension in `me.vfx` (completion)
 
-Symulacja i rysowanie cząstek (`Vfx.cpp`, `Vfx.h`) wyszły z renderera do `packages/me.vfx/render` i działają jako pełne rozszerzenie za `RendererExtension`. Renderer nie ma już żadnego kodu cząstek: zniknęły pole `vfx_`, `friend class Vfx` i wszystkie 27 wywołań z klatki; w ich miejscu klatka woła punkty zaczepienia na każdym rozszerzeniu. Logika `Vfx` nie zmieniła się: różnice w pliku to zamiana odwołań do pól renderera na jego publiczne funkcje.
+Particle simulation and drawing (`Vfx.cpp`, `Vfx.h`) left the renderer for `packages/me.vfx/render` and work as a full extension behind `RendererExtension`. The renderer no longer has any particle code: the `vfx_` field, `friend class Vfx` and all 27 calls from the frame are gone; in their place the frame calls hooks on every extension. The `Vfx` logic did not change: the differences in the file are replacing references to the renderer's fields with its public functions.
 
-**Nowe punkty zaczepienia** (`me/render/RendererExtension.h`). Interfejs rozróżnia teraz dwie role. *Geometria sceny* (teren, woda) to dotychczasowe `prepare` / `record` / `drawPrepass` / `drawOpaque` / `drawShadows`, wołane, gdy `prepare()` zwróci prawdę; widok z taką geometrią ma treść nieprzezroczystą (prepass, MSAA). *Efekty* (cząstki) nie są geometrią sceny, więc same nie włączają prepassu ani MSAA; ich punkty są wołane na każdym rozszerzeniu, niezależnie od `prepare()`:
+**New hooks** (`me/render/RendererExtension.h`). The interface now distinguishes two roles. *Scene geometry* (terrain, water) is the existing `prepare` / `record` / `drawPrepass` / `drawOpaque` / `drawShadows`, called when `prepare()` returns true; a view with such geometry has opaque content (prepass, MSAA). *Effects* (particles) are not scene geometry, so they do not enable the prepass or MSAA by themselves; their hooks are called on every extension, regardless of `prepare()`:
 
-| Punkt zaczepienia | Kiedy w klatce | Do czego służy cząstkom |
+| Hook | When in the frame | What particles use it for |
 |---|---|---|
-| `beginView(ExtensionFrame)` | po posortowaniu obiektów widoku, przed zapisem buforów klatki | instancje efektów, plan spawnu, materiały (`useMaterial`), culling po macierzy widoku bez jittera |
-| `recordSimulation` | grupa „Prepare", po skinningu | przebieg obliczeniowy „VFX Simulation": raz na klatkę |
-| `recordViewCompute` | przed prepassem głębi | „VFX Lights & Sort": światła cząstek do klastrów widoku, sortowanie |
-| `drawOpaqueEffects` | w przebiegu nieprzezroczystym, po obiektach i po `drawOpaque` | wyjścia nieprzezroczyste i wycinane |
-| `drawShadowEffects` | w każdej kaskadzie głównego światła | cienie cząstek-siatek |
-| `recordBeforeTransparent(color, depth)` | przed przebiegiem przezroczystym | kopie głębi („VFX Depth") i koloru („VFX Scene Color") |
-| `readTransparent(RGBuilder)` | deklaracja przebiegu przezroczystego | odczyt tych kopii |
-| `transparentDraws` + `drawTransparent(index)` | w przebiegu przezroczystym | renderer scala rysowania rozszerzeń z posortowanymi obiektami sceny (kolejka, potem od najdalszych) i woła każde w swoim miejscu |
-| `lights(ExtensionLights)` | przy zapisie zestawu klatki | bufory wiązań 18 i 19 (światła cząstek i ich kosze) oraz `FrameData::vfx` |
-| `particlePipelineLayout()` | tworzenie potoku shadera z `vertexSource` cząstek | układ potoków: zestawy 0–2 renderera, zestaw 3 cząstek, 128 bajtów stałych |
-| `invalidateAsset`, `dropTarget` | zmiana zasobu na dysku, usunięcie celu renderowania | skompilowany efekt i jego instancje, historia głębi celu |
-| `effects()` → `EffectPlayer` | API efektów renderera | `SceneRenderer::effectStats`, `effectError`, `prewarmEffect` i siatka błędu w miejscu zepsutego efektu pytają rozszerzenie, które odtwarza `SceneLighting::effects` |
+| `beginView(ExtensionFrame)` | after the view's objects are sorted, before the frame buffers are written | effect instances, the spawn plan, materials (`useMaterial`), culling by the view matrix without jitter |
+| `recordSimulation` | the "Prepare" group, after skinning | the "VFX Simulation" compute pass: once per frame |
+| `recordViewCompute` | before the depth prepass | "VFX Lights & Sort": particle lights into the view's clusters, sorting |
+| `drawOpaqueEffects` | in the opaque pass, after objects and after `drawOpaque` | opaque and cutout outputs |
+| `drawShadowEffects` | in every cascade of the main light | shadows of mesh particles |
+| `recordBeforeTransparent(color, depth)` | before the transparent pass | copies of depth ("VFX Depth") and colour ("VFX Scene Color") |
+| `readTransparent(RGBuilder)` | the transparent pass declaration | reading those copies |
+| `transparentDraws` + `drawTransparent(index)` | in the transparent pass | the renderer merges the extensions' draws with the sorted scene objects (queue, then farthest first) and calls each in its place |
+| `lights(ExtensionLights)` | when the frame set is written | binding buffers 18 and 19 (particle lights and their bins) and `FrameData::vfx` |
+| `particlePipelineLayout()` | creating a shader pipeline with the particles' `vertexSource` | the pipeline layout: the renderer's sets 0–2, the particles' set 3, 128 bytes of constants |
+| `invalidateAsset`, `dropTarget` | an asset change on disk, removing a render target | the compiled effect and its instances, the target's depth history |
+| `effects()` → `EffectPlayer` | the renderer's effect API | `SceneRenderer::effectStats`, `effectError`, `prewarmEffect` and the error mesh in place of a broken effect ask the extension that plays `SceneLighting::effects` |
 
-`ExtensionInit` niesie teraz układy zestawów 1 i 2, katalog skompilowanych shaderów, wyrównanie buforów i liczbę klastrów siatki świateł; `ExtensionFrame` numer celu renderowania; `ExtensionDraw` i `ExtensionShadowDraw` liczniki klatki (`RenderStats`), do których rozszerzenie dopisuje swoje rysowania.
+`ExtensionInit` now carries the layouts of sets 1 and 2, the compiled shader directory, the buffer alignment and the number of light grid clusters; `ExtensionFrame` the render target number; `ExtensionDraw` and `ExtensionShadowDraw` the frame counters (`RenderStats`) to which the extension adds its draws.
 
-**Dostęp zamiast przyjaźni.** To, co `Vfx` czytał z pól, ma publiczne funkcje w warstwach (każda z nich to wąskie pytanie, nie cały kontener):
+**Access instead of friendship.** What `Vfx` read from fields has public functions in the layers (each is a narrow question, not a whole container):
 
-| Było (pole) | Jest (funkcja publiczna) |
+| Was (field) | Is (public function) |
 |---|---|
-| `meshes_[h]` | `GpuResources::meshBuffers(uchwyt)`: bufory wierzchołków i indeksów, liczby |
+| `meshes_[h]` | `GpuResources::meshBuffers(handle)`: vertex and index buffers, counts |
 | `materials_[m].textures`, `.shader` | `MaterialSystem::materialTextureSet(m)`, `shadowPipelineForMaterial(m)` |
 | `shaders_[h].pipeline` | `PipelineCache::shaderReady(h)` |
 | `materialOffsets_[m]` | `SceneRenderer::materialBlockOffset(m)` |
-| `build_.frameSet`, `build_.frameOffset` | wskaźniki w `ExtensionFrame` (już były, używały ich teren i woda) |
-| `sorted_`, `skinnedOffset_`, `rings_[i].skinned` | `SceneRenderer::frameItems()`, `skinnedVertices(obiekt, klatka, …)` |
-| `samplers_[f][w]`, `createImage`, `destroyImageLater`, `assetLoader_`, `allocateInputSet` | te same funkcje jako publiczne (`samplerFor`, `assetLoader()`) |
+| `build_.frameSet`, `build_.frameOffset` | pointers in `ExtensionFrame` (they already existed, terrain and water used them) |
+| `sorted_`, `skinnedOffset_`, `rings_[i].skinned` | `SceneRenderer::frameItems()`, `skinnedVertices(object, frame, …)` |
+| `samplers_[f][w]`, `createImage`, `destroyImageLater`, `assetLoader_`, `allocateInputSet` | the same functions as public (`samplerFor`, `assetLoader()`) |
 | `stats_` | `ExtensionDraw::stats` |
-| układy zestawów, `alignment_`, `ClusteredLights::kClusters` | pola `ExtensionInit` |
+| set layouts, `alignment_`, `ClusteredLights::kClusters` | `ExtensionInit` fields |
 
-**Co się zmieniło w zachowaniu.**
+**What changed in behaviour.**
 
-- Renderer bez załadowanego `me.vfx` nie ma cząstek ani ich zasobów GPU (wcześniej każdy `SceneRenderer` tworzył je w `init()`). Rozszerzenie powstaje jak teren i woda: przy pierwszym `render()` albo `prewarmEngine()` / `prewarmEffect()`, i od nowa, gdy zmieni się rejestr rozszerzeń (pakiet doszedł albo odszedł); wtedy instancje efektów zaczynają od początku. Rejestracja jest liczona, więc dodatkowe zestawy pakietów (tryb Play) niczego nie przebudowują.
-- `shutdown()` renderera zamyka rozszerzenia jako pierwsze (niszczą własne shadery i materiały) i zeruje ich wersję, więc renderer ustawiony ponownie tworzy je od nowa (wcześniej teren i woda nie wracały).
-- `kPackageAbiVersion` 12 → 13 (nowe funkcje wirtualne i pola struktur `RendererExtension.h`).
-- Interfejs usług `VfxRenderServices.h` usunięty: `Vfx` jest w pakiecie i woła `VfxRuntime::report` wprost.
-- Próba webowa (`packages/me.graphics.webgpu/web/CMakeLists.txt`) nie kompiluje już cząstek (nie ma systemu pakietów ani efektów w scenie); z listy zniknął `Vfx.cpp` i ścieżka nagłówków `me.vfx`. Nie zbudowano jej (brak Emscriptena na tej maszynie).
+- A renderer without `me.vfx` loaded has no particles and no particle GPU resources (previously every `SceneRenderer` created them in `init()`). The extension is created like terrain and water: at the first `render()` or `prewarmEngine()` / `prewarmEffect()`, and anew when the extension registry changes (a package was added or removed); effect instances then start from the beginning. Registration is reference-counted, so additional package sets (play mode) rebuild nothing.
+- The renderer's `shutdown()` closes the extensions first (they destroy their own shaders and materials) and resets their version, so a renderer set up again creates them anew (previously terrain and water did not come back).
+- `kPackageAbiVersion` 12 → 13 (new virtual functions and structure fields in `RendererExtension.h`).
+- The services interface `VfxRenderServices.h` removed: `Vfx` is in the package and calls `VfxRuntime::report` directly.
+- The web trial (`packages/me.graphics.webgpu/web/CMakeLists.txt`) no longer compiles particles (it has no package system or effects in the scene); `Vfx.cpp` and the `me.vfx` header path disappeared from its list. It was not built (no Emscripten on this machine).
 
-**Co zostało w rendererze i dlaczego.** Kontrakt wiązań shaderów jest renderera: wiązania 18 i 19 w układzie zestawu klatki, `FrameData::vfx`, `ShaderVertexSource` w tworzeniu potoków (układ potoków cząstek daje rozszerzenie) i biblioteka `shaders/lib/me_vfx.slang`, którą dołącza każdy skompilowany efekt i `me_lighting.slang`. Jądra `vfx.slang` (`csReset`, `csLightBin`…) kompilują się razem z nią w shaderach renderera; rozszerzenie wczytuje je z katalogu shaderów podanego w `ExtensionInit`. Zostały też `SceneLighting::effects`, `AssetLoader::effect` i format efektu w `me.rendering`: to dane, które podaje wołający renderer, nie kod cząstek.
+**What stayed in the renderer and why.** The shader binding contract belongs to the renderer: bindings 18 and 19 in the frame set layout, `FrameData::vfx`, `ShaderVertexSource` in pipeline creation (the particle pipeline layout comes from the extension) and the `shaders/lib/me_vfx.slang` library, which every compiled effect and `me_lighting.slang` include. The `vfx.slang` kernels (`csReset`, `csLightBin`…) compile together with it in the renderer's shaders; the extension loads them from the shader directory given in `ExtensionInit`. `SceneLighting::effects`, `AssetLoader::effect` and the effect format in `me.rendering` also stayed: they are data the caller passes to the renderer, not particle code.
 
-Sprawdzenie: na tej samej maszynie przed zmianą i po niej. `render_tests --gpu`: 832 sprawdzenia, te same dwa niepowodzenia (AO i SSGI z sekcji 6); z `--vfx` (efekty z szablonów VFX Graph): 880 sprawdzeń, te same dwa. Z 63 obrazów `--gpu` 56 jest identycznych bajt po bajcie; pozostałe 7 to sceny SSGI, które różnią się też między dwoma przebiegami kodu sprzed zmiany. Obrazy efektów zależą od zegara (krok symulacji i ziarno biorą czas rzeczywisty), więc porównane zostały liczbowo: średnia różnica stary–nowy to 0,01–1,1 poziomu na kanał, tyle samo co między dwoma przebiegami starego kodu (0,01–1,1), i obejrzane obok siebie. `frame_capture_tests --stress` (z efektami i bez) i `pipeline_cache_tests` (119 sprawdzeń; po rozgrzewce żaden potok nie powstaje w trakcie gry) bez zmian. Pełny `build.bat test`: 17 zestawów, cofanie i tryb agenta zielone; krok „przykłady z dokumentacji" zawiódł na `NETSDK1004` (znany wyścig NuGet z sekcji 6) i przeszedł uruchomiony ponownie sam. Test zależności pakietów przechodzi z pustą listą wyjątków. Edytor obejrzany w trybie agenta na kopii projektu z efektami: [widok sceny](architecture-audit/etap5-czastki-scena.png), [świat klienta w trybie Play](architecture-audit/etap5-czastki-play.png), okno VFX Graph z podglądem efektu (osobny renderer; licznik „64 particles, 1 lights").
+Check: on the same machine before and after the change. `render_tests --gpu`: 832 checks, the same two failures (AO and SSGI from section 6); with `--vfx` (effects from VFX Graph templates): 880 checks, the same two. Of the 63 `--gpu` images, 56 are identical byte for byte; the other 7 are SSGI scenes, which also differ between two runs of the code from before the change. Effect images depend on the clock (the simulation step and the seed take real time), so they were compared numerically: the mean old–new difference is 0.01–1.1 levels per channel, the same as between two runs of the old code (0.01–1.1), and looked at side by side. `frame_capture_tests --stress` (with and without effects) and `pipeline_cache_tests` (119 checks; after the warm-up no pipeline is created during the game) unchanged. Full `build.bat test`: 17 suites, undo and agent mode green; the "documentation samples" step failed on `NETSDK1004` (the known NuGet race from section 6) and passed when run again on its own. The package dependency test passes with an empty exception list. The editor was looked at in agent mode on a copy of a project with effects: [the scene view](architecture-audit/stage5-particles-scene.png), [the client world in play mode](architecture-audit/stage5-particles-play.png), the VFX Graph window with an effect preview (a separate renderer; the counter "64 particles, 1 lights").
 
-## 4. Etap 6: edytor
+## 4. Stage 6: the editor
 
-Zrobione: **blokada regresji stylu**. `tests/editor_style_tests.cpp` liczy w kodzie edytora (`editor/`, `packages/*/editor/`) kolory wpisane jako `IM_COL32(...)` i surowe `ImGui::Button` / `SmallButton`. Stan na dziś jest w `tests/editor_style_baseline.txt`; plik, który ma więcej niż jego wiersz (albo nowy plik z jakimkolwiek), psuje build. Liczby mogą tylko maleć (`editor_style_tests <katalog> --update` po migracji pliku). Wspólne widgety (`Timeline`, `CurveEditor`, `ui::color(Role)`, `LevelMeter`, `Fader`) powstały w etapie 2 i używa ich edytor dźwięku.
+Done: **a style regression lock**. `tests/editor_style_tests.cpp` counts in the editor code (`editor/`, `packages/*/editor/`) colours written as `IM_COL32(...)` and raw `ImGui::Button` / `SmallButton`. Today's state is in `tests/editor_style_baseline.txt`; a file that has more than its line (or a new file with any) breaks the build. The numbers can only go down (`editor_style_tests <directory> --update` after migrating a file). The shared widgets (`Timeline`, `CurveEditor`, `ui::color(Role)`, `LevelMeter`, `Fader`) were created in stage 2 and the audio editor uses them.
 
-### 4.1 Przyciski i pierwsze kolory z motywu (dokończenie)
+### 4.1 Buttons and the first theme colours (completion)
 
-**Przyciski.** Surowe `ImGui::Button` / `ImGui::SmallButton` w kodzie edytora i pakietów zostały zamienione na widżety edytora: 374 z 391 wywołań w 58 plikach.
+**Buttons.** Raw `ImGui::Button` / `ImGui::SmallButton` in the editor and package code were replaced with editor widgets: 374 of 391 calls in 58 files.
 
-| Było | Jest | Ile |
+| Was | Is | Count |
 |---|---|---:|
-| `ImGui::Button(etykieta)` | `ui::button(etykieta)` | 181 |
-| `ImGui::Button(etykieta, ImVec2(szerokość, 0))` | `ui::button(etykieta, ui::Icon::None, nullptr, false, szerokość)` (pełna szerokość: `-1`) | 62 |
-| `ImGui::SmallButton(etykieta)` | `ui::smallButton(etykieta)`: nowy widżet, przycisk wysokości wiersza tekstu wyrównany do linii bazowej | 131 |
+| `ImGui::Button(label)` | `ui::button(label)` | 181 |
+| `ImGui::Button(label, ImVec2(width, 0))` | `ui::button(label, ui::Icon::None, nullptr, false, width)` (full width: `-1`) | 62 |
+| `ImGui::SmallButton(label)` | `ui::smallButton(label)`: a new widget, a button the height of a text line aligned to the baseline | 131 |
 
-Zostało 17 (blokada stylu: `tests/editor_style_baseline.txt`): 3 w samych widżetach (`EditorUi.cpp`), 1 w `Widgets.h`, 5 niewidocznych przycisków o własnym rozmiarze pod rysowanymi ręcznie kafelkami (`##box`, ikony Modelera), 2 wysokie przyciski („Capture a frame", „Record"), „+ Add block" na płótnie VFX i 6 kwadratowych „x" w UI Builderze, które powinny stać się `ui::iconButton` z ikoną (zmiana wyglądu, do obejrzenia osobno).
+17 remain (the style lock: `tests/editor_style_baseline.txt`): 3 in the widgets themselves (`EditorUi.cpp`), 1 in `Widgets.h`, 5 invisible buttons with their own size under hand-drawn tiles (`##box`, Modeler icons), 2 tall buttons ("Capture a frame", "Record"), "+ Add block" on the VFX canvas and 6 square "x" in the UI Builder, which should become `ui::iconButton` with an icon (a change in look, to be reviewed separately).
 
-**Kolory.** Blokada stylu liczy teraz 569 kolorów `IM_COL32` (było 587) w 41 plikach (było 77). Zmigrowane pliki: `GameView.cpp`, `AssetPicker.cpp`, `ProjectMaps.cpp`, `VersionControlModule.cpp`, a w `BuildAndRun.cpp` kolory tekstu podawane jako `ImVec4` (blokada ich nie liczy, ale miały ten sam problem). Doszły trzy role na to, co rysuje się na obrazie gry, który jest ciemny niezależnie od motywu: `PictureBack` (pasy wokół obrazu), `PictureText`, `PictureTextDim`. Linie historii Git biorą kolory z `ui::seriesColor`.
+**Colours.** The style lock now counts 569 `IM_COL32` colours (it was 587) in 41 files (it was 77). Migrated files: `GameView.cpp`, `AssetPicker.cpp`, `ProjectMaps.cpp`, `VersionControlModule.cpp`, and in `BuildAndRun.cpp` the text colours given as `ImVec4` (the lock does not count them, but they had the same problem). Three roles were added for what is drawn on the game image, which is dark regardless of the theme: `PictureBack` (the bars around the image), `PictureText`, `PictureTextDim`. Git history lines take their colours from `ui::seriesColor`.
 
-Skutek widoczny na zrzutach: w jasnym motywie ostrzeżenia w oknie Version control i Build Settings były żółte na białym i nieczytelne; teraz biorą `Role::Warn`, które motyw przyciemnia. Zrzuty przed i po, oba motywy: [jasny przed](architecture-audit/etap6a-przed-jasny.png), [jasny po](architecture-audit/etap6a-po-jasny.png), [ciemny przed](architecture-audit/etap6a-przed-ciemny.png), [ciemny po](architecture-audit/etap6a-po-ciemny.png). Przyciski wyglądają tak samo jak przed zmianą (ten sam rozmiar i położenie); sprawdzone w działającym edytorze przez tryb agenta: drzewo UI widzi je jako przyciski z etykietami, kliknięcia działają („Project Settings…" otwiera okno, „all" / „none" i „Refresh" w Version control).
+The effect visible in the screenshots: in the light theme the warnings in the Version control and Build Settings windows were yellow on white and unreadable; now they take `Role::Warn`, which the theme darkens. Screenshots before and after, both themes: [light before](architecture-audit/stage6a-before-light.png), [light after](architecture-audit/stage6a-after-light.png), [dark before](architecture-audit/stage6a-before-dark.png), [dark after](architecture-audit/stage6a-after-dark.png). The buttons look the same as before the change (the same size and position); checked in the running editor in agent mode: the UI tree sees them as buttons with labels, clicks work ("Project Settings…" opens the window, "all" / "none" and "Refresh" in Version control).
 
-### 4.2 Kolory z motywu (dokończenie)
+### 4.2 Theme colours (completion)
 
-**Stan.** Blokada stylu liczy 5 kolorów `IM_COL32` w 5 plikach (było 569 w 41) i wszystkie pięć to dane, nie kolory motywu:
+**State.** The style lock counts 5 `IM_COL32` colours in 5 files (it was 569 in 41), and all five are data, not theme colours:
 
-| Plik | Co to jest |
+| File | What it is |
 |---|---|
-| `editor/src/EditorViewport.cpp` | barwa światła (ikona światła powierzchniowego w widoku sceny) |
-| `packages/me.modeler/editor/ModelerScene.cpp` | kolor materiału ściany pod kursorem |
-| `packages/me.modeler/editor/ModelerPanels.cpp` | próbka koloru materiału prototypowego |
-| `packages/me.terrain/editor/TerrainInspector.cpp` | podgląd maski pędzla (odcień szarości z wartości maski) |
-| `packages/me.vfx/editor/VfxGraphWidgets.cpp` | kolory kluczy gradientu efektu |
+| `editor/src/EditorViewport.cpp` | the light's colour (the area light icon in the scene view) |
+| `packages/me.modeler/editor/ModelerScene.cpp` | the material colour of the face under the cursor |
+| `packages/me.modeler/editor/ModelerPanels.cpp` | a prototype material colour swatch |
+| `packages/me.terrain/editor/TerrainInspector.cpp` | the brush mask preview (a grey shade from the mask value) |
+| `packages/me.vfx/editor/VfxGraphWidgets.cpp` | the colours of an effect gradient's keys |
 
-Poza tym, czego blokada nie liczy: ok. 140 kolorów tekstu wpisanych jako `ImVec4(...)` w `TextColored` / `PushStyleColor` (błędy, ostrzeżenia, stany „działa") bierze teraz `Role::Bad` / `Warn` / `Good` / `Info`. W kodzie edytora nie ma już `ImVec4` z wpisaną barwą poza samą paletą (`Colors.cpp`), definicjami motywów w `EditorUi.cpp` i przezroczystym `ImVec4(0, 0, 0, 0)`. Zmiana dotknęła 64 plików w trzech commitach (rdzeń edytora; grafy i animacja; pozostałe pakiety), każdy po pełnym `build.bat test`.
+Beyond what the lock counts: about 140 text colours written as `ImVec4(...)` in `TextColored` / `PushStyleColor` (errors, warnings, "running" states) now take `Role::Bad` / `Warn` / `Good` / `Info`. The editor code no longer has an `ImVec4` with a hard-coded colour outside the palette itself (`Colors.cpp`), the theme definitions in `EditorUi.cpp` and the transparent `ImVec4(0, 0, 0, 0)`. The change touched 64 files in three commits (the editor core; graphs and animation; the remaining packages), each after a full `build.bat test`.
 
-**Paleta (`me/editor/Colors.h`).** 387 różnych wartości nie dało się sprowadzić do samych ról, więc paleta ma cztery warstwy; komentarz na górze nagłówka mówi, której użyć:
+**The palette (`me/editor/Colors.h`).** 387 different values could not be reduced to roles alone, so the palette has four layers; the comment at the top of the header says which one to use:
 
-| Czego dotyczy | Wywołanie | Jak reaguje na motyw |
+| What it concerns | Call | How it reacts to the theme |
 |---|---|---|
-| znaczenie wspólne wielu oknom | `ui::color(Role)`; nowe role: `Info`, `Highlight` (zaznaczony klucz, ramka węzła, ciągnięte połączenie), `Canvas`, `Paper` (tło kodu), `NodeBack`, `NodePart`, `NodePartHead`, `Outline`, `Shadow`, `Shade` (obszar poza zakresem), `OnFill`, `OnSignal` | liczone z tła, tekstu i akcentu motywu; sygnały ciemnieją w jasnych motywach |
-| rodzina rozróżniana kolorem z nazwą (typ zasobu, rodzaj encji, kategoria węzła, stan agenta) | `ui::Hue` (18 odcieni) przez `ui::hueColor` (linie, ikony, tekst na tle motywu) albo `ui::hueFill` (wypełnienie pod tekst `Role::OnFill`: nagłówek węzła, stan w Animatorze, baner) | `hueColor` ciemnieje i nasyca się w jasnych motywach; `hueFill` jest stonowany w obu |
-| to, co leży na obrazie gry (gizma w widoku sceny, szkielet w podglądzie, kolidery, pędzel terenu) | `ui::overlayColor(Hue)`, `ui::overlaySeriesColor(n)`, role `PictureMark`, `PictureShade`, `Stage` / `StageDeep` (tło-atrapa gry w UI Builderze), `Checker` / `CheckerAlt` (szachownica pod przezroczystym kolorem) | celowo nie reaguje: obraz gry nie zależy od motywu edytora |
-| typ danych portu grafu, token kodu | `ui::portColor(Port)`, `ui::syntaxColor(Syntax)` | porty ciemnieją w jasnych motywach; składnia ma osobną tabelę dla jasnych |
+| a meaning shared by many windows | `ui::color(Role)`; new roles: `Info`, `Highlight` (a selected key, a node frame, a dragged connection), `Canvas`, `Paper` (the code background), `NodeBack`, `NodePart`, `NodePartHead`, `Outline`, `Shadow`, `Shade` (the area outside a range), `OnFill`, `OnSignal` | computed from the theme's background, text and accent; signals darken in light themes |
+| a family distinguished by a colour with a name (asset type, entity kind, node category, agent state) | `ui::Hue` (18 hues) through `ui::hueColor` (lines, icons, text on the theme background) or `ui::hueFill` (a fill under `Role::OnFill` text: a node header, a state in the Animator, a banner) | `hueColor` darkens and saturates in light themes; `hueFill` is muted in both |
+| what lies on the game image (gizmos in the scene view, the skeleton in the preview, colliders, the terrain brush) | `ui::overlayColor(Hue)`, `ui::overlaySeriesColor(n)`, the roles `PictureMark`, `PictureShade`, `Stage` / `StageDeep` (a mock game background in the UI Builder), `Checker` / `CheckerAlt` (a checkerboard under a transparent colour) | deliberately does not react: the game image does not depend on the editor theme |
+| a graph port's data type, a code token | `ui::portColor(Port)`, `ui::syntaxColor(Syntax)` | ports darken in light themes; syntax has a separate table for light ones |
 
-`ui::assetColor(typ)` zostało i zwraca `hueColor` odcienia przypisanego typowi zasobu, więc ikony w oknie Project, w polach zasobów i chipy w Inspektorze zmieniają się razem.
+`ui::assetColor(type)` stayed and returns the `hueColor` of the hue assigned to the asset type, so the icons in the Project window, in asset fields and the chips in the Inspector change together.
 
-**Co zmieniło wygląd w ciemnym motywie** (reszta jest w granicach kilku jednostek RGB; świadome ujednolicenia, nie pomyłki):
+**What changed the look in the dark theme** (the rest is within a few RGB units; deliberate unifications, not mistakes):
 
-- Okno Animation i okno Action: głowica czasu jest czerwona (`Role::Playhead`), zakres pętli pomarańczowy (`Role::Loop`), ramka zaznaczania w kolorze akcentu, linijka ma tło nagłówka tabeli. Tak wygląda wspólna oś czasu edytora dźwięku (`Timeline.cpp`); wcześniej oba okna miały własne barwy (bursztynowa głowica, niebieska pętla).
-- Tekst drugorzędny rysowany ręcznie (etykiety opcji węzłów, podpisy linijek, podpowiedzi na płótnach) bierze `Role::TextDim`, czyli kolor `TextDisabled` motywu: jest o ton ciemniejszy niż dawne szarości 150–180.
-- Barwy ikon typów zasobów i rodzajów encji są przyciągnięte do 18 odcieni (np. foldery są nieco bardziej nasycone); typy dotąd rozróżniane tylko odcieniem tej samej barwy mogą mieć teraz tę samą.
-- Edytor krzywych w VFX: krzywa w kolorze akcentu, klucze w `Role::Handle`, jak `CurveEditor` edytora dźwięku.
-- Okno Action: zdarzenia serwera zostały czerwone, klienta niebieskie (tak mówi podpis w oknie).
-- `ContentBrowser.cpp` miał tabelę 25 kolorów kafelków, których nic nie rysowało (kafelki biorą `ui::assetColor`): usunięta.
+- The Animation window and the Action window: the playhead is red (`Role::Playhead`), the loop range orange (`Role::Loop`), the selection rectangle in the accent colour, the ruler has the table header background. This is what the audio editor's shared timeline (`Timeline.cpp`) looks like; previously both windows had their own colours (an amber playhead, a blue loop).
+- Secondary text drawn by hand (node option labels, ruler captions, hints on canvases) takes `Role::TextDim`, i.e. the theme's `TextDisabled` colour: it is a shade darker than the old greys 150–180.
+- The icon colours of asset types and entity kinds are snapped to the 18 hues (e.g. folders are a bit more saturated); types previously distinguished only by a shade of the same colour may now have the same one.
+- The curve editor in VFX: the curve in the accent colour, keys in `Role::Handle`, like the audio editor's `CurveEditor`.
+- The Action window: server events stayed red, client ones blue (as the caption in the window says).
+- `ContentBrowser.cpp` had a table of 25 tile colours that nothing drew (tiles take `ui::assetColor`): removed.
 
-**Co zmienia jasny motyw.** Przed zmianą płótna grafów, edytor kodu, osie czasu, podglądy krzywych i karty podglądu były ciemne w każdym motywie, a część tekstu rysowanego kolorem motywu (ciemnym) lądowała na ciemnym tle („Main Preview" w Shader Graph). Teraz płótno, węzły, siatka, linijki i tło kodu idą za motywem; nagłówki węzłów zostają barwne z jasnym tytułem, a obraz gry i to, co na nim leży, zostaje bez zmian.
+**What the light theme changes.** Before the change, graph canvases, the code editor, timelines, curve previews and preview cards were dark in every theme, and part of the text drawn with the theme's (dark) colour landed on a dark background ("Main Preview" in Shader Graph). Now the canvas, nodes, grid, rulers and the code background follow the theme; node headers stay coloured with a light title, and the game image and what lies on it stay unchanged.
 
-Zrzuty (edytor w tle na kopii projektu MultiShowcase, 1920 × 1080; „przed" to commit `d8373d5`):
+Screenshots (the editor in the background on a copy of the MultiShowcase project, 1920 × 1080; "before" is commit `d8373d5`):
 
-| Okno | Ciemny przed | Ciemny po | Jasny przed | Jasny po |
+| Window | Dark before | Dark after | Light before | Light after |
 |---|---|---|---|---|
-| Edytor: Hierarchy, Scene, Project, Inspector | [przed](architecture-audit/etap6b-edytor-przed-ciemny.png) | [po](architecture-audit/etap6b-edytor-po-ciemny.png) | [przed](architecture-audit/etap6b-edytor-przed-jasny.png) | [po](architecture-audit/etap6b-edytor-po-jasny.png) |
-| Shader Graph (`NodeCanvas`) | [przed](architecture-audit/etap6b-shadergraph-przed-ciemny.png) | [po](architecture-audit/etap6b-shadergraph-po-ciemny.png) | [przed](architecture-audit/etap6b-shadergraph-przed-jasny.png) | [po](architecture-audit/etap6b-shadergraph-po-jasny.png) |
-| VFX Graph | [przed](architecture-audit/etap6b-vfx-przed-ciemny.png) | [po](architecture-audit/etap6b-vfx-po-ciemny.png) | [przed](architecture-audit/etap6b-vfx-przed-jasny.png) | [po](architecture-audit/etap6b-vfx-po-jasny.png) |
-| Animation (na zrzutach „po" ścieżki są rozwinięte) | [przed](architecture-audit/etap6b-animacja-przed-ciemny.png) | [po](architecture-audit/etap6b-animacja-po-ciemny.png) | [przed](architecture-audit/etap6b-animacja-przed-jasny.png) | [po](architecture-audit/etap6b-animacja-po-jasny.png) |
-| Edytor kodu | | [po](architecture-audit/etap6b-kod-po-ciemny.png) | | [po](architecture-audit/etap6b-kod-po-jasny.png) |
-| UI Builder | | [po](architecture-audit/etap6b-uibuilder-po-ciemny.png) | | [po](architecture-audit/etap6b-uibuilder-po-jasny.png) |
-| Action | | [po](architecture-audit/etap6b-akcje-po-ciemny.png) | | [po](architecture-audit/etap6b-akcje-po-jasny.png) |
+| Editor: Hierarchy, Scene, Project, Inspector | [before](architecture-audit/stage6b-editor-before-dark.png) | [after](architecture-audit/stage6b-editor-after-dark.png) | [before](architecture-audit/stage6b-editor-before-light.png) | [after](architecture-audit/stage6b-editor-after-light.png) |
+| Shader Graph (`NodeCanvas`) | [before](architecture-audit/stage6b-shadergraph-before-dark.png) | [after](architecture-audit/stage6b-shadergraph-after-dark.png) | [before](architecture-audit/stage6b-shadergraph-before-light.png) | [after](architecture-audit/stage6b-shadergraph-after-light.png) |
+| VFX Graph | [before](architecture-audit/stage6b-vfx-before-dark.png) | [after](architecture-audit/stage6b-vfx-after-dark.png) | [before](architecture-audit/stage6b-vfx-before-light.png) | [after](architecture-audit/stage6b-vfx-after-light.png) |
+| Animation (in the "after" screenshots the tracks are expanded) | [before](architecture-audit/stage6b-animation-theme-before-dark.png) | [after](architecture-audit/stage6b-animation-theme-after-dark.png) | [before](architecture-audit/stage6b-animation-theme-before-light.png) | [after](architecture-audit/stage6b-animation-theme-after-light.png) |
+| Code editor | | [after](architecture-audit/stage6b-code-after-dark.png) | | [after](architecture-audit/stage6b-code-after-light.png) |
+| UI Builder | | [after](architecture-audit/stage6b-uibuilder-after-dark.png) | | [after](architecture-audit/stage6b-uibuilder-after-light.png) |
+| Action | | [after](architecture-audit/stage6b-action-theme-after-dark.png) | | [after](architecture-audit/stage6b-action-theme-after-light.png) |
 
-Dla edytora kodu, UI Buildera w jasnym motywie i okna Action nie ma zrzutu „przed" (skrypt zrzutów nie trafił wtedy w te okna); przed zmianą miały ciemne tło w obu motywach, jak płótna na zrzutach obok.
+There is no "before" screenshot for the code editor, the UI Builder in the light theme and the Action window (the screenshot script missed those windows then); before the change they had a dark background in both themes, like the canvases in the neighbouring screenshots.
 
-**Obejrzane w działającym edytorze w motywach Dark i Light:** główne okna (Hierarchy z ikonami rodzajów encji, widok sceny z ikonami świateł i kamer oraz koliderami, Project, Inspector z chipami, Console), edytor kodu z plikiem C#, Shader Graph, Terrain Graph, VFX Graph z podglądem, Animator, drzewo mieszania 2D w Inspektorze, Animation (dopesheet z kluczami i widok krzywych), Animation Preview, Retarget, Pose Library, Action, UI Builder, Profiler z nagraniem, Frame Debugger, Events, Maps, Input Actions, AI Assistants, Version control; w jasnym motywie także siatka Modelera w trybie krawędzi na scenie. Nakładki pakietów na scenie obejrzane na obiektach dodanych do sceny Hub w kopii projektu: siatka nawigacji po wypaleniu (wielokąty, kafle do przebudowania, połączenie `NavLink`, objętość `NavModifier`), objętości terenu (wzgórze, droga; zaznaczona w kolorze akcentu), powierzchnia wody, lokalna mgła i lokalna objętość renderingu, kolidery. **Nie obejrzane z danymi** (zbudowane i przetestowane, zmiana to te same wywołania `overlayColor` co w obejrzanych nakładkach): pierścień pędzla terenu, znaczniki agentów nawigacji w ruchu, tory pocisków i grupy interakcji w trybie Play; Interaction Debugger obejrzany pusty (wypełnia się w trybie Play).
+**Looked at in the running editor in the Dark and Light themes:** the main windows (Hierarchy with entity kind icons, the scene view with light and camera icons and colliders, Project, the Inspector with chips, Console), the code editor with a C# file, Shader Graph, Terrain Graph, VFX Graph with a preview, Animator, a 2D blend tree in the Inspector, Animation (the dopesheet with keys and the curve view), Animation Preview, Retarget, Pose Library, Action, UI Builder, the Profiler with a recording, Frame Debugger, Events, Maps, Input Actions, AI Assistants, Version control; in the light theme also the Modeler mesh in edge mode in the scene. Package overlays in the scene were looked at on objects added to the Hub scene in a copy of the project: the navigation mesh after baking (polygons, tiles to rebuild, a `NavLink` connection, a `NavModifier` volume), terrain volumes (a hill, a road; the selected one in the accent colour), the water surface, local fog and a local rendering volume, colliders. **Not looked at with data** (built and tested, the change is the same `overlayColor` calls as in the overlays that were looked at): the terrain brush ring, markers of moving navigation agents, projectile paths and interaction groups in play mode; the Interaction Debugger was looked at empty (it fills in play mode).
 
-**Pozostałe motywy.** Edytor, Shader Graph, VFX Graph, edytor kodu, Animation i UI Builder obejrzane także w motywach High Contrast, Graphite, Midnight i Classic: role liczone z tła, tekstu i akcentu dają w nich czytelne płótna i osie bez osobnych tabel. Jedna poprawka z tych oględzin: w High Contrast tło jest prawie czarne, więc krawędź „ciemniejsza od tła" (`Role::Outline`: ramki węzłów, obwódki kluczy) znikała; na takim tle `Outline` jest teraz jaśniejsza od tła, jak w jasnych motywach.
+**The other themes.** The editor, Shader Graph, VFX Graph, the code editor, Animation and the UI Builder were also looked at in the High Contrast, Graphite, Midnight and Classic themes: roles computed from the background, text and accent give readable canvases and timelines in them without separate tables. One fix came from this review: in High Contrast the background is almost black, so the "darker than the background" edge (`Role::Outline`: node frames, key outlines) disappeared; on such a background `Outline` is now lighter than the background, as in light themes.
 
-### 4.3 Usługi `EditorApp` (6d)
+### 4.3 `EditorApp` services (6d)
 
-`EditorApp` trzymał stan całego edytora w jednej klasie (ponad 1000 linii nagłówka), a pliki `editor/src` czytały i zmieniały jego pola wprost. Stan wychodzi z niej usługa po usłudze: klasa w `editor/src/<Nazwa>Service.h` jest właścicielem pól i jedynym miejscem, które je zmienia, a reszta edytora woła jej metody. Usługa nie rysuje i nie zna `EditorApp`; tego, czego sama nie ma (otwarty projekt, dialogi, zdarzenia pakietów), dostaje przez mały zestaw funkcji ustawiany w konstruktorze `EditorApp` (`setHost`). Interfejs pakietów (`EditorContext`) się nie zmienił, więc `kPackageAbiVersion` został.
+`EditorApp` kept the state of the whole editor in one class (a header of over 1000 lines), and the files in `editor/src` read and changed its fields directly. The state moves out of it service by service: a class in `editor/src/<Name>Service.h` owns the fields and is the only place that changes them, and the rest of the editor calls its methods. A service does not draw and does not know `EditorApp`; what it does not have itself (the open project, dialogs, package events) it gets through a small set of functions set in the `EditorApp` constructor (`setHost`). The package interface (`EditorContext`) did not change, so `kPackageAbiVersion` stayed.
 
-| Usługa | Co przejęła z `EditorApp` | Jak się jej używa |
+| Service | What it took over from `EditorApp` | How it is used |
 |---|---|---|
-| `SelectionService` | `selected_`, `selection_`, `selectionAnchor_`, `selectedAsset_`, `inspectAsset_` (ok. 250 użyć w 16 plikach) | `hasEntity()`, `isPrimary(e)`, `entity()`, `entities()`, `select(e)`, `selectAll(lista)`, `click(e, ctrl, shift, kolejność)`, `selectFile(ścieżka)`, `hasFile()`, `dropDead(świat)`, `sync(świat, play)` |
-| `SceneService` | `EditScene` (model sceny), licznik autozapisu, akcję czekającą na odpowiedź w dialogu „Unsaved changes", kandydata do odzyskania; funkcje `newScene`, `openScene`, `reloadScene`, `saveScene`, `runOrAskToSave`, `autosave`, `writeRecoveryCopy`, `checkRecovery` | `scenes_.newScene()`, `open(plik)`, `reload()`, `save()`, `runOrAskToSave(akcja)`, `continueAfterSave()`, `restoreRecovery()`; o dialog prosi przez `Host::ask(Prompt)`, o zdarzeniach mówi przez `Host::opened` / `saved` |
-| `PlayService` | sesję Play (`session_`, ok. 240 użyć w 24 plikach), `playSettings_`, pauzę, krok i skalę czasu, numer oglądanego świata i instancji mapy serwera; funkcje `playWorld`, `playClient`, `playWorldName`, `playWorldCount`, `viewedInstance` | `play_.running()`, `session()`, `settings()`, `start(moduł, pakiety)`, `stop()`, `advance(dt)`, `paused()` / `togglePause()` / `stepOnce()` / `setTimeScale()`, `world(i)`, `client(i)`, `viewed()` / `view(i)` / `viewInstance(id)`, `viewedWorld()`, `viewedClient()` |
-| `BuildService` | trzy pary „wątek + stan atomowy" (skrypty C#, gra, natywne pakiety) jako `BuildJob`; komunikaty i liczbę błędów buildu skryptów, to, co czeka na build (wywołania narzędzi, Play, build gry), opcje okna Build Settings, listę uruchomionych gier z plikami automatyzacji klientów | `build_.startScripts(projekt)`, `build_.scripts.job.running()`, `build_.game.job.start(praca)`, `job.takeResult()` raz na klatkę, `build_.scripts.messages()`, `scripts.notify(ok)` / `game.notify(ok)`, `addRunning(gra)`, `stopRunning()`, `reapExited(...)`, `clientEndpoints()` |
-| `AgentService` | stan trybu agenta: częstości klatek tła i limit bez fokusu, oczekiwanie ogranicznika klatek z budzeniem przez wywołanie narzędzia, listę rzeczy, których nie otwarto (dialogi, przeglądarka), `UiRecorder`, kolejki `editor_screenshot` / `editor_wait` / `editor_ui_action`, wirtualną mysz | `agent_.configure(...)`, `framesWanted()`, `frameStarted()` / `waitForWork(ms)` / `wake()`, `blocked(co)` / `takeBlocked()`, `resolveShotWindows()`, `finishShots(okno, tło, encodePng)`, `actionRunning()`, pola `muted`, `activeFps`, `idleFps`, `recorder`, `shots`, `waits`, `actions` |
+| `SelectionService` | `selected_`, `selection_`, `selectionAnchor_`, `selectedAsset_`, `inspectAsset_` (about 250 uses in 16 files) | `hasEntity()`, `isPrimary(e)`, `entity()`, `entities()`, `select(e)`, `selectAll(list)`, `click(e, ctrl, shift, order)`, `selectFile(path)`, `hasFile()`, `dropDead(world)`, `sync(world, play)` |
+| `SceneService` | `EditScene` (the scene model), the autosave counter, the action waiting for an answer in the "Unsaved changes" dialog, the recovery candidate; the functions `newScene`, `openScene`, `reloadScene`, `saveScene`, `runOrAskToSave`, `autosave`, `writeRecoveryCopy`, `checkRecovery` | `scenes_.newScene()`, `open(file)`, `reload()`, `save()`, `runOrAskToSave(action)`, `continueAfterSave()`, `restoreRecovery()`; it asks for a dialog through `Host::ask(Prompt)`, reports events through `Host::opened` / `saved` |
+| `PlayService` | the play session (`session_`, about 240 uses in 24 files), `playSettings_`, pause, step and time scale, the number of the viewed world and the server map instance; the functions `playWorld`, `playClient`, `playWorldName`, `playWorldCount`, `viewedInstance` | `play_.running()`, `session()`, `settings()`, `start(module, packages)`, `stop()`, `advance(dt)`, `paused()` / `togglePause()` / `stepOnce()` / `setTimeScale()`, `world(i)`, `client(i)`, `viewed()` / `view(i)` / `viewInstance(id)`, `viewedWorld()`, `viewedClient()` |
+| `BuildService` | three "thread + atomic state" pairs (C# scripts, the game, native packages) as `BuildJob`; the script build's messages and error count, what is waiting for the build (tool calls, play mode, the game build), the Build Settings window options, the list of running games with the clients' automation files | `build_.startScripts(project)`, `build_.scripts.job.running()`, `build_.game.job.start(work)`, `job.takeResult()` once per frame, `build_.scripts.messages()`, `scripts.notify(ok)` / `game.notify(ok)`, `addRunning(game)`, `stopRunning()`, `reapExited(...)`, `clientEndpoints()` |
+| `AgentService` | the agent mode state: background frame rates and the unfocused limit, the frame limiter's wait with waking by a tool call, the list of things that were not opened (dialogs, the browser), `UiRecorder`, the `editor_screenshot` / `editor_wait` / `editor_ui_action` queues, the virtual mouse | `agent_.configure(...)`, `framesWanted()`, `frameStarted()` / `waitForWork(ms)` / `wake()`, `blocked(what)` / `takeBlocked()`, `resolveShotWindows()`, `finishShots(window, background, encodePng)`, `actionRunning()`, the fields `muted`, `activeFps`, `idleFps`, `recorder`, `shots`, `waits`, `actions` |
 
-Dwie decyzje, które warto znać:
+Two decisions worth knowing:
 
-- **Zaznaczenie ma jedną definicję.** Warunki w rodzaju `selected_ != kInvalidEntity && !inspectAsset_` były powtórzone w kilkudziesięciu miejscach z drobnymi różnicami; teraz to `hasEntity()` / `isPrimary(e)` / `entity()`. Usługa nie zna sceny: o martwych encjach mówi jej właściciel (`dropDead` po cofnięciu, przebudowie skryptów i końcu Play; `sync` raz na klatkę).
-- **`edit_` zostało jako odwołanie do modelu sceny** (`EditScene& edit_ = scenes_.scene()`). `EditScene` był już osobną klasą z własnym interfejsem (świat, encje, kroki cofania), używaną w 17 plikach ok. 350 razy; usługa przejęła to, co było rozsmarowane po `EditorApp`: operacje na pliku i kopię awaryjną.
+- **The selection has one definition.** Conditions like `selected_ != kInvalidEntity && !inspectAsset_` were repeated in dozens of places with small differences; now they are `hasEntity()` / `isPrimary(e)` / `entity()`. The service does not know the scene: its owner tells it about dead entities (`dropDead` after undo, a script rebuild and the end of play mode; `sync` once per frame).
+- **`edit_` stayed as a reference to the scene model** (`EditScene& edit_ = scenes_.scene()`). `EditScene` was already a separate class with its own interface (the world, entities, undo steps), used about 350 times in 17 files; the service took over what was smeared across `EditorApp`: file operations and the recovery copy.
 
-- **`PlayService` trzyma sesję, nie cały tryb Play.** `EditorApp::startPlay` / `stopPlay` nadal składają to, co wokół sesji należy do innych części edytora: zapis prefabu i krok cofania przed startem, ustawienia serwera i klienta z projektu, rozgrzewkę shaderów widoku gry z zapisem potoków i prefabów utworzonych z kodu, wejście widoku gry, wykresy sieci, zdarzenia pakietów. Kod gry, który rzuci wyjątek, zatrzymuje tryb Play przez `Guard` podany usłudze (`EditorApp::guard`). Warunek „trwa Play" to wszędzie `play_.running()`.
+- **`PlayService` holds the session, not the whole play mode.** `EditorApp::startPlay` / `stopPlay` still assemble what around the session belongs to other parts of the editor: saving the prefab and an undo step before the start, the server and client settings from the project, the game view's shader warm-up with saving pipelines and prefabs created from code, the game view's input, network charts, package events. Game code that throws an exception stops play mode through a `Guard` given to the service (`EditorApp::guard`). The "play mode is running" condition is `play_.running()` everywhere.
 
-- **`BuildJob` zastąpił ręczne `0 idle, 1 running, 2 ok, 3 failed`.** Każdy z trzech buildów miał własny `std::thread`, własny `std::atomic<int>` i własną kopię sekwencji „dołącz stary wątek, ustaw 1, uruchom, na końcu ustaw 2 albo 3, w `update()` sprawdź 2 / 3, wyzeruj, dołącz". Teraz to `job.start(praca)` (praca zwraca, czy się udało) i `job.takeResult()`; `wait()` przy zamykaniu edytora, `discard()` przy zamykaniu projektu. Co wchodzi w build gry i pakietów oraz co po nim następuje (wczytanie nowych skryptów, start gry), zostało w `EditorApp`: te funkcje czytają pół edytora.
+- **`BuildJob` replaced the hand-written `0 idle, 1 running, 2 ok, 3 failed`.** Each of the three builds had its own `std::thread`, its own `std::atomic<int>` and its own copy of the sequence "join the old thread, set 1, run, at the end set 2 or 3, in `update()` check 2 / 3, reset, join". Now it is `job.start(work)` (the work returns whether it succeeded) and `job.takeResult()`; `wait()` when the editor closes, `discard()` when the project closes. What goes into the game and package builds and what follows them (loading new scripts, starting the game) stayed in `EditorApp`: those functions read half of the editor.
 
-- **`AgentService` ma stan i to, co nie potrzebuje reszty edytora.** Narzędzia agenta (`AgentTools.cpp`, `AgentInput.cpp`) i plan klatki (`AgentMode.cpp`) czytają cały edytor (scenę, Play, buildy, okna), więc zostały metodami `EditorApp`; usługa przejęła ich stan, synchronizację wątków (mutex i zmienna warunkowa były polami struktury w `EditorApp`) oraz odczyt klatki dla `editor_screenshot`.
+- **`AgentService` has the state and what does not need the rest of the editor.** The agent tools (`AgentTools.cpp`, `AgentInput.cpp`) and the frame plan (`AgentMode.cpp`) read the whole editor (the scene, play mode, builds, windows), so they stayed `EditorApp` methods; the service took over their state, thread synchronization (the mutex and the condition variable were fields of a structure in `EditorApp`) and the frame readback for `editor_screenshot`.
 
-**Panele jako klasy.** Panel to klasa pochodna `Panel` (`editor/src/PanelContext.h`) z własnym stanem i jedną metodą `draw()`, która rysuje całe okno. Zamiast `EditorApp` dostaje `PanelContext`: odwołania do pięciu usług oraz to, o co panel prosi edytor i czego żadna usługa nie ma (dziś trzy rzeczy: otwarty projekt, otwarcie pliku w edytorze kodu, flaga „okno otwarte"). Przeniesione są trzy panele, które mają własny stan i mało wspólnego z resztą:
+**Panels as classes.** A panel is a class derived from `Panel` (`editor/src/PanelContext.h`) with its own state and one `draw()` method that draws the whole window. Instead of `EditorApp` it gets a `PanelContext`: references to the five services and what the panel asks the editor for that no service has (three things today: the open project, opening a file in the code editor, the "window open" flag). Three panels that have their own state and little in common with the rest were moved:
 
-| Panel | Co zabrał z `EditorApp` | Czego potrzebuje z `PanelContext` |
+| Panel | What it took from `EditorApp` | What it needs from `PanelContext` |
 |---|---|---|
-| `ConsolePanel` | filtr poziomu, auto-przewijanie | otwarty projekt, `openScript` (dwuklik w błąd kompilacji) |
-| `NetworkPanel` | historię kB/s (120 próbek), liczniki, instancję, z której pochodzą; `sampleStats` to teraz `sample(dt)`, zerowanie przy starcie Play to `reset()` | `PlayService` |
-| `PrefsPanel` (dawne `PrefsWindow.cpp`) | dziewięć pól `prefs…_`, własny `SnapshotUndo` (był tworzony w `EditorUndo.cpp`), przywracanie wartości przy cofaniu | otwarty projekt, flaga okna |
+| `ConsolePanel` | the level filter, auto-scroll | the open project, `openScript` (double-clicking a compile error) |
+| `NetworkPanel` | the kB/s history (120 samples), counters, the instance they come from; `sampleStats` is now `sample(dt)`, resetting at the start of play mode is `reset()` | `PlayService` |
+| `PrefsPanel` (formerly `PrefsWindow.cpp`) | nine `prefs…_` fields, its own `SnapshotUndo` (it was created in `EditorUndo.cpp`), restoring values on undo | the open project, the window flag |
 
-Sprawdzone w działającym edytorze: Console (filtr poziomu 14 → 2 wiersze, dwuklik w błąd `QaBroken.cs(3,13)` otwiera plik w edytorze kodu, Clear), Network (pusty poza Play, w Play wykresy i tabela klientów), Prefs (dodanie wartości zapisuje plik, Ctrl+Z / Ctrl+Y, drugi plik ma własną historię, krzyżyk zamyka okno).
+Checked in the running editor: Console (the level filter 14 → 2 rows, double-clicking the `QaBroken.cs(3,13)` error opens the file in the code editor, Clear), Network (empty outside play mode, in play mode charts and the client table), Prefs (adding a value saves the file, Ctrl+Z / Ctrl+Y, a second file has its own history, the cross closes the window).
 
-**Co z 6d zostało.** `EditorApp.h` ma 1016 linii (było 1136) i nadal deklaruje pozostałe panele (`drawHierarchy`, `drawInspector`, `drawContentBrowser`, widok sceny, widok gry, Events, Input Actions, Play settings, Build settings, Project settings, Package Manager, Maps, Instances) razem z ich stanem. Każdy z nich sięga po więcej niż trzy przeniesione: Hierarchy i Inspector po scenę, prefab, C# edytora i okna modalne; widoki po renderer i kamerę; okna ustawień po `settings_` i ich stosy cofania. Kolejność, która nie wymaga dokładania do `PanelContext` połowy `EditorApp` naraz: Events i Input Actions (własny stan, potrzebują `PlayService` i ustawień projektu), okna ustawień (każde ze swoim stosem cofania, jak `PrefsPanel`), na końcu Hierarchy, Inspector, Project i widoki, razem z wydzieleniem tego, po co dziś sięgają (prefab w Inspektorze, operacje na plikach projektu).
+**What remains of 6d.** `EditorApp.h` has 1016 lines (it was 1136) and still declares the remaining panels (`drawHierarchy`, `drawInspector`, `drawContentBrowser`, the scene view, the game view, Events, Input Actions, Play settings, Build settings, Project settings, Package Manager, Maps, Instances) together with their state. Each of them reaches for more than the three moved ones: Hierarchy and Inspector for the scene, the prefab, the editor's C# and modal windows; the views for the renderer and the camera; the settings windows for `settings_` and their undo stacks. An order that does not require adding half of `EditorApp` to `PanelContext` at once: Events and Input Actions (their own state, they need `PlayService` and the project settings), the settings windows (each with its own undo stack, like `PrefsPanel`), and finally Hierarchy, Inspector, Project and the views, together with extracting what they reach for today (the prefab in the Inspector, project file operations).
 
-Sprawdzenie każdej usługi: pełny `build.bat test` przed commitem (16 zestawów C++, 41 testów C#, cofanie w oknach, tryb agenta, przykłady z dokumentacji) i scenariusze w działającym edytorze przez tryb agenta. Zaznaczenie: klik w Hierarchii, Ctrl+A, Ctrl+D, Delete, Ctrl+Z, plik w oknie Project i powrót do encji. Scena: Ctrl+N przy niezapisanych zmianach (Cancel, Don't save), Ctrl+S bez pliku („Save scene as"), otwarcie, zapis, cofnięcie po zapisie. Play: start z dwoma klientami, upływ czasu, pauza (czas stoi), krok (dokładnie 1/60 s), skala czasu, przełączenie Hierarchii na świat serwera i z powrotem na klienta, F6, stop (scena wraca bez zmian). Buildy: build skryptów udany, z błędem kompilacji (komunikat wraca do narzędzia, `lastBuildFailed`) i po poprawce; `play_start` przy nieaktualnych skryptach (Play rusza po buildzie); `game_build` z uruchomieniem w tle (serwer i dwóch klientów), `build_client_status`, `game_log`, błąd dla nieistniejącego klienta, `game_stop`. Agent: test trybu agenta z `build.bat test` (limit klatek w tle, zrzuty, drzewo UI, akcje UI, blokada okien systemowych) i te same narzędzia używane do wszystkich scenariuszy powyżej.
+Checking each service: a full `build.bat test` before the commit (16 C++ suites, 41 C# tests, undo in windows, agent mode, documentation samples) and scenarios in the running editor through agent mode. Selection: a click in the Hierarchy, Ctrl+A, Ctrl+D, Delete, Ctrl+Z, a file in the Project window and back to an entity. Scene: Ctrl+N with unsaved changes (Cancel, Don't save), Ctrl+S without a file ("Save scene as"), opening, saving, undo after saving. Play: a start with two clients, time passing, pause (time stands still), a step (exactly 1/60 s), the time scale, switching the Hierarchy to the server world and back to the client, F6, stop (the scene comes back unchanged). Builds: a successful script build, one with a compile error (the message goes back to the tool, `lastBuildFailed`) and one after the fix; `play_start` with stale scripts (play mode starts after the build); `game_build` with a launch in the background (a server and two clients), `build_client_status`, `game_log`, an error for a nonexistent client, `game_stop`. Agent: the agent mode test from `build.bat test` (the background frame limit, screenshots, the UI tree, UI actions, blocking system windows) and the same tools used for all the scenarios above.
 
-### 4.4 Okno Action na wspólnej osi czasu (6b) i `AssetDocument` (6c)
+### 4.4 The Action window on the shared timeline (6b) and `AssetDocument` (6c)
 
-`packages/me.actions/editor/ActionWindow.cpp` miało własną oś czasu: suwak „Zoom", linijkę rysowaną ręcznie, przesuwanie zakresów o ruch myszy z klatki na klatkę i przewijanie paskiem okna podrzędnego. Teraz oś to `TimelineView` (`me/editor/Timeline.h`), ta sama co w Audio Designerze.
+`packages/me.actions/editor/ActionWindow.cpp` had its own timeline: a "Zoom" slider, a hand-drawn ruler, moving ranges by the mouse movement from frame to frame and scrolling with the child window's scroll bar. Now the timeline is `TimelineView` (`me/editor/Timeline.h`), the same one as in the Audio Designer.
 
-Skróty i scenariusze spisane **przed** zmianą (stare okno, przejście przez tryb agenta) i wynik **po** niej:
+Shortcuts and scenarios written down **before** the change (the old window, a walk-through in agent mode) and the result **after** it:
 
-| Scenariusz | Przed | Po |
+| Scenario | Before | After |
 |---|---|---|
-| Klik w linijkę | playhead w to miejsce | bez zmian (z przyciąganiem do siatki 0,05 s; Shift: dokładnie) |
-| Przeciąganie po linijce | **przesuwało całe okno** (linijka była pustym miejscem okna, nie widżetem), playhead stał | przesuwa playhead |
-| Przeciąganie środka zakresu | przesuwa zakres o ruch myszy | przesuwa; z „Snap" przyciąga do siatki, do końców innych zakresów, zdarzeń i playheada; Shift: swobodnie |
-| Przeciąganie końca zakresu | zmienia początek / koniec | bez zmian (z przyciąganiem jak wyżej) |
-| Prawy klik w zakres | usuwa zakres | bez zmian |
-| Dwuklik w pusty wiersz | nowy zakres 0,1 s w tym miejscu | bez zmian (początek na siatce) |
-| Dwuklik w wiersz zdarzeń | nowe zdarzenie, zaznaczone; pola nazwy i „Server" | bez zmian |
-| Przeciąganie zdarzenia, „Remove event" | przesuwa / usuwa | bez zmian; **Delete** usuwa zaznaczone zdarzenie |
-| „+ track", „x" przy ścieżce | dodaje / usuwa ścieżkę | bez zmian |
-| Ctrl+Z / Ctrl+Y, Ctrl+S, „Save" | cofanie kroków okna, zapis | bez zmian (przez `AssetDocument`, niżej) |
-| Play / Pause w menu | odtwarza od playheada | bez zmian; **spacja** robi to samo, **Home** wraca na początek |
-| Powiększenie | suwak „Zoom" 0,25x–8x | **Ctrl + kółko** w miejscu kursora, **F** i przycisk „Fit" pokazują całą akcję |
-| Przewijanie w czasie | pasek przewijania okna podrzędnego | środkowy przycisk myszy, Shift + kółko, pasek osi pod wierszami |
+| A click on the ruler | the playhead to that place | unchanged (with snapping to a 0.05 s grid; Shift: exact) |
+| Dragging along the ruler | **moved the whole window** (the ruler was empty window space, not a widget), the playhead stood still | moves the playhead |
+| Dragging the middle of a range | moves the range by the mouse movement | moves it; with "Snap" it snaps to the grid, to the ends of other ranges, events and the playhead; Shift: freely |
+| Dragging the end of a range | changes the start / end | unchanged (with snapping as above) |
+| A right click on a range | removes the range | unchanged |
+| A double click on an empty row | a new 0.1 s range in that place | unchanged (the start on the grid) |
+| A double click on the event row | a new event, selected; the name and "Server" fields | unchanged |
+| Dragging an event, "Remove event" | moves / removes | unchanged; **Delete** removes the selected event |
+| "+ track", "x" next to a track | adds / removes a track | unchanged |
+| Ctrl+Z / Ctrl+Y, Ctrl+S, "Save" | undoing the window's steps, saving | unchanged (through `AssetDocument`, below) |
+| Play / Pause in the menu | plays from the playhead | unchanged; **space** does the same, **Home** goes back to the start |
+| Zoom | a "Zoom" slider 0.25x–8x | **Ctrl + wheel** at the cursor, **F** and the "Fit" button show the whole action |
+| Scrolling in time | the child window's scroll bar | the middle mouse button, Shift + wheel, the timeline bar under the rows |
 
-Zmiany, które widać: suwak „Zoom" zniknął (zastąpiły go „Snap" i „Fit"), wiersze i znaczniki biorą kolory z motywu (w jasnym motywie ścieżki były czarne z żółtym playheadem na białym tle), za końcem akcji tło jest przygaszone. Zrzuty: [ciemny przed](architecture-audit/etap6b-action-przed-ciemny.png), [ciemny po](architecture-audit/etap6b-action-po-ciemny.png), [jasny przed](architecture-audit/etap6b-action-przed-jasny.png), [jasny po](architecture-audit/etap6b-action-po-jasny.png).
+Visible changes: the "Zoom" slider is gone (replaced by "Snap" and "Fit"), rows and markers take theme colours (in the light theme the tracks were black with a yellow playhead on a white background), past the end of the action the background is dimmed. Screenshots: [dark before](architecture-audit/stage6b-action-before-dark.png), [dark after](architecture-audit/stage6b-action-after-dark.png), [light before](architecture-audit/stage6b-action-before-light.png), [light after](architecture-audit/stage6b-action-after-light.png).
 
-**`AssetDocument`.** Okno miało własny stos cofania (`SnapshotUndo`), własny znacznik zapisanej wersji i własne Ctrl+S, a przy otwieraniu innego pliku **po cichu zapisywało** bieżący. Teraz dokument jest `AssetDocument` jak w Animatorze i Audio Designerze: gwiazdka w tytule okna, Ctrl+S i cofanie przez wspólną usługę, a przed utratą zmian pytanie Save / Don't save / Cancel. Plik zapisany przez narzędzie (`action_edit`) jest wczytywany ponownie tylko wtedy, gdy okno nie ma niezapisanych zmian (wcześniej okno nadpisywało zapis narzędzia swoim stanem). Przy okazji poprawka: plik źródłowy jest zamykany, zanim importer zacznie go czytać.
+**`AssetDocument`.** The window had its own undo stack (`SnapshotUndo`), its own saved version marker and its own Ctrl+S, and when another file was opened it **silently saved** the current one. Now the document is an `AssetDocument` as in the Animator and the Audio Designer: an asterisk in the window title, Ctrl+S and undo through the shared service, and before losing changes a Save / Don't save / Cancel question. A file saved by a tool (`action_edit`) is reloaded only when the window has no unsaved changes (previously the window overwrote the tool's save with its own state). A fix along the way: the source file is closed before the importer starts reading it.
 
-### 4.5 Oś czasu okna Animation (6b)
+### 4.5 The Animation window timeline (6b)
 
-`AnimationWindow` trzymało własną oś (`pxPerSecond_`, `scroll_`), obsługiwało powiększanie i przewijanie obok wierszy i rysowało linijkę ręcznie. Oś to teraz `TimelineView`; `timeToX` / `xToTime` okna wołają `axis_.x()` / `axis_.time()`, więc klucze, zdarzenia, znaczniki, zaznaczanie ramką i widok krzywych liczą położenie z tej samej osi co przedtem. `TimelineView` dostał `frameRate`: linijka i siatka liczą wtedy klatki (przełącznik „The ruler in frames" okna). Czas 0 leży 12 px na prawo od nazw, żeby klucze na początku klipu były całe (stara oś zaczynała od -0,1 s z tego samego powodu).
+`AnimationWindow` kept its own timeline (`pxPerSecond_`, `scroll_`), handled zooming and scrolling next to the rows and drew the ruler by hand. The timeline is now `TimelineView`; the window's `timeToX` / `xToTime` call `axis_.x()` / `axis_.time()`, so keys, events, markers, rectangle selection and the curve view compute positions from the same timeline as before. `TimelineView` got `frameRate`: the ruler and the grid then count frames (the window's "The ruler in frames" toggle). Time 0 lies 12 px to the right of the names, so that keys at the start of the clip are whole (the old timeline started at -0.1 s for the same reason).
 
-| Scenariusz | Przed | Po |
+| Scenario | Before | After |
 |---|---|---|
-| Klik i przeciąganie po linijce | playhead, z przyciąganiem do klatek | bez zmian |
-| Home, End, `,` / `.`, spacja | początek, koniec, klatka w tył / w przód, odtwarzanie | bez zmian |
-| Ctrl + kółko nad kluczami | powiększenie x1,15 na ząbek, w miejscu kursora | x1,2 na ząbek (jak każda oś), w miejscu kursora |
-| Samo kółko nad linijką | powiększało | **nic** (powiększa tylko Ctrl + kółko) |
-| Shift + kółko | nic | **przewija w czasie** |
-| Środkowy przycisk | przewija | bez zmian |
-| F | dopasowywało tylko wartości w widoku krzywych | dopasowuje też czas: cały klip w oknie; tak samo po otwarciu klipu (wcześniej stałe 160 px/s) |
-| Przeciąganie zdarzenia i znacznika | przesuwa, do klatek | bez zmian |
-| Przeciąganie klucza, zaznaczenie ramką i przeciąganie grupy, Alt + przeciąganie (skalowanie), K, Delete, Ctrl+Z | działają | bez zmian |
-| Linijka w klatkach, widok krzywych (Tab) | działają | bez zmian (linijka rysowana przez `TimelineView`) |
+| Clicking and dragging along the ruler | the playhead, with snapping to frames | unchanged |
+| Home, End, `,` / `.`, space | start, end, a frame back / forward, playback | unchanged |
+| Ctrl + wheel over the keys | zoom x1.15 per notch, at the cursor | x1.2 per notch (like every timeline), at the cursor |
+| The wheel alone over the ruler | zoomed | **nothing** (only Ctrl + wheel zooms) |
+| Shift + wheel | nothing | **scrolls in time** |
+| The middle button | scrolls | unchanged |
+| F | fitted only the values in the curve view | fits time too: the whole clip in the window; likewise after opening a clip (previously a fixed 160 px/s) |
+| Dragging an event and a marker | moves, to frames | unchanged |
+| Dragging a key, rectangle selection and dragging a group, Alt + drag (scaling), K, Delete, Ctrl+Z | work | unchanged |
+| The ruler in frames, the curve view (Tab) | work | unchanged (the ruler drawn by `TimelineView`) |
 
-Przy okazji wyszedł błąd sprzed tej tury: **pasek narzędzi okna Animation był niewidoczny** poza listą klipów. Lista jest zwykłym `ImGui::BeginCombo`, więc pierwszy `ui::toolbarButton` po niej zaczynał nową linię, a pasek ma wysokość jednej: New Clip, Save Copy, Tools, przyciski odtwarzania, pole czasu, Record, Key, Dopesheet / Curves i przełączniki przyciągania oraz klatek były obcięte. Poprawka to jedno `ui::toolbarNextItem()` przed listą. Widać to na zrzutach: [ciemny przed](architecture-audit/etap6b-animation-przed-ciemny.png), [ciemny po](architecture-audit/etap6b-animation-po-ciemny.png), [jasny przed](architecture-audit/etap6b-animation-przed-jasny.png), [jasny po](architecture-audit/etap6b-animation-po-jasny.png), [linijka w klatkach](architecture-audit/etap6b-animation-po-klatki.png).
+A bug from before this round came out along the way: **the Animation window's toolbar was invisible** apart from the clip list. The list is a plain `ImGui::BeginCombo`, so the first `ui::toolbarButton` after it started a new line, and the bar is one line high: New Clip, Save Copy, Tools, the playback buttons, the time field, Record, Key, Dopesheet / Curves and the snapping and frame toggles were cut off. The fix is one `ui::toolbarNextItem()` before the list. It is visible in the screenshots: [dark before](architecture-audit/stage6b-animation-before-dark.png), [dark after](architecture-audit/stage6b-animation-after-dark.png), [light before](architecture-audit/stage6b-animation-before-light.png), [light after](architecture-audit/stage6b-animation-after-light.png), [the ruler in frames](architecture-audit/stage6b-animation-after-frames.png).
 
-Zrzuty tej sekcji powstały przed scaleniem z kolorami z motywu (4.2): wiersze, klucze i krzywe są na nich jeszcze ciemne w jasnym motywie; dziś biorą kolory z motywu jak linijka, pasek pętli i playhead.
+The screenshots in this section were taken before the merge with the theme colours (4.2): rows, keys and curves are still dark in the light theme in them; today they take theme colours like the ruler, the loop bar and the playhead.
 
-### 4.6 `AssetDocument` w Shader Graph, Terrain Graph, VFX Graph i UI Builderze (6c)
+### 4.6 `AssetDocument` in Shader Graph, Terrain Graph, VFX Graph and the UI Builder (6c)
 
-Trzy edytory grafów miały trzy kopie tego samego kodu: `SnapshotUndo`, licznik `revision_` z `savedRevision_` jako znacznik „niezapisane", własne Ctrl+S i własne okno „Save the changes to …?" przy zamykaniu. UI Builder miał czwartą odmianę: flagę `dirty_` i cichy zapis przy otwieraniu innego pliku. Wszystkie cztery używają teraz `AssetDocument`, jak okno Action (4.4), Animator i Audio Designer:
+The three graph editors had three copies of the same code: `SnapshotUndo`, a `revision_` counter with `savedRevision_` as the "unsaved" marker, their own Ctrl+S and their own "Save the changes to …?" window on closing. The UI Builder had a fourth variant: a `dirty_` flag and a silent save when opening another file. All four now use `AssetDocument`, like the Action window (4.4), the Animator and the Audio Designer:
 
-| Co | Przed | Po |
+| What | Before | After |
 |---|---|---|
-| Znacznik niezapisanych zmian | `revision_ != savedRevision_` (grafy), `dirty_` (UI Builder); cofnięcie do stanu zapisanego zostawiało gwiazdkę | `document_.dirty()`: gwiazdka znika także po cofnięciu do stanu zapisanego |
-| Ctrl+S | płótno (`NodeCanvas::requestSave`), własny kod płótna VFX, własny kod UI Buildera: tylko gdy fokus miało płótno | `AssetDocument::handleShortcuts`: w całym oknie edytora, gdy nie jest wpisywany tekst |
-| Zamknięcie okna grafu z niezapisanymi zmianami | własne okno modalne w każdym edytorze | `document_.guard` / `drawGuard`: to samo pytanie Save / Don't save / Cancel co w pozostałych edytorach zasobów |
-| Otwarcie innego pliku w UI Builderze z niezapisanymi zmianami | bieżący plik był zapisywany bez pytania | pytanie Save / Don't save / Cancel |
-| Zapis | `save()` z kopią: zatwierdź krok cofania, zapisz, zapamiętaj wersję | `save()` woła `document_.save()`, a `write()` zawiera to, co edytor robi po zapisie (import shadera lub efektu, odświeżenie terenu, przeładowanie widoków UI) |
+| The unsaved changes marker | `revision_ != savedRevision_` (graphs), `dirty_` (UI Builder); undoing back to the saved state left the asterisk | `document_.dirty()`: the asterisk also disappears after undoing back to the saved state |
+| Ctrl+S | the canvas (`NodeCanvas::requestSave`), the VFX canvas's own code, the UI Builder's own code: only when the canvas had focus | `AssetDocument::handleShortcuts`: in the whole editor window, when no text is being typed |
+| Closing a graph window with unsaved changes | its own modal window in every editor | `document_.guard` / `drawGuard`: the same Save / Don't save / Cancel question as in the other asset editors |
+| Opening another file in the UI Builder with unsaved changes | the current file was saved without asking | a Save / Don't save / Cancel question |
+| Saving | `save()` with a copy: commit the undo step, save, remember the version | `save()` calls `document_.save()`, and `write()` contains what the editor does after saving (importing the shader or effect, refreshing the terrain, reloading the UI views) |
 
-Licznik `revision_` w edytorach grafów został: mówi, z jakiej wersji grafu jest skompilowany podgląd, i nie ma już nic wspólnego z zapisem. `NodeCanvasHost::requestSave` w Shader Graph i Terrain Graph jest pusty (skrót należy do dokumentu), a z interfejsu płótna nie zniknął, żeby nie zmieniać nagłówka, z którego korzystają pakiety.
+The `revision_` counter in the graph editors stayed: it says which graph version the preview was compiled from, and no longer has anything to do with saving. `NodeCanvasHost::requestSave` in Shader Graph and Terrain Graph is empty (the shortcut belongs to the document), and it was not removed from the canvas interface so as not to change a header that packages use.
 
-Przejście w działającym edytorze (tryb agenta), w każdym z czterech okien: edycja (pole wyboru w ustawieniach grafu, typ szumu w węźle, „Arrange" i „Note" w VFX, „Clip children" / „Visible" elementu UI) włącza Undo, Ctrl+Z i Ctrl+Y przywracają i ponawiają wartość, Ctrl+S zmienia plik na dysku, zamknięcie tuż po zapisie nie pyta, zamknięcie (w UI Builderze: otwarcie innego pliku) z niezapisaną zmianą pokazuje Save / Don't save / Cancel, Cancel zostawia okno, Don't save zamyka je (otwiera drugi plik) i nie rusza pliku na dysku.
+A walk-through in the running editor (agent mode), in each of the four windows: an edit (a checkbox in the graph settings, the noise type in a node, "Arrange" and "Note" in VFX, "Clip children" / "Visible" of a UI element) enables Undo, Ctrl+Z and Ctrl+Y restore and redo the value, Ctrl+S changes the file on disk, closing right after saving does not ask, closing (in the UI Builder: opening another file) with an unsaved change shows Save / Don't save / Cancel, Cancel keeps the window, Don't save closes it (opens the second file) and does not touch the file on disk.
 
-### 4.7 Po scaleniu gałęzi (kolory, cząstki, edytor)
+### 4.7 After merging the branches (colours, particles, editor)
 
-Trzy prace z tej tury powstały równolegle na osobnych gałęziach od `d8373d5` i zostały połączone na `audyt-dokonczenie`: kolory z motywu (4.2) bezpośrednio na niej, cząstki (3.2) przez scalenie `4b5bf3f`, usługi i osie czasu (4.3–4.5) przez `81149bd`, `AssetDocument` w edytorach grafów (4.6) przez `f8811fd` (tam rozwiązane konflikty w `ActionWindow.cpp`, `AnimationWindow.cpp`, `EditorPanels.cpp`, `EditorViewport.cpp`, `Menus.cpp`, `ProjectSettingsWindow.cpp` i w blokadzie stylu) i scalenie obu. Przy łączeniu `kPackageAbiVersion` wzrosło do 14, bo `TimelineView` dostał pole `frameRate`, a widzą go biblioteki edytorowe pakietów.
+Three pieces of work from this round were created in parallel on separate branches from `d8373d5` and were joined on `audyt-dokonczenie`: the theme colours (4.2) directly on it, particles (3.2) through the merge `4b5bf3f`, services and timelines (4.3–4.5) through `81149bd`, `AssetDocument` in the graph editors (4.6) through `f8811fd` (conflicts resolved there in `ActionWindow.cpp`, `AnimationWindow.cpp`, `EditorPanels.cpp`, `EditorViewport.cpp`, `Menus.cpp`, `ProjectSettingsWindow.cpp` and in the style lock) and the merge of both. During the merge `kPackageAbiVersion` rose to 14, because `TimelineView` got a `frameRate` field, and the packages' editor libraries see it.
 
-Po scaleniu pełny `build.bat test` przeszedł, a okna Action i Animation, w których spotkały się kolory i nowa oś czasu, zostały obejrzane w edytorze zbudowanym ze scalonego kodu (dopasowanie widoku, ustawienie głowicy, zakresy, zdarzenia, znaczniki): [Action, ciemny](architecture-audit/etap6-scalenie-action-ciemny.png), [Action, jasny](architecture-audit/etap6-scalenie-action-jasny.png), [Animation, ciemny](architecture-audit/etap6-scalenie-animation-ciemny.png), [Animation, jasny](architecture-audit/etap6-scalenie-animation-jasny.png). Ciemny motyw na tych zrzutach to własny motyw użytkownika ustawiony w edytorze, nie wbudowany „Dark".
+After the merge the full `build.bat test` passed, and the Action and Animation windows, where the colours and the new timeline met, were looked at in an editor built from the merged code (fitting the view, setting the playhead, ranges, events, markers): [Action, dark](architecture-audit/stage6-merge-action-dark.png), [Action, light](architecture-audit/stage6-merge-action-light.png), [Animation, dark](architecture-audit/stage6-merge-animation-dark.png), [Animation, light](architecture-audit/stage6-merge-animation-light.png). The dark theme in these screenshots is the user's own theme set in the editor, not the built-in "Dark".
 
-Reszta etapu 6 jest w sekcji 6.
+The rest of stage 6 is in section 6.
 
-## 5. Etap 7: ECS
+## 5. Stage 7: ECS
 
-Opis i pomiary: [ecs.md](ecs.md). W skrócie: indeks puli komponentów i tabela encji to teraz stronicowana tablica rzadka (bez haszowania), `registry.id<T>()` czyta tablicę zamiast mapy po `typeid`, wyszukiwanie po nazwie nie alokuje, C++ dostał `ComponentHandle<T>` i `World::view<A, B>()`.
+Description and measurements: [ecs.md](ecs.md). In short: the component pool index and the entity table are now a paged sparse array (without hashing), `registry.id<T>()` reads an array instead of a map by `typeid`, lookup by name does not allocate, C++ got `ComponentHandle<T>` and `World::view<A, B>()`.
 
-### 5.1 Uchwyty zamiast `idOf` co klatkę (dokończenie)
+### 5.1 Handles instead of `idOf` every frame (completion)
 
-Kod, który co klatkę albo co tick pytał rejestr o komponent po nazwie, rozwiązuje teraz uchwyty raz na rejestr.
+Code that asked the registry for a component by name every frame or every tick now resolves handles once per registry.
 
-- `ComponentRegistry::stamp()`: numer nadawany przy `finalize()`, inny dla każdego rejestru w procesie. Po `finalize()` identyfikatory się nie zmieniają, więc para (adres rejestru, numer) wystarcza, żeby wiedzieć, czy zapamiętane uchwyty są aktualne (nowy projekt albo przebudowane skrypty robią rejestr z innym numerem).
-- `resolvedComponents<Set>(registry)`: zestaw uchwytów (`struct` z `ComponentHandle<T>`, tworzony z rejestru) rozwiązany raz na rejestr; wątek pamięta zestawy czterech ostatnich rejestrów. Dla funkcji wolnych i kodu bez obiektu, w którym można trzymać uchwyty; systemy trzymają identyfikatory jako pola od konstruktora (tak było już w `AnimationSystem`, `AudioSystem`, `NavigationSystem`, `MapInstance`, `ClientHost`).
+- `ComponentRegistry::stamp()`: a number given at `finalize()`, different for every registry in the process. After `finalize()` the ids do not change, so the pair (registry address, number) is enough to know whether remembered handles are current (a new project or rebuilt scripts make a registry with a different number).
+- `resolvedComponents<Set>(registry)`: a set of handles (a `struct` with `ComponentHandle<T>`, created from the registry) resolved once per registry; a thread remembers the sets of the last four registries. For free functions and code without an object in which handles could be kept; systems keep the ids as fields from the constructor (this was already the case in `AnimationSystem`, `AudioSystem`, `NavigationSystem`, `MapInstance`, `ClientHost`).
 
-| Plik | Co było co klatkę / tick |
+| File | What ran every frame / tick |
 |---|---|
-| `me.render.universal/src/WorldView.cpp` | 20 wywołań: obiekty do rysowania, światła, mgła lokalna, objętości, kamera |
-| `me.physics/src/JoltPhysicsWorld.cpp` | 8: synchronizacja świata fizyki przed krokiem i po nim |
-| `me.ui/src/UiSystem.cpp`, `UiRender.cpp` | 5: dokumenty UI świata |
-| `me.water` (`sampleWater`, `BuoyancySystem`, rozszerzenie renderera) | 6; `sampleWater` jest wołane dla każdego pływającego ciała co tick |
-| `me.terrain` (`terrainsIn`, rozszerzenie renderera) | 4; `terrainsIn` stoi za każdym zapytaniem gry o teren |
+| `me.render.universal/src/WorldView.cpp` | 20 calls: objects to draw, lights, local fog, volumes, the camera |
+| `me.physics/src/JoltPhysicsWorld.cpp` | 8: synchronizing the physics world before and after the step |
+| `me.ui/src/UiSystem.cpp`, `UiRender.cpp` | 5: the world's UI documents |
+| `me.water` (`sampleWater`, `BuoyancySystem`, the renderer extension) | 6; `sampleWater` is called for every floating body every tick |
+| `me.terrain` (`terrainsIn`, the renderer extension) | 4; `terrainsIn` is behind every game query about terrain |
 | `me.vfx/render/VfxExtension.cpp` | 2 |
-| `me.audio` (`AudioEmitterClock`), `me.animation` (`AttachmentIndex`), `me.navigation` (połączenia, modyfikatory) | 5 |
+| `me.audio` (`AudioEmitterClock`), `me.animation` (`AttachmentIndex`), `me.navigation` (links, modifiers) | 5 |
 
-W kodzie runtime zostały 72 wywołania `idOf` (ze 114): w konstruktorach systemów, przy rejestracji komponentów i w kodzie wykonywanym na żądanie (eksporty dla C#, wczytywanie sceny), czyli nie co klatkę.
+72 `idOf` calls remain in runtime code (out of 114): in system constructors, at component registration and in code run on demand (exports for C#, scene loading), i.e. not every frame.
 
-`World::view` zastąpiło ręczne łączenie pul w `BuoyancySystem` (trzy komponenty; siły encji nie zależą od siebie). W pozostałych miejscach pętle zostały: kolejność, w jakiej `collectDrawItems` i `collectLighting` oddają obiekty i światła, jest kolejnością rysowania i przydziału cieni, a `view` idzie po najmniejszej puli, więc mogłoby ją zmienić (testy obrazów).
+`World::view` replaced the manual joining of pools in `BuoyancySystem` (three components; the entities' forces do not depend on each other). Elsewhere the loops stayed: the order in which `collectDrawItems` and `collectLighting` hand out objects and lights is the order of drawing and shadow assignment, and `view` walks the smallest pool, so it could change it (image tests).
 
-Pomiary (Release, ta sama maszyna):
+Measurements (Release, the same machine):
 
-| Co | Przed | Po |
+| What | Before | After |
 |---|---|---|
-| `ecs_bench`: `get(id, encja)` losowo / `get<T>` / `alive` / `view` po dwóch komponentach | 5,92 / 8,04 / 1,54 / 2,73 ns | 5,81 / 8,23 / 1,62 / 2,82 ns (bez zmian: ten kod nie był ruszany) |
-| `ecs_bench`: komponent po nazwie (`idOf`) | 11,7 ns na komponent | 0,21 ns na komponent z zestawu trzech uchwytów (`resolvedComponents`) |
-| `realtime_bench`: bazowy tick serwera, 500 encji, 20 Hz / 60 Hz | 0,892 / 0,858 ms | 0,866 / 0,897 ms |
-| `realtime_bench`: 2000 / 10 000 pocisków w locie, ms pocisków na tick | 0,230 / 1,136 | 0,228 / 1,159 (trzy przebiegi: 0,225–0,245 / 1,127–1,159) |
+| `ecs_bench`: `get(id, entity)` random / `get<T>` / `alive` / `view` over two components | 5.92 / 8.04 / 1.54 / 2.73 ns | 5.81 / 8.23 / 1.62 / 2.82 ns (unchanged: this code was not touched) |
+| `ecs_bench`: a component by name (`idOf`) | 11.7 ns per component | 0.21 ns per component from a set of three handles (`resolvedComponents`) |
+| `realtime_bench`: the base server tick, 500 entities, 20 Hz / 60 Hz | 0.892 / 0.858 ms | 0.866 / 0.897 ms |
+| `realtime_bench`: 2000 / 10,000 projectiles in flight, projectile ms per tick | 0.230 / 1.136 | 0.228 / 1.159 (three runs: 0.225–0.245 / 1.127–1.159) |
 
-Wniosek: w skali całego ticka zysk jest poniżej szumu pomiaru (kilkanaście wyszukiwań po 12 ns na tick); zmiana usuwa wyszukiwanie po nazwie z gorących ścieżek i pojedyncze miejsce, gdzie rosło ono z liczbą encji (`sampleWater` na każde pływające ciało).
+Conclusion: at the scale of a whole tick the gain is below the measurement noise (a dozen or so lookups of 12 ns per tick); the change removes lookup by name from hot paths and the single place where it grew with the number of entities (`sampleWater` for every floating body).
 
-## 6. Czego nie zrobiono
+## 6. What was not done
 
-Lista jest po to, żeby nikt nie zakładał, że plan z audytu jest wykonany w całości. Stan po drugiej turze (gałąź `audyt-dokonczenie`): etapy 4 i 7 są zamknięte poza punktami niżej, etap 5 ma podział klasy i cząstki w `me.vfx` (3.2), z etapu 6 zrobione są przyciski i kolory z motywu (4.1, 4.2). Trzecia tura (gałąź `audyt-etap6-edytor`) dołożyła z etapu 6 usługi `EditorApp` (4.3), okno Action na wspólnej osi czasu i `AssetDocument` (4.4), oś czasu okna Animation (4.5) oraz `AssetDocument` w edytorach grafów i w UI Builderze (4.6).
+This list exists so that nobody assumes the audit plan is complete. The state after the second round (the `audyt-dokonczenie` branch): stages 4 and 7 are closed apart from the points below, stage 5 has the class split and particles in `me.vfx` (3.2), from stage 6 the buttons and theme colours are done (4.1, 4.2). The third round (the `audyt-etap6-edytor` branch) added from stage 6 the `EditorApp` services (4.3), the Action window on the shared timeline and `AssetDocument` (4.4), the Animation window timeline (4.5) and `AssetDocument` in the graph editors and the UI Builder (4.6).
 
-**Etap 4**
+**Stage 4**
 
-- **Format paczek w buildzie nie powstał** (budżety pamięci i preload mapy są: 2.2). Warunek z zadania brzmiał „bez zmiany formatów plików zasobów" i formatów rzeczywiście nie trzeba zmieniać, ale wszystkie czytniki (`readMesh`, `readTexture`, `readClips`, `readAudioEvent`, dekodery miniaudio, kształty Jolt…) biorą ścieżkę i same otwierają plik. Paczka wymaga, żeby czytały ze strumienia bajtów, czyli zmiany w każdym czytniku i w narzędziach buildu, a bez pomiaru czasu ładowania zbudowanej gry na docelowym dysku nie ma jak ocenić zysku. Projekt do wykonania osobno:
-  1. `AssetSource` w core: `open(plik) → bajty` (zakres pamięci albo strumień). Domyślnie plik; w buildzie indeks `Content/assets.pak` (tablica: id + rozszerzenie → offset, rozmiar, opcjonalnie LZ4 per wpis), wpisy ułożone w kolejności ładowania mapy.
-  2. `AssetManager::read` podaje loaderowi źródło zamiast ścieżki; loader ze ścieżką zostaje jako adapter (zasób poza paczką).
-  3. `GameBuild` pisze paczkę na mapę (zestaw z `mapAssetReferences`, ten sam, którym `GameWarmup` robi preload) i paczkę wspólną.
-  4. Czytniki przechodzą na strumień po kolei, od największych (siatki, tekstury, klipy). Banki dźwięku z [audio-engine.md](audio-engine.md) to ten sam mechanizm.
-- Próbkowanie i pozowanie animacji działa równolegle tylko na kliencie (serwer nie pozuje); kafle atlasu świateł lokalnych w cullingu cieni zostały szeregowe (2.1).
-- `ClientFrame` (2.3) nie obejmuje zdarzeń okna, wejścia ani sesji: zostały u właścicieli pętli, bo klient używa SDL i `GameSession`, a edytor ImGui i `PlaySession`. Widok sceny edytora buduje swoją listę obiektów sam (podświetlenia, znaczniki `ServerOnly`, ukryte encje).
+- **A pack format in the build was not created** (memory budgets and the map preload exist: 2.2). The task's condition was "without changing asset file formats", and the formats really do not need to change, but all readers (`readMesh`, `readTexture`, `readClips`, `readAudioEvent`, the miniaudio decoders, Jolt shapes…) take a path and open the file themselves. A pack requires them to read from a byte stream, i.e. a change in every reader and in the build tools, and without measuring the load time of a built game on the target disk there is no way to judge the gain. A design to be done separately:
+  1. `AssetSource` in the core: `open(file) → bytes` (a memory range or a stream). By default a file; in a build an index `Content/assets.pak` (a table: id + extension → offset, size, optionally LZ4 per entry), entries laid out in the map's load order.
+  2. `AssetManager::read` gives the loader a source instead of a path; a loader with a path stays as an adapter (an asset outside the pack).
+  3. `GameBuild` writes a pack per map (the set from `mapAssetReferences`, the same one `GameWarmup` preloads) and a shared pack.
+  4. Readers move to streams one by one, starting from the largest (meshes, textures, clips). The sound banks from [audio-engine.md](audio-engine.md) are the same mechanism.
+- Animation sampling and posing run in parallel only on the client (the server does not pose); the local light atlas tiles in shadow culling stayed serial (2.1).
+- `ClientFrame` (2.3) does not cover window events, input or the session: they stayed with the loop owners, because the client uses SDL and `GameSession`, and the editor ImGui and `PlaySession`. The editor's scene view builds its object list itself (highlights, `ServerOnly` markers, hidden entities).
 
-**Etap 5**
+**Stage 5**
 
-- Warstwy `SceneRenderer` (3.1) są klasami połączonymi dziedziczeniem, nie niezależnymi obiektami: nie da się ich utworzyć ani przetestować osobno. Następny krok to zamiana dziedziczenia na pola (`gpu_`, `pipelines_`, `materials_`, `visibility_`), co wymaga zmiany kilkuset odwołań, także w `me.terrain` i `me.water`.
-- **Shadery cząstek zostały w rendererze** (3.2): jądra `vfx.slang` i biblioteka `me_vfx.slang` kompilują się z shaderami `me.render.universal`, a wiązania 18 i 19 są w jego układzie zestawu klatki. Przeniesienie jąder do `packages/me.vfx/shaders` (`me_add_package_rendering(... SHADERS ...)`) jest mechaniczne, ale biblioteka musi zostać tam, gdzie jest: dołączają ją skompilowane efekty i `me_lighting.slang`. Nie zrobione: zadanie obejmowało kod C++ bez zmiany logiki, a jądra dzielą z biblioteką struktury buforów i stałe (`VfxPush`), więc rozdzielenie ich między dwa pakiety wymaga osobnej decyzji, gdzie leży ten kontrakt.
-- **`TerrainRenderer` nadal jest zaprzyjaźniony z `SceneRenderer`**, a teren i woda z `PostProcess`; `me_add_package_rendering` dodaje im katalog `src/` renderera do ścieżek nagłówków. Publiczne funkcje dodane dla cząstek (3.2) wystarczają `me.vfx`, które nie włącza już żadnego prywatnego nagłówka renderera; teren i woda wymagają tego samego przejścia (ich pomocnicy z `PostProcess`: moduły shaderów, bufory parametrów klatki).
-- Interfejs `RendererExtension` ma teraz dwie grupy punktów (geometria sceny i efekty) w jednej klasie; drugie rozszerzenie z własnymi efektami sprawdzi, czy podział jest trafny (scalanie rysowań przezroczystych kilku rozszerzeń jest napisane, ale używa go tylko `me.vfx`).
+- The `SceneRenderer` layers (3.1) are classes joined by inheritance, not independent objects: they cannot be created or tested separately. The next step is replacing inheritance with fields (`gpu_`, `pipelines_`, `materials_`, `visibility_`), which requires changing several hundred references, also in `me.terrain` and `me.water`.
+- **The particle shaders stayed in the renderer** (3.2): the `vfx.slang` kernels and the `me_vfx.slang` library compile with the `me.render.universal` shaders, and bindings 18 and 19 are in its frame set layout. Moving the kernels to `packages/me.vfx/shaders` (`me_add_package_rendering(... SHADERS ...)`) is mechanical, but the library must stay where it is: compiled effects and `me_lighting.slang` include it. Not done: the task covered C++ code without changing logic, and the kernels share buffer structures and constants (`VfxPush`) with the library, so splitting them between two packages requires a separate decision on where this contract lives.
+- **`TerrainRenderer` is still a friend of `SceneRenderer`**, and terrain and water of `PostProcess`; `me_add_package_rendering` adds the renderer's `src/` directory to their header paths. The public functions added for particles (3.2) are enough for `me.vfx`, which no longer includes any private renderer header; terrain and water need the same transition (their helpers from `PostProcess`: shader modules, frame parameter buffers).
+- The `RendererExtension` interface now has two groups of hooks (scene geometry and effects) in one class; a second extension with its own effects will show whether the split is right (merging the transparent draws of several extensions is written, but only `me.vfx` uses it).
 
-**Etap 6**
+**Stage 6**
 
-- **Kolory są z motywu (4.2); zostało pięć `IM_COL32`, wszystkie to dane.** Czego ta zmiana nie obejmuje:
-  - Paleta odcieni (`ui::Hue`), portów i składni jest tabelą w `Colors.cpp` z wariantem dla jasnych motywów (flaga `light` motywu) i nie ma jej w pliku JSON motywu: własny motyw użytkownika zmienia tło, tekst, akcent i wszystko, co z nich liczone, ale nie przestawi np. koloru słów kluczowych. Dopisanie do `Theme` sekcji `palette` (odcienie, porty, składnia) z edycją w Ustawieniach to osobna praca: format pliku motywu, okno Wygląd, migracja zapisanych motywów.
-  - W motywach Graphite, Midnight, High Contrast i Classic obejrzane było sześć głównych okien (4.2), nie każde. W High Contrast siatka płócien i pasy ścieżek (`Grid`, `Lane`) są ledwo widoczne na prawie czarnym tle: wspólne wzory dają tam za mały kontrast i motyw wysokiego kontrastu powinien dostać własne mnożniki.
-  - Pierścień pędzla terenu, znaczniki agentów nawigacji w ruchu, tory pocisków i grupy interakcji nie były oglądane z danymi (4.2).
-  - Kolory stref profilera liczone z nazwy (`ProfilerWindow.cpp`, HSV z własnym wariantem dla jasnego motywu) zostały, jak były: nie są wpisaną wartością, ale też nie idą przez `Colors.h`.
-- **Przyciski: 17 z 391 zostało** (4.1): wymagają decyzji o wyglądzie (ikona zamiast litery, przycisk o własnej wysokości), nie mechanicznej zamiany.
-- **Krzywe okna Animation nie są na wspólnym `CurveEditor` (6b, część).** Oś czasu okien Action i Animation jest wspólna (4.4, 4.5). Widok krzywych okna Animation ma styczne (clamped / auto / free / broken), wiele krzywych naraz, zaznaczanie ramką, przesuwanie i skalowanie grup kluczy, normalizację i własne powiększenie wartości; `ui::curveEditor` to łamana z punktów w jednym polu (automatyka dźwięku, krzywe VFX). Podmiana dziś odebrałaby funkcje, więc kolejność jest odwrotna: najpierw wspólny widżet dostaje styczne, wiele krzywych i zaznaczenie (z testem na edytorze dźwięku, który go już używa), potem okno Animation przechodzi na niego. Klawisze kluczy tego okna (K, Tab, `,` / `.`, End, Ctrl+C / V / D, Esc, Alt + przeciąganie) zostały bez zmian; z osi zniknęło jedno zachowanie: samo kółko nad linijką już nie powiększa (powiększa Ctrl + kółko, jak wszędzie).
-- **Płótno VFX nie jest na `NodeCanvas` (6c, część).** `AssetDocument` mają już okno Action, trzy edytory grafów i UI Builder (4.4, 4.6), a Shader Graph i Terrain Graph rysują na `NodeCanvas` (`GraphEditor` i `TerrainGraphEditor` są `NodeCanvasHost`; po drugiej turze zapisano tu, że mają własne płótna, co nie było prawdą). Zostało płótno VFX (`VfxGraphCanvas.cpp`, ponad 1200 linii: konteksty, w nich bloki), które wymaga węzłów-kontenerów w `NodeCanvas`. Dziś `CanvasNode` to prostokąt z pinami, a host oddaje płaską listę węzłów i połączeń. VFX potrzebuje: węzła, który ma listę wierszy-bloków o zmiennej wysokości (blok ma własne piny wejściowe i widżety), przeciągania bloku między kontekstami i w obrębie kontekstu (kolejność), przycisku „+ Add block" w kontenerze, połączeń „przepływu" między kontekstami (góra–dół) obok połączeń danych (lewo–prawo) oraz zaznaczenia bloku niezależnie od węzła. To rozszerzenie interfejsu `NodeCanvasHost` (wiersze węzła, trafienie w wiersz, upuszczenie wiersza) i przepisanie ok. 1000 linii rysowania VFX na wywołania hosta; okno, w którym powstają efekty, zmieni przy tym wygląd i trafianie myszą, więc wymaga przejścia każdej operacji ręcznie (dodanie i przeniesienie bloku, połączenia danych i przepływu, kopiuj / wklej) w obu motywach.
-- **Większość paneli `EditorApp` nie jest osobnymi klasami (6d, część).** Pięć usług jest (4.3): `SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService`; klasami z `PanelContext` są trzy panele: Console, Network, Prefs. `EditorApp.h` ma 1016 linii (było 1136) i deklaruje pozostałe panele z ich stanem. Kolejność dalszego przenoszenia i powód, dla którego Hierarchy, Inspector, Project i widoki są na końcu, opisuje 4.3. W `EditorApp` zostały też części trybu Play spoza sesji (wejście widoku gry, zapis rozgrzewki shaderów) i składanie buildu gry.
+- **Colours come from the theme (4.2); five `IM_COL32` remain, all of them data.** What this change does not cover:
+  - The palette of hues (`ui::Hue`), ports and syntax is a table in `Colors.cpp` with a variant for light themes (the theme's `light` flag) and is not in the theme's JSON file: a user's own theme changes the background, text, accent and everything computed from them, but will not change e.g. the keyword colour. Adding a `palette` section (hues, ports, syntax) to `Theme` with editing in Settings is separate work: the theme file format, the Appearance window, migrating saved themes.
+  - In the Graphite, Midnight, High Contrast and Classic themes six main windows were looked at (4.2), not every one. In High Contrast the canvas grid and track lanes (`Grid`, `Lane`) are barely visible on the almost black background: the shared formulas give too little contrast there, and the high contrast theme should get its own multipliers.
+  - The terrain brush ring, markers of moving navigation agents, projectile paths and interaction groups were not looked at with data (4.2).
+  - The profiler zone colours computed from the name (`ProfilerWindow.cpp`, HSV with its own variant for the light theme) stayed as they were: they are not a hard-coded value, but they do not go through `Colors.h` either.
+- **Buttons: 17 of 391 remain** (4.1): they need a decision about the look (an icon instead of a letter, a button with its own height), not a mechanical replacement.
+- **The Animation window's curves are not on the shared `CurveEditor` (6b, partly).** The timeline of the Action and Animation windows is shared (4.4, 4.5). The Animation window's curve view has tangents (clamped / auto / free / broken), many curves at once, rectangle selection, moving and scaling groups of keys, normalization and its own value zoom; `ui::curveEditor` is a polyline of points in one field (audio automation, VFX curves). Swapping today would take features away, so the order is the reverse: first the shared widget gets tangents, many curves and selection (with a test on the audio editor, which already uses it), then the Animation window moves to it. The window's key shortcuts (K, Tab, `,` / `.`, End, Ctrl+C / V / D, Esc, Alt + drag) stayed unchanged; one behaviour disappeared from the timeline: the wheel alone over the ruler no longer zooms (Ctrl + wheel zooms, as everywhere).
+- **The VFX canvas is not on `NodeCanvas` (6c, partly).** The Action window, the three graph editors and the UI Builder already have `AssetDocument` (4.4, 4.6), and Shader Graph and Terrain Graph draw on `NodeCanvas` (`GraphEditor` and `TerrainGraphEditor` are `NodeCanvasHost`s; after the second round it was written here that they have their own canvases, which was not true). What remains is the VFX canvas (`VfxGraphCanvas.cpp`, over 1200 lines: contexts with blocks in them), which needs container nodes in `NodeCanvas`. Today a `CanvasNode` is a rectangle with pins, and the host hands over a flat list of nodes and connections. VFX needs: a node that has a list of block rows of variable height (a block has its own input pins and widgets), dragging a block between contexts and within a context (order), an "+ Add block" button in the container, "flow" connections between contexts (top–bottom) next to data connections (left–right), and selecting a block independently of the node. That is an extension of the `NodeCanvasHost` interface (node rows, hitting a row, dropping a row) and rewriting about 1000 lines of VFX drawing into host calls; the window in which effects are made will change its look and mouse hit testing along the way, so it needs a manual walk through every operation (adding and moving a block, data and flow connections, copy / paste) in both themes.
+- **Most `EditorApp` panels are not separate classes (6d, partly).** The five services are (4.3): `SelectionService`, `SceneService`, `PlayService`, `BuildService`, `AgentService`; three panels are classes with `PanelContext`: Console, Network, Prefs. `EditorApp.h` has 1016 lines (it was 1136) and declares the remaining panels with their state. The order of further moves and the reason why Hierarchy, Inspector, Project and the views come last are described in 4.3. The parts of play mode outside the session (the game view's input, saving the shader warm-up) and assembling the game build also stayed in `EditorApp`.
 
-**Etap 7**
+**Stage 7**
 
-- Pola systemów trzymają surowe `ComponentId` rozwiązane w konstruktorze, nie typowane `ComponentHandle<T>` (bez wpływu na koszt). `collectDrawItems` i `collectLighting` łączą pule ręcznie, żeby zachować kolejność obiektów i świateł (5.1).
-- Kolejność `forEachEntity` została taka jak przedtem (mapa), więc tabela encji ma dwa indeksy: mapę (kolejność, własność rekordów) i tablicę rzadką (wyszukiwanie).
+- System fields hold raw `ComponentId`s resolved in the constructor, not typed `ComponentHandle<T>`s (no effect on the cost). `collectDrawItems` and `collectLighting` join pools by hand to keep the order of objects and lights (5.1).
+- The order of `forEachEntity` stayed as before (a map), so the entity table has two indices: the map (order, record ownership) and the sparse array (lookup).
 
-**Ogólne**
+**General**
 
-- **Workflow CI (`.github/workflows/ci.yml`) nadal nigdy nie biegł na GitHubie** (wymaga wypchnięcia gałęzi). Przejrzany na sucho i poprawiony: `call build.bat test` (bez `call` wsad wywołujący inny wsad nie wraca do reszty kroku), limit czasu 240 min (zimny przebieg kompiluje też biblioteki zewnętrzne), wzorzec błędów łapie `FAILED:` Ninja i błędy `error C… / LNK…`, test urwany w połowie jest wykrywany po `[ RUN  ]` bez późniejszego `[  OK  ]`, serwer Linuksa budowany przez `bash ./build.sh`. Linux buduje w nim tylko serwer.
-- **Kod drugiej tury nie był kompilowany na Linuksie ani przez Emscripten.** Na maszynie, na której powstał, dystrybucja WSL jest uszkodzona (brak dysku), a Emscriptena nie ma. Kod trzyma się standardu C++20 i tego, czego już używa reszta silnika, ale pierwszy przebieg CI (`linux-server`) jest pierwszym sprawdzeniem; najbardziej prawdopodobne miejsca na błędy GCC to szablony w `AssetManager.h`, `ComponentRegistry.h` (`resolvedComponents`) i nagłówki warstw renderera (te ostatnie nie wchodzą do serwera).
-- Próba webowa (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) miała listę źródeł sprzed pierwszej tury audytu. Lista została poprawiona (pliki z podziału renderera, `JobSystem.cpp`, `AssetManager.cpp`, `WorldHost.cpp`, `RenderingAssets.cpp`, `VfxEffect.cpp` w nowym miejscu), a `JobSystem` w buildzie bez wątków wykonuje zadania przy zgłoszeniu. Nie zbudowano jej i nie uruchomiono.
-- `render_tests --gpu` (poza `build.bat test`) ma dwa niepowodzenia, które są w logach co najmniej od 2026-11-16 i nie zmieniły się w tej turze: okluzja otoczenia przy styku (`lum(ao, contact) < lum(plain, contact) - 0.01`) i SSGI w zamkniętym pokoju (`ssgi_test.inl:182`). Do osobnego zbadania.
-- Krok „przykłady z dokumentacji" (`TutorialSnippets`) w jednym z sześciu pełnych przebiegów tej tury zawiódł na przywracaniu pakietów NuGet projektu tymczasowego (`NETSDK1004`, próbki `me.interactions`) i przeszedł uruchomiony ponownie na tych samych plikach; w pozostałych przebiegach był zielony. Wygląda na wyścig z procesami `dotnet` pozostałymi po buildzie skryptów w edytorze, nie na błąd w kodzie.
-- Wydajność serwera po przejściu `WorkerPool` na wspólną pulę zmierzono raz (Release, ta sama maszyna, drzewo commita `a0757dc` obok bieżącego): `navigation_bench --scene open1k --agents 1000,2000,5000 --threads 1,8 --ticks 600` daje np. 5000 agentów / 8 wątków 2,08 → 2,02 ms na tick, 1000 / 8 wątków 0,50 → 0,41 ms; `realtime_bench` mieści się w ±8 % we wszystkich sekcjach (np. 500 + 500 encji w grupach przy 60 Hz: 2,61 → 2,39 ms; 10 000 pocisków: 1,17 → 1,19 ms), a ruch sieciowy (B/s na klienta) jest identyczny. Regresji nie widać; pomiaru nie powtarzano na innej maszynie ani pod obciążeniem wielu instancji map.
+- **The CI workflow (`.github/workflows/ci.yml`) has still never run on GitHub** (it needs the branch to be pushed). Reviewed dry and fixed: `call build.bat test` (without `call`, a batch file that calls another batch file does not return to the rest of the step), a 240 min time limit (a cold run also compiles third-party libraries), the error pattern catches Ninja's `FAILED:` and `error C… / LNK…` errors, a test cut off halfway is detected by a `[ RUN  ]` without a later `[  OK  ]`, the Linux server built through `bash ./build.sh`. Linux builds only the server in it.
+- **The second round's code was not compiled on Linux or with Emscripten.** On the machine where it was written the WSL distribution is broken (missing disk), and there is no Emscripten. The code sticks to the C++20 standard and to what the rest of the engine already uses, but the first CI run (`linux-server`) is the first check; the most likely places for GCC errors are the templates in `AssetManager.h`, `ComponentRegistry.h` (`resolvedComponents`) and the renderer layer headers (the latter do not go into the server).
+- The web trial (`build.bat web`, `packages/me.graphics.webgpu/web/CMakeLists.txt`) had a source list from before the first audit round. The list was fixed (files from the renderer split, `JobSystem.cpp`, `AssetManager.cpp`, `WorldHost.cpp`, `RenderingAssets.cpp`, `VfxEffect.cpp` in its new place), and `JobSystem` in a build without threads runs jobs when they are submitted. It was not built or run.
+- `render_tests --gpu` (outside `build.bat test`) has two failures that have been in the logs since at least 2026-11-16 and did not change in this round: ambient occlusion at a contact (`lum(ao, contact) < lum(plain, contact) - 0.01`) and SSGI in a closed room (`ssgi_test.inl:182`). To be investigated separately.
+- The "documentation samples" step (`TutorialSnippets`) failed in one of the six full runs of this round on restoring the NuGet packages of a temporary project (`NETSDK1004`, the `me.interactions` samples) and passed when run again on the same files; in the other runs it was green. It looks like a race with `dotnet` processes left over from the script build in the editor, not a bug in the code.
+- Server performance after moving `WorkerPool` to the shared pool was measured once (Release, the same machine, the tree of commit `a0757dc` next to the current one): `navigation_bench --scene open1k --agents 1000,2000,5000 --threads 1,8 --ticks 600` gives e.g. 5000 agents / 8 threads 2.08 → 2.02 ms per tick, 1000 / 8 threads 0.50 → 0.41 ms; `realtime_bench` stays within ±8% in all sections (e.g. 500 + 500 entities in groups at 60 Hz: 2.61 → 2.39 ms; 10,000 projectiles: 1.17 → 1.19 ms), and network traffic (B/s per client) is identical. No regression is visible; the measurement was not repeated on another machine or under the load of many map instances.

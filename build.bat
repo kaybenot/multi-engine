@@ -1,32 +1,32 @@
 @echo off
 rem ===========================================================================
-rem  Multi Engine - budowanie silnika i edytora ze zrodel, bez IDE
+rem  Multi Engine - builds the engine and the editor from source, without an IDE
 rem
-rem    build.bat                  silnik C# + C++ (Release): edytor, GameServer, GameClient, testy
-rem    build.bat debug            to samo w Debug (kilka razy wolniejszy edytor: do debugowania silnika)
-rem    build.bat test             buduje i uruchamia testy silnika (C++ i C#, kod z tutoriali, undo w oknach edytora; testy bazy danych C#
-rem                               ida tez na PostgreSQL / MySQL, gdy ustawione sa ME_TEST_POSTGRES / ME_TEST_MYSQL).
-rem                               Testy ida domyslnie w Debug (asercje silnika wlaczone): build.bat release test - w Release
-rem    build.bat editor [args]    buduje i uruchamia edytor (np. --project D:\Gry\MojaGra)
+rem    build.bat                  C# + C++ engine (Release): editor, GameServer, GameClient, tests
+rem    build.bat debug            the same in Debug (a several times slower editor: for debugging the engine)
+rem    build.bat test             builds and runs the engine tests (C++ and C#, the tutorials' code, undo in the editor's
+rem                               windows; the C# database tests also run on PostgreSQL / MySQL when ME_TEST_POSTGRES /
+rem                               ME_TEST_MYSQL are set). Tests run in Debug by default (the engine's assertions are on):
+rem                               build.bat release test - in Release
+rem    build.bat editor [args]    builds and starts the editor (e.g. --project D:\Games\MyGame)
 rem
-rem  Release jest domyslny, zeby edytor uruchamiany na co dzien byl tym szybkim; edytor Debug ma "[Debug]" w tytule okna.
-rem    build.bat clean            usuwa build\ i bin\
-rem    build.bat web              proba renderera w przegladarce (Emscripten, WebGPU przegladarki): build\web\me_web_probe.html;
-rem                               wymaga emsdk (zmienna EMSDK albo emcc w PATH) i shaderow .wgsl z wczesniejszego builda
-rem                               (packages\me.graphics.webgpu\web\CMakeLists.txt)
+rem  Release is the default so that the editor used every day is the fast one; a Debug editor has "[Debug]" in its title.
+rem    build.bat clean            deletes build\ and bin\
+rem    build.bat web              the renderer experiment in the browser (Emscripten, the browser's WebGPU):
+rem                               build\web\me_web_probe.html; needs emsdk (the EMSDK variable or emcc in PATH) and the .wgsl
+rem                               shaders of an earlier build (packages\me.graphics.webgpu\web\CMakeLists.txt)
 rem
-rem  Po kazdym budowaniu w build\<Config>\sdk powstaje SDK silnika (cmake --install): naglowki,
-rem  biblioteki i find_package(MultiEngine) - z niego edytor buduje package C++ projektow, a autorzy
-rem  package moga budowac swoje biblioteki bez zrodel silnika (scripts\build-package.bat).
+rem  Every build installs the engine's SDK into build\<Config>\sdk (cmake --install): headers, libraries and
+rem  find_package(MultiEngine). The editor builds projects' C++ packages against it, and package authors can build
+rem  their libraries without the engine's sources (scripts\build-package.bat).
 rem
-rem  Przy kazdym budowaniu powstaje tez dokumentacja API: bin\docs\index.html
+rem  Every build also generates the API documentation: bin\docs\index.html
 rem
-rem  Gry (projekty) nie sa czescia silnika: ich skrypty i buildy robi edytor.
+rem  Games (projects) are not part of the engine: the editor builds their scripts and game builds.
 rem
-rem  Wymaga: .NET 8+ SDK, CMake 3.20+, kompilator MSVC (Visual Studio 2022
-rem  albo darmowe "Build Tools for Visual Studio 2022" z komponentem C++).
-rem  Ninja jest uzywany jesli jest dostepny (VS Build Tools go zawiera).
-rem ===========================================================================
+rem  Needs: .NET 8+ SDK, CMake 3.20+, the MSVC compiler (Visual Studio 2026, or the free "Build Tools for
+rem  Visual Studio 2026" with the C++ component; Visual Studio 2022 works too, without the WebGPU backend).
+rem  Ninja is used when available (the VS Build Tools include it).
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
 
@@ -41,7 +41,7 @@ if /i "%~1"=="test"    ( set "ACTION=test"    & shift & goto args )
 if /i "%~1"=="clean"   ( set "ACTION=clean"   & shift & goto args )
 if /i "%~1"=="web"     ( set "ACTION=web"     & shift & goto args )
 if /i "%~1"=="editor"  ( set "ACTION=editor"  & shift & goto collect_editor )
-echo Nieznany argument: %~1
+echo Unknown argument: %~1
 exit /b 2
 :collect_editor
 if "%~1"=="" goto args_done
@@ -57,7 +57,7 @@ if not defined CONFIG (
 if /i "%ACTION%"=="clean" (
     if exist build rmdir /s /q build
     if exist bin rmdir /s /q bin
-    echo Wyczyszczono.
+    echo Cleaned.
     exit /b 0
 )
 
@@ -66,23 +66,23 @@ if /i "%ACTION%"=="web" goto msvc
 
 rem ---------------------------------------------------------------- C#
 echo.
-echo === [1/3] C# silnika (dotnet build, %CONFIG%) ===
-where dotnet >nul 2>nul || ( echo BLAD: nie znaleziono dotnet w PATH. Zainstaluj .NET 8 SDK. & exit /b 1 )
-dotnet build managed\MultiEngine.sln -c %CONFIG% -nologo -v:minimal || ( echo BLAD: kompilacja C# silnika nie powiodla sie. & exit /b 1 )
+echo === [1/3] Engine C# (dotnet build, %CONFIG%) ===
+where dotnet >nul 2>nul || ( echo ERROR: dotnet not found in PATH. Install the .NET 8 SDK. & exit /b 1 )
+dotnet build managed\MultiEngine.sln -c %CONFIG% -nologo -v:minimal || ( echo ERROR: compiling the engine's C# failed. & exit /b 1 )
 rem Documentation site (bin\docs) from the /// comments of Engine.Managed + docs\manual. Not fatal.
-dotnet bin\tools\Engine.Tools.dll docs || echo UWAGA: nie udalo sie wygenerowac dokumentacji ^(bin\docs^).
+dotnet bin\tools\Engine.Tools.dll docs || echo WARNING: could not generate the documentation ^(bin\docs^).
 
 rem ---------------------------------------------------------------- MSVC
 :msvc
 echo.
-echo === [2/3] Srodowisko MSVC ===
+echo === [2/3] MSVC environment ===
 where cl >nul 2>nul && goto have_msvc
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-if not exist "%VSWHERE%" ( echo BLAD: nie znaleziono Visual Studio / Build Tools ^(vswhere.exe^). & exit /b 1 )
+if not exist "%VSWHERE%" ( echo ERROR: Visual Studio / Build Tools not found ^(vswhere.exe^). & exit /b 1 )
 set "VSDIR="
 for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
-if not defined VSDIR ( echo BLAD: Visual Studio jest, ale bez narzedzi C++ ^(komponent "MSVC x64/x86 build tools"^). & exit /b 1 )
-call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || ( echo BLAD: vcvars64.bat & exit /b 1 )
+if not defined VSDIR ( echo ERROR: Visual Studio is installed, but without the C++ tools ^(the "MSVC x64/x86 build tools" component^). & exit /b 1 )
+call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat" >nul || ( echo ERROR: vcvars64.bat & exit /b 1 )
 :have_msvc
 where cl
 rem An RC variable left over in the environment breaks CMake's resource-compiler detection.
@@ -98,34 +98,34 @@ rem ---------------------------------------------------------------- C++
 echo.
 if /i "%ACTION%"=="web" goto web
 echo === [3/3] C++ (CMake, %CONFIG%) ===
-where cmake >nul 2>nul || ( echo BLAD: nie znaleziono cmake. & exit /b 1 )
+where cmake >nul 2>nul || ( echo ERROR: cmake not found. & exit /b 1 )
 set "BUILDDIR=build\%CONFIG%"
 set "GEN="
 where ninja >nul 2>nul && set "GEN=-G Ninja"
 cmake --version | findstr /b "cmake"
 cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% >nul || (
-    echo Konfiguracja nieudana - czyszcze %BUILDDIR% i probuje jeszcze raz z pelnym logiem:
+    echo Configuration failed - cleaning %BUILDDIR% and trying again with the full log:
     rmdir /s /q "%BUILDDIR%" 2>nul
-    cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% || ( echo BLAD: konfiguracja CMake. & exit /b 1 )
+    cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% || ( echo ERROR: CMake configuration. & exit /b 1 )
 )
-cmake --build "%BUILDDIR%" --config %CONFIG% || ( echo BLAD: kompilacja C++. & exit /b 1 )
+cmake --build "%BUILDDIR%" --config %CONFIG% || ( echo ERROR: compiling C++. & exit /b 1 )
 
 rem With Ninja binaries land in build\<Config>\bin, with the VS generator in build\<Config>\bin\<Config>.
 set "BIN=%BUILDDIR%\bin"
 if exist "%BIN%\%CONFIG%\editor.exe" set "BIN=%BIN%\%CONFIG%"
 rem The SDK: what package authors (and the editor, for project packages with C++) build against.
-cmake --install "%BUILDDIR%" --prefix "%BUILDDIR%\sdk" --config %CONFIG% >nul || ( echo BLAD: instalacja SDK ^(%BUILDDIR%\sdk^). & exit /b 1 )
+cmake --install "%BUILDDIR%" --prefix "%BUILDDIR%\sdk" --config %CONFIG% >nul || ( echo ERROR: installing the SDK ^(%BUILDDIR%\sdk^). & exit /b 1 )
 echo.
-echo Gotowe: %BIN%  ^(SDK: %BUILDDIR%\sdk^)
+echo Done: %BIN%  ^(SDK: %BUILDDIR%\sdk^)
 
 if /i "%ACTION%"=="test" (
     echo.
-    echo === Testy ===
+    echo === Tests ===
     rem a package built outside the engine, against the SDK (tests\sdk_project)
     set "SDKPROJ=%CD%\%BUILDDIR%\sdk-test"
     if exist "!SDKPROJ!" rmdir /s /q "!SDKPROJ!"
     xcopy /e /i /q tests\sdk_project "!SDKPROJ!" >nul
-    call scripts\build-package.bat "!SDKPROJ!\Packages\com.example.hello\Native" "!SDKPROJ!\Library\PackageBuilds\com.example.hello\obj" "!SDKPROJ!\Library\PackageBuilds\com.example.hello" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\sdk-test.log" 2>&1 || ( type "%BUILDDIR%\sdk-test.log" & echo BLAD: package z SDK. & exit /b 1 )
+    call scripts\build-package.bat "!SDKPROJ!\Packages\com.example.hello\Native" "!SDKPROJ!\Library\PackageBuilds\com.example.hello\obj" "!SDKPROJ!\Library\PackageBuilds\com.example.hello" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\sdk-test.log" 2>&1 || ( type "%BUILDDIR%\sdk-test.log" & echo ERROR: package built against the SDK. & exit /b 1 )
     "%BIN%\engine_tests.exe" --sdk-project "!SDKPROJ!" || exit /b 1
     rem accounts with .NET: package me.auth's C# behind the netcode (play mode, dev accounts, bans)
     "%BIN%\managed_auth_tests.exe" || exit /b 1
@@ -135,23 +135,23 @@ if /i "%ACTION%"=="test" (
     rem checks Ctrl+Z / Ctrl+Y. It needs a GPU and a desktop: ME_TEST_SKIP_EDITOR=1 skips it.
     if not "%ME_TEST_SKIP_EDITOR%"=="1" (
         start "" /wait "%BIN%\editor.exe" --self-test undo --report "%CD%\%BUILDDIR%\undo-selftest.json"
-        if errorlevel 1 ( echo BLAD: undo w oknach edytora, raport: %BUILDDIR%\undo-selftest.json & exit /b 1 )
-        echo Undo w oknach edytora: OK
+        if errorlevel 1 ( echo ERROR: undo in the editor's windows, report: %BUILDDIR%\undo-selftest.json & exit /b 1 )
+        echo Undo in the editor's windows: OK
         rem the agent mode: the editor in the background ^(no window^) driven through MCP ^(docs\design\agent-mode.md^)
         start "" /wait "%BIN%\editor.exe" --self-test agent --report "%CD%\%BUILDDIR%\agent-selftest.json"
-        if errorlevel 1 ( echo BLAD: tryb agenta w tle, raport: %BUILDDIR%\agent-selftest.json & exit /b 1 )
-        echo Tryb agenta w tle: OK
+        if errorlevel 1 ( echo ERROR: background agent mode, report: %BUILDDIR%\agent-selftest.json & exit /b 1 )
+        echo Background agent mode: OK
     )
     rem Frame Debugger coverage: every pass, resource and pipeline of every effect readable by the debugger
     rem ^(names, labels, no native commands, GPU times^), pass groups and the tree, and the stress test of the
     rem window's operations ^(replays, previews, pixel history, limits, many captures; --stress-full: every
     rem command^). Needs a GPU: ME_TEST_SKIP_GPU=1 skips it.
     if not "%ME_TEST_SKIP_GPU%"=="1" (
-        "%BIN%\frame_capture_tests.exe" --stress || ( echo BLAD: pokrycie Frame Debuggera ^(frame_capture_tests^) & exit /b 1 )
+        "%BIN%\frame_capture_tests.exe" --stress || ( echo ERROR: Frame Debugger coverage ^(frame_capture_tests^) & exit /b 1 )
     )
     rem shader warm-up and the pipeline cache ^(docs\design\pipeline-cache.md^): the cache file always; with a GPU the cache
     rem between runs and the coverage test: after the warm-up no pipeline is made while render_bench's scenes are drawn
-    "%BIN%\pipeline_cache_tests.exe" || ( echo BLAD: rozgrzewanie shaderow ^(pipeline_cache_tests^) & exit /b 1 )
+    "%BIN%\pipeline_cache_tests.exe" || ( echo ERROR: shader warm-up ^(pipeline_cache_tests^) & exit /b 1 )
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio
@@ -182,20 +182,20 @@ if /i "%ACTION%"=="test" (
     rem fast networked interactions: clock, input stream, prediction, actions, groups, judging, projectiles (scenarios)
     "%BIN%\realtime_tests.exe" || exit /b 1
     echo.
-    echo === Testy C# ^(baza danych, prefs, konta^) ===
+    echo === C# tests ^(database, prefs, accounts^) ===
     dotnet bin\tests\Engine.Managed.Tests.dll || exit /b 1
     echo.
-    echo === Usluga kont ^(templates\services\AccountService^) ===
+    echo === Account service ^(templates\services\AccountService^) ===
     dotnet build tests\AccountService.Tests -c %CONFIG% -nologo -v:minimal || exit /b 1
     dotnet bin\tests\AccountService\AccountService.Tests.dll || exit /b 1
     echo.
-    echo === Kod z tutoriali ^(docs\tutorials^) jako projekt gry ===
+    echo === The tutorials' code ^(docs\tutorials^) as a game project ===
     dotnet build tests\TutorialSnippets -c %CONFIG% -nologo -v:minimal || exit /b 1
     dotnet bin\tests\TutorialSnippets\TutorialSnippets.dll "%CD%" || exit /b 1
 )
 if /i "%ACTION%"=="editor" (
     echo.
-    echo === Edytor ===
+    echo === Editor ===
     start "Multi Engine Editor" "%BIN%\editor.exe" !EDITORARGS!
 )
 exit /b 0
@@ -203,12 +203,12 @@ exit /b 0
 rem ---------------------------------------------------------------- web probe (Emscripten)
 :web
 echo.
-echo === Proba w przegladarce (Emscripten) ===
+echo === Browser experiment (Emscripten) ===
 if defined EMSDK if exist "%EMSDK%\emsdk_env.bat" call "%EMSDK%\emsdk_env.bat" >nul 2>nul
-where emcc >nul 2>nul || ( echo BLAD: nie znaleziono Emscriptena: ustaw EMSDK na folder emsdk ^(np. set EMSDK=D:\Apps\emsdk^) albo dodaj emcc do PATH. & exit /b 1 )
-if not exist "build\%CONFIG%\shaders\*.wgsl" ( echo BLAD: brak shaderow .wgsl w build\%CONFIG%\shaders: najpierw build.bat %CONFIG%. & exit /b 1 )
+where emcc >nul 2>nul || ( echo ERROR: Emscripten not found: set EMSDK to the emsdk folder ^(e.g. set EMSDK=D:\Apps\emsdk^) or add emcc to PATH. & exit /b 1 )
+if not exist "build\%CONFIG%\shaders\*.wgsl" ( echo ERROR: no .wgsl shaders in build\%CONFIG%\shaders: run build.bat %CONFIG% first. & exit /b 1 )
 call emcmake cmake -S packages\me.graphics.webgpu\web -B build\web -G Ninja -DCMAKE_BUILD_TYPE=Release "-DME_SHADER_DIR=%CD%\build\%CONFIG%\shaders" || exit /b 1
 cmake --build build\web || exit /b 1
 echo.
-echo Gotowe: build\web\me_web_probe.html  (serwer http w tym folderze, np. py -m http.server -d build\web, i przegladarka z WebGPU)
+echo Done: build\web\me_web_probe.html  (serve this folder over http, e.g. py -m http.server -d build\web, and open it in a browser with WebGPU)
 exit /b 0

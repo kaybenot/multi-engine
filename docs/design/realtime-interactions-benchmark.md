@@ -1,73 +1,73 @@
-# Szybkie interakcje w sieci: pomiary
+# Fast networked interactions: measurements
 
-Wyniki benchmarku `realtime_bench` (Release) i testów scenariuszowych `realtime_tests` dla
-[realtime-interactions.md](realtime-interactions.md). Każdy etap dopisuje swoje sekcje.
+Results of the `realtime_bench` benchmark (Release) and the `realtime_tests` scenario tests for
+[realtime-interactions.md](realtime-interactions.md). Each stage adds its own sections.
 
-Uruchomienie:
+Running:
 
 ```bat
 build.bat release
-build\Release\bin\realtime_bench.exe            :: wszystkie sekcje
-build\Release\bin\realtime_bench.exe baseline   :: jedna sekcja
+build\Release\bin\realtime_bench.exe            :: all sections
+build\Release\bin\realtime_bench.exe baseline   :: one section
 ```
 
-Środowisko: serwer i klienci w jednym procesie (`PlaySession`), sieć w pamięci; czas ticku serwera to
-`MapInstance::stats().tickMs` (cały tick: gra, systemy pakietów, replikacja), bajty to wszystko, co serwer wysłał
-klientom, podzielone przez liczbę klientów i sekundy.
+Environment: the server and clients in one process (`PlaySession`), an in-memory network; the server's tick time is
+`MapInstance::stats().tickMs` (the whole tick: game, package systems, replication), bytes are everything the server sent
+to clients, divided by the number of clients and seconds.
 
-## Cele
+## Goals
 
-| Cel | Wartość orientacyjna |
+| Goal | Target value |
 |---|---|
-| nagrywanie historii, 500 encji w grupach | < 0,1 ms na tick |
-| 1000 rozstrzygnięć interakcji na sekundę | < 0,5 ms na tick (bez kosztu resolverów projektu) |
-| 2000 aktywnych pocisków balistycznych | zero ruchu sieciowego na tick poza startem, zmianą toru i końcem |
-| zgodność predykcji celu z serwerem (ping 20/80/150 ms, jitter ±15 ms, utrata 2 %) | ≥ 99 % |
-| widz w `Engaged`: wynik przed końcem elastycznego zatrzymania | ≥ 95 % |
+| recording history, 500 entities in groups | < 0.1 ms per tick |
+| 1000 interaction resolutions per second | < 0.5 ms per tick (without the cost of the project's resolvers) |
+| 2000 active ballistic projectiles | zero network traffic per tick apart from launch, trajectory change and end |
+| the target's prediction agrees with the server (ping 20/80/150 ms, jitter ±15 ms, 2% loss) | ≥ 99% |
+| a watcher in `Engaged`: the result before the end of the elastic hit-stop | ≥ 95% |
 
-## Etap 0: punkt odniesienia
+## Stage 0: baseline
 
-Instancja z 500 poruszającymi się encjami i 4 klientami (opóźnienie 40 ms), bez nowych systemów. Kolejne etapy
-porównują swoje systemy z tym kosztem. Wyniki Release: sekcja „Etap 1” (pierwszy pomiar w Release).
+An instance with 500 moving entities and 4 clients (40 ms latency), without the new systems. Later stages compare
+their systems against this cost. Release results: the "Stage 1" section (the first measurement in Release).
 
-## Wyniki (Release, wszystkie etapy)
+## Results (Release, all stages)
 
-Sprzęt: AMD Ryzen 7 5800X (8 rdzeni, 16 wątków), 32 GB RAM, Windows 11, MSVC, Release. Instancje tickują na jednym
-wątku (`instanceThreads = 1`), więc liczby to koszt jednej instancji. Pomiar z 26.11.2026, po etapie 9.
+Hardware: AMD Ryzen 7 5800X (8 cores, 16 threads), 32 GB RAM, Windows 11, MSVC, Release. Instances tick on one
+thread (`instanceThreads = 1`), so the numbers are the cost of one instance. Measured on 26.11.2026, after stage 9.
 
-### Cele
+### Goals
 
-| Cel | Wymagane | Zmierzone | Gdzie |
+| Goal | Required | Measured | Where |
 |---|---|---|---|
-| nagrywanie historii, 500 encji w grupach | < 0,1 ms / tick | **0,050 ms** (60 Hz), 0,056 ms (20 Hz) | `groups` |
-| 1000 rozstrzygnięć / s | < 0,5 ms / tick | **0,028 ms** kolejki (0,093 ms cały tick instancji); 4000 / s: 0,19 ms | `interactions` |
-| 2000 pocisków balistycznych | 0 B na tick w locie | **0 B** w 3 s lotu (koszt 0,24 ms / tick; 10 000: 1,33 ms) | `projectiles` |
-| zgodność predykcji sędziego (20–160 ms, jitter ±15 ms, utrata 2 %) | ≥ 99 % | **100 %** (230 / 230; test `TargetView`: 133 / 133 na każdym z pingów 20, 80, 150 ms) | `client`, `realtime_tests` |
-| widz Engaged: wynik przed końcem zatrzymania | ≥ 95 % | **100 %** (267 kontaktów; Observing 98,9 %) | `testWatchersSeeResults` |
+| recording history, 500 entities in groups | < 0.1 ms / tick | **0.050 ms** (60 Hz), 0.056 ms (20 Hz) | `groups` |
+| 1000 resolutions / s | < 0.5 ms / tick | **0.028 ms** of the queue (0.093 ms for the instance's whole tick); 4000 / s: 0.19 ms | `interactions` |
+| 2000 ballistic projectiles | 0 B per tick in flight | **0 B** in 3 s of flight (cost 0.24 ms / tick; 10,000: 1.33 ms) | `projectiles` |
+| the judge's prediction agrees (20–160 ms, jitter ±15 ms, 2% loss) | ≥ 99% | **100%** (230 / 230; `TargetView` test: 133 / 133 at each of the pings 20, 80, 150 ms) | `client`, `realtime_tests` |
+| Engaged watcher: result before the end of the hit-stop | ≥ 95% | **100%** (267 contacts; Observing 98.9%) | `testWatchersSeeResults` |
 
-### Koszt po stronie klienta i ruch
+### Client-side cost and traffic
 
-| Co | Wynik |
+| What | Result |
 |---|---|
-| klient w walce (8 graczy, grupy, 200 strzał, predykcja sędziego) | **0,018 ms / klatkę** (najgorsza klatka 0,079 ms) |
-| ruch do klienta w tej walce | 8,8 kB/s |
-| strumień wejść, zawsze włączony | 1,7 kB/s w górę, 0,35 kB/s w dół (potwierdzenia), +0,001 ms / tick przy 16 graczach |
-| start akcji | 141 B raz, 0 B w trakcie (`realtime_tests`) |
-| `Actions.IsInWindow` | 7–13 ns na zapytanie |
-| grupy (167 grup, 500 członków) | 0,19 ms / tick budowania grup + 0,05 ms historii |
-| gra bez nowych funkcji | 0 grup, 0 historii, 0 B dodatkowych (wiersz „0 in groups”: ten sam ruch co punkt odniesienia) |
+| a client in combat (8 players, groups, 200 arrows, judge prediction) | **0.018 ms / frame** (worst frame 0.079 ms) |
+| traffic to the client in that combat | 8.8 kB/s |
+| the input stream, always on | 1.7 kB/s up, 0.35 kB/s down (acknowledgements), +0.001 ms / tick with 16 players |
+| starting an action | 141 B once, 0 B during it (`realtime_tests`) |
+| `Actions.IsInWindow` | 7–13 ns per query |
+| groups (167 groups, 500 members) | 0.19 ms / tick of building groups + 0.05 ms of history |
+| a game without the new features | 0 groups, 0 history, 0 extra B (the "0 in groups" row: the same traffic as the baseline) |
 
-### Zmiany po pierwszym pomiarze Release
+### Changes after the first Release measurement
 
-* **Pociski: 2,74 → 0,24 ms / tick (2000 w locie).** Sprawdzanie trafień robiło dla każdej pary (pocisk, gracz)
-  wyszukanie w mapie mieszającej i liniowe przejście po zgłoszeniach opóźnienia widoku, a test odległości pomijał
-  graczy; `castWorld` szukał komponentów po nazwie przy każdym promieniu. Teraz: cele z ich osią i opóźnieniem raz
-  na tick, test odległości dla każdej pary (dla gracza: część toru z ostatnich 1,2 s), mapa tylko dla par blisko,
-  identyfikatory komponentów raz.
-* **Predykcja w benchmarku 97,4 % → 100 %:** pomiar liczył predykcje, na których wynik jeszcze nie dotarł w chwili
-  końca pomiaru; porównanie wejść sędziego po obu stronach dla każdego rozstrzygnięcia nie znalazło żadnej różnicy.
+* **Projectiles: 2.74 → 0.24 ms / tick (2000 in flight).** Hit checking did, for every (projectile, player) pair,
+  a hash map lookup and a linear walk over the view-delay reports, and the distance test skipped
+  players; `castWorld` looked components up by name on every ray. Now: targets with their timeline and delay once
+  per tick, a distance test for every pair (for a player: the part of the trajectory from the last 1.2 s), the map only for close pairs,
+  component ids once.
+* **Prediction in the benchmark 97.4% → 100%:** the measurement counted predictions whose result had not arrived yet at
+  the end of the measurement; comparing the judge's inputs on both sides for every resolution found no difference.
 
-### Pełne wyjście `realtime_bench all`
+### Full output of `realtime_bench all`
 
 | section | entities | tick rate | clients | ms / server tick | B/s per client |
 |---|---|---|---|---|---|
@@ -112,11 +112,10 @@ wątku (`instanceThreads = 1`), więc liczby to koszt jednej instancji. Pomiar z
 |---|---|---|---|---|
 | client | 8 players, 16 in groups, 200 arrows | 0.018 (worst 0.079) | 8785 | 100.0 % (230 of 230) |
 
-### Testy scenariuszowe (`realtime_tests`, Debug i Release: 263 sprawdzenia, 0 błędów)
+### Scenario tests (`realtime_tests`, Debug and Release: 263 checks, 0 failures)
 
-Wyniki każdego etapu: `realtime-interactions.md` §12. Najważniejsze: zegar 2–3 ms średniego błędu; watermark
-dokładny przy 10 % utraty i przestawiania; predykcja bez korekt od jittera; akcje: te same odpowiedzi na serwerze
-i 3 klientach; `TargetView` zgodny z ekranem gracza w 100 %; lag switch bez korzyści; 1v1v1 przyczynowo poprawne;
-2000 pocisków bez ruchu sieci, tory identyczne co do bitu; odbicie bez skoku; widzowie bez poprawionych wyników;
-bezpieczeństwo (zawyżone D, cofnięte wejścia, szybki zegar, limity, walidator); determinizm 1 vs 4 wątki.
-
+Results of each stage: `realtime-interactions.md` §12. The most important: the clock has an average error of 2–3 ms; the watermark is
+exact with 10% loss and reordering; prediction without corrections caused by jitter; actions: the same answers on the server
+and 3 clients; `TargetView` agrees with the player's screen 100% of the time; a lag switch gives no advantage; 1v1v1 is causally correct;
+2000 projectiles without network traffic, trajectories identical to the bit; a bounce without a jump; watchers never see corrected results;
+security (inflated D, rewound inputs, fast clock, limits, validator); determinism 1 vs 4 threads.

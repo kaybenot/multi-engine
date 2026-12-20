@@ -1,4 +1,5 @@
 #include "me/animation/AnimatorController.h"
+#include "me/animation/AnimationClip.h"
 
 #include <algorithm>
 #include <functional>
@@ -34,6 +35,14 @@ const char* const* boneMaskPresets(size_t& count) {
     return kPresets;
 }
 
+BoneMask clipRegionMask(const AnimationClip& clip) {
+    BoneMask m;
+    m.preset = clip.regionPreset;
+    m.bones = clip.regionBones;
+    m.exclude = clip.regionExclude;
+    return m;
+}
+
 std::vector<float> resolveMask(const BoneMask& mask, const Skeleton& s) {
     const size_t n = s.bones.size();
     if (mask.empty()) return std::vector<float>(n, 1.0f);
@@ -50,7 +59,7 @@ std::vector<float> resolveMask(const BoneMask& mask, const Skeleton& s) {
         }
     };
     if (!mask.preset.empty()) {
-        const Humanoid h = detectHumanoid(s);
+        const Humanoid h = humanoidOf(s);
         auto bone = [&](HumanBone b) { return h[b].empty() ? -1 : s.find(h[b]); };
         auto first = [&](std::initializer_list<HumanBone> bones) {
             for (HumanBone b : bones)
@@ -146,11 +155,13 @@ nlohmann::json machineJson(const AnimatorController& machine) {
             if (c.op <= ConditionOp::NotEqual) cj["value"] = c.value;
             conditions.push_back(std::move(cj));
         }
-        transitionsJson.push_back({{"from", t.from < 0 ? std::string("Any") : stateName(t.from)},
-                                   {"to", stateName(t.to)},
-                                   {"conditions", conditions},
-                                   {"exitTime", t.exitTime},
-                                   {"duration", t.duration}});
+        json tj{{"from", t.from < 0 ? std::string("Any") : stateName(t.from)},
+                {"to", stateName(t.to)},
+                {"conditions", conditions},
+                {"exitTime", t.exitTime},
+                {"duration", t.duration}};
+        if (t.crossFade) tj["blend"] = "crossfade";
+        transitionsJson.push_back(std::move(tj));
     }
     return json{{"defaultState", states.empty() ? std::string() : stateName(defaultState)}, {"states", statesJson}, {"transitions", transitionsJson}};
 }
@@ -229,6 +240,7 @@ void parseMachine(const nlohmann::json& j, AnimatorController& out, const std::f
         }
         t.exitTime = tj.value("exitTime", -1.0f);
         t.duration = std::max(0.0f, tj.value("duration", 0.2f));
+        t.crossFade = tj.value("blend", std::string("inertial")) == "crossfade";
         if (t.conditions.empty() && t.exitTime < 0.0f) {
             warn("transition " + from + " -> " + to + " has neither conditions nor an exit time: it uses exit time 1");
             t.exitTime = 1.0f;

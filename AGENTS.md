@@ -24,6 +24,7 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
   me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP), web/: renderer in the browser (build.bat web)
   me.render.universal/     SceneRenderer, clustered forward, shadows, renderer features, Slang shaders, MultiEngine.Rendering.Universal (C#)
   me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)
+  me.animation.studio/     Animation Studio: the workspace for posing (IK within joint limits), keying and rig editing (editor only)
   me.audio/                AudioEngine (miniaudio), sound events, mixer and snapshots, Audio Designer, MultiEngine.Audio (C#)
   me.audio.steamaudio/     Steam Audio as the me.audio spatializer
   me.ui/                   game UI: .meui documents and .meuss sheets, layout, styles, bindings, UI Builder, MultiEngine.UI (C#)
@@ -92,6 +93,8 @@ The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP 
 - Add tests next to the code they cover (`tests/` or `packages/<id>/tests/`), and keep CI green.
 
 **Branches and commits.** Larger pieces of work are developed on a feature branch and merged into `main` through a pull request. Commit messages and pull request descriptions say what changed and why, in English.
+
+**Releases.** Never change the engine version by hand. Every push to `main` refreshes the "Release v<version>" pull request (branch `release/next`: the version bump and a `CHANGELOG.md` section from the titles of merged pull requests, so write titles that read well in a changelog). Merging it builds Windows and Linux archives, tags `v<version>` and publishes a GitHub Release with `engine-release.json`, which the [hub](https://github.com/kaybenot/multi-engine-hub) reads. Label a pull request `skip-changelog` to leave it out; label the release pull request `release:patch` or `release:major` to change the default minor bump. Details: [releases](docs/design/releases.md).
 
 ## AI assistants and the editor
 

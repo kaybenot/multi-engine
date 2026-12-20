@@ -1,0 +1,186 @@
+# Engine releases (docs/design/releases.md).
+#
+# Every push to main does one of two things:
+#   - the version in CMakeLists.txt has no tag yet (the release pull request was just merged): build the engine
+#     for Windows and Linux, then tag v<version> and publish a GitHub Release with the archives and
+#     engine-release.json, the manifest the hub reads;
+#   - otherwise: refresh the release pull request (branch release/next): the next version and the changelog of
+#     every pull request merged since the last release.
+# Needs Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the release (off: only build, e.g. to try the build of a branch)"
+        type: boolean
+        default: true
+
+# one at a time, never cancelled: a release build must finish before the next push is looked at
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - id: plan
+        run: python3 scripts/release/release.py plan
+      - name: Release pull request
+        if: steps.plan.outputs.release != 'true' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/release/release.py prepare-pr
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      SCCACHE_DIR: ${{ github.workspace }}\.sccache
+      SCCACHE_CACHE_SIZE: 4G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/cache@v5
+        with:
+          path: build/Release/_deps
+          key: deps-windows-release-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: actions/cache/restore@v5
+        with:
+          path: .sccache
+          key: sccache-windows-release-${{ github.run_id }}
+          restore-keys: sccache-windows-release-
+      # deploy.bat: build.bat release, cmake --install into dist\MultiEngine-<version>-<commit>-windows-x64, the MSVC
+      # runtime and the start files. The archive gets the plain release name (no commit).
+      - name: Build and package
+        shell: pwsh
+        run: |
+          cmd /c "call deploy.bat nozip 2>&1"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $src = Get-ChildItem dist -Directory -Filter 'MultiEngine-*-windows-x64' | Select-Object -First 1
+          if (-not $src) { Write-Host '::error::deploy.bat made no dist\MultiEngine-*-windows-x64 folder'; exit 1 }
+          $name = "MultiEngine-${{ needs.plan.outputs.version }}-windows-x64"
+          New-Item -ItemType Directory -Force release | Out-Null
+          Rename-Item $src.FullName $name
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f "release\$name.zip" -C dist $name
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "release\$name.zip"
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .sccache
+          key: sccache-windows-release-${{ github.run_id }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64
+          path: release/*.zip
+          compression-level: 0
+
+  linux:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Tools and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
+      - uses: actions/cache@v5
+        with:
+          path: build/linux-release/_deps
+          key: deps-linux-release-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-linux-release-${{ github.run_id }}
+          restore-keys: ccache-linux-release-
+      # the tests are CI's job (the Windows job of ci.yml); the release builds only what it ships
+      - name: Build
+        env:
+          ME_CMAKE_ARGS: -DME_BUILD_TESTS=OFF
+        run: bash ./build.sh release
+      - name: Package
+        run: |
+          name="MultiEngine-${{ needs.plan.outputs.version }}-linux-x64"
+          cmake --install build/linux-release --prefix "dist/$name" > /dev/null
+          for f in bin/editor bin/GameServer bin/GameClient bin/managed/Engine.Managed.dll templates/project; do
+            [ -e "dist/$name/$f" ] || { echo "::error::the package lacks $f"; exit 1; }
+          done
+          printf 'Multi Engine %s\nCommit: %s\n' "${{ needs.plan.outputs.version }}" "$GITHUB_SHA" > "dist/$name/VERSION.txt"
+          mkdir -p release
+          tar -C dist -czf "release/$name.tar.gz" "$name"
+          ls -l release
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-linux-release-${{ github.run_id }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux-x64
+          path: release/*.tar.gz
+          compression-level: 0
+
+  publish:
+    needs: [plan, windows, linux]
+    # only main is released; a run by hand can turn publishing off to try a branch's build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v6
+        with:
+          path: release
+          merge-multiple: true
+      - name: Manifest and notes
+        run: |
+          python3 scripts/release/release.py manifest "${{ needs.plan.outputs.version }}" release
+          python3 scripts/release/release.py notes "${{ needs.plan.outputs.version }}" > notes.md
+      # the tag is made here, on the commit that was built, only after every platform built
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ needs.plan.outputs.tag }}" release/* \
+            --target "$GITHUB_SHA" \
+            --title "Multi Engine ${{ needs.plan.outputs.version }}" \
+            --notes-file notes.md

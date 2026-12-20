@@ -49,7 +49,7 @@ public static unsafe class Animation
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
     /// <param name="clip">The clip's name, as the model's import settings list it.</param>
-    /// <param name="fade">Seconds of cross-fade from what played before.</param>
+    /// <param name="fade">Seconds of the transition from what played before (inertialized; <see cref="AnimationPlayer.FlagCrossFade"/> cross-fades).</param>
     /// <param name="speed">Playback speed (1 = normal).</param>
     /// <param name="loop">False: play once and hold the last frame.</param>
     /// <param name="clips">A model file to take the clip from; none = the entity's own model.</param>
@@ -73,7 +73,7 @@ public static unsafe class Animation
     /// not sent while the clip plays: clients compute them from the tick the clip started on.</summary>
     /// <param name="entity">The entity that plays it (the clip's "self"; its parts hang on it through Attachment).</param>
     /// <param name="motion">The .clip or .blendtree asset.</param>
-    /// <param name="fade">Seconds of cross-fade.</param>
+    /// <param name="fade">Seconds of the transition.</param>
     /// <param name="speed">Playback speed (1 = normal).</param>
     /// <example>
     /// <code>
@@ -97,7 +97,7 @@ public static unsafe class Animation
     /// <summary>Plays a clip file (.clip) and says whether it loops, whatever the clip's own setting.</summary>
     /// <param name="entity">The entity that plays it.</param>
     /// <param name="clip">The .clip asset.</param>
-    /// <param name="fade">Seconds of cross-fade.</param>
+    /// <param name="fade">Seconds of the transition.</param>
     /// <param name="speed">Playback speed (1 = normal).</param>
     /// <param name="loop">False: play once and hold the last frame.</param>
     /// <example>

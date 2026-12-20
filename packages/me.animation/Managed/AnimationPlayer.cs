@@ -45,12 +45,16 @@ public partial struct AnimationPlayer : IComponent
     /// <summary>Flags bit: <see cref="StartTick"/> and <see cref="StartTime"/> were set by whoever started the clip
     /// (package me.actions: an action's clip starts when the action started); the server keeps them.</summary>
     public const uint FlagExplicitStart = 1u << 3;
+    /// <summary>Flags bit: blend to a new clip by cross-fading the two (both evaluated) instead of the default
+    /// inertialized transition, where the difference from the pose on screen decays to zero over <see cref="Fade"/>
+    /// seconds and only the new clip is evaluated.</summary>
+    public const uint FlagCrossFade = 1u << 4;
     /// <summary>Flags bits 8..15: with <see cref="FlagExplicitStart"/> over an <see cref="Animator"/>, the bones the clip
     /// takes: 0 = all of them, else 1 + the index of a mask preset ("upperBody", "lowerBody", "head", "arms",
     /// "leftArm", "rightArm", "legs"). Package me.actions writes it from the action's <c>clip.mask</c>.</summary>
     public const uint FlagMaskBits = 0xFFu << 8;
 
-    /// <summary>No clip (bind pose), normal speed, 0.2 s cross-fades.</summary>
+    /// <summary>No clip (bind pose), normal speed, 0.2 s transitions.</summary>
     public AnimationPlayer()
     {
         Clip = default;

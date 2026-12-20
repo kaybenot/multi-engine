@@ -68,7 +68,7 @@ jobs:
         shell: pwsh
         run: |
           $log = Get-Content build-test.log
-          $bad = $log | Select-String -Pattern '^\s*FAILED[: ]', '^\[ FAIL \]', 'BLAD:', 'checks, [1-9]\d* (failed|failures)', ': (fatal )?error (C|LNK)\d+'
+          $bad = $log | Select-String -Pattern '^\s*FAILED[: ]', '^\[ FAIL \]', '^ERROR: ', 'checks, [1-9]\d* (failed|failures)', ': (fatal )?error (C|LNK)\d+'
           if ($bad) { $bad | ForEach-Object { Write-Host "::error::$($_.Line)" }; exit 1 }
           if (-not ($log | Select-String -SimpleMatch 'tutorial snippets: ok')) {
             Write-Host '::error::the test run did not reach its last step (tutorial snippets)'; exit 1
@@ -88,13 +88,37 @@ jobs:
   linux-server:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # compiler cache, kept between runs like the Windows job's sccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
     steps:
       - uses: actions/checkout@v6
       - name: Tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+      # the release scripts (.github/workflows/release.yml) and the version kept in two files
+      - name: Release scripts
+        run: |
+          python3 scripts/release/test_release.py
+          python3 scripts/release/release.py check
       - uses: actions/cache@v5
         with:
           path: build/linux-release/_deps
           key: deps-linux-server-${{ hashFiles('cmake/DependenciesCore.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-linux-server-${{ github.run_id }}
+          restore-keys: ccache-linux-server-
       - name: Build the dedicated server
         run: bash ./build.sh release server
+      - name: Compiler cache stats
+        if: always()
+        run: ccache --show-stats
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-linux-server-${{ github.run_id }}

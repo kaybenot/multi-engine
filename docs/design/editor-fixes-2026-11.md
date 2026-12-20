@@ -1,633 +1,633 @@
-# Poprawki edytora i renderera (listopad 2026)
+# Editor and renderer fixes (November 2026)
 
-Osiem poprawek zgłoszonych po pracy z projektem `MultiShowcase`: ładowanie projektu, siatka edytora,
-placeholdery, wartości domyślne `Model`, motyw, grupy komponentów, chmury i wspólne undo. Każdy punkt
-to osobny etap i osobny commit („Poprawki edytora, etap N: …”), po którym `build.bat test` przechodzi,
-a edytor, `MultiShowcase` i tryb gry (serwer + klienci) działają.
+Eight fixes reported after working with the `MultiShowcase` project: project loading, the editor grid,
+placeholders, `Model` defaults, the theme, component groups, clouds and shared undo. Each item
+is a separate stage and a separate commit ("Editor fixes, stage N: …"), after which `build.bat test` passes,
+and the editor, `MultiShowcase` and play mode (server + clients) work.
 
-Zrzuty „przed / po”: [editor-fixes-2026-11/](editor-fixes-2026-11/). Pomiary w buildzie Debug
-(`build.bat`), RTX 3070, projekt `MultiShowcase` (scena startowa `Hub.scene`, 87 encji), chyba że
-napisano inaczej.
+"Before / after" screenshots: [editor-fixes-2026-11/](editor-fixes-2026-11/). Measurements in a Debug build
+(`build.bat`), RTX 3070, the `MultiShowcase` project (start scene `Hub.scene`, 87 entities), unless
+stated otherwise.
 
 ---
 
-## Etap 1 — otwieranie projektu bez zawieszania okna
+## Stage 1: opening a project without freezing the window
 
-### Stan wyjściowy (sprawdzony w kodzie i zmierzony)
+### Starting state (checked in the code and measured)
 
-`EditorApp::openProject` robił wszystko po kolei na wątku głównym, a przy `--project` jeszcze przed
-pokazaniem okna. Pomiar każdego kroku (tymczasowe logi czasu w `openProject` i w pętli `main.cpp`):
+`EditorApp::openProject` did everything in sequence on the main thread, and with `--project` even before
+the window was shown. Measurement of each step (temporary timing logs in `openProject` and in the `main.cpp` loop):
 
-| Krok | Ciepły start | Zimny start (kopia projektu bez `Library/`) |
+| Step | Warm start | Cold start (a copy of the project without `Library/`) |
 |---|---:|---:|
 | `Project::load` + `closeProject` | 4 ms | 3 ms |
-| `assets_.open` (skan `Assets/`, `Audio/`, pliki `.meta`) | 350–400 ms | 330 ms |
-| `loadPackages` (biblioteki edytora pakietów) | 55–72 ms | 61 ms |
+| `assets_.open` (scan of `Assets/`, `Audio/`, `.meta` files) | 350–400 ms | 330 ms |
+| `loadPackages` (package editor libraries) | 55–72 ms | 61 ms |
 | `writeEngineProps`, `refreshAiFiles`, `ensureEditorScriptsProject`, `buildOutdatedPackages` | 6 ms | 6 ms |
-| `refreshAssets` (`refresh` + importery pakietów) | 400–500 ms | **22 957 ms** |
-| `loadManagedModule` (.NET, typy, narzędzia, rozszerzenia C#) | 170–190 ms | 149 ms |
+| `refreshAssets` (`refresh` + package importers) | 400–500 ms | **22,957 ms** |
+| `loadManagedModule` (.NET, types, tools, C# extensions) | 170–190 ms | 149 ms |
 | `openScene` | 40–65 ms | 66 ms |
-| `codeEditor_.openProject`, `checkRecovery`, sprawdzenie skryptów | 15 ms | 12 ms |
-| **Razem, jedna zablokowana klatka** | **1,0–1,2 s** | **23,6 s** |
+| `codeEditor_.openProject`, `checkRecovery`, script check | 15 ms | 12 ms |
+| **Total, one blocked frame** | **1.0–1.2 s** | **23.6 s** |
 
-Po otwarciu kolejne klatki: 330–480 ms (pierwsze rysowanie całego edytora: UI 178 ms, render 144 ms),
-200 i 420 ms (wczytywanie meshy, tekstur, materiałów: łącznie ok. 40 ms, reszta to pierwsze
-rysowanie), a potem co 3 sekundy skok UI o 120–220 ms. Ten ostatni to okno Project:
-`checkProjectLayout` (sprawdzanie układu plików projektu) liczone co 3 s na wątku głównym.
+After opening, the next frames: 330–480 ms (the first draw of the whole editor: UI 178 ms, render 144 ms),
+200 and 420 ms (loading meshes, textures, materials: about 40 ms in total, the rest is the first
+draw), and then a UI spike of 120–220 ms every 3 seconds. The last one is the Project window:
+`checkProjectLayout` (checking the project's file layout) computed every 3 s on the main thread.
 
-Przy zimnym starcie okno było zablokowane 23,6 s, więc Windows oznaczał je jako „Nie odpowiada”.
+On a cold start the window was blocked for 23.6 s, so Windows marked it as "Not responding".
 
-### Co zrobione
+### What was done
 
-* **`EditorTask`** (`editor/include/me/editor/EditorTask.h`, `editor/src/EditorTask.cpp`): ogólne zadanie
-  z listą kroków. Krok `Worker` działa w wątku w tle, krok `Main` na wątku głównym kawałkami (`More`:
-  jeszcze raz w tej klatce, jeśli starczy budżetu; `Wait`: w następnej klatce). `pump(budżet)` raz na
-  klatkę, postęp ważony, bieżący krok, notatki, błąd (`fail` albo wyjątek), anulowanie na granicy kroku
-  (kroki oznaczone jako nieprzerywalne kończą się przed anulowaniem), czasy kroków i najdłuższy kawałek.
-* **Otwieranie projektu jako zadanie** (`editor/src/ProjectOpen.cpp`):
+* **`EditorTask`** (`editor/include/me/editor/EditorTask.h`, `editor/src/EditorTask.cpp`): a general task
+  with a list of steps. A `Worker` step runs on a background thread, a `Main` step on the main thread in slices (`More`:
+  again in this frame if the budget allows; `Wait`: in the next frame). `pump(budget)` once per
+  frame, weighted progress, the current step, notes, an error (`fail` or an exception), cancellation at a step boundary
+  (steps marked as non-interruptible finish before cancelling), step times and the longest slice.
+* **Opening a project as a task** (`editor/src/ProjectOpen.cpp`):
 
-  | Krok | Gdzie | Uwagi |
+  | Step | Where | Notes |
   |---|---|---|
-  | Zamykanie poprzedniego projektu | główny | `closeProject`, `Project` wczytany wcześniej (szybki odczyt `.meproject`, błąd od razu) |
-  | Skanowanie assetów | tło | `AssetDatabase::open`; wątek główny w tym czasie nie dotyka bazy |
-  | Wczytywanie pakietów | główny, kawałki | jedna biblioteka edytora na kawałek (`beginLoadPackages` / `loadEditorPackage` / `endLoadPackages`) |
-  | Importowanie assetów | tło | `refresh` + `importAssetsWork` pakietów, które na to pozwalają |
-  | Aktualizacja zaimportowanych | główny, kawałki | `assetsImported` (albo cały `importAssets` pakietu bez podziału), jeden pakiet na kawałek |
-  | Wczytywanie C# | tło | `ManagedModule::load` (start .NET, assembly gry) i odczyt JSON sceny startowej |
-  | Rejestracja typów C# | główny, 3 kawałki | typy, narzędzia `[EditorTool]`, rozszerzenia edytora |
-  | Otwieranie sceny | główny, 2 kawałki | `EditScene::loadData` z JSON-a przeczytanego w tle; potem serwer języka i sprawdzenie skryptów |
-  | Przygotowanie widoku sceny | główny, czeka klatki | edytor rysuje się już pod ekranem ładowania, aż renderer wczyta meshe i tekstury (`loadingAssets() == 0`, co najmniej 3 klatki, limit 20 s) |
+  | Closing the previous project | main | `closeProject`, `Project` loaded earlier (a quick read of `.meproject`, an error at once) |
+  | Scanning assets | background | `AssetDatabase::open`; the main thread does not touch the database meanwhile |
+  | Loading packages | main, slices | one editor library per slice (`beginLoadPackages` / `loadEditorPackage` / `endLoadPackages`) |
+  | Importing assets | background | `refresh` + `importAssetsWork` of the packages that allow it |
+  | Updating imported assets | main, slices | `assetsImported` (or a package's whole `importAssets` without a split), one package per slice |
+  | Loading C# | background | `ManagedModule::load` (starting .NET, the game assembly) and reading the start scene's JSON |
+  | Registering C# types | main, 3 slices | types, `[EditorTool]` tools, editor extensions |
+  | Opening the scene | main, 2 slices | `EditScene::loadData` from the JSON read in the background; then the language server and the script check |
+  | Preparing the scene view | main, waits frames | the editor already draws under the loading screen until the renderer has loaded meshes and textures (`loadingAssets() == 0`, at least 3 frames, a 20 s limit) |
 
-* **Ekran ładowania**: modal na całe okno (kolory i czcionka z motywu, pasek w kolorze akcentu): nazwa
-  projektu, pasek postępu, nazwa kroku, 6 ostatnich linii logu, przycisk Anuluj (wyszarzony w krokach
-  nieprzerywalnych), przy błędzie komunikat i „Wróć do Huba”. Tytuł okna: „Otwieranie …”. Do końca
-  ładowania nie działają menu, skróty, okna, upuszczanie plików, odświeżanie po powrocie fokusu ani
-  dialogi systemowe; wywołania narzędzi MCP czekają w kolejce. To samo przy otwieraniu z Huba, z
-  `--project` (zadanie startuje w `init`, okno pokazuje się od razu), z menu, nowego projektu i klonu.
-  `project_open` / `project_create` (MCP) odpowiadają po zakończeniu zadania.
-* **Importery w tle**: `EditorPackage::importsOnWorker()`, `importAssetsWork()`, `assetsImported()`.
-  Rozdzielone w pakietach silnika: `me.modelimport.assimp`, `me.modeler` (`compileFiles` bez renderera),
-  `me.shadergraph` (tekstury, grafy), `me.vfx`. Zmiana układu klasy: `kPackageAbiVersion` = 6.
-* **Renderer: meshe i tekstury w tle** (`SceneRenderer::setAsyncLoading`, włączone w edytorze): jeden
-  wątek czyta pliki `.mesh` / `.tex`, wątek główny wgrywa wyniki na początku `render()` (budżet 4 ms na
-  wywołanie). Mesh w drodze: `meshFor` zwraca `kMeshLoading`, element się nie rysuje (bez fallbacku,
-  bo to nie błąd). Tekstura w drodze: wartość domyślna właściwości, po wczytaniu materiały odświeżają
-  zestawy tekstur. Po nowych meshach czyszczona jest pamięć podręczna cieni. Unieważnienie assetu w
-  trakcie odczytu odrzuca wynik (bilet na asset), `invalidateAllAssets` (zamknięcie projektu) czeka
-  na bieżący odczyt.
-* **Okno Project**: `checkProjectLayout` co 3 s w wątku w tle (`std::async`), wynik odbierany w
-  klatce.
+* **Loading screen**: a full-window modal (colours and font from the theme, a bar in the accent colour): the project
+  name, a progress bar, the step name, the last 6 log lines, a Cancel button (greyed out in non-interruptible
+  steps), and on an error a message and "Back to Hub". Window title: "Opening …". Until loading
+  finishes, menus, shortcuts, windows, file drops, the refresh after focus returns and
+  system dialogs are disabled; MCP tool calls wait in a queue. The same when opening from the Hub, with
+  `--project` (the task starts in `init`, the window shows at once), from the menu, a new project and a clone.
+  `project_open` / `project_create` (MCP) reply after the task finishes.
+* **Background importers**: `EditorPackage::importsOnWorker()`, `importAssetsWork()`, `assetsImported()`.
+  Split in the engine packages: `me.modelimport.assimp`, `me.modeler` (`compileFiles` without the renderer),
+  `me.shadergraph` (textures, graphs), `me.vfx`. A change of the class layout: `kPackageAbiVersion` = 6.
+* **Renderer: meshes and textures in the background** (`SceneRenderer::setAsyncLoading`, enabled in the editor): one
+  thread reads `.mesh` / `.tex` files, the main thread uploads the results at the start of `render()` (a 4 ms budget per
+  call). A mesh on its way: `meshFor` returns `kMeshLoading`, the item is not drawn (no fallback,
+  because it is not an error). A texture on its way: the property's default value; after loading, materials refresh
+  their texture sets. After new meshes the shadow cache is cleared. Invalidating an asset during
+  a read discards the result (a ticket per asset), `invalidateAllAssets` (closing the project) waits
+  for the current read.
+* **Project window**: `checkProjectLayout` every 3 s on a background thread (`std::async`), the result picked up in
+  the frame.
 
-### Pomiary po zmianie
+### Measurements after the change
 
-Ciepły start (`Project opened in …` z logu):
+Warm start (`Project opened in …` from the log):
 
-| Krok | Gdzie | Czas | Najdłuższy kawałek |
+| Step | Where | Time | Longest slice |
 |---|---|---:|---:|
-| Zamykanie poprzedniego projektu | główny | 1 ms | 1,2 ms |
-| Skanowanie assetów | tło | 488 ms | — |
-| Wczytywanie pakietów | główny | 121 ms | 42 ms |
-| Importowanie assetów | tło | 613 ms | — |
-| Aktualizacja zaimportowanych | główny | 3 ms | 3 ms |
-| Wczytywanie C# | tło | 163 ms | — |
-| Rejestracja typów C# | główny | 85 ms | 79 ms (`rebuildTypes`) |
-| Otwieranie sceny | główny | 51 ms | 29 ms |
-| Przygotowanie widoku sceny | główny | 458 ms | — |
-| **Razem** | | **2,0 s, okno cały czas rysuje** | **79 ms** |
+| Closing the previous project | main | 1 ms | 1.2 ms |
+| Scanning assets | background | 488 ms | — |
+| Loading packages | main | 121 ms | 42 ms |
+| Importing assets | background | 613 ms | — |
+| Updating imported assets | main | 3 ms | 3 ms |
+| Loading C# | background | 163 ms | — |
+| Registering C# types | main | 85 ms | 79 ms (`rebuildTypes`) |
+| Opening the scene | main | 51 ms | 29 ms |
+| Preparing the scene view | main | 458 ms | — |
+| **Total** | | **2.0 s, the window draws the whole time** | **79 ms** |
 
-Zimny start: 32,9–34,7 s (import 31–33 s w tle), najdłuższy kawałek na wątku głównym 60–69 ms.
-Klatki ekranu ładowania w trakcie importu: zwykle poniżej 50 ms, pojedyncze 80–160 ms (prezentacja
-klatki, gdy importery zajmują wszystkie rdzenie); okno ani razu nie przestało odpowiadać. Import w
-tle trwa dłużej niż wcześniej w jednej klatce (23 s), bo wątek główny w tym czasie rysuje, a build
-Debug importerów konkuruje z nim o procesor.
+Cold start: 32.9–34.7 s (import 31–33 s in the background), the longest slice on the main thread 60–69 ms.
+Loading screen frames during the import: usually under 50 ms, a few of 80–160 ms (presenting the
+frame while the importers occupy all cores); the window never stopped responding. The import in
+the background takes longer than before in one frame (23 s), because the main thread draws meanwhile, and the Debug
+build of the importers competes with it for the CPU.
 
-Pierwsza klatka całego edytora (pod ekranem ładowania): 188 ms (UI 46 ms, render 141 ms: pierwsze
-utworzenie celów i pipeline'ów wszystkich przejść). Skoki UI co 3 s zniknęły (okno Project 12–30 ms).
+The first frame of the whole editor (under the loading screen): 188 ms (UI 46 ms, render 141 ms: the first
+creation of targets and pipelines of all passes). The UI spikes every 3 s are gone (the Project window 12–30 ms).
 
-Zmierzone tylko w Debug; w Release wszystkie czasy na wątku głównym są kilkukrotnie krótsze.
+Measured only in Debug; in Release all main-thread times are several times shorter.
 
-### Gdzie warto użyć `EditorTask` (nie przerobione w tym etapie)
+### Where `EditorTask` is worth using (not converted in this stage)
 
-* Odświeżanie assetów po powrocie fokusu (`onFocusGained` → `refreshAssets`): 0,5–0,8 s w Debug dla
-  MultiShowcase (skan plików). Patrz „Otwarte sprawy”.
-* Otwieranie dużej sceny i komórek mapy streamingowej (`openScene`, `openCells`), dodawanie sceny do
-  komórek (`addSceneToCells`), budowa HLOD (`buildHlods`).
-* Import plików przeciągniętych z Eksploratora (`importAssetFiles` → `refreshAssets`).
-* Bake terenu i navmesha w pakietach (dziś osobne wątki z własnym paskiem stanu).
+* Refreshing assets after focus returns (`onFocusGained` → `refreshAssets`): 0.5–0.8 s in Debug for
+  MultiShowcase (a file scan). See "Open issues".
+* Opening a large scene and streaming map cells (`openScene`, `openCells`), adding a scene to
+  cells (`addSceneToCells`), building HLOD (`buildHlods`).
+* Importing files dragged from Explorer (`importAssetFiles` → `refreshAssets`).
+* Terrain and navmesh bakes in the packages (today separate threads with their own status bar).
 
 ### Test
 
-`editor_tools_tests`, „editor tasks, opening a project without a window”: kroki główne kawałkami,
-krok w tle na innym wątku, `Wait` oddaje klatkę, postęp i czasy, błąd i wyjątek zatrzymują zadanie,
-anulowanie czeka na koniec kroku nieprzerywalnego; potem nowy projekt z szablonu otwierany bez okna
-tymi samymi krokami, które nie rysują (plik projektu, skan assetów w tle, refresh i odczyt sceny w
-tle, `EditScene::loadData` na „wątku głównym”). Pełna ścieżka w edytorze sprawdzona przez MCP na
-MultiShowcase (ciepły i zimny start) i zrzut ekranu ładowania.
+`editor_tools_tests`, "editor tasks, opening a project without a window": main steps in slices,
+a background step on another thread, `Wait` yields the frame, progress and times, an error and an exception stop the task,
+cancellation waits for the end of a non-interruptible step; then a new project from a template opened without a window
+with the same steps that do not draw (the project file, the asset scan in the background, refresh and reading the scene in
+the background, `EditScene::loadData` on the "main thread"). The full path in the editor checked through MCP on
+MultiShowcase (warm and cold start) and a screenshot of the loading screen.
 
 ---
 
-## Etap 2 — siatka edytora bez z-fightingu
+## Stage 2: the editor grid without z-fighting
 
-### Stan wyjściowy
+### Starting state
 
-Siatka (`SceneRenderer`, przebieg „Grid” po obiektach nieprzezroczystych; `gridVS` / `gridPS` w
-`packages/me.render.universal/shaders/scene.slang`) to czworokąt w płaszczyźnie y = 0 rysowany z testem
-głębokości `LessOrEqual`, bez zapisu. Sprawdzone w kodzie:
+The grid (`SceneRenderer`, the "Grid" pass after opaque objects; `gridVS` / `gridPS` in
+`packages/me.render.universal/shaders/scene.slang`) is a quad in the y = 0 plane drawn with the depth test
+`LessOrEqual`, without writing. Checked in the code:
 
-* konwencja głębokości: zwykłe Z (czyszczenie do 1, porównanie `LessOrEqual`), bufor `D32Float`,
-  kamera edytora `zNear` 0,1 m, `zFar` 4000 m: precyzja daleko od kamery jest słaba (krok bufora przy
-  1 km to ok. 0,6 m w odległości liniowej);
-* siatka dostawała macierz **bez** jittera TAA (`view.viewProj()`), a meshe z jitterem: przy TAA te
-  same punkty płaszczyzny lądowały w innych miejscach piksela, więc głębokość siatki i meshu na y = 0
-  różniła się co klatkę o nachylenie razy przesunięcie jittera; to główne źródło migania z TAA;
-* bez TAA powierzchnia na y = 0 miała tę samą głębokość co siatka z dokładnością do zaokrągleń
-  (inne trójkąty: czworokąt siatki o boku 2 × 400 m, małe trójkąty meshu), więc wygrywał to jeden, to
-  drugi;
-* gęste linie daleko i przy patrzeniu wzdłuż płaszczyzny dawały morę (wygaszanie było tylko z
-  odległością).
+* depth convention: regular Z (cleared to 1, `LessOrEqual` comparison), a `D32Float` buffer,
+  the editor camera `zNear` 0.1 m, `zFar` 4000 m: precision far from the camera is poor (a buffer step at
+  1 km is about 0.6 m in linear distance);
+* the grid got a matrix **without** the TAA jitter (`view.viewProj()`), and meshes with the jitter: with TAA the
+  same points of the plane landed at different places in the pixel, so the depth of the grid and of a mesh at y = 0
+  differed every frame by the slope times the jitter offset; this was the main source of flicker with TAA;
+* without TAA a surface at y = 0 had the same depth as the grid up to rounding
+  (different triangles: the grid quad with a 2 × 400 m side, small mesh triangles), so sometimes one won, sometimes the
+  other;
+* dense lines far away and when looking along the plane produced moiré (fading was only by
+  distance).
 
-### Rozwiązanie i uzasadnienie
+### Solution and rationale
 
-Wybrany kierunek: **siatka sama porównuje się z głębokością sceny z tolerancją w przestrzeni
-liniowej**, ale bez czytania bufora głębokości w shaderze. Fragment siatki liczy swoją odległość od
-kamery `d`, przesuwa punkt wzdłuż promienia kamery o tolerancję
-`t = 2·10⁻⁴·d + 0,75·fwidth(d)` (błąd względny rosnący z odległością + nachylenie głębokości w tym
-pikselu, czyli kąt patrzenia), zapisuje głębokość przesuniętego punktu przez `SV_Depth` i nigdy mniej
-niż 16 kroków bufora `D32Float` ponad własną głębokość (daleko od kamery to ten składnik decyduje).
-Sprzętowy test głębokości robi resztę: powierzchnia w płaszczyźnie siatki albo tuż pod nią (w
-granicach `t`) zawsze wygrywa, obiekty nad płaszczyzną zasłaniają siatkę jak dotąd, a obiekty
-przechodzące przez y = 0 przecinają ją tam, gdzie przechodzą (przesunięte o `t`, niewidoczne z bliska).
+The chosen direction: **the grid compares itself with the scene's depth with a tolerance in linear
+space**, but without reading the depth buffer in the shader. A grid fragment computes its distance from
+the camera `d`, moves the point along the camera ray by the tolerance
+`t = 2·10⁻⁴·d + 0.75·fwidth(d)` (a relative error growing with distance + the depth slope in that
+pixel, i.e. the viewing angle), writes the depth of the moved point through `SV_Depth`, and never less
+than 16 steps of the `D32Float` buffer above its own depth (far from the camera this term decides).
+The hardware depth test does the rest: a surface in the grid's plane or just under it (within
+`t`) always wins, objects above the plane hide the grid as before, and objects
+passing through y = 0 cut it where they pass (moved by `t`, invisible up close).
 
-Dlaczego nie odczyt głębokości sceny w shaderze: wymagałby kopii bufora głębokości (z MSAA: resolve),
-dodatkowego zestawu zasobów dla przebiegu siatki i osobnej ścieżki na WebGPU (bufor głębokości nie
-może być jednocześnie celem i teksturą). `SV_Depth` jest już używane przez `msaa.slang`, działa na
-Vulkan Full, Compat i WGSL, z MSAA (jedna głębokość fragmentu dla wszystkich jego próbek, test na
-próbkach) i nie zależy od konwencji Z (głębokość liczona tą samą macierzą co rasteryzacja). Zwykły
-depth bias (`depthBiasConstant` / slope) działa w jednostkach bufora, których wartość liniowa zmienia
-się z kwadratem odległości, więc albo nie pomaga daleko, albo przykrywa siatkę z bliska.
+Why not read the scene depth in the shader: it would need a copy of the depth buffer (with MSAA: a resolve),
+an extra resource set for the grid pass and a separate path on WebGPU (a depth buffer cannot
+be a target and a texture at the same time). `SV_Depth` is already used by `msaa.slang`, works on
+Vulkan Full, Compat and WGSL, with MSAA (one fragment depth for all its samples, the test on
+samples) and does not depend on the Z convention (the depth is computed with the same matrix as rasterization). A regular
+depth bias (`depthBiasConstant` / slope) works in buffer units, whose linear value changes
+with the square of the distance, so it either does not help far away or covers the grid up close.
 
-TAA: siatka dostaje teraz tę samą macierz z jitterem co meshe (`frameViewProj_`), więc rasteryzuje
-płaszczyznę dokładnie jak mesh leżący w niej; linie są wygładzane przez TAA jak reszta sceny.
-Rysowanie siatki po TAA nie było potrzebne.
+TAA: the grid now gets the same jittered matrix as meshes (`frameViewProj_`), so it rasterizes
+the plane exactly like a mesh lying in it; the lines are smoothed by TAA like the rest of the scene.
+Drawing the grid after TAA was not needed.
 
-Mora: linie siatki 1 m i 10 m gasną płynnie, gdy oczko ma mniej niż ok. 2–7 pikseli (`fwidth`
-współrzędnych siatki w obu osiach, więc także przy patrzeniu prawie równolegle do płaszczyzny).
+Moiré: the 1 m and 10 m grid lines fade smoothly when a cell is smaller than about 2–7 pixels (`fwidth`
+of the grid coordinates in both axes, so also when looking almost parallel to the plane).
 
-### Sprawdzone
+### Checked
 
-Scena testowa w kopii projektu (nie w MultiShowcase): wbudowany Plane 24 × 24 m na y = 0, sześcian
-stojący na 0, sześcian przechodzący przez 0, teren 48 × 48 m na wysokości 0. Widoki z bliska, z daleka
-(170 m) i pod ostrym kątem (kamera 0,35 m nad płaszczyzną), z TAA i z MSAA 4×, Vulkan Full i Compat:
-zrzuty `2-before-*` / `2-after-*`. Przed zmianą osie siatki przebijały przez teren i Plane, po zmianie
-są pod nimi; z bliska siatka nie pokazuje się na Plane ani pod sześcianami. WebGPU: shader siatki
-kompiluje się do WGSL (siatkę rysuje tylko edytor, który działa na Vulkanie).
+A test scene in a copy of the project (not in MultiShowcase): a built-in 24 × 24 m Plane at y = 0, a cube
+standing on 0, a cube passing through 0, a 48 × 48 m terrain at height 0. Views up close, far away
+(170 m) and at a sharp angle (the camera 0.35 m above the plane), with TAA and with 4× MSAA, Vulkan Full and Compat:
+screenshots `2-before-*` / `2-after-*`. Before the change the grid axes showed through the terrain and the Plane, after the change
+they are under them; up close the grid does not show on the Plane or under the cubes. WebGPU: the grid shader
+compiles to WGSL (only the editor, which runs on Vulkan, draws the grid).
 
-Przy okazji: `view_screenshot` (MCP) wysuwa kartę Scena / Gra na wierzch, gdy jest schowana za inną
-kartą (wcześniej zwracało błąd).
-
----
-
-## Etap 3 — pusta encja nie jest sześcianem
-
-### Stan wyjściowy
-
-`EditorApp::renderScene` (`EditorViewport.cpp`) dawał każdej encji z `Transform` bez `Model` szary
-sześcian (mesh 0), poza kilkoma wyjątkami wpisanymi ręcznie (światła, kamery, sam collider, teren,
-wolumen terenu). Dotyczyło to m.in. pustych encji, `AudioEmitter`, `VisualEffect`, `Volume` i encji z
-samymi komponentami gry. Gra (`collectDrawItems`) rysowała tylko encje z `Model`. W widoku Sceny nie było
-zaznaczania prostokątem (tylko klik), a **F** kadrował tylko encje z meshem.
-
-### Co zrobione
-
-* Zasada ogólna zamiast listy wyjątków: renderer dostaje tylko encje z `Model` (i znaczniki
-  `ServerOnly`). Nowy pakiet z komponentem bez `Model` nie dostanie więc nagle sześcianu.
-* Ikony w nakładce edytora (`drawEntityIcons`) dla encji, których nic nie renderuje: nie `Model`, nie
-  światło ani kamera (mają swoje ikony), nie `ServerOnly` (klocek), nie teren (rysuje go pakiet i jest
-  klikalny przez `raycastScene`). Ikona: głośnik (`AudioEmitter`), skrypt (dane gry w C#), ogólna.
-  Zaznaczona ma kolor akcentu. Respektuje ukrywanie w Hierarchii, wyłącza się w **Gizmo → Pokaż ikony
-  encji** i w Preferencjach (`showEntityIcons`, zapisywane w ustawieniach edytora).
-* Wybór: lista `sceneIcons_` (dawniej `lightIcons_`) obejmuje światła, kamery i nowe ikony; klik
-  wybiera ikonę przed meshem pod nią.
-* **Zaznaczanie prostokątem** w widoku Sceny (przeciągnięcie z pustego miejsca, Ctrl / Shift dodaje):
-  modele i znaczniki według środka obrysu na ekranie, reszta według ikony; zablokowane pomijane. Działa
-  też w trybie gry (wybiera ostatnią).
-* **F** dla encji bez meshu kadruje jej położenie.
-* Narzędzia MCP: `editor_focus_window` (otwiera okno i wysuwa jego kartę) i `view_pick` (co jest w
-  punkcie albo prostokącie widoku Sceny, z zaznaczeniem, jak klik i przeciągnięcie myszą).
-
-### Decyzje
-
-* **Znaczniki `ServerOnly` zostają klockami.** Spawnery i punkty startu mają rozmiar i obrót (klocek
-  pokazuje kierunek i skalę obszaru) i podpis z nazwą; ikona zgubiłaby te informacje. Zostają
-  przełączane osobno (**Pokaż znaczniki tylko-serwera**).
-* Collider bez `Model` dostaje ikonę (dotąd nie był klikalny w widoku, tylko jego szkielet był
-  rysowany).
-
-Zrzuty: `3-before-empty-entity.png` (pusta encja i `AudioEmitter` jako sześciany), `3-after-empty-entity.png`
-(ikony; zaznaczona pusta encja pod gizmem, spawner bez zmian). Klik i prostokąt sprawdzone
-nowym narzędziem MCP `view_pick` (ta sama logika co mysz, współrzędne 0..1 widoku): prostokąt na cały
-widok zwraca Floor, Cube, Spawner, Empty i Sound, klik w ikonę głośnika zwraca Sound. Samo przeciąganie
-myszą nie było klikane ręcznie (wymagałoby przejęcia okna).
+Along the way: `view_screenshot` (MCP) brings the Scene / Game tab to the front when it is hidden behind another
+tab (it used to return an error).
 
 ---
 
-## Etap 4 — `Model`: jawne wartości domyślne i fallback błędu
+## Stage 3: an empty entity is not a cube
 
-### Stan wyjściowy (sprawdzony w kodzie)
+### Starting state
 
-* `Model::mesh = 0` → `SceneRenderer::meshFor(0)` dawał uchwyt 0, czyli sześcian wgrany przy starcie
-  renderera; mesh, którego pliku nie było, też dawał 0 (sześcian). `Model::material = 0` → domyślny
-  materiał lit; materiał zepsuty → też domyślny (z ostrzeżeniem). Nie dało się odróżnić „nie ustawione”
-  od „brakuje”.
-* **0 w `material` miało drugie znaczenie**: `appendModelItems` rysował wtedy każdą część
-  zaimportowanego modelu materiałem, który zrobił dla niej importer (dopiero gdy `material != 0`, cały
-  model dostawał jeden materiał). To samo w `Foliage` („0 = materiały modelu”) i w miniaturach.
-* `BuiltinMesh` miał Sphere / Plane / Cylinder / Capsule, bez Cube; menu **Encja → Obiekt 3D → Sześcian**
-  dodawało `Model` z 0.
-* Kod C# gier tworzy modele jako `new Model { Mesh = x }` (np. MultiShowcase `LabClientSystem`),
-  zostawiając materiał 0, czyli materiały z importu.
+`EditorApp::renderScene` (`EditorViewport.cpp`) gave every entity with a `Transform` and no `Model` a grey
+cube (mesh 0), except for a few hand-written exceptions (lights, cameras, a lone collider, terrain,
+a terrain volume). This affected, among others, empty entities, `AudioEmitter`, `VisualEffect`, `Volume` and entities with
+only game components. The game (`collectDrawItems`) drew only entities with a `Model`. The Scene view had no
+box selection (only a click), and **F** framed only entities with a mesh.
 
-### Co zrobione
+### What was done
 
-* `BuiltinMesh::Cube` (0x4D45'0000'0000'0005) i `BuiltinMaterial::DefaultLit` (0x4D45'0001'0000'0001),
-  `isBuiltinAsset()` w rdzeniu, `builtinMaterialName()`. W C# `BuiltinAssets` (Cube, Sphere, Plane,
+* A general rule instead of a list of exceptions: the renderer gets only entities with a `Model` (and `ServerOnly`
+  markers). A new package with a component without a `Model` will not suddenly get a cube.
+* Icons in the editor overlay (`drawEntityIcons`) for entities that nothing renders: not a `Model`, not
+  a light or camera (they have their own icons), not `ServerOnly` (a block), not terrain (the package draws it and it is
+  clickable through `raycastScene`). Icon: a speaker (`AudioEmitter`), a script (C# game data), a generic one.
+  A selected one has the accent colour. It respects hiding in the Hierarchy, and is switched off in **Gizmos → Show entity
+  icons** and in Preferences (`showEntityIcons`, saved in the editor settings).
+* Picking: the `sceneIcons_` list (formerly `lightIcons_`) covers lights, cameras and the new icons; a click
+  picks an icon before the mesh under it.
+* **Box selection** in the Scene view (dragging from an empty spot, Ctrl / Shift adds):
+  models and markers by the centre of their on-screen bounds, the rest by icon; locked ones are skipped. It works
+  in play mode too (it picks the last one).
+* **F** for an entity without a mesh frames its position.
+* MCP tools: `editor_focus_window` (opens a window and brings its tab forward) and `view_pick` (what is at
+  a point or in a rectangle of the Scene view, with selection, like a mouse click and drag).
+
+### Decisions
+
+* **`ServerOnly` markers stay blocks.** Spawners and spawn points have a size and rotation (the block
+  shows the direction and scale of the area) and a label with the name; an icon would lose that information. They are
+  still toggled separately (**Show server-only markers**).
+* A collider without a `Model` gets an icon (until now it was not clickable in the view, only its wireframe was
+  drawn).
+
+Screenshots: `3-before-empty-entity.png` (an empty entity and an `AudioEmitter` as cubes), `3-after-empty-entity.png`
+(icons; the selected empty entity under the gizmo, the spawner unchanged). Click and box checked
+with the new MCP tool `view_pick` (the same logic as the mouse, view coordinates 0..1): a box over the whole
+view returns Floor, Cube, Spawner, Empty and Sound, a click on the speaker icon returns Sound. The mouse drag itself
+was not clicked by hand (it would require taking over the window).
+
+---
+
+## Stage 4: `Model`: explicit defaults and an error fallback
+
+### Starting state (checked in the code)
+
+* `Model::mesh = 0` → `SceneRenderer::meshFor(0)` gave handle 0, i.e. the cube uploaded at renderer
+  start; a mesh whose file was missing also gave 0 (the cube). `Model::material = 0` → the default
+  lit material; a broken material → the default too (with a warning). "Not set" could not be told apart
+  from "missing".
+* **0 in `material` had a second meaning**: `appendModelItems` then drew each part of an
+  imported model with the material the importer made for it (only when `material != 0` did the whole
+  model get one material). The same in `Foliage` ("0 = the model's materials") and in thumbnails.
+* `BuiltinMesh` had Sphere / Plane / Cylinder / Capsule, without Cube; the menu **Entity → 3D Object → Cube**
+  added a `Model` with 0.
+* C# game code creates models as `new Model { Mesh = x }` (e.g. MultiShowcase `LabClientSystem`),
+  leaving the material at 0, i.e. the imported materials.
+
+### What was done
+
+* `BuiltinMesh::Cube` (0x4D45'0000'0000'0005) and `BuiltinMaterial::DefaultLit` (0x4D45'0001'0000'0001),
+  `isBuiltinAsset()` in the core, `builtinMaterialName()`. In C#, `BuiltinAssets` (Cube, Sphere, Plane,
   Cylinder, Capsule, DefaultLit).
-* Wartości domyślne: `Model{}` (więc `ComponentDesc::defaults`: Add Component, MCP, C# bez wartości) i
-  konstruktor C# `Model()` = Cube + Default Lit; `Foliage` material = Default Lit.
-* Renderer: `meshFor(0)` = `kMeshNone` (nic się nie rysuje); mesh, którego nie da się wczytać = **siatka
-  błędu** (sześcian rysowany materiałem błędu), ostrzeżenie raz na asset; `materialFor(DefaultLit)` =
-  materiał domyślny; `materialFor(0)` i materiał zepsuty / nieistniejący / z niekompilującym się
-  shaderem = **materiał błędu**. `updateMaterial` nigdy nie zmienia współdzielonego materiału błędu.
-* `error.slang`: fioletowo-czarna szachownica w przestrzeni świata (pola 0,5 m), bez oświetlenia
-  (`ME_UNLIT`: kolor 1 to 1 niezależnie od ekspozycji), napisana jak shader graph, więc ma wszystkie
-  warianty materiału: prepass, cienie (rzuca, jak każda nieprzezroczysta powierzchnia), MSAA, wektory
-  ruchu; kompiluje się do SPIR-V Full, Compat i WGSL.
-* Efekt VFX, który się nie skompilował: siatka błędu 0,5 m w miejscu efektu (wcześniej nic).
-* Ostrzeżenie w konsoli raz na encję i przyczynę, z nazwą encji (`reportModelProblems`, wołane w widoku
-  Sceny edytora i w `collectDrawItems` gry), np. „Lamp Post: its material … is drawn with the error
-  material: not a material or shader graph”.
-* Inspektor `Model`: ostrzeżenia „brak siatki”, „brak materiału”, „siatka błędu: …”, „materiał błędu:
-  …”; picker pokazuje wbudowane siatki i Default Lit jako zasoby tylko do odczytu („(wbudowany)”).
-  Model bez siatki ma w widoku Sceny ikonę (jak encje bez modelu, etap 3).
-* Migracja: wersja scen 4 (`scene::kVersion`), upgrader pakietu me.rendering: w `Model` i `Foliage`
-  zapisane albo brakujące 0 w `mesh` → Cube, w `material` → Default Lit. Przechodzą przez nią sceny,
-  prefaby, komórki map streamingowych i pliki odzyskiwania (wszystko czytane przez `scene::readJson`),
-  także w buildzie gry. Nowo wyczyszczone pole w pliku wersji 4 zostaje 0.
-* Miniatury, „Dopasuj do modelu” (fizyka), inspektor modelu i navmesh rozumieją nowe znaczenia (navmesh
-  nie szuka pliku kolizji dla wbudowanych siatek).
+* Defaults: `Model{}` (so `ComponentDesc::defaults`: Add Component, MCP, C# without values) and
+  the C# constructor `Model()` = Cube + Default Lit; `Foliage` material = Default Lit.
+* Renderer: `meshFor(0)` = `kMeshNone` (nothing is drawn); a mesh that cannot be loaded = **the error
+  mesh** (a cube drawn with the error material), a warning once per asset; `materialFor(DefaultLit)` =
+  the default material; `materialFor(0)` and a broken / missing material / one with a shader that does not compile
+  = **the error material**. `updateMaterial` never changes the shared error material.
+* `error.slang`: a purple-and-black checkerboard in world space (0.5 m squares), unlit
+  (`ME_UNLIT`: colour 1 to 1 regardless of exposure), written like a shader graph, so it has all
+  material variants: prepass, shadows (it casts them, like any opaque surface), MSAA, motion
+  vectors; it compiles to SPIR-V Full, Compat and WGSL.
+* A VFX effect that failed to compile: a 0.5 m error mesh at the effect's position (previously nothing).
+* A console warning once per entity and cause, with the entity's name (`reportModelProblems`, called in the editor's
+  Scene view and in the game's `collectDrawItems`), e.g. "Lamp Post: its material … is drawn with the error
+  material: not a material or shader graph".
+* The `Model` inspector: warnings "no mesh", "no material", "error mesh: …", "error material:
+  …"; the picker shows the built-in meshes and Default Lit as read-only assets ("(built-in)").
+  A model without a mesh has an icon in the Scene view (like entities without a model, stage 3).
+* Migration: scene version 4 (`scene::kVersion`), an upgrader in the me.rendering package: in `Model` and `Foliage`
+  a saved or missing 0 in `mesh` → Cube, in `material` → Default Lit. Scenes,
+  prefabs, streaming map cells and recovery files go through it (everything read by `scene::readJson`),
+  also in a game build. A newly cleared field in a version 4 file stays 0.
+* Thumbnails, "Fit to model" (physics), the model inspector and the navmesh understand the new meanings (the navmesh
+  does not look for a collision file for built-in meshes).
 
-### Sprawdzone
+### Checked
 
-Test `engine_tests` „Model defaults and the version 4 upgrade”: wartości domyślne struktury i rejestru,
-scena v3 z zerami i z brakującym materiałem → Cube / Default Lit (także `Foliage`), scena v4 z
-wyczyszczonymi polami zostaje 0. Zrzuty: `4-after-error-material.png` (od prawej: nowy Model, bez
-materiału, zepsuty materiał, mesh bez pliku; model bez siatki to ikona), `4-after-inspector.png`
-(Cube (built-in), brak materiału, ostrzeżenie). MultiShowcase przed / po tą samą kamerą
-(`4-before-showcase-hub.png`, `4-after-showcase-hub.png`): identyczne (poza animowanymi chmurami), bez
-ostrzeżeń w konsoli, tryb gry bez błędów.
+The `engine_tests` test "Model defaults and the version 4 upgrade": the defaults of the struct and the registry,
+a v3 scene with zeros and with a missing material → Cube / Default Lit (also `Foliage`), a v4 scene with
+cleared fields stays 0. Screenshots: `4-after-error-material.png` (from the right: a new Model, without
+a material, a broken material, a mesh without a file; a model without a mesh is an icon), `4-after-inspector.png`
+(Cube (built-in), no material, a warning). MultiShowcase before / after with the same camera
+(`4-before-showcase-hub.png`, `4-after-showcase-hub.png`): identical (apart from the animated clouds), no
+warnings in the console, play mode without errors.
 
-Przy okazji znaleziony błąd z etapu 1: JSON sceny startowej był czytany w tle przez `readJson`, czyli
-z migracją **przed** zarejestrowaniem typów pakietów (upgradery rejestrują się razem z typami), więc
-plik dostawał wersję 4 bez uruchomienia migracji. Teraz w tle jest samo parsowanie, a `upgradeScene`
-działa na wątku głównym po rejestracji typów.
-
----
-
-## Etap 5 — domyślny motyw: kanciasty, z ustawień użytkownika, respektowany wszędzie
-
-### Stan wyjściowy
-
-Motywy w `EditorUi.cpp` (`builtinThemes()`, domyślny „Multi Dark”), `applyTheme` wymuszało
-`ScrollbarRounding = max(frame, 2) × 2` (pasek przewijania zawsze zaokrąglony), `ui::badge` rysował
-pigułki (`box.y × 0.5`), a ok. 40 miejsc w edytorze i pakietach miało zaokrąglenie wpisane liczbą
-(węzły grafów 6–8 × zoom, karty i miniatury 6, chipy, panele nad widokami, ikony w widoku Sceny).
-Ustawienia użytkownika: `settings.json` → motyw własny „ZAJEBISTY STYL” (`Themes/ZAJEBISTY STYL.json`,
-odczytany tylko do odczytu).
-
-### Co zrobione
-
-* **Motyw „Multi”** (pierwszy na liście, domyślny dla nowych instalacji: `EditorSettings::theme`):
-  kolory, akcent, czcionka 16, odstępy, ramki i kolumna nazw dokładnie z motywu użytkownika, wszystkie
-  zaokrąglenia 0 (także tych, które w pliku użytkownika miały 1: okna, karty, popupy). Ustawienie
-  użytkownika (`theme` w jego `settings.json`) nie zostało zmienione: jego edytor dalej używa jego
-  własnego motywu, „Multi” wybiera się w Ustawieniach → Wygląd.
-* **Jedno źródło prawdy**: `ui::rounding(ui::Shape)` (`Frame`, `Window`, `Popup`, `Tab`, `Grab`,
-  `Scrollbar`, `Pill`, `Node`, `Card`), z DPI i skalą motywu; `Pill` z wysokością chipa (najwyżej
-  połowa). Nowe pola motywu: `scrollbarRounding` (< 0 = jak dotąd, dla starych plików), `pillRounding`,
-  `nodeRounding`, `cardRounding`; zapis i odczyt w plikach motywów (stare pliki: wartości domyślne, czyli
-  wygląd jak przedtem). Wymuszenie `ScrollbarRounding` usunięte.
-* Wszystkie literały zaokrągleń zamienione (edytor: picker, okno Projekt, edytor kodu, widok Sceny,
-  kanwa węzłów, chipy; pakiety: VFX Graph, Animator, Audio Designer, Modeler, Profiler, Shader Graph,
-  Terrain, Terrain Graph, UI Builder). Okna C# rysują widżetami edytora (bez własnych zaokrągleń).
-* Edytor motywów: „Zaokrąglenie narożników” ustawia wszystkie (0 = kanciasto wszędzie), „Narożniki” —
-  każdy rodzaj osobnym suwakiem.
-* **Zabezpieczenie**: test `editor_tools_tests` „rounding comes from the theme” przegląda `editor/` i
-  `packages/*/editor`: argument zaokrąglenia `AddRect`, `AddRectFilled`, `PathRect`, `AddImageRounded`,
-  `drawAssetPicture` i wartość `PushStyleVar(ImGuiStyleVar_*Rounding)` nie może zawierać liczby różnej
-  od 0 (ani dodanej do zaokrąglenia z motywu, np. `FrameRounding + 2`), chyba że komentarz
-  `rounding-ok` podaje powód. Test przy pierwszym uruchomieniu znalazł dwa pominięte miejsca.
-  Zasada opisana w podręczniku (Edytor → Motywy).
-* Przy okazji: flaga edytora `--user-dir <folder>` (ustawienia, motywy, układ i adres MCP w innym
-  folderze niż `%APPDATA%`), żeby testy i zrzuty nie dotykały ustawień użytkownika.
-
-Zrzuty: `5-after-multi-editor.png` / `5-after-multi-hub.png` (Multi: chipy „Server + clients” i
-„Gameplay”, węzły Shader Graph, karty kanciaste) i `5-rounded-multi-dark-*.png` (motyw zaokrąglony:
-pigułki, zaokrąglone węzły).
-
-Gdzie zostały kształty z zaokrągleniem niezależnym od motywu: rysunki ikon (`ui::drawIcon`: folder,
-kamera itd. to glify, nie elementy interfejsu) i UI gry w pakiecie me.ui (`UiRender.cpp`: zaokrąglenia
-z dokumentów `.meui`, nie z edytora).
+A bug from stage 1 found along the way: the start scene's JSON was read in the background by `readJson`, i.e.
+with migration **before** the package types were registered (upgraders register together with types), so
+the file got version 4 without the migration running. Now only parsing happens in the background, and `upgradeScene`
+runs on the main thread after the types are registered.
 
 ---
 
-## Etap 6 — grupy komponentów w „Add Component”
+## Stage 5: the default theme: square, from the user's settings, respected everywhere
 
-### Stan wyjściowy
+### Starting state
 
-Popup „Add Component” (`EditorPanels.cpp`) miał dwie płaskie listy („Game (C#)”, „Engine”), menu
-**Component** grupowało po przestrzeni nazw C#. `ComponentDesc` nie miał kategorii, `ComponentAttribute`
-w C# tylko `Name`.
+Themes in `EditorUi.cpp` (`builtinThemes()`, default "Multi Dark"), `applyTheme` forced
+`ScrollbarRounding = max(frame, 2) × 2` (the scrollbar always rounded), `ui::badge` drew
+pills (`box.y × 0.5`), and about 40 places in the editor and packages had rounding written as a number
+(graph nodes 6–8 × zoom, cards and thumbnails 6, chips, panels over views, icons in the Scene view).
+User settings: `settings.json` → the user's own custom theme (a file in `Themes/`, read
+read-only).
 
-### Co zrobione
+### What was done
 
-* `ComponentDesc::category` (ścieżka „Rendering/Lights”), `ComponentRegistry::setCategory` (także po
-  `finalize`: to tylko metadana edytora). Hash schematu jej nie uwzględnia (test).
-* Kategorie komponentów silnika nadane w rejestracji każdego pakietu: Core (Transform, Name,
+* **The "Multi" theme** (first in the list, the default for new installations: `EditorSettings::theme`):
+  colours, accent, font size 16, spacing, borders and the name column exactly from the user's theme, all
+  roundings 0 (also those that were 1 in the user's file: windows, tabs, popups). The user's
+  setting (`theme` in their `settings.json`) was not changed: their editor still uses their
+  own theme; "Multi" is chosen in Settings → Appearance.
+* **One source of truth**: `ui::rounding(ui::Shape)` (`Frame`, `Window`, `Popup`, `Tab`, `Grab`,
+  `Scrollbar`, `Pill`, `Node`, `Card`), with DPI and the theme scale; `Pill` with the chip height (at most
+  half). New theme fields: `scrollbarRounding` (< 0 = as before, for old files), `pillRounding`,
+  `nodeRounding`, `cardRounding`; saved and read in theme files (old files: the defaults, i.e. the
+  look as before). The forced `ScrollbarRounding` was removed.
+* All rounding literals replaced (editor: picker, the Project window, the code editor, the Scene view,
+  the node canvas, chips; packages: VFX Graph, Animator, Audio Designer, Modeler, Profiler, Shader Graph,
+  Terrain, Terrain Graph, UI Builder). C# windows draw with editor widgets (without their own roundings).
+* The theme editor: "Corner rounding" sets all of them (0 = square everywhere), "Corners": each
+  kind with its own slider.
+* **A safeguard**: the `editor_tools_tests` test "rounding comes from the theme" scans `editor/` and
+  `packages/*/editor`: the rounding argument of `AddRect`, `AddRectFilled`, `PathRect`, `AddImageRounded`,
+  `drawAssetPicture` and the value of `PushStyleVar(ImGuiStyleVar_*Rounding)` must not contain a number other
+  than 0 (nor one added to a theme rounding, e.g. `FrameRounding + 2`), unless a
+  `rounding-ok` comment gives a reason. On its first run the test found two missed places.
+  The rule is described in the manual (Editor → Themes).
+* Along the way: the editor flag `--user-dir <folder>` (settings, themes, layout and the MCP address in a
+  folder other than `%APPDATA%`), so that tests and screenshots do not touch the user's settings.
+
+Screenshots: `5-after-multi-editor.png` / `5-after-multi-hub.png` (Multi: the "Server + clients" and
+"Gameplay" chips, Shader Graph nodes, square cards) and `5-rounded-multi-dark-*.png` (a rounded theme:
+pills, rounded nodes).
+
+Where shapes with a rounding independent of the theme remain: icon drawings (`ui::drawIcon`: folder,
+camera etc. are glyphs, not interface elements) and game UI in the me.ui package (`UiRender.cpp`: roundings
+from `.meui` documents, not from the editor).
+
+---
+
+## Stage 6: component groups in "Add Component"
+
+### Starting state
+
+The "Add Component" popup (`EditorPanels.cpp`) had two flat lists ("Game (C#)", "Engine"), the
+**Component** menu grouped by C# namespace. `ComponentDesc` had no category, `ComponentAttribute`
+in C# only `Name`.
+
+### What was done
+
+* `ComponentDesc::category` (a path "Rendering/Lights"), `ComponentRegistry::setCategory` (also after
+  `finalize`: it is only editor metadata). The schema hash does not include it (a test).
+* Categories of the engine components assigned in each package's registration: Core (Transform, Name,
   Attachment), Network (ServerOnly, ClientOnly, Static, Relevance, AlwaysRelevant), Rendering (Model,
   Foliage, Camera), Rendering/Lights, Rendering/Environment (Volume, LocalFogVolume), Physics, Animation,
   Audio, Navigation, Terrain, Water, UI, Effects (VisualEffect).
-* C#: `[Component(Category = "Combat/Weapons")]` — właściwość nazwana w istniejącym atrybucie (nie osobny
-  atrybut: kategoria opisuje komponent tak jak `Name`, a jedno miejsce jest łatwiejsze do znalezienia w
-  podpowiedziach). Rejestracja (`Registration.cs`) przekazuje ją nową funkcją interfejsu natywnego
-  `componentSetCategory` (wersja API 19). Działa dla komponentów gry i pakietów projektu; serwer języka
-  i dokumentacja API biorą opis z komentarza `///` właściwości.
-* `ComponentTree` (edytor): drzewo „Game (C#)” z grupami gry, potem grupy silnika, „Other” na końcu.
-  Popup „Add Component”: drzewo z liczbą komponentów w grupie, rozwinięcie zapamiętywane w ustawieniach
-  edytora (`modules.addComponent`), strzałki / Enter / Esc (nawigacja klawiaturą ImGui), wyszukiwanie
-  spłaszczające (nazwa, pełna nazwa typu, ścieżka grupy, także po polsku), Enter dodaje pierwszy wynik;
-  podpowiedź z polami i replikacją jak dotąd, komponenty encji ukryte jak dotąd. Menu **Component**:
-  te same grupy jako podmenu. Narzędzie MCP `components_list` podaje kategorię. Hierarchia filtruje
-  tekstem (nie ma listy typów komponentów), prefaby używają tego samego inspektora.
+* C#: `[Component(Category = "Combat/Weapons")]`: a named property in the existing attribute (not a separate
+  attribute: the category describes the component just like `Name`, and one place is easier to find in
+  completions). Registration (`Registration.cs`) passes it through a new native interface function
+  `componentSetCategory` (API version 19). It works for game components and project packages; the language server
+  and the API documentation take the description from the property's `///` comment.
+* `ComponentTree` (editor): a "Game (C#)" tree with the game's groups, then the engine groups, "Other" at the end.
+  The "Add Component" popup: a tree with the number of components in a group, expansion remembered in the editor
+  settings (`modules.addComponent`), arrows / Enter / Esc (ImGui keyboard navigation), a flattening
+  search (name, full type name, group path, also in the translated UI language), Enter adds the first result;
+  a tooltip with fields and replication as before, entity components hidden as before. The **Component** menu:
+  the same groups as submenus. The MCP tool `components_list` gives the category. The Hierarchy filters
+  by text (it has no list of component types), prefabs use the same inspector.
 
-### Sprawdzone
+### Checked
 
-Test `editor_tools_tests` „component groups (Add Component)”: gałęzie gry i silnika, „Other”,
-wyszukiwanie po ścieżce grupy, filtr, niezmieniony hash schematu po zmianie kategorii. End-to-end w
-kopii MultiShowcase: `[Component(Category = "Showcase/Characters")]` na `Hero`, build skryptów przez
+The `editor_tools_tests` test "component groups (Add Component)": game and engine branches, "Other",
+search by group path, the filter, an unchanged schema hash after a category change. End to end in
+a copy of MultiShowcase: `[Component(Category = "Showcase/Characters")]` on `Hero`, building scripts through
 MCP, `components_list` → `MultiShowcase.Hero -> Showcase/Characters`, `MultiShowcase.Health -> Other`,
 `MultiEngine.PointLight -> Rendering/Lights`.
 
 ---
 
-## Etap 7 — wolumetryczne chmury
+## Stage 7: volumetric clouds
 
-### Odtworzenie
+### Reproduction
 
-Pusta scena (kopia projektu), słońce, płaszczyzna, `Volume` z profilem włączającym niebo fizyczne i
-chmury z **domyślnymi** parametrami: `7-before-ground.png` (z ziemi: pionowe „piszczałki” z płaskimi
-ścianami), `7-before-side.png` (z boku na wysokości chmur), `7-before-above.png` (z góry: smugi
-zbiegające się w nadirze, czyli stałe wzdłuż pionu świata). MultiShowcase (`7-before-showcase-hub.png`):
-to samo, plus prawie całkowite zachmurzenie nad horyzontem.
+An empty scene (a copy of the project), a sun, a plane, a `Volume` with a profile enabling the physical sky and
+clouds with **default** parameters: `7-before-ground.png` (from the ground: vertical "organ pipes" with flat
+walls), `7-before-side.png` (from the side at cloud height), `7-before-above.png` (from above: streaks
+converging at the nadir, i.e. constant along world vertical). MultiShowcase (`7-before-showcase-hub.png`):
+the same, plus almost complete cloud cover above the horizon.
 
-### Przyczyna (sprawdzone hipotezy)
+### Cause (hypotheses checked)
 
-* **Zła oś / rozmiar tekstury: nie.** Szum generuje się izotropowo (`cloudnoise.slang`, ten sam okres w
-  trzech osiach, tekstura 64³ / 32³ typu 3D z głębokością 64 / 32: `VulkanDevice` tworzy
-  `VK_IMAGE_TYPE_3D` z pełną głębokością). Eksperyment: gęstość zastąpiona sztuczną kratą 3D (pasy co
-  300 m w pionie, szachownica 1,6 km) renderuje się poprawnie, z wyraźnymi poziomymi pasami — marsz
-  promieni i składanie obrazu nie rozmazują w pionie.
-* **Właściwa przyczyna: kształt powstawał z maski 2D, nie z szumu 3D.** Szum Perlin-Worley po
-  przemapowaniu przez Worley fBm leży prawie cały w przedziale 0,72–1, więc tam, gdzie mapa pogody
-  dawała pełne pokrycie, gęstość była prawie stała w każdej osi. O kształcie decydowały: mapa pogody z
-  ostrym progiem (`/0.08`: pionowe ściany), prawie prostokątny gradient wysokości (szybkie wejście, płasko
-  do 60% wysokości) mnożący gęstość zamiast przesuwać próg, oraz kafel szumu 8 km przy warstwie 3 km.
-  Wynik: obrys 2D wyciągnięty w górę.
-* Krok marszu i zakres warstwy: bez błędu (krata 3D się zgadza); krok jest dłuższy przy promieniach
-  prawie poziomych, ale to nie on robił słupy.
+* **A wrong axis / texture size: no.** The noise is generated isotropically (`cloudnoise.slang`, the same period in
+  three axes, a 64³ / 32³ 3D texture with a depth of 64 / 32: `VulkanDevice` creates
+  `VK_IMAGE_TYPE_3D` with the full depth). Experiment: the density replaced with an artificial 3D lattice (bands every
+  300 m vertically, a 1.6 km checkerboard) renders correctly, with clear horizontal bands: ray
+  marching and image composition do not smear vertically.
+* **The actual cause: the shape came from a 2D mask, not from 3D noise.** Perlin-Worley noise after
+  remapping through Worley fBm lies almost entirely in the 0.72–1 range, so where the weather map
+  gave full coverage, the density was almost constant along every axis. The shape was decided by: the weather map with
+  a sharp threshold (`/0.08`: vertical walls), an almost rectangular height gradient (a fast entry, flat
+  up to 60% of the height) multiplying the density instead of shifting the threshold, and an 8 km noise tile for a 3 km layer.
+  The result: a 2D outline extruded upwards.
+* The march step and the layer range: no bug (the 3D lattice matches); the step is longer for almost horizontal
+  rays, but that was not what made the columns.
 
-### Co zmienione
+### What changed
 
-* Profil wysokości (`cloudHeightGradient`): gładkie, szybkie wejście (płaska podstawa) i ćwiartka koła ku
-  górze; typ chmury przesunięty ku niskim (`top = lerp(0,25, 1, typ²)`): większość chmur jest niska i
-  szeroka, nieliczne sięgają szczytu warstwy, stratus (typ 0) zostaje niski i płaski.
-* Pokrycie maleje z wysokością i **przesuwa próg szumu** zamiast mnożyć gęstość: przy szczycie przechodzą
-  tylko najsilniejsze kłęby, więc chmura się zwęża i kończy kopułą; szum przed progowaniem rozciągnięty z
-  0,72–1 na 0–1.
-* Mapa pogody: łagodny próg (pasmo 0,22 zamiast 0,08), komórki ~7 i ~20 km.
-* Szum kształtu: kafel 4,5 km (było 8 km) — kłęby ~1 km, porównywalne z grubością warstwy; erozja
-  0,9 km. Pochylenie szczytów z wiatrem 200 m.
-* Marsz światła z przesunięciem (jitter) per piksel i krok: z 4–6 krokami stałe pozycje rysowały smugi
-  w kierunku słońca. Pomijany dla bardzo rzadkich próbek (brzegi kłębów i tak są prawie w pełni
-  oświetlone); wczesne wyjście przed szumem 3D, gdy pokrycie na danej wysokości nic by nie przepuściło.
-* Wartości domyślne: podstawa 1000 m (było 1500), grubość 1800 m (było 3000). Wolumeny z zapisanymi
-  wartościami zostają przy swoich; MultiShowcase nadpisuje tylko `coverage`, więc dostaje nowy wygląd.
-* Cienie chmur używają tej samej funkcji gęstości: zgodne z nowym kształtem. Działa na każdym poziomie
-  jakości (Compat: chmury na poziomie 1) i kompiluje się do SPIR-V Full / Compat i WGSL.
-* Opisy parametrów w inspektorze (zakresy) i nowa sekcja „Chmury wolumetryczne” w dokumentacji pakietu
-  me.rendering (PL/EN).
+* The height profile (`cloudHeightGradient`): a smooth, fast entry (a flat base) and a quarter circle towards
+  the top; the cloud type shifted towards low ones (`top = lerp(0.25, 1, type²)`): most clouds are low and
+  wide, few reach the top of the layer, stratus (type 0) stays low and flat.
+* Coverage decreases with height and **shifts the noise threshold** instead of multiplying the density: near the top
+  only the strongest billows pass, so the cloud narrows and ends in a dome; the noise before thresholding is stretched from
+  0.72–1 to 0–1.
+* The weather map: a soft threshold (a 0.22 band instead of 0.08), cells of ~7 and ~20 km.
+* Shape noise: a 4.5 km tile (was 8 km): billows of ~1 km, comparable to the layer thickness; erosion
+  0.9 km. Tops leaning with the wind by 200 m.
+* The light march with a per-pixel and per-step offset (jitter): with 4–6 steps, fixed positions drew streaks
+  towards the sun. Skipped for very sparse samples (billow edges are almost fully
+  lit anyway); an early exit before the 3D noise when the coverage at a given height would let nothing through.
+* Defaults: base 1000 m (was 1500), thickness 1800 m (was 3000). Volumes with saved
+  values keep theirs; MultiShowcase overrides only `coverage`, so it gets the new look.
+* Cloud shadows use the same density function: consistent with the new shape. It works at every
+  quality level (Compat: clouds at level 1) and compiles to SPIR-V Full / Compat and WGSL.
+* Parameter descriptions in the inspector (ranges) and a new "Volumetric clouds" section in the me.rendering
+  package documentation.
 
-### Wydajność
+### Performance
 
-Ta sama scena i kamera (z ziemi), `profiler_record` 4 s, licznik „GPU ms” całej klatki widoku sceny,
-chmury włączone minus wyłączone:
+The same scene and camera (from the ground), `profiler_record` 4 s, the "GPU ms" counter of the whole scene view frame,
+clouds on minus off:
 
-| | Z chmurami | Bez chmur | Koszt chmur |
+| | With clouds | Without clouds | Cloud cost |
 |---|---:|---:|---:|
-| Przed | 1,66 ms | 0,62 ms | 1,04 ms |
-| Po (pierwsza wersja kształtu) | 1,93 ms | 0,61 ms | 1,32 ms |
-| Po (z pominięciem marszu światła w rzadkich próbkach i wczesnym wyjściem) | 1,27 ms | 0,60 ms | **0,67 ms** |
+| Before | 1.66 ms | 0.62 ms | 1.04 ms |
+| After (the first version of the shape) | 1.93 ms | 0.61 ms | 1.32 ms |
+| After (skipping the light march in sparse samples and an early exit) | 1.27 ms | 0.60 ms | **0.67 ms** |
 
-Zrzuty po: `7-after-ground.png`, `7-after-side.png`, `7-after-above.png`, `7-after-showcase-hub.png`.
-Z góry (9 km nad warstwą) przy horyzoncie zostają cienkie smugi wzdłuż promieni (za mało kroków dla
-promieni prawie poziomych) — patrz „Otwarte sprawy”.
+Screenshots after: `7-after-ground.png`, `7-after-side.png`, `7-after-above.png`, `7-after-showcase-hub.png`.
+From above (9 km over the layer) thin streaks along the rays remain near the horizon (too few steps for
+almost horizontal rays): see "Open issues".
 
 ---
 
-## Etap 8 — wspólny system undo / redo (Ctrl+Z)
+## Stage 8: a shared undo / redo system (Ctrl+Z)
 
-### Stan wyjściowy (sprawdzony w kodzie)
+### Starting state (checked in the code)
 
-Siedem osobnych mechanizmów: `EditScene` (scena + „uczestnicy” `addUndoParticipant`, np. teren i
-modeler), `JsonUndo` (Shader Graph, Terrain Graph, `AssetDocument` = Animator i Audio Designer),
-własne wektory stanów w VFX Graph i UI Builder, undo dokumentów edytora kodu. Ctrl+Z / Ctrl+Y były
-sprawdzane w sześciu miejscach (`Menus.cpp`, `AssetDocument.cpp`, `NodeCanvas.cpp`, `UiBuilder.cpp`,
-`VfxGraphCanvas.cpp`, `CodeEditorDraw.cpp`), a `Menus.cpp` oddawał skróty modułom przez
-`wantsShortcuts()`. Bez undo: Project Settings (z Input Actions i Maps), Preferences (z motywem i AI
-Assistants), Play settings, Build Settings, Prefs, Audio Mixer, Inspektor pliku (materiały, ustawienia
-importu), operacje na plikach w oknie Project, okna C#. Edit → Undo działało tylko dla sceny.
+Seven separate mechanisms: `EditScene` (the scene + "participants" `addUndoParticipant`, e.g. terrain and
+the modeler), `JsonUndo` (Shader Graph, Terrain Graph, `AssetDocument` = Animator and Audio Designer),
+their own state vectors in VFX Graph and UI Builder, the code editor's document undo. Ctrl+Z / Ctrl+Y were
+checked in six places (`Menus.cpp`, `AssetDocument.cpp`, `NodeCanvas.cpp`, `UiBuilder.cpp`,
+`VfxGraphCanvas.cpp`, `CodeEditorDraw.cpp`), and `Menus.cpp` handed shortcuts to modules through
+`wantsShortcuts()`. Without undo: Project Settings (with Input Actions and Maps), Preferences (with the theme and AI
+Assistants), Play settings, Build Settings, Prefs, Audio Mixer, the file Inspector (materials, import
+settings), file operations in the Project window, C# windows. Edit → Undo worked only for the scene.
 
-### Co zrobione
+### What was done
 
-* **`me/editor/Undo.h`**: `UndoStack` (historia z nazwami kroków), `SnapshotUndo` (stos „capture /
-  restore” JSON: okno podaje tylko te dwie funkcje), `UndoService` (jeden na edytor,
-  `EditorContext::undo()` / `undoService()`): okno wiąże stos podczas rysowania (`bind`), mówi, że nie
-  edytuje danych (`bindNone`), używa stosu edytora (`bindShared("scene" | "projectSettings" |
-  "preferences")`), pola nie-danych są w `UndoService::Ignore`. Okno History ma `passFocus()`.
-* **Automatyczne zgłaszanie edycji** każdego widżetu (ImGui, `ui::`, C# `Gui`): hooki „test engine”
-  Dear ImGui (`IMGUI_ENABLE_TEST_ENGINE`, `cmake/imgui/ImGuiHooks.cpp` w `imgui.dll`) dają status
-  każdego widżetu; liczą się zmiany pól wartości (check box, drag, slider, input, kolor, wybór w combo).
-  Pola liczbowe zatwierdzane Enterem ImGui oznacza jako zmienione dopiero po zwolnieniu aktywnego id —
-  te łapie koniec klatki (`ActiveIdHasBeenEditedThisFrame` + element aktywny w tej lub poprzedniej
-  klatce). Wybór w listach (Selectable) i komendy menu nie są edycjami. Krok kończy się, gdy nic nie
-  jest przeciągane ani wpisywane (jak dotąd w scenie); nazwa kroku to etykieta pola albo wiersza
-  właściwości („Change “Position””), a kod może nadać własną (`changed("Add Wave")`,
+* **`me/editor/Undo.h`**: `UndoStack` (a history with step names), `SnapshotUndo` (a JSON "capture /
+  restore" stack: a window provides only these two functions), `UndoService` (one per editor,
+  `EditorContext::undo()` / `undoService()`): a window binds a stack while drawing (`bind`), says that it does not
+  edit data (`bindNone`), uses an editor stack (`bindShared("scene" | "projectSettings" |
+  "preferences")`), non-data fields are in `UndoService::Ignore`. The History window has `passFocus()`.
+* **Automatic reporting of edits** from every widget (ImGui, `ui::`, C# `Gui`): Dear ImGui's "test engine" hooks
+  (`IMGUI_ENABLE_TEST_ENGINE`, `cmake/imgui/ImGuiHooks.cpp` in `imgui.dll`) give the status of
+  every widget; changes of value fields count (check box, drag, slider, input, colour, a combo choice).
+  Numeric fields confirmed with Enter are marked by ImGui as changed only after the active id is released;
+  those are caught at the end of the frame (`ActiveIdHasBeenEditedThisFrame` + the item active in this or the previous
+  frame). Picking in lists (Selectable) and menu commands are not edits. A step ends when nothing
+  is being dragged or typed (as before in the scene); the step name is the label of the field or the property
+  row ("Change “Position”"), and code can give its own (`changed("Add Wave")`,
   `markChanged("Delete Entity")`).
-* **Jedno miejsce skrótów**: `UndoService::handleShortcuts()` w `EditorApp::handleShortcuts()`; Ctrl+Z,
-  Ctrl+Y i Ctrl+Shift+Z idą do stosu okna z fokusem (przy otwartym menu: ostatniego okna z fokusem),
-  bez stosu — do sceny. Aktywne pole tekstowe ImGui zachowuje własne undo tekstu. Lokalne sprawdzanie
-  tych klawiszy usunięte ze wszystkich sześciu miejsc; `wantsShortcuts()` zostaje dla Ctrl+S / F2,
-  `JsonUndo` i `CanvasHost::requestUndo/Redo` zostają dla starszych pakietów (oznaczone jako
-  przestarzałe).
-* **Stosy**: scena (adapter na `EditScene`, nazwy kroków dla tworzenia / usuwania / powielania encji,
-  folderów Hierarchii, gizmo Move/Rotate/Scale, narzędzi MCP), pliki projektu (rename, move, create,
-  duplicate, delete, zapis przez `file_write` / `file_edit`), Project Settings (+ Input Actions, Maps,
-  Navigation), Preferences (+ motyw, AI Assistants), Play settings, Build Settings, Prefs, Audio Mixer,
-  Inspektor pliku (plik + `.meta`), każdy dokument (Shader Graph, Terrain Graph, VFX Graph, UI Builder,
-  Animator, Audio Designer — przez `SnapshotUndo`), edytor kodu (adapter na undo dokumentu), okna C#.
-  Teren i modeler zostają przy swoich wydajnych krokach w historii sceny.
-* **Menu Edit**: „Undo <krok>” / „Redo <krok>” bieżącego stosu, wyszarzone bez kroków, oraz **History**
-  (też Window → General): kroki stosu okna z fokusem, kliknięcie przeskakuje.
-* **Pliki**: usunięcie przenosi plik z `.meta` do kosza projektu `Library/Trash` (Ctrl+Z przywraca z tym
-  samym id); przy zamknięciu projektu kosz trafia do systemowego kosza. Pozycje „Create” pakietów są
-  krokami (nowe pliki folderu po kliknięciu).
-* **MCP**: kroki sceny nazwane od narzędzia („Tool scene_update_entity”, także zmiany pakietów przez
-  `markSceneChanged` w trakcie narzędzia), `file_write` / `file_edit` / `file_move` / `file_delete` to
-  kroki okna Project, `scene_undo` ma `history: "files"` i zwraca nazwy kroków.
+* **One place for shortcuts**: `UndoService::handleShortcuts()` in `EditorApp::handleShortcuts()`; Ctrl+Z,
+  Ctrl+Y and Ctrl+Shift+Z go to the stack of the focused window (with a menu open: the last focused window),
+  without a stack to the scene. An active ImGui text field keeps its own text undo. Local checks of
+  these keys removed from all six places; `wantsShortcuts()` stays for Ctrl+S / F2,
+  `JsonUndo` and `CanvasHost::requestUndo/Redo` stay for older packages (marked as
+  deprecated).
+* **Stacks**: the scene (an adapter over `EditScene`, step names for creating / deleting / duplicating entities,
+  Hierarchy folders, the Move/Rotate/Scale gizmo, MCP tools), project files (rename, move, create,
+  duplicate, delete, writes through `file_write` / `file_edit`), Project Settings (+ Input Actions, Maps,
+  Navigation), Preferences (+ the theme, AI Assistants), Play settings, Build Settings, Prefs, Audio Mixer,
+  the file Inspector (the file + `.meta`), each document (Shader Graph, Terrain Graph, VFX Graph, UI Builder,
+  Animator, Audio Designer, through `SnapshotUndo`), the code editor (an adapter over the document undo), C# windows.
+  Terrain and the modeler keep their efficient steps in the scene history.
+* **The Edit menu**: "Undo <step>" / "Redo <step>" of the current stack, greyed out without steps, and **History**
+  (also Window → General): the steps of the focused window's stack, a click jumps.
+* **Files**: deleting moves the file with its `.meta` to the project trash `Library/Trash` (Ctrl+Z restores it with the
+  same id); when the project closes the trash goes to the system trash. Package "Create" items are
+  steps (the new files of the folder after the click).
+* **MCP**: scene steps named after the tool ("Tool scene_update_entity", also package changes through
+  `markSceneChanged` during a tool), `file_write` / `file_edit` / `file_move` / `file_delete` are
+  steps of the Project window, `scene_undo` has `history: "files"` and returns step names.
 * **C#**: `EditorWindow.UndoMode` (`Auto`, `Own`, `Scene`, `None`), `CaptureUndoState` /
-  `RestoreUndoState`, `Undo.Ignore()`, `Undo.MarkChanged(name)`; `EditorGuiApi` w wersji 2, ABI pakietów 7.
-  Szablon okna C# deklaruje `UndoMode`.
-* **Zabezpieczenia**: w Debug ostrzeżenie w konsoli (raz na okno), gdy widżet zmienił wartość w oknie
-  bez stosu i bez `bindNone`. Test `editor.exe --self-test undo` (w `build.bat test`, pomijany przez
-  `ME_TEST_SKIP_EDITOR=1`): tworzy projekt z szablonu w `%TEMP%` (z dwoma oknami C#), otwiera każde
-  okno z menu Window (edytora, pakietów, C#) i dokumenty pakietów, w każdym zmienia wartość jak
-  użytkownik (aktywacja widżetu z klawiatury, wpisanie liczby, Enter), naciska Ctrl+Z i Ctrl+Y przez
-  kolejkę wejścia ImGui i porównuje stan; potem rename i delete w oknie Project. Raport JSON, kod
-  wyjścia 0 / 1. Do tego test jednostkowy stosów w `editor_tools_tests`.
-* Dokumentacja: manual 08 (PL/EN): „Undo and redo” dla użytkownika, „Undo” w rozszerzaniu w C# (z
-  przykładem okna z własnym stanem) i w pakietach C++ (z przykładem okna); manual 06 (MCP).
+  `RestoreUndoState`, `Undo.Ignore()`, `Undo.MarkChanged(name)`; `EditorGuiApi` version 2, package ABI 7.
+  The C# window template declares `UndoMode`.
+* **Safeguards**: in Debug a console warning (once per window) when a widget changed a value in a window
+  without a stack and without `bindNone`. The test `editor.exe --self-test undo` (in `build.bat test`, skipped by
+  `ME_TEST_SKIP_EDITOR=1`): creates a project from a template in `%TEMP%` (with two C# windows), opens every
+  window from the Window menu (editor, packages, C#) and the package documents, changes a value in each like a
+  user (activating a widget from the keyboard, typing a number, Enter), presses Ctrl+Z and Ctrl+Y through
+  the ImGui input queue and compares the state; then rename and delete in the Project window. A JSON report, exit
+  code 0 / 1. Plus a unit test of the stacks in `editor_tools_tests`.
+* Documentation: manual 08: "Undo and redo" for users, "Undo" in extending with C# (with
+  an example of a window with its own state) and in C++ packages (with a window example); manual 06 (MCP).
 
-### Błędy znalezione przez test (naprawione)
+### Bugs found by the test (fixed)
 
-* **Pola okien C# zmieniały ImGui id co klatkę**: licznik tabel `##csgrid<N>` nie był zerowany, więc
-  przeciąganie albo wpisywanie w polu okna C# mogło się urywać. Licznik wraca do 0 na początku okna,
-  paska i inspektora.
-* **Edytor kodu tracił fokus tekstu po otwarciu pliku** (opóźnione ustawienie fokusu okna zabierało
-  klawiaturę polu tekstu — trzeba było kliknąć w tekst).
-* Undo ustawień projektu nie usuwało sekcji, która powstała przy edycji (`ProjectSettings::fromJson`
-  scala) — przywracanie jest teraz dokładne.
-* Opcje widoku traktowane jak dane: podgląd VFX (Night, Ground, Move, prędkość, bloom), siatka i
-  przyciąganie modelera, opcje nakładki Navigation, wyszukiwanie w Audio Designer — teraz `Ignore`.
+* **C# window fields changed their ImGui id every frame**: the `##csgrid<N>` table counter was not reset, so
+  dragging or typing in a C# window field could break off. The counter goes back to 0 at the start of the window,
+  the toolbar and the inspector.
+* **The code editor lost text focus after opening a file** (a delayed window focus took the
+  keyboard away from the text field: you had to click into the text).
+* Undo of project settings did not remove a section created during the edit (`ProjectSettings::fromJson`
+  merges): restoring is now exact.
+* View options treated as data: the VFX preview (Night, Ground, Move, speed, bloom), the modeler grid and
+  snapping, Navigation overlay options, the Audio Designer search: now `Ignore`.
 
-### Wynik testu
+### Test result
 
-36 celów: 13 „ok” (krok cofnięty i ponowiony: Inspector, Input Actions, Play settings, Maps, Build
-Settings, Project Settings, AI Assistants, Preferences, Audio Mixer, Navigation, okno C# z własnym
-stanem, Shader Graph, edytor kodu), 14 jawnie bez undo (Game, Console, Network, Instances, Events,
-Package Manager, History, Project Layout, Database, Profiler, Frame Debugger, UI Builder bez pliku, Git,
-okno C# `None`), 9 bez pola do edycji w stanie testu (Scene view — edycja gizmo, Hierarchy i Project —
-tylko wyszukiwanie, Animator i Audio Designer bez dokumentu, Modeler bez edytowanej siatki, Prefs bez
-plików, VFX — pola węzłów w kanwie, nie widżety). Operacje na plikach: 7/7. Okien edytujących bez
+36 targets: 13 "ok" (a step undone and redone: Inspector, Input Actions, Play settings, Maps, Build
+Settings, Project Settings, AI Assistants, Preferences, Audio Mixer, Navigation, a C# window with its own
+state, Shader Graph, the code editor), 14 explicitly without undo (Game, Console, Network, Instances, Events,
+Package Manager, History, Project Layout, Database, Profiler, Frame Debugger, UI Builder without a file, Git,
+a C# window with `None`), 9 without a field to edit in the test state (Scene view: gizmo editing, Hierarchy and Project:
+only search, Animator and Audio Designer without a document, Modeler without an edited mesh, Prefs without
+files, VFX: node fields in the canvas, not widgets). File operations: 7/7. Editing windows without
 undo: 0.
 
 ---
 
-## Decyzje
+## Decisions
 
-### Etap 1
+### Stage 1
 
-1. **Wywołania narzędzi MCP w trakcie ładowania czekają**, zamiast dostawać błąd: `tools_.pump()`
-   nie działa, dopóki projekt się otwiera. Narzędzia pakietów nie sprawdzają, czy projekt jest w
-   połowie otwarty, więc czekanie jest jedyną bezpieczną odpowiedzią, a klient MCP i tak czeka na
-   odpowiedź do limitu czasu narzędzia.
-2. **Pipeline'y materiałów zostają synchroniczne**. Pomiar pierwszej klatki z MultiShowcase: 31
-   pipeline'ów w 4,5 ms (sterownik ma je w pamięci podręcznej), odczyt skompilowanego shadera 2 ms;
-   meshe (13–16 ms na 36) i tekstury (17 ms na 5) to większość kosztu. Tworzenie pipeline'u w tle
-   wymagałoby bezpiecznego wątkowo RHI także na WebGPU (Dawn), więc zostaje na wątku głównym.
-3. **Importery w tle tylko po deklaracji pakietu.** Wcześniejsze `importAssets` pakietów silnika
-   dotykały renderera i podglądów (`invalidateAsset`, `materialPreview_`), więc uruchomienie ich w
-   tle bez podziału byłoby wyścigiem. Pakiet zewnętrzny bez podziału działa jak dotąd, jeden na klatkę.
-4. **.NET startuje w wątku w tle.** `ManagedModule::load` nie woła niczego z edytora poza logiem;
-   rejestracja typów, narzędzi i okien C# zostaje na wątku głównym.
-5. **Test bez okna nie tworzy `EditorApp`**: edytor wymaga urządzenia graficznego i okna SDL. Test
-   sprawdza `EditorTask` i kroki, które nie rysują, na nowym projekcie; pełna ścieżka jest sprawdzana
-   w edytorze (MCP).
-6. Przy okazji pomiarów: zrzuty okna do dokumentacji robione są przez `PrintWindow` (sam obraz okna
-   edytora, bez zmiany fokusu), a nie zrzutem pulpitu.
+1. **MCP tool calls during loading wait** instead of getting an error: `tools_.pump()`
+   does not run while the project is opening. Package tools do not check whether the project is
+   half open, so waiting is the only safe answer, and the MCP client waits for the
+   reply up to the tool's timeout anyway.
+2. **Material pipelines stay synchronous**. A measurement of the first frame with MultiShowcase: 31
+   pipelines in 4.5 ms (the driver has them cached), reading a compiled shader 2 ms;
+   meshes (13–16 ms for 36) and textures (17 ms for 5) are most of the cost. Creating pipelines in the background
+   would need a thread-safe RHI on WebGPU (Dawn) too, so it stays on the main thread.
+3. **Background importers only when the package declares it.** The engine packages' earlier `importAssets`
+   touched the renderer and previews (`invalidateAsset`, `materialPreview_`), so running them in
+   the background without a split would be a race. An external package without a split works as before, one per frame.
+4. **.NET starts on a background thread.** `ManagedModule::load` calls nothing from the editor except the log;
+   registering C# types, tools and windows stays on the main thread.
+5. **The windowless test does not create `EditorApp`**: the editor needs a graphics device and an SDL window. The test
+   checks `EditorTask` and the steps that do not draw, on a new project; the full path is checked
+   in the editor (MCP).
+6. Along with the measurements: window screenshots for the documentation are taken with `PrintWindow` (only the image of the editor
+   window, without changing focus), not a desktop screenshot.
 
-### Etap 4
+### Stage 4
 
-1. **Default Lit zachowuje dawne znaczenie 0 dla zaimportowanych modeli** (części dostają materiały
-   z importu, reszta domyślny materiał lit), zamiast rysować cały model jednym materiałem. Prompt mówi
-   o migracji 0 → Default Lit; gdyby Default Lit oznaczał jeden materiał na cały mesh, każdy
-   zaimportowany model z teksturami (np. postacie i budynki MultiShowcase) po migracji straciłby
-   tekstury, a kod C# `new Model { Mesh = x }` zmieniłby wygląd. Tak migracja i konstruktor C# są
-   zgodne wstecz, a wymuszenie jednego materiału na całym modelu robi się jak dotąd: własnym `.mat`.
-2. **Siatka błędu = sześcian z materiałem błędu** (osobny uchwyt, żeby renderer i narzędzia odróżniały
-   go od wbudowanego Cube). Osobny kształt nie dawałby więcej informacji niż szachownica.
-3. **Materiał błędu rzuca cienie**: to zwykła nieprzezroczysta geometria; brak cienia sugerowałby, że
-   obiekt jest efektem albo jest przezroczysty.
-4. **Inne komponenty z polem materiału / shadera** (przejrzane): `Foliage` — te same zasady co `Model`;
-   renderer features (`RendererFeatures.cpp`) — 0 znaczy „funkcja bez materiału / wyłączona” i tak
-   zostaje, materiał zepsuty daje teraz materiał błędu (override) albo ostrzeżenie (pełny ekran, jak
-   dotąd); VFX — siatka błędu w miejscu efektu; teren (`TerrainMaterial`, własny shader warstw), woda
-   (własny shader), UI (tekstury) nie mają pól materiału typu `.mat` / shader graph, więc nie dotyczy.
-   Shader Graph z błędem kompilacji → materiał błędu (przez `shaderFor`).
+1. **Default Lit keeps the former meaning of 0 for imported models** (parts get the imported materials,
+   the rest the default lit material), instead of drawing the whole model with one material. The prompt talks
+   about migrating 0 → Default Lit; if Default Lit meant one material for the whole mesh, every
+   imported model with textures (e.g. MultiShowcase's characters and buildings) would lose its
+   textures after the migration, and C# code `new Model { Mesh = x }` would change its look. This way the migration and the C# constructor are
+   backward compatible, and forcing one material on a whole model is done as before: with your own `.mat`.
+2. **The error mesh = a cube with the error material** (a separate handle, so the renderer and tools can tell
+   it apart from the built-in Cube). A separate shape would not give more information than the checkerboard.
+3. **The error material casts shadows**: it is ordinary opaque geometry; no shadow would suggest that the
+   object is an effect or is transparent.
+4. **Other components with a material / shader field** (reviewed): `Foliage`: the same rules as `Model`;
+   renderer features (`RendererFeatures.cpp`): 0 means "a feature without a material / disabled" and that
+   stays, a broken material now gives the error material (override) or a warning (full screen, as
+   before); VFX: the error mesh at the effect's position; terrain (`TerrainMaterial`, its own layer shader), water
+   (its own shader), UI (textures) have no `.mat` / shader graph material fields, so they are not affected.
+   A Shader Graph with a compile error → the error material (through `shaderFor`).
 
-### Etap 8
+### Stage 8
 
-1. **Okna bez undo z wyboru**: Events (nagrywanie, filtry, pułapki — narzędzie debugowania), Instances
-   (komendy dla działającego serwera: kick, ban, zamknięcie instancji — tego nie da się cofnąć),
-   Network i Profiler (pomiary), Console, Game, Package Manager (instalacja / usuwanie pakietów: akcje
-   z potwierdzeniem), Version control (historia gita jest jego własna), Database (żywa baza: wysłane
-   zapytania się nie cofają), Hub. Zapisane jako `bindNone()` z powodem w kodzie.
-2. **Usuwanie przez kosz projektu** (`Library/Trash`), a nie od razu do systemowego kosza: przywrócenie
-   z kosza systemowego wymaga API powłoki zależnego od systemu, a kosz projektu działa tak samo wszędzie;
-   przy zamknięciu projektu zawartość i tak trafia do kosza systemowego.
-3. **Sekcja „Packages” ustawień projektu nie jest w historii**: włączenie / wyłączenie pakietu to akcja
-   (ładowanie bibliotek), jak w Package Manager.
-4. **Historia Inspektora pliku**: migawka pliku i `.meta` (do 1 MB, tylko tekst; dla obrazów i modeli —
-   ich `.meta` z ustawieniami importu), osobno dla każdego pliku (do 32 naraz), przywrócenie = zapis i
-   ponowny import.
-5. **Prefs**: zmiana pliku z zewnątrz (zapis grającego świata) zaczyna historię od nowa, żeby undo nie
-   cofało zmian, których użytkownik nie zrobił.
-6. **Opcje widoku i narzędzi nie są danymi** (podgląd, przyciąganie, filtry, rozmiar miniatur, opcje
-   w menu i menu kontekstowych): nie są krokami. Wybór w listach (Selectable) też nie.
-7. **Test zmienia wartości przez klawiaturę ImGui** (aktywacja widżetu i wpisanie), nie przez symulację
-   myszy: pozycja kursora z backendu SDL nadpisywałaby wstrzykniętą, gdy okno edytora ma fokus.
-8. **Nazwy kroków po angielsku w kodzie, tłumaczone przy tworzeniu** (`tr`), więc zmiana języka nie
-   zmienia nazw kroków już zapisanych w historii.
+1. **Windows without undo by choice**: Events (recording, filters, traps: a debugging tool), Instances
+   (commands for a running server: kick, ban, closing an instance: these cannot be undone),
+   Network and Profiler (measurements), Console, Game, Package Manager (installing / removing packages: actions
+   with confirmation), Version control (git history is its own), Database (a live database: sent
+   queries cannot be undone), Hub. Written as `bindNone()` with a reason in the code.
+2. **Deleting through the project trash** (`Library/Trash`), not straight to the system trash: restoring
+   from the system trash needs a system-dependent shell API, and the project trash works the same everywhere;
+   when the project closes, its contents go to the system trash anyway.
+3. **The "Packages" section of project settings is not in the history**: enabling / disabling a package is an action
+   (loading libraries), as in the Package Manager.
+4. **The file Inspector history**: a snapshot of the file and its `.meta` (up to 1 MB, text only; for images and models,
+   their `.meta` with import settings), separately for each file (up to 32 at once), restoring = writing and
+   reimporting.
+5. **Prefs**: a change of the file from outside (a save by a playing world) starts the history anew, so that undo does not
+   revert changes the user did not make.
+6. **View and tool options are not data** (preview, snapping, filters, thumbnail size, options
+   in menus and context menus): they are not steps. Picking in lists (Selectable) is not either.
+7. **The test changes values through the ImGui keyboard** (activating a widget and typing), not by simulating
+   the mouse: the cursor position from the SDL backend would overwrite the injected one when the editor window has focus.
+8. **Step names in English in the code, translated when created** (`tr`), so changing the language does not
+   change the names of steps already in the history.
 
 ---
 
-## Otwarte sprawy
+## Open issues
 
-1. **Odświeżanie assetów po powrocie fokusu blokuje klatkę** (0,5–0,8 s w Debug dla MultiShowcase,
-   głównie skan plików w `AssetDatabase::refresh`). Propozycja: skan do nowego indeksu w tle
-   (`EditorTask`, krok `Worker`) i podmiana indeksu na wątku głównym; importery w tle przy żywym
-   edytorze wymagałyby od pakietów jawnej deklaracji, że ich `importAssetsWork` nie dzieli stanu z UI
-   (np. kolejka importu z blokadą na pakiet).
-2. ~~**Pierwsza klatka renderera** (140 ms w Debug: cele, pipeline'y wszystkich przejść, tablice nieba)
-   jest pod ekranem ładowania, ale to wciąż jedna długa klatka.~~ Zamknięte w
-   [pipeline-cache.md](pipeline-cache.md): krok otwierania projektu „Preparing shaders” (`EditorTask`)
-   rozgrzewa pipeline'y silnika na wątkach pipeline'ów, a `VkPipelineCache` projektu jest w
-   `Library/ShaderCache` (zapis po rozgrzaniu, w tle i przy wyjściu). Pipeline'y tworzone przy starcie
-   renderera kompilują się obok siebie (`rhi::AsyncPipelines`). Zostaje: trwały cache Dawn (otwarta
-   sprawa w pipeline-cache.md).
-3. `rebuildTypes` (79 ms w Debug) i pojedyncza biblioteka pakietu (do 42 ms) to najdłuższe niepodzielne
-   kawałki. Rozbicie `rebuildTypes` wymaga przebudowy rejestru typów w tle i podmiany.
-4. `me.navigation`: `update` co 700 ms czyta mapy projektu (`MapRegistry::load`), ok. 30 ms w Debug.
-   Propozycja: odczyt tylko po zdarzeniach `SceneOpened` / `SceneSaved` / `FilesChanged`.
-5. **Chmury z dużej wysokości**: promienie prawie poziome przechodzą przez warstwę na dziesiątkach
-   kilometrów przy stałej liczbie kroków (32–64), więc przy horyzoncie widać cienkie smugi. Propozycja:
-   krok rosnący z odległością i limit długości marszu zależny od poziomu jakości.
-6. Okno Project kosztuje ok. 8 ms na klatkę w Debug przy otwartym MultiShowcase (strefa profilera
-   „Project”): do sprawdzenia (siatka miniatur / listowanie folderów).
-7. **Pozycje „Create” pakietów, które pytają o nazwę w osobnym oknie** (i tworzą plik później), nie są
-   krokiem tworzenia — krokami są pliki, które powstają od razu po kliknięciu. Propozycja: zdarzenie
-   „plik utworzony” w `EditorContext` dla pakietów.
-8. **Przenoszenie plików przez Tools → Check Project Layout** nie jest krokiem okna Project.
-9. **Historie dokumentów nie przetrwają zamknięcia dokumentu ani edytora** (jak dotąd); okno C# po
-   przebudowie skryptów zaczyna historię od nowej instancji.
-10. **Test undo potrzebuje GPU i pulpitu** (`ME_TEST_SKIP_EDITOR=1` go pomija) i trwa ok. 2–3 min w
-    Debug (budowa C# projektu testowego). Część okien sprawdza tylko w stanie „pusty dokument / brak
-    zaznaczenia” (Animator, Audio Designer, Modeler, VFX — pola węzłów rysowane bez widżetów ImGui).
+1. **Refreshing assets after focus returns blocks the frame** (0.5–0.8 s in Debug for MultiShowcase,
+   mostly the file scan in `AssetDatabase::refresh`). Proposal: scan into a new index in the background
+   (`EditorTask`, a `Worker` step) and swap the index on the main thread; background importers with a live
+   editor would need packages to declare explicitly that their `importAssetsWork` shares no state with the UI
+   (e.g. an import queue with a lock per package).
+2. ~~**The renderer's first frame** (140 ms in Debug: targets, pipelines of all passes, sky tables)
+   is under the loading screen, but it is still one long frame.~~ Closed in
+   [pipeline-cache.md](pipeline-cache.md): the project opening step "Preparing shaders" (`EditorTask`)
+   warms up the engine's pipelines on pipeline threads, and the project's `VkPipelineCache` is in
+   `Library/ShaderCache` (saved after warm-up, in the background and on exit). Pipelines created at renderer
+   start compile side by side (`rhi::AsyncPipelines`). What remains: a persistent Dawn cache (an open
+   issue in pipeline-cache.md).
+3. `rebuildTypes` (79 ms in Debug) and a single package library (up to 42 ms) are the longest indivisible
+   slices. Splitting `rebuildTypes` needs rebuilding the type registry in the background and swapping it.
+4. `me.navigation`: `update` reads the project's maps every 700 ms (`MapRegistry::load`), about 30 ms in Debug.
+   Proposal: read only after `SceneOpened` / `SceneSaved` / `FilesChanged` events.
+5. **Clouds from a great height**: almost horizontal rays cross the layer over tens of
+   kilometres with a fixed step count (32–64), so thin streaks are visible near the horizon. Proposal:
+   a step growing with distance and a march length limit that depends on the quality level.
+6. The Project window costs about 8 ms per frame in Debug with MultiShowcase open (the profiler zone
+   "Project"): to be checked (the thumbnail grid / folder listing).
+7. **Package "Create" items that ask for a name in a separate window** (and create the file later) are not
+   a creation step: only files created right after the click are steps. Proposal: a
+   "file created" event in `EditorContext` for packages.
+8. **Moving files through Tools → Check Project Layout** is not a step of the Project window.
+9. **Document histories do not survive closing the document or the editor** (as before); a C# window after
+   a script rebuild starts the history from the new instance.
+10. **The undo test needs a GPU and a desktop** (`ME_TEST_SKIP_EDITOR=1` skips it) and takes about 2–3 min in
+    Debug (building the test project's C#). Some windows are checked only in the "empty document / nothing
+    selected" state (Animator, Audio Designer, Modeler, VFX: node fields drawn without ImGui widgets).

@@ -17,6 +17,7 @@
 #include "ClipTool.h"
 #include "me/animation/ClipSource.h"
 #include "me/animation/ClipTools.h"
+#include "me/animation/CurveTools.h"
 #include "me/animation/Retarget.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
@@ -24,6 +25,7 @@
 #include "me/animation/AnimatorController.h"
 #include "me/animation/BlendTree.h"
 #include "me/core/Log.h"
+#include "me/packages/Package.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
@@ -202,6 +204,11 @@ public:
     bool openAsset(const AssetInfo& asset) override {
         if (asset.type != AssetType::Animation) return false;
         if (asset.path.extension() == ".clip") {
+            // character clips open in Animation Studio when it is enabled (it is the main animation editor)
+            if (context_->packages().enabled("me.animation.studio")) {
+                anim::ClipSource clip;
+                if (anim::readClipSource(asset.path, clip) && anim::characterClip(clip)) return false;
+            }
             openClip(asset.path);
             return true;
         }
@@ -442,11 +449,11 @@ public:
             .title = "Create / change an animator controller",
             .description =
                 "Writes an .animator under Assets/: a state machine of animations. The server runs it "
-                "(state, gameplay events), clients follow its state and cross-fade the poses. Give the whole controller: parameters "
+                "(state, gameplay events), clients follow its state and blend the poses. Give the whole controller: parameters "
                 "[{name, type: float|bool|trigger, default}], states [{name, motion: a model file (+ clip) or a .blendtree, speed, loop, "
                 "position: [x, y] in the graph, events: [{name, time: 0..1 of the state, server: true = gameplay event on the server, false = "
                 "cosmetic on clients}]}], defaultState, transitions [{from: state or 'Any', to, conditions: [{parameter, op: > < == != true "
-                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade)}]. layers: up to 3 more state "
+                "false trigger, value}], exitTime (normalized, omit for none), duration (seconds of fade), blend (inertial by default: only the new state plays and the pose difference decays; crossfade: both play, mixed)}]. layers: up to 3 more state "
                 "machines over the base, on the same parameters [{name, blend: override|additive, weight 0..1, weightParameter (a float "
                 "parameter multiplying it), mask: {preset: upperBody|lowerBody|head|arms|leftArm|rightArm|legs, bones: [names, each with "
                 "the bones below], exclude: [...]}, states, transitions, defaultState}] - e.g. an upper-body attack layer over walking. "

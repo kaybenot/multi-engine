@@ -38,6 +38,9 @@ enum AnimationPlayerFlags : uint32_t {
     // startTick / startTime were set by whoever started the clip (package me.actions: the clip of an action starts
     // when the action started, possibly before this tick): the server's animation system keeps them
     kAnimationExplicitStart = 1u << 3,
+    // blend to a new clip by cross-fading the two (both evaluated) instead of the default inertialized transition (the
+    // difference from the pose on screen decays to zero over `fade` seconds; only the new clip is evaluated)
+    kAnimationCrossFade = 1u << 4,
     // bits 8..15: with kAnimationExplicitStart over an Animator, the bones the clip takes: 0 = all of them, else
     // 1 + the index of a preset of kAnimationMaskPresets (e.g. an action's guard on the upper body while the legs walk)
     kAnimationMaskShift = 8,

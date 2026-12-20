@@ -7,6 +7,8 @@
 
 #include "me/animation/AnimationSystem.h"
 #include "me/animation/ClipTools.h"
+#include "me/animation/Rig.h"
+#include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
@@ -48,7 +50,27 @@ bool writeModelRig(const fs::path& model, const ModelRig& rig) {
     for (const BoneChainDef& c : rig.chains) chains.push_back({{"name", c.name}, {"start", c.start}, {"end", c.end}});
     if (chains.empty()) j.erase("chains");
     else j["chains"] = chains;
-    return scene::writeJson(metaOf(model), j);
+    if (!scene::writeJson(metaOf(model), j)) return false;
+    // the imported skeleton (.skel v2) carries the profile and chains too: layer mask presets and rig templates see
+    // the change at once, without a reimport
+    if (AssetDatabase* db = activeAssets())
+        if (const AssetInfo* info = db->findByPath(model)) {
+            const fs::path skelPath = db->importedPath(info->id, ".skel");
+            Skeleton skeleton;
+            if (fs::exists(skelPath) && readSkeleton(skelPath, skeleton)) {
+                const auto loadRig = [db](uint64_t id, Rig& out, std::string& error) {
+                    const AssetInfo* r = db->find(id);
+                    if (!r) {
+                        error = "no such asset";
+                        return false;
+                    }
+                    return readRig(r->path, out, &error);
+                };
+                applyModelSettings(skeleton, j, loadRig);
+                writeSkeleton(skelPath, skeleton);
+            }
+        }
+    return true;
 }
 
 std::vector<fs::path> retargetToFiles(EditorContext& context, const RetargetProfile& profile, const std::vector<std::string>& clips, const fs::path& folder,

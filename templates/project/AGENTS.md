@@ -67,6 +67,14 @@ refuse such places.
 6. Engine API: `api_overview` (or `Library/AI/api-overview.md`) once, then `csharp_api_search` for a type's members and
    examples; the manual: `docs_list` / `docs_read`. Do not guess the engine's API: check what the project does not use yet.
 
+## When the engine itself needs a change
+
+Game code needs only the engine's public API (above), never the engine's C++ source. When something really belongs
+in the engine (a bug in it, a missing hook or setting), look at `engineFolder` in `project_info`. An engine installed
+from a release has no C++ source, only headers (`core/include`, `packages/*/include`): never patch its files, but tell
+the person what the engine would need. A source checkout (it has `CMakeLists.txt` and its own `AGENTS.md` with the
+rules for changing the engine) can be read and changed there; the Multi Engine Hub makes one with Engines > Get source.
+
 ## This project
 
 (Notes about this game for assistants: design decisions, naming, what not to touch.)

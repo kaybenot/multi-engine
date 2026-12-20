@@ -40,7 +40,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
     defaultclip:vsMain:vertex defaultclip:psMain:fragment defaultclip:psShadow:fragment
     defaultemissive:vsMain:vertex defaultemissive:psMain:fragment
-    error:vsMain:vertex error:psMain:fragment
+    error:vsMain:vertex error:psMain:fragment ghost:vsMain:vertex ghost:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
     skinning:csSkin:compute

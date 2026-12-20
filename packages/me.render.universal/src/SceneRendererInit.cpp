@@ -221,6 +221,28 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         errorMaterial_ = createMaterial(errorShader_, MaterialFile{});
         errorMesh_ = upload(makeCubeMesh());
     }
+    // --- the ghost material (ghost.slang): see-through copies of meshes (onion skin); optional
+    {
+        auto ghostShader = std::make_shared<CompiledShader>();
+        ghostShader->name = "Ghost";
+        ghostShader->state.transparent = true;
+        ghostShader->state.depthWrite = false;
+        std::string ghostError;
+        ghostShader->vertexSpirv = readSpirv(dir + "ghost.vsMain" + spv, &ghostError);
+        ghostShader->fragmentSpirv = readSpirv(dir + "ghost.psMain" + spv, &ghostError);
+        if (!ghostShader->vertexSpirv.empty() && !ghostShader->fragmentSpirv.empty()) {
+            GpuShader gs;
+            gs.meta = ghostShader;
+            gs.alive = true;
+            gs.pipeline = createShaderPipeline(*ghostShader, &ghostError);
+            if (gs.pipeline) {
+                const ShaderHandle handle = static_cast<ShaderHandle>(shaders_.size());
+                shaders_.push_back(gs);
+                ghostMaterial_ = createMaterial(handle, MaterialFile{});
+            }
+        }
+        if (!ghostMaterial_) logWarn("renderer: no ghost material ({})", ghostError);
+    }
 
     // --- built-in full-screen effects (renderer features): one shader each, one material each
     {

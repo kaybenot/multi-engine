@@ -6,6 +6,8 @@ The editor's windows dock and tab. This page explains how they help to keep a gr
 
 Opening a project (from the Hub, with `--project` at start, from the File menu and with the MCP tool `project_open`) shows a loading screen: the project's name, a progress bar, the current step and the last lines of the log. The window responds the whole time: scanning files, importers, starting .NET and reading the scene run on a worker thread, the rest on the main thread in slices that fit a frame. Until it is done the editor's menus, shortcuts and windows are locked, and MCP tool calls wait for the open project. **Cancel** stops at the next step boundary (steps that cannot be interrupted safely say so) and goes back to the Hub; an error stays on the screen with a button to go back. The time of every step goes to the console ("Project opened in ...").
 
+A new project can also be made from the command line, which is what Multi Engine Hub does: `editor --create-project <parent folder> --name <name> [--game-type multiplayer|singleplayer|both] [--git]` copies this engine's project template into `<parent folder>/<name>` and opens it (with `--git` also a repository with a first commit). The new folder is printed on the console; a project that cannot be made prints `ERROR: ...` and ends with exit code 1 before any window opens.
+
 The scene's first pictures do not stall frames either: meshes and textures are read in the background and appear when they are ready (an object whose mesh is still loading is simply not drawn; a texture shows its property's default until it is there).
 
 ## Hierarchy

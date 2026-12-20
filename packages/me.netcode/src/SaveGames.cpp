@@ -1,5 +1,6 @@
 // Saved games: the files (me/runtime/SaveGames.h) and what a ServerHost puts into them.
 #include "me/runtime/SaveGames.h"
+#include "me/core/EngineVersion.h"
 
 #include <algorithm>
 #include <chrono>

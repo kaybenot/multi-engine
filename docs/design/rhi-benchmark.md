@@ -1,46 +1,46 @@
-# Pomiary renderera (RHI)
+# Renderer measurements (RHI)
 
-Punkt odniesienia i pomiary po każdym etapie prac nad RHI ([rhi.md](rhi.md)).
+The baseline and the measurements after each stage of the RHI work ([rhi.md](rhi.md)).
 
-## Metoda
+## Method
 
-- Program: `build\Release\bin\render_bench.exe` (źródło `packages/me.render.universal/tests/RenderBench.cpp`), Release, 1920×1080, vsync wyłączony, prawdziwe klatki (2 ramki w locie).
-- Sceny (stała kamera, stały zegar 1/60 s na klatkę):
-  - **simple**: podłoże i 4 bryły, słońce z cieniami, niebo fizyczne, automatyczna ekspozycja, ACES, bloom, TAA,
-  - **many**: 6000 obiektów 49 siatek (49 draw calls z instancingiem), 400 świateł punktowych i reflektorów (24 z cieniami), GTAO,
-  - **outdoor**: teren 1025² (1 km), ocean, chmury wolumetryczne (jakość 2), mgła wolumetryczna, GTAO, SSR, 300 obiektów,
-  - **vfx**: 11 skompilowanych efektów projektu MultiShowcase (`Library/Imported/*.vfxc`) na podłożu, zmierzch.
-- CPU: czas `SceneRenderer::render()` (budowanie grafu + nagranie wszystkich passów), mediana z klatek pomiarowych.
-- GPU: znaczniki czasu passów grafu; „GPU frame” to mediana sumy passów klatki.
-- Obok median: **percentyl 10** (p10) czasu CPU i GPU klatek przebiegu. To koszt klatki, gdy nic nie przeszkadza (inne programy, niższe taktowanie karty); między przebiegami jest kilka razy stabilniejszy niż mediana (np. scena simple: GPU p10 0,835 ± 0,001 ms w 8 przebiegach, mediana 0,78–3,4 ms). Porównania A/B używają p10.
-- Obraz: po pomiarze każda scena renderuje stałą sekwencję 90 klatek od tej samej chwili (efekty od początku, bez historii TAA) i zapisuje ostatnią klatkę (`<scena>.ppm`). `--compare <folder>` porównuje je z obrazami wzorcowymi: średnia różnica na kanał ≤ 1,5 (0..255) i ≤ 1% pikseli z różnicą > 24. Dwa przebiegi tej samej wersji: różnica 0 (VFX: 0,04% pikseli, kolejność cząstek z GPU).
-- 120 klatek rozgrzewki, 400 klatek pomiaru, 5 przebiegów na przemian (simple, many, outdoor, vfx, simple, ...). Wynik sceny to najlepszy przebieg; obok podane są wszystkie przebiegi (rozrzut).
-- Polecenie:
+- Program: `build\Release\bin\render_bench.exe` (source `packages/me.render.universal/tests/RenderBench.cpp`), Release, 1920×1080, vsync off, real frames (2 frames in flight).
+- Scenes (fixed camera, a fixed clock of 1/60 s per frame):
+  - **simple**: ground and 4 solids, sun with shadows, physical sky, auto exposure, ACES, bloom, TAA,
+  - **many**: 6000 objects of 49 meshes (49 draw calls with instancing), 400 point and spot lights (24 with shadows), GTAO,
+  - **outdoor**: 1025² terrain (1 km), ocean, volumetric clouds (quality 2), volumetric fog, GTAO, SSR, 300 objects,
+  - **vfx**: 11 compiled effects of the MultiShowcase project (`Library/Imported/*.vfxc`) on the ground, at dusk.
+- CPU: the time of `SceneRenderer::render()` (building the graph + recording all passes), the median of the measured frames.
+- GPU: timestamps of the graph's passes; "GPU frame" is the median of the sum of the frame's passes.
+- Next to the medians: the **10th percentile** (p10) of the run's CPU and GPU frame times. It is the cost of a frame when nothing interferes (other programs, lower card clocks); between runs it is several times more stable than the median (e.g. the simple scene: GPU p10 0.835 ± 0.001 ms over 8 runs, median 0.78–3.4 ms). A/B comparisons use p10.
+- Image: after the measurement each scene renders a fixed sequence of 90 frames from the same moment (effects from the start, no TAA history) and saves the last frame (`<scene>.ppm`). `--compare <folder>` compares them with reference images: a mean difference per channel ≤ 1.5 (0..255) and ≤ 1% of pixels with a difference > 24. Two runs of the same version: difference 0 (VFX: 0.04% of pixels, particle order from the GPU).
+- 120 warm-up frames, 400 measured frames, 5 runs alternately (simple, many, outdoor, vfx, simple, ...). A scene's result is its best run; all runs are listed next to it (spread).
+- Command:
 
 ```bat
-render_bench.exe --runs 5 --frames 400 --vfx D:\important\MultiShowcase\Library\Imported --out <folder>
+render_bench.exe --runs 5 --frames 400 --vfx <MultiShowcase>\Library\Imported --out <folder>
 ```
 
-### Szum pomiaru na tej maszynie
+### Measurement noise on this machine
 
-Karta zmienia taktowanie z obciążeniem: przy lekkich scenach sterownik schodzi z P0 (1725 MHz) do P3 (855 MHz), więc wszystkie passy tej samej sceny potrafią być naraz 2–3× wolniejsze (sprawdzone `nvidia-smi` w trakcie pomiaru). Czas CPU też się waha (inne programy na pulpicie). Dlatego:
+The card changes its clocks with load: in light scenes the driver drops from P0 (1725 MHz) to P3 (855 MHz), so all passes of the same scene can be 2–3× slower at once (checked with `nvidia-smi` during a measurement). CPU time also fluctuates (other programs on the desktop). Therefore:
 
-1. punkt odniesienia jest zachowany jako kopia binariów (`build\rhi-baseline\bin` + `shaders`, z opcją `--shaders`),
-2. po każdym etapie stara i nowa wersja są mierzone **naprzemiennie w jednej sesji** (A, B, A, B, ...), a porównuje się najlepsze przebiegi i rozrzut,
-3. cel ±2% GPU / ±3% CPU jest sprawdzalny wiarygodnie dopiero przy zablokowanym taktowaniu karty (otwarta sprawa w `rhi.md`).
+1. the baseline is kept as a copy of the binaries (`build\rhi-baseline\bin` + `shaders`, with the `--shaders` option),
+2. after each stage the old and new versions are measured **alternately in one session** (A, B, A, B, ...), and the best runs and the spread are compared,
+3. the ±2% GPU / ±3% CPU goal can only be checked reliably with locked card clocks (an open issue in `rhi.md`).
 
-## Punkt odniesienia (przed etapem 1, commit bc946cb)
+## Baseline (before stage 1, commit bc946cb)
 
-GPU: NVIDIA GeForce RTX 3070, sterownik NVIDIA 616.92, Vulkan 1.4.351. Windows 11 Pro 10.0.26200.
+GPU: NVIDIA GeForce RTX 3070, NVIDIA driver 616.92, Vulkan 1.4.351. Windows 11 Pro 10.0.26200.
 
-| scena | CPU nagranie (ms) | GPU klatka (ms) | CPU przebiegi | GPU przebiegi | passy | draw calls | instancje | trójkąty |
+| scene | CPU recording (ms) | GPU frame (ms) | CPU runs | GPU runs | passes | draw calls | instances | triangles |
 |---|---|---|---|---|---|---|---|---|
 | simple | 0.153 | 0.876 | 0.153 / 0.206 / 0.249 / 0.241 / 0.245 | 0.876 / 3.409 / 1.289 / 1.150 / 1.641 | 28 | 1 | 5 | 60 |
 | many | 2.807 | 5.956 | 2.932 / 2.807 / 3.142 / 3.197 / 3.070 | 5.974 / 5.956 / 6.966 / 7.004 / 7.019 | 31 | 49 | 6001 | 8687584 |
 | outdoor | 0.545 | 3.654 | 0.545 / 0.552 / 0.598 / 0.608 / 0.590 | 5.390 / 4.019 / 4.191 / 3.654 / 4.238 | 45 | 5 | 300 | 62992 |
 | vfx | 0.588 | 2.140 | 0.588 / 0.606 / 0.612 / 0.629 / 0.603 | 2.610 / 2.140 / 2.322 / 2.454 / 2.164 | 32 | 16 | 12 | 144 |
 
-Czasy GPU passów (mediana, najlepszy przebieg):
+GPU times of the passes (median, best run):
 
 <details><summary>simple: GPU per pass (median, best run)</summary>
 
@@ -162,201 +162,200 @@ Czasy GPU passów (mediana, najlepszy przebieg):
 ```
 </details>
 
-Obrazy ostatniej klatki każdej sceny (`simple.ppm`, `many.ppm`, `outdoor.ppm`, `vfx.ppm`) są w `build\bench-baseline\` i służą jako obrazy wzorcowe testów obrazem w etapie 2.
+The last-frame images of each scene (`simple.ppm`, `many.ppm`, `outdoor.ppm`, `vfx.ppm`) are in `build\bench-baseline\` and serve as the reference images for the image tests in stage 2.
 
-## Etap 1: Vulkan 1.2 z rozszerzeniami (A = punkt odniesienia, B = etap 1)
+## Stage 1: Vulkan 1.2 with extensions (A = baseline, B = stage 1)
 
-`scripts\render-bench-ab.ps1 -Rounds 4`, A i B na przemian w jednej sesji, p10 (najlepszy z 4 przebiegów). Etap 1 nie zmienia kodu wykonywanego w klatce (tylko wybór urządzenia i włączane funkcje), więc różnice to szum.
+`scripts\render-bench-ab.ps1 -Rounds 4`, A and B alternately in one session, p10 (best of 4 runs). Stage 1 does not change the code run in the frame (only device selection and enabled features), so the differences are noise.
 
-Vulkan 1.3 (B na tym samym urządzeniu co A):
+Vulkan 1.3 (B on the same device as A):
 
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.132 | 0.128 | -3.0% | 0.835 | 0.835 | +0.0% |
 | many | 2.654 | 2.578 | -2.9% | 5.843 | 5.843 | +0.0% |
 | outdoor | 0.486 | 0.479 | -1.4% | 4.072 | 4.123 | +1.3% |
-| vfx | 0.512 | 0.503 | -1.8% | 1.508 | 1.970 | (szum VFX, przebiegi A: 1.51–2.34) |
+| vfx | 0.512 | 0.503 | -1.8% | 1.508 | 1.970 | (VFX noise, A runs: 1.51–2.34) |
 
-Ścieżka 1.2 (B z `ME_VULKAN_MAX_API=1.2`: dynamic rendering i synchronization2 z rozszerzeń KHR):
+The 1.2 path (B with `ME_VULKAN_MAX_API=1.2`: dynamic rendering and synchronization2 from the KHR extensions):
 
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.132 | 0.133 | +0.8% | 0.837 | 0.836 | -0.1% |
-| many | 2.666 | 2.660 | -0.2% | 5.814 | 5.938 | +2.1% (przebiegi A: 5.81–5.97) |
+| many | 2.666 | 2.660 | -0.2% | 5.814 | 5.938 | +2.1% (A runs: 5.81–5.97) |
 | outdoor | 0.487 | 0.488 | +0.2% | 4.420 | 4.400 | -0.5% |
 | vfx | 0.498 | 0.505 | +1.4% | 2.128 | 2.156 | +1.3% |
 
-Obrazy (`--compare` z obrazami punktu odniesienia): na 1.3 i na 1.2 wszystkie sceny „same”, średnia różnica 0.000 (VFX 0.04–0.08, 0.03–0.10% pikseli: kolejność cząstek).
+Images (`--compare` with the baseline images): on 1.3 and on 1.2 all scenes "same", mean difference 0.000 (VFX 0.04–0.08, 0.03–0.10% of pixels: particle order).
 
-## Etap 2: warstwa RHI, cały renderer na RHI (A = punkt odniesienia, B = etap 2)
+## Stage 2: the RHI layer, the whole renderer on RHI (A = baseline, B = stage 2)
 
-`scripts\render-bench-ab.ps1 -Rounds 6`, p10, najlepszy z 6 przebiegów. CPU w B to zapis listy poleceń (`SceneRenderer::render`) **plus** jej tłumaczenie na `vkCmd*` w backendzie (`Device::lastTranslateMs()`, przy wysłaniu klatki) — razem to, co kosztowało samo `render()` w A. Tłumaczenie obejmuje też pusty pass UI (ImGui), którego A nie mierzyło.
+`scripts\render-bench-ab.ps1 -Rounds 6`, p10, best of 6 runs. CPU in B is recording the command list (`SceneRenderer::render`) **plus** translating it into `vkCmd*` in the backend (`Device::lastTranslateMs()`, when the frame is submitted): together, what `render()` alone cost in A. The translation also includes the empty UI pass (ImGui), which A did not measure.
 
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.128 | 0.130 | +1.6% | 0.784 | 0.784 | +0.0% |
 | many | 2.637 | 2.644 | +0.3% | 5.807 | 5.832 | +0.4% |
-| outdoor | 0.485 | 0.487 | +0.4% | 2.991 | 3.063 | +2.4% (przebiegi A: 2.99–4.84) |
-| vfx | 0.506 | 0.520 | +2.8% | 1.360 | 1.405 | +3.3% (przebiegi A: 1.36–5.48) |
+| outdoor | 0.485 | 0.487 | +0.4% | 2.991 | 3.063 | +2.4% (A runs: 2.99–4.84) |
+| vfx | 0.506 | 0.520 | +2.8% | 1.360 | 1.405 | +3.3% (A runs: 1.36–5.48) |
 
-- CPU w granicach ±3%. VFX (+2.8%) jest najbliżej granicy: symulacja cząstek to wiele małych poleceń (dispatch, bariery, push constants), więc koszt zapisu do listy jest tu najbardziej widoczny. Pozostaje pod obserwacją w kolejnych etapach.
-- GPU: polecenia wysyłane do GPU są te same (te same `vkCmd*` w tej samej kolejności, obrazy identyczne), więc różnice to szum; przy scenach „outdoor” i „vfx” przebiegi samego A różnią się 1.6–4×.
-- Obrazy (`--compare`): simple, many, outdoor — różnica 0.000; vfx 0.079 (0.08% pikseli, kolejność cząstek).
-- Pierwszy pomiar etapu 2 mierzył tylko zapis listy i pokazywał −50…−75% CPU — to było porównanie nieuczciwe (tłumaczenie poza pomiarem), dlatego dodane `lastTranslateMs()`.
+- CPU within ±3%. VFX (+2.8%) is closest to the limit: particle simulation is many small commands (dispatches, barriers, push constants), so the cost of recording into the list is most visible here. It stays under observation in the following stages.
+- GPU: the commands sent to the GPU are the same (the same `vkCmd*` in the same order, identical images), so the differences are noise; in the "outdoor" and "vfx" scenes the runs of A alone differ 1.6–4×.
+- Images (`--compare`): simple, many, outdoor: difference 0.000; vfx 0.079 (0.08% of pixels, particle order).
+- The first stage 2 measurement measured only the list recording and showed −50…−75% CPU; that was an unfair comparison (translation outside the measurement), hence the added `lastTranslateMs()`.
 
-## Etap 3: poziom Compat (A = punkt odniesienia, B = etap 3)
+## Stage 3: the Compat tier (A = baseline, B = stage 3)
 
 ### Full
 
-`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:\important\MultiShowcase\Library\Imported`, p10, najlepszy z 6 przebiegów.
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx <MultiShowcase>\Library\Imported`, p10, best of 6 runs.
 
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.126 | 0.128 | +1.6% | 0.805 | 0.799 | -0.7% |
 | many | 2.561 | 2.614 | +2.1% | 5.905 | 5.947 | +0.7% |
 | outdoor | 0.387 | 0.388 | +0.3% | 2.852 | 2.873 | +0.7% |
 | vfx | 0.404 | 0.415 | +2.7% | 1.373 | 1.373 | +0.0% |
 
-- Wszystko w granicach ±3% CPU i ±2% GPU. Ścieżka Full nie zmieniła się w etapie 3 (te same shadery: `ME_TIER_COMPAT=0`; limity i wiązania 16 / 17 VFX tylko na Compat), więc różnice CPU to rozrzut przebiegów (many B: 2.61–2.79).
-- Obrazy: etap 3 i punkt odniesienia z tą samą liczbą klatek pomiaru — simple 0.000, many 0.000, outdoor 0.006, vfx 0.010 (0.01% pikseli, kolejność cząstek). Uwaga: obraz końcowy `render_bench` zależy od `--frames` (stan sceny po pomiarze, np. adaptacja ekspozycji, wpływa na sekwencję obrazu), więc obrazy porównuje się tylko między przebiegami z tym samym `--frames`. Efekty MultiShowcase zostały w tym etapie przekompilowane przez edytor (nowa biblioteka shaderów), stąd inne obrazy niż zapisane w `build\img-stage2`.
+- Everything within ±3% CPU and ±2% GPU. The Full path did not change in stage 3 (the same shaders: `ME_TIER_COMPAT=0`; limits and VFX bindings 16 / 17 only on Compat), so the CPU differences are run spread (many B: 2.61–2.79).
+- Images: stage 3 and the baseline with the same number of measured frames: simple 0.000, many 0.000, outdoor 0.006, vfx 0.010 (0.01% of pixels, particle order). Note: the final `render_bench` image depends on `--frames` (the scene state after the measurement, e.g. exposure adaptation, affects the image sequence), so images are compared only between runs with the same `--frames`. The MultiShowcase effects were recompiled by the editor in this stage (a new shader library), hence different images than those saved in `build\img-stage2`.
 
-### Compat na tej samej karcie
+### Compat on the same card
 
-`render_bench --runs 3 --frames 400 --vfx ...`, p10 (ms), najlepszy z 3 przebiegów. „Compat” = `--tier=compat` (karta 1.3: dynamic rendering, synchronization2, limity Compat); „Compat 1.1” = `ME_VULKAN_MAX_API=1.1` (render passy z pamięci podręcznej, klasyczne bariery, SPIR-V 1.3).
+`render_bench --runs 3 --frames 400 --vfx ...`, p10 (ms), best of 3 runs. "Compat" = `--tier=compat` (a 1.3 card: dynamic rendering, synchronization2, Compat limits); "Compat 1.1" = `ME_VULKAN_MAX_API=1.1` (cached render passes, classic barriers, SPIR-V 1.3).
 
-| scena | Full CPU | Full GPU | Compat CPU | Compat GPU | Compat 1.1 CPU | Compat 1.1 GPU | passy Full / Compat |
+| scene | Full CPU | Full GPU | Compat CPU | Compat GPU | Compat 1.1 CPU | Compat 1.1 GPU | passes Full / Compat |
 |---|---|---|---|---|---|---|---|
 | simple | 0.131 | 0.791 | 0.126 | 0.760 | 0.126 | 0.768 | 28 / 28 |
 | many | 2.650 | 5.971 | 2.441 | 4.380 | 2.491 | 4.382 | 31 / 28 |
 | outdoor | 0.392 | 2.940 | 0.357 | 2.096 | 0.360 | 2.110 | 45 / 40 |
 | vfx | 0.420 | 1.379 | 0.416 | 1.342 | 0.424 | 1.345 | 32 / 32 |
 
-- Compat oszczędza GPU tam, gdzie są drogie efekty: many −27% (bez GTAO i prepassu, 2 kaskady zamiast 4), outdoor −29% (chmury jakość 1, mgła 16 px / 32 plastry, bez GTAO / SSR, woda jakość 1).
-- Ścieżka 1.1 kosztuje tyle samo co Compat z dynamic rendering: GPU w granicach 1%, CPU (z tłumaczeniem listy) +0–2% (wyszukanie render passa i framebuffera w pamięci podręcznej przy każdym passie).
-- Poprawność: `render_tests --gpu --validation` na `ME_VULKAN_MAX_API=1.1` i na warstwie Khronos Profiles (`VP_LUNARG_desktop_baseline_2022`): 0 błędów walidacji, obrazy ścieżki 1.1 bez limitów identyczne z Full co do piksela (sprawdzone przed dodaniem limitów); z limitami testy sprawdzają, że GTAO / SSR nie działają i są 2 kaskady. `render_tests --vfx` (15 efektów, w tym Position: Mesh) na 1.1: 0 błędów walidacji, obrazy różnią się od Full o ≤ 0.62% pikseli (kolejność cząstek).
+- Compat saves GPU where the expensive effects are: many −27% (no GTAO and no prepass, 2 cascades instead of 4), outdoor −29% (clouds quality 1, fog 16 px / 32 slices, no GTAO / SSR, water quality 1).
+- The 1.1 path costs the same as Compat with dynamic rendering: GPU within 1%, CPU (with list translation) +0–2% (looking up the render pass and framebuffer in the cache for every pass).
+- Correctness: `render_tests --gpu --validation` on `ME_VULKAN_MAX_API=1.1` and on the Khronos Profiles layer (`VP_LUNARG_desktop_baseline_2022`): 0 validation errors, the 1.1 path images without limits pixel-identical to Full (checked before the limits were added); with limits, the tests check that GTAO / SSR are off and there are 2 cascades. `render_tests --vfx` (15 effects, including Position: Mesh) on 1.1: 0 validation errors, the images differ from Full by ≤ 0.62% of pixels (particle order).
 
-Polecenia testów na warstwie Profiles:
+Test commands on the Profiles layer:
 
 ```bat
-set VK_LAYER_PATH=D:\Apps\VulkanSDK\Bin
+set VK_LAYER_PATH=%VULKAN_SDK%\Bin
 set VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_profiles
-set VK_KHRONOS_PROFILES_PROFILE_FILE=D:\Apps\VulkanSDK\Config\VK_LAYER_KHRONOS_profiles\VP_LUNARG_desktop_baseline.json
+set VK_KHRONOS_PROFILES_PROFILE_FILE=%VULKAN_SDK%\Config\VK_LAYER_KHRONOS_profiles\VP_LUNARG_desktop_baseline.json
 set VK_KHRONOS_PROFILES_PROFILE_NAME=VP_LUNARG_desktop_baseline_2022
 set VK_KHRONOS_PROFILES_SIMULATE_CAPABILITIES=SIMULATE_API_VERSION_BIT,SIMULATE_FEATURES_BIT,SIMULATE_PROPERTIES_BIT,SIMULATE_EXTENSIONS_BIT,SIMULATE_FORMATS_BIT
 render_tests.exe --gpu out\p11 --validation
 ```
 
-## Etap 4: backend WebGPU (A = punkt odniesienia, B = etap 4)
+## Stage 4: the WebGPU backend (A = baseline, B = stage 4)
 
 ### Full (Vulkan)
 
-`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:\important\MultiShowcase\Library\Imported`, p10, najlepszy z 6 przebiegów.
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx <MultiShowcase>\Library\Imported`, p10, best of 6 runs.
 
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.128 | 0.129 | +0.8% | 0.800 | 0.799 | -0.1% |
 | many | 2.614 | 2.631 | +0.7% | 5.880 | 5.918 | +0.6% |
 | outdoor | 0.389 | 0.387 | -0.5% | 2.853 | 2.872 | +0.7% |
 | vfx | 0.400 | 0.417 | +4.2% | 1.366 | 1.376 | +0.7% |
 
-- GPU w granicach ±2%, CPU w granicach ±3% poza sceną vfx. Dodatkowo 6 par A/B samej sceny vfx: A 0.400–0.409 ms, B 0.413–0.430 ms (najlepsze +3.2%). Wartości B są takie same jak w pomiarze etapu 3 (0.415–0.422 ms), a ścieżka Full nie zmieniła się w tym etapie (`AppWindow` woła backend dwa razy na klatkę, shadery Full są te same). Odchylenie od punktu odniesienia to narzut zapisu listy poleceń z etapu 2 przy setkach małych poleceń symulacji (tam +2.8%), dziś wyższy, bo A wypadło szybciej. Przypadek graniczny: do ponownego sprawdzenia przy zablokowanym taktowaniu (otwarta sprawa w `rhi.md`).
-- Obrazy etapu 4 wobec etapu 3 (ta sama liczba klatek): simple 0.000, many 0.000, outdoor 0.006, vfx 0.005 (kolejność cząstek).
+- GPU within ±2%, CPU within ±3% except the vfx scene. In addition, 6 A/B pairs of the vfx scene alone: A 0.400–0.409 ms, B 0.413–0.430 ms (best +3.2%). The B values are the same as in the stage 3 measurement (0.415–0.422 ms), and the Full path did not change in this stage (`AppWindow` calls the backend twice per frame, the Full shaders are the same). The deviation from the baseline is the command-list recording overhead from stage 2 with hundreds of small simulation commands (+2.8% there), higher today because A came out faster. A borderline case: to be rechecked with locked clocks (an open issue in `rhi.md`).
+- Stage 4 images against stage 3 (the same number of frames): simple 0.000, many 0.000, outdoor 0.006, vfx 0.005 (particle order).
 
-### WebGPU wobec Vulkana Compat
+### WebGPU against Vulkan Compat
 
-`render_bench --runs 3 --frames 400 --vfx <15 efektów vfx_graph_tests>`, p10 (ms), najlepszy z 3 przebiegów. Scena vfx używa tu efektów z testów (mają warianty WGSL), więc nie porównuje się z tabelą Full. D3D11 w Dawnie nie ma zapytań czasu (GPU: brak).
+`render_bench --runs 3 --frames 400 --vfx <the 15 effects of vfx_graph_tests>`, p10 (ms), best of 3 runs. The vfx scene here uses the test effects (they have WGSL variants), so it is not compared with the Full table. D3D11 in Dawn has no timestamp queries (GPU: none).
 
-| scena | Vulkan Compat CPU | GPU | WebGPU D3D12 CPU | GPU | WebGPU D3D11 CPU | WebGPU Vulkan CPU | GPU |
+| scene | Vulkan Compat CPU | GPU | WebGPU D3D12 CPU | GPU | WebGPU D3D11 CPU | WebGPU Vulkan CPU | GPU |
 |---|---|---|---|---|---|---|---|
 | simple | 0.127 | 0.810 | 0.342 | 1.114 | 0.221 | 0.272 | 0.786 |
 | many | 2.433 | 4.532 | 2.727 | 6.029 | 2.543 | 2.642 | 4.850 |
 | outdoor | 0.360 | 2.093 | 0.681 | 3.604 | 0.520 | 0.598 | 2.753 |
 | vfx | 0.438 | 1.296 | 1.471 | 2.359 | 1.027 | 2.589 | 1.966 |
 
-- WebGPU kosztuje więcej CPU (tłumaczenie na WebGPU + walidacja w Dawnie przy każdym poleceniu) i GPU (D3D12: shadery przez FXC, kopie argumentów pośrednich, blok push jako uniform). Najwięcej przy VFX: setki małych dispatchy, z których każdy pośredni kończy pass compute (otwarta sprawa w `rhi.md`).
-- Poprawność: `render_tests --gpu --vfx` na D3D12, D3D11, Vulkanie przez Dawna i WARP: 755–757 sprawdzeń, 0 niezaliczonych, 0 błędów WebGPU; obrazy D3D12 wobec Vulkana Compat: średnia różnica ≤ 0.31 (0..255), najwyżej 0.23% pikseli z różnicą > 8 (woda).
+- WebGPU costs more CPU (translation to WebGPU + validation in Dawn on every command) and GPU (D3D12: shaders through FXC, copies of indirect arguments, the push block as a uniform). The most with VFX: hundreds of small dispatches, each indirect one of which ends the compute pass (an open issue in `rhi.md`).
+- Correctness: `render_tests --gpu --vfx` on D3D12, D3D11, Vulkan through Dawn and WARP: 755–757 checks, 0 failed, 0 WebGPU errors; D3D12 images against Vulkan Compat: mean difference ≤ 0.31 (0..255), at most 0.23% of pixels with a difference > 8 (water).
 
-## Etap 5: wybór backendu (A = punkt odniesienia, B = etap 5)
+## Stage 5: backend choice (A = baseline, B = stage 5)
 
-Etap 5 zmienia tylko start (`AppWindow::init`, wybór adaptera WebGPU), nie pętlę klatki. Pomiar sprawdza, że Full się nie zmienił.
+Stage 5 changes only startup (`AppWindow::init`, WebGPU adapter selection), not the frame loop. The measurement checks that Full did not change.
 
-`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:\important\MultiShowcase\Library\Imported`, p10, najlepszy z 6 przebiegów.
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx <MultiShowcase>\Library\Imported`, p10, best of 6 runs.
 
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.128 | 0.129 | +0.8% | 0.799 | 0.798 | -0.1% |
 | many | 2.631 | 2.623 | -0.3% | 5.926 | 5.974 | +0.8% |
 | outdoor | 0.392 | 0.392 | +0.0% | 2.877 | 2.877 | +0.0% |
 | vfx | 0.404 | 0.414 | +2.5% | 1.373 | 1.380 | +0.5% |
 
-- Wszystkie sceny w granicach ±2% GPU / ±3% CPU (vfx: B 0.414–0.424 ms, jak w etapach 3 i 4).
+- All scenes within ±2% GPU / ±3% CPU (vfx: B 0.414–0.424 ms, as in stages 3 and 4).
 
-### Paczka gry
+### Game package
 
-Kopia projektu MultiShowcase, build przez edytor (Debug):
+A copy of the MultiShowcase project, built by the editor (Debug):
 
-| | pliki | Dawn | `.wgsl` |
+| | files | Dawn | `.wgsl` |
 |---|---|---|---|
-| bez pakietu `me.graphics.webgpu` | bez zmian | brak | 0 |
-| z pakietem | + `webgpu_dawn.dll` (10 838 016 B), `me.graphics.webgpu.dll` | jest | 75 |
+| without the `me.graphics.webgpu` package | unchanged | none | 0 |
+| with the package | + `webgpu_dawn.dll` (10 838 016 B), `me.graphics.webgpu.dll` | present | 75 |
 
-- `dumpbin /dependents` na wszystkich 236 plikach .exe / .dll builda z pakietem: żaden nie importuje `vulkan-1.dll`.
-- Klient z `SDL_VULKAN_LIBRARY=me-no-vulkan-here.dll` (SDL nie znajduje Vulkana, jak bez Vulkan Runtime): `graphics: WebGPU (D3D12) on NVIDIA GeForce RTX 3070, tier Compat (...); chosen by: fallback: Vulkan: cannot open a window for it (...): no Vulkan driver on this computer`; menu gry i scena rysują się (234 FPS w Debug).
-- `graphics.api = webgpu` w `prefs.json` gracza: WebGPU D3D12, „chosen by: the player's setting”; drugi klient z `--rhi=vulkan` w tym samym czasie: Vulkan 1.3 Full. `fullTier: false` w ustawieniach Rendering: Vulkan, poziom Compat („Project Settings > Rendering > Full tier off”).
+- `dumpbin /dependents` on all 236 .exe / .dll files of the build with the package: none imports `vulkan-1.dll`.
+- A client with `SDL_VULKAN_LIBRARY=me-no-vulkan-here.dll` (SDL does not find Vulkan, as without the Vulkan Runtime): `graphics: WebGPU (D3D12) on NVIDIA GeForce RTX 3070, tier Compat (...); chosen by: fallback: Vulkan: cannot open a window for it (...): no Vulkan driver on this computer`; the game menu and the scene draw (234 FPS in Debug).
+- `graphics.api = webgpu` in the player's `prefs.json`: WebGPU D3D12, "chosen by: the player's setting"; a second client with `--rhi=vulkan` at the same time: Vulkan 1.3 Full. `fullTier: false` in the Rendering settings: Vulkan, Compat tier ("Project Settings > Rendering > Full tier off").
 
-## Etap 6: renderer w przeglądarce
+## Stage 6: the renderer in the browser
 
-Próba `packages/me.graphics.webgpu/web` (`build.bat web`, Emscripten 7.0.0, emdawnwebgpu v20261113.214538, `-O3`, `-sASYNCIFY`) w Chromium 156 na tej samej karcie (RTX 3070), canvas 1280×720, `?bench` (klatki bez czekania na odświeżenie), średnia z 30 klatek po rozgrzaniu. Poziom Compat.
+A trial of `packages/me.graphics.webgpu/web` (`build.bat web`, Emscripten 7.0.0, emdawnwebgpu v20261113.214538, `-O3`, `-sASYNCIFY`) in Chromium 156 on the same card (RTX 3070), a 1280×720 canvas, `?bench` (frames without waiting for the refresh), the mean of 30 frames after warm-up. Compat tier.
 
-| scena | klatka | CPU `SceneRenderer::render` | CPU tłumaczenie | GPU |
+| scene | frame | CPU `SceneRenderer::render` | CPU translation | GPU |
 |---|---|---|---|---|
 | simple | 1.93 ms | 0.09 ms | 0.26 ms | 0.67 ms |
 | many | 6.98 ms | 3.95 ms | 0.38 ms | 4.50 ms |
 
-- Nie porównuje się wprost z tabelami desktopowymi (inna rozdzielczość, średnia zamiast p10, inny kompilator i środowisko). Rząd wielkości: nagrywanie sceny many w wasm ok. 1,5× dłużej niż natywnie na WebGPU D3D12 (2.73 ms p10 w 1920×1080, etap 4).
-- 0 błędów WebGPU w obu scenach. Rozmiar: wasm 3.0 MB (1.05 MB gzip), js 232 KB, shadery 0.5 MB.
-- Desktop po zmianach etapu 6 (`init()` z limitami poziomu, zapasowe zapytanie znaczników czasu): `render_tests --gpu` na Vulkanie Compat i WebGPU D3D12: 706 sprawdzeń, 0 niezaliczonych; Vulkan Full: 707, tylko znany test GTAO (`rhi.md`, otwarte sprawy). Ścieżka Full bez zmian (limity działają tylko na Compat).
+- Not directly comparable with the desktop tables (a different resolution, a mean instead of p10, a different compiler and environment). Order of magnitude: recording the many scene in wasm takes about 1.5× longer than natively on WebGPU D3D12 (2.73 ms p10 at 1920×1080, stage 4).
+- 0 WebGPU errors in both scenes. Size: wasm 3.0 MB (1.05 MB gzip), js 232 KB, shaders 0.5 MB.
+- Desktop after the stage 6 changes (`init()` with tier limits, a fallback timestamp query): `render_tests --gpu` on Vulkan Compat and WebGPU D3D12: 706 checks, 0 failed; Vulkan Full: 707, only the known GTAO test (`rhi.md`, open issues). The Full path is unchanged (the limits apply only on Compat).
 
-## Etap 7: pełny zestaw
+## Stage 7: the full set
 
+### Full (Vulkan): the main criterion (A = baseline, B = stage 7)
 
-### Full (Vulkan): główne kryterium (A = punkt odniesienia, B = etap 7)
+`scripts\render-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx <MultiShowcase>\Library\Imported`, p10, best of 6 runs (the run was repeated: during the first one the browser trial was running in the background and the card's clocks jumped, e.g. vfx GPU 1.8–5.2 ms within one version).
 
-`scriptsender-bench-ab.ps1 -Rounds 6 -Frames 400 -Vfx D:importantMultiShowcaseLibraryImported`, p10, najlepszy z 6 przebiegów (przebieg powtórzony: w pierwszym w tle działała próba w przeglądarce, a taktowanie karty skakało, np. vfx GPU 1.8–5.2 ms w jednej wersji).
-
-| scena | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
+| scene | CPU p10 A | CPU p10 B | CPU | GPU p10 A | GPU p10 B | GPU |
 |---|---|---|---|---|---|---|
 | simple | 0.132 | 0.129 | -2.3% | 0.835 | 0.829 | -0.7% |
 | many | 2.634 | 2.598 | -1.4% | 5.853 | 5.838 | -0.3% |
 | outdoor | 0.400 | 0.399 | -0.3% | 2.878 | 2.881 | +0.1% |
 | vfx | 0.401 | 0.418 | +4.2% | 1.374 | 1.381 | +0.5% |
 
-- GPU we wszystkich scenach w ±2%. CPU w ±3% poza sceną vfx: +4.2% tutaj, +2.5% w etapie 5, +4.2% w etapie 4 (wartości B 0.414–0.424 ms od etapu 3, A 0.400–0.409 ms). To narzut zapisu listy poleceń RHI przy setkach małych poleceń symulacji cząstek (etap 2), nie zmiana z etapów 4–7; przypadek graniczny opisany w otwartych sprawach `rhi.md`.
+- GPU within ±2% in all scenes. CPU within ±3% except the vfx scene: +4.2% here, +2.5% in stage 5, +4.2% in stage 4 (B values 0.414–0.424 ms since stage 3, A 0.400–0.409 ms). This is the RHI command-list recording overhead with hundreds of small particle simulation commands (stage 2), not a change from stages 4–7; the borderline case is described in the open issues of `rhi.md`.
 
-### Wszystkie kombinacje
+### All combinations
 
-`render_bench --runs 3 --frames 400 --vfx <efekty MultiShowcase skompilowane ponownie z wariantem WGSL>` z `--tier=compat`, `ME_VULKAN_MAX_API=1.1`, `--rhi=webgpu`, `--rhi=webgpu-d3d11`; p10 (ms), najlepszy z 3 przebiegów, 1920×1080, RTX 3070. Scena vfx ma tu te same 11 efektów co tabela Full. D3D11 w Dawnie nie ma zapytań czasu (GPU: brak).
+`render_bench --runs 3 --frames 400 --vfx <the MultiShowcase effects recompiled with a WGSL variant>` with `--tier=compat`, `ME_VULKAN_MAX_API=1.1`, `--rhi=webgpu`, `--rhi=webgpu-d3d11`; p10 (ms), best of 3 runs, 1920×1080, RTX 3070. The vfx scene here has the same 11 effects as the Full table. D3D11 in Dawn has no timestamp queries (GPU: none).
 
-| scena | Vulkan Compat CPU | GPU | Vulkan Compat 1.1 CPU | GPU | WebGPU D3D12 CPU | GPU | WebGPU D3D11 CPU |
+| scene | Vulkan Compat CPU | GPU | Vulkan Compat 1.1 CPU | GPU | WebGPU D3D12 CPU | GPU | WebGPU D3D11 CPU |
 |---|---|---|---|---|---|---|---|
 | simple | 0.128 | 0.812 | 0.136 | 0.812 | 0.347 | 1.114 | 0.248 |
 | many | 2.444 | 4.426 | 2.528 | 4.450 | 2.708 | 6.029 | 2.559 |
 | outdoor | 0.455 | 2.331 | 0.457 | 2.300 | 0.713 | 3.408 | 0.556 |
 | vfx | 0.509 | 1.791 | 0.525 | 1.804 | 1.307 | 2.228 | 0.986 |
 
-### Testy obrazem
+### Image tests
 
-`render_bench --compare`: średnia różnica na kanał (0..255) i odsetek pikseli różniących się o więcej niż 24; próg: ≤ 1.5 i ≤ 1%.
+`render_bench --compare`: the mean difference per channel (0..255) and the share of pixels differing by more than 24; threshold: ≤ 1.5 and ≤ 1%.
 
-| porównanie | simple | many | outdoor | vfx |
+| comparison | simple | many | outdoor | vfx |
 |---|---|---|---|---|
-| Vulkan Full (etap 7) wobec punktu odniesienia | 0.000 / 0% | 0.020 / 0% | 0.027 / 0% | 0.251 / 0.345% |
-| Vulkan Compat 1.1 wobec Vulkan Compat | 0.000 / 0% | 0.002 / 0% | 0.005 / 0% | 0.058 / 0.053% |
-| WebGPU D3D12 wobec Vulkan Compat | 0.034 / 0.004% | 0.175 / 0.002% | 0.049 / 0.002% | 0.951 / 0.912% |
-| WebGPU D3D11 wobec Vulkan Compat | 0.034 / 0.004% | 0.175 / 0.002% | 0.049 / 0.002% | 0.282 / 0.290% |
+| Vulkan Full (stage 7) against the baseline | 0.000 / 0% | 0.020 / 0% | 0.027 / 0% | 0.251 / 0.345% |
+| Vulkan Compat 1.1 against Vulkan Compat | 0.000 / 0% | 0.002 / 0% | 0.005 / 0% | 0.058 / 0.053% |
+| WebGPU D3D12 against Vulkan Compat | 0.034 / 0.004% | 0.175 / 0.002% | 0.049 / 0.002% | 0.951 / 0.912% |
+| WebGPU D3D11 against Vulkan Compat | 0.034 / 0.004% | 0.175 / 0.002% | 0.049 / 0.002% | 0.282 / 0.290% |
 
-Wszystkie w tolerancji (VFX: kolejność cząstek z GPU). Poza tym `render_tests --gpu` (z obrazami i sprawdzeniami pikseli): Vulkan Full 707 sprawdzeń (1 niezaliczone: znany test GTAO z punktu odniesienia), Vulkan Compat 706 / 0, WebGPU D3D12 706 / 0, WebGPU D3D11 706 / 0; `--vfx` na wszystkich adapterach WebGPU w etapie 4.
+All within tolerance (VFX: particle order from the GPU). Besides that, `render_tests --gpu` (with images and pixel checks): Vulkan Full 707 checks (1 failed: the known GTAO test from the baseline), Vulkan Compat 706 / 0, WebGPU D3D12 706 / 0, WebGPU D3D11 706 / 0; `--vfx` on all WebGPU adapters in stage 4.
 
-### Tryb gry: dwóch klientów na różnych API
+### Play mode: two clients on different APIs
 
-Build kopii MultiShowcase (z pakietem WebGPU, bez logowania me.auth, żeby klienci weszli bez klikania), serwer dedykowany i dwóch klientów z `--connect 127.0.0.1:7777`: jeden `--rhi=vulkan` (Vulkan 1.3, Full), drugi `--rhi=webgpu-d3d11` (WebGPU D3D11, Compat). Oba weszły do gry na tej samej mapie i widzą się nawzajem (nazwa drugiego gracza nad postacią); obraz obu zgodny. Klientów uruchomił też edytor (Build Settings → Grafika klientów: każdy z własną flagą `--rhi`).
+A build of a MultiShowcase copy (with the WebGPU package, without the me.auth login, so the clients get in without clicking), a dedicated server and two clients with `--connect 127.0.0.1:7777`: one `--rhi=vulkan` (Vulkan 1.3, Full), the other `--rhi=webgpu-d3d11` (WebGPU D3D11, Compat). Both entered the game on the same map and see each other (the other player's name above the character); both images match. The editor also started the clients (Build Settings → Client graphics: each with its own `--rhi` flag).

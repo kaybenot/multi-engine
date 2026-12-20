@@ -1,224 +1,224 @@
-# Szybkie interakcje w sieci: czas sieciowy, wejścia, akcje czasowe, historia, rozstrzyganie, pociski
+# Fast interactions over the network: network time, inputs, timed actions, history, resolution, projectiles
 
-Dokument projektowy rozszerzenia `me.netcode` i trzech nowych pakietów (`me.actions`, `me.interactions`,
-`me.projectiles`), które pozwalają zrobić szybką, precyzyjną walkę w sieci bez zmieniania silnika przez projekt gry.
-Silnik nie zawiera żadnych mechanik walki: daje czas sieciowy, strumień wejść, akcje czasowe (dane z przedziałami
-i zdarzeniami), historię stanu, grupy wysokiej wierności z poziomami opóźnienia widoku, odroczone rozstrzyganie
-interakcji z politykami sędziowania, pociski i pomoce prezentacyjne. Reguły gry (co jest trafieniem, co obroną, ile
-obrażeń) pisze projekt w C#.
+Design note for extending `me.netcode` and three new packages (`me.actions`, `me.interactions`,
+`me.projectiles`) that make fast, precise network combat possible without a game project changing the engine.
+The engine contains no combat mechanics: it provides network time, an input stream, timed actions (data with windows
+and events), state history, high-fidelity groups with view delay tiers, deferred resolution of
+interactions with judging policies, projectiles and presentation helpers. The game rules (what is a hit, what is a block, how much
+damage) are written by the project in C#.
 
-Każdy etap to osobny commit („Interakcje sieciowe, etap N: …”). Status: [Postęp](#12-postęp). Pomiary:
+Each stage is a separate commit ("Network interactions, stage N: …"). Status: [Progress](#12-progress). Measurements:
 [realtime-interactions-benchmark.md](realtime-interactions-benchmark.md).
 
 ---
 
-## 1. Stan wyjściowy (sprawdzony w kodzie)
+## 1. Starting state (checked in the code)
 
-| Obszar | Co jest | Gdzie |
+| Area | What exists | Where |
 |---|---|---|
-| Ticki i czas serwera | `MapInstance::tick()` co `1/tickRate` (domyślnie 20 Hz, gra lokalna 60 Hz). Stan po ticku z `currentTick() == T` wychodzi z numerem `T+1`, więc stan o numerze `N` opisuje chwilę `N/tickRate`. `LocalServer::update` woła `ServerHost::tick()` z akumulatora (tick `T→T+1` wykonuje się w chwili `(T+1)/tickRate` zegara procesu). Pusta instancja tickuje co N-ty tick (`emptyTickInterval`), więc jej licznik ticków nie jest zegarem ściennym. Pauza zatrzymuje ticki. | `MapInstance.cpp:90`, `LocalServer.cpp:106` |
-| Zegar klienta | **Brak synchronizacji zegara.** `serverTickEstimate_` rośnie z `dt` i jest podciągany do najnowszego usłyszanego ticku; `renderTick() = estymata − interpolationDelay·tickRate`. Estymata to więc „czas serwera − jednostronne opóźnienie”, a nie czas serwera. RTT mierzy tylko predykcja ruchu (komenda → potwierdzenie) i transport (`TransportStats`). | `ClientHost.cpp:390` |
-| Wejścia na serwerze | Jedyne wejście, które silnik wysyła sam, to ruch postaci: `MoveCommand {sequence, x, z, buttons}` 60 Hz (`kCommandRate`), każda komenda powtarzana w kilku pakietach (`kMaxCommandsPerMessage = 8`). Bez znaczników czasu. Serwer przetwarza komendy we własnym tempie (najwyżej tyle na tick, ile wynika z czasu, plus zapas). Pozostałe wejścia gra wysyła własnymi RPC. Akcje wejścia (`Input.json`: mapy, akcje, bindingi) liczy C# klienta (`InputActions.cs`) z `InputState`. | `Protocol.h`, `ClientPrediction.cpp`, `MapInstance.cpp:265` |
-| Predykcja | Tylko własna postać z `CharacterController`: komendy symulowane od razu tą samą fizyką co serwer, `CharacterAck` z serwera → porównanie z krokiem, powrót do stanu serwera i ponowne odtworzenie niepotwierdzonych komend, offset wizualny wygasający wykładniczo (`correctionSmoothing`), duże różnice skaczą (`snapDistance`). Brak ogólnego mechanizmu dla komponentów i systemów C#. | `ClientPrediction.cpp` |
-| Interpolacja | Historia próbek `Transform` per encja (`std::deque`), `sampleTransform` interpoluje na `renderTick()`. Jedno opóźnienie dla wszystkich encji. | `ClientHost.cpp:720–900` |
-| Replikacja | Cienie komponentów per gracz, maski zmian, pola `Reliable` jako `ReliableUpdate` (niezawodne, uporządkowane), `Unreliable` w snapshotach z budżetem bajtów. AOI: `InterestGrid` + histereza. RPC: payload nieprzezroczysty, kolejka per gracz wysyłana po replikacji (spawn danej encji jest więc zawsze przed RPC z tego samego ticku). | `MapInstance.cpp` |
-| Rozszerzenia protokołu | Brak: każda nowa wiadomość to nowy `Msg` w `Protocol.h` (wersja protokołu w `Hello`, niezgodna wersja = `Reject`). Pakiety rozszerzają sieć tylko przez komponenty, RPC i `NetcodeHooks`. | `Protocol.h` |
-| Symulowana sieć | `LoopbackNetwork`: opóźnienie, jitter, utrata — **wspólne dla wszystkich połączeń**. Brak duplikacji i osobnego przestawiania kolejności (przestawienie wynika tylko z jittera). | `LoopbackTransport.h` |
-| Tryb Play | `PlaySession`: serwer + N klientów w jednym procesie (`clientCount`, `addClient`), wspólne `NetConditions`, okno „Ustawienia gry” ustawia liczbę klientów i sieć. Dowolne N, więc 3 klientów (1v1v1) już działa. | `PlaySession.h` |
-| me.animation | `AnimationPlayer.startTick/startTime` i `Animator.startTick` (pisze serwer), klient liczy fazę z `renderTick()`; spóźniony gracz od razu ma właściwą fazę. Eventy klipów z flagą server; `ClipVelocity`, warstwy, maska pól sterowanych (`setDrivenFields`) — zadanie „edycja animacji” jest ukończone (etapy 0–8). Klip nie ma wypiekanych trajektorii kości. | `AnimationComponents.h`, `docs/design/animation-editing.md` |
-| Wątki | Instancje tickują równolegle w puli (`instanceThreads`), instancja na jednym wątku naraz, wynik nie zależy od liczby wątków (test etapu 11 map: 1 i 4 wątki → te same bajty u klientów). | `ServerHost.h`, `maps-and-streaming.md` |
-| C# pakietów | Pakiet ma własny assembly (`Managed/*.csproj`), woła swoją bibliotekę przez `[DllImport("me.<pakiet>")]` z `CurrentWorld.NativeHost` (`MapInstance*` / `ClientHost*`). Systemy C# pakietu (`ServerSystem` / `ClientSystem`) są tworzone jak systemy gry. Stałe z ustawień projektu generuje `ProjectNamesGenerator` (`PhysicsLayers`, `NavAreas`, `InputActions`). | `Animation.cs`, `Engine.Generators` |
+| Ticks and server time | `MapInstance::tick()` every `1/tickRate` (default 20 Hz, a local game 60 Hz). The state after the tick with `currentTick() == T` goes out with number `T+1`, so the state numbered `N` describes the moment `N/tickRate`. `LocalServer::update` calls `ServerHost::tick()` from an accumulator (the tick `T→T+1` runs at the moment `(T+1)/tickRate` of the process clock). An empty instance ticks every Nth tick (`emptyTickInterval`), so its tick counter is not a wall clock. Pause stops ticks. | `MapInstance.cpp:90`, `LocalServer.cpp:106` |
+| Client clock | **No clock synchronization.** `serverTickEstimate_` grows with `dt` and is pulled up to the newest heard tick; `renderTick() = estimate − interpolationDelay·tickRate`. The estimate is therefore "server time − one-way delay", not server time. RTT is measured only by movement prediction (command → acknowledgement) and the transport (`TransportStats`). | `ClientHost.cpp:390` |
+| Inputs on the server | The only input the engine sends by itself is character movement: `MoveCommand {sequence, x, z, buttons}` at 60 Hz (`kCommandRate`), each command repeated in several packets (`kMaxCommandsPerMessage = 8`). No timestamps. The server processes commands at its own pace (at most as many per tick as follows from time, plus a margin). Other inputs the game sends with its own RPCs. Input actions (`Input.json`: maps, actions, bindings) are computed by the client's C# (`InputActions.cs`) from `InputState`. | `Protocol.h`, `ClientPrediction.cpp`, `MapInstance.cpp:265` |
+| Prediction | Only your own character with a `CharacterController`: commands simulated at once with the same physics as the server, `CharacterAck` from the server → a comparison with the step, a return to the server state and a replay of unacknowledged commands, a visual offset decaying exponentially (`correctionSmoothing`), large differences snap (`snapDistance`). No general mechanism for components and C# systems. | `ClientPrediction.cpp` |
+| Interpolation | A history of `Transform` samples per entity (`std::deque`), `sampleTransform` interpolates at `renderTick()`. One delay for all entities. | `ClientHost.cpp:720–900` |
+| Replication | Component shadows per player, change masks, `Reliable` fields as `ReliableUpdate` (reliable, ordered), `Unreliable` in snapshots with a byte budget. AOI: `InterestGrid` + hysteresis. RPC: an opaque payload, a per-player queue sent after replication (so an entity's spawn is always before an RPC from the same tick). | `MapInstance.cpp` |
+| Protocol extensions | None: each new message is a new `Msg` in `Protocol.h` (the protocol version in `Hello`, an incompatible version = `Reject`). Packages extend networking only through components, RPCs and `NetcodeHooks`. | `Protocol.h` |
+| Simulated network | `LoopbackNetwork`: latency, jitter, loss, **shared by all connections**. No duplication and no separate reordering (reordering comes only from jitter). | `LoopbackTransport.h` |
+| Play mode | `PlaySession`: server + N clients in one process (`clientCount`, `addClient`), shared `NetConditions`, the "Play settings" window sets the client count and the network. Any N, so 3 clients (1v1v1) already work. | `PlaySession.h` |
+| me.animation | `AnimationPlayer.startTick/startTime` and `Animator.startTick` (written by the server), the client computes the phase from `renderTick()`; a late joiner has the right phase at once. Clip events with a server flag; `ClipVelocity`, layers, the mask of driven fields (`setDrivenFields`): the "animation editing" task is complete (stages 0–8). A clip has no baked bone trajectories. | `AnimationComponents.h`, `docs/design/animation-editing.md` |
+| Threads | Instances tick in parallel in a pool (`instanceThreads`), an instance on one thread at a time, the result does not depend on the thread count (the maps stage 11 test: 1 and 4 threads → the same bytes at the clients). | `ServerHost.h`, `maps-and-streaming.md` |
+| Package C# | A package has its own assembly (`Managed/*.csproj`), calls its library through `[DllImport("me.<package>")]` with `CurrentWorld.NativeHost` (`MapInstance*` / `ClientHost*`). A package's C# systems (`ServerSystem` / `ClientSystem`) are created like game systems. Constants from project settings are generated by `ProjectNamesGenerator` (`PhysicsLayers`, `NavAreas`, `InputActions`). | `Animation.cs`, `Engine.Generators` |
 
-## 2. Decyzje i zmiany planu
+## 2. Decisions and plan changes
 
-1. **Czas sieciowy: `int64` mikrosekund od startu instancji (`NetTime`).** `TickToTime(T) = T·10⁶ / tickRate`
-   (dzielenie całkowite, to samo po obu stronach), `TimeToTick(t) = ⌊t·tickRate / 10⁶⌋`. Czas instancji to czas
-   jej ticków, nie zegar ścienny: pauza go zatrzymuje, skala czasu (`Simulation.TimeScale`) go nie zmienia (wejścia
-   graczy idą w czasie rzeczywistym, jak komendy ruchu). „Teraz” serwera w czasie odbioru wiadomości i w czasie
-   ticku `T→T+1` to `TickToTime(T+1)`: dokładnie ta chwila zegara procesu, w której tick się wykonuje (patrz
-   `LocalServer`), i ten sam numer, z którym stan wyjdzie do klientów. Mapowanie jest więc spójne z `renderTick()`.
-   Po zmianie mapy (nowa epoka) klient synchronizuje zegar od nowa (inna instancja = inny zegar).
-2. **Synchronizacja zegara jest nowa** (nie było jej): klient wysyła `TimeRequest(t0)` (zawodnie, 20 razy na sekundę,
-   dopóki nie ma 32 próbek, potem 4 razy), serwer odpowiada `TimeResponse(t0, ts)` przy odbiorze (ts = „teraz”
-   instancji gracza), w tym samym ticku. Klient uśrednia przesunięcia **lepszej połowy** okna 32 próbek (po RTT);
-   widoczny zegar dogania cel zmianą tempa (najwyżej ±5 %) i nigdy się nie cofa (jedyny skok: pierwsza próbka).
-   Zmiana względem pierwszej wersji (jedna próbka o najmniejszym RTT): przy jitterze ±15 ms na każdą stronę taka
-   próbka bywa niesymetryczna (błąd do 15 ms); średnia z kilkunastu najlepszych ma błąd ~2–3 ms. Klient czyta sieć raz
-   na klatkę, więc `t3` jest spóźnione średnio o pół klatki: odejmuje je (bez tej poprawki stały błąd −6,6 ms).
-3. **Dotychczasowa interpolacja zostaje bez zmian** dla encji spoza grup (oś `renderTick()`, oparta na odebranych
-   tickach). Encje w grupach wysokiej wierności klient pokazuje na osi `view_time = NetTime.Now − D`, gdzie `Now` to
-   zsynchronizowany czas serwera. `D` musi pokryć jednostronne opóźnienie + interwał wysyłania + jitter, więc dla
-   grup jest liczone z pomiarów (§4.6), a nie z `interpolationDelay`.
-4. **Wejścia: osobny strumień obok komend ruchu.** `MoveCommand` zostaje (predykcja ruchu działa i jest
-   przetestowana), dostaje tylko znacznik czasu (`NetTime` klienta w chwili utworzenia komendy) — serwer zapisuje go
-   w historii jako „czas właściciela” stanu postaci. Strumień wejść niesie zdarzenia akcji wejścia oznaczonych
-   w `Input.json` flagą `"network": true` (bez nowego sposobu definiowania wejść; okno Akcje wejścia dostaje
-   pole wyboru) oraz zdarzenia silnika (zmiana offsetu widoku grupy). Znacznik czasu zdarzenia to `NetTime.Now`
-   w chwili, gdy klatka klienta odczytała urządzenia. Precyzja = czas klatki klienta (60–240 Hz), niezależna od
-   tickrate serwera. Dokładniejsze znaczniki ze zdarzeń SDL: „Otwarte sprawy”.
-5. **Offset widoku jest zdarzeniem w strumieniu wejść, nie próbką w pakiecie.** Klient kwantuje `D` grupy do 1 ms
-   i wysyła zdarzenie (kanał silnika) tylko przy zmianie. Dzięki temu `D(t)` jest funkcją schodkową znaną po obu
-   stronach **identycznie** (to samo zdarzenie, ta sama redundancja i watermark co wejścia), a czas, w którym
-   sędziujący zobaczył kontakt, jest liczony tak samo przez serwer i przez klienta przewidującego wynik.
-6. **Rozszerzenia protokołu dla pakietów** (`Msg::Extension`, w obie strony): `[id rozszerzenia][długość][bajty]`.
-   Pakiet rejestruje obsługę w `MapInstance` / `ClientHost` (`NetcodeHooks`); nieznane id są pomijane (rekord ma
-   długość). Kolejność: rozszerzenia niezawodne idą w tej samej kolejce co RPC, czyli po spawnach z tego ticku.
-   Protokół: wersja 6.
-7. **Akcje replikowane jako niezawodna zmiana komponentu `ActionState`** (asset, czas startu, seed, parametry,
-   numer sekwencji, czas przerwania), a nie jako osobny strumień zdarzeń. Zmiana pola `Reliable` jest już
-   zdarzeniem: wychodzi tylko przy zmianie, niezawodnie i w kolejności połączenia; spawn i wejście w AOI dają
-   spóźnionemu graczowi bieżącą akcję za darmo (late join). Nic nie idzie co tick. Pełna oś zdarzeń (start,
-   przerwanie, koniec) jest w historii serwera (debugger, rozstrzyganie).
-8. **Start akcji jest cofany do czasu wejścia.** Przewidziany start u właściciela ma czas = znacznik wejścia, które
-   go wywołało. Kod gry na serwerze, czytając to wejście, woła `Actions.Start(e, a, at: input.Time)`; serwer
-   przycina czas do `[teraz − limit, teraz]`. Gdy czasy się zgadzają, predykcja jest potwierdzona bez korekty;
-   przycięcie lub odmowa = korekta (wejście od właściwej fazy, §9).
-9. **Historia ma dwie osie dla encji sterowanych przez gracza**: oś serwera (to, co widzą inni) i oś właściciela
-   (to, co właściciel widział u siebie: stan po ostatniej komendzie o znaczniku ≤ t). `History.TryGetState(e, t,
-   axis)`. Sędziujący widzi własną encję w czasie teraźniejszym (predykcja), a cudze z opóźnieniem `D`.
-10. **Czas sędziowania i limit kompensacji.** Kontakt ma czas `c` na osi serwera (oś akcji źródła). Sędziujący `J`
-    zobaczył go w chwili `j`, pierwszej, dla której `j − D_J(j) ≥ c` (zwykle `j = c + D_J`). Rozstrzygnięcie zapada,
-    gdy watermark wejść `J` ≥ `j`, albo gdy czas serwera przekroczy `j + limit` (limit typu interakcji, domyślnie
-    200 ms) — wtedy bez brakujących wejść. Limit ogranicza więc spóźnienie wejść sędziującego po tym, co zobaczył,
-    a nie całe cofnięcie (to ogranicza osobno zakres `D` dozwolony dla poziomu, §4.6). Zmiana względem zadania,
-    które liczyło limit od kontaktu: przy 150 ms pingu `D ≈ 110 ms` + jednostronne 75 ms dawałoby ~190 ms, czyli
-    stałe ocieranie się o 200 ms; tak liczony limit pokrywa opóźnienie i utratę pakietów, a nie samo `D`.
-11. **Resolvery C# są wywoływane przez system C# pakietu, nie przez wywołanie zwrotne z C++.** Natywna kolejka
-    zbiera żądania i ustala, które są gotowe; system `InteractionResolveSystem` (C#, `ServerSystem` pakietu, na
-    końcu kolejności) pobiera gotowe konteksty, woła `[InteractionResolver]` i oddaje wyniki; natywny kod sortuje je
-    deterministycznie, stosuje i rozsyła. Resolvery C++ (testy, pakiety) przechodzą tą samą drogą. Rejestr
-    resolverów budowany raz przy starcie (bez szukania po nazwie w ticku).
-12. **Częstotliwość w grupach: tick całej instancji.** Systemy C# gry działają raz na tick i nie da się ich wykonać
-    częściowo dla wybranych encji, więc „podkroki tylko dla grup” wymagałyby drugiego modelu symulacji. Projekt
-    z szybką walką ustawia tickrate instancji (Network > Tick rate, np. 60 Hz); precyzja okien i tak nie zależy od
-    tickrate (akcje i pociski są funkcjami czasu, wejścia mają znaczniki). Grupy dają co innego: pierwszeństwo
-    w budżecie snapshotów (członkowie grup i rozgrzewani zawsze pierwsi), historię i poziomy widoku. Zmierzone oba
-    warianty kosztu (20 Hz vs 60 Hz, ten sam scenariusz) w dokumencie pomiarów.
-13. **Grupy liczy serwer tylko dla encji z komponentem `NetFidelity`** (zasięg interakcji; marker, bez mechaniki).
-    Encja bez niego nigdy nie wchodzi do grupy, nie ma historii ani kosztu. Gra bez `NetFidelity` nie płaci nic:
-    system grup nie tickuje, nic nie idzie siecią.
-14. **Kształty w historii są proste** (kapsuła z komponentu `HistoryShape`: promień, wysokość, przesunięcie).
-    Zapytania w przeszłości liczy matematyka kapsuł/sfer/odcinków, bez fizyki. Hitboxy na kościach w runtime: poza
-    zakresem (wypiekane wolumeny akcji je zastępują).
-15. **Zmiana kursu pocisku u klienta: opóźnienie czasowe zamiast skoku.** Odbity pocisk przechodzi na oś nowego
-    właściciela (u odbijającego gracza: „teraz”), więc pozycja na nowym torze w chwili pokazania jest daleko przed
-    punktem kontaktu (7,8 m przy 150 ms). Zamiast przesuwać go przestrzennie, klient pokazuje go z opóźnieniem
-    względem nowej osi i odrabia je tempem 1,25× (najwyżej 400 ms); do wyniku pocisk czeka w punkcie kontaktu.
-16. **Walidatory wejść w C# działają raz na tick, na początku ticku instancji**, przed predykcją serwera, systemami
-    gry i sędziami (§9.4), zamiast wywołania zwrotnego z wątku odbioru: kod gry nie musi być wielowątkowy, a
-    wszystko, co czyta wejścia, i tak robi to później w tym samym ticku.
-17. **Przykład Interaction Sandbox nie ma własnego panelu symulatora sieci.** C# gry nie ma dostępu do symulowanej
-    sieci trybu Play (to narzędzie edytora), więc przykład korzysta z panelu Ustawienia gry → Symulowana sieć
-    (per klient), narzędzia MCP `net_simulate` i okna Interaction Debugger (§9.6).
+1. **Network time: `int64` microseconds since the instance started (`NetTime`).** `TickToTime(T) = T·10⁶ / tickRate`
+   (integer division, the same on both sides), `TimeToTick(t) = ⌊t·tickRate / 10⁶⌋`. Instance time is the time of
+   its ticks, not a wall clock: pause stops it, the time scale (`Simulation.TimeScale`) does not change it (players'
+   inputs come in real time, like movement commands). The server's "now" at the time a message is received and during the
+   tick `T→T+1` is `TickToTime(T+1)`: exactly the moment of the process clock at which the tick runs (see
+   `LocalServer`), and the same number the state will go out to clients with. The mapping is thus consistent with `renderTick()`.
+   After a map change (a new epoch) the client synchronizes the clock anew (another instance = another clock).
+2. **Clock synchronization is new** (there was none): the client sends `TimeRequest(t0)` (unreliably, 20 times per second
+   until it has 32 samples, then 4 times), the server replies `TimeResponse(t0, ts)` on receipt (ts = the "now"
+   of the player's instance), in the same tick. The client averages the offsets of the **better half** of a 32-sample window (by RTT);
+   the visible clock catches up with the target by changing its rate (at most ±5%) and never goes back (the only jump: the first sample).
+   A change against the first version (one sample with the smallest RTT): with ±15 ms jitter in each direction such a
+   sample can be asymmetric (an error of up to 15 ms); the average of the dozen or so best has an error of ~2–3 ms. The client reads the network once
+   per frame, so `t3` is late by half a frame on average: it subtracts that (without this correction a constant error of −6.6 ms).
+3. **The existing interpolation stays unchanged** for entities outside groups (the `renderTick()` axis, based on received
+   ticks). Entities in high-fidelity groups are shown by the client on the axis `view_time = NetTime.Now − D`, where `Now` is
+   the synchronized server time. `D` has to cover the one-way delay + the send interval + jitter, so for
+   groups it is computed from measurements (§4.6), not from `interpolationDelay`.
+4. **Inputs: a separate stream next to movement commands.** `MoveCommand` stays (movement prediction works and is
+   tested), it only gets a timestamp (the client's `NetTime` at the moment the command was created): the server records it
+   in the history as the "owner time" of the character's state. The input stream carries events of input actions marked
+   in `Input.json` with the flag `"network": true` (no new way of defining inputs; the Input Actions window gets a
+   checkbox) and engine events (a change of a group's view offset). An event's timestamp is `NetTime.Now`
+   at the moment the client's frame read the devices. Precision = the client's frame time (60–240 Hz), independent of the
+   server tick rate. More precise timestamps from SDL events: "Open issues".
+5. **The view offset is an event in the input stream, not a sample in a packet.** The client quantizes a group's `D` to 1 ms
+   and sends an event (an engine channel) only on a change. Thanks to that `D(t)` is a step function known on both
+   sides **identically** (the same event, the same redundancy and watermark as inputs), and the time at which
+   the judge saw the contact is computed the same way by the server and by the client predicting the result.
+6. **Protocol extensions for packages** (`Msg::Extension`, both directions): `[extension id][length][bytes]`.
+   A package registers a handler in `MapInstance` / `ClientHost` (`NetcodeHooks`); unknown ids are skipped (the record has
+   a length). Order: reliable extensions go in the same queue as RPCs, i.e. after the spawns from this tick.
+   Protocol: version 6.
+7. **Actions replicated as a reliable change of the `ActionState` component** (asset, start time, seed, parameters,
+   sequence number, interruption time), not as a separate event stream. A change of a `Reliable` field is already
+   an event: it goes out only on a change, reliably and in connection order; spawn and entering the AOI give
+   a late joiner the current action for free (late join). Nothing goes out every tick. The full event axis (start,
+   interruption, end) is in the server history (debugger, resolution).
+8. **An action's start is backdated to the input time.** The predicted start at the owner has time = the timestamp of the input that
+   triggered it. Game code on the server, reading that input, calls `Actions.Start(e, a, at: input.Time)`; the server
+   clamps the time to `[now − limit, now]`. When the times agree, the prediction is confirmed without a correction;
+   clamping or a refusal = a correction (entering at the right phase, §9).
+9. **The history has two axes for player-controlled entities**: the server axis (what others see) and the owner axis
+   (what the owner saw locally: the state after the last command with a timestamp ≤ t). `History.TryGetState(e, t,
+   axis)`. The judge sees their own entity in the present (prediction), and others' with the delay `D`.
+10. **Judging time and the compensation limit.** A contact has the time `c` on the server axis (the source's action axis). The judge `J`
+    saw it at the moment `j`, the first for which `j − D_J(j) ≥ c` (usually `j = c + D_J`). The resolution happens
+    when `J`'s input watermark ≥ `j`, or when server time passes `j + limit` (the interaction type's limit, default
+    200 ms): then without the missing inputs. So the limit bounds how late the judge's inputs may be after what they saw,
+    not the whole rewind (that is bounded separately by the range of `D` allowed for the tier, §4.6). A change against the task,
+    which counted the limit from the contact: at 150 ms ping `D ≈ 110 ms` + a one-way 75 ms would give ~190 ms, i.e.
+    constantly brushing against 200 ms; a limit counted this way covers latency and packet loss, not `D` itself.
+11. **C# resolvers are called by the package's C# system, not by a callback from C++.** A native queue
+    collects requests and decides which are ready; the `InteractionResolveSystem` system (C#, the package's `ServerSystem`, at
+    the end of the order) takes the ready contexts, calls `[InteractionResolver]` and returns the results; native code sorts them
+    deterministically, applies and broadcasts them. C++ resolvers (tests, packages) go the same way. The resolver
+    registry is built once at startup (no lookup by name in the tick).
+12. **Rate in groups: the tick of the whole instance.** The game's C# systems run once per tick and cannot be run
+    partially for selected entities, so "substeps for groups only" would need a second simulation model. A project
+    with fast combat sets the instance tick rate (Network > Tick rate, e.g. 60 Hz); window precision does not depend on
+    the tick rate anyway (actions and projectiles are functions of time, inputs have timestamps). Groups give something else: priority
+    in the snapshot budget (group members and warm-ups always first), history and view tiers. Both
+    cost variants are measured (20 Hz vs 60 Hz, the same scenario) in the measurements document.
+13. **The server computes groups only for entities with the `NetFidelity` component** (interaction reach; a marker, no mechanics).
+    An entity without it never joins a group and has no history or cost. A game without `NetFidelity` pays nothing:
+    the group system does not tick, nothing goes over the network.
+14. **Shapes in the history are simple** (a capsule from the `HistoryShape` component: radius, height, offset).
+    Queries in the past are computed with capsule/sphere/segment math, without physics. Bone hitboxes at runtime: out of
+    scope (baked action volumes replace them).
+15. **A projectile's course change at the client: a time delay instead of a jump.** A deflected projectile moves to the new
+    owner's axis (at the deflecting player: "now"), so the position on the new path at the moment of showing is far ahead of
+    the contact point (7.8 m at 150 ms). Instead of moving it spatially, the client shows it with a delay
+    relative to the new axis and catches up at 1.25× speed (at most 400 ms); until the result the projectile waits at the contact point.
+16. **C# input validators run once per tick, at the start of the instance tick**, before server prediction, game
+    systems and judges (§9.4), instead of a callback from the receive thread: game code does not have to be multithreaded, and
+    everything that reads inputs does so later in the same tick anyway.
+17. **The Interaction Sandbox sample has no network simulator panel of its own.** Game C# has no access to the simulated
+    network of play mode (it is an editor tool), so the sample uses the Play settings → Simulated network panel
+    (per client), the MCP tool `net_simulate` and the Interaction Debugger window (§9.6).
 
-## 3. Model czasu
+## 3. The time model
 
 ```
-czas serwera  ──────────────c──────────────────────────────▶   (kontakt c: oś akcji źródła)
+server time   ──────────────c──────────────────────────────▶   (contact c: the source's action axis)
                             │
-źródło A (D_A)   widzi B z opóźnieniem D_A; własną akcję w teraźniejszości (start = czas jego wejścia)
+source A (D_A)   sees B with delay D_A; its own action in the present (start = the time of its input)
                             │
-cel B (D_B)      ───────────┼──────── j = c + D_B ────────▶   B widzi cios A na ekranie w chwili j (swojego zegara)
-                            │              │ wejście B (obrona) w [j − okno, j]
-                            │              └──▶ dociera na serwer po owd_B; watermark_B ≥ j  ⇒ rozstrzygnięcie
-                            │                                         (najpóźniej j + limit)
-widz S (D_S)     ───────────┼─────────────────────────── c + D_S ─▶  S pokazuje kontakt; wynik dociera
-                                                                       w chwili ≈ j + owd_B + owd_S
+target B (D_B)   ───────────┼──────── j = c + D_B ────────▶   B sees A's blow on screen at the moment j (of its clock)
+                            │              │ B's input (block) in [j − window, j]
+                            │              └──▶ reaches the server after owd_B; watermark_B ≥ j  ⇒ resolution
+                            │                                         (at the latest j + limit)
+watcher S (D_S)  ───────────┼─────────────────────────── c + D_S ─▶  S shows the contact; the result arrives
+                                                                       at the moment ≈ j + owd_B + owd_S
                                                                        (Observing: D_S ≥ D_B + owd_B + owd_S)
 ```
 
-* `NetTime.Now` na kliencie = szacowany czas serwera (`§2.2`). Własna encja: teraźniejszość (predykcja).
-* Encje w grupie `g`: `view_time = Now − D(g)`. `D` jest jedno dla całej grupy u danego klienta.
-* Encje spoza grup: oś `renderTick()` jak dotąd.
-* Wejście gracza ma znacznik `Now` z chwili odczytu urządzeń; dla sędziowania jego czas widoku to `t − D(g)`.
-* `Engaged`: `D = owd + interwał wysyłania + k·jitter` (minimum dla płynnej interpolacji). `Observing`:
-  `D_Engaged + zapas` (domyślnie 100 ms), żeby wynik interakcji docierał przed kontaktem na ekranie.
+* `NetTime.Now` on the client = the estimated server time (`§2.2`). Your own entity: the present (prediction).
+* Entities in group `g`: `view_time = Now − D(g)`. `D` is one for the whole group at a given client.
+* Entities outside groups: the `renderTick()` axis as before.
+* A player's input has the timestamp `Now` from the moment the devices were read; for judging its view time is `t − D(g)`.
+* `Engaged`: `D = owd + send interval + k·jitter` (the minimum for smooth interpolation). `Observing`:
+  `D_Engaged + margin` (default 100 ms), so that the interaction's result arrives before the contact on screen.
 
-## 4. Pakiety, formaty, systemy
+## 4. Packages, formats, systems
 
-### 4.1 Podział na pakiety
+### 4.1 The package split
 
-| Pakiet | Zawartość | Zależności |
+| Package | Contents | Dependencies |
 |---|---|---|
-| `me.netcode` (rozszerzenie, 0.5) | `NetTime`, synchronizacja zegara, strumień wejść z watermarkiem, historia stanu, grupy i poziomy widoku, rozszerzenia protokołu, symulator sieci per klient (opóźnienie, jitter, utrata, duplikacja, przestawianie) | — |
-| `me.actions` (nowy) | asset `.action`, kompilacja i wypiekanie z klipu, ewaluacja, `ActionState`, przewidywany start, integracja z animacją, okno edytora, MCP `action_asset` | `me.netcode`, opcjonalnie `me.animation` |
-| `me.interactions` (nowy) | typy i polityki, kolejka odroczona, kontekst sędziowania, resolvery, predykcja wyniku, efekty przewidywane, oczekujący wynik, elastyczne zatrzymanie, telemetria, log rozstrzygnięć, debugger | `me.netcode`, opcjonalnie `me.actions` |
-| `me.projectiles` (nowy) | pociski balistyczne (tor odcinkowy), pociski symulowane na serwerze, przewidywany wystrzał | `me.netcode`, `me.interactions`, opcjonalnie `me.physics` |
+| `me.netcode` (extension, 0.5) | `NetTime`, clock synchronization, the input stream with a watermark, state history, groups and view tiers, protocol extensions, a per-client network simulator (latency, jitter, loss, duplication, reordering) | — |
+| `me.actions` (new) | the `.action` asset, compiling and baking from a clip, evaluation, `ActionState`, predicted start, integration with animation, an editor window, MCP `action_asset` | `me.netcode`, optionally `me.animation` |
+| `me.interactions` (new) | types and policies, the deferred queue, the judging context, resolvers, result prediction, predicted effects, the pending result, the elastic hold, telemetry, the resolution log, the debugger | `me.netcode`, optionally `me.actions` |
+| `me.projectiles` (new) | ballistic projectiles (a segmented path), projectiles simulated on the server, predicted firing | `me.netcode`, `me.interactions`, optionally `me.physics` |
 
-Konteksty wszystkich: server, client, editor.
+Contexts of all of them: server, client, editor.
 
-### 4.2 Protokół (wersja 8)
+### 4.2 Protocol (version 8)
 
-| Wiadomość | Kierunek, kanał | Treść |
+| Message | Direction, channel | Contents |
 |---|---|---|
-| `TimeRequest = 9` | k→s, zawodny | `t0` (µs zegara klienta) |
-| `InputStream = 10` | k→s, zawodny | `coveredUntil` (NetTime), `firstSeq`, zdarzenia od najstarszego niepotwierdzonego: `Δt`, kanał, ładunek (≤ 16 B) |
-| `ExtensionToServer = 11` | k→s | `[id pakietu][len][bajty]` |
-| `TimeResponse = 29` | s→k, zawodny | `t0`, czas serwera |
-| `InputAck = 30` | s→k, zawodny | najwyższy ciągły numer zdarzenia |
-| `PredictionAck = 31` | s→k | stan przewidywanych komponentów po kroku, zdarzenia potwierdzone / odrzucone |
-| `Groups = 32` | s→k, niezawodny | grupy widziane przez gracza: id, poziom, członkowie |
-| `Extension = 33` | s→k | `[id pakietu][len][bajty]` (me.actions, me.interactions, me.projectiles) |
-| `Input` (ruch) | k→s | jak było + znacznik czasu komendy |
-| `CharacterAck` | s→k, zawodny | stan postaci po komendzie + (od wersji 8) czas komendy, memo drive (`run`, `yaw`) i `final` (kod gry widział wszystkie wejścia do czasu komendy) |
+| `TimeRequest = 9` | c→s, unreliable | `t0` (µs of the client clock) |
+| `InputStream = 10` | c→s, unreliable | `coveredUntil` (NetTime), `firstSeq`, events from the oldest unacknowledged: `Δt`, channel, payload (≤ 16 B) |
+| `ExtensionToServer = 11` | c→s | `[package id][len][bytes]` |
+| `TimeResponse = 29` | s→c, unreliable | `t0`, server time |
+| `InputAck = 30` | s→c, unreliable | the highest contiguous event number |
+| `PredictionAck = 31` | s→c | the state of predicted components after the step, confirmed / rejected events |
+| `Groups = 32` | s→c, reliable | groups seen by the player: id, tier, members |
+| `Extension = 33` | s→c | `[package id][len][bytes]` (me.actions, me.interactions, me.projectiles) |
+| `Input` (movement) | c→s | as before + the command's timestamp |
+| `CharacterAck` | s→c, unreliable | the character's state after the command + (since version 8) the command's time, the drive memo (`run`, `yaw`) and `final` (game code has seen all inputs up to the command's time) |
 
-### 4.3 Formaty
+### 4.3 Formats
 
-* `.action` (JSON, czytelny, typ assetu `Action`): `length`, `clip` (asset + nazwa), `priority`, `tracks` (tag →
-  przedziały), `events` (czas, nazwa, `server`, parametry), `rootMotion` (wypiekana z klipu albo ręczna), `volumes`
-  (trajektoria kości / gniazda jako kapsuły w czasie), tagi anulowania i buforowania wejść. Kompilacja do
-  `Library/Imported/<id>.action` (binarny: czasy w µs, przedziały posortowane, tagi jako indeksy).
-* `ProjectSettings/Actions.json`: `tags` (nazwy → `ActionTags.*`).
-* `ProjectSettings/Interactions.json`: `types` (nazwa, polityka, limit, priorytet → `InteractionTypes.*`),
-  grupy (`radius`, `approach`, histereza, `sendRate`), poziomy (`observingExtraMs`, `maxRate`, zakresy `D`),
+* `.action` (JSON, readable, asset type `Action`): `length`, `clip` (asset + name), `priority`, `tracks` (tag →
+  windows), `events` (time, name, `server`, parameters), `rootMotion` (baked from a clip or manual), `volumes`
+  (a bone / socket trajectory as capsules over time), cancel and input buffering tags. Compiled to
+  `Library/Imported/<id>.action` (binary: times in µs, sorted windows, tags as indices).
+* `ProjectSettings/Actions.json`: `tags` (names → `ActionTags.*`).
+* `ProjectSettings/Interactions.json`: `types` (name, policy, limit, priority → `InteractionTypes.*`),
+  groups (`radius`, `approach`, hysteresis, `sendRate`), tiers (`observingExtraMs`, `maxRate`, `D` ranges),
   `projectileTypes` (→ `ProjectileTypes.*`).
 
-### 4.4 Kolejność w ticku serwera (instancja)
+### 4.4 Order in a server tick (instance)
 
-1. odbiór (ServerHost): komendy ruchu, strumień wejść (bufor, watermark), `TimeRequest` → `TimeResponse`;
-2. postacie (komendy; z `commandsWaitForInputs` komenda w chwili świeżego wejścia albo za watermarkiem czeka tick;
-   przed krokiem dostawca `MoveDrive` mówi, co steruje postacią w oknie komendy; historia osi właściciela), gra C# (czyta `Inputs`, startuje akcje, zgłasza interakcje),
-   systemy pakietów: akcje (start/koniec, zdarzenia akcji), pociski (tory, kolizje, żądania), interakcje
-   (`InteractionResolveSystem` C# na końcu kolejki gry: gotowe → resolvery → wyniki), grupy (co N ticków),
-   historia (nagranie stanu po ticku);
-3. fizyka, `++tick`, replikacja (grupy pierwsze w budżecie), rozszerzenia i `Groups`.
+1. receive (ServerHost): movement commands, the input stream (buffer, watermark), `TimeRequest` → `TimeResponse`;
+2. characters (commands; with `commandsWaitForInputs` a command at the moment of a fresh input or beyond the watermark waits a tick;
+   before the step the `MoveDrive` provider says what drives the character in the command's window; owner axis history), C# game code (reads `Inputs`, starts actions, reports interactions),
+   package systems: actions (start/end, action events), projectiles (paths, collisions, requests), interactions
+   (C# `InteractionResolveSystem` at the end of the game queue: ready → resolvers → results), groups (every N ticks),
+   history (recording the state after the tick);
+3. physics, `++tick`, replication (groups first in the budget), extensions and `Groups`.
 
-### 4.5 Wątki i determinizm
+### 4.5 Threads and determinism
 
-Wszystko per instancja (stan w obiektach przypiętych do `MapInstance`), więc instancje dalej tickują równolegle.
-Wynik nie może zależeć od liczby wątków: brak globalnego stanu, sortowanie wyników po (czas w osi sędziującego,
-priorytet typu, id źródła, id celu, numer żądania). Klient i serwer liczą to samo na liczbach całkowitych:
-fazy akcji, przedziały, `D(t)` jako funkcja schodkowa, tory pocisków jako funkcje czasu (`p(t) = p0 + v·t + ½g·t²`
-z oporem w postaci zamkniętej, w `double`, ten sam kod).
+Everything is per instance (state in objects attached to the `MapInstance`), so instances still tick in parallel.
+The result must not depend on the thread count: no global state, results sorted by (time on the judge's axis,
+type priority, source id, target id, request number). The client and server compute the same on integers:
+action phases, windows, `D(t)` as a step function, projectile paths as functions of time (`p(t) = p0 + v·t + ½g·t²`
+with drag in closed form, in `double`, the same code).
 
-Sprawdzone testem `testThreadCountDeterminism`: 4 graczy, każdy we własnej instancji (Personal), w każdej AI z ciosami
-(`TargetView`, gracze wciskają blok w chwilach z własnego ziarna) i łucznik; ten sam przebieg na 1 i na 4 wątkach
-daje identyczne 230 rozstrzygnięć (wynik, chwila sędziego, komplet wejść), tory pocisków i stany historii co do bitu.
+Checked by the `testThreadCountDeterminism` test: 4 players, each in their own instance (Personal), in each an AI with blows
+(`TargetView`, players press block at moments from their own seed) and an archer; the same run on 1 and on 4 threads
+gives identical 230 resolutions (result, judge moment, complete inputs), projectile paths and history states to the bit.
 
-### 4.6 Grupy i poziomy widoku
+### 4.6 Groups and view tiers
 
-* Kandydaci: encje z `NetFidelity { reach }`. Para jest w zasięgu, gdy `|a−b| ≤ reach_a + reach_b + zapas`;
-  wychodzi przy `× histereza`. Do tego `NetGroups.Hint(a, b, sekundy)` i aktywne żądania interakcji.
-* Spójne składowe (union-find na siatce przestrzennej) → grupy. Łączenie: zostaje najstarsze id. Podział: id
-  zostaje przy części z najstarszym członkiem, pozostałe dostają nowe.
-* Poziom dla klienta: `Engaged`, gdy jego encja (widz) jest w grupie albo w promieniu `approach` od członka;
-  `Observing` dla pozostałych grup, które klient widzi.
-* Dozwolone `D` (przycinanie raportu): `Engaged ∈ [0, owd_serwer + interwał + 4·jitter + 50 ms]`,
-  `Observing ∈ [0, max_Engaged + observingExtra + 50 ms]`; `owd_serwer` z RTT mierzonego przez serwer.
-* Zmiana poziomu: tempo odtwarzania grupy u klienta zmienia się płynnie (przyspieszenie do `maxRate`, domyślnie
-  1,25×; zwolnienie tylko bez aktywnego okna w grupie), bez skoków osi.
+* Candidates: entities with `NetFidelity { reach }`. A pair is in reach when `|a−b| ≤ reach_a + reach_b + margin`;
+  it leaves at `× hysteresis`. Plus `NetGroups.Hint(a, b, seconds)` and active interaction requests.
+* Connected components (union-find on a spatial grid) → groups. Merging: the oldest id stays. Splitting: the id
+  stays with the part with the oldest member, the others get new ones.
+* Tier for a client: `Engaged` when its entity (the viewer) is in the group or within `approach` of a member;
+  `Observing` for the other groups the client sees.
+* Allowed `D` (clamping the report): `Engaged ∈ [0, owd_server + interval + 4·jitter + 50 ms]`,
+  `Observing ∈ [0, max_Engaged + observingExtra + 50 ms]`; `owd_server` from the RTT measured by the server.
+* Tier change: the group's playback rate at the client changes smoothly (speeding up to `maxRate`, default
+  1.25×; slowing down only without an active window in the group), without axis jumps.
 
-## 5. Bezpieczeństwo (zasady)
+## 5. Security (rules)
 
-* Klient wysyła tylko wejścia, komendy ruchu i offsety widoku. Wyniki liczy serwer.
-* Znacznik wejścia przycinany do `[teraz − (rtt + jitter + limit), teraz + tolerancja]`; offset widoku do zakresu
-  poziomu. Wejście z przyszłości poza tolerancją odrzucane (metryka).
-* Zbyt szybki zegar: suma czasu zdarzeń klienta rośnie szybciej niż czas serwera (okno 5 s, tolerancja 5 %) →
-  zdarzenie bezpieczeństwa i odrzucanie nadmiaru.
-* Dziury w strumieniu (zdarzenia starsze niż okno redundancji): rozstrzygnięcie bez nich, metryka, zdarzenie.
-* Hooki gry: `[InputValidator]`, limity częstotliwości kanałów.
+* The client sends only inputs, movement commands and view offsets. The server computes results.
+* An input timestamp is clamped to `[now − (rtt + jitter + limit), now + tolerance]`; the view offset to the tier's
+  range. An input from the future beyond the tolerance is rejected (a metric).
+* A clock that is too fast: the sum of the client's event time grows faster than server time (a 5 s window, 5% tolerance) →
+  a security event and rejecting the excess.
+* Holes in the stream (events older than the redundancy window): resolution without them, a metric, an event.
+* Game hooks: `[InputValidator]`, per-channel rate limits.
 
-## 6. API (szkic C#)
+## 6. API (a C# sketch)
 
 ```csharp
 long now = NetTime.Now;
@@ -232,345 +232,345 @@ var p = Projectiles.SpawnBallistic(new BallisticSpec { ... });
 Presentation.HitStop(entities, minMs, maxMs, untilResolved: interactionId);
 ```
 
-## 7. Etapy
+## 7. Stages
 
-| Etap | Zakres |
+| Stage | Scope |
 |---|---|
-| 0 | rozpoznanie, ten dokument, środowisko testów scenariuszowych, szkielet benchmarku |
-| 1 | czas sieciowy, synchronizacja zegara, strumień wejść, watermark, dziury, przycinanie, symulator sieci per klient |
-| 2 | predykcja encji własnej (`[Predicted]`), bufor zdarzeń, wygładzanie, efekty przewidywane |
+| 0 | investigation, this document, the scenario test environment, a benchmark skeleton |
+| 1 | network time, clock synchronization, the input stream, watermark, holes, clamping, a per-client network simulator |
+| 2 | own-entity prediction (`[Predicted]`), the event buffer, smoothing, predicted effects |
 | 3 | `me.actions` |
-| 4 | grupy, historia, poziomy widoku |
-| 5 | `me.interactions` (rozstrzyganie) |
+| 4 | groups, history, view tiers |
+| 5 | `me.interactions` (resolution) |
 | 6 | `me.projectiles` |
-| 7 | prezentacja, debugger, narzędzia |
-| 8 | bezpieczeństwo i telemetria |
-| 9 | dokumentacja i sample |
+| 7 | presentation, debugger, tools |
+| 8 | security and telemetry |
+| 9 | documentation and samples |
 
-## 8. Środowisko testów scenariuszowych
+## 8. The scenario test environment
 
-`tests/realtime/Scenario.h`: serwer + N klientów w jednym procesie (`PlaySession` z modułem gry w C++), sieć
-w pamięci z warunkami **per klient** (ping, jitter, utrata, duplikacja, przestawianie), zegar sterowany przez test
-(klatki o stałym albo losowym `dt`, przesunięcie i tempo zegara klienta), skrypt wejść (`press(client, kanał, t)`),
-asercje na wynikach. Bez okna i bez .NET (resolvery C++). Na nim stoją testy etapów 1–8 (`realtime_tests`) i
-benchmark (`realtime_bench`, Release).
+`tests/realtime/Scenario.h`: server + N clients in one process (`PlaySession` with a C++ game module), an in-memory network
+with **per-client** conditions (ping, jitter, loss, duplication, reordering), a test-driven clock
+(frames with a fixed or random `dt`, the client clock's offset and rate), an input script (`press(client, channel, t)`),
+assertions on results. No window and no .NET (C++ resolvers). The tests of stages 1–8 (`realtime_tests`) and
+the benchmark (`realtime_bench`, Release) are built on it.
 
-## 9. Otwarte sprawy
+## 9. Open issues
 
-1. **Znaczniki wejść z dokładnością klatki.** Czas wejścia to chwila, w której klatka klienta odczytała urządzenia
-   (60–240 Hz). Dokładniejsze byłyby znaczniki zdarzeń SDL (`SDL_Event::timestamp`) przeliczone na czas sieciowy:
-   wymaga przeniesienia znacznika z okna do `InputState` (czas per zdarzenie klawisza / przycisku) i do akcji wejścia
-   w C#. Propozycja: `InputState` dostaje kolejkę (kod, czas) ostatnich zmian; `Input.Update` bierze czas zmiany
-   zamiast czasu klatki.
-2. **Kroki predykcji mają stałe 60 Hz.** Gra z inną częstotliwością logiki przewidywanej potrzebuje ustawienia
-   projektu (Prediction > Step rate) przekazywanego klientowi w `Welcome`, bo obie strony muszą liczyć te same kroki.
-3. **Opóźnienie Observing nie zależy od sędziów grupy.** Widz Observing dostaje wynik przed pokazaniem kontaktu w ok.
-   60 % przypadków (reszta w czasie zatrzymania elastycznego, 98,9 % ≤ 250 ms). Pewność bliską 100 % dałoby D grupy u
-   widza ≥ najdłuższe oczekiwanie serwera na sędziów tej grupy (opóźnienie ich wejść + limit kompensacji). Propozycja:
-   serwer dołącza do listy grup (`Groups`) dla widzów Observing najdłuższe zmierzone opóźnienie wejść członków-graczy;
-   klient bierze `max(obecne D, to + zapas)` z limitem z ustawień.
-4. **Walidatory C# działają po odbiorze, raz na tick.** `[InputValidator]` widzi wejścia tego ticku przed kodem gry,
-   krokami predykcji serwera i sędziami (wszystko to czyta wejścia później w ticku), ale nie przed kodem natywnym
-   pakietów czytającym kanały silnika (`0xFF00+`: zgłoszenia opóźnienia widoku są sprawdzane osobno, limitem z lagu).
-   Kanały gry dzielą kubełek limitu z kanałami odległymi o 64 (stała tablica, bez alokacji) — gra z więcej niż 64
-   kanałami sieciowymi, która chce osobnych limitów, potrzebowałaby większej tablicy.
-5. **Szybki zegar jest tylko zgłaszany.** Jego wejścia i tak są przycinane do `now + inputFutureMs`, więc nie daje
-   przewagi; co zrobić z graczem (ostrzeżenie, wyrzucenie), decyduje gra z `NetTelemetry`.
-6. **Panel symulatora sieci w grze.** Przykład Interaction Sandbox korzysta z panelu edytora (Ustawienia gry →
-   Symulowana sieć) i `net_simulate`. Panel w samej grze wymagałby API C# do warunków sieci trybu Play (np.
-   `PlaySession.SetNetwork(klient, warunki)` dostępnego tylko w edytorze, przez `EditorNative`).
-7. **Okno Instances pokazuje liczby grup, nie ich listę.** Lista grup z członkami i D u każdego klienta jest w
-   nakładce sceny i w `net_simulate`; osobne okno „Groups” można dodać, gdy będzie potrzebne.
+1. **Input timestamps with frame precision.** An input's time is the moment the client's frame read the devices
+   (60–240 Hz). More precise would be SDL event timestamps (`SDL_Event::timestamp`) converted to network time:
+   this needs carrying the timestamp from the window to `InputState` (a time per key / button event) and to input actions
+   in C#. Proposal: `InputState` gets a queue of (code, time) of recent changes; `Input.Update` takes the change time
+   instead of the frame time.
+2. **Prediction steps are a fixed 60 Hz.** A game with another rate of predicted logic needs a project
+   setting (Prediction > Step rate) passed to the client in `Welcome`, because both sides must compute the same steps.
+3. **The Observing delay does not depend on the group's judges.** An Observing watcher gets the result before the contact is shown in about
+   60% of cases (the rest during the elastic hold, 98.9% ≤ 250 ms). Near-100% certainty would come from the group's D at the
+   watcher ≥ the server's longest wait for the judges of that group (their input delay + the compensation limit). Proposal:
+   the server adds to the group list (`Groups`) for Observing watchers the longest measured input delay of the player members;
+   the client takes `max(current D, that + margin)` with a limit from the settings.
+4. **C# validators run after receipt, once per tick.** `[InputValidator]` sees this tick's inputs before game code,
+   server prediction steps and judges (all of which read inputs later in the tick), but not before packages' native code
+   reading engine channels (`0xFF00+`: view delay reports are checked separately, with a limit from the lag).
+   Game channels share a rate bucket with channels 64 apart (a fixed array, no allocation): a game with more than 64
+   network channels that wants separate limits would need a larger array.
+5. **A fast clock is only reported.** Its inputs are clamped to `now + inputFutureMs` anyway, so it gives no
+   advantage; what to do with the player (a warning, a kick) is up to the game with `NetTelemetry`.
+6. **A network simulator panel in the game.** The Interaction Sandbox sample uses the editor's panel (Play settings →
+   Simulated network) and `net_simulate`. A panel in the game itself would need a C# API for play mode network conditions (e.g.
+   `PlaySession.SetNetwork(client, conditions)` available only in the editor, through `EditorNative`).
+7. **The Instances window shows group counts, not their list.** The list of groups with members and D at each client is in
+   the scene overlay and in `net_simulate`; a separate "Groups" window can be added when needed.
 
-## 10. Poza zakresem
+## 10. Out of scope
 
-* Pełny rollback małej deterministycznej symulacji dla pojedynków 1v1 („bańka pojedynku”).
-* Hitboxy na kościach liczone w runtime.
-* Automatyczne wykrywanie botów z telemetrii (silnik daje dane).
-* Migracja grup między instancjami lub serwerami.
+* Full rollback of a small deterministic simulation for 1v1 duels (a "duel bubble").
+* Bone hitboxes computed at runtime.
+* Automatic bot detection from telemetry (the engine provides the data).
+* Migrating groups between instances or servers.
 
-## 11. Jak to jest zrobione
+## 11. How it is done
 
-### Etap 1: czas i wejścia
+### Stage 1: time and inputs
 
-* `me/netcode/NetTime.h`: `NetTime` (µs, `int64`), `tickToTime` / `timeToTick` (dzielenie całkowite), `ClockSync`
-  (okno 32 próbek, średnia lepszej połowy, zmiana tempa ±5 %, nigdy wstecz, skok tylko przy pierwszej próbce i przy
-  błędzie > 250 ms do przodu; po pauzie serwera okno jest czyszczone).
-* `MapInstance::netNow() = tickToTime(currentTick() + 1)`; `TimeRequest` → `TimeResponse` w kolejce zawodnej gracza
-  (wychodzi na końcu tego samego ticku).
-* `me/netcode/InputStream.h`: `ClientInputStream` (pierścień 256 zdarzeń po 32 B, pakiet = `covered` + najnowsze
-  niepotwierdzone, najwyżej 32; czasy jako różnice od `covered`, varint) i `InputBuffer` (pierścień 1024 po numerze,
-  `next` = wszystko przed nim jest, watermark = `covered` pakietu, którego wszystkie zdarzenia są; dziura, gdy pakiet
-  zaczyna się za `next`; przycinanie czasu do `[now − maxAge, now + future]`; czasy rosnące). `InputAck` raz na tick,
-  w którym przyszedł pakiet.
-* Limity: `maxAge = clamp(lag + 4·jitter + 50 ms, 100 ms, maxInputAgeMs)`, gdzie `lag` = wygładzone `now − covered`
-  z pakietów gracza (serwer mierzy sam, bez ufania klientowi); `future = inputFutureMs` (30 ms).
-* Klient wysyła strumień co klatkę (najwyżej `inputSendRate`, 120/s), gdy zegar jest zsynchronizowany. Włączenie:
-  `ClientHost::enableRealtime()` (pakiety, `NetTime.Now` w C#, `Inputs.Record`, ustawienie projektu, komponent
-  przewidywany). Gra bez tego nie wysyła nic nowego.
+* `me/netcode/NetTime.h`: `NetTime` (µs, `int64`), `tickToTime` / `timeToTick` (integer division), `ClockSync`
+  (a 32-sample window, the average of the better half, a rate change of ±5%, never backwards, a jump only at the first sample and at
+  an error > 250 ms forward; after a server pause the window is cleared).
+* `MapInstance::netNow() = tickToTime(currentTick() + 1)`; `TimeRequest` → `TimeResponse` in the player's unreliable queue
+  (it goes out at the end of the same tick).
+* `me/netcode/InputStream.h`: `ClientInputStream` (a ring of 256 events of 32 B, a packet = `covered` + the newest
+  unacknowledged, at most 32; times as differences from `covered`, varint) and `InputBuffer` (a ring of 1024 by number,
+  `next` = everything before it is present, watermark = the `covered` of a packet all of whose events are present; a hole when a packet
+  starts beyond `next`; time clamping to `[now − maxAge, now + future]`; increasing times). `InputAck` once per tick
+  in which a packet arrived.
+* Limits: `maxAge = clamp(lag + 4·jitter + 50 ms, 100 ms, maxInputAgeMs)`, where `lag` = the smoothed `now − covered`
+  from the player's packets (the server measures it itself, without trusting the client); `future = inputFutureMs` (30 ms).
+* The client sends the stream every frame (at most `inputSendRate`, 120/s) when the clock is synchronized. Enabling:
+  `ClientHost::enableRealtime()` (packages, `NetTime.Now` in C#, `Inputs.Record`, a project setting, a predicted
+  component). A game without it sends nothing new.
 * C#: `NetTime` (`Now`, `TickToTime`, `TimeToTick`, `Synced`, `RoundTripMs`, `JitterMs`), `Inputs` (`Channel`,
-  `ThisTick`, `Range`, `Watermark`, `Lag`, `Record`), `InputEvent`; akcje wejścia z `"network": true` w `Input.json`
-  (pole wyboru w oknie Akcje wejścia) są wysyłane same z `Input.Update` (wciśnięcie, puszczenie, zmiana wartości).
-  Kanał = numer akcji sieciowej w kolejności ustawień (te same mapy i akcje, które czyta `InputSettingsReader`).
-* Symulator sieci: warunki per połączenie (`LoopbackNetwork::setLinkConditions`), duplikacja, przestawianie;
-  `PlaySession::setClientNetworkConditions` / `setClientClockRate`; okno Ustawienia gry: presety i sekcja „Per klient”
-  z RTT i jitterem zegara każdego klienta.
+  `ThisTick`, `Range`, `Watermark`, `Lag`, `Record`), `InputEvent`; input actions with `"network": true` in `Input.json`
+  (a checkbox in the Input Actions window) are sent by themselves from `Input.Update` (press, release, value change).
+  Channel = the number of the network action in settings order (the same maps and actions that `InputSettingsReader` reads).
+* Network simulator: per-connection conditions (`LoopbackNetwork::setLinkConditions`), duplication, reordering;
+  `PlaySession::setClientNetworkConditions` / `setClientClockRate`; the Play settings window: presets and a "Per client" section
+  with each client's RTT and clock jitter.
 
-### Etap 2: predykcja encji własnej
+### Stage 2: own-entity prediction
 
-* Komponent oznaczony `[Predicted]` (C#) / `ComponentRegistry::setPredicted` (C++, `ComponentDesc::predicted`) na
-  encji, której właścicielem jest gracz: liczą go metody `[PredictedStep] static void Step(in PredictStep step)`
-  (kod wspólny, Scripts/Shared) w **stałych krokach 60 Hz** na osi czasu sieciowego. Krok `k` = czas
-  `[k·h, (k+1)·h)` i wejścia gracza z tego przedziału — te same po obu stronach.
-* Serwer (`MapInstance::predictionSteps`): krok `k`, gdy watermark wejść gracza ≥ koniec kroku (albo czekanie
-  przekroczyłoby `maxInputAgeMs`), nigdy przed własnym czasem; najwyżej 16 kroków na tick. Po kroku stan (Transform,
-  jeśli encja nie ma `CharacterController`, i komponenty przewidywane) idzie do właściciela w `PredictionAck`
-  (zawodnie, pełne wartości, raz na tick). Właściciel nie dostaje tych komponentów w snapshotach (zmienia je sam);
-  pozostali gracze dostają je zwykłą replikacją.
-* Klient (`ClientHost::predictionSteps`): po potwierdzeniu porównuje stan serwera z kopią po tym kroku (pierścień
-  128 kroków); różnica → stan serwera i ponowne przeliczenie kroków po nim (replay). Potem kroki, których czas minął
-  (końcowe), i **krok bieżący z dotychczasowymi wejściami** (tymczasowy: pokazany od razu, cofnięty i policzony
-  ponownie w następnej klatce). Wciśnięcie działa więc w tej samej klatce, a nie dopiero po końcu kroku.
-* Wygładzanie: skok pozycji przy korekcie (porównanie tej samej chwili przed i po korekcie, nie ruchu między
-  klatkami) jest offsetem prezentacji wygasającym z `correctionSmoothing`; `sampleTransform` go dodaje. Większy niż
-  `snapDistance` = teleport bez wygładzania.
-* Zdarzenia z kroków: `PredictStep.Emit` — serwer zawsze, klient raz na klucz (encja, krok, typ, numer); zdarzenie,
-  którego nie wyemitowało końcowe przeliczenie kroku (albo replay po korekcie), jest **odrzucone**
-  (`PredictionRejected`; `Presentation.Predicted(key, onRejected, onConfirmed)` cofa podpięty efekt: VFX, dźwięk,
-  animację reakcji); zdarzenia kroków potwierdzonych przez serwer są potwierdzone. Śledzenie kluczy jest w C++
-  (`ClientHost::predictionEvent`, `takePredictionEffects`), C# tylko je czyta.
-* Poprawki istniejącej predykcji ruchu (`CharacterController`), wykryte testem przy 150 ms pingu z jitterem: (1)
-  serwer odrzucał komendy ruchu z pakietu, który przyszedł po nowszym (przestawienie kolejności), więc pomijał krok;
-  teraz komendy są wstawiane w kolejności numerów, a brakująca na przodzie czeka, dopóki w kolejce jest mniej niż 6;
-  (2) serwer wysyłał `CharacterAck` także w ticku bez przetworzonej komendy (stan już nie był „po komendzie N”);
-  teraz tylko po komendzie. Wynik: przy pingu 150 ms, jitterze ±15 ms i utracie 2 % 0 korekt (wcześniej 31 w 3 s).
+* A component marked `[Predicted]` (C#) / `ComponentRegistry::setPredicted` (C++, `ComponentDesc::predicted`) on
+  an entity owned by a player: it is computed by `[PredictedStep] static void Step(in PredictStep step)` methods
+  (shared code, Scripts/Shared) in **fixed 60 Hz steps** on the network time axis. Step `k` = the time
+  `[k·h, (k+1)·h)` and the player's inputs from that interval: the same on both sides.
+* Server (`MapInstance::predictionSteps`): step `k` when the player's input watermark ≥ the end of the step (or waiting
+  would exceed `maxInputAgeMs`), never before its own time; at most 16 steps per tick. After the step the state (Transform,
+  if the entity has no `CharacterController`, and the predicted components) goes to the owner in a `PredictionAck`
+  (unreliably, full values, once per tick). The owner does not get these components in snapshots (it changes them itself);
+  other players get them through ordinary replication.
+* Client (`ClientHost::predictionSteps`): after an acknowledgement it compares the server state with the copy after that step (a ring of
+  128 steps); a difference → the server state and recomputing the steps after it (replay). Then the steps whose time has passed
+  (final), and **the current step with the inputs so far** (temporary: shown at once, undone and computed
+  again in the next frame). So a press works in the same frame, not only after the step ends.
+* Smoothing: a position jump on a correction (comparing the same moment before and after the correction, not the movement between
+  frames) is a presentation offset decaying with `correctionSmoothing`; `sampleTransform` adds it. Larger than
+  `snapDistance` = a teleport without smoothing.
+* Events from steps: `PredictStep.Emit`: the server always, the client once per key (entity, step, type, number); an event
+  that the final recomputation of the step (or a replay after a correction) did not emit is **rejected**
+  (`PredictionRejected`; `Presentation.Predicted(key, onRejected, onConfirmed)` undoes the attached effect: VFX, sound,
+  a reaction animation); events of steps confirmed by the server are confirmed. Key tracking is in C++
+  (`ClientHost::predictionEvent`, `takePredictionEffects`), C# only reads them.
+* Fixes to the existing movement prediction (`CharacterController`), found by a test at 150 ms ping with jitter: (1)
+  the server rejected movement commands from a packet that arrived after a newer one (reordering), so it skipped a step;
+  now commands are inserted in number order, and a missing one at the front waits while the queue has fewer than 6;
+  (2) the server sent `CharacterAck` also in a tick without a processed command (the state was no longer "after command N");
+  now only after a command. Result: at 150 ms ping, ±15 ms jitter and 2% loss, 0 corrections (previously 31 in 3 s).
 
-### Etap 3: akcje czasowe (me.actions)
+### Stage 3: timed actions (me.actions)
 
-* `ActionAsset.h`: `ActionDef` (długość, klip, priorytet, ścieżki tagów z posortowanymi, scalonymi przedziałami w µs,
-  zdarzenia, root motion, wolumeny jako próbki odcinków w przestrzeni encji na starcie). Ewaluacja to czyste funkcje
-  fazy (`inWindow` — początek włącznie, koniec wyłącznie, `nextWindow`, `rootMotionAt/Delta`, `sweep`,
-  `eventsBetween`); interpolacja liczy ułamek z liczb całkowitych jednym dzieleniem. Plik źródłowy JSON (sekundy) i
-  skompilowany binarny `MEAC` (wersja 1, nazwy tagów, indeksy rozwiązywane przy wczytaniu względem ustawień projektu).
-* `ActionState` (komponent, wszystkie pola `Reliable`): akcja, start, koniec, origin, yaw, seed, parametr, numer
-  startu, powód przerwania. To jest „zdarzenie” startu / przerwania: wychodzi raz, niezawodnie, w kolejności; spawn
-  daje późnemu graczowi bieżący przebieg. Test: start = 141 B, przez 1 s akcji 0 B.
-* `ActionTimeline`: 8 ostatnich przebiegów na encję (start, koniec, definicja), `at(e, t)` — przebieg aktywny w
-  chwili `t` (nowszy ucina starszy). Zapytania `isInWindow` nie dotykają biblioteki (rekord trzyma wskaźnik na
-  definicję).
-* Serwer (`ActionsServerSystem`): `start` cofa czas do wejścia (najwyżej `maxBackdateMs`, domyślnie 250 ms),
-  `interrupt`, zdarzenia serwerowe emitowane, gdy czas instancji je mija (cofnięty start: od razu te, które już
-  minęły), klip akcji przez `AnimationPlayer` z `kAnimationExplicitStart` (nowa flaga me.animation: serwer nie
-  nadpisuje `startTick/startTime`; czas klipu = czas od startu akcji × prędkość, także dla spóźnionego startu).
-* Klient (`ActionsClientSystem`): przewidywany start u właściciela (`predictStart`, od razu w osi czasu i klipie),
-  potwierdzenie, gdy serwer ma tę samą akcję z tym samym startem, korekta przy innym starcie (przycięty), odrzucenie
-  po `1,5·RTT + 150 ms` bez startu po stronie serwera (przebieg usuwany z osi czasu). Zdarzenia na osi czasu, na
-  której klient pokazuje encję (`ClientHost::viewTime`: własne encje teraz, cudze na czasie interpolacji, w etapie 4
-  — grupy); start, który przyszedł po czasie, odtwarza zdarzenia z ostatnich 150 ms, starsze pomija.
-* Zmiana w me.animation: klip z `kAnimationExplicitStart` gra na `viewTime(e)` zamiast `renderTick()` (własna encja:
-  teraz). Pozostałe klipy bez zmian.
-* Edytor: typ assetu `Action` (rdzeń), importer (kompilacja + wypiekanie root motion z `rootVelocity` klipu i
-  wolumenów z trajektorii kości 60 razy na sekundę, ponownie po imporcie klipu), okno Action (oś czasu tagów i
-  zdarzeń, właściwości, wolumeny, podgląd z boku, poza encji zaznaczonej w scenie przez `PoseOverrides`, nakładka
-  w scenie: wolumeny i ścieżka root motion; undo przez `SnapshotUndo`), Ustawienia projektu → Actions (tagi,
-  maksymalne cofnięcie), Inspektor pliku `.action`, narzędzie MCP `action_asset`. Build gry kopiuje skompilowane
-  akcje. Generator C# `ActionTags.*` z `ProjectSettings/Actions.json`.
+* `ActionAsset.h`: `ActionDef` (length, clip, priority, tag tracks with sorted, merged windows in µs,
+  events, root motion, volumes as segment samples in entity space at the start). Evaluation is pure functions
+  of the phase (`inWindow`: the start inclusive, the end exclusive, `nextWindow`, `rootMotionAt/Delta`, `sweep`,
+  `eventsBetween`); interpolation computes the fraction from integers with one division. A JSON source file (seconds) and
+  a compiled binary `MEAC` (version 1, tag names, indices resolved on load against the project settings).
+* `ActionState` (a component, all fields `Reliable`): action, start, end, origin, yaw, seed, parameter, start
+  number, interruption reason. This is the start / interruption "event": it goes out once, reliably, in order; spawn
+  gives a late joiner the current run. Test: start = 141 B, 0 B during 1 s of the action.
+* `ActionTimeline`: the last 8 runs per entity (start, end, definition), `at(e, t)`: the run active at
+  moment `t` (a newer one cuts an older one). `isInWindow` queries do not touch the library (the record holds a pointer to the
+  definition).
+* Server (`ActionsServerSystem`): `start` backdates the time to the input (at most `maxBackdateMs`, default 250 ms),
+  `interrupt`, server events emitted when instance time passes them (a backdated start: those already
+  passed at once), the action's clip through `AnimationPlayer` with `kAnimationExplicitStart` (a new me.animation flag: the server does not
+  overwrite `startTick/startTime`; clip time = the time since the action's start × speed, also for a late start).
+* Client (`ActionsClientSystem`): a predicted start at the owner (`predictStart`, at once on the timeline and in the clip),
+  confirmation when the server has the same action with the same start, a correction on a different start (clamped), a rejection
+  after `1.5·RTT + 150 ms` without a server-side start (the run is removed from the timeline). Events on the axis
+  on which the client shows the entity (`ClientHost::viewTime`: own entities now, others at the interpolation time, in stage 4
+  groups); a start that arrived late replays the events from the last 150 ms and skips older ones.
+* A change in me.animation: a clip with `kAnimationExplicitStart` plays at `viewTime(e)` instead of `renderTick()` (own entity:
+  now). Other clips unchanged.
+* Editor: the `Action` asset type (core), an importer (compiling + baking root motion from the clip's `rootVelocity` and
+  volumes from bone trajectories 60 times per second, again after a clip import), the Action window (a timeline of tags and
+  events, properties, volumes, a side preview, posing the entity selected in the scene through `PoseOverrides`, a scene
+  overlay: volumes and the root motion path; undo through `SnapshotUndo`), Project Settings → Actions (tags,
+  maximum backdate), the `.action` file Inspector, the MCP tool `action_asset`. A game build copies the compiled
+  actions. The C# generator `ActionTags.*` from `ProjectSettings/Actions.json`.
 * C#: `MultiEngine.Actions` (`Actions.Start/Interrupt/RunAt/IsInWindow/ViewTime/Length/NextWindow/RootMotion/Sweep`,
   `ActionState`, `ActionEvent`, `ActionRun`).
 
-### Etap 4: grupy, historia, poziomy widoku
+### Stage 4: groups, history, view tiers
 
-* `NetFidelity { reach }` i `HistoryShape { radius, height, offset }` (me.netcode, pola `None`: tylko serwer, bez zmiany
-  schematu). Grupy (`NetGroups`, co tick, tylko gdy istnieje encja z `NetFidelity`): kandydaci w gęstej tablicy, siatka
-  na ziemi o boku najdłuższego dystansu pary, union-find (korzeń = mniejszy indeks: deterministycznie), para razem przy
-  `d ≤ reachA + reachB + margin`, a już razem do `× hysteresis` (1,25); podpowiedzi (`hint`, z czasem wygaśnięcia; gra:
-  namierzenie, me.interactions: czekająca interakcja). Stabilne id: składowa dostaje najstarsze (najmniejsze) id
-  poprzednich grup swoich członków; przy podziale id zostaje przy części z członkiem najdłużej w grupie. Bufory
-  robocze są polami (bez alokacji w ticku po rozgrzaniu).
-* Historia (`StateHistory`): pierścień na encję (pojemność = tickrate × `historySeconds` + 2), gęste próbki
-  `{czas serwera, czas właściciela, pozycja, rotacja, flagi}`, zdarzenia osi czasu (16 na encję), kształty.
-  `tryGet` — wyszukiwanie binarne i interpolacja (pozycja liniowo, rotacja nlerp) na osi serwera albo właściciela
-  (czas ostatniej komendy ruchu: komendy niosą teraz `NetTime` klienta, protokół v7). Nagrywanie: członkowie grup
-  i encje do `lingerSeconds` po opuszczeniu grupy; `overlap`, `sweep` (kapsuły, segmentDistance), wynik posortowany.
-* Poziomy widoku (`writeGroups`): klient dostaje listę grup, które widzi (zna członka), z poziomem: `Engaged`, gdy jego
-  encja jest w grupie albo bliżej niż `approach` od członka; `Observing` w pozostałych. Wiadomość tylko przy zmianie.
-* Klient (`GroupViews`): jedno `D` na grupę. `Engaged`: wiek najnowszego stanu (mierzony na snapshotach, a z dołu
-  ograniczony połową najlepszego RTT zegara i pół tickiem — bez ruchu nie ma snapshotów) + 2·odchylenie + tick
-  + 2 ms; `Observing`: + `observingExtraMs` (100 ms). `D` maleje graniem szybciej (do 1,25×), rośnie graniem wolniej
-  (do 0,8×) tylko bez otwartego okna akcji w grupie (`ClientHost::setGroupBusy`, ustawia me.actions). Encja zmieniająca
-  grupę (dołączenie, łączenie, wyjście) zachowuje pokazywane opóźnienie jako offset, który dryfuje z tymi samymi
-  ograniczeniami: bez skoków obrazu. `viewTime(e)` i interpolacja (`viewTick(e)`) członków grup idą po `now − D`.
-  Raport: zmiana `D` o ≥ 1 ms → zdarzenie strumienia wejść (`kInputChannelViewOffset`: grupa, D w µs).
-* Serwer: raporty jako funkcja schodkowa na osi klienta, przycinane do `maxViewOffset(tier)` (zmierzone opóźnienie
-  wejść gracza + tick + 4·jitter + 50 ms, `Observing` + extra); `judgeTime(gracz, grupa, chwila)` — pierwsze `j`
-  z `j − D(j) ≥ chwila` po krokach funkcji. Członkowie grup są pierwsi w budżecie snapshotu.
-* Warianty częstotliwości (§2.12): zmierzone w benchmarku (20 Hz vs 60 Hz instancji z 500 encjami w grupach i 500
-  poza nimi).
+* `NetFidelity { reach }` and `HistoryShape { radius, height, offset }` (me.netcode, `None` fields: server only, no schema
+  change). Groups (`NetGroups`, every tick, only when an entity with `NetFidelity` exists): candidates in a dense array, a ground
+  grid with a cell the size of the longest pair distance, union-find (root = the smaller index: deterministic), a pair together at
+  `d ≤ reachA + reachB + margin`, and once together up to `× hysteresis` (1.25); hints (`hint`, with an expiry time; game:
+  targeting, me.interactions: a pending interaction). Stable ids: a component gets the oldest (smallest) id of
+  its members' previous groups; on a split the id stays with the part with the member longest in the group. Working
+  buffers are fields (no allocations in the tick after warm-up).
+* History (`StateHistory`): a ring per entity (capacity = tick rate × `historySeconds` + 2), dense samples
+  `{server time, owner time, position, rotation, flags}`, timeline events (16 per entity), shapes.
+  `tryGet`: a binary search and interpolation (position linearly, rotation nlerp) on the server or owner axis
+  (the time of the last movement command: commands now carry the client's `NetTime`, protocol v7). Recording: group members
+  and entities up to `lingerSeconds` after leaving a group; `overlap`, `sweep` (capsules, segmentDistance), the result sorted.
+* View tiers (`writeGroups`): the client gets the list of groups it sees (it knows a member), with a tier: `Engaged` when its
+  entity is in the group or closer than `approach` to a member; `Observing` for the rest. A message only on a change.
+* Client (`GroupViews`): one `D` per group. `Engaged`: the age of the newest state (measured on snapshots, and bounded from
+  below by half the clock's best RTT and half a tick: without movement there are no snapshots) + 2·deviation + a tick
+  + 2 ms; `Observing`: + `observingExtraMs` (100 ms). `D` shrinks by playing faster (up to 1.25×), grows by playing slower
+  (down to 0.8×) only without an open action window in the group (`ClientHost::setGroupBusy`, set by me.actions). An entity changing
+  group (joining, merging, leaving) keeps its shown delay as an offset that drifts with the same
+  limits: no image jumps. `viewTime(e)` and the interpolation (`viewTick(e)`) of group members follow `now − D`.
+  Report: a change of `D` by ≥ 1 ms → an input stream event (`kInputChannelViewOffset`: group, D in µs).
+* Server: reports as a step function on the client's axis, clamped to `maxViewOffset(tier)` (the player's measured input
+  delay + a tick + 4·jitter + 50 ms, `Observing` + extra); `judgeTime(player, group, moment)`: the first `j`
+  with `j − D(j) ≥ moment` over the function's steps. Group members come first in the snapshot budget.
+* Rate variants (§2.12): measured in the benchmark (20 Hz vs 60 Hz instance with 500 entities in groups and 500
+  outside them).
 
-### Etap 5: rozstrzyganie interakcji (me.interactions)
+### Stage 5: interaction resolution (me.interactions)
 
-* Rozszerzenia protokołu (me.netcode): `Msg::Extension` / `ExtensionToServer` = `[u32 id][blob]`, obsługa per pakiet
-  (`MapInstance::setExtensionHandler`, `ClientHost::setExtensionHandler`), nieznane id pomijane; rekordy niezawodne
-  idą w kolejce RPC gracza (po spawnach tego ticku). `ClientHost::sampleTransformAt(e, czas)`.
-* `InteractionsSettings` (`ProjectSettings/Interactions.json`): typy (nazwa, polityka, limit kompensacji, priorytet,
-  okno wejść), typy pocisków; generator C# `InteractionTypes.*`, `ProjectileTypes.*`.
-* `InteractionsServer::request`: sędziujący = właściciel celu (`TargetView`) / źródła (`SourceView`), strona bez
-  właściciela → `ServerTime`; grupa drugiej strony; `judgeTime` z `MapInstance::judgeTime` (funkcja schodkowa
-  zgłoszonych opóźnień); termin = `judgeTime + limit`; podpowiedź grupy dla pary na czas oczekiwania; kontekst od razu
-  do klienta sędziującego. Gotowe: watermark sędziującego ≥ `judgeTime`, termin minął albo gracz wyszedł; `ServerTime`
-  — gdy kontakt ≤ teraz. Uzupełnienie przy rozstrzyganiu: kompletność wejść, stany stron z historii (sędziujący na osi
-  właściciela w `judgeTime`, druga strona na osi serwera w chwili kontaktu; bez historii — stan bieżący), przerwanie
-  akcji źródła (me.actions, opcjonalnie: `startedBy(źródło, kontakt)`, `przerwane po` = koniec przebiegu > kontakt).
-* Resolvery: C# `[InteractionResolver(typ)]` (system C# pakietu na końcu ticku zabiera gotowe, `submit`), C++
-  `setResolver` (testy, pakiety); pozostałe gotowe rozstrzyga `update` (resolver C++ albo wynik 0). Stosowanie:
-  sortowanie (judgeTime, −priorytet, źródło, cel, numer), zdarzenie `InteractionResolved` na serwerze, rekord do
-  sędziującego i każdego gracza, który zna źródło albo cel, log (pierścień `logSize`).
-* Klient sędziującego: w pierwszej klatce z `netNow ≥ judgeTime` uzupełnia kontekst swoimi danymi (własna encja
-  teraz, druga strona z próbek interpolacji w chwili kontaktu), liczy ten sam resolver na swoich wejściach (te same co
-  na serwerze) i emituje `InteractionPredicted`; wynik serwera porównuje (zgodny / korekta → `Corrected`).
-* MCP `interaction_log` (narzędzie edytora), strona Ustawienia projektu → Interactions.
+* Protocol extensions (me.netcode): `Msg::Extension` / `ExtensionToServer` = `[u32 id][blob]`, a per-package handler
+  (`MapInstance::setExtensionHandler`, `ClientHost::setExtensionHandler`), unknown ids skipped; reliable records
+  go in the player's RPC queue (after this tick's spawns). `ClientHost::sampleTransformAt(e, time)`.
+* `InteractionsSettings` (`ProjectSettings/Interactions.json`): types (name, policy, compensation limit, priority,
+  input window), projectile types; the C# generator `InteractionTypes.*`, `ProjectileTypes.*`.
+* `InteractionsServer::request`: the judge = the owner of the target (`TargetView`) / of the source (`SourceView`), a side without
+  an owner → `ServerTime`; the other side's group; `judgeTime` from `MapInstance::judgeTime` (the step function of
+  reported delays); the deadline = `judgeTime + limit`; a group hint for the pair for the waiting time; the context at once
+  to the judge's client. Ready: the judge's watermark ≥ `judgeTime`, the deadline passed or the player left; `ServerTime`:
+  when the contact ≤ now. Filled in at resolution: input completeness, the sides' states from the history (the judge on the
+  owner axis at `judgeTime`, the other side on the server axis at the moment of contact; without history: the current state), the interruption of
+  the source's action (me.actions, optionally: `startedBy(source, contact)`, `interrupted after` = the end of the run > contact).
+* Resolvers: C# `[InteractionResolver(type)]` (the package's C# system at the end of the tick takes the ready ones, `submit`), C++
+  `setResolver` (tests, packages); the remaining ready ones are resolved by `update` (a C++ resolver or result 0). Applying:
+  sorting (judgeTime, −priority, source, target, number), an `InteractionResolved` event on the server, a record to the
+  judge and every player who knows the source or the target, a log (a `logSize` ring).
+* The judge's client: in the first frame with `netNow ≥ judgeTime` it fills in the context with its own data (its own entity
+  now, the other side from interpolation samples at the moment of contact), computes the same resolver on its inputs (the same as
+  on the server) and emits `InteractionPredicted`; it compares the server's result (agreeing / a correction → `Corrected`).
+* MCP `interaction_log` (an editor tool), the Project Settings → Interactions page.
 
-### Etap 6: pociski (me.projectiles)
+### Stage 6: projectiles (me.projectiles)
 
-* Tor: `positionAt(odcinek, g, opór, t)` w postaci zamkniętej (`double`, opór liniowy: `p0 + (v0 − g/k)(1 − e^{−kτ})/k
-  + (g/k)τ`), odcinki do 8 (najstarszy wypada). `ProjectilePool`: gęsta tablica + indeks po id.
-* Serwer co tick: świat statyczny raycastem od pozycji z poprzedniego ticku do bieżącej (postacie i encje z
-  `NetFidelity` pomijane: klienci ich ciał nie mają), koniec czasu życia; encje z historią: dla encji gracza oś jego
-  czasu (do czasu ostatniej komendy albo watermarku wejść, minus jego opóźnienie grupy właściciela pocisku), dla
-  pozostałych oś serwera; odcinek toru z kroku ticku kontra kapsuła celu; trafienie → `Interactions.Request(właściciel,
-  cel, typ interakcji pocisku, chwila kontaktu na torze, id pocisku)`. Gra rozstrzyga (koniec, odbicie, przejęcie).
-* Sieć: rekordy rozszerzenia (start, odcinek, koniec) niezawodne, do graczy w zasięgu widzenia; w locie nic.
-* Klient: tor na osi widoku właściciela (`viewTime(właściciel)`: własne strzały teraz), przewidywany wystrzał
-  zastępowany startem serwera (dopasowanie po typie, właścicielu i czasie startu; inny start → offset wygasający),
-  spóźniony odcinek → pocisk idzie dalej z pokazanego miejsca, z opóźnieniem czasowym względem osi nowego właściciela
-  (odbity w stronę gracza przechodzi na jego oś „teraz”), odrabianym tempem 1,25× (najwyżej 400 ms); resztę w
-  przestrzeni wygasza offset (~12/s). Trafienie czekające na wynik: pocisk stoi w punkcie kontaktu do wyniku (i do
-  100 ms po nim — zmiana kursu z kodu gry może przyjść tick później). Świat statyczny też po stronie klienta (koniec
-  pokazany od razu).
-* Koszt (po pomiarze Release): cele trafień (encje z historią, z osią i opóźnieniem widoku gracza) liczone raz na
-  tick, test odległości dla każdej pary (gracz: część toru z ostatnich 1,2 s, ruch do 8 m/s), stan sprawdzenia w mapie
-  tylko dla par blisko, identyfikatory komponentów raz — 2000 pocisków: 0,24 ms / tick (wcześniej 2,74 ms).
+* Path: `positionAt(segment, g, drag, t)` in closed form (`double`, linear drag: `p0 + (v0 − g/k)(1 − e^{−kτ})/k
+  + (g/k)τ`), up to 8 segments (the oldest drops out). `ProjectilePool`: a dense array + an index by id.
+* Server every tick: the static world with a raycast from the position in the previous tick to the current one (characters and entities with
+  `NetFidelity` skipped: clients do not have their bodies), the end of lifetime; entities with history: for a player's entity, the axis of their
+  time (up to the time of the last command or the input watermark, minus their delay for the projectile owner's group), for
+  others the server axis; the path segment from the tick's step versus the target's capsule; a hit → `Interactions.Request(owner,
+  target, the projectile's interaction type, the moment of contact on the path, projectile id)`. The game resolves it (end, deflection, takeover).
+* Network: extension records (start, segment, end) reliable, to players within sight; nothing in flight.
+* Client: the path on the owner's view axis (`viewTime(owner)`: own shots now), a predicted shot
+  replaced by the server's start (matched by type, owner and start time; a different start → a decaying offset),
+  a late segment → the projectile continues from the shown place, with a time delay relative to the new owner's axis
+  (one deflected towards the player moves to their "now" axis), caught up at 1.25× speed (at most 400 ms); the rest in
+  space is faded by an offset (~12/s). A hit waiting for a result: the projectile stands at the contact point until the result (and up to
+  100 ms after it: a course change from game code can come a tick later). The static world is on the client side too (the end
+  shown at once).
+* Cost (after a Release measurement): hit targets (entities with history, with the player's axis and view delay) computed once per
+  tick, a distance test for each pair (player: the part of the path from the last 1.2 s, movement up to 8 m/s), the check state in a map
+  only for close pairs, component ids once: 2000 projectiles: 0.24 ms / tick (previously 2.74 ms).
 
-### Etap 7: prezentacja
+### Stage 7: presentation
 
-* Zatrzymanie elastyczne: `GroupViews::hold/release` — encja stoi na osi widoku od chwili zatrzymania co najmniej
-  `minimum`, najwyżej `maximum`, a z tokenem (numer interakcji) do jego zwolnienia; potem dogania tempem jak przy
-  zmianie D. `ClientHost::holdEntity/releaseHold`, C# `Presentation.HitStop`. Własne encje nie stoją (oś „teraz”).
-* Kontakt na ekranie: serwer wysyła wiadomość o oczekującej interakcji sędziemu i każdemu, kto widzi którąś stronę;
-  klient emituje `InteractionContact`, gdy jego widok źródła dojdzie do chwili kontaktu (sędzia: w swojej chwili),
-  i liczy, czy wynik był już przed kontaktem, czy przyszedł w czasie zatrzymania. `stopUntilResolved` zatrzymuje
-  strony do wyniku; wynik zwalnia zatrzymanie.
-* Interaction Debugger (okno edytora, Window → Network): nagrywanie w trybie gry (także przy zamkniętym oknie),
-  oś czasu rozstrzygnięć z chwilami kontaktu, sędziego i wyniku, tabela z powodem, predykcje sędziów; zapis sesji
-  do `Saved/InteractionSessions` i odtwarzanie.
-* Nakładki w widoku sceny (menu Gizmos): grupy (serwer: członkowie i ich historia z ostatnich 0,5 s; klient: grupy
-  tak, jak je pokazuje, Engaged / Observing i D), ostatnie interakcje (strony w miejscu kontaktu z historii, kolor
-  wyniku), tory pocisków (sekunda naprzód).
-* Okno Instances: statystyki grup i historii (`MapInstance::describeRealtime`: grupy, członkowie, encje w historii,
-  KB, połączenia, podziały, ms na tick). Przy okazji naprawione: `me.actions`, `me.interactions` i `me.projectiles`
-  podawały wartości jako obiekt JSON zamiast par `[nazwa, liczba]`, więc okno ich nie pokazywało.
-* MCP: `net_simulate` (warunki sieci wspólne albo jednego klienta, presety, zmierzony RTT i D grup u każdego klienta),
+* Elastic hold: `GroupViews::hold/release`: the entity stands on the view axis from the moment of the hold for at least
+  `minimum`, at most `maximum`, and with a token (the interaction number) until it is released; then it catches up at a rate like on
+  a D change. `ClientHost::holdEntity/releaseHold`, C# `Presentation.HitStop`. Own entities do not stand (the "now" axis).
+* Contact on screen: the server sends a pending interaction message to the judge and everyone who sees either side;
+  the client emits `InteractionContact` when its view of the source reaches the moment of contact (the judge: at its moment),
+  and records whether the result was already there before the contact or arrived during the hold. `stopUntilResolved` holds
+  the sides until the result; the result releases the hold.
+* Interaction Debugger (an editor window, Window → Network): recording in play mode (also with the window closed),
+  a timeline of resolutions with the moments of contact, judge and result, a table with the reason, the judges' predictions; saving a session
+  to `Saved/InteractionSessions` and replaying.
+* Scene view overlays (the Gizmos menu): groups (server: members and their history from the last 0.5 s; client: groups
+  as it shows them, Engaged / Observing and D), recent interactions (the sides at the contact point from history, the colour of
+  the result), projectile paths (a second ahead).
+* The Instances window: group and history statistics (`MapInstance::describeRealtime`: groups, members, entities in history,
+  KB, merges, splits, ms per tick). Fixed along the way: `me.actions`, `me.interactions` and `me.projectiles`
+  gave values as a JSON object instead of `[name, number]` pairs, so the window did not show them.
+* MCP: `net_simulate` (network conditions shared or for one client, presets, the measured RTT and group D at each client),
   `interaction_log`.
 
-### Etap 8: bezpieczeństwo i telemetria
+### Stage 8: security and telemetry
 
-* `InputBuffer`: limit zdarzeń kanału gry (kubełek żetonów na czasach zdarzeń — rosnących i przyciętych, więc
-  kłamstwo w czasie nic nie daje; domyślny z ustawień, własny z `setChannelRate`), odrzucenie zdarzenia
-  (`kInputEventRejected`: nie ma go w `takeNew`, `forEachInRange`), `ClockRateCheck` (tempo `covered` względem czasu
-  serwera w oknach 3 s; podejrzany po dwóch oknach z rzędu > 1,03), najdalsze „wyprzedzenie”.
-* `MapInstance`: `setInputRate`, `rejectInput` (usuwa też z wejść ticku), licznik obciętych zgłoszeń opóźnienia
-  widoku, `countJudged` (me.interactions liczy sędziowane i na limicie), `telemetry` / `telemetryJson` (gracze +
-  agregaty: średnia, p95, maksimum RTT i opóźnienia wejść, sumy, podejrzani); RTT i utrata z transportu przez
+* `InputBuffer`: a game channel event limit (a token bucket on event times: increasing and clamped, so
+  lying about time gains nothing; the default from settings, a custom one from `setChannelRate`), rejecting an event
+  (`kInputEventRejected`: it is not in `takeNew`, `forEachInRange`), `ClockRateCheck` (the rate of `covered` relative to server
+  time in 3 s windows; suspicious after two windows in a row > 1.03), the furthest "lead".
+* `MapInstance`: `setInputRate`, `rejectInput` (also removes it from the tick's inputs), a counter of clamped view delay
+  reports, `countJudged` (me.interactions counts judged ones and ones at the limit), `telemetry` / `telemetryJson` (players +
+  aggregates: average, p95, maximum of RTT and input delay, sums, suspects); RTT and loss from the transport through
   `IInstanceHost::transportStats`.
-* C#: `[InputValidator]` (runner przed predykcją i systemami gry w ticku instancji), `Inputs.SetRate`,
-  `NetTelemetry.Of` / `ExportJson`, `PlayerTelemetry`. MCP: `net_telemetry` (z zapisem do pliku). Ustawienia:
-  Network → Zdarzenia wejścia na sekundę / naraz.
+* C#: `[InputValidator]` (a runner before prediction and game systems in the instance tick), `Inputs.SetRate`,
+  `NetTelemetry.Of` / `ExportJson`, `PlayerTelemetry`. MCP: `net_telemetry` (with saving to a file). Settings:
+  Network → Input events per second / at once.
 
-### Etap 10: root motion akcji steruje kontrolerem postaci (E27, opcja A)
+### Stage 10: an action's root motion drives the character controller (E27, option A)
 
-* `MoveDrive` w `MoveIntent` (me.physics, `PhysicsWorld.h`): `Horizontal` (prędkość x/z zamiast chodzenia, plus
-  `control` × zamiar), `Vertical` (y zamiast spadania), `Impulse` (ustaw / dodaj; po nim pół kroku grawitacji, więc
-  wysokość wybicia to dokładnie v²/2g), `gravityScale`, `NoJump`. Obsługa w `JoltPhysicsWorld::moveCharacter`.
-* me.netcode (`MoveDrive.h`): komenda ruchu ma okno czasu `[czas poprzedniej, własny czas)`; `DriveMemo` (`run`:
-  start przebiegu, w który krok wszedł; `yaw`: kierunek ustalony na wejściu), `MoveDriveQuery`, dostawca na świat
-  (`MapInstance` / `ClientHost::setMoveDriveProvider`). Serwer pyta na każdą komendę gracza i na każdy tick NPC;
-  klient na każdy przewidziany krok i w replayu. `CharacterAck` niesie czas, memo i `final`; klient porównuje memo
-  (`DriveMemo::agrees`: ten sam przebieg, yaw w 0,01 rad) obok błędu pozycji i replayuje od memo serwera.
-* Odrzucenie a spóźniony start: krok klienta pomija przebieg, gdy potwierdzenie było `final`, jego czas minął start,
-  a memo serwera nie weszło w ten przebieg (serwer odmówił). Gdy nie było `final` (serwer mógł nie widzieć wejścia),
-  przebieg wchodzi przez memo w następnym kroku serwera, impulsy od fazy 0 — raz.
-* Reguła czekania (`Network.realtime.commandsWaitForInputs`, domyślnie tak): komenda czeka, gdy świeże wejście
-  ticku (kanały gry i pakietów) ma czas ≤ czasu komendy albo czas komendy > watermark; najwyżej `maxAge` gracza.
-  Klient wysyła strumień wejść w każdej klatce z komendami (bez limitu częstotliwości), więc wejście przychodzi
-  razem z komendą swojego czasu. Licznik `commandsHeld` w telemetrii.
-* me.actions: `rootMotion.drive` w `.action` (plik skompilowany v3), czysta `evaluateDrive` (`src/ActionDrive.cpp`):
-  przebieg `startedBy(to − 1)`, kierunki `param` / `start` / `facing` / `world`, impulsy w `[p0, p1)` (przy wejściu
-  od 0), krzywa w części okna w `range`; rejestracja dostawcy w `ActionsServerSystem` / `ActionsClientSystem`. C#:
-  `Actions.HasDrive`, `DirectionParam`, `ParamDirection`. Edytor: sekcja Drive w oknie Action; wypiekanie root
-  motion nie nadpisuje już `drive` (`copyBakedRootMotion`). `play_status`: per klient `prediction{corrections,
+* `MoveDrive` in `MoveIntent` (me.physics, `PhysicsWorld.h`): `Horizontal` (an x/z velocity instead of walking, plus
+  `control` × intent), `Vertical` (y instead of falling), `Impulse` (set / add; after it half a step of gravity, so the
+  jump height is exactly v²/2g), `gravityScale`, `NoJump`. Handled in `JoltPhysicsWorld::moveCharacter`.
+* me.netcode (`MoveDrive.h`): a movement command has a time window `[the previous one's time, its own time)`; `DriveMemo` (`run`:
+  the start of the run the step entered; `yaw`: the direction fixed on entry), `MoveDriveQuery`, a provider per world
+  (`MapInstance` / `ClientHost::setMoveDriveProvider`). The server asks for every player command and every NPC tick;
+  the client for every predicted step and in the replay. `CharacterAck` carries the time, the memo and `final`; the client compares the memo
+  (`DriveMemo::agrees`: the same run, yaw within 0.01 rad) next to the position error and replays from the server's memo.
+* Rejection vs. a late start: the client's step skips a run when the acknowledgement was `final`, its time passed the start,
+  and the server's memo did not enter that run (the server refused). When it was not `final` (the server may not have seen the input),
+  the run enters through the memo in the server's next step, impulses from phase 0: once.
+* The wait rule (`Network.realtime.commandsWaitForInputs`, default yes): a command waits when a fresh input of the
+  tick (game and package channels) has a time ≤ the command's time, or the command's time > the watermark; at most the player's `maxAge`.
+  The client sends the input stream in every frame with commands (without a rate limit), so an input arrives
+  together with the command of its time. The `commandsHeld` counter in telemetry.
+* me.actions: `rootMotion.drive` in `.action` (compiled file v3), a pure `evaluateDrive` (`src/ActionDrive.cpp`):
+  the run `startedBy(to − 1)`, directions `param` / `start` / `facing` / `world`, impulses in `[p0, p1)` (on entry
+  from 0), a curve over part of the window in `range`; the provider registered in `ActionsServerSystem` / `ActionsClientSystem`. C#:
+  `Actions.HasDrive`, `DirectionParam`, `ParamDirection`. Editor: a Drive section in the Action window; root motion
+  baking no longer overwrites `drive` (`copyBakedRootMotion`). `play_status`: per client `prediction{corrections,
   lastError, unacknowledged, drivenSteps}`.
 
-## 12. Postęp
+## 12. Progress
 
-* **Etap 0** — rozpoznanie (§1), decyzje (§2), model czasu (§3), projekt (§4–7), środowisko testów scenariuszowych
-  (§8), szkielet benchmarku.
-* **Etap 1** — czas sieciowy, synchronizacja zegara, strumień wejść z watermarkiem, dziury, przycinanie, symulator
-  sieci per klient, C# `NetTime` / `Inputs`, akcje sieciowe w Input.json, ustawienia projektu (§11). Testy:
-  zbieżność zegara (20/80/150 ms, jitter ±15 ms: średni błąd 2–3 ms, najgorszy 6 ms), watermark przy utracie 10 %,
-  przestawianiu 10 % i duplikatach 5 % (wszystkie zdarzenia raz, w kolejności, z czasem klienta), wejścia z
-  przyszłości (zegar klienta 1,3×) i zbyt stare (lag switch 1,2 s) przycięte, dziura wykryta.
-* **Etap 2** — kroki predykcji (`[Predicted]`, `[PredictedStep]`, potwierdzenia, replay, krok tymczasowy,
-  wygładzanie, zdarzenia raz / odrzucone / potwierdzone, `Presentation.Predicted`), poprawki predykcji ruchu (§11).
-  Testy przy 150 ms: wciśnięcie widoczne w tej samej klatce, ~200 kroków potwierdzonych bez korekty; korekta po
-  zmianie stanu przez serwer: replay, skok 0,4 m wygładzony (najgorszy widoczny krok 0,09 m), przewidziane zdarzenie
-  odrzucone; ruch postaci: 0,2 m po 50 ms (serwer 0), 0 korekt od jittera, pchnięcie 0,5 m wygładzone.
-* **Etap 3** — pakiet `me.actions` (§11). Testy: ewaluacja i plik skompilowany (granice przedziałów, root motion,
-  sweep, ten sam wynik po zapisie i odczycie), replikacja jedną zmianą (0 B w trakcie akcji), identyczne odpowiedzi
-  `IsInWindow` serwera i 3 klientów (20/80/150 ms, jitter) dla ~700 chwil, późne dołączenie w trakcie akcji,
-  przewidziany start przy 150 ms (widoczny w tej samej klatce, potwierdzony bez korekty; niedozwolony — odrzucony),
-  klip od chwili startu akcji (spóźniony start o 120 ms wchodzi we właściwej fazie), zdarzenia raz (serwer: tylko
-  serwerowe, klienci: wszystkie).
-* **Etap 4** — grupy, historia, poziomy widoku (§11). Testy: tworzenie, łączenie (starsze id zostaje), histereza,
-  podział, podpowiedzi; historia (interpolacja na obu osiach, kształty w przeszłości); u każdego klienta jedno
-  opóźnienie dla wszystkich członków grupy (Engaged: 42 ms przy 20 ms pingu, 68 ms przy 80 ms; Observing: 208 ms przy
-  150 ms), serwer zna zgłoszone opóźnienie z dokładnością do 1 ms; widz podchodzi do grupy: Observing → Engaged,
-  trzecia encja dołącza do grupy (to samo id), tempo między 0,95× a 1,25× (bez skoku); gra bez `NetFidelity`: brak
-  grup, historii i wiadomości.
-* **Etap 5** — pakiet `me.interactions` i rozszerzenia protokołu (§11). Testy: `TargetView` przy 20/80/150 ms (jitter
-  15 ms, utrata 2 %), 402 rozstrzygnięcia: wynik zgodny z tym, co gracz widział na ekranie w 100 % (przypadki w
-  3 ms od krawędzi okna pominięte), predykcja klienta sędziującego zgodna z serwerem w 100 % (133/133 na każdym
-  pingu; po 1 rozstrzygnięciu na klienta przyszło przed predykcją — pierwsze, zanim klient zsynchronizował grupę);
-  lag switch (pakiety wstrzymane 0,6 s) → rozstrzygnięcie na limicie bez wejść, blok się nie liczy; 1v1v1 —
-  przerwanie źródła 30 ms przed kontaktem unieważnia cios, 30 ms po — cios się liczy; strona AI → `ServerTime`
-  w tym samym ticku.
-* **Etap 6** — pakiet `me.projectiles` (§11). Testy: 2000 pocisków w locie, 0 B przez 1,5 s lotu, tory identyczne co do
-  bitu na serwerze i 2 klientach (4000 porównań); pocisk lecący w gracza, który odbija go na swoim ekranie: kontakt
-  wykryty w osi celu (−8 ms od chwili, w której tor dotarł do celu), cel zobaczył go 62 ms później (jego opóźnienie
-  grupy), wynik „odbity”, nowy odcinek z nowym właścicielem u obu klientów od chwili kontaktu; pocisk rusza z miejsca
-  kontaktu bez skoku (0,00 m; wcześniej 7,8 m), 179 / 109 ms za osią nowego właściciela, odrobione tempem 1,25×.
-* **Etap 7** — zatrzymanie elastyczne, `InteractionContact`, Interaction Debugger, nakładki, statystyki w Instances,
-  `net_simulate` (§11). Test: widzowie walki
-  (3 graczy sędziujących przy 20/80/150 ms, jitter 15 ms, utrata 2 %): widz Engaged (80 ms, D 69 ms) — 267 kontaktów,
-  wynik przed kontaktem 42 %, w czasie zatrzymania (≤ 250 ms) 100 %, średnio 68 ms czekania; widz Observing (150 ms,
-  D 200 ms) — wynik przed kontaktem 62 %, w czasie zatrzymania 98,9 %; żaden widz nie zobaczył poprawionego wyniku.
-* **Etap 8** — limity, walidatory, wykrywanie szybkiego zegara, telemetria (§11). Testy: zawyżone opóźnienie widoku
-  (zgłoszone 800 ms) przyjęte jako 123 ms (tyle pozwala lag gracza przy 80 ms pingu), 178 zgłoszeń obciętych, uczciwy
-  klient 0; wejście cofnięte o 400 ms przesunięte do −20 ms względem chwili wysłania (limit 150 ms, nigdy przed
-  poprzednim wejściem); zegar 1,3× wykryty (zmierzone 1,23×, 3 okna), klienci przy 20/80/150 ms z jitterem 15 ms i
-  utratą 2 % — 0 fałszywych alarmów przez 22 s; kanał 10/s (2 naraz): 21 ze 120 zdarzeń, 99 ponad limit; walidator
-  odrzucił 60 z 60 złych, żadne nie trafiło do ticku ani do zakresu czytanego przez sędziego.
-* **Etap 9** — dokumentacja: strony pakietów `me.actions`, `me.interactions`, `me.projectiles` i nowe sekcje
-  `me.netcode` (grupy, zatrzymanie elastyczne, bezpieczeństwo i telemetria) po polsku i angielsku; samouczek 10
-  „Szybkie interakcje w sieci”; strona podręcznika „Co widzi źródło, cel i widz” z diagramem osi czasu; README
-  (sekcja i tabela pakietów); przykład **Interaction Sandbox** pakietu `me.interactions` (gracz, AI z mieczem, AI
-  łucznik, akcja ataku z oknem obrony, odbijalna strzała; reguły tylko w kodzie przykładu), kompilowany razem z kodem
-  samouczków w `build.bat test`. Test `testThreadCountDeterminism` (§4.5). Pomiary Release:
+* **Stage 0**: investigation (§1), decisions (§2), the time model (§3), the design (§4–7), the scenario test environment
+  (§8), a benchmark skeleton.
+* **Stage 1**: network time, clock synchronization, the input stream with a watermark, holes, clamping, a per-client network
+  simulator, C# `NetTime` / `Inputs`, network actions in Input.json, project settings (§11). Tests:
+  clock convergence (20/80/150 ms, jitter ±15 ms: average error 2–3 ms, worst 6 ms), the watermark with 10% loss,
+  10% reordering and 5% duplicates (all events once, in order, with the client's time), inputs from
+  the future (client clock 1.3×) and too old (a 1.2 s lag switch) clamped, a hole detected.
+* **Stage 2**: prediction steps (`[Predicted]`, `[PredictedStep]`, acknowledgements, replay, the temporary step,
+  smoothing, events once / rejected / confirmed, `Presentation.Predicted`), movement prediction fixes (§11).
+  Tests at 150 ms: a press visible in the same frame, ~200 steps confirmed without a correction; a correction after
+  the server changes the state: replay, a 0.4 m jump smoothed (the worst visible step 0.09 m), a predicted event
+  rejected; character movement: 0.2 m after 50 ms (server 0), 0 corrections from jitter, a 0.5 m push smoothed.
+* **Stage 3**: the `me.actions` package (§11). Tests: evaluation and the compiled file (window boundaries, root motion,
+  sweep, the same result after saving and reading), replication with one change (0 B during the action), identical `IsInWindow`
+  answers from the server and 3 clients (20/80/150 ms, jitter) for ~700 moments, a late join during an action,
+  a predicted start at 150 ms (visible in the same frame, confirmed without a correction; a disallowed one rejected),
+  the clip from the moment the action started (a start late by 120 ms enters at the right phase), events once (server: only
+  server ones, clients: all).
+* **Stage 4**: groups, history, view tiers (§11). Tests: creating, merging (the older id stays), hysteresis,
+  splitting, hints; history (interpolation on both axes, shapes in the past); at each client one
+  delay for all group members (Engaged: 42 ms at 20 ms ping, 68 ms at 80 ms; Observing: 208 ms at
+  150 ms), the server knows the reported delay to within 1 ms; a watcher approaches a group: Observing → Engaged,
+  a third entity joins the group (the same id), a rate between 0.95× and 1.25× (no jump); a game without `NetFidelity`: no
+  groups, history or messages.
+* **Stage 5**: the `me.interactions` package and protocol extensions (§11). Tests: `TargetView` at 20/80/150 ms (jitter
+  15 ms, 2% loss), 402 resolutions: the result agrees with what the player saw on screen in 100% (cases within
+  3 ms of a window edge skipped), the judge's client prediction agrees with the server in 100% (133/133 at every
+  ping; for 1 resolution per client the result came before the prediction: the first one, before the client synchronized the group);
+  a lag switch (packets held for 0.6 s) → resolution at the limit without inputs, the block does not count; 1v1v1:
+  interrupting the source 30 ms before the contact voids the blow, 30 ms after, the blow counts; an AI side → `ServerTime`
+  in the same tick.
+* **Stage 6**: the `me.projectiles` package (§11). Tests: 2000 projectiles in flight, 0 B during 1.5 s of flight, paths identical to
+  the bit on the server and 2 clients (4000 comparisons); a projectile flying at a player who deflects it on their screen: the contact
+  detected on the target's axis (−8 ms from the moment the path reached the target), the target saw it 62 ms later (its group
+  delay), the result "deflected", a new segment with the new owner at both clients from the moment of contact; the projectile leaves the contact
+  point without a jump (0.00 m; previously 7.8 m), 179 / 109 ms behind the new owner's axis, caught up at 1.25× speed.
+* **Stage 7**: the elastic hold, `InteractionContact`, Interaction Debugger, overlays, statistics in Instances,
+  `net_simulate` (§11). Test: watchers of a fight
+  (3 judging players at 20/80/150 ms, jitter 15 ms, 2% loss): an Engaged watcher (80 ms, D 69 ms): 267 contacts,
+  the result before the contact 42%, during the hold (≤ 250 ms) 100%, an average wait of 68 ms; an Observing watcher (150 ms,
+  D 200 ms): the result before the contact 62%, during the hold 98.9%; no watcher saw a corrected result.
+* **Stage 8**: limits, validators, fast clock detection, telemetry (§11). Tests: an inflated view delay
+  (reported 800 ms) accepted as 123 ms (as much as the player's lag at 80 ms ping allows), 178 reports clamped, an honest
+  client 0; an input backdated by 400 ms moved to −20 ms relative to the moment of sending (limit 150 ms, never before
+  the previous input); a 1.3× clock detected (measured 1.23×, 3 windows), clients at 20/80/150 ms with 15 ms jitter and
+  2% loss: 0 false alarms in 22 s; a 10/s channel (2 at once): 21 of 120 events, 99 over the limit; the validator
+  rejected 60 of 60 bad ones, none reached the tick or the range read by the judge.
+* **Stage 9**: documentation: the package pages of `me.actions`, `me.interactions`, `me.projectiles` and new sections of
+  `me.netcode` (groups, elastic hold, security and telemetry); tutorial 10
+  "Fast interactions over the network"; the manual page "What the source, the target and a watcher see" with a timeline diagram; README
+  (a section and the package table); the **Interaction Sandbox** sample of the `me.interactions` package (a player, an AI with a sword, an AI
+  archer, an attack action with a block window, a deflectable arrow; rules only in the sample's code), compiled together with the
+  tutorial code in `build.bat test`. The `testThreadCountDeterminism` test (§4.5). Release measurements:
   [realtime-interactions-benchmark.md](realtime-interactions-benchmark.md).
-* **Etap 10** — root motion akcji steruje `CharacterController` (E27, §11). Testy: `character drive` w engine_tests
-  (doskok 11 m/s × 0,28 s = 3,08 m, `control`, impuls 7 m/s przy grawitacji ×1 i ×2: 2,497 / 1,248 m, ściana,
-  `NoJump`); realtime: ewaluacja (okna dowolnej wielkości dają 3,000 m, impuls raz, także 100 ms po starcie),
-  doskok przy 150 ms (jitter 15 ms, utrata 2 %) w 3 kierunkach — klient rusza w następnej klatce (0,18 m po 50 ms),
-  serwer po pingu, oba 3,000 m, 0 korekt; wybicie przy 150 ms — szczyt serwera 2,497 m (v²/2g), 0 korekt; odrzut
-  startowany przez serwer — 1 korekta, najgorszy widoczny krok 0,098 m, 1,500 m; doskok odrzucony przez serwer —
-  1 korekta, predykcja odrzucona; serwer 20 Hz, 6 wybić: z regułą czekania 0 korekt (6 komend wstrzymanych), bez
-  niej 6/6 pełnej wysokości (memo), 4 korekty (najwyżej 1 na spóźniony start).
+* **Stage 10**: an action's root motion drives `CharacterController` (E27, §11). Tests: `character drive` in engine_tests
+  (a dash of 11 m/s × 0.28 s = 3.08 m, `control`, a 7 m/s impulse at gravity ×1 and ×2: 2.497 / 1.248 m, a wall,
+  `NoJump`); realtime: evaluation (windows of any size give 3.000 m, an impulse once, also 100 ms after the start),
+  a dash at 150 ms (jitter 15 ms, 2% loss) in 3 directions: the client moves in the next frame (0.18 m after 50 ms),
+  the server after the ping, both 3.000 m, 0 corrections; a launch at 150 ms: the server's peak 2.497 m (v²/2g), 0 corrections; a knockback
+  started by the server: 1 correction, the worst visible step 0.098 m, 1.500 m; a dash rejected by the server:
+  1 correction, the prediction rejected; a 20 Hz server, 6 launches: with the wait rule 0 corrections (6 commands held), without
+  it 6/6 full height (memo), 4 corrections (at most 1 per late start).

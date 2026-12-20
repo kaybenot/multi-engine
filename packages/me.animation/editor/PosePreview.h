@@ -66,6 +66,10 @@ public:
         std::vector<anim::BoneTransform> pose;
         Vec3 offset;
         bool tinted = false;  // drawn tinted (the second of a comparison)
+        // > 0: drawn as a ghost (see-through, unlit, this opacity, ghostColor; no shadows): onion skin, lead-in poses.
+        // Falls back to a tinted solid figure when the renderer has no ghost material.
+        float ghost = 0.0f;
+        Vec3 ghostColor{0.45f, 0.7f, 1.0f};
     };
     std::vector<Figure> figures;
 
@@ -94,6 +98,14 @@ public:
     uint64_t renders() const { return renders_; }      // frames rendered so far (none while hidden)
     bool ground = true;
     bool grid = true;
+    // Whether a left drag on the image orbits the camera (Animation Studio drags bones with it: the right drag
+    // and Alt + left drag orbit there).
+    bool leftDragOrbits = true;
+    // Whether the image was hovered when it was last drawn, and whether the camera moved this frame.
+    bool hovered() const { return hovered_; }
+    // The ray under a screen point of the last drawn image (world space; false outside it).
+    bool ray(ImVec2 screen, Vec3& origin, Vec3& direction) const;
+    Vec3 cameraPosition() const;
     // The last rendered picture as RGBA8 rows (top first); false before the first render. Opaque, or with
     // `transparent` alpha 0 where nothing was drawn (from the depth; hide the floor and the grid for that).
     bool readPixels(std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height, bool transparent = false);
@@ -110,6 +122,7 @@ private:
     uint32_t width_ = 0, height_ = 0;
     bool wanted_ = false;
     ImVec2 imageMin_{}, imageSize_{};
+    bool hovered_ = false;
     float yaw_ = 0.6f, pitch_ = -0.25f, distance_ = 4.0f;
     Vec3 target_{0, 1, 0};
     std::vector<std::vector<float>> palettes_;  // per figure, kept alive while the frame renders

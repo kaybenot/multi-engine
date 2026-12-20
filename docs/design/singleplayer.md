@@ -1,171 +1,171 @@
-# Gry jednoosobowe na silniku sieciowym: ocena i plan
+# Single-player games on a networked engine: assessment and plan
 
-Status: **wdrożone** (etapy 1–6 z sekcji 5; etap 7, kooperacja z hostem: pierwsza wersja, sekcja 8 (in English)). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji. Odstępstwa od tego projektu: sekcja 7.
+Status: **implemented** (stages 1–6 from section 5; stage 7, host co-op: first version, section 8). Concerns: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, the editor (play mode, build, new project), templates and documentation. Deviations from this design: section 7.
 
-## 1. Werdykt
+## 1. Verdict
 
-**Rdzeń zostaje sieciowy i nie trzeba go przebudowywać.** Gra jednoosobowa to klient, który w tym samym procesie uruchamia własny serwer (*serwer lokalny*) i łączy się z nim siecią w pamięci, bez opóźnień i bez utraty pakietów. Kod gry jest ten sam: `Scripts/Shared`, `Scripts/Server`, `Scripts/Client`, bez gałęzi `if (singleplayer)` w gameplayu.
+**The core stays networked and does not need rebuilding.** A single-player game is a client that starts its own server in the same process (a *local server*) and connects to it over an in-memory network, with no latency and no packet loss. The game code is the same: `Scripts/Shared`, `Scripts/Server`, `Scripts/Client`, with no `if (singleplayer)` branches in gameplay.
 
-Silnik ma już prawie wszystkie części: edytor robi dokładnie to samo po naciśnięciu F5 (`PlaySession`: serwer i klienci w jednym procesie, `LoopbackNetwork`). Brakuje tego, co pozwala taką grę **wydać i w nią grać**: serwera lokalnego w `GameClient`, wyboru typu gry, menu startowego (gra lokalna albo połączenie), pauzy, zapisu stanu gry do slotów i buildu bez serwera dedykowanego.
+The engine already has almost all the parts: the editor does exactly this when you press F5 (`PlaySession`: a server and clients in one process, `LoopbackNetwork`). What is missing is what lets such a game be **shipped and played**: a local server in `GameClient`, a choice of game type, a start menu (local game or connect), pause, saving the game state to slots and a build without a dedicated server.
 
-## 2. Stan obecny
+## 2. Current state
 
-| Obszar | Jak jest | Co to znaczy dla gry jednoosobowej |
+| Area | How it is | What it means for a single-player game |
 |---|---|---|
-| `PlaySession` (me.netcode) | serwer + N klientów w jednym procesie, `LoopbackNetwork` z symulowanym lagiem | gotowy mechanizm serwera lokalnego, tylko zamknięty w edytorze |
-| `ClientHost`, faza `Offline` | kod klienta działa przed połączeniem (ekran logowania me.auth) | naturalne miejsce na menu główne („Nowa gra / Wczytaj / Dołącz”) |
-| Konteksty pakietów | `kContextServer` / `kContextClient`; edytor ładuje oba | klient z serwerem lokalnym może załadować oba tak samo |
-| `GameClient` (`runtime/client/main.cpp`) | zawsze `connectEnet(host, port)`, sam łączy się przy starcie i ponawia co 3 s | nie da się uruchomić gry bez osobnego serwera |
-| Build gry | zawsze `GameServer` + `GameClient`; `Game.Server.dll` nie trafia do graczy | gra jednoosobowa wymagałaby od gracza uruchamiania serwera |
-| Czas | serwer tickuje stale; brak pauzy i skali czasu w API C# | brak pauzy w menu |
-| Zapis | `me.database` (klucz → obiekt), `Prefs`; w C++ `saveWorld(world, withIds)` | brak zapisu całego stanu gry do slotu (savegame) |
-| Opóźnienia | tick 20 Hz, interpolacja 100 ms; własna postać jest przewidywana | NPC, pociski, drzwi pojawiają się ok. 100–150 ms po decyzji serwera: w grze jednoosobowej czuć to jako „ociężałość” |
+| `PlaySession` (me.netcode) | server + N clients in one process, `LoopbackNetwork` with simulated lag | a ready local-server mechanism, only locked inside the editor |
+| `ClientHost`, `Offline` phase | client code runs before connecting (the me.auth login screen) | the natural place for a main menu ("New game / Load / Join") |
+| Package contexts | `kContextServer` / `kContextClient`; the editor loads both | a client with a local server can load both the same way |
+| `GameClient` (`runtime/client/main.cpp`) | always `connectEnet(host, port)`, connects by itself at startup and retries every 3 s | a game cannot run without a separate server |
+| Game build | always `GameServer` + `GameClient`; `Game.Server.dll` does not reach players | a single-player game would require the player to start a server |
+| Time | the server ticks continuously; no pause or time scale in the C# API | no pause in menus |
+| Saving | `me.database` (key → object), `Prefs`; in C++ `saveWorld(world, withIds)` | no saving of the whole game state to a slot (savegame) |
+| Latency | 20 Hz tick, 100 ms interpolation; your own character is predicted | NPCs, projectiles and doors appear about 100–150 ms after the server's decision: in a single-player game this feels "sluggish" |
 
-## 3. Rozważone podejścia
+## 3. Approaches considered
 
-| | A. Serwer lokalny (zalecane) | B. Jeden wspólny świat | C. Gra tylko po stronie klienta |
+| | A. Local server (recommended) | B. One shared world | C. Client-only game |
 |---|---|---|---|
-| Na czym polega | klient uruchamia `ServerHost` w swoim procesie, łączność w pamięci | systemy serwera i klienta działają na jednym `World`, bez replikacji | cała logika w `ClientSystem`, klient zostaje w fazie `Offline` |
-| Kod gry | bez zmian | bez zmian w teorii, w praktyce inne zachowanie | inny model programowania |
-| Kooperacja później | prawie za darmo (serwer lokalny dostaje drugi transport, ENet) | trzeba wrócić do A | przepisanie |
-| Zgodność z regułami silnika | pełna (`ServerOnly` / `ClientOnly`, `[Sync]`, `OnEntitySpawned`, interpolacja, predykcja) | łamie je: klient widzi komponenty serwera, encje `ClientOnly` i `Static` są dwa razy, zdarzenia replikacji nie mają sensu | brak fizyki autorytatywnej, map, bazy po stronie serwera |
-| Koszt w działaniu | dwa światy (dane komponentów; siatki i tekstury są tylko w kliencie), serializacja przy jednym graczu jest pomijalna | najmniejszy | najmniejszy |
-| Ryzyko | małe: ta ścieżka działa codziennie w trybie gry edytora i w testach | duże: błędy, które są tylko w trybie jednoosobowym albo tylko w sieciowym | gry, które później chcą trybu sieciowego, nie mają drogi |
-| Praca w silniku | średnia | bardzo duża (ClientHost, ServerHost, API C#, analizator, testy) | mała, ale bez wsparcia dla reszty funkcji |
+| What it is | the client starts a `ServerHost` in its process, in-memory connection | server and client systems run on one `World`, without replication | all logic in `ClientSystem`, the client stays in the `Offline` phase |
+| Game code | unchanged | unchanged in theory, different behaviour in practice | a different programming model |
+| Co-op later | almost free (the local server gets a second transport, ENet) | you have to go back to A | a rewrite |
+| Fit with the engine's rules | full (`ServerOnly` / `ClientOnly`, `[Sync]`, `OnEntitySpawned`, interpolation, prediction) | breaks them: the client sees server components, `ClientOnly` and `Static` entities exist twice, replication events make no sense | no authoritative physics, maps or server-side database |
+| Runtime cost | two worlds (component data; meshes and textures are only in the client), serialization with one player is negligible | the smallest | the smallest |
+| Risk | small: this path runs every day in the editor's play mode and in tests | large: bugs that exist only in single-player or only in multiplayer | games that later want multiplayer have no way there |
+| Engine work | medium | very large (ClientHost, ServerHost, C# API, analyzer, tests) | small, but without support for the rest of the features |
 
-**Wybór: A.** Jedna ścieżka kodu jest ważniejsza niż oszczędność pamięci na drugim świecie. Ten sam kod jest testowany w trybie gry, w testach sieci i w grze jednoosobowej, a asystent AI i człowiek piszą jeden styl.
+**Choice: A.** One code path matters more than saving the memory of a second world. The same code is tested in play mode, in network tests and in single-player games, and AI assistants and people write in one style.
 
-## 4. Projekt
+## 4. Design
 
-### 4.1 Typ gry (Ustawienia projektu → Player)
+### 4.1 Game type (Project Settings → Player)
 
 ```json
 // ProjectSettings/Player.json
 "gameType": "multiplayer" | "singleplayer" | "both"
 ```
 
-| Typ | Build | Start klienta | Uwagi |
+| Type | Build | Client start | Notes |
 |---|---|---|---|
-| `multiplayer` | serwer dedykowany + klient | łączy się sam (jak dziś) albo menu gry | `Game.Server.dll` nie trafia do graczy |
-| `singleplayer` | sam klient z serwerem lokalnym | gra lokalna od razu albo menu gry | w kliencie jest `Game.Server.dll` |
-| `both` | klient z serwerem lokalnym + serwer dedykowany | menu gry | jak wyżej; sekretów nie trzyma się w kodzie serwera, tylko w konfiguracji serwera dedykowanego |
+| `multiplayer` | dedicated server + client | connects by itself (as today) or a game menu | `Game.Server.dll` does not reach players |
+| `singleplayer` | the client alone with a local server | a local game right away or a game menu | `Game.Server.dll` is in the client |
+| `both` | client with a local server + dedicated server | game menu | as above; secrets are not kept in server code, only in the dedicated server's configuration |
 
-Drugie ustawienie, `startMode`: `auto` (multiplayer: połącz z adresem z konfiguracji, singleplayer: uruchom grę lokalną z mapą startową) albo `menu` (klient zostaje w fazie `Offline`, a kod gry wybiera, co dalej).
+A second setting, `startMode`: `auto` (multiplayer: connect to the address from the configuration, singleplayer: start a local game with the start map) or `menu` (the client stays in the `Offline` phase and the game code decides what comes next).
 
-### 4.2 Serwer lokalny (`LocalServer`, me.netcode)
+### 4.2 Local server (`LocalServer`, me.netcode)
 
-- Wydzielić z `PlaySession` część „serwer + mapy + `LoopbackNetwork`” do klasy `LocalServer`. `PlaySession` używa jej dalej (tryb gry edytora = serwer lokalny + N klientów testowych), więc jest jedna implementacja.
-- `GameClient` przy `gameType != multiplayer` ładuje pakiety z kontekstem `server | client` i `Game.Server.dll` (jak edytor).
-- Pierwsza wersja: serwer tickuje na wątku klienta, przed aktualizacją klienta (jak `PlaySession::update`), co daje deterministyczną kolejność i proste debugowanie. Później opcjonalnie osobny wątek.
-- Gracz lokalny ma stałe konto `local` (bez me.auth), więc po wczytaniu zapisu postać wraca do niego.
-- Etap późniejszy: „Otwórz grę dla znajomych”: `LocalServer` dodaje transport ENet obok pętli w pamięci (kooperacja z hostem).
+- Extract the "server + maps + `LoopbackNetwork`" part of `PlaySession` into a `LocalServer` class. `PlaySession` keeps using it (the editor's play mode = a local server + N test clients), so there is one implementation.
+- With `gameType != multiplayer`, `GameClient` loads packages with the `server | client` context and `Game.Server.dll` (like the editor).
+- First version: the server ticks on the client thread, before the client update (like `PlaySession::update`), which gives a deterministic order and simple debugging. Optionally a separate thread later.
+- The local player has a fixed account `local` (without me.auth), so after loading a save the character returns to them.
+- A later stage: "Open game to friends": `LocalServer` adds an ENet transport next to the in-memory loop (host co-op).
 
-### 4.3 Sesja: kod gry decyduje, gdzie gra (API C#, klient)
+### 4.3 Session: game code decides where to play (C# API, client)
 
 ```csharp
-// Scripts/Client/MainMenuSystem.cs (projekt API, jeszcze nie istnieje)
+// Scripts/Client/MainMenuSystem.cs (API design, does not exist yet)
 public sealed class MainMenuSystem : ClientSystem
 {
     void OnNewGame()  => Session.StartLocal(new LocalGame { Map = MapNames.Village, Save = "slot1" });
     void OnContinue() => Session.StartLocal(new LocalGame { Save = SaveGames.Latest });
-    void OnJoin(string address) => Session.Connect(address);   // tylko multiplayer / both
-    void OnQuitToMenu() => Session.Leave();                    // gra lokalna: zapis i zatrzymanie serwera
+    void OnJoin(string address) => Session.Connect(address);   // multiplayer / both only
+    void OnQuitToMenu() => Session.Leave();                    // local game: save and stop the server
 }
 ```
 
 - `Session.Mode`: `None` (menu), `Local`, `Remote`; `Session.IsLocal`.
-- Po stronie serwera: `Net.IsLocal` w `ServerNet` / `GlobalNet` (np. pauza dozwolona tylko lokalnie, brak limitów anty-spam).
-- Tryb gry edytora odgrywa zbudowaną grę (dopisane przy wdrożeniu): przy `startMode = auto` klienci testowi od razu są w grze jako `Local` (singleplayer) albo `Remote` (multiplayer, both: zbudowany klient by się połączył), przy `menu` zostają offline. `Net.IsLocal` serwera trybu gry: singleplayer `true`, multiplayer `false` (serwer trybu gry zastępuje dedykowany), both: według ostatniej prośby klienta. Gdyby tryb gry zawsze zwracał `Local`, gra wieloosobowa testowana w edytorze szłaby inną ścieżką kodu niż po zbudowaniu (np. przycisk zapisu dostępny tylko lokalnie). `Connect` w trybie gry łączy z serwerem trybu gry (adres jest pomijany), `Leave` uruchamia tego klienta testowego od nowa offline, serwer działa dalej.
+- On the server side: `Net.IsLocal` in `ServerNet` / `GlobalNet` (e.g. pause allowed only locally, no anti-spam limits).
+- The editor's play mode plays the built game (added during implementation): with `startMode = auto` test clients are in the game right away as `Local` (singleplayer) or `Remote` (multiplayer, both: the built client would connect), with `menu` they stay offline. `Net.IsLocal` of the play-mode server: singleplayer `true`, multiplayer `false` (the play-mode server stands in for the dedicated one), both: according to the client's last request. If play mode always returned `Local`, a multiplayer game tested in the editor would take a different code path than after building (e.g. a save button available only locally). `Connect` in play mode connects to the play-mode server (the address is ignored), `Leave` restarts that test client offline, and the server keeps running.
 
-### 4.4 Czas: pauza i skala
+### 4.4 Time: pause and scale
 
-- `Simulation.Paused` i `Simulation.TimeScale` (serwer). Pauza = serwer nie tickuje (zdarzenia gry stoją, fizyka stoi), klient dalej rysuje i obsługuje UI.
-- Klient pyta przez `ServerRpc` (`Session.RequestPause(true)`), serwer decyduje: lokalnie zawsze tak, w multiplayerze według kodu gry (np. tylko admin).
-- `ClientNet.ServerPaused` dla UI; interpolacja zatrzymuje się razem z serwerem.
+- `Simulation.Paused` and `Simulation.TimeScale` (server). Pause = the server does not tick (game events stop, physics stops), the client keeps drawing and handling UI.
+- The client asks through a `ServerRpc` (`Session.RequestPause(true)`), the server decides: locally always yes, in multiplayer according to game code (e.g. admins only).
+- `ClientNet.ServerPaused` for UI; interpolation stops together with the server.
 
-### 4.5 Zapis gry (sloty)
+### 4.5 Saved games (slots)
 
-- `SaveGames.SaveAsync(slot)`, `LoadAsync(slot)`, `List()`, `Delete(slot)` (serwer). Zapisuje wszystkie instancje map, świat globalny, przypisanie graczy do encji i czas symulacji. Podstawa: `saveWorld(world, withIds = true)` + nagłówek (wersja schematu, data, mapa, miniatura z klienta).
-- `[Transient]` na komponencie albo polu: nie zapisuj (stan chwilowy, cache).
-- Pliki w folderze użytkownika, obok Prefs: `%APPDATA%\Firma\Gra\Saves\<slot>.mesave`, zapis atomowy z kopią `.bak` (jak Prefs).
-- Wersjonowanie: hash schematu komponentów w nagłówku; przy różnicy wczytuje po nazwach pól (jak sceny), nieznane pola pomija z ostrzeżeniem.
-- `me.database` nadal działa (np. SQLite w folderze użytkownika); dokumentacja wyjaśnia, kiedy zapis slotów, a kiedy baza (postęp konta, rankingi).
-- Dopisane przy wdrożeniu: `LocalGame.Save` to slot tej gry: jeśli jest w nim zapis, gra go kontynuuje, jeśli nie, zaczyna nową i zapisuje ją tam przy wyjściu (`Session.Leave`, inna gra, zamknięcie klienta). Wczytany gracz wraca do swojej encji przez `OnPlayerArrived` (zamiast `OnPlayerConnected`), a `SaveGames.Loaded` mówi instancji, że jej świat pochodzi z zapisu (nie spawnuj startowych obiektów drugi raz). Plik: pierwsza linia nagłówek JSON (lista slotów czyta tylko ją), druga stan. `[Transient]` jest odczytywany przy rejestracji komponentów (refleksja), generator nie musiał się zmieniać. Pauza nie blokuje `await`: wstrzymany serwer daje światom klatkę „idle” na kontynuacje.
+- `SaveGames.SaveAsync(slot)`, `LoadAsync(slot)`, `List()`, `Delete(slot)` (server). Saves all map instances, the global world, the assignment of players to entities and the simulation time. Basis: `saveWorld(world, withIds = true)` + a header (schema version, date, map, a thumbnail from the client).
+- `[Transient]` on a component or field: do not save (transient state, caches).
+- Files in the user folder, next to Prefs: `%APPDATA%\Company\Game\Saves\<slot>.mesave`, an atomic write with a `.bak` copy (like Prefs).
+- Versioning: a hash of the component schema in the header; on a mismatch it loads by field names (like scenes) and skips unknown fields with a warning.
+- `me.database` still works (e.g. SQLite in the user folder); the documentation explains when to use save slots and when a database (account progress, leaderboards).
+- Added during implementation: `LocalGame.Save` is that game's slot: if it holds a save, the game continues it, if not, it starts a new one and saves it there on exit (`Session.Leave`, another game, closing the client). A loaded player returns to their entity through `OnPlayerArrived` (instead of `OnPlayerConnected`), and `SaveGames.Loaded` tells the instance that its world comes from a save (do not spawn the starting objects a second time). File: the first line is a JSON header (the slot list reads only that), the second the state. `[Transient]` is read when components are registered (reflection), so the generator did not need to change. Pause does not block `await`: a paused server gives worlds an "idle" frame for continuations.
 
-### 4.6 Opóźnienia w trybie lokalnym
+### 4.6 Latency in local mode
 
-Osobne ustawienia dla serwera lokalnego (Ustawienia projektu → Network → *Local*), bo w pamięci nie ma pasma ani lagu:
+Separate settings for the local server (Project Settings → Network → *Local*), because in memory there is no bandwidth limit and no lag:
 
-| Ustawienie | Sieć | Lokalnie (domyślnie) |
+| Setting | Network | Local (default) |
 |---|---|---|
 | tickRate | 20 | 60 |
-| interpolationDelay | 0,1 s | 1,5 ticka (ok. 25 ms) |
-| snapshotBudgetBytes | 1200 | bez limitu |
-| predykcja własnej postaci | tak | tak (koszt pomijalny, ten sam kod co w sieci) |
+| interpolationDelay | 0.1 s | 1.5 ticks (about 25 ms) |
+| snapshotBudgetBytes | 1200 | no limit |
+| own-character prediction | yes | yes (negligible cost, the same code as over the network) |
 
-Etap późniejszy, jeśli będzie potrzebny w grach akcji: serwer lokalny wykonuje tick od razu po komendach gracza w tej samej klatce, a klient rysuje najnowszy stan bez bufora interpolacji.
+A later stage, if action games need it: the local server runs a tick right after the player's commands in the same frame, and the client draws the newest state without an interpolation buffer.
 
-### 4.7 Build gry
+### 4.7 Game build
 
-- `singleplayer`: tylko folder klienta (`Builds/Windows/<Gra>/`) z `Game.Server.dll`, serwerowymi bibliotekami pakietów i mapami w wersji serwerowej.
-- `both`: klient jak wyżej + `<Gra>Server` jak dziś.
-- Ustawienia buildu pokazują, co trafi do graczy (ostrzeżenie: „kod serwera jest w kliencie”).
+- `singleplayer`: only the client folder (`Builds/Windows/<Game>/`) with `Game.Server.dll`, the packages' server libraries and the server version of the maps.
+- `both`: the client as above + `<Game>Server` as today.
+- The build settings show what reaches players (a warning: "server code is in the client").
 
-### 4.8 Edytor i szablony
+### 4.8 Editor and templates
 
-- Nowy projekt: wybór typu gry. `AGENTS.md` w dwóch wariantach (pierwsze zdanie i zasady zapisu).
-- Tryb gry przy `singleplayer`: domyślnie 1 klient, bez symulowanego lagu, panel Sieć w sekcji „zaawansowane”.
-- Ustawienia projektu → Network ukrywają przy `singleplayer` to, co nie ma znaczenia (port, maxClients, timeouty handshake).
-- Narzędzie MCP `play_run` dostaje informację o typie gry, a `project_info` ją zwraca.
+- New project: choice of game type. `AGENTS.md` in two variants (the first sentence and the saving rules).
+- Play mode with `singleplayer`: 1 client by default, no simulated lag, the Network panel under "advanced".
+- Project Settings → Network hide what does not matter with `singleplayer` (port, maxClients, handshake timeouts).
+- The MCP tool `play_run` gets the game type, and `project_info` returns it.
 
-### 4.9 Czego nie zmieniać
+### 4.9 What not to change
 
-- Podziału `Scripts/Shared | Server | Client`. Zostaje także w grach jednoosobowych: gra może później dostać kooperację bez przepisywania, a reguły silnika (analizator, AGENTS.md) są jedne.
-- Replikacji, AOI, uśpionych komórek, predykcji. Działają tak samo, w pamięci są po prostu szybsze.
+- The `Scripts/Shared | Server | Client` split. It stays in single-player games too: a game can get co-op later without a rewrite, and the engine's rules (analyzer, AGENTS.md) are the same.
+- Replication, AOI, sleeping cells, prediction. They work the same; in memory they are simply faster.
 
-## 5. Etapy
+## 5. Stages
 
-1. `LocalServer` wydzielony z `PlaySession`; `GameClient` z serwerem lokalnym; `gameType` i `startMode`; build `singleplayer`. Test: gra jednoosobowa startuje bez `GameServer`, test `local server` w `engine_tests`.
-2. API `Session` (StartLocal / Connect / Leave / Mode), `Net.IsLocal`, sample „Main Menu”.
-3. Pauza i skala czasu.
-4. Zapis gry w slotach + `[Transient]` + sample.
-5. Edytor: nowy projekt, tryb gry, ustawienia, szablony `AGENTS.md`.
-6. Dokumentacja: strona podręcznika „Gry jedno- i wieloosobowe” i tutorial (kod tutorialu kompilowany w `build.bat test`, jak pozostałe).
-7. Później: kooperacja z hostem (serwer lokalny + ENet).
+1. `LocalServer` extracted from `PlaySession`; `GameClient` with a local server; `gameType` and `startMode`; the `singleplayer` build. Test: a single-player game starts without `GameServer`, a `local server` test in `engine_tests`.
+2. The `Session` API (StartLocal / Connect / Leave / Mode), `Net.IsLocal`, a "Main Menu" sample.
+3. Pause and time scale.
+4. Saved games in slots + `[Transient]` + a sample.
+5. Editor: new project, play mode, settings, `AGENTS.md` templates.
+6. Documentation: a manual page "Single-player and multiplayer games" and a tutorial (the tutorial code compiled in `build.bat test`, like the others).
+7. Later: host co-op (local server + ENet).
 
-## 6. Szkic tutorialu: gra jednoosobowa a wieloosobowa
+## 6. Tutorial draft: single-player versus multiplayer
 
-Zasada: **pisz grę jednoosobową tak samo jak wieloosobową dla jednego gracza.** Logika na serwerze, prezentacja na kliencie, dane w komponentach. Różnice są w kilku miejscach:
+The rule: **write a single-player game the same way as a multiplayer game for one player.** Logic on the server, presentation on the client, data in components. The differences are in a few places:
 
-| Temat | Gra wieloosobowa | Gra jednoosobowa |
+| Topic | Multiplayer game | Single-player game |
 |---|---|---|
-| Gdzie działa logika | serwer dedykowany | serwer lokalny w procesie gry (ten sam kod) |
-| Start | `Session.Connect` albo automatyczne połączenie | `Session.StartLocal` albo automatyczny start |
-| Sprawdzanie wiadomości od klienta | obowiązkowe (oszustwa) | zostaw: nic nie kosztuje, a gra jest gotowa na kooperację |
-| `[Sync]`, `OwnerOnly` | oszczędzają pasmo i chronią dane | dalej decydują, co widzi klient; bezpieczeństwo nie gra roli |
-| Zapis | `me.database` (konta, postęp na serwerze) | sloty `SaveGames`; baza tylko, gdy potrzebna |
-| Pauza | zwykle brak, świat żyje dalej | `Simulation.Paused` z menu |
-| Konta | `me.auth` | niepotrzebne |
-| Tick i opóźnienie | 20–30 Hz, interpolacja ok. 100 ms | 60 Hz, ok. 25 ms |
-| Build | serwer + klient | sam klient |
+| Where the logic runs | dedicated server | a local server in the game process (the same code) |
+| Start | `Session.Connect` or automatic connection | `Session.StartLocal` or automatic start |
+| Validating messages from the client | mandatory (cheating) | keep it: it costs nothing, and the game is ready for co-op |
+| `[Sync]`, `OwnerOnly` | save bandwidth and protect data | still decide what the client sees; security does not matter |
+| Saving | `me.database` (accounts, progress on the server) | `SaveGames` slots; a database only when needed |
+| Pause | usually none, the world keeps living | `Simulation.Paused` from the menu |
+| Accounts | `me.auth` | not needed |
+| Tick and latency | 20–30 Hz, interpolation about 100 ms | 60 Hz, about 25 ms |
+| Build | server + client | the client alone |
 
-Typowe błędy, które psują grę dopiero w trybie sieciowym (warto ich unikać także w grze jednoosobowej):
+Typical mistakes that break a game only in multiplayer (worth avoiding in single-player games too):
 
-- stan potrzebny logice trzymany w systemie klienta zamiast w komponencie na serwerze;
-- klient zakłada, że widzi każdą encję (w sieci widzi tylko te w zasięgu AOI);
-- decyzje (trafienie, zebranie przedmiotu) podejmowane na kliencie zamiast na serwerze.
+- state the logic needs kept in a client system instead of in a component on the server;
+- the client assumes it sees every entity (over the network it only sees those within AOI range);
+- decisions (a hit, picking up an item) made on the client instead of on the server.
 
-## 7. Wdrożenie: odstępstwa i dopowiedzenia
+## 7. Implementation: deviations and additions
 
-Opis dla użytkownika: podręcznik [Gry jedno- i wieloosobowe](../manual/pl/09-single-and-multiplayer.md) i tutorial [6. Gra jednoosobowa](../tutorials/pl/07-singleplayer.md).
+User documentation: the manual page [Single-player and multiplayer games](../manual/en/09-single-and-multiplayer.md) and the tutorial [6. A single-player game](../tutorials/en/07-singleplayer.md).
 
-- **`GameSession` (me.netcode).** Sesja klienta gry (jeden `ClientHost` i, w grze lokalnej, `LocalServer`) jest klasą silnika, a nie kodem `runtime/client/main.cpp`. Dzięki temu ta sama ścieżka (start lokalny, menu, wyjście, zapis przy wyjściu) jest testowana w `engine_tests` bez okna. Prośby z C# przechodzą przez interfejs `ISessionControl`, który implementują `GameSession` (klient gry) i `PlaySession` (tryb gry).
-- **Menu bez nowej fazy klienta.** Klient offline czeka na cel dzięki bramce na źródle poświadczeń (`gatedCredentials`), więc menu działa z `me.auth` i bez niego. `Leave` daje nowego klienta (świat i systemy od nowa), bo `ClientHost` nie wraca z fazy `Closed`. Wejście z menu do gry zachowuje klienta.
-- **Tryb gry edytora odgrywa build** (4.3): `Session.Mode` jest `Local` tylko przy grze jednoosobowej, przy wieloosobowej `Remote`, a `Net.IsLocal` serwera trybu gry wynika z typu gry. Gdyby tryb gry zawsze był „lokalny”, gra wieloosobowa testowana w edytorze szłaby inną ścieżką kodu niż po zbudowaniu.
-- **Pauza.** Prośba gracza to wiadomość protokołu (`PauseRequest`, odpowiedź `SimulationState`), a nie `ServerRpc` gry. Działa więc bez kodu gry i także wtedy, gdy serwer stoi. Decyzję w grze wieloosobowej podejmuje `GlobalSystem.OnPauseRequested`. `TimeScale` nie zmienia ruchu postaci graczy (ich ruch jest przewidywany w kliencie w czasie rzeczywistym). Wstrzymany serwer daje światom klatkę „idle”, więc kod po `await` (np. zapis gry) działa w pauzie.
-- **Zapis gry** (4.5): `LocalGame.Save` to slot gry (kontynuacja albo nowa gra zapisywana tam przy wyjściu i zamknięciu), wczytany gracz dostaje swoją encję przez `OnPlayerArrived`, a `SaveGames.Loaded` mówi instancji, że świat pochodzi z zapisu. Folder: `Saves/` obok Prefs (folder użytkownika, `Saved/` gry przenośnej i serwera), `Saved/SaveGames` w edytorze. Plik `.mesave` to dwie linie JSON (nagłówek, stan), więc lista slotów czyta tylko nagłówki. `[Transient]` jest czytany przy rejestracji komponentów (refleksja), bez zmian w generatorze. Miniatura to PNG podany przez kod gry (`SaveOptions.Thumbnail`), a silnik sam nie robi zrzutu ekranu.
-- **Ustawienia gry lokalnej** (4.6) są w sekcji `Network` (`"local": {...}`), a nie w osobnej sekcji. `snapshotBudgetBytes = 0` oznacza brak limitu.
-- **`play_run`** nie dostał osobnej informacji o typie gry: `project_info` zwraca `gameType` i `startMode`, a tryb gry sam dobiera ustawienia (4.8).
+- **`GameSession` (me.netcode).** The game client's session (one `ClientHost` and, in a local game, a `LocalServer`) is an engine class, not code in `runtime/client/main.cpp`. That way the same path (local start, menu, exit, saving on exit) is tested in `engine_tests` without a window. Requests from C# go through the `ISessionControl` interface, implemented by `GameSession` (the game client) and `PlaySession` (play mode).
+- **A menu without a new client phase.** An offline client waits for a target thanks to a gate on the credential source (`gatedCredentials`), so the menu works with and without `me.auth`. `Leave` gives a new client (world and systems from scratch), because `ClientHost` does not come back from the `Closed` phase. Entering the game from the menu keeps the client.
+- **The editor's play mode plays the build** (4.3): `Session.Mode` is `Local` only in a single-player game, `Remote` in a multiplayer one, and `Net.IsLocal` of the play-mode server follows from the game type. If play mode were always "local", a multiplayer game tested in the editor would take a different code path than after building.
+- **Pause.** The player's request is a protocol message (`PauseRequest`, answered by `SimulationState`), not a game `ServerRpc`. So it works without game code and also while the server is stopped. In a multiplayer game `GlobalSystem.OnPauseRequested` decides. `TimeScale` does not change the movement of player characters (their movement is predicted in the client in real time). A paused server gives worlds an "idle" frame, so code after `await` (e.g. saving the game) runs during pause.
+- **Saved games** (4.5): `LocalGame.Save` is the game's slot (a continuation, or a new game saved there on exit and on closing), a loaded player gets their entity through `OnPlayerArrived`, and `SaveGames.Loaded` tells the instance that the world comes from a save. Folder: `Saves/` next to Prefs (the user folder, `Saved/` for a portable game and for the server), `Saved/SaveGames` in the editor. A `.mesave` file is two JSON lines (header, state), so the slot list reads only the headers. `[Transient]` is read when components are registered (reflection), with no changes to the generator. The thumbnail is a PNG supplied by game code (`SaveOptions.Thumbnail`); the engine does not take a screenshot by itself.
+- **Local game settings** (4.6) are in the `Network` section (`"local": {...}`), not in a separate section. `snapshotBudgetBytes = 0` means no limit.
+- **`play_run`** did not get separate game-type information: `project_info` returns `gameType` and `startMode`, and play mode picks the settings by itself (4.8).
 
 ## 8. Stage 7: host co-op (first version)
 

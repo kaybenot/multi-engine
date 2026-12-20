@@ -1,8 +1,10 @@
 #include "me/assets/AssetManager.h"
 #include "me/animation/ClipSource.h"
+#include "me/animation/CurveTools.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iterator>
 #include <unordered_map>
 
@@ -10,6 +12,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
+#include "me/animation/ClipConversion.h"
 #include "me/animation/ClipTools.h"
 #include "me/core/Log.h"
 
@@ -18,6 +21,23 @@ namespace me::anim {
 using nlohmann::json;
 
 namespace {
+// 64-bit hashes as 16 hex digits (JSON numbers lose precision past 2^53)
+std::string idHex(uint64_t v) {
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(v));
+    return buf;
+}
+uint64_t hexId(const std::string& s) {
+    uint64_t v = 0;
+    for (char c : s) {
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= static_cast<uint64_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= static_cast<uint64_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= static_cast<uint64_t>(c - 'A' + 10);
+        else return 0;
+    }
+    return v;
+}
 const char* const kInterpolations[] = {"constant", "linear", "cubic"};
 const char* const kTangents[] = {"clamped", "auto", "free", "broken"};
 const char* const kChannels[] = {"position", "rotation", "scale"};
@@ -239,6 +259,7 @@ json ClipSource::toJson() const {
             if (t.side != TrackSide::Auto) tj["side"] = trackSideName(t.side);
         }
         if (t.isRotation()) tj["rotation"] = t.rotation == RotationMode::Euler ? "euler" : "quaternion";
+        if (t.isRotation() && t.rotation == RotationMode::Quaternion && t.interp == QuatInterp::Slerp) tj["interp"] = "slerp";
         if (base.valid()) {  // a correction layer's track
             tj["mode"] = t.mode == LayerMode::Additive ? "additive" : "override";
             if (t.weight != 1.0f) tj["weight"] = t.weight;
@@ -283,6 +304,69 @@ json ClipSource::toJson() const {
     if (additive && additiveReference.valid())
         j["additiveReference"] = {{"model", AssetDatabase::idToString(additiveReference.model)}, {"clip", additiveReference.clip}, {"time", additiveTime}};
     if (!base.valid()) j.erase("base");
+    if (source.valid()) {
+        json sj{{"model", AssetDatabase::idToString(source.model)}, {"take", source.take}, {"takeHash", idHex(source.takeHash)},
+                {"clipHash", idHex(source.clipHash)}};
+        if (source.pendingTakeHash) sj["pendingTakeHash"] = idHex(source.pendingTakeHash);
+        j["source"] = std::move(sj);
+    }
+    if (!region.empty() || region.locked) {
+        json rj = json::object();
+        if (!region.preset.empty()) rj["preset"] = region.preset;
+        if (!region.bones.empty()) rj["bones"] = region.bones;
+        if (!region.exclude.empty()) rj["exclude"] = region.exclude;
+        if (region.locked) rj["locked"] = true;
+        j["region"] = std::move(rj);
+    }
+    if (!follows.empty()) {
+        json fj = json::array();
+        for (const ClipFollow& f : follows) {
+            json one{{"clip", AssetDatabase::idToString(f.clip)}};
+            if (!f.name.empty()) one["name"] = f.name;
+            if (f.at < 0.0f) one["at"] = "end";
+            else one["at"] = f.at;
+            fj.push_back(std::move(one));
+        }
+        j["follows"] = std::move(fj);
+    }
+    if (!entries.empty()) {
+        json ej = json::array();
+        for (const ClipEntry& e : entries) {
+            json bones = json::array();
+            for (const ClipEntry::Bone& b : e.bones)
+                bones.push_back({{"bone", b.name},
+                                 {"position", {b.translation.x, b.translation.y, b.translation.z}},
+                                 {"rotation", {b.rotation.x, b.rotation.y, b.rotation.z, b.rotation.w}}});
+            json one{{"from", AssetDatabase::idToString(e.from)}, {"duration", e.duration}, {"bones", std::move(bones)}};
+            if (!e.fromName.empty()) one["name"] = e.fromName;
+            ej.push_back(std::move(one));
+        }
+        j["entries"] = std::move(ej);
+    }
+    auto curveJson = [](const Curve& c) {
+        json keys = json::array();
+        for (const CurveKey& k : c.keys) keys.push_back(keyToJson(k, false));
+        return json{{"keys", std::move(keys)}};
+    };
+    if (!props.empty()) {
+        json pj = json::array();
+        for (const ClipProp& p : props) {
+            json parents = json::array();
+            for (const PropParent& pp : p.parents)
+                parents.push_back({{"time", pp.time},
+                                   {"bone", pp.bone},
+                                   {"position", {pp.position.x, pp.position.y, pp.position.z}},
+                                   {"rotation", {pp.rotation.x, pp.rotation.y, pp.rotation.z, pp.rotation.w}}});
+            pj.push_back({{"model", AssetDatabase::idToString(p.model)}, {"name", p.name}, {"parents", std::move(parents)}});
+        }
+        j["props"] = std::move(pj);
+    }
+    if (!ik.empty()) {
+        json ij = json::array();
+        for (const IkChannel& c : ik)
+            ij.push_back({{"chain", c.chain}, {"target", {curveJson(c.target[0]), curveJson(c.target[1]), curveJson(c.target[2])}}, {"blend", curveJson(c.blend)}});
+        j["ik"] = std::move(ij);
+    }
     if (rootVelocity.x != 0.0f || rootVelocity.y != 0.0f || rootVelocity.z != 0.0f)
         j["rootVelocity"] = {rootVelocity.x, rootVelocity.y, rootVelocity.z};
     return j;
@@ -313,6 +397,94 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
         out.base.model = AssetDatabase::idFromString(b->value("model", std::string()));
         out.base.clip = b->value("clip", std::string());
     }
+    if (const auto sj = j.find("source"); sj != j.end() && sj->is_object()) {
+        out.source.model = AssetDatabase::idFromString(sj->value("model", std::string()));
+        out.source.take = sj->value("take", std::string());
+        out.source.takeHash = hexId(sj->value("takeHash", std::string()));
+        out.source.clipHash = hexId(sj->value("clipHash", std::string()));
+        out.source.pendingTakeHash = hexId(sj->value("pendingTakeHash", std::string()));
+    }
+    if (const auto rj = j.find("region"); rj != j.end() && rj->is_object()) {
+        out.region.preset = rj->value("preset", std::string());
+        out.region.bones = rj->value("bones", std::vector<std::string>());
+        out.region.exclude = rj->value("exclude", std::vector<std::string>());
+        out.region.locked = rj->value("locked", false);
+    }
+    auto floats = [](const json& a, float* v, size_t n) {
+        if (!a.is_array() || a.size() != n) return false;
+        for (size_t i = 0; i < n; ++i) {
+            if (!a[i].is_number()) return false;
+            v[i] = a[i].get<float>();
+        }
+        return true;
+    };
+    for (const json& fj : j.value("follows", json::array())) {
+        if (!fj.is_object()) continue;
+        ClipFollow f;
+        f.clip = AssetDatabase::idFromString(fj.value("clip", std::string()));
+        f.name = fj.value("name", std::string());
+        if (const auto at = fj.find("at"); at != fj.end() && at->is_number()) f.at = std::max(0.0f, at->get<float>());
+        if (f.clip) out.follows.push_back(std::move(f));
+    }
+    for (const json& ej : j.value("entries", json::array())) {
+        if (!ej.is_object()) continue;
+        ClipEntry e;
+        e.from = AssetDatabase::idFromString(ej.value("from", std::string()));
+        e.fromName = ej.value("name", std::string());
+        e.fromClip = e.fromName.empty() ? 0 : nameHash(e.fromName);
+        e.duration = std::max(0.0f, ej.value("duration", 0.25f));
+        for (const json& bj : ej.value("bones", json::array())) {
+            if (!bj.is_object()) continue;
+            ClipEntry::Bone b;
+            b.name = bj.value("bone", std::string());
+            b.hash = nameHash(b.name);
+            float t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+            if (const auto p = bj.find("position"); p != bj.end()) floats(*p, t, 3);
+            if (const auto r = bj.find("rotation"); r != bj.end()) floats(*r, q, 4);
+            b.translation = {t[0], t[1], t[2]};
+            b.rotation = normalize(Quat{q[0], q[1], q[2], q[3]});
+            if (!b.name.empty()) e.bones.push_back(std::move(b));
+        }
+        if (e.from) out.entries.push_back(std::move(e));
+    }
+    auto curveFrom = [](const json& cj) {
+        Curve c;
+        if (cj.is_object())
+            for (const json& kj : cj.value("keys", json::array()))
+                if (kj.is_object()) c.keys.push_back(keyFromJson(kj, false));
+        c.sort();
+        c.updateTangents();
+        return c;
+    };
+    for (const json& pj : j.value("props", json::array())) {
+        if (!pj.is_object()) continue;
+        ClipProp p;
+        p.model = AssetDatabase::idFromString(pj.value("model", std::string()));
+        p.name = pj.value("name", std::string());
+        for (const json& ppj : pj.value("parents", json::array())) {
+            if (!ppj.is_object()) continue;
+            PropParent pp;
+            pp.time = std::max(0.0f, ppj.value("time", 0.0f));
+            pp.bone = ppj.value("bone", std::string());
+            float t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+            if (const auto it = ppj.find("position"); it != ppj.end()) floats(*it, t, 3);
+            if (const auto it = ppj.find("rotation"); it != ppj.end()) floats(*it, q, 4);
+            pp.position = {t[0], t[1], t[2]};
+            pp.rotation = normalize(Quat{q[0], q[1], q[2], q[3]});
+            p.parents.push_back(std::move(pp));
+        }
+        std::sort(p.parents.begin(), p.parents.end(), [](const PropParent& a, const PropParent& b) { return a.time < b.time; });
+        if (p.model) out.props.push_back(std::move(p));
+    }
+    for (const json& cj : j.value("ik", json::array())) {
+        if (!cj.is_object()) continue;
+        IkChannel c;
+        c.chain = cj.value("chain", std::string());
+        if (const auto t = cj.find("target"); t != cj.end() && t->is_array())
+            for (size_t i = 0; i < 3 && i < t->size(); ++i) c.target[i] = curveFrom((*t)[i]);
+        if (const auto b = cj.find("blend"); b != cj.end()) c.blend = curveFrom(*b);
+        if (!c.chain.empty()) out.ik.push_back(std::move(c));
+    }
     for (const json& tj : j.value("tracks", json::array())) {
         if (!tj.is_object()) continue;
         SourceTrack t;
@@ -332,6 +504,7 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
             t.side = trackSideFrom(tj.value("side", std::string("auto")));
         }
         t.rotation = tj.value("rotation", std::string("euler")) == "quaternion" ? RotationMode::Quaternion : RotationMode::Euler;
+        t.interp = tj.value("interp", std::string()) == "slerp" ? QuatInterp::Slerp : QuatInterp::Curves;
         t.mode = tj.value("mode", std::string("additive")) == "override" ? LayerMode::Override : LayerMode::Additive;
         t.weight = std::clamp(tj.value("weight", 1.0f), 0.0f, 1.0f);
         t.from = tj.value("from", 0.0f);
@@ -476,14 +649,7 @@ void sampleRotations(const SourceTrack& t, uint32_t frames, float rate, std::vec
     out.resize(frames);
     for (uint32_t f = 0; f < frames; ++f) {
         const float time = static_cast<float>(f) / rate;
-        Quat q;
-        if (t.rotation == RotationMode::Euler) {
-            q = eulerToQuat({t.curves[0].evaluate(time), t.curves[1].evaluate(time), t.curves[2].evaluate(time)});
-        } else {
-            q = {t.curves[0].empty() ? 0.0f : t.curves[0].evaluate(time), t.curves[1].empty() ? 0.0f : t.curves[1].evaluate(time),
-                 t.curves[2].empty() ? 0.0f : t.curves[2].evaluate(time), t.curves[3].empty() ? 1.0f : t.curves[3].evaluate(time)};
-            q = dot(q, q) > 1e-12f ? normalize(q) : Quat{};
-        }
+        Quat q = sampleRotation(t, time);  // CurveTools.cpp: Euler, quaternion curves, slerp / squad
         if (f > 0 && dot(q, out[f - 1]) < 0.0f) q = {-q.x, -q.y, -q.z, -q.w};
         out[f] = q;
     }
@@ -518,6 +684,10 @@ bool compileClip(const ClipSource& source, AnimationClip& out, std::string* erro
     out.flags = (source.loop ? kClipLoop : 0u) | (source.restoreAfter ? kClipRestoreAfter : 0u);
     out.eventWeight = std::clamp(source.eventWeight, 0.0f, 1.0f);
     out.rootVelocity = source.rootVelocity;
+    out.regionPreset = source.region.preset;
+    out.regionBones = source.region.bones;
+    out.regionExclude = source.region.exclude;
+    out.entries = source.additive ? std::vector<ClipEntry>{} : source.entries;  // an additive clip adds; it has no start pose to enter
     out.events = source.events;
     for (ClipEvent& e : out.events) e.nameHash = nameHash(e.name), e.time = std::clamp(e.time, 0.0f, source.length);
     out.markers = source.markers;
@@ -636,6 +806,15 @@ std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
         std::string error;
         if (compileClipFile(info->path, anim, &error)) {
             changed.push_back(info->id);
+            // a clip converted from a take: the model plays it under the take's name (ClipConversion.h)
+            ClipSource source;
+            AnimationClipSet compiled;
+            if (readClipSource(info->path, source) && source.source.valid() && readClips(anim, compiled, ClipLoad::All) && !compiled.clips.empty()) {
+                const std::filesystem::path modelAnim = assets.importedPath(source.source.model, ".anim");
+                std::string patchError;
+                if (std::filesystem::exists(modelAnim, ec) && !patchModelClip(modelAnim, source.source.take, std::move(compiled.clips.front()), &patchError))
+                    logWarn("animation: {}: {}", info->relative, patchError);
+            }
         } else {
             logError("animation: {}: {}", info->relative, error);
             std::filesystem::remove(anim, ec);  // nothing stale plays

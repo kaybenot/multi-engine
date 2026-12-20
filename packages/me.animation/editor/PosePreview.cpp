@@ -183,17 +183,43 @@ void PosePreview::draw(ImVec2 size) {
     imageMin_ = ImGui::GetCursorScreenPos();
     imageSize_ = ImVec2(static_cast<float>(w), static_cast<float>(h));
     ImGui::Image(ImTextureRef(static_cast<ImTextureID>(texture_)), imageSize_);
-    if (ImGui::IsItemHovered()) {
+    hovered_ = ImGui::IsItemHovered();
+    if (hovered_) {
         const ImGuiIO& io = ImGui::GetIO();
         if (io.MouseWheel != 0) distance_ = std::clamp(distance_ * (io.MouseWheel > 0 ? 0.9f : 1.0f / 0.9f), 0.3f, 300.0f);
-        if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0) || ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0)) {
+        const bool leftOrbits = leftDragOrbits || io.KeyAlt;
+        if ((leftOrbits && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0)) || ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0)) {
             yaw_ -= io.MouseDelta.x * 0.01f;
             pitch_ = std::clamp(pitch_ - io.MouseDelta.y * 0.01f, -1.5f, 1.5f);
         }
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0)) target_.y += io.MouseDelta.y * 0.002f * distance_;
-        ImGui::SetItemTooltip("%s", tr("Drag: rotate   Wheel: zoom   Middle drag: up / down"));
+        if (leftDragOrbits) ImGui::SetItemTooltip("%s", tr("Drag: rotate   Wheel: zoom   Middle drag: up / down"));
     }
     wanted_ = true;
+}
+
+Vec3 PosePreview::cameraPosition() const { return makeView().cameraPosition; }
+
+bool PosePreview::ray(ImVec2 screen, Vec3& origin, Vec3& direction) const {
+    if (imageSize_.x <= 0 || imageSize_.y <= 0) return false;
+    const float sx = (screen.x - imageMin_.x) / imageSize_.x, sy = (screen.y - imageMin_.y) / imageSize_.y;
+    if (sx < 0 || sx > 1 || sy < 0 || sy > 1) return false;
+    const render::SceneView view = makeView();
+    const Mat4 inv = inverse(view.viewProj());
+    // a point far along the ray, in clip space (the inverse of projectToScreen: x, y in -1..1, depth 0..1)
+    const float x = sx * 2.0f - 1.0f, y = sy * 2.0f - 1.0f, z = 1.0f;
+    const float wx = inv.m[0][0] * x + inv.m[1][0] * y + inv.m[2][0] * z + inv.m[3][0];
+    const float wy = inv.m[0][1] * x + inv.m[1][1] * y + inv.m[2][1] * z + inv.m[3][1];
+    const float wz = inv.m[0][2] * x + inv.m[1][2] * y + inv.m[2][2] * z + inv.m[3][2];
+    const float ww = inv.m[0][3] * x + inv.m[1][3] * y + inv.m[2][3] * z + inv.m[3][3];
+    if (std::fabs(ww) < 1e-12f) return false;
+    origin = view.cameraPosition;
+    const Vec3 far{wx / ww, wy / ww, wz / ww};
+    const Vec3 d = far - origin;
+    const float l = std::sqrt(lengthSq(d));
+    if (l < 1e-9f) return false;
+    direction = d * (1.0f / l);
+    return true;
 }
 
 bool PosePreview::project(Vec3 p, ImVec2& out) const {
@@ -249,6 +275,24 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
                 item.boneCount = static_cast<uint32_t>(model.size());
                 item.boundsMin = mn;
                 item.boundsMax = mx;
+            }
+        }
+        if (f.ghost > 0.0f) {
+            item.instance.color[0] = f.ghostColor.x, item.instance.color[1] = f.ghostColor.y, item.instance.color[2] = f.ghostColor.z;
+            item.instance.color[3] = std::min(f.ghost, 1.0f);
+            item.instance.highlight = 0.0f;
+            item.castShadows = false;
+            if (const render::MaterialHandle ghost = renderer_->ghostMaterial()) {
+                item.material = ghost;
+                const std::vector<SubMesh>& parts = renderer_->submeshes(item.mesh);
+                if (parts.empty()) items.push_back(item);
+                for (const SubMesh& part : parts) {
+                    render::DrawItem p = item;
+                    p.firstIndex = part.firstIndex;
+                    p.indexCount = part.indexCount;
+                    items.push_back(p);
+                }
+                continue;
             }
         }
         Model m;

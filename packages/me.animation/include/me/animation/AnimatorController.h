@@ -65,7 +65,8 @@ struct AnimatorTransition {
     int to = 0;
     std::vector<AnimatorCondition> conditions;
     float exitTime = -1.0f;  // normalized time the state must have reached (< 0: none)
-    float duration = 0.2f;   // seconds of cross-fade
+    float duration = 0.2f;   // seconds of the transition
+    bool crossFade = false;  // "blend": "crossfade" (both states evaluated); default "inertial" (Inertialization.h)
 };
 
 enum class LayerBlend : uint8_t { Override, Additive };
@@ -83,6 +84,9 @@ struct Skeleton;
 // Per bone of a skeleton: 1 when the mask takes it, 0 when not (an empty mask takes every bone). Presets find
 // the humanoid's bones by name; a preset whose bones are not there takes nothing.
 std::vector<float> resolveMask(const BoneMask& mask, const Skeleton& skeleton);
+struct AnimationClip;
+// A clip's region as a mask (AnimationClip::regionPreset / regionBones / regionExclude); empty region: every bone.
+BoneMask clipRegionMask(const AnimationClip& clip);
 
 struct AnimatorLayer;
 

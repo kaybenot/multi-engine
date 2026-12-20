@@ -58,7 +58,7 @@ std::string asciiOnly(std::string_view line) {
 bool isErrorLine(std::string_view line) {
     return line.find(": error") != std::string_view::npos || line.find("error MSB") != std::string_view::npos ||
            line.find("CMake Error") != std::string_view::npos || line.find("FAILED:") != std::string_view::npos ||
-           line.find("BLAD:") != std::string_view::npos || line.find("ERROR:") != std::string_view::npos;
+           line.find("ERROR:") != std::string_view::npos;
 }
 
 }  // namespace
@@ -195,7 +195,7 @@ void EditorApp::rebuildEngine(const std::string& config) {
             << "set \"EXE=" << pathToUtf8((built / "editor.exe").make_preferred()) << "\"\r\n"
             << "if not exist \"%EXE%\" set \"EXE=" << pathToUtf8((built / name / "editor.exe").make_preferred()) << "\"\r\n"
             << "if not \"%RC%\"==\"0\" set \"EXE=" << pathToUtf8((options_.binDir / "editor.exe").make_preferred()) << "\"\r\n"
-            << "if not \"%RC%\"==\"0\" (echo. & echo The build FAILED. The errors: & findstr /c:\": error\" /c:\"BLAD:\" /c:\"FAILED:\" " << quoted(log)
+            << "if not \"%RC%\"==\"0\" (echo. & echo The build FAILED. The errors: & findstr /c:\": error\" /c:\"ERROR:\" /c:\"FAILED:\" " << quoted(log)
             << " & echo. & echo The editor starts again as it was built before and shows them in its Console.)\r\n"
             << "start \"\" \"%EXE%\"" << args << "\r\n"
             << "if not \"%RC%\"==\"0\" ping -n 15 127.0.0.1 >nul\r\n";

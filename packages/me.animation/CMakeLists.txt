@@ -6,13 +6,20 @@ me_add_package(
         src/Skeleton.cpp
         src/AnimationClip.cpp
         src/ClipSource.cpp
+        src/CurveTools.cpp
+        src/ClipConversion.cpp
         src/ClipTools.cpp
         src/IkSolvers.cpp
+        src/JointLimits.cpp
+        src/Rig.cpp
+        src/RigPosing.cpp
+        src/ClipConstraints.cpp
         src/RuntimeIk.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
         src/PropertyAnimation.cpp
         src/BlendTree.cpp
+        src/Inertialization.cpp
         src/AnimatorController.cpp
         src/StateMachine.cpp
         src/AnimationComponents.cpp

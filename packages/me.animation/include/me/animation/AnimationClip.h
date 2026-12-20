@@ -95,6 +95,23 @@ struct ClipMarker {
     uint32_t nameHash = 0;
 };
 
+// An entry variant (Animation Studio, a .clip's "entries"): when the clip starts right after a given clip, a short
+// correction that turns that clip's pose into this clip's start and fades out over `duration` (Inertialization.h:
+// EntryCorrection). Per bone: rotation * the clip's rotation and translation + the clip's translation at the start.
+struct ClipEntry {
+    uint64_t from = 0;         // the clip before it: its file (a .clip, or a model)
+    std::string fromName;      // its clip in that file (empty: any)
+    uint32_t fromClip = 0;     // nameHash(fromName) (0: any)
+    float duration = 0.25f;    // seconds
+    struct Bone {
+        std::string name;
+        uint32_t hash = 0;
+        Vec3 translation;
+        Quat rotation;
+    };
+    std::vector<Bone> bones;
+};
+
 struct AnimationClip {
     std::string name;
     uint32_t nameHash = 0;
@@ -111,6 +128,13 @@ struct AnimationClip {
     std::vector<ClipMarker> markers;  // by time
     std::vector<PropertyTrack> properties;  // addresses always; samples unless only the metadata was read
     std::vector<AnimationTrack> tracks;     // bones; empty unless everything was read
+    // The part of the body the clip is about (a .clip's "region", file version 4): a humanoid preset of
+    // kAnimationMaskPresets and / or bones (each with the bones below it), minus excluded ones. Empty: the whole body.
+    // An animator layer without a mask of its own, and an action's clip over a machine, take only these bones.
+    std::string regionPreset;
+    std::vector<std::string> regionBones, regionExclude;
+    bool hasRegion() const { return !regionPreset.empty() || !regionBones.empty(); }
+    std::vector<ClipEntry> entries;  // file version 5
     bool loops() const { return (flags & kClipLoop) != 0; }
 };
 
@@ -126,8 +150,9 @@ enum class ClipLoad : uint8_t {
     All,         // + bone keys (clients, the editor)
 };
 
-// 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone (versions 1 and 2 are still read).
-inline constexpr uint32_t kClipFileVersion = 3;
+// 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone. 4: the clip's region. 5: entry
+// variants (older versions are still read; importers redo them).
+inline constexpr uint32_t kClipFileVersion = 5;
 bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error = nullptr);
 // Format version of an .anim file (0 if it is not one): importers redo older files.
 uint32_t clipFileVersion(const std::filesystem::path& path);

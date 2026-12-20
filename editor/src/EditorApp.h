@@ -132,6 +132,7 @@ struct EditorOptions {
     std::filesystem::path sharedUserDir;
     std::filesystem::path project;     // project to open at start (optional; else the hub)
     std::filesystem::path open;        // then a file of it to open (optional)
+    bool initGit = false;              // then a git repository with a first commit (--create-project --git)
     // --self-test undo: opens every window, edits a value in each and checks Ctrl+Z / Ctrl+Y (UndoSelfTest.cpp); without
     // --project in a new project in the temp folder. The report (JSON) goes to selfTestReport; the editor then quits
     // with exit code 0 (passed) or 1.
