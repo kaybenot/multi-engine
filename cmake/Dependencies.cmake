@@ -71,7 +71,16 @@ set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)
 foreach(fmt FBX OBJ GLTF COLLADA 3DS PLY STL)
     set(ASSIMP_BUILD_${fmt}_IMPORTER ON CACHE BOOL "" FORCE)
 endforeach()
+# assimp would put its own ccache in front of every compiler call (a global launch rule) and adds /Zi (a shared
+# PDB) to its flags, which a compiler cache can't store: it is built without the launcher (CI's sccache).
+set(ASSIMP_BUILD_USE_CCACHE OFF CACHE BOOL "" FORCE)
+set(_me_c_launcher "${CMAKE_C_COMPILER_LAUNCHER}")
+set(_me_cxx_launcher "${CMAKE_CXX_COMPILER_LAUNCHER}")
+set(CMAKE_C_COMPILER_LAUNCHER "")
+set(CMAKE_CXX_COMPILER_LAUNCHER "")
 FetchContent_MakeAvailable(assimp)
+set(CMAKE_C_COMPILER_LAUNCHER "${_me_c_launcher}")
+set(CMAKE_CXX_COMPILER_LAUNCHER "${_me_cxx_launcher}")
 
 # --- Slang shader compiler (prebuilt) ------------------------------------------------------
 set(ME_SLANG_VERSION 2026.21)
