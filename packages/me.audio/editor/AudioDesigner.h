@@ -71,14 +71,14 @@ private:
     void play(EditorContext& context, double from);
     void togglePlay(EditorContext& context);
     void save(EditorContext& context);  // marks an edit (the file is written by Ctrl+S)
-    float instrumentLength(const audio::AudioInstrument& in) const;
+    float instrumentLength(const audio::AudioClip& in) const;
     float timelineEnd() const;
     Vec3 previewPosition() const;
 
     // selection
     bool selected(int track, int instrument) const { return selection_.count({track, instrument}) != 0; }
     void selectOnly(int track, int instrument);
-    audio::AudioInstrument* primary();
+    audio::AudioClip* primary();
     void fixSelection();
     void deleteSelection();
     void copySelection();

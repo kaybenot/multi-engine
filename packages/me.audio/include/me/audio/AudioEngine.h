@@ -24,6 +24,7 @@
 // has its own listener. It starts on the first sound (a process that never plays one - the dedicated server,
 // tests - never opens a device) and reads the project's Audio/ folder through the active AssetDatabase. When
 // no device can be opened, or the device goes away, the engine keeps running silently and tries again.
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -210,6 +211,12 @@ public:
     float globalParameter(std::string_view name) const;
     // Where the instance's playhead is on the event's timeline (seconds; -1: not playing).
     float timelinePosition(InstanceId id) const;
+
+    // ---- meters of an instance's tracks (the editor's preview; off by default, they cost a little in the mix)
+    void setTrackMetering(InstanceId id, bool on);
+    // The highest sample of each track's two channels since the last call (linear, 1 = full scale), after the
+    // track's volume and before the event's. Empty while the instance is not mixed.
+    std::vector<std::array<float, 2>> takeTrackPeaks(InstanceId id);
 
     // ---- snapshots of Mixer.json: blend in / out with their fades
     void startSnapshot(std::string_view name, float intensity = 1.0f);

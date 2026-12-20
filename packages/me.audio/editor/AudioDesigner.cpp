@@ -32,7 +32,7 @@ constexpr float kHandle = 5.0f;  // radius of a fade handle
 // the topmost one. Shared by every event, so clips can be carried from one event to another.
 struct Copied {
     int track = 0;
-    AudioInstrument instrument;
+    AudioClip instrument;
 };
 std::vector<Copied> g_clipboard;
 
@@ -94,7 +94,7 @@ void AudioDesigner::load(EditorContext& context, const fs::path& file) {
     error_ = error;
     selection_.clear();
     track_ = event_.tracks.empty() ? -1 : 0;
-    instrument_ = track_ >= 0 && !event_.tracks[0].instruments.empty() ? 0 : -1;
+    instrument_ = track_ >= 0 && !event_.tracks[0].clips.empty() ? 0 : -1;
     if (instrument_ >= 0) selection_.insert({track_, instrument_});
     curve_.clear();
     automationOpen_.clear();
@@ -140,9 +140,9 @@ void AudioDesigner::selectOnly(int track, int instrument) {
     if (track >= 0 && instrument >= 0) selection_.insert({track, instrument});
 }
 
-AudioInstrument* AudioDesigner::primary() {
+AudioClip* AudioDesigner::primary() {
     if (track_ < 0 || track_ >= static_cast<int>(event_.tracks.size())) return nullptr;
-    auto& list = event_.tracks[static_cast<size_t>(track_)].instruments;
+    auto& list = event_.tracks[static_cast<size_t>(track_)].clips;
     if (instrument_ < 0 || instrument_ >= static_cast<int>(list.size())) return nullptr;
     return &list[static_cast<size_t>(instrument_)];
 }
@@ -151,10 +151,10 @@ AudioInstrument* AudioDesigner::primary() {
 void AudioDesigner::fixSelection() {
     std::erase_if(selection_, [&](const Clip& c) {
         return c.first < 0 || c.first >= static_cast<int>(event_.tracks.size()) ||
-               c.second >= static_cast<int>(event_.tracks[static_cast<size_t>(c.first)].instruments.size());
+               c.second >= static_cast<int>(event_.tracks[static_cast<size_t>(c.first)].clips.size());
     });
     if (track_ >= static_cast<int>(event_.tracks.size())) track_ = event_.tracks.empty() ? -1 : 0;
-    if (track_ < 0 || instrument_ >= static_cast<int>(event_.tracks[static_cast<size_t>(track_)].instruments.size())) instrument_ = -1;
+    if (track_ < 0 || instrument_ >= static_cast<int>(event_.tracks[static_cast<size_t>(track_)].clips.size())) instrument_ = -1;
     std::erase_if(automationOpen_, [&](int t) { return t >= static_cast<int>(event_.tracks.size()); });
     std::erase_if(solo_, [&](int t) { return t >= static_cast<int>(event_.tracks.size()); });
 }
@@ -162,7 +162,7 @@ void AudioDesigner::fixSelection() {
 void AudioDesigner::deleteSelection() {
     // from the back of every track: the indexes before it stay what they are
     for (auto it = selection_.rbegin(); it != selection_.rend(); ++it) {
-        auto& list = event_.tracks[static_cast<size_t>(it->first)].instruments;
+        auto& list = event_.tracks[static_cast<size_t>(it->first)].clips;
         if (it->second < static_cast<int>(list.size())) list.erase(list.begin() + it->second);
     }
     selection_.clear();
@@ -175,11 +175,11 @@ void AudioDesigner::copySelection() {
     float first = FLT_MAX;
     int top = INT_MAX;
     for (const Clip& c : selection_) {
-        first = std::min(first, event_.tracks[static_cast<size_t>(c.first)].instruments[static_cast<size_t>(c.second)].start);
+        first = std::min(first, event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].start);
         top = std::min(top, c.first);
     }
     for (const Clip& c : selection_) {
-        Copied copy{c.first - top, event_.tracks[static_cast<size_t>(c.first)].instruments[static_cast<size_t>(c.second)]};
+        Copied copy{c.first - top, event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)]};
         copy.instrument.start -= first;
         g_clipboard.push_back(std::move(copy));
     }
@@ -192,9 +192,9 @@ void AudioDesigner::paste(double at, int track) {
     selection_.clear();
     for (const Copied& copy : g_clipboard) {
         const int t = std::min(track + copy.track, static_cast<int>(event_.tracks.size()) - 1);
-        AudioInstrument in = copy.instrument;
+        AudioClip in = copy.instrument;
         in.start = static_cast<float>(std::max(0.0, at + in.start));
-        auto& list = event_.tracks[static_cast<size_t>(t)].instruments;
+        auto& list = event_.tracks[static_cast<size_t>(t)].clips;
         list.push_back(std::move(in));
         selection_.insert({t, static_cast<int>(list.size()) - 1});
         track_ = t;
@@ -207,15 +207,15 @@ void AudioDesigner::duplicateSelection() {
     // right after the selection: its length further on
     float first = FLT_MAX, last = 0.0f;
     for (const Clip& c : selection_) {
-        const AudioInstrument& in = event_.tracks[static_cast<size_t>(c.first)].instruments[static_cast<size_t>(c.second)];
+        const AudioClip& in = event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)];
         first = std::min(first, in.start);
         last = std::max(last, in.start + instrumentLength(in));
     }
     const std::set<Clip> source = selection_;
     selection_.clear();
     for (const Clip& c : source) {
-        auto& list = event_.tracks[static_cast<size_t>(c.first)].instruments;
-        AudioInstrument copy = list[static_cast<size_t>(c.second)];
+        auto& list = event_.tracks[static_cast<size_t>(c.first)].clips;
+        AudioClip copy = list[static_cast<size_t>(c.second)];
         copy.start += last - first;
         list.push_back(std::move(copy));
         selection_.insert({c.first, static_cast<int>(list.size()) - 1});
@@ -237,18 +237,18 @@ void AudioDesigner::moveSelectionToTracks(int delta) {
     if (delta == 0) return;
     struct Moving {
         int track;
-        AudioInstrument instrument;
+        AudioClip instrument;
         bool primary;
     };
     std::vector<Moving> moving;
     for (auto it = selection_.rbegin(); it != selection_.rend(); ++it) {
-        auto& list = event_.tracks[static_cast<size_t>(it->first)].instruments;
+        auto& list = event_.tracks[static_cast<size_t>(it->first)].clips;
         moving.push_back({it->first + delta, std::move(list[static_cast<size_t>(it->second)]), it->first == track_ && it->second == instrument_});
         list.erase(list.begin() + it->second);
     }
     selection_.clear();
     for (Moving& m : moving) {
-        auto& list = event_.tracks[static_cast<size_t>(m.track)].instruments;
+        auto& list = event_.tracks[static_cast<size_t>(m.track)].clips;
         list.push_back(std::move(m.instrument));
         selection_.insert({m.track, static_cast<int>(list.size()) - 1});
         if (m.primary) {
@@ -267,16 +267,16 @@ std::vector<double> AudioDesigner::snapEdges() const {
         edges.push_back(event_.loopEnd);
     }
     for (size_t t = 0; t < event_.tracks.size(); ++t)
-        for (size_t i = 0; i < event_.tracks[t].instruments.size(); ++i) {
+        for (size_t i = 0; i < event_.tracks[t].clips.size(); ++i) {
             if (selected(static_cast<int>(t), static_cast<int>(i))) continue;
-            const AudioInstrument& in = event_.tracks[t].instruments[i];
+            const AudioClip& in = event_.tracks[t].clips[i];
             edges.push_back(in.start);
             edges.push_back(in.start + instrumentLength(in));
         }
     return edges;
 }
 
-float AudioDesigner::instrumentLength(const AudioInstrument& in) const {
+float AudioDesigner::instrumentLength(const AudioClip& in) const {
     if (in.length > 0.0f) return in.length;
     float longest = 0.0f;
     for (const AudioEventSound& s : in.sounds) longest = std::max(longest, AudioEngine::instance().soundLength(s.source));
@@ -286,7 +286,7 @@ float AudioDesigner::instrumentLength(const AudioInstrument& in) const {
 float AudioDesigner::timelineEnd() const {
     float end = event_.loopRegion ? event_.loopEnd : 0.0f;
     for (const AudioTrack& t : event_.tracks)
-        for (const AudioInstrument& in : t.instruments) end = std::max(end, in.start + instrumentLength(in));
+        for (const AudioClip& in : t.clips) end = std::max(end, in.start + instrumentLength(in));
     return std::max(2.0f, end);
 }
 
@@ -595,7 +595,7 @@ void AudioDesigner::drawParameters(EditorContext& context) {
                 for (AudioTrack& t : event_.tracks) {
                     for (AutomationCurve& c : t.automation)
                         if (c.parameter == p.name) c.parameter = name;
-                    for (AudioInstrument& in : t.instruments)
+                    for (AudioClip& in : t.clips)
                         if (in.conditionParameter == p.name) in.conditionParameter = name;
                 }
                 previewParams_[name] = value;
@@ -771,7 +771,7 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false)) {
             selection_.clear();
             for (size_t t = 0; t < event_.tracks.size(); ++t)
-                for (size_t i = 0; i < event_.tracks[t].instruments.size(); ++i) selection_.insert({static_cast<int>(t), static_cast<int>(i)});
+                for (size_t i = 0; i < event_.tracks[t].clips.size(); ++i) selection_.insert({static_cast<int>(t), static_cast<int>(i)});
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Home)) {
             cursor_ = 0.0;
@@ -846,8 +846,8 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     // the clips
     int hovered = -1;
     enum class Zone { Body, Edge, FadeIn, FadeOut } zone = Zone::Body;
-    for (size_t i = 0; i < track.instruments.size(); ++i) {
-        const AudioInstrument& in = track.instruments[i];
+    for (size_t i = 0; i < track.clips.size(); ++i) {
+        const AudioClip& in = track.clips[i];
         const float len = instrumentLength(in);
         const float x0 = view_.x(in.start);
         const float x1 = std::max(x0 + 8.0f, view_.x(in.start + len));
@@ -938,7 +938,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
                 grabTrack_ = ti;
                 moved_ = false;
                 origins_.clear();
-                for (const Clip& c : selection_) origins_.push_back({c, event_.tracks[static_cast<size_t>(c.first)].instruments[static_cast<size_t>(c.second)].start});
+                for (const Clip& c : selection_) origins_.push_back({c, event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].start});
             }
         } else {
             boxBase_ = io.KeyCtrl || io.KeyShift ? selection_ : std::set<Clip>{};
@@ -949,7 +949,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     }
     // ---- drag
     if (laneActive && drag_ != Drag::None && drag_ != Drag::Scrub) {
-        AudioInstrument* in = primary();
+        AudioClip* in = primary();
         const std::vector<double> edges = snapEdges();
         if (drag_ == Drag::Move && !origins_.empty()) {
             // the clip that was grabbed snaps; the others keep their distance to it
@@ -964,7 +964,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             if (std::fabs(mouseTime - grabTime_) * view_.pxPerSecond > 2.0 || moved_) {
                 moved_ = true;
                 for (const Origin& o : origins_)
-                    event_.tracks[static_cast<size_t>(o.clip.first)].instruments[static_cast<size_t>(o.clip.second)].start = static_cast<float>(o.start + delta);
+                    event_.tracks[static_cast<size_t>(o.clip.first)].clips[static_cast<size_t>(o.clip.second)].start = static_cast<float>(o.start + delta);
             }
         } else if (in && drag_ == Drag::Resize) {
             in->length = std::max(0.02f, static_cast<float>(view_.snap(mouseTime, &edges)) - in->start);
@@ -990,10 +990,10 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     }
     // double-click on empty space: a new clip
     if (laneHovered && hovered < 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        AudioInstrument in;
+        AudioClip in;
         in.start = static_cast<float>(view_.snap(mouseTime));
-        track.instruments.push_back(in);
-        selectOnly(ti, static_cast<int>(track.instruments.size()) - 1);
+        track.clips.push_back(in);
+        selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
         changed = true;
     }
     // a sound file dropped: a new clip with it
@@ -1002,11 +1002,11 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             AssetId id;
             std::memcpy(&id, p->Data, sizeof(id));
             if (const AssetInfo* info = context.assets().find(id); info && info->type == AssetType::Audio) {
-                AudioInstrument in;
+                AudioClip in;
                 in.start = static_cast<float>(view_.snap(mouseTime));
                 in.sounds.push_back({id, 1.0f});
-                track.instruments.push_back(in);
-                selectOnly(ti, static_cast<int>(track.instruments.size()) - 1);
+                track.clips.push_back(in);
+                selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
                 changed = true;
             }
         }
@@ -1024,8 +1024,8 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         if (!selection_.empty()) {
             if (ImGui::MenuItem(tr("Copy"), "Ctrl+C")) copySelection();
             if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) duplicateSelection(), changed = true;
-            if (AudioInstrument* in = primary(); in && ImGui::MenuItem(tr("Length of the sound"), nullptr, false, in->length > 0.0f)) {
-                for (const Clip& c : selection_) event_.tracks[static_cast<size_t>(c.first)].instruments[static_cast<size_t>(c.second)].length = 0.0f;
+            if (AudioClip* in = primary(); in && ImGui::MenuItem(tr("Length of the sound"), nullptr, false, in->length > 0.0f)) {
+                for (const Clip& c : selection_) event_.tracks[static_cast<size_t>(c.first)].clips[static_cast<size_t>(c.second)].length = 0.0f;
                 changed = true;
             }
             if (ImGui::MenuItem(tr("Delete"), "Del")) deleteSelection(), changed = true;
@@ -1033,10 +1033,10 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         }
         if (ImGui::MenuItem(tr("Paste here"), "Ctrl+V", false, !g_clipboard.empty())) paste(view_.snap(menuTime_), ti), changed = true;
         if (ImGui::MenuItem(tr("New clip here"))) {
-            AudioInstrument in;
+            AudioClip in;
             in.start = static_cast<float>(view_.snap(menuTime_));
-            track.instruments.push_back(in);
-            selectOnly(ti, static_cast<int>(track.instruments.size()) - 1);
+            track.clips.push_back(in);
+            selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
             changed = true;
         }
         ImGui::EndPopup();
@@ -1142,7 +1142,7 @@ void AudioDesigner::drawAutomationLane(EditorContext& context, int ti, ImVec2 or
 void AudioDesigner::drawDetails(EditorContext& context) {
     if (!ImGui::BeginTabBar("details")) return;
     const bool hasTrack = track_ >= 0 && track_ < static_cast<int>(event_.tracks.size());
-    AudioInstrument* in = primary();
+    AudioClip* in = primary();
     if (in && ImGui::BeginTabItem(selection_.size() > 1 ? trf("Clip ({} selected)", selection_.size()).c_str() : tr("Clip"))) {
         bool changed = false;
         ImGui::SeparatorText(tr("Sounds"));
@@ -1224,7 +1224,7 @@ bool AudioDesigner::drawInspector(EditorContext& context, const AssetInfo& info,
     // ---- sounds: a simple event here, a timeline in the Audio Designer
     ImGui::SeparatorText(tr("Sounds"));
     if (event_.isSimple()) {
-        AudioInstrument& in = event_.simpleInstrument();
+        AudioClip& in = event_.simpleInstrument();
         changed |= audioui::soundsList(context, in, [](void* self, AssetId id) {
             auto* d = static_cast<AudioDesigner*>(self);
             d->stopPreview();
@@ -1236,7 +1236,7 @@ bool AudioDesigner::drawInspector(EditorContext& context, const AssetInfo& info,
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays again and again until stopped (Audio.Stop, the entity goes away)."));
     } else {
         size_t clips = 0;
-        for (const AudioTrack& t : event_.tracks) clips += t.instruments.size();
+        for (const AudioTrack& t : event_.tracks) clips += t.clips.size();
         ImGui::TextDisabled("%s", trf("Timeline: {} tracks, {} clips, {} parameters{}", event_.tracks.size(), clips, event_.parameters.size(),
                                       event_.loopRegion ? tr(", loop region") : "").c_str());
         ui::hint(tr("This event is a timeline: edit its sounds in the Audio Designer."));

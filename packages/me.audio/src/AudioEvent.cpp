@@ -14,6 +14,8 @@ namespace {
 
 const char* playlistName(Playlist p) { return p == Playlist::Shuffle ? "shuffle" : p == Playlist::Sequential ? "sequential" : "random"; }
 Playlist playlistFrom(const std::string& s) { return s == "shuffle" ? Playlist::Shuffle : s == "sequential" ? Playlist::Sequential : Playlist::Random; }
+constexpr int kEventVersion = 3;
+
 const char* rolloffName(Rolloff r) { return r == Rolloff::Linear ? "linear" : r == Rolloff::None ? "none" : "inverse"; }
 Rolloff rolloffFrom(const std::string& s) { return s == "linear" ? Rolloff::Linear : s == "none" ? Rolloff::None : Rolloff::Inverse; }
 
@@ -55,9 +57,14 @@ std::vector<AudioEventSound> soundsFromJson(const json& arr) {
     return out;
 }
 
-json instrumentToJson(const AudioInstrument& in) {
+json instrumentToJson(const AudioClip& in) {
     json j{{"start", in.start}, {"length", in.length}, {"sounds", soundsToJson(in.sounds)}, {"playlist", playlistName(in.playlist)}, {"loop", in.loop}};
+    if (!in.id.empty()) j["id"] = in.id;
     if (!in.name.empty()) j["name"] = in.name;
+    if (in.offset != 0.0f) j["offset"] = in.offset;
+    if (in.reverse) j["reverse"] = true;
+    if (in.fadeInCurve != FadeCurve::Linear) j["fadeInCurve"] = fadeCurveName(in.fadeInCurve);
+    if (in.fadeOutCurve != FadeCurve::Linear) j["fadeOutCurve"] = fadeCurveName(in.fadeOutCurve);
     if (in.volumeDb != 0.0f) j["volumeDb"] = in.volumeDb;
     if (in.volumeRandomDb != 0.0f) j["volumeRandomDb"] = in.volumeRandomDb;
     if (in.pitchSemitones != 0.0f) j["pitchSemitones"] = in.pitchSemitones;
@@ -70,11 +77,16 @@ json instrumentToJson(const AudioInstrument& in) {
     return j;
 }
 
-AudioInstrument instrumentFromJson(const json& j) {
-    AudioInstrument in;
+AudioClip instrumentFromJson(const json& j) {
+    AudioClip in;
+    jsonRead(j, "id", in.id);
     jsonRead(j, "name", in.name);
     jsonRead(j, "start", in.start);
     jsonRead(j, "length", in.length);
+    jsonRead(j, "offset", in.offset);
+    jsonRead(j, "reverse", in.reverse);
+    in.fadeInCurve = fadeCurveFrom(readValue<std::string>(j, "fadeInCurve", "linear"));
+    in.fadeOutCurve = fadeCurveFrom(readValue<std::string>(j, "fadeOutCurve", "linear"));
     in.sounds = soundsFromJson(arrayOf(j, "sounds"));
     in.playlist = playlistFrom(readValue<std::string>(j, "playlist", "random"));
     jsonRead(j, "loop", in.loop);
@@ -93,6 +105,7 @@ AudioInstrument instrumentFromJson(const json& j) {
         }
     in.start = std::max(0.0f, in.start);
     in.length = std::max(0.0f, in.length);
+    in.offset = std::max(0.0f, in.offset);
     in.volumeRandomDb = std::clamp(in.volumeRandomDb, 0.0f, 48.0f);
     in.pitchRandomSemitones = std::clamp(in.pitchRandomSemitones, 0.0f, 24.0f);
     in.fadeIn = std::max(0.0f, in.fadeIn);
@@ -181,23 +194,23 @@ bool AudioEventDesc::isSimple() const {
     if (loopRegion || !parameters.empty() || tracks.size() > 1) return false;
     if (tracks.empty()) return true;
     const AudioTrack& t = tracks.front();
-    if (!t.automation.empty() || t.instruments.size() > 1 || t.mute || t.volumeDb != 0.0f) return false;
-    if (t.instruments.empty()) return true;
-    const AudioInstrument& in = t.instruments.front();
+    if (!t.automation.empty() || t.clips.size() > 1 || t.mute || t.volumeDb != 0.0f) return false;
+    if (t.clips.empty()) return true;
+    const AudioClip& in = t.clips.front();
     return in.start == 0.0f && in.length == 0.0f && in.conditionParameter.empty() && in.probability >= 1.0f && in.volumeDb == 0.0f &&
            in.pitchSemitones == 0.0f && in.volumeRandomDb == 0.0f && in.pitchRandomSemitones == 0.0f && in.fadeIn == 0.0f && in.fadeOut == 0.0f;
 }
 
-AudioInstrument& AudioEventDesc::simpleInstrument() {
+AudioClip& AudioEventDesc::simpleInstrument() {
     if (tracks.empty()) tracks.push_back(AudioTrack{});
-    if (tracks.front().instruments.empty()) tracks.front().instruments.push_back(AudioInstrument{});
-    return tracks.front().instruments.front();
+    if (tracks.front().clips.empty()) tracks.front().clips.push_back(AudioClip{});
+    return tracks.front().clips.front();
 }
 
 bool AudioEventDesc::loops() const {
     if (loopRegion) return true;
     for (const AudioTrack& t : tracks)
-        for (const AudioInstrument& in : t.instruments)
+        for (const AudioClip& in : t.clips)
             if (in.loop && in.length <= 0.0f) return true;
     return false;
 }
@@ -205,7 +218,7 @@ bool AudioEventDesc::loops() const {
 float AudioEventDesc::timelineLength(float soundLength) const {
     float end = loopRegion ? loopEnd : 0.0f;
     for (const AudioTrack& t : tracks)
-        for (const AudioInstrument& in : t.instruments) end = std::max(end, in.start + (in.length > 0.0f ? in.length : soundLength));
+        for (const AudioClip& in : t.clips) end = std::max(end, in.start + (in.length > 0.0f ? in.length : soundLength));
     return end;
 }
 
@@ -235,7 +248,7 @@ float AudioEventDesc::gainAt(float distance) const {
 std::vector<AssetId> AudioEventDesc::allSounds() const {
     std::vector<AssetId> out;
     for (const AudioTrack& t : tracks)
-        for (const AudioInstrument& in : t.instruments)
+        for (const AudioClip& in : t.clips)
             for (const AudioEventSound& s : in.sounds)
                 if (s.source && std::find(out.begin(), out.end(), s.source) == out.end()) out.push_back(s.source);
     return out;
@@ -245,10 +258,13 @@ json AudioEventDesc::toJson() const {
     json tracksJson = json::array();
     for (const AudioTrack& t : tracks) {
         json instruments = json::array();
-        for (const AudioInstrument& in : t.instruments) instruments.push_back(instrumentToJson(in));
-        json tj{{"name", t.name}, {"instruments", instruments}};
+        for (const AudioClip& in : t.clips) instruments.push_back(instrumentToJson(in));
+        json tj{{"name", t.name}, {"clips", instruments}};
+        if (!t.id.empty()) tj["id"] = t.id;
         if (t.volumeDb != 0.0f) tj["volumeDb"] = t.volumeDb;
         if (t.mute) tj["mute"] = true;
+        tj["crossfade"] = t.crossfade;
+        if (t.crossfadeCurve != FadeCurve::EqualPower) tj["crossfadeCurve"] = fadeCurveName(t.crossfadeCurve);
         if (!t.automation.empty()) {
             json curves = json::array();
             for (const AutomationCurve& c : t.automation) curves.push_back(curveToJson(c));
@@ -257,7 +273,7 @@ json AudioEventDesc::toJson() const {
         tracksJson.push_back(std::move(tj));
     }
     json j{
-        {"version", 2},
+        {"version", kEventVersion},
         {"tracks", tracksJson},
         {"parameters", parametersToJson(parameters)},
         {"volumeDb", volumeDb},
@@ -293,18 +309,24 @@ json AudioEventDesc::toJson() const {
 AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     AudioEventDesc d;
     if (!j.is_object()) return d;
+    const int version = readValue(j, "version", 1);
     for (const json& tj : arrayOf(j, "tracks")) {
         AudioTrack t;
+        jsonRead(tj, "id", t.id);
         jsonRead(tj, "name", t.name);
         jsonRead(tj, "volumeDb", t.volumeDb);
         jsonRead(tj, "mute", t.mute);
-        for (const json& ij : arrayOf(tj, "instruments")) t.instruments.push_back(instrumentFromJson(ij));
+        t.crossfade = version >= 3;  // version 2 overlapped clips without crossfading: they sound as they did
+        jsonRead(tj, "crossfade", t.crossfade);
+        t.crossfadeCurve = fadeCurveFrom(readValue<std::string>(tj, "crossfadeCurve", "equalPower"));
+        for (const json& ij : arrayOf(tj, "clips")) t.clips.push_back(instrumentFromJson(ij));
+        for (const json& ij : arrayOf(tj, "instruments")) t.clips.push_back(instrumentFromJson(ij));  // version 2
         for (const json& cj : arrayOf(tj, "automation")) t.automation.push_back(curveFromJson(cj));
         d.tracks.push_back(std::move(t));
     }
     // stage 1 files: {"sounds": [...], "playlist", "loop"} = one track, one instrument at 0 s
     if (!j.contains("tracks") && j.contains("sounds")) {
-        AudioInstrument& in = d.simpleInstrument();
+        AudioClip& in = d.simpleInstrument();
         in.sounds = soundsFromJson(arrayOf(j, "sounds"));
         in.playlist = playlistFrom(readValue<std::string>(j, "playlist", "random"));
         jsonRead(j, "loop", in.loop);
@@ -355,7 +377,53 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     d.cooldown = std::max(0.0f, d.cooldown);
     d.fadeIn = std::max(0.0f, d.fadeIn);
     d.fadeOut = std::max(0.0f, d.fadeOut);
+    d.assignIds();
     return d;
+}
+
+void AudioEventDesc::assignIds() {
+    std::vector<std::string> used;
+    auto take = [&](std::string& id, char prefix) {
+        if (!id.empty() && std::find(used.begin(), used.end(), id) == used.end()) {
+            used.push_back(id);
+            return;
+        }
+        for (int n = 1;; ++n) {
+            std::string candidate = std::string(1, prefix) + std::to_string(n);
+            if (std::find(used.begin(), used.end(), candidate) != used.end()) continue;
+            id = candidate;
+            used.push_back(candidate);
+            return;
+        }
+    };
+    // ids already given keep their place before new ones are made
+    for (AudioTrack& t : tracks) {
+        if (!t.id.empty()) take(t.id, 't');
+        for (AudioClip& c : t.clips)
+            if (!c.id.empty()) take(c.id, 'c');
+    }
+    for (AudioTrack& t : tracks) {
+        if (t.id.empty()) take(t.id, 't');
+        for (AudioClip& c : t.clips)
+            if (c.id.empty()) take(c.id, 'c');
+    }
+}
+
+const char* fadeCurveName(FadeCurve curve) {
+    switch (curve) {
+        case FadeCurve::EqualPower: return "equalPower";
+        case FadeCurve::Exponential: return "exponential";
+        case FadeCurve::SCurve: return "sCurve";
+        case FadeCurve::Linear:
+        default: return "linear";
+    }
+}
+
+FadeCurve fadeCurveFrom(std::string_view name) {
+    if (name == "equalPower") return FadeCurve::EqualPower;
+    if (name == "exponential") return FadeCurve::Exponential;
+    if (name == "sCurve") return FadeCurve::SCurve;
+    return FadeCurve::Linear;
 }
 
 bool readAudioEvent(const fs::path& file, AudioEventDesc& out, std::string* error) {

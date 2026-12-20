@@ -27,9 +27,9 @@ const audio::AudioParameterDesc* findParameter(const std::vector<audio::AudioPar
 
 // Sounds of an instrument with a playlist; files can be dropped on it. `playSound` previews one.
 // Returns true if anything changed.
-bool soundsList(EditorContext& context, audio::AudioInstrument& instrument, void (*playSound)(void*, AssetId), void* user);
+bool soundsList(EditorContext& context, audio::AudioClip& instrument, void (*playSound)(void*, AssetId), void* user);
 // An instrument's own settings (not its sounds): timing, volume, pitch, fades, probability, condition.
-bool instrumentSettings(EditorContext& context, const audio::AudioEventDesc& event, audio::AudioInstrument& instrument);
+bool instrumentSettings(EditorContext& context, const audio::AudioEventDesc& event, audio::AudioClip& instrument);
 // The event's macros: volume / pitch, bus, 3D, voices, fades.
 bool eventMacros(EditorContext& context, audio::AudioEventDesc& event);
 // A curve against a parameter: points dragged in a box. `marker`: the parameter's value now (NaN = none).

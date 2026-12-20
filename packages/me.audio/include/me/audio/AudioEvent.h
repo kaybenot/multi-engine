@@ -8,17 +8,19 @@
 //     Sources/             the sound files (wav, ogg, flac, mp3), any subfolders
 //     Events/              *.audioevent: what game code plays (AudioEmitter, Audio.PlayOneShot)
 //
-// An audio event is a small timeline: tracks of instruments placed in time
-// (each instrument plays one of its sounds: random, shuffle or sequential), an optional loop region,
-// parameters (game code sets them: "Speed", "Health") that drive automation curves (a track's volume
-// or pitch against a parameter) and trigger conditions (an instrument plays only while a parameter
-// is in a range). Around it the event's macros: volume and pitch with randomization, the bus, 3D
-// (distance attenuation, HRTF), voice limits, cooldown, fades.
+// An audio event is a small timeline: tracks of clips placed in time (each clip plays one of its sounds:
+// random, shuffle or sequential, from an offset into the sound, forwards or reversed, with fades of a chosen
+// curve; clips that overlap on a track crossfade), an optional loop region, parameters (game code sets them:
+// "Speed", "Health") that drive automation curves (a track's volume or pitch against a parameter) and trigger
+// conditions (a clip plays only while a parameter is in a range). Around it the event's macros: volume and pitch
+// with randomization, the bus, 3D (distance attenuation, HRTF), voice limits, cooldown, fades.
 //
-// A simple event (one sound or a few to pick from) is one track with one instrument at 0 s; files
-// of stage 1 ({"sounds": [...]} without tracks) are read that way. Every file is JSON written by the
-// editor (Audio Designer, Audio Event inspector) and readable / editable by hand or by AI tools.
-// Missing keys keep defaults.
+// A simple event (one sound or a few to pick from) is one track with one clip at 0 s; files of stage 1
+// ({"sounds": [...]} without tracks) are read that way. Every file is JSON written by the editor (Audio Designer,
+// Audio Event inspector) and readable / editable by hand or by AI tools. Missing keys keep defaults.
+//
+// Versions: 3 (me.audio 0.5) names a track's clips "clips" and gives tracks and clips stable ids; version 2
+// ("instruments", no ids) is read as it always sounded: its tracks do not crossfade overlapping clips.
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -64,6 +66,10 @@ struct AudioParameterDesc {
     static AudioParameterDesc fromJson(const nlohmann::json& j);
 };
 
+// The shape of a fade: Linear (gain rises evenly), EqualPower (sine: two of them crossfading keep the loudness),
+// Exponential (slow start: even in decibels), SCurve (smooth at both ends).
+enum class FadeCurve : uint8_t { Linear, EqualPower, Exponential, SCurve };
+
 // A curve of a track's property against a parameter: points (parameter value, value), linear in
 // between, flat beyond the ends. Volume in dB, pitch in semitones.
 enum class AutomationTarget : uint8_t { Volume, Pitch };
@@ -77,19 +83,26 @@ struct AutomationCurve {
 };
 
 // Something placed on a track's timeline that plays one of its sounds.
-struct AudioInstrument {
+struct AudioClip {
+    std::string id;  // stable within the event ("c1"); assignIds() gives one to clips without
     std::string name;
     float start = 0.0f;   // seconds on the event's timeline
-    float length = 0.0f;  // seconds it may play; 0 = the sound's own length (a looping one: until the event stops)
+    float length = 0.0f;  // seconds it may play; 0 = the rest of the sound (a looping one: until the event stops)
+    // Seconds into the sound where the clip begins (trimming its left edge, slipping its content). With `reverse`,
+    // seconds into the reversed sound (0 = its last sample). A looping clip wraps around the sound.
+    float offset = 0.0f;
+    bool reverse = false;  // the sound plays backwards (not for streamed events)
     std::vector<AudioEventSound> sounds;
     Playlist playlist = Playlist::Random;
-    bool loop = false;  // repeat the sound while the instrument plays
-    float volumeDb = 0.0f;
+    bool loop = false;  // repeat the sound while the clip plays
+    float volumeDb = 0.0f;  // the clip's gain (also what normalization sets)
     float volumeRandomDb = 0.0f;
     float pitchSemitones = 0.0f;
     float pitchRandomSemitones = 0.0f;
     float fadeIn = 0.0f;   // seconds
-    float fadeOut = 0.0f;  // seconds, before the instrument's end (length > 0)
+    float fadeOut = 0.0f;  // seconds, before the clip's end (length > 0)
+    FadeCurve fadeInCurve = FadeCurve::Linear;
+    FadeCurve fadeOutCurve = FadeCurve::Linear;  // streamed events fade linearly whatever the curve
     float probability = 1.0f;  // chance to play when the playhead reaches it
     // Trigger condition: plays only if this parameter is within
     // [conditionMin, conditionMax] when the playhead reaches the instrument. Empty = always.
@@ -99,12 +112,18 @@ struct AudioInstrument {
 
     float end() const { return start + length; }
 };
+using AudioInstrument = AudioClip;  // the name before me.audio 0.5
 
 struct AudioTrack {
+    std::string id;  // stable within the event ("t1"); assignIds() gives one to tracks without
     std::string name = "Audio 1";
     float volumeDb = 0.0f;
     bool mute = false;
-    std::vector<AudioInstrument> instruments;
+    // Clips that overlap on this track crossfade over the overlap (the earlier one fades out, the later one in,
+    // with `crossfadeCurve`, at least as long as their own fades). Tracks of version 2 files: off.
+    bool crossfade = true;
+    FadeCurve crossfadeCurve = FadeCurve::EqualPower;
+    std::vector<AudioClip> clips;
     std::vector<AutomationCurve> automation;
 };
 
@@ -153,14 +172,17 @@ struct AudioEventDesc {
     float fadeIn = 0.0f;    // seconds
     float fadeOut = 0.05f;  // seconds, when stopped (Audio.Stop, the entity goes away)
 
-    // ---- simple events: one track, one instrument at 0 s, no loop region, no automation / conditions
+    // ---- simple events: one track, one clip at 0 s, no loop region, no automation / conditions
     bool isSimple() const;
-    // The instrument a simple event edits (created if there is none).
-    AudioInstrument& simpleInstrument();
+    // The clip a simple event edits (created if there is none).
+    AudioClip& simpleInstrument();
+    AudioClip& simpleClip() { return simpleInstrument(); }
+    // Gives every track and clip without an id (or with one already used) a new one: "t<n>", "c<n>".
+    void assignIds();
     // Plays until stopped: a loop region or a looping instrument without a length.
     bool loops() const;
-    // Seconds of the timeline: the end of the last instrument with a length, or of the loop region
-    // (instruments without a length count as `soundLength`).
+    // Seconds of the timeline: the end of the last clip with a length, or of the loop region
+    // (clips without a length count as `soundLength`).
     float timelineLength(float soundLength = 0.0f) const;
     const AudioParameterDesc* findParameter(const std::string& name) const;
     // Every sound the event can play.
@@ -176,6 +198,10 @@ struct AudioEventDesc {
 
 bool readAudioEvent(const std::filesystem::path& file, AudioEventDesc& out, std::string* error = nullptr);
 bool writeAudioEvent(const std::filesystem::path& file, const AudioEventDesc& desc, std::string* error = nullptr);
+
+// The name of a fade curve in files ("linear", "equalPower", "exponential", "sCurve") and back.
+const char* fadeCurveName(FadeCurve curve);
+FadeCurve fadeCurveFrom(std::string_view name);
 
 // Loudness (0..1) of a sound `distance` meters away:
 //   Inverse: min / distance (physical: -6 dB per doubling), held at its value beyond maxDistance

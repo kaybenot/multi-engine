@@ -104,7 +104,7 @@ const AudioParameterDesc* findParameter(const std::vector<AudioParameterDesc>& p
 }
 
 // A sound file dropped from the content browser: onto a row (replaces it) or the list (adds it).
-static bool acceptSoundDrop(EditorContext& context, AudioInstrument& instrument, AudioEventSound* into) {
+static bool acceptSoundDrop(EditorContext& context, AudioClip& instrument, AudioEventSound* into) {
     if (!ImGui::BeginDragDropTarget()) return false;
     bool changed = false;
     if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET"); p && p->DataSize == sizeof(AssetId)) {
@@ -121,7 +121,7 @@ static bool acceptSoundDrop(EditorContext& context, AudioInstrument& instrument,
     return changed;
 }
 
-bool soundsList(EditorContext& context, AudioInstrument& in, void (*playSound)(void*, AssetId), void* user) {
+bool soundsList(EditorContext& context, AudioClip& in, void (*playSound)(void*, AssetId), void* user) {
     AssetDatabase& assets = context.assets();
     bool changed = false;
     int remove = -1;
@@ -166,7 +166,7 @@ bool soundsList(EditorContext& context, AudioInstrument& in, void (*playSound)(v
     return changed;
 }
 
-bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, AudioInstrument& in) {
+bool instrumentSettings(EditorContext& context, const AudioEventDesc& event, AudioClip& in) {
     bool changed = false;
     changed |= inputText(tr("Name"), in.name);
     changed |= ui::dragFloat(tr("Start (s)"), &in.start, 0.01f, 0.0f, 3600.0f, "%.2f");

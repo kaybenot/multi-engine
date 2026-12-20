@@ -1,9 +1,9 @@
 // The audio engine on miniaudio: one ma_engine (device + node graph), the mixer's buses, and per real
-// instance a sound group its voices play into. 3D instances go through a node of ours that hands their mix to a
-// SpatialVoice (Spatializer.h):
+// instance one EventNode (EventNode.h) that renders the instance: its voices read decoded sound data, its 3D
+// voice (SpatialVoice of Spatializer.h, or the built-in panner) turns the mix into stereo:
 //
-//   voices -> instance group -> VoiceNode (SpatialVoice: mono / stereo -> stereo) -> bus group -> ...
-//   voices -> instance group (2D) -----------------------------------------------> bus group -> ...
+//   EventNode (voices -> tracks -> event gain / fade -> [SpatialVoice]) -> bus group -> ...
+//   streamed sounds: ma_sound -> the EventNode's input bus of their track
 //
 // A bus: its group (the fader), then a node of ours running its BusStrip (effects, snapshot low-pass, meter),
 // then its parent's group; a bus with sends or one that keys another bus's compressor goes through a splitter:
@@ -12,13 +12,13 @@
 //                                       \-> send target group / sidechain input of another StripNode
 //
 // Instances and voices. An Instance is the logic of a playing event; its Voices are instruments its timeline
-// started, each with the engine frame its first sample belongs to. A voice is real when it has a ma_sound
-// (and its instance a group): then it is mixed. Making a voice real at any later time seeks into the sound by
+// started, each with the engine frame its first sample belongs to. A voice is real when it has a slot in its
+// instance's EventNode (or, streamed, a ma_sound): then it is mixed. Making a voice real at any later time seeks into the sound by
 // the time that passed, so virtual instances, paused ones, sounds whose file arrives late and seek() are one
 // mechanism (realizeVoice).
 //
 // The timeline: every tick the engine looks a little ahead (kLookahead) and starts the instruments the
-// playhead will reach, at the exact sample (ma_sound_set_start_time_in_pcm_frames). A loop region makes
+// playhead will reach, at the exact sample (EventNode::start with the voice's engine frame). A loop region makes
 // passes: pass 0 plays the timeline up to loopEnd, every further pass plays [loopStart, loopEnd) again, until
 // the instance is released (the last pass then continues past loopEnd) or stopped.
 //
@@ -47,6 +47,7 @@
 #include <nlohmann/json.hpp>
 
 #include "BusStrip.h"
+#include "EventNode.h"
 #include "SoundCache.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/Log.h"
@@ -78,7 +79,7 @@ void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint3
     static float windowPeak = 0.0f;  // audio thread only
     static uint32_t windowFrames = 0;
     const auto t0 = std::chrono::steady_clock::now();
-    ma_engine_read_pcm_frames(static_cast<ma_engine*>(device->pUserData), output, frameCount, nullptr);
+    readEngine(static_cast<ma_engine*>(device->pUserData), static_cast<float*>(output), frameCount, nullptr);
     const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
     g_mixMs.store(ms, std::memory_order_relaxed);
     windowPeak = std::max(windowPeak, ms);
@@ -93,42 +94,6 @@ void deviceData(ma_device* device, void* output, const void* /*input*/, ma_uint3
 void deviceNotification(const ma_device_notification* n) {
     if (n->type == ma_device_notification_type_stopped && !g_expectStop.load()) g_deviceStopped.store(true);
 }
-
-// A voice's parameters, written by the engine and read by the audio thread. The audio thread
-// never waits: if the engine is writing, it keeps the previous block's values.
-struct VoiceState {
-    std::unique_ptr<SpatialVoice> voice;
-    std::atomic_flag lock = ATOMIC_FLAG_INIT;
-    SpatialParams shared;  // guarded by lock
-    SpatialParams audio;   // audio thread only
-    void write(const SpatialParams& p) {
-        while (lock.test_and_set(std::memory_order_acquire)) {
-        }
-        shared = p;
-        lock.clear(std::memory_order_release);
-    }
-};
-
-// A miniaudio node around a SpatialVoice. ma_node_base must be the first member (miniaudio passes
-// the node as ma_node*).
-struct VoiceNode {
-    ma_node_base base;
-    VoiceState* state;
-};
-
-void voiceNodeProcess(ma_node* node, const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut) {
-    VoiceState* s = reinterpret_cast<VoiceNode*>(node)->state;
-    if (!s->lock.test_and_set(std::memory_order_acquire)) {
-        s->audio = s->shared;
-        s->lock.clear(std::memory_order_release);
-    }
-    const ma_uint32 frames = std::min(*frameCountIn, *frameCountOut);
-    s->voice->process(s->audio, framesIn[0], framesOut[0], frames);
-    *frameCountIn = frames;
-    *frameCountOut = frames;
-}
-
-ma_node_vtable g_voiceNodeVtable = {voiceNodeProcess, nullptr, 1, 1, 0};
 
 // A miniaudio node around a BusStrip: input 0 is the bus, the others are its compressors' sidechains.
 struct StripNode {
@@ -205,7 +170,7 @@ struct Param {
     }
 };
 
-// One instrument playing: logic always, a ma_sound while it is real.
+// One clip playing: logic always, a slot of its instance's EventNode (streamed: a ma_sound) while it is real.
 struct Voice {
     int track = 0;
     int instrument = 0;
@@ -222,10 +187,16 @@ struct Voice {
     bool loopCut = false;  // stopFrame is the end of its loop pass
     bool loop = false;
     bool stream = false;
+    bool reverse = false;
+    double offset = 0.0;  // source frames into the sound at startFrame (the clip's offset)
+    FadeCurve fadeInCurve = FadeCurve::Linear, fadeOutCurve = FadeCurve::Linear;
     // ---- real
     std::shared_ptr<const SoundData> data;
-    std::unique_ptr<ma_audio_buffer_ref> ref;
-    std::unique_ptr<ma_sound> sound;
+    int slot = -1;                    // in its instance's EventNode
+    std::unique_ptr<ma_sound> sound;  // streamed
+    float sentGain = -1.0f;           // what the node was last told
+    double sentRate = -1.0;
+    bool real() const { return slot >= 0 || sound != nullptr; }
     bool waiting = false;        // its file is being decoded
     Frame fadeInEnd = 0;
     Frame pendingStop = 0;       // a stop with fade-out still to schedule (after the fade-in)
@@ -264,11 +235,10 @@ struct Instance {
     bool real = false;
     bool spatialized = false;  // through the spatializer's voice (else the panner's)
     bool wantSpatial = false;
-    std::unique_ptr<ma_sound_group> group;
-    std::unique_ptr<VoiceNode> node;
-    std::unique_ptr<VoiceState> voice;
+    std::unique_ptr<EventNode> node;
     float appliedGain = -1.0f, appliedPitch = -1.0f;
     bool faded = false;  // the event's fade-in was applied
+    bool metering = false;  // per-track meters (setTrackMetering)
 };
 
 // Events are assets of the AssetManager (me/assets/AssetManager.h): read at first use, read again when the
@@ -773,14 +743,22 @@ struct AudioEngine::Impl {
     }
 
     // ------------------------------------------------------------------ voices: real and not
-    void unrealizeVoice(Voice& v) {
+    void unrealizeVoice(Instance& inst, Voice& v) {
         if (v.sound) {
             ma_sound_uninit(v.sound.get());
             --realVoices;
         }
         v.sound.reset();
-        if (v.ref) ma_audio_buffer_ref_uninit(v.ref.get());
-        v.ref.reset();
+        if (v.slot >= 0) {
+            if (inst.node) {
+                inst.node->release(v.slot);
+                inst.node->keep(v.data);  // the audio thread may read it until it has seen the release
+            }
+            v.slot = -1;
+            --realVoices;
+        }
+        v.sentGain = -1.0f;
+        v.sentRate = -1.0;
         v.data.reset();
         v.waiting = false;
         v.pendingStop = 0;
@@ -789,12 +767,8 @@ struct AudioEngine::Impl {
 
     // Drops what is mixed of an instance; its logic goes on.
     void unrealize(Instance& inst) {
-        for (auto& v : inst.voices) unrealizeVoice(*v);  // detached first: the audio thread no longer reads them
-        if (inst.group) ma_sound_group_uninit(inst.group.get());
-        if (inst.node) ma_node_uninit(&inst.node->base, nullptr);
-        inst.group.reset();
-        inst.node.reset();
-        inst.voice.reset();
+        for (auto& v : inst.voices) unrealizeVoice(inst, *v);  // streamed sounds detached first
+        inst.node.reset();  // detaches the node (waits until the audio thread is not in it), then frees it
         inst.real = false;
         inst.spatialized = false;
         inst.appliedGain = inst.appliedPitch = -1.0f;
@@ -840,7 +814,7 @@ struct AudioEngine::Impl {
             for (auto& [id, other] : instances) {
                 if (other.get() == keep || !other->real) continue;
                 bool any = false;
-                for (auto& v : other->voices) any = any || v->sound;
+                for (auto& v : other->voices) any = any || v->real();
                 if (!any) continue;
                 if (!weakest || other->key < weakest->key) weakest = other.get();
             }
@@ -852,17 +826,18 @@ struct AudioEngine::Impl {
 
     enum class Realized { Yes, Waiting, Over, NoRoom };
 
-    // Gives a voice its ma_sound, at the place it would be by `nowFrame`.
+    // Gives a voice its slot in the instance's EventNode (streamed: its ma_sound), at the place it would be by
+    // `nowFrame`.
     Realized realizeVoice(Instance& inst, Voice& v, Frame nowFrame) {
-        if (v.sound) return Realized::Yes;
+        if (v.real()) return Realized::Yes;
+        if (!inst.node) return Realized::NoRoom;
         if (v.stopFrame && v.stopFrame <= nowFrame) return Realized::Over;
         const Frame elapsed = std::max<Frame>(0, nowFrame - v.startFrame);
         const double played = static_cast<double>(elapsed) * playRate(inst, v);  // source frames at the engine's rate
+        if (!v.stream) return realizeSlot(inst, v, nowFrame, elapsed, played);
         auto sound = std::make_unique<ma_sound>();
-        std::unique_ptr<ma_audio_buffer_ref> ref;
-        std::shared_ptr<const SoundData> data;
         const ma_uint32 flags = static_cast<ma_uint32>(MA_SOUND_FLAG_NO_SPATIALIZATION) | (v.loop ? static_cast<ma_uint32>(MA_SOUND_FLAG_LOOPING) : 0u);
-        if (v.stream) {
+        {
             if (realVoices >= settings.maxVoices && !makeRoom(&inst, inst.key)) return Realized::NoRoom;
             ma_sound_config sc = ma_sound_config_init_2(&engine);
 #ifdef _WIN32
@@ -873,14 +848,15 @@ struct AudioEngine::Impl {
 #endif
             // the file opens on miniaudio's job thread unless the engine loads synchronously (tests)
             sc.flags = flags | static_cast<ma_uint32>(MA_SOUND_FLAG_STREAM) | (cache.async() ? static_cast<ma_uint32>(MA_SOUND_FLAG_ASYNC) : 0u);
-            sc.pInitialAttachment = reinterpret_cast<ma_node*>(inst.group.get());
+            sc.pInitialAttachment = inst.node->node();
+            sc.initialAttachmentInputBusIndex = static_cast<ma_uint32>(v.track);
             const ma_result r = ma_sound_init_ex(&engine, &sc, sound.get());
             if (r != MA_SUCCESS) {
                 if (warnedMissing.insert(v.source).second) logWarn("audio: cannot play {}: {}", toUtf8(*v.file), ma_result_description(r));
                 return Realized::Over;
             }
-            if (played >= 1.0) {
-                double seconds = played / rate;
+            if (played + v.offset >= 1.0) {
+                double seconds = (played + v.offset) / rate;
                 float length = 0.0f;
                 if (ma_sound_get_length_in_seconds(sound.get(), &length) == MA_SUCCESS && length > 0.0f) {
                     if (v.loop) seconds = std::fmod(seconds, static_cast<double>(length));
@@ -891,36 +867,9 @@ struct AudioEngine::Impl {
                 }
                 ma_sound_seek_to_second(sound.get(), static_cast<float>(seconds));
             }
-        } else {
-            data = cache.get(v.source, *v.file);
-            if (!data) {
-                if (cache.failed(v.source)) {
-                    if (warnedMissing.insert(v.source).second) logWarn("audio: cannot read {}", toUtf8(*v.file));
-                    return Realized::Over;
-                }
-                v.waiting = true;
-                return Realized::Waiting;
-            }
-            // it comes late (its file was being decoded): a one-shot that asked not to be played late is dropped
-            if (v.waiting && !v.loop && inst.desc->late == LatePolicy::Skip && elapsed > frames(0.05)) return Realized::Over;
-            uint64_t offset = static_cast<uint64_t>(played);
-            if (v.loop) offset %= std::max<uint64_t>(1, data->frames);
-            else if (offset >= data->frames) return Realized::Over;
-            if (realVoices >= settings.maxVoices && !makeRoom(&inst, inst.key)) return Realized::NoRoom;
-            ref = std::make_unique<ma_audio_buffer_ref>();
-            ma_audio_buffer_ref_init(ma_format_f32, data->channels, data->samples.data(), data->frames, ref.get());
-            ref->sampleRate = data->sampleRate;
-            const ma_result r = ma_sound_init_from_data_source(&engine, ref.get(), flags, inst.group.get(), sound.get());
-            if (r != MA_SUCCESS) {
-                ma_audio_buffer_ref_uninit(ref.get());
-                return Realized::Over;
-            }
-            if (offset) ma_sound_seek_to_pcm_frame(sound.get(), offset);
         }
         v.waiting = false;
         v.sound = std::move(sound);
-        v.ref = std::move(ref);
-        v.data = std::move(data);
         ++realVoices;
         const Frame startAt = std::max(v.startFrame, nowFrame);
         if (v.startFrame > nowFrame) ma_sound_set_start_time_in_pcm_frames(v.sound.get(), clampFrame(v.startFrame));
@@ -945,6 +894,78 @@ struct AudioEngine::Impl {
         }
         applyVoice(inst, v);
         ma_sound_start(v.sound.get());
+        return Realized::Yes;
+    }
+
+    // The volume (track volume, automation, the clip's volume; 0 when the track is muted) and the playback rate
+    // (track pitch automation, the clip's and the instance's pitch) of a voice now.
+    void voiceLevels(const Instance& inst, const Voice& v, float& gain, double& speed) const {
+        const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
+        float db = track.volumeDb, semitones = 0.0f;
+        for (const AutomationCurve& c : track.automation) {
+            const float y = c.evaluate(paramValue(inst, c.parameter));
+            if (c.target == AutomationTarget::Volume) db += y;
+            else semitones += y;
+        }
+        gain = track.mute ? 0.0f : dbToGain(db) * v.gain;
+        speed = static_cast<double>(semitonesToPitch(semitones) * v.pitch * inst.basePitch * inst.userPitch);
+    }
+
+    // A decoded sound in a slot of the instance's EventNode.
+    Realized realizeSlot(Instance& inst, Voice& v, Frame nowFrame, Frame elapsed, double played) {
+        std::shared_ptr<const SoundData> data = cache.get(v.source, *v.file);
+        if (!data) {
+            if (cache.failed(v.source)) {
+                if (warnedMissing.insert(v.source).second) logWarn("audio: cannot read {}", toUtf8(*v.file));
+                return Realized::Over;
+            }
+            v.waiting = true;
+            return Realized::Waiting;
+        }
+        // it comes late (its file was being decoded): a one-shot that asked not to be played late is dropped
+        if (v.waiting && !v.loop && inst.desc->late == LatePolicy::Skip && elapsed > frames(0.05)) return Realized::Over;
+        if (!v.loop && v.offset + played >= static_cast<double>(data->frames)) return Realized::Over;
+        if (realVoices >= settings.maxVoices && !makeRoom(&inst, inst.key)) return Realized::NoRoom;
+        const int slot = inst.node->acquire();
+        if (slot < 0) return Realized::NoRoom;  // every slot of the node is in use: the next tick tries again
+        EventNode::VoiceStart s;
+        s.slot = slot;
+        s.track = v.track;
+        s.source.samples = data->samples.data();
+        s.source.frames = data->frames;
+        s.source.channels = data->channels;
+        s.startFrame = v.startFrame;
+        s.position = v.offset - 1.0;  // at startFrame (one frame behind, see EventNode::render); the node moves it on
+        s.loop = v.loop;
+        s.reverse = v.reverse;
+        s.fadeInCurve = v.fadeInCurve;
+        s.fadeOutCurve = v.fadeOutCurve;
+        float gain = 1.0f;
+        double speed = 1.0;
+        voiceLevels(inst, v, gain, speed);
+        s.gain = gain;
+        s.rate = speed;
+        const Frame startAt = std::max(v.startFrame, nowFrame);
+        if (v.fadeInFrames > 0 && elapsed < v.fadeInFrames) {
+            s.fadeInStart = startAt;
+            s.fadeInFrom = static_cast<float>(elapsed) / static_cast<float>(v.fadeInFrames);
+            s.fadeInFrames = v.fadeInFrames - elapsed;
+        } else if (elapsed > 0) {  // it starts inside the sound: a few milliseconds of fade, no click
+            s.fadeInStart = startAt;
+            s.fadeInFrames = frames(0.008);
+            s.fadeInCurve = FadeCurve::Linear;
+        }
+        if (v.stopFrame) {
+            s.stopFrame = v.stopFrame;
+            s.fadeOutFrames = v.loopCut ? frames(0.005) : std::min(v.fadeOutFrames, v.stopFrame - std::min(v.stopFrame, startAt));
+        }
+        inst.node->start(s);
+        v.waiting = false;
+        v.slot = slot;
+        v.data = std::move(data);
+        v.sentGain = gain;
+        v.sentRate = speed;
+        ++realVoices;
         return Realized::Yes;
     }
 
@@ -982,42 +1003,32 @@ struct AudioEngine::Impl {
         ma_node* busNode = bus && bus->group ? reinterpret_cast<ma_node*>(bus->group.get()) : ma_engine_get_endpoint(&engine);
         const ma_uint32 channels = mono ? 1u : 2u;
 
-        // the instance's group: what its voices play into
-        inst.group = std::make_unique<ma_sound_group>();
-        ma_sound_group_config gc = ma_sound_group_config_init_2(&engine);
-        gc.flags = MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT | MA_SOUND_FLAG_NO_PITCH;
-        if (inst.positioned) gc.channelsOut = channels;
-        if (ma_sound_group_init_ex(&engine, &gc, inst.group.get()) != MA_SUCCESS) {
-            inst.group.reset();
+        // the instance's node: its voices, tracks, gain and fades, and its 3D voice
+        EventNode::Setup setup;
+        setup.graph = ma_engine_get_node_graph(&engine);
+        setup.channels = inst.positioned ? channels : 2u;
+        setup.tracks = static_cast<uint32_t>(std::max<size_t>(1, d.tracks.size()));
+        setup.streamInputs = d.stream ? setup.tracks : 0u;
+        size_t clips = 0;
+        for (const AudioTrack& t : d.tracks) clips += t.clips.size();
+        setup.maxVoices = static_cast<uint32_t>(std::clamp<size_t>(clips * 2 + 4, 8, 256));
+        inst.spatialized = false;
+        if (inst.positioned) {
+            if (startedSpatializer && inst.wantSpatial) {
+                setup.spatial = startedSpatializer->createVoice(channels);
+                inst.spatialized = setup.spatial != nullptr;
+            }
+            if (!setup.spatial) setup.spatial = createPannerVoice(channels);
+        }
+        inst.node = std::make_unique<EventNode>(std::move(setup));
+        if (!inst.node->valid()) {
+            inst.node.reset();
+            inst.spatialized = false;
             return false;
         }
-        if (inst.positioned) {
-            inst.voice = std::make_unique<VoiceState>();
-            inst.spatialized = false;
-            if (startedSpatializer && inst.wantSpatial) {
-                inst.voice->voice = startedSpatializer->createVoice(channels);
-                inst.spatialized = inst.voice->voice != nullptr;
-            }
-            if (!inst.voice->voice) inst.voice->voice = createPannerVoice(channels);
-            inst.node = std::make_unique<VoiceNode>();
-            inst.node->state = inst.voice.get();
-            ma_node_config nc = ma_node_config_init();
-            const ma_uint32 inChannels = channels, outChannels = 2;
-            nc.vtable = &g_voiceNodeVtable;
-            nc.pInputChannels = &inChannels;
-            nc.pOutputChannels = &outChannels;
-            if (ma_node_init(ma_engine_get_node_graph(&engine), &nc, nullptr, &inst.node->base) != MA_SUCCESS) {
-                inst.node.reset();
-                unrealize(inst);
-                return false;
-            }
-            pushParams(inst, true);
-            inst.voice->audio = inst.voice->shared;  // the first block already has the right position
-            ma_node_attach_output_bus(&inst.node->base, 0, busNode, 0);
-            ma_node_attach_output_bus(inst.group.get(), 0, &inst.node->base, 0);
-        } else {
-            ma_node_attach_output_bus(inst.group.get(), 0, busNode, 0);
-        }
+        pushParams(inst, true);  // the first block already has the right position
+        inst.node->setMetering(inst.metering);
+        ma_node_attach_output_bus(inst.node->node(), 0, busNode, 0);
         inst.real = true;
         inst.appliedGain = inst.appliedPitch = -1.0f;
         applyInstance(inst);
@@ -1026,11 +1037,11 @@ struct AudioEngine::Impl {
         const Frame fadeIn = frames(d.fadeIn);
         if (inst.stopping) {
             const Frame left = std::max<Frame>(1, inst.stopAt - nowFrame);
-            ma_sound_group_set_fade_in_pcm_frames(inst.group.get(), 1.0f, 0.0f, clampFrame(left));
+            inst.node->fade(1.0f, 0.0f, left);
         } else if (!inst.faded && fadeIn > 0 && since < fadeIn) {
-            ma_sound_group_set_fade_in_pcm_frames(inst.group.get(), static_cast<float>(since) / static_cast<float>(fadeIn), 1.0f, clampFrame(fadeIn - since));
+            inst.node->fade(static_cast<float>(since) / static_cast<float>(fadeIn), 1.0f, fadeIn - since);
         } else if (inst.faded) {
-            ma_sound_group_set_fade_in_pcm_frames(inst.group.get(), 0.0f, 1.0f, clampFrame(frames(0.01)));
+            inst.node->fade(0.0f, 1.0f, frames(0.01));
         }
         inst.faded = true;
         for (auto& v : inst.voices)
@@ -1069,7 +1080,7 @@ struct AudioEngine::Impl {
     }
 
     // Which sound of an instrument plays this time (-1: none).
-    int pickSound(AssetId eventId, Owner owner, int track, int instrument, const AudioInstrument& in) {
+    int pickSound(AssetId eventId, Owner owner, int track, int instrument, const AudioClip& in) {
         const int n = static_cast<int>(in.sounds.size());
         if (n == 0) return -1;
         if (n == 1) return 0;
@@ -1132,7 +1143,7 @@ struct AudioEngine::Impl {
         k = std::min(k, releasedPass);
         return {k, d.loopStart + (tau - linearTime(d, d.loopStart, k))};
     }
-    static bool eligible(const AudioEventDesc& d, const AudioInstrument& in, int k, int releasedPass) {
+    static bool eligible(const AudioEventDesc& d, const AudioClip& in, int k, int releasedPass) {
         if (!d.loopRegion) return k == 0;
         if (k > releasedPass) return false;
         const bool last = k == releasedPass;
@@ -1149,7 +1160,7 @@ struct AudioEngine::Impl {
     // The playhead reached an instrument: a voice, real at once when its instance is.
     void startVoice(Instance& inst, int t, int i, int pass, Frame frame, Frame nowFrame) {
         const AudioEventDesc& d = *inst.desc;
-        const AudioInstrument& in = d.tracks[static_cast<size_t>(t)].instruments[static_cast<size_t>(i)];
+        const AudioClip& in = d.tracks[static_cast<size_t>(t)].clips[static_cast<size_t>(i)];
         const int pick = pickSound(inst.event, inst.owner, t, i, in);
         if (pick < 0) return;
         const AssetId sourceId = in.sounds[static_cast<size_t>(pick)].source;
@@ -1166,8 +1177,35 @@ struct AudioEngine::Impl {
         v->gain = dbToGain(in.volumeDb - random01() * in.volumeRandomDb);
         v->pitch = semitonesToPitch(in.pitchSemitones + (random01() * 2.0f - 1.0f) * in.pitchRandomSemitones);
         v->startFrame = frame;
-        v->fadeInFrames = frames(in.fadeIn);
-        v->fadeOutFrames = frames(in.fadeOut);
+        v->reverse = in.reverse && !d.stream;
+        v->offset = static_cast<double>(in.offset) * rate;
+        v->fadeInCurve = in.fadeInCurve;
+        v->fadeOutCurve = in.fadeOutCurve;
+        float fadeIn = in.fadeIn, fadeOut = in.fadeOut;
+        // clips overlapping on a track that crossfades: the earlier fades out over the overlap, the later in
+        const AudioTrack& track = d.tracks[static_cast<size_t>(t)];
+        if (track.crossfade && in.length > 0.0f) {
+            for (size_t j = 0; j < track.clips.size(); ++j) {
+                const AudioClip& o = track.clips[j];
+                if (static_cast<int>(j) == i || o.length <= 0.0f) continue;
+                if (o.start < in.start && o.end() > in.start && in.end() - in.start > 0.0f) {
+                    const float overlap = std::min(o.end(), in.end()) - in.start;
+                    if (overlap > fadeIn) {
+                        fadeIn = overlap;
+                        v->fadeInCurve = track.crossfadeCurve;
+                    }
+                }
+                if (o.start > in.start && o.start < in.end() && o.end() > in.end()) {
+                    const float overlap = in.end() - o.start;
+                    if (overlap > fadeOut) {
+                        fadeOut = overlap;
+                        v->fadeOutCurve = track.crossfadeCurve;
+                    }
+                }
+            }
+        }
+        v->fadeInFrames = frames(fadeIn);
+        v->fadeOutFrames = frames(fadeOut);
         // where it ends: its length, and the end of the loop pass when the playhead will jump back
         if (in.length > 0.0f) {
             v->lengthStop = frame + frames(in.length);
@@ -1186,6 +1224,20 @@ struct AudioEngine::Impl {
     }
 
     void applyVoice(const Instance& inst, Voice& v) {
+        if (v.slot >= 0 && inst.node) {
+            float gain = 1.0f;
+            double speed = 1.0;
+            voiceLevels(inst, v, gain, speed);
+            if (gain != v.sentGain) {
+                inst.node->setVoiceGain(v.slot, gain);
+                v.sentGain = gain;
+            }
+            if (speed != v.sentRate) {
+                inst.node->setVoiceRate(v.slot, speed);
+                v.sentRate = speed;
+            }
+            return;
+        }
         if (!v.sound) return;
         const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(v.track)];
         float db = track.volumeDb, semitones = 0.0f;
@@ -1212,8 +1264,8 @@ struct AudioEngine::Impl {
         for (int k = current; k <= lastPass; ++k) {
             for (size_t t = 0; t < d.tracks.size(); ++t) {
                 const AudioTrack& track = d.tracks[t];
-                for (size_t i = 0; i < track.instruments.size(); ++i) {
-                    const AudioInstrument& in = track.instruments[i];
+                for (size_t i = 0; i < track.clips.size(); ++i) {
+                    const AudioClip& in = track.clips[i];
                     int& done = inst.triggeredPass[t][i];
                     if (done >= k || !eligible(d, in, k, inst.releasedPass)) continue;
                     const Frame frame = inst.baseFrame + frames(linearTime(d, in.start, k));
@@ -1241,7 +1293,7 @@ struct AudioEngine::Impl {
     }
 
     void pushParams(Instance& inst, bool updateVoice) {
-        if (!inst.voice) return;
+        if (!inst.node || !inst.node->spatialVoice()) return;
         const Listener l = listenerOf(inst.owner);
         const AudioEventDesc& d = *inst.desc;
         SpatialParams p;
@@ -1256,15 +1308,15 @@ struct AudioEngine::Impl {
         p.airAbsorption = d.airAbsorption;
         p.occlusion = d.occlusion;
         p.reverb = d.reverb;
-        if (updateVoice && inst.voice->voice) inst.voice->voice->update(p);
-        inst.voice->write(p);
+        if (updateVoice) inst.node->spatialVoice()->update(p);
+        inst.node->setSpatial(p);
     }
 
     void applyInstance(Instance& inst) {
-        if (!inst.group) return;
+        if (!inst.node) return;
         const float gain = inst.muted ? 0.0f : inst.baseGain * inst.userGain;
         if (gain != inst.appliedGain) {
-            ma_sound_group_set_volume(inst.group.get(), gain);
+            inst.node->setGain(gain);
             inst.appliedGain = gain;
         }
         const float pitch = inst.basePitch * inst.userPitch;
@@ -1303,7 +1355,7 @@ struct AudioEngine::Impl {
             cache.request(v.source, *v.file);  // to learn its length
             return false;
         }
-        return at > v.startFrame && static_cast<double>(at - v.startFrame) * playRate(inst, v) >= static_cast<double>(length);
+        return v.offset + static_cast<double>(std::max<Frame>(0, at - v.startFrame)) * playRate(inst, v) >= static_cast<double>(length);
     }
 
     // One instance, every tick. False when it is over.
@@ -1320,13 +1372,17 @@ struct AudioEngine::Impl {
             shiftInstance(inst, shift);
         }
         if (inst.paused) return true;
-        const bool ringing = inst.voice && inst.voice->voice && inst.voice->voice->ringing();  // a reverb tail
+        if (inst.node) inst.node->collect();
+        const bool ringing = inst.node && inst.node->spatialVoice() && inst.node->spatialVoice()->ringing();  // a reverb tail
         if (inst.stopping) return inst.real && (nowFrame < inst.stopAt || ringing);
         for (auto& [name, p] : inst.params) p.step(dt);
         inst.pending = schedule(inst, nowFrame);
         for (auto& v : inst.voices) {
             bool over = false;
-            if (v->sound) {
+            if (v->slot >= 0) {
+                if (nowFrame >= v->startFrame && inst.node->ended(v->slot)) over = true;
+                else applyVoice(inst, *v);
+            } else if (v->sound) {
                 if (v->pendingStop && nowFrame >= v->fadeInEnd) {
                     ma_sound_set_stop_time_with_fade_in_pcm_frames(v->sound.get(), clampFrame(v->pendingStop), clampFrame(v->pendingFadeFrames));
                     v->pendingStop = 0;
@@ -1339,7 +1395,7 @@ struct AudioEngine::Impl {
                 over = virtualVoiceOver(inst, *v, nowFrame);
             }
             if (over) {
-                unrealizeVoice(*v);
+                unrealizeVoice(inst, *v);
                 v->instrument = -1;
             }
         }
@@ -1414,7 +1470,7 @@ struct AudioEngine::Impl {
                 }
                 scratch.resize(static_cast<size_t>(settings.frameSize) * 2);
                 while (todo >= settings.frameSize) {
-                    ma_engine_read_pcm_frames(&engine, scratch.data(), settings.frameSize, nullptr);
+                    readEngine(&engine, scratch.data(), settings.frameSize, nullptr);
                     todo -= settings.frameSize;
                     pumped += settings.frameSize;
                 }
@@ -1768,7 +1824,7 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
         if (m.realVoices >= m.settings.maxVoices && !m.makeRoom(nullptr, inst->key)) return 0;
     }
     inst->id = m.nextId++;
-    for (const AudioTrack& track : d.tracks) inst->triggeredPass.emplace_back(track.instruments.size(), -1);
+    for (const AudioTrack& track : d.tracks) inst->triggeredPass.emplace_back(track.clips.size(), -1);
     for (const AudioParameterDesc& p : d.parameters) {
         Param& v = inst->params[p.name];
         v.min = p.min;
@@ -1827,7 +1883,8 @@ void AudioEngine::stop(InstanceId id, bool immediate) {
     if (!inst.stopping) {
         inst.stopping = true;
         inst.stopAt = m.engineTime() + m.frames(fade + 0.02);
-        ma_sound_group_set_fade_in_milliseconds(inst.group.get(), -1.0f, 0.0f, static_cast<ma_uint64>(fade * 1000.0f));
+        const ma_uint64 ms = static_cast<ma_uint64>(fade * 1000.0f);
+        inst.node->fade(-1.0f, 0.0f, static_cast<Frame>(ms * m.rate / 1000));
     }
 }
 
@@ -1890,7 +1947,7 @@ void AudioEngine::release(InstanceId id) {
         // what was scheduled for the next pass will not play; what this pass cut at loopEnd plays on
         for (auto& v : inst.voices) {
             if (v->pass > inst.releasedPass && v->startFrame > nowFrame) {
-                m.unrealizeVoice(*v);
+                m.unrealizeVoice(inst, *v);
                 v->instrument = -1;
                 continue;
             }
@@ -1898,6 +1955,7 @@ void AudioEngine::release(InstanceId id) {
                 v->loopCut = false;
                 v->stopFrame = v->lengthStop;
                 v->pendingStop = 0;
+                if (v->slot >= 0 && inst.node) inst.node->setStop(v->slot, v->lengthStop, 0, FadeCurve::Linear);
                 if (v->sound) {
                     ma_sound_reset_stop_time_and_fade(v->sound.get());
                     if (v->lengthStop) ma_sound_set_stop_time_in_pcm_frames(v->sound.get(), Impl::clampFrame(v->lengthStop));
@@ -1912,6 +1970,10 @@ void AudioEngine::release(InstanceId id) {
     for (auto& v : inst.voices) {
         if (!v->loop) continue;
         v->loop = false;
+        if (v->slot >= 0 && inst.node) {
+            inst.node->setLoop(v->slot, false);
+            continue;
+        }
         if (v->sound) {
             ma_sound_set_looping(v->sound.get(), MA_FALSE);
             continue;
@@ -1985,7 +2047,7 @@ void AudioEngine::seek(InstanceId id, float seconds) {
     Instance& inst = *it->second;
     const AudioEventDesc& d = *inst.desc;
     const Frame nowFrame = m.instanceNow(inst, m.engineTime());
-    for (auto& v : inst.voices) m.unrealizeVoice(*v);
+    for (auto& v : inst.voices) m.unrealizeVoice(inst, *v);
     inst.voices.clear();
     double tau = std::max(0.0f, seconds);
     if (d.loopRegion && tau >= d.loopEnd && inst.releasedPass == INT_MAX) {
@@ -2045,6 +2107,25 @@ float AudioEngine::timelinePosition(InstanceId id) const {
     if (it == m.instances.end() || !m.running) return -1.0f;
     const Instance& inst = *it->second;
     return static_cast<float>(Impl::timelineAt(*inst.desc, m.tauOf(inst, m.engineTime()), inst.releasedPass).second);
+}
+
+void AudioEngine::setTrackMetering(InstanceId id, bool on) {
+    std::lock_guard lock(impl_->mutex);
+    auto it = impl_->instances.find(id);
+    if (it == impl_->instances.end()) return;
+    it->second->metering = on;
+    if (it->second->node) it->second->node->setMetering(on);
+}
+
+std::vector<std::array<float, 2>> AudioEngine::takeTrackPeaks(InstanceId id) {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<std::array<float, 2>> out;
+    auto it = impl_->instances.find(id);
+    if (it == impl_->instances.end() || !it->second->node) return out;
+    const size_t tracks = std::max<size_t>(1, it->second->desc->tracks.size());
+    for (size_t t = 0; t < tracks; ++t)
+        out.push_back({it->second->node->takeTrackPeak(static_cast<int>(t), 0), it->second->node->takeTrackPeak(static_cast<int>(t), 1)});
+    return out;
 }
 
 void AudioEngine::startSnapshot(std::string_view name, float intensity) {
@@ -2324,10 +2405,10 @@ AudioStats AudioEngine::stats() const {
     s.instances = static_cast<int>(m.instances.size());
     for (const auto& [id, inst] : m.instances) {
         if (!inst->real) ++s.virtualInstances;
-        s.voices3d += inst->real && inst->voice ? 1 : 0;
+        s.voices3d += inst->real && inst->node && inst->node->spatialVoice() ? 1 : 0;
         s.spatialVoices += inst->real && inst->spatialized ? 1 : 0;
         for (const auto& v : inst->voices) {
-            s.voices += v->sound ? 1 : 0;
+            s.voices += v->real() ? 1 : 0;
             s.waiting += v->waiting ? 1 : 0;
         }
     }
@@ -2373,7 +2454,7 @@ std::vector<InstanceInfo> AudioEngine::instanceInfos() const {
         info.paused = inst->paused;
         info.stopping = inst->stopping;
         info.spatialized = inst->spatialized;
-        for (const auto& v : inst->voices) info.voices += v->sound ? 1 : 0;
+        for (const auto& v : inst->voices) info.voices += v->real() ? 1 : 0;
         info.timeline = static_cast<float>(Impl::timelineAt(d, m.tauOf(*inst, nowFrame), inst->releasedPass).second);
         info.bus = d.bus.empty() ? "Master" : d.bus;
         out.push_back(std::move(info));
@@ -2390,7 +2471,7 @@ uint32_t AudioEngine::readFrames(float* out, uint32_t frameCount) {
         return 0;
     }
     ma_uint64 read = 0;
-    ma_engine_read_pcm_frames(&m.engine, out, frameCount, &read);
+    readEngine(&m.engine, out, frameCount, &read);
     return static_cast<uint32_t>(read);
 }
 

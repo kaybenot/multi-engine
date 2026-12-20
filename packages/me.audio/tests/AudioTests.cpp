@@ -86,7 +86,7 @@ void testDistance() {
 
 void testEventJson() {
     AudioEventDesc d;
-    AudioInstrument& in = d.simpleInstrument();
+    AudioClip& in = d.simpleInstrument();
     in.sounds = {{0x1234, 1.0f}, {0xabcd, 3.0f}};
     in.playlist = Playlist::Shuffle;
     in.loop = true;
@@ -98,8 +98,8 @@ void testEventJson() {
     d.stealing = Stealing::None;
     CHECK(d.isSimple() && d.loops());
     AudioEventDesc r = AudioEventDesc::fromJson(d.toJson());
-    CHECK(r.isSimple() && r.tracks.size() == 1 && r.tracks[0].instruments.size() == 1);
-    const AudioInstrument& ri = r.simpleInstrument();
+    CHECK(r.isSimple() && r.tracks.size() == 1 && r.tracks[0].clips.size() == 1);
+    const AudioClip& ri = r.simpleInstrument();
     CHECK(ri.sounds.size() == 2 && ri.sounds[1].source == 0xabcd && near(ri.sounds[1].weight, 3.0f));
     CHECK(ri.playlist == Playlist::Shuffle && ri.loop && near(r.volumeDb, -3.0f) && near(r.pitchRandomSemitones, 2.0f));
     CHECK(r.bus == "SFX" && r.rolloff == Rolloff::Linear && r.maxInstances == 4 && r.stealing == Stealing::None);
@@ -107,9 +107,9 @@ void testEventJson() {
     // stage-1 files: {"sounds", "playlist", "loop"} = one track with one instrument
     const AudioEventDesc h = AudioEventDesc::fromJson(
         nlohmann::json{{"sounds", {"00000000000000ff"}}, {"loop", true}, {"playlist", "sequential"}, {"minDistance", 5}, {"maxDistance", 2}});
-    CHECK(h.tracks.size() == 1 && h.tracks[0].instruments.size() == 1);
+    CHECK(h.tracks.size() == 1 && h.tracks[0].clips.size() == 1);
     CHECK(h.allSounds().size() == 1 && h.allSounds()[0] == 0xff);
-    CHECK(h.tracks[0].instruments[0].loop && h.tracks[0].instruments[0].playlist == Playlist::Sequential && h.loops());
+    CHECK(h.tracks[0].clips[0].loop && h.tracks[0].clips[0].playlist == Playlist::Sequential && h.loops());
     CHECK(near(h.minDistance, 5.0f) && near(h.maxDistance, 5.0f) && h.spatial);  // nonsense is clamped
 
     // a timeline: tracks, parameters, automation, a condition, the loop region
@@ -118,7 +118,7 @@ void testEventJson() {
     AudioTrack a;
     a.name = "Engine";
     a.volumeDb = -2.0f;
-    AudioInstrument i1;
+    AudioClip i1;
     i1.start = 0.5f;
     i1.length = 2.0f;
     i1.sounds = {{0x10, 1.0f}};
@@ -127,7 +127,7 @@ void testEventJson() {
     i1.conditionParameter = "Speed";
     i1.conditionMin = 20.0f;
     i1.conditionMax = 80.0f;
-    a.instruments.push_back(i1);
+    a.clips.push_back(i1);
     AutomationCurve c;
     c.target = AutomationTarget::Pitch;
     c.parameter = "Speed";
@@ -145,7 +145,7 @@ void testEventJson() {
     CHECK(tr.parameters.size() == 1 && tr.findParameter("Speed") && near(tr.findParameter("Speed")->max, 100.0f) &&
           near(tr.findParameter("Speed")->defaultValue, 10.0f) && near(tr.findParameter("Speed")->seekSpeed, 50.0f));
     CHECK(!tr.findParameter("Nope"));
-    const AudioInstrument& ti = tr.tracks[0].instruments[0];
+    const AudioClip& ti = tr.tracks[0].clips[0];
     CHECK(near(ti.start, 0.5f) && near(ti.length, 2.0f) && near(ti.fadeIn, 0.1f) && near(ti.probability, 0.5f));
     CHECK(ti.conditionParameter == "Speed" && near(ti.conditionMin, 20.0f) && near(ti.conditionMax, 80.0f));
     CHECK(tr.loopRegion && near(tr.loopStart, 0.5f) && near(tr.loopEnd, 2.5f));
@@ -231,8 +231,8 @@ std::shared_ptr<AudioEventDesc> timelineEvent() {
     d->tracks.push_back(AudioTrack{});
     return d;
 }
-AudioInstrument instrument(AssetId sound, float start, float length) {
-    AudioInstrument in;
+AudioClip instrument(AssetId sound, float start, float length) {
+    AudioClip in;
     in.sounds = {{sound, 1.0f}};
     in.start = start;
     in.length = length;
@@ -247,9 +247,9 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // two tracks: 0 .. 0.3 s, and 0.6 s .. the end of the 1 s sound
     {
         auto d = timelineEvent();
-        d->tracks[0].instruments.push_back(instrument(shortId, 0.0f, 0.3f));
+        d->tracks[0].clips.push_back(instrument(shortId, 0.0f, 0.3f));
         d->tracks.push_back(AudioTrack{});
-        d->tracks[1].instruments.push_back(instrument(shortId, 0.6f, 0.0f));
+        d->tracks[1].clips.push_back(instrument(shortId, 0.6f, 0.0f));
         const InstanceId id = engine.play(0x5001, d, p);
         CHECK(id != 0);
         const auto e = run(2.0f);
@@ -264,7 +264,7 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // a loop region 0 .. 0.5 s around an instrument of 0.2 s: it plays every 0.5 s until released
     {
         auto d = timelineEvent();
-        d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.2f));
+        d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.2f));
         d->loopRegion = true;
         d->loopStart = 0.0f;
         d->loopEnd = 0.5f;
@@ -290,8 +290,8 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // its start; released, it plays its 2 s sound to the end
     {
         auto d = timelineEvent();
-        AudioInstrument in = instrument(toneId, 0.0f, 0.0f);
-        d->tracks[0].instruments.push_back(in);
+        AudioClip in = instrument(toneId, 0.0f, 0.0f);
+        d->tracks[0].clips.push_back(in);
         d->loopRegion = true;
         d->loopEnd = 0.4f;
         const InstanceId id = engine.play(0x5003, d, p);
@@ -307,10 +307,10 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     // an instrument's fade-in, then its end with a fade-out
     {
         auto d = timelineEvent();
-        AudioInstrument in = instrument(toneId, 0.0f, 0.6f);
+        AudioClip in = instrument(toneId, 0.0f, 0.6f);
         in.fadeIn = 0.3f;
         in.fadeOut = 0.2f;
-        d->tracks[0].instruments.push_back(in);
+        d->tracks[0].clips.push_back(in);
         engine.play(0x5004, d, p);
         const auto e = run(0.8f);
         const double full = energyAt(e, 0.32f, 0.38f);
@@ -324,11 +324,11 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     {
         auto d = timelineEvent();
         d->tracks[0].mute = true;
-        d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.5f));
+        d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.5f));
         d->tracks.push_back(AudioTrack{});
-        AudioInstrument never = instrument(toneId, 0.0f, 0.5f);
+        AudioClip never = instrument(toneId, 0.0f, 0.5f);
         never.probability = 0.0f;
-        d->tracks[1].instruments.push_back(never);
+        d->tracks[1].clips.push_back(never);
         engine.play(0x5005, d, p);
         const auto e = run(0.3f);
         CHECK(energyAt(e, 0.0f, 0.3f) < 1e-6);
@@ -343,11 +343,11 @@ void testParameters(AssetId toneId) {
     // a condition: plays only while Speed is in 0.5 .. 1 when the playhead reaches it
     auto c = timelineEvent();
     c->parameters.push_back({"Speed", 0.0f, 1.0f, 0.0f, 0.0f});
-    AudioInstrument in = instrument(toneId, 0.0f, 0.3f);
+    AudioClip in = instrument(toneId, 0.0f, 0.3f);
     in.conditionParameter = "Speed";
     in.conditionMin = 0.5f;
     in.conditionMax = 1.0f;
-    c->tracks[0].instruments.push_back(in);
+    c->tracks[0].clips.push_back(in);
     engine.play(0x6001, c, p);
     CHECK(energyAt(run(0.2f), 0.0f, 0.2f) < 1e-6);
     PlayParams fast = p;
@@ -360,7 +360,7 @@ void testParameters(AssetId toneId) {
     // automation: the track's volume against Speed (0 dB at 0, -20 dB at 1)
     auto a = timelineEvent();
     a->parameters.push_back({"Speed", 0.0f, 1.0f, 0.0f, 0.0f});
-    a->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 1.5f));
+    a->tracks[0].clips.push_back(instrument(toneId, 0.0f, 1.5f));
     AutomationCurve curve;
     curve.parameter = "Speed";
     curve.points = {{0.0f, 0.0f}, {1.0f, -20.0f}};
@@ -378,8 +378,8 @@ void testParameters(AssetId toneId) {
     // seeking: the value moves 2 units per second towards what is set
     auto s = timelineEvent();
     s->parameters.push_back({"Rpm", 0.0f, 10.0f, 0.0f, 2.0f});
-    s->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.0f));
-    s->tracks[0].instruments.back().loop = true;
+    s->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.0f));
+    s->tracks[0].clips.back().loop = true;
     const InstanceId si = engine.play(0x6003, s, p);
     engine.setParameter(si, "Rpm", 10.0f);
     run(1.0f);
@@ -393,11 +393,11 @@ void testParameters(AssetId toneId) {
     // a global parameter (audio.project.json) drives a condition of any event
     CHECK(near(engine.globalParameter("Danger"), 0.0f));
     auto g = timelineEvent();
-    AudioInstrument gi = instrument(toneId, 0.0f, 0.3f);
+    AudioClip gi = instrument(toneId, 0.0f, 0.3f);
     gi.conditionParameter = "Danger";
     gi.conditionMin = 0.5f;
     gi.conditionMax = 1.0f;
-    g->tracks[0].instruments.push_back(gi);
+    g->tracks[0].clips.push_back(gi);
     engine.play(0x6004, g, p);
     CHECK(energyAt(run(0.2f), 0.0f, 0.2f) < 1e-6);
     engine.setGlobalParameter("Danger", 1.0f, true);
@@ -415,8 +415,8 @@ void testSnapshots(AssetId toneId, AssetId highId) {
     p.owner = &g_owner;
     auto d = timelineEvent();
     d->bus = "SFX";
-    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.0f));
-    d->tracks[0].instruments.back().loop = true;
+    d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.0f));
+    d->tracks[0].clips.back().loop = true;
     const InstanceId id = engine.play(0x7001, d, p);
     const double full = energyAt(run(0.2f), 0.05f, 0.2f);
     CHECK(full > 1.0);
@@ -436,8 +436,8 @@ void testSnapshots(AssetId toneId, AssetId highId) {
     // Muffle: Master lowpass at 300 Hz: a 6 kHz tone all but vanishes
     const InstanceId h = engine.play(0x7002, [&] {
         auto hd = timelineEvent();
-        hd->tracks[0].instruments.push_back(instrument(highId, 0.0f, 0.0f));
-        hd->tracks[0].instruments.back().loop = true;
+        hd->tracks[0].clips.push_back(instrument(highId, 0.0f, 0.0f));
+        hd->tracks[0].clips.back().loop = true;
         return hd;
     }(), p);
     const double bright = energyAt(run(0.2f), 0.05f, 0.2f);
@@ -548,7 +548,7 @@ void testAcoustics(AssetId toneId) {
     auto d = timelineEvent();
     d->spatial = true;
     d->reverb = false;
-    d->tracks[0].instruments.push_back(instrument(toneId, 0.0f, 0.1f));
+    d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.1f));
     PlayParams p;
     p.owner = &other;
     p.positioned = true;
@@ -567,6 +567,7 @@ void testAcoustics(AssetId toneId) {
 
 #include "EngineTests.inl"
 #include "LegacyRender.inl"
+#include "ClipTests.inl"
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -707,6 +708,7 @@ int main(int argc, char** argv) {
     testPanner();
     testEngine();
     testLegacyRender(false);
+    testClips();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

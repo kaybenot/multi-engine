@@ -359,4 +359,33 @@ Each is checked again (license file, version) when it goes in.
 
 ## 14. Changes during implementation
 
-(Filled in as stages land.)
+### Stage 1: the event renderer
+
+- **`EventNode` replaced the per-voice `ma_sound` and the per-instance group** for decoded sounds, as planned.
+  Streamed sounds stay `ma_sound`s (miniaudio reads their pages) but play into the node's input bus of their
+  track, so tracks, gain and the 3D voice are the node's for them too. The device callback, the silent pump and
+  `readFrames` read the graph in pieces of at most 512 frames (`readEngine`), so every processing call of a node
+  starts at the graph's time and commands land on exact frames whatever block size the project uses.
+- **Faster**: 256 voices 2D 1.13 -> 0.78 ms per block (-31%), 3D 1.11 ms instead of 2.17 ms (-49%); see the
+  benchmark. The +3% budget for events without effects is met with room to spare.
+- **What sounds the same, what does not** (`audio_tests`, scenes of `LegacyRender.inl` against the render of
+  0.4): a plain one-shot, a loop region with release, the 3D panner while the sound moves, streamed sounds and a
+  start in the middle of the timeline are identical sample by sample (up to 3 steps of 16 bits), including
+  miniaudio's one frame of resampler delay, which the renderer keeps (a clip's first output sample is the one
+  before its offset). The rest differ where 0.4 had defects, and nowhere else (checked block by block, 0.5 dB):
+  - *A fade set before a clip's first sample started late* by where the clip began inside its processing block
+    (up to one block). For a fade-in that meant the first frames played unfaded and then dropped to silence: a
+    click (scene "timeline", up to 19.7 dB in that block). Fades are exact now.
+  - *Hard clipping of an instance's mix* at full scale once its event fade had run (miniaudio's fader clips
+    whenever it is active). Now only the bus limiter limits (scene "start-time": 1.4 dB less gain reduction).
+  - *Pitch ratios were rounded down to 1/1000* (miniaudio's linear resampler takes the ratio as n / 1000). Exact
+    now: a pitched clip plays at most 0.35 cents higher than before, which moves samples but not what is heard.
+  - *Gain changed in steps* once per tick; now it ramps over a block (no zipper noise on moving automation).
+- **The reference** of 0.4 stays in `tests/data/legacy-render-0.4.bin`; `tests/data/legacy-render.bin` is now
+  the render of this engine and is compared sample by sample, so any later change to how old events sound fails
+  the test.
+- **Crossfades only for format 3.** Tracks read from version 2 files keep `crossfade: false`: overlapping clips
+  there were added up, and still are.
+- **A cut lands on a frame**: the second half's offset is the first half's plus the frames between them, so the
+  two halves are the clip sample for sample (test). A cut between frames would interpolate the second half by a
+  fraction of a frame.

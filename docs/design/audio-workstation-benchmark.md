@@ -45,3 +45,36 @@ What it says:
 - **Virtual instances** cost the control thread about 0.08 µs each per tick and nothing on the audio thread
   (`virtual-1000` mixes like `oneshots-64-3d`).
 - **The control tick** stays under 0.1 ms on average in every scene; its worst case is noise of the machine.
+
+## Stage 1: the event renderer (`EventNode`)
+
+One node per real instance renders its clips (decoded data read directly, offset, reverse, fade curves) instead of
+a `ma_sound` per voice and a group per instance.
+
+| Scene | What | Voices (virtual) | Mix avg ms | 99% ms | Worst ms | % of real time | Tick avg ms | Tick worst ms |
+|---|---|---|---|---|---|---|---|---|
+| oneshots-64 | 64 sounds, 2D, mono | 64 (0) | 0.210 | 0.409 | 3.113 | 2.0% | 0.006 | 0.050 |
+| oneshots-256 | 256 sounds, 2D, mono | 256 (0) | 0.757 | 1.403 | 1.408 | 7.1% | 0.025 | 0.057 |
+| oneshots-64-3d | 64 sounds, 3D (built-in panner), mono | 64 (0) | 0.271 | 0.433 | 0.459 | 2.5% | 0.007 | 0.016 |
+| oneshots-256-3d | 256 sounds, 3D (built-in panner), mono | 256 (0) | 1.106 | 1.858 | 1.868 | 10.4% | 0.035 | 0.150 |
+| oneshots-256-stereo | 256 sounds, 2D, stereo | 256 (0) | 0.802 | 1.083 | 1.163 | 7.5% | 0.026 | 0.146 |
+| chains-32 | 32 sounds, each with EQ (3 bands) + compressor + delay | 32 (0) | 0.540 | 0.785 | 3.691 | 5.1% | 0.005 | 0.028 |
+| chain-shared | 32 sounds into one bus with EQ (3 bands) + compressor + delay | 32 (0) | 0.162 | 0.311 | 0.516 | 1.5% | 0.004 | 0.115 |
+| virtual-1000 | 1000 3D sounds, 64 voices (936 virtual) | 64 (936) | 0.284 | 0.464 | 0.541 | 2.7% | 0.092 | 0.238 |
+| automation-100 | 100 sounds, volume + pitch automation on a moving parameter | 100 (0) | 0.293 | 0.414 | 0.502 | 2.7% | 0.013 | 0.090 |
+
+Against the baseline (average mix time):
+
+| Scene | Stage 0 | Stage 1 | Change |
+|---|---|---|---|
+| oneshots-64 | 0.297 ms | 0.210 ms | -29% |
+| oneshots-256 | 1.127 ms | 0.757 ms | -33% |
+| oneshots-64-3d | 0.551 ms | 0.271 ms | -51% |
+| oneshots-256-3d | 2.172 ms | 1.106 ms | -49% |
+| oneshots-256-stereo | 1.242 ms | 0.802 ms | -35% |
+| virtual-1000 | 0.553 ms | 0.284 ms | -49% |
+| automation-100 | 0.544 ms | 0.293 ms | -46% |
+
+The scenes with bus chains change little (the chains are the same code; the voices feeding them got cheaper).
+The single worst blocks of 3 ms in two scenes are the machine (they do not repeat between runs; the 99th percentile
+stays near the average).

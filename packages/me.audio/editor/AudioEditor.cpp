@@ -535,7 +535,7 @@ private:
         const fs::path audioDir = context_->project().audioDir();
         const fs::path target = isUnder(folder, audioDir / "Events") ? folder : audioDir / "Events";
         AudioEventDesc d;
-        AudioInstrument& in = d.simpleInstrument();
+        AudioClip& in = d.simpleInstrument();
         for (AssetId id : sounds) in.sounds.push_back({id, 1.0f});
         std::string stem = "New Audio Event";
         if (!sounds.empty())
@@ -642,7 +642,7 @@ private:
             if (!d.isSimple())
                 throw ToolError("This event is a timeline (several instruments, a loop region, automation or conditions): change its "
                                 "instruments with settings.tracks.");
-            AudioInstrument& in = d.simpleInstrument();
+            AudioClip& in = d.simpleInstrument();
             if (args.has("sounds")) {
                 in.sounds.clear();
                 for (const nlohmann::json& sj : args.get("sounds")) in.sounds.push_back({AssetDatabase::idFromString(soundId(sj)), 1.0f});
