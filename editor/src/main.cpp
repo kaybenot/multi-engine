@@ -10,6 +10,10 @@
 //   --user-dir: the per-user settings (preferences, themes, layout, MCP address) in this folder instead of
 //   %APPDATA%/MultiEngine/Editor (tests, a second editor with its own settings)
 //   --open: a file of the project to open at start (scene, shader graph, ...), as a double-click would
+//   --create-project <parent folder> --name <name> [--game-type multiplayer|singleplayer|both] [--git]: a new project
+//   from this engine's template in <parent folder>/<name>, then opened (with --git a repository and a first commit).
+//   Used by Multi Engine Hub, so the template always matches the engine version. A project that cannot be created:
+//   "ERROR: ..." on stderr and exit code 1 before any window opens; created: its folder on stdout.
 // Without --project the project hub opens (pick, create or clone a project).
 #include <cctype>
 #include <chrono>
@@ -26,6 +30,7 @@
 #include <imgui.h>
 
 #include "CrashHandler.h"
+#include "ProjectTools.h"
 #include "EditorApp.h"
 #include "EditorSettings.h"
 #include "LogBuffer.h"
@@ -37,6 +42,16 @@
 #include "me/render/AppWindow.h"
 
 using namespace me;
+
+namespace {
+// A project name becomes a folder name: no path separators or characters Windows refuses in file names.
+bool validProjectName(const std::string& name) {
+    if (name.empty() || name == "." || name == ".." || name.back() == '.' || name.back() == ' ') return false;
+    for (unsigned char c : name)
+        if (c < 32 || std::strchr("<>:\"/\\|?*", c)) return false;
+    return true;
+}
+}  // namespace
 
 int main(int argc, char** argv) {
     me::profiling::setThreadName("Main");
@@ -55,6 +70,9 @@ int main(int argc, char** argv) {
     options.shaderDir = ME_SHADER_DIR;
     bool graphicsFlag = false;  // --tier / --rhi given (they win over Preferences > Graphics)
     std::filesystem::path userDirFlag;
+    std::filesystem::path createParent;  // --create-project
+    std::string createName, createType = "multiplayer";
+    bool createGit = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
         else if (std::strcmp(argv[i], "--no-vsync") == 0) settings.context.vsync = false;
@@ -64,6 +82,10 @@ int main(int argc, char** argv) {
         }
         else if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) options.project = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--open") == 0 && i + 1 < argc) options.open = editor::pathFromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--create-project") == 0 && i + 1 < argc) createParent = editor::pathFromUtf8(argv[++i]);
+        else if (std::strcmp(argv[i], "--name") == 0 && i + 1 < argc) createName = argv[++i];
+        else if (std::strcmp(argv[i], "--game-type") == 0 && i + 1 < argc) createType = argv[++i];
+        else if (std::strcmp(argv[i], "--git") == 0) createGit = true;
         else if (std::strcmp(argv[i], "--user-dir") == 0 && i + 1 < argc) userDirFlag = editor::pathFromUtf8(argv[++i]);
         else if (std::strcmp(argv[i], "--self-test") == 0 && i + 1 < argc) options.selfTest = argv[++i];
         else if (std::strcmp(argv[i], "--report") == 0 && i + 1 < argc) options.selfTestReport = editor::pathFromUtf8(argv[++i]);
@@ -150,6 +172,26 @@ int main(int argc, char** argv) {
         options.managedDir = installed / "bin" / "managed";
         options.shaderDir = installed / "bin" / "shaders";
         settings.shaderDirectory = editor::pathToUtf8(options.shaderDir);
+    }
+    // --create-project: made before the window opens, so a failure ends the process at once with a reason
+    if (!createParent.empty()) {
+        GameType gameType = GameType::Multiplayer;
+        std::string createError;
+        Project created;
+        if (!gameTypeFromName(createType, gameType)) {
+            createError = "unknown game type '" + createType + "' (multiplayer, singleplayer or both)";
+        } else if (!validProjectName(createName)) {
+            createError = "invalid project name '" + createName + "'";
+        } else if (editor::createProject(options.engineDir, createParent, createName, gameType, created, &createError)) {
+            std::printf("%s\n", editor::pathToUtf8(created.root).c_str());
+            std::fflush(stdout);
+            options.project = created.root;
+            options.initGit = createGit;
+        }
+        if (options.project.empty()) {
+            std::fprintf(stderr, "ERROR: cannot create the project: %s\n", createError.c_str());
+            return 1;
+        }
     }
     settings.imguiIniFile = editor::pathToUtf8(options.userDir / "layout.ini");
     // Preferences > Graphics: preview of the Compat tier (the device is made with it; --tier wins)

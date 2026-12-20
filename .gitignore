@@ -20,3 +20,6 @@ dist/
 
 # Images from the renderer tests (render_tests --gpu / --vfx) if one is run from the repository root
 /*.ppm
+
+# Python bytecode (scripts/release)
+__pycache__/

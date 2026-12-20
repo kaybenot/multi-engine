@@ -93,6 +93,8 @@ The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP 
 
 **Branches and commits.** Larger pieces of work are developed on a feature branch and merged into `main` through a pull request. Commit messages and pull request descriptions say what changed and why, in English.
 
+**Releases.** Never change the engine version by hand. Every push to `main` refreshes the "Release v<version>" pull request (branch `release/next`: the version bump and a `CHANGELOG.md` section from the titles of merged pull requests, so write titles that read well in a changelog). Merging it builds Windows and Linux archives, tags `v<version>` and publishes a GitHub Release with `engine-release.json`, which the [hub](https://github.com/kaybenot/multi-engine-hub) reads. Label a pull request `skip-changelog` to leave it out; label the release pull request `release:patch` or `release:major` to change the default minor bump. Details: [releases](docs/design/releases.md).
+
 ## AI assistants and the editor
 
 The editor exposes an MCP server on `http://127.0.0.1:47100/mcp`. When you work on a game project, prefer its tools (`scene_*`, `csharp_check`, `play_run`, ...) to editing files by hand. Without the editor, `bin/tools/Engine.Tools.dll` gives `docs list` / `docs read <id>`, `api <name>`, `api-overview` and `lint <game folder>`. See [AI assistants (MCP)](docs/engine-guide.md#ai-assistants-mcp) in the engine guide.
