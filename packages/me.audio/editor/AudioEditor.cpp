@@ -679,7 +679,7 @@ private:
         nlohmann::json buses = nlohmann::json::array();
         for (const BusDesc& b : mixer.buses) {
             nlohmann::json effects = nlohmann::json::array();
-            for (const EffectDesc& e : b.effects) effects.push_back(EffectDesc::typeName(e.type));
+            for (const EffectElement& e : b.chain) effects.push_back(e.plugin);
             buses.push_back({{"name", b.name}, {"parent", b.parent.empty() ? "Master" : b.parent}, {"volumeDb", b.volumeDb}, {"effects", effects}});
         }
         nlohmann::json globals = nlohmann::json::array();

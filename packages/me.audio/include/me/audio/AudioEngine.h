@@ -217,6 +217,15 @@ public:
     // Where the instance's playhead is on the event's timeline (seconds; -1: not playing).
     float timelinePosition(InstanceId id) const;
 
+    // The event of a playing instance changed (the editor's preview of what it edits): values of effects, track
+    // volumes and sends change in place, a chain of another shape crossfades, clips added or moved play where
+    // they are; a change of tracks, sends, bus or 3D makes the instance's node again (a short fade).
+    void updateEvent(InstanceId id, std::shared_ptr<const AudioEventDesc> desc);
+    // A number an effect of a bus shows (its gain reduction, ...): AudioEffect::readout.
+    float busReadout(std::string_view bus, const std::string& elementId, int index);
+    // A plugin is unregistered: every chain that has it is made again without it (PluginRegistry calls it).
+    void pluginRemoved(const char* id);
+
     // ---- meters of an instance's tracks (the editor's preview; off by default, they cost a little in the mix)
     void setTrackMetering(InstanceId id, bool on);
     // The highest sample of each track's two channels since the last call (linear, 1 = full scale), after the

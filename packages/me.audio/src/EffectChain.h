@@ -1,0 +1,102 @@
+#pragma once
+// A chain of effects as it runs: the plugins of a track's, an event's or a bus's chain (me/audio/Plugin.h), in
+// order, with their parameters ramped per block, bypass with a short crossfade, elements whose plugin is missing
+// (they pass the sound through), protection from a plugin that outputs NaN or infinity (it is replaced by its input
+// and reported once), and the two elements the engine places itself: the fader (the event's volume and fades, from
+// a gain curve the owner computes) and the spatializer (a plugin with kPluginSpatial: 1 or 2 channels in, stereo
+// out).
+//
+// Threads: made, prepared and changed on the control thread; process() on the audio thread. Values reach the
+// audio thread through a buffer guarded by a flag the audio thread only tries (it keeps the previous block's
+// values while a write is in progress), as BusStrip's parameters did. A change of the chain's shape (elements
+// added, removed, moved, another plugin) makes a new EffectChain; its owner crossfades from the old one.
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "me/audio/AudioEvent.h"
+#include "me/audio/Plugin.h"
+
+namespace me::audio {
+
+class EffectChain {
+public:
+    struct Element;  // one effect as it runs
+
+    struct Setup {
+        uint32_t sampleRate = 48000;
+        uint32_t maxFrames = 4096;
+        uint32_t channels = 2;    // in
+        bool fader = false;       // an implicit fader before the first element when the chain has none
+        // the spatial plugin of an implicit spatializer after the last element (an event with 3D and no explicit
+        // spatializer); empty: none
+        std::string spatialPlugin;
+        // a spatializer element (explicit or implicit) uses this plugin instead of its own (the engine's choice
+        // within the budget of spatial voices); empty: its own
+        std::string spatialOverride;
+    };
+
+    EffectChain(const std::vector<EffectElement>& elements, const Setup& setup);
+    ~EffectChain();
+    EffectChain(const EffectChain&) = delete;
+    EffectChain& operator=(const EffectChain&) = delete;
+
+    // The plugins of `elements` in order (ids and plugin ids): whether setValues() is enough.
+    bool sameShape(const std::vector<EffectElement>& elements) const;
+    static std::string signature(const std::vector<EffectElement>& elements);
+    // New parameter values and bypass of a chain of the same shape (control thread).
+    void setValues(const std::vector<EffectElement>& elements);
+    // One parameter now (snapshots, modulation): element index, parameter index (control thread).
+    void setParam(int element, int param, float value);
+    int find(const std::string& elementId) const;
+    int count() const;
+    const PluginInfo* info(int element) const;  // null for a missing plugin or the fader
+
+    uint32_t channels() const { return channels_; }        // in
+    uint32_t outChannels() const { return outChannels_; }  // after the last element
+    bool spatial() const;          // it has a spatializer
+    AudioEffect* spatialEffect();  // the spatializer's plugin (main-thread updates), or null
+    bool hasFader() const;
+    // The longest tail of its elements, and its latency (frames).
+    uint32_t tailFrames() const { return tail_; }
+    uint32_t latencyFrames() const { return latency_; }
+    bool ringing() const;  // an element says it still sounds (a spatializer's room reverb)
+    bool needsSidechain(int element) const;
+    // Any thread: an element's readout (gain reduction ...).
+    float readout(int element, int index) const;
+    // Any thread: the index of an element that went faulty since the last call (-1: none).
+    int takeFault();
+    void reset();  // control thread: forget what sounded
+    // Audio thread: when the chain is only the fader and one effect that processes interleaved buffers (a 3D event
+    // without effects: fader + spatializer), runs it without the planar copies; false when it cannot (the caller
+    // then calls process()). `io` already has the fader's gain applied.
+    bool processDirect(const float* io, float* out, uint32_t frames, const SpatialParams* spatial);
+
+    // Audio thread. `io`: interleaved, channels() in; out: interleaved, outChannels() (may be `io` when they are
+    // the same). `fader`: the fader's gain per frame (null: 1). `sidechain[i]`: the key input (interleaved
+    // stereo) of element i, null when nothing is routed to it. `spatial`: the 3D view of this block.
+    void process(const float* io, float* out, uint32_t frames, const float* fader = nullptr, const float* const* sidechain = nullptr,
+                 const SpatialParams* spatial = nullptr, const Transport* transport = nullptr);
+
+private:
+    void copyValues(const std::vector<EffectElement>& elements, std::vector<float>& values, std::vector<uint8_t>& bypass) const;
+
+    uint32_t rate_ = 48000;
+    uint32_t maxFrames_ = 4096;
+    uint32_t channels_ = 2, outChannels_ = 2;
+    uint32_t tail_ = 0, latency_ = 0;
+    std::vector<std::unique_ptr<Element>> elements_;
+    // planar buffers: two of 2 x maxFrames (ping-pong) and the dry copy for crossfades
+    std::vector<float> a_, b_, dry_, key_[2];
+    std::vector<float> zeros_;
+    // values: control writes `shared_` under the flag, audio copies it into `audio_`
+    std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
+    std::vector<float> shared_, audio_;
+    std::vector<uint8_t> sharedBypass_, audioBypass_;
+    uint32_t sharedVersion_ = 0, audioVersion_ = 0;
+    std::atomic<int> fault_{-1};
+};
+
+}  // namespace me::audio

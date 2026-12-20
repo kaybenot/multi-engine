@@ -1,0 +1,14 @@
+{
+  "id": "com.example.audiogain",
+  "displayName": "Audio Gain (custom effect example)",
+  "version": "1.0.0",
+  "engine": "0.4.0",
+  "category": "Examples",
+  "description": "A project package with its own audio effect, written in C++ against the engine's SDK: it registers the plugin com.example.gain (a volume knob with a soft clipper) with me.audio. In the Audio Designer and the Audio Mixer it is in the Effects list under Utility, with a panel made from its parameters; it works on a track, an event and a bus. build.bat test builds it and plays sound through it.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.audio": "^0.5.0"
+  },
+  "contexts": ["client", "editor"],
+  "native": ["runtime"]
+}

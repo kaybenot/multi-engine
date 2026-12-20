@@ -66,6 +66,30 @@ struct AudioParameterDesc {
     static AudioParameterDesc fromJson(const nlohmann::json& j);
 };
 
+// An element of an effect chain (of a track, of an event, of a bus): which plugin (me/audio/Plugin.h), its
+// parameters by id, its own state, and what keys it. A plugin that is not registered (its package is off) keeps
+// everything as it was read and passes the sound through.
+struct EffectElement {
+    std::string id;      // stable within its chain's owner ("fx1"): addresses of automation and snapshots use it
+    std::string plugin;  // "me.compressor", "com.studio.myfx"
+    bool bypass = false;
+    std::vector<std::pair<std::string, float>> params;  // parameter id -> value; missing: the plugin's default
+    nlohmann::json state;  // the plugin's own settings (AudioEffect::saveState), null when none
+    // What keys it (a compressor's sidechain): on a bus, another bus; on an event's track, another track's id.
+    std::string sidechain;
+
+    float param(std::string_view id, float fallback) const;
+    void setParam(std::string_view id, float value);
+    nlohmann::json toJson() const;
+    static EffectElement fromJson(const nlohmann::json& j);
+};
+
+// A copy of a signal sent to a bus of the mixer at a level: a track's send to a shared reverb, a bus's send.
+struct SendDesc {
+    std::string bus;
+    float levelDb = 0.0f;
+};
+
 // The shape of a fade: Linear (gain rises evenly), EqualPower (sine: two of them crossfading keep the loudness),
 // Exponential (slow start: even in decibels), SCurve (smooth at both ends).
 enum class FadeCurve : uint8_t { Linear, EqualPower, Exponential, SCurve };
@@ -125,11 +149,20 @@ struct AudioTrack {
     FadeCurve crossfadeCurve = FadeCurve::EqualPower;
     std::vector<AudioClip> clips;
     std::vector<AutomationCurve> automation;
+    std::vector<EffectElement> chain;  // effects on the track's sound, after its volume
+    // Copies of the track's sound (after its chain) to buses of the mixer, e.g. a shared reverb. They leave before
+    // the event's chain: what is sent is not spatialized.
+    std::vector<SendDesc> sends;
 };
 
 struct AudioEventDesc {
     std::vector<AudioTrack> tracks;
     std::vector<AudioParameterDesc> parameters;  // local parameters
+    // Effects on the sum of the tracks. Two elements the engine places itself when the chain does not have them:
+    // the fader ("me.fader": the event's volume and fades) first, and for a 3D event a spatializer (a plugin with
+    // kPluginSpatial: the panner, Steam Audio) last, set up from the 3D fields below. Placed explicitly, effects
+    // before the spatializer work on the source, after it on the stereo picture.
+    std::vector<EffectElement> chain;
     // The playhead jumps from loopEnd back to loopStart until the event is released or stopped.
     bool loopRegion = false;
     float loopStart = 0.0f;
@@ -215,7 +248,8 @@ inline float dbToGain(float db) { return db <= -80.0f ? 0.0f : std::pow(10.0f, d
 inline float semitonesToPitch(float semitones) { return std::pow(2.0f, semitones / 12.0f); }
 
 // ---- Mixer.json
-// An effect in a bus's chain. Which fields count depends on the type; the others keep their defaults.
+// An effect of a bus in Mixer.json version 3 (still read; version 4 writes EffectElement chains). Which fields
+// count depends on the type; the others keep their defaults.
 enum class EffectType : uint8_t { Lowpass, Highpass, Peak, LowShelf, HighShelf, Compressor, Limiter, Reverb, Delay };
 struct EffectDesc {
     EffectType type = EffectType::Lowpass;
@@ -246,19 +280,17 @@ struct EffectDesc {
     static EffectDesc make(EffectType type);
 };
 
-// A copy of a bus's output (after its fader and effects) mixed into another bus: a shared reverb.
-struct SendDesc {
-    std::string bus;
-    float levelDb = 0.0f;
-};
+// The element of a chain an effect of Mixer.json version 3 becomes ("lowpass" -> "me.lowpass", its fields as
+// parameters): `index` makes its id ("fx<index + 1>").
+EffectElement effectToElement(const EffectDesc& effect, int index);
 
 struct BusDesc {
     std::string name;
     float volumeDb = 0.0f;
     std::string parent;  // the bus it plays into ("" = Master)
     bool mute = false;
-    std::vector<EffectDesc> effects;  // in order, after the fader
-    std::vector<SendDesc> sends;
+    std::vector<EffectElement> chain;  // in order, after the fader
+    std::vector<SendDesc> sends;       // copies of its output (after its fader and chain) into other buses
 };
 
 // A mixer state that blends in on top of the designed one: e.g. "Underwater" (everything quieter and
@@ -267,6 +299,9 @@ struct SnapshotBus {
     std::string bus;         // "Master" or a bus
     float volumeDb = 0.0f;   // added at full intensity
     float lowpassHz = 0.0f;  // 0 = unchanged; else the bus is muffled down to this frequency
+    // Parameters of the bus's effects at full intensity ("<element id>.<parameter id>" -> value), blended in from
+    // the bus's own values with the snapshot's intensity.
+    std::vector<std::pair<std::string, float>> params;
 };
 struct SnapshotDesc {
     std::string name;
@@ -277,11 +312,13 @@ struct SnapshotDesc {
 
 struct MixerDesc {
     float masterVolumeDb = 0.0f;
-    std::vector<EffectDesc> masterEffects;
+    std::vector<EffectElement> masterChain;
     // A limiter at the very end of Master (after masterEffects): many loud sounds at once do not clip.
     bool limiter = true;
     float limiterCeilingDb = -0.3f;
     std::vector<BusDesc> buses;  // a tree under Master (BusDesc::parent)
+    // Version 4 writes chains ("chain": [{"id", "plugin", "params", ...}]); versions 2 and 3 ("effects": [{"type",
+    // ...}]) are read into chains that sound the same.
     std::vector<SnapshotDesc> snapshots;
 
     const SnapshotDesc* findSnapshot(const std::string& name) const;

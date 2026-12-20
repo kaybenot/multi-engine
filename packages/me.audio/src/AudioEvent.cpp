@@ -149,6 +149,100 @@ std::vector<AudioParameterDesc> parametersFromJson(const json& arr) {
 
 }  // namespace
 
+// ------------------------------------------------------------------------------------ effect elements
+
+float EffectElement::param(std::string_view name, float fallback) const {
+    for (const auto& [k, v] : params)
+        if (k == name) return v;
+    return fallback;
+}
+
+void EffectElement::setParam(std::string_view name, float value) {
+    for (auto& [k, v] : params)
+        if (k == name) {
+            v = value;
+            return;
+        }
+    params.emplace_back(std::string(name), value);
+}
+
+json EffectElement::toJson() const {
+    json p = json::object();
+    for (const auto& [k, v] : params) p[k] = v;
+    json j{{"id", id}, {"plugin", plugin}, {"params", p}};
+    if (bypass) j["bypass"] = true;
+    if (!state.is_null()) j["state"] = state;
+    if (!sidechain.empty()) j["sidechain"] = sidechain;
+    return j;
+}
+
+EffectElement EffectElement::fromJson(const json& j) {
+    EffectElement e;
+    if (!j.is_object()) return e;
+    jsonRead(j, "id", e.id);
+    jsonRead(j, "plugin", e.plugin);
+    jsonRead(j, "bypass", e.bypass);
+    jsonRead(j, "sidechain", e.sidechain);
+    if (auto it = j.find("params"); it != j.end() && it->is_object())
+        for (auto p = it->begin(); p != it->end(); ++p)
+            if (p->is_number()) e.params.emplace_back(p.key(), p->get<float>());
+    if (auto it = j.find("state"); it != j.end()) e.state = *it;
+    return e;
+}
+
+namespace {
+
+json chainToJson(const std::vector<EffectElement>& chain) {
+    json out = json::array();
+    for (const EffectElement& e : chain) out.push_back(e.toJson());
+    return out;
+}
+
+// Elements without an id (hand-written files) get "fx<n>"; ids already taken are made unique.
+std::vector<EffectElement> chainFromJson(const json& arr) {
+    std::vector<EffectElement> out;
+    for (const json& ej : arr) {
+        EffectElement e = EffectElement::fromJson(ej);
+        if (e.plugin.empty()) continue;
+        out.push_back(std::move(e));
+    }
+    std::vector<std::string> used;
+    for (EffectElement& e : out) {
+        if (e.id.empty() || std::find(used.begin(), used.end(), e.id) != used.end()) {
+            for (int n = 1;; ++n) {
+                const std::string candidate = "fx" + std::to_string(n);
+                bool taken = std::find(used.begin(), used.end(), candidate) != used.end();
+                for (const EffectElement& o : out) taken = taken || (&o != &e && o.id == candidate);
+                if (!taken) {
+                    e.id = candidate;
+                    break;
+                }
+            }
+        }
+        used.push_back(e.id);
+    }
+    return out;
+}
+
+json sendsToJson(const std::vector<SendDesc>& sends) {
+    json out = json::array();
+    for (const SendDesc& s : sends) out.push_back({{"bus", s.bus}, {"levelDb", s.levelDb}});
+    return out;
+}
+
+std::vector<SendDesc> sendsFromJson(const json& arr) {
+    std::vector<SendDesc> out;
+    for (const json& sj : arr) {
+        SendDesc s;
+        jsonRead(sj, "bus", s.bus);
+        jsonRead(sj, "levelDb", s.levelDb);
+        if (!s.bus.empty()) out.push_back(s);
+    }
+    return out;
+}
+
+}  // namespace
+
 // ------------------------------------------------------------------------------------ parameters
 
 json AudioParameterDesc::toJson() const {
@@ -265,6 +359,8 @@ json AudioEventDesc::toJson() const {
         if (t.mute) tj["mute"] = true;
         tj["crossfade"] = t.crossfade;
         if (t.crossfadeCurve != FadeCurve::EqualPower) tj["crossfadeCurve"] = fadeCurveName(t.crossfadeCurve);
+        if (!t.chain.empty()) tj["chain"] = chainToJson(t.chain);
+        if (!t.sends.empty()) tj["sends"] = sendsToJson(t.sends);
         if (!t.automation.empty()) {
             json curves = json::array();
             for (const AutomationCurve& c : t.automation) curves.push_back(curveToJson(c));
@@ -303,6 +399,7 @@ json AudioEventDesc::toJson() const {
         {"fadeOut", fadeOut},
     };
     if (loopRegion) j["loopRegion"] = {{"start", loopStart}, {"end", loopEnd}};
+    if (!chain.empty()) j["chain"] = chainToJson(chain);
     return j;
 }
 
@@ -321,6 +418,8 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
         t.crossfadeCurve = fadeCurveFrom(readValue<std::string>(tj, "crossfadeCurve", "equalPower"));
         for (const json& ij : arrayOf(tj, "clips")) t.clips.push_back(instrumentFromJson(ij));
         for (const json& ij : arrayOf(tj, "instruments")) t.clips.push_back(instrumentFromJson(ij));  // version 2
+        t.chain = chainFromJson(arrayOf(tj, "chain"));
+        t.sends = sendsFromJson(arrayOf(tj, "sends"));
         for (const json& cj : arrayOf(tj, "automation")) t.automation.push_back(curveFromJson(cj));
         d.tracks.push_back(std::move(t));
     }
@@ -332,6 +431,7 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
         jsonRead(j, "loop", in.loop);
     }
     d.parameters = parametersFromJson(arrayOf(j, "parameters"));
+    d.chain = chainFromJson(arrayOf(j, "chain"));
     if (auto it = j.find("loopRegion"); it != j.end() && it->is_object()) {
         d.loopRegion = true;
         jsonRead(*it, "start", d.loopStart);
@@ -475,12 +575,6 @@ constexpr EffectName kEffectNames[] = {
     {EffectType::Limiter, "limiter"},   {EffectType::Reverb, "reverb"},       {EffectType::Delay, "delay"},
 };
 
-json effectsToJson(const std::vector<EffectDesc>& effects) {
-    json out = json::array();
-    for (const EffectDesc& e : effects) out.push_back(e.toJson());
-    return out;
-}
-
 std::vector<EffectDesc> effectsFromJson(const json& arr) {
     std::vector<EffectDesc> out;
     for (const json& ej : arr)
@@ -488,6 +582,38 @@ std::vector<EffectDesc> effectsFromJson(const json& arr) {
     return out;
 }
 }  // namespace
+
+EffectElement effectToElement(const EffectDesc& e, int index) {
+    EffectElement el;
+    el.id = "fx" + std::to_string(index + 1);
+    el.plugin = std::string("me.") + EffectDesc::typeName(e.type);
+    el.bypass = e.bypass;
+    switch (e.type) {
+        case EffectType::Lowpass:
+        case EffectType::Highpass:
+            el.params = {{"frequency", e.frequency}, {"q", e.q}};
+            break;
+        case EffectType::Peak:
+        case EffectType::LowShelf:
+        case EffectType::HighShelf:
+            el.params = {{"frequency", e.frequency}, {"q", e.q}, {"gain", e.gainDb}};
+            break;
+        case EffectType::Compressor:
+            el.params = {{"threshold", e.thresholdDb}, {"ratio", e.ratio}, {"attack", e.attack}, {"release", e.release}, {"makeup", e.makeupDb}};
+            el.sidechain = e.sidechain;
+            break;
+        case EffectType::Limiter:
+            el.params = {{"threshold", e.thresholdDb}, {"release", e.release}};
+            break;
+        case EffectType::Reverb:
+            el.params = {{"decay", e.decay}, {"damping", e.damping}, {"mix", e.mix}};
+            break;
+        case EffectType::Delay:
+            el.params = {{"time", e.time}, {"feedback", e.feedback}, {"mix", e.mix}};
+            break;
+    }
+    return el;
+}
 
 const char* EffectDesc::typeName(EffectType type) {
     for (const EffectName& n : kEffectNames)
@@ -608,7 +734,7 @@ bool MixerDesc::isUnder(const std::string& bus, const std::string& ancestor) con
 }
 
 void MixerDesc::sanitize() {
-    for (EffectDesc& e : masterEffects) e.sidechain.clear();
+    for (EffectElement& e : masterChain) e.sidechain.clear();
     for (BusDesc& b : buses) {
         if (b.parent == "Master") b.parent.clear();
         if (!b.parent.empty() && (!findBus(b.parent) || b.parent == b.name)) b.parent.clear();
@@ -647,9 +773,9 @@ void MixerDesc::sanitize() {
             edges.emplace_back(b.name, s.bus);
             return false;
         });
-        for (EffectDesc& e : b.effects) {
+        for (EffectElement& e : b.chain) {
             if (e.sidechain.empty()) continue;
-            if (e.type != EffectType::Compressor || e.sidechain == b.name || !findBus(e.sidechain) || reaches(b.name, e.sidechain)) {
+            if (e.sidechain == b.name || !findBus(e.sidechain) || reaches(b.name, e.sidechain)) {
                 e.sidechain.clear();
                 continue;
             }
@@ -670,12 +796,8 @@ json MixerDesc::toJson() const {
         json bj{{"name", b.name}, {"volumeDb", b.volumeDb}};
         if (!b.parent.empty()) bj["parent"] = b.parent;
         if (b.mute) bj["mute"] = true;
-        if (!b.effects.empty()) bj["effects"] = effectsToJson(b.effects);
-        if (!b.sends.empty()) {
-            json sends = json::array();
-            for (const SendDesc& s : b.sends) sends.push_back({{"bus", s.bus}, {"levelDb", s.levelDb}});
-            bj["sends"] = sends;
-        }
+        if (!b.chain.empty()) bj["chain"] = chainToJson(b.chain);
+        if (!b.sends.empty()) bj["sends"] = sendsToJson(b.sends);
         busesJson.push_back(std::move(bj));
     }
     json snapshotsJson = json::array();
@@ -684,13 +806,18 @@ json MixerDesc::toJson() const {
         for (const SnapshotBus& b : s.buses) {
             json bj{{"bus", b.bus}, {"volumeDb", b.volumeDb}};
             if (b.lowpassHz > 0.0f) bj["lowpassHz"] = b.lowpassHz;
+            if (!b.params.empty()) {
+                json p = json::object();
+                for (const auto& [k, v] : b.params) p[k] = v;
+                bj["params"] = p;
+            }
             sb.push_back(std::move(bj));
         }
         snapshotsJson.push_back({{"name", s.name}, {"fadeIn", s.fadeIn}, {"fadeOut", s.fadeOut}, {"buses", sb}});
     }
-    json j{{"version", 3},        {"masterVolumeDb", masterVolumeDb}, {"limiter", limiter}, {"limiterCeilingDb", limiterCeilingDb},
+    json j{{"version", 4},        {"masterVolumeDb", masterVolumeDb}, {"limiter", limiter}, {"limiterCeilingDb", limiterCeilingDb},
            {"buses", busesJson}, {"snapshots", snapshotsJson}};
-    if (!masterEffects.empty()) j["masterEffects"] = effectsToJson(masterEffects);
+    if (!masterChain.empty()) j["masterChain"] = chainToJson(masterChain);
     return j;
 }
 
@@ -700,20 +827,23 @@ MixerDesc MixerDesc::fromJson(const json& j) {
     jsonRead(j, "limiter", m.limiter);
     jsonRead(j, "limiterCeilingDb", m.limiterCeilingDb);
     m.limiterCeilingDb = std::clamp(m.limiterCeilingDb, -24.0f, 0.0f);
-    m.masterEffects = effectsFromJson(arrayOf(j, "masterEffects"));
+    // version 4: chains; versions 2 / 3: effect lists, made into chains that sound the same
+    auto chainOf = [](const json& obj, const char* chainKey, const char* effectsKey) {
+        if (obj.contains(chainKey)) return chainFromJson(arrayOf(obj, chainKey));
+        std::vector<EffectElement> chain;
+        const std::vector<EffectDesc> effects = effectsFromJson(arrayOf(obj, effectsKey));
+        for (size_t i = 0; i < effects.size(); ++i) chain.push_back(effectToElement(effects[i], static_cast<int>(i)));
+        return chain;
+    };
+    m.masterChain = chainOf(j, "masterChain", "masterEffects");
     for (const json& bj : arrayOf(j, "buses")) {
         BusDesc b;
         jsonRead(bj, "name", b.name);
         jsonRead(bj, "volumeDb", b.volumeDb);
         jsonRead(bj, "parent", b.parent);
         jsonRead(bj, "mute", b.mute);
-        b.effects = effectsFromJson(arrayOf(bj, "effects"));
-        for (const json& sj : arrayOf(bj, "sends")) {
-            SendDesc s;
-            jsonRead(sj, "bus", s.bus);
-            jsonRead(sj, "levelDb", s.levelDb);
-            b.sends.push_back(std::move(s));
-        }
+        b.chain = chainOf(bj, "chain", "effects");
+        b.sends = sendsFromJson(arrayOf(bj, "sends"));
         if (b.name.empty() || b.name == "Master") continue;
         if (std::any_of(m.buses.begin(), m.buses.end(), [&](const BusDesc& o) { return o.name == b.name; })) continue;
         m.buses.push_back(std::move(b));
@@ -731,6 +861,9 @@ MixerDesc MixerDesc::fromJson(const json& j) {
             jsonRead(bj, "bus", b.bus);
             jsonRead(bj, "volumeDb", b.volumeDb);
             jsonRead(bj, "lowpassHz", b.lowpassHz);
+            if (auto it = bj.find("params"); it != bj.end() && it->is_object())
+                for (auto p = it->begin(); p != it->end(); ++p)
+                    if (p->is_number()) b.params.emplace_back(p.key(), p->get<float>());
             if (b.bus.empty()) b.bus = "Master";
             b.lowpassHz = std::max(0.0f, b.lowpassHz);
             s.buses.push_back(std::move(b));

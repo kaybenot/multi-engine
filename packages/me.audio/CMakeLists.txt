@@ -27,6 +27,9 @@ me_add_package(
         src/AudioEvent.cpp
         src/AudioEngine.cpp
         src/EventNode.cpp
+        src/EffectChain.cpp
+        src/BuiltinEffects.cpp
+        src/PluginRegistry.cpp
         src/Loudness.cpp
         src/OfflineRender.cpp
         src/SoundCache.cpp
@@ -42,6 +45,7 @@ me_add_package(
     EDITOR_SOURCES
         editor/AudioEditor.cpp
         editor/AudioUi.cpp
+        editor/EffectsUi.cpp
         editor/AudioDesigner.cpp
         editor/AudioMixerWindow.cpp
         editor/AudioProfilerWindow.cpp

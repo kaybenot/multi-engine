@@ -48,14 +48,27 @@ A car engine, for example: an *Idle* track with a looping sound and volume autom
 - **Local** ones belong to the event. Game code sets them on a playing instance: `instance.SetParameter("Rpm", 3500)`, or when starting it: `Audio.Start(ev, car, 1f, 1f, ("Rpm", 800f))`. For emitters the server sets them with the [AudioParameters](api:AudioParameters) component (`Audio.SetParameter(entity, "Rpm", 3500)`), which replicates. Up to 8 per entity.
 - **Global** ones live in `audio.project.json` (Project Settings → Audio → *Global parameters*), and every event can use them for automation and conditions, e.g. `TimeOfDay`, `Danger`. `Audio.SetGlobalParameter("Danger", 1)` on the client sets them.
 
+## Effects
+
+Effects sit in **chains**, and there are three places for a chain: a **track** of an event (its sound after its volume), the **event** (the sum of its tracks) and a **bus** of the mixer. Every chain is the same kind of thing and holds the same effects.
+
+- In the **Audio Designer**: the *Effects* tab under the arrangement shows the chain of the selected track (or another track, or the event's) as a rack of devices from left to right. *+ Effect* adds one from the list (by category: Filter, Dynamics, Space, ...); a device has a bypass button, a menu (move, remove), and its parameters as knobs (drag, Shift: finer, wheel, double-click: default, Ctrl+click: type a value). Drag a device by its title to move it. Next to a track's chain are its **sends**: copies of the track's sound to buses of the mixer, e.g. a shared reverb. While the preview plays, every change is heard at once.
+- In the **Audio Mixer**: a strip's effects are buttons; click one for its knobs, right-click to move, bypass or remove it.
+- **The fader and the spatializer** are elements of an event's chain too. Without them in the list, the event's volume and fades come first and, for a 3D event, the spatializer (the built-in panner, or Steam Audio with `me.audio.steamaudio`) comes last, set up from the event's 3D settings. Add *Panner* or *Steam Audio* (Spatial) to the event's chain to put effects after the spatializer (they then work on the stereo picture) or to set its options there.
+- **Tails**: an event with a reverb or a delay keeps sounding after its last sound ended, until the tail has died away.
+- **Effects of your own**: a project package with C++ code registers them (`me/audio/Plugin.h`); they appear in the same lists, with a panel made from their parameters, and work on tracks, events and buses. The sample *Custom Effect* (Package Manager → Audio → Samples) is a complete package with one such effect. An event or mixer that uses an effect whose package is off still opens: the effect is shown as missing, passes the sound through, and its settings stay in the file.
+- An effect that puts out NaN or infinity is taken out of its chain (the sound goes past it) and named in the console.
+
+The built-in effects: *Low-pass*, *High-pass*, *EQ band*, *Low shelf*, *High shelf*, *Compressor* (with *Driven by*: ducking by another bus), *Limiter*, *Reverb*, *Delay*. More come with the next versions.
+
 ## Mixer and snapshots
 
-Window → **Audio Mixer**: `Mixer.json` as a console. Every bus has a channel strip: its name, the bus it plays into, **effects** (filters, EQ bands, compressor, limiter, reverb, delay), **sends** to other buses, *M* (mute) and *S* (solo, for listening only), a **meter** (an RMS bar, a peak line, a clip lamp, the compressor's gain reduction) and a **fader** in dB. Master comes last and has a **limiter** on by default, so many loud sounds at once do not clip.
+Window → **Audio Mixer**: `Mixer.json` as a console. Every bus has a channel strip: its name, the bus it plays into, its **effects** (a chain, see *Effects*), **sends** to other buses, *M* (mute) and *S* (solo, for listening only), a **meter** (an RMS bar, a peak line, a clip lamp, the compressor's gain reduction) and a **fader** in dB. Master comes last and has a **limiter** on by default, so many loud sounds at once do not clip.
 
 - **Bus tree**: a bus can play into another bus (e.g. *Footsteps* into *SFX*); the parent's fader acts on everything under it.
 - **Ducking**: a compressor on *Music* with *Driven by* = *Dialogue* turns the music down while someone speaks.
 - **A shared reverb**: a bus with a *Reverb* effect (Mix = 1) and sends to it from other buses. A bus named `Reverb` also gets the room reverb of Steam Audio.
-- **Snapshots**: pick a snapshot in the toolbar and the same faders show what it adds to each bus (0 dB = it leaves the bus alone); below the name you set its low-pass. *Audition* blends it in at the chosen intensity so you hear what you edit. Examples: *Underwater* (everything quieter and muffled), *Pause* (only music and UI remain). Game code: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
+- **Snapshots**: pick a snapshot in the toolbar and the same faders show what it adds to each bus (0 dB = it leaves the bus alone); below the name you set its low-pass. In `Mixer.json` a snapshot can also move any parameter of a bus's effects (`"params": {"fx1.frequency": 400}`), blended in with its intensity. *Audition* blends it in at the chosen intensity so you hear what you edit. Examples: *Underwater* (everything quieter and muffled), *Pause* (only music and UI remain). Game code: `Audio.StartSnapshot("Underwater")`, `Audio.StopSnapshot("Underwater")`.
 
 What is on screen is heard at once, before it is saved too; **Ctrl+S** writes `Mixer.json`, and undo works. Game code: `Audio.SetBusVolume`, `Audio.SetBusMute`, `Audio.SetBusPaused`.
 
@@ -113,7 +126,7 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
 
 ## Limits of this version
 
-- Automation drives the volume and pitch of tracks. Effects are on the mixer's buses, not on an event's tracks; nested events (an event inside an event) are a later stage.
+- Automation drives the volume and pitch of tracks; automation of effect parameters is a later stage. Nested events (an event inside an event) are a later stage too.
 - Meters are on buses and, in the Audio Designer's preview, on an event's tracks.
 - Streamed events fade linearly whatever curve a clip asks for, and cannot play clips backwards.
 - A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. There are no banks (one file per map) yet.

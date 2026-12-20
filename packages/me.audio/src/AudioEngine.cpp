@@ -47,13 +47,17 @@
 #include <nlohmann/json.hpp>
 
 #include "BusStrip.h"
+#include "EffectChain.h"
 #include "EventNode.h"
 #include "SoundCache.h"
+#include "me/audio/Plugin.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/Log.h"
 
 namespace me::audio {
 namespace fs = std::filesystem;
+
+void setPluginRemovedHook(void (*hook)(const char* id));  // PluginRegistry.cpp
 
 namespace {
 
@@ -280,19 +284,14 @@ float gainToDb(float gain) { return gain <= 1e-6f ? -120.0f : 20.0f * std::log10
 
 std::string mixerSignature(const MixerDesc& m) {
     std::string s = m.limiter ? "L|" : "-|";
-    auto effects = [&](const std::vector<EffectDesc>& list) {
-        for (const EffectDesc& e : list) {
-            s += EffectDesc::typeName(e.type);
-            s += ':';
-            s += e.sidechain;
-            s += ',';
-        }
+    auto effects = [&](const std::vector<EffectElement>& list) {
+        s += EffectChain::signature(list);
         s += ';';
     };
-    effects(m.masterEffects);
+    effects(m.masterChain);
     for (const BusDesc& b : m.buses) {
         s += b.name + '>' + b.parent + '{';
-        effects(b.effects);
+        effects(b.chain);
         for (const SendDesc& send : b.sends) s += send.bus + ',';
         s += '}';
     }
@@ -351,7 +350,9 @@ struct AudioEngine::Impl {
     uint64_t appliedGeometryHash = ~0ull;
     std::unordered_map<std::string, Param> globals;
     std::map<std::string, ActiveSnapshot> snapshots;
+    bool snapshotParams = false;  // a snapshot that moves effect parameters was active at the last tick
     std::set<AssetId> warnedMissing;
+    std::set<std::string> warnedFaulty;
     std::unordered_map<AssetId, std::pair<FileStamp, float>> soundLengths;
     std::unordered_map<AssetId, FileStamp> soundStamps;  // hot reload
     std::unordered_map<AssetId, std::vector<AssetId>> preloaded;  // event -> the sounds it pinned
@@ -487,7 +488,7 @@ struct AudioEngine::Impl {
         builtSignature.clear();
     }
 
-    std::unique_ptr<Bus> createBus(const std::string& name, const std::string& parent, const std::vector<EffectDesc>& effects, float limiterCeilingDb) {
+    std::unique_ptr<Bus> createBus(const std::string& name, const std::string& parent, const std::vector<EffectElement>& effects, float limiterCeilingDb) {
         auto b = std::make_unique<Bus>();
         b->name = name;
         b->parent = parent;
@@ -498,7 +499,7 @@ struct AudioEngine::Impl {
             b->group.reset();
             return nullptr;
         }
-        b->strip = std::make_unique<BusStrip>(effects, rate, limiterCeilingDb);
+        b->strip = std::make_unique<BusStrip>(effects, rate, limiterCeilingDb, 512);
         b->node = std::make_unique<StripNode>();
         b->node->strip = b->strip.get();
         b->node->inputs = 1 + static_cast<ma_uint32>(b->strip->sidechainCount());
@@ -528,14 +529,14 @@ struct AudioEngine::Impl {
         }
         for (auto& [id, inst] : instances) unrealize(*inst);
         destroyBuses();
-        auto master = createBus("Master", "", m.masterEffects, m.limiter ? m.limiterCeilingDb : 1.0f);
+        auto master = createBus("Master", "", m.masterChain, m.limiter ? m.limiterCeilingDb : 1.0f);
         if (!master) {
             logWarn("audio: cannot create the Master bus");
             return;
         }
         buses.push_back(std::move(master));
         for (const BusDesc& d : m.buses) {
-            auto b = createBus(d.name, d.parent, d.effects, 1.0f);
+            auto b = createBus(d.name, d.parent, d.chain, 1.0f);
             if (!b) {
                 logWarn("audio: cannot create bus {}", d.name);
                 continue;
@@ -560,10 +561,10 @@ struct AudioEngine::Impl {
                 if (Bus* target = findBus(send.bus); target && target != buses[0].get())
                     outputs[d.name].push_back({reinterpret_cast<ma_node*>(target->group.get()), 0, send.bus});
             int sidechain = 0;
-            for (size_t e = 0; e < d.effects.size() && e < BusStrip::kMaxEffects; ++e) {
-                if (d.effects[e].type != EffectType::Compressor || d.effects[e].sidechain.empty()) continue;
+            for (size_t e = 0; e < d.chain.size() && sidechain < BusStrip::kMaxEffects; ++e) {
+                if (d.chain[e].sidechain.empty()) continue;
                 Bus* keyed = findBus(d.name);
-                Bus* source = findBus(d.effects[e].sidechain);
+                Bus* source = findBus(d.chain[e].sidechain);
                 ++sidechain;
                 if (source && source != buses[0].get() && static_cast<ma_uint32>(sidechain) < keyed->node->inputs)
                     outputs[source->name].push_back({&keyed->node->base, static_cast<ma_uint32>(sidechain), {}});
@@ -617,13 +618,13 @@ struct AudioEngine::Impl {
         if (buses.empty()) return;
         buses[0]->designGain = dbToGain(m.masterVolumeDb);
         buses[0]->designMute = false;
-        buses[0]->strip->setEffects(m.masterEffects, m.limiter ? m.limiterCeilingDb : 1.0f);
+        buses[0]->strip->setEffects(effectiveChain("Master", m.masterChain), m.limiter ? m.limiterCeilingDb : 1.0f);
         for (const BusDesc& d : m.buses) {
             Bus* b = findBus(d.name);
             if (!b || b == buses[0].get()) continue;
             b->designGain = dbToGain(d.volumeDb);
             b->designMute = d.mute;
-            b->strip->setEffects(d.effects, 1.0f);
+            b->strip->setEffects(effectiveChain(d.name, d.chain), 1.0f);
             if (b->splitter)
                 for (const auto& [target, output] : b->sendOutputs)
                     for (const SendDesc& send : d.sends)
@@ -651,6 +652,34 @@ struct AudioEngine::Impl {
         for (const auto& [paused, user] : busUsers)
             if (user.paused && (paused == bus || paused == "Master" || m.isUnder(bus, paused))) return true;
         return false;
+    }
+
+    // A bus's chain with the parameters of active snapshots blended in by their intensity.
+    std::vector<EffectElement> effectiveChain(const std::string& bus, const std::vector<EffectElement>& design) const {
+        std::vector<EffectElement> chain = design;
+        const MixerDesc& m = activeMixer();
+        for (const auto& [name, active] : snapshots) {
+            const SnapshotDesc* s = m.findSnapshot(name);
+            if (!s || active.current <= 0.0f) continue;
+            for (const SnapshotBus& sb : s->buses) {
+                if (sb.bus != bus && !(bus == "Master" && sb.bus.empty())) continue;
+                for (const auto& [key, value] : sb.params) {
+                    const size_t dot = key.find('.');
+                    if (dot == std::string::npos) continue;
+                    const std::string elementId = key.substr(0, dot), paramId = key.substr(dot + 1);
+                    for (EffectElement& e : chain) {
+                        if (e.id != elementId) continue;
+                        float base = e.param(paramId, NAN);
+                        if (std::isnan(base))
+                            if (const PluginFactory* f = findPlugin(e.plugin))
+                                if (const int i = paramIndex(*f->info, paramId); i >= 0) base = f->info->params[i].defaultValue;
+                        if (std::isnan(base)) continue;
+                        e.setParam(paramId, base + (value - base) * active.current);
+                    }
+                }
+            }
+        }
+        return chain;
     }
 
     // Bus volumes and filters from the design, the game's volumes, mute / solo and the active snapshots.
@@ -970,6 +999,51 @@ struct AudioEngine::Impl {
         return Realized::Yes;
     }
 
+    // The spatializer plugin of a 3D instance: the spatializer's (Steam Audio) while the budget of spatial voices
+    // has room for it, else the built-in panner.
+    std::string spatialPlugin(const Instance& inst) const {
+        if (offline || !inst.wantSpatial || !startedSpatializer) return "me.panner";
+        return defaultSpatialPlugin();
+    }
+    // The plugin of a 3D event's implicit spatializer: the spatializer package's own plugin, or its voices through
+    // the generic one, or (no spatializer) the panner.
+    std::string defaultSpatialPlugin() const {
+        if (!startedSpatializer || offline) return "me.panner";
+        const char* id = startedSpatializer->pluginId();
+        return id && findPlugin(id) ? id : "me.spatializer";
+    }
+
+    // The event's chain: its effects, the fader and (3D) the spatializer. Null for a 2D event without effects.
+    std::unique_ptr<EffectChain> makeEventChain(const Instance& inst, uint32_t channels) const {
+        const AudioEventDesc& d = *inst.desc;
+        if (d.chain.empty() && !inst.positioned) return nullptr;
+        EffectChain::Setup cs;
+        cs.sampleRate = rate;
+        cs.maxFrames = 512;
+        cs.channels = channels;
+        cs.fader = true;
+        const std::string plugin = spatialPlugin(inst);
+        if (inst.positioned) cs.spatialPlugin = defaultSpatialPlugin();
+        cs.spatialOverride = plugin;
+        std::vector<EffectElement> chain = d.chain;
+        if (!inst.positioned)  // a 2D play of a 3D event (at the listener): its spatializer element is left out
+            std::erase_if(chain, [](const EffectElement& e) {
+                const PluginFactory* f = findPlugin(e.plugin);
+                return f && (f->info->flags & kPluginSpatial);
+            });
+        return std::make_unique<EffectChain>(chain, cs);
+    }
+
+    std::unique_ptr<EffectChain> makeTrackChain(const AudioTrack& track, uint32_t channels) const {
+        EffectChain::Setup cs;
+        cs.sampleRate = rate;
+        cs.maxFrames = 512;
+        cs.channels = channels;
+        // a track's chain hands the mix on in the mix's channels (a stereo-only effect on a mono 3D event's track
+        // is fed the mono signal twice and mixed down after)
+        return std::make_unique<EffectChain>(track.chain, cs);
+    }
+
     // Whether a 3D instance can go through a mono graph: every sound of its voices is known and mono.
     // False with `wait`: a sound's format is not known yet (its file is being decoded).
     bool monoGraph(Instance& inst, bool& wait) {
@@ -1004,23 +1078,37 @@ struct AudioEngine::Impl {
         ma_node* busNode = bus && bus->group ? reinterpret_cast<ma_node*>(bus->group.get()) : ma_engine_get_endpoint(&engine);
         const ma_uint32 channels = mono ? 1u : 2u;
 
-        // the instance's node: its voices, tracks, gain and fades, and its 3D voice
+        // the instance's node: its voices, tracks with their chains and sends, gain and fades, the event's chain
         EventNode::Setup setup;
         setup.graph = ma_engine_get_node_graph(&engine);
         setup.channels = inst.positioned ? channels : 2u;
         setup.tracks = static_cast<uint32_t>(std::max<size_t>(1, d.tracks.size()));
         setup.streamInputs = d.stream ? setup.tracks : 0u;
+        setup.sampleRate = rate;
+        setup.maxFrames = 512;
         size_t clips = 0;
         for (const AudioTrack& t : d.tracks) clips += t.clips.size();
         setup.maxVoices = static_cast<uint32_t>(std::clamp<size_t>(clips * 2 + 4, 8, 256));
-        inst.spatialized = false;
-        if (inst.positioned) {
-            if (startedSpatializer && inst.wantSpatial) {
-                setup.spatial = startedSpatializer->createVoice(channels);
-                inst.spatialized = setup.spatial != nullptr;
+        setup.chain = makeEventChain(inst, setup.channels);
+        inst.spatialized = inst.positioned && setup.chain && spatialPlugin(inst) != std::string("me.panner");
+        setup.trackChains.resize(setup.tracks);
+        for (size_t t = 0; t < d.tracks.size(); ++t)
+            if (!d.tracks[t].chain.empty()) setup.trackChains[t] = makeTrackChain(d.tracks[t], setup.channels);
+        // sends: one output per bus a track sends to
+        std::vector<Bus*> sendBuses;
+        setup.sends.resize(setup.tracks);
+        for (size_t t = 0; t < d.tracks.size(); ++t)
+            for (const SendDesc& s : d.tracks[t].sends) {
+                Bus* target = findBus(s.bus);
+                if (!target || !target->group) continue;
+                auto it = std::find(sendBuses.begin(), sendBuses.end(), target);
+                if (it == sendBuses.end()) {
+                    sendBuses.push_back(target);
+                    it = sendBuses.end() - 1;
+                }
+                setup.sends[t].emplace_back(static_cast<int>(it - sendBuses.begin()) + 1, dbToGain(s.levelDb));
             }
-            if (!setup.spatial) setup.spatial = createPannerVoice(channels);
-        }
+        setup.outputs = 1 + static_cast<uint32_t>(sendBuses.size());
         inst.node = std::make_unique<EventNode>(std::move(setup));
         if (!inst.node->valid()) {
             inst.node.reset();
@@ -1030,6 +1118,8 @@ struct AudioEngine::Impl {
         pushParams(inst, true);  // the first block already has the right position
         inst.node->setMetering(inst.metering);
         ma_node_attach_output_bus(inst.node->node(), 0, busNode, 0);
+        for (size_t k = 0; k < sendBuses.size(); ++k)
+            ma_node_attach_output_bus(inst.node->node(), static_cast<ma_uint32>(k + 1), reinterpret_cast<ma_node*>(sendBuses[k]->group.get()), 0);
         inst.real = true;
         inst.appliedGain = inst.appliedPitch = -1.0f;
         applyInstance(inst);
@@ -1294,7 +1384,7 @@ struct AudioEngine::Impl {
     }
 
     void pushParams(Instance& inst, bool updateVoice) {
-        if (!inst.node || !inst.node->spatialVoice()) return;
+        if (!inst.node || !inst.node->spatialEffect()) return;
         const Listener l = listenerOf(inst.owner);
         const AudioEventDesc& d = *inst.desc;
         SpatialParams p;
@@ -1309,7 +1399,17 @@ struct AudioEngine::Impl {
         p.airAbsorption = d.airAbsorption;
         p.occlusion = d.occlusion;
         p.reverb = d.reverb;
-        if (updateVoice) inst.node->spatialVoice()->update(p);
+        // an explicit spatializer element's settings win over the event's 3D fields
+        for (const EffectElement& e : d.chain) {
+            const PluginFactory* f = findPlugin(e.plugin);
+            if (!f || !(f->info->flags & kPluginSpatial)) continue;
+            p.spatialBlend = e.param("blend", p.spatialBlend);
+            p.hrtf = e.param("hrtf", p.hrtf ? 1.0f : 0.0f) > 0.5f;
+            p.airAbsorption = e.param("airAbsorption", p.airAbsorption ? 1.0f : 0.0f) > 0.5f;
+            p.occlusion = e.param("occlusion", p.occlusion ? 1.0f : 0.0f) > 0.5f;
+            p.reverb = e.param("reverb", p.reverb ? 1.0f : 0.0f) > 0.5f;
+        }
+        if (updateVoice) inst.node->spatialEffect()->spatialUpdate(p);
         inst.node->setSpatial(p);
     }
 
@@ -1374,7 +1474,10 @@ struct AudioEngine::Impl {
         }
         if (inst.paused) return true;
         if (inst.node) inst.node->collect();
-        const bool ringing = inst.node && inst.node->spatialVoice() && inst.node->spatialVoice()->ringing();  // a reverb tail
+        const bool ringing = inst.node && inst.node->ringing();  // a tail of its effects, a room's reverb
+        if (inst.node)
+            if (const std::string fault = inst.node->takeFault(); !fault.empty() && warnedFaulty.insert(fault).second)
+                logError("audio: the effect {} put out NaN or infinity: it is taken out of the chain (the sound goes past it)", fault);
         if (inst.stopping) return inst.real && (nowFrame < inst.stopAt || ringing);
         for (auto& [name, p] : inst.params) p.step(dt);
         inst.pending = schedule(inst, nowFrame);
@@ -1512,7 +1615,17 @@ struct AudioEngine::Impl {
             if (s.current <= 0.0f && s.target <= 0.0f) it = snapshots.erase(it);
             else ++it;
         }
-        if (mixerChanged) applyMixer();
+        if (mixerChanged) {
+            applyMixer();
+            // snapshots that move effect parameters: the chains get their blended values
+            const MixerDesc& md = activeMixer();
+            bool params = false;
+            for (const auto& [name, active] : snapshots)
+                if (const SnapshotDesc* s = md.findSnapshot(name))
+                    for (const SnapshotBus& sb : s->buses) params = params || !sb.params.empty();
+            if (params || snapshotParams) applyDesign();
+            snapshotParams = params;
+        }
         // instances: the timeline, finished ones go
         const Frame nowFrame = engineTime();
         std::vector<InstanceId> done;
@@ -1524,6 +1637,10 @@ struct AudioEngine::Impl {
             instances.erase(it);
         }
         selectVoices(nowFrame);
+        for (auto& b : buses)
+            if (b->strip)
+                if (const std::string fault = b->strip->takeFault(); !fault.empty() && warnedFaulty.insert(b->name + fault).second)
+                    logError("audio: the effect {} of bus {} put out NaN or infinity: it is taken out of the chain", fault, b->name);
         if (tickCount % 64 == 0) cache.trim();
     }
 
@@ -1588,6 +1705,22 @@ struct AudioEngine::Impl {
         }
     }
 };
+
+namespace {
+void onPluginRemoved(const char* id) { AudioEngine::instance().pluginRemoved(id); }
+}  // namespace
+
+void AudioEngine::pluginRemoved(const char* id) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (!m.running) return;
+    (void)id;
+    // the chains are made again (the plugin is missing then: its elements pass the sound through); playing
+    // instances become real again at the next tick, where they would be
+    for (auto& [iid, inst] : m.instances) m.unrealize(*inst);
+    m.destroyBuses();
+    m.buildMixer();
+}
 
 AudioEngine& AudioEngine::instance() {
     // Never destroyed: a device thread must not be joined while the process unloads libraries.
@@ -1655,6 +1788,7 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
             if (desc && desc->load == LoadPolicy::Preload) m.preloadEvent(info->id, *desc);
         }
     m.startControl();
+    if (!m.offline) setPluginRemovedHook(&onPluginRemoved);
     return true;
 }
 
@@ -2119,6 +2253,80 @@ float AudioEngine::timelinePosition(InstanceId id) const {
     return static_cast<float>(Impl::timelineAt(*inst.desc, m.tauOf(inst, m.engineTime()), inst.releasedPass).second);
 }
 
+void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDesc> desc) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    auto it = m.instances.find(id);
+    if (it == m.instances.end() || !desc) return;
+    Instance& inst = *it->second;
+    const std::shared_ptr<const AudioEventDesc> old = inst.desc;
+    inst.desc = desc;
+    const AudioEventDesc& d = *desc;
+    // clips added on a track: the ones the playhead is past do not start late
+    const Frame nowFrame = m.instanceNow(inst, m.engineTime());
+    const int pass = Impl::timelineAt(d, m.tauOf(inst, nowFrame), inst.releasedPass).first;
+    inst.triggeredPass.resize(d.tracks.size());
+    for (size_t t = 0; t < d.tracks.size(); ++t) {
+        auto& passes = inst.triggeredPass[t];
+        const size_t before = passes.size();
+        passes.resize(d.tracks[t].clips.size(), -1);
+        for (size_t i = before; i < passes.size(); ++i)
+            if (inst.baseFrame + m.frames(Impl::linearTime(d, d.tracks[t].clips[i].start, pass)) < nowFrame) passes[i] = pass;
+    }
+    for (auto& v : inst.voices)  // voices of clips that are gone end
+        if (v->track >= static_cast<int>(d.tracks.size()) || v->instrument >= static_cast<int>(d.tracks[static_cast<size_t>(v->track)].clips.size())) {
+            m.unrealizeVoice(inst, *v);
+            v->instrument = -1;
+        }
+    std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
+    for (auto& [name, p] : inst.params)
+        if (const AudioParameterDesc* pd = d.findParameter(name)) {
+            p.min = pd->min;
+            p.max = pd->max;
+            p.seekSpeed = pd->seekSpeed;
+        }
+    if (!inst.node) return;
+    // the node: values change in place, a new shape of a chain crossfades, other changes make it again
+    bool remake = d.tracks.size() != old->tracks.size() || d.stream != old->stream || d.bus != old->bus || d.spatial != old->spatial;
+    for (size_t t = 0; t < d.tracks.size() && !remake; ++t) {
+        const auto& a = d.tracks[t].sends;
+        const auto& b = old->tracks[t].sends;
+        remake = a.size() != b.size();
+        for (size_t s = 0; s < a.size() && !remake; ++s) remake = a[s].bus != b[s].bus;
+        if ((d.tracks[t].chain.empty() != old->tracks[t].chain.empty())) remake = true;
+    }
+    if (d.chain.empty() != old->chain.empty() && !inst.positioned) remake = true;
+    if (remake) {
+        m.unrealize(inst);  // real again at the next tick, where it would be
+        return;
+    }
+    const uint32_t channels = inst.node->channels();
+    if (EffectChain* c = inst.node->chain()) {
+        std::vector<EffectElement> chain = d.chain;
+        if (c->sameShape(chain)) c->setValues(chain);
+        else inst.node->swapChain(-1, m.makeEventChain(inst, channels));
+    }
+    for (size_t t = 0; t < d.tracks.size(); ++t) {
+        const AudioTrack& track = d.tracks[t];
+        if (EffectChain* c = inst.node->trackChain(static_cast<int>(t))) {
+            if (c->sameShape(track.chain)) c->setValues(track.chain);
+            else inst.node->swapChain(static_cast<int>(t), m.makeTrackChain(track, channels));
+        }
+        for (size_t s = 0; s < track.sends.size(); ++s)
+            if (track.sends[s].levelDb != old->tracks[t].sends[s].levelDb) inst.node->setSendGain(static_cast<int>(t), static_cast<int>(s), dbToGain(track.sends[s].levelDb));
+    }
+    for (auto& v : inst.voices) m.applyVoice(inst, *v);  // track volumes
+}
+
+float AudioEngine::busReadout(std::string_view bus, const std::string& elementId, int index) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    Bus* b = m.findBus(bus);
+    if (!b || !b->strip) return 0.0f;
+    EffectChain& c = b->strip->chain();
+    return c.readout(c.find(elementId), index);
+}
+
 void AudioEngine::setTrackMetering(InstanceId id, bool on) {
     std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
@@ -2415,7 +2623,7 @@ AudioStats AudioEngine::stats() const {
     s.instances = static_cast<int>(m.instances.size());
     for (const auto& [id, inst] : m.instances) {
         if (!inst->real) ++s.virtualInstances;
-        s.voices3d += inst->real && inst->node && inst->node->spatialVoice() ? 1 : 0;
+        s.voices3d += inst->real && inst->node && inst->node->spatialEffect() ? 1 : 0;
         s.spatialVoices += inst->real && inst->spatialized ? 1 : 0;
         for (const auto& v : inst->voices) {
             s.voices += v->real() ? 1 : 0;

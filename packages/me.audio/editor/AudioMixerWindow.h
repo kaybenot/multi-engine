@@ -39,8 +39,7 @@ private:
     void edited(const char* step = nullptr);  // an edit: heard at once, one undo step
     void drawToolbar(EditorContext& context);
     void drawStrip(EditorContext& context, int bus, const audio::BusInfo* live, float height);  // bus -1 = Master
-    bool drawEffects(std::vector<audio::EffectDesc>& effects, const std::string& busName, bool allowSidechain);
-    bool drawEffectPopup(audio::EffectDesc& effect, const std::string& busName, bool allowSidechain);
+    bool drawEffects(std::vector<audio::EffectElement>& chain, const std::string& busName, bool allowSidechain);
     bool drawSends(audio::BusDesc& bus);
     audio::SnapshotBus* snapshotBus(const std::string& bus, bool create);
 

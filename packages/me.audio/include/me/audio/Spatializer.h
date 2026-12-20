@@ -110,6 +110,9 @@ class Spatializer {
 public:
     virtual ~Spatializer() = default;
     virtual const char* name() const = 0;  // "Steam Audio"
+    // The id of the spatializer plugin (me/audio/SpatialEffect.h) this spatializer registered for its voices: what
+    // the spatializer element of a 3D event plays with. Null: the built-in panner.
+    virtual const char* pluginId() const { return nullptr; }
     // When the audio engine starts (main thread). False: not usable (`error` says why); the built-in
     // panner is used instead.
     virtual bool start(const SpatializerSetup& setup, std::string* error) = 0;

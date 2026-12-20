@@ -446,6 +446,8 @@
     "Build Tools": "Narzędzia budowania",
     "Build Tools...": "Narzędzia budowania...",
     "The compiler found on this computer, rebuilding the engine with a restart, C++ of the project's packages.": "Kompilator znaleziony na tym komputerze, przebudowa silnika z restartem, C++ pakietów projektu.",
+    "The package {} of the sample is in the project already: it stays as it is.": "Pakiet {} z przykładu jest już w projekcie: zostaje bez zmian.",
+    "The sample's package {} is in Packages/ (build it in the Package Manager).": "Pakiet {} z przykładu jest w Packages/ (zbuduj go w Menedżerze pakietów).",
     "This editor: {} build": "Ten edytor: kompilacja {}",
     "Build tools on this computer": "Narzędzia budowania na tym komputerze",
     "An installed engine has no sources: there is nothing to rebuild.": "Zainstalowany silnik nie ma źródeł: nie ma czego przebudować.",

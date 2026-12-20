@@ -123,7 +123,8 @@ PlayParams at(int i, int count, bool positioned) {
 }
 
 // EQ + compressor + delay: the chain the workstation's 32-instance target is about.
-std::vector<EffectDesc> eqCompDelay() {
+std::vector<EffectElement> eqCompDelay();
+std::vector<EffectDesc> eqCompDelayDescs() {
     std::vector<EffectDesc> chain;
     EffectDesc low = EffectDesc::make(EffectType::LowShelf);
     low.gainDb = -3.0f;
@@ -137,6 +138,12 @@ std::vector<EffectDesc> eqCompDelay() {
     chain.push_back(EffectDesc::make(EffectType::Compressor));
     chain.push_back(EffectDesc::make(EffectType::Delay));
     return chain;
+}
+std::vector<EffectElement> eqCompDelay() {
+    std::vector<EffectElement> out;
+    const std::vector<EffectDesc> descs = eqCompDelayDescs();
+    for (size_t i = 0; i < descs.size(); ++i) out.push_back(effectToElement(descs[i], static_cast<int>(i)));
+    return out;
 }
 
 struct Result {
@@ -211,6 +218,30 @@ bool oneShots(Result& r, int count, bool spatial, bool stereo) {
     return true;
 }
 
+// 32 instances, each with EQ + compressor + delay in the event's own chain (stage 2 on).
+bool eventChains32(Result& r) {
+    Project p;
+    if (!makeProject(p, MixerDesc::defaults(), 1024) || !startEngine()) return false;
+    auto d = loopingEvent(p.mono, true);
+    d->chain = eqCompDelay();
+    for (int i = 0; i < 32; ++i) AudioEngine::instance().play(0x600, d, at(i, 32, true));
+    r = measure();
+    closeProject(p);
+    return true;
+}
+
+// 1000 3D instances with that chain, 64 voices: the 936 virtual ones process no effects.
+bool virtualChains(Result& r) {
+    Project p;
+    if (!makeProject(p, MixerDesc::defaults(), 64) || !startEngine()) return false;
+    auto d = loopingEvent(p.mono, true);
+    d->chain = eqCompDelay();
+    for (int i = 0; i < 1000; ++i) AudioEngine::instance().play(0x700, d, at(i, 1000, true));
+    r = measure();
+    closeProject(p);
+    return true;
+}
+
 // 32 instances, each with EQ + compressor + delay. Before the workstation, a chain exists only on a bus, so each
 // instance plays into a bus of its own with that chain (the same work per instance, plus a bus fader).
 bool chains32(Result& r) {
@@ -218,7 +249,7 @@ bool chains32(Result& r) {
     for (int i = 0; i < 32; ++i) {
         BusDesc b;
         b.name = "Chain" + std::to_string(i);
-        b.effects = eqCompDelay();
+        b.chain = eqCompDelay();
         m.buses.push_back(b);
     }
     Project p;
@@ -234,7 +265,7 @@ bool sharedChain(Result& r) {
     MixerDesc m = MixerDesc::defaults();
     BusDesc b;
     b.name = "Chain";
-    b.effects = eqCompDelay();
+    b.chain = eqCompDelay();
     m.buses.push_back(b);
     Project p;
     if (!makeProject(p, m, 1024) || !startEngine()) return false;
@@ -286,7 +317,9 @@ std::vector<Scene> scenes() {
         {"oneshots-64-3d", "64 sounds, 3D (built-in panner), mono", [](Result& r) { return oneShots(r, 64, true, false); }},
         {"oneshots-256-3d", "256 sounds, 3D (built-in panner), mono", [](Result& r) { return oneShots(r, 256, true, false); }},
         {"oneshots-256-stereo", "256 sounds, 2D, stereo", [](Result& r) { return oneShots(r, 256, false, true); }},
-        {"chains-32", "32 sounds, each with EQ (3 bands) + compressor + delay", chains32},
+        {"chains-32", "32 3D sounds, each with EQ (3 bands) + compressor + delay in its event's chain", eventChains32},
+        {"chains-32-buses", "32 3D sounds, each into a bus of its own with EQ (3 bands) + compressor + delay", chains32},
+        {"virtual-1000-chains", "1000 3D sounds with that chain, 64 voices (936 virtual)", virtualChains},
         {"chain-shared", "32 sounds into one bus with EQ (3 bands) + compressor + delay", sharedChain},
         {"virtual-1000", "1000 3D sounds, 64 voices (936 virtual)", virtualVoices},
         {"automation-100", "100 sounds, volume + pitch automation on a moving parameter", automation100},

@@ -1,9 +1,9 @@
 #pragma once
 // One playing event in the node graph: a miniaudio node of ours that renders the whole instance - its voices
-// (clips reading decoded sound data: offset, loop, reverse, pitch, fade curves), its tracks, the event's
-// gain and fade, and the 3D voice (panner or spatializer) - into the event's bus. It replaces what was a
-// ma_sound per voice, a sound group per instance and a VoiceNode per 3D instance (docs/design/
-// audio-workstation.md, section 3).
+// (clips reading decoded sound data: offset, loop, reverse, pitch, fade curves), its tracks with their effect
+// chains, meters and sends, the event's gain and fade, and the event's chain with the spatializer - into the
+// event's bus (output 0) and the buses its tracks send to (outputs 1..). It replaces what was a ma_sound per
+// voice, a sound group per instance and a VoiceNode per 3D instance (docs/design/audio-workstation.md, section 3).
 //
 // Threads. The engine's control thread (holding the engine's lock) is the only producer of commands; the audio
 // thread drains them at the start of each processing call and never waits, locks or allocates. Every command
@@ -21,6 +21,7 @@
 
 #include <miniaudio.h>
 
+#include "EffectChain.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/Spatializer.h"
 
@@ -38,8 +39,15 @@ public:
         uint32_t tracks = 1;
         uint32_t streamInputs = 0; // input buses (one per track) for streamed sounds; 0: none
         uint32_t maxVoices = 16;   // voice slots
-        uint32_t maxFrames = 4096; // the largest processing call
-        std::unique_ptr<SpatialVoice> spatial;  // null: 2D (the mix goes out as it is, mono duplicated)
+        uint32_t maxFrames = 512;  // the largest processing call (readEngine reads the graph in pieces of 512)
+        uint32_t sampleRate = 48000;
+        // the event's chain (fader, effects, spatializer): null for a 2D event without effects (the gain and fade are
+        // applied directly, a mono mix is doubled to stereo)
+        std::unique_ptr<EffectChain> chain;
+        std::vector<std::unique_ptr<EffectChain>> trackChains;  // per track, null for none
+        // per track: the outputs (1..) it sends to, with their gain
+        std::vector<std::vector<std::pair<int, float>>> sends;
+        uint32_t outputs = 1;  // 1 + the buses tracks send to
     };
 
     // What a voice plays (decoded data; owned by the engine, kept alive until the voice is retired).
@@ -101,9 +109,22 @@ public:
     void setMetering(bool on) { metering_.store(on, std::memory_order_relaxed); }
     // The highest sample of a track's channel since the last call (linear, 1 = full scale), and clears it.
     float takeTrackPeak(int track, int channel);
-    // The 3D voice's parameters for the next block.
+    // The 3D view for the next block (the spatializer element of the chain).
     void setSpatial(const SpatialParams& p);
-    SpatialVoice* spatialVoice() { return spatial_.get(); }
+    // The spatializer element's plugin (main-thread updates), or null for a 2D event.
+    AudioEffect* spatialEffect() { return chain_ ? chain_->spatialEffect() : nullptr; }
+    // The event's chain and a track's (values change in place; null when there is none).
+    EffectChain* chain() { return chain_; }
+    EffectChain* trackChain(int track) { return track >= 0 && track < static_cast<int>(trackChains_.size()) ? trackChains_[static_cast<size_t>(track)] : nullptr; }
+    // Replaces the event's chain (track -1) or a track's with one of another shape: the audio thread crossfades from
+    // the old one over 10 ms, then the old one is freed here (collect()).
+    void swapChain(int track, std::unique_ptr<EffectChain> chain);
+    // A send's level (gain) now.
+    void setSendGain(int track, int send, float gain);
+    // Any thread: something of the event still sounds though nothing plays into it (a tail of its effects).
+    bool ringing() const { return ringing_.load(std::memory_order_relaxed); }
+    // The plugin id of an element that went faulty since the last call ("" = none).
+    std::string takeFault();
     // Sequence number of the last command the audio thread applied; commands up to it are done.
     uint32_t applied() const { return applied_.load(std::memory_order_acquire); }
     uint32_t issued() const { return issued_; }
@@ -117,7 +138,7 @@ public:
     void process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
 private:
-    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade };
+    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain };
     struct Command {
         Op op = Op::Start;
         uint32_t seq = 0;
@@ -126,8 +147,10 @@ private:
         Frame frame = 0;    // Stop / EventFade start
         Frame frames = 0;   // Stop / EventFade length
         FadeCurve curve = FadeCurve::Linear;
-        float value = 0.0f, value2 = 0.0f;  // Gain / Loop / EventGain / EventFade (from, to)
+        float value = 0.0f, value2 = 0.0f;  // Gain / Loop / EventGain / EventFade (from, to) / SendGain
         double rate = 1.0;
+        EffectChain* chainPtr = nullptr;    // SwapChain (slot: the track, -1 the event)
+        int send = 0;                       // SendGain
     };
     struct Voice {  // audio thread
         bool active = false;
@@ -156,6 +179,8 @@ private:
     // Mixes one voice into `out` (its track's buffer) for `frames` frames from engine frame `now`. False when it
     // ended.
     bool render(Voice& v, Frame now, uint32_t frames, float* out);
+    // Runs a chain on `io` (in place when the channels stay), crossfading from the chain it replaced.
+    void runChain(int slot, float* io, float* out, uint32_t frames, const float* fader);
 
     ma_node_base base_;  // first member: miniaudio passes the node as ma_node*
     ma_node_graph* graph_ = nullptr;
@@ -163,8 +188,33 @@ private:
     uint32_t channels_ = 2;
     uint32_t tracks_ = 1;
     uint32_t streamInputs_ = 0;
-    uint32_t maxFrames_ = 4096;
-    std::unique_ptr<SpatialVoice> spatial_;
+    uint32_t maxFrames_ = 512;
+    uint32_t outputs_ = 1;
+    // chains: owned here (control thread); the audio thread uses the raw pointers
+    std::vector<std::unique_ptr<EffectChain>> owned_;
+    EffectChain* chain_ = nullptr;
+    std::vector<EffectChain*> trackChains_;
+    struct Fade {  // a chain being replaced (audio thread)
+        EffectChain* old = nullptr;
+        uint32_t left = 0, total = 1;
+        uint32_t seq = 0;
+    };
+    EffectChain* audioChain_ = nullptr;      // the audio thread's view of chain_ / trackChains_ (follows SwapChain)
+    std::vector<EffectChain*> audioTracks_;
+    uint32_t sampleRate_ = 48000;
+    std::vector<Fade> fades_;                     // [slot + 1]
+    std::vector<std::atomic<uint32_t>> swapDone_; // [slot + 1]: seq of the last swap whose crossfade is over
+    struct Retired {
+        int slot;
+        uint32_t seq;
+        EffectChain* chain;
+    };
+    std::vector<Retired> retired_;  // control thread
+    std::vector<std::vector<std::pair<int, float>>> sends_;  // audio thread copy of the sends (gains change by command)
+    std::vector<float> fader_, swapIn_, swapOut_, out2_;
+    uint32_t silentFrames_ = 0;
+    uint32_t chainTail_ = 0;
+    std::atomic<bool> ringing_{false};
 
     // command ring (single producer: control thread, single consumer: audio thread)
     std::vector<Command> ring_;
@@ -182,6 +232,7 @@ private:
     std::vector<std::atomic<float>> trackPeaks_;  // [track * 2 + channel]
     std::vector<float> mix_;       // [frame][channel]
     float gain_ = 1.0f, gainTarget_ = 1.0f;
+    float faderNow_ = 1.0f;  // the last gain of the fader curve
     bool gainSet_ = false;
     // the event's fade
     float fadeFrom_ = 1.0f, fadeTo_ = 1.0f, fadeNow_ = 1.0f;
@@ -197,6 +248,11 @@ private:
     std::vector<Slot> slots_;
     std::vector<std::pair<uint32_t, std::shared_ptr<const void>>> kept_;
 };
+
+namespace detail {
+// True on a thread while it mixes (inside readEngine): the tests count allocations made there (there must be none).
+bool mixing();
+}  // namespace detail
 
 // Reads the node graph in pieces of at most 512 frames (one internal chunk of miniaudio for two channels), so
 // every node's processing call starts at the graph's time and EventNode knows the exact engine frame.

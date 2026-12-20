@@ -144,7 +144,8 @@ std::string formatValue(float value, const ValueSpec& spec) {
     } else if (unit == "dB" && spec.scale == ValueScale::Decibel && value <= std::min(spec.min, spec.max) + 1e-4f && spec.min <= -60.0f) {
         return "-inf dB";
     }
-    const int decimals = spec.decimals >= 0 && u == unit ? spec.decimals : autoDecimals(v);
+    int decimals = spec.decimals >= 0 && u == unit ? spec.decimals : autoDecimals(v);
+    if (spec.decimals < 0 && (u == "dB" || u == "st" || u == "ct")) decimals = std::min(decimals, 1);  // a tenth is fine enough
     if (u == "dB" || u == "st" || u == "ct") std::snprintf(buf, sizeof(buf), "%+.*f %s", decimals, v, u.c_str());
     else if (u == "%") std::snprintf(buf, sizeof(buf), "%.*f%%", std::min(decimals, 1), v);
     else std::snprintf(buf, sizeof(buf), "%.*f%s%s", decimals, v, u.empty() ? "" : " ", u.c_str());
@@ -194,10 +195,10 @@ bool knob(const char* label, float* value, const ValueSpec& spec, float size, fl
     };
     arc(0.0f, 1.0f, color(Role::MeterBack), 3.0f);
     const float n = valueToNormal(*value, spec);
-    // filled from the default when it lies inside (pan, gain), else from the start
-    const float base = std::clamp(valueToNormal(spec.defaultValue, spec), 0.0f, 1.0f);
-    const float from = base > 0.0f && base < 1.0f ? std::min(base, n) : 0.0f;
-    const float to = base > 0.0f && base < 1.0f ? std::max(base, n) : n;
+    // a range around zero (gain, pan) fills from zero; any other from its start
+    const float base = spec.min < 0.0f && spec.max > 0.0f ? valueToNormal(0.0f, spec) : 0.0f;
+    const float from = std::min(base, n);
+    const float to = std::max(base, n);
     arc(from, to, color(Role::Accent), 3.0f);
     const float angle = kArcFrom + kArcSpan * n;
     dl->AddLine(c, ImVec2(c.x + std::cos(angle) * (r - 3.0f), c.y + std::sin(angle) * (r - 3.0f)), color(Role::Text), 2.0f);
@@ -207,10 +208,14 @@ bool knob(const char* label, float* value, const ValueSpec& spec, float size, fl
         dl->AddCircleFilled(ImVec2(c.x + std::cos(a) * (r - 1.0f), c.y + std::sin(a) * (r - 1.0f)), 3.0f, color(Role::Warn));
     }
     if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetTooltip("%s: %s", shown.c_str(), formatValue(*value, spec).c_str());
-    // the label under it
+    // the label and the value under it
     const ImVec2 textSize = ImGui::CalcTextSize(shown.c_str());
     ImGui::SetCursorScreenPos(ImVec2(at.x + (width - textSize.x) * 0.5f, at.y + size + 1.0f));
     ImGui::TextUnformatted(shown.c_str());
+    const std::string valueText = formatValue(*value, spec);
+    const ImVec2 valueSize = ImGui::CalcTextSize(valueText.c_str());
+    ImGui::SetCursorScreenPos(ImVec2(at.x + (width - valueSize.x) * 0.5f, at.y + size + 1.0f + ImGui::GetTextLineHeight()));
+    ImGui::TextDisabled("%s", valueText.c_str());
     changed |= typingField(id, value, spec, ImVec2(at.x, at.y + size * 0.5f - ImGui::GetFrameHeight() * 0.5f), std::max(width, fs * 5.0f));
     ImGui::EndGroup();
     ImGui::PopID();
@@ -245,10 +250,9 @@ bool valueSlider(const char* label, float* value, const ValueSpec& spec, float w
     const float round = rounding(Shape::Frame);
     dl->AddRectFilled(at, b, ImGui::GetColorU32(hot ? ImGuiCol_FrameBgHovered : ImGuiCol_FrameBg), round);
     const float n = valueToNormal(*value, spec);
-    const float base = std::clamp(valueToNormal(spec.defaultValue, spec), 0.0f, 1.0f);
-    const bool centered = base > 0.0f && base < 1.0f;
-    const float x0 = at.x + width * (centered ? std::min(base, n) : 0.0f);
-    const float x1 = at.x + width * (centered ? std::max(base, n) : n);
+    const float base = spec.min < 0.0f && spec.max > 0.0f ? valueToNormal(0.0f, spec) : 0.0f;  // around zero: from zero
+    const float x0 = at.x + width * std::min(base, n);
+    const float x1 = at.x + width * std::max(base, n);
     if (x1 > x0) dl->AddRectFilled(ImVec2(x0, at.y + 1.0f), ImVec2(x1, b.y - 1.0f), color(Role::Accent, hot ? 0.55f : 0.4f), round);
     if (!std::isnan(modulated)) {
         const float mx = at.x + width * valueToNormal(modulated, spec);

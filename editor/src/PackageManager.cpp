@@ -193,6 +193,22 @@ void EditorApp::importSample(const PackageManifest& m, const PackageSample& samp
         logError("{}", trf("Cannot copy the sample: {}", ec.message()));
         return;
     }
+    // a sample may bring packages of its own (a native package with an audio effect): they belong in the project's
+    // Packages/ folder, where packages are found
+    if (fs::is_directory(to / "Packages", ec)) {
+        for (const auto& entry : fs::directory_iterator(to / "Packages", ec)) {
+            const fs::path target = project_.root / "Packages" / entry.path().filename();
+            if (fs::exists(target, ec)) {
+                logWarn("{}", trf("The package {} of the sample is in the project already: it stays as it is.", pathToUtf8(entry.path().filename())));
+                continue;
+            }
+            fs::create_directories(target.parent_path(), ec);
+            fs::rename(entry.path(), target, ec);
+            if (!ec) logInfo("{}", trf("The sample's package {} is in Packages/ (build it in the Package Manager).", pathToUtf8(entry.path().filename())));
+        }
+        fs::remove_all(to / "Packages", ec);
+        PackageCatalog::instance().scanProject(project_.root);
+    }
     logInfo("{}", trf("Sample imported: {}", pathToUtf8(to.lexically_relative(project_.root))));
     refreshAssets();
     startScriptBuild();  // samples may bring scripts

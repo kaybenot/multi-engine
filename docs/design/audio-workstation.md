@@ -332,7 +332,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 |---|---|---|
 | 0 | Survey, this design, `audio_bench` baseline, legacy reference render, screenshots | done |
 | 1 | New Designer layout, shared controls, templates, shortcuts; `EventNode` renderer; clip editing (offset, slip, cut, clip loop, reverse, gain, normalize, fade curves, crossfade, clip editor, render to file) | done |
-| 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | |
+| 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | done |
 | 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | |
 | 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | |
 | 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | |
@@ -403,3 +403,45 @@ Each is checked again (license file, version) when it goes in.
   ImGui's docking inside a document window would split its undo and focus handling.
 - **Shared controls** in the editor library: `me/editor/Controls.h` (`ui::knob`, `ui::valueSlider`,
   `formatValue` / `parseValue` with units and scales).
+
+### Stage 2: plugins and chains
+
+- **Parameters reach a plugin as ramps, not buffers**: `ParamValue {start, end}` per parameter per block
+  (`ProcessContext::param(i, frame)` interpolates). A buffer per parameter per block would cost memory for every
+  parameter of every instance; most of the time start and end are the same. Smoothing: a change moves towards its
+  value by the block's share of the parameter's `smoothingSeconds`.
+- **The fader and the spatializer are elements** ("me.fader", spatial plugins). A chain gets an implicit fader first
+  and, for a 3D event without an explicit spatializer, an implicit one last; placed explicitly they go where they
+  are. The fader's gain curve comes from the node (the event's volume and fades). A chain of only the two runs on a
+  direct path (`AudioEffect::processInterleaved`) to keep 3D events without effects as cheap as before.
+- **Spatializers**: "me.panner" (built in), "me.steamaudio" (registered by `me.audio.steamaudio`, which now also
+  reports `Spatializer::pluginId()`), and "me.spatializer", a hidden generic element around the active
+  `Spatializer`'s voices for spatializer packages that register no plugin (the interface of 0.4 keeps working).
+  Over the budget of spatial voices, and in offline renders, a spatializer element plays with the panner; every
+  spatializer element has the same parameters (`spatialParams()`), so it keeps its settings. An explicit
+  spatializer element's parameters win over the event's 3D fields.
+- **Sends from tracks** leave after the track's chain and before the event's chain: they are not spatialized. The
+  node gets one output bus per send target.
+- **Tails**: an instance lives while its chains report a tail (reverb, delay: after the input went silent) or a
+  spatial element is `ringing()` (Steam Audio's room reverb).
+- **Latency compensation is not needed yet**: no built-in effect has latency. Elements report it; the alignment of
+  an event's tracks comes with the first effect that has latency (stage 3: look-ahead limiter, pitch shifter).
+- **A sidechain from a track** (a compressor on a track keyed by another track) comes in stage 3 with the
+  compressor's knee; stage 2 keys bus chains by buses, as 0.4 did.
+- **A new shape of a chain** crossfades over 10 ms on events (`EventNode::swapChain`, the old chain is freed on the
+  control thread once the audio thread is done with it). On buses it still rebuilds the graph (as in 0.4): a bus's
+  sidechain inputs are inputs of its node.
+- **Live edits of a playing event**: `AudioEngine::updateEvent` (the Designer's preview hears every edit at once).
+- **NaN or infinity** from an element: the element is taken out (its input goes on), logged once.
+- **The audio thread** flushes denormals while it mixes (`readEngine`), and Debug test builds on Windows count its
+  allocations with `_CrtSetAllocHook` (`audio_tests`: none in 100 blocks of events with chains, a 3D voice and
+  buses with effects).
+- **Plugins of a package that unloads**: `unregisterPlugin` first makes the engine drop every instance of the
+  plugin (`AudioEngine::pluginRemoved`): the elements then pass the sound through, as missing ones.
+- **The legacy reference** was rendered again for one scene ("snapshot"): the snapshot's low-pass is now an element
+  whose frequency ramps instead of jumping once per block (0.21 dB at most, block by block, against 0.4). The bus
+  effects of 0.4, now plugins, are identical sample by sample ("bus-effects").
+- **Samples of packages that bring packages**: importing a sample with a `Packages/` folder moves those packages
+  into the project's `Packages/` (the Custom Effect sample). `build.bat test` builds that sample against the SDK and
+  plays sound through its effect (`audio_tests --sample-package`).
+- **Versions**: me.audio 0.5.0 (the plugin API is new), me.audio.steamaudio 0.5.0; `kAudioPluginAbi` 1.

@@ -26,9 +26,19 @@
 #include "me/audio/AudioSystem.h"
 #include "me/audio/Loudness.h"
 #include "me/audio/OfflineRender.h"
+#include "me/audio/Plugin.h"
+#include "me/packages/Package.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
 #include "me/testing/Check.h"
+
+#if defined(_WIN32) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
+
+namespace me::audio::detail {
+bool mixing();  // EventNode.cpp: true on a thread while it mixes
+}
 
 using namespace me;
 using namespace me::audio;
@@ -570,6 +580,7 @@ void testAcoustics(AssetId toneId) {
 #include "EngineTests.inl"
 #include "LegacyRender.inl"
 #include "ClipTests.inl"
+#include "ChainTests.inl"
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -698,7 +709,49 @@ void testEngine() {
 
 }  // namespace
 
+// The sample Custom Effect, built against the SDK by build.bat test: the package loads, its effect is registered
+// and sound goes through it; unloaded, the effect is gone and the chain passes the sound through.
+int testSamplePackage(const fs::path& project) {
+    PackageCatalog& catalog = PackageCatalog::instance();
+    catalog.scanProject(project);
+    const PackageManifest* m = catalog.find("com.example.audiogain");
+    CHECK(m != nullptr);
+    if (!m) return 1;
+    std::string error;
+    const PackageEntry* entry = catalog.loadRuntime(*m, &error);
+    if (!entry) std::printf("  %s\n", error.c_str());
+    CHECK(entry && entry->create);
+    if (!entry || !entry->create) return 1;
+    ClipProject p;
+    CHECK(clipProject(p));
+    setActiveAssets(&p.assets);
+    {
+        std::unique_ptr<Package> package = entry->create();
+        CHECK(findPlugin("com.example.gain") != nullptr);
+        CHECK(startClean());
+        auto plain = oneTrack({clipOf(p.tone, 0.0f, 0.5f)});
+        const float before = rmsOf(renderStereo(plain, 9600), 2 * 4800, 2 * 9600);
+        auto through = oneTrack({clipOf(p.tone, 0.0f, 0.5f)});
+        through->chain = {element("fx1", "com.example.gain", {{"gain", -6.0206f}})};
+        const float after = rmsOf(renderStereo(through, 9600), 2 * 4800, 2 * 9600);
+        CHECK(near(after, before * 0.5f, 0.005f));
+        std::printf("  sample package: %.4f through com.example.gain at -6 dB, %.4f without\n", after, before);
+        package.reset();  // unregisters the effect: the engine drops its instances first
+        CHECK(findPlugin("com.example.gain") == nullptr);
+        const float gone = rmsOf(renderStereo(through, 9600), 2 * 4800, 2 * 9600);
+        CHECK(near(gone, before, 0.005f));  // a missing plugin passes the sound through
+        AudioEngine::instance().shutdown();
+    }
+    setActiveAssets(nullptr);
+    p.assets.close();
+    std::error_code ec;
+    fs::remove_all(p.root, ec);
+    std::printf("%d checks, %d failed\n", g_checks, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
+    if (argc > 2 && std::strcmp(argv[1], "--sample-package") == 0) return testSamplePackage(argv[2]);
     // audio_tests --write-legacy-render: renders tests/data/legacy-render.bin again (see LegacyRender.inl)
     if (argc > 1 && std::strcmp(argv[1], "--write-legacy-render") == 0) {
         testLegacyRender(true);
@@ -711,6 +764,7 @@ int main(int argc, char** argv) {
     testEngine();
     testLegacyRender(false);
     testClips();
+    testChains();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

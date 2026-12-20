@@ -7,6 +7,7 @@
 #include <iterator>
 
 #include "AudioUi.h"
+#include "EffectsUi.h"
 #include "me/audio/Loudness.h"
 #include "me/audio/OfflineRender.h"
 #include "me/audio/SoundFile.h"
@@ -134,6 +135,8 @@ void AudioDesigner::filesChanged() {
 void AudioDesigner::save(EditorContext& context) {
     event_.assignIds();  // new tracks and clips get theirs
     if (loaded_) doc_.changed();
+    // what plays hears the edit at once: effect values in place, a new shape of a chain crossfades
+    if (preview_ && AudioEngine::instance().playing(preview_)) AudioEngine::instance().updateEvent(preview_, previewDesc());
     (void)context;
 }
 
@@ -309,14 +312,18 @@ void AudioDesigner::play(EditorContext& context, double from) {
     p.position = previewPosition();
     p.startTime = static_cast<float>(std::max(0.0, from));
     for (const auto& [name, value] : previewParams_) p.parameters.emplace_back(name, value);
+    preview_ = AudioEngine::instance().play(asset_, previewDesc(), p);
+    if (preview_) AudioEngine::instance().setTrackMetering(preview_, true);
+    if (!preview_ && !AudioEngine::instance().running()) logWarn("{}", tr("No sound: the audio engine could not start (see the console)."));
+    (void)context;
+}
+
+std::shared_ptr<AudioEventDesc> AudioDesigner::previewDesc() const {
     auto desc = std::make_shared<AudioEventDesc>(event_);
     if (!solo_.empty())  // solo is for listening: the preview's copy mutes the other tracks
         for (size_t t = 0; t < desc->tracks.size(); ++t)
             if (!solo_.count(static_cast<int>(t))) desc->tracks[t].mute = true;
-    preview_ = AudioEngine::instance().play(asset_, std::move(desc), p);
-    if (preview_) AudioEngine::instance().setTrackMetering(preview_, true);
-    if (!preview_ && !AudioEngine::instance().running()) logWarn("{}", tr("No sound: the audio engine could not start (see the console)."));
-    (void)context;
+    return desc;
 }
 
 void AudioDesigner::togglePlay(EditorContext& context) {
@@ -350,7 +357,19 @@ void AudioDesigner::draw(EditorContext& context) {
                                   ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
                 drawTimeline(context);
             ImGui::EndChild();
-            if (ImGui::BeginChild("clipEditor", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) drawClipEditor(context);
+            if (ImGui::BeginChild("bottom", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
+                if (ImGui::BeginTabBar("bottomTabs")) {
+                    if (ImGui::BeginTabItem(tr("Clip"))) {
+                        drawClipEditor(context);
+                        ImGui::EndTabItem();
+                    }
+                    if (ImGui::BeginTabItem(tr("Effects"))) {
+                        drawEffectsPanel(context);
+                        ImGui::EndTabItem();
+                    }
+                    ImGui::EndTabBar();
+                }
+            }
             ImGui::EndChild();
         }
     }
@@ -1614,6 +1633,94 @@ void AudioDesigner::drawClipEditor(EditorContext& context) {
         changed = true;
     }
     if (ImGui::IsItemDeactivated()) grabbed = -1;
+    if (changed) save(context);
+}
+
+// ------------------------------------------------------------------------------------ the effects panel
+
+// The chain of the selected track (or of another one, or of the event: the sum of the tracks) as a rack of
+// devices, and the track's sends to buses of the mixer.
+void AudioDesigner::drawEffectsPanel(EditorContext& context) {
+    const float fs = ImGui::GetFontSize();
+    int target = effectsTarget_ == -2 ? (track_ >= 0 ? track_ : -1) : effectsTarget_;
+    if (target >= static_cast<int>(event_.tracks.size())) target = -1;
+    auto label = [&](int t) {
+        return t < 0 ? std::string(tr("Event (after all tracks)")) : trf("Track: {}", event_.tracks[static_cast<size_t>(t)].name);
+    };
+    ImGui::SetNextItemWidth(fs * 14);
+    if (ImGui::BeginCombo("##effectsOf", label(target).c_str())) {
+        ::me::editor::UndoService::Ignore view;
+        if (ImGui::Selectable(tr("The selected track"), effectsTarget_ == -2)) effectsTarget_ = -2;
+        if (ImGui::Selectable(label(-1).c_str(), effectsTarget_ == -1)) effectsTarget_ = -1;
+        for (int t = 0; t < static_cast<int>(event_.tracks.size()); ++t)
+            if (ImGui::Selectable(label(t).c_str(), effectsTarget_ == t)) effectsTarget_ = t;
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", target < 0 ? tr("Effects on the sum of the tracks. A 3D event ends with its spatializer; add it here to put effects after it.")
+                                         : tr("Effects on this track's sound, after its volume."));
+    audioui::ChainContext ctx;
+    ctx.allowSpatial = target < 0;
+    for (const std::string& bus : audioui::busNames(context)) {
+        ctx.sidechainValues.push_back(bus);
+        ctx.sidechainLabels.push_back(bus);
+    }
+    bool changed = false;
+    if (target < 0) {
+        changed |= audioui::chainRack("eventChain", event_.chain, ctx);
+    } else {
+        AudioTrack& track = event_.tracks[static_cast<size_t>(target)];
+        const float sendsW = fs * 15;
+        if (ImGui::BeginChild("trackChain", ImVec2(std::max(fs * 10, ImGui::GetContentRegionAvail().x - sendsW), 0))) changed |= audioui::chainRack("trackChain", track.chain, ctx);
+        ImGui::EndChild();
+        ImGui::SameLine();
+        if (ImGui::BeginChild("sends", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
+            ImGui::TextUnformatted(tr("Sends"));
+            ui::hint(tr("Copies of the track's sound to buses of the mixer (a shared reverb). They are not spatialized."));
+            int remove = -1;
+            const std::vector<std::string> buses = audioui::busNames(context);
+            for (int s = 0; s < static_cast<int>(track.sends.size()); ++s) {
+                SendDesc& send = track.sends[static_cast<size_t>(s)];
+                ImGui::PushID(s);
+                ImGui::SetNextItemWidth(fs * 7);
+                if (ImGui::BeginCombo("##bus", send.bus.c_str())) {
+                    for (const std::string& b : buses)
+                        if (b != "Master" && ImGui::Selectable(b.c_str(), b == send.bus)) send.bus = b, changed = true;
+                    ImGui::EndCombo();
+                }
+                ImGui::SameLine();
+                ui::ValueSpec level;
+                level.min = -60.0f;
+                level.max = 6.0f;
+                level.defaultValue = 0.0f;
+                level.scale = ui::ValueScale::Decibel;
+                level.unit = "dB";
+                if (ui::valueSlider("##level", &send.levelDb, level, std::max(fs * 4, ImGui::GetContentRegionAvail().x - fs * 1.8f))) changed = true;
+                ImGui::SameLine();
+                if (ui::iconButton("remove", ui::Icon::Close, tr("Remove the send"))) remove = s;
+                ImGui::PopID();
+            }
+            if (remove >= 0) {
+                track.sends.erase(track.sends.begin() + remove);
+                changed = true;
+            }
+            if (ui::button(tr("+ Send"), ui::Icon::None, tr("Send this track to a bus (make one in the Audio Mixer, e.g. \"Reverb\")"))) ImGui::OpenPopup("addSend");
+            if (ImGui::BeginPopup("addSend")) {
+                bool any = false;
+                for (const std::string& b : buses) {
+                    if (b == "Master") continue;
+                    any = true;
+                    if (ImGui::MenuItem(b.c_str())) {
+                        track.sends.push_back({b, -12.0f});
+                        changed = true;
+                    }
+                }
+                if (!any) ImGui::TextDisabled("%s", tr("No bus to send to (make one, e.g. \"Reverb\")."));
+                ImGui::EndPopup();
+            }
+        }
+        ImGui::EndChild();
+    }
     if (changed) save(context);
 }
 

@@ -7,6 +7,7 @@
 #include <imgui.h>
 
 #include "AudioUi.h"
+#include "EffectsUi.h"
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/CurveEditor.h"
@@ -22,31 +23,13 @@ using namespace me::audio;
 
 namespace {
 
-const char* effectLabel(EffectType type) {
-    switch (type) {
-        case EffectType::Lowpass: return TR_NOOP("Low-pass");
-        case EffectType::Highpass: return TR_NOOP("High-pass");
-        case EffectType::Peak: return TR_NOOP("EQ band");
-        case EffectType::LowShelf: return TR_NOOP("Low shelf");
-        case EffectType::HighShelf: return TR_NOOP("High shelf");
-        case EffectType::Compressor: return TR_NOOP("Compressor");
-        case EffectType::Limiter: return TR_NOOP("Limiter");
-        case EffectType::Reverb: return TR_NOOP("Reverb");
-        case EffectType::Delay: return TR_NOOP("Delay");
-    }
-    return "";
-}
-
-constexpr EffectType kEffectTypes[] = {EffectType::Lowpass, EffectType::Highpass, EffectType::Peak,   EffectType::LowShelf, EffectType::HighShelf,
-                                       EffectType::Compressor, EffectType::Limiter, EffectType::Reverb, EffectType::Delay};
-
 // A bus was renamed: everything in the mixer that names it follows.
 void renameBus(MixerDesc& m, const std::string& from, const std::string& to) {
     for (BusDesc& b : m.buses) {
         if (b.parent == from) b.parent = to;
         for (SendDesc& s : b.sends)
             if (s.bus == from) s.bus = to;
-        for (EffectDesc& e : b.effects)
+        for (EffectElement& e : b.chain)
             if (e.sidechain == from) e.sidechain = to;
     }
     for (SnapshotDesc& s : m.snapshots)
@@ -288,108 +271,17 @@ void AudioMixerWindow::drawToolbar(EditorContext& context) {
     (void)context;
 }
 
-bool AudioMixerWindow::drawEffectPopup(EffectDesc& e, const std::string& busName, bool allowSidechain) {
-    bool changed = false;
-    ImGui::TextUnformatted(tr(effectLabel(e.type)));
-    ImGui::SameLine();
-    changed |= ImGui::Checkbox(tr("Bypass"), &e.bypass);
-    ImGui::PushItemWidth(ImGui::GetFontSize() * 14);
-    switch (e.type) {
-        case EffectType::Lowpass:
-        case EffectType::Highpass:
-            changed |= ImGui::SliderFloat(tr("Frequency (Hz)"), &e.frequency, 20.0f, 20000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Resonance (Q)"), &e.q, 0.3f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            break;
-        case EffectType::Peak:
-        case EffectType::LowShelf:
-        case EffectType::HighShelf:
-            changed |= ImGui::SliderFloat(tr("Frequency (Hz)"), &e.frequency, 20.0f, 20000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Gain (dB)"), &e.gainDb, -24.0f, 24.0f, "%.1f");
-            changed |= ImGui::SliderFloat(tr("Width (Q)"), &e.q, 0.3f, 8.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            break;
-        case EffectType::Compressor: {
-            changed |= ImGui::SliderFloat(tr("Threshold (dB)"), &e.thresholdDb, -60.0f, 0.0f, "%.1f");
-            changed |= ImGui::SliderFloat(tr("Ratio"), &e.ratio, 1.0f, 20.0f, "%.1f : 1", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Attack (s)"), &e.attack, 0.0f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Release (s)"), &e.release, 0.01f, 2.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Make-up (dB)"), &e.makeupDb, -12.0f, 24.0f, "%.1f");
-            if (allowSidechain) {
-                if (ImGui::BeginCombo(tr("Driven by"), e.sidechain.empty() ? tr("its own level") : e.sidechain.c_str())) {
-                    if (ImGui::Selectable(tr("its own level"), e.sidechain.empty())) e.sidechain.clear(), changed = true;
-                    for (const BusDesc& b : mixer_.buses)
-                        if (b.name != busName && ImGui::Selectable(b.name.c_str(), b.name == e.sidechain)) e.sidechain = b.name, changed = true;
-                    ImGui::EndCombo();
-                }
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", tr("Ducking: the bus gets quieter while another bus is loud (music under dialogue: put this on Music, driven by Dialogue)."));
+bool AudioMixerWindow::drawEffects(std::vector<EffectElement>& chain, const std::string& busName, bool allowSidechain) {
+    audioui::ChainContext ctx;
+    if (allowSidechain)
+        for (const BusDesc& b : mixer_.buses)
+            if (b.name != busName) {
+                ctx.sidechainValues.push_back(b.name);
+                ctx.sidechainLabels.push_back(b.name);
             }
-            break;
-        }
-        case EffectType::Limiter:
-            changed |= ImGui::SliderFloat(tr("Ceiling (dB)"), &e.thresholdDb, -24.0f, 0.0f, "%.1f");
-            changed |= ImGui::SliderFloat(tr("Release (s)"), &e.release, 0.01f, 1.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            break;
-        case EffectType::Reverb:
-            changed |= ImGui::SliderFloat(tr("Decay (s)"), &e.decay, 0.1f, 10.0f, "%.2f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Damping"), &e.damping, 0.0f, 1.0f, "%.2f");
-            changed |= ImGui::SliderFloat(tr("Mix"), &e.mix, 0.0f, 1.0f, "%.2f");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("0 = the sound only .. 1 = the effect only (use 1 on a bus other buses send to)."));
-            break;
-        case EffectType::Delay:
-            changed |= ImGui::SliderFloat(tr("Time (s)"), &e.time, 0.01f, 2.0f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            changed |= ImGui::SliderFloat(tr("Feedback"), &e.feedback, 0.0f, 0.95f, "%.2f");
-            changed |= ImGui::SliderFloat(tr("Mix"), &e.mix, 0.0f, 1.0f, "%.2f");
-            break;
-    }
-    ImGui::PopItemWidth();
-    return changed;
-}
-
-bool AudioMixerWindow::drawEffects(std::vector<EffectDesc>& effects, const std::string& busName, bool allowSidechain) {
-    bool changed = false;
-    int remove = -1, moveUp = -1;
-    const float width = ImGui::GetContentRegionAvail().x;
-    for (int i = 0; i < static_cast<int>(effects.size()); ++i) {
-        EffectDesc& e = effects[static_cast<size_t>(i)];
-        ImGui::PushID(i);
-        if (e.bypass) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
-        const bool clicked = ui::button(tr(effectLabel(e.type)), ui::Icon::None, nullptr, false, width);
-        if (e.bypass) ImGui::PopStyleVar();
-        if (clicked) ImGui::OpenPopup("effect");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Click: its settings. Right-click: move, bypass, remove."));
-        if (ImGui::BeginPopupContextItem("effectMenu")) {
-            if (ImGui::MenuItem(tr("Bypass"), nullptr, e.bypass)) e.bypass = !e.bypass, changed = true;
-            if (ImGui::MenuItem(tr("Move up"), nullptr, false, i > 0)) moveUp = i;
-            if (ImGui::MenuItem(tr("Move down"), nullptr, false, i + 1 < static_cast<int>(effects.size()))) moveUp = i + 1;
-            if (ImGui::MenuItem(tr("Remove"))) remove = i;
-            ImGui::EndPopup();
-        }
-        if (ImGui::BeginPopup("effect")) {
-            changed |= drawEffectPopup(e, busName, allowSidechain);
-            ImGui::EndPopup();
-        }
-        ImGui::PopID();
-    }
-    if (moveUp > 0) {
-        std::swap(effects[static_cast<size_t>(moveUp)], effects[static_cast<size_t>(moveUp - 1)]);
-        changed = true;
-    }
-    if (remove >= 0) {
-        effects.erase(effects.begin() + remove);
-        changed = true;
-    }
-    if (static_cast<int>(effects.size()) < 16) {
-        if (ui::button(tr("+ Effect"), ui::Icon::None, nullptr, false, width)) ImGui::OpenPopup("addEffect");
-        if (ImGui::BeginPopup("addEffect")) {
-            for (EffectType type : kEffectTypes)
-                if (ImGui::MenuItem(tr(effectLabel(type)))) {
-                    effects.push_back(EffectDesc::make(type));
-                    changed = true;
-                }
-            ImGui::EndPopup();
-        }
-    }
-    return changed;
+    const std::string bus = busName;
+    ctx.readout = [bus](const std::string& element, int index) { return AudioEngine::instance().busReadout(bus, element, index); };
+    return audioui::chainList("effects", chain, ctx, ImGui::GetContentRegionAvail().x);
 }
 
 bool AudioMixerWindow::drawSends(BusDesc& bus) {
@@ -493,7 +385,7 @@ void AudioMixerWindow::drawStrip(EditorContext& context, int index, const BusInf
             step = "Snapshot bus";
         }
     } else if (master) {
-        changed |= drawEffects(mixer_.masterEffects, name, false);
+        changed |= drawEffects(mixer_.masterChain, name, false);
         if (ImGui::Checkbox(tr("Limiter"), &mixer_.limiter)) changed = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("At the very end of Master: many loud sounds at once do not clip."));
         if (mixer_.limiter) {
@@ -513,7 +405,7 @@ void AudioMixerWindow::drawStrip(EditorContext& context, int index, const BusInf
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The bus this one plays into."));
-        changed |= drawEffects(bus.effects, bus.name, true);
+        changed |= drawEffects(bus.chain, bus.name, true);
         changed |= drawSends(bus);
     }
     ImGui::EndChild();

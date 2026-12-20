@@ -352,7 +352,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
         duck.attack = 0.005f;
         duck.release = 0.05f;
         duck.sidechain = "Dialogue";
-        bus("Music").effects.push_back(duck);
+        bus("Music").chain.push_back(effectToElement(duck, 0));
     }
     bus("Dialogue");
     bus("SFX");
@@ -360,7 +360,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
     {
         EffectDesc lowpass = EffectDesc::make(EffectType::Lowpass);
         lowpass.frequency = 300.0f;
-        bus("Muffled").effects.push_back(lowpass);
+        bus("Muffled").chain.push_back(effectToElement(lowpass, 0));
     }
     bus("Dry").sends.push_back({"Echo", 0.0f});
     {
@@ -368,7 +368,7 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
         delay.time = 0.1f;
         delay.feedback = 0.0f;
         delay.mix = 1.0f;
-        bus("Echo").effects.push_back(delay);
+        bus("Echo").chain.push_back(effectToElement(delay, 0));
     }
     // what the file cannot hold is dropped: a send to itself, a sidechain loop, a parent that is not there
     m.buses[1].sends.push_back({"Dialogue", 0.0f});
@@ -377,8 +377,8 @@ void testMixer(const fs::path& root, AssetId toneId, AssetId highId) {
         const MixerDesc back = MixerDesc::fromJson(m.toJson());
         CHECK(back.buses.size() == 7 && back.limiter && back.findBus("Footsteps")->parent == "SFX");
         CHECK(back.findBus("Dialogue")->sends.empty() && back.findBus("SFX")->parent.empty());
-        CHECK(back.findBus("Music")->effects.size() == 1 && back.findBus("Music")->effects[0].sidechain == "Dialogue");
-        CHECK(back.findBus("Echo")->effects[0].type == EffectType::Delay && near(back.findBus("Echo")->effects[0].time, 0.1f));
+        CHECK(back.findBus("Music")->chain.size() == 1 && back.findBus("Music")->chain[0].sidechain == "Dialogue");
+        CHECK(back.findBus("Echo")->chain[0].plugin == "me.delay" && near(back.findBus("Echo")->chain[0].param("time", 0.0f), 0.1f));
         CHECK(back.isUnder("Footsteps", "SFX") && !back.isUnder("SFX", "Footsteps") && back.isUnder("Music", "Master"));
     }
     CHECK(writeJsonFile(root / "Audio" / "Mixer.json", m.toJson()));

@@ -41,7 +41,7 @@ bool parseValue(const char* text, const ValueSpec& spec, float& value);
 float valueToNormal(float value, const ValueSpec& spec);
 float normalToValue(float normal, const ValueSpec& spec);
 
-// A round knob with its label under it and the value in it. `size`: the diameter (0 = 2.6 lines of text).
+// A round knob with its label and its value under it. `size`: the diameter (0 = 2.6 lines of text).
 bool knob(const char* label, float* value, const ValueSpec& spec, float size = 0.0f, float modulated = NAN);
 // A horizontal slider filled up to the value, the value and unit written on it, the label after it (no label
 // for "##id"). `width` 0: the item width.

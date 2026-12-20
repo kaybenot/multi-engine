@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86_FP)
+#include <xmmintrin.h>
+#endif
 
 namespace me::audio {
 
@@ -21,6 +24,13 @@ ma_node_vtable g_sourceVtable = {eventNodeProcess, nullptr, 0, 1, 0};
 // with input buses for streamed sounds: processed even while nothing plays into them
 ma_node_vtable g_inputVtable = {eventNodeProcess, nullptr, MA_NODE_BUS_COUNT_UNKNOWN, 1,
                                 MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+// with outputs for sends (several outputs take miniaudio's cached path, which processes a node without inputs only
+// when it is told to)
+ma_node_vtable g_sourceSendsVtable = {eventNodeProcess, nullptr, 0, MA_NODE_BUS_COUNT_UNKNOWN,
+                                      MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+ma_node_vtable g_inputSendsVtable = {eventNodeProcess, nullptr, MA_NODE_BUS_COUNT_UNKNOWN, MA_NODE_BUS_COUNT_UNKNOWN,
+                                     MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT};
+constexpr float kSwapSeconds = 0.01f;
 
 bool seqDone(uint32_t applied, uint32_t seq) { return static_cast<int32_t>(applied - seq) >= 0; }
 
@@ -32,7 +42,8 @@ EventNode::EventNode(Setup setup)
       tracks_(std::max<uint32_t>(1, setup.tracks)),
       streamInputs_(setup.streamInputs),
       maxFrames_(std::max<uint32_t>(64, setup.maxFrames)),
-      spatial_(std::move(setup.spatial)),
+      outputs_(std::max<uint32_t>(1, setup.outputs)),
+      sampleRate_(setup.sampleRate ? setup.sampleRate : 48000),
       ring_(kRing),
       voices_(std::max<uint32_t>(1, setup.maxVoices)),
       endedFlags_(std::max<uint32_t>(1, setup.maxVoices)),
@@ -41,16 +52,45 @@ EventNode::EventNode(Setup setup)
     std::memset(&base_, 0, sizeof(base_));
     for (auto& f : endedFlags_) f.store(0, std::memory_order_relaxed);
     for (auto& p : trackPeaks_) p.store(0.0f, std::memory_order_relaxed);
-    mix_.assign(static_cast<size_t>(maxFrames_) * channels_, 0.0f);
-    if (tracks_ > 1) trackMix_.assign(static_cast<size_t>(maxFrames_) * channels_ * tracks_, 0.0f);
+    // chains: the node owns them; the audio thread works with the pointers
+    if (setup.chain) {
+        chain_ = setup.chain.get();
+        chainTail_ = std::max(chainTail_, chain_->tailFrames());
+        owned_.push_back(std::move(setup.chain));
+    }
+    trackChains_.assign(tracks_, nullptr);
+    for (size_t t = 0; t < setup.trackChains.size() && t < tracks_; ++t)
+        if (setup.trackChains[t]) {
+            trackChains_[t] = setup.trackChains[t].get();
+            chainTail_ = std::max(chainTail_, trackChains_[t]->tailFrames());
+            owned_.push_back(std::move(setup.trackChains[t]));
+        }
+    audioChain_ = chain_;
+    audioTracks_ = trackChains_;
+    sends_ = std::move(setup.sends);
+    sends_.resize(tracks_);
+    fades_.assign(tracks_ + 1, Fade{});
+    swapDone_ = std::vector<std::atomic<uint32_t>>(tracks_ + 1);
+    for (auto& d : swapDone_) d.store(0, std::memory_order_relaxed);
+    bool anySend = false;
+    for (const auto& s : sends_) anySend = anySend || !s.empty();
+    mix_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
+    // tracks need buffers of their own when there are several, or a track has a chain or sends
+    bool split = tracks_ > 1 || anySend;
+    for (EffectChain* c : trackChains_) split = split || c;
+    if (split) trackMix_.assign(static_cast<size_t>(maxFrames_) * 2 * tracks_, 0.0f);
+    fader_.assign(maxFrames_, 1.0f);
+    swapIn_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
+    swapOut_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
+    out2_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
     std::vector<ma_uint32> inChannels(streamInputs_, channels_);
-    const ma_uint32 outChannels = 2;
+    std::vector<ma_uint32> outChannels(outputs_, 2);
     ma_node_config nc = ma_node_config_init();
-    nc.vtable = streamInputs_ ? &g_inputVtable : &g_sourceVtable;
+    nc.vtable = streamInputs_ ? (outputs_ > 1 ? &g_inputSendsVtable : &g_inputVtable) : (outputs_ > 1 ? &g_sourceSendsVtable : &g_sourceVtable);
     nc.inputBusCount = streamInputs_;
     nc.pInputChannels = streamInputs_ ? inChannels.data() : nullptr;
-    nc.outputBusCount = 1;
-    nc.pOutputChannels = &outChannels;
+    nc.outputBusCount = outputs_;
+    nc.pOutputChannels = outChannels.data();
     valid_ = graph_ && ma_node_init(graph_, &nc, nullptr, &base_) == MA_SUCCESS;
 }
 
@@ -89,6 +129,12 @@ bool EventNode::collect() {
     if (sent) overflow_.erase(overflow_.begin(), overflow_.begin() + static_cast<std::ptrdiff_t>(sent));
     const uint32_t done = applied();
     std::erase_if(kept_, [&](const auto& k) { return seqDone(done, k.first); });
+    // chains replaced: freed once the audio thread finished crossfading from them
+    std::erase_if(retired_, [&](const Retired& r) {
+        if (!seqDone(done, r.seq) || !seqDone(swapDone_[static_cast<size_t>(r.slot + 1)].load(std::memory_order_acquire), r.seq)) return false;
+        std::erase_if(owned_, [&](const std::unique_ptr<EffectChain>& c) { return c.get() == r.chain; });
+        return true;
+    });
     bool freed = false;
     for (Slot& s : slots_)
         if (s.taken && s.releasedAt && seqDone(done, s.releasedAt)) {
@@ -192,6 +238,45 @@ float EventNode::takeTrackPeak(int track, int channel) {
     return track >= 0 && channel >= 0 && channel < 2 && i < trackPeaks_.size() ? trackPeaks_[i].exchange(0.0f, std::memory_order_relaxed) : 0.0f;
 }
 
+void EventNode::swapChain(int track, std::unique_ptr<EffectChain> chain) {
+    if (track < -1 || track >= static_cast<int>(tracks_)) return;
+    EffectChain*& current = track < 0 ? chain_ : trackChains_[static_cast<size_t>(track)];
+    Command c;
+    c.op = Op::SwapChain;
+    c.slot = track;
+    c.chainPtr = chain.get();
+    EffectChain* old = current;
+    current = chain.get();
+    if (chain) {
+        chainTail_ = std::max(chainTail_, chain->tailFrames());
+        owned_.push_back(std::move(chain));
+    }
+    push(c);
+    if (old) retired_.push_back({track, c.seq, old});
+}
+
+void EventNode::setSendGain(int track, int send, float gain) {
+    Command c;
+    c.op = Op::SendGain;
+    c.slot = track;
+    c.send = send;
+    c.value = gain;
+    push(c);
+}
+
+std::string EventNode::takeFault() {
+    auto name = [](EffectChain* chain, int element) -> std::string {
+        const PluginInfo* info = chain->info(element);
+        return info ? info->id : "?";
+    };
+    if (chain_)
+        if (const int f = chain_->takeFault(); f >= 0) return name(chain_, f);
+    for (EffectChain* c : trackChains_)
+        if (c)
+            if (const int f = c->takeFault(); f >= 0) return name(c, f);
+    return {};
+}
+
 void EventNode::setSpatial(const SpatialParams& p) {
     while (spatialLock_.test_and_set(std::memory_order_acquire)) {
     }
@@ -273,6 +358,49 @@ void EventNode::apply(const Command& c, Frame now) {
             fadeStart_ = c.frame < 0 ? now : c.frame;
             fadePending_ = true;
             break;
+        case Op::SwapChain: {
+            const size_t s = static_cast<size_t>(c.slot + 1);
+            Fade& f = fades_[s];
+            EffectChain*& current = c.slot < 0 ? audioChain_ : audioTracks_[static_cast<size_t>(c.slot)];
+            if (f.old) swapDone_[s].store(f.seq, std::memory_order_release);  // a crossfade that was going on: the older chain is let go now
+            f.old = current;
+            f.seq = c.seq;
+            f.total = std::max<uint32_t>(1, static_cast<uint32_t>(kSwapSeconds * static_cast<float>(sampleRate_)));
+            f.left = f.old ? f.total : 0;
+            current = c.chainPtr;
+            if (!f.old) swapDone_[s].store(c.seq, std::memory_order_release);
+            break;
+        }
+        case Op::SendGain:
+            if (c.slot >= 0 && c.slot < static_cast<int>(sends_.size()) && c.send >= 0 && c.send < static_cast<int>(sends_[static_cast<size_t>(c.slot)].size()))
+                sends_[static_cast<size_t>(c.slot)][static_cast<size_t>(c.send)].second = c.value;
+            break;
+    }
+}
+
+void EventNode::runChain(int slot, float* io, float* out, uint32_t frames, const float* fader) {
+    EffectChain* chain = slot < 0 ? audioChain_ : audioTracks_[static_cast<size_t>(slot)];
+    Fade& f = fades_[static_cast<size_t>(slot + 1)];
+    const uint32_t inCh = chain ? chain->channels() : (f.old ? f.old->channels() : channels_);
+    const uint32_t outCh = chain ? chain->outChannels() : (f.old ? f.old->outChannels() : inCh);
+    if (f.old) std::memcpy(swapIn_.data(), io, sizeof(float) * frames * inCh);
+    if (chain) chain->process(io, out, frames, fader, nullptr, &spatialAudio_);
+    else if (out != io) std::memcpy(out, io, sizeof(float) * frames * inCh);
+    if (!f.old) return;
+    // crossfade from the chain this one replaced (its output in swapOut_)
+    f.old->process(swapIn_.data(), swapOut_.data(), frames, fader, nullptr, &spatialAudio_);
+    const uint32_t oldOut = f.old->outChannels();
+    for (uint32_t i = 0; i < frames; ++i) {
+        const float w = f.left > 0 ? static_cast<float>(f.left) / static_cast<float>(f.total) : 0.0f;  // weight of the old one
+        if (f.left > 0) --f.left;
+        for (uint32_t c = 0; c < outCh; ++c) {
+            const float o = swapOut_[i * oldOut + std::min(c, oldOut - 1)];
+            out[i * outCh + c] = out[i * outCh + c] * (1.0f - w) + o * w;
+        }
+    }
+    if (f.left == 0) {
+        f.old = nullptr;
+        swapDone_[static_cast<size_t>(slot + 1)].store(f.seq, std::memory_order_release);
     }
 }
 
@@ -356,11 +484,13 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     const uint32_t frames = std::min<uint32_t>(*frameCountOut, maxFrames_);
     const Frame now = static_cast<Frame>(ma_node_graph_get_time(graph_));
     drain(now);
+    for (uint32_t o = 1; o < outputs_; ++o)
+        if (framesOut[o]) std::memset(framesOut[o], 0, sizeof(float) * (*frameCountOut) * 2);
     float* mix = mix_.data();
     const size_t samples = static_cast<size_t>(frames) * channels_;
-    const size_t stride = static_cast<size_t>(maxFrames_) * channels_;  // between tracks in trackMix_
+    const size_t stride = static_cast<size_t>(maxFrames_) * 2;  // between tracks in trackMix_
     std::memset(mix, 0, sizeof(float) * samples);
-    const bool split = tracks_ > 1;  // with one track, the track is the mix
+    const bool split = !trackMix_.empty();  // else the only track is the mix
     if (split)
         for (uint32_t t = 0; t < tracks_; ++t) std::memset(trackMix_.data() + t * stride, 0, sizeof(float) * samples);
     auto trackBuffer = [&](int track) {
@@ -386,7 +516,18 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     }
     const bool meter = metering_.load(std::memory_order_relaxed);
     for (uint32_t t = 0; t < (split ? tracks_ : 1u); ++t) {
-        const float* tb = split ? trackMix_.data() + t * stride : mix;
+        float* tb = split ? trackMix_.data() + t * stride : mix;
+        if (split && (audioTracks_[t] || fades_[t + 1].old)) runChain(static_cast<int>(t), tb, tb, frames, nullptr);
+        // what the track sends to buses (outputs 1..), after its chain
+        if (split)
+            for (const auto& [output, gain] : sends_[t]) {
+                if (output <= 0 || output >= static_cast<int>(outputs_) || !framesOut[output]) continue;
+                float* o = framesOut[output];
+                if (channels_ == 2)
+                    for (size_t k = 0; k < samples; ++k) o[k] += tb[k] * gain;
+                else
+                    for (uint32_t k = 0; k < frames; ++k) o[k * 2] += tb[k] * gain, o[k * 2 + 1] += tb[k] * gain;
+            }
         if (meter) {
             float peak[2] = {0.0f, 0.0f};
             for (size_t k = 0; k < samples; ++k) peak[k % channels_] = std::max(peak[k % channels_], std::fabs(tb[k]));
@@ -399,10 +540,14 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
         if (split)
             for (size_t k = 0; k < samples; ++k) mix[k] += tb[k];
     }
-    // the event's gain (ramped) and fade (linear, as a sound group's fader)
+    // the event's gain (ramped) and fade (linear, as a sound group's fader): the fader's curve for this block
     const float gainStep = (gainTarget_ - gain_) / static_cast<float>(std::max<uint32_t>(1, frames));
     float gain = gain_;
     const bool fading = fadePending_ || fadeNow_ != 1.0f;
+    // a chain that is only the fader and the spatializer (a 3D event without effects) runs directly: the gain is
+    // applied here as for a 2D event
+    const bool direct = audioChain_ && !fades_[0].old && audioChain_->hasFader() && audioChain_->count() == 2;
+    const bool chained = (audioChain_ || fades_[0].old) && !direct;
     for (uint32_t k = 0; k < frames; ++k, gain += gainStep) {
         float g = gain;
         if (fading) {
@@ -419,28 +564,82 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
             }
             g *= fadeNow_;
         }
+        if (chained) {
+            fader_[k] = g;
+            continue;
+        }
         if (g == 1.0f) continue;
         for (uint32_t c = 0; c < channels_; ++c) mix[k * channels_ + c] *= g;
     }
     gain_ = gainTarget_;
     float* out = framesOut[0];
-    if (spatial_) {
+    // what still sounds when nothing plays in: effects' tails keep the instance (and its node) alive
+    if (chainTail_ > 0) {
+        float level = 0.0f;
+        for (size_t k = 0; k < samples; ++k) level = std::max(level, std::fabs(mix[k]));
+        silentFrames_ = level > 1e-6f ? 0 : silentFrames_ + frames;
+    }
+    if (chained || direct) {
         if (!spatialLock_.test_and_set(std::memory_order_acquire)) {
             spatialAudio_ = spatialShared_;
             spatialLock_.clear(std::memory_order_release);
         }
-        spatial_->process(spatialAudio_, mix, out, frames);
+    }
+    if (direct && audioChain_->processDirect(mix, out, frames, &spatialAudio_)) {
+        // done
+    } else if (direct) {  // it could not (a parameter moving, bypass): the full chain, the gain already applied
+        std::fill(fader_.begin(), fader_.begin() + frames, 1.0f);
+        runChain(-1, mix, out2_.data(), frames, fader_.data());
+        const uint32_t outCh = audioChain_->outChannels();
+        for (uint32_t k = 0; k < frames; ++k) out[k * 2] = out2_[k * outCh], out[k * 2 + 1] = out2_[k * outCh + (outCh > 1 ? 1 : 0)];
+    } else if (chained) {
+        const uint32_t outCh = audioChain_ ? audioChain_->outChannels() : 2;
+        if (outCh == 2) {
+            runChain(-1, mix, out, frames, fader_.data());
+        } else {
+            runChain(-1, mix, out2_.data(), frames, fader_.data());
+            for (uint32_t k = 0; k < frames; ++k) out[k * 2] = out[k * 2 + 1] = out2_[k];
+        }
     } else if (channels_ == 2) {
         std::memcpy(out, mix, sizeof(float) * frames * 2);
     } else {
         for (uint32_t k = 0; k < frames; ++k) out[k * 2] = out[k * 2 + 1] = mix[k];
     }
+    bool ringing = silentFrames_ < chainTail_;
+    if (audioChain_ && audioChain_->ringing()) ringing = true;
+    ringing_.store(ringing, std::memory_order_relaxed);
     if (frames < *frameCountOut) std::memset(out + frames * 2, 0, sizeof(float) * (*frameCountOut - frames) * 2);
     if (frameCountIn)
         for (uint32_t t = 0; t < streamInputs_; ++t) frameCountIn[t] = *frameCountOut;
 }
 
+namespace {
+thread_local bool t_mixing = false;
+}
+
+namespace detail {
+bool mixing() { return t_mixing; }
+}  // namespace detail
+
 ma_result readEngine(ma_engine* engine, float* out, ma_uint64 frames, ma_uint64* read) {
+    // While mixing: denormal numbers are flushed to zero (a filter or reverb ringing out into silence would
+    // otherwise slow every effect down), and the tests' allocation counter knows the audio thread by t_mixing.
+    struct Mixing {
+#if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86_FP)
+        unsigned csr = _mm_getcsr();
+        Mixing() {
+            _mm_setcsr(csr | 0x8040u);  // flush to zero, denormals are zero
+            t_mixing = true;
+        }
+        ~Mixing() {
+            _mm_setcsr(csr);
+            t_mixing = false;
+        }
+#else
+        Mixing() { t_mixing = true; }
+        ~Mixing() { t_mixing = false; }
+#endif
+    } mixing;
     ma_uint64 total = 0;
     ma_result result = MA_SUCCESS;
     const ma_uint32 channels = ma_engine_get_channels(engine);

@@ -156,6 +156,12 @@ if /i "%ACTION%"=="test" (
     "%BIN%\animation_tests.exe" || exit /b 1
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio
     "%BIN%\audio_tests.exe" || exit /b 1
+    rem an audio effect of a project package ^(me.audio's sample Custom Effect^), built against the SDK and played through
+    set "AUDIOPROJ=%CD%\%BUILDDIR%\audio-sample-test"
+    if exist "!AUDIOPROJ!" rmdir /s /q "!AUDIOPROJ!"
+    xcopy /e /i /q "packages\me.audio\Samples~\CustomEffect" "!AUDIOPROJ!" >nul
+    call scripts\build-package.bat "!AUDIOPROJ!\Packages\com.example.audiogain\Native" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain\obj" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\audio-sample-test.log" 2>&1 || ( type "%BUILDDIR%\audio-sample-test.log" & echo BLAD: przykladowy pakiet z efektem audio. & exit /b 1 )
+    "%BIN%\audio_tests.exe" --sample-package "!AUDIOPROJ!" || exit /b 1
     "%BIN%\steamaudio_tests.exe" || exit /b 1
     rem game UI: the document format, layout, styles, input, bindings (no window needed)
     "%BIN%\ui_tests.exe" || exit /b 1

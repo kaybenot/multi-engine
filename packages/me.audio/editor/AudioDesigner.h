@@ -71,6 +71,8 @@ private:
     void drawTransport(EditorContext& context);
     void drawInspectorPanel(EditorContext& context);
     void drawClipEditor(EditorContext& context);
+    void drawEffectsPanel(EditorContext& context);
+    std::shared_ptr<audio::AudioEventDesc> previewDesc() const;  // what the preview plays (solo mutes the other tracks)
     void drawShortcuts();
     void newEvent(EditorContext& context, int kind);
     // clip edits
@@ -135,6 +137,7 @@ private:
     int browserTab_ = 0;  // events, sounds
     std::string soundFilter_;
     bool shortcutsOpen_ = false;
+    int effectsTarget_ = -2;  // the Effects panel shows: -2 the selected track, -1 the event's chain, >= 0 that track
     // meters of the preview's tracks: peak per channel, falling back
     std::vector<std::array<float, 2>> trackPeaks_;
     double meterTime_ = 0.0;

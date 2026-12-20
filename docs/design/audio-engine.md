@@ -1,148 +1,232 @@
-# Silnik dźwięku: głosy, pamięć podręczna, sterowanie, mikser
+# The audio engine: voices, the sound cache, control, the mixer
 
-Dokument projektowy i dziennik prac etapów 1a–1c planu z audytu architektury (listopad 2026). Strony pakietów: `me.audio` (silnik, mikser, API C#) i `me.audio.steamaudio` (spatializer).
+Design note and work log of stages 1a-1c of the plan from the architecture audit (November 2026). Package pages:
+`me.audio` (the engine, the mixer, the C# API) and `me.audio.steamaudio` (the spatializer).
 
-Format eventów (`.audioevent`), interfejs `Spatializer` i API gry zostały zachowane; wszystkie nowe pola plików mają wartości domyślne, więc stare projekty czytają się bez zmian.
+The `.audioevent` format, the `Spatializer` interface and the game API were kept; every new field of the files has
+a default, so old projects read without changes.
 
-## 1. Co było nie tak (sprawdzone w kodzie)
+**Since then** the audio workstation work ([audio-workstation.md](audio-workstation.md)) changed how an instance is
+mixed: one `EventNode` per real instance renders its clips, track chains and spatializer instead of a `ma_sound` per
+voice, a sound group per instance and a `VoiceNode` per 3D instance; effects are plugins in chains on tracks, events
+and buses (`Mixer.json` version 4); `.audioevent` is version 3. The sections below say where that applies.
 
-| # | Problem | Rozwiązanie |
+## 1. What was wrong (checked in the code)
+
+| # | Problem | Solution |
 |---|---|---|
-| A1 | Dekodowanie pliku na wątku gry przy każdym one-shocie po przerwie, bez pamięci podręcznej. | `SoundCache`: dekodowanie w tle (od etapu 4: zadania `Background` wspólnego `JobSystem`), budżet pamięci, preload (§3). |
-| A2 | `maxVoices` liczyło instancje; po przekroczeniu nowy dźwięk nie startował. Brak priorytetów i odcinania po słyszalności. | Głosy rzeczywiste i wirtualne, ranking po słyszalności i priorytecie (§2). |
-| A3 | Oś czasu, parametry i automatyka krokowane raz na klatkę gry. | Wątek sterujący z własnym taktem 5 ms (§4). |
-| A4 | `AudioEngine::update()` wołane przez każdy świat klienta i przez edytor. | `update()` robi tylko to, co zależy od klatki gry (pozycje dla spatializera), i jest odporne na wielokrotne wywołanie (§4). |
-| A5 | Mikser płaski, jedyny efekt to filtr snapshotów. | Drzewo szyn, efekty, wysyłki, sidechain, limiter na Master, mierniki, mute / solo (§5). |
-| A6 | Steam Audio: efekt pogłosu na każdy głos, wejście stereo dla plików mono, brak limitu HRTF, geometria tylko z prostopadłościanów. | Wspólny pogłos, graf mono, `maxSpatialVoices`, geometria z siatek kolizji i terenu (§7). |
-| A7 | Brak pauzy, seek, wyboru urządzenia i obsługi jego utraty. | §6. |
-| A8 | Serwerowe `Audio.PlayOneShot` z własną listą graczy. | `ServerNet.SendAround` / `MapInstance::sendRpcAround` w netcode (§8). |
-| A9 | One-shot ustawiony przez `Audio.Play(entity, event)` odtwarzał się ponownie każdemu, kto zobaczył encję później. | `AudioEmitter::playedAt` stemplowane przez serwer (§8). |
-| A10 | `removeWorld` nie czyściło playlist, cooldownów ani słuchaczy. | Czyści wszystko, co silnik trzymał dla świata; jest test. |
-| A11 | `last_write_time` co 0,5 s także w zbudowanej grze; build kopiował `Audio/` 1:1. | Sprawdzanie plików tylko z `setHotReload(true)` (edytor); kompresja w buildzie (§9). |
-| — | **Znalezione przy okazji:** pojedyncza „zabłąkana” próbka (trzask) przy starcie dźwięku po przerwie w tej samej instancji. | Resampler grupy instancji trzymał ostatnią próbkę poprzedniego dźwięku i wypuszczał ją po podpięciu następnego. Grupy nie resamplują już wcale (`MA_SOUND_FLAG_NO_PITCH`), wysokość instancji jest nakładana na głosy. Test sprawdza ciszę z dokładnością do 1e-9. |
+| A1 | Decoding a file on the game thread at every one-shot after a pause, without a cache. | `SoundCache`: decoding in the background (since stage 4: `Background` jobs of the shared `JobSystem`), a memory budget, preloading (§3). |
+| A2 | `maxVoices` counted instances; beyond it a new sound did not start. No priorities, no culling by audibility. | Real and virtual voices, ranked by audibility and priority (§2). |
+| A3 | Timeline, parameters and automation stepped once per game frame. | A control thread with its own 5 ms tick (§4). |
+| A4 | `AudioEngine::update()` called by every client world and by the editor. | `update()` only does what depends on the game's frame (positions for the spatializer) and does not mind being called more than once (§4). |
+| A5 | A flat mixer whose only effect was the snapshot filter. | A bus tree, effects, sends, sidechain, a limiter on Master, meters, mute / solo (§5). |
+| A6 | Steam Audio: a reverb effect per voice, stereo input for mono files, no HRTF limit, geometry only from boxes. | A shared reverb, a mono graph, `maxSpatialVoices`, geometry from collision meshes and terrain (§7). |
+| A7 | No pause, seek, device choice or handling of a lost device. | §6. |
+| A8 | Server-side `Audio.PlayOneShot` with its own list of players. | `ServerNet.SendAround` / `MapInstance::sendRpcAround` in netcode (§8). |
+| A9 | A one-shot set by `Audio.Play(entity, event)` played again for everyone who saw the entity later. | `AudioEmitter::playedAt` stamped by the server (§8). |
+| A10 | `removeWorld` did not clear playlists, cooldowns or listeners. | It clears everything the engine kept for the world; there is a test. |
+| A11 | `last_write_time` every 0.5 s in a built game too; the build copied `Audio/` 1:1. | Files are checked only with `setHotReload(true)` (the editor); compression in builds (§9). |
+| - | **Found on the way:** a single stray sample (a click) when a sound starts after a pause in the same instance. | The instance group's resampler kept the last sample of the previous sound and let it out when the next one was attached. Groups do not resample any more (`MA_SOUND_FLAG_NO_PITCH`), the instance's pitch is applied to the voices. A test checks the silence to 1e-9. (With `EventNode` there are no instance groups.) |
 
-## 2. Instancje i głosy
+## 2. Instances and voices
 
-**Instancja** to logika grającego eventu: oś czasu, parametry, automatyka, warunki. **Głos** to instrument, który oś czasu uruchomiła; pamięta ramkę silnika, w której wypada jego pierwsza próbka. Głos jest *rzeczywisty*, gdy ma `ma_sound` (a jego instancja grupę w grafie); wtedy jest miksowany.
+An **instance** is the logic of a playing event: the timeline, parameters, automation, conditions. A **voice** is a
+clip the timeline started; it remembers the engine frame its first sample falls on. A voice is *real* when it is
+mixed: a slot in its instance's `EventNode` (decoded sounds) or a `ma_sound` playing into that node (streamed
+sounds).
 
-Uczynienie głosu rzeczywistym w dowolnej późniejszej chwili (`realizeVoice`) przewija dźwięk o czas, który minął. Dzięki temu jeden mechanizm obsługuje: głosy wirtualne, pauzę, dźwięki, których plik dochodzi z opóźnieniem, `seek()` i start od pozycji.
+Making a voice real at any later moment (`realizeVoice`) seeks the sound by the time that passed. That one mechanism
+handles virtual voices, pause, sounds whose file arrives late, `seek()` and starting from a position.
 
-- **Ranking** co takt: słyszalność = głośność × tłumienie odległości (`AudioEventDesc::gainAt`), klucz = słyszalność × 10^((priorytet − 50) / 25). Priorytet eventu 0..100, 50 = neutralny, 25 punktów = 20 dB.
-- **Budżet** `maxVoices` (audio.project.json) liczy miksowane głosy, nie instancje. Najbardziej słyszalne instancje mieszczące się w budżecie są rzeczywiste, reszta wirtualna. To, co gra, ma 25% premii wobec nowego (histereza).
-- **Próg** `virtualBelowDb` (domyślnie −60 dB): instancja słyszana ciszej jest wirtualna niezależnie od budżetu.
-- **One-shot, którego nikt by nie usłyszał, nie startuje** (`play()` zwraca 0): poza zasięgiem albo cichszy niż wszystko, co wypełnia budżet. Pętla poza zasięgiem startuje jako wirtualna i niczego nie dekoduje.
-- **Zasięg**: nowe pole eventu `cullDistance` (0 = automatycznie: `maxDistance` dla Linear, 1,5 × `maxDistance` dla Inverse, nigdy dla None). Rolloff Inverse nadal trzyma poziom do `maxDistance`, potem wygasa do zera na odcinku do `cullDistance`. `distanceGain()` jest bez zmian.
-- **Twardy limit**: budżet jest sprawdzany także w chwili tworzenia `ma_sound` (`makeRoom`), więc liczba głosów nigdy go nie przekracza, również między taktami.
-- **Budżet HRTF** `maxSpatialVoices` (domyślnie 32): tyle najbardziej słyszalnych instancji 3D idzie przez spatializer, pozostałe przez wbudowany panner.
+- **Ranking** every tick: audibility = volume x distance attenuation (`AudioEventDesc::gainAt`), key = audibility x
+  10^((priority - 50) / 25). An event's priority is 0..100, 50 = neutral, 25 points = 20 dB.
+- **Budget** `maxVoices` (audio.project.json) counts mixed voices, not instances. The most audible instances that fit
+  in the budget are real, the rest virtual. What plays has a 25% bonus against a newcomer (hysteresis).
+- **Threshold** `virtualBelowDb` (default -60 dB): an instance heard more quietly is virtual whatever the budget.
+- **A one-shot nobody would hear does not start** (`play()` returns 0): out of range, or quieter than everything that
+  fills the budget. A loop out of range starts virtual and decodes nothing.
+- **Reach**: the event field `cullDistance` (0 = automatic: `maxDistance` for Linear, 1.5 x `maxDistance` for
+  Inverse, never for None). Inverse keeps its level up to `maxDistance`, then fades to zero over the stretch to
+  `cullDistance`. `distanceGain()` is unchanged.
+- **Hard limit**: the budget is also checked when a voice becomes real (`makeRoom`), so the number of voices never
+  exceeds it, between ticks too.
+- **HRTF budget** `maxSpatialVoices` (default 32): that many of the most audible 3D instances go through the
+  spatializer, the others through the built-in panner.
 
-`AudioStats::voices` to głosy miksowane, `maxVoices` to ich budżet (dawne `sounds` / „instancje” miały nazwy odwrotne do znaczenia).
+`AudioStats::voices` are mixed voices, `maxVoices` their budget.
 
-## 3. Pamięć podręczna dźwięków (`SoundCache`)
+## 3. The sound cache (`SoundCache`)
 
-- Każdy niestrumieniowany plik jest dekodowany raz (float 32, kanały pliku, częstotliwość silnika) i trzymany. Głos odtwarza go przez `ma_audio_buffer_ref`, bez kopii.
-- Dekodują zadania w tle (początkowo własny wątek ładujący, od etapu 4 zadania `Background` puli `JobSystem`, kilka dźwięków naraz); `get()` zwraca null, dopóki dźwięku nie ma, a głos czeka (`waiting`) i startuje z przesunięciem. Tryb synchroniczny jest dla testów i miksowania offline (`Loading::Sync`; `Auto` = asynchronicznie z urządzeniem, synchronicznie bez).
-- Budżet `cacheMb` (domyślnie 256): ponad nim wypadają dźwięki najdawniej grane, których nic nie gra i nic nie przypięło. Długość dźwięku zostaje znana po wyrzuceniu próbek (głosy wirtualne jej potrzebują).
-- **Polityka eventu:** `"load": "preload"` (dekodowany przy starcie silnika), `"onDemand"` (przy pierwszym odtworzeniu, w tle), `"stream"` jak dotąd. `"late": "skip"` porzuca one-shot, który doszedł za późno (ponad 50 ms), `"offset"` (domyślnie) gra go od miejsca, w którym byłby.
+- Every file that is not streamed is decoded once (float 32, the file's channels, the engine's rate) and kept. A voice
+  reads it directly (in its `EventNode`), without a copy.
+- Background jobs decode (at first a loader thread of its own, since stage 4 `Background` jobs of the `JobSystem`
+  pool, several sounds at once); `get()` returns null until the sound is there, and the voice waits (`waiting`) and
+  starts at an offset. Synchronous mode is for tests and offline mixing (`Loading::Sync`; `Auto` = asynchronous with a
+  device, synchronous without).
+- Budget `cacheMb` (default 256): beyond it the sounds played longest ago that nothing plays or pinned are dropped. A
+  sound's length stays known after its samples are dropped (virtual voices need it).
+- **An event's policy:** `"load": "preload"` (decoded when the engine starts), `"onDemand"` (at the first play, in the
+  background), `"stream"` as before. `"late": "skip"` drops a one-shot that came too late (over 50 ms), `"offset"`
+  (default) plays it from where it would be.
 - API: `AudioEngine::preload / unload / loaded`, C#: `Audio.Preload / Unload / IsLoaded`.
-- Strumienie otwiera wątek zadań miniaudio (`MA_SOUND_FLAG_ASYNC`), nie wątek wołający.
-- Wątek sterujący nie dotyka bazy assetów: ścieżki plików eventu są rozwiązywane w `play()` na wątku wołającym.
+- Streams are opened by miniaudio's job thread (`MA_SOUND_FLAG_ASYNC`), not by the calling thread.
+- The control thread does not touch the asset database: an event's file paths are resolved in `play()` on the calling
+  thread.
 
-## 4. Sterowanie niezależne od klatki gry
+## 4. Control independent of the game's frames
 
-- Stan silnika chroni jedna blokada rekurencyjna. **Wątek sterujący** co 5 ms robi takt: oś czasu z wyprzedzeniem 100 ms, parametry, automatyka, snapshoty, wybór głosów, wyniki z wątku ładującego. Wątek tylko *próbuje* wziąć blokadę, więc długie wywołanie z gry opóźnia takt, ale nie blokuje wątku ani jego zatrzymania.
-- Wątek audio (callback urządzenia) nigdy nie bierze blokady.
-- Zegarem silnika są zmiksowane ramki, nie zegar ścienny: fade'y, cooldowny i parametry nie zależą od tego, jak wypadają klatki gry.
-- `update()` (raz na klatkę, z dowolnego wątku) przekazuje spatializerowi pozycje, geometrię i słuchacza. Bez wątku sterującego (`noDevice`) robi też takt.
-- **Odstępstwo od planu:** plan mówił o kolejce komend bez blokad i migawce stanu. Zrobiona jest blokada, bo zachowuje synchroniczne wyniki API (`play()` zwraca 0 przy cooldownie, `playing()` jest prawdziwe od razu), a sekcje krytyczne są krótkie: odkąd nic nie dekoduje ani nie otwiera plików pod blokadą, `play()` to kilka wywołań miniaudio. Kryterium etapu (rytm przy klatce 500 ms) jest spełnione.
+- One recursive lock guards the engine's state. The **control thread** ticks every 5 ms: the timeline 100 ms ahead,
+  parameters, automation, snapshots, voice selection, results of the loader. The thread only *tries* the lock, so a
+  long call from the game delays a tick but never blocks the thread or its stopping.
+- The audio thread (the device callback) never takes the lock. It talks to each `EventNode` through a lock-free ring
+  of commands stamped with engine frames (audio-workstation.md, section 3).
+- The engine's clock is the mixed frames, not the wall clock: fades, cooldowns and parameters do not depend on how the
+  game's frames fall. The graph is read in pieces of at most 512 frames (`readEngine`), so every node knows the exact
+  frame of its processing call.
+- `update()` (once a frame, from any thread) hands the spatializer positions, geometry and the listener. Without a
+  control thread (`noDevice`) it also ticks.
+- **Departure from the plan:** the plan spoke of a lock-free command queue and a state snapshot. The engine keeps a
+  lock because it keeps the API's results synchronous (`play()` returns 0 on a cooldown, `playing()` is true at once),
+  and its critical sections are short: since nothing decodes or opens files under it, `play()` is a few calls. The
+  stage's criterion (the rhythm with a 500 ms frame) is met.
 
-## 5. Mikser
+## 5. The mixer
 
-`Mixer.json` w wersji 3; wersja 2 czyta się bez zmian.
+`Mixer.json` version 4 (chains of effect elements, see audio-workstation.md); versions 2 and 3 read without changes
+and sound the same.
 
-- **Drzewo szyn:** `"parent"` (puste = Master). `MixerDesc::sanitize()` pilnuje, żeby rodzice tworzyli drzewo, a wysyłki i sidechainy nie zamykały pętli.
-- **Efekty** (`"effects"`, w kolejności, po tłumiku): `lowpass`, `highpass`, `peak`, `lowShelf`, `highShelf`, `compressor` (z opcjonalnym `sidechain`: szyna, której poziom nim steruje), `limiter`, `reverb`, `delay`.
-- **Wysyłki** (`"sends"`): kopia wyjścia szyny do innej szyny z poziomem w dB.
-- **Limiter na Master** domyślnie włączony (`"limiter": true`, `"limiterCeilingDb": -0.3`). Bez wyprzedzenia, więc nie dodaje opóźnienia; sygnał pod progiem przechodzi nietknięty.
-- **Mierniki** peak i RMS na każdej szynie, liczone w wątku miksu, plus flaga przesterowania i redukcja wzmocnienia kompresorów: `AudioEngine::busInfos()`.
-- **Mute / solo / pauza** szyn: `setBusMute`, `setBusSolo`, `setBusPaused`.
-- **Graf:** grupa szyny (tłumik) → węzeł `BusStrip` (efekty, filtr snapshotów, miernik) → grupa rodzica; szyna z wysyłkami albo kluczująca cudzy kompresor idzie przez splitter. Zmiana wartości działa w miejscu; zmiana kształtu (szyny, typy efektów, wysyłki) przebudowuje graf, a grające instancje wracają w następnym takcie tam, gdzie byłyby.
-- `setMixerOverride()` pozwala edytorowi słuchać miksera, który nie jest jeszcze zapisany.
+- **Bus tree:** `"parent"` (empty = Master). `MixerDesc::sanitize()` keeps parents a tree and makes sure sends and
+  sidechains close no loop.
+- **Effects** (`"chain"`, in order, after the fader): plugins of `me/audio/Plugin.h`; the effects of version 3
+  (`lowpass`, `highpass`, `peak`, `lowShelf`, `highShelf`, `compressor` with an optional `sidechain`, `limiter`,
+  `reverb`, `delay`) are the built-in plugins `me.<type>` with the same parameters and the same DSP.
+- **Sends** (`"sends"`): a copy of the bus's output to another bus at a level in dB. Tracks of events have sends too.
+- **Limiter on Master**, on by default (`"limiter": true`, `"limiterCeilingDb": -0.3`). No look-ahead, so no added
+  latency; a signal under the threshold passes untouched.
+- **Meters**, peak and RMS of every bus, computed in the mixing thread, plus a clip flag and the gain reduction of
+  compressors: `AudioEngine::busInfos()`.
+- **Mute / solo / pause** of buses: `setBusMute`, `setBusSolo`, `setBusPaused`.
+- **Graph:** the bus's group (fader) -> a `BusStrip` node (its chain, the snapshot low-pass, the meter) -> the
+  parent's group; a bus with sends or one that keys another bus's compressor goes through a splitter. A change of
+  values works in place; a change of shape (buses, plugins of a chain, sends) rebuilds the graph, and playing
+  instances come back at the next tick where they would be.
+- **Snapshots** set volume, a low-pass and, in version 4, any parameter of a bus's effects.
+- `setMixerOverride()` lets the editor hear a mixer that is not saved yet.
 
-## 6. Pauza, seek, urządzenia
+## 6. Pause, seek, devices
 
-- `pause(id)`, `setBusPaused(bus)`, `setOwnerPaused(owner)`, `setPaused()` (całość). Wstrzymana instancja stoi w miejscu i wraca dokładnie tam. `AudioSystem` wstrzymuje dźwięki świata, gdy serwer jest wstrzymany.
-- `seek(id, seconds)` i `PlayParams::startTime`: gra to, co brzmiałoby w danym miejscu osi czasu, od właściwego miejsca dźwięku.
-- `devices()`, `setDevice(name)`, `audio.project.json: "device"`. Zmiana urządzenia nie zatrzymuje tego, co gra.
-- **Brak lub utrata urządzenia:** silnik działa dalej po cichu (wątek sterujący miksuje „w nic” w czasie rzeczywistym, więc `playing()` i osie czasu zachowują się normalnie) i co 3 s sprawdza, czy urządzenie się pojawiło.
+- `pause(id)`, `setBusPaused(bus)`, `setOwnerPaused(owner)`, `setPaused()` (everything). A paused instance stands
+  still and comes back exactly there. `AudioSystem` pauses a world's sounds while the server is paused.
+- `seek(id, seconds)` and `PlayParams::startTime`: what would sound at that place of the timeline sounds, from the
+  right place of the sound.
+- `devices()`, `setDevice(name)`, `audio.project.json: "device"`. Changing the device does not stop what plays.
+- **No device, or a lost one:** the engine goes on silently (the control thread mixes "into nothing" in real time, so
+  `playing()` and timelines behave normally) and checks every 3 s whether a device appeared.
 
-## 7. Spatializacja (Steam Audio)
+## 7. Spatialization (Steam Audio)
 
-- **Wspólny pogłos:** jeden `iplReflectionEffect` na proces zamiast jednego na głos. Głosy dosyłają swój sygnał do wspólnego bufora, a silnik miksuje wynik raz na blok przez `Spatializer::processReverb()`, do szyny `Reverb`, jeśli taka jest w mikserze, inaczej do Master. Ogon pogłosu trwa po zakończeniu dźwięku i jego głosu.
-- **Graf mono:** instancja 3D, której wszystkie dźwięki są mono, ma grupę i głos spatializera o jednym kanale.
-- **Geometria z siatek:** `AcousticGeometry` ma pole `shape`: `Box` (jak dotąd), `Mesh` (siatka kolizji modelu, `Library/Imported/<id>.col`) i `Terrain` (pole wysokości terenu, `.hcol`, przerzedzone do 96 próbek na bok). `Spatializer::setGeometry(boxes, meshes)`; Steam Audio przebudowuje tylko te siatki, których `revision` się zmieniło.
+- **The spatializer is an element** of a 3D event's chain (audio-workstation.md, stage 2): "me.steamaudio" is
+  registered by the package, the built-in panner is "me.panner".
+- **Shared reverb:** one `iplReflectionEffect` per process instead of one per voice. Voices feed their signal to a
+  shared buffer, and the engine mixes the result once per block through `Spatializer::processReverb()`, into the bus
+  `Reverb` if the mixer has one, else into Master. The reverb's tail goes on after the sound and its voice ended.
+- **Mono graph:** a 3D instance whose sounds are all mono is mixed and spatialized with one channel.
+- **Geometry from meshes:** `AcousticGeometry` has a `shape`: `Box` (as before), `Mesh` (a model's collision mesh,
+  `Library/Imported/<id>.col`) and `Terrain` (the terrain's height field, `.hcol`, thinned to 96 samples a side).
+  `Spatializer::setGeometry(boxes, meshes)`; Steam Audio rebuilds only meshes whose `revision` changed.
 
-### Pomiar: czas bloku miksu
+### Measured: the time of a mixing block
 
-Release, MSVC, `steamaudio_bench`, zamknięty betonowy pokój 12 × 5 × 12 m, pętle mono wokół słuchacza, blok 512 próbek (10,67 ms dźwięku), 600 bloków.
+Release, MSVC, `steamaudio_bench`, a closed concrete room 12 x 5 x 12 m, mono loops around the listener, blocks of 512
+samples (10.67 ms of sound), 600 blocks.
 
-| Dźwięki 3D | Przed (commit `a0757dc`) | Po, domyślnie (32 HRTF + reszta panner) | Po, wszystkie przez HRTF |
+| 3D sounds | Before (commit `a0757dc`) | After, default (32 HRTF + the rest panned) | After, everything through HRTF |
 |---|---|---|---|
-| 64 | 4,08 ms (38% czasu rzeczywistego) | 0,82 ms (7,7%) | 1,01 ms (9,4%) |
-| 256 | 17,30 ms (162%: wątek audio nie nadąża) | 2,47 ms (23%) | nie mierzono |
+| 64 | 4.08 ms (38% of real time) | 0.82 ms (7.7%) | 1.01 ms (9.4%) |
+| 256 | 17.30 ms (162%: the audio thread falls behind) | 2.47 ms (23%) | not measured |
 
-„Przed” to drzewo sprzed zmian zbudowane z tym samym plikiem benchmarku.
+"Before" is the tree before the changes, built with the same benchmark file. With `EventNode` (audio workstation,
+stage 2) the default case is 0.54 ms (5.0%).
 
-## 8. Sieć
+## 8. The network
 
-- `MapInstance::sendRpcAround(position, radius, ...)` i C# `ServerNet.SendAround`: wiadomość do graczy, których viewer jest w promieniu (na płaszczyźnie, jak zarządzanie zainteresowaniem; promień ≤ 0 = promień zainteresowania mapy). `Audio.PlayOneShot` na serwerze używa tego zamiast własnej listy graczy. Tabela wywołań C# ↔ C++ ma wersję 23.
-- `AudioEmitter::playedAt`: czas serwera, w którym emiter został ostatnio odtworzony. Stempluje go serwerowy `AudioEmitterClock` (gdy emiter się pojawia i gdy zmienia się `sequence`). Klient, który dostaje encję później: pętlę gra, one-shot gra od miejsca, w którym byłby (jeśli jeszcze trwa), a zakończonego nie gra. `playedAt == 0` (lokalna encja klienta) gra od początku.
+- `MapInstance::sendRpcAround(position, radius, ...)` and C# `ServerNet.SendAround`: a message to the players whose
+  viewer is within the radius (on the plane, as interest management; radius <= 0 = the map's interest radius).
+  `Audio.PlayOneShot` on the server uses it instead of its own list of players. The C# <-> C++ call table has
+  version 23.
+- `AudioEmitter::playedAt`: the server time the emitter was last played. The server's `AudioEmitterClock` stamps it
+  (when the emitter appears and when `sequence` changes). A client that gets the entity later: a loop plays, a
+  one-shot plays from where it would be (if it still lasts), a finished one does not play. `playedAt == 0` (a
+  client's local entity) plays from the start.
 
-## 9. Build gry
+## 9. Game builds
 
-- Pakiety edytora biorą udział w buildzie przez `EditorPackage::buildContent` (ABI pakietów 10). `GameBuild` nie wie już nic o folderze `Audio/`: kopiuje go `me.audio`.
-- Dźwięki `.wav` (PCM) i `.flac` są zapisywane jako IMA ADPCM w częstotliwości projektu: ok. 1/4 rozmiaru 16-bitowego PCM, a gra nie resampluje przy ładowaniu. Zmierzony stosunek sygnału do szumu dla tonu 440 Hz: 46 dB.
-- Bez zmian zostają: pliki już skompresowane (ogg, mp3), dźwięki eventów strumieniowanych, eventów zapętlonych (zakodowany dźwięk może być dłuższy o maksymalnie 7 próbek, więc pętla nie byłaby bezszwowa) i eventów z `"lossless": true`. Wyłącznik: `audio.project.json: "compressInBuilds": false`.
-- **Odstępstwo od planu:** plan mówił o Vorbis / Opus i bankach na mapę. Koder Vorbis lub Opus to nowa zależność (libvorbis / libopus); ADPCM dekoduje miniaudio, które już jest, więc kompresja nie dodaje żadnej biblioteki. Kontenery banków nie są zrobione: mają sens razem z formatem paczek `AssetManager` (etap 4 planu).
+- Editor packages take part in a build through `EditorPackage::buildContent` (package ABI 10). `GameBuild` knows
+  nothing about the `Audio/` folder any more: `me.audio` copies it.
+- `.wav` (PCM) and `.flac` sounds are written as IMA ADPCM at the project's rate: about 1/4 of 16-bit PCM, and the game
+  does not resample while loading. Measured signal to noise for a 440 Hz tone: 46 dB.
+- Unchanged: files that are compressed already (ogg, mp3), sounds of streamed events, of looping events (an encoded
+  sound may be up to 7 samples longer, so a loop would not be seamless) and of events with `"lossless": true`. Switch:
+  `audio.project.json: "compressInBuilds": false`.
+- **Departure from the plan:** the plan spoke of Vorbis / Opus and per-map banks. A Vorbis or Opus encoder is a new
+  dependency (libvorbis / libopus); miniaudio, which is already there, decodes ADPCM, so the compression adds no
+  library. Bank containers are not done: they make sense together with the `AssetManager` package format (stage 4 of
+  the plan). The audio workstation plans a Vorbis encoder in the editor for music (audio-workstation.md, D7).
 
-## 10. Testy
+## 10. Tests
 
-`audio_tests` (256 sprawdzeń) i `steamaudio_tests` (45), bez karty dźwiękowej.
+`audio_tests` and `steamaudio_tests`, without a sound card.
 
-| Kryterium z planu | Test | Wynik |
+| Criterion of the plan | Test | Result |
 |---|---|---|
-| 500 one-shotów na sekundę bez dekodowania w klatce gry | `testVoices` | 0 plików zdekodowanych przez wątek wołający, 2 w tle |
-| Budżet głosów nigdy nie przekroczony | `testVoices` | najwyżej 16 z 16 |
-| Najgłośniejsze zawsze grają | `testVoices` | żadna instancja wirtualna nie jest głośniejsza od rzeczywistej o więcej niż premia histerezy |
-| Pętla trzyma rytm przy klatce 500 ms | `testTiming` | odstępy 12000 ± 2 ramki przez 1,5 s bez `update()` |
-| Mierniki dostępne z API | `testMixer` | peak 0,488 dla tonu o amplitudzie 16000 / 32768 |
+| 500 one-shots a second without decoding in the game's frame | `testVoices` | 0 files decoded by the calling thread, 2 in the background |
+| The voice budget never exceeded | `testVoices` | at most 16 of 16 |
+| The loudest always play | `testVoices` | no virtual instance louder than a real one by more than the hysteresis bonus |
+| A loop keeps its rhythm with a 500 ms frame | `testTiming` | intervals of 12000 +- 2 frames over 1.5 s without `update()` |
+| Meters available from the API | `testMixer` | peak 0.488 for a tone of amplitude 16000 / 32768 |
 
-`testTiming` miksuje w czasie rzeczywistym na własnym wątku; jeśli ten wątek zatnie się na ponad 80 ms (zajęta maszyna), test się pomija i to wypisuje.
+`testTiming` mixes in real time on a thread of its own; if that thread stalls for more than 80 ms (a busy machine),
+the test skips and says so. The audio workstation added the legacy render test, clip and chain tests
+(audio-workstation.md).
 
-## 11. GUI (etap 2)
+## 11. GUI (stage 2)
 
-Wspólne widgety w bibliotece edytora (`editor/include/me/editor/`), do użycia przez każdy pakiet:
+Shared widgets in the editor library (`editor/include/me/editor/`), for every package:
 
-| Nagłówek | Co daje |
+| Header | What it gives |
 |---|---|
-| `Colors.h` | `ui::color(Role)` i `ui::seriesColor(n)`: kolory według znaczenia (głowica, pętla, zaznaczenie, miernik, fala), liczone z motywu. Nowy kod dźwięku nie ma ani jednego `IM_COL32`. |
-| `Timeline.h` | `TimelineView`: czas ↔ piksele, zoom w miejscu kursora (Ctrl + kółko), przesuwanie (środkowy przycisk), linijka, siatka, głowica, przyciąganie do siatki i krawędzi, pasek przewijania; `BoxSelect`. |
-| `CurveEditor.h` | `ui::curveEditor` (krzywa z punktów), `ui::levelMeter` (RMS, szczyt, lampka przesterowania, redukcja), `ui::fader` (tłumik w dB ze skalą konsolety). |
+| `Colors.h` | `ui::color(Role)` and `ui::seriesColor(n)`: colors by meaning (playhead, loop, selection, meter, waveform), computed from the theme. |
+| `Timeline.h` | `TimelineView`: time <-> pixels, zoom at the cursor (Ctrl + wheel), panning (middle button), a ruler, a grid, the playhead, snapping to the grid and to edges, a scrollbar; `BoxSelect`. |
+| `CurveEditor.h` | `ui::curveEditor` (a curve of points), `ui::levelMeter` (RMS, peak, clip lamp, reduction), `ui::fader` (a fader in dB with a console's scale). |
+| `Controls.h` | `ui::knob`, `ui::valueSlider`: values with units and scales (audio workstation, stage 1). |
 
-Okna pakietu `me.audio`:
+The windows of `me.audio` (the Audio Designer's layout is described in audio-workstation.md, section 10):
 
-- **Audio Mixer** (`AudioMixerWindow`): paski kanałów, efekty, wysyłki, drzewo szyn, mute / solo, mierniki na żywo, tryb snapshotów na tych samych tłumikach z odsłuchem. Dokument przez `AssetDocument` (Ctrl+S, cofanie); edycja jest słyszalna przed zapisem (`setMixerOverride`).
-- **Audio Designer** (`AudioDesigner`): fale na klipach (`WaveformCache`: szczyty liczone na wątku roboczym i trzymane w `Library/AudioPeaks/`), głowica ustawiana w linijce i przewijanie w trakcie odtwarzania (`seek`), zaznaczanie wielu klipów i ramką, kopiuj / wklej / duplikuj, przenoszenie między ścieżkami, uchwyty fade'ów, solo ścieżek w podglądzie, automatyka w pasie pod ścieżką, podgląd 3D z góry, odsłuch i znaczniki błędów w przeglądarce, „Znajdź użycia”.
-- **Inspektor eventu** edytuje dokument Designera (`AudioDesigner::drawInspector`): jedna ścieżka zapisu pliku.
-- **Audio Profiler** (`AudioProfilerWindow`): wykresy czasu bloku miksu, głosów i pamięci, poziomy szyn w czasie, tabela grających eventów, nakładka w widoku sceny.
+- **Audio Mixer** (`AudioMixerWindow`): channel strips, effect chains, sends, the bus tree, mute / solo, live meters,
+  a snapshot mode on the same faders with audition. A document through `AssetDocument` (Ctrl+S, undo); an edit is
+  heard before it is saved (`setMixerOverride`).
+- **Audio Designer** (`AudioDesigner`): waveforms on clips (`WaveformCache`: peaks computed on a worker thread and
+  kept in `Library/AudioPeaks/`), the playhead set in the ruler and moved while it plays (`seek`), selecting several
+  clips and with a box, copy / paste / duplicate, moving between tracks, fade handles, solo of tracks in the preview,
+  automation in a lane under a track, a 3D preview from above, audition and problem marks in the browser, "Find uses".
+- **The event Inspector** edits the Designer's document (`AudioDesigner::drawInspector`): one place an event is
+  written from.
+- **Audio Profiler** (`AudioProfilerWindow`): graphs of the mixing block's time, voices and memory, bus levels over
+  time, a table of playing events, an overlay in the scene view.
 
-Odstępstwa od planu: profiler jest oknem pakietu `me.audio`, nie zakładką `me.profiler` (ten nie zależy od dźwięku, a profiler nie ma jeszcze API rozszerzeń dla pakietów). Oś czasu animacji, akcji i profilera nie korzysta jeszcze z `TimelineView` (etap 6 planu).
+Departures from the plan: the profiler is a window of `me.audio`, not a tab of `me.profiler` (which does not depend
+on audio and has no extension API for packages yet). The timelines of animation, actions and the profiler do not use
+`TimelineView` yet (stage 6 of the plan).
 
-Sprawdzone w działającym edytorze (tryb tła, narzędzia MCP `editor_screenshot` / `editor_ui_action`): wszystkie trzy okna rysują się i reagują; autotest `--self-test undo` potwierdza cofanie w mikserze.
+Checked in the running editor (background mode, MCP tools `editor_screenshot` / `editor_ui_action`): all three
+windows draw and respond; the `--self-test undo` self-test confirms undo in the mixer.
 
-## 12. Czego nie ma
+## 12. What is not there
 
-- Kolejki komend bez blokad (§4) i banków (§9).
-- Mierników na ścieżkach eventu: miernik jest na szynach.
-- Uchwytu `AudioWorld` zamiast `Owner = const void*`: wskaźnik został, ale `removeWorld` czyści cały stan świata.
-- Asynchronicznego czytania siatek kolizji dla geometrii akustycznej: plik `.col` / `.hcol` jest czytany na wątku gry przy pierwszym pojawieniu się encji (do przeniesienia na `AssetManager`).
-- Instancjonowanych siatek w Steam Audio: poruszona siatka jest budowana od nowa.
+- A lock-free command queue of the engine's API (§4) and banks (§9).
+- An `AudioWorld` handle instead of `Owner = const void*`: the pointer stayed, but `removeWorld` clears all of a
+  world's state.
+- Asynchronous reading of collision meshes for acoustic geometry: the `.col` / `.hcol` file is read on the game thread
+  when the entity first appears (to move to the `AssetManager`).
+- Instanced meshes in Steam Audio: a moved mesh is built again.
+- (Meters on an event's tracks came with the audio workstation, in the Designer's preview.)
