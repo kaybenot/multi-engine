@@ -238,6 +238,7 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     }
     if (!options_.project.empty()) {
         openProject(options_.project, [this](bool ok) {
+            if (ok && options_.initGit) initRepository(git_, project_.root, options_.engineDir, true);
             if (!ok || options_.open.empty()) return;
             fs::path file = options_.open;
             if (file.is_relative()) file = project_.root / file;
