@@ -185,7 +185,7 @@ The server protects itself from clients that flood or fuzz it (Project Settings 
 
 The player of a local game has no limits; friends who join it over the network (co-op with a host) do. Play mode in the editor is limited like a dedicated server, so a game that calls too many RPCs shows a warning in the log there first. Raise the limits for a game that really needs more (an RPC per frame from every player), or send such data in the input stream instead.
 
-Connections are not encrypted yet; see [the design note](https://github.com/kaybenot/multi-engine/blob/main/docs/design/network-security.md) for what is planned.
+Connections over the network are **encrypted** (Security → Encrypt connections, on by default): a key exchange when a player connects, then every packet encrypted and signed, so nobody on the way can read chat or RPCs or slip packets into a game. How clients make sure they talk to your server (its key in `client.json`) is on the [UDP transport](package:me.net.enet) page. The in-memory network of play mode and local games is never encrypted. Design and what comes next: [network security](https://github.com/kaybenot/multi-engine/blob/main/docs/design/network-security.md).
 
 ## In C++: hooking into server and client worlds
 

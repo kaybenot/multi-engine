@@ -1445,6 +1445,8 @@
     "Strikes before a kick": "Punkty karne do wyrzucenia",
     "A malformed message or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2; points fade at 1 a second. At this many the player is removed (Reject code protocol). 0: never. The player of a local game has no limits.": "Uszkodzona wiadomość lub nieznane RPC to 5 punktów, odrzucone RPC 1, odrzucona wiadomość do 2; punkty maleją o 1 na sekundę. Przy tylu gracz zostaje usunięty (kod Reject protocol). 0: nigdy. Gracz gry lokalnej nie ma limitów.",
     "Connections per IP address": "Połączeń z jednego adresu IP",
-    "Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address.": "Połączenia z jednego adresu IP naraz. Gracze za jednym routerem (LAN party, akademik) mają wspólny adres."
+    "Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address.": "Połączenia z jednego adresu IP naraz. Gracze za jednym routerem (LAN party, akademik) mają wspólny adres.",
+    "Encrypt connections": "Szyfruj połączenia",
+    "Every connection starts with a key exchange and every packet is encrypted and signed. The dedicated server keeps its key in server.key and writes the public half to server.pub: put it in client.json (\"serverKey\") so clients refuse any other server. Off: plain UDP (debugging with a packet sniffer); server and clients must agree.": "Każde połączenie zaczyna się od wymiany kluczy, a każdy pakiet jest szyfrowany i podpisany. Serwer dedykowany trzyma swój klucz w server.key, a część publiczną zapisuje do server.pub: wpisz ją do client.json (\"serverKey\"), a klienci odrzucą każdy inny serwer. Wyłączone: zwykły UDP (debugowanie snifferem pakietów); serwer i klienci muszą mieć to samo ustawienie."
   }
 }

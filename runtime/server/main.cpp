@@ -132,7 +132,9 @@ int main(int argc, char** argv) {
         // ENet's peers: the players and the connections still in the handshake (ENet takes at most 4095)
         net.maxClients = std::min<uint32_t>(4095, network.maxClients + network.maxPendingConnections);
         net.maxConnectionsPerAddress = network.security.maxConnectionsPerAddress;
+        net.encrypt = network.security.encryption;
     }
+    std::filesystem::path serverKeyFile = game.directory() / kServerKeyFile;
     std::string sceneOverride, mapOverride;
     AdminChannel::Settings admin;
     admin.port = 0;  // 0: no admin channel
@@ -151,6 +153,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--admin-port") == 0 && i + 1 < argc) admin.port = static_cast<uint16_t>(std::atoi(argv[++i]));
         else if (std::strcmp(argv[i], "--admin-bind") == 0 && i + 1 < argc) admin.bindAddress = argv[++i];
         else if (std::strcmp(argv[i], "--admin-token-file") == 0 && i + 1 < argc) adminTokenFile = argv[++i];
+        else if (std::strcmp(argv[i], "--server-key") == 0 && i + 1 < argc) serverKeyFile = argv[++i];
         else if (const int used = perf::benchmarkArgument(argc, argv, i)) i += used - 1;
         else if (const int remote = RemoteProfiler::argumentCount(argc, argv, i)) i += remote - 1;
         else if (std::strcmp(argv[i], "--profile") == 0) {
@@ -158,13 +161,30 @@ int main(int argc, char** argv) {
             if (i + 1 < argc && argv[i + 1][0] != '-') profileSeconds = std::atof(argv[++i]);
         } else {
             std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--remote-profiler [PORT]] [--verbose]\n"
-                        "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE]\n"
+                        "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE] [--server-key FILE]\n"
                         "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n"
                         "          [--auth-providers LIST] [--allow-dev] [--allow-guest]\n", argv[0]);
             return 2;
         }
     }
 
+    // The server's identity (encrypted connections): clients given its public key (client.json "serverKey") refuse any
+    // other server, so a man in the middle cannot read or change the game's traffic.
+    if (net.encrypt) {
+        IdentityKey identity;
+        bool created = false;
+        std::filesystem::path publicFile = serverKeyFile;
+        publicFile.replace_extension(".pub");
+        if (!IdentityKey::loadOrCreate(serverKeyFile, publicFile, identity, &created, &error)) {
+            logError("server key: {}", error);
+            return 1;
+        }
+        net.identitySeed = identity.seed;
+        logInfo("encrypted connections; server key {}{} (clients: client.json \"serverKey\")", toHex(identity.publicKey),
+                created ? std::format(", new in {}", kServerKeyFile) : std::string());
+    } else {
+        logWarn("connections are not encrypted (Project Settings > Network > Security)");
+    }
     auto transport = listenEnet(net, &error);
     if (!transport) {
         logError("{}", error);

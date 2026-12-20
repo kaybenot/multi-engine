@@ -398,6 +398,10 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address."));
+        changed |= ImGui::Checkbox(tr("Encrypt connections"), &n.security.encryption);
+        help(tr("Every connection starts with a key exchange and every packet is encrypted and signed. The dedicated server keeps its key in "
+                "server.key and writes the public half to server.pub: put it in client.json (\"serverKey\") so clients refuse any other server. "
+                "Off: plain UDP (debugging with a packet sniffer); server and clients must agree."));
         }  // networked
         ImGui::SeparatorText(tr("Local game"));
         ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "

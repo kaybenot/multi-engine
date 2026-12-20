@@ -40,7 +40,8 @@ json NetworkSettings::write() const {
               {"rpcBurst", security.rpcBurst},
               {"kilobytesPerSecond", security.kilobytesPerSecond},
               {"maxStrikes", security.maxStrikes},
-              {"maxConnectionsPerAddress", security.maxConnectionsPerAddress}}},
+              {"maxConnectionsPerAddress", security.maxConnectionsPerAddress},
+              {"encryption", security.encryption}}},
             {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
@@ -80,6 +81,7 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "kilobytesPerSecond", security.kilobytesPerSecond);
         jsonRead(*it, "maxStrikes", security.maxStrikes);
         jsonRead(*it, "maxConnectionsPerAddress", security.maxConnectionsPerAddress);
+        jsonRead(*it, "encryption", security.encryption);
     }
     security.rpcsPerSecond = std::clamp(security.rpcsPerSecond, 0.0f, 100000.0f);
     security.rpcBurst = std::clamp(security.rpcBurst, 1.0f, 100000.0f);
@@ -183,6 +185,14 @@ void parseHostPort(const std::string& text, std::string& host, uint16_t& port) {
     if (p > 0 && p < 65536) port = static_cast<uint16_t>(p);
 }
 
+std::string takeServerKey(std::string& address) {
+    const auto hash = address.find('#');
+    if (hash == std::string::npos) return {};
+    std::string key = address.substr(hash + 1);
+    address.resize(hash);
+    return key;
+}
+
 namespace {
 bool readObject(const std::filesystem::path& file, json& out, std::string* error) {
     std::error_code ec;
@@ -201,7 +211,12 @@ bool readClientConnectionFile(const std::filesystem::path& file, ClientConnectio
     json j;
     if (!readObject(file, j, error)) return false;
     ClientConnectionFile c = inOut;
-    if (j.contains("server") && j["server"].is_string()) parseHostPort(j["server"].get<std::string>(), c.host, c.port);
+    if (j.contains("server") && j["server"].is_string()) {
+        std::string address = j["server"].get<std::string>();
+        if (std::string key = takeServerKey(address); !key.empty()) c.serverKey = key;
+        parseHostPort(address, c.host, c.port);
+    }
+    if (j.contains("serverKey") && j["serverKey"].is_string()) c.serverKey = j["serverKey"].get<std::string>();
     inOut = c;
     return true;
 }
@@ -220,7 +235,11 @@ bool readServerListenFile(const std::filesystem::path& file, ServerListenFile& i
     return true;
 }
 
-json clientConnectionJson(const ClientConnectionFile& c) { return {{"server", c.host + ":" + std::to_string(c.port)}}; }
+json clientConnectionJson(const ClientConnectionFile& c) {
+    json j{{"server", c.host + ":" + std::to_string(c.port)}};
+    if (!c.serverKey.empty()) j["serverKey"] = c.serverKey;
+    return j;
+}
 
 json serverListenJson(const ServerListenFile& s) { return {{"port", s.port}, {"bind", s.bind.empty() ? std::string("0.0.0.0") : s.bind}}; }
 

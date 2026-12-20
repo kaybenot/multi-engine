@@ -33,6 +33,7 @@
 #include "me/core/Performance.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/net/SecureChannel.h"
 #include "me/net/JoinedTransport.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/maps/CellStreamer.h"
@@ -1899,6 +1900,130 @@ static void testEnetRefusedClientFreesSlot() {
     step({&right}, 300, [&] { return right.connected() || right.closed(); });
     CHECK(right.connected());
     CHECK(right.rejectCode().empty());
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
+// ---------------------------------------------------------------- encrypted connections (me/net/SecureChannel.h)
+
+static void testSecureChannel() {
+    IdentityKey identity;
+    CHECK(IdentityKey::generate(identity));
+    IdentityKey other;
+    CHECK(IdentityKey::generate(other));
+    CHECK(IdentityKey::fromSeed(identity.seed).publicKey == identity.publicKey);  // the seed is the key
+
+    // A handshake with the right pinned key, then packets both ways.
+    SecureChannel client, server;
+    const std::vector<uint8_t> hello = client.clientHello();
+    CHECK(hello.size() == SecureChannel::kClientHelloSize && hello[0] == SecureChannel::kClientHello);
+    const std::vector<uint8_t> answer = server.acceptClientHello(hello, identity);
+    CHECK(answer.size() == SecureChannel::kServerHelloSize);
+    CHECK(server.ready() && !client.ready());
+    CHECK(client.acceptServerHello(answer, &identity.publicKey) == SecureChannel::Verified::Yes);
+    CHECK(client.ready() && client.serverIdentity() == identity.publicKey);
+
+    const std::vector<uint8_t> text = {'h', 'e', 'l', 'l', 'o'};
+    std::vector<uint8_t> plain;
+    std::vector<uint8_t> p1 = client.seal(0, text), p2 = client.seal(0, text);
+    CHECK(p1.size() == text.size() + SecureChannel::kOverhead && p1 != p2);  // the same text never looks the same
+    CHECK(std::search(p1.begin(), p1.end(), text.begin(), text.end()) == p1.end());
+    CHECK(server.open(0, true, p1, plain) && plain == text);
+    CHECK(!server.open(0, true, p1, plain));                 // a replay
+    CHECK(server.open(0, true, p2, plain) && plain == text);
+    client.seal(0, text);  // packet 3: lost
+    const std::vector<uint8_t> p4 = client.seal(0, text);
+    CHECK(!server.open(0, true, p4, plain));                 // a reliable channel must not skip one
+    std::vector<uint8_t> back = server.seal(0, text);
+    CHECK(!server.open(0, true, back, plain));               // the server's own packets are not the client's
+    CHECK(client.open(0, true, back, plain) && plain == text);
+    std::vector<uint8_t> forged = server.seal(0, text);
+    forged.back() ^= 1;
+    CHECK(!client.open(0, true, forged, plain));             // a changed byte
+    std::vector<uint8_t> otherChannel = server.seal(1, text);
+    CHECK(!client.open(0, false, otherChannel, plain));      // a packet of channel 1 is no packet of channel 0
+
+    // Unreliable: lost and reordered packets are fine, replays and very old ones are not.
+    std::vector<std::vector<uint8_t>> u;
+    for (int i = 0; i < 300; ++i) u.push_back(client.seal(1, text));
+    CHECK(server.open(1, false, u[10], plain));
+    CHECK(server.open(1, false, u[5], plain));               // late but within the window
+    CHECK(!server.open(1, false, u[5], plain));              // a replay
+    CHECK(server.open(1, false, u[299], plain));
+    CHECK(!server.open(1, false, u[20], plain));             // older than 256 packets
+    CHECK(server.open(1, false, u[200], plain));
+
+    // Another server's key, a broken signature, another version.
+    {
+        SecureChannel c, s2;
+        const std::vector<uint8_t> h = c.clientHello();
+        const std::vector<uint8_t> a = s2.acceptClientHello(h, other);
+        std::string error;
+        CHECK(c.acceptServerHello(a, &identity.publicKey, &error) == SecureChannel::Verified::Failed && !error.empty());
+        CHECK(!c.ready());
+    }
+    {
+        SecureChannel c, s2;
+        const std::vector<uint8_t> h = c.clientHello();
+        std::vector<uint8_t> a = s2.acceptClientHello(h, identity);
+        a[3] ^= 1;  // the server's ephemeral key changed on the way
+        CHECK(c.acceptServerHello(a, nullptr) == SecureChannel::Verified::Failed);
+    }
+    {
+        SecureChannel c, s2;
+        const std::vector<uint8_t> h = c.clientHello();
+        CHECK(c.acceptServerHello(s2.acceptClientHello(h, identity), nullptr) == SecureChannel::Verified::NotChecked && c.ready());
+        std::vector<uint8_t> old = h;
+        old[1] = 0;
+        SecureChannel s3;
+        CHECK(s3.acceptClientHello(old, identity).empty());
+    }
+    std::array<uint8_t, 4> bytes{};
+    CHECK(fromHex("00ff7A10", bytes) && bytes[1] == 0xFF && bytes[2] == 0x7A && toHex(bytes) == "00ff7a10");
+    CHECK(!fromHex("00ff7", bytes) && !fromHex("zzff7a10", bytes));
+}
+
+// Encrypted connections over ENet: a pinned key, a wrong key, and the two sides disagreeing about encryption.
+static void testEnetEncryption() {
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.finalize();
+    IdentityKey identity, other;
+    CHECK(IdentityKey::generate(identity) && IdentityKey::generate(other));
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+    auto play = [&](bool serverEncrypts, EnetClientSettings clientSettings, std::string* reason) {
+        std::string error;
+        EnetServerSettings net{.port = 47395, .maxClients = 4, .bindAddress = "127.0.0.1"};
+        net.encrypt = serverEncrypts;
+        net.identitySeed = identity.seed;
+        PublicKey announced{};
+        auto transport = listenEnet(net, &error, &announced);
+        if (!transport) return false;
+        if (serverEncrypts) CHECK(announced == identity.publicKey);
+        ServerHost server(*transport, components, rpcs);
+        server.createInstance("Main").start();
+        ClientHost client(connectEnet("127.0.0.1", net.port, clientSettings, &error), components, rpcs);
+        for (int i = 0; i < 300 && !client.connected() && !client.closed(); ++i) {
+            server.tick();
+            client.update(0.01f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (reason) *reason = client.closeReason();
+        const bool ok = client.connected() && server.clients().size() == 1;
+        return ok;
+    };
+    std::string reason;
+    CHECK(play(true, {.encrypt = true, .serverKey = identity.publicKey}, &reason));  // verified
+    CHECK(play(true, {}, &reason));                                                  // encrypted, not verified
+    CHECK(!play(true, {.encrypt = true, .serverKey = other.publicKey}, &reason));   // someone else's server
+    CHECK(reason.find("key") != std::string::npos);
+    CHECK(!play(true, {.encrypt = false}, &reason));                                 // plaintext to an encrypting server
+    CHECK(reason.find("encrypted") != std::string::npos);
+    CHECK(!play(false, {}, &reason));                                                // wants encryption, the server has none
+    CHECK(reason.find("encrypt") != std::string::npos);
+    CHECK(play(false, {.encrypt = false}, &reason));                                 // both off
     setLogSink(nullptr);
     setLogLevel(prevLevel);
 }
@@ -5525,6 +5650,8 @@ int main(int argc, char** argv) {
         {"handshake without authentication", testHandshakeWithoutAuthentication},
         {"limits against abusive clients", testClientLimits},
         {"a refused client frees its slot (ENet)", testEnetRefusedClientFreesSlot},
+        {"secure channel (key exchange, sealed packets, replays)", testSecureChannel},
+        {"encrypted connections over ENet", testEnetEncryption},
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},

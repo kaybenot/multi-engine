@@ -1,6 +1,6 @@
 # Network security: limits, encryption, lag compensation, NAT traversal
 
-Status: **stage 1 implemented** (limits against abusive clients, the ENet slot fix). Stages 2–4 are planned below.
+Status: **stages 1–2 implemented** (limits against abusive clients, the ENet slot fix, encrypted connections). Stages 3–4 are planned below.
 Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Project Settings → Network, `runtime/server`,
 `runtime/client`.
 
@@ -64,22 +64,38 @@ Tests (`tests/engine_tests.cpp`): "limits against abusive clients" (an RPC flood
 keeps playing, malformed messages from a raw connection, an oversized pre-handshake message, a trusted connection is not
 limited, the kicked player's place is free) and "a refused client frees its slot (ENet)" (fails without the transport fix).
 
-## 4. Stage 2: encrypted connections (planned)
+## 4. Stage 2: encrypted connections (implemented)
 
-- **Where:** `me.net.enet`, around ENet's packets. After ENet connects, the client sends its ephemeral X25519 public key;
-  the server answers with its own, both derive two keys (one per direction) with BLAKE2b over the shared secret and the
-  transcript. Every packet after that is sealed with XChaCha20-Poly1305 (an 8-byte counter as the explicit nonce, a 16-byte
-  tag: 24 bytes per packet); unreliable packets have a replay window, reliable ones are ordered by ENet. The `Connected`
-  event comes after the key exchange, so `ServerHost` is unchanged.
-- **Server identity:** without it encryption only stops eavesdropping, not a man in the middle. The server gets a long-term
-  Ed25519 key (a file next to the server, created on the first start) and signs its handshake answer; the client checks it
-  against a key it was given (`client.json` `"serverKey"`, `Session.Connect(address, key)`, a matchmaker's answer). No key
-  given: trust on first use is not used (a game client has nowhere sensible to keep it); the connection is encrypted and the
-  log says the server is not verified.
-- **Library:** Monocypher (one C file, CC0 / BSD-2-Clause, X25519, EdDSA, XChaCha20-Poly1305, BLAKE2b), fetched like the
-  other dependencies.
-- **Settings:** Network → Security → `encryption`: required (default for new projects) or off (old clients, debugging with
-  Wireshark). A mismatch is refused with a clear reason. The in-memory network never encrypts.
+- **Where:** `me.net.enet`, around ENet's packets (`me/net/SecureChannel.h`; it knows nothing about ENet and is tested on
+  its own). After ENet connects, the client sends a ClientHello (`0xE1`, its ephemeral X25519 key, 32 random bytes); the
+  server answers with a ServerHello (`0xE2`, its ephemeral key, random bytes, its identity key and an EdDSA signature over
+  both hellos). Both derive two keys (one per direction) with BLAKE2b keyed by the X25519 secret over both hellos. Every
+  packet after that is `0xE3`, a 64-bit counter and a Poly1305 tag (25 bytes), sealed with XChaCha20-Poly1305; the nonce is
+  the counter and the channel, the channel is also authenticated. The reliable channel must deliver counters in order;
+  the unreliable one has a 256-packet replay window. First bytes `0xE1..0xE3` never start an engine message (message types
+  are below `0x40`), so a mismatch is detected from the first packet.
+- **`ServerHost` is unchanged:** the transport reports `Connected` only after the key exchange (a connection that has not
+  finished it in 5 s is dropped), and only plaintext messages reach the server.
+- **Server identity:** the dedicated server keeps the seed of its EdDSA key in `server.key` (created on the first start,
+  readable by its user only where the system allows; `--server-key FILE`), writes the public key to `server.pub` and logs it.
+  A client given the key (`client.json` `"serverKey"`, `--connect host:port#KEY`, `Session.Connect("host:port#KEY")`)
+  refuses any server that cannot sign with it. Without a key the connection is encrypted but not verified (logged). Trust on
+  first use was not done: a game client has nowhere sensible to keep keys per server, and a matchmaker can hand out keys
+  with addresses. The game build keeps `server.key`/`server.pub` when it rebuilds the server folder. Host co-op uses a new
+  key every time.
+- **Library:** Monocypher 4.0.3 (one C file, CC0 / BSD-2-Clause), fetched like the other dependencies, compiled into
+  me.net.enet only. Random numbers: `BCryptGenRandom` (Windows), `getrandom` (Linux), `arc4random_buf` (macOS).
+- **Settings:** Network → Security → Encrypt connections (on by default; old projects get it too, since server and client
+  read the same project). A mismatch is refused with a reason the client shows (`ClientHost::closeReason`): ENet's disconnect
+  data carries a code, the client transport turns it into text in the `Disconnected` event (`NetEvent::data`). The
+  in-memory network never encrypts.
+- **Not covered:** ENet's own headers (acknowledgements, pings, disconnects) are not authenticated, so an attacker on the
+  path can still end a connection (as with any UDP game); it cannot read or inject game data.
+
+Tests: "secure channel (key exchange, sealed packets, replays)" (pinned and unpinned handshakes, a wrong key, a changed
+ServerHello, another version, tampered, replayed, skipped, reordered and too old packets) and "encrypted connections over
+ENet" (verified, unverified, a wrong key, plaintext to an encrypting server, encryption to a plain server, both off). The
+existing "gameplay over UDP (ENet)" test now runs encrypted.
 
 ## 5. Stage 3: lag compensation for hits (planned)
 
@@ -105,4 +121,5 @@ What exists covers melee and projectiles in high-fidelity groups. Missing for sh
 
 ## 7. Progress
 
-- Stage 1: done (this note's first pull request).
+- Stage 1: done.
+- Stage 2: done.

@@ -3,9 +3,12 @@
 // fragmentation, connection timeouts). Used by the game server and the game client; the
 // editor's play mode uses LoopbackNetwork instead.
 #include <cstdint>
+#include <array>
 #include <memory>
+#include <optional>
 #include <string>
 
+#include "me/net/SecureChannel.h"
 #include "me/net/Transport.h"
 
 namespace me {
@@ -18,14 +21,28 @@ struct EnetServerSettings {
     uint32_t maxConnectionsPerAddress = 16;      // connections from one IP address at once (0: no limit)
     size_t maxMessageBytes = 512 * 1024;         // a bigger incoming message is dropped (ENet default: 32 MB)
     size_t maxWaitingBytes = 4 * 1024 * 1024;    // received data of one peer waiting to be read (ENet default: 32 MB)
+    // Encryption (SecureChannel.h): every connection starts with a key exchange and every packet is sealed. A client
+    // that sends plaintext is refused, and so is a client that wants encryption from a server without it.
+    bool encrypt = true;
+    // The seed of the server's identity key (it signs the key exchange; clients that were given its public key check
+    // it). None: a new key every start (encrypted, but clients cannot verify the server).
+    std::optional<std::array<uint8_t, 32>> identitySeed;
+};
+
+struct EnetClientSettings {
+    bool encrypt = true;                  // must match the server's setting
+    std::optional<PublicKey> serverKey;   // the server's identity key: another key is refused (none: not checked)
 };
 
 // Listens for clients. Connection ids are assigned by the transport (1, 2, 3, ...). A connection the
 // server closes (disconnect) gets a Disconnected event right away, as from LoopbackNetwork.
-std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::string* error = nullptr);
+// identity: receives the server's public identity key (zeros without encryption).
+std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::string* error = nullptr, PublicKey* identity = nullptr);
 
 // Connects to a server. The connection to the server is always ConnectionId 1. A Connected
-// event arrives once the handshake succeeded, Disconnected if it failed or timed out.
+// event arrives once the handshake (and the key exchange) succeeded, Disconnected if it failed or timed out; a
+// Disconnected's data may hold the reason for people (UTF-8: a wrong server key, an encryption mismatch).
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, std::string* error = nullptr);
+std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, const EnetClientSettings& settings, std::string* error = nullptr);
 
 }  // namespace me

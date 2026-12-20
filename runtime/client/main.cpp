@@ -371,7 +371,9 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--pipeline-warnings") == 0) pipelineWarnings = true;
         else if (std::strcmp(argv[i], "--record-pipelines") == 0 && i + 1 < argc) recordPipelines = rhi::pipeline_cache::utf8Path(argv[++i]);
         else if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
-            parseAddress(argv[++i], serverHost, serverPort);
+            std::string address = argv[++i];
+            if (std::string key = takeServerKey(address); !key.empty()) connection.serverKey = key;  // host:port#key
+            parseAddress(address, serverHost, serverPort);
             connectArg = true;
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
@@ -481,20 +483,35 @@ int main(int argc, char** argv) {
         for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings)) load(scene);
         for (const auto& w : warnings) logWarn("{}: {}", name, w);
     };
-    setup.connectRemote = [defaultPort = serverPort](const std::string& address, std::string* err) {
-        std::string host = address;
+    setup.connectRemote = [defaultPort = serverPort, encrypt = project.get<NetworkSettings>().security.encryption](const std::string& address,
+                                                                                                             std::string* err) {
+        std::string rest = address;
+        const std::string key = takeServerKey(rest);  // "host:port#<the server's public key>"
+        std::string host = rest;
         uint16_t port = defaultPort;
-        parseAddress(address, host, port);
-        return connectEnet(host, port, err);
+        parseAddress(rest, host, port);
+        EnetClientSettings settings;
+        settings.encrypt = encrypt;
+        if (!key.empty()) {
+            PublicKey serverKey{};
+            if (!fromHex(key, serverKey)) {
+                if (err) *err = "the server key after # is not 64 hex digits";
+                return std::unique_ptr<ITransport>();
+            }
+            settings.serverKey = serverKey;
+        }
+        return connectEnet(host, port, settings, err);
     };
     // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP.
     const NetworkSettings& network = project.get<NetworkSettings>();
     setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
     setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients,
-                          perAddress = network.security.maxConnectionsPerAddress](uint16_t port, std::string* err) {
+                          perAddress = network.security.maxConnectionsPerAddress,
+                          encrypt = network.security.encryption](uint16_t port, std::string* err) {
         EnetServerSettings listen;
         listen.port = port ? port : defaultPort;
         listen.maxConnectionsPerAddress = perAddress;
+        listen.encrypt = encrypt;  // a new key every time: encrypted, friends cannot verify the host
         listen.maxClients = std::min<uint32_t>(maxClients, 64);  // GUESS: a co-op host is a player's PC, not a server
         auto transport = listenEnet(listen, err);
         if (transport) logInfo("local game: listening for friends on UDP port {}", listen.port);
@@ -507,7 +524,8 @@ int main(int argc, char** argv) {
     };
     GameSession session(std::move(setup));
     setSessionControl(&session);
-    const std::string address = std::format("{}:{}", serverHost, serverPort);
+    // client.json's server key goes with the address (Session.Connect takes "host:port#key" too)
+    const std::string address = std::format("{}:{}", serverHost, serverPort) + (connection.serverKey.empty() ? "" : "#" + connection.serverKey);
     if (connectArg && session.canConnect()) {
         session.connect(address);
         session.update(0.0f);
