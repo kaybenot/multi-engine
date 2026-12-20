@@ -815,7 +815,7 @@ Przykładowa gra jest osobnym projektem i repozytorium (`SampleGame`, obok silni
 
 ## Co dalej
 
-1. **Kooperacja z hostem, etap 2.** Pierwsza wersja jest (`Session.OpenToNetwork`: serwer lokalny dostaje drugi transport ENet obok sieci w pamięci). Dalej: stałe konta znajomych, kooperacja w grach jednoosobowych, przebijanie NAT, serwer lokalny na osobnym wątku i tick serwera zaraz po komendach gracza w grach akcji (opis w „Gry jednoosobowe na silniku sieciowym”, sekcja 8).
+1. **Host co-op, stage 2.** The first version is in (`Session.OpenToNetwork`: the local server gets a second ENet transport next to the in-memory network). Next: stable accounts for friends, co-op in single-player games, NAT traversal, the local server on its own thread and a server tick right after the player's commands in action games (see "Gry jednoosobowe na silniku sieciowym", section 8).
 2. **Linux i macOS.** Edytor na Linuksie (kod jest gotowy, brakuje testów i okien dialogowych), build pod macOS przez MoltenVK na Macu, gotowy obraz Dockera z serwerem.
 3. **Więcej fizyki.** Połączenia (drzwi na zawiasach), kompensacja lagu przy trafieniach.
 4. **Grafika.** Culling widoku kamery i cieni na GPU z multi-draw indirect, przypisywanie świateł do klastrów na GPU (compute) przy bardzo wielu światłach, tekstury z plików modeli przy imporcie, podgrafy (subgraph) w Shader Graph, wartości materiału per encja (komponent).

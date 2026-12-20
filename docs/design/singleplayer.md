@@ -1,6 +1,6 @@
 # Gry jednoosobowe na silniku sieciowym: ocena i plan
 
-Status: **wdrożone** (etapy 1–6 z sekcji 5; etap 7, kooperacja z hostem: pierwsza wersja, sekcja 8). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji. Odstępstwa od tego projektu: sekcja 7.
+Status: **wdrożone** (etapy 1–6 z sekcji 5; etap 7, kooperacja z hostem: pierwsza wersja, sekcja 8 (in English)). Dotyczy: `me.netcode`, `runtime/client`, `me.scripting.dotnet`, edytora (tryb gry, build, nowy projekt), szablonów i dokumentacji. Odstępstwa od tego projektu: sekcja 7.
 
 ## 1. Werdykt
 
@@ -167,24 +167,23 @@ Opis dla użytkownika: podręcznik [Gry jedno- i wieloosobowe](../manual/pl/09-s
 - **Ustawienia gry lokalnej** (4.6) są w sekcji `Network` (`"local": {...}`), a nie w osobnej sekcji. `snapshotBudgetBytes = 0` oznacza brak limitu.
 - **`play_run`** nie dostał osobnej informacji o typie gry: `project_info` zwraca `gameType` i `startMode`, a tryb gry sam dobiera ustawienia (4.8).
 
-## 8. Etap 7: kooperacja z hostem (pierwsza wersja)
+## 8. Stage 7: host co-op (first version)
 
-Gracz otwiera swoją grę lokalną dla znajomych (`Session.OpenToNetwork(port)`, `CloseToNetwork`, `IsOpenToNetwork`). Znajomi łączą się zwykłym `Session.Connect`.
+A player opens their local game to friends (`Session.OpenToNetwork(port)`, `CloseToNetwork`, `IsOpenToNetwork`). Friends connect with the usual `Session.Connect`.
 
-- **`JoinedTransport` (me.netcode).** `ServerHost` czyta jeden transport, więc `LocalServer` od startu daje mu transport złożony z dwóch: sieci w pamięci (zawsze) i drugiego transportu, który można dołączyć i odłączyć w trakcie gry (`LocalServer::openToNetwork` / `closeToNetwork`). Identyfikatory połączeń drugiego transportu mają ustawiony najwyższy bit (`kRemoteBit`), więc się nie mieszają. Odłączenie daje serwerowi zdarzenie `Disconnected` dla każdego połączenia z sieci, a rozłączenie przez serwer (kick) też, jak w sieci w pamięci.
-- **ENet tylko w `GameClient`.** `GameSession::Setup::listenRemote` otwiera port (w kliencie gry `listenEnet`, port `0` = port z sekcji Network, najwyżej 64 połączenia). me.netcode nie zależy od me.net.enet, a test w `engine_tests` podstawia drugą sieć w pamięci.
-- **Konta.** Bez me.auth gracz w pamięci ma konto `local` (zapis gry go odnajduje), a znajomi konta gości `guest-<id klienta>`. Z me.auth decyduje autoryzacja gry, jak na serwerze dedykowanym.
-- **Budżet snapshotów per połączenie.** `IInstanceHost::snapshotBudget(client, fallback)`; `LocalServer` ustawia `ServerHost::setConnectionBudget`: w pamięci bez limitu (ustawienie lokalne), przez sieć `Network.snapshotBudgetBytes`. Tick serwera zostaje lokalny (60 Hz), interpolacja klientów znajomych jest sieciowa (ich własne ustawienia).
-- **Typ gry `both`.** Znajomy potrzebuje `Session.Connect`, którego gra jednoosobowa nie ma, więc `OpenToNetwork` w grze `singleplayer` odmawia.
-- **Tryb gry edytora** nie otwiera gry (`ISessionControl::openToNetwork` domyślnie odmawia): klienci testowi i tak są w jednej grze.
-- Sample „Main Menu”: klawisz O otwiera i zamyka grę dla znajomych.
+- **`JoinedTransport` (me.netcode).** `ServerHost` reads one transport, so from the start `LocalServer` gives it a transport made of two: the in-memory network (always there) and a second transport that can be attached and detached while the game runs (`LocalServer::openToNetwork` / `closeToNetwork`). Connection ids of the second transport have the top bit set (`kRemoteBit`), so they never clash. Detaching gives the server a `Disconnected` event for every network connection, and so does a disconnect by the server (a kick), as with the in-memory network.
+- **ENet only in `GameClient`.** `GameSession::Setup::listenRemote` opens the port (`listenEnet` in the game client, port `0` = the Network section's port, at most 64 connections). me.netcode does not depend on me.net.enet; the `engine_tests` case uses a second in-memory network instead.
+- **Accounts.** Without me.auth the player in memory has the account `local` (a saved game finds them again) and friends get guest accounts `guest-<client id>`. With me.auth the game's authentication decides, as on a dedicated server.
+- **Snapshot budget per connection.** `IInstanceHost::snapshotBudget(client, fallback)`; `LocalServer` sets `ServerHost::setConnectionBudget`: no limit in memory (the local setting), `Network.snapshotBudgetBytes` over the network. The server keeps its local tick rate (60 Hz); the friends' clients interpolate with their own network settings.
+- **Game type `both`.** A friend needs `Session.Connect`, which a single-player game does not have, so `OpenToNetwork` refuses in a `singleplayer` game.
+- **The editor's play mode** does not open the game (`ISessionControl::openToNetwork` refuses by default): test clients are in one game anyway.
+- Main Menu sample: key O opens and closes the game to friends.
 
-### Otwarte sprawy (zgadywane w pierwszej wersji, do decyzji)
+### Open questions (guessed in the first version, to decide)
 
-1. **Stałe konto znajomego.** Gość dostaje nowe konto przy każdym połączeniu, więc po ponownym dołączeniu (albo po wczytaniu zapisu) nie odzyskuje swojej postaci. Propozycja: klient znajomego wysyła stały identyfikator z Prefs jako poświadczenie dostawcy `guest`.
-2. **Typ gry.** Czy gra `singleplayer` też ma pozwalać na kooperację (wtedy `Connect` musiałby działać w grze jednoosobowej albo potrzebny jest osobny przełącznik w Ustawieniach projektu → Player)?
-3. **`Net.IsLocal` przy otwartej grze** zostaje `true`: pauza na prośbę każdego gracza, kody „tylko lokalnie” dostępne też dla znajomych. Może potrzebne `Net.IsRemotePlayer(client)` albo `Net.IsOpenToNetwork` dla kodu serwera.
-4. **Limit połączeń** (64) i tick 60 Hz przez sieć: bez pomiarów, wartości na oko.
-5. **NAT.** Bez przebijania NAT i bez serwera pośredniczącego; znajomi potrzebują sieci lokalnej, przekierowania portu albo VPN.
-6. Bez zmian z sekcji 4.6: osobny wątek serwera lokalnego i tick zaraz po komendach gracza.
-
+1. **A stable account for a friend.** A guest gets a new account on every connection, so after rejoining (or after loading a saved game) they do not get their character back. Proposal: the friend's client sends a stable id kept in Prefs as a `guest` provider credential.
+2. **Game type.** Should a `singleplayer` game allow co-op too (then `Connect` would have to work in a single-player game, or a separate switch in Project Settings > Player is needed)?
+3. **`Net.IsLocal` while open** stays `true`: any player's pause request is granted and "local only" cheats are available to friends too. Maybe `Net.IsRemotePlayer(client)` or `Net.IsOpenToNetwork` for server code is needed.
+4. **Connection limit** (64) and a 60 Hz tick over the network: no measurements, rough values.
+5. **NAT.** No NAT traversal and no relay server; friends need a LAN, port forwarding or a VPN.
+6. Unchanged from section 4.6: a separate thread for the local server and a server tick right after the player's commands.
