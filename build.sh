@@ -93,7 +93,7 @@ if [ "$ACTION" = test ]; then
     # a package built outside the engine, against the SDK (tests/sdk_project)
     SDKPROJ="$PWD/$BUILDDIR/sdk-test"
     rm -rf "$SDKPROJ" && cp -r tests/sdk_project "$SDKPROJ"
-    ./scripts/build-package.sh "$SDKPROJ/Packages/com.example.hello/Native" "$SDKPROJ/Library/PackageBuilds/com.example.hello/obj" \
+    bash ./scripts/build-package.sh "$SDKPROJ/Packages/com.example.hello/Native" "$SDKPROJ/Library/PackageBuilds/com.example.hello/obj" \
         "$SDKPROJ/Library/PackageBuilds/com.example.hello" "$CONFIG" "$PWD/$BUILDDIR/sdk/cmake" > "$BUILDDIR/sdk-test.log" 2>&1 \
         || { cat "$BUILDDIR/sdk-test.log"; echo "ERROR: package built against the SDK"; exit 1; }
     "$BUILDDIR/bin/engine_tests" --sdk-project "$SDKPROJ"
