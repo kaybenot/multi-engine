@@ -21,6 +21,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 get_filename_component(ME_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../.. ABSOLUTE)
 include(${ME_ROOT}/cmake/DependenciesWeb.cmake)
+include(${ME_ROOT}/cmake/DependenciesZstd.cmake)
 
 set(ME_SHADER_DIR "${ME_ROOT}/build/Release/shaders" CACHE PATH "Compiled shaders of a desktop build (the .wgsl files are used)")
 file(GLOB _wgsl ${ME_SHADER_DIR}/*.wgsl)
@@ -39,6 +40,8 @@ add_executable(me_web_probe
     ${ME_ROOT}/core/src/core/Profiler.cpp
     ${ME_ROOT}/core/src/core/Performance.cpp
     ${ME_ROOT}/core/src/core/JobSystem.cpp
+    ${ME_ROOT}/core/src/core/ContentPackage.cpp
+    ${ME_ROOT}/core/src/core/VirtualFiles.cpp
     ${ME_ROOT}/core/src/world/ComponentRegistry.cpp
     ${ME_ROOT}/core/src/world/World.cpp
     ${ME_ROOT}/core/src/world/EventBus.cpp
@@ -108,7 +111,7 @@ target_include_directories(me_web_probe PRIVATE
     ${P}/me.graphics.webgpu/src
     ${imgui_SOURCE_DIR}
     ${imgui_SOURCE_DIR}/backends)
-target_link_libraries(me_web_probe PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(me_web_probe PRIVATE nlohmann_json::nlohmann_json me_zstd)
 target_compile_definitions(me_web_probe PRIVATE IMGUI_IMPL_WEBGPU_BACKEND_DAWN IMGUI_DISABLE_OBSOLETE_FUNCTIONS "IMGUI_IMPL_API=" "IMGUI_API=")
 set(_ports --use-port=${emdawnwebgpu_SOURCE_DIR}/emdawnwebgpu.port.py --use-port=sdl3)
 target_compile_options(me_web_probe PRIVATE ${_ports})
