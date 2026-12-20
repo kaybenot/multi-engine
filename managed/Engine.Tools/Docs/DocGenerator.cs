@@ -14,10 +14,10 @@ namespace MultiEngine.Tools.Docs;
 /// <summary>
 /// Writes the documentation site (static HTML, works from disk and from any web server):
 ///
-///   &lt;out&gt;/index.html                     language choice
+///   &lt;out&gt;/index.html                     redirects to en/index.html
 ///   &lt;out&gt;/&lt;lang&gt;/index.html              start page: the core and every package
 ///   &lt;out&gt;/&lt;lang&gt;/tutorials/*.html        docs/tutorials/&lt;lang&gt;/*.md: step-by-step first steps, in order (with previous / next links)
-///   &lt;out&gt;/&lt;lang&gt;/manual/*.html           docs/manual/&lt;lang&gt;/*.md (the core), the engine README, the analyzer rules
+///   &lt;out&gt;/&lt;lang&gt;/manual/*.html           docs/manual/&lt;lang&gt;/*.md (the core), the engine guide (docs/engine-guide.md), the analyzer rules
 ///   &lt;out&gt;/&lt;lang&gt;/packages/&lt;id&gt;/*.html    one section per engine package: its package.json (what it needs,
 ///                                     where it runs), packages/&lt;id&gt;/Documentation~/&lt;lang&gt;/*.md
 ///                                     (index.md first, with a usage example), its samples and its API
@@ -30,7 +30,9 @@ namespace MultiEngine.Tools.Docs;
 /// </summary>
 internal sealed partial class DocGenerator
 {
-    private static readonly string[] s_languages = { "pl", "en" };
+    // The documentation is written in English only; the site keeps its <out>/<lang>/ layout so that links into it
+    // (the editor, F1 in the code editor) stay the same.
+    private static readonly string[] s_languages = { "en" };
 
     private readonly string _engineDir;
     private readonly string _output;
@@ -227,44 +229,34 @@ internal sealed partial class DocGenerator
         _manual.Clear();
         var s = Strings.For(lang);
         _manual.AddRange(LoadPages(lang, "manual"));
-        // the engine's README: the full tour of the engine (Polish)
-        string readme = Path.Combine(_engineDir, "README.md");
-        if (File.Exists(readme))
+        // the engine guide: the full tour of the engine
+        string guide = Path.Combine(_engineDir, "docs", "engine-guide.md");
+        if (File.Exists(guide))
         {
-            var md = new Markdown(target => ResolveLink(target, "manual/", readme: true));
-            string html = md.ToHtml(File.ReadAllText(readme));
-            _manual.Add(new ManualPage("engine", s["Engine guide (README)"], html, md.Headings, lang == "pl" ? "" : s["This page is in Polish."]));
+            var md = new Markdown(target => ResolveLink(target, "manual/", repositoryFile: guide));
+            string html = md.ToHtml(File.ReadAllText(guide));
+            _manual.Add(new ManualPage("engine", s["Engine guide"], html, md.Headings, ""));
         }
     }
 
-    /// <summary>docs/&lt;section&gt;/&lt;lang&gt;/*.md in file name order ("01-start.md" -> slug "start"), with the
-    /// other language's pages where this one has none.</summary>
+    /// <summary>docs/&lt;section&gt;/&lt;lang&gt;/*.md in file name order ("01-start.md" -> slug "start").</summary>
     private List<ManualPage> LoadPages(string lang, string section)
     {
-        var s = Strings.For(lang);
         var pages = new List<ManualPage>();
         string root = Path.Combine(_engineDir, "docs", section);
-        var files = new Dictionary<string, (string Path, string Lang)>();
-        // every page of the language, plus the other languages' pages it lacks
-        foreach (var l in new[] { lang }.Concat(s_languages.Where(x => x != lang)))
-        {
-            string dir = Path.Combine(root, l);
-            if (!Directory.Exists(dir)) continue;
+        var files = new Dictionary<string, string>();
+        string dir = Path.Combine(root, lang);
+        if (Directory.Exists(dir))
             foreach (var f in Directory.EnumerateFiles(dir, "*.md"))
-            {
-                string name = Path.GetFileNameWithoutExtension(f);
-                files.TryAdd(name, (f, l));
-            }
-        }
-        foreach (var (name, (path, fileLang)) in files.OrderBy(f => f.Key, StringComparer.Ordinal))
+                files.TryAdd(Path.GetFileNameWithoutExtension(f), f);
+        foreach (var (name, path) in files.OrderBy(f => f.Key, StringComparer.Ordinal))
         {
             string slug = Regex.Replace(name, @"^\d+[-_.]", "");
             string text = File.ReadAllText(path);
             var md = new Markdown(target => ResolveLink(target, section + "/"));
             string html = md.ToHtml(text);
             string title = md.Headings.FirstOrDefault(h => h.Level == 1).Text ?? slug;
-            string note = fileLang != lang ? s["This page is not translated yet."] : "";
-            pages.Add(new ManualPage(slug, title, html, md.Headings, note));
+            pages.Add(new ManualPage(slug, title, html, md.Headings, ""));
         }
         return pages;
     }
@@ -296,8 +288,8 @@ internal sealed partial class DocGenerator
         return sb.Append("</nav>").ToString();
     }
 
-    /// <summary>api:..., *.md links and relative links of the README, as seen from a page in <paramref name="from"/>.</summary>
-    private string? ResolveLink(string target, string from, bool readme = false, HashSet<string>? packageSlugs = null)
+    /// <summary>api:..., *.md links and relative links of the engine guide, as seen from a page in <paramref name="from"/>.</summary>
+    private string? ResolveLink(string target, string from, string? repositoryFile = null, HashSet<string>? packageSlugs = null)
     {
         // package:me.physics, package:me.physics/other-page, package:me.physics#section
         if (target.StartsWith("package:", StringComparison.Ordinal))
@@ -324,10 +316,10 @@ internal sealed partial class DocGenerator
             return Up(from) + page.Value.File + (page.Value.Anchor != null ? "#" + page.Value.Anchor : "");
         }
         if (target.StartsWith("http", StringComparison.Ordinal) || target.StartsWith('#') || target.StartsWith("mailto:", StringComparison.Ordinal)) return null;
-        if (readme)
+        if (repositoryFile != null)
         {
-            // README links point into the repository: open the files themselves
-            string full = Path.GetFullPath(Path.Combine(_engineDir, target.Split('#')[0]));
+            // the engine guide's links point into the repository: open the files themselves
+            string full = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(repositoryFile)!, target.Split('#')[0]));
             return new Uri(full).AbsoluteUri;
         }
         var m = Regex.Match(target, @"^(?:\./)?(?:\d+[-_.])?([\w\-]+)\.md(#.*)?$");
@@ -373,7 +365,6 @@ internal sealed partial class DocGenerator
         var s = Strings.For(lang);
         string up = Up(relative);
         string root = up + "../";
-        string other = s_languages.First(l => l != lang);
         var html = new StringBuilder();
         html.Append($"""
             <!doctype html>
@@ -392,7 +383,6 @@ internal sealed partial class DocGenerator
               <button class="menu" aria-label="{s["Menu"]}" onclick="document.body.classList.toggle('nav-open')">☰</button>
               <a class="brand" href="{up}index.html">Multi Engine <span>{s["Docs"]}</span></a>
               <div class="search"><input id="search" type="search" placeholder="{s["Search"]} (Ctrl+K)" autocomplete="off" spellcheck="false"><div id="results" hidden></div></div>
-              <nav class="langs"><a class="on">{lang.ToUpperInvariant()}</a><a href="{root}{other}/{relative}">{other.ToUpperInvariant()}</a></nav>
             </header>
             <div class="layout">
             <nav class="side">
@@ -916,17 +906,12 @@ internal sealed partial class DocGenerator
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Multi Engine · Docs</title>
             <link rel="stylesheet" href="assets/style.css">
-            <script>
-              // the language of the browser, Polish when it is Polish
-              var lang = (navigator.language || "en").toLowerCase().indexOf("pl") === 0 ? "pl" : "en";
-              if (!location.hash) location.replace(lang + "/index.html");
-            </script>
+            <meta http-equiv="refresh" content="0; url=en/index.html">
             </head>
             <body class="chooser">
             <main>
             <h1>Multi Engine</h1>
-            <p><a href="pl/index.html">Dokumentacja po polsku</a></p>
-            <p><a href="en/index.html">Documentation in English</a></p>
+            <p><a href="en/index.html">Documentation</a></p>
             </main>
             </body>
             </html>
@@ -961,16 +946,14 @@ internal sealed class Strings
 
     public string this[string key] => _table.TryGetValue(key, out var v) ? v : s_en.TryGetValue(key, out var e) ? e : key;
 
-    public static Strings For(string lang) => new(lang, lang == "pl" ? s_pl : s_en);
+    public static Strings For(string lang) => new(lang, s_en);
 
     private static readonly Dictionary<string, string> s_en = new()
     {
         ["Docs"] = "Docs", ["Menu"] = "Menu", ["Search"] = "Search",
         ["Manual"] = "Manual", ["API reference"] = "API reference", ["Analyzer rules"] = "Analyzer rules",
         ["Multi Engine documentation"] = "Multi Engine documentation",
-        ["Engine guide (README)"] = "Engine guide (README)",
-        ["This page is not translated yet."] = "This page is not translated yet; it is shown in its original language.",
-        ["This page is in Polish."] = "This page is in Polish (the engine's README).",
+        ["Engine guide"] = "Engine guide",
         ["Generated from the sources"] = "Generated from the engine's sources",
         ["home.lead"] = "Everything about writing games with Multi Engine: guides, the complete C# API and the rules the code editor checks as you type.",
         ["home.manual"] = "Components, systems, messages and events, explained one by one.",
@@ -978,7 +961,7 @@ internal sealed class Strings
         ["home.tutorials"] = "New to the engine? Start here: a small multiplayer game, step by step.",
         ["home.api"] = "Every type and member of the engine's C# API.",
         ["home.rules"] = "What the analyzer checks, and why.",
-        ["home.readme"] = "The full tour of the engine (in Polish).",
+        ["home.readme"] = "The full tour of the engine: building, the editor, networking, rendering, packages.",
         ["Most used"] = "Most used",
         ["api.lead"] = "The C# API of the engine: the core (Engine.Managed) first, then the packages' assemblies. Press F1 in the code editor on any name to jump to its page.",
         ["rules.lead"] = "Mistakes the engine's tooling finds at compile time — in the code editor as you type, in dotnet build and in any IDE. Change a rule's severity in the project's .editorconfig:",
@@ -1012,56 +995,5 @@ internal sealed class Strings
         ["C++ API"] = "C++ API", ["cpp.lead"] = "Headers for native packages and engine code (built against the SDK: find_package(MultiEngine), then link MultiEngine::<package>).",
         ["cat.Scripting"] = "Scripting", ["cat.Networking"] = "Networking", ["cat.Simulation"] = "Simulation", ["cat.Rendering"] = "Rendering",
         ["cat.Assets"] = "Assets", ["cat.Data"] = "Data", ["cat.Tools"] = "Tools",
-    };
-
-    private static readonly Dictionary<string, string> s_pl = new()
-    {
-        ["Docs"] = "Dokumentacja", ["Menu"] = "Menu", ["Search"] = "Szukaj",
-        ["Manual"] = "Podręcznik", ["API reference"] = "Dokumentacja API", ["Analyzer rules"] = "Reguły analizatora",
-        ["Multi Engine documentation"] = "Dokumentacja Multi Engine",
-        ["Engine guide (README)"] = "Przewodnik po silniku (README)",
-        ["This page is not translated yet."] = "Ta strona nie jest jeszcze przetłumaczona; pokazuję wersję oryginalną.",
-        ["This page is in Polish."] = "Ta strona jest po polsku.",
-        ["Generated from the sources"] = "Wygenerowane ze źródeł silnika",
-        ["home.lead"] = "Wszystko o pisaniu gier w Multi Engine: przewodniki, pełne API C# i reguły, które edytor kodu sprawdza w trakcie pisania.",
-        ["home.manual"] = "Komponenty, systemy, wiadomości i zdarzenia, opisane po kolei.",
-        ["Tutorials"] = "Tutoriale", ["Previous"] = "Wstecz", ["Next"] = "Dalej",
-        ["home.tutorials"] = "Pierwszy raz w silniku? Zacznij tutaj: mała gra sieciowa krok po kroku.",
-        ["home.api"] = "Każdy typ i każda składowa API C# silnika.",
-        ["home.rules"] = "Co sprawdza analizator i dlaczego.",
-        ["home.readme"] = "Pełny przewodnik po silniku.",
-        ["Most used"] = "Najczęściej używane",
-        ["api.lead"] = "API C# silnika: najpierw rdzeń (Engine.Managed), potem assembly pakietów. W edytorze kodu F1 na dowolnej nazwie otwiera jej stronę.",
-        ["rules.lead"] = "Błędy, które narzędzia silnika wykrywają przy kompilacji: w edytorze kodu w trakcie pisania, w dotnet build i w każdym IDE. Ważność reguły zmienisz w pliku .editorconfig projektu:",
-        ["Systems"] = "Systemy", ["World"] = "Świat i encje", ["Components"] = "Wbudowane komponenty", ["Replication"] = "Replikacja",
-        ["Messages"] = "Sieć i wiadomości", ["Events"] = "Zdarzenia", ["Input"] = "Sterowanie", ["Physics"] = "Fizyka", ["Utilities"] = "Narzędzia",
-        ["Internals"] = "Wnętrze silnika",
-        ["Namespace"] = "Przestrzeń nazw", ["source"] = "źródło",
-        ["Type parameters"] = "Parametry typu", ["Parameters"] = "Parametry", ["Returns"] = "Zwraca", ["Value"] = "Wartość",
-        ["Exceptions"] = "Wyjątki", ["Remarks"] = "Uwagi", ["Example"] = "Przykład", ["See also"] = "Zobacz też", ["Details"] = "Szczegóły",
-        ["Nested types"] = "Typy zagnieżdżone", ["Inherited from"] = "Dziedziczone z", ["No description yet."] = "Brak opisu.",
-        ["Field"] = "Pole", ["Type"] = "Typ", ["Sent to clients"] = "Wysyłane do klientów", ["no (server only)"] = "nie (tylko serwer)",
-        ["Values"] = "Wartości", ["Constructors"] = "Konstruktory", ["Constants"] = "Stałe", ["Properties"] = "Właściwości", ["Fields"] = "Pola",
-        ["Methods"] = "Metody", ["Operators"] = "Operatory",
-        ["class"] = "klasa", ["static class"] = "klasa statyczna", ["struct"] = "struktura", ["interface"] = "interfejs", ["enum"] = "wyliczenie",
-        ["delegate"] = "delegat", ["record"] = "rekord", ["record struct"] = "struktura rekordu",
-        ["value"] = "wartość", ["constant"] = "stała", ["field"] = "pole", ["property"] = "właściwość", ["event"] = "zdarzenie",
-        ["constructor"] = "konstruktor", ["operator"] = "operator", ["method"] = "metoda",
-        ["Rule"] = "Reguła", ["Severity"] = "Ważność", ["Error"] = "błąd", ["Warning"] = "ostrzeżenie", ["Info"] = "informacja", ["Hidden"] = "ukryta",
-        ["Reported by the network code generator."] = "Zgłaszana przez generator kodu sieciowego (Engine.Generators): kodu nie da się wygenerować.",
-        ["Reported by the gameplay analyzer."] = "Zgłaszana przez analizator rozgrywki (Engine.Generators): kod się kompiluje, ale zawiódłby albo działałby źle w trakcie gry.",
-        ["Packages"] = "Pakiety", ["Package"] = "Pakiet", ["Overview"] = "Przegląd", ["Core API"] = "API rdzenia (Engine.Managed)", ["API"] = "API",
-        ["home.packages"] = "Silnik to mały rdzeń (świat, komponenty, systemy, zdarzenia, zasoby, system pakietów) i pakiety, z których każdy dodaje jedną dziedzinę: sieć, fizykę, renderowanie, bazę danych, narzędzia edytora. Włączasz je i wyłączasz w Ustawieniach projektu → Pakiety; każda strona mówi, czego pakiet potrzebuje, i pokazuje przykład użycia.",
-        ["Requires"] = "Wymaga", ["Required by"] = "Wymagany przez", ["only the core"] = "tylko rdzenia", ["Runs in"] = "Działa w",
-        ["Contains"] = "Zawiera", ["C#"] = "C#", ["native library"] = "bibliotekę natywną", ["editor library"] = "bibliotekę edytora",
-        ["Switched on"] = "Włączony", ["enable.on"] = "domyślnie (Ustawienia projektu → Pakiety); także zawsze, gdy włączony jest pakiet, który go wymaga", ["enable.off"] = "gdy go włączysz w Ustawieniach projektu → Pakiety albo gdy włączony jest pakiet, który go wymaga",
-        ["enable.required"] = "zawsze (silnik go potrzebuje)",
-        ["ctx.server"] = "serwer gry", ["ctx.client"] = "klient gry", ["ctx.editor"] = "edytor",
-        ["More about this package"] = "Więcej o tym pakiecie", ["Samples"] = "Przykłady",
-        ["samples.lead"] = "Gotowe przykłady: Narzędzia → Menedżer pakietów → {0} → Przykłady → Importuj kopiuje przykład do Assets/Samples, gdzie możesz go dowolnie zmieniać (jego skrypty kompilują się z grą).",
-        ["C# API"] = "API C#", ["api.package"] = "Typy z assembly pakietu ({0}), dostępne dla skryptów gry, gdy pakiet jest włączony.",
-        ["C++ API"] = "API C++", ["cpp.lead"] = "Nagłówki dla pakietów natywnych i kodu silnika (budowanych z SDK: find_package(MultiEngine), potem link MultiEngine::<pakiet>).",
-        ["cat.Scripting"] = "Skrypty", ["cat.Networking"] = "Sieć", ["cat.Simulation"] = "Symulacja", ["cat.Rendering"] = "Renderowanie",
-        ["cat.Assets"] = "Zasoby", ["cat.Data"] = "Dane", ["cat.Tools"] = "Narzędzia",
     };
 }

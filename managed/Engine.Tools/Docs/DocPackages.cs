@@ -22,7 +22,7 @@ internal sealed partial class DocGenerator
         public List<string> Contexts = new(), Managed = new(), Native = new();
         public List<(string Name, string Description, string Path)> Samples = new();
         public readonly List<ManualPage> Pages = new();  // Documentation~ of the language being written
-        public string Note = "";                         // "not translated" when the pages are in the other language
+        public string Note = "";                         // a note shown at the top of the package's pages
     }
 
     private static readonly string[] s_packageCategories = { "Scripting", "Networking", "Simulation", "Rendering", "Assets", "Data", "Tools" };
@@ -88,18 +88,15 @@ internal sealed partial class DocGenerator
         });
     }
 
-    /// <summary>packages/&lt;id&gt;/Documentation~/&lt;lang&gt;/*.md of every package (falling back to the other language).</summary>
+    /// <summary>packages/&lt;id&gt;/Documentation~/&lt;lang&gt;/*.md of every package.</summary>
     private void LoadPackageDocs(string lang)
     {
-        var s = Strings.For(lang);
         foreach (var p in _packages)
         {
             p.Pages.Clear();
             p.Note = "";
-            string docs = Path.Combine(p.Folder, "Documentation~");
-            string? dir = new[] { lang }.Concat(s_languages.Where(l => l != lang)).Select(l => Path.Combine(docs, l)).FirstOrDefault(Directory.Exists);
-            if (dir == null) continue;
-            if (Path.GetFileName(dir) != lang) p.Note = s["This page is not translated yet."];
+            string dir = Path.Combine(p.Folder, "Documentation~", lang);
+            if (!Directory.Exists(dir)) continue;
             var files = Directory.EnumerateFiles(dir, "*.md")
                 .OrderBy(f => Path.GetFileNameWithoutExtension(f) == "index" ? "" : Path.GetFileNameWithoutExtension(f), StringComparer.Ordinal).ToList();
             var slugs = files.Select(Slug).ToHashSet(StringComparer.Ordinal);

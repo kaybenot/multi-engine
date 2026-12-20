@@ -33,9 +33,9 @@ internal static class Program
               One line per public type of the packages the project uses, by package and namespace. The
               editor writes it to Library/AI/api-overview.md.
 
-          Engine.Tools docs list [--language en|pl] [--json]
-          Engine.Tools docs read <id> [--language en|pl]
-              The documentation as Markdown: tutorials, manual, packages' manuals, README.
+          Engine.Tools docs list [--json]
+          Engine.Tools docs read <id>
+              The documentation as Markdown: tutorials, manual, packages' manuals, engine guide, README.
 
           Engine.Tools mcp [--url <http://127.0.0.1:port/mcp>] [--project <folder>]
               MCP server on stdin/stdout for AI assistants that start servers as programs (Claude

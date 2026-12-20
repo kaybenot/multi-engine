@@ -1,0 +1,28 @@
+# Roadmap
+
+What is planned next, roughly in order. Larger items get a design note in [docs/design](docs/design) before work starts.
+
+1. **Host co-op, stage 2.** The first version is in (`Session.OpenToNetwork`: the local server gets a second ENet transport next to the in-memory network). Next: stable accounts for friends, co-op in single-player games, NAT traversal, the local server on its own thread and a server tick right after the player's commands in action games (see [design/singleplayer.md](docs/design/singleplayer.md), section 8).
+2. **Linux and macOS.** The editor on Linux (the code is ready; tests and file dialogs are missing), macOS game builds through MoltenVK on a Mac, a ready Docker image with the server.
+3. **More physics.** Constraints (hinged doors), lag compensation for hits.
+4. **Graphics.** GPU culling of the camera view and shadows with multi-draw indirect, light-to-cluster assignment on the GPU (compute) for very many lights, textures from model files on import, subgraphs in Shader Graph, per-entity material values (a component).
+5. **Cameras and input, stage 2.** Cameras rendering to textures (mirrors, monitors, minimaps) and screen regions (split screen), touch input and several gamepads on one client.
+6. **Animation, stage 3.** Layers with bone masks, an IK package, humanoid and retargeting, hit capsules on bones (see [Skeletal animation](docs/engine-guide.md#skeletal-animation)).
+7. **Editor, stage 3.** Nested prefabs (changing a prefab updates the entities in scenes). The Animator and the Audio Designer share the `AssetDocument` (undo, Ctrl+S, a prompt on close); Shader Graph, Terrain Graph, VFX Graph and the UI Builder still have their own. The Animator on the shared `NodeCanvas` and the same shortcuts in VFX Graph, one scene-view tool palette (terrain sculpting, modeler, splines). VFX particles as a full renderer extension (today the renderer simulates them).
+8. **Security.** Encrypted connections (player authentication already exists: package `me.auth`), per-player RPC rate limiting, size limits and a counter of malformed messages with a kick.
+9. **Crowd optimisations.** Deltas of numeric values against acknowledged ones, priorities per component type, send rate depending on distance.
+10. **Packages.** A public package registry (one page with a list), signing package libraries, further render pipelines as separate packages (e.g. deferred).
+11. **Audio, stage 3.** Acoustic geometry from model meshes, baked probes and Steam Audio pathing, convolution reverb, effects on event tracks (filters, reverb), nested instruments, banks in game builds.
+12. **UI, stage 2.** Animations (property keyframes, show and hide transitions), virtualised long lists, multi-line text and selection in text fields, the clipboard, text localisation by keys, rich text (colours and icons in text), UI rendered to textures in the world (in-game screens), arbitrarily shaped masks.
+
+## Recently changed
+
+Changes after the engine review:
+
+- **Angles and rotations over the network.** `Transform.Rotation` is a quaternion (sent together with the position as 32-bit "smallest three", interpolated by slerp from the same moment as the position); `Yaw` / `Pitch` / `Roll` / `Forward` / `LookAt` work as before. `[Angle]` fields wrap into their range instead of clamping. Old scenes and prefabs (versions 1–2) are converted on load. A character faces where it walks.
+- **Translations in domains.** Every package translates its texts with its own file, so it never changes the editor's texts (e.g. "Edit" in a graph and the Edit menu).
+- **A renderer without hard dependencies.** Terrain, water and effects are renderer extensions (`RendererExtension`); each of these packages can be disabled.
+- **Attaching entities and multi-entity prefabs** (`Attachment`, see "Prefabs" in the engine guide and the editor manual).
+- **C# API.** `World.Query<A>` / `<A, B>` / `<A, B, C>` without allocations (the loop may change the world), `World.GetSingleton<T>()`, `ClientNet.OwnCharacter`, `ServerNet.CharacterOf`, `Color32` for colours, real enums (`Collider.Shape`, `RigidBody.Motion`, `AreaLight.Shape`), typed names `InputActions.Player.Jump` and `MapNames.<map>`.
+- **Editor.** The Window menu in categories (including package and C# windows), a shared asset document in the Animator and the Audio Designer, 3D Object: sphere, plane, cylinder, capsule. Multi-selection of entities works (Ctrl / Shift + click in the Hierarchy).
+- **Tutorials checked at build time.** `build.bat test` compiles the tutorials' code as a game project with the generator and the analyzer (`tests/TutorialSnippets`).

@@ -1,0 +1,98 @@
+# Working on Multi Engine
+
+Notes for anyone changing the engine itself, people and AI agents alike. What the engine does and how its parts work is in the [engine guide](docs/engine-guide.md); this file covers the repository, building, testing and conventions.
+
+(Game projects made with the engine get their own `AGENTS.md` from `templates/project/`. That file is about writing games, not about this repository.)
+
+## Repository layout
+
+```
+core/                C++ core (me.core.dll): world, components, events, assets, settings, package system
+  include/me/world/        ComponentRegistry, World, EventBus, Transform/Name/ServerOnly
+  include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON)
+  include/me/runtime/      Project, ProjectSettings
+  include/me/packages/     Package, PackageCatalog, PackageSet (packages enabled in a project), package ABI
+  include/me/core/         Log, Hash, Input, Math, Profiler (ME_PROFILE_* macros), Performance, Version
+packages/            engine packages (each: package.json, CMakeLists.txt, include/, src/, editor/, Managed/,
+                     Documentation~/en/, Samples~/, locales/, tests/)
+  me.netcode/              BitStream, ITransport, ServerHost (process), MapInstance (a map's world), ClientHost (+ prediction), PlaySession, NetcodeHooks
+  me.net.enet/             UDP transport (ENet)
+  me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI with C#)
+  me.physics/              Jolt Physics, physics editor tools, MultiEngine.Physics (C#)
+  me.rendering/            Model, lights, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
+  me.graphics/             RHI (me/rhi) + Vulkan backend, RenderGraph, AppWindow (SDL3 + ImGui), API choice at startup
+  me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP), web/: renderer in the browser (build.bat web)
+  me.render.universal/     SceneRenderer, clustered forward, shadows, renderer features, Slang shaders, MultiEngine.Rendering.Universal (C#)
+  me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)
+  me.audio/                AudioEngine (miniaudio), sound events, mixer and snapshots, Audio Designer, MultiEngine.Audio (C#)
+  me.audio.steamaudio/     Steam Audio as the me.audio spatializer
+  me.ui/                   game UI: .meui documents and .meuss sheets, layout, styles, bindings, UI Builder, MultiEngine.UI (C#)
+  me.database/             Database window, MultiEngine.Database (C#: Db, queries, drivers)
+  me.profiler/             recording, Profiler and Frame Debugger windows
+  me.shadergraph/          Shader Graph, materials, texture import (editor only) + tests of every node
+  me.modelimport.assimp/   model import (editor only)
+  me.modeler/              in-editor modeling and graybox: PolyMesh, shapes, operations, CSG (editor only)
+  me.versioncontrol.git/   Version Control window (editor only)
+  ...                      terrain, water, navigation, vfx, actions, interactions, projectiles, auth*: see the engine guide
+cmake/Packages.cmake me_add_package (a package library from package.json: entry points, dependencies)
+cmake/Sdk.cmake      installs the SDK (build/<Config>/sdk) for packages built outside the engine; also the deploy layout
+cmake/Dependencies*.cmake  pinned third-party versions (fetched with FetchContent)
+scripts/             build-package.bat/.sh (a project's native package against the SDK), deploy/ (files for deploy.bat)
+runtime/common/      GameRuntime: loading a built game (game.json, settings, packages)
+runtime/server/      GameServer: the dedicated server (<Game>Server.exe in a game build)
+runtime/client/      GameClient: the game client with a window (<Game>.exe in a game build)
+editor/              the editor: hub, menus, scene, inspector, project, package manager, project settings, build & run, crash handling
+  src/code/                code editor: document, syntax highlighting, LSP client
+  src/mcp/                 MCP server for AI assistants (HTTP on localhost, JSON-RPC, SSE notifications)
+  src/BuiltinTools*.cpp    the editor's tools for AI assistants (scene, scripts, play mode, build, screenshots, docs)
+  include/me/editor/       API for packages' editor libraries (EditorPackage, EditorContext, EditorTools, I18n, Git)
+  locales/                 editor translations (<code>.json)
+managed/             C#: Engine.Managed (the core API for games: World, systems, Net, events, Prefs),
+                     Engine.Generators (code generator and linter rules), Engine.Tools (language server,
+                     documentation generator, lint, MCP stdio bridge), Engine.DatabaseDrivers, Engine.Managed.Tests
+docs/                engine-guide.md (the full tour), manual/en, tutorials/en, design/ (design notes and benchmarks)
+templates/           new-project and script templates, prompts for AI assistants (prompts/), services/AccountService
+tests/               engine tests (incl. a game over real UDP), sdk_project (a package built from the SDK), TutorialSnippets
+build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat packages a compiled engine
+```
+
+## Building and testing
+
+| Command | What it does |
+|---|---|
+| `build.bat` | C# + C++ engine in Release: editor, GameServer, GameClient, tests, SDK, documentation site (`bin/docs`) |
+| `build.bat debug` | the same in Debug |
+| `build.bat test` | builds and runs all tests (Debug by default; `build.bat release test` for Release) |
+| `build.bat editor [--project <dir>]` | builds and starts the editor |
+| `./build.sh [release] [server\|runtime] [test]` | Linux; `server` builds only the dedicated server (no graphics libraries) |
+
+`build.bat test` covers, among others: `engine_tests` (core and netcode, including replication under packet loss and prediction), `render_tests` (`--gpu` for the GPU tests), `shadergraph_tests`, `frame_capture_tests`, `editor_tools_tests`, `Engine.Managed.Tests` (C#, incl. the database), the SDK sample package, and `TutorialSnippets`, which compiles every complete C# file in `docs/tutorials/en` and in package samples as a game project. Set `ME_TEST_SKIP_GPU=1` / `ME_TEST_SKIP_EDITOR=1` on machines without a GPU or desktop (CI does).
+
+CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: `build.bat test` on Windows and `./build.sh release server` on Linux.
+
+The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP tool `engine_rebuild`), so an agent working through the editor's MCP server does not need anyone to close it.
+
+## Conventions
+
+**Language.** Everything in the repository and on GitHub is in English: code, comments, documentation, commit messages, branch names, pull requests, issues and reviews. The only other languages are the translations of the engine's UI. The editor's UI texts are English in the code (`tr("Save")`) and translated in `editor/locales/<code>.json` and `packages/<id>/locales/<code>.json`; keep `{}` / `%d` placeholders intact.
+
+**Documentation.**
+
+- User documentation lives in `docs/manual/en`, `docs/tutorials/en` and `packages/<id>/Documentation~/en`. Files are numbered (`01-start.md`); links between pages use the slug (`[scripting](scripting.md)`), API links use `[World.Get](api:World.Get)`, package links `[Physics](package:me.physics)`.
+- Every public C# type and member in `Engine.Managed` and package assemblies needs a `///` comment: a missing one is a compile error, and the comments become the API reference.
+- Code in tutorials must compile: `TutorialSnippets` builds every `csharp` block that contains a `namespace`.
+- When a feature changes behaviour users see, update its manual or package page and, if it is a headline feature, the [engine guide](docs/engine-guide.md). Keep the README short: it only points to the other documents.
+- Larger features get a design note in `docs/design/<feature>.md`: the decision, approaches considered, the design, stages, and what changed during implementation. Measurements go in `docs/design/<feature>-benchmark.md`.
+
+**Code.**
+
+- C++20 in the core and packages, C# (.NET 8) for the managed layer and gameplay. Follow the style of the surrounding code.
+- The core stays small: new functionality goes into a package. Packages talk to each other through interfaces (`me::NetcodeHooks`, `RendererExtensionRegistry`, `RendererFeatureRegistry`, ...), and a package's `package.json` must list every package whose headers it includes (`tests/dependency_tests.cpp` checks this).
+- Game state is data in components; logic lives in systems. Anything a client sends must be validated on the server.
+- Add tests next to the code they cover (`tests/` or `packages/<id>/tests/`), and keep CI green.
+
+**Branches and commits.** Larger pieces of work are developed on a feature branch and merged into `main` through a pull request. Commit messages and pull request descriptions say what changed and why, in English.
+
+## AI assistants and the editor
+
+The editor exposes an MCP server on `http://127.0.0.1:47100/mcp`. When you work on a game project, prefer its tools (`scene_*`, `csharp_check`, `play_run`, ...) to editing files by hand. Without the editor, `bin/tools/Engine.Tools.dll` gives `docs list` / `docs read <id>`, `api <name>`, `api-overview` and `lint <game folder>`. See [AI assistants (MCP)](docs/engine-guide.md#ai-assistants-mcp) in the engine guide.

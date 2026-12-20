@@ -35,6 +35,7 @@ install(FILES cmake/Packages.cmake DESTINATION cmake)
 # Without local builds of the templates (templates/services/*/bin, obj: ignored by git).
 install(DIRECTORY templates/ DESTINATION templates PATTERN "bin" EXCLUDE PATTERN "obj" EXCLUDE)
 install(FILES README.md DESTINATION .)
+install(FILES docs/engine-guide.md DESTINATION docs)
 # The manual (the editor's MCP tools read it) and the scripts the editor builds project packages with.
 install(DIRECTORY docs/manual/ DESTINATION docs/manual)
 install(DIRECTORY docs/tutorials/ DESTINATION docs/tutorials)

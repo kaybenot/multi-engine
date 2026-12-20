@@ -1,12 +1,13 @@
 namespace MultiEngine.Tools.Docs;
 
-/// <summary>A page of the documentation as Markdown (the tutorials, the manual, a package's manual, the README).</summary>
+/// <summary>A page of the documentation as Markdown (the tutorials, the manual, a package's manual, the engine guide, the README).</summary>
 internal sealed record DocPage(string Id, string Title, string File, string? Package);
 
 /// <summary>
 /// The documentation sources for AI tools, without the editor: docs/tutorials, docs/manual, every package's
-/// Documentation~ and the README, in one language (English where a page has no translation). Ids:
-/// "tutorials/01-start", "manual/02-scripting", "packages/me.physics/index", "readme". Shared by Engine.Tools
+/// Documentation~, the engine guide and the README. The documentation is in English; a language without its own
+/// folder falls back to English. Ids: "tutorials/01-start", "manual/02-scripting", "packages/me.physics/index",
+/// "guide", "readme". Shared by Engine.Tools
 /// (docs list / docs read) and the editor's docs_list / docs_read, which run Engine.Tools.
 /// </summary>
 internal static class DocsIndex
@@ -27,6 +28,8 @@ internal static class DocsIndex
         AddFolder(Path.Combine(engine, "docs", "manual"), "manual/", null);
         foreach (var p in packages.All.OrderBy(p => p.Id, StringComparer.Ordinal))
             AddFolder(Path.Combine(p.Folder, "Documentation~"), $"packages/{p.Id}/", p.Id);
+        string guide = Path.Combine(engine, "docs", "engine-guide.md");
+        if (File.Exists(guide)) pages.Add(new DocPage("guide", "Engine guide", guide, null));
         string readme = Path.Combine(engine, "README.md");
         if (File.Exists(readme)) pages.Add(new DocPage("readme", "Engine overview (README)", readme, null));
         return pages;

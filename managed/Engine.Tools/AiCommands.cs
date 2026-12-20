@@ -87,7 +87,7 @@ internal static class AiCommands
         return 0;
     }
 
-    /// <summary>docs list [--language en|pl] [--json]   /   docs read &lt;id&gt; [--language en|pl]</summary>
+    /// <summary>docs list [--json]   /   docs read &lt;id&gt; (the documentation is in English; --language is accepted for older callers)</summary>
     public static int Docs(string[] args, Func<string, string?> option)
     {
         var packages = Packages(option("--engine"), option("--project"));

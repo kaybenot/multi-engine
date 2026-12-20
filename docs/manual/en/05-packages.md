@@ -21,7 +21,7 @@ Packages/com.mystudio.inventory/
   Native/CMakeLists.txt        C++ built by the editor against the engine's SDK (optional)
   Plugins/windows-x64/         prebuilt native libraries (optional, instead of Native/)
   Plugins/Managed/             prebuilt C# assemblies listed in "managed" (optional)
-  Documentation~/en|pl/        this package's pages (index.md first)
+  Documentation~/en/           this package's pages (index.md first)
   Samples~/<Sample>/           examples to import (Package Manager → Samples → Import)
 ```
 
@@ -67,7 +67,7 @@ Packages build with the same compiler as the engine (on Windows: Visual Studio 2
 
 ## Documentation and samples of a package
 
-Write `Documentation~/en/index.md` (and `pl/index.md`): a title, what the package is for, and a **Usage example** section with code. Further `.md` files become further pages; link API types as `[Text](api:TypeName)`, other packages as `[Text](package:me.physics)`. The docs site adds the package's facts (dependencies, where it runs, libraries), its samples and its C# API by itself.
+Write `Documentation~/en/index.md`: a title, what the package is for, and a **Usage example** section with code. Further `.md` files become further pages; link API types as `[Text](api:TypeName)`, other packages as `[Text](package:me.physics)`. The docs site adds the package's facts (dependencies, where it runs, libraries), its samples and its C# API by itself.
 
 A sample is a folder under `Samples~` listed in `"samples"`. Importing copies it into `Assets/Samples/<package>/<sample>`, where the user may change it; C# in its `Scripts/Shared|Server|Client` folders compiles with the game.
 

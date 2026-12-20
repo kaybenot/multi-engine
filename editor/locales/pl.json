@@ -432,7 +432,7 @@
     "Enabled": "Włączony",
     "Engine": "Silnik",
     "Engine Documentation (README)": "Dokumentacja silnika (README)",
-    "Engine Guide (README)": "Przewodnik po silniku (README)",
+    "Engine Guide": "Przewodnik po silniku",
     "Engine module (C++ code: added to the engine, needs an editor rebuild)": "Moduł silnika (kod C++: dodawany do silnika, wymaga przebudowania edytora)",
     "Engine module (C++) from git URL...": "Moduł silnika (C++) z adresu gita...",
     "Engine module added to {}. Rebuild the editor (Tools > Rebuild Editor from Source) to compile it.": "Moduł silnika dodany do {}. Przebuduj edytor (Narzędzia > Przebuduj edytor ze źródeł), aby go skompilować.",

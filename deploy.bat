@@ -12,7 +12,7 @@ rem  GameClient, biblioteki pakietow, C#, shadery, kompilator shaderow, szablony
 rem  i SDK do pakietow C++. Bez zrodel. Edytor sam wykrywa, ze dziala z takiej kopii
 rem  (installedEngineDir() w editor\include\me\editor\Platform.h), wiec folder mozna
 rem  rozpakowac gdziekolwiek. Odbiorca potrzebuje tylko .NET 8 SDK i karty z Vulkanem 1.3
-rem  (szczegoly w scripts\deploy\PIERWSZE-KROKI.txt, ktory trafia do paczki).
+rem  (szczegoly w scripts\deploy\FIRST-STEPS.txt, ktory trafia do paczki).
 rem ===========================================================================
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
@@ -82,7 +82,7 @@ if defined CRT (
     echo UWAGA: nie znaleziono bibliotek MSVC ^(VC\Redist^) - odbiorca musi miec zainstalowany Visual C++ Redistributable x64.
 )
 copy /y "scripts\deploy\MultiEngine.bat" "%OUT%\" >nul || exit /b 1
-copy /y "scripts\deploy\PIERWSZE-KROKI.txt" "%OUT%\" >nul || exit /b 1
+copy /y "scripts\deploy\FIRST-STEPS.txt" "%OUT%\" >nul || exit /b 1
 >"%OUT%\VERSION.txt" (
     echo Multi Engine %VERSION%%COMMIT%
     echo Zbudowano: %DATE% %TIME%
@@ -101,5 +101,5 @@ if "%ZIP%"=="1" (
     echo.
     echo Gotowe: dist\%NAME%
 )
-echo Odbiorca: rozpakuj, uruchom MultiEngine.bat ^(wymagania w PIERWSZE-KROKI.txt^).
+echo Odbiorca: rozpakuj, uruchom MultiEngine.bat ^(wymagania w FIRST-STEPS.txt^).
 exit /b 0
