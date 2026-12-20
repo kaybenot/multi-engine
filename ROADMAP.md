@@ -4,7 +4,7 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 
 1. **Host co-op, stage 2.** The first version is in (`Session.OpenToNetwork`: the local server gets a second ENet transport next to the in-memory network). Next: stable accounts for friends, co-op in single-player games, NAT traversal, the local server on its own thread and a server tick right after the player's commands in action games (see [design/singleplayer.md](docs/design/singleplayer.md), section 8).
 2. **Linux and macOS.** The editor on Linux (the code is ready; tests and file dialogs are missing), macOS game builds through MoltenVK on a Mac, a ready Docker image with the server.
-3. **More physics.** Constraints (hinged doors), lag compensation for hits.
+3. **More physics.** Lag compensation for hits; more joint types (cone and six-degrees-of-freedom joints for ragdolls, gears, pulleys) and several joints on one body.
 4. **Graphics.** GPU culling of the camera view and shadows with multi-draw indirect, light-to-cluster assignment on the GPU (compute) for very many lights, textures from model files on import, subgraphs in Shader Graph, per-entity material values (a component).
 5. **Cameras and input, stage 2.** Cameras rendering to textures (mirrors, monitors, minimaps) and screen regions (split screen), touch input and several gamepads on one client.
 6. **Animation, stage 3.** Layers with bone masks, an IK package, humanoid and retargeting, hit capsules on bones (see [Skeletal animation](docs/engine-guide.md#skeletal-animation)).

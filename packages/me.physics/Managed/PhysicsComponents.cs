@@ -258,3 +258,200 @@ public partial struct TriggerExited : IEvent
     /// <summary>True when <see cref="Entity"/> no longer exists here (it did not walk out: it vanished).</summary>
     public bool Gone;
 }
+
+/// <summary>What a <see cref="Joint"/> lets its body do relative to the body it is connected to.</summary>
+public enum JointType : uint
+{
+    /// <summary>Welded: no relative movement at all (breakable connections, objects made of several bodies).</summary>
+    Fixed = 0,
+    /// <summary>Turns around <see cref="Joint.Axis"/> through <see cref="Joint.Anchor"/> (doors, wheels, levers).</summary>
+    Hinge = 1,
+    /// <summary>Moves along <see cref="Joint.Axis"/> without turning (drawers, elevators, pistons).</summary>
+    Slider = 2,
+    /// <summary>A ball and socket at <see cref="Joint.Anchor"/>: turns freely in every direction (hanging lamps, ragdoll shoulders).</summary>
+    Point = 3,
+    /// <summary>Keeps <see cref="Joint.Anchor"/> and <see cref="Joint.ConnectedAnchor"/> at a distance (ropes, chains, springs).</summary>
+    Distance = 4,
+}
+
+/// <summary>How the motor of a hinge or slider <see cref="Joint"/> drives it.</summary>
+public enum JointMotor : uint
+{
+    /// <summary>No motor: the joint moves only when something pushes it.</summary>
+    Off = 0,
+    /// <summary>Keeps turning / sliding at <see cref="Joint.MotorTarget"/>: rad/s for a hinge, m/s for a slider.</summary>
+    Velocity = 1,
+    /// <summary>Goes to <see cref="Joint.MotorTarget"/> and holds it there: an angle in radians (hinge) or a position in meters (slider), from the start pose.</summary>
+    Position = 2,
+}
+
+/// <summary>
+/// Connects the body of its entity (a <see cref="Collider"/> with a <see cref="RigidBody"/>) to another body, or to
+/// the world: a door on a hinge, a drawer on a slider, a lamp on a chain, a crate welded to a cart. Simulated on the
+/// server; clients see the bodies move through their Transforms.
+/// <para>
+/// The joint is made when both bodies exist, from where they stand then: that pose is angle / position 0 for
+/// <see cref="LimitMin"/>, <see cref="LimitMax"/> and the motor. <see cref="Anchor"/> and <see cref="Axis"/> are in
+/// this entity's space. One joint per entity: a chain is one joint per link, each connected to the link before.
+/// Change the motor, limits or spring at any time (opening a door is <c>World.Get&lt;Joint&gt;(door).MotorTarget = ...</c>).
+/// </para>
+/// </summary>
+/// <example>
+/// <code>
+/// // a door hinged at its left edge, opening up to 100 degrees, pushed open by a motor
+/// World.Add(door, Joint.Hinge(anchor: new Vector3(-0.5f, 1, 0), axis: Vector3.UnitY)
+///     .WithLimits(-100f * MathF.PI / 180f, 0f)
+///     .WithVelocityMotor(-1.5f, strength: 300f));
+/// </code>
+/// </example>
+[Component("MultiEngine.Joint")]
+public partial struct Joint : IComponent
+{
+    /// <summary>What the joint lets the body do.</summary>
+    public JointType Type;
+    /// <summary>The other body. None (default) = the world: the joint holds the body in place.</summary>
+    public EntityId Connected;
+    /// <summary>Where the bodies are joined, in this entity's space (scaled by Transform.Scale).</summary>
+    public Vector3 Anchor;
+    /// <summary>Hinge: the axis it turns around. Slider: the direction it moves along. In this entity's space.</summary>
+    public Vector3 Axis;
+    /// <summary>Distance: the point on the connected body (in its space), or in world space when connected to the world.</summary>
+    public Vector3 ConnectedAnchor;
+    /// <summary>1 = <see cref="LimitMin"/> .. <see cref="LimitMax"/> apply; see <see cref="WithLimits"/>.</summary>
+    public uint Limits;
+    /// <summary>Hinge: radians (-π .. 0). Slider: meters (≤ 0). Distance: the shortest length in meters.</summary>
+    public float LimitMin;
+    /// <summary>Hinge: radians (0 .. π). Slider: meters (≥ 0). Distance: the longest length in meters.</summary>
+    public float LimitMax;
+    /// <summary>Hz. 0 = hard limits; above 0 the limits (Distance: the length) are a spring of that frequency.</summary>
+    public float Spring;
+    /// <summary>Damping of the spring: 0 = keeps bouncing, 1 = comes to rest without overshooting.</summary>
+    public float Damping;
+    /// <summary>The motor of a hinge or slider.</summary>
+    public JointMotor Motor;
+    /// <summary>What the motor aims for: a velocity or a position, see <see cref="JointMotor"/>.</summary>
+    public float MotorTarget;
+    /// <summary>The motor's maximum torque (N·m, hinge) or force (N, slider). A weak motor can be pushed back by the player.</summary>
+    public float MotorStrength;
+    /// <summary>Torque (N·m) or force (N) that resists turning / sliding while the motor is off: a stiff door.</summary>
+    public float Friction;
+    /// <summary>The joint breaks when it has to hold more than this many newtons; 0 = never.</summary>
+    public float BreakForce;
+    /// <summary>The joint breaks when it has to hold more than this torque (N·m: fixed, hinge, slider); 0 = never.</summary>
+    public float BreakTorque;
+    /// <summary>1 = the two joined bodies still collide with each other (by default they pass through each other).</summary>
+    public uint CollideConnected;
+    /// <summary>1 once the joint broke (set by the server, with a <see cref="JointBroken"/> event). Set it back to 0 to join the bodies again where they are.</summary>
+    public uint Broken;
+    /// <summary>Written by the server: the hinge's angle (radians), the slider's position (meters) or the distance's length (meters).</summary>
+    public float Position;
+
+    /// <summary>True once the joint broke.</summary>
+    public readonly bool IsBroken => Broken != 0;
+
+    /// <summary>A hinge around the Y axis through the entity's origin, connected to the world, no limits or motor.</summary>
+    public Joint()
+    {
+        Type = JointType.Hinge;
+        Connected = default;
+        Anchor = Vector3.Zero;
+        Axis = Vector3.UnitY;
+        ConnectedAnchor = Vector3.Zero;
+        Limits = 0;
+        LimitMin = 0;
+        LimitMax = 0;
+        Spring = 0;
+        Damping = 0.5f;
+        Motor = JointMotor.Off;
+        MotorTarget = 0;
+        MotorStrength = 1000f;
+        Friction = 0;
+        BreakForce = 0;
+        BreakTorque = 0;
+        CollideConnected = 0;
+        Broken = 0;
+        Position = 0;
+    }
+
+    /// <summary>Welds the body to another one (or to the world) where they are now.</summary>
+    /// <param name="connected">The other body; none = the world.</param>
+    /// <param name="breakForce">Newtons it holds before it breaks; 0 = never.</param>
+    public static Joint Fixed(EntityId connected = default, float breakForce = 0) =>
+        new() { Type = JointType.Fixed, Connected = connected, BreakForce = breakForce };
+
+    /// <summary>A hinge: the body turns around <paramref name="axis"/> through <paramref name="anchor"/>.</summary>
+    /// <param name="anchor">A point on the hinge, in this entity's space.</param>
+    /// <param name="axis">The axis it turns around, in this entity's space.</param>
+    /// <param name="connected">The other body (a door frame); none = the world.</param>
+    public static Joint Hinge(Vector3 anchor, Vector3 axis, EntityId connected = default) =>
+        new() { Type = JointType.Hinge, Anchor = anchor, Axis = axis, Connected = connected };
+
+    /// <summary>A slider: the body moves along <paramref name="axis"/> and does not turn.</summary>
+    /// <param name="axis">The direction it moves along, in this entity's space.</param>
+    /// <param name="connected">The other body (a cabinet); none = the world.</param>
+    public static Joint Slider(Vector3 axis, EntityId connected = default) =>
+        new() { Type = JointType.Slider, Axis = axis, Connected = connected };
+
+    /// <summary>A ball and socket at <paramref name="anchor"/>: the body hangs there and turns freely.</summary>
+    /// <param name="anchor">The pivot, in this entity's space.</param>
+    /// <param name="connected">The other body; none = the world.</param>
+    public static Joint Point(Vector3 anchor, EntityId connected = default) =>
+        new() { Type = JointType.Point, Anchor = anchor, Connected = connected };
+
+    /// <summary>
+    /// A rope or rod: keeps <paramref name="anchor"/> (on this body) at the distance it has now from
+    /// <paramref name="connectedAnchor"/> (on the connected body, or a point in the world). <see cref="WithLimits"/> lets
+    /// the length vary between two values (a slack rope), <see cref="Spring"/> makes it a spring.
+    /// </summary>
+    /// <param name="anchor">The point on this body, in its space.</param>
+    /// <param name="connectedAnchor">The point on the connected body (its space), or in world space without one.</param>
+    /// <param name="connected">The other body; none = the world.</param>
+    /// <example>
+    /// <code>
+    /// // a lamp on a 2 m chain from the ceiling
+    /// World.Get&lt;Transform&gt;(lamp).Position = ceiling - new Vector3(0, 2, 0);
+    /// World.Add(lamp, Joint.Distance(Vector3.Zero, ceiling));
+    /// </code>
+    /// </example>
+    public static Joint Distance(Vector3 anchor, Vector3 connectedAnchor, EntityId connected = default) =>
+        new() { Type = JointType.Distance, Anchor = anchor, ConnectedAnchor = connectedAnchor, Connected = connected };
+
+    /// <summary>The same joint with limits: radians for a hinge, meters for a slider (from the start pose) and a distance.</summary>
+    /// <param name="min">Hinge: -π .. 0. Slider: ≤ 0. Distance: the shortest length.</param>
+    /// <param name="max">Hinge: 0 .. π. Slider: ≥ 0. Distance: the longest length.</param>
+    public readonly Joint WithLimits(float min, float max) => this with { Limits = 1, LimitMin = min, LimitMax = max };
+
+    /// <summary>The same joint with a motor that keeps it turning (rad/s) or sliding (m/s).</summary>
+    /// <param name="velocity">rad/s (hinge) or m/s (slider).</param>
+    /// <param name="strength">Maximum torque (N·m) or force (N).</param>
+    public readonly Joint WithVelocityMotor(float velocity, float strength = 1000f) =>
+        this with { Motor = JointMotor.Velocity, MotorTarget = velocity, MotorStrength = strength };
+
+    /// <summary>The same joint with a motor that takes it to an angle (radians) or a position (meters) and holds it there.</summary>
+    /// <param name="target">Radians (hinge) or meters (slider), from the start pose.</param>
+    /// <param name="strength">Maximum torque (N·m) or force (N).</param>
+    public readonly Joint WithPositionMotor(float target, float strength = 1000f) =>
+        this with { Motor = JointMotor.Position, MotorTarget = target, MotorStrength = strength };
+}
+
+/// <summary>
+/// A <see cref="Joint"/> broke: it had to hold more than its <see cref="Joint.BreakForce"/> or <see cref="Joint.BreakTorque"/>.
+/// Emitted on the server after the physics step; the joint's <see cref="Joint.Broken"/> is 1 from then on.
+/// </summary>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnJointBroken(in JointBroken e)
+/// {
+///     Log.Info($"{e.Entity} broke off");   // play a sound, spawn splinters, give points...
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.JointBroken")]
+public partial struct JointBroken : IEvent
+{
+    /// <summary>The entity whose Joint broke.</summary>
+    public EntityId Entity;
+    /// <summary>What it was joined to (none = the world).</summary>
+    public EntityId Connected;
+}

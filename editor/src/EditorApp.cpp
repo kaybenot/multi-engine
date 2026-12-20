@@ -732,7 +732,7 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
             created.push_back(x);
             if (x != created.front()) putInCurrentFolder(x);
         }
-        scene::remapAttachments(edit_.world(), created, fromStored);
+        scene::remapEntityReferences(edit_.world(), created, fromStored);
         if (created.empty()) return kInvalidEntity;
         e = created.front();
         EntityMeta meta = edit_.meta(e);

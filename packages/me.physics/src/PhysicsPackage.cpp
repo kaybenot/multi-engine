@@ -49,12 +49,35 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                           ME_FIELD(CharacterController, grounded, UInt, None),
                                           ME_FIELD(CharacterController, layer, UInt, Reliable),
                                       });
+    // Joints are simulated on the server only; clients see the bodies move through their Transforms.
+    registry.add<Joint>(kJointName, {
+                                        ME_FIELD(Joint, type, UInt, None),
+                                        ME_FIELD_ENTITY(Joint, connected, None),
+                                        ME_FIELD(Joint, anchor, Vec3, None),
+                                        ME_FIELD(Joint, axis, Vec3, None),
+                                        ME_FIELD(Joint, connectedAnchor, Vec3, None),
+                                        ME_FIELD(Joint, limits, UInt, None),
+                                        ME_FIELD(Joint, limitMin, Float, None),
+                                        ME_FIELD(Joint, limitMax, Float, None),
+                                        ME_FIELD(Joint, spring, Float, None),
+                                        ME_FIELD(Joint, damping, Float, None),
+                                        ME_FIELD(Joint, motor, UInt, None),
+                                        ME_FIELD(Joint, motorTarget, Float, None),
+                                        ME_FIELD(Joint, motorStrength, Float, None),
+                                        ME_FIELD(Joint, friction, Float, None),
+                                        ME_FIELD(Joint, breakForce, Float, None),
+                                        ME_FIELD(Joint, breakTorque, Float, None),
+                                        ME_FIELD(Joint, collideConnected, UInt, None),
+                                        ME_FIELD(Joint, broken, UInt, None),
+                                        ME_FIELD(Joint, position, Float, None),
+                                    });
     // Static level geometry with a Collider is loaded by the server too (it collides with it).
     registry.setServerStatic(kColliderName);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kColliderName, "Physics");
     registry.setCategory(kRigidBodyName, "Physics");
     registry.setCategory(kCharacterControllerName, "Physics");
+    registry.setCategory(kJointName, "Physics");
 }
 
 namespace {
