@@ -13,10 +13,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the release (off: only build, e.g. to try the build of a branch)"
+        type: boolean
+        default: true
 
 # one at a time, never cancelled: a release build must finish before the next push is looked at
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -37,7 +42,7 @@ jobs:
       - id: plan
         run: python3 scripts/release/release.py plan
       - name: Release pull request
-        if: steps.plan.outputs.release != 'true'
+        if: steps.plan.outputs.release != 'true' && github.ref == 'refs/heads/main'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/release/release.py prepare-pr
@@ -116,7 +121,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
-            libxcursor-dev libxi-dev libxss-dev libwayland-dev libxkbcommon-dev libegl-dev
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
       - uses: actions/cache@v5
         with:
           path: build/linux-release/_deps
@@ -126,7 +131,10 @@ jobs:
           path: .ccache
           key: ccache-linux-release-${{ github.run_id }}
           restore-keys: ccache-linux-release-
+      # the tests are CI's job (the Windows job of ci.yml); the release builds only what it ships
       - name: Build
+        env:
+          ME_CMAKE_ARGS: -DME_BUILD_TESTS=OFF
         run: bash ./build.sh release
       - name: Package
         run: |
@@ -152,6 +160,8 @@ jobs:
 
   publish:
     needs: [plan, windows, linux]
+    # only main is released; a run by hand can turn publishing off to try a branch's build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6

@@ -18,7 +18,7 @@
 #  Needs: CMake 3.20+, a C++20 compiler (g++ 13+ / clang 17+), ninja; for the client and the
 #  editor also the X11/Wayland development packages, e.g. on Ubuntu:
 #    sudo apt install build-essential cmake ninja-build libx11-dev libxext-dev libxrandr-dev \
-#         libxcursor-dev libxi-dev libxss-dev libwayland-dev libxkbcommon-dev libegl-dev
+#         libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
 #  The editor and C# need the .NET 8+ SDK (dotnet).
 #  Extra CMake options: ME_CMAKE_ARGS="-DSOME_OPTION=ON" ./build.sh
 # ===========================================================================
