@@ -50,6 +50,11 @@ void testBake() {
 
     // ---- which tracks can be baked, and why the others cannot
     CHECK(trackLiveReason(d, 0).empty());
+    {
+        AudioEventDesc plain = d;
+        plain.tracks[0].chain.clear();  // sounds as they are: nothing to save
+        CHECK(trackLiveReason(plain, 0).find("nothing to save") != std::string::npos);
+    }
     CHECK(trackLiveReason(d, 1).find("Level") != std::string::npos);
     CHECK(trackLiveReason(d, 2).find("layer") != std::string::npos);
     CHECK(tracksToBake(d) == std::vector<int>{0});

@@ -78,10 +78,10 @@ Effects sit in **chains**, and there are three places for a chain: a **track** o
 - **Driven by** on a track's compressor can name another track of the same event: the music track ducks under the voice track of one event.
 - **The fader and the spatializer** are elements of an event's chain too. Without them in the list, the event's volume and fades come first and, for a 3D event, the spatializer (the built-in panner, or Steam Audio with `me.audio.steamaudio`) comes last, set up from the event's 3D settings. Add *Panner* or *Steam Audio* (Spatial) to the event's chain to put effects after the spatializer (they then work on the stereo picture) or to set its options there.
 - **Tails**: an event with a reverb or a delay keeps sounding after its last sound ended, until the tail has died away.
-- **Effects of your own**: a project package with C++ code registers them (`me/audio/Plugin.h`); they appear in the same lists, with a panel made from their parameters, and work on tracks, events and buses. The sample *Custom Effect* (Package Manager → Audio → Samples) is a complete package with one such effect. An event or mixer that uses an effect whose package is off still opens: the effect is shown as missing, passes the sound through, and its settings stay in the file.
+- **Effects of your own**: a project package with C++ code registers them (`me/audio/Plugin.h`, see [Effects and instruments of your own](plugins.md)); they appear in the same lists, with a panel made from their parameters, and work on tracks, events and buses. The sample *Custom Effect* (Package Manager → Audio → Samples) is a complete package with an effect and an instrument. An event or mixer that uses an effect whose package is off still opens: the effect is shown as missing, passes the sound through, and its settings stay in the file.
 - An effect that puts out NaN or infinity is taken out of its chain (the sound goes past it) and named in the console.
 
-The built-in effects, by category:
+The built-in effects, by category (every one with its parameters, ids, ranges and presets: [Audio effects](effects.md)):
 
 | Category | Effects |
 |---|---|
@@ -271,13 +271,59 @@ Audio.Stop(door);
 Audio.SetBusVolume("Music", 0.5f);
 Audio.SetGlobalParameter("Danger", 1f);
 Audio.StartSnapshot("Pause");
+Audio.SetBusEffectParameter("SFX", "fx1", "frequency", 800f);  // a bus effect's knob (the element's and parameter's ids)
+AudioBusLevel music = Audio.GetBusLevel("Music");               // its meters: peak, RMS, gain reduction
 ```
+
+An event's own effects are not set from game code directly: give the event a parameter and modulate the effect with
+it (the *Modulation* tab), so the designer decides what the number does.
 
 Events as component fields still work (`[AssetType(AssetKind.AudioEvent)] public AssetRef Footstep;`) and can be dragged in the inspector.
 
 Emitters in the scene: Entity → Audio → **Audio Emitter**. *Play on start* plays the event when a client gets the entity: ambiences, campfires, machines. *Finish on destroy* lets its sounds play to their end when the entity goes away (a looping event is released); by default they fade out. The listener is the entity with an **AudioListener** (highest priority); without one you hear from the camera that renders.
 
-The files are JSON, so they read well in git diffs, and the MCP tools `audio_event` (tracks, instruments, parameters and automation too) and `audio_status` let an AI assistant create, change and inspect them.
+The files are JSON, so they read well in git diffs. **AI assistants** (the editor's MCP server) have `audio_event`
+(every part of an event: tracks, clips, chains, instruments, modulations, tempo, sections, transitions, patterns; it
+also answers what a build bakes of it), `audio_plugins` (the effects and instruments there are, with their
+parameters), `audio_render` (an offline render with its length, peak, true peak, loudness, octave bands and level over
+time, so an assistant can "listen" without speakers), `audio_mixer` (buses, chains, snapshots, levels) and
+`audio_status` (the engine, what plays and what it costs).
+
+**Editor code** in C# does the same through `MultiEngine.Editor.AudioDesign`: `Read` / `Write` an event, `AddAudioTrack`,
+`AddInstrumentTrack`, `SetPattern`, `AddEffect`, `Render` (the same numbers), `Plugins`, `Mixer`. For a generator of
+variations, an import pipeline or an `[EditorTool]`.
+
+## CPU budget
+
+The audio thread mixes a block of 512 frames (10.7 ms at 48 kHz) at a time and must finish well within it. Measured
+on a desktop CPU (`docs/design/audio-workstation-benchmark.md` in the engine's repository has the numbers and how they
+were taken):
+
+| What | Share of one core |
+|---|---|
+| a 3D event of one sound, without effects | about 0.04% |
+| 32 events, each with an EQ, a compressor and a delay | about 5% |
+| a song of four instrument tracks (drums on the sampler, bass, a pad of 5 unison voices, a lead) with effects | about 8% |
+| the same song baked in a build (only the parameter-driven parts live) | about 1% |
+| a virtual event (too far or too quiet to be mixed) | nothing on the audio thread (a little bookkeeping on the control thread) |
+
+Rules of thumb: the room reverb and the convolution reverb cost the most per instance, so put one on a bus and send to
+it rather than one per event; a pad with many unison voices costs more than everything else of a song; virtual events
+cost nothing, so the voice limit and the cull distance are the first knobs. The **Audio Profiler** shows what each
+event, track and effect costs while it plays; the game's build bakes music that does not react to the game.
+
+## Samples
+
+Package Manager → Audio → Samples:
+
+- **Adaptive Music**: two sections (Explore, Combat) with a transition on the bar, layers and a filter that follow
+  `Intensity`, a stinger, and C# that drives them and logs the music's bars. Needs `me.audio.music`.
+- **Sound Design**: an engine (pitch, volume, brightness, drive by Rpm and Load), footsteps with random takes, a shot
+  with a reverb tail; a low-pass on each that closes with the built-in `Distance`.
+- **Custom Effect**: a project package with an effect and an instrument in C++.
+
+Their sounds and events go into the project's `Audio/` folder (under `Samples/`), their scripts into
+`Assets/Samples/Audio/<sample>`.
 
 ## Acoustics
 

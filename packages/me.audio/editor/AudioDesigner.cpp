@@ -912,7 +912,8 @@ void AudioDesigner::drawEventList(EditorContext& context) {
         const std::string name = pathToUtf8(inEvents ? fs::path(rel).replace_extension() : info->path.stem());
         if (!lowerFilter.empty() && lower(name).find(lowerFilter) == std::string::npos) continue;
         // folders as headers
-        const std::string parent = pathToUtf8(fs::path(name).parent_path());
+        std::string parent = pathToUtf8(fs::path(name).parent_path());
+        std::replace(parent.begin(), parent.end(), '\\', '/');
         if (parent != folder) {
             folder = parent;
             if (!folder.empty()) ImGui::TextDisabled("%s/", folder.c_str());
@@ -2289,7 +2290,16 @@ void AudioDesigner::drawArrangementLane(ImVec2 min, ImVec2 max, bool& changed) {
         std::string label = m.name;
         if (m.tempo > 0.0f) label += trf("  {:g} bpm", m.tempo);
         if (m.meterBeats > 0) label += trf("  {}/{}", m.meterBeats, m.meterNote);
-        dl->AddText(ImVec2(x + 10, textY), ui::color(ui::Role::Text), label.c_str());
+        // a marker where a section's name is written: after it (no overlap); one of the same name says nothing more
+        float textX = x + 10;
+        bool said = false;
+        for (const AudioSection& s : event_.sections) {
+            const float sx = view_.x(s.start);
+            if (sx > x + 2 || sx + ImGui::CalcTextSize((s.name + "  " + tr("(loops)")).c_str()).x + 10 < x) continue;
+            said = said || (s.name == m.name && std::fabs(sx - x) < 3 && m.tempo <= 0.0f && m.meterBeats <= 0);
+            textX = std::max(textX, sx + ImGui::CalcTextSize((s.loop ? s.name + "  " + tr("(loops)") : s.name).c_str()).x + 16);
+        }
+        if (!said) dl->AddText(ImVec2(textX, textY), ui::color(ui::Role::Text), label.c_str());
         if (inLane && std::fabs(mx - x) < 6) hoverMarker = static_cast<int>(i);
     }
     if (event_.sections.empty() && event_.markers.empty())

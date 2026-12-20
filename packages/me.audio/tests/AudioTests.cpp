@@ -14,6 +14,7 @@
 #include <fstream>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <random>
 #include <thread>
@@ -749,6 +750,29 @@ int testSamplePackage(const fs::path& project) {
         const float after = rmsOf(renderStereo(through, 9600), 2 * 4800, 2 * 9600);
         CHECK(near(after, before * 0.5f, 0.005f));
         std::printf("  sample package: %.4f through com.example.gain at -6 dB, %.4f without\n", after, before);
+        // its instrument: a note on an instrument track sounds, at the note's pitch
+        CHECK(findPlugin("com.example.bell") != nullptr);
+        {
+            auto bell = std::make_shared<AudioEventDesc>();
+            bell->tempo = 120.0f;
+            AudioTrack t;
+            t.instrument = element("inst", "com.example.bell");
+            AudioClip c;
+            c.length = 1.0f;
+            c.pattern = "p1";
+            t.clips.push_back(c);
+            bell->tracks.push_back(t);
+            AudioPattern pattern;
+            pattern.id = "p1";
+            pattern.length = 4.0f;
+            pattern.notes = {{69, 0.0f, 1.0f, 120}};
+            bell->patterns.push_back(pattern);
+            bell->assignIds();
+            const std::vector<float> rang = renderStereo(bell, 24000);
+            const float level = rmsOf(rang, 2 * 2400, 2 * 24000);
+            CHECK(level > 0.01f);
+            std::printf("  sample package: com.example.bell rings at %.3f rms\n", level);
+        }
         package.reset();  // unregisters the effect: the engine drops its instances first
         CHECK(findPlugin("com.example.gain") == nullptr);
         const float gone = rmsOf(renderStereo(through, 9600), 2 * 4800, 2 * 9600);
@@ -765,6 +789,64 @@ int testSamplePackage(const fs::path& project) {
 
 // The English UI texts of every registered plugin (names, categories, descriptions, parameters, groups, choices,
 // presets), one per line: what the editor's locales must translate.
+// The built-in plugins as Markdown (Documentation~/en/effects.md is written with it: audio_tests --plugin-reference).
+static int printPluginReference() {
+    const char* kinds[] = {"effect", "instrument", "modulator"};
+    std::map<std::string, std::vector<const PluginInfo*>> byCategory;
+    for (const PluginFactory& f : plugins())
+        if (!(f.info->flags & kPluginHidden)) byCategory[f.info->category ? f.info->category : ""].push_back(f.info);
+    std::printf("# Audio effects\n\nEvery effect that comes with the Audio package, by category: what it does, and its parameters with their ids (what\n"
+                "modulation targets, snapshots, `Audio.SetBusEffectParameter` and the `audio_event` tool name), units, ranges and\n"
+                "defaults. Generated from the plugins' own descriptions (`audio_tests --plugin-reference`). Effects of project\n"
+                "packages describe themselves the same way: the `audio_plugins` tool lists every one registered.\n");
+    for (const auto& [category, list] : byCategory) {
+        std::printf("\n## %s\n", category.c_str());
+        for (const PluginInfo* i : list) {
+            std::printf("\n### %s (`%s`)\n\n%s", i->name, i->id, i->description ? i->description : "");
+            std::string flags;
+            if (i->flags & kPluginHasTail) flags += ", rings on after its input stops";
+            if (i->flags & kPluginHasLatency) flags += ", late (the other tracks wait for it)";
+            if (i->flags & kPluginSidechain) flags += ", can be keyed by another track or bus";
+            if (i->flags & kPluginSpatial) flags += ", spatial (3D to stereo)";
+            if (i->flags & kPluginStereoOnly) flags += ", stereo";
+            if (i->kind != PluginKind::Effect) flags = std::string(", ") + kinds[static_cast<int>(i->kind)] + flags;
+            if (!flags.empty()) std::printf(" (%s)", flags.c_str() + 2);
+            std::printf("\n\n| Parameter | Id | Range | Default |\n|---|---|---|---|\n");
+            for (int p = 0; p < i->paramCount; ++p) {
+                const ParamInfo& pi = i->params[p];
+                std::string name = pi.group ? std::string(pi.group) + ": " + pi.name : pi.name;
+                std::string range;
+                char buf[160];
+                if (pi.type == ParamType::Toggle) {
+                    range = "off / on";
+                    std::snprintf(buf, sizeof(buf), "%s", pi.defaultValue > 0.5f ? "on" : "off");
+                } else if (pi.type == ParamType::Choice && pi.choiceCount > 0) {
+                    for (int c = 0; c < pi.choiceCount; ++c) range += (c ? ", " : "") + std::to_string(c) + " " + pi.choices[c];
+                    const int d = std::clamp(static_cast<int>(pi.defaultValue), 0, pi.choiceCount - 1);
+                    std::snprintf(buf, sizeof(buf), "%s", pi.choices[d]);
+                } else if (pi.unit && std::strcmp(pi.unit, "%") == 0) {  // a share: 0..1 in files, shown as percent
+                    char r[96];
+                    std::snprintf(r, sizeof(r), "%g .. %g (%g .. %g %%)", pi.min, pi.max, pi.min * 100.0f, pi.max * 100.0f);
+                    range = r;
+                    std::snprintf(buf, sizeof(buf), "%g (%g %%)", pi.defaultValue, pi.defaultValue * 100.0f);
+                } else {
+                    char r[96];
+                    std::snprintf(r, sizeof(r), "%g .. %g%s%s", pi.min, pi.max, pi.unit && *pi.unit ? " " : "", pi.unit ? pi.unit : "");
+                    range = r;
+                    std::snprintf(buf, sizeof(buf), "%g%s%s", pi.defaultValue, pi.unit && *pi.unit ? " " : "", pi.unit ? pi.unit : "");
+                }
+                std::printf("| %s | `%s` | %s | %s |\n", name.c_str(), pi.id, range.c_str(), buf);
+            }
+            if (i->presetCount > 0) {
+                std::printf("\nPresets:");
+                for (int p = 0; p < i->presetCount; ++p) std::printf("%s %s", p ? "," : "", i->presets[p].name);
+                std::printf(".\n");
+            }
+        }
+    }
+    return 0;
+}
+
 static int printPluginStrings() {
     // (plugins() registers the built-in ones)
     std::set<std::string> out;
@@ -789,6 +871,7 @@ static int printPluginStrings() {
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--plugin-strings") == 0) return printPluginStrings();
+    if (argc > 1 && std::strcmp(argv[1], "--plugin-reference") == 0) return printPluginReference();
     if (argc > 2 && std::strcmp(argv[1], "--sample-package") == 0) return testSamplePackage(argv[2]);
     // audio_tests --write-legacy-render: renders tests/data/legacy-render.bin again (see LegacyRender.inl)
     if (argc > 1 && std::strcmp(argv[1], "--write-legacy-render") == 0) {

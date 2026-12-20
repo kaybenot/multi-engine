@@ -76,6 +76,9 @@ std::string trackLiveReason(const AudioEventDesc& d, size_t track) {
             case ModSource::Time: break;
         }
     }
+    // a track of sounds without effects costs a voice per clip either way: baking it saves nothing
+    const bool effects = std::any_of(t.chain.begin(), t.chain.end(), [](const EffectElement& e) { return !e.bypass; });
+    if (!t.isInstrument() && !effects) return "nothing to save: it plays its sounds as they are";
     return {};
 }
 

@@ -1,0 +1,84 @@
+{
+  "spatial": true,
+  "bus": "SFX",
+  "minDistance": 1,
+  "maxDistance": 25,
+  "priority": 30,
+  "maxInstances": 6,
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Steps",
+      "crossfade": true,
+      "clips": [
+        {
+          "id": "c1",
+          "start": 0.0,
+          "length": 0.0,
+          "offset": 0.0,
+          "playlist": "shuffle",
+          "loop": false,
+          "sounds": [
+            {
+              "source": "a0d10f0000000111"
+            },
+            {
+              "source": "a0d10f0000000112"
+            },
+            {
+              "source": "a0d10f0000000113"
+            },
+            {
+              "source": "a0d10f0000000114"
+            }
+          ],
+          "volumeRandomDb": 3,
+          "pitchRandomSemitones": 1.2
+        }
+      ],
+      "chain": [
+        {
+          "id": "eq",
+          "plugin": "me.eq",
+          "params": {
+            "band1.on": 1,
+            "band1.frequency": 120,
+            "band1.gain": 2,
+            "band3.on": 1,
+            "band3.frequency": 5000,
+            "band3.gain": -3
+          }
+        }
+      ]
+    }
+  ],
+  "chain": [
+    {
+      "id": "far",
+      "plugin": "me.lowpass",
+      "params": {
+        "frequency": 18000
+      }
+    }
+  ],
+  "modulations": [
+    {
+      "id": "m1",
+      "target": "far.frequency",
+      "source": "parameter",
+      "parameter": "Distance",
+      "points": [
+        [
+          1,
+          0
+        ],
+        [
+          25,
+          -3.5
+        ]
+      ],
+      "shape": "smooth"
+    }
+  ],
+  "version": 3
+}

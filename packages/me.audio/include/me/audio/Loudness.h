@@ -18,4 +18,13 @@ struct Loudness {
 // `samples`: `frames` interleaved frames of `channels` channels (1 or 2; more: the first two) at `sampleRate`.
 Loudness measureLoudness(const float* samples, uint64_t frames, uint32_t channels, uint32_t sampleRate);
 
+// A rough spectrum: the level (dBFS RMS, -120 for silence) in each octave band, centered on 31.5, 63, 125, 250, 500,
+// 1k, 2k, 4k, 8k and 16 kHz (bands above half the sample rate are -120). For tools that "listen" without speakers.
+struct BandLevels {
+    static constexpr int kBands = 10;
+    static constexpr float kCenters[kBands] = {31.5f, 63.0f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f};
+    float db[kBands] = {};
+};
+BandLevels measureBands(const float* samples, uint64_t frames, uint32_t channels, uint32_t sampleRate);
+
 }  // namespace me::audio

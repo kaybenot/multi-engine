@@ -186,6 +186,9 @@ void unregisterPlugin(const char* id);
 const PluginFactory* findPlugin(const std::string& id);
 // Every registered plugin (a copy: plugins may come and go while it is used).
 std::vector<PluginFactory> plugins();
+// A plugin as JSON, for tools and assistants: id, name, kind, category, description, flags, parameters (id, name,
+// unit, min, max, default, scale, type, choices, group, modulatable) and preset names.
+void describePlugin(const PluginInfo& info, nlohmann::json& out);
 // Changes whenever a plugin is registered or unregistered.
 uint64_t pluginRevision();
 

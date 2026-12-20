@@ -338,7 +338,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | done |
 | 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | done |
 | 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | done |
-| 8 | C# effects (measured), editor C# API, MCP tools, documentation, samples, UX review | |
+| 8 | C# effects (measured), editor C# API, MCP tools, documentation, samples, UX review | done |
 
 ## 12. Third-party code
 
@@ -353,6 +353,8 @@ Each is checked again (license file, version) when it goes in.
 
 ## 13. Open issues
 
+- C# effects (see stage 8): a native watchdog that bypasses a late managed block.
+- A panel registry for effects of project packages in the SDK (the generic panel is what they get now).
 - Sounds that only baked tracks played still go into the build (game code may play them directly): a reference scan
   of scenes, prefabs and scripts could leave them out. Baked loops cut reverb tails at the loop's end.
 - MIDI keyboard input and recording notes (a system MIDI library), a sampler panel that draws the zones as a keyboard
@@ -661,3 +663,46 @@ Each is checked again (license file, version) when it goes in.
   16/24/32-bit float, Ogg Vorbis), tail; to `Exports/<event>/` or `Audio/Sources`; a table of the files with peak,
   true peak and loudness.
 - Screenshots: `docs/design/audio-workstation/stage7-export.png`.
+
+### Stage 8: C# effects, tools, samples, UX review
+
+- **Effects in C#: not done, by measurement.** A thread with the audio's period (512 frames at 48 kHz) ran a biquad
+  in managed code while another thread allocated garbage at a steady rate (workstation GC, concurrent). The time
+  from a block's due moment to its end: 0.004 ms on average at any rate; the worst of 3000 blocks 0.6 ms at
+  50..200 MB/s and 5.8 ms at 800 MB/s (1559 gen-0 and 9 gen-2 collections in 32 s). No block was late at these
+  rates, but a gen-2 collection of a large game heap can pause every managed thread for longer than a block, and a
+  late block is a gap in the sound. Bypassing a late C# effect needs a native watchdog and a way to skip a managed
+  call that has already started (it cannot be interrupted): left as an open issue. C# controls audio (parameters,
+  transitions, stingers, bus effects, meters) and C++ processes it.
+- **MCP**: `audio_event` takes and returns the whole format (top-level keys replace the file's; sound paths are
+  resolved in clips) and says what a build bakes and why the rest is live, and which plugins are missing;
+  `audio_plugins`, `audio_render` (octave bands from band-pass filters on the mono sum, the level every quarter
+  second, where the sound starts and ends), `audio_mixer` (merges keys into Mixer.json, sanitized), `audio_status`
+  (mixing time, late blocks, costs).
+- **C# API**: game: `Audio.GetBusLevel`, `Audio.SetBusEffectParameter` (an active snapshot on the same parameter
+  wins); editor: `MultiEngine.Editor.AudioDesign` over the same tools (`meAudioEditorCall`, like the animation
+  package's).
+- **Samples**: *Adaptive Music* (sections, transitions, layer, modulation, a stinger, C# on the clock), *Sound Design*
+  (engine, footsteps, shot; Distance on a low-pass), *Custom Effect* gains an instrument (`com.example.bell`, tested
+  by `build.bat test` through the SDK). Their sounds are synthesized by a script, so they are ours. Importing a
+  sample now copies its `Audio/` folder into the project's (it was copied under `Assets/Samples/`, where sounds do
+  not belong).
+- **Docs**: the effects reference (`Documentation~/en/effects.md`) is generated from the plugins' descriptions
+  (`audio_tests --plugin-reference`); `plugins.md` (effects and instruments of your own); a CPU budget section;
+  three tutorials (first song, reactive music, own effect); the engine guide.
+- **UX review** (the acceptance scenarios in the background editor, with the samples and a new project). Fixed:
+  - the music clock lost the bar, the marker and the section change a transition lands on (a jump's landing is a
+    fraction of a frame off the section's start; the clock now allows a frame and tells a point once);
+  - an instrument track's volume, mute, automation and layer did not reach its instrument (stage 7);
+  - Auto baking baked plain one-shot events (sounds without effects): nothing to save, so they stay as they are;
+  - the reasons a track stays live were English only: translated;
+  - a marker at a section's start wrote its name over the section's;
+  - the event list's folder headers showed Windows separators;
+  - a note clip's Clip tab offered a sound editor (now it says the notes are in the Notes tab);
+  - the export window opened behind the Designer (now a modal), the frozen state was not visible on the lane;
+  - the Audio Profiler's costs were below the list of events, out of view;
+  - the sample music was too loud for its bus (true peak over 0 dBTP): levels set from `audio_render`.
+  Not changed: the bottom panel of the Designer is short on a 1080p screen with the default layout (the Effects
+  rack scrolls); keyboard input could not be sent to the game in the background editor, so the scenario's C# was
+  driven by a timer script in the QA project.
+- Screenshots: `docs/design/audio-workstation/stage8-adaptive-music.png`.

@@ -4,7 +4,7 @@
   "version": "0.5.0",
   "engine": "0.4.0",
   "category": "Audio",
-  "description": "Sound for games, designed in the editor as a sound project inside the game project: the project's Audio/ folder holds the sounds (Audio/Sources), audio events (.audioevent: timelines of tracks and instruments, parameters with automation and conditions, a loop region, volume, pitch, randomization, 3D distance, voice limits), the mixer's buses and snapshots, and acoustic geometry (AcousticGeometry boxes with materials). The Audio Designer window edits events as timelines. The AudioEmitter component plays events on entities (set on the server, it replicates), AudioParameters drives their parameters, AudioListener hears them, and C# plays them with Audio.PlayOneShot / Audio.Start (the generated AudioEvents class names every event). Playback, decoding and mixing on miniaudio; 3D spatialization, occlusion and reverb from the geometry by the me.audio.steamaudio package (Steam Audio), or simple panning without it.",
+  "description": "Sound and music for games, designed in the editor as a sound project inside the game project: the project's Audio/ folder holds the sounds (Audio/Sources), audio events (.audioevent: timelines of tracks and clips with trimming, fades and crossfades, effect chains on tracks and events, sends, modulation by parameters, LFOs, envelopes and followers, tempo, sections and quantized transitions, layers, instrument tracks with notes, 3D distance, voice limits), the mixer's buses, effects and snapshots, and acoustic geometry. The Audio Designer edits events (with a piano roll, a step sequencer, export with loudness, freezing); game builds bake what never changes into Ogg Vorbis. 27 effects and a plugin API for effects and instruments of your own (C++). C# plays events (Audio.PlayOneShot / Start, the generated AudioEvents class), drives parameters, transitions and stingers, and gets the music's beats and bars as events. Playback on miniaudio; 3D spatialization from me.audio.steamaudio (Steam Audio) or the built-in panner; a synthesizer and a sampler in me.audio.music.",
   "author": "Multi Engine",
   "url": "https://miniaud.io",
   "dependencies": {},
@@ -26,8 +26,18 @@
   ],
   "samples": [
     {
+      "displayName": "Adaptive Music",
+      "description": "Music that follows the game: two looping sections (Explore, Combat) of drums on the sampler, bass, pad and lead on the synthesizer, a transition on the next bar line, layers and a filter driven by Intensity, a stinger on the bar, and C# that changes them and logs the music's bars (AudioBar, AudioSectionChanged). Needs me.audio.music. Press Play after importing: C, E, Up / Down, S.",
+      "path": "Samples~/AdaptiveMusic"
+    },
+    {
+      "displayName": "Sound Design",
+      "description": "Three events made only in the Audio Designer: an engine whose pitch, volume, brightness and drive follow Rpm and Load (modulation curves and a random LFO), footsteps from four takes with random volume and pitch, and a shot with a reverb tail; each closes a low-pass with the built-in Distance parameter. Press Play after importing: W, F, G, H.",
+      "path": "Samples~/SoundDesign"
+    },
+    {
       "displayName": "Custom Effect",
-      "description": "A project package with its own audio effect written in C++ (com.example.gain: a volume knob with a soft clipper). Importing puts the package into Packages/; build it in the Package Manager, and the effect is in the Effects list of the Audio Designer and the Audio Mixer.",
+      "description": "A project package with its own audio effect and instrument written in C++ (com.example.gain: a volume knob with a soft clipper; com.example.bell: a bell with eight voices). Importing puts the package into Packages/; build it in the Package Manager, and the effect is in the Effects list of the Audio Designer and the Audio Mixer, the bell in the instruments of an instrument track.",
       "path": "Samples~/CustomEffect"
     }
   ]

@@ -493,6 +493,31 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
             if (ImGui::Selectable(b.c_str(), b == d.bus)) d.bus = b, changed = true;
         ImGui::EndCombo();
     }
+    // why a track is not baked (Bake.h's English reasons), in the UI's language
+    auto reasonText = [](const std::string& reason) -> std::string {
+        static const char* const kReasons[] = {
+            TR_NOOP("muted"), TR_NOOP("nothing to play"), TR_NOOP("a layer that follows {}"), TR_NOOP("sends to {}"),
+            TR_NOOP("its volume or pitch follows {}"), TR_NOOP("its instrument {} is missing"), TR_NOOP("its effect {} is missing"),
+            TR_NOOP("a sidechain keyed by {}"), TR_NOOP("another part listens to it (sidechain, follower)"), TR_NOOP("a clip that plays by chance"),
+            TR_NOOP("a clip that follows {}"), TR_NOOP("a clip with random volume or pitch"), TR_NOOP("a clip that picks one of several sounds"),
+            TR_NOOP("a clip that loops until the event stops"), TR_NOOP("a clip whose pattern is missing"), TR_NOOP("modulated by a random value"),
+            TR_NOOP("modulated by an envelope (it follows the event's release)"), TR_NOOP("modulated by a follower"),
+            TR_NOOP("modulated by an LFO with a random phase"), TR_NOOP("modulated by {}"), TR_NOOP("nothing to save: it plays its sounds as they are"),
+            TR_NOOP("its pitch is random"), TR_NOOP("its pitch is modulated")};
+        for (const char* r : kReasons) {
+            const std::string t = r;
+            const size_t hole = t.find("{}");
+            if (hole == std::string::npos) {
+                if (reason == t) return tr(r);
+                continue;
+            }
+            const std::string pre = t.substr(0, hole), post = t.substr(hole + 2);
+            if (reason.size() > pre.size() + post.size() && reason.compare(0, pre.size(), pre) == 0 &&
+                reason.compare(reason.size() - post.size(), post.size(), post) == 0)
+                return trf(r, reason.substr(pre.size(), reason.size() - pre.size() - post.size()));
+        }
+        return reason;
+    };
     {  // what a game build does with it (me/audio/Bake.h)
         const char* modes[3] = {tr("Auto"), tr("Always"), tr("Never")};
         int mode = static_cast<int>(d.bake);
@@ -505,11 +530,11 @@ bool eventMacros(EditorContext& context, AudioEventDesc& d) {
                                                     : trf("{} of {} tracks are baked.", baked.size(), d.tracks.size()).c_str());
             if (ImGui::IsItemHovered()) {
                 std::string why;
-                if (const std::string e = eventLiveReason(d); !e.empty() && d.bake == BakeMode::Auto) why = trf("The event: {}", e);
+                if (const std::string e = eventLiveReason(d); !e.empty() && d.bake == BakeMode::Auto) why = trf("The event: {}", reasonText(e));
                 for (size_t t = 0; t < d.tracks.size(); ++t) {
                     if (std::find(baked.begin(), baked.end(), static_cast<int>(t)) != baked.end()) continue;
                     if (!why.empty()) why += "\n";
-                    why += d.tracks[t].name + ": " + (d.bake == BakeMode::Always ? std::string(tr("a layer, or silent")) : trackLiveReason(d, t));
+                    why += d.tracks[t].name + ": " + (d.bake == BakeMode::Always ? std::string(tr("a layer, or silent")) : reasonText(trackLiveReason(d, t)));
                 }
                 if (!why.empty()) ImGui::SetTooltip("%s", why.c_str());
             }

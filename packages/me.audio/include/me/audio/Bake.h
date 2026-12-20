@@ -21,7 +21,8 @@ namespace me::audio {
 // Why the event's tracks cannot be baked at all ("" = they can): its pitch is random or modulated.
 std::string eventLiveReason(const AudioEventDesc& d);
 // Why a track does not sound the same every time, or is tied to other tracks ("" = it can be baked): it reacts to a
-// parameter, has random parts, loops without end, sends to a bus, keys or is keyed by a sidechain, is followed...
+// parameter, has random parts, loops without end, sends to a bus, keys or is keyed by a sidechain, is followed... or
+// baking it would save nothing (sounds without an instrument or effects).
 std::string trackLiveReason(const AudioEventDesc& d, size_t track);
 // The tracks AudioEventDesc::bake renders: Auto those without a live reason, Always all that are not muted, Never none.
 std::vector<int> tracksToBake(const AudioEventDesc& d);

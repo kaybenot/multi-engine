@@ -246,3 +246,20 @@ Decision (D7): baked sounds are Vorbis at q0.5 by default (a tenth of WAV, about
 ADPCM's hiss on quiet passages); the quality is a project setting. Decoding costs about 0.16% of a core per stream.
 Costs measurement itself (`AudioEngine::costs()`, a clock read per event, track and effect) is off unless the Audio
 Profiler is open.
+
+## Stage 8: a C# effect under the garbage collector
+
+What a managed effect would live with: a thread processes a 512-frame block (a biquad over stereo, no allocation)
+every 10.67 ms while a game thread allocates arrays of 16 B .. 4 kB at a fixed rate and keeps 1% of them (a list of
+up to 50000). .NET 8, workstation concurrent GC, 3000 blocks (32 s). Measured: how long after a block was due it was
+finished (GC pauses stop every managed thread, this one too).
+
+| Garbage | Avg ms | 99% ms | 99.9% ms | Worst ms | Late blocks | GCs (gen 0 / gen 2) |
+|---|---|---|---|---|---|---|
+| none | 0.003 | 0.005 | 0.011 | 0.546 | 0 | 0 / 0 |
+| 50 MB/s | 0.004 | 0.005 | 0.163 | 1.026 | 0 | 98 / 3 |
+| 200 MB/s | 0.004 | 0.008 | 0.154 | 0.567 | 0 | 391 / 5 |
+| 800 MB/s | 0.008 | 0.086 | 0.419 | 5.775 | 0 | 1559 / 9 |
+
+No block was late, but at 800 MB/s one waited 5.8 ms, half a block, and the heap here is small: a game's gen-2
+collections over a larger heap pause longer. Decision in the design note (stage 8): effects stay C++.

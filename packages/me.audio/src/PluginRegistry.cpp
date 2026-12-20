@@ -3,6 +3,8 @@
 #include <cstring>
 #include <mutex>
 
+#include <nlohmann/json.hpp>
+
 #include "me/audio/Plugin.h"
 #include "me/core/Log.h"
 
@@ -95,6 +97,51 @@ int paramIndex(const PluginInfo& info, const std::string& id) {
     for (int i = 0; i < info.paramCount; ++i)
         if (id == info.params[i].id) return i;
     return -1;
+}
+
+void describePlugin(const PluginInfo& info, nlohmann::json& out) {
+    static const char* const kinds[] = {"effect", "instrument", "modulator"};
+    static const char* const scales[] = {"linear", "log", "decibel"};
+    static const char* const types[] = {"float", "toggle", "choice", "integer"};
+    nlohmann::json params = nlohmann::json::array();
+    for (int p = 0; p < info.paramCount; ++p) {
+        const ParamInfo& pi = info.params[p];
+        nlohmann::json j{{"id", pi.id},
+                         {"name", pi.name},
+                         {"unit", pi.unit ? pi.unit : ""},
+                         {"min", pi.min},
+                         {"max", pi.max},
+                         {"default", pi.defaultValue},
+                         {"scale", scales[static_cast<int>(pi.scale)]},
+                         {"type", types[static_cast<int>(pi.type)]},
+                         {"modulatable", pi.modulatable}};
+        if (pi.group) j["group"] = pi.group;
+        if (pi.choiceCount > 0) {
+            nlohmann::json choices = nlohmann::json::array();
+            for (int c = 0; c < pi.choiceCount; ++c) choices.push_back(pi.choices[c]);
+            j["choices"] = choices;
+        }
+        params.push_back(std::move(j));
+    }
+    nlohmann::json presets = nlohmann::json::array();
+    for (int p = 0; p < info.presetCount; ++p) presets.push_back(info.presets[p].name);
+    nlohmann::json flags = nlohmann::json::array();
+    if (info.flags & kPluginHasTail) flags.push_back("tail");
+    if (info.flags & kPluginHasLatency) flags.push_back("latency");
+    if (info.flags & kPluginSidechain) flags.push_back("sidechain");
+    if (info.flags & kPluginSpatial) flags.push_back("spatial");
+    if (info.flags & kPluginMonoOnly) flags.push_back("monoOnly");
+    if (info.flags & kPluginStereoOnly) flags.push_back("stereoOnly");
+    if (info.flags & kPluginHidden) flags.push_back("hidden");
+    out = {{"id", info.id},
+           {"name", info.name},
+           {"kind", kinds[static_cast<int>(info.kind)]},
+           {"category", info.category ? info.category : ""},
+           {"description", info.description ? info.description : ""},
+           {"version", info.version},
+           {"flags", flags},
+           {"parameters", params},
+           {"presets", presets}};
 }
 
 }  // namespace me::audio

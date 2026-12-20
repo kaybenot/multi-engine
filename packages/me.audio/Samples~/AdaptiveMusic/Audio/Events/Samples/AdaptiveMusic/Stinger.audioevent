@@ -1,0 +1,98 @@
+{
+  "tempo": 112,
+  "spatial": false,
+  "bus": "Music",
+  "fadeOut": 0.5,
+  "volumeDb": -5,
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Crash",
+      "crossfade": true,
+      "clips": [
+        {
+          "id": "c1",
+          "start": 0.0,
+          "length": 0.0,
+          "sounds": [
+            {
+              "source": "a0d10f0000000004"
+            }
+          ],
+          "playlist": "random",
+          "loop": false
+        }
+      ]
+    },
+    {
+      "id": "t2",
+      "name": "Brass",
+      "crossfade": true,
+      "instrument": {
+        "id": "inst",
+        "plugin": "me.synth",
+        "params": {
+          "unison": 3,
+          "cutoff": 2400,
+          "ampAttack": 0.02,
+          "ampRelease": 0.6,
+          "gain": -8
+        }
+      },
+      "clips": [
+        {
+          "id": "c2",
+          "start": 0.0,
+          "length": 1.0714285714285714,
+          "pattern": "p1",
+          "sounds": [],
+          "playlist": "random",
+          "loop": false
+        }
+      ],
+      "chain": [
+        {
+          "id": "rv",
+          "plugin": "me.roomReverb",
+          "params": {
+            "mix": 0.3
+          }
+        }
+      ]
+    }
+  ],
+  "patterns": [
+    {
+      "id": "p1",
+      "name": "Hit",
+      "length": 2,
+      "notes": [
+        [
+          60,
+          0,
+          1.6,
+          115
+        ],
+        [
+          63,
+          0,
+          1.6,
+          115
+        ],
+        [
+          67,
+          0,
+          1.6,
+          115
+        ],
+        [
+          72,
+          0,
+          1.6,
+          115
+        ]
+      ]
+    }
+  ],
+  "version": 3
+}

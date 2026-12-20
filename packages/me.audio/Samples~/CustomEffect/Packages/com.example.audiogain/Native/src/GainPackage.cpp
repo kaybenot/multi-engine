@@ -1,5 +1,6 @@
-// An audio effect of a project package: a volume knob and a soft clipper ("drive"). The package registers it with
-// me.audio when the package loads and takes it away when it unloads; me.audio does the rest (the effect is in the
+// An audio effect of a project package: a volume knob and a soft clipper ("drive"), and next to it an instrument
+// (BellInstrument.cpp). The package registers them with me.audio when the package loads and takes them away when it
+// unloads; me.audio does the rest (the effect is in the
 // editor's list of effects, its panel is made from its parameters, it can be automated, it is saved with events and
 // the mixer, and an event that uses it opens even when this package is off).
 #include <cmath>
@@ -48,10 +49,23 @@ const PluginInfo kInfo{"com.example.gain", "Example Gain", "Utility", 1, PluginK
 
 std::unique_ptr<AudioEffect> createGain() { return std::make_unique<GainEffect>(); }
 
+}  // namespace
+
+void registerBell();  // BellInstrument.cpp
+void unregisterBell();
+
+namespace {
+
 class AudioGainPackage final : public me::Package {
 public:
-    AudioGainPackage() { registerPlugin({&kInfo, &createGain}); }
-    ~AudioGainPackage() override { unregisterPlugin("com.example.gain"); }
+    AudioGainPackage() {
+        registerPlugin({&kInfo, &createGain});
+        registerBell();
+    }
+    ~AudioGainPackage() override {
+        unregisterPlugin("com.example.gain");
+        unregisterBell();
+    }
 };
 
 }  // namespace

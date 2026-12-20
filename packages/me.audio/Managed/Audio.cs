@@ -117,6 +117,12 @@ public static unsafe class Audio
     [DllImport("me.audio", EntryPoint = "meAudioGetBusVolume")]
     private static extern float NativeGetBusVolume(byte* bus);
 
+    [DllImport("me.audio", EntryPoint = "meAudioBusLevel")]
+    private static extern int NativeBusLevel(byte* bus, float* peak, float* rms, float* gainReduction);
+
+    [DllImport("me.audio", EntryPoint = "meAudioSetBusEffectParameter")]
+    private static extern int NativeSetBusEffectParameter(void* host, int isServer, byte* bus, byte* element, byte* param, float value);
+
     [DllImport("me.audio", EntryPoint = "meAudioStartSnapshot")]
     private static extern void NativeStartSnapshot(void* host, int isServer, byte* name, float intensity);
 
@@ -309,6 +315,44 @@ public static unsafe class Audio
         byte* n = Utf8(bus);
         try { return NativeGetBusVolume(n); }
         finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>What a bus of Audio/Mixer.json sounds like now (client): its meters, for a level display or for game
+    /// logic that follows the music's loudness.</summary>
+    /// <param name="bus">"Music", "SFX", ... or "Master".</param>
+    /// <returns>The bus's levels (all silent when there is no such bus or the audio has not started).</returns>
+    public static AudioBusLevel GetBusLevel(string bus)
+    {
+        byte* n = Utf8(bus);
+        try
+        {
+            float peak = 0f, rms = 0f, reduction = 0f;
+            if (NativeBusLevel(n, &peak, &rms, &reduction) == 0) return default;
+            return new AudioBusLevel(peak, rms, reduction);
+        }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>Sets a parameter of an effect on a bus of Audio/Mixer.json (client), e.g. a low-pass that muffles
+    /// "SFX" while the player is stunned, or a compressor's threshold from an options menu. It holds until the
+    /// mixer is loaded again; an active snapshot that moves the same parameter wins. The ids are the element's id
+    /// in the bus's chain (the Audio Mixer shows them) and the parameter's id (see the effect's page).</summary>
+    /// <param name="bus">"Music", "SFX", ... or "Master".</param>
+    /// <param name="element">The effect's id in the bus's chain, e.g. "fx1".</param>
+    /// <param name="parameter">The parameter's id, e.g. "frequency".</param>
+    /// <param name="value">The value in the parameter's unit (clamped to its range).</param>
+    /// <returns>False when the bus, the effect or the parameter is not there.</returns>
+    public static bool SetBusEffectParameter(string bus, string element, string parameter, float value)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer) return false;
+        byte* b = Utf8(bus), e = Utf8(element), p = Utf8(parameter);
+        try { return NativeSetBusEffectParameter((void*)CurrentWorld.NativeHost, 0, b, e, p, value) != 0; }
+        finally
+        {
+            Marshal.FreeHGlobal((nint)b);
+            Marshal.FreeHGlobal((nint)e);
+            Marshal.FreeHGlobal((nint)p);
+        }
     }
 
     /// <summary>Pauses or resumes everything that plays into a bus of Audio/Mixer.json or a bus under it (client):
@@ -571,4 +615,31 @@ public readonly record struct AudioInstance(ulong Id)
         float* xyz = stackalloc float[3] { position.X, position.Y, position.Z };
         Audio.NativeSetPosition(Id, xyz);
     }
+}
+
+/// <summary>A bus's meters at one moment (<see cref="Audio.GetBusLevel"/>).</summary>
+public readonly struct AudioBusLevel
+{
+    /// <summary>The highest sample of the last block of its louder channel (linear, 1 = full scale).</summary>
+    public readonly float Peak;
+    /// <summary>The RMS level of its louder channel (linear).</summary>
+    public readonly float Rms;
+    /// <summary>How many dB its compressors and limiter turn it down now (0 = none).</summary>
+    public readonly float GainReductionDb;
+
+    /// <summary>Makes a level.</summary>
+    /// <param name="peak">Peak, linear.</param>
+    /// <param name="rms">RMS, linear.</param>
+    /// <param name="gainReductionDb">Gain reduction in dB.</param>
+    public AudioBusLevel(float peak, float rms, float gainReductionDb)
+    {
+        Peak = peak;
+        Rms = rms;
+        GainReductionDb = gainReductionDb;
+    }
+
+    /// <summary>The peak in dBFS (-120 for silence).</summary>
+    public float PeakDb => Peak > 1e-6f ? 20f * MathF.Log10(Peak) : -120f;
+    /// <summary>The RMS level in dBFS (-120 for silence).</summary>
+    public float RmsDb => Rms > 1e-6f ? 20f * MathF.Log10(Rms) : -120f;
 }

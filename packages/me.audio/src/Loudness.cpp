@@ -166,4 +166,32 @@ Loudness measureLoudness(const float* samples, uint64_t frames, uint32_t channel
     return out;
 }
 
+BandLevels measureBands(const float* samples, uint64_t frames, uint32_t channels, uint32_t sampleRate) {
+    BandLevels out;
+    const double rate = sampleRate ? sampleRate : 48000.0;
+    for (int b = 0; b < BandLevels::kBands; ++b) {
+        out.db[b] = -120.0f;
+        const double f0 = BandLevels::kCenters[b];
+        if (f0 * 1.41 >= rate * 0.5 || frames == 0 || channels == 0) continue;
+        // a band-pass (RBJ, constant 0 dB peak gain) an octave wide, twice for steeper skirts, over the mono mix
+        const double w = 2.0 * 3.14159265358979 * f0 / rate, q = 1.414, alpha = std::sin(w) / (2.0 * q);
+        const double a0 = 1.0 + alpha, b0 = alpha / a0, b2 = -alpha / a0, a1 = -2.0 * std::cos(w) / a0, a2 = (1.0 - alpha) / a0;
+        double x1[2] = {0, 0}, x2[2] = {0, 0}, y1[2] = {0, 0}, y2[2] = {0, 0}, energy = 0.0;
+        for (uint64_t i = 0; i < frames; ++i) {
+            double x = 0.0;
+            for (uint32_t c = 0; c < std::min<uint32_t>(channels, 2); ++c) x += samples[i * channels + c];
+            x /= std::min<uint32_t>(channels, 2);
+            for (int s = 0; s < 2; ++s) {
+                const double y = b0 * x + b2 * x2[s] - a1 * y1[s] - a2 * y2[s];
+                x2[s] = x1[s], x1[s] = x, y2[s] = y1[s], y1[s] = y;
+                x = y;
+            }
+            energy += x * x;
+        }
+        const double rms = std::sqrt(energy / static_cast<double>(frames));
+        if (rms > 1e-6) out.db[b] = static_cast<float>(20.0 * std::log10(rms));
+    }
+    return out;
+}
+
 }  // namespace me::audio

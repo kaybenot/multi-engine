@@ -96,14 +96,26 @@ void testMusic() {
         return d;
     };
 
-    // ---- a transition asked for at 0.7 s lands on the next bar line, 2 s, to the sample
+    // ---- a transition asked for at 0.7 s lands on the next bar line, 2 s, to the sample; the clock tells the bar it
+    // lands on and the new section
     {
-        const std::vector<float> out = renderStereo(song(TransitionKind::Cut), static_cast<uint32_t>(sr * 3.0f), nullptr, [&](uint32_t block, InstanceId id) {
+        engine.takeMusicEvents();
+        InstanceId played = 0;
+        const std::vector<float> out = renderStereo(song(TransitionKind::Cut), static_cast<uint32_t>(sr * 3.0f), &played, [&](uint32_t block, InstanceId id) {
             if (block == static_cast<uint32_t>(0.7f * sr / 512.0f)) CHECK(engine.transitionTo(id, "B"));
         });
         const size_t onset = firstSound(out);
         CHECK(onset != SIZE_MAX && onset >= 96000 && onset <= 96002);
         std::printf("  music: transition on the bar: the target sounds from frame %zu (96000 expected)\n", onset);
+        int bars = 0, landed = 0;
+        std::string sections;
+        for (const MusicEvent& e : engine.takeMusicEvents()) {
+            if (e.instance != played) continue;
+            if (e.kind == MusicEvent::Kind::Bar) ++bars, landed += e.bar == 2 && std::fabs(e.audioTime - 2.0) < 0.001 ? 1 : 0;
+            if (e.kind == MusicEvent::Kind::SectionChanged) sections += e.name + " ";
+        }
+        CHECK(bars == 2 && landed == 1 && sections == "A B ");
+        std::printf("  music: clock over the transition: %d bars (the landing bar told at 2 s: %d), sections %s\n", bars, landed, sections.c_str());
         CHECK(!engine.transitionTo(1234567, "B"));
     }
     // ---- the same by a parameter (a labeled one): the condition starts the transition by itself

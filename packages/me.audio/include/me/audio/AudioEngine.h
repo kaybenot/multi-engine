@@ -304,6 +304,10 @@ public:
     void updateEvent(InstanceId id, std::shared_ptr<const AudioEventDesc> desc);
     // A number an effect of a bus shows (its gain reduction, ...): AudioEffect::readout.
     float busReadout(std::string_view bus, const std::string& elementId, int index);
+    // A parameter of an effect of a bus, from game code (an options menu's "dialogue clarity", a muffle while
+    // stunned): until the mixer is loaded again. An active snapshot that moves the same parameter wins. False when
+    // the bus, the element or the parameter is not there.
+    bool setBusEffectParameter(std::string_view bus, const std::string& elementId, const std::string& paramId, float value);
     // The same for an effect of a playing instance: of a track's chain (track >= 0) or of the event's (-1).
     float readout(InstanceId id, int track, const std::string& elementId, int index);
     // A plugin is unregistered: every chain that has it is made again without it (PluginRegistry calls it).

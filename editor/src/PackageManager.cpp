@@ -209,6 +209,24 @@ void EditorApp::importSample(const PackageManifest& m, const PackageSample& samp
         fs::remove_all(to / "Packages", ec);
         PackageCatalog::instance().scanProject(project_.root);
     }
+    // ... and sounds and audio events go into the project's Audio/ folder (the sound project), next to its own (a file
+    // that is there already stays: its .meta keeps the ids the sample's events name)
+    if (fs::is_directory(to / "Audio", ec)) {
+        const fs::path audio = project_.audioDir();
+        int moved = 0;
+        for (auto it = fs::recursive_directory_iterator(to / "Audio", ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file()) continue;
+            const fs::path target = audio / it->path().lexically_relative(to / "Audio");
+            if (fs::exists(target)) continue;
+            std::error_code mec;
+            fs::create_directories(target.parent_path(), mec);
+            fs::copy_file(it->path(), target, mec);
+            if (!mec) ++moved;
+        }
+        ec.clear();
+        fs::remove_all(to / "Audio", ec);
+        logInfo("{}", trf("The sample's sounds and audio events are in Audio/ ({} files).", moved));
+    }
     logInfo("{}", trf("Sample imported: {}", pathToUtf8(to.lexically_relative(project_.root))));
     refreshAssets();
     startScriptBuild();  // samples may bring scripts

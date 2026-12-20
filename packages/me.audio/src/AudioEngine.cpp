@@ -298,6 +298,10 @@ struct Instance {
     Frame entryFadeAt = -1, entryFadeFrames = 0;  // voices starting at a crossfading jump fade in
     Frame clockFrame = INT64_MIN;  // the music clock has reported everything before this frame
     std::string clockSection;
+    // the last clock event of each kind (timeline seconds, frame): a point on the edge of two pieces of the timeline
+    // (a jump lands a fraction of a frame off) is told once
+    double clockLastTime[4] = {-1e9, -1e9, -1e9, -1e9};
+    Frame clockLastFrame[4] = {INT64_MIN, INT64_MIN, INT64_MIN, INT64_MIN};
     bool music = false;            // it has a tempo, markers or sections
     std::vector<float> layerGain;  // per track: 1 playing .. 0 silent (layer conditions)
     std::vector<uint8_t> layerOn;
@@ -1968,6 +1972,10 @@ struct AudioEngine::Impl {
         const AudioEventDesc& d = *inst.desc;
         const TempoMap map = d.tempoMap();
         auto emit = [&](MusicEvent::Kind kind, double timeline, Frame frame, const std::string& name) {
+            const int k = static_cast<int>(kind);
+            if (std::fabs(timeline - inst.clockLastTime[k]) < 2.0 / rate && std::llabs(frame - inst.clockLastFrame[k]) <= 2) return;
+            inst.clockLastTime[k] = timeline;
+            inst.clockLastFrame[k] = frame;
             MusicEvent e;
             e.instance = inst.id;
             e.owner = inst.owner;
@@ -1985,11 +1993,13 @@ struct AudioEngine::Impl {
             musicEvents.push_back(std::move(e));
         };
         // a linear piece of the timeline: [a, b) played from frame f0 on
+        // (a piece's start can be a fraction of a frame past the point it stands for: a jump's landing is rounded to frames)
+        const double eps = 1.5 / static_cast<double>(rate);
         auto piece = [&](double a, double b, Frame f0) {
             if (b <= a) return;
-            auto frameOf = [&](double x) { return f0 + frames(x - a); };
+            auto frameOf = [&](double x) { return f0 + frames(std::max(0.0, x - a)); };
             for (const AudioSection& s : d.sections)
-                if (s.start >= a - 1e-9 && s.start < b && s.name != inst.clockSection) {
+                if (s.start >= a - eps && s.start < b && s.name != inst.clockSection) {
                     inst.clockSection = s.name;
                     emit(MusicEvent::Kind::SectionChanged, s.start, frameOf(s.start), s.name);
                 }
@@ -1999,12 +2009,12 @@ struct AudioEngine::Impl {
                     emit(MusicEvent::Kind::SectionChanged, a, f0, s->name);
                 }
             for (const AudioMarker& m : d.markers)
-                if (m.time >= a - 1e-9 && m.time < b) emit(MusicEvent::Kind::Marker, m.time, frameOf(m.time), m.name);
+                if (m.time >= a - eps && m.time < b) emit(MusicEvent::Kind::Marker, m.time, frameOf(m.time), m.name);
             if (map.empty()) return;
-            for (double beat = std::ceil(map.beatAt(a) - 1e-6);; beat += 1.0) {
+            for (double beat = std::ceil(map.beatAt(std::max(0.0, a - eps)) - 1e-6);; beat += 1.0) {
                 const double bt = map.timeOfBeat(beat);
                 if (bt >= b - 1e-9) break;
-                if (bt < a - 1e-9) continue;
+                if (bt < a - eps) continue;
                 const double bar = map.barAt(bt);
                 if (std::fabs(bar - std::round(bar)) < 1e-6) emit(MusicEvent::Kind::Bar, bt, frameOf(bt), std::string());
                 emit(MusicEvent::Kind::Beat, bt, frameOf(bt), std::string());
@@ -3085,6 +3095,21 @@ float AudioEngine::busReadout(std::string_view bus, const std::string& elementId
     if (!b || !b->strip) return 0.0f;
     EffectChain& c = b->strip->chain();
     return c.readout(c.find(elementId), index);
+}
+
+bool AudioEngine::setBusEffectParameter(std::string_view bus, const std::string& elementId, const std::string& paramId, float value) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    Bus* b = m.findBus(bus);
+    if (!b || !b->strip) return false;
+    EffectChain& c = b->strip->chain();
+    const int element = c.find(elementId);
+    const PluginInfo* info = c.info(element);
+    if (!info) return false;
+    const int param = paramIndex(*info, paramId);
+    if (param < 0) return false;
+    c.setParam(element, param, value);
+    return true;
 }
 
 void AudioEngine::setTrackMetering(InstanceId id, bool on) {

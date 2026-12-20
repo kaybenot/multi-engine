@@ -1,0 +1,100 @@
+{
+  "spatial": true,
+  "bus": "SFX",
+  "minDistance": 3,
+  "maxDistance": 120,
+  "priority": 80,
+  "maxInstances": 8,
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Shot",
+      "crossfade": true,
+      "clips": [
+        {
+          "id": "c1",
+          "start": 0.0,
+          "length": 0.0,
+          "sounds": [
+            {
+              "source": "a0d10f0000000121"
+            }
+          ],
+          "playlist": "random",
+          "loop": false,
+          "volumeDb": 6,
+          "volumeRandomDb": 1.5,
+          "pitchRandomSemitones": 0.6
+        }
+      ],
+      "chain": [
+        {
+          "id": "clip",
+          "plugin": "me.distortion",
+          "params": {
+            "drive": 4,
+            "output": -2
+          }
+        },
+        {
+          "id": "tail",
+          "plugin": "me.roomReverb",
+          "params": {
+            "mix": 0.4,
+            "size": 0.8,
+            "decay": 2.4
+          }
+        }
+      ]
+    }
+  ],
+  "chain": [
+    {
+      "id": "far",
+      "plugin": "me.lowpass",
+      "params": {
+        "frequency": 18000
+      }
+    }
+  ],
+  "modulations": [
+    {
+      "id": "m1",
+      "target": "far.frequency",
+      "source": "parameter",
+      "parameter": "Distance",
+      "points": [
+        [
+          3,
+          0
+        ],
+        [
+          40,
+          -2
+        ],
+        [
+          120,
+          -4
+        ]
+      ],
+      "shape": "smooth"
+    },
+    {
+      "id": "m2",
+      "target": "t1.tail.mix",
+      "source": "parameter",
+      "parameter": "Distance",
+      "points": [
+        [
+          3,
+          0
+        ],
+        [
+          60,
+          0.3
+        ]
+      ]
+    }
+  ],
+  "version": 3
+}

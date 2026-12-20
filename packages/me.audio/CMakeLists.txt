@@ -89,6 +89,7 @@ me_add_package(
     EDITOR_TARGET me_audio_editor
     EDITOR_SOURCES
         editor/AudioEditor.cpp
+        editor/AudioEditorApi.cpp
         editor/AudioUi.cpp
         editor/EffectsUi.cpp
         editor/ModulationUi.cpp

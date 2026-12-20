@@ -108,6 +108,25 @@ extern "C" ME_EXPORT float meAudioGetBusVolume(const char* bus) {
     return AudioEngine::instance().busVolume(bus ? std::string_view(bus) : std::string_view());
 }
 
+// A bus's meters now: peak and RMS of its louder channel (linear), its effects' gain reduction (dB). 0 when there is no
+// such bus.
+extern "C" ME_EXPORT int32_t meAudioBusLevel(const char* bus, float* peak, float* rms, float* gainReduction) {
+    const std::string name = bus && *bus ? bus : "Master";
+    for (const BusInfo& b : AudioEngine::instance().busInfos())
+        if (b.name == name) {
+            if (peak) *peak = std::max(b.peak[0], b.peak[1]);
+            if (rms) *rms = std::max(b.rms[0], b.rms[1]);
+            if (gainReduction) *gainReduction = b.gainReductionDb;
+            return 1;
+        }
+    return 0;
+}
+extern "C" ME_EXPORT int32_t meAudioSetBusEffectParameter(void* host, int32_t isServer, const char* bus, const char* element, const char* param, float value) {
+    (void)host;
+    if (isServer || !element || !param) return 0;
+    return AudioEngine::instance().setBusEffectParameter(bus ? std::string_view(bus) : std::string_view(), element, param, value) ? 1 : 0;
+}
+
 // 1 if the event exists (an .audioevent under Audio/), with whether it loops and is 3D.
 extern "C" ME_EXPORT int32_t meAudioEventInfo(uint64_t event, int32_t* loop, int32_t* spatial) {
     auto desc = AudioEngine::instance().event(event);

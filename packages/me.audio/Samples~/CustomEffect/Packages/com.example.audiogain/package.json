@@ -1,10 +1,10 @@
 {
   "id": "com.example.audiogain",
-  "displayName": "Audio Gain (custom effect example)",
+  "displayName": "Audio Gain and Bell (custom effect and instrument example)",
   "version": "1.0.0",
   "engine": "0.4.0",
   "category": "Examples",
-  "description": "A project package with its own audio effect, written in C++ against the engine's SDK: it registers the plugin com.example.gain (a volume knob with a soft clipper) with me.audio. In the Audio Designer and the Audio Mixer it is in the Effects list under Utility, with a panel made from its parameters; it works on a track, an event and a bus. build.bat test builds it and plays sound through it.",
+  "description": "A project package with its own audio effect and instrument, written in C++ against the engine's SDK: it registers com.example.gain (a volume knob with a soft clipper) and com.example.bell (a bell with eight voices) with me.audio. In the Audio Designer the effect is in the Effects list under Utility (on a track, an event, a bus) and the bell in the instruments of an instrument track; both get a panel made from their parameters. build.bat test builds it and plays sound through both.",
   "author": "Multi Engine",
   "dependencies": {
     "me.audio": "^0.5.0"
