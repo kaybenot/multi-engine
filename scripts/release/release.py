@@ -166,8 +166,15 @@ class GitHub:
         if not self.token or not self.repo:
             raise SystemExit("ERROR: GITHUB_TOKEN and GITHUB_REPOSITORY are needed")
 
+    def url(self, path: str) -> str:
+        """The API URL of a path in this repository ("" is the repository itself: no trailing slash, which is a 404)."""
+        if path.startswith("http"):
+            return path
+        base = f"{self.api}/repos/{self.repo}"
+        return f"{base}/{path}" if path else base
+
     def request(self, method: str, path: str, body: dict | None = None):
-        url = path if path.startswith("http") else f"{self.api}/repos/{self.repo}/{path}"
+        url = self.url(path)
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method, headers={
             "Authorization": f"Bearer {self.token}",
