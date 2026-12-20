@@ -91,6 +91,14 @@ set(ME_SLANGC ${slang_SOURCE_DIR}/bin/${_slangc_name} CACHE FILEPATH "Slang comp
 # --- Dawn: WebGPU (D3D12 / D3D11 / Vulkan) for package me.graphics.webgpu (prebuilt, Release) -----
 # The official release of google/dawn: webgpu_dawn.dll with the C API (webgpu.h), so one Release
 # DLL serves Debug and Release builds of the engine. Only downloaded with ME_WITH_WEBGPU.
+# The Windows package is built on GitHub's windows-latest (Visual Studio 2026), so its static library
+# calls the vectorized algorithms of the MSVC 14.50+ STL (__std_rotate, __std_unique_4...); an older
+# toolset can't link it. Then the package is skipped for this build only, not switched off in the cache.
+if(ME_WITH_WEBGPU AND MSVC AND MSVC_VERSION LESS 1950)
+    message(WARNING "WebGPU (Dawn): the prebuilt Dawn needs MSVC 14.50+ (Visual Studio 2026), this is "
+        "${CMAKE_CXX_COMPILER_VERSION}; me.graphics.webgpu is skipped")
+    set(ME_WITH_WEBGPU OFF)
+endif()
 if(ME_WITH_WEBGPU)
     set(ME_DAWN_RELEASE v20261113.214538)
     set(ME_DAWN_COMMIT 7daf3b0bee2c73621001ab15b256b5a84fb0b45f)

@@ -15,7 +15,8 @@ concurrency:
 
 jobs:
   windows:
-    runs-on: windows-2022
+    # Visual Studio 2026 (MSVC 14.50+): the prebuilt Dawn release is built with it and doesn't link with an older STL
+    runs-on: windows-2025
     # a cold run compiles the third-party libraries too (Jolt, Assimp, SDL, Dawn...)
     timeout-minutes: 240
     env:
