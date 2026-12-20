@@ -14,6 +14,7 @@
 #include "me/assets/Mesh.h"
 #include "ComponentTree.h"
 #include "EditorApp.h"
+#include "me/core/EngineVersion.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/Widgets.h"

@@ -1,4 +1,5 @@
 #include "me/runtime/Project.h"
+#include "me/core/EngineVersion.h"
 
 #include <nlohmann/json.hpp>
 

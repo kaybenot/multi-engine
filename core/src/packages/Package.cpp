@@ -1,4 +1,5 @@
 #include "me/packages/Package.h"
+#include "me/core/EngineVersion.h"
 
 #include <algorithm>
 #include <charconv>

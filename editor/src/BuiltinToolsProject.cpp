@@ -18,6 +18,7 @@
 #include "EditorApp.h"
 #include "ProjectLayout.h"
 #include "LogBuffer.h"
+#include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
 #include "me/replication/ClientHost.h"
 #include "me/world/Builtins.h"

@@ -34,8 +34,8 @@ internal static class AiCommands
 
     public static string EngineVersion(string engineDir)
     {
-        // core/include/me/core/Version.h (sources) or VERSION.txt (a packaged engine)
-        foreach (var file in new[] { Path.Combine(engineDir, "VERSION.txt"), Path.Combine(engineDir, "core", "include", "me", "core", "Version.h") })
+        // core/include/me/core/EngineVersion.h (sources) or VERSION.txt (a packaged engine)
+        foreach (var file in new[] { Path.Combine(engineDir, "VERSION.txt"), Path.Combine(engineDir, "core", "include", "me", "core", "EngineVersion.h") })
         {
             if (!File.Exists(file)) continue;
             var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(file), @"(\d+\.\d+\.\d+)");

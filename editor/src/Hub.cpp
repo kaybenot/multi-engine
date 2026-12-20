@@ -5,6 +5,7 @@
 #include <map>
 
 #include "EditorApp.h"
+#include "me/core/EngineVersion.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "LogBuffer.h"

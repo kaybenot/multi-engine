@@ -8,6 +8,7 @@
 #include "CrashHandler.h"
 #include "EditorApp.h"
 #include "me/assets/Scene.h"
+#include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/render/SceneRenderer.h"

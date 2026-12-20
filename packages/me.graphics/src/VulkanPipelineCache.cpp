@@ -6,6 +6,7 @@
 #include <format>
 #include <system_error>
 
+#include "me/core/EngineVersion.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
