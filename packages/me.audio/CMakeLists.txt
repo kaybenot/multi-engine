@@ -27,6 +27,8 @@ me_add_package(
         src/AudioEvent.cpp
         src/AudioEngine.cpp
         src/EventNode.cpp
+        src/Loudness.cpp
+        src/OfflineRender.cpp
         src/SoundCache.cpp
         src/SoundFile.cpp
         src/BusStrip.cpp

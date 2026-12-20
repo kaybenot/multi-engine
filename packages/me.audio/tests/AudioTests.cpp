@@ -24,6 +24,8 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
+#include "me/audio/Loudness.h"
+#include "me/audio/OfflineRender.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
 #include "me/testing/Check.h"

@@ -313,6 +313,7 @@ struct AudioEngine::Impl {
         const char* background = std::getenv("ME_BACKGROUND");
         return background && background[0] == '1';
     }();
+    bool offline = false;   // createOffline(): no device ever, no spatializer
     bool noDevice = false;  // StartOptions: the caller mixes with readFrames()
     bool threaded = false;  // the control thread ticks (else update() does)
     bool silent = false;    // no device could be opened: the control thread mixes into nothing
@@ -721,7 +722,7 @@ struct AudioEngine::Impl {
     // ------------------------------------------------------------------ spatializer
     void startSpatializer() {
         Spatializer* s = spatializer();
-        if (!running || !s || startedSpatializer == s) return;
+        if (!running || !s || startedSpatializer == s || offline) return;
         SpatializerSetup setup;
         setup.sampleRate = rate;
         setup.frameSize = settings.frameSize;
@@ -1595,7 +1596,16 @@ AudioEngine& AudioEngine::instance() {
 }
 
 AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
-AudioEngine::~AudioEngine() = default;
+AudioEngine::~AudioEngine() {
+    if (impl_) shutdown();
+}
+
+std::unique_ptr<AudioEngine> AudioEngine::createOffline() {
+    std::unique_ptr<AudioEngine> engine(new AudioEngine());
+    engine->impl_->offline = true;
+    engine->impl_->muted = false;
+    return engine;
+}
 
 bool AudioEngine::running() const {
     std::lock_guard lock(impl_->mutex);
@@ -1619,8 +1629,8 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         if (readJsonFile(m.audioDir / "audio.project.json", j, &readError)) m.settings = AudioProjectSettings::fromJson(j);
         else logWarn("audio: {}", readError);
     }
-    m.noDevice = options.noDevice;
-    m.threaded = !options.noDevice || options.controlThread;
+    m.noDevice = options.noDevice || m.offline;
+    m.threaded = !m.noDevice || options.controlThread;
     m.enginePaused = false;
     std::string why;
     if (!m.openOutput(&why)) {

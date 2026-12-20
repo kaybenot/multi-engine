@@ -147,6 +147,11 @@ struct BusInfo {
 class AudioEngine {
 public:
     static AudioEngine& instance();
+    // An engine of its own for rendering without a device (me/audio/OfflineRender.h): start() it with
+    // StartOptions::noDevice, mix with readFrames(). It never opens a device, is never muted, and pans 3D sounds
+    // with the built-in panner (the spatializer belongs to the process's engine).
+    static std::unique_ptr<AudioEngine> createOffline();
+    ~AudioEngine();  // the engine of instance() is never destroyed (shutdown() closes its device)
 
     // Opens the output device with the project's settings (Audio/audio.project.json). play() starts
     // the engine by itself; call this to choose options (tests) or to restart with new settings.
@@ -289,7 +294,6 @@ public:
 
 private:
     AudioEngine();
-    ~AudioEngine();  // never: the engine lives until the process ends (shutdown() closes the device)
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

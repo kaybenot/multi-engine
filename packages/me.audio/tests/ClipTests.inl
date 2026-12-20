@@ -238,6 +238,58 @@ void testClips() {
         CHECK(old.tracks[0].id == "t1" && old.tracks[0].clips[0].id == "c1" && near(old.tracks[0].clips[0].start, 0.5f));
     }
 
+    // ---- offline render: the same samples every time, the sound's length, a loudness report, a .wav back
+    {
+        auto d = oneTrack({clipOf(p.tone, 0.0f, 0.0f, 0.5f)});  // the second half of a 1 s tone at -6 dBFS
+        d->spatial = false;
+        RenderOptions o;
+        o.tailSeconds = 0.0f;
+        RenderResult a, b;
+        std::string error;
+        CHECK(renderEvent(*d, o, a, &error) && renderEvent(*d, o, b, &error));
+        CHECK(a.sampleRate == kClipRate && a.frames == b.frames && a.samples == b.samples);
+        CHECK(a.frames >= kClipRate / 2 && a.frames < kClipRate / 2 + 2048);  // rendered in blocks of 512
+        // a sine of amplitude 0.5 in both channels: -6.02 LUFS while it plays (the blocks that run into the silence after
+        // it pull the integrated value down a little), its peak -6.02 dBFS
+        CHECK(near(a.loudness.momentaryMax, -6.02f, 0.05f) && a.loudness.integrated < -6.02f && a.loudness.integrated > -7.0f);
+        CHECK(near(a.loudness.samplePeakDb, -6.02f, 0.05f) && a.loudness.truePeakDb >= a.loudness.samplePeakDb - 0.01f);
+        std::printf("  offline render: %llu frames, %.2f LUFS, peak %.2f dBFS, true peak %.2f dBTP\n", static_cast<unsigned long long>(a.frames),
+                    a.loudness.integrated, a.loudness.samplePeakDb, a.loudness.truePeakDb);
+        const fs::path wav = p.root / "render.wav";
+        CHECK(writeWavFile(wav, a.samples.data(), a.frames, 2, a.sampleRate, 24, &error));
+        const auto back = decodeSoundFile(wav, 0);
+        CHECK(back && back->frames == a.frames && back->channels == 2);
+        if (back) {
+            float worst = 0.0f;
+            for (size_t i = 0; i < back->samples.size(); ++i) worst = std::max(worst, std::fabs(back->samples[i] - a.samples[i]));
+            CHECK(worst < 1e-6f);  // 24 bits
+        }
+        // a track that is left out is not heard
+        auto two = oneTrack({clipOf(p.tone, 0.0f, 0.2f)});
+        two->tracks.push_back(AudioTrack{});
+        two->tracks[1].clips = {clipOf(p.noiseA, 0.0f, 0.2f)};
+        o.tracks = {1};
+        RenderResult onlyNoise;
+        CHECK(renderEvent(*two, o, onlyNoise, &error));
+        CHECK(near(onlyNoise.loudness.samplePeakDb, 20.0f * std::log10(0.4f), 0.5f));
+    }
+
+    // ---- loudness: K-weighted, gated. A 997 Hz sine of -20 dBFS in both channels is -20 LUFS (momentary); the quiet
+    // half is gated off, the three 400 ms blocks across the step down are not (3/4, 2/4 and 1/4 loud): integrated
+    // 10 log10((17 + 0.75 + 0.5 + 0.25) / 20) - 20 = -20.34 LUFS
+    {
+        std::vector<float> s(static_cast<size_t>(kClipRate) * 4 * 2);
+        for (size_t i = 0; i < s.size() / 2; ++i) {
+            const float amp = i < kClipRate * 2 ? 0.1f : 0.001f;  // 2 s at -20 dBFS, 2 s at -60 dBFS
+            s[i * 2] = s[i * 2 + 1] = amp * std::sin(6.2831853f * 997.0f * static_cast<float>(i) / kClipRate);
+        }
+        const Loudness l = measureLoudness(s.data(), s.size() / 2, 2, kClipRate);
+        CHECK(near(l.integrated, -20.34f, 0.03f) && near(l.momentaryMax, -20.0f, 0.03f) && near(l.samplePeakDb, -20.0f, 0.05f));
+        std::printf("  loudness: %.2f LUFS integrated, momentary max %.2f, short-term max %.2f, range %.1f LU\n", l.integrated, l.momentaryMax, l.shortTermMax, l.range);
+        const Loudness silence = measureLoudness(std::vector<float>(9600, 0.0f).data(), 4800, 2, kClipRate);
+        CHECK(silence.integrated <= -70.0f);
+    }
+
     setActiveAssets(previous);
     p.assets.close();
     std::error_code ec;
