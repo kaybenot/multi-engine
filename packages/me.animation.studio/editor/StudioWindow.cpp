@@ -1,4 +1,5 @@
 #include "StudioWindow.h"
+#include "me/animation/ClipConstraints.h"
 
 #include <algorithm>
 #include <chrono>
@@ -60,6 +61,10 @@ void StudioWindow::restore(const json& state) {
 }
 
 bool StudioWindow::saveFiles(std::string* error) {
+    if (hasClip_ && hasRig_ && !clip_.ik.empty() && !skeleton_.bones.empty()) {  // IK channels become rotation keys of their chains
+        bakeIkChannels(clip_, skeleton_, rig_, limits_);
+        recompile();
+    }
     if (hasClip_ && !skeleton_.bones.empty()) updateRegion(clip_, &skeleton_);  // the region follows the keyed bones unless locked
     if (hasClip_ && !writeClipSource(clipPath_, clip_, error)) return false;
     if (hasRig_) {
@@ -210,10 +215,7 @@ void StudioWindow::samplePose() {
         return;
     }
     if (!unkeyed_.empty()) return;  // an edit waits to be keyed: keep showing it
-    pose_.resize(skeleton_.bones.size());
-    if (compiledOk_) sampleClip(compiled_, trackMap_, skeleton_, time_, false, pose_);
-    else
-        for (size_t i = 0; i < pose_.size(); ++i) pose_[i] = skeleton_.bones[i].rest;
+    poseAt(time_, pose_);  // the clip's keys and its IK channels
 }
 
 bool StudioWindow::canPose() const { return !skeleton_.bones.empty() && pose_.size() == skeleton_.bones.size() && !playing_; }

@@ -18,6 +18,9 @@ public:
     // The error material (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken
     // assets, and what the error mesh is drawn with.
     MaterialHandle errorMaterial() const { return errorMaterial_; }
+    // The ghost material (ghost.slang): a see-through, unlit copy of a mesh in the item's tint, its alpha the
+    // opacity, brighter at the silhouette (Animation Studio's onion skin). 0 if its shader did not load.
+    MaterialHandle ghostMaterial() const { return ghostMaterial_; }
     // Material of a .mat / .shadergraph asset (loaded on first use). BuiltinMaterial::DefaultLit is the default
     // material (0); 0 and a missing or broken asset give the error material: never a silent default, and a broken
     // material never stops the scene from drawing.
@@ -84,6 +87,7 @@ protected:
     rhi::ResourceSetPool descriptorPool_ = {};
     std::shared_ptr<rhi::ResourceSetPool> poolRef_;  // shared with deferred frees
     MaterialHandle errorMaterial_ = 0;
+    MaterialHandle ghostMaterial_ = 0;
     std::vector<GpuMaterial> materials_;                 // index = MaterialHandle (0 = default)
     std::unordered_map<uint64_t, MaterialHandle> materialsByAsset_;
     std::unordered_map<uint64_t, std::string> materialErrors_;

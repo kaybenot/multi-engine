@@ -66,6 +66,10 @@ public:
         std::vector<anim::BoneTransform> pose;
         Vec3 offset;
         bool tinted = false;  // drawn tinted (the second of a comparison)
+        // > 0: drawn as a ghost (see-through, unlit, this opacity, ghostColor; no shadows): onion skin, lead-in poses.
+        // Falls back to a tinted solid figure when the renderer has no ghost material.
+        float ghost = 0.0f;
+        Vec3 ghostColor{0.45f, 0.7f, 1.0f};
     };
     std::vector<Figure> figures;
 

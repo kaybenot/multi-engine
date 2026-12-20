@@ -198,4 +198,113 @@ std::vector<int> rotateBone(const Skeleton& s, const Rig* rig, std::vector<BoneT
     return changed;
 }
 
+namespace {
+Vec3 unit3(Vec3 v, Vec3 fallback) {
+    const float l = std::sqrt(lengthSq(v));
+    return l > 1e-7f ? v * (1.0f / l) : fallback;
+}
+// Sets a bone's model-space rotation (its parent's as it is in `model`).
+void setModelRotation(const Skeleton& s, std::vector<BoneTransform>& pose, const std::vector<Mat34>& model, int bone, Quat world) {
+    const int parent = s.bones[static_cast<size_t>(bone)].parent;
+    const Quat parentRotation = parent >= 0 ? rotationOf(model[static_cast<size_t>(parent)]) : Quat{};
+    pose[static_cast<size_t>(bone)].rotation = normalize(conjugate(parentRotation) * world);
+}
+}  // namespace
+
+std::vector<int> rollFoot(const Skeleton& s, const Rig* rig, std::vector<BoneTransform>& pose, const RigControl& control, float roll,
+                          const std::vector<PosePin>& pins, const PoseEditOptions& options) {
+    const int foot = s.find(control.rollHeel), ball = s.find(control.rollBall);
+    if (foot < 0 || ball < 0 || pose.size() != s.bones.size() || std::fabs(roll) < 1e-6f) return {};
+    const std::vector<BoneTransform> before = pose;
+    std::vector<Mat34> model;
+    localToModel(s, pose, model);
+    const Vec3 ankle = model[static_cast<size_t>(foot)].translation(), toes = model[static_cast<size_t>(ball)].translation();
+    const Quat footRotation = rotationOf(model[static_cast<size_t>(foot)]), ballRotation = rotationOf(model[static_cast<size_t>(ball)]);
+    // the foot's forward along the ground and its side axis; the heel below the ankle at the ball's height
+    const Vec3 forward = unit3(Vec3{toes.x - ankle.x, 0.0f, toes.z - ankle.z}, {0, 0, 1});
+    const Vec3 side = unit3(cross3(Vec3{0, 1, 0}, forward), {1, 0, 0});
+    const Vec3 heel{ankle.x, toes.y, ankle.z};
+    // heel up: about the ball, the ankle rises; toes up: about the heel, the toes rise
+    const Vec3 pivot = roll > 0.0f ? toes : heel;
+    // the turn's sign: heel up must raise the ankle, toes up must raise the toes
+    const float angle = std::fabs(roll);
+    const Vec3 probe = roll > 0.0f ? ankle : toes;
+    Quat q = axisAngle(side, angle);
+    if (rotate(q, probe - pivot).y < probe.y - pivot.y) q = axisAngle(side, -angle);
+    const Vec3 newAnkle = pivot + rotate(q, ankle - pivot);
+    const Quat newFoot = normalize(q * footRotation);
+    const Quat newBall = roll > 0.0f ? ballRotation : normalize(q * ballRotation);
+    // the leg reaches the ankle, then the foot and the toes take their turns
+    RigSolver solver = RigSolver::TwoBone;
+    const std::vector<int> chain = chainForBone(s, rig, foot, 2, solver);
+    if (chain.size() >= 2 && chain.back() == foot) solveChain(s, rig, pose, chain, solver, newAnkle, options.limits);
+    localToModel(s, pose, model);
+    setModelRotation(s, pose, model, foot, newFoot);
+    localToModel(s, pose, model);
+    setModelRotation(s, pose, model, ball, newBall);
+    std::vector<int> changed = changedBones(before, pose);
+    std::vector<int> keep = chain;
+    keep.push_back(ball);
+    applyPins(s, rig, pose, pins, keep, options.limits, changed);
+    if (options.symmetry && options.mirror) mirrorChanged(s, *options.mirror, pose, changed);
+    return changed;
+}
+
+Vec3 aimAxis(const Skeleton& s, int bone, Vec3 modelDirection) {
+    if (bone < 0 || static_cast<size_t>(bone) >= s.bones.size()) return {0, 0, 1};
+    std::vector<BoneTransform> rest(s.bones.size());
+    for (size_t i = 0; i < rest.size(); ++i) rest[i] = s.bones[i].rest;
+    std::vector<Mat34> model;
+    localToModel(s, rest, model);
+    return unit3(rotate(conjugate(rotationOf(model[static_cast<size_t>(bone)])), modelDirection), {0, 0, 1});
+}
+
+std::vector<int> lookAt(const Skeleton& s, std::vector<BoneTransform>& pose, const std::vector<int>& bones, Vec3 target, Vec3 aim,
+                        const std::vector<float>& weights, bool limits) {
+    if (bones.empty() || pose.size() != s.bones.size()) return {};
+    for (int b : bones)
+        if (b < 0 || static_cast<size_t>(b) >= s.bones.size()) return {};
+    const std::vector<BoneTransform> before = pose;
+    std::vector<float> w = weights;
+    w.resize(bones.size(), weights.empty() ? 1.0f : 0.0f);
+    const int end = bones.back();
+    std::vector<Mat34> model;
+    for (size_t i = 0; i < bones.size(); ++i) {
+        float rest = 0.0f;  // the weight of this bone and the ones after it: this one takes its part of what is left
+        for (size_t j = i; j < bones.size(); ++j) rest += std::max(0.0f, w[j]);
+        if (rest <= 0.0f) break;
+        const float share = std::max(0.0f, w[i]) / rest;
+        localToModel(s, pose, model);
+        const Vec3 from = model[static_cast<size_t>(end)].translation();
+        const Vec3 pointing = rotate(rotationOf(model[static_cast<size_t>(end)]), aim);
+        const Vec3 wanted = target - from;
+        if (lengthSq(wanted) < 1e-10f) break;
+        const Quat full = rotationBetween(pointing, wanted);
+        const Quat part = normalize(slerp(Quat{}, full, share));
+        const int b = bones[i];
+        setModelRotation(s, pose, model, b, normalize(part * rotationOf(model[static_cast<size_t>(b)])));
+        if (limits) applyJointLimit(s, pose, b);
+    }
+    return changedBones(before, pose);
+}
+
+Vec3 characterForward(const Skeleton& s) {
+    const int left = s.human(HumanBone::LeftUpperLeg), right = s.human(HumanBone::RightUpperLeg);
+    if (left < 0 || right < 0) return {0, 0, 1};
+    std::vector<BoneTransform> rest(s.bones.size());
+    for (size_t i = 0; i < rest.size(); ++i) rest[i] = s.bones[i].rest;
+    std::vector<Mat34> model;
+    localToModel(s, rest, model);
+    const Vec3 side = unit3(model[static_cast<size_t>(left)].translation() - model[static_cast<size_t>(right)].translation(), {1, 0, 0});
+    return unit3(cross3(side, Vec3{0, 1, 0}), {0, 0, 1});
+}
+
+std::vector<int> lookAtBones(const Skeleton& s, const RigControl& control) {
+    const int bone = s.find(control.bone);
+    if (bone < 0) return {};
+    const int parent = s.bones[static_cast<size_t>(bone)].parent;
+    if (parent >= 0) return {parent, bone};
+    return {bone};
+}
+
 }  // namespace me::anim

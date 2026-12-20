@@ -94,7 +94,7 @@ public:
                          .choice("op", "What to do", {"show", "create", "setLimit", "assign"}, true)
                          .string("model", "The skinned model, e.g. 'Assets/Characters/Hero.fbx'")
                          .string("rig", "A .rig file (default: the model's rig)")
-                         .choice("template", "create: the template", {"humanoid", "chains", "empty"})
+                         .choice("template", "create: the template", {"humanoid", "quadruped", "chains", "empty"})
                          .string("bone", "setLimit: the bone")
                          .object("limit", "setLimit: the joint limit, as in a .rig file's \"joints\""),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runRigTool(args); },

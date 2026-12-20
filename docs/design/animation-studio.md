@@ -445,3 +445,27 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   then). The lead-in is a playback mode with a label on the timeline rather than greyed frames drawn left of frame 0.
   The Sequence panel and `"exitPose"` markers are left for stage 7, where they fit with the tutorial and sample (a
   combo authored end to end); pose matching at the transition stays a later stage, as planned.
+* Stage 6: done: a ghost material in `me.render.universal` (`ghost.slang`: unlit, transparent, the item's tint and
+  opacity, brighter at the silhouette; `MaterialSystem::ghostMaterial()`), and ghost figures in `PosePreview`
+  (`Figure::ghost`, skinned like any figure). In the studio: onion skin (ghosts at the keys before and after the cursor,
+  or every N frames), an orange ghost of the clip it follows near its start and during the lead-in, and the selected
+  bone's motion trail with its keys as dots (a click goes to the key and grabs the bone). `RigPosing.h`: `rollFoot`
+  (heel up about the ball with the toes kept flat, toes up about the heel, the leg solved to the moved ankle),
+  `lookAt` (bones top first, each taking its share of the turn, within limits), `aimAxis`, `lookAtBones`,
+  `characterForward`. `ClipConstraints.h`: props with keyed parent switches that keep the prop in place
+  (`setPropParent`, `propTransform`, `movePropAt`) and IK channels (`.clip` `"ik"`: a chain's end position and an
+  FK/IK blend; `applyIkChannels`, `bakeIkChannels` into the chain's rotation keys, then `reduceKeys`). Studio:
+  a Controls section (foot roll slider, look-at drags on look-at controls with Ctrl for IK, Animate in IK with a keyed
+  blend), a Props section (add, parent at the cursor, offset, switches), and the quadruped rig template (legs found by
+  shape, front / hind and left / right by position, hinges below the top of each leg, spine to the head with a
+  look-at control, tail). Tests: foot roll both ways, look-at with and without limits, the quadruped template on a
+  procedural dog (and refused on a biped), prop switches and offsets, `.clip` round trips, IK channels live and baked
+  (the compiled clip holds the hand within 1 cm, FK outside the range, baking twice gives the same pose).
+  me.animation 0.9.0 (dependents updated), me.animation.studio 0.5.0, me.render.universal 0.4.1.
+  Changes against the plan: IK channels are baked when the studio saves, not when the clip compiles: compiling has no
+  skeleton or rig, and the asset pipeline would have to find them for every clip; the result is the same compiled
+  clip. A partial blend bakes on top of the keys the last bake wrote, so blends between 0 and 1 are for short
+  hand-overs. The channel keys only the end's position (the pole stays automatic). Props are editor data for authoring
+  holds and hand-overs; the run time does not attach objects (game code does, with `Animation.TryGetBone`). The trail
+  is edited by grabbing the bone at a key, not by dragging the curve between keys. Root motion editing is left for
+  stage 7 with the C# editor API, where tools for it fit (it needs the clip's root velocity edited as a curve).

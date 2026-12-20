@@ -135,6 +135,31 @@ struct ClipFollow {
     float at = -1.0f;
 };
 
+// A prop in the clip (a sword, a cup): a model that follows a bone of the character from a time on (the parent
+// constraint), with keyed switches ("props"; ClipConstraints.h). Each switch keeps the prop where it was (space
+// switching): `position` / `rotation` are its offset in the bone's frame, or in the character's model space when
+// `bone` is empty. Editor data: the Studio shows the props; in a game, attach the real object in game code.
+struct PropParent {
+    float time = 0.0f;
+    std::string bone;
+    Vec3 position;
+    Quat rotation;
+};
+struct ClipProp {
+    uint64_t model = 0;
+    std::string name;
+    std::vector<PropParent> parents;  // by time; before the first: the first
+};
+
+// An IK channel ("ik"): a rig chain animated by its end's position (model space) instead of its bones' rotations,
+// with an IK/FK blend (0 FK .. 1 IK). The Studio poses and plays it live and bakes it into the chain's rotation
+// keys when the clip is saved (ClipConstraints.h: bakeIkChannels), so the compiled clip stays bones only.
+struct IkChannel {
+    std::string chain;  // a RigChain name
+    Curve target[3];
+    Curve blend;
+};
+
 struct ClipSource {
     std::string name;
     // A correction layer over a clip of an import ("base"): the tracks change that clip, and a new import of
@@ -147,6 +172,8 @@ struct ClipSource {
     // Entry variants (AnimationClip.h: ClipEntry): per clip before it, a correction from that clip's pose that fades
     // out; the run time uses it when this clip starts right after that one ("entries").
     std::vector<ClipEntry> entries;
+    std::vector<ClipProp> props;
+    std::vector<IkChannel> ik;
     float length = 1.0f;      // seconds
     float sampleRate = 30.0f; // what the compiled clip is sampled at: 30 or 60
     bool loop = true;

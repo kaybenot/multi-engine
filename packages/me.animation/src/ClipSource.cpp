@@ -343,6 +343,30 @@ json ClipSource::toJson() const {
         }
         j["entries"] = std::move(ej);
     }
+    auto curveJson = [](const Curve& c) {
+        json keys = json::array();
+        for (const CurveKey& k : c.keys) keys.push_back(keyToJson(k, false));
+        return json{{"keys", std::move(keys)}};
+    };
+    if (!props.empty()) {
+        json pj = json::array();
+        for (const ClipProp& p : props) {
+            json parents = json::array();
+            for (const PropParent& pp : p.parents)
+                parents.push_back({{"time", pp.time},
+                                   {"bone", pp.bone},
+                                   {"position", {pp.position.x, pp.position.y, pp.position.z}},
+                                   {"rotation", {pp.rotation.x, pp.rotation.y, pp.rotation.z, pp.rotation.w}}});
+            pj.push_back({{"model", AssetDatabase::idToString(p.model)}, {"name", p.name}, {"parents", std::move(parents)}});
+        }
+        j["props"] = std::move(pj);
+    }
+    if (!ik.empty()) {
+        json ij = json::array();
+        for (const IkChannel& c : ik)
+            ij.push_back({{"chain", c.chain}, {"target", {curveJson(c.target[0]), curveJson(c.target[1]), curveJson(c.target[2])}}, {"blend", curveJson(c.blend)}});
+        j["ik"] = std::move(ij);
+    }
     if (rootVelocity.x != 0.0f || rootVelocity.y != 0.0f || rootVelocity.z != 0.0f)
         j["rootVelocity"] = {rootVelocity.x, rootVelocity.y, rootVelocity.z};
     return j;
@@ -422,6 +446,44 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
             if (!b.name.empty()) e.bones.push_back(std::move(b));
         }
         if (e.from) out.entries.push_back(std::move(e));
+    }
+    auto curveFrom = [](const json& cj) {
+        Curve c;
+        if (cj.is_object())
+            for (const json& kj : cj.value("keys", json::array()))
+                if (kj.is_object()) c.keys.push_back(keyFromJson(kj, false));
+        c.sort();
+        c.updateTangents();
+        return c;
+    };
+    for (const json& pj : j.value("props", json::array())) {
+        if (!pj.is_object()) continue;
+        ClipProp p;
+        p.model = AssetDatabase::idFromString(pj.value("model", std::string()));
+        p.name = pj.value("name", std::string());
+        for (const json& ppj : pj.value("parents", json::array())) {
+            if (!ppj.is_object()) continue;
+            PropParent pp;
+            pp.time = std::max(0.0f, ppj.value("time", 0.0f));
+            pp.bone = ppj.value("bone", std::string());
+            float t[3] = {0, 0, 0}, q[4] = {0, 0, 0, 1};
+            if (const auto it = ppj.find("position"); it != ppj.end()) floats(*it, t, 3);
+            if (const auto it = ppj.find("rotation"); it != ppj.end()) floats(*it, q, 4);
+            pp.position = {t[0], t[1], t[2]};
+            pp.rotation = normalize(Quat{q[0], q[1], q[2], q[3]});
+            p.parents.push_back(std::move(pp));
+        }
+        std::sort(p.parents.begin(), p.parents.end(), [](const PropParent& a, const PropParent& b) { return a.time < b.time; });
+        if (p.model) out.props.push_back(std::move(p));
+    }
+    for (const json& cj : j.value("ik", json::array())) {
+        if (!cj.is_object()) continue;
+        IkChannel c;
+        c.chain = cj.value("chain", std::string());
+        if (const auto t = cj.find("target"); t != cj.end() && t->is_array())
+            for (size_t i = 0; i < 3 && i < t->size(); ++i) c.target[i] = curveFrom((*t)[i]);
+        if (const auto b = cj.find("blend"); b != cj.end()) c.blend = curveFrom(*b);
+        if (!c.chain.empty()) out.ik.push_back(std::move(c));
     }
     for (const json& tj : j.value("tracks", json::array())) {
         if (!tj.is_object()) continue;

@@ -50,6 +50,28 @@ void applyPins(const Skeleton& skeleton, const Rig* rig, std::vector<BoneTransfo
 // the partners are added to `changed`.
 void mirrorChanged(const Skeleton& skeleton, const std::vector<int>& mirror, std::vector<BoneTransform>& pose, std::vector<int>& changed);
 
+// Foot roll on a foot control (RigControl::rollHeel = the foot / ankle bone, rollBall = the toes): `roll` radians
+// about the foot's side axis. Positive lifts the heel: the foot turns about the ball and the toes stay where they
+// are (a step's push-off); negative lifts the toes: the foot turns about the heel (below the ankle at the ball's
+// height). The leg's chain reaches the moved ankle. Returns the bones whose transform changed.
+std::vector<int> rollFoot(const Skeleton& skeleton, const Rig* rig, std::vector<BoneTransform>& pose, const RigControl& control, float roll,
+                          const std::vector<PosePin>& pins, const PoseEditOptions& options);
+
+// The axis of `bone` (its own frame) that points along `modelDirection` in the rest pose: what lookAt aims, e.g.
+// the head's forward from the character's forward (+Z for a humanoid facing +Z).
+Vec3 aimAxis(const Skeleton& skeleton, int bone, Vec3 modelDirection);
+
+// Look-at: `bones` (top first, e.g. neck then head) turn so that the last one's `aim` axis (its own frame) points at
+// `target` (model space), each taking its share of the turn by `weights` (empty: equal shares), within its limit
+// when `limits`. Returns the bones whose transform changed.
+std::vector<int> lookAt(const Skeleton& skeleton, std::vector<BoneTransform>& pose, const std::vector<int>& bones, Vec3 target, Vec3 aim,
+                        const std::vector<float>& weights, bool limits);
+// Which way the character faces in model space: from its humanoid profile (forward = side axis x up, the side axis
+// from the right leg to the left), else +Z.
+Vec3 characterForward(const Skeleton& skeleton);
+// The bones a look-at control turns: the control's bone and its parent (the neck for a head), top first.
+std::vector<int> lookAtBones(const Skeleton& skeleton, const RigControl& control);
+
 // The model-space position of a bone in a pose.
 Vec3 bonePosition(const Skeleton& skeleton, const std::vector<BoneTransform>& pose, int bone);
 

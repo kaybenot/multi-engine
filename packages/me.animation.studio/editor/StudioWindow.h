@@ -107,6 +107,18 @@ private:
     void playLeadIn(int follow);
     void updateLeadIn(float dt);
 
+    // ---- view aids and constraint tools: onion skin, trail, foot roll, look-at, props, IK channels (StudioTools.cpp)
+    void poseAt(float time, std::vector<anim::BoneTransform>& out) const;  // the clip's pose with its IK channels
+    void addGhosts();                  // onion skin and the clip before (follows) as ghost figures
+    void addProps();                   // the clip's props at the cursor
+    void drawTrail(ImDrawList* dl);    // the selected bone's path over the clip, its keys as dots
+    int trailKeyAt(ImVec2 mouse) const;
+    void drawViewOptions();            // the toolbar: onion skin, trail
+    void drawControlsPanel(int bone);  // the inspector: foot roll, look-at, the IK channel of the chain ending here
+    void drawPropsPanel();             // the inspector: props and their parent switches
+    const anim::RigControl* lookAtControl(int bone) const;
+    const anim::RigChain* chainEndingAt(int bone) const;
+
     // ---- viewport (StudioViewport.cpp)
     void drawViewport(ImVec2 size);
     void drawOverlay();
@@ -194,6 +206,21 @@ private:
     anim::EntryCorrection leadEntry_;
     anim::Inertializer leadInertial_;
     std::vector<anim::BoneTransform> leadShown_, leadShownBefore_;
+
+    // view aids
+    bool onion_ = false;
+    int onionBefore_ = 2, onionAfter_ = 2;
+    bool onionKeys_ = true;  // ghosts at keys (else every onionFrames_ frames)
+    int onionFrames_ = 5;
+    bool trail_ = false;
+    std::vector<float> trailKeyTimes_;
+    std::vector<ImVec2> trailKeyScreen_;
+    // controls
+    float roll_ = 0.0f;  // the foot roll slider while it is dragged (degrees)
+    std::vector<anim::BoneTransform> rollStart_;
+    std::vector<int> rollChanged_;
+    bool lookDrag_ = false;  // the drag turns a look-at control's bones
+    Vec3 lookOrigin_, lookForward_, lookAim_;
 
     // pose libraries
     std::filesystem::path poseLibraryPath_;
