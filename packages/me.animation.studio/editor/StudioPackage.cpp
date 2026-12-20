@@ -17,6 +17,8 @@
 #include "me/editor/Platform.h"
 
 namespace me::editor {
+
+ToolResult runStudioTool(EditorContext& editor, const ToolArgs& args);  // StudioTool.cpp
 namespace fs = std::filesystem;
 using nlohmann::json;
 
@@ -98,6 +100,39 @@ public:
                          .string("bone", "setLimit: the bone")
                          .object("limit", "setLimit: the joint limit, as in a .rig file's \"joints\""),
             .handler = [this](const ToolArgs& args, ToolCall&) { return runRigTool(args); },
+        });
+        tools.add({
+            .name = "animation_studio",
+            .title = "Animate a character clip (pose with IK, chain clips, root motion)",
+            .description =
+                "What Animation Studio does to a .clip, without the window. op 'pose': `bone` goes to `target` (model space, meters) at "
+                "`time` with IK within the model's rig limits (limits false: ignore them; fullBody: the body follows), and the bones "
+                "that moved get rotation keys; answers where the bone got to. op 'follow': the clip continues `previous` (a .clip): "
+                "a follows link, handing over at `at` seconds into it (default: its first exit pose, else its end); makeEntry also "
+                "stores an entry variant (a correction from that clip's pose that fades out over entryDuration s); remove drops the "
+                "link and its entry. op 'exitPose': `time` adds or removes an exit pose marker (where the next clip can take over); "
+                "answers the clip's exit poses. op 'sequence': the chain of clips the follows links make, with where each starts and "
+                "hands over. op 'rootMotion': action measure (the travel in the keys, the root velocity, the speed the planted feet "
+                "need), inPlace (take the travel out of the hips' keys into rootVelocity), restore (put it back), fromFeet (set "
+                "rootVelocity from the feet), set (`velocity`). `model` is the skinned model (default: the model the clip was "
+                "converted from).",
+            .input = ToolSchema()
+                         .choice("op", "What to do", {"pose", "follow", "exitPose", "sequence", "rootMotion"}, true)
+                         .string("clip", "The .clip, e.g. 'Assets/Animations/Attack2.clip'", true)
+                         .string("model", "The skinned model the clip is for")
+                         .string("bone", "pose: the bone to move")
+                         .vec3("target", "pose: where the bone goes (model space, meters)")
+                         .number("time", "pose: seconds; exitPose: where to add or remove a marker")
+                         .boolean("limits", "pose: keep to the joint limits (default true)")
+                         .boolean("fullBody", "pose: the body above the chain follows")
+                         .string("previous", "follow: the .clip this one continues")
+                         .number("at", "follow: seconds into the previous clip where it hands over (-1: its exit pose, else its end)")
+                         .boolean("makeEntry", "follow: also store an entry variant from the previous clip's pose")
+                         .number("entryDuration", "follow: the entry's length in seconds (default 0.25)")
+                         .boolean("remove", "follow: remove the link and its entry")
+                         .choice("action", "rootMotion: what to do (default measure)", {"measure", "inPlace", "restore", "fromFeet", "set"})
+                         .vec3("velocity", "rootMotion set: the root velocity (m/s, model space)"),
+            .handler = [this](const ToolArgs& args, ToolCall&) { return runStudioTool(*context_, args); },
         });
     }
 

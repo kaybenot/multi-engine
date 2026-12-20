@@ -15,6 +15,7 @@
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Platform.h"
 #include "me/render/SceneRenderer.h"
 
@@ -218,7 +219,9 @@ void StudioWindow::samplePose() {
     poseAt(time_, pose_);  // the clip's keys and its IK channels
 }
 
-bool StudioWindow::canPose() const { return !skeleton_.bones.empty() && pose_.size() == skeleton_.bones.size() && !playing_; }
+bool StudioWindow::canPose() const {
+    return !skeleton_.bones.empty() && pose_.size() == skeleton_.bones.size() && !playing_ && !sequenceView_;
+}
 
 std::vector<int> StudioWindow::selectedSet() const {
     std::vector<int> bones;
@@ -366,6 +369,8 @@ void StudioWindow::drawWindow(bool& open) {
         const float dt = lastFrame_ > 0 ? static_cast<float>(t - lastFrame_) : 0.0f;
         if (leadFollow_ >= 0) {
             updateLeadIn(dt);
+        } else if (sequenceView_) {
+            updateSequence(dt);
         } else {
             const float length = std::max(clip_.length, 1e-3f);
             time_ += dt;
@@ -379,7 +384,9 @@ void StudioWindow::drawWindow(bool& open) {
     ImGui::SetNextWindowSize(ImVec2(1280, 760), ImGuiCond_FirstUseEver);
     const bool shown = ImGui::Begin(doc_.title(tr("Animation Studio"), "AnimationStudio").c_str(), &open);
     if (shown) {
-        doc_.handleShortcuts();
+        // with no clip and no rig open there is no document: the window's widgets only choose what to show
+        if (hasClip_ || hasRig_) doc_.handleShortcuts();
+        else context_.undo().bindNone();
         handleShortcuts();
         drawToolbar();
         const ImVec2 avail = ImGui::GetContentRegionAvail();

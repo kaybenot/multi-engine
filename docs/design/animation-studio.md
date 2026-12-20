@@ -469,3 +469,28 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   holds and hand-overs; the run time does not attach objects (game code does, with `Animation.TryGetBone`). The trail
   is edited by grabbing the bone at a key, not by dragging the curve between keys. Root motion editing is left for
   stage 7 with the C# editor API, where tools for it fit (it needs the clip's root velocity edited as a curve).
+* Stage 7: done: root motion (`RootMotion.h`: `motionBone` (the humanoid hips, else the shallowest bone with a position
+  track), `measureRootMotion`, `makeInPlace` (the straight-line travel from the first frame to the last taken out of
+  the motion bone's keys, sampled every frame and thinned with `reduceKeys`, and added to `rootVelocity`),
+  `addRootMotion` (the exact opposite), `rootVelocityFromFeet` (the opposite of how fast the lowest foot moves while it
+  is on the ground)); exit poses and sequences (`ClipSequence.h`: `"exitPose"` markers, `handOverTime` (a follows
+  link's time, else the first exit pose, else the end: `"at": "end"` now means that), `buildSequence` (back through each
+  clip's first follows link, forward through the first clip that follows the last, cycles stopped),
+  `locateInSequence`). Studio: **Exit pose** on the timeline toolbar and flags on the ruler; the timeline's
+  **Sequence** view (the chain laid end to end, played once with each clip's entry variant or the inertialized
+  transition, scrubbing, double-click opens a clip, **+ Then clip...** adds a follows link to the last one); the Clip
+  section's **Root motion** part (Make in place, Put motion back, From feet, the velocity typed, Show travel: the path
+  on the floor and the character moved along it while playing). The MCP tool `animation_studio` (`pose`, `follow`,
+  `exitPose`, `sequence`, `rootMotion`) and the C# editor API `MultiEngine.Editor.AnimationStudio` on top of it (with
+  the rig operations of `animation_rig`). The **Combo Chain** sample (a rigged mannequin and three punches chained with
+  follows, exit poses and entries, made with these functions) and the tutorial "Animate a character in the Studio".
+  The empty window (no clip, no rig) now says it edits nothing (the editor's undo self-test), and the bone search and
+  the time field are view state. Tests (`RootMotionTests.cpp`): a walk made in place keeps its sway and bobbing, loses
+  its travel, and comes back within 3 mm; a clip where no bone moves; the speed from feet that slide back 1.2 m/s;
+  exit poses added, removed, compiled and read back; sequences from any of their clips, hand-over times, locating a
+  time, a clip alone, a loop and the step limit. me.animation 0.10.0 (dependents updated), me.animation.studio 0.6.0.
+  Changes against the plan: the root path is shown and the root velocity edited as numbers, not dragged in the
+  viewport, and root motion is the straight-line part only (a curved path, such as a turn, stays in the keys: the run
+  time has one velocity per clip). The sequence is made from the follows links rather than stored as its own asset, so
+  a combo is still a set of independent clips. The P3 items (pose matching at transitions, secondary motion, physics
+  assists, morph targets, glTF export, clip compression) stay open as separate tasks.

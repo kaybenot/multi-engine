@@ -14,6 +14,8 @@ me_add_package(
         src/Rig.cpp
         src/RigPosing.cpp
         src/ClipConstraints.cpp
+        src/RootMotion.cpp
+        src/ClipSequence.cpp
         src/RuntimeIk.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp

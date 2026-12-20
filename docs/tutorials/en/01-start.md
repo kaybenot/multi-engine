@@ -17,6 +17,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 | [11. Your first song](first-song.md) | an event with a tempo, drums on the sampler in the step sequencer, bass on the synthesizer in the piano roll, effects, a layer and a filter that follow a parameter, export with loudness, the music player in C# |
 | [12. Music that reacts to the game](reactive-music.md) | sections, transitions on bar lines, stingers, layers, the music's clock (`AudioBar`) in C# |
 | [13. Your own effect](custom-effect.md) | an audio effect (and an instrument) in C++ in a project package, the rules of the audio thread |
+| [14. Animate a character in the Studio](animate-in-studio.md) | a rig with joint limits, posing by dragging limbs, keys and ease, chaining clips (follows, entry variants, exit poses, the Sequence view), root motion |
 
 ## Before you start
 

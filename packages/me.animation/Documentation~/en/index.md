@@ -146,7 +146,7 @@ When a new clip or state starts, its pose is blended in over the fade time. Ther
 
 Only poses change: fields animated by clips and events still fade by weight, and the server's machine (states, timing, gameplay events) is the same either way.
 
-**Entry variants.** A clip made in the [Animation Studio](package:me.animation.studio) can carry an *entry* for a given clip before it: a correction from that clip's pose that fades out over a time you choose. When the clip starts right after that clip (on an `AnimationPlayer`, or in the base layer of an Animator when one state's clip hands over to another's), the entry is used instead of the inertialized transition, so a combo step or a sit → stand plays exactly as it was authored. After any other clip, the transition is inertialized as usual.
+**Entry variants.** A clip made in the [Animation Studio](package:me.animation.studio) can carry an *entry* for a given clip before it: a correction from that clip's pose that fades out over a time you choose. When the clip starts right after that clip (on an `AnimationPlayer`, or in the base layer of an Animator when one state's clip hands over to another's), the entry is used instead of the inertialized transition, so a combo step or a sit → stand plays exactly as it was authored. After any other clip, the transition is inertialized as usual. Studio clips can also mark *exit poses* (markers named `exitPose`, compiled with the clip): the moments where the next clip of a combo may take over; put a gameplay event at the same time to start it from game code.
 
 ## Animator layers
 

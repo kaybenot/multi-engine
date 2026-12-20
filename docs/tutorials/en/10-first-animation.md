@@ -104,7 +104,7 @@ What it costs the network: the door's rotation and the lamp's intensity are repl
 
 ## What next
 
-- A character with bones: the same clip can have bone tracks. The Animation window shows the model's skeleton: click a joint, turn the gizmo while recording, and the **Pose** panel has IK, pins, mirroring and a pose library.
+- A character with bones: animate it in Animation Studio, with IK within joint limits: [Animate a character in the Studio](animate-in-studio.md).
 - An animation from a file (FBX, motion capture) to fix: the model's Inspector → **Edit (correction layer)** keeps the fixes apart, so importing the file again does not lose them.
 - An animation of another character or a BVH file: the **Retarget** window (Window → Animation).
 - An upper-body attack while walking: layers in the **Animator** window and `Animation.SetLayerWeight`.
