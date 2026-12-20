@@ -1,55 +1,55 @@
-# Wieloplatformowy renderer: warstwa RHI, poziomy Full i Compat, backend WebGPU
+# A multi-platform renderer: the RHI layer, the Full and Compat tiers, a WebGPU backend
 
-Status: **etap 2 zrobiony** (etap 0: rozpoznanie i projekt; etap 1: Vulkan 1.2 z rozszerzeniami; etap 2: warstwa RHI z backendem Vulkana, cały renderer na RHI). Dotyczy: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, edytora i `runtime/client`. Pomiary: [rhi-benchmark.md](rhi-benchmark.md).
+Status: **stage 2 done** (stage 0: investigation and design; stage 1: Vulkan 1.2 with extensions; stage 2: the RHI layer with a Vulkan backend, the whole renderer on the RHI). Affects: `me.graphics`, `me.render.universal`, `me.terrain`, `me.water`, `me.vfx`, `me.shadergraph`, `me.ui`, the editor and `runtime/client`. Measurements: [rhi-benchmark.md](rhi-benchmark.md).
 
-## 1. Cel i dwie osie
+## 1. Goal and two axes
 
-Renderer ma działać na szerokiej gamie sprzętu, a tam, gdzie działa dziś (Vulkan 1.3), nie może zwolnić.
+The renderer should run on a wide range of hardware, and where it runs today (Vulkan 1.3), it must not get slower.
 
-1. **Backend** (kto wykonuje polecenia): `Vulkan` albo `WebGPU` (Dawn: D3D12, D3D11, Metal, Vulkan, OpenGL ES; później przeglądarka).
-2. **Poziom** (jak renderer wiąże zasoby i które efekty są dostępne): `Full` (tylko Vulkan) i `Compat` (Vulkan 1.1+ i WebGPU).
+1. **Backend** (who executes the commands): `Vulkan` or `WebGPU` (Dawn: D3D12, D3D11, Metal, Vulkan, OpenGL ES; later the browser).
+2. **Tier** (how the renderer binds resources and which effects are available): `Full` (Vulkan only) and `Compat` (Vulkan 1.1+ and WebGPU).
 
-Dozwolone kombinacje: Vulkan + Full, Vulkan + Compat, WebGPU + Compat. Backend i poziom wybiera się raz, przy starcie.
+Allowed combinations: Vulkan + Full, Vulkan + Compat, WebGPU + Compat. The backend and tier are chosen once, at startup.
 
-## 2. Stan obecny (sprawdzony w kodzie)
+## 2. Current state (checked in the code)
 
-### 2.1. Czego renderer naprawdę używa z Vulkana 1.2 / 1.3
+### 2.1. What the renderer really uses from Vulkan 1.2 / 1.3
 
-`VulkanContext` wymaga Vulkana 1.3 i włącza: `dynamicRendering`, `synchronization2`, `timelineSemaphore`, `bufferDeviceAddress`, `descriptorIndexing`, opcjonalnie `depthClamp` i `shaderInt64`. Użycie w kodzie (grep po funkcjach, flagach i shaderach):
+`VulkanContext` requires Vulkan 1.3 and enables: `dynamicRendering`, `synchronization2`, `timelineSemaphore`, `bufferDeviceAddress`, `descriptorIndexing`, optionally `depthClamp` and `shaderInt64`. Use in the code (a grep over functions, flags and shaders):
 
-| Funkcja | Używana? | Gdzie |
+| Feature | Used? | Where |
 |---|---|---|
-| dynamic rendering (`vkCmdBeginRendering`) | tak | `RenderGraph.cpp` (passy Raster), `SceneRenderer.cpp` (cienie: kafelki atlasu i kaskady), `AppWindow.cpp` (UI na swapchainie), pipeline'y tworzone z `VkPipelineRenderingCreateInfo` |
-| synchronization2 (`vkCmdPipelineBarrier2`, `vkQueueSubmit2`, `vkCmdWriteTimestamp2`) | tak | `RenderGraph.cpp`, `VulkanContext.cpp`, ręczne bariery w `SceneRenderer`, `Sky`, `PostProcess`, `Vfx`, `TerrainRenderer` |
-| buffer device address | **tylko VFX** | `me.vfx/render/Vfx.cpp`: wskaźnik na wierzchołki siatki dla bloku „Position: Mesh” (`me_vfx.slang`: `float*` z `uint64_t`), wymaga też `shaderInt64` |
-| descriptor indexing (bindless) | **nie** | żaden layout nie ma `UPDATE_AFTER_BIND` / `PARTIALLY_BOUND`, żaden shader nie ma tablic tekstur bez rozmiaru |
-| timeline semaphores | **nie** | włączane, ale nigdzie nie tworzone; synchronizacja klatek to płoty (`VkFence`) i binarne semafory |
-| `depthClamp` | opcjonalnie | cienie kaskad (gdy brak: bez clampu) |
+| dynamic rendering (`vkCmdBeginRendering`) | yes | `RenderGraph.cpp` (Raster passes), `SceneRenderer.cpp` (shadows: atlas tiles and cascades), `AppWindow.cpp` (UI on the swapchain), pipelines created with `VkPipelineRenderingCreateInfo` |
+| synchronization2 (`vkCmdPipelineBarrier2`, `vkQueueSubmit2`, `vkCmdWriteTimestamp2`) | yes | `RenderGraph.cpp`, `VulkanContext.cpp`, manual barriers in `SceneRenderer`, `Sky`, `PostProcess`, `Vfx`, `TerrainRenderer` |
+| buffer device address | **VFX only** | `me.vfx/render/Vfx.cpp`: a pointer to mesh vertices for the "Position: Mesh" block (`me_vfx.slang`: `float*` from `uint64_t`), also requires `shaderInt64` |
+| descriptor indexing (bindless) | **no** | no layout has `UPDATE_AFTER_BIND` / `PARTIALLY_BOUND`, no shader has unsized texture arrays |
+| timeline semaphores | **no** | enabled, but never created; frame synchronization is fences (`VkFence`) and binary semaphores |
+| `depthClamp` | optional | cascade shadows (when missing: no clamp) |
 
-Shadery silnika (75 plików `.spv`, Slang → SPIR-V 1.5) wymagają tylko możliwości `Shader` i `ImageQuery` oraz `SPV_KHR_storage_buffer_storage_class`. SPIR-V 1.5 działa na Vulkanie 1.2; na 1.1 potrzebny jest SPIR-V 1.3 (`-profile spirv_1_3` w Slangu). Shadery VFX Graph z blokiem „Position: Mesh” wymagają `Int64` i `PhysicalStorageBufferAddresses`.
+The engine's shaders (75 `.spv` files, Slang → SPIR-V 1.5) need only the `Shader` and `ImageQuery` capabilities and `SPV_KHR_storage_buffer_storage_class`. SPIR-V 1.5 works on Vulkan 1.2; 1.1 needs SPIR-V 1.3 (`-profile spirv_1_3` in Slang). VFX Graph shaders with the "Position: Mesh" block need `Int64` and `PhysicalStorageBufferAddresses`.
 
-### 2.2. Model wiązania zasobów dzisiaj
+### 2.2. The resource binding model today
 
-To, co zadanie opisuje jako „Compat” (wiązanie per materiał / per pass, obiekty przez offset / instancing), **jest dzisiejszym modelem**:
+What the task describes as "Compat" (binding per material / per pass, objects through an offset / instancing) **is today's model**:
 
-- set 0: dane klatki (`MEFrame`, dynamiczny UBO z offsetem w pierścieniu klatki), światła i klastry (storage buffers), mapy cieni, niebo, mgła, AO, SSR (stałe sloty 0..19),
-- set 1: materiał (dynamiczny UBO z wartościami + tekstury jako combined image samplers w stałych slotach z Shader Graph),
-- dane obiektu (`SceneInstance`, 64 B): atrybuty wierzchołka z krokiem per instancja (lokacje 4..7), offset przez `firstInstance` w `vkCmdDrawIndexed`; pierścień klatki to jeden trwale zmapowany bufor na ramkę w locie,
-- push constants: VFX, skinning, niebo, post-processing (małe parametry passów),
-- pule deskryptorów per ramka, resetowane na początku ramki (bez zwalniania pojedynczych zestawów).
+- set 0: frame data (`MEFrame`, a dynamic UBO with an offset into the frame ring), lights and clusters (storage buffers), shadow maps, sky, fog, AO, SSR (fixed slots 0..19),
+- set 1: the material (a dynamic UBO with values + textures as combined image samplers in fixed slots from Shader Graph),
+- object data (`SceneInstance`, 64 B): vertex attributes with a per-instance step (locations 4..7), the offset through `firstInstance` in `vkCmdDrawIndexed`; the frame ring is one persistently mapped buffer per frame in flight,
+- push constants: VFX, skinning, sky, post-processing (small pass parameters),
+- descriptor pools per frame, reset at the start of the frame (without freeing individual sets).
 
-Ten model mapuje się prawie 1:1 na WebGPU (bind groups z dynamicznymi offsetami, bufory wierzchołków z `stepMode: instance`, `firstInstance` w rysowaniu). Różnice to: combined image samplers (WGSL ma osobno teksturę i sampler), push constants (WebGPU ich nie ma) i BDA w VFX.
+This model maps almost 1:1 onto WebGPU (bind groups with dynamic offsets, vertex buffers with `stepMode: instance`, `firstInstance` in draws). The differences are: combined image samplers (WGSL has a texture and a sampler separately), push constants (WebGPU has none) and BDA in VFX.
 
-**Wniosek dla projektu:** poziom Full nie ma dziś osobnego modelu danych. Full = dzisiejszy model + funkcje, których Compat nie ma (BDA w VFX, depth clamp, pełne efekty). Nie dodaję bindless tylko po to, żeby Full „był inny”: nic go nie wymaga, a byłaby to nowa funkcja z ryzykiem dla wydajności, nie przeniesienie. Bindless / GPU-driven rendering jako przyszła funkcja tylko-Full jest w „Otwartych sprawach” (§12).
+**Conclusion for the design:** the Full tier has no separate data model today. Full = today's model + the features Compat lacks (BDA in VFX, depth clamp, full effects). I do not add bindless just so that Full is "different": nothing needs it, and it would be a new feature with a performance risk, not a port. Bindless / GPU-driven rendering as a future Full-only feature is in "Open issues" (§12).
 
-### 2.3. Inwentaryzacja Vulkana poza `me.graphics`
+### 2.3. An inventory of Vulkan outside `me.graphics`
 
-Liczby to wiersze z danym rodzajem użycia (grep, stan przed etapem 2):
+The numbers are lines with a given kind of use (a grep, the state before stage 2):
 
-| Plik | pipeline | deskryptory | bariery | kopie / clear | compute | draw | zasoby (VMA, obrazy, sampler) | zapytania | dynamic rendering | ImGui |
+| File | pipeline | descriptors | barriers | copies / clear | compute | draw | resources (VMA, images, sampler) | queries | dynamic rendering | ImGui |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `me.render.universal/src/SceneRenderer.cpp` | 8 | 101 | 9 | 7 | 1 | 7 | 10 | 12 | 4 | |
-| `me.vfx/render/Vfx.cpp` (w chwili pomiaru `me.render.universal/src/Vfx.cpp`) | 3 | 45 | 5 | 14 | 7 | 2 | 1 | | | |
+| `me.vfx/render/Vfx.cpp` (at the time of measuring `me.render.universal/src/Vfx.cpp`) | 3 | 45 | 5 | 14 | 7 | 2 | 1 | | | |
 | `me.render.universal/src/PostProcess.cpp` | 6 | 30 | 4 | 6 | 7 | 3 | 5 | | | |
 | `me.render.universal/src/Clouds.cpp` | 4 | 41 | 4 | 1 | 4 | 1 | 3 | | | |
 | `me.render.universal/src/Fog.cpp` | 3 | 27 | 2 | 1 | 2 | 1 | 3 | | | |
@@ -65,258 +65,258 @@ Liczby to wiersze z danym rodzajem użycia (grep, stan przed etapem 2):
 | `me.ui/src/UiRender.cpp` | | 1 | | | | | | | | 1 |
 | `me.render.universal/tests/RenderTests.cpp`, `RenderBench.cpp` | | | 4 | 2 | | | 2 | | | |
 
-Natywne typy Vulkana w publicznym API C++:
+Native Vulkan types in the public C++ API:
 
-- `me/render/VulkanContext.h`, `RenderGraph.h`: `VkFormat` w `RGTextureDesc`, `VkCommandBuffer`, `VkImage`, `VkImageView`, `VkBuffer`, `VkDeviceSize` w `RGContext`, `RGImportedTexture` / `RGImportedBuffer` / `RGTextureState` (layout, stage, access),
+- `me/render/VulkanContext.h`, `RenderGraph.h`: `VkFormat` in `RGTextureDesc`, `VkCommandBuffer`, `VkImage`, `VkImageView`, `VkBuffer`, `VkDeviceSize` in `RGContext`, `RGImportedTexture` / `RGImportedBuffer` / `RGTextureState` (layout, stage, access),
 - `me/render/AppWindow.h`: `endFrame(function<void(VkCommandBuffer, uint32_t)>)`, `sceneTexture(VkImageView) -> VkDescriptorSet`,
 - `me/render/SceneRenderer.h`: `render(VkCommandBuffer, ...)`, `kColorFormat` / `kHdrFormat` / `kDepthFormat` (`VkFormat`), `pipelineLayout()`, `pipelineFor() -> VkPipeline`, `colorView()`, `colorImage()`, `textureView() -> VkImageView`,
 - `me/render/RendererExtension.h`: `ExtensionInit::frameSetLayout`, `ExtensionDraw::frameSet`, `ExtensionShadowDraw::cmd / casterSet / depthFormat`,
 - `me/render/RendererFeature.h`: `RenderContext::createTexture(..., VkFormat)`,
 - `me/editor/EditorPackage.h`: `renderOffscreen(VkCommandBuffer, uint32_t)`,
-- `me/ui/UiRender.h` (prywatnie: mapa `VkImageView -> VkDescriptorSet` dla ImGui).
+- `me/ui/UiRender.h` (privately: a `VkImageView -> VkDescriptorSet` map for ImGui).
 
-API C# renderer features (`DrawRenderers`, `Blit`, `FullScreen`, ...) nie ma typów Vulkana i zostaje bez zmian.
+The C# renderer features API (`DrawRenderers`, `Blit`, `FullScreen`, ...) has no Vulkan types and stays unchanged.
 
-## 3. Interfejs RHI
+## 3. The RHI interface
 
-Przestrzeń nazw `me::rhi`, nagłówki w `me.graphics/include/me/rhi/`. Semantyka Vulkana: jawne bariery (liczy je RenderGraph), gotowe pipeline'y, zestawy zasobów, jawne load / store. Backend Vulkana mapuje 1:1, backend WebGPU ignoruje albo emuluje to, czego nie ma.
+The `me::rhi` namespace, headers in `me.graphics/include/me/rhi/`. Vulkan semantics: explicit barriers (the RenderGraph computes them), prebuilt pipelines, resource sets, explicit load / store. The Vulkan backend maps 1:1, the WebGPU backend ignores or emulates what it lacks.
 
-### 3.1. Obiekty
+### 3.1. Objects
 
-| Typ RHI | Vulkan | WebGPU |
+| RHI type | Vulkan | WebGPU |
 |---|---|---|
-| `Device` (fabryka, kolejka, `defer`, `immediate`) | `VkDevice` + VMA + kolejka | `WGPUDevice` + `WGPUQueue` |
-| `Swapchain` (w `Device`) | `VkSwapchainKHR` | `WGPUSurface` (configure) |
-| `Buffer` (+ trwałe mapowanie dla `HostVisible`) | `VkBuffer` + `VmaAllocation` | `WGPUBuffer` + kopia CPU zapisywana `wgpuQueueWriteBuffer` przy wysłaniu |
+| `Device` (factory, queue, `defer`, `immediate`) | `VkDevice` + VMA + queue | `WGPUDevice` + `WGPUQueue` |
+| `Swapchain` (in `Device`) | `VkSwapchainKHR` | `WGPUSurface` (configure) |
+| `Buffer` (+ persistent mapping for `HostVisible`) | `VkBuffer` + `VmaAllocation` | `WGPUBuffer` + a CPU copy written with `wgpuQueueWriteBuffer` on submit |
 | `Texture`, `TextureView` | `VkImage`, `VkImageView` | `WGPUTexture`, `WGPUTextureView` |
 | `Sampler` | `VkSampler` | `WGPUSampler` |
 | `ShaderModule` | `VkShaderModule` (SPIR-V) | `WGPUShaderModule` (WGSL) |
-| `ResourceSetLayout`, `PipelineLayout` | `VkDescriptorSetLayout`, `VkPipelineLayout` (+ zakresy push constants) | `WGPUBindGroupLayout` (układ z refleksji Slanga), `WGPUPipelineLayout` |
-| `ResourceSet` (z `ResourceSetPool`: trwała albo per klatka) | `VkDescriptorSet` | `WGPUBindGroup` (tworzony przy pierwszym użyciu po zmianie) |
+| `ResourceSetLayout`, `PipelineLayout` | `VkDescriptorSetLayout`, `VkPipelineLayout` (+ push constant ranges) | `WGPUBindGroupLayout` (layout from Slang reflection), `WGPUPipelineLayout` |
+| `ResourceSet` (from a `ResourceSetPool`: persistent or per frame) | `VkDescriptorSet` | `WGPUBindGroup` (created on first use after a change) |
 | `GraphicsPipeline`, `ComputePipeline` | `VkPipeline` | `WGPURenderPipeline`, `WGPUComputePipeline` |
-| `QueryPool` (znaczniki czasu GPU) | `VkQueryPool` | `WGPUQuerySet` (gdy adapter ma `timestamp-query`) |
-| `CommandList` | strumień poleceń tłumaczony na `VkCommandBuffer` | strumień tłumaczony na `WGPUCommandEncoder` |
+| `QueryPool` (GPU timestamps) | `VkQueryPool` | `WGPUQuerySet` (when the adapter has `timestamp-query`) |
+| `CommandList` | a command stream translated into a `VkCommandBuffer` | a stream translated into a `WGPUCommandEncoder` |
 
-Uchwyty (`rhi::Buffer`, `rhi::Texture`, ...) to 32-bitowe indeksy z generacją do tablic backendu: POD, ten sam rozmiar na każdym backendzie, kopiowanie i porównanie bez kosztu. Formaty (`rhi::Format`), użycia (`rhi::TextureUsage`, `rhi::BufferUsage`) i stany (`rhi::ResourceState`: layout + etapy + dostęp, bity równe bitom Vulkana) to własne typy; dla Vulkana tłumaczenie to rzutowanie albo tablica.
+Handles (`rhi::Buffer`, `rhi::Texture`, ...) are 32-bit indices with a generation into backend arrays: POD, the same size on every backend, copying and comparing at no cost. Formats (`rhi::Format`), usages (`rhi::TextureUsage`, `rhi::BufferUsage`) and states (`rhi::ResourceState`: layout + stages + access, bits equal to Vulkan's bits) are our own types; for Vulkan the translation is a cast or a table.
 
-### 3.2. Lista poleceń i brak narzutu na draw
+### 3.2. The command list and no per-draw overhead
 
-**Wybrana metoda: lista poleceń jako strumień POD, tłumaczony przez backend jednym wywołaniem.**
+**The chosen method: the command list as a POD stream, translated by the backend in one call.**
 
-- `rhi::CommandList` to klasa konkretna (bez metod wirtualnych). Każda metoda (`bindPipeline`, `bindSets`, `bindVertexBuffers`, `bindIndexBuffer`, `pushConstants`, `drawIndexed`, `dispatch`, `copy*`, `barriers`, `beginRendering` / `endRendering`, `writeTimestamp`) dopisuje kilkadziesiąt bajtów do bufora wielokrotnego użytku (pamięć zostaje między klatkami: brak alokacji w nagrywaniu klatki po rozgrzaniu).
-- Backend tłumaczy listę jednym wywołaniem wirtualnym na pass (`Device::record(CommandList&, NativeCommands)`), w ciasnej pętli `switch` po typie polecenia. W pętli nie ma wywołań wirtualnych ani `if (backend)`; dla Vulkana każde polecenie to dokładnie jedno wywołanie `vkCmd*` (te same, co dziś).
-- Gorące pętle (opaque, prepass, cienie, VFX) nie zmieniają kształtu: dalej robią to, co dziś (sortowanie, łączenie instancji, pomijanie powtórzonych wiązań), tylko zamiast `vkCmd*` piszą do listy.
-- Koszt na polecenie: zapis i odczyt ~32–64 B w pamięci podręcznej procesora. Dla porównania: dzisiejsze nagranie sceny „many” (6000 obiektów, 49 draw calls) to ~3 ms CPU, z czego wywołania `vkCmd*` to ułamek; reszta to przygotowanie (culling, sortowanie, plan cieni), którego zmiana nie dotyczy.
-- Furtka tylko-Vulkan: `CommandList::native(fn, user)` zapisuje wywołanie funkcji z natywnym `VkCommandBuffer` w kolejności strumienia. Używają jej tylko miejsca jawnie oznaczone jako Vulkan-only (lista w §9).
+- `rhi::CommandList` is a concrete class (no virtual methods). Each method (`bindPipeline`, `bindSets`, `bindVertexBuffers`, `bindIndexBuffer`, `pushConstants`, `drawIndexed`, `dispatch`, `copy*`, `barriers`, `beginRendering` / `endRendering`, `writeTimestamp`) appends a few dozen bytes to a reusable buffer (the memory stays between frames: no allocations while recording a frame after warm-up).
+- The backend translates the list with one virtual call per pass (`Device::record(CommandList&, NativeCommands)`), in a tight `switch` loop over the command type. The loop has no virtual calls and no `if (backend)`; for Vulkan each command is exactly one `vkCmd*` call (the same ones as today).
+- Hot loops (opaque, prepass, shadows, VFX) do not change shape: they keep doing what they do today (sorting, merging instances, skipping repeated bindings), only they write to the list instead of calling `vkCmd*`.
+- Cost per command: writing and reading ~32–64 B in the CPU cache. For comparison: today's recording of the "many" scene (6000 objects, 49 draw calls) is ~3 ms of CPU, of which the `vkCmd*` calls are a fraction; the rest is preparation (culling, sorting, the shadow plan), which the change does not touch.
+- A Vulkan-only escape hatch: `CommandList::native(fn, user)` records a function call with the native `VkCommandBuffer` in stream order. Only places explicitly marked as Vulkan-only use it (the list in §9).
 
-Odrzucone: (a) metody wirtualne na liście poleceń (narzut na każdy draw, zabronione), (b) szablony gorących pętli per backend (backend WebGPU jest w osobnej, wyłączalnej bibliotece, a szablony wymagałyby jego nagłówków w rendererze), (c) `if (backend)` w metodach (rozgałęzienie na każdy draw).
+Rejected: (a) virtual methods on the command list (overhead on every draw, forbidden), (b) per-backend templates of hot loops (the WebGPU backend is in a separate, optional library, and templates would need its headers in the renderer), (c) `if (backend)` in methods (a branch on every draw).
 
-### 3.3. Upload i odczyt
+### 3.3. Upload and readback
 
-- Pierścień klatki (`rhi::FrameRing`): rezerwacja `ptr + offset` w buforze per ramka w locie. Vulkan: trwale zmapowana pamięć jak dziś (zero dodatkowych kopii). WebGPU: kopia CPU zapisywana raz na klatkę (`wgpuQueueWriteBuffer` zajętego zakresu) przed wysłaniem.
-- Odczyty (ekspozycja, statystyki VFX): bufory `Readback` czytane z opóźnieniem kilku klatek (tak jak dziś). WebGPU: `wgpuBufferMapAsync` z tym samym opóźnieniem; nic nie czeka synchronicznie.
-- `Device::immediate()` (jednorazowe wgrania przy tworzeniu zasobów) zostaje; WebGPU: `wgpuQueueWriteTexture` / `WriteBuffer` bez czekania.
+- The frame ring (`rhi::FrameRing`): reserving `ptr + offset` in a buffer per frame in flight. Vulkan: persistently mapped memory as today (zero extra copies). WebGPU: a CPU copy written once per frame (`wgpuQueueWriteBuffer` of the used range) before submitting.
+- Readbacks (exposure, VFX statistics): `Readback` buffers read with a delay of a few frames (as today). WebGPU: `wgpuBufferMapAsync` with the same delay; nothing waits synchronously.
+- `Device::immediate()` (one-off uploads when creating resources) stays; WebGPU: `wgpuQueueWriteTexture` / `WriteBuffer` without waiting.
 
-## 4. RenderGraph na RHI
+## 4. The RenderGraph on the RHI
 
-Graf się nie zmienia logicznie: dalej sam liczy bariery, aliasuje tekstury tymczasowe, rozpoczyna i kończy passy rasterowe z deklarowanymi celami, mierzy czas passów.
+Logically the graph does not change: it still computes barriers itself, aliases transient textures, begins and ends raster passes with declared targets, and measures pass times.
 
-- `RGTextureDesc::format` to `rhi::Format`, `RGContext::cmd` to `rhi::CommandList&`, `RGContext::view()` zwraca `rhi::TextureView`.
-- Bariery: graf zapisuje `rhi::Barrier` (stan przed i po: layout, etapy, dostęp). Vulkan z sync2 → `vkCmdPipelineBarrier2` (jak dziś); Vulkan bez sync2 → `vkCmdPipelineBarrier` z etapami zredukowanymi do flag 1.0 (backend, nie graf); WebGPU → pomijane (WebGPU synchronizuje sam).
-- Passy rasterowe: graf zapisuje `beginRendering(opis celów)`. Vulkan z dynamic rendering → `vkCmdBeginRendering`; bez → `VkRenderPass` + `VkFramebuffer` z pamięci podręcznej kluczowanej opisem passa (formaty, liczba próbek, load / store, widoki); WebGPU → `beginRenderPass`.
-- Passy `Custom` z własnym rysowaniem do warstw (cienie) używają tego samego `beginRendering` w liście, zamiast własnego `vkCmdBeginRendering`.
-- Pomiar GPU: `writeTimestamp` w liście; Vulkan jak dziś, WebGPU przez `timestamp-query` (gdy brak: bez czasów passów).
+- `RGTextureDesc::format` is an `rhi::Format`, `RGContext::cmd` is an `rhi::CommandList&`, `RGContext::view()` returns an `rhi::TextureView`.
+- Barriers: the graph records an `rhi::Barrier` (the state before and after: layout, stages, access). Vulkan with sync2 → `vkCmdPipelineBarrier2` (as today); Vulkan without sync2 → `vkCmdPipelineBarrier` with stages reduced to 1.0 flags (in the backend, not the graph); WebGPU → skipped (WebGPU synchronizes itself).
+- Raster passes: the graph records `beginRendering(target description)`. Vulkan with dynamic rendering → `vkCmdBeginRendering`; without it → a `VkRenderPass` + `VkFramebuffer` from a cache keyed by the pass description (formats, sample count, load / store, views); WebGPU → `beginRenderPass`.
+- `Custom` passes with their own drawing into layers (shadows) use the same `beginRendering` in the list instead of their own `vkCmdBeginRendering`.
+- GPU timing: `writeTimestamp` in the list; Vulkan as today, WebGPU through `timestamp-query` (when missing: no pass times).
 
-## 5. Poziomy Full i Compat
+## 5. The Full and Compat tiers
 
 | | Full | Compat |
 |---|---|---|
-| Backend | Vulkan 1.3 albo 1.2 z `VK_KHR_dynamic_rendering` + `VK_KHR_synchronization2` + `bufferDeviceAddress` | Vulkan 1.1+ albo WebGPU |
-| Model wiązania | dzisiejszy (§2.2) | ten sam układ setów; push constants emulowane w WebGPU dynamicznym UBO; tekstura + sampler osobno w WGSL |
-| Dane obiektów | atrybuty per instancja + `firstInstance` | to samo (WebGPU wspiera `firstInstance` w rysowaniu bezpośrednim) |
-| VFX „Position: Mesh” | wskaźnik BDA na wierzchołki | bufory siatki podpięte jako storage buffer (set 3, wiązania 16 / 17), wariant shadera |
-| Synchronizacja | sync2, dynamic rendering | Vulkan: klasyczne bariery i `VkRenderPass` w backendzie; WebGPU: brak barier |
-| Efekty | wszystkie | uproszczenia drogich efektów (§5.1) |
+| Backend | Vulkan 1.3 or 1.2 with `VK_KHR_dynamic_rendering` + `VK_KHR_synchronization2` + `bufferDeviceAddress` | Vulkan 1.1+ or WebGPU |
+| Binding model | today's (§2.2) | the same set layout; push constants emulated in WebGPU with a dynamic UBO; texture + sampler separately in WGSL |
+| Object data | per-instance attributes + `firstInstance` | the same (WebGPU supports `firstInstance` in direct draws) |
+| VFX "Position: Mesh" | a BDA pointer to vertices | mesh buffers bound as storage buffers (set 3, bindings 16 / 17), a shader variant |
+| Synchronization | sync2, dynamic rendering | Vulkan: classic barriers and a `VkRenderPass` in the backend; WebGPU: no barriers |
+| Effects | all | simplifications of expensive effects (§5.1) |
 
-Ścieżka Full jest osobnym wariantem tam, gdzie się różni (VFX), i nie jest upraszczana, żeby dzielić kod z Compat.
+The Full path is a separate variant where it differs (VFX), and is not simplified to share code with Compat.
 
-**Wybór poziomu** (`VulkanContext::init`): Full, gdy urządzenie ma Vulkana 1.3 albo 1.2 z `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2` i `bufferDeviceAddress`; inaczej Compat (Vulkan 1.1+). `--tier=compat` (albo `ContextSettings::tier`) wymusza Compat na każdym urządzeniu, `--tier=full` odrzuca urządzenia bez Full. Compat na urządzeniu, które ma dynamic rendering i synchronization2, używa ich (te same polecenia co Full); bez nich backend robi `VkRenderPass` + `VkFramebuffer` z pamięci podręcznej i klasyczne bariery. Do testów: `ME_VULKAN_MAX_API=1.1|1.2` (urządzenie widziane jako starsze) i `ME_VULKAN_LEGACY=1` (ścieżki 1.1 na każdym urządzeniu). Poziom, powód i ścieżki trafiają do logu (`client.log`): `Vulkan: <karta> (Vulkan 1.1.0, tier Compat: missing for the Full tier: Vulkan 1.2; render passes, classic barriers)`.
+**Tier choice** (`VulkanContext::init`): Full when the device has Vulkan 1.3 or 1.2 with `VK_KHR_dynamic_rendering`, `VK_KHR_synchronization2` and `bufferDeviceAddress`; otherwise Compat (Vulkan 1.1+). `--tier=compat` (or `ContextSettings::tier`) forces Compat on any device, `--tier=full` rejects devices without Full. Compat on a device that has dynamic rendering and synchronization2 uses them (the same commands as Full); without them the backend makes a `VkRenderPass` + `VkFramebuffer` from a cache and classic barriers. For tests: `ME_VULKAN_MAX_API=1.1|1.2` (the device seen as older) and `ME_VULKAN_LEGACY=1` (the 1.1 paths on any device). The tier, the reason and the paths go to the log (`client.log`): `Vulkan: <card> (Vulkan 1.1.0, tier Compat: missing for the Full tier: Vulkan 1.2; render passes, classic barriers)`.
 
-### 5.1. Co robi każda funkcja na Compat
+### 5.1. What each feature does on Compat
 
-Limity są w jednym miejscu, `SceneRenderer::tierLimits` (dla `QualityLevel` i `ShadowSettings`), stosowane w `setQuality` / `setShadowSettings` i do wartości domyślnych w `init` (od etapu 6); `quality()` zwraca to, co renderer naprawdę rysuje.
+The limits are in one place, `SceneRenderer::tierLimits` (for `QualityLevel` and `ShadowSettings`), applied in `setQuality` / `setShadowSettings` and to the defaults in `init` (since stage 6); `quality()` returns what the renderer really draws.
 
-| Funkcja | Full | Compat | Powód |
+| Feature | Full | Compat | Reason |
 |---|---|---|---|
-| Oświetlenie clustered forward, cienie PCF / PCSS | pełne | pełne, maks. 2 kaskady słońca | koszt kaskad rośnie z liczbą obiektów; słabsze GPU |
-| Chmury wolumetryczne | jak w ustawieniach | jakość ≤ 1 (mniej kroków, niższa rozdzielczość) | najdroższy pass sceny „outdoor” |
-| Mgła wolumetryczna | jak w ustawieniach | kafelki ≥ 16 px, ≤ 32 plastry | jw. |
-| GTAO, SSR | jak w ustawieniach | wyłączone (bez prepassu głębi i normalnych, gdy nic go nie potrzebuje) | compute w pełnej rozdzielczości |
-| Woda | jak w ustawieniach | jakość ≤ 1 | FFT |
-| VFX | pełne | pełne; „Position: Mesh” przez podpięte bufory siatki | BDA |
-| TAA, MSAA, post-processing, DOF, motion blur, UI, teren, Shader Graph, renderer features | pełne | pełne | tanie albo wymagane do poprawnego obrazu |
+| Clustered forward lighting, PCF / PCSS shadows | full | full, at most 2 sun cascades | the cost of cascades grows with the number of objects; weaker GPUs |
+| Volumetric clouds | as in the settings | quality ≤ 1 (fewer steps, lower resolution) | the most expensive pass of the "outdoor" scene |
+| Volumetric fog | as in the settings | tiles ≥ 16 px, ≤ 32 slices | as above |
+| GTAO, SSR | as in the settings | disabled (no depth and normals prepass when nothing needs it) | full-resolution compute |
+| Water | as in the settings | quality ≤ 1 | FFT |
+| VFX | full | full; "Position: Mesh" through bound mesh buffers | BDA |
+| TAA, MSAA, post-processing, DOF, motion blur, UI, terrain, Shader Graph, renderer features | full | full | cheap or required for a correct image |
 
-**Deklaracja poziomu.** Każdy typ rozszerzenia renderera (`ExtensionType::tier`: teren, woda, VFX) i każdy typ renderer feature (`FeatureType::tier`: Full Screen Pass, Render Objects, cechy z C#) mówi, od jakiego poziomu działa: `rhi::Tier::Compat` (każde urządzenie) albo `rhi::Tier::Full` (na Compat pomijany: rozszerzenie z wpisem w logu, feature z błędem w Project Settings > Rendering). Wszystkie dzisiejsze typy działają na Compat.
+**Tier declaration.** Each renderer extension type (`ExtensionType::tier`: terrain, water, VFX) and each renderer feature type (`FeatureType::tier`: Full Screen Pass, Render Objects, features from C#) says from which tier it works: `rhi::Tier::Compat` (any device) or `rhi::Tier::Full` (skipped on Compat: an extension with a log entry, a feature with an error in Project Settings > Rendering). All of today's types work on Compat.
 
-**C#**: `Graphics.Backend` (`None` / `Vulkan` / `WebGPU`), `Graphics.Tier` (`Full` / `Compat`), `Graphics.TierReason`, `Graphics.BackendReason` (etap 5), `Graphics.Adapter`, `Graphics.ApiVersion` (tylko odczyt; `me.rendering`, ustawiane przez `me.graphics` po utworzeniu urządzenia, `GraphicsInfo` w C++).
+**C#**: `Graphics.Backend` (`None` / `Vulkan` / `WebGPU`), `Graphics.Tier` (`Full` / `Compat`), `Graphics.TierReason`, `Graphics.BackendReason` (stage 5), `Graphics.Adapter`, `Graphics.ApiVersion` (read-only; `me.rendering`, set by `me.graphics` after creating the device, `GraphicsInfo` in C++).
 
-**Edytor**: Preferences > Graphics > „Compat tier preview” (`EditorSettings::compatPreview`, po ponownym uruchomieniu) tworzy urządzenie edytora jako Compat: widok sceny, widok gry i podglądy rysują z limitami Compat. `--tier=…` w wierszu poleceń edytora ma pierwszeństwo.
+**Editor**: Preferences > Graphics > "Compat tier preview" (`EditorSettings::compatPreview`, after a restart) creates the editor's device as Compat: the scene view, the game view and previews draw with Compat limits. `--tier=…` on the editor's command line takes precedence.
 
-## 6. Warianty shaderów
+## 6. Shader variants
 
-- Jedno źródło Slang, warianty przez makra `ME_TIER_COMPAT` i `ME_BACKEND_WEBGPU` (0 / 1, `shaders/lib/me_tier.slang`, dołączane przez `me_core.slang`). Bez kopiowania kodu.
-- Wyjścia budowania (`me_add_shaders` w `cmake/Packages.cmake`): `<plik>.<wejście>.spv` (Full, jak dotąd) i `<plik>.<wejście>.compat.spv` (Compat na Vulkanie: `-profile spirv_1_3 -D ME_TIER_COMPAT=1`) dla **każdego** shadera (75 + 75). Z `ME_WITH_WEBGPU` dochodzi trzeci wariant, `<plik>.<wejście>.wgsl` (`-target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1`). Renderer ładuje plik przez `rhi::shaderFileSuffix(caps)` (`.spv`, `.compat.spv` albo `.wgsl`). Tekst WGSL podróżuje w tych samych `std::vector<uint32_t>` co SPIR-V, dopełniony zerami (`rhi::ShaderCode`).
-- Shader Graph i VFX Graph kompilują w edytorze oba warianty (równolegle) i zapisują je w jednym pliku: `CompiledShader::compatVertexSpirv / compatFragmentSpirv / compatShadowSpirv` (oznaczona sekcja `CMPT` na końcu `.shader`, stare pliki nadal się wczytują) i `EffectSystem::initSpirvCompat / updateSpirvCompat` (klucze `initCompat` / `updateCompat` w `.vfxc`). Etap 4 dodał trzeci wariant: `CompiledShader::wgslVertex / wgslFragment / wgslShadow` (sekcja `WGSL`) i `EffectSystem::initWgsl / updateWgsl` (klucze `initWgsl` / `updateWgsl`). Na urządzeniu Compat renderer bierze warianty Compat (`useCompatStages`), na WebGPU warianty WGSL (`useWebGpuStages`); asset bez nich nie jest rysowany, a log mówi, żeby go zaimportować ponownie (edytor robi to sam, bo biblioteka shaderów jest nowsza od skompilowanych assetów). Teren i woda to shadery silnika (`me_add_shaders`).
-- **Pochodne w Slangu.** Slang 2026.21 podnosi wersję SPIR-V shadera fragmentów, który używa `ddx` / `ddy` / `fwidth` (i nie ma `discard`), do 1.4, czego Vulkan 1.1 nie wczyta, mimo `-profile spirv_1_3`. Na Compat `me_tier.slang` zastępuje je makrami na `OpDPdx` / `OpDPdy` / `OpFwidth` (SPIR-V 1.0, `spirv_asm`). Wersję pilnują testy: `render_tests` (każdy `.compat.spv` silnika ≤ 1.3 i każdy shader ma wariant), `shadergraph_tests` (każdy node w obu wariantach), `vfx_graph_tests` (każdy blok i szablon w obu wariantach).
-- **VFX „Position: Mesh” bez BDA.** Na Compat `vfxSampleMesh` czyta `StructuredBuffer<float> vfxMeshVertices` (set 3, wiązanie 16) i `StructuredBuffer<uint> vfxMeshIndices` (17); `vfxMeshInfo[4].x / .z` to początek siatki w tych buforach (w floatach / w indeksach) zamiast adresów. System z „Position: Mesh” ma po jednej kopii swojego setu na klatkę w locie, z buforami siatki tej klatki (siatka encji, w tym zeskinowana w tej klatce, może się zmieniać). Bufory wierzchołków i indeksów siatek dostają na Compat użycie `Storage`.
-- **WGSL ze Slanga (etap 4).** Zmiany w źródłach, wszystkie pod `ME_BACKEND_WEBGPU` albo bez wpływu na SPIR-V:
-  - tekstury storage tylko do zapisu: `ME_WRITE_TEXTURE(Texture2D)<float4>` + `.Store()` (WGSL ma `read_write` tylko dla kilku formatów 32-bitowych; dziewięć deklaracji w post, sky, skycube, clouds, fog, taa, screenfx, cloudnoise, waterfft),
-  - odczyt teksela z łączonego `Sampler2D`: `ME_LOAD` (wynik Slanga dla `.Load` na łączonym samplerze jest błędny: współrzędne brane z samplera); WebGPU próbkuje środek teksela na danym mipie, co daje tę samą wartość. Samo próbkowanie jest w miejscu wywołania (z funkcji pochodzi tylko współrzędna): walidacja Dawna łączy każdą teksturę z każdym samplerem, z którym próbkuje ją funkcja, przez wszystkie jej wywołania, więc wspólna funkcja próbkująca (dawne `meLoad`) parowała głębię z samplerem z filtrowaniem innej pary i potok był odrzucany (`csContactShadows`: głębia w `tex0`, normalne w `tex1`),
-  - tekstury wielopróbkowe: `ME_MS_TEXTURE` (`Texture2DMS`), mapy cieni: `ME_DEPTH_TEXTURE` (`texture_depth_*`, wymagane przez porównanie), odczyt głębi w PCSS przez `Load` (WGSL chce całkowitego mipa),
-  - atomiki: `RWStructuredBuffer<Atomic<uint>>` dla liczników VFX (`VFX_COUNTER*`), koszy świateł VFX i histogramu ekspozycji; histogram na WebGPU dodaje wprost do bufora (FXC odrzuca atomiki na tablicy `groupshared` pochodzące z WGSL),
-  - limit 32 KB pamięci grupy: harmoniki nieba w 28 floatach na wątek (`float3` w tablicy WGSL zajmuje 16 B),
-  - pochodne: `me_tier.slang` nie podmienia ich na WebGPU; funkcje wektorowe na skalarach w node'ach Shader Graph (`dot`, `normalize`, `reflect`, `refract`, `faceforward`) mają przeciążenia; `refract` normalizuje wejście bez dzielenia przez stałe zero.
-- **Poprawki WGSL w backendzie** (`packages/me.graphics.webgpu/src/WgslFixup.h`, przy tworzeniu modułu, wspólne dla shaderów silnika, grafów i efektów): wiązanie RHI *b* → WGSL *2b*, sampler łączonej pary → *2b + 1* (Slang daje mu *b + 1*, co zderza się z kolejnym zasobem); `var<immediate>` → blok uniform w grupie 0, wiązanie 999; odwrócenie osi Y pozycji zwracanej przez każdy `@vertex` (w Vulkanie Y przestrzeni clip rośnie w dół, w WebGPU w górę: po odwróceniu bufor ramki widzi to samo co w Vulkanie, łącznie z kierunkiem nawijania); `@interpolate` tylko przy `@location`; `textureSample` → `textureSampleLevel(..., 0)` w modułach bez etapu fragmentów; dyrektywa `diagnostic(off, derivative_uniformity)` (SPIR-V pozwala na pochodne w niejednorodnym przepływie). Z tych samych deklaracji backend czyta, jakich zasobów używa każdy moduł.
+- One Slang source, variants through the macros `ME_TIER_COMPAT` and `ME_BACKEND_WEBGPU` (0 / 1, `shaders/lib/me_tier.slang`, included by `me_core.slang`). No copied code.
+- Build outputs (`me_add_shaders` in `cmake/Packages.cmake`): `<file>.<entry>.spv` (Full, as before) and `<file>.<entry>.compat.spv` (Compat on Vulkan: `-profile spirv_1_3 -D ME_TIER_COMPAT=1`) for **every** shader (75 + 75). With `ME_WITH_WEBGPU` a third variant is added, `<file>.<entry>.wgsl` (`-target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1`). The renderer loads the file through `rhi::shaderFileSuffix(caps)` (`.spv`, `.compat.spv` or `.wgsl`). WGSL text travels in the same `std::vector<uint32_t>` as SPIR-V, padded with zeros (`rhi::ShaderCode`).
+- Shader Graph and VFX Graph compile both variants in the editor (in parallel) and save them in one file: `CompiledShader::compatVertexSpirv / compatFragmentSpirv / compatShadowSpirv` (a marked `CMPT` section at the end of `.shader`, old files still load) and `EffectSystem::initSpirvCompat / updateSpirvCompat` (the `initCompat` / `updateCompat` keys in `.vfxc`). Stage 4 added a third variant: `CompiledShader::wgslVertex / wgslFragment / wgslShadow` (a `WGSL` section) and `EffectSystem::initWgsl / updateWgsl` (the `initWgsl` / `updateWgsl` keys). On a Compat device the renderer takes the Compat variants (`useCompatStages`), on WebGPU the WGSL variants (`useWebGpuStages`); an asset without them is not drawn, and the log says to reimport it (the editor does that itself, because the shader library is newer than the compiled assets). Terrain and water are engine shaders (`me_add_shaders`).
+- **Derivatives in Slang.** Slang 2026.21 raises the SPIR-V version of a fragment shader that uses `ddx` / `ddy` / `fwidth` (and has no `discard`) to 1.4, which Vulkan 1.1 will not load, despite `-profile spirv_1_3`. On Compat `me_tier.slang` replaces them with macros over `OpDPdx` / `OpDPdy` / `OpFwidth` (SPIR-V 1.0, `spirv_asm`). Tests guard the version: `render_tests` (every engine `.compat.spv` ≤ 1.3 and every shader has a variant), `shadergraph_tests` (every node in both variants), `vfx_graph_tests` (every block and template in both variants).
+- **VFX "Position: Mesh" without BDA.** On Compat `vfxSampleMesh` reads `StructuredBuffer<float> vfxMeshVertices` (set 3, binding 16) and `StructuredBuffer<uint> vfxMeshIndices` (17); `vfxMeshInfo[4].x / .z` is the start of the mesh in those buffers (in floats / in indices) instead of addresses. A system with "Position: Mesh" has one copy of its set per frame in flight, with that frame's mesh buffers (an entity's mesh, including one skinned in this frame, can change). Mesh vertex and index buffers get the `Storage` usage on Compat.
+- **WGSL from Slang (stage 4).** Changes in the sources, all under `ME_BACKEND_WEBGPU` or without effect on SPIR-V:
+  - write-only storage textures: `ME_WRITE_TEXTURE(Texture2D)<float4>` + `.Store()` (WGSL has `read_write` only for a few 32-bit formats; nine declarations in post, sky, skycube, clouds, fog, taa, screenfx, cloudnoise, waterfft),
+  - reading a texel from a combined `Sampler2D`: `ME_LOAD` (Slang's output for `.Load` on a combined sampler is wrong: the coordinates are taken from the sampler); WebGPU samples the centre of the texel at the given mip, which gives the same value. The sampling itself is at the call site (only the coordinate comes from a function): Dawn's validation pairs each texture with every sampler a function samples it with, across all its calls, so a shared sampling function (the former `meLoad`) paired depth with a filtering sampler of another pair and the pipeline was rejected (`csContactShadows`: depth in `tex0`, normals in `tex1`),
+  - multisampled textures: `ME_MS_TEXTURE` (`Texture2DMS`), shadow maps: `ME_DEPTH_TEXTURE` (`texture_depth_*`, required by comparison), reading depth in PCSS through `Load` (WGSL wants an integer mip),
+  - atomics: `RWStructuredBuffer<Atomic<uint>>` for VFX counters (`VFX_COUNTER*`), VFX light bins and the exposure histogram; on WebGPU the histogram adds straight into the buffer (FXC rejects atomics on a `groupshared` array coming from WGSL),
+  - the 32 KB group memory limit: sky harmonics in 28 floats per thread (a `float3` in a WGSL array takes 16 B),
+  - derivatives: `me_tier.slang` does not replace them on WebGPU; vector functions on scalars in Shader Graph nodes (`dot`, `normalize`, `reflect`, `refract`, `faceforward`) have overloads; `refract` normalizes its input without dividing by a constant zero.
+- **WGSL fixes in the backend** (`packages/me.graphics.webgpu/src/WgslFixup.h`, at module creation, shared by engine shaders, graphs and effects): RHI binding *b* → WGSL *2b*, the sampler of a combined pair → *2b + 1* (Slang gives it *b + 1*, which collides with the next resource); `var<immediate>` → a uniform block in group 0, binding 999; flipping the Y axis of the position returned by every `@vertex` (in Vulkan clip-space Y grows downwards, in WebGPU upwards: after the flip the framebuffer sees the same as in Vulkan, including the winding direction); `@interpolate` only with `@location`; `textureSample` → `textureSampleLevel(..., 0)` in modules without a fragment stage; the `diagnostic(off, derivative_uniformity)` directive (SPIR-V allows derivatives in non-uniform control flow). From the same declarations the backend reads which resources each module uses.
 
-## 7. Wybór backendu
+## 7. Backend choice
 
-Przy starcie klienta: Vulkan Full → Vulkan Compat → WebGPU (D3D12 → D3D11 → Vulkan przez Dawn) → czytelny komunikat, czego gra potrzebuje. Wybór robi raz `AppWindow::init` (`packages/me.graphics/src/AppWindow.cpp`); potem renderer widzi tylko `rhi::Device`.
+At client startup: Vulkan Full → Vulkan Compat → WebGPU (D3D12 → D3D11 → Vulkan through Dawn) → a clear message about what the game needs. The choice is made once by `AppWindow::init` (`packages/me.graphics/src/AppWindow.cpp`); after that the renderer sees only an `rhi::Device`.
 
-- **Kolejność.** `ContextSettings::backend` mówi, które API spróbować najpierw (Auto i Vulkan: Vulkan; WebGPU: WebGPU), a `backendFallback`, czy po porażce spróbować drugiego. Każda próba dostaje nowe, ukryte okno: okno Vulkana wymaga `SDL_WINDOW_VULKAN`, którego SDL nie utworzy bez sterownika Vulkana (`vulkan-1.dll`), a nieudana próba może zostawić na oknie swoją powierzchnię. Wewnątrz Vulkana poziom wybiera `VulkanContext` (Full, gdy urządzenie ma wszystko, inaczej Compat; §5). Wewnątrz WebGPU `WebGpuDevice` próbuje D3D12, D3D11 i Vulkana przez Dawn, tylko z kartą grafiki: adapter programowy (WARP, Microsoft Basic Render Driver) wybiera wyłącznie `--rhi=webgpu-warp`, bo gra rysowana przez procesor nie nadaje się do grania i lepszy jest jasny komunikat.
-- **Skąd wybór** (ostatni wygrywa): Project Settings → Rendering → Graphics API i Full tier (`RenderingSettings::graphicsApi`, `fullTier`; tylko buildy gry), wybór gracza (`"graphics.api"` w `prefs.json` gracza, C# `GraphicsSettings.SetApi` i `Session.Restart`), `--rhi` / `--tier`. Ustawienia projektu i gracza są preferencją: gdy wybrane API nie działa, klient bierze drugie. API podane w `--rhi` działa albo kończy się komunikatem (do testów). `--tier=full` wyklucza WebGPU (ma tylko Compat). Klient czyta `prefs.json` sam, zanim powstanie okno (`playerPrefsFile` w `runtime/client/main.cpp` liczy to samo miejsce co `PrefsLocation` w C#).
-- **Co widać.** `client.log`: każde API, które nie ruszyło, i dlaczego (`graphics: Vulkan cannot run here: ...`), potem `graphics: <API> on <karta>, tier <poziom> (<powód poziomu>); chosen by: <powód API>`. Nakładka F3 w kliencie pokazuje to samo (API, kartę, powód poziomu, powód API, czas GPU). C#: `Graphics.Backend`, `Graphics.Tier`, `Graphics.TierReason`, `Graphics.BackendReason`, `GraphicsSettings.IsApiAvailable` (czy build ma WebGPU, żeby menu gry pokazało tę opcję tylko wtedy).
-- **Brak obu API.** Jeden komunikat (okno SDL i `client.log`): co każde API zgłosiło i czego gra potrzebuje (karta z Vulkanem 1.1+, a z pakietem WebGPU także karta z Direct3D 12 albo Direct3D 11 na poziomie funkcji 11).
-- **Edytor** rysuje zawsze Vulkanem (dowolny poziom, bez przejścia na WebGPU): jego okno powstaje przed załadowaniem pakietów projektu. Podgląd Compat: Preferencje → Grafika → Podgląd poziomu Compat (§5). Klienci gry z innym API: Build Settings → Grafika klientów (każdy klient Build And Run z własnym `--rhi` / `--tier`, np. jeden na Vulkanie Full, drugi na WebGPU D3D11, na jednym serwerze).
-- **Build gry** dołącza `webgpu_dawn.dll` (10,8 MB), `me.graphics.webgpu.dll` i pliki `.wgsl` tylko z włączonym pakietem (lista bibliotek pakietu w `package.json`). Żaden plik builda nie importuje `vulkan-1.dll` (volk i SDL ładują go w czasie działania), więc gra z pakietem startuje na Windows bez Vulkan Runtime; sprawdzone `dumpbin /dependents` na wszystkich 236 plikach .exe / .dll builda i uruchomieniem klienta z `SDL_VULKAN_LIBRARY` wskazującym nieistniejący plik (to samo, co widzi SDL bez `vulkan-1.dll`).
-- **Testy:** `webgpu_tests` (część 4): bez Vulkana wybór automatyczny daje WebGPU D3D12 z powodem; `--rhi=vulkan` bez Vulkana kończy się komunikatem bez próby WebGPU; `--tier=full` bez Vulkana podaje oba powody; WebGPU jako pierwszy wybór; `--rhi=webgpu-d3d11`; błędne flagi.
+- **Order.** `ContextSettings::backend` says which API to try first (Auto and Vulkan: Vulkan; WebGPU: WebGPU), and `backendFallback` whether to try the other one after a failure. Each attempt gets a new, hidden window: a Vulkan window needs `SDL_WINDOW_VULKAN`, which SDL will not create without a Vulkan driver (`vulkan-1.dll`), and a failed attempt can leave its surface on the window. Within Vulkan the tier is chosen by `VulkanContext` (Full when the device has everything, otherwise Compat; §5). Within WebGPU `WebGpuDevice` tries D3D12, D3D11 and Vulkan through Dawn, only with a graphics card: a software adapter (WARP, Microsoft Basic Render Driver) is chosen only by `--rhi=webgpu-warp`, because a game drawn by the CPU is not playable and a clear message is better.
+- **Where the choice comes from** (the last one wins): Project Settings → Rendering → Graphics API and Full tier (`RenderingSettings::graphicsApi`, `fullTier`; game builds only), the player's choice (`"graphics.api"` in the player's `prefs.json`, C# `GraphicsSettings.SetApi` and `Session.Restart`), `--rhi` / `--tier`. Project and player settings are a preference: when the chosen API does not work, the client takes the other one. An API given in `--rhi` works or ends with a message (for tests). `--tier=full` excludes WebGPU (it has only Compat). The client reads `prefs.json` itself, before the window exists (`playerPrefsFile` in `runtime/client/main.cpp` computes the same location as `PrefsLocation` in C#).
+- **What you see.** `client.log`: every API that did not start, and why (`graphics: Vulkan cannot run here: ...`), then `graphics: <API> on <card>, tier <tier> (<tier reason>); chosen by: <API reason>`. The F3 overlay in the client shows the same (API, card, tier reason, API reason, GPU time). C#: `Graphics.Backend`, `Graphics.Tier`, `Graphics.TierReason`, `Graphics.BackendReason`, `GraphicsSettings.IsApiAvailable` (whether the build has WebGPU, so the game's menu shows that option only then).
+- **Neither API available.** One message (an SDL window and `client.log`): what each API reported and what the game needs (a card with Vulkan 1.1+, and with the WebGPU package also a card with Direct3D 12 or Direct3D 11 at feature level 11).
+- **The editor** always draws with Vulkan (any tier, no fallback to WebGPU): its window is created before the project's packages are loaded. Compat preview: Preferences → Graphics → Compat tier preview (§5). Game clients with another API: Build Settings → Client graphics (each Build And Run client with its own `--rhi` / `--tier`, e.g. one on Vulkan Full, another on WebGPU D3D11, on one server).
+- **A game build** includes `webgpu_dawn.dll` (10.8 MB), `me.graphics.webgpu.dll` and the `.wgsl` files only with the package enabled (the package's library list in `package.json`). No build file imports `vulkan-1.dll` (volk and SDL load it at runtime), so a game with the package starts on Windows without the Vulkan Runtime; checked with `dumpbin /dependents` on all 236 .exe / .dll files of the build and by running the client with `SDL_VULKAN_LIBRARY` pointing to a nonexistent file (the same thing SDL sees without `vulkan-1.dll`).
+- **Tests:** `webgpu_tests` (part 4): without Vulkan the automatic choice gives WebGPU D3D12 with a reason; `--rhi=vulkan` without Vulkan ends with a message without trying WebGPU; `--tier=full` without Vulkan gives both reasons; WebGPU as the first choice; `--rhi=webgpu-d3d11`; invalid flags.
 
-### 7.1. Backend WebGPU (etap 4)
+### 7.1. The WebGPU backend (stage 4)
 
-Pakiet `me.graphics.webgpu` (opcjonalny; `ME_WITH_WEBGPU`, Windows). `AppWindow` rozmawia z API przez `WindowBackend` (`me/render/WindowBackend.h`): urządzenie, swapchain i renderer ImGui. Vulkan jest wbudowany w `me.graphics`, WebGPU rejestruje pakiet przy załadowaniu (`registerWebGpuBackend`).
+The `me.graphics.webgpu` package (optional; `ME_WITH_WEBGPU`, Windows). `AppWindow` talks to the API through `WindowBackend` (`me/render/WindowBackend.h`): the device, the swapchain and the ImGui renderer. Vulkan is built into `me.graphics`, WebGPU is registered by the package when it loads (`registerWebGpuBackend`).
 
-- **Dawn**: oficjalne wydanie google/dawn `v20261113.214538` (statyczna biblioteka Release, `/MD`). `cmake/Dependencies.cmake` robi z niej `webgpu_dawn.dll` z samym C API (eksporty z pliku `.def` generowanego z `webgpu.h`), więc biblioteka Release działa z buildami Debug silnika: przez granicę DLL przechodzą tylko funkcje C.
-- **Adaptery**: D3D12 (domyślny), D3D11, Vulkan, WARP (`webgpu-warp`: adapter WARP z `IDXGIFactory4::EnumWarpAdapter`, wskazany po LUID, bo Dawn nie zwraca go jako adaptera zapasowego). Ścieżki wyszukiwania DLL (`d3dcompiler_47.dll`, `vulkan-1.dll`) i LUID przekazuje struktura C o układzie `dawn::native::DawnInstanceDescriptor` / `RequestAdapterOptionsLUID` (te typy są w C++ API Dawna). Shadery D3D kompiluje FXC (przełącznik `use_dxc` wyłączony: DXC nie ma w Windows).
-- **Bufory**: Upload: kopia na procesorze z `MEM_WRITE_WATCH`; przed submitem idą strony zapisane od poprzedniego (`GetWriteWatch`). Readback: bufor `MapRead | CopyDst` (wypełniany kopiami), mapowany i kopiowany po zakończeniu submitu; kopie tekstura → bufor z wierszami niewyrównanymi do 256 B idą przez bufor pośredni i są rozpraszane na procesorze.
-- **Zestawy zasobów** to zmienne rekordy. Układy grup i potoki powstają przy pierwszym rysowaniu z refleksji WGSL i z tego, co jest podpięte: typ próbkowania tekstury (głębia, 32-bitowy float bez filtrowania), rodzaj samplera; sampler z filtrowaniem przy teksturze bez filtrowania dostaje kopię bez filtrowania. Grupy wiązań są w pamięci podręcznej rekordu zestawu do jego następnej zmiany. Moduły i dane układu potoku są przez potok trzymane (renderer niszczy moduły zaraz po utworzeniu potoku).
-- **Push constants**: `maxImmediateSize` to 64 B, a silnik wysyła do 128 B, więc blok push jest uniformem w grupie 0 z dynamicznym przesunięciem w pierścieniu (3 segmenty: 2 klatki w locie + listy natychmiastowe, po 4 MB).
-- **Zasady użycia WebGPU, których Vulkan nie ma**, obsługuje backend: argumenty pośrednie z bufora zapisywanego jako storage są kopiowane (przed `dispatchIndirect`, a dla `drawIndirect` przed rozpoczęciem passa); wiązanie read-only bufora, który ten sam potok zapisuje, dostaje wariant modułu z `read_write`; nakładające się wiązania storage do zapisu w jednej grupie dostają osobne bufory-atrapy. W rendererze zmieniły się dwie rzeczy: prefiltr nieba czyta widok samego mipa 0 (nie widok mipów, które zapisuje), a chmury czytają harmoniki, które zapisują, przez własne wiązanie.
-- **Polecenia**: bariery i układy obrazów nic nie robią; `updateBuffer` i `fillBuffer` z wartością ≠ 0 idą przez bufor pośredni i kopię (w kolejności listy); czyszczenia poza passem to passy z `loadOp = clear` (tekstury 3D przez `depthSlice`); `clearAttachments` (kafelki atlasu cieni) to trójkąt z głębią w wewnętrznym potoku. Znaczniki czasu grafu idą do `timestampWrites` sąsiedniego passa (lista jest indeksowana przed tłumaczeniem), więc obejmują jego pracę; D3D11 nie ma zapytań czasu.
-- **Ograniczenia**: MSAA tylko 1 i 4 próbki (`Caps::msaaSampleCounts`), brak koloru obramowania samplera (`ClampToBorder` → `ClampToEdge`), `mipLodBias` pomijany; pula znaczników czasu ma najwyżej 4096 zapytań (limit `GPUQuerySet`, `Caps::maxTimestampQueries` = 4095 z zapasowym): graf renderowania nie powiększa puli ponad to, a passy ponad nią nie mają czasów (wcześniej pula 11965 zapytań była błędna i unieważniała każdy bufor poleceń z jej znacznikami).
+- **Dawn**: the official google/dawn release `v20261113.214538` (a static Release library, `/MD`). `cmake/Dependencies.cmake` turns it into `webgpu_dawn.dll` with only the C API (exports from a `.def` file generated from `webgpu.h`), so the Release library works with Debug builds of the engine: only C functions cross the DLL boundary.
+- **Adapters**: D3D12 (default), D3D11, Vulkan, WARP (`webgpu-warp`: the WARP adapter from `IDXGIFactory4::EnumWarpAdapter`, selected by LUID, because Dawn does not return it as a fallback adapter). DLL search paths (`d3dcompiler_47.dll`, `vulkan-1.dll`) and the LUID are passed in a C struct with the layout of `dawn::native::DawnInstanceDescriptor` / `RequestAdapterOptionsLUID` (those types are in Dawn's C++ API). D3D shaders are compiled by FXC (the `use_dxc` toggle is off: Windows does not ship DXC).
+- **Buffers**: Upload: a CPU copy with `MEM_WRITE_WATCH`; before a submit the pages written since the previous one are sent (`GetWriteWatch`). Readback: a `MapRead | CopyDst` buffer (filled by copies), mapped and copied after the submit completes; texture → buffer copies with rows not aligned to 256 B go through an intermediate buffer and are scattered on the CPU.
+- **Resource sets** are mutable records. Group layouts and pipelines are created at the first draw from WGSL reflection and from what is bound: the texture sample type (depth, non-filterable 32-bit float), the sampler kind; a filtering sampler with a non-filterable texture gets a non-filtering copy. Bind groups are cached in the set record until its next change. Modules and pipeline layout data are held by the pipeline (the renderer destroys modules right after creating a pipeline).
+- **Push constants**: `maxImmediateSize` is 64 B, and the engine sends up to 128 B, so the push block is a uniform in group 0 with a dynamic offset into a ring (3 segments: 2 frames in flight + immediate lists, 4 MB each).
+- **WebGPU usage rules that Vulkan does not have** are handled by the backend: indirect arguments from a buffer written as storage are copied (before `dispatchIndirect`, and for `drawIndirect` before the pass begins); a read-only binding of a buffer that the same pipeline writes gets a module variant with `read_write`; overlapping writable storage bindings in one group get separate dummy buffers. Two things changed in the renderer: the sky prefilter reads a view of mip 0 only (not a view of the mips it writes), and the clouds read the harmonics they write through their own binding.
+- **Commands**: barriers and image layouts do nothing; `updateBuffer` and `fillBuffer` with a value ≠ 0 go through an intermediate buffer and a copy (in list order); clears outside a pass are passes with `loadOp = clear` (3D textures through `depthSlice`); `clearAttachments` (shadow atlas tiles) is a triangle with depth in an internal pipeline. The graph's timestamps go to the `timestampWrites` of the neighbouring pass (the list is indexed before translation), so they cover its work; D3D11 has no timestamp queries.
+- **Limitations**: MSAA only 1 and 4 samples (`Caps::msaaSampleCounts`), no sampler border colour (`ClampToBorder` → `ClampToEdge`), `mipLodBias` ignored; the timestamp pool has at most 4096 queries (the `GPUQuerySet` limit, `Caps::maxTimestampQueries` = 4095 with a spare): the render graph does not grow the pool beyond that, and passes beyond it have no times (previously a pool of 11965 queries was invalid and invalidated every command buffer with its timestamps).
 
-## 8. Zmiany w publicznym API C++
+## 8. Changes in the public C++ API
 
-Dla renderer features i rozszerzeń pisanych w C++ z surowym Vulkanem:
+For renderer features and extensions written in C++ with raw Vulkan:
 
-| Było | Jest |
+| Was | Is |
 |---|---|
-| `VkCommandBuffer` w `RGContext::cmd`, `ExtensionShadowDraw::cmd`, `SceneRenderer::render`, `AppWindow::endFrame`, `EditorPackage::renderOffscreen` | `rhi::CommandList&` |
-| `VkFormat` w `RGTextureDesc`, `RenderContext::createTexture`, stałe formatów `SceneRenderer` | `rhi::Format` |
-| `VkImage` / `VkImageView` / `VkBuffer` z `RGContext` | `rhi::Texture` / `rhi::TextureView` / `rhi::Buffer` |
-| `VkDescriptorSetLayout` / `VkDescriptorSet` w `ExtensionInit` / `ExtensionDraw` | `rhi::ResourceSetLayout` / `rhi::ResourceSet` |
-| `VkPipeline` / `VkPipelineLayout` z `SceneRenderer` | `rhi::GraphicsPipeline` / `rhi::PipelineLayout` |
+| `VkCommandBuffer` in `RGContext::cmd`, `ExtensionShadowDraw::cmd`, `SceneRenderer::render`, `AppWindow::endFrame`, `EditorPackage::renderOffscreen` | `rhi::CommandList&` |
+| `VkFormat` in `RGTextureDesc`, `RenderContext::createTexture`, the `SceneRenderer` format constants | `rhi::Format` |
+| `VkImage` / `VkImageView` / `VkBuffer` from `RGContext` | `rhi::Texture` / `rhi::TextureView` / `rhi::Buffer` |
+| `VkDescriptorSetLayout` / `VkDescriptorSet` in `ExtensionInit` / `ExtensionDraw` | `rhi::ResourceSetLayout` / `rhi::ResourceSet` |
+| `VkPipeline` / `VkPipelineLayout` from `SceneRenderer` | `rhi::GraphicsPipeline` / `rhi::PipelineLayout` |
 | `AppWindow::sceneTexture(VkImageView) -> VkDescriptorSet` | `AppWindow::uiTexture(rhi::TextureView) -> ImTextureID` |
-| `VulkanContext` | `rhi::Device` (natywne uchwyty: `rhi::vulkan::native(device)`, tylko w miejscach Vulkan-only) |
+| `VulkanContext` | `rhi::Device` (native handles: `rhi::vulkan::native(device)`, only in Vulkan-only places) |
 
-Kod z surowym Vulkanem przenosi się mechanicznie (nazwy poleceń są te same). Przykłady w `Samples~/RendererFeatures` i strona pakietu dostają nową wersję.
+Code with raw Vulkan ports mechanically (the command names are the same). The examples in `Samples~/RendererFeatures` and the package page get a new version.
 
-## 9. Miejsca Vulkan-only
+## 9. Vulkan-only places
 
-Stan po etapie 2: `grep -rE "vk[A-Z]|Vk[A-Z]|VK_[A-Z]"` po `packages`, `editor`, `runtime`, `core`, `tests` zwraca tylko:
+The state after stage 2: `grep -rE "vk[A-Z]|Vk[A-Z]|VK_[A-Z]"` over `packages`, `editor`, `runtime`, `core`, `tests` returns only:
 
-| Plik | Dlaczego |
+| File | Why |
 |---|---|
-| `me.graphics/include/me/render/VulkanContext.h`, `src/VulkanContext.cpp`, `src/VulkanDevice.cpp`, `src/VmaImpl.cpp` | backend Vulkana (urządzenie, swapchain, VMA, tłumaczenie listy poleceń) |
-| `me.graphics/src/AppWindow.cpp`, `include/me/render/AppWindow.h` (prywatne pole formatu swapchaina) | jedyne miejsce integracji Dear ImGui z backendem (`imgui_impl_vulkan`; UI nagrywane przez `CommandList::native`, tekstury UI przez `uiAddTexture` / `uiRemoveTexture`) |
-| `me.graphics/include/me/rhi/CommandList.h` | tylko komentarz przy `native()` |
+| `me.graphics/include/me/render/VulkanContext.h`, `src/VulkanContext.cpp`, `src/VulkanDevice.cpp`, `src/VmaImpl.cpp` | the Vulkan backend (device, swapchain, VMA, command list translation) |
+| `me.graphics/src/AppWindow.cpp`, `include/me/render/AppWindow.h` (a private swapchain format field) | the only place integrating Dear ImGui with the backend (`imgui_impl_vulkan`; UI recorded through `CommandList::native`, UI textures through `uiAddTexture` / `uiRemoveTexture`) |
+| `me.graphics/include/me/rhi/CommandList.h` | only a comment at `native()` |
 
-Renderer (`me.render.universal`), teren, woda, VFX, Shader Graph, UI gry, edytor (podglądy, miniatury, zrzuty ekranu), klient i testy nie wołają Vulkana. Nie ma dziś kodu oznaczonego jako Vulkan-only poza backendem; furtką dla takiego kodu jest `CommandList::native()` + natywne uchwyty `VulkanContext` (strona pakietu `me.graphics`).
+The renderer (`me.render.universal`), terrain, water, VFX, Shader Graph, game UI, the editor (previews, thumbnails, screenshots), the client and the tests do not call Vulkan. Today there is no code marked as Vulkan-only outside the backend; the escape hatch for such code is `CommandList::native()` + `VulkanContext`'s native handles (the `me.graphics` package page).
 
-## 10. Plan migracji
+## 10. Migration plan
 
-| Etap | Zakres | Zmiana zachowania |
+| Stage | Scope | Behaviour change |
 |---|---|---|
-| 0 | ten dokument, inwentaryzacja, `render_bench`, punkt odniesienia | brak |
-| 1 | `VulkanContext` przyjmuje 1.2 z rozszerzeniami KHR; aliasy funkcji KHR; dokładny komunikat, czego brakuje; nie włącza nieużywanych funkcji | klient działa na Vulkanie 1.2 |
-| 2 | RHI + backend Vulkan; wszystkie moduły na RHI; testy obrazem | brak (ten sam obraz, te same czasy) |
-| 3 | Compat w backendzie Vulkana (`VkRenderPass`, klasyczne bariery, SPIR-V 1.3) i w rendererze (§5.1); `--tier`; profil Khronos | nowy poziom |
-| 4 | pakiet `me.graphics.webgpu` (Dawn), Slang → WGSL, ImGui przez `imgui_impl_wgpu`; testy na D3D12 / D3D11 / Vulkan / WARP | nowy backend |
-| 5 | łańcuch wyboru (§7), ustawienie projektu i gracza, nakładka F3, klienci Build And Run z wybranym API, build gry z Dawn tylko z pakietem | klient przechodzi na WebGPU, gdy Vulkan nie działa |
-| 6 | próba Emscripten: renderer C++ w przeglądarce (§13.1), rozpoznanie web i mobile (§13.2, §13.3) | renderer stosuje limity Compat także do wartości domyślnych |
-| 7 | pełne pomiary, testy obrazem wszystkich kombinacji, dwóch klientów na różnych API na jednym serwerze, podręcznik „Obsługiwany sprzęt i poziomy grafiki” | brak |
+| 0 | this document, the inventory, `render_bench`, a baseline | none |
+| 1 | `VulkanContext` accepts 1.2 with KHR extensions; KHR function aliases; an exact message about what is missing; does not enable unused features | the client runs on Vulkan 1.2 |
+| 2 | RHI + the Vulkan backend; all modules on the RHI; image tests | none (the same image, the same times) |
+| 3 | Compat in the Vulkan backend (`VkRenderPass`, classic barriers, SPIR-V 1.3) and in the renderer (§5.1); `--tier`; the Khronos profile | a new tier |
+| 4 | the `me.graphics.webgpu` package (Dawn), Slang → WGSL, ImGui through `imgui_impl_wgpu`; tests on D3D12 / D3D11 / Vulkan / WARP | a new backend |
+| 5 | the choice chain (§7), project and player settings, the F3 overlay, Build And Run clients with a chosen API, a game build with Dawn only with the package | the client switches to WebGPU when Vulkan does not work |
+| 6 | an Emscripten probe: the C++ renderer in the browser (§13.1), an investigation of web and mobile (§13.2, §13.3) | the renderer applies Compat limits to defaults too |
+| 7 | full measurements, image tests of all combinations, two clients on different APIs on one server, the manual page "Supported hardware and graphics tiers" | none |
 
-## 11. Pomiar
+## 11. Measurement
 
-Program `render_bench` (`packages/me.render.universal/tests/RenderBench.cpp`): cztery stałe sceny w 1920×1080 (prosta; 6000 obiektów 49 siatek + 400 świateł, w tym 24 z cieniami; teren 1025² + ocean + chmury wolumetryczne + mgła wolumetryczna + GTAO + SSR; efekty VFX z projektu MultiShowcase), czas CPU nagrania klatki (`SceneRenderer::render`) i czas GPU każdego passa. Zapisuje też ostatnią klatkę każdej sceny (obrazy wzorcowe do testów obrazem). `--tier=compat` mierzy poziom Compat na tej samej karcie (ścieżkę 1.1: `ME_VULKAN_MAX_API=1.1`). Metoda i wyniki: [rhi-benchmark.md](rhi-benchmark.md).
+The `render_bench` program (`packages/me.render.universal/tests/RenderBench.cpp`): four fixed scenes at 1920×1080 (simple; 6000 objects, 49 meshes + 400 lights, 24 of them with shadows; a 1025² terrain + ocean + volumetric clouds + volumetric fog + GTAO + SSR; VFX effects from the MultiShowcase project), the CPU time of recording a frame (`SceneRenderer::render`) and the GPU time of each pass. It also saves the last frame of each scene (reference images for image tests). `--tier=compat` measures the Compat tier on the same card (the 1.1 path: `ME_VULKAN_MAX_API=1.1`). Method and results: [rhi-benchmark.md](rhi-benchmark.md).
 
-## 12. Otwarte sprawy
+## 12. Open issues
 
-- **Stabilny pomiar GPU na tej maszynie.** Karta zmienia taktowanie z obciążeniem (P0 1725 MHz ↔ P3 855 MHz przy lekkich scenach), więc czasy GPU tej samej sceny różnią się między przebiegami nawet 2×. Bez zablokowania taktowania (`nvidia-smi -lgc`, wymaga uprawnień administratora; ustawienie systemowe, którego nie zmieniam) cel ±2% GPU jest sprawdzalny tylko porównaniem A/B naprzemiennie w jednej sesji, z wieloma przebiegami. Propozycja: przed etapem 7 zablokować taktowanie na czas pomiaru.
-- **Bindless / GPU-driven rendering jako funkcja Full.** Nie istnieje dziś (§2.2). Jeśli kiedyś będzie potrzebny (bardzo duże sceny), wejdzie jako osobny model danych tylko dla Full, z własnym wariantem shaderów.
-- **Warstwy walidacji i Profiles** (rozwiązane w etapie 3): Vulkan SDK jest zainstalowany (`D:\Apps\VulkanSDK`, `VK_LAYER_PATH` na `Bin`). Etap 3 sprawdzony z walidacją na: Vulkanie 1.3 (Full), `ME_VULKAN_MAX_API=1.1` i warstwie Khronos Profiles z profilem `VP_LUNARG_desktop_baseline_2022` (Vulkan 1.1.139, bez dynamic rendering, synchronization2 i BDA). Polecenia w [rhi-benchmark.md](rhi-benchmark.md).
-- **Istniejąca porażka `render_tests --gpu` (Full):** test GTAO przy krawędzi bryły (dziś `RenderTests.cpp:1167`; kontakt 0.176 przy 0.175 bez AO) nie przechodzi także na niezmienionym punkcie odniesienia (commit bc946cb), więc nie jest skutkiem tych prac. Na Compat ten test sprawdza, że GTAO nie działa. `build.bat test` nie uruchamia testów GPU.
-- **Zestawy zasobów: brak rozróżnienia „pula pełna” / inny błąd.** `Device::allocateSet` zwraca pusty uchwyt w obu przypadkach. Kod z pulami per klatka tworzy najwyżej jedną nową pulę na próbę przydziału, a gdy przydział z nowej puli też się nie uda, zgłasza błąd (bez pętli). Wystarcza; gdyby był potrzebny powód, `allocateSet` może zwracać kod błędu.
-- **`AppWindow` trzymał backend Vulkana przez wartość** (rozwiązane w etapie 4): API jest teraz za `WindowBackend` (§7.1), wybrane przy starcie.
-- **Compat sprawdzony bez prawdziwej karty Vulkan 1.1.** Testy idą na RTX 3070 widzianej jako 1.1 (`ME_VULKAN_MAX_API`, warstwa Profiles). Sterowniki starych kart mogą mieć własne błędy (np. w `VkRenderPass` z `initialLayout == finalLayout`). Propozycja: uruchomić `render_tests --gpu --validation` na komputerze ze starszą kartą (Intel HD 4000–5000, GeForce 600–700) przed wydaniem.
-- **Gry zbudowane przed etapem 3** mają w `shaders/` tylko warianty Full i skompilowane grafy bez sekcji Compat: na urządzeniu Compat nie wystartują (brak `.compat.spv`) albo nie narysują materiałów. Wystarczy zbudować grę ponownie. Projekty w edytorze odświeżają się same (biblioteka shaderów jest nowsza od skompilowanych grafów i efektów, więc edytor kompiluje je ponownie).
-- **Renderer features z C# nie deklarują poziomu.** Zawsze `Compat` (rysują materiałami i siatkami, więc działają wszędzie). Jeśli kiedyś feature z C# będzie potrzebował czegoś tylko z Full, dojdzie atrybut na klasie.
-- **Ostrzeżenia walidacji o nieużytych wyjściach** (`Output ... Location 12 / 7 / 8 ... no corresponding Input`) dotyczą par vertex/fragment, w których fragment nie czyta wszystkich wyjść (materiały, efekty). Są na Full i na Compat od początku; to ostrzeżenia wydajności, nie błędy.
-- **Nazwa sterownika na Vulkanie 1.1.** `Caps::driver` pochodzi z `VkPhysicalDeviceDriverProperties` (rdzeń 1.2), więc na urządzeniu 1.1 jest pusta (log i `render_bench` pokazują sam numer API). Można ją czytać z `VK_KHR_driver_properties`, gdy urządzenie ma to rozszerzenie; tylko informacyjne.
-- **WebGPU: koszt CPU tłumaczenia przy VFX.** Scena `vfx` kosztuje na WebGPU ok. 1,5 ms CPU wobec 0,44 ms na Vulkanie Compat (symulacja to setki małych dispatchy: każdy `dispatchIndirect` kończy pass compute, bo argumenty trzeba skopiować, a grupy wiązań są wyszukiwane przy każdej zmianie zestawu). Do zrobienia, gdy WebGPU stanie się ścieżką, na której gra długo działa: argumenty pośrednie kopiowane zbiorczo przed passem tam, gdzie nie zależą od dispatchy w nim, tablica grup wiązań zamiast wyszukiwania liniowego.
-- **WebGPU: zgodność z układem pól Dawna.** `DawnInstanceDescriptor` i `RequestAdapterOptionsLUID` to struktury C++ Dawna, a backend podaje je jako struktury C o tym samym układzie. Przy zmianie wersji Dawna trzeba sprawdzić `dawn/native/DawnNative.h` i `D3DBackend.h` (test: `webgpu_tests` musi znaleźć D3D11, Vulkan i WARP).
-- **WebGPU: Upload bez `MEM_WRITE_WATCH`** (poza Windows, np. Emscripten) wysyła przed każdym submitem cały bufor. Na innych platformach trzeba śledzić zapisy jawnie (`Device::flush` wszędzie, gdzie renderer pisze do mapowanej pamięci).
-- **WebGPU: edytor** (rozstrzygnięte w etapie 5): edytor rysuje Vulkanem, a podgląd Compat i klienci Build And Run z wybranym API wystarczają do sprawdzania gry na WebGPU (§7). WebGPU jako zapas samego edytora (komputer twórcy bez Vulkana) wymagałby rejestracji backendu przed oknem, czyli ładowania pakietu przed otwarciem projektu, oraz WGSL dla podglądów edytora (miniatury, Shader Graph, VFX). Propozycja, jeśli będzie potrzebne: wbudować rejestrację backendu WebGPU w edytor (edytor zawsze ma Dawn), nie w pakiet projektu.
-- **Wybór gracza czytany z `prefs.json` w C++.** Klient liczy położenie pliku tak samo jak `PrefsLocation` w C# (`runtime/client/main.cpp`, `playerPrefsFile`), bo okno powstaje przed skryptami. Zmiana miejsca Prefs w C# wymaga tej samej zmiany w kliencie. Propozycja na później: jedno miejsce (C++ podaje ścieżkę do C# przy starcie).
-- **Ekran logowania a test dwóch klientów** (rozwiązane w etapie 7): test przeszedł na kopii MultiShowcase bez me.auth (rhi-benchmark.md, etap 7). Automatyczny test tego scenariusza na projekcie z logowaniem wymagałby trybu `dev` w buildzie testowym (`--allow-dev` na serwerze i cichego logowania `dev` po stronie klienta, którego dziś nie ma).
-- **Full: CPU sceny vfx na granicy tolerancji.** Nagrywanie sceny z setkami małych dispatchy symulacji cząstek kosztuje +2,5% do +4,2% CPU wobec punktu odniesienia (0,40 → 0,41–0,42 ms; pozostałe sceny i GPU w tolerancji). Źródło: zapis poleceń do listy RHI i jej tłumaczenie (etap 2) zamiast bezpośrednich wywołań Vulkana. Propozycja: polecenie wsadowe RHI dla serii dispatchy symulacji jednego efektu (jedno polecenie z tablicą argumentów zamiast osobnych Bind + Push + Dispatch), sprawdzone pomiarem przy zablokowanym taktowaniu karty.
-- **Przeglądarka: czekanie na GPU przez Asyncify.** Backend WebGPU czeka synchronicznie na przyszłości WebGPU (§13.1); w przeglądarce działa to tylko z `-sASYNCIFY`. Propozycja: `beginFrame` bez czekania i odczyty kończone callbackami (opis w §13.1), albo JSPI.
-- **Przeglądarka: obejście emdawnwebgpu dla `timestampWrites`.** Pula zapytań ma jedno zapytanie więcej, a brakujący indeks passa trafia do niego (`completeTimestamps` w `WebGpuCommands.cpp`), bo emdawnwebgpu przekazuje „undefined” jako liczbę. Do usunięcia, gdy emdawnwebgpu będzie pomijać takie pole.
-- **GTAO a WebGPU w przeglądarce.** `csGTAO` próbkuje teksturę, którą układ grupy oznacza jako bez filtrowania, samplerem z filtrowaniem z innej pary; desktopowy Dawn ma `float32-filterable`, a przeglądarka w próbie odrzuciła potok. Na Compat GTAO jest wyłączone, więc nie ma to dziś skutku. Gdyby GTAO miało działać na WebGPU, shader powinien czytać głębię przez `ME_LOAD` (bez samplera). Prawdopodobna przyczyna to ta sama, co w `csContactShadows` (wspólna funkcja próbkująca `meLoad`, §6), usunięta w `ME_LOAD`; w przeglądarce nie sprawdzone ponownie.
+- **Stable GPU measurement on this machine.** The card changes its clock with load (P0 1725 MHz ↔ P3 855 MHz on light scenes), so GPU times of the same scene differ between runs by up to 2×. Without locking the clock (`nvidia-smi -lgc`, needs administrator rights; a system setting I do not change), the ±2% GPU goal can only be checked by alternating A/B comparisons in one session, with many runs. Proposal: lock the clock for the measurement before stage 7.
+- **Bindless / GPU-driven rendering as a Full feature.** It does not exist today (§2.2). If it is ever needed (very large scenes), it will come as a separate data model for Full only, with its own shader variant.
+- **Validation layers and Profiles** (solved in stage 3): the Vulkan SDK is installed (`%VULKAN_SDK%`, `VK_LAYER_PATH` pointing to `Bin`). Stage 3 checked with validation on: Vulkan 1.3 (Full), `ME_VULKAN_MAX_API=1.1` and the Khronos Profiles layer with the `VP_LUNARG_desktop_baseline_2022` profile (Vulkan 1.1.139, without dynamic rendering, synchronization2 and BDA). Commands in [rhi-benchmark.md](rhi-benchmark.md).
+- **An existing `render_tests --gpu` failure (Full):** the GTAO test at a solid's edge (today `RenderTests.cpp:1167`; contact 0.176 vs 0.175 without AO) also fails on the unchanged baseline (commit bc946cb), so it is not caused by this work. On Compat this test checks that GTAO is off. `build.bat test` does not run GPU tests.
+- **Resource sets: no distinction between "pool full" and another error.** `Device::allocateSet` returns an empty handle in both cases. Code with per-frame pools creates at most one new pool per allocation attempt, and when allocating from the new pool also fails, it reports an error (no loop). That is enough; if a reason were needed, `allocateSet` could return an error code.
+- **`AppWindow` held the Vulkan backend by value** (solved in stage 4): the API is now behind `WindowBackend` (§7.1), chosen at startup.
+- **Compat checked without a real Vulkan 1.1 card.** Tests run on an RTX 3070 seen as 1.1 (`ME_VULKAN_MAX_API`, the Profiles layer). Drivers of old cards may have their own bugs (e.g. in a `VkRenderPass` with `initialLayout == finalLayout`). Proposal: run `render_tests --gpu --validation` on a computer with an older card (Intel HD 4000–5000, GeForce 600–700) before a release.
+- **Games built before stage 3** have only Full variants in `shaders/` and compiled graphs without a Compat section: on a Compat device they will not start (no `.compat.spv`) or will not draw materials. Rebuilding the game is enough. Projects in the editor refresh themselves (the shader library is newer than the compiled graphs and effects, so the editor recompiles them).
+- **Renderer features from C# do not declare a tier.** Always `Compat` (they draw with materials and meshes, so they work everywhere). If a C# feature ever needs something Full-only, an attribute on the class will be added.
+- **Validation warnings about unused outputs** (`Output ... Location 12 / 7 / 8 ... no corresponding Input`) concern vertex/fragment pairs in which the fragment does not read all outputs (materials, effects). They have been there on Full and on Compat from the start; they are performance warnings, not errors.
+- **The driver name on Vulkan 1.1.** `Caps::driver` comes from `VkPhysicalDeviceDriverProperties` (core 1.2), so it is empty on a 1.1 device (the log and `render_bench` show only the API number). It could be read from `VK_KHR_driver_properties` when the device has that extension; informational only.
+- **WebGPU: the CPU cost of translation with VFX.** The `vfx` scene costs about 1.5 ms of CPU on WebGPU versus 0.44 ms on Vulkan Compat (the simulation is hundreds of small dispatches: each `dispatchIndirect` ends the compute pass, because the arguments have to be copied, and bind groups are looked up on every set change). To do when WebGPU becomes a path a game runs on for long: indirect arguments copied in bulk before the pass where they do not depend on dispatches in it, a bind group table instead of a linear lookup.
+- **WebGPU: compatibility with Dawn's field layout.** `DawnInstanceDescriptor` and `RequestAdapterOptionsLUID` are Dawn C++ structs, and the backend passes them as C structs with the same layout. When changing the Dawn version, check `dawn/native/DawnNative.h` and `D3DBackend.h` (test: `webgpu_tests` must find D3D11, Vulkan and WARP).
+- **WebGPU: Upload without `MEM_WRITE_WATCH`** (outside Windows, e.g. Emscripten) sends the whole buffer before every submit. Other platforms need explicit write tracking (`Device::flush` everywhere the renderer writes to mapped memory).
+- **WebGPU: the editor** (settled in stage 5): the editor draws with Vulkan, and the Compat preview and Build And Run clients with a chosen API are enough to check the game on WebGPU (§7). WebGPU as a fallback for the editor itself (a developer's computer without Vulkan) would need the backend registered before the window, i.e. loading the package before opening the project, plus WGSL for the editor's previews (thumbnails, Shader Graph, VFX). Proposal, if needed: build the WebGPU backend registration into the editor (the editor always has Dawn), not into a project package.
+- **The player's choice read from `prefs.json` in C++.** The client computes the file location the same way as `PrefsLocation` in C# (`runtime/client/main.cpp`, `playerPrefsFile`), because the window is created before the scripts. Changing the Prefs location in C# needs the same change in the client. Proposal for later: one place (C++ passes the path to C# at startup).
+- **The login screen and the two-client test** (solved in stage 7): the test passed on a copy of MultiShowcase without me.auth (rhi-benchmark.md, stage 7). An automated test of this scenario on a project with a login would need a `dev` mode in the test build (`--allow-dev` on the server and a silent `dev` login on the client side, which does not exist today).
+- **Full: CPU of the vfx scene at the edge of the tolerance.** Recording a scene with hundreds of small particle simulation dispatches costs +2.5% to +4.2% of CPU versus the baseline (0.40 → 0.41–0.42 ms; the other scenes and the GPU within tolerance). Source: writing commands to the RHI list and translating it (stage 2) instead of direct Vulkan calls. Proposal: a batched RHI command for a series of one effect's simulation dispatches (one command with an array of arguments instead of separate Bind + Push + Dispatch), checked by a measurement with the card's clock locked.
+- **Browser: waiting for the GPU through Asyncify.** The WebGPU backend waits synchronously on WebGPU futures (§13.1); in the browser this only works with `-sASYNCIFY`. Proposal: `beginFrame` without waiting and readbacks completed by callbacks (described in §13.1), or JSPI.
+- **Browser: an emdawnwebgpu workaround for `timestampWrites`.** The query pool has one extra query, and a missing pass index goes to it (`completeTimestamps` in `WebGpuCommands.cpp`), because emdawnwebgpu passes "undefined" as a number. To be removed when emdawnwebgpu skips such a field.
+- **GTAO and WebGPU in the browser.** `csGTAO` samples a texture that the group layout marks as non-filterable with a filtering sampler from another pair; desktop Dawn has `float32-filterable`, and the browser rejected the pipeline in the probe. GTAO is off on Compat, so this has no effect today. If GTAO were to work on WebGPU, the shader should read depth through `ME_LOAD` (without a sampler). The likely cause is the same as in `csContactShadows` (the shared sampling function `meLoad`, §6), removed in `ME_LOAD`; not rechecked in the browser.
 
-## 13. Platformy
+## 13. Platforms
 
-### 13.1. Próba w przeglądarce (etap 6)
+### 13.1. The browser probe (stage 6)
 
-`packages/me.graphics.webgpu/web` (budowanie: `build.bat web`, wymaga emsdk i shaderów `.wgsl` z wcześniejszego builda). Renderer C++ zbudowany Emscriptenem 7.0.0 z emdawnwebgpu z tego samego wydania Dawna co backend desktopowy (`cmake/DependenciesWeb.cmake`). W próbie są: core (13 plików), `me.rendering`, format efektów VFX, RHI (z kontrolą obiektów `RhiDebug`, biblioteką potoków i przechwytywaniem klatki Frame Debuggera, bez jego powtórek i bez plików cache potoków) i graf renderowania, cały `SceneRenderer` na poziomie Compat i backend WebGPU bez zmian w architekturze. Lista plików w `web/CMakeLists.txt` jest osobna od buildu desktopowego, więc nowy plik, którego używa renderer albo RHI, trzeba tam dopisać (`build.bat web` kończy się wtedy błędem linkera). Nie ma C#, sieci, systemu pakietów, `WorldView` ani okna `AppWindow`. Okno i wejście daje port SDL3 Emscriptena, a obraz sceny idzie przez ImGui (`ImGui::Image`), jak w kliencie gry. Sceny `simple` i `many` z `render_bench`; `?bench` w adresie rysuje klatki bez czekania na odświeżenie ekranu, `?scene=many` wybiera scenę, a `window.meProbe` podaje czasy stronie.
+`packages/me.graphics.webgpu/web` (build: `build.bat web`, needs emsdk and the `.wgsl` shaders from an earlier build). The C++ renderer built with Emscripten 7.0.0 with emdawnwebgpu from the same Dawn release as the desktop backend (`cmake/DependenciesWeb.cmake`). The probe contains: the core (13 files), `me.rendering`, the VFX effect format, the RHI (with `RhiDebug` object checking, the pipeline library and Frame Debugger frame capture, without its replays and without pipeline cache files) and the render graph, the whole `SceneRenderer` at the Compat tier and the WebGPU backend with no changes to the architecture. The file list in `web/CMakeLists.txt` is separate from the desktop build, so a new file that the renderer or the RHI uses has to be added there (`build.bat web` then ends with a linker error). There is no C#, networking, package system, `WorldView` or `AppWindow` window. The window and input come from Emscripten's SDL3 port, and the scene image goes through ImGui (`ImGui::Image`), as in the game client. The `simple` and `many` scenes from `render_bench`; `?bench` in the address draws frames without waiting for the display refresh, `?scene=many` picks the scene, and `window.meProbe` gives the times to the page.
 
-Wyniki (Chromium 156, RTX 3070, canvas 1280×720, `?bench`, średnia z 30 klatek, 0 błędów WebGPU):
+Results (Chromium 156, RTX 3070, a 1280×720 canvas, `?bench`, an average of 30 frames, 0 WebGPU errors):
 
-| scena | klatka | CPU: `SceneRenderer::render` | CPU: tłumaczenie na WebGPU | GPU (znaczniki czasu) |
+| scene | frame | CPU: `SceneRenderer::render` | CPU: translation to WebGPU | GPU (timestamps) |
 |---|---|---|---|---|
 | simple | 1.93 ms | 0.09 ms | 0.26 ms | 0.67 ms |
-| many (6000 obiektów, 400 świateł) | 6.98 ms | 3.95 ms | 0.38 ms | 4.50 ms |
+| many (6000 objects, 400 lights) | 6.98 ms | 3.95 ms | 0.38 ms | 4.50 ms |
 
-Rozmiar: `me_web_probe.wasm` 3.0 MB (1.05 MB po gzip), `.js` 232 KB, `.data` z 75 shaderami WGSL 0.5 MB (bez `--closure`).
+Size: `me_web_probe.wasm` 3.0 MB (1.05 MB after gzip), `.js` 232 KB, `.data` with 75 WGSL shaders 0.5 MB (without `--closure`).
 
-Co trzeba było zmienić (zrobione, desktop bez zmian zachowania):
+What had to change (done, the desktop without behaviour changes):
 
-- powierzchnia z elementu `#canvas`, jeden adapter przeglądarki zamiast łańcucha D3D12 / D3D11 / Vulkan, bez przełączników Dawna (`DawnTogglesDescriptor`), bez `wgpuSurfacePresent` (przeglądarka pokazuje canvas po zakończeniu zadania klatki);
-- tekstura canvasu brana w `endFrame`, po nagraniu i przetłumaczeniu klatki, nie w `beginFrame`: żyje tylko do końca zadania, w którym ją wzięto, a każde czekanie backendu (Asyncify) kończy zadanie. Cele widoku tworzone w klatce czyszczą się przez `immediate()`, więc tekstura z `beginFrame` była niszczona, a przeglądarka odrzucała całą pierwszą klatkę razem z tablicami nieba liczonymi raz (czarny obraz, 1 błąd WebGPU);
-- `depthClearValue` zawsze skończone: przeglądarka odrzuca NaN, którym `webgpu.h` oznacza „bez wartości” (natywny Dawn go ignoruje, gdy głębia nie jest czyszczona);
-- `timestampWrites` z obydwoma indeksami: emdawnwebgpu przekazuje „undefined” (`0xFFFFFFFF`) jako liczbę, więc brakująca strona trafia do zapasowego zapytania puli, którego nikt nie czyta;
-- nazwa karty: przeglądarka jej nie podaje (prywatność), więc `Caps::adapterName` to producent i architektura (np. `nvidia ampere`);
-- błąd ogólny znaleziony przez próbę: `SceneRenderer` stosował ograniczenia poziomu Compat dopiero w `setQuality()` / `setShadowSettings()`, więc kod, który ich nie wołał, dostawał na Compat domyślną jakość z GTAO. Teraz `init()` ogranicza też wartości domyślne. Przeglądarka to wykryła, bo odrzuciła potok `csGTAO` (otwarta sprawa niżej).
+- the surface from the `#canvas` element, one browser adapter instead of the D3D12 / D3D11 / Vulkan chain, no Dawn toggles (`DawnTogglesDescriptor`), no `wgpuSurfacePresent` (the browser shows the canvas after the frame task ends);
+- the canvas texture taken in `endFrame`, after recording and translating the frame, not in `beginFrame`: it lives only until the end of the task in which it was taken, and every backend wait (Asyncify) ends the task. View targets created in the frame are cleared through `immediate()`, so the texture from `beginFrame` was destroyed, and the browser rejected the whole first frame together with the sky tables computed once (a black image, 1 WebGPU error);
+- `depthClearValue` always finite: the browser rejects the NaN with which `webgpu.h` marks "no value" (native Dawn ignores it when depth is not cleared);
+- `timestampWrites` with both indices: emdawnwebgpu passes "undefined" (`0xFFFFFFFF`) as a number, so the missing side goes to a spare query of the pool that nobody reads;
+- the card name: the browser does not give it (privacy), so `Caps::adapterName` is the vendor and architecture (e.g. `nvidia ampere`);
+- a general bug found by the probe: `SceneRenderer` applied the Compat tier limits only in `setQuality()` / `setShadowSettings()`, so code that did not call them got the default quality with GTAO on Compat. Now `init()` also limits the defaults. The browser detected it because it rejected the `csGTAO` pipeline (an open issue above).
 
-Założenia RHI i Compat sprawdzone pod kątem przeglądarki:
+RHI and Compat assumptions checked with the browser in mind:
 
-- **Wątki.** Renderer i backend nie tworzą wątków; próba działa bez `-pthread` (bez `SharedArrayBuffer` i nagłówków COOP / COEP). Wątki potoków biblioteki RHI (`PipelineLibrary.cpp`) w buildzie bez pthreads nie powstają: zadanie wykonuje się w miejscu zlecenia (backend WebGPU w przeglądarce i tak żadnego nie zleca). Nic nie blokuje.
-- **Czekanie na GPU.** Backend czeka synchronicznie (`wgpuInstanceWaitAny`): na adapter i urządzenie, w `beginFrame` na klatkę sprzed dwóch, na odczyty (bufory Readback, znaczniki czasu), w `immediate()` i `waitIdle()`. W przeglądarce to działa tylko z `-sASYNCIFY` (próba go używa), co kosztuje rozmiar i narzut każdego czekania. To jedyne założenie, które trzeba zmienić przed grą w przeglądarce: `beginFrame` sprawdza zakończenie klatki bez czekania (przyszłości WebGPU z callbackiem `AllowProcessEvents`, a gdy klatka nie jest gotowa, pętla oddaje sterowanie przeglądarce), odczyty i znaczniki czasu są gotowe, gdy przyjdzie ich callback (renderer już dziś bierze je z opóźnieniem 2 klatek), a `immediate()` zostaje na czas ładowania. Alternatywa bez przebudowy: JSPI zamiast Asyncify, gdy będzie w przeglądarkach, na które gra celuje. Szacunek: kilka dni w backendzie, bez zmian w rendererze.
-- **Mapowanie buforów.** RHI daje stale zmapowane bufory Upload; backend trzyma ich kopię w pamięci wasm. Bez `MEM_WRITE_WATCH` (tylko Windows) wysyła przed submitem cały bufor, co przy dużych buforach Upload jest drogie. Wymaga to jawnego `Device::flush` po zapisie w rendererze (otwarta sprawa z etapu 4); działa już teraz, tylko wolniej.
-- **Ładowanie plików.** Renderer czyta shadery przez `std::ifstream`; w próbie leżą w systemie plików Emscriptena (`--preload-file`). Gra potrzebuje asynchronicznego pobierania assetów: `AssetDatabase` czyta dziś synchronicznie z dysku, więc w przeglądarce assety mapy muszą być pobrane (fetch, pamięć podręczna w OPFS albo IndexedDB), zanim mapa się załaduje.
-- **Rozmiar.** 1 MB wasm po kompresji za cały renderer; nie blokuje.
+- **Threads.** The renderer and the backend create no threads; the probe runs without `-pthread` (without `SharedArrayBuffer` and COOP / COEP headers). The pipeline threads of the RHI library (`PipelineLibrary.cpp`) are not created in a build without pthreads: a job runs where it is submitted (the WebGPU backend in the browser submits none anyway). Nothing blocks.
+- **Waiting for the GPU.** The backend waits synchronously (`wgpuInstanceWaitAny`): for the adapter and device, in `beginFrame` for the frame from two frames ago, for readbacks (Readback buffers, timestamps), in `immediate()` and `waitIdle()`. In the browser this only works with `-sASYNCIFY` (the probe uses it), which costs size and overhead on every wait. This is the only assumption that has to change before a game in the browser: `beginFrame` checks frame completion without waiting (WebGPU futures with an `AllowProcessEvents` callback, and when the frame is not ready, the loop yields to the browser), readbacks and timestamps are ready when their callback arrives (the renderer already takes them with a 2-frame delay today), and `immediate()` stays for loading. An alternative without a rebuild: JSPI instead of Asyncify, once it is in the browsers the game targets. Estimate: a few days in the backend, no changes in the renderer.
+- **Buffer mapping.** The RHI gives persistently mapped Upload buffers; the backend keeps their copy in wasm memory. Without `MEM_WRITE_WATCH` (Windows only) it sends the whole buffer before a submit, which is expensive with large Upload buffers. This needs an explicit `Device::flush` after writes in the renderer (an open issue from stage 4); it works already, only slower.
+- **Loading files.** The renderer reads shaders through `std::ifstream`; in the probe they are in Emscripten's file system (`--preload-file`). A game needs asynchronous asset fetching: `AssetDatabase` reads synchronously from disk today, so in the browser a map's assets have to be downloaded (fetch, a cache in OPFS or IndexedDB) before the map loads.
+- **Size.** 1 MB of compressed wasm for the whole renderer; not a blocker.
 
-### 13.2. Co jeszcze do gry w przeglądarce
+### 13.2. What else a game in the browser needs
 
-| Część | Co | Szacunek |
+| Part | What | Estimate |
 |---|---|---|
-| Backend: czekanie | jak wyżej, bez Asyncify | dni |
-| Klient C# | Gameplay C# jest dziś hostowany przez `me.scripting.dotnet` (hostfxr, CoreCLR). W przeglądarce .NET działa jako WebAssembly (Mono, `browser-wasm`); silnik C++ trzeba zlinkować w ten sam moduł (natywne biblioteki .NET dla wasm), a interfejs `NativeApi` przenieść z wskaźników funkcji CoreCLR na wywołania w obrębie modułu. Bez JIT, więc kod gry kompilowany AOT. | tygodnie do miesięcy, największa część |
-| Sieć | ENet / UDP nie istnieje w przeglądarce. Transport klienta przez WebTransport (datagramy, najbliżej obecnego modelu kanałów niezawodnych i zawodnych; serwer potrzebuje HTTP/3) albo WebSocket (TCP, prostszy, opóźnienia przy stratach). `me.net` ma transport za interfejsem (`EnetTransport`), więc to nowa implementacja po obu stronach. | tygodnie |
-| Assety | pobieranie po HTTP, pamięć podręczna, kompresja tekstur zależna od urządzenia (BC na desktopie; ASTC / ETC2 na mobilnych przeglądarkach) | tygodnie |
-| Okno, wejście | port SDL3 działa (próba) | dni (pełny ekran, blokada kursora, gamepad) |
-| Dźwięk | `me.audio` przez Web Audio (zależnie od biblioteki dźwięku) | do sprawdzenia |
+| Backend: waiting | as above, without Asyncify | days |
+| C# client | C# gameplay is hosted today by `me.scripting.dotnet` (hostfxr, CoreCLR). In the browser .NET runs as WebAssembly (Mono, `browser-wasm`); the C++ engine has to be linked into the same module (.NET native libraries for wasm), and the `NativeApi` interface moved from CoreCLR function pointers to calls within the module. No JIT, so game code is compiled AOT. | weeks to months, the largest part |
+| Networking | ENet / UDP does not exist in the browser. A client transport through WebTransport (datagrams, closest to the current model of reliable and unreliable channels; the server needs HTTP/3) or WebSocket (TCP, simpler, latency spikes with packet loss). `me.net` has the transport behind an interface (`EnetTransport`), so it is a new implementation on both sides. | weeks |
+| Assets | download over HTTP, a cache, device-dependent texture compression (BC on desktop; ASTC / ETC2 in mobile browsers) | weeks |
+| Window, input | the SDL3 port works (the probe) | days (full screen, cursor lock, gamepad) |
+| Audio | `me.audio` through Web Audio (depending on the audio library) | to be checked |
 
 ### 13.3. Mobile
 
-- **Android, Vulkan.** Większość urządzeń ma Vulkan 1.1, więc poziom Compat jest ścieżką główną. Full na urządzeniach z Vulkanem 1.3 i buffer device address (nowsze, wyższej klasy). Backend Vulkana obsługuje oba poziomy bez zmian. Brakuje: buildu (NDK, Gradle, SDL3 na Androidzie), obrotu ekranu (`preTransform` swapchainu), cyklu życia aplikacji (utrata powierzchni w tle) i hosta C# (.NET na Androidzie przez Mono z AOT). Szacunek: tygodnie na sam renderer, więcej z C# i siecią.
-- **GPU kafelkowe** (praktycznie wszystkie mobilne). RenderGraph ma już jawne `load` / `store` każdego załącznika, a to jest najważniejsze: pass, który nie potrzebuje poprzedniej zawartości, ma `Clear` / `DontCare`, a głębia, której nikt potem nie czyta, `store = None`. Do zrobienia: przegląd passów pod tym kątem (dziś część zapisuje głębię „na wszelki wypadek”), załączniki tymczasowe (`VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`, w RHI flaga tekstury „transient”), łączenie sąsiednich passów o tym samym rozmiarze w jeden render pass z subpassami albo `VK_KHR_dynamic_rendering_local_read` (np. nieprzezroczyste + przezroczyste + rozwiązanie MSAA). Na Compat mniej efektów pełnoekranowych (już jest) to też mniej przepustowości.
-- **iOS.** Nie ma natywnego Vulkana; drogi: WebGPU przez Dawn z backendem Metal (ten sam backend WebGPU silnika, poziom Compat; Dawn buduje się na iOS) albo MoltenVK (Vulkan na Metalu; Full wymagałby funkcji, których MoltenVK nie ma w całości). Rekomendacja: Dawn, bo ten sam kod co przeglądarka i Windows bez Vulkana. C# na iOS tylko AOT (bez JIT i bez hostfxr), czyli ten sam problem co w przeglądarce.
+- **Android, Vulkan.** Most devices have Vulkan 1.1, so the Compat tier is the main path. Full on devices with Vulkan 1.3 and buffer device address (newer, higher-end). The Vulkan backend handles both tiers without changes. Missing: the build (NDK, Gradle, SDL3 on Android), screen rotation (the swapchain's `preTransform`), the application lifecycle (losing the surface in the background) and the C# host (.NET on Android through Mono with AOT). Estimate: weeks for the renderer alone, more with C# and networking.
+- **Tiled GPUs** (practically all mobile ones). The RenderGraph already has explicit `load` / `store` for every attachment, and that is the most important part: a pass that does not need the previous contents has `Clear` / `DontCare`, and depth that nobody reads afterwards has `store = None`. To do: a review of passes from this angle (today some store depth "just in case"), transient attachments (`VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`, a "transient" texture flag in the RHI), merging neighbouring passes of the same size into one render pass with subpasses or `VK_KHR_dynamic_rendering_local_read` (e.g. opaque + transparent + MSAA resolve). Fewer full-screen effects on Compat (already the case) also means less bandwidth.
+- **iOS.** There is no native Vulkan; the routes: WebGPU through Dawn with the Metal backend (the same WebGPU backend of the engine, the Compat tier; Dawn builds on iOS) or MoltenVK (Vulkan on Metal; Full would need features MoltenVK does not fully have). Recommendation: Dawn, because it is the same code as the browser and Windows without Vulkan. C# on iOS is AOT only (no JIT and no hostfxr), i.e. the same problem as in the browser.
