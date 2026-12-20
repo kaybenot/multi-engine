@@ -471,7 +471,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     std::map<fs::path, std::string> kept;
     for (const fs::path& dir : dirs)
         for (const char* name : {kClientConnectionFile, kServerListenFile})
-            if (std::ifstream in(dir / name); in) kept[dir / name] = std::string(std::istreambuf_iterator<char>(in), {});
+            if (std::ifstream file(dir / name); file) kept[dir / name] = std::string(std::istreambuf_iterator<char>(file), {});
     for (const fs::path& dir : dirs) {
         fs::remove_all(dir, ec);
         if (ec) {
@@ -576,7 +576,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             }
             if (answer.contains("auth")) sideConfig.settings.section("Auth") = answer["auth"];
             for (const nlohmann::json& f : answer.value("files", nlohmann::json::array())) {
-                if (!copyFile(fs::u8path(f.value("from", std::string())), side.dir / fs::u8path(f.value("to", std::string())), error)) return false;
+                if (!copyFile(pathFromUtf8(f.value("from", std::string())), side.dir / pathFromUtf8(f.value("to", std::string())), error)) return false;
                 log("build:   " + f.value("to", std::string()) + " (" + f.value("why", std::string("sign-in")) + ")");
             }
         }
@@ -602,7 +602,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
                 const uint16_t port = p.settings.get<NetworkSettings>().port;
                 text = (client ? clientConnectionJson({"127.0.0.1", port}) : serverListenJson({port, ""})).dump(2) + "\n";
             }
-            if (std::ofstream out(file); !(out << text)) {
+            if (std::ofstream stream(file); !(stream << text)) {
                 if (error) *error = "cannot write " + pathToUtf8(file);
                 return false;
             }

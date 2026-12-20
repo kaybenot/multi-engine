@@ -613,9 +613,9 @@ int main(int argc, char** argv) {
             ImGui::TextDisabled("tier: %s", g.tierReason.c_str());
             ImGui::TextDisabled("API: %s", g.backendReason.c_str());
             ImGui::PopTextWrapPos();
-            const FrameStats& frame = lastFrameStats();
-            if (frame.gpuMs >= 0)
-                ImGui::TextDisabled("GPU %.2f ms, %u draws, %llu triangles", frame.gpuMs, frame.drawCalls, static_cast<unsigned long long>(frame.triangles));
+            const FrameStats& stats = lastFrameStats();
+            if (stats.gpuMs >= 0)
+                ImGui::TextDisabled("GPU %.2f ms, %u draws, %llu triangles", stats.gpuMs, stats.drawCalls, static_cast<unsigned long long>(stats.triangles));
         }
         ImGui::End();
         if (debugOverlay && host && host->cellStreamer())

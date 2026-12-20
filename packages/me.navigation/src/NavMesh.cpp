@@ -129,11 +129,11 @@ AssetLoaderSet& navMeshLoaders() {
                     const std::filesystem::path folder = index.parent_path();
                     NavMeshBake bake;
                     if (!readNavMeshFolder(folder, bake, false, error)) return nullptr;
-                    std::shared_ptr<NavMeshSet> set = createNavMeshSet(bake, error);
-                    if (!set) return nullptr;
-                    set->folder = folder;
-                    set->stamp = navMeshStamp(folder);
-                    return set;
+                    std::shared_ptr<NavMeshSet> loaded = createNavMeshSet(bake, error);
+                    if (!loaded) return nullptr;
+                    loaded->folder = folder;
+                    loaded->stamp = navMeshStamp(folder);
+                    return loaded;
                 },
                 setBytes, options);
         },

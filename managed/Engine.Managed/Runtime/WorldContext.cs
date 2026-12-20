@@ -338,7 +338,7 @@ internal sealed unsafe class GlobalContext : WorldContext
     public override string Name => "global";
 
     /// <summary>The global game code of this server process (RPCs reach it before the map instance, on the same thread).</summary>
-    internal static GlobalContext? Current;
+    internal static new GlobalContext? Current;
 
     // it hears every message of every player: most of them are for the map instances
     protected override bool ReportsUnhandled(uint rpcId) => false;

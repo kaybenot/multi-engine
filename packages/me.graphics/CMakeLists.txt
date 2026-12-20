@@ -27,6 +27,6 @@ me_add_package(
         ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp
     # volk is static: every library using Vulkan gets its own function pointers (bindVulkan()).
     LINK me_volk me_imgui SDL3::SDL3)
-target_include_directories(me_graphics PUBLIC ${vma_SOURCE_DIR}/include)
+target_include_directories(me_graphics SYSTEM PUBLIC ${vma_SOURCE_DIR}/include)  # third-party: no warnings from it
 target_compile_definitions(me_graphics PRIVATE IMGUI_IMPL_VULKAN_USE_VOLK)
 add_library(MultiEngine::volk ALIAS me_volk)

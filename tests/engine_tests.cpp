@@ -609,14 +609,14 @@ static void testAssetManager() {
     {
         manager.invalidateAll<Note>(true);
         manager.setBudget<Note>(8);
-        AssetRef<Note> held = manager.loadNow<Note>(a);  // 5 bytes, held
+        AssetRef<Note> heldRef = manager.loadNow<Note>(a);  // 5 bytes, held
         CHECK(manager.get<Note>(b) != nullptr);          // 5 bytes, nobody holds it
         CHECK(manager.typeStats<Note>().assets == 2);    // used a moment ago: both stay
         for (int i = 0; i < 3; ++i) manager.pollChanges();  // frames pass
         manager.trim(1000);
         const AssetManager::TypeStats s = manager.typeStats<Note>();
         CHECK(s.assets == 1 && s.bytes == 5 && s.budget == 8 && s.evicted == 1);
-        CHECK(held.get() && held.get()->text == "seven");
+        CHECK(heldRef.get() && heldRef.get()->text == "seven");
         CHECK(manager.get<Note>(b) && manager.get<Note>(b)->text == "eight");  // read again when asked for
         manager.setBudget<Note>(0);
     }
