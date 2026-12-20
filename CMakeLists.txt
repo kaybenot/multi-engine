@@ -1,4 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
+# With a compiler cache (sccache, ccache) as the launcher, e.g. in CI: MSVC's debug info goes into the objects (/Z7),
+# because a shared PDB (/Zi) can't be cached. Without one nothing changes.
+if(DEFINED ENV{CMAKE_CXX_COMPILER_LAUNCHER} OR CMAKE_CXX_COMPILER_LAUNCHER)
+    if(POLICY CMP0141)
+        cmake_policy(SET CMP0141 NEW)
+        set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
+    endif()
+endif()
 project(MultiEngine VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -37,7 +45,9 @@ function(me_warnings target)
         target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
         # Release with symbols in separate PDB files (no effect on the code): the profiler's C++
         # sampling names functions from them, crash dumps and debuggers use them too.
-        target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:/Zi /FS>)
+        if(NOT CMAKE_MSVC_DEBUG_INFORMATION_FORMAT)
+            target_compile_options(${target} PRIVATE $<$<CONFIG:Release>:/Zi /FS>)
+        endif()
         get_target_property(_type ${target} TYPE)
         if(NOT _type STREQUAL "STATIC_LIBRARY")
             target_link_options(${target} PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
