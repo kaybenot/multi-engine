@@ -297,6 +297,15 @@ void testChains() {
         d->chain = {element("dl", "me.delay"), element("rv", "me.reverb")};
         d->tracks[0].clips[0].loop = true;
         d->spatial = true;
+        // modulations of every kind that runs on the audio thread
+        d->assignIds();
+        Modulation lfo, env, time, follow;
+        lfo.target = "t1.eq.gain", lfo.source = ModSource::Lfo, lfo.depth = 3.0f, lfo.lfoShape = LfoShape::SampleAndHold, lfo.rate = 20.0f;
+        env.target = "event.volume", env.source = ModSource::Envelope, env.depth = 20.0f;
+        time.target = "t1.volume", time.source = ModSource::Time, time.points = {{0.0f, 0.0f}, {1.0f, -6.0f}};
+        follow.target = "dl.mix", follow.source = ModSource::Follower, follow.follow = "t1", follow.depth = 0.5f;
+        d->modulations = {lfo, env, time, follow};
+        d->assignIds();
         PlayParams pp;
         pp.owner = &g_owner;
         pp.positioned = true;

@@ -163,8 +163,21 @@ struct Param {
     float target = 0.0f;
     float min = 0.0f, max = 1.0f;
     float seekSpeed = 0.0f;
+    bool whole = false;  // a discrete or labeled parameter: whole numbers, no seeking between them
+    const std::vector<std::string>* labels = nullptr;  // labeled: in the event's (or project's) description
+    void set(const AudioParameterDesc& d) {
+        min = d.min;
+        max = d.max;
+        seekSpeed = d.seekSpeed;
+        whole = d.kind != ParameterKind::Continuous;
+        labels = d.kind == ParameterKind::Labeled ? &d.labels : nullptr;
+    }
+    float constrain(float v) const {
+        v = std::clamp(v, min, max);
+        return whole ? std::round(v) : v;
+    }
     void step(float dt) {
-        if (seekSpeed <= 0.0f) {
+        if (seekSpeed <= 0.0f || whole) {
             current = target;
             return;
         }
@@ -243,7 +256,18 @@ struct Instance {
     float appliedGain = -1.0f, appliedPitch = -1.0f;
     bool faded = false;  // the event's fade-in was applied
     bool metering = false;  // per-track meters (setTrackMetering)
+    // modulation: what the node was told of the timeline and the release; built-in parameters
+    Frame sentBase = INT64_MIN;
+    int sentPass = -2;
+    bool released = false;     // AudioEngine::release
+    bool sentRelease = false;
+    float builtin[5] = {0, 0, 0, 0, 0};  // Distance, Direction, Elevation, Speed, Occlusion
+    Vec3 lastPosition;
+    bool hasLastPosition = false;
 };
+
+// The parameters the engine sets for positioned instances, in the order of Instance::builtin.
+const char* const kBuiltinParams[] = {"Distance", "Direction", "Elevation", "Speed", "Occlusion"};
 
 // Events are assets of the AssetManager (me/assets/AssetManager.h): read at first use, read again when the
 // file changes (a file that broke keeps its last good version).
@@ -739,9 +763,7 @@ struct AudioEngine::Impl {
         for (const AudioParameterDesc& p : settings.globalParameters) {
             auto [it, added] = globals.try_emplace(p.name);
             Param& g = it->second;
-            g.min = p.min;
-            g.max = p.max;
-            g.seekSpeed = p.seekSpeed;
+            g.set(p);
             if (added) g.current = g.target = p.defaultValue;
             g.current = std::clamp(g.current, p.min, p.max);
             g.target = std::clamp(g.target, p.min, p.max);
@@ -1014,6 +1036,71 @@ struct AudioEngine::Impl {
     }
 
     // The event's chain: its effects, the fader and (3D) the spatializer. Null for a 2D event without effects.
+    // The instance's modulations against the chains it runs (null: none).
+    std::unique_ptr<ModProgram> makeMods(const Instance& inst, EffectChain* event, const std::vector<EffectChain*>& tracks, const ModProgram* previous) const {
+        if (inst.desc->modulations.empty()) return nullptr;
+        struct View {
+            EffectChain* event;
+            const std::vector<EffectChain*>* tracks;
+        } view{event, &tracks};
+        auto index = [](int track, const std::string& element, const void* user) {
+            const View& v = *static_cast<const View*>(user);
+            EffectChain* c = track < 0 ? v.event : (track < static_cast<int>(v.tracks->size()) ? (*v.tracks)[static_cast<size_t>(track)] : nullptr);
+            return c ? c->find(element) : -1;
+        };
+        auto p = ModProgram::build(*inst.desc, static_cast<uint32_t>(inst.id * 2654435761u), index, &view, previous);
+        if (p && p->empty()) p.reset();
+        if (p)  // curves against parameters, evaluated here every tick
+            for (auto& t : p->targets()) t.control.store(modControl(inst, t), std::memory_order_relaxed);
+        return p;
+    }
+
+    // The sum of a target's curves against parameters (control thread).
+    float modControl(const Instance& inst, const ModProgram::Target& t) const {
+        float sum = 0.0f;
+        const auto& mods = inst.desc->modulations;
+        for (int i : t.curves)
+            if (i >= 0 && i < static_cast<int>(mods.size())) sum += mods[static_cast<size_t>(i)].evaluate(paramValue(inst, mods[static_cast<size_t>(i)].parameter));
+        return sum;
+    }
+
+    // Every tick for a real instance: built-in parameters, the timeline and release for the node's modulations,
+    // and its curves against parameters.
+    void updateMods(Instance& inst, Frame nowFrame, float dt) {
+        if (inst.positioned) {
+            const Listener l = listenerOf(inst.owner);
+            SpatialParams sp;
+            sp.source = inst.position;
+            sp.listener = l.position;
+            sp.listenerForward = l.forward;
+            sp.listenerUp = l.up;
+            const Vec3 dir = directionInListenerSpace(sp);
+            inst.builtin[0] = std::sqrt(distanceSq(inst.position, l.position));
+            inst.builtin[1] = std::atan2(dir.x, -dir.z) * 57.29578f;                        // degrees, + to the right
+            inst.builtin[2] = std::asin(std::clamp(dir.y, -1.0f, 1.0f)) * 57.29578f;          // degrees, + above
+            if (inst.hasLastPosition && dt > 0.0f) {
+                const float speed = std::sqrt(distanceSq(inst.position, inst.lastPosition)) / dt;
+                inst.builtin[3] += (speed - inst.builtin[3]) * std::min(1.0f, dt / 0.1f);  // smoothed over 0.1 s
+            }
+            inst.lastPosition = inst.position;
+            inst.hasLastPosition = true;
+            AudioEffect* spatial = inst.node ? inst.node->spatialEffect() : nullptr;
+            inst.builtin[4] = spatial ? std::clamp(spatial->readout(0), 0.0f, 1.0f) : 0.0f;
+        }
+        if (!inst.node || !inst.node->mods()) return;
+        const AudioEventDesc& d = *inst.desc;
+        if (inst.baseFrame != inst.sentBase || inst.releasedPass != inst.sentPass) {
+            inst.node->setClock(inst.baseFrame, d.loopRegion, d.loopStart, d.loopEnd, inst.releasedPass);
+            inst.sentBase = inst.baseFrame;
+            inst.sentPass = inst.releasedPass;
+        }
+        if ((inst.released || inst.stopping) && !inst.sentRelease) {
+            inst.node->setRelease(nowFrame);
+            inst.sentRelease = true;
+        }
+        for (auto& t : inst.node->mods()->targets()) t.control.store(modControl(inst, t), std::memory_order_relaxed);
+    }
+
     std::unique_ptr<EffectChain> makeEventChain(const Instance& inst, uint32_t channels) const {
         const AudioEventDesc& d = *inst.desc;
         if (d.chain.empty() && !inst.positioned) return nullptr;
@@ -1126,7 +1213,20 @@ struct AudioEngine::Impl {
                 setup.sends[t].emplace_back(static_cast<int>(it - sendBuses.begin()) + 1, dbToGain(s.levelDb));
             }
         setup.outputs = 1 + static_cast<uint32_t>(sendBuses.size());
+        {
+            std::vector<EffectChain*> tracks;
+            for (auto& c : setup.trackChains) tracks.push_back(c.get());
+            setup.mods = makeMods(inst, setup.chain.get(), tracks, nullptr);
+        }
         inst.node = std::make_unique<EventNode>(std::move(setup));
+        inst.sentBase = INT64_MIN;
+        inst.sentPass = -2;
+        inst.sentRelease = false;
+        if (inst.node->valid() && inst.node->mods()) {  // the first block already knows where the timeline is
+            inst.node->setClock(inst.baseFrame, d.loopRegion, d.loopStart, d.loopEnd, inst.releasedPass);
+            inst.sentBase = inst.baseFrame;
+            inst.sentPass = inst.releasedPass;
+        }
         if (!inst.node->valid()) {
             inst.node.reset();
             inst.spatialized = false;
@@ -1232,6 +1332,9 @@ struct AudioEngine::Impl {
 
     float paramValue(const Instance& inst, const std::string& name) const {
         if (auto it = inst.params.find(name); it != inst.params.end()) return it->second.current;
+        if (inst.positioned && !name.empty() && name[0] >= 'A' && name[0] <= 'Z')
+            for (int i = 0; i < 5; ++i)
+                if (name == kBuiltinParams[i]) return inst.builtin[i];
         if (auto it = globals.find(name); it != globals.end()) return it->second.current;
         return 0.0f;
     }
@@ -1491,6 +1594,7 @@ struct AudioEngine::Impl {
         }
         if (inst.paused) return true;
         if (inst.node) inst.node->collect();
+        if (inst.real) updateMods(inst, nowFrame, dt);
         const bool ringing = inst.node && inst.node->ringing();  // a tail of its effects, a room's reverb
         if (inst.node)
             if (const std::string fault = inst.node->takeFault(); !fault.empty() && warnedFaulty.insert(fault).second)
@@ -1997,13 +2101,11 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     for (const AudioTrack& track : d.tracks) inst->triggeredPass.emplace_back(track.clips.size(), -1);
     for (const AudioParameterDesc& p : d.parameters) {
         Param& v = inst->params[p.name];
-        v.min = p.min;
-        v.max = p.max;
-        v.seekSpeed = p.seekSpeed;
+        v.set(p);
         v.current = v.target = p.defaultValue;
     }
     for (const auto& [name, value] : params.parameters)
-        if (auto it = inst->params.find(name); it != inst->params.end()) it->second.current = it->second.target = std::clamp(value, it->second.min, it->second.max);
+        if (auto it = inst->params.find(name); it != inst->params.end()) it->second.current = it->second.target = it->second.constrain(value);
     if (!m.findBus(d.bus)) logWarn("audio: bus '{}' is not in Mixer.json: the event plays on Master", d.bus);
     m.resolveFiles(eventId, d, inst->files);
     // decoded in the background from now, unless nobody hears it yet (a loop out of range decodes nothing)
@@ -2112,6 +2214,7 @@ void AudioEngine::release(InstanceId id) {
     Instance& inst = *it->second;
     const AudioEventDesc& d = *inst.desc;
     const Frame nowFrame = m.instanceNow(inst, m.engineTime());
+    inst.released = true;  // envelopes of its modulations go to their release
     if (d.loopRegion && inst.releasedPass == INT_MAX) {
         inst.releasedPass = Impl::timelineAt(d, m.tauOf(inst, nowFrame), INT_MAX).first;
         // what was scheduled for the next pass will not play; what this pass cut at loopEnd plays on
@@ -2241,8 +2344,32 @@ void AudioEngine::setParameter(InstanceId id, std::string_view name, float value
         setGlobalParameter(name, value, immediate);
         return;
     }
-    p->second.target = std::clamp(value, p->second.min, p->second.max);
+    p->second.target = p->second.constrain(value);
     if (immediate) p->second.current = p->second.target;
+}
+
+bool AudioEngine::setParameterLabel(InstanceId id, std::string_view name, std::string_view label, bool immediate) {
+    std::lock_guard lock(impl_->mutex);
+    const Param* p = nullptr;
+    if (auto it = impl_->instances.find(id); it != impl_->instances.end())
+        if (auto pi = it->second->params.find(std::string(name)); pi != it->second->params.end()) p = &pi->second;
+    if (!p)
+        if (auto g = impl_->globals.find(std::string(name)); g != impl_->globals.end()) p = &g->second;
+    if (!p || !p->labels) return false;
+    const auto& labels = *p->labels;
+    const auto at = std::find(labels.begin(), labels.end(), label);
+    if (at == labels.end()) return false;
+    const float value = static_cast<float>(at - labels.begin());
+    if (auto it = impl_->instances.find(id); it != impl_->instances.end())
+        if (auto pi = it->second->params.find(std::string(name)); pi != it->second->params.end()) {
+            pi->second.target = value;
+            if (immediate) pi->second.current = value;
+            return true;
+        }
+    Param& g = impl_->globals[std::string(name)];
+    g.target = value;
+    if (immediate) g.current = value;
+    return true;
 }
 
 float AudioEngine::parameter(InstanceId id, std::string_view name) const {
@@ -2260,7 +2387,7 @@ void AudioEngine::setGlobalParameter(std::string_view name, float value, bool im
         p.min = -1e9f;
         p.max = 1e9f;
     }
-    p.target = std::clamp(value, p.min, p.max);
+    p.target = p.constrain(value);
     if (immediate || added) p.current = p.target;
 }
 
@@ -2306,11 +2433,7 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
         }
     std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
     for (auto& [name, p] : inst.params)
-        if (const AudioParameterDesc* pd = d.findParameter(name)) {
-            p.min = pd->min;
-            p.max = pd->max;
-            p.seekSpeed = pd->seekSpeed;
-        }
+        if (const AudioParameterDesc* pd = d.findParameter(name)) p.set(*pd);
     if (!inst.node) return;
     // the node: values change in place, a new shape of a chain crossfades, other changes make it again
     bool remake = d.tracks.size() != old->tracks.size() || d.stream != old->stream || d.bus != old->bus || d.spatial != old->spatial;
@@ -2348,6 +2471,15 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
         }
         for (size_t s = 0; s < track.sends.size(); ++s)
             if (track.sends[s].levelDb != old->tracks[t].sends[s].levelDb) inst.node->setSendGain(static_cast<int>(t), static_cast<int>(s), dbToGain(track.sends[s].levelDb));
+    }
+    // modulations: made again against the chains as they are now (sources keep their state)
+    {
+        std::vector<EffectChain*> tracks;
+        for (size_t t = 0; t < d.tracks.size(); ++t) tracks.push_back(inst.node->trackChain(static_cast<int>(t)));
+        inst.node->swapMods(m.makeMods(inst, inst.node->chain(), tracks, inst.node->mods()));
+        inst.sentBase = INT64_MIN;  // the new program learns the timeline at the next tick
+        inst.sentPass = -2;
+        inst.sentRelease = false;
     }
     for (auto& v : inst.voices) m.applyVoice(inst, *v);  // track volumes
 }

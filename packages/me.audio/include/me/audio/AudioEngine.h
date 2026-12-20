@@ -213,6 +213,9 @@ public:
     void setParameter(InstanceId id, std::string_view name, float value, bool immediate = false);
     float parameter(InstanceId id, std::string_view name) const;  // the value it is at now (seeking)
     void setGlobalParameter(std::string_view name, float value, bool immediate = false);
+    // A labeled parameter (the instance's own, else a global one) by its label ("State" = "Combat"); false when
+    // the parameter has no such label.
+    bool setParameterLabel(InstanceId id, std::string_view name, std::string_view label, bool immediate = false);
     float globalParameter(std::string_view name) const;
     // Where the instance's playhead is on the event's timeline (seconds; -1: not playing).
     float timelinePosition(InstanceId id) const;

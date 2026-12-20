@@ -334,7 +334,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | 1 | New Designer layout, shared controls, templates, shortcuts; `EventNode` renderer; clip editing (offset, slip, cut, clip loop, reverse, gain, normalize, fade curves, crossfade, clip editor, render to file) | done |
 | 2 | Plugin API, registry, `EffectChain` on track / event / bus, `BusStrip` on chains, the nine effects as plugins, sends from tracks, tails, latency, missing / faulty elements, allocation counter, spatializer and fader as elements, Effects panel, sample effect package | done |
 | 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | done |
-| 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | |
+| 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | done |
 | 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | |
 | 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | |
 | 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | |
@@ -489,3 +489,41 @@ Each is checked again (license file, version) when it goes in.
 - **Translations**: the editor translates the English texts of `PluginInfo` (names, categories, descriptions,
   parameters, groups, choices, presets) like any UI text; `audio_tests --plugin-strings` lists them for the
   locale files.
+
+### Stage 4: modulation
+
+- **Format**: `AudioEventDesc::modulations` (`me/audio/Modulation.h`), one entry per modulation with its id
+  (`"m1"`), target address, source and the source's settings. A track's `automation` of version 2 stays what it
+  was (curves of volume and pitch against a parameter, evaluated per tick by the voices) instead of being turned
+  into modulations on reading: old events keep exactly their code path, and both add up. Writing does not add a
+  `modulations` key to an event without any.
+- **Addresses** are resolved when an instance's program is built (`ModProgram::build`, on realizing the instance and
+  on every live edit), never per block: a target becomes an element and parameter index of the chain the instance
+  runs. Parameter ids may contain dots (`band1.gain`), so an address is read from the left: `event.`, a track id,
+  else an element id of the event's chain; the rest after the element id is the parameter id.
+- **Where sources run**: curves in time, LFOs, envelopes and followers on the audio thread once per block (in
+  `EventNode::runMods`, before the voices); curves against parameters on the control thread each tick, written into
+  an atomic per target; random values once, when the program is built. A modulated effect parameter goes to its
+  value over the block without the parameter's own smoothing (the modulation is smooth already). Track and event
+  volume ramp over the block; pitch is applied to the voices' rate.
+- **Units** as planned (section 5). The envelope works downwards: at its top the property has its own value, at 0
+  it is `depth` lower. With that, a volume envelope of depth 60 dB fades in from silence and the knob still shows
+  the level at the top, which is what is mixed.
+- **A live edit keeps the motion**: the new program takes over the phase of LFOs, the envelope's level and the
+  follower's level from sources with the same id, so dragging a rate does not restart anything.
+- **The timeline for curves in time**: the node gets the instance's frame of timeline 0, its loop region and the
+  pass it was released in (`EventNode::setClock`, sent again whenever they change: seek, pause, release) and works
+  out the timeline position per block as the engine's scheduler does.
+- **Followers of buses** read a level slot per bus name that lives as long as the process (`detail::busLevelSlot`),
+  so a node never holds a pointer into a bus strip that the mixer may rebuild.
+- **Built-in parameters** are computed per tick for real 3D instances (Distance, Direction, Elevation, Speed smoothed
+  over 0.1 s). `Occlusion` comes from the spatializer element's readout 0, which `SpatialVoice::occlusion()` feeds
+  (new, default 0; Steam Audio reports the share of the direct sound its simulation takes away).
+- **Parameter kinds**: discrete and labeled parameters are whole numbers and do not seek between values;
+  `AudioEngine::setParameterLabel` sets a labeled one by name. The C# side (constants of labels in the generated
+  `AudioEvents` class, `SetParameter` by label) comes with the C# work of stage 8.
+- **Curve shapes** are per curve (linear, smooth, steps), not per segment: one setting covers what was needed, and
+  the curve editor stays the shared one. The editor draws straight segments whatever the shape (an open issue).
+- **The Designer's layout**: the inspector is now a quarter of the window (19 to 30 lines of text wide) computed
+  each frame; as a resizable child it kept the pixel width it had in a smaller window and squeezed the arrangement.
+- Screenshot: `docs/design/audio-workstation/stage4-modulation.png`.

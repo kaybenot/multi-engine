@@ -30,6 +30,8 @@ me_add_package(
         src/EffectChain.cpp
         src/BuiltinEffects.cpp
         src/EffectsLibrary.cpp
+        src/Modulation.cpp
+        src/ModProgram.cpp
         src/PluginRegistry.cpp
         src/Loudness.cpp
         src/OfflineRender.cpp
@@ -47,6 +49,7 @@ me_add_package(
         editor/AudioEditor.cpp
         editor/AudioUi.cpp
         editor/EffectsUi.cpp
+        editor/ModulationUi.cpp
         editor/AudioDesigner.cpp
         editor/AudioMixerWindow.cpp
         editor/AudioProfilerWindow.cpp

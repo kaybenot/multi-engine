@@ -457,6 +457,7 @@ bool SpatialVoiceEffect::processInterleaved(const ProcessContext& c, const float
 }
 
 bool SpatialVoiceEffect::ringing() const { return voice_ && voice_->ringing(); }
+float SpatialVoiceEffect::readout(int index) const { return index == 0 && voice_ ? voice_->occlusion() : 0.0f; }
 void SpatialVoiceEffect::spatialUpdate(const SpatialParams& p) {
     if (voice_) voice_->update(p);
 }

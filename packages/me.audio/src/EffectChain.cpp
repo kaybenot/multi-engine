@@ -124,6 +124,8 @@ EffectChain::EffectChain(const std::vector<EffectElement>& elements, const Setup
     }
     outChannels_ = ch;
     shared_.assign(values, 0.0f);
+    mods_.assign(values, Mod{});
+    modOn_.assign(values, 0);
     sharedBypass_.assign(elements_.size(), 0);
     copyValues(list, shared_, sharedBypass_);
     audio_ = shared_;
@@ -145,6 +147,30 @@ std::string EffectChain::signature(const std::vector<EffectElement>& elements) {
     std::string s;
     for (const EffectElement& e : elements) s += e.id + ':' + e.plugin + ':' + e.sidechain + ':' + (e.state.is_null() ? std::string() : e.state.dump()) + ';';
     return s;
+}
+
+void EffectChain::setMod(int element, int param, float offset, ModUnit unit, float min, float max) {
+    if (element < 0 || element >= static_cast<int>(elements_.size())) return;
+    const Element& el = *elements_[static_cast<size_t>(element)];
+    if (param < 0 || param >= el.paramCount) return;
+    const size_t i = el.firstValue + static_cast<size_t>(param);
+    mods_[i] = {offset, min, max, unit};
+    modOn_[i] = 1;
+    modded_ = true;
+}
+
+void EffectChain::clearMods() {
+    if (!modded_) return;
+    std::fill(modOn_.begin(), modOn_.end(), uint8_t{0});
+    modded_ = false;
+}
+
+float EffectChain::target(const Element& el, int p) const {
+    const size_t i = el.firstValue + static_cast<size_t>(p);
+    const float v = audio_[i];
+    if (!modded_ || !modOn_[i]) return v;
+    const Mod& m = mods_[i];
+    return applyMod(v, m.offset, m.unit, m.min, m.max);
 }
 
 bool EffectChain::sameShape(const std::vector<EffectElement>& elements) const {
@@ -272,11 +298,11 @@ bool EffectChain::processDirect(const float* io, float* out, uint32_t frames, co
     }
     if (audioBypass_[1]) return false;
     for (int p = 0; p < el.paramCount; ++p) {
-        const float v = audio_[el.firstValue + static_cast<size_t>(p)];
+        const float v = target(el, p);
         if (el.primed && el.current[static_cast<size_t>(p)] != v) return false;  // moving parameters: the full path ramps them
     }
     for (int p = 0; p < el.paramCount; ++p) {
-        const float v = audio_[el.firstValue + static_cast<size_t>(p)];
+        const float v = target(el, p);
         el.current[static_cast<size_t>(p)] = v;
         el.block[static_cast<size_t>(p)] = {v, v};
     }
@@ -341,18 +367,20 @@ void EffectChain::process(const float* io, float* out, uint32_t frames, const fl
         }
         // parameters: from where they are towards their value, in a straight line over the block (smoothed)
         for (int p = 0; p < el.paramCount; ++p) {
-            const float target = audio_[el.firstValue + static_cast<size_t>(p)];
+            const float goal = target(el, p);
             float& now = el.current[static_cast<size_t>(p)];
             ParamValue& v = el.block[static_cast<size_t>(p)];
-            if (!el.primed || now == target) {
-                now = target;
-                v.start = v.end = target;
+            if (!el.primed || now == goal) {
+                now = goal;
+                v.start = v.end = goal;
                 continue;
             }
-            const float smoothing = el.smoothing[static_cast<size_t>(p)];
+            // a modulated parameter goes where its modulation says over the block (the modulation is smooth already)
+            const bool modulated = modded_ && modOn_[el.firstValue + static_cast<size_t>(p)];
+            const float smoothing = modulated ? 0.0f : el.smoothing[static_cast<size_t>(p)];
             const float k01 = smoothing <= blockSeconds ? 1.0f : blockSeconds / smoothing;
-            float end = now + (target - now) * k01;
-            if (std::fabs(end - target) <= 1e-6f * std::max(1.0f, std::fabs(target))) end = target;
+            float end = now + (goal - now) * k01;
+            if (std::fabs(end - goal) <= 1e-6f * std::max(1.0f, std::fabs(goal))) end = goal;
             v.start = now;
             v.end = end;
             now = end;

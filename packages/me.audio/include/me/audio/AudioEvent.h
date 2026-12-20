@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/audio/Modulation.h"
 
 namespace me::audio {
 
@@ -55,12 +56,22 @@ struct AudioEventSound {
 };
 
 // A value game code sets on a playing event (local) or for every event (global, audio.project.json).
+// Continuous: any value in the range; Discrete: whole numbers; Labeled: one of `labels` (the value is its index,
+// game code can name it: "State" = "Combat").
+enum class ParameterKind : uint8_t { Continuous, Discrete, Labeled };
 struct AudioParameterDesc {
     std::string name;
     float min = 0.0f;
     float max = 1.0f;
     float defaultValue = 0.0f;
     float seekSpeed = 0.0f;  // units per second the value moves towards what is set; 0 = at once
+    ParameterKind kind = ParameterKind::Continuous;
+    std::vector<std::string> labels;  // Labeled (min 0, max labels - 1)
+
+    // A value set by game code as this parameter takes it: clamped, whole for Discrete and Labeled.
+    float constrain(float value) const;
+    // The index of a label, or -1.
+    int labelIndex(std::string_view label) const;
 
     nlohmann::json toJson() const;
     static AudioParameterDesc fromJson(const nlohmann::json& j);
@@ -163,6 +174,10 @@ struct AudioEventDesc {
     // kPluginSpatial: the panner, Steam Audio) last, set up from the 3D fields below. Placed explicitly, effects
     // before the spatializer work on the source, after it on the stereo picture.
     std::vector<EffectElement> chain;
+    // Modulations of the event's properties (Modulation.h): curves against parameters and in time, LFOs,
+    // envelopes, random values, followers. (Curves of a track's volume and pitch against a parameter can also be
+    // the track's `automation`, as in version 2 files; both add up.)
+    std::vector<Modulation> modulations;
     // The playhead jumps from loopEnd back to loopStart until the event is released or stopped.
     bool loopRegion = false;
     float loopStart = 0.0f;
@@ -210,7 +225,8 @@ struct AudioEventDesc {
     // The clip a simple event edits (created if there is none).
     AudioClip& simpleInstrument();
     AudioClip& simpleClip() { return simpleInstrument(); }
-    // Gives every track and clip without an id (or with one already used) a new one: "t<n>", "c<n>".
+    // Gives every track, clip and modulation without an id (or with one already used) a new one: "t<n>", "c<n>",
+    // "m<n>".
     void assignIds();
     // Plays until stopped: a loop region or a looping instrument without a length.
     bool loops() const;

@@ -22,6 +22,7 @@
 #include <miniaudio.h>
 
 #include "EffectChain.h"
+#include "ModProgram.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/Spatializer.h"
 
@@ -50,6 +51,8 @@ public:
         uint32_t outputs = 1;  // 1 + the buses tracks send to
         // frames each track is delayed by so that tracks whose chains have less latency line up with the latest
         std::vector<uint32_t> trackDelays;
+        // the event's modulations (null: none)
+        std::unique_ptr<ModProgram> mods;
     };
 
     // What a voice plays (decoded data; owned by the engine, kept alive until the voice is retired).
@@ -123,6 +126,17 @@ public:
     void swapChain(int track, std::unique_ptr<EffectChain> chain);
     // A send's level (gain) now.
     void setSendGain(int track, int send, float gain);
+    // ---- modulation
+    // The program the audio thread runs from its next block (null: none); sources with the same id keep their
+    // state. The old one is freed in collect().
+    void swapMods(std::unique_ptr<ModProgram> mods);
+    // The program the control thread writes curve offsets into (the latest one given), or null.
+    ModProgram* mods() { return mods_; }
+    // Where the event's timeline is, for curves in time and envelopes: engine frame of timeline 0, the loop region
+    // and the pass it was released in (INT_MAX: not released).
+    void setClock(Frame baseFrame, bool loopRegion, double loopStart, double loopEnd, int releasedPass);
+    // The event was released or is stopping (envelopes go to their release), from `frame` on.
+    void setRelease(Frame frame);
     // Any thread: something of the event still sounds though nothing plays into it (a tail of its effects).
     bool ringing() const { return ringing_.load(std::memory_order_relaxed); }
     // The plugin id of an element that went faulty since the last call ("" = none).
@@ -140,7 +154,7 @@ public:
     void process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
 private:
-    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain };
+    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release };
     struct Command {
         Op op = Op::Start;
         uint32_t seq = 0;
@@ -153,6 +167,8 @@ private:
         double rate = 1.0;
         EffectChain* chainPtr = nullptr;    // SwapChain (slot: the track, -1 the event)
         int send = 0;                       // SendGain
+        ModProgram* modsPtr = nullptr;      // SwapMods
+        double loopStart = 0.0, loopEnd = 0.0;  // Clock (frame: timeline 0, slot: released pass, send: loop region)
     };
     struct Voice {  // audio thread
         bool active = false;
@@ -180,7 +196,10 @@ private:
     void apply(const Command& c, Frame now);
     // Mixes one voice into `out` (its track's buffer) for `frames` frames from engine frame `now`. False when it
     // ended.
-    bool render(Voice& v, Frame now, uint32_t frames, float* out);
+    bool render(Voice& v, Frame now, uint32_t frames, float* out, double rateScale);
+    // Audio thread: the modulations' values for this block, applied to the chains; per-track and event gain and rate
+    // factors for the rest of the block.
+    void runMods(Frame now, uint32_t frames);
     // Runs a chain on `io` (in place when the channels stay), crossfading from the chain it replaced.
     void runChain(int slot, float* io, float* out, uint32_t frames, const float* fader);
 
@@ -220,6 +239,27 @@ private:
         uint32_t frames = 0, at = 0;
     };
     std::vector<Align> align_;
+    // modulation: programs owned here (control thread), the audio thread runs `audioMods_`
+    std::vector<std::unique_ptr<ModProgram>> ownedMods_;
+    ModProgram* mods_ = nullptr;
+    struct RetiredMods {
+        uint32_t seq;
+        ModProgram* mods;
+    };
+    std::vector<RetiredMods> retiredMods_;
+    ModProgram* audioMods_ = nullptr;
+    Frame clockBase_ = 0;
+    bool clockSet_ = false, clockLoop_ = false;
+    double clockLoopStart_ = 0.0, clockLoopEnd_ = 0.0;
+    int clockPass_ = INT_MAX;
+    Frame releaseFrame_ = -1;
+    std::vector<float> trackGainNow_, trackGainTo_;  // linear, per track (ramped over a block)
+    std::vector<double> trackRate_;                  // per track
+    float eventGainNow_ = 1.0f, eventGainTo_ = 1.0f;
+    double eventRate_ = 1.0;
+    std::vector<float> trackLevels_;  // RMS of each track's last block (followers)
+    bool modsActive_ = false;
+    bool modsPrimed_ = false;  // the first block of a program (after none) starts at its values, without a ramp
     uint32_t silentFrames_ = 0;
     uint32_t chainTail_ = 0;
     std::atomic<bool> ringing_{false};

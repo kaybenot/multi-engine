@@ -31,6 +31,7 @@
 #include "me/packages/Package.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
+#include "ModProgram.h"
 #include "me/testing/Check.h"
 
 #if defined(_WIN32) && defined(_DEBUG)
@@ -583,6 +584,7 @@ void testAcoustics(AssetId toneId) {
 #include "ClipTests.inl"
 #include "ChainTests.inl"
 #include "EffectTests.inl"
+#include "ModTests.inl"
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -793,6 +795,7 @@ int main(int argc, char** argv) {
     testClips();
     testChains();
     testEffects();
+    testModulation();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

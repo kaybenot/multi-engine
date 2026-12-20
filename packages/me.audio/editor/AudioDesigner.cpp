@@ -8,6 +8,7 @@
 
 #include "AudioUi.h"
 #include "EffectsUi.h"
+#include "ModulationUi.h"
 #include "me/audio/Loudness.h"
 #include "me/audio/OfflineRender.h"
 #include "me/audio/SoundFile.h"
@@ -345,8 +346,12 @@ void AudioDesigner::draw(EditorContext& context) {
     if (ImGui::BeginChild("browser", ImVec2(fs * 15, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) drawBrowser(context);
     ImGui::EndChild();
     ImGui::SameLine();
-    const float middleW = std::max(fs * 20, ImGui::GetContentRegionAvail().x - fs * 19);
-    if (ImGui::BeginChild("event", ImVec2(middleW, 0), ImGuiChildFlags_ResizeX)) {
+    // the inspector takes a quarter of what is left (at least 19 lines of text wide), the arrangement the rest: a
+    // size computed each frame, so a larger window gives the arrangement the room (a resizable child would keep
+    // the pixels it had in a smaller window)
+    const float rest = ImGui::GetContentRegionAvail().x;
+    const float middleW = std::max(fs * 20, rest - std::clamp(rest * 0.27f, fs * 19, fs * 30));
+    if (ImGui::BeginChild("event", ImVec2(middleW, 0), ImGuiChildFlags_None)) {
         if (!loaded_) {
             if (!error_.empty()) ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", error_.c_str());
             ui::emptyState(tr("Open an audio event"), tr("Pick one on the left, or make one with New event (one-shot, loop, music)."), ui::Icon::Audio);
@@ -365,6 +370,11 @@ void AudioDesigner::draw(EditorContext& context) {
                     }
                     if (ImGui::BeginTabItem(tr("Effects"))) {
                         drawEffectsPanel(context);
+                        ImGui::EndTabItem();
+                    }
+                    const std::string modTab = event_.modulations.empty() ? std::string(tr("Modulation")) : trf("Modulation ({})", event_.modulations.size());
+                    if (ImGui::BeginTabItem((modTab + "###modulation").c_str())) {
+                        drawModulationPanel(context);
                         ImGui::EndTabItem();
                     }
                     ImGui::EndTabBar();
@@ -744,7 +754,25 @@ void AudioDesigner::drawParameters(EditorContext& context) {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9);
         {
             ::me::editor::UndoService::Ignore previewOnly;  // a preview value, not part of the event
-            if (ImGui::SliderFloat(p.name.c_str(), &value, p.min, p.max, "%.2f")) engine.setParameter(preview_, p.name, value);
+            if (p.kind == ParameterKind::Labeled && !p.labels.empty()) {
+                const int at = std::clamp(static_cast<int>(value + 0.5f), 0, static_cast<int>(p.labels.size()) - 1);
+                if (ImGui::BeginCombo(p.name.c_str(), p.labels[static_cast<size_t>(at)].c_str())) {
+                    for (size_t k = 0; k < p.labels.size(); ++k)
+                        if (ImGui::Selectable(p.labels[k].c_str(), static_cast<int>(k) == at)) {
+                            value = static_cast<float>(k);
+                            engine.setParameter(preview_, p.name, value);
+                        }
+                    ImGui::EndCombo();
+                }
+            } else if (p.kind == ParameterKind::Discrete) {
+                int v = static_cast<int>(std::lround(value));
+                if (ImGui::SliderInt(p.name.c_str(), &v, static_cast<int>(std::ceil(p.min)), static_cast<int>(std::floor(p.max)))) {
+                    value = static_cast<float>(v);
+                    engine.setParameter(preview_, p.name, value);
+                }
+            } else if (ImGui::SliderFloat(p.name.c_str(), &value, p.min, p.max, "%.2f")) {
+                engine.setParameter(preview_, p.name, value);
+            }
         }
         if (preview_ && engine.playing(preview_) && p.seekSpeed > 0.0f && ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", trf("Now: {:.2f}", engine.parameter(preview_, p.name)).c_str());
@@ -760,14 +788,48 @@ void AudioDesigner::drawParameters(EditorContext& context) {
                     for (AudioClip& in : t.clips)
                         if (in.conditionParameter == p.name) in.conditionParameter = name;
                 }
+                for (Modulation& m : event_.modulations)
+                    if (m.parameter == p.name) m.parameter = name;
                 previewParams_[name] = value;
                 p.name = name;
                 changed = true;
             }
-            changed |= ImGui::DragFloat(tr("Min"), &p.min, 0.05f);
-            changed |= ImGui::DragFloat(tr("Max"), &p.max, 0.05f);
+            static const char* const kKinds[] = {TR_NOOP("Continuous"), TR_NOOP("Whole numbers"), TR_NOOP("Labels")};
+            int kind = static_cast<int>(p.kind);
+            if (ImGui::BeginCombo(tr("Kind"), tr(kKinds[kind]))) {
+                for (int k = 0; k < 3; ++k)
+                    if (ImGui::Selectable(tr(kKinds[k]), k == kind)) {
+                        p.kind = static_cast<ParameterKind>(k);
+                        if (p.kind == ParameterKind::Labeled && p.labels.empty()) p.labels = {"A", "B"};
+                        changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Labels: a state with names (Explore, Combat, Boss); game code sets it by name. Whole numbers: steps, counts."));
+            if (p.kind == ParameterKind::Labeled) {
+                int removeLabel = -1;
+                for (size_t k = 0; k < p.labels.size(); ++k) {
+                    ImGui::PushID(static_cast<int>(k));
+                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8);
+                    changed |= audioui::inputText("##label", p.labels[k]);
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("= %d", static_cast<int>(k));
+                    ImGui::SameLine();
+                    if (p.labels.size() > 1 && ui::iconButton("removeLabel", ui::Icon::Close, tr("Remove the label"))) removeLabel = static_cast<int>(k);
+                    ImGui::PopID();
+                }
+                if (removeLabel >= 0) p.labels.erase(p.labels.begin() + removeLabel), changed = true;
+                if (ui::button(tr("+ Label"))) p.labels.push_back(trf("State {}", p.labels.size() + 1)), changed = true;
+                p.min = 0.0f;
+                p.max = static_cast<float>(p.labels.size() - 1);
+            } else {
+                changed |= ImGui::DragFloat(tr("Min"), &p.min, 0.05f);
+                changed |= ImGui::DragFloat(tr("Max"), &p.max, 0.05f);
+            }
             if (p.max < p.min) p.max = p.min;
             changed |= ImGui::SliderFloat(tr("Default"), &p.defaultValue, p.min, p.max, "%.2f");
+            p.defaultValue = p.constrain(p.defaultValue);
             changed |= ImGui::DragFloat(tr("Seek speed (per s)"), &p.seekSpeed, 0.05f, 0.0f, 1000.0f, p.seekSpeed > 0.0f ? "%.2f" : "instant");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How fast the value follows what game code sets (smooth RPM, intensity). 0 = at once."));
             if (ui::button(tr("Delete parameter"), ui::Icon::Close)) {
@@ -1637,6 +1699,25 @@ void AudioDesigner::drawClipEditor(EditorContext& context) {
 }
 
 // ------------------------------------------------------------------------------------ the effects panel
+
+// The event's modulations: the list and the editor of the selected one (ModulationUi.h).
+void AudioDesigner::drawModulationPanel(EditorContext& context) {
+    AudioEngine& engine = AudioEngine::instance();
+    audioui::ModulationContext ctx;
+    ctx.parameters = audioui::parametersOf(context, event_);
+    for (const std::string& b : audioui::busNames(context)) ctx.buses.push_back(b);
+    const bool playing = preview_ && engine.playing(preview_);
+    ctx.timeline = playing ? engine.timelinePosition(preview_) : NAN;
+    const audio::InstanceId id = preview_;
+    ctx.parameterValue = [this, playing, id](const std::string& name) {
+        if (playing) return AudioEngine::instance().parameter(id, name);
+        auto it = previewParams_.find(name);
+        return it != previewParams_.end() ? it->second : NAN;
+    };
+    ctx.timelineLength = std::max(1.0f, event_.timelineLength(1.0f));
+    ctx.maxDistance = event_.maxDistance;
+    if (audioui::modulationPanel(event_, modSelected_, ctx)) save(context);
+}
 
 // The chain of the selected track (or of another one, or of the event: the sum of the tracks) as a rack of
 // devices, and the track's sends to buses of the mixer.

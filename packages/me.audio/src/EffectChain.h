@@ -53,6 +53,11 @@ public:
     void setValues(const std::vector<EffectElement>& elements);
     // One parameter now (snapshots, modulation): element index, parameter index (control thread).
     void setParam(int element, int param, float value);
+    // Audio thread: a parameter's modulation for this block, an offset in `unit` on top of its value (applied and
+    // clamped to [min, max]; the parameter ramps to it over the block, without its smoothing). clearMods() takes
+    // every modulation off (a new set of modulations).
+    void setMod(int element, int param, float offset, ModUnit unit, float min, float max);
+    void clearMods();
     int find(const std::string& elementId) const;
     int count() const;
     const PluginInfo* info(int element) const;  // null for a missing plugin or the fader
@@ -100,6 +105,15 @@ private:
     std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
     std::vector<float> shared_, audio_;
     std::vector<uint8_t> sharedBypass_, audioBypass_;
+    // modulation (audio thread): per value its offset, unit and range; modOn_ marks the modulated ones
+    struct Mod {
+        float offset = 0.0f, min = 0.0f, max = 1.0f;
+        ModUnit unit = ModUnit::Range;
+    };
+    std::vector<Mod> mods_;
+    std::vector<uint8_t> modOn_;
+    bool modded_ = false;
+    float target(const Element& el, int p) const;
     uint32_t sharedVersion_ = 0, audioVersion_ = 0;
     std::atomic<int> fault_{-1};
 };

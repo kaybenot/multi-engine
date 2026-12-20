@@ -72,6 +72,7 @@ private:
     void drawInspectorPanel(EditorContext& context);
     void drawClipEditor(EditorContext& context);
     void drawEffectsPanel(EditorContext& context);
+    void drawModulationPanel(EditorContext& context);
     std::shared_ptr<audio::AudioEventDesc> previewDesc() const;  // what the preview plays (solo mutes the other tracks)
     void drawShortcuts();
     void newEvent(EditorContext& context, int kind);
@@ -170,6 +171,7 @@ private:
     float previewAngle_ = 60.0f, previewDistance_ = 3.0f;
     std::map<std::string, float> previewParams_;
     std::string newParameter_;
+    int modSelected_ = -1;  // the Modulation tab's selected modulation
     WaveformCache waves_;
     // browser
     std::map<AssetId, std::string> problems_;

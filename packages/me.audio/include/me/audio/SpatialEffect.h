@@ -31,6 +31,7 @@ public:
     void reset() override;
     void process(const ProcessContext& context) override;
     bool ringing() const override;
+    float readout(int index) const override;  // 0: the voice's occlusion (SpatialVoice::occlusion)
     void spatialUpdate(const SpatialParams& params) override;
     bool processInterleaved(const ProcessContext& context, const float* in, float* out) override;
 

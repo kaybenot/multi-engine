@@ -193,6 +193,8 @@ public:
     IPLSource source() const { return source_; }
 
     // Main thread: where the source is for the next direct simulation.
+    // how much of the direct sound the geometry takes away (Steam Audio's occlusion is what gets through)
+    float occlusion() const override { return simulated_.load(std::memory_order_acquire) ? 1.0f - occlusion_.load(std::memory_order_relaxed) : 0.0f; }
     void update(const SpatialParams& p) override {
         if (!source_) return;
         const Acoustics& a = *acoustics_;

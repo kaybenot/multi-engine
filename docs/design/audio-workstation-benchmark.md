@@ -172,3 +172,29 @@ response's length: one complex multiply-add per partition of 128 frames and freq
   all-passes per channel) and the room reverb (8 delay lines with a Householder matrix): 0.3 to 0.5% each.
 - **Meters cost nothing while no one looks**: the spectrum analyzer computes its FFT only while the editor reads
   it.
+
+## Stage 4: modulation
+
+A new scene, `mods-32`: the 32 instances of `chains-32`, each with five modulations (an LFO on the EQ's gain, an
+envelope on the volume, a curve in time on the track's volume, a curve against `Distance` on the pitch, a follower
+on the delay's mix).
+
+| Scene | What | Voices (virtual) | Mix avg ms | 99% ms | Worst ms | % of real time | Tick avg ms | Tick worst ms |
+|---|---|---|---|---|---|---|---|---|
+| oneshots-64 | 64 sounds, 2D, mono | 64 (0) | 0.232 | 0.398 | 0.452 | 2.2% | 0.007 | 0.081 |
+| oneshots-256 | 256 sounds, 2D, mono | 256 (0) | 0.841 | 1.402 | 1.555 | 7.9% | 0.030 | 0.187 |
+| oneshots-64-3d | 64 sounds, 3D (built-in panner), mono | 64 (0) | 0.347 | 0.510 | 0.622 | 3.3% | 0.014 | 0.047 |
+| oneshots-256-3d | 256 sounds, 3D (built-in panner), mono | 256 (0) | 1.355 | 1.750 | 1.947 | 12.7% | 0.072 | 0.221 |
+| oneshots-256-stereo | 256 sounds, 2D, stereo | 256 (0) | 0.888 | 1.563 | 1.791 | 8.3% | 0.030 | 0.079 |
+| chains-32 | 32 3D sounds, each with EQ (3 bands) + compressor + delay in its event's chain | 32 (0) | 0.500 | 0.669 | 1.067 | 4.7% | 0.027 | 0.080 |
+| chains-32-buses | 32 3D sounds, each into a bus of its own with EQ (3 bands) + compressor + delay | 32 (0) | 0.665 | 0.815 | 0.856 | 6.2% | 0.008 | 0.023 |
+| mods-32 | chains-32 with 5 modulations per instance (LFO, envelope, time curve, Distance curve, follower) | 32 (0) | 0.535 | 0.845 | 0.986 | 5.0% | 0.029 | 0.126 |
+| virtual-1000-chains | 1000 3D sounds with that chain, 64 voices (936 virtual) | 64 (936) | 1.006 | 1.441 | 5.027 | 9.4% | 0.161 | 0.948 |
+| chain-shared | 32 sounds into one bus with EQ (3 bands) + compressor + delay | 32 (0) | 0.196 | 0.287 | 0.330 | 1.8% | 0.007 | 0.015 |
+| virtual-1000 | 1000 3D sounds, 64 voices (936 virtual) | 64 (936) | 0.343 | 0.434 | 0.533 | 3.2% | 0.094 | 0.205 |
+| automation-100 | 100 sounds, volume + pitch automation on a moving parameter | 100 (0) | 0.323 | 0.474 | 0.698 | 3.0% | 0.015 | 0.085 |
+
+- **Five modulations per instance cost 0.035 ms for 32 instances** (0.535 against 0.500 ms): about 0.2 microseconds
+  per modulation per block, the curves against parameters included (their evaluation on the control thread is
+  inside the tick's 0.028 ms).
+- **Events without modulations** run the code of stage 3: the node checks for a program once per block.

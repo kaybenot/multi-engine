@@ -248,7 +248,25 @@ std::vector<SendDesc> sendsFromJson(const json& arr) {
 json AudioParameterDesc::toJson() const {
     json j{{"name", name}, {"min", min}, {"max", max}, {"default", defaultValue}};
     if (seekSpeed > 0.0f) j["seekSpeed"] = seekSpeed;
+    if (kind == ParameterKind::Discrete) j["kind"] = "discrete";
+    if (kind == ParameterKind::Labeled) {
+        j["kind"] = "labeled";
+        j["labels"] = labels;
+    }
     return j;
+}
+
+float AudioParameterDesc::constrain(float value) const {
+    if (!std::isfinite(value)) value = defaultValue;
+    value = std::clamp(value, min, max);
+    if (kind != ParameterKind::Continuous) value = std::clamp(std::round(value), std::ceil(min), std::floor(max));
+    return value;
+}
+
+int AudioParameterDesc::labelIndex(std::string_view label) const {
+    for (size_t i = 0; i < labels.size(); ++i)
+        if (labels[i] == label) return static_cast<int>(i);
+    return -1;
 }
 
 AudioParameterDesc AudioParameterDesc::fromJson(const json& j) {
@@ -258,8 +276,16 @@ AudioParameterDesc AudioParameterDesc::fromJson(const json& j) {
     jsonRead(j, "max", p.max);
     jsonRead(j, "default", p.defaultValue);
     jsonRead(j, "seekSpeed", p.seekSpeed);
+    const std::string kind = readValue<std::string>(j, "kind", "continuous");
+    p.kind = kind == "discrete" ? ParameterKind::Discrete : kind == "labeled" ? ParameterKind::Labeled : ParameterKind::Continuous;
+    jsonRead(j, "labels", p.labels);
+    if (p.kind == ParameterKind::Labeled) {
+        if (p.labels.empty()) p.labels.push_back("Default");
+        p.min = 0.0f;
+        p.max = static_cast<float>(p.labels.size() - 1);
+    }
     if (p.max < p.min) std::swap(p.min, p.max);
-    p.defaultValue = std::clamp(p.defaultValue, p.min, p.max);
+    p.defaultValue = p.constrain(p.defaultValue);
     p.seekSpeed = std::max(0.0f, p.seekSpeed);
     return p;
 }
@@ -285,7 +311,7 @@ void AutomationCurve::sort() {
 // ------------------------------------------------------------------------------------ events
 
 bool AudioEventDesc::isSimple() const {
-    if (loopRegion || !parameters.empty() || tracks.size() > 1) return false;
+    if (loopRegion || !parameters.empty() || tracks.size() > 1 || !modulations.empty()) return false;
     if (tracks.empty()) return true;
     const AudioTrack& t = tracks.front();
     if (!t.automation.empty() || t.clips.size() > 1 || t.mute || t.volumeDb != 0.0f) return false;
@@ -400,6 +426,11 @@ json AudioEventDesc::toJson() const {
     };
     if (loopRegion) j["loopRegion"] = {{"start", loopStart}, {"end", loopEnd}};
     if (!chain.empty()) j["chain"] = chainToJson(chain);
+    if (!modulations.empty()) {
+        json mods = json::array();
+        for (const Modulation& m : modulations) mods.push_back(m.toJson());
+        j["modulations"] = mods;
+    }
     return j;
 }
 
@@ -432,6 +463,7 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     }
     d.parameters = parametersFromJson(arrayOf(j, "parameters"));
     d.chain = chainFromJson(arrayOf(j, "chain"));
+    for (const json& mj : arrayOf(j, "modulations")) d.modulations.push_back(Modulation::fromJson(mj));
     if (auto it = j.find("loopRegion"); it != j.end() && it->is_object()) {
         d.loopRegion = true;
         jsonRead(*it, "start", d.loopStart);
@@ -507,6 +539,10 @@ void AudioEventDesc::assignIds() {
         for (AudioClip& c : t.clips)
             if (c.id.empty()) take(c.id, 'c');
     }
+    for (Modulation& m : modulations)
+        if (!m.id.empty()) take(m.id, 'm');
+    for (Modulation& m : modulations)
+        if (m.id.empty()) take(m.id, 'm');
 }
 
 float fadeGain(FadeCurve curve, float t) {

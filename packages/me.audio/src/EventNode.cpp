@@ -1,6 +1,7 @@
 #include "EventNode.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86_FP)
@@ -81,6 +82,14 @@ EventNode::EventNode(Setup setup)
     if (split) trackMix_.assign(static_cast<size_t>(maxFrames_) * 2 * tracks_, 0.0f);
     fader_.assign(maxFrames_, 1.0f);
     keys_.assign(64, nullptr);
+    trackGainNow_.assign(tracks_, 1.0f);
+    trackGainTo_.assign(tracks_, 1.0f);
+    trackRate_.assign(tracks_, 1.0);
+    trackLevels_.assign(tracks_, 0.0f);
+    if (setup.mods && !setup.mods->empty()) {
+        mods_ = audioMods_ = setup.mods.get();
+        ownedMods_.push_back(std::move(setup.mods));
+    }
     align_.resize(tracks_);
     for (uint32_t t = 0; t < tracks_ && t < setup.trackDelays.size(); ++t)
         if (setup.trackDelays[t] > 0) {
@@ -136,6 +145,12 @@ bool EventNode::collect() {
     if (sent) overflow_.erase(overflow_.begin(), overflow_.begin() + static_cast<std::ptrdiff_t>(sent));
     const uint32_t done = applied();
     std::erase_if(kept_, [&](const auto& k) { return seqDone(done, k.first); });
+    // modulation programs replaced: freed once the audio thread took the new one
+    std::erase_if(retiredMods_, [&](const RetiredMods& r) {
+        if (!seqDone(done, r.seq)) return false;
+        std::erase_if(ownedMods_, [&](const std::unique_ptr<ModProgram>& p) { return p.get() == r.mods; });
+        return true;
+    });
     // chains replaced: freed once the audio thread finished crossfading from them
     std::erase_if(retired_, [&](const Retired& r) {
         if (!seqDone(done, r.seq) || !seqDone(swapDone_[static_cast<size_t>(r.slot + 1)].load(std::memory_order_acquire), r.seq)) return false;
@@ -262,6 +277,37 @@ void EventNode::swapChain(int track, std::unique_ptr<EffectChain> chain) {
     if (old) retired_.push_back({track, c.seq, old});
 }
 
+void EventNode::swapMods(std::unique_ptr<ModProgram> mods) {
+    if (mods && mods->empty()) mods.reset();
+    if (!mods && !mods_) return;
+    Command c;
+    c.op = Op::SwapMods;
+    c.modsPtr = mods.get();
+    ModProgram* old = mods_;
+    mods_ = mods.get();
+    if (mods) ownedMods_.push_back(std::move(mods));
+    push(c);
+    if (old) retiredMods_.push_back({c.seq, old});
+}
+
+void EventNode::setClock(Frame baseFrame, bool loopRegion, double loopStart, double loopEnd, int releasedPass) {
+    Command c;
+    c.op = Op::Clock;
+    c.frame = baseFrame;
+    c.send = loopRegion ? 1 : 0;
+    c.loopStart = loopStart;
+    c.loopEnd = loopEnd;
+    c.slot = releasedPass;
+    push(c);
+}
+
+void EventNode::setRelease(Frame frame) {
+    Command c;
+    c.op = Op::Release;
+    c.frame = frame;
+    push(c);
+}
+
 void EventNode::setSendGain(int track, int send, float gain) {
     Command c;
     c.op = Op::SendGain;
@@ -382,6 +428,31 @@ void EventNode::apply(const Command& c, Frame now) {
             if (c.slot >= 0 && c.slot < static_cast<int>(sends_.size()) && c.send >= 0 && c.send < static_cast<int>(sends_[static_cast<size_t>(c.slot)].size()))
                 sends_[static_cast<size_t>(c.slot)][static_cast<size_t>(c.send)].second = c.value;
             break;
+        case Op::SwapMods: {
+            // what the old program moved goes back to its own value (the new one sets its targets this block)
+            if (audioChain_) audioChain_->clearMods();
+            for (EffectChain* t : audioTracks_)
+                if (t) t->clearMods();
+            if (c.modsPtr && audioMods_) c.modsPtr->carry(*audioMods_);
+            if (!audioMods_) modsPrimed_ = false;
+            audioMods_ = c.modsPtr;
+            std::fill(trackGainTo_.begin(), trackGainTo_.end(), 1.0f);
+            std::fill(trackRate_.begin(), trackRate_.end(), 1.0);
+            eventGainTo_ = 1.0f;
+            eventRate_ = 1.0;
+            break;
+        }
+        case Op::Clock:
+            clockBase_ = c.frame;
+            clockLoop_ = c.send != 0;
+            clockLoopStart_ = c.loopStart;
+            clockLoopEnd_ = c.loopEnd;
+            clockPass_ = c.slot;
+            clockSet_ = true;
+            break;
+        case Op::Release:
+            if (releaseFrame_ < 0) releaseFrame_ = c.frame;
+            break;
     }
 }
 
@@ -423,14 +494,65 @@ void EventNode::runChain(int slot, float* io, float* out, uint32_t frames, const
     }
 }
 
-bool EventNode::render(Voice& v, Frame now, uint32_t frames, float* buffer) {
+void EventNode::runMods(Frame now, uint32_t frames) {
+    ModProgram* p = audioMods_;
+    modsActive_ = p != nullptr;
+    if (!p) return;
+    const double rate = static_cast<double>(sampleRate_);
+    ModProgram::Clock clock;
+    clock.blockSeconds = static_cast<double>(frames) / rate;
+    const double tau = clockSet_ ? static_cast<double>(now - clockBase_) / rate : 0.0;
+    clock.sinceStart = std::max(0.0, tau);
+    clock.timeline = clock.sinceStart;
+    if (clockLoop_ && clockLoopEnd_ > clockLoopStart_ && tau >= clockLoopEnd_ && clockPass_ > 0) {
+        // where the playhead is in the loop region (as the engine's timeline: pass k from loopEnd on)
+        const double r = clockLoopEnd_ - clockLoopStart_;
+        const int k = std::min(1 + static_cast<int>(std::floor((tau - clockLoopEnd_) / r)), clockPass_);
+        const double passStart = clockLoopEnd_ + (k - 1) * r;
+        clock.timeline = clockLoopStart_ + (tau - passStart);
+    }
+    clock.sinceRelease = releaseFrame_ >= 0 && now >= releaseFrame_ ? static_cast<double>(now - releaseFrame_) / rate : -1.0;
+    clock.trackLevels = trackLevels_.data();
+    p->run(clock);
+    for (uint32_t t = 0; t < tracks_; ++t) {
+        trackGainTo_[t] = 1.0f;
+        trackRate_[t] = 1.0;
+    }
+    eventGainTo_ = 1.0f;
+    eventRate_ = 1.0;
+    for (const ModProgram::Target& t : p->targets()) {
+        switch (t.kind) {
+            case ModTargetKind::EventVolume: eventGainTo_ = std::pow(10.0f, std::clamp(t.value, -120.0f, 24.0f) / 20.0f); break;
+            case ModTargetKind::EventPitch: eventRate_ = std::exp2(static_cast<double>(std::clamp(t.value, -48.0f, 48.0f)) / 12.0); break;
+            case ModTargetKind::TrackVolume:
+                if (t.track >= 0 && t.track < static_cast<int>(tracks_)) trackGainTo_[static_cast<size_t>(t.track)] = std::pow(10.0f, std::clamp(t.value, -120.0f, 24.0f) / 20.0f);
+                break;
+            case ModTargetKind::TrackPitch:
+                if (t.track >= 0 && t.track < static_cast<int>(tracks_)) trackRate_[static_cast<size_t>(t.track)] = std::exp2(static_cast<double>(std::clamp(t.value, -48.0f, 48.0f)) / 12.0);
+                break;
+            case ModTargetKind::Param: {
+                EffectChain* c = t.track < 0 ? audioChain_ : (t.track < static_cast<int>(audioTracks_.size()) ? audioTracks_[static_cast<size_t>(t.track)] : nullptr);
+                if (c) c->setMod(t.element, t.param, t.value, t.unit, t.min, t.max);
+                break;
+            }
+            default: break;
+        }
+    }
+    if (!modsPrimed_) {
+        trackGainNow_ = trackGainTo_;  // (same size: no allocation)
+        eventGainNow_ = eventGainTo_;
+        modsPrimed_ = true;
+    }
+}
+
+bool EventNode::render(Voice& v, Frame now, uint32_t frames, float* buffer, double rateScale) {
     const Frame end = now + frames;
     if (v.stopFrame && v.stopFrame <= now) return false;
     if (v.startFrame >= end) return true;  // later
     const uint32_t first = v.startFrame > now ? static_cast<uint32_t>(v.startFrame - now) : 0u;
     if (!v.begun) {  // where the sound is at the first frame it plays: it may have started earlier (made real late)
         const Frame at = now + first;
-        if (at > v.startFrame) v.position += static_cast<double>(at - v.startFrame) * v.rate;
+        if (at > v.startFrame) v.position += static_cast<double>(at - v.startFrame) * v.rate * rateScale;
         v.begun = true;
     }
     const double length = static_cast<double>(v.source.frames);
@@ -442,6 +564,7 @@ bool EventNode::render(Voice& v, Frame now, uint32_t frames, float* buffer) {
     const bool fadingIn = v.fadeInFrames > 0;
     const bool hasStop = v.stopFrame > 0;
     const Frame fadeOutFrom = hasStop ? v.stopFrame - v.fadeOutFrames : 0;
+    const double step = v.rate * rateScale;  // source frames per output frame (pitch, and its modulation)
     float* out = buffer + static_cast<size_t>(first) * channels_;
     for (uint32_t k = first; k < frames; ++k, out += channels_, gain += gainStep) {
         const Frame f = now + k;
@@ -493,7 +616,7 @@ bool EventNode::render(Voice& v, Frame now, uint32_t frames, float* buffer) {
                 out[0] += 0.5f * (l + r) * env;
             }
         }
-        v.position = pos + v.rate;
+        v.position = pos + step;
     }
     v.gain = v.gainTarget;
     return true;
@@ -503,6 +626,7 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     const uint32_t frames = std::min<uint32_t>(*frameCountOut, maxFrames_);
     const Frame now = static_cast<Frame>(ma_node_graph_get_time(graph_));
     drain(now);
+    runMods(now, frames);
     for (uint32_t o = 1; o < outputs_; ++o)
         if (framesOut[o]) std::memset(framesOut[o], 0, sizeof(float) * (*frameCountOut) * 2);
     float* mix = mix_.data();
@@ -518,7 +642,8 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     for (size_t i = 0; i < voices_.size(); ++i) {
         Voice& v = voices_[i];
         if (!v.active) continue;
-        if (!render(v, now, frames, trackBuffer(v.track))) {
+        const double rateScale = modsActive_ ? trackRate_[static_cast<size_t>(std::clamp<int>(v.track, 0, static_cast<int>(tracks_) - 1))] * eventRate_ : 1.0;
+        if (!render(v, now, frames, trackBuffer(v.track), rateScale)) {
             v.active = false;
             endedFlags_[i].store(1, std::memory_order_release);
         }
@@ -536,7 +661,22 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     const bool meter = metering_.load(std::memory_order_relaxed);
     for (uint32_t t = 0; t < (split ? tracks_ : 1u); ++t) {
         float* tb = split ? trackMix_.data() + t * stride : mix;
+        // the track's modulated volume (before its chain, where the track's own volume is)
+        if (modsActive_ && (trackGainNow_[t] != 1.0f || trackGainTo_[t] != 1.0f)) {
+            const float from = trackGainNow_[t], step = (trackGainTo_[t] - from) / static_cast<float>(std::max<uint32_t>(1, frames));
+            for (uint32_t k = 0; k < frames; ++k) {
+                const float g = from + step * static_cast<float>(k + 1);
+                for (uint32_t c = 0; c < channels_; ++c) tb[k * channels_ + c] *= g;
+            }
+            trackGainNow_[t] = trackGainTo_[t];
+        }
         if (split && (audioTracks_[t] || fades_[t + 1].old)) runChain(static_cast<int>(t), tb, tb, frames, nullptr);
+        // its level, for followers of the next block
+        if (audioMods_ && t < audioMods_->followedTracks().size() && audioMods_->followedTracks()[t]) {
+            float sum = 0.0f;
+            for (size_t k = 0; k < samples; ++k) sum += tb[k] * tb[k];
+            trackLevels_[t] = std::sqrt(sum / static_cast<float>(std::max<size_t>(1, samples)));
+        }
         // a track whose chain has less latency than another's waits for it
         if (Align& a = align_[t]; a.frames > 0) {
             const uint32_t ch = channels_;
@@ -576,12 +716,16 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     const float gainStep = (gainTarget_ - gain_) / static_cast<float>(std::max<uint32_t>(1, frames));
     float gain = gain_;
     const bool fading = fadePending_ || fadeNow_ != 1.0f;
+    // the event's modulated volume rides on the gain
+    const bool modGain = modsActive_ || eventGainNow_ != 1.0f;
+    const float modFrom = eventGainNow_, modStep = (eventGainTo_ - eventGainNow_) / static_cast<float>(std::max<uint32_t>(1, frames));
     // a chain that is only the fader and the spatializer (a 3D event without effects) runs directly: the gain is
     // applied here as for a 2D event
     const bool direct = audioChain_ && !fades_[0].old && audioChain_->hasFader() && audioChain_->count() == 2;
     const bool chained = (audioChain_ || fades_[0].old) && !direct;
     for (uint32_t k = 0; k < frames; ++k, gain += gainStep) {
         float g = gain;
+        if (modGain) g *= modFrom + modStep * static_cast<float>(k + 1);
         if (fading) {
             const Frame f = now + k;
             if (fadePending_ && f >= fadeStart_) {
@@ -604,6 +748,7 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
         for (uint32_t c = 0; c < channels_; ++c) mix[k * channels_ + c] *= g;
     }
     gain_ = gainTarget_;
+    eventGainNow_ = modsActive_ ? eventGainTo_ : 1.0f;
     float* out = framesOut[0];
     // what still sounds when nothing plays in: effects' tails keep the instance (and its node) alive
     if (chainTail_ > 0) {

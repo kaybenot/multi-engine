@@ -47,6 +47,25 @@ A car engine, for example: an *Idle* track with a looping sound and volume autom
 
 - **Local** ones belong to the event. Game code sets them on a playing instance: `instance.SetParameter("Rpm", 3500)`, or when starting it: `Audio.Start(ev, car, 1f, 1f, ("Rpm", 800f))`. For emitters the server sets them with the [AudioParameters](api:AudioParameters) component (`Audio.SetParameter(entity, "Rpm", 3500)`), which replicates. Up to 8 per entity.
 - **Global** ones live in `audio.project.json` (Project Settings → Audio → *Global parameters*), and every event can use them for automation and conditions, e.g. `TimeOfDay`, `Danger`. `Audio.SetGlobalParameter("Danger", 1)` on the client sets them.
+- **Kinds** (the gear button of a parameter): *Continuous* (any value in its range), *Whole numbers* (steps, counts: a value set in between is rounded) and *Labels* (a state with names, `Explore`, `Combat`, `Boss`: the value is the label's index, and the preview offers the names).
+- **Built-in** ones are set by the engine on every 3D instance, for curves of modulations: `Distance` (meters from the listener), `Direction` (degrees around the listener, 0 ahead, + to the right), `Elevation` (degrees above or below), `Speed` (meters per second the sound moves) and `Occlusion` (0..1, with a spatializer that simulates it, such as Steam Audio).
+
+## Modulation
+
+The *Modulation* tab under the arrangement lists what moves in the event. A modulation moves one property - a track's or the event's **volume** or **pitch**, or any knob of an **effect** of the event (a filter's cutoff, a reverb's mix, an EQ band's gain) - by one source:
+
+| Source | What it does |
+|---|---|
+| Curve against a parameter | the value follows a parameter along a curve (local, global or built-in: the filter closes with `Distance`) |
+| Curve in time | the value follows the event's timeline (it loops with the loop region) |
+| LFO | it swings back and forth: sine, triangle, square, saws, random steps; a rate in Hz, depth, phase, a random start per play |
+| Envelope | attack, hold, decay, sustain from the event's start, release when the event is released or stopped; at the top the property has its own value, at 0 it is the depth lower |
+| Random | a value drawn once when the event starts, within the depth |
+| Follower | it follows how loud another track of the event, or a bus, is (a pad that ducks under the drums) |
+
+Several modulations of one property add up, in its own unit: **dB** for volumes and decibel knobs, **semitones** for pitch, **octaves** for frequencies (+1 = twice the frequency), and parts of the knob's range for the rest (0.5 = half of it). The result stays within the knob's range. A modulation whose track or effect was removed shows in red: it does nothing and stays in the file until it is removed. Modulations run in the audio thread per block, smoothly, and cost well under a microsecond each per block; a virtual instance runs none.
+
+Curves of a track's volume and pitch against a parameter can still be drawn on the track's automation lane (the *A* button); both add up.
 
 ## Effects
 
@@ -143,7 +162,7 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
 
 ## Limits of this version
 
-- Automation drives the volume and pitch of tracks; automation of effect parameters is a later stage. Nested events (an event inside an event) are a later stage too.
+- Nested events (an event inside an event) are a later stage. Curves draw straight lines between their points in the editor whatever their shape (*Smooth* and *Steps* are heard as set).
 - Meters are on buses and, in the Audio Designer's preview, on an event's tracks.
 - Streamed events fade linearly whatever curve a clip asks for, and cannot play clips backwards.
 - A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. There are no banks (one file per map) yet.

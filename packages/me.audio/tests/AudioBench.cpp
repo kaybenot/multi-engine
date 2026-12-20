@@ -231,6 +231,29 @@ bool eventChains32(Result& r) {
     return true;
 }
 
+// The same 32 instances with five modulations each (stage 4 on): an LFO on the EQ, an envelope on the volume, a curve
+// in time on the track, a curve against Distance on the pitch, a follower on the delay's mix.
+bool eventMods32(Result& r) {
+    Project p;
+    if (!makeProject(p, MixerDesc::defaults(), 1024) || !startEngine()) return false;
+    auto d = loopingEvent(p.mono, true);
+    d->chain = eqCompDelay();
+    d->assignIds();
+    const std::string eq = d->chain.front().id, delay = d->chain.back().id;
+    Modulation lfo, env, time, curve, follow;
+    lfo.target = eq + ".gain", lfo.source = ModSource::Lfo, lfo.depth = 3.0f, lfo.rate = 2.0f;
+    env.target = "event.volume", env.source = ModSource::Envelope, env.depth = 20.0f;
+    time.target = d->tracks[0].id + ".volume", time.source = ModSource::Time, time.points = {{0.0f, 0.0f}, {2.0f, -6.0f}};
+    curve.target = "event.pitch", curve.source = ModSource::Parameter, curve.parameter = "Distance", curve.points = {{0.0f, 0.0f}, {40.0f, -1.0f}};
+    follow.target = delay + ".mix", follow.source = ModSource::Follower, follow.follow = d->tracks[0].id, follow.depth = 0.3f;
+    d->modulations = {lfo, env, time, curve, follow};
+    d->assignIds();
+    for (int i = 0; i < 32; ++i) AudioEngine::instance().play(0x650, d, at(i, 32, true));
+    r = measure();
+    closeProject(p);
+    return true;
+}
+
 // 1000 3D instances with that chain, 64 voices: the 936 virtual ones process no effects.
 bool virtualChains(Result& r) {
     Project p;
@@ -320,6 +343,7 @@ std::vector<Scene> scenes() {
         {"oneshots-256-stereo", "256 sounds, 2D, stereo", [](Result& r) { return oneShots(r, 256, false, true); }},
         {"chains-32", "32 3D sounds, each with EQ (3 bands) + compressor + delay in its event's chain", eventChains32},
         {"chains-32-buses", "32 3D sounds, each into a bus of its own with EQ (3 bands) + compressor + delay", chains32},
+        {"mods-32", "chains-32 with 5 modulations per instance (LFO, envelope, time curve, Distance curve, follower)", eventMods32},
         {"virtual-1000-chains", "1000 3D sounds with that chain, 64 voices (936 virtual)", virtualChains},
         {"chain-shared", "32 sounds into one bus with EQ (3 bands) + compressor + delay", sharedChain},
         {"virtual-1000", "1000 3D sounds, 64 voices (936 virtual)", virtualVoices},
