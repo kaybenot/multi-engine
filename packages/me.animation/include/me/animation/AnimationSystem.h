@@ -211,6 +211,9 @@ private:
             uint32_t seenSequence = 0;
             std::vector<Motion> stateMotions;
             std::vector<float> mask;  // per bone of the skeleton (empty: not resolved yet)
+            // a layer without a mask takes the region of the clip it plays (cached for that clip)
+            const AnimationClip* regionClip = nullptr;
+            std::vector<float> regionMask;
         };
         std::vector<Layer> layers;
         DenseRef layersRef;
@@ -229,6 +232,8 @@ private:
             float fromWeight = 0.0f;
             uint32_t maskPreset = 0;   // kAnimationMaskBits of the player: 0 = every bone
             std::vector<float> mask;   // per bone of the skeleton (resolved when the preset or the skeleton changes)
+            const AnimationClip* regionClip = nullptr;  // without a preset: the clip's region (cached for that clip)
+            std::vector<float> regionMask;
         } overlay;
         // Run-time IK (AnimationIk) and an action's aim (AnimationAim) for this frame's pose, in the model's space
         // (gatherIk() reads the components on the main thread, poseInstance() solves). A goal that was switched off

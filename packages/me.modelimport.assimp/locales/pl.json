@@ -30,6 +30,8 @@
     "Skeleton: {} bones": "Szkielet: {} kości",
     "The engine's forward is -Z. Characters from Mixamo and glTF files face +Z: use 180.": "Przód w silniku to -Z. Postacie z Mixamo i plików glTF patrzą w +Z: ustaw 180.",
     "The name to use in AnimationPlayer.Clip / Animation.Play": "Nazwa do użycia w AnimationPlayer.Clip / Animation.Play",
-    "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze"
+    "Use these settings for every model in this folder": "Użyj tych ustawień dla każdego modelu w tym folderze",
+    "Convert animations to Studio clips": "Konwertuj animacje na klipy Studia",
+    "On: each take becomes an editable .clip in \"<Model> Animations\" and the model plays those clips (edits survive reimports). Off: the takes play as imported (large motion capture libraries).": "Włączone: każdy take staje się edytowalnym .clip w \"<Model> Animations\", a model odtwarza te klipy (zmiany przetrwają reimport). Wyłączone: take'i grają tak, jak je zaimportowano (duże biblioteki motion capture)."
   }
 }

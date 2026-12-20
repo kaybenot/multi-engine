@@ -53,6 +53,12 @@ Keys are stored as rotation curves (Euler or quaternion, following the track) at
 - **Curves** switches the timeline to the curves of the selected bone (rotation X / Y / Z in degrees and position). Drag a key up and down (**Ctrl**: whole numbers) and drag its tangent handles; **Alt** on a handle breaks the tangent so the two sides differ.
 - **Rotation interpolation** (inspector, per bone): *Euler curves* (three editable curves; **Euler filter** removes 360° jumps) or *Quaternion (slerp)*: the shortest turn between keys with no gimbal flips, smooth through the neighbours (squad), at the cost of editable curves.
 
+## The clip panel
+
+The inspector's **Clip** section shows where a clip converted from an import came from and whether you edited it (an edited clip survives new imports of the model). When the model was imported again with a changed take, choose **Replace** (the clip is made again from the new take; undo brings your version back) or **Keep mine**. **Revert to the import** makes an edited clip again from the take.
+
+The **region** says which part of the body the clip drives on a layer without a mask: *Automatic* (the bones that have keys, each with the bones below it; keys on the root mean the whole body), *Whole body*, a humanoid preset (`upperBody`, `leftArm`, ...) or the selected bones. Picking anything but *Automatic* locks it.
+
 ## Pose library
 
 The **Poses** tab on the left works with `.poselib` files: choose or create a library, pose the model and **Capture** the selected bones (none selected: the whole pose) under a name. Click a pose to apply it with the chosen weight (keyed like any other pose change); right-click for **Apply mirrored**. **Mirror pose** swaps the left and right side of the whole pose.

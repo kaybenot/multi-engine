@@ -1,4 +1,5 @@
 #include "me/animation/AnimatorController.h"
+#include "me/animation/AnimationClip.h"
 
 #include <algorithm>
 #include <functional>
@@ -32,6 +33,14 @@ const char* conditionOpName(ConditionOp op) { return kOps[static_cast<size_t>(op
 const char* const* boneMaskPresets(size_t& count) {
     count = kAnimationMaskPresetCount;
     return kPresets;
+}
+
+BoneMask clipRegionMask(const AnimationClip& clip) {
+    BoneMask m;
+    m.preset = clip.regionPreset;
+    m.bones = clip.regionBones;
+    m.exclude = clip.regionExclude;
+    return m;
 }
 
 std::vector<float> resolveMask(const BoneMask& mask, const Skeleton& s) {

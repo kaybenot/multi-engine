@@ -7,6 +7,7 @@ me_add_package(
         src/AnimationClip.cpp
         src/ClipSource.cpp
         src/CurveTools.cpp
+        src/ClipConversion.cpp
         src/ClipTools.cpp
         src/IkSolvers.cpp
         src/JointLimits.cpp

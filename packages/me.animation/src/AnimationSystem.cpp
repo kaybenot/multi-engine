@@ -588,9 +588,11 @@ bool AnimationSystem::refreshModel(World& world, Instance& inst) {
         remapBones(inst.overlay.motion, inst.skeleton.get());
         remapBones(inst.overlay.from, inst.skeleton.get());
         inst.overlay.mask.clear();
+        inst.overlay.regionClip = nullptr;
         for (Instance::Layer& l : inst.layers) {
             for (Motion& m : l.stateMotions) remapBones(m, inst.skeleton.get()), m.reference.clear();
             l.mask.clear();
+            l.regionClip = nullptr;
         }
         inst.posed = false;
     }
@@ -828,10 +830,19 @@ void AnimationSystem::poseInstance(Instance& inst) {
             if (played.weight <= 0.0f) continue;
             Instance::Layer& layer = inst.layers[static_cast<size_t>(l) - 1];
             if (layer.mask.size() != skeleton.bones.size()) layer.mask = resolveMask(c.layers[static_cast<size_t>(l) - 1].mask, skeleton);
+            // no mask of its own: the region of the clip the layer plays (Animation Studio clip regions)
+            const std::vector<float>* mask = &layer.mask;
+            if (c.layers[static_cast<size_t>(l) - 1].mask.empty() && played.cur && played.cur->single.clip && played.cur->single.clip->hasRegion()) {
+                if (layer.regionClip != played.cur->single.clip || layer.regionMask.size() != skeleton.bones.size()) {
+                    layer.regionClip = played.cur->single.clip;
+                    layer.regionMask = resolveMask(clipRegionMask(*layer.regionClip), skeleton);
+                }
+                mask = &layer.regionMask;
+            }
             const bool additive = c.layers[static_cast<size_t>(l) - 1].blend == LayerBlend::Additive;
             sampleLayer(inst, LayerFrame{played.cur, played.next, played.w}, additive, inst.local, inst.layerPose);
             for (size_t b = 0; b < inst.local.size(); ++b) {
-                const float w = played.weight * layer.mask[b];
+                const float w = played.weight * (*mask)[b];
                 if (w <= 0.0f) continue;
                 inst.local[b] = additive ? addPose(inst.local[b], inst.layerPose[b], w) : blend(inst.local[b], inst.layerPose[b], w);
             }
@@ -849,8 +860,14 @@ void AnimationSystem::poseInstance(Instance& inst) {
                 m.preset = kAnimationMaskPresets[o.maskPreset - 1];
                 o.mask = resolveMask(m, skeleton);
             }
+            const AnimationClip* overlayClip = o.motion.single.clip;
+            const bool regional = !masked && overlayClip && overlayClip->hasRegion();
+            if (regional && (o.regionClip != overlayClip || o.regionMask.size() != skeleton.bones.size())) {
+                o.regionClip = overlayClip;
+                o.regionMask = resolveMask(clipRegionMask(*overlayClip), skeleton);
+            }
             for (size_t b = 0; b < inst.local.size() && b < inst.layerPose.size(); ++b) {
-                const float w = masked ? o.weight * o.mask[b] : o.weight;
+                const float w = masked ? o.weight * o.mask[b] : regional ? o.weight * o.regionMask[b] : o.weight;
                 if (w > 0.0f) inst.local[b] = blend(inst.local[b], inst.layerPose[b], w);
             }
         }
@@ -1154,7 +1171,7 @@ bool AnimationSystem::updateAnimator(World& world, Instance& inst, const Animato
             inst.layers.clear();
         }
         inst.layers.resize(controller->layers.size());
-        for (Instance::Layer& l : inst.layers) l.stateMotions.clear(), l.mask.clear();
+        for (Instance::Layer& l : inst.layers) l.stateMotions.clear(), l.mask.clear(), l.regionClip = nullptr;
     }
     const AnimationParameters* params = lookup<AnimationParameters>(world, paramsId_, inst.entity, inst.paramsRef);
     const AnimatorController& c = *controller;

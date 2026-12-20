@@ -398,3 +398,22 @@ Each stage is a commit series on its own branch and a pull request (merged only 
   Preview window stays too (previewing any clip on any model, including imported ones). IK / FK channels and their bake
   move to stage 6 with foot roll, look-at and the parent constraint, which need the same per-frame constraint
   evaluation. The time-warp curve per clip is left out for now: dragging key columns covers retiming in practice.
+* Stage 4: done: `ClipConversion.h` (`convertsTakes`, `takeHash`, `clipContentHash` without `source` / `region`,
+  `clipEdited`, `convertTake` with `reduceKeys`, `convertModelTakes`, `patchModelClip`). The model import writes the takes
+  as imported to `<id>.source.anim`, converts them to `<Model> Animations/<Take>.clip` and writes the compiled clips as
+  the model's `.anim`, so the model plays the Studio clips under the take names; compiling a converted clip patches the
+  model's `.anim`. A new import regenerates unedited clips, keeps edited ones and marks them with `pendingTakeHash`
+  when the take changed. Models imported before this (no `.source.anim`) import once more. The setting is "Convert
+  animations to Studio clips" in the model inspector and `convertClips` in the MCP tool. `.clip` `"source"` and
+  `"region"`; `.anim` v4 carries the region; `updateRegion` (the top-most keyed bones, a keyed root = the whole body);
+  at run time an animator layer without a mask, and an action's clip over a machine without a preset, take the clip's
+  region. The studio's Clip panel: the source, Replace / Keep mine / Revert to the import, and the region (Automatic,
+  whole body, presets, selected bones). Tests (`ConversionTests.cpp`): conversion within 0.6°, hashes ignoring
+  source and region, regeneration, edited clips kept and marked, another model's clip untouched, patching, regions
+  from keys, `.anim` v4 round trip. me.animation 0.7.0 (dependents updated), me.modelimport.assimp 0.5.0,
+  me.animation.studio 0.3.0.
+  Changes against the plan: the folder is `<Model> Animations` (a folder named `<Model>.anim` would look like a
+  compiled clip file). "Update keeping my edits" as an automatic correction layer is not done: it needs the take the
+  clip was converted from, which is gone once the file changed; the studio offers Replace and Keep mine instead, and
+  undo after Replace keeps the user's version. Foot contacts are not detected during conversion (the Animation
+  window's tool still does it on demand). Regions are not matched to presets automatically.

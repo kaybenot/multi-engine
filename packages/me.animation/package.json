@@ -1,7 +1,7 @@
 {
   "id": "me.animation",
   "displayName": "Animation",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "engine": "0.4.0",
   "category": "Animation",
   "description": "Skeletal and property animation: skinned models imported with their skeleton and clips; clips made in the editor (.clip: keys of bones and of any component field, events, markers) in the Animation window with record, curves, IK, mirroring and a pose library; correction layers and clean-up tools for imported and motion-capture clips; retargeting between skeletons (bone names, humanoid, chains; BVH); rigs (.rig) with joint limits every IK solver keeps to, and a humanoid profile stored with the skeleton; the AnimationPlayer component and animator controllers (.animator) with layers, masks and additive clips, replicated as a few bytes, with fields both sides compute sending nothing while they move; blend trees; previews; poses computed on each client and deformed on the GPU.",

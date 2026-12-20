@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "me/animation/ClipSource.h"
+#include "me/animation/Skeleton.h"
 
 namespace me::anim {
 
@@ -65,5 +66,10 @@ int moveKeys(ClipSource& clip, const std::vector<int>& tracks, float t0, float t
 // A clip of a character: bone tracks only, no component fields, not a correction layer. Animation Studio
 // opens these by default; the Animation window keeps clips of scene objects and correction layers.
 bool characterClip(const ClipSource& clip);
+
+// The clip's region from the bones it keys, unless the region is locked: the keyed bones whose parents have no
+// keys (each takes the bones below it); a keyed root bone, or no keys, means the whole body (an empty region).
+// Without a skeleton every keyed bone is listed. Returns whether the region changed.
+bool updateRegion(ClipSource& clip, const Skeleton* skeleton);
 
 }  // namespace me::anim

@@ -90,6 +90,8 @@ private:
     void drawCurveEditor(ImDrawList* dl, ImVec2 min, ImVec2 max, float x0, float width, float length);
     void drawRotationMode(int bone);  // the inspector: Euler / quaternion, Euler filter
     void drawPoseLibrary();
+    void drawClipPanel();             // the inspector: the clip's import source (Replace / Keep mine) and region
+    void replaceFromTake();           // the converted clip made again from its model's take as imported now
     void applyPoseEdit(const std::vector<anim::BoneTransform>& pose);  // a whole-pose change (library, mirror)
     void afterKeyEdit(const char* step);  // undo step, recompile, the pose at the cursor
 

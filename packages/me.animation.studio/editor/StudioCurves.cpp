@@ -7,6 +7,8 @@
 #include "StudioRigFiles.h"
 #include "StudioWindow.h"
 #include "me/animation/AnimationSystem.h"
+#include "me/animation/AnimatorController.h"
+#include "me/animation/ClipConversion.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
@@ -508,6 +510,99 @@ void StudioWindow::drawPoseLibrary() {
         if (!writePoseLibrary(poseLibraryPath_, poseLibrary_, &error)) status_ = error;
     }
     if (poseLibrary_.poses.empty()) ImGui::TextDisabled("%s", tr("No poses yet: pose the model and Capture."));
+}
+
+// ============================================================================ clip panel: source and region
+
+void StudioWindow::replaceFromTake() {
+    if (!hasClip_ || !clip_.source.valid()) return;
+    AssetDatabase& assets = context_.assets();
+    AnimationClipSet takes;
+    std::string error;
+    if (!readClips(assets.importedPath(clip_.source.model, ".source.anim"), takes, ClipLoad::All, &error)) {
+        status_ = std::string(tr("The model's takes as imported are missing: reimport the model")) + " (" + error + ")";
+        return;
+    }
+    const AnimationClip* take = takes.find(clip_.source.take);
+    if (!take) {
+        status_ = std::string(tr("The model has no such take any more: ")) + clip_.source.take;
+        return;
+    }
+    ClipSource fresh = convertTake(*take, clip_.source.model);
+    fresh.region = clip_.region.locked ? clip_.region : ClipRegion{};
+    clip_ = std::move(fresh);
+    selectedTimes_.clear();
+    curveKey_ = {};
+    afterKeyEdit("Replace with the imported take");
+}
+
+void StudioWindow::drawClipPanel() {
+    if (!hasClip_) return;
+    if (!ui::sectionHeader(tr("Clip"), ui::Icon::Animation, clip_.name.c_str(), true, 0, false).open) return;
+    AssetDatabase& assets = context_.assets();
+    if (clip_.source.valid()) {
+        ImGui::TextDisabled("%s %s / %s", tr("Converted from"), assets.displayName(clip_.source.model).c_str(), clip_.source.take.c_str());
+        const bool edited = clipEdited(clip_);
+        ImGui::TextDisabled("%s", edited ? tr("Edited: a new import of the model keeps your keys.") : tr("Not edited: a new import of the model updates it."));
+        if (clip_.source.pendingTakeHash) {
+            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ui::color(ui::Role::Warn)), "%s", tr("The model was imported again with a changed take."));
+            if (ui::smallButton(tr("Replace"), tr("Make the clip again from the new take (your edits are lost; undo brings them back)"))) replaceFromTake();
+            ImGui::SameLine();
+            if (ui::smallButton(tr("Keep mine"), tr("Keep your keys and stop asking for this version of the take"))) {
+                clip_.source.takeHash = clip_.source.pendingTakeHash;
+                clip_.source.pendingTakeHash = 0;
+                changed("Keep my edits");
+            }
+        } else if (edited && ui::smallButton(tr("Revert to the import"), tr("Make the clip again from the model's take (undo brings your edits back)"))) {
+            replaceFromTake();
+        }
+    }
+    // the region: the part of the body the clip is about
+    ClipRegion& region = clip_.region;
+    size_t presetCount = 0;
+    const char* const* presets = boneMaskPresets(presetCount);
+    std::string current = region.locked ? (region.preset.empty() ? std::string(tr("Bones (locked)")) : region.preset) : std::string(tr("Automatic"));
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo("##region", current.c_str())) {
+        if (ImGui::Selectable(tr("Automatic"), !region.locked)) {
+            region.locked = false;
+            updateRegion(clip_, &skeleton_);
+            changed("Clip region");
+        }
+        if (ImGui::Selectable(tr("Whole body"), region.locked && region.empty())) {
+            region = ClipRegion{};
+            region.locked = true;
+            changed("Clip region");
+        }
+        for (size_t i = 0; i < presetCount; ++i)
+            if (presets[i][0] && ImGui::Selectable(presets[i], region.locked && region.preset == presets[i])) {
+                region = ClipRegion{};
+                region.preset = presets[i];
+                region.locked = true;
+                changed("Clip region");
+            }
+        if (ImGui::Selectable(tr("Selected bones"), false) && !selectedSet().empty()) {
+            region = ClipRegion{};
+            for (int b : selectedSet()) region.bones.push_back(skeleton_.bones[static_cast<size_t>(b)].name);
+            region.locked = true;
+            changed("Clip region");
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("%s", tr("Region: the bones the clip drives when it plays on a layer without a mask (Automatic: the bones that have keys)"));
+    ClipRegion shown = region;
+    if (!region.locked && !skeleton_.bones.empty()) {  // as it will be saved
+        ClipSource preview;
+        preview.tracks = clip_.tracks;
+        updateRegion(preview, &skeleton_);
+        shown = preview.region;
+    }
+    if (shown.empty()) ImGui::TextDisabled("%s", tr("Whole body"));
+    else {
+        std::string list = shown.preset;
+        for (const std::string& b : shown.bones) list += (list.empty() ? "" : ", ") + b;
+        ImGui::TextWrapped("%s", list.c_str());
+    }
 }
 
 }  // namespace me::editor

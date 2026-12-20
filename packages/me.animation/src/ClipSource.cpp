@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iterator>
 #include <unordered_map>
 
@@ -11,6 +12,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
+#include "me/animation/ClipConversion.h"
 #include "me/animation/ClipTools.h"
 #include "me/core/Log.h"
 
@@ -19,6 +21,23 @@ namespace me::anim {
 using nlohmann::json;
 
 namespace {
+// 64-bit hashes as 16 hex digits (JSON numbers lose precision past 2^53)
+std::string idHex(uint64_t v) {
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", static_cast<unsigned long long>(v));
+    return buf;
+}
+uint64_t hexId(const std::string& s) {
+    uint64_t v = 0;
+    for (char c : s) {
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= static_cast<uint64_t>(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= static_cast<uint64_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= static_cast<uint64_t>(c - 'A' + 10);
+        else return 0;
+    }
+    return v;
+}
 const char* const kInterpolations[] = {"constant", "linear", "cubic"};
 const char* const kTangents[] = {"clamped", "auto", "free", "broken"};
 const char* const kChannels[] = {"position", "rotation", "scale"};
@@ -285,6 +304,20 @@ json ClipSource::toJson() const {
     if (additive && additiveReference.valid())
         j["additiveReference"] = {{"model", AssetDatabase::idToString(additiveReference.model)}, {"clip", additiveReference.clip}, {"time", additiveTime}};
     if (!base.valid()) j.erase("base");
+    if (source.valid()) {
+        json sj{{"model", AssetDatabase::idToString(source.model)}, {"take", source.take}, {"takeHash", idHex(source.takeHash)},
+                {"clipHash", idHex(source.clipHash)}};
+        if (source.pendingTakeHash) sj["pendingTakeHash"] = idHex(source.pendingTakeHash);
+        j["source"] = std::move(sj);
+    }
+    if (!region.empty() || region.locked) {
+        json rj = json::object();
+        if (!region.preset.empty()) rj["preset"] = region.preset;
+        if (!region.bones.empty()) rj["bones"] = region.bones;
+        if (!region.exclude.empty()) rj["exclude"] = region.exclude;
+        if (region.locked) rj["locked"] = true;
+        j["region"] = std::move(rj);
+    }
     if (rootVelocity.x != 0.0f || rootVelocity.y != 0.0f || rootVelocity.z != 0.0f)
         j["rootVelocity"] = {rootVelocity.x, rootVelocity.y, rootVelocity.z};
     return j;
@@ -314,6 +347,19 @@ bool ClipSource::fromJson(const json& j, ClipSource& out, std::string* error) {
     if (const auto b = j.find("base"); b != j.end() && b->is_object()) {
         out.base.model = AssetDatabase::idFromString(b->value("model", std::string()));
         out.base.clip = b->value("clip", std::string());
+    }
+    if (const auto sj = j.find("source"); sj != j.end() && sj->is_object()) {
+        out.source.model = AssetDatabase::idFromString(sj->value("model", std::string()));
+        out.source.take = sj->value("take", std::string());
+        out.source.takeHash = hexId(sj->value("takeHash", std::string()));
+        out.source.clipHash = hexId(sj->value("clipHash", std::string()));
+        out.source.pendingTakeHash = hexId(sj->value("pendingTakeHash", std::string()));
+    }
+    if (const auto rj = j.find("region"); rj != j.end() && rj->is_object()) {
+        out.region.preset = rj->value("preset", std::string());
+        out.region.bones = rj->value("bones", std::vector<std::string>());
+        out.region.exclude = rj->value("exclude", std::vector<std::string>());
+        out.region.locked = rj->value("locked", false);
     }
     for (const json& tj : j.value("tracks", json::array())) {
         if (!tj.is_object()) continue;
@@ -514,6 +560,9 @@ bool compileClip(const ClipSource& source, AnimationClip& out, std::string* erro
     out.flags = (source.loop ? kClipLoop : 0u) | (source.restoreAfter ? kClipRestoreAfter : 0u);
     out.eventWeight = std::clamp(source.eventWeight, 0.0f, 1.0f);
     out.rootVelocity = source.rootVelocity;
+    out.regionPreset = source.region.preset;
+    out.regionBones = source.region.bones;
+    out.regionExclude = source.region.exclude;
     out.events = source.events;
     for (ClipEvent& e : out.events) e.nameHash = nameHash(e.name), e.time = std::clamp(e.time, 0.0f, source.length);
     out.markers = source.markers;
@@ -632,6 +681,15 @@ std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
         std::string error;
         if (compileClipFile(info->path, anim, &error)) {
             changed.push_back(info->id);
+            // a clip converted from a take: the model plays it under the take's name (ClipConversion.h)
+            ClipSource source;
+            AnimationClipSet compiled;
+            if (readClipSource(info->path, source) && source.source.valid() && readClips(anim, compiled, ClipLoad::All) && !compiled.clips.empty()) {
+                const std::filesystem::path modelAnim = assets.importedPath(source.source.model, ".anim");
+                std::string patchError;
+                if (std::filesystem::exists(modelAnim, ec) && !patchModelClip(modelAnim, source.source.take, std::move(compiled.clips.front()), &patchError))
+                    logWarn("animation: {}: {}", info->relative, patchError);
+            }
         } else {
             logError("animation: {}: {}", info->relative, error);
             std::filesystem::remove(anim, ec);  // nothing stale plays

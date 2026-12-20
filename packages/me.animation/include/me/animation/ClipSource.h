@@ -105,12 +105,36 @@ struct ClipBase {
     bool valid() const { return model != 0; }
 };
 
+// Where a clip converted from an import came from ("source"): the model file and its take, a hash of the
+// take as imported and a hash of the clip as it was written (CurveTools.h: clipContentHash). A clip whose content
+// no longer matches clipHash was edited, so a new import keeps it; pendingTakeHash is the hash of a newer take the
+// user has not taken over yet (the studio offers Replace or Keep mine). ClipConversion.h.
+struct ClipOrigin {
+    uint64_t model = 0;
+    std::string take;
+    uint64_t takeHash = 0, clipHash = 0;
+    uint64_t pendingTakeHash = 0;  // 0: none
+    bool valid() const { return model != 0; }
+};
+
+// The part of the body a clip is about ("region"): a humanoid preset (MaskPreset names of the animator:
+// "upperBody", "leftArm", ...) or a list of bones, minus excluded bones. Empty: the whole body. The studio sets it
+// from the bones that have keys unless `locked`.
+struct ClipRegion {
+    std::string preset;
+    std::vector<std::string> bones, exclude;
+    bool locked = false;
+    bool empty() const { return preset.empty() && bones.empty(); }
+};
+
 struct ClipSource {
     std::string name;
     // A correction layer over a clip of an import ("base"): the tracks change that clip, and a new import of
     // the file (a better version of the FBX) keeps the corrections. Its length is the base's. ClipTools.h:
     // compileLayered, sourceFromClip (the base and the layer baked into a clip of its own).
     ClipBase base;
+    ClipOrigin source;  // converted from an import (ClipConversion.h)
+    ClipRegion region;
     float length = 1.0f;      // seconds
     float sampleRate = 30.0f; // what the compiled clip is sampled at: 30 or 60
     bool loop = true;
