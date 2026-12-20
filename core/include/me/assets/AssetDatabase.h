@@ -46,6 +46,9 @@ public:
     bool open(const std::filesystem::path& projectRoot, std::string* error = nullptr);
     void close();
     bool isOpen() const { return !root_.empty(); }
+    // The root is in a mounted content package (a packaged game build, me/core/VirtualFiles.h): files are read
+    // through the virtual file system and no .meta file is ever written.
+    bool readOnly() const { return readOnly_; }
     void refresh();  // rescan after files were added/removed outside the editor
 
     const AssetInfo* find(AssetId id) const;
@@ -88,6 +91,7 @@ private:
     void index(AssetId id, AssetType type, const std::filesystem::path& path);
 
     std::filesystem::path root_;
+    bool readOnly_ = false;
     std::unordered_map<AssetId, AssetInfo> byId_;
     std::unordered_map<std::string, AssetId> byPath_;  // generic absolute path string -> id
 };

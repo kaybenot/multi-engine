@@ -1,13 +1,16 @@
 #include "GameBuild.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <sstream>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/core/ContentPackage.h"
 #include "me/core/EngineVersion.h"
 #include "me/editor/Git.h"
 #include "me/editor/Platform.h"
@@ -372,6 +375,47 @@ GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir
     return out;
 }
 
+bool packGameContent(const fs::path& sideDir, int level, const std::function<void(const std::string&)>& log, std::string* error) {
+    std::error_code ec;
+    struct Pack {
+        fs::path folder;
+        const char* mount;
+        const char* file;
+        bool storeSounds;
+    };
+    const Pack packs[] = {{sideDir / "Content" / "Audio", "Content/Audio", "Audio.mepak", true},
+                          {sideDir / "Content", "Content", "Content.mepak", false},
+                          {sideDir / "shaders", "shaders", "Shaders.mepak", false}};
+    for (const Pack& pack : packs) {
+        if (!fs::is_directory(pack.folder, ec)) continue;
+        ContentPackageInput input;
+        input.mountFolder = pack.mount;
+        input.level = level;
+        for (auto it = fs::recursive_directory_iterator(pack.folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file(ec)) continue;
+            std::string ext = pathToUtf8(it->path().extension());
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const bool sound = ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3";
+            input.files.push_back({it->path(), pathToUtf8(it->path().lexically_relative(pack.folder)), !(pack.storeSounds && sound)});
+        }
+        if (ec) {
+            if (error) *error = "cannot list " + pathToUtf8(pack.folder) + ": " + ec.message();
+            return false;
+        }
+        ContentPackageStats stats;
+        if (!writeContentPackage(input, sideDir / pack.file, &stats, error)) return false;
+        fs::remove_all(pack.folder, ec);
+        if (ec) {
+            if (error) *error = "cannot remove " + pathToUtf8(pack.folder) + " after packing it: " + ec.message();
+            return false;
+        }
+        const auto mb = [](uint64_t bytes) { return std::format("{:.1f} MB", static_cast<double>(bytes) / (1024.0 * 1024.0)); };
+        log(std::format("build:   {}: {} files, {} -> {} ({} compressed)", pack.file, stats.files, mb(stats.bytes), mb(stats.packedBytes),
+                        stats.compressed));
+    }
+    return true;
+}
+
 bool clientContainsServerCode(const Project& project) { return project.settings.player.hasLocalServer(); }
 
 namespace {
@@ -627,7 +671,16 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
     }
 
-    if (in.serverOnly) return true;
+    // last: the finished content of every side into packages (Player > Pack content)
+    const auto packSides = [&] {
+        if (!p.settings.player.packContent) return true;
+        for (const fs::path& dir : dirs) {
+            log("build: packing the content of " + pathToUtf8(dir.filename()));
+            if (!packGameContent(dir, p.settings.player.contentCompression, log, error)) return false;
+        }
+        return true;
+    };
+    if (in.serverOnly) return packSides();
     // Client only: converted meshes (+ skeletons), textures, compiled shader graphs and visual effects (.vfxc,
     // package me.vfx), and the engine's shaders.
     int meshes = 0, textures = 0, materials = 0, effects = 0;
@@ -671,7 +724,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyFile(spawned, clientDir / "Content" / "SpawnedPrefabs.txt", error)) return false;
         log("build:   prefabs spawned from code (ProjectSettings/SpawnedPrefabs.txt)");
     }
-    return true;
+    return packSides();
 }
 
 }  // namespace me::editor

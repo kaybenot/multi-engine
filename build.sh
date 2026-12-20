@@ -97,6 +97,8 @@ if [ "$ACTION" = test ]; then
         "$SDKPROJ/Library/PackageBuilds/com.example.hello" "$CONFIG" "$PWD/$BUILDDIR/sdk/cmake" > "$BUILDDIR/sdk-test.log" 2>&1 \
         || { cat "$BUILDDIR/sdk-test.log"; echo "ERROR: package built against the SDK"; exit 1; }
     "$BUILDDIR/bin/engine_tests" --sdk-project "$SDKPROJ"
+    # content packages (.mepak) and the virtual file system of game builds
+    "$BUILDDIR/bin/content_package_tests"
     # accounts with .NET: package me.auth's C# behind the netcode
     if [ -x "$BUILDDIR/bin/managed_auth_tests" ]; then "$BUILDDIR/bin/managed_auth_tests"; fi
     # the editor's tool registry and MCP server (only where the editor is built)

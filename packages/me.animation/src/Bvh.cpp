@@ -1,4 +1,5 @@
 #include "me/animation/Bvh.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -218,7 +219,7 @@ bool parseBvh(std::string_view text, const BvhSettings& settings, BvhResult& out
 }
 
 bool readBvh(const std::filesystem::path& path, const BvhSettings& settings, BvhResult& out, std::string* error) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::IStream in(path);
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

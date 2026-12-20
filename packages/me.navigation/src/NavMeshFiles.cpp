@@ -17,6 +17,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Log.h"
 #include "me/maps/Maps.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::nav {
 
@@ -39,7 +40,7 @@ void put(std::ofstream& out, T v) {
     out.write(reinterpret_cast<const char*>(&v), sizeof(T));
 }
 template <class T>
-bool get(std::ifstream& in, T& v) {
+bool get(std::istream& in, T& v) {
     in.read(reinterpret_cast<char*>(&v), sizeof(T));
     return static_cast<bool>(in);
 }
@@ -121,7 +122,7 @@ bool writeTileFile(const fs::path& file, const std::vector<const TileData*>& til
 }
 
 bool readTileFile(const fs::path& file, std::vector<TileData>& tiles, bool layers, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot open " + file.string();
         return false;
@@ -251,7 +252,7 @@ bool writeNavMeshFolder(const fs::path& folder, const NavMeshBake& bake, std::st
 namespace {
 
 bool readIndex(const fs::path& folder, json& index, NavMeshBake& out, std::string* error) {
-    std::ifstream in(folder / kNavMeshIndexFile, std::ios::binary);
+    vfs::IStream in(folder / kNavMeshIndexFile);
     if (!in) {
         if (error) *error = "no navigation mesh in " + folder.string() + " (bake it: Window > Navigation)";
         return false;
@@ -290,10 +291,9 @@ bool readNavMeshFolder(const fs::path& folder, NavMeshBake& out, bool layers, st
         AgentMesh mesh = agentFromJson(a);
         const std::string name = a.value("file", agentFileName(mesh.type.name));
         std::vector<fs::path> files;
-        std::error_code ec;
         if (out.mapCellSize > 0.0f) {
-            for (const auto& e : fs::directory_iterator(folder / name, ec))
-                if (e.path().extension() == ".navtiles") files.push_back(e.path());
+            for (const vfs::Entry& e : vfs::list(folder / name))  // loose, or in a game build's content package
+                if (!e.directory && fs::path(e.name).extension() == ".navtiles") files.push_back(folder / name / fs::path(e.name));
             std::sort(files.begin(), files.end());
         } else {
             files.push_back(folder / (name + ".navtiles"));
@@ -304,7 +304,7 @@ bool readNavMeshFolder(const fs::path& folder, NavMeshBake& out, bool layers, st
             if (layers) {
                 std::string layerError;
                 const fs::path lf = fs::path(f).replace_extension(".navlayers");
-                if (fs::exists(lf, ec) && !readTileFile(lf, tiles, true, &layerError)) logWarn("navigation: {}", layerError);
+                if (vfs::isFile(lf) && !readTileFile(lf, tiles, true, &layerError)) logWarn("navigation: {}", layerError);
             }
             for (TileData& t : tiles) mesh.tiles.push_back(std::move(t));
         }
@@ -327,8 +327,7 @@ bool readNavMeshIndex(const fs::path& folder, NavMeshBake& out, std::vector<uint
 
 bool readNavMeshCell(const fs::path& folder, const std::string& agentName, int32_t cellX, int32_t cellZ, std::vector<TileData>& out, std::string* error) {
     const fs::path file = folder / agentFileName(agentName) / (std::to_string(cellX) + "_" + std::to_string(cellZ) + ".navtiles");
-    std::error_code ec;
-    if (!fs::exists(file, ec)) return true;
+    if (!vfs::isFile(file)) return true;
     return readTileFile(file, out, false, error);
 }
 

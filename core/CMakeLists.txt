@@ -8,6 +8,8 @@ add_library(me_core SHARED
     src/core/Performance.cpp
     src/core/JobSystem.cpp
     src/core/SerialJobs.cpp
+    src/core/ContentPackage.cpp
+    src/core/VirtualFiles.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp
     src/world/EventBus.cpp
@@ -24,5 +26,5 @@ add_library(MultiEngine::core ALIAS me_core)
 set_target_properties(me_core PROPERTIES OUTPUT_NAME me.core)
 me_shared_library(me_core)
 target_include_directories(me_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-target_link_libraries(me_core PUBLIC nlohmann_json::nlohmann_json PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(me_core PUBLIC nlohmann_json::nlohmann_json PRIVATE me_zstd ${CMAKE_DL_LIBS})
 me_warnings(me_core)

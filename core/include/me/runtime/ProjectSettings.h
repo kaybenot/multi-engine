@@ -68,6 +68,11 @@ struct PlayerSettings {
     // HTTP on remoteProfilerPort with a token printed at start. Off: only with --remote-profiler.
     bool remoteProfiler = false;
     int remoteProfilerPort = 7790;
+    // Game builds pack their content (Content/, its Audio/ and the client's shaders/) into content packages, .mepak
+    // files compressed with zstd (me/core/ContentPackage.h). Off: loose files, as in the project.
+    bool packContent = true;
+    // zstd level of the packages: 1 (fast builds) .. 19 (smallest files); games unpack every level equally fast.
+    int contentCompression = 9;
     GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
     StartMode startMode = StartMode::Auto;
     // Play mode in the editor (F5) only: unset = startMode. E.g. builds open the game's main menu (menu) while

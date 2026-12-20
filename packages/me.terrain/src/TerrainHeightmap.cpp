@@ -1,4 +1,5 @@
 #include "me/terrain/TerrainHeightmap.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <array>
@@ -35,7 +36,7 @@ bool isPng(const fs::path& file) {
 }
 
 bool readFile(const fs::path& file, std::vector<uint8_t>& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot open " + file.string();
         return false;

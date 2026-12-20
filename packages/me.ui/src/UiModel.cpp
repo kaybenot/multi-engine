@@ -10,6 +10,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Hash.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::ui {
 
@@ -573,7 +574,7 @@ const ElementDesc* findIn(const ElementDesc& e, std::string_view name) {
 }
 
 bool readFile(const std::filesystem::path& file, ojson& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot open " + file.string();
         return false;

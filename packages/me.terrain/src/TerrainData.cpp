@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "me/physics/HeightFieldCollision.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 namespace {
@@ -24,7 +25,7 @@ void put(std::ofstream& out, const T& v) {
     out.write(reinterpret_cast<const char*>(&v), sizeof(T));
 }
 template <class T>
-bool get(std::ifstream& in, T& v) {
+bool get(std::istream& in, T& v) {
     in.read(reinterpret_cast<char*>(&v), sizeof(T));
     return static_cast<bool>(in);
 }
@@ -667,7 +668,7 @@ bool TerrainData::save(const std::filesystem::path& file, std::string* error) {
 }
 
 bool TerrainData::load(const std::filesystem::path& file, std::string* error, bool runtimeOnly) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot open " + file.string();
         return false;
@@ -744,7 +745,7 @@ bool TerrainData::load(const std::filesystem::path& file, std::string* error, bo
     // the masks (edit time only; a missing or unreadable file: no masks)
     masks_.clear();
     if (!runtimeOnly) {
-        std::ifstream m(masksFile(file), std::ios::binary);
+        vfs::IStream m(masksFile(file));
         char mmagic[6] = {};
         uint8_t mversion = 0;
         uint32_t mres = 0, count = 0;

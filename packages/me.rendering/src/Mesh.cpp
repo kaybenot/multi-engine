@@ -1,4 +1,5 @@
 #include "me/assets/Mesh.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,14 +64,14 @@ bool writeMesh(const std::filesystem::path& path, const MeshData& mesh, std::str
 }
 
 uint32_t meshFileVersion(const std::filesystem::path& path) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::IStream in(path);
     Header h{};
     if (!in || !in.read(reinterpret_cast<char*>(&h), sizeof(h)) || h.magic != kMagic) return 0;
     return h.version;
 }
 
 bool readMesh(const std::filesystem::path& path, MeshData& mesh, std::string* error) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::IStream in(path);
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

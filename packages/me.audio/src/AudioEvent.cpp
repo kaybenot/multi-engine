@@ -5,6 +5,7 @@
 
 #include "me/core/Hash.h"
 #include "me/core/Json.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::audio {
 namespace fs = std::filesystem;
@@ -1138,7 +1139,7 @@ AudioProjectSettings AudioProjectSettings::fromJson(const json& j) {
 }
 
 bool readJsonFile(const fs::path& file, json& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot read " + file.generic_string();
         return false;
