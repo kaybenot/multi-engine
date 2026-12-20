@@ -4,7 +4,9 @@
 // (docs/design/animation-studio.md). One rig serves every model with the same bone names. A model
 // names its rig in its .meta ("rig": "<asset id>"); the model import bakes the rig's joint limits into the
 // skeleton (.skel v2), which is all a running game needs of it (run-time IK keeps to the same limits).
-// Templates make a starting rig from a skeleton: humanoid (from its humanoid profile), chains, empty.
+// Templates make a starting rig from a skeleton: humanoid (from its humanoid profile), quadruped (four legs found by
+// shape: runs of bones that reach down to the ground, front and hind by where they are; a spine to the head, a tail),
+// chains, empty.
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -50,8 +52,8 @@ struct SelectionSet {
     std::vector<std::string> bones;
 };
 
-enum class RigTemplate : uint8_t { Empty, Humanoid, Chains };
-const char* rigTemplateName(RigTemplate t);  // "empty", "humanoid", "chains"
+enum class RigTemplate : uint8_t { Empty, Humanoid, Chains, Quadruped };
+const char* rigTemplateName(RigTemplate t);  // "empty", "humanoid", "chains", "quadruped"
 bool rigTemplateFrom(std::string_view name, RigTemplate& out);
 
 struct Rig {

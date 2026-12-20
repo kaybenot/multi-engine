@@ -217,7 +217,7 @@ A **rig** (`.rig`, Create from a template or by hand) says how a skeleton is ani
 
 - **Joint limits** per bone, relative to its rest pose: `hinge` (turns only about one axis, between a minimum and a maximum angle: elbows, knees, fingers), `ball` (a cone of swing with two half-angles and a twist range: shoulders, hips, the spine), locked rotation or position axes, and a stiffness.
 - A model uses a rig through its `.meta`: `"rig": "<the .rig's asset id>"`. The model's import bakes the rig's limits into its skeleton, so **every IK solver keeps to them**: posing in the Animation window and run-time IK (`AnimationIk`) alike. An elbow no longer bends backwards when the pole is on the wrong side; the solver bends it the right way and turns the shoulder instead.
-- Templates: **humanoid** (needs a complete humanoid: two-bone arms and legs with hinge elbows and knees, ball joints with human ranges elsewhere, a FABRIK spine, hand and foot IK handles, a look-at head), **chains** (every chain of the skeleton, or each unbranched run of 3+ bones, with ball joints) and **empty**.
+- Templates: **humanoid** (needs a complete humanoid: two-bone arms and legs with hinge elbows and knees, ball joints with human ranges elsewhere, a FABRIK spine, hand and foot IK handles, a look-at head), **quadruped** (four legs found by their shape: runs of bones that reach the ground, named front / hind and left / right; two-bone IK for three-bone legs, FABRIK for longer ones, hinges below the hip and shoulder, a spine chain to the head with a look-at control, and a tail chain), **chains** (every chain of the skeleton, or each unbranched run of 3+ bones, with ball joints) and **empty**.
 
 ```json
 { "version": 1, "skeleton": "<model id>", "template": "humanoid",

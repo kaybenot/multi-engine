@@ -321,6 +321,7 @@ void testStateMachine() {
 #include "CurveToolsTests.cpp"
 #include "ConversionTests.cpp"
 #include "InertializationTests.cpp"
+#include "ConstraintTests.cpp"
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed (which test)
@@ -338,6 +339,7 @@ int main() {
     curvetools::run();
     conversion::run();
     inertial::run();
+    constraints::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

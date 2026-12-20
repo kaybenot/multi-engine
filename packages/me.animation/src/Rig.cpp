@@ -21,7 +21,7 @@ constexpr float kDeg = 0.0174532925f;
 constexpr uint32_t kLeft = 0x3fa9f5, kRight = 0xf5533f, kMiddle = 0xf5c33f;
 
 const char* const kSolvers[] = {"twoBone", "fabrik", "ccd"};
-const char* const kTemplates[] = {"empty", "humanoid", "chains"};
+const char* const kTemplates[] = {"empty", "humanoid", "chains", "quadruped"};
 
 float dot3(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 Vec3 cross3(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
@@ -305,13 +305,129 @@ bool makeChains(const Skeleton& s, Rig& rig, std::string* error) {
     }
     return true;
 }
+// A four-legged skeleton (facing +Z, up +Y): the legs are unbranched runs of bones that end near the ground and
+// drop most of the body's height; left / right by X, front / hind by Z. The spine runs from the root to the
+// front-most other end (the head), the tail is the back-most other run.
+bool makeQuadruped(const Skeleton& s, Rig& rig, std::string* error) {
+    const std::vector<Mat34> model = restModel(s);
+    auto pos = [&](int b) { return model[static_cast<size_t>(b)].translation(); };
+    std::vector<int> children(s.bones.size(), 0);
+    for (const Bone& b : s.bones)
+        if (b.parent >= 0) ++children[static_cast<size_t>(b.parent)];
+    float top = -1e30f, bottom = 1e30f;
+    for (size_t b = 0; b < s.bones.size(); ++b) top = std::max(top, pos(static_cast<int>(b)).y), bottom = std::min(bottom, pos(static_cast<int>(b)).y);
+    const float height = std::max(top - bottom, 1e-4f);
+    struct Run {
+        int start, end, count;
+    };
+    std::vector<Run> legs, others;
+    for (size_t leaf = 0; leaf < s.bones.size(); ++leaf) {
+        if (children[leaf] != 0) continue;
+        int start = static_cast<int>(leaf), count = 1;
+        while (true) {
+            const int p = s.bones[static_cast<size_t>(start)].parent;
+            if (p < 0 || children[static_cast<size_t>(p)] != 1) break;
+            start = p;
+            ++count;
+        }
+        const Vec3 a = pos(start), e = pos(static_cast<int>(leaf));
+        const bool leg = count >= 3 && e.y - bottom < 0.15f * height && a.y - e.y > 0.35f * height;
+        (leg ? legs : others).push_back({start, static_cast<int>(leaf), count});
+    }
+    if (legs.size() != 4) {
+        if (error) *error = "the skeleton does not have four legs (found " + std::to_string(legs.size()) + " runs of bones reaching the ground)";
+        return false;
+    }
+    float midZ = 0.0f;
+    for (const Run& r : legs) midZ += pos(r.end).z * 0.25f;
+    const int root = [&] {
+        for (size_t b = 0; b < s.bones.size(); ++b)
+            if (s.bones[b].parent < 0) return static_cast<int>(b);
+        return 0;
+    }();
+    // body: a ball joint on every bone above the legs, tighter on the spine
+    for (const Run& r : legs) {
+        const bool left = pos(r.end).x > pos(root).x, front = pos(r.end).z > midZ;
+        const std::string name = std::string(front ? "Front" : "Hind") + (left ? "Left" : "Right") + "Leg";
+        const std::vector<int> bones = boneChain(s, r.start, r.end);
+        // the top of the leg turns freely within a cone; the joints below it bend in the leg's plane (about the side
+        // axis), either way: front and hind legs, paws and hocks bend in different directions (tune them in the rig)
+        for (size_t i = 0; i + 1 < bones.size(); ++i) {
+            const int b = bones[i];
+            if (i == 0) rig.joints.push_back({s.bones[static_cast<size_t>(b)].name, ball(boneAxis(s, b, bones[i + 1]), 70, 50, -20, 20)});
+            else rig.joints.push_back({s.bones[static_cast<size_t>(b)].name, hinge(toBoneFrame(model, b, {1, 0, 0}), -140, 140)});
+        }
+        // a leg of three bones (hip or shoulder, knee or elbow, foot) is two-bone IK; longer legs (hooves, paws) FABRIK
+        const bool twoBone = bones.size() == 3;
+        rig.chains.push_back({name, s.bones[static_cast<size_t>(bones.front())].name, s.bones[static_cast<size_t>(r.end)].name,
+                              twoBone ? RigSolver::TwoBone : RigSolver::Fabrik, "auto"});
+        RigControl foot;
+        foot.name = name + "IK";
+        foot.chain = name;
+        foot.shape = "foot";
+        foot.color = left ? kLeft : kRight;
+        rig.controls.push_back(foot);
+        SelectionSet set{std::string(front ? "Front " : "Hind ") + (left ? "left leg" : "right leg"), {}};
+        for (int b : bones) set.bones.push_back(s.bones[static_cast<size_t>(b)].name);
+        rig.sets.push_back(std::move(set));
+    }
+    int head = -1, tail = -1;
+    for (const Run& r : others) {
+        if (head < 0 || pos(r.end).z > pos(head).z) head = r.end;
+        if (tail < 0 || pos(r.end).z < pos(tail).z) tail = r.end;
+    }
+    if (head >= 0) {
+        // the spine: from the root's child towards the head down to the head
+        std::vector<int> spine = boneChain(s, root, head);
+        if (spine.size() >= 2) {
+            for (size_t i = 0; i + 1 < spine.size(); ++i)
+                rig.joints.push_back({s.bones[static_cast<size_t>(spine[i])].name, ball(boneAxis(s, spine[i], spine[i + 1]), 25, 25, -15, 15)});
+            rig.chains.push_back({"Spine", s.bones[static_cast<size_t>(spine[1])].name, s.bones[static_cast<size_t>(head)].name, RigSolver::Fabrik, "auto"});
+            SelectionSet set{"Spine", {}};
+            for (int b : spine) set.bones.push_back(s.bones[static_cast<size_t>(b)].name);
+            rig.sets.insert(rig.sets.begin(), std::move(set));
+        }
+        RigControl look;
+        look.name = "Head";
+        look.bone = s.bones[static_cast<size_t>(head)].name;
+        look.shape = "circle";
+        look.color = kMiddle;
+        look.lookAt = true;
+        rig.controls.push_back(look);
+    }
+    if (tail >= 0 && tail != head) {
+        for (const Run& r : others)
+            if (r.end == tail && r.count >= 2) {
+                const std::vector<int> bones = boneChain(s, r.start, r.end);
+                for (size_t i = 0; i + 1 < bones.size(); ++i)
+                    rig.joints.push_back({s.bones[static_cast<size_t>(bones[i])].name, ball(boneAxis(s, bones[i], bones[i + 1]), 50, 50, -30, 30)});
+                rig.chains.push_back({"Tail", s.bones[static_cast<size_t>(r.start)].name, s.bones[static_cast<size_t>(r.end)].name, RigSolver::Fabrik, "auto"});
+                RigControl handle;
+                handle.name = "TailIK";
+                handle.chain = "Tail";
+                handle.color = kMiddle;
+                rig.controls.push_back(handle);
+                SelectionSet set{"Tail", {}};
+                for (int b : bones) set.bones.push_back(s.bones[static_cast<size_t>(b)].name);
+                rig.sets.push_back(std::move(set));
+            }
+    }
+    RigControl body;
+    body.name = "Body";
+    body.bone = s.bones[static_cast<size_t>(root)].name;
+    body.shape = "box";
+    body.color = kMiddle;
+    rig.controls.push_back(body);
+    rig.picker = "list";
+    return true;
+}
 }  // namespace
 
 const char* rigSolverName(RigSolver s) { return kSolvers[static_cast<int>(s)]; }
 const char* rigTemplateName(RigTemplate t) { return kTemplates[static_cast<int>(t)]; }
 
 bool rigTemplateFrom(std::string_view name, RigTemplate& out) {
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
         if (name == kTemplates[i]) {
             out = static_cast<RigTemplate>(i);
             return true;
@@ -431,6 +547,7 @@ bool makeRig(const Skeleton& skeleton, RigTemplate kind, Rig& out, std::string* 
         case RigTemplate::Empty: return true;
         case RigTemplate::Humanoid: return makeHumanoid(skeleton, out, error);
         case RigTemplate::Chains: return makeChains(skeleton, out, error);
+        case RigTemplate::Quadruped: return makeQuadruped(skeleton, out, error);
     }
     return false;
 }

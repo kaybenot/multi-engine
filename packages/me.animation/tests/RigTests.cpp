@@ -326,12 +326,153 @@ void testPosing() {
     CHECK(near(hingeAngle(s, pose, fore), -60 * kDeg, 1e-3f));
 }
 
+void testQuadruped() {
+    std::printf("rig: quadruped template\n");
+    Skeleton s;
+    auto add = [&](const char* name, int parent, Vec3 at) {
+        Bone b;
+        b.name = name;
+        b.nameHash = nameHash(name);
+        b.parent = parent;
+        b.rest.translation = at;
+        s.bones.push_back(b);
+        return static_cast<int>(s.bones.size()) - 1;
+    };
+    // a dog facing +Z: hips 1 m up, the chest 0.6 m ahead, legs to the ground, a neck and head up front, a tail
+    const int hips = add("Hips", -1, {0, 1, 0});
+    const int spine = add("Spine", hips, {0, 0, 0.3f});
+    const int chest = add("Chest", spine, {0, 0, 0.3f});
+    const int neck = add("Neck", chest, {0, 0.2f, 0.2f});
+    add("Head", neck, {0, 0.1f, 0.2f});
+    for (bool left : {true, false}) {
+        const float x = left ? 0.15f : -0.15f;
+        const int thigh = add(left ? "ThighL" : "ThighR", hips, {x, 0, -0.1f});
+        const int shin = add(left ? "ShinL" : "ShinR", thigh, {0, -0.5f, 0});
+        add(left ? "FootL" : "FootR", shin, {0, -0.5f, 0});
+        const int upper = add(left ? "UpperArmL" : "UpperArmR", chest, {x, 0, 0});
+        const int lower = add(left ? "LowerArmL" : "LowerArmR", upper, {0, -0.5f, 0});
+        add(left ? "PawL" : "PawR", lower, {0, -0.5f, 0});
+    }
+    const int tail1 = add("Tail1", hips, {0, 0, -0.2f});
+    const int tail2 = add("Tail2", tail1, {0, 0, -0.2f});
+    add("Tail3", tail2, {0, 0, -0.2f});
+    Rig rig;
+    std::string error;
+    CHECK(makeRig(s, RigTemplate::Quadruped, rig, &error));
+    RigTemplate t;
+    CHECK(rigTemplateFrom("quadruped", t) && t == RigTemplate::Quadruped && std::string(rigTemplateName(t)) == "quadruped");
+    auto chain = [&](const char* name) -> const RigChain* {
+        for (const RigChain& c : rig.chains)
+            if (c.name == name) return &c;
+        return nullptr;
+    };
+    const RigChain* fl = chain("FrontLeftLeg");
+    const RigChain* hr = chain("HindRightLeg");
+    CHECK(fl && fl->start == "UpperArmL" && fl->end == "PawL" && fl->solver == RigSolver::TwoBone);
+    CHECK(hr && hr->start == "ThighR" && hr->end == "FootR");
+    CHECK(chain("FrontRightLeg") && chain("HindLeftLeg"));
+    CHECK(chain("Spine") && chain("Spine")->end == "Head" && chain("Tail") && chain("Tail")->start == "Tail1");
+    bool look = false;
+    for (const RigControl& c : rig.controls) look |= c.lookAt && c.bone == "Head";
+    CHECK(look);
+    // posing a paw with the rig: the front left leg's chain moves it
+    applyRig(rig, s);
+    std::vector<BoneTransform> pose(s.bones.size());
+    for (size_t i = 0; i < pose.size(); ++i) pose[i] = s.bones[i].rest;
+    const int paw = s.find("PawL");
+    const Vec3 target = bonePosition(s, pose, paw) + Vec3{0, 0.3f, 0};  // the leg folds
+    PoseEditOptions options;
+    dragBone(s, &rig, pose, paw, target, {}, options);
+    CHECK(std::sqrt(lengthSq(bonePosition(s, pose, paw) - target)) < 0.01f);
+    // a biped is not a quadruped
+    Skeleton biped = retarget::makeHuman(retarget::kMixamo, 0, 1.0f, false);
+    Rig none;
+    CHECK(!makeRig(biped, RigTemplate::Quadruped, none, &error) && error.find("four legs") != std::string::npos);
+}
+
+void testFootRollLookAt() {
+    std::printf("rig posing: foot roll, look-at\n");
+    Skeleton s = retarget::makeHuman(retarget::kMixamo, 0, 1.0f, false);
+    Rig rig;
+    CHECK(makeRig(s, RigTemplate::Humanoid, rig));
+    applyRig(rig, s);
+    std::vector<BoneTransform> rest(s.bones.size());
+    for (size_t i = 0; i < rest.size(); ++i) rest[i] = s.bones[i].rest;
+    // the test skeleton has no toes: one 15 cm in front of the left foot (the character faces +Z), a child of the foot
+    Bone toeBone;
+    toeBone.name = "LeftToeBase";
+    toeBone.nameHash = nameHash(toeBone.name);
+    toeBone.parent = s.find("LeftFoot");
+    toeBone.rest.translation = {0, 0, 0.15f};
+    s.bones.push_back(toeBone);
+    rest.push_back(toeBone.rest);
+    RigControl roll;
+    for (const RigControl& c : rig.controls)
+        if (c.name == "LeftFootIK") roll = c;
+    CHECK(roll.chain == "LeftLeg");
+    roll.rollHeel = "LeftFoot";
+    roll.rollBall = "LeftToeBase";
+    const RigControl* footIk = &roll;
+    const int foot = s.find(footIk->rollHeel), toes = s.find(footIk->rollBall), hips = s.find("Hips");
+    PoseEditOptions options;
+    // heel up: the ankle rises, the toes stay put, the hips do not move
+    std::vector<BoneTransform> pose = rest;
+    std::vector<int> changed = rollFoot(s, &rig, pose, *footIk, 30 * kDeg, {}, options);
+    const Vec3 ankle0 = bonePosition(s, rest, foot), toes0 = bonePosition(s, rest, toes);
+    CHECK(!changed.empty());
+    CHECK(bonePosition(s, pose, foot).y > ankle0.y + 0.01f);
+    CHECK(distance(bonePosition(s, pose, toes), toes0) < 3e-3f);
+    CHECK(distance(bonePosition(s, pose, hips), bonePosition(s, rest, hips)) < 1e-5f);
+    // the toes keep their direction in the world (flat on the ground) while the foot tips
+    std::vector<Mat34> m0, m1;
+    localToModel(s, rest, m0);
+    localToModel(s, pose, m1);
+    CHECK(sameRotation(rotationOf(m0[static_cast<size_t>(toes)]), rotationOf(m1[static_cast<size_t>(toes)])));
+    CHECK(!sameRotation(rotationOf(m0[static_cast<size_t>(foot)]), rotationOf(m1[static_cast<size_t>(foot)])));
+    // toes up: the toes rise, the ankle stays about where it was (it turns about the heel below it)
+    pose = rest;
+    rollFoot(s, &rig, pose, *footIk, -20 * kDeg, {}, options);
+    CHECK(bonePosition(s, pose, toes).y > toes0.y + 0.01f);
+    CHECK(distance(bonePosition(s, pose, foot), ankle0) < 0.03f);
+    // no roll: nothing changes
+    pose = rest;
+    CHECK(rollFoot(s, &rig, pose, *footIk, 0.0f, {}, options).empty());
+
+    // look-at: the head faces a point to its left and up; the neck takes part of the turn
+    const int head = s.find("Head"), neck = s.find("Neck");
+    RigControl headControl;
+    headControl.bone = "Head";
+    headControl.lookAt = true;
+    const std::vector<int> bones = lookAtBones(s, headControl);
+    CHECK(bones == (std::vector<int>{neck, head}));
+    const Vec3 aim = aimAxis(s, head, {0, 0, 1});  // the character faces +Z
+    const Vec3 headAt = bonePosition(s, rest, head);
+    const Vec3 target = headAt + Vec3{0.6f, 0.3f, 1.0f};
+    pose = rest;
+    changed = lookAt(s, pose, bones, target, aim, {0.4f, 0.6f}, false);
+    localToModel(s, pose, m1);
+    const Vec3 facing = rotate(rotationOf(m1[static_cast<size_t>(head)]), aim);
+    const Vec3 wanted = unit3(target - m1[static_cast<size_t>(head)].translation());
+    CHECK(dot(unit3(facing), wanted) > 0.999f);
+    CHECK(std::find(changed.begin(), changed.end(), neck) != changed.end() && std::find(changed.begin(), changed.end(), head) != changed.end());
+    // within limits: a point behind the head is not reached (the neck and head stop at their cones)
+    pose = rest;
+    lookAt(s, pose, bones, headAt + Vec3{0.0f, 0.0f, -1.0f}, aim, {}, true);
+    localToModel(s, pose, m1);
+    CHECK(dot(unit3(rotate(rotationOf(m1[static_cast<size_t>(head)]), aim)), Vec3{0, 0, -1}) < 0.9f);
+    for (int b : bones)
+        CHECK(sameRotation(limitRotation(*s.limit(b), s.bones[static_cast<size_t>(b)].rest.rotation, pose[static_cast<size_t>(b)].rotation),
+                           pose[static_cast<size_t>(b)].rotation));
+}
+
 void run() {
     testLimits();
     testSkeletonFile();
     testHumanoidRig();
     testRigFiles();
     testPosing();
+    testFootRollLookAt();
+    testQuadruped();
 }
 
 }  // namespace rig

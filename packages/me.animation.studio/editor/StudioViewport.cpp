@@ -6,6 +6,7 @@
 
 #include "StudioWindow.h"
 #include "me/animation/AnimationSystem.h"
+#include "me/animation/ClipConstraints.h"
 #include "me/animation/IkSolvers.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
@@ -73,6 +74,8 @@ void StudioWindow::drawViewport(ImVec2 size) {
     localToModel(skeleton_, pose_, modelPose_);
     preview_.figures.clear();
     preview_.figures.push_back({model_, imported_, pose_, {}, false});
+    addGhosts();
+    addProps();
     if (!framed_) {
         Vec3 min, max;
         if (preview_.modelBounds(model_, min, max)) {
@@ -89,6 +92,13 @@ void StudioWindow::drawViewport(ImVec2 size) {
     if (dragging_) {
         if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) updateDrag();
         else endDrag();
+    } else if (preview_.hovered() && !io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && trailKeyAt(io.MousePos) >= 0) {
+        // a key on the motion trail: go to it, and drag the bone there
+        time_ = trailKeyTimes_[static_cast<size_t>(trailKeyAt(io.MousePos))];
+        unkeyed_.clear();
+        samplePose();
+        localToModel(skeleton_, pose_, modelPose_);
+        if (tool_ != Tool::Select && canPose()) beginDrag(selectedBone_);
     } else if (preview_.hovered() && !io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         const int bone = pickBone(io.MousePos);
         selectedBone_ = bone;
@@ -191,6 +201,7 @@ void StudioWindow::drawOverlay() {
                 if (preview_.project(origin, o) && preview_.project(origin + rotate(frame, axis) * length, tip)) dl->AddLine(o, tip, color, 1.0f);
             }
         }
+    drawTrail(dl);
     // what a drag does, in the corner
     const char* help = tool_ == Tool::Move ? tr("Drag a joint: IK   Shift: ignore limits   Ctrl: full body   Double-click: pin")
                        : tool_ == Tool::Rotate ? tr("Drag a joint: turn it   Shift: ignore limits   Double-click: pin")
@@ -216,6 +227,13 @@ void StudioWindow::beginDrag(int bone) {
     Vec3 hit;
     dragOffset_ = rayPlane(origin, dir, dragPlanePoint_, dragPlaneNormal_, hit) ? hit - dragPlanePoint_ : Vec3{};
     dragLastMouse_ = ImGui::GetIO().MousePos;
+    // a look-at control (a head): the drag turns it towards a point in front of it (Ctrl: IK as for any joint)
+    lookDrag_ = tool_ == Tool::Move && lookAtControl(bone) && !ImGui::GetIO().KeyCtrl;
+    if (lookDrag_) {
+        lookAim_ = aimAxis(skeleton_, bone, characterForward(skeleton_));
+        lookOrigin_ = dragPlanePoint_;
+        lookForward_ = unit(rotate(rotationOf(modelPose_[static_cast<size_t>(bone)]), lookAim_));
+    }
 }
 
 void StudioWindow::updateDrag() {
@@ -231,7 +249,13 @@ void StudioWindow::updateDrag() {
         Vec3 origin, dir, hit;
         if (!preview_.ray(io.MousePos, origin, dir) || !rayPlane(origin, dir, dragPlanePoint_, dragPlaneNormal_, hit)) return;
         pose_ = dragStartPose_;  // every step from the pose the drag began with: no drift
-        changed = dragBone(skeleton_, hasRig_ ? &rig_ : nullptr, pose_, dragBone_, hit - dragOffset_, pins_, options);
+        if (lookDrag_) {
+            const Vec3 target = lookOrigin_ + lookForward_ * 0.6f + (hit - dragOffset_ - dragPlanePoint_);
+            changed = lookAt(skeleton_, pose_, lookAtBones(skeleton_, *lookAtControl(dragBone_)), target, lookAim_, {0.4f, 0.6f}, options.limits);
+            if (options.symmetry) mirrorChanged(skeleton_, mirror_, pose_, changed);
+        } else {
+            changed = dragBone(skeleton_, hasRig_ ? &rig_ : nullptr, pose_, dragBone_, hit - dragOffset_, pins_, options);
+        }
     } else if (tool_ == Tool::Rotate) {
         // turning about the view axis, by the horizontal movement since the drag began
         const float angle = (io.MousePos.x - ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left].x) * 0.01f;
@@ -246,8 +270,18 @@ void StudioWindow::updateDrag() {
 
 void StudioWindow::endDrag() {
     dragging_ = false;
+    lookDrag_ = false;
     std::vector<int> changed = dragChanged_;
     dragChanged_.clear();
+    // the end of a chain animated in IK: its position is keyed on the channel (the bones' keys come from it on save)
+    if (const RigChain* chain = chainEndingAt(dragBone_); chain && hasClip_ && !changed.empty())
+        if (IkChannel* channel = findIkChannel(clip_, chain->name)) {
+            const Vec3 at = bonePosition(skeleton_, pose_, dragBone_);
+            const float snap = 0.25f / std::max(clip_.sampleRate, 1.0f);
+            channel->target[0].setKey(time_, at.x, snap);
+            channel->target[1].setKey(time_, at.y, snap);
+            channel->target[2].setKey(time_, at.z, snap);
+        }
     poseEdited(changed);
 }
 

@@ -116,6 +116,8 @@ void StudioWindow::drawToolbar() {
     }
     if (blocking_ && ui::toolbarButton("##spline", ui::Icon::Animation, tr("To spline"), tr("Turn the keys of the selected bones (none selected: all) into smooth splines")))
         toSpline();
+    ui::toolbarSeparator();
+    drawViewOptions();
     if (!unkeyed_.empty()) {
         ImGui::SameLine();
         ui::badge(tr("unkeyed"), ui::color(ui::Role::Warn));
@@ -261,12 +263,14 @@ void StudioWindow::drawInspector() {
             }
             drawRotationMode(b);
         }
+        drawControlsPanel(b);
         if (hasRig_) drawLimitEditor(b);
     } else {
         ui::hint(tr("Select a joint in the viewport, the picker or the list."));
     }
     drawClipPanel();
     drawFollowsPanel();
+    drawPropsPanel();
     drawRigPanel();
 }
 
@@ -352,9 +356,9 @@ void StudioWindow::drawRigPanel() {
     const AssetInfo* model = context_.assets().find(model_);
     if (!hasRig_) {
         ui::hint(tr("A rig gives the skeleton joint limits, IK chains, controls and selection sets. Make one from a template:"));
-        const char* templates[] = {tr("Empty"), tr("Humanoid"), tr("Chains (tails, tentacles)")};
+        const char* templates[] = {tr("Empty"), tr("Humanoid"), tr("Chains (tails, tentacles)"), tr("Quadruped")};
         ImGui::SetNextItemWidth(-1);
-        ImGui::Combo("##template", &templateChoice_, templates, 3);
+        ImGui::Combo("##template", &templateChoice_, templates, 4);
         if (ui::button(tr("Create rig"), ui::Icon::Plus, tr("Writes '<Model> Rig.rig' next to the model and assigns it")) && model) {
             std::string error;
             const fs::path file = createRigForModel(context_.assets(), *model, static_cast<RigTemplate>(templateChoice_), &error);

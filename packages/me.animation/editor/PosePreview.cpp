@@ -277,6 +277,24 @@ void PosePreview::renderOffscreen(rhi::CommandList& cmd, uint32_t frameIndex) {
                 item.boundsMax = mx;
             }
         }
+        if (f.ghost > 0.0f) {
+            item.instance.color[0] = f.ghostColor.x, item.instance.color[1] = f.ghostColor.y, item.instance.color[2] = f.ghostColor.z;
+            item.instance.color[3] = std::min(f.ghost, 1.0f);
+            item.instance.highlight = 0.0f;
+            item.castShadows = false;
+            if (const render::MaterialHandle ghost = renderer_->ghostMaterial()) {
+                item.material = ghost;
+                const std::vector<SubMesh>& parts = renderer_->submeshes(item.mesh);
+                if (parts.empty()) items.push_back(item);
+                for (const SubMesh& part : parts) {
+                    render::DrawItem p = item;
+                    p.firstIndex = part.firstIndex;
+                    p.indexCount = part.indexCount;
+                    items.push_back(p);
+                }
+                continue;
+            }
+        }
         Model m;
         m.mesh = f.model;
         m.material = static_cast<uint64_t>(BuiltinMaterial::DefaultLit);

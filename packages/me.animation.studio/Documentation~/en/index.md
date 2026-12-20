@@ -7,7 +7,7 @@ The run-time parts (skeletons, rigs, joint limits, the IK solvers, posing operat
 ## Usage example
 
 1. Right-click a model in the Project panel → **Pose in Animation Studio** (or Window → **Animation Studio**, then choose the model in the toolbar).
-2. No rig yet? In the **Rig** panel on the right choose a template (*Humanoid*, *Chains* or *Empty*) and **Create**. The studio writes `<Model> Rig.rig` next to the model and assigns it.
+2. No rig yet? In the **Rig** panel on the right choose a template (*Humanoid*, *Quadruped*, *Chains* or *Empty*) and **Create**. The studio writes `<Model> Rig.rig` next to the model and assigns it.
 3. Choose a clip in the toolbar, or **New clip**.
 4. Press **W** (Move) and drag a hand: the arm bends at the elbow, never backwards. Hold **Ctrl** to let the spine and hips help reach, **Shift** to ignore the limits for one drag. Double-click a bone to pin it in place (a pinned foot stays planted while you move the hips).
 5. With **Auto key** on, each drag keys the bones it moved at the current frame. Otherwise press **K** to key the selected bones (the toolbar shows how many bones are posed but not keyed).
@@ -17,7 +17,7 @@ The run-time parts (skeletons, rigs, joint limits, the IK solvers, posing operat
 
 | Area | What it holds |
 |---|---|
-| Toolbar | model and clip, tools (Select **Q**, Move **W**, Rotate **E**), Symmetry, Limits, Auto key, Key |
+| Toolbar | model and clip, tools (Select **Q**, Move **W**, Rotate **E**), Symmetry, Limits, Auto key, Key, Blocking, Onion skin, Trail |
 | Left | **Bones** tab: the picker (a figure of the humanoid: click a body part to select its bone) and the outliner (bone tree with search and selection sets); **Poses** tab: the pose library |
 | Viewport | the posed model; bones coloured by side (left, right, centre), rig controls, pins, orange rings on joints at their limit, an arc or a cone showing the selected joint's limit |
 | Right | the inspector: rotation and position of the selected bone, Pin, Rest pose, its joint limit; the Rig panel |
@@ -43,6 +43,24 @@ In the studio, select a joint and edit its limit in the inspector: the viewport 
 - **Limits** off lets you pose past the rig's limits (for example for a cartoony stretch).
 
 Keys are stored as rotation curves (Euler or quaternion, following the track) at the current frame. A bone keyed for the first time also gets a key at frame 0 that holds its previous pose, so a clip never jumps.
+
+## Onion skin and motion trails
+
+- **Onion skin** (toolbar) draws see-through ghosts of the model at the keys before the cursor (blue) and after it (green), fainter the further they are. Right-click the button to set how many on each side, and whether they sit at keys or every few frames. Ghosts hide while the clip plays.
+- When the clip [follows](#chaining-clips-follows-and-entry-variants) another one, an orange ghost shows that clip's pose where it hands over, near the start of the clip and during the lead-in.
+- **Trail** (toolbar) draws the selected bone's path over the whole clip, with its keys as dots and a ring at the cursor. Click a dot to go to that key; with Move or Rotate the click also grabs the bone, so dragging reshapes the arc right there.
+
+## Controls: foot roll, look-at, IK channels
+
+The inspector's **Controls** section appears for joints that a rig control drives:
+
+- **Foot roll** (a foot, its toes or the end of its leg, on rigs whose foot control names heel and ball bones, as the humanoid template does): drag the slider right to lift the heel while the foot turns about the ball and the toes stay planted, left to lift the toes while it turns about the heel. The leg follows with IK; letting go keys the change like any pose edit.
+- **Look-at** (a head on the humanoid and quadruped templates): with Move, dragging the head turns the neck and head towards a point in front of the face instead of moving it with IK (the neck takes 40 % of the turn, the head the rest, within their limits). **Ctrl**+drag moves it with IK as before.
+- **Animate in IK** (the end of a rig chain: a hand, a foot, a paw): the clip keys where the chain's end is instead of its bones' rotations, so a planted hand or foot stays exactly in place while the body moves. Dragging the end keys its position at the cursor; the **FK / IK** slider keys a blend (0: the bones' own keys, 1: the keyed position), so a clip can switch between the two. Saving bakes the channel into rotation keys of the chain's bones, so the game plays an ordinary clip; the channel stays in the `.clip` (`"ik"`) for further editing. Baking again reuses the baked keys as the FK side of a partial blend, so keep blends between 0 and 1 to short hand-overs.
+
+## Props
+
+The **Props** section adds models the character holds or puts down: a sword, a cup, a box. A prop follows a bone (or stays in the character's space, *not held*) from a time on: choose the parent at the cursor and the switch keeps the prop exactly where it is, so passing a sword from the right hand to the left, or putting a cup on a table, never makes it jump. The two rows below set its offset from the parent (position and rotation) for the switch in effect; the list shows every switch (click one to go there). Props are editor data (`"props"` in the `.clip`) that make holding poses easy to author; in the game, attach the real object to the bone in game code (`Animation.TryGetBone`).
 
 ## Timing and curves
 
@@ -75,7 +93,7 @@ The **Poses** tab on the left works with `.poselib` files: choose or create a li
 
 ## AI assistants
 
-The MCP tool `animation_rig` reads and changes rigs: `show` (joints, chains, limits of a model's rig), `create` (a rig from a template for a model), `setLimit` (one joint's limit) and `assign` (a rig to a model).
+The MCP tool `animation_rig` reads and changes rigs: `show` (joints, chains, limits of a model's rig), `create` (a rig from a template for a model: `humanoid`, `quadruped`, `chains`, `empty`), `setLimit` (one joint's limit) and `assign` (a rig to a model).
 
 ## Animation Studio and the Animation window
 
