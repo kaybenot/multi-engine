@@ -72,6 +72,8 @@ json instrumentToJson(const AudioClip& in) {
     if (in.fadeIn != 0.0f) j["fadeIn"] = in.fadeIn;
     if (in.fadeOut != 0.0f) j["fadeOut"] = in.fadeOut;
     if (in.probability != 1.0f) j["probability"] = in.probability;
+    if (in.stretch != 1.0f) j["stretch"] = in.stretch;
+    if (in.sourceTempo > 0.0f) j["sourceTempo"] = in.sourceTempo;
     if (!in.conditionParameter.empty())
         j["condition"] = {{"parameter", in.conditionParameter}, {"min", in.conditionMin}, {"max", in.conditionMax}};
     return j;
@@ -111,6 +113,10 @@ AudioClip instrumentFromJson(const json& j) {
     in.fadeIn = std::max(0.0f, in.fadeIn);
     in.fadeOut = std::max(0.0f, in.fadeOut);
     in.probability = std::clamp(in.probability, 0.0f, 1.0f);
+    jsonRead(j, "stretch", in.stretch);
+    jsonRead(j, "sourceTempo", in.sourceTempo);
+    in.stretch = std::clamp(in.stretch, 0.25f, 4.0f);
+    in.sourceTempo = in.sourceTempo > 0.0f ? std::clamp(in.sourceTempo, 10.0f, 999.0f) : 0.0f;
     if (in.conditionMax < in.conditionMin) std::swap(in.conditionMin, in.conditionMax);
     return in;
 }
@@ -311,13 +317,13 @@ void AutomationCurve::sort() {
 // ------------------------------------------------------------------------------------ events
 
 bool AudioEventDesc::isSimple() const {
-    if (loopRegion || !parameters.empty() || tracks.size() > 1 || !modulations.empty()) return false;
+    if (loopRegion || !parameters.empty() || tracks.size() > 1 || !modulations.empty() || tempo > 0.0f || !markers.empty() || !sections.empty()) return false;
     if (tracks.empty()) return true;
     const AudioTrack& t = tracks.front();
     if (!t.automation.empty() || t.clips.size() > 1 || t.mute || t.volumeDb != 0.0f) return false;
     if (t.clips.empty()) return true;
     const AudioClip& in = t.clips.front();
-    return in.start == 0.0f && in.length == 0.0f && in.conditionParameter.empty() && in.probability >= 1.0f && in.volumeDb == 0.0f &&
+    return in.start == 0.0f && in.length == 0.0f && in.conditionParameter.empty() && in.probability >= 1.0f && in.stretch == 1.0f && in.sourceTempo == 0.0f && in.volumeDb == 0.0f &&
            in.pitchSemitones == 0.0f && in.volumeRandomDb == 0.0f && in.pitchRandomSemitones == 0.0f && in.fadeIn == 0.0f && in.fadeOut == 0.0f;
 }
 
@@ -328,7 +334,7 @@ AudioClip& AudioEventDesc::simpleInstrument() {
 }
 
 bool AudioEventDesc::loops() const {
-    if (loopRegion) return true;
+    if (sections.empty() ? loopRegion : std::any_of(sections.begin(), sections.end(), [](const AudioSection& s) { return s.loop; })) return true;
     for (const AudioTrack& t : tracks)
         for (const AudioClip& in : t.clips)
             if (in.loop && in.length <= 0.0f) return true;
@@ -336,7 +342,9 @@ bool AudioEventDesc::loops() const {
 }
 
 float AudioEventDesc::timelineLength(float soundLength) const {
-    float end = loopRegion ? loopEnd : 0.0f;
+    float end = loopRegion && sections.empty() ? loopEnd : 0.0f;
+    for (const AudioSection& s : sections) end = std::max(end, s.end);
+    for (const AudioMarker& m : markers) end = std::max(end, m.time);
     for (const AudioTrack& t : tracks)
         for (const AudioClip& in : t.clips) end = std::max(end, in.start + (in.length > 0.0f ? in.length : soundLength));
     return end;
@@ -386,6 +394,12 @@ json AudioEventDesc::toJson() const {
         tj["crossfade"] = t.crossfade;
         if (t.crossfadeCurve != FadeCurve::EqualPower) tj["crossfadeCurve"] = fadeCurveName(t.crossfadeCurve);
         if (!t.chain.empty()) tj["chain"] = chainToJson(t.chain);
+        if (t.layer.active()) {
+            json lj{{"parameter", t.layer.parameter}, {"fade", t.layer.fade}};
+            if (!t.layer.label.empty()) lj["label"] = t.layer.label;
+            else lj["min"] = t.layer.min, lj["max"] = t.layer.max;
+            tj["layer"] = lj;
+        }
         if (!t.sends.empty()) tj["sends"] = sendsToJson(t.sends);
         if (!t.automation.empty()) {
             json curves = json::array();
@@ -431,7 +445,57 @@ json AudioEventDesc::toJson() const {
         for (const Modulation& m : modulations) mods.push_back(m.toJson());
         j["modulations"] = mods;
     }
+    if (tempo > 0.0f) {
+        j["tempo"] = tempo;
+        j["meter"] = json::array({meterBeats, meterNote});
+    }
+    if (!markers.empty()) {
+        json a = json::array();
+        for (const AudioMarker& m : markers) {
+            json mj{{"name", m.name}, {"time", m.time}};
+            if (m.tempo > 0.0f) mj["tempo"] = m.tempo;
+            if (m.meterBeats > 0) mj["meter"] = json::array({m.meterBeats, m.meterNote});
+            a.push_back(mj);
+        }
+        j["markers"] = a;
+    }
+    if (!sections.empty()) {
+        json a = json::array();
+        for (const AudioSection& s : sections) a.push_back({{"name", s.name}, {"start", s.start}, {"end", s.end}, {"loop", s.loop}});
+        j["sections"] = a;
+    }
+    if (!transitions.empty()) {
+        json a = json::array();
+        for (const AudioTransition& t : transitions) a.push_back(t.toJson());
+        j["transitions"] = a;
+    }
     return j;
+}
+
+const AudioSection* AudioEventDesc::findSection(std::string_view name) const {
+    for (const AudioSection& s : sections)
+        if (s.name == name) return &s;
+    return nullptr;
+}
+
+const AudioMarker* AudioEventDesc::findMarker(std::string_view name) const {
+    for (const AudioMarker& m : markers)
+        if (m.name == name) return &m;
+    return nullptr;
+}
+
+float AudioEventDesc::clipStretch(const AudioClip& clip) const {
+    if (stream) return 1.0f;
+    float s = clip.sourceTempo > 0.0f && tempo > 0.0f ? clip.sourceTempo / tempo : clip.stretch;
+    s = std::clamp(s, 0.25f, 4.0f);
+    return std::fabs(s - 1.0f) < 1e-4f ? 1.0f : s;
+}
+
+const AudioSection* AudioEventDesc::sectionAt(float time) const {
+    const AudioSection* found = nullptr;
+    for (const AudioSection& s : sections)
+        if (s.start <= time + 1e-6f && time < s.end - 1e-6f && (!found || s.start >= found->start)) found = &s;
+    return found;
 }
 
 AudioEventDesc AudioEventDesc::fromJson(const json& j) {
@@ -451,6 +515,14 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
         for (const json& ij : arrayOf(tj, "instruments")) t.clips.push_back(instrumentFromJson(ij));  // version 2
         t.chain = chainFromJson(arrayOf(tj, "chain"));
         t.sends = sendsFromJson(arrayOf(tj, "sends"));
+        if (auto it = tj.find("layer"); it != tj.end() && it->is_object()) {
+            jsonRead(*it, "parameter", t.layer.parameter);
+            jsonRead(*it, "min", t.layer.min);
+            jsonRead(*it, "max", t.layer.max);
+            jsonRead(*it, "label", t.layer.label);
+            jsonRead(*it, "fade", t.layer.fade);
+            t.layer.fade = std::clamp(t.layer.fade, 0.0f, 10.0f);
+        }
         for (const json& cj : arrayOf(tj, "automation")) t.automation.push_back(curveFromJson(cj));
         d.tracks.push_back(std::move(t));
     }
@@ -464,6 +536,36 @@ AudioEventDesc AudioEventDesc::fromJson(const json& j) {
     d.parameters = parametersFromJson(arrayOf(j, "parameters"));
     d.chain = chainFromJson(arrayOf(j, "chain"));
     for (const json& mj : arrayOf(j, "modulations")) d.modulations.push_back(Modulation::fromJson(mj));
+    jsonRead(j, "tempo", d.tempo);
+    d.tempo = d.tempo > 0.0f ? std::clamp(d.tempo, 10.0f, 999.0f) : 0.0f;
+    if (auto it = j.find("meter"); it != j.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number_integer() && (*it)[1].is_number_integer()) {
+        d.meterBeats = std::clamp((*it)[0].get<int>(), 1, 32);
+        d.meterNote = std::clamp((*it)[1].get<int>(), 1, 32);
+    }
+    for (const json& mj : arrayOf(j, "markers")) {
+        AudioMarker m;
+        jsonRead(mj, "name", m.name);
+        jsonRead(mj, "time", m.time);
+        jsonRead(mj, "tempo", m.tempo);
+        m.time = std::max(0.0f, m.time);
+        m.tempo = m.tempo > 0.0f ? std::clamp(m.tempo, 10.0f, 999.0f) : 0.0f;
+        if (auto it = mj.find("meter"); it != mj.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number_integer() && (*it)[1].is_number_integer()) {
+            m.meterBeats = std::clamp((*it)[0].get<int>(), 1, 32);
+            m.meterNote = std::clamp((*it)[1].get<int>(), 1, 32);
+        }
+        d.markers.push_back(m);
+    }
+    for (const json& sj : arrayOf(j, "sections")) {
+        AudioSection s;
+        jsonRead(sj, "name", s.name);
+        jsonRead(sj, "start", s.start);
+        jsonRead(sj, "end", s.end);
+        jsonRead(sj, "loop", s.loop);
+        s.start = std::max(0.0f, s.start);
+        s.end = std::max(s.end, s.start + 0.01f);
+        d.sections.push_back(s);
+    }
+    for (const json& tj : arrayOf(j, "transitions")) d.transitions.push_back(AudioTransition::fromJson(tj));
     if (auto it = j.find("loopRegion"); it != j.end() && it->is_object()) {
         d.loopRegion = true;
         jsonRead(*it, "start", d.loopStart);
@@ -543,6 +645,10 @@ void AudioEventDesc::assignIds() {
         if (!m.id.empty()) take(m.id, 'm');
     for (Modulation& m : modulations)
         if (m.id.empty()) take(m.id, 'm');
+    for (AudioTransition& t : transitions)
+        if (!t.id.empty()) take(t.id, 'x');
+    for (AudioTransition& t : transitions)
+        if (t.id.empty()) take(t.id, 'x');
 }
 
 float fadeGain(FadeCurve curve, float t) {

@@ -33,6 +33,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/Modulation.h"
+#include "me/audio/Music.h"
 
 namespace me::audio {
 
@@ -139,6 +140,11 @@ struct AudioClip {
     FadeCurve fadeInCurve = FadeCurve::Linear;
     FadeCurve fadeOutCurve = FadeCurve::Linear;  // streamed events fade linearly whatever the curve
     float probability = 1.0f;  // chance to play when the playhead reaches it
+    // Time stretching without changing the pitch: the sound plays `stretch` times as long (0.25 .. 4). With
+    // `sourceTempo` (the tempo the recording was made at) and an event tempo, it is fitted to the event's tempo
+    // instead. Not for streamed events.
+    float stretch = 1.0f;
+    float sourceTempo = 0.0f;
     // Trigger condition: plays only if this parameter is within
     // [conditionMin, conditionMax] when the playhead reaches the instrument. Empty = always.
     std::string conditionParameter;
@@ -164,6 +170,7 @@ struct AudioTrack {
     // Copies of the track's sound (after its chain) to buses of the mixer, e.g. a shared reverb. They leave before
     // the event's chain: what is sent is not spatialized.
     std::vector<SendDesc> sends;
+    LayerCondition layer;  // plays only while this holds (adaptive music)
 };
 
 struct AudioEventDesc {
@@ -178,6 +185,21 @@ struct AudioEventDesc {
     // envelopes, random values, followers. (Curves of a track's volume and pitch against a parameter can also be
     // the track's `automation`, as in version 2 files; both add up.)
     std::vector<Modulation> modulations;
+    // music (Music.h): tempo (0 = none: the timeline counts in seconds) and meter, markers, sections, transitions.
+    // An event with sections plays them instead of the loop region.
+    float tempo = 0.0f;
+    int meterBeats = 4, meterNote = 4;
+    std::vector<AudioMarker> markers;
+    std::vector<AudioSection> sections;
+    std::vector<AudioTransition> transitions;
+    TempoMap tempoMap() const { return TempoMap(tempo, meterBeats, meterNote, markers); }
+    const AudioSection* findSection(std::string_view name) const;
+    const AudioMarker* findMarker(std::string_view name) const;
+    // How many times as long a clip's sound plays (its stretch, or its tempo fitted to the event's); 1 when it is
+    // not stretched.
+    float clipStretch(const AudioClip& clip) const;
+    // The section the timeline time is in (the last one that starts at or before it and ends after it), or null.
+    const AudioSection* sectionAt(float time) const;
     // The playhead jumps from loopEnd back to loopStart until the event is released or stopped.
     bool loopRegion = false;
     float loopStart = 0.0f;

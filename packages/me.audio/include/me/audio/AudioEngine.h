@@ -59,6 +59,7 @@ struct PlayParams {
     float volume = 1.0f;  // multiplies the event's volume
     float pitch = 1.0f;   // multiplies the event's pitch
     float startTime = 0.0f;  // seconds of the event's timeline to start from
+    int64_t atFrame = -1;    // the engine frame its timeline starts at (a stinger on another's bar); -1: now
     bool paused = false;     // starts paused (pause(id, false) lets it go)
     std::vector<std::pair<std::string, float>> parameters;  // start values of local parameters
 };
@@ -107,6 +108,32 @@ struct AudioStats {
     float blockMs = 0.0f;
     std::vector<std::pair<std::string, float>> snapshots;  // active snapshots and their intensity
     std::string acoustics;  // the spatializer's acoustics now (Spatializer::status())
+};
+
+// The music clock of a playing event with a tempo, markers or sections, for game code: a beat, a bar line, a marker
+// or the section changing. `audioTime`: engine seconds (audioTime()) when it is mixed; it is heard
+// `outputLatency()` later.
+struct MusicEvent {
+    enum class Kind : uint8_t { Beat, Bar, Marker, SectionChanged };
+    InstanceId instance = 0;
+    Kind kind = Kind::Beat;
+    int bar = 0;   // 0-based
+    int beat = 0;  // 0-based within the bar
+    std::string name;  // Marker, SectionChanged
+    double audioTime = 0.0;
+};
+
+// Where a playing event is in its music.
+struct MusicPosition {
+    double timeline = 0.0;   // seconds
+    double tempo = 0.0;      // beats per minute (0: no tempo)
+    int beatsPerBar = 4, beatNote = 4;
+    int bar = 0, beat = 0;   // 0-based
+    double barPhase = 0.0;   // 0..1 through the bar
+    std::string section;     // "" outside every section
+    double sectionTime = 0.0;  // seconds since the section's start
+    std::string pendingTransition;  // where a quantized transition will go ("" = none)
+    double audioTime = 0.0;  // engine seconds this position is of (timeline 0 was at audioTime - timeline, before loops)
 };
 
 // One playing event, for tools (the profiler's Audio module, the scene overlay).
@@ -219,6 +246,23 @@ public:
     float globalParameter(std::string_view name) const;
     // Where the instance's playhead is on the event's timeline (seconds; -1: not playing).
     float timelinePosition(InstanceId id) const;
+
+    // ---- music (Music.h)
+    // Goes to a section or marker of the event: by the event's transition to it from where the playhead is (its
+    // quantization, kind and fade), or, when it has none, on the next bar with a short crossfade. `quantize`
+    // >= 0 overrides the quantization (a Quantize). False when the event has no such section or marker.
+    bool transitionTo(InstanceId id, std::string_view target, int quantize = -1);
+    // Plays `stinger` (an event) starting on the next beat or bar of `music`'s clock (another playing instance);
+    // 0 when it cannot.
+    InstanceId playStinger(InstanceId music, AssetId stinger, Quantize quantize, const PlayParams& params);
+    InstanceId playStinger(InstanceId music, AssetId key, std::shared_ptr<const AudioEventDesc> stinger, Quantize quantize, const PlayParams& params);
+    bool musicPosition(InstanceId id, MusicPosition& out) const;
+    // The music clock's events since the last call (beats, bars, markers, sections), oldest first.
+    std::vector<MusicEvent> takeMusicEvents();
+    // Engine seconds now (what MusicEvent::audioTime counts in), and how long the device takes until a mixed sample
+    // is heard (its buffer; 0 without a device).
+    double audioTime() const;
+    double outputLatency() const;
 
     // The event of a playing instance changed (the editor's preview of what it edits): values of effects, track
     // volumes and sends change in place, a chain of another shape crossfades, clips added or moved play where

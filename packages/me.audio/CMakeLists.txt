@@ -8,6 +8,11 @@ FetchContent_Declare(miniaudio
     URL https://github.com/mackron/miniaudio/archive/refs/tags/0.11.26.tar.gz
     SOURCE_SUBDIR __no_cmake__)
 FetchContent_MakeAvailable(miniaudio)
+# --- Signalsmith Stretch (MIT; header-only, with its Signalsmith Linear (MIT)): clips stretched without changing
+# their pitch, decoded once into the sound cache -------------------------------------------------------------------
+FetchContent_Declare(signalsmith_linear URL https://github.com/Signalsmith-Audio/linear/archive/refs/tags/0.6.4.tar.gz SOURCE_SUBDIR __none__)
+FetchContent_Declare(signalsmith_stretch URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/refs/tags/1.4.0.tar.gz SOURCE_SUBDIR __none__)
+FetchContent_MakeAvailable(signalsmith_linear signalsmith_stretch)
 add_library(me_miniaudio STATIC src/MiniaudioImpl.c)
 target_include_directories(me_miniaudio PUBLIC ${miniaudio_SOURCE_DIR} ${miniaudio_SOURCE_DIR}/extras)
 # Third-party code: no warnings of ours (MSVC /W4 would flood the log).
@@ -32,6 +37,8 @@ me_add_package(
         src/EffectsLibrary.cpp
         src/Modulation.cpp
         src/ModProgram.cpp
+        src/Music.cpp
+        src/Stretch.cpp
         src/PluginRegistry.cpp
         src/Loudness.cpp
         src/OfflineRender.cpp
@@ -55,6 +62,8 @@ me_add_package(
         editor/AudioProfilerWindow.cpp
         editor/Waveforms.cpp
     EDITOR_FACTORY createAudioEditor)
+# the stretcher's headers, as system headers (their warnings are not ours)
+target_include_directories(me_audio SYSTEM PRIVATE ${signalsmith_stretch_SOURCE_DIR} ${signalsmith_linear_SOURCE_DIR}/include ${signalsmith_linear_SOURCE_DIR})
 
 if(ME_BUILD_TESTS)
     add_executable(audio_tests tests/AudioTests.cpp)

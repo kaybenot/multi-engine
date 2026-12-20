@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "Stretch.h"
+
 namespace me::audio {
 namespace fs = std::filesystem;
 
@@ -47,9 +49,16 @@ void SoundCache::finish(Entry& e, std::shared_ptr<SoundData> data) {
 void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
     e.state = State::Queued;
     e.generation = ++generation_;
+    const float stretch = e.stretch;
+    auto decode = [](const fs::path& f, uint32_t rate, float factor) -> std::shared_ptr<SoundData> {
+        std::shared_ptr<SoundData> data = decodeSoundFile(f, rate);
+        if (data && factor != 1.0f) data = stretchSound(*data, factor);
+        return data;
+    };
+    e.file = file;
     if (!async_) {
         ++counters_.decodedByCaller;
-        finish(e, decodeSoundFile(file, rate_));
+        finish(e, decode(file, rate_, stretch));
         trim();
         return;
     }
@@ -57,25 +66,26 @@ void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
     // Decoded by a Background job: on a worker that has nothing else to do, several sounds side by side.
     std::erase_if(pending_, [](const JobSystem::Handle& job) { return job.done(); });
     pending_.push_back(JobSystem::instance().run(
-        [inbox = inbox_, id, file, generation = e.generation, rate = rate_] {
+        [inbox = inbox_, id, file, generation = e.generation, rate = rate_, stretch, decode] {
             if (inbox->closed.load(std::memory_order_acquire)) return;
-            std::shared_ptr<SoundData> data = decodeSoundFile(file, rate);
+            std::shared_ptr<SoundData> data = decode(file, rate, stretch);
             std::lock_guard lock(inbox->mutex);
             inbox->results.push_back({id, generation, std::move(data)});
         },
         JobSystem::Priority::Background));
 }
 
-std::shared_ptr<const SoundData> SoundCache::get(AssetId id, const fs::path& file) {
+std::shared_ptr<const SoundData> SoundCache::get(AssetId id, const fs::path& file, float stretch) {
     auto [it, added] = entries_.try_emplace(id);
     Entry& e = it->second;
+    e.stretch = stretch;
     if (added || e.state == State::None || (e.state == State::Ready && !e.data)) queue(id, file, e);  // new, or its samples were dropped
     if (e.state != State::Ready) return nullptr;
     e.lastUsed = ++clock_;
     return e.data;
 }
 
-void SoundCache::request(AssetId id, const fs::path& file) { (void)get(id, file); }
+void SoundCache::request(AssetId id, const fs::path& file, float stretch) { (void)get(id, file, stretch); }
 
 bool SoundCache::failed(AssetId id) const {
     const auto it = entries_.find(id);
@@ -105,7 +115,14 @@ void SoundCache::unpin(AssetId id) {
 void SoundCache::invalidate(AssetId id) {
     const auto it = entries_.find(id);
     if (it == entries_.end()) return;
-    Entry& e = it->second;
+    // stretched versions of the same file go with it
+    if (it->second.stretch == 1.0f && !it->second.file.empty()) {
+        std::vector<AssetId> stretched;
+        for (const auto& [key, other] : entries_)
+            if (key != id && other.stretch != 1.0f && other.file == it->second.file) stretched.push_back(key);
+        for (AssetId key : stretched) invalidate(key);
+    }
+    Entry& e = entries_[id];
     if (e.data) bytes_ -= e.data->bytes();
     if (e.state == State::Queued && async_) --loading_;  // its result will be thrown away (generation)
     const int pins = e.pins;

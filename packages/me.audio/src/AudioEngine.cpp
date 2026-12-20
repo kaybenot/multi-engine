@@ -49,6 +49,7 @@
 #include "BusStrip.h"
 #include "EffectChain.h"
 #include "EventNode.h"
+#include "Stretch.h"
 #include "SoundCache.h"
 #include "me/audio/Plugin.h"
 #include "me/audio/Spatializer.h"
@@ -202,6 +203,9 @@ struct Voice {
     Frame fadeInFrames = 0;
     Frame fadeOutFrames = 0;
     bool loopCut = false;  // stopFrame is the end of its loop pass
+    Frame entryFade = 0;   // it starts at a crossfading jump: it fades in over this many frames
+    float stretch = 1.0f;  // its sound stretched in time (cached under `key`)
+    AssetId key = 0;       // the sound's key in the cache: `source`, or its stretched version
     bool loop = false;
     bool stream = false;
     bool reverse = false;
@@ -218,6 +222,12 @@ struct Voice {
     Frame fadeInEnd = 0;
     Frame pendingStop = 0;       // a stop with fade-out still to schedule (after the fade-in)
     Frame pendingFadeFrames = 0;
+};
+
+// The loop of an instance's timeline: the loop region, or the looping section the playhead is in or will reach.
+struct LoopRange {
+    bool on = false;
+    double start = 0.0, end = 0.0;
 };
 
 struct Instance {
@@ -264,6 +274,29 @@ struct Instance {
     float builtin[5] = {0, 0, 0, 0, 0};  // Distance, Direction, Elevation, Speed, Occlusion
     Vec3 lastPosition;
     bool hasLastPosition = false;
+    // music: the loop of its timeline, a quantized jump waiting for its frame, the clock, layers
+    LoopRange loop;
+    struct Jump {
+        bool pending = false;
+        Frame frame = 0;
+        double to = 0.0;  // timeline seconds it lands at
+        TransitionKind kind = TransitionKind::Crossfade;
+        float fade = 0.5f;
+        std::string target;
+    } jump;
+    struct Segment {  // the timeline before the last jump, for the clock until the jump's frame
+        bool on = false;
+        Frame until = 0, baseFrame = 0;
+        LoopRange loop;
+        int releasedPass = INT_MAX;
+    } previous;
+    Frame entryFadeAt = -1, entryFadeFrames = 0;  // voices starting at a crossfading jump fade in
+    Frame clockFrame = INT64_MIN;  // the music clock has reported everything before this frame
+    std::string clockSection;
+    bool music = false;            // it has a tempo, markers or sections
+    std::vector<float> layerGain;  // per track: 1 playing .. 0 silent (layer conditions)
+    std::vector<uint8_t> layerOn;
+    int layerBar = INT_MIN;
 };
 
 // The parameters the engine sets for positioned instances, in the order of Instance::builtin.
@@ -377,6 +410,7 @@ struct AudioEngine::Impl {
     bool snapshotParams = false;  // a snapshot that moves effect parameters was active at the last tick
     std::set<AssetId> warnedMissing;
     std::set<std::string> warnedFaulty;
+    std::vector<MusicEvent> musicEvents;  // the music clock's events since takeMusicEvents()
     std::unordered_map<AssetId, std::pair<FileStamp, float>> soundLengths;
     std::unordered_map<AssetId, FileStamp> soundStamps;  // hot reload
     std::unordered_map<AssetId, std::vector<AssetId>> preloaded;  // event -> the sounds it pinned
@@ -960,14 +994,15 @@ struct AudioEngine::Impl {
             else semitones += y;
         }
         gain = track.mute ? 0.0f : dbToGain(db) * v.gain;
+        if (static_cast<size_t>(v.track) < inst.layerGain.size()) gain *= inst.layerGain[static_cast<size_t>(v.track)];
         speed = static_cast<double>(semitonesToPitch(semitones) * v.pitch * inst.basePitch * inst.userPitch);
     }
 
     // A decoded sound in a slot of the instance's EventNode.
     Realized realizeSlot(Instance& inst, Voice& v, Frame nowFrame, Frame elapsed, double played) {
-        std::shared_ptr<const SoundData> data = cache.get(v.source, *v.file);
+        std::shared_ptr<const SoundData> data = cache.get(v.key, *v.file, v.stretch);
         if (!data) {
-            if (cache.failed(v.source)) {
+            if (cache.failed(v.key)) {
                 if (warnedMissing.insert(v.source).second) logWarn("audio: cannot read {}", toUtf8(*v.file));
                 return Realized::Over;
             }
@@ -998,7 +1033,12 @@ struct AudioEngine::Impl {
         s.gain = gain;
         s.rate = speed;
         const Frame startAt = std::max(v.startFrame, nowFrame);
-        if (v.fadeInFrames > 0 && elapsed < v.fadeInFrames) {
+        if (v.entryFade > 0) {  // it starts at a crossfading jump
+            s.fadeInStart = startAt;
+            s.fadeInFrames = v.entryFade;
+            s.fadeInFrom = 0.0f;
+            s.fadeInCurve = FadeCurve::EqualPower;
+        } else if (v.fadeInFrames > 0 && elapsed < v.fadeInFrames) {
             s.fadeInStart = startAt;
             s.fadeInFrom = static_cast<float>(elapsed) / static_cast<float>(v.fadeInFrames);
             s.fadeInFrames = v.fadeInFrames - elapsed;
@@ -1088,9 +1128,8 @@ struct AudioEngine::Impl {
             inst.builtin[4] = spatial ? std::clamp(spatial->readout(0), 0.0f, 1.0f) : 0.0f;
         }
         if (!inst.node || !inst.node->mods()) return;
-        const AudioEventDesc& d = *inst.desc;
         if (inst.baseFrame != inst.sentBase || inst.releasedPass != inst.sentPass) {
-            inst.node->setClock(inst.baseFrame, d.loopRegion, d.loopStart, d.loopEnd, inst.releasedPass);
+            inst.node->setClock(inst.baseFrame, inst.loop.on, inst.loop.start, inst.loop.end, inst.releasedPass);
             inst.sentBase = inst.baseFrame;
             inst.sentPass = inst.releasedPass;
         }
@@ -1153,11 +1192,11 @@ struct AudioEngine::Impl {
             if (v->stream) return false;
             uint64_t length = 0;
             uint32_t channels = 0;
-            if (cache.info(v->source, length, channels)) {
+            if (cache.info(v->key, length, channels)) {
                 mono = mono && channels == 1;
-            } else if (!cache.failed(v->source)) {
-                cache.request(v->source, *v->file);
-                if (!cache.info(v->source, length, channels) && !cache.failed(v->source)) wait = true;
+            } else if (!cache.failed(v->key)) {
+                cache.request(v->key, *v->file, v->stretch);
+                if (!cache.info(v->key, length, channels) && !cache.failed(v->key)) wait = true;
                 else mono = mono && channels == 1;
             }
         }
@@ -1223,7 +1262,7 @@ struct AudioEngine::Impl {
         inst.sentPass = -2;
         inst.sentRelease = false;
         if (inst.node->valid() && inst.node->mods()) {  // the first block already knows where the timeline is
-            inst.node->setClock(inst.baseFrame, d.loopRegion, d.loopStart, d.loopEnd, inst.releasedPass);
+            inst.node->setClock(inst.baseFrame, inst.loop.on, inst.loop.start, inst.loop.end, inst.releasedPass);
             inst.sentBase = inst.baseFrame;
             inst.sentPass = inst.releasedPass;
         }
@@ -1341,25 +1380,25 @@ struct AudioEngine::Impl {
 
     // ------------------------------------------------------------------ the timeline
     // Seconds since timeline 0 at which timeline time `t` of pass `k` plays.
-    static double linearTime(const AudioEventDesc& d, double t, int k) {
-        if (!d.loopRegion || k == 0) return t;
-        const double r = d.loopEnd - d.loopStart;
-        return d.loopEnd + (k - 1) * r + (t - d.loopStart);
+    static double linearTime(const LoopRange& l, double t, int k) {
+        if (!l.on || k == 0) return t;
+        const double r = l.end - l.start;
+        return l.end + (k - 1) * r + (t - l.start);
     }
     // The pass and timeline time of `tau` seconds since timeline 0.
-    static std::pair<int, double> timelineAt(const AudioEventDesc& d, double tau, int releasedPass) {
-        if (!d.loopRegion || tau < d.loopEnd || releasedPass == 0) return {0, tau};
-        const double r = d.loopEnd - d.loopStart;
-        int k = 1 + static_cast<int>(std::floor((tau - d.loopEnd) / r));
+    static std::pair<int, double> timelineAt(const LoopRange& l, double tau, int releasedPass) {
+        if (!l.on || tau < l.end || releasedPass == 0) return {0, tau};
+        const double r = l.end - l.start;
+        int k = 1 + static_cast<int>(std::floor((tau - l.end) / r));
         k = std::min(k, releasedPass);
-        return {k, d.loopStart + (tau - linearTime(d, d.loopStart, k))};
+        return {k, l.start + (tau - linearTime(l, l.start, k))};
     }
-    static bool eligible(const AudioEventDesc& d, const AudioClip& in, int k, int releasedPass) {
-        if (!d.loopRegion) return k == 0;
+    static bool eligible(const LoopRange& l, const AudioClip& in, int k, int releasedPass) {
+        if (!l.on) return k == 0;
         if (k > releasedPass) return false;
         const bool last = k == releasedPass;
-        if (k == 0) return in.start < d.loopEnd || last;
-        return in.start >= d.loopStart && (in.start < d.loopEnd || last);
+        if (k == 0) return in.start < l.end || last;
+        return in.start >= l.start && (in.start < l.end || last);
     }
     // Where an instance's time is: now, or where it was paused.
     Frame instanceNow(const Instance& inst, Frame nowFrame) const { return inst.paused ? inst.pausedAt : nowFrame; }
@@ -1382,6 +1421,8 @@ struct AudioEngine::Impl {
         v->instrument = i;
         v->pass = pass;
         v->source = sourceId;
+        v->stretch = d.clipStretch(in);
+        v->key = stretchedKey(sourceId, v->stretch);
         v->file = &file->second;
         v->loop = in.loop;
         v->stream = d.stream;
@@ -1389,7 +1430,7 @@ struct AudioEngine::Impl {
         v->pitch = semitonesToPitch(in.pitchSemitones + (random01() * 2.0f - 1.0f) * in.pitchRandomSemitones);
         v->startFrame = frame;
         v->reverse = in.reverse && !d.stream;
-        v->offset = static_cast<double>(in.offset) * rate;
+        v->offset = static_cast<double>(in.offset) * rate * v->stretch;  // the offset counts in the sound as recorded
         v->fadeInCurve = in.fadeInCurve;
         v->fadeOutCurve = in.fadeOutCurve;
         float fadeIn = in.fadeIn, fadeOut = in.fadeOut;
@@ -1422,13 +1463,14 @@ struct AudioEngine::Impl {
             v->lengthStop = frame + frames(in.length);
             v->stopFrame = v->lengthStop;
         }
-        if (d.loopRegion && pass < inst.releasedPass && in.start < d.loopEnd && (in.length <= 0.0f || in.end() > d.loopEnd)) {
-            const Frame cut = inst.baseFrame + frames(linearTime(d, d.loopEnd, pass));
+        if (inst.loop.on && pass < inst.releasedPass && in.start < inst.loop.end && (in.length <= 0.0f || in.end() > inst.loop.end)) {
+            const Frame cut = inst.baseFrame + frames(linearTime(inst.loop, inst.loop.end, pass));
             if (!v->stopFrame || cut < v->stopFrame) {
                 v->stopFrame = cut;
                 v->loopCut = true;
             }
         }
+        if (inst.entryFadeFrames > 0 && frame <= inst.entryFadeAt) v->entryFade = inst.entryFadeFrames;
         if (v->stopFrame && v->stopFrame <= nowFrame) return;  // already over (a seek past it)
         if (inst.real && realizeVoice(inst, *v, nowFrame) == Realized::Over) return;
         inst.voices.push_back(std::move(v));
@@ -1465,25 +1507,26 @@ struct AudioEngine::Impl {
 
     // Starts what the playhead reaches soon (and, after a seek, what it is already inside of); returns true
     // while anything is still to come.
-    bool schedule(Instance& inst, Frame nowFrame) {
+    bool schedule(Instance& inst, Frame nowFrame, Frame limit = INT64_MAX) {
         const AudioEventDesc& d = *inst.desc;
-        const Frame horizon = nowFrame + frames(kLookahead);
+        const Frame horizon = std::min(nowFrame + frames(kLookahead), limit - 1);
         const double tau = nowFrame >= inst.baseFrame ? static_cast<double>(nowFrame - inst.baseFrame) / rate : 0.0;
-        const int current = timelineAt(d, tau, inst.releasedPass).first;
-        const int lastPass = !d.loopRegion ? 0 : std::min(current + 1, inst.releasedPass);
-        bool pending = d.loopRegion && inst.releasedPass == INT_MAX;  // looping: always more to come
+        const int current = timelineAt(inst.loop, tau, inst.releasedPass).first;
+        const int lastPass = !inst.loop.on ? 0 : std::min(current + 1, inst.releasedPass);
+        bool pending = inst.loop.on && inst.releasedPass == INT_MAX;  // looping: always more to come
         for (int k = current; k <= lastPass; ++k) {
             for (size_t t = 0; t < d.tracks.size(); ++t) {
                 const AudioTrack& track = d.tracks[t];
                 for (size_t i = 0; i < track.clips.size(); ++i) {
                     const AudioClip& in = track.clips[i];
                     int& done = inst.triggeredPass[t][i];
-                    if (done >= k || !eligible(d, in, k, inst.releasedPass)) continue;
-                    const Frame frame = inst.baseFrame + frames(linearTime(d, in.start, k));
+                    if (done >= k || !eligible(inst.loop, in, k, inst.releasedPass)) continue;
+                    const Frame frame = inst.baseFrame + frames(linearTime(inst.loop, in.start, k));
                     if (frame > horizon) {
                         pending = true;
                         continue;
                     }
+                    if (frame >= limit) continue;
                     done = k;
                     if (track.mute || in.sounds.empty()) continue;
                     if (!in.conditionParameter.empty()) {
@@ -1571,15 +1614,272 @@ struct AudioEngine::Impl {
         uint64_t length = 0;
         uint32_t channels = 0;
         if (v.stream) return false;  // its length is not known without opening it: it ends when it is heard again
-        if (!cache.info(v.source, length, channels)) {
-            if (cache.failed(v.source)) return true;
-            cache.request(v.source, *v.file);  // to learn its length
+        if (!cache.info(v.key, length, channels)) {
+            if (cache.failed(v.key)) return true;
+            cache.request(v.key, *v.file, v.stretch);  // to learn its length
             return false;
         }
         return v.offset + static_cast<double>(std::max<Frame>(0, at - v.startFrame)) * playRate(inst, v) >= static_cast<double>(length);
     }
 
     // One instance, every tick. False when it is over.
+    // ------------------------------------------------------------------ music
+    // The loop of an event's timeline from timeline time `t` on: its loop region, or (with sections) the looping
+    // section `t` is in or reaches first.
+    static LoopRange loopFor(const AudioEventDesc& d, double t) {
+        LoopRange l;
+        if (d.sections.empty()) {
+            l.on = d.loopRegion && d.loopEnd > d.loopStart;
+            l.start = d.loopStart;
+            l.end = d.loopEnd;
+            return l;
+        }
+        const AudioSection* best = nullptr;
+        for (const AudioSection& s : d.sections)
+            if (s.loop && s.end > t + 1e-6 && (!best || s.start < best->start)) best = &s;
+        if (best) l.on = true, l.start = best->start, l.end = best->end;
+        return l;
+    }
+
+    // The timeline time and pass at an engine frame (before the last jump's frame: the timeline it left).
+    std::pair<int, double> timelineAtFrame(const Instance& inst, Frame f) const {
+        if (inst.previous.on && f < inst.previous.until) {
+            const double tau = f >= inst.previous.baseFrame ? static_cast<double>(f - inst.previous.baseFrame) / rate : 0.0;
+            return timelineAt(inst.previous.loop, tau, inst.previous.releasedPass);
+        }
+        const double tau = f >= inst.baseFrame ? static_cast<double>(f - inst.baseFrame) / rate : 0.0;
+        return timelineAt(inst.loop, tau, inst.releasedPass);
+    }
+
+    // The first frame at or after `earliest` that is on the quantization grid; `timeline` gets the timeline time it
+    // is at. Beats and bars without a tempo, and a missing section or marker, fall back to `earliest`.
+    Frame quantizedFrame(const Instance& inst, Quantize q, Frame earliest, double* timeline = nullptr) const {
+        const AudioEventDesc& d = *inst.desc;
+        const double tau = earliest >= inst.baseFrame ? static_cast<double>(earliest - inst.baseFrame) / rate : 0.0;
+        const auto [k, t] = timelineAt(inst.loop, tau, inst.releasedPass);
+        const bool looping = inst.loop.on && k < inst.releasedPass;
+        double target = t;
+        if (q == Quantize::Beat || q == Quantize::Bar) {
+            const TempoMap map = d.tempoMap();
+            if (!map.empty()) target = q == Quantize::Beat ? map.nextBeat(t) : map.nextBar(t);
+        } else if (q == Quantize::SectionEnd) {
+            if (const AudioSection* s = d.sectionAt(static_cast<float>(t))) target = s->end;
+            else if (looping) target = inst.loop.end;
+        } else if (q == Quantize::Marker) {
+            double best = -1.0;
+            for (const AudioMarker& m : d.markers)
+                if (m.time >= t - 1e-6 && (best < 0.0 || m.time < best)) best = m.time;
+            if (best >= 0.0) target = best;
+            else if (looping) target = inst.loop.end;
+        }
+        if (looping && target > inst.loop.end) target = inst.loop.end;  // the playhead turns back there first
+        if (timeline) *timeline = target;
+        if (q == Quantize::Now) return earliest;
+        return std::max(earliest, inst.baseFrame + frames(linearTime(inst.loop, target, k)));
+    }
+
+    // Asks for a jump to timeline time `to` at the quantization point after the next block and tick.
+    void requestJump(Instance& inst, Frame nowFrame, double to, const std::string& target, Quantize q, TransitionKind kind, float fade) {
+        const Frame earliest = instanceNow(inst, nowFrame) + frames(0.02);  // a block and a tick from now
+        inst.jump.pending = true;
+        inst.jump.frame = quantizedFrame(inst, q, earliest);
+        inst.jump.to = to;
+        inst.jump.kind = kind;
+        inst.jump.fade = fade;
+        inst.jump.target = target;
+    }
+
+    // The jump's frame is within the scheduling horizon: what plays stops (as the transition says), the timeline
+    // starts again at the target at exactly that frame.
+    void performJump(Instance& inst) {
+        const Frame at = inst.jump.frame;
+        schedule(inst, at - frames(kLookahead), at);  // what the old timeline starts before the jump still plays
+        const TransitionKind kind = inst.jump.kind;
+        const Frame fade = kind == TransitionKind::Cut ? frames(0.01) : frames(std::max(0.005f, inst.jump.fade));
+        if (kind != TransitionKind::Ring)
+            for (auto& v : inst.voices) {
+                if (v->startFrame >= at) {
+                    unrealizeVoice(inst, *v);
+                    v->instrument = -1;
+                    continue;
+                }
+                const Frame stop = kind == TransitionKind::Cut ? at : at + fade;
+                if (v->stopFrame && v->stopFrame <= stop) continue;
+                v->stopFrame = v->lengthStop = stop;
+                v->fadeOutFrames = fade;
+                v->fadeOutCurve = kind == TransitionKind::Cut ? FadeCurve::Linear : FadeCurve::EqualPower;
+                v->loopCut = false;
+                v->pendingStop = 0;
+                if (v->slot >= 0 && inst.node) inst.node->setStop(v->slot, stop, fade, v->fadeOutCurve);
+                if (v->sound) ma_sound_set_stop_time_with_fade_in_pcm_frames(v->sound.get(), clampFrame(stop), clampFrame(fade));
+            }
+        std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
+        inst.previous = {true, at, inst.baseFrame, inst.loop, inst.releasedPass};
+        const AudioEventDesc& d = *inst.desc;
+        inst.baseFrame = at - frames(inst.jump.to);
+        inst.loop = loopFor(d, inst.jump.to);
+        inst.releasedPass = INT_MAX;
+        for (auto& passes : inst.triggeredPass)
+            for (int& p : passes) p = -1;
+        inst.entryFadeAt = at;
+        inst.entryFadeFrames = kind == TransitionKind::Crossfade ? fade : 0;
+        inst.jump.pending = false;
+        inst.pending = schedule(inst, at);  // what the target is inside of starts at the jump, from the right place
+        inst.entryFadeFrames = 0;
+    }
+
+    // A transition's condition holds (its parameter in range, or at its label).
+    bool conditionHolds(const Instance& inst, const AudioTransition& t) const {
+        if (t.parameter.empty()) return false;
+        const float v = paramValue(inst, t.parameter);
+        if (!t.label.empty()) {
+            const AudioParameterDesc* p = inst.desc->findParameter(t.parameter);
+            if (!p)
+                for (const AudioParameterDesc& g : settings.globalParameters)
+                    if (g.name == t.parameter) p = &g;
+            const int index = p ? p->labelIndex(t.label) : -1;
+            return index >= 0 && std::lround(v) == index;
+        }
+        return v >= t.min && v <= t.max;
+    }
+
+    // Every tick: transitions whose condition holds, layers at bar lines, the jump when its frame comes near, the
+    // music clock.
+    void tickMusic(Instance& inst, Frame nowFrame, float dt) {
+        const AudioEventDesc& d = *inst.desc;
+        const Frame now = instanceNow(inst, nowFrame);
+        const double t = timelineAtFrame(inst, now).second;
+        const AudioSection* here = d.sectionAt(static_cast<float>(t));
+        // transitions that happen by themselves
+        if (!inst.jump.pending)
+            for (const AudioTransition& tr : d.transitions) {
+                if (!tr.from.empty() && (!here || here->name != tr.from)) continue;
+                if (here && here->name == tr.to) continue;  // already there
+                if (!conditionHolds(inst, tr)) continue;
+                double to = -1.0;
+                if (const AudioSection* s = d.findSection(tr.to)) to = s->start;
+                else if (const AudioMarker* m = d.findMarker(tr.to)) to = m->time;
+                if (to < 0.0) continue;
+                requestJump(inst, nowFrame, to, tr.to, tr.quantize, tr.kind, tr.fade);
+                break;
+            }
+        if (inst.jump.pending && inst.jump.frame <= now + frames(kLookahead)) performJump(inst);
+        // layers: checked at bar lines (every tick without a tempo); their gain moves over their fade
+        bool anyLayer = false;
+        for (const AudioTrack& tr : d.tracks) anyLayer = anyLayer || tr.layer.active();
+        if (anyLayer) {
+            if (inst.layerGain.size() != d.tracks.size()) {
+                inst.layerGain.assign(d.tracks.size(), 1.0f);
+                inst.layerOn.assign(d.tracks.size(), 1);
+                inst.layerBar = INT_MIN;
+            }
+            const TempoMap map = d.tempoMap();
+            const int bar = map.empty() ? inst.layerBar + 1 : static_cast<int>(std::floor(map.barAt(t) + 1e-6));
+            const bool first = inst.layerBar == INT_MIN;
+            if (bar != inst.layerBar) {
+                inst.layerBar = bar;
+                for (size_t k = 0; k < d.tracks.size(); ++k) {
+                    const LayerCondition& c = d.tracks[k].layer;
+                    bool on = true;
+                    if (c.active()) {
+                        AudioTransition probe;
+                        probe.parameter = c.parameter, probe.min = c.min, probe.max = c.max, probe.label = c.label;
+                        on = conditionHolds(inst, probe);
+                    }
+                    inst.layerOn[k] = on ? 1 : 0;
+                    if (first) inst.layerGain[k] = on ? 1.0f : 0.0f;
+                }
+            }
+            for (size_t k = 0; k < d.tracks.size(); ++k) {
+                const float target = inst.layerOn[k] ? 1.0f : 0.0f, fade = d.tracks[k].layer.fade;
+                const float step = fade <= 0.0f ? 1.0f : dt / fade;
+                float& g = inst.layerGain[k];
+                g = g < target ? std::min(target, g + step) : std::max(target, g - step);
+            }
+        }
+        if (inst.music) clockEvents(inst, now);
+    }
+
+    // The music clock: beats, bar lines, markers and section changes the playhead passed since the last tick.
+    void clockEvents(Instance& inst, Frame upTo) {
+        if (inst.clockFrame == INT64_MIN) inst.clockFrame = std::min(upTo, inst.baseFrame);
+        if (upTo <= inst.clockFrame) return;
+        const AudioEventDesc& d = *inst.desc;
+        const TempoMap map = d.tempoMap();
+        auto emit = [&](MusicEvent::Kind kind, double timeline, Frame frame, const std::string& name) {
+            MusicEvent e;
+            e.instance = inst.id;
+            e.kind = kind;
+            e.name = name;
+            e.audioTime = static_cast<double>(frame) / rate;
+            if (!map.empty()) {
+                const double bar = map.barAt(timeline) + 1e-6;
+                int beats = 4, note = 4;
+                map.meterAt(timeline, beats, note);
+                e.bar = static_cast<int>(std::floor(bar));
+                e.beat = std::clamp(static_cast<int>(std::floor((bar - std::floor(bar)) * beats)), 0, beats - 1);
+            }
+            if (musicEvents.size() >= 4096) musicEvents.erase(musicEvents.begin());
+            musicEvents.push_back(std::move(e));
+        };
+        // a linear piece of the timeline: [a, b) played from frame f0 on
+        auto piece = [&](double a, double b, Frame f0) {
+            if (b <= a) return;
+            auto frameOf = [&](double x) { return f0 + frames(x - a); };
+            for (const AudioSection& s : d.sections)
+                if (s.start >= a - 1e-9 && s.start < b && s.name != inst.clockSection) {
+                    inst.clockSection = s.name;
+                    emit(MusicEvent::Kind::SectionChanged, s.start, frameOf(s.start), s.name);
+                }
+            if (a <= 1e-9 && inst.clockSection.empty())
+                if (const AudioSection* s = d.sectionAt(static_cast<float>(a))) {
+                    inst.clockSection = s->name;
+                    emit(MusicEvent::Kind::SectionChanged, a, f0, s->name);
+                }
+            for (const AudioMarker& m : d.markers)
+                if (m.time >= a - 1e-9 && m.time < b) emit(MusicEvent::Kind::Marker, m.time, frameOf(m.time), m.name);
+            if (map.empty()) return;
+            for (double beat = std::ceil(map.beatAt(a) - 1e-6);; beat += 1.0) {
+                const double bt = map.timeOfBeat(beat);
+                if (bt >= b - 1e-9) break;
+                if (bt < a - 1e-9) continue;
+                const double bar = map.barAt(bt);
+                if (std::fabs(bar - std::round(bar)) < 1e-6) emit(MusicEvent::Kind::Bar, bt, frameOf(bt), std::string());
+                emit(MusicEvent::Kind::Beat, bt, frameOf(bt), std::string());
+            }
+        };
+        // the frames [from, to) with one mapping
+        auto span = [&](Frame from, Frame to, Frame base, const LoopRange& loop, int released) {
+            if (to <= from) return;
+            const double tau0 = from >= base ? static_cast<double>(from - base) / rate : 0.0;
+            const double tau1 = to >= base ? static_cast<double>(to - base) / rate : 0.0;
+            if (to <= base) return;  // not started yet (a stinger waiting for its bar)
+            const Frame start = std::max(from, base);
+            const auto [k0, t0] = timelineAt(loop, std::max(tau0, 0.0), released);
+            const auto [k1, t1] = timelineAt(loop, tau1, released);
+            if (k0 == k1) {
+                piece(t0, t1, start);
+                return;
+            }
+            piece(t0, loop.end, start);
+            for (int k = k0 + 1; k <= k1 && k - k0 < 64; ++k) {
+                const Frame f = base + frames(linearTime(loop, loop.start, k));
+                piece(loop.start, k == k1 ? t1 : loop.end, f);
+            }
+        };
+        const Frame from = inst.clockFrame;
+        if (inst.previous.on && from < inst.previous.until) {
+            span(from, std::min(upTo, inst.previous.until), inst.previous.baseFrame, inst.previous.loop, inst.previous.releasedPass);
+            if (upTo >= inst.previous.until) {
+                inst.previous.on = false;
+                span(inst.previous.until, upTo, inst.baseFrame, inst.loop, inst.releasedPass);
+            }
+        } else {
+            span(from, upTo, inst.baseFrame, inst.loop, inst.releasedPass);
+        }
+        inst.clockFrame = upTo;
+    }
+
     bool tickInstance(Instance& inst, Frame nowFrame, float dt) {
         // pause: its own, its owner's, its bus's
         const bool wantPaused = inst.userPaused || pausedOwners.count(inst.owner) || busPaused(inst.desc->bus);
@@ -1601,6 +1901,7 @@ struct AudioEngine::Impl {
                 logError("audio: the effect {} put out NaN or infinity: it is taken out of the chain (the sound goes past it)", fault);
         if (inst.stopping) return inst.real && (nowFrame < inst.stopAt || ringing);
         for (auto& [name, p] : inst.params) p.step(dt);
+        if (inst.music || !inst.desc->transitions.empty()) tickMusic(inst, nowFrame, dt);
         inst.pending = schedule(inst, nowFrame);
         for (auto& v : inst.voices) {
             bool over = false;
@@ -2115,11 +2416,14 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     const Frame nowFrame = m.engineTime();
     const double startTime = std::max(0.0f, params.startTime);
     double tau = startTime;
-    if (d.loopRegion && startTime >= d.loopEnd) {  // inside the loop: its second pass
-        const double r = d.loopEnd - d.loopStart;
-        tau = Impl::linearTime(d, d.loopStart + std::fmod(startTime - d.loopStart, r), 1);
+    inst->loop = Impl::loopFor(d, startTime);
+    inst->music = d.tempo > 0.0f || !d.markers.empty() || !d.sections.empty();
+    if (inst->loop.on && startTime >= inst->loop.end) {  // inside the loop: its second pass
+        const double r = inst->loop.end - inst->loop.start;
+        tau = Impl::linearTime(inst->loop, inst->loop.start + std::fmod(startTime - inst->loop.start, r), 1);
     }
     inst->baseFrame = nowFrame - m.frames(tau);
+    if (params.atFrame > nowFrame) inst->baseFrame = params.atFrame - m.frames(tau);  // later: a stinger on a bar line
     if (tau > 0.0) inst->faded = true;  // no event fade-in in the middle of it
     if (wantPaused) {
         inst->paused = true;
@@ -2212,11 +2516,10 @@ void AudioEngine::release(InstanceId id) {
     auto it = m.instances.find(id);
     if (it == m.instances.end() || !m.running) return;
     Instance& inst = *it->second;
-    const AudioEventDesc& d = *inst.desc;
     const Frame nowFrame = m.instanceNow(inst, m.engineTime());
     inst.released = true;  // envelopes of its modulations go to their release
-    if (d.loopRegion && inst.releasedPass == INT_MAX) {
-        inst.releasedPass = Impl::timelineAt(d, m.tauOf(inst, nowFrame), INT_MAX).first;
+    if (inst.loop.on && inst.releasedPass == INT_MAX) {
+        inst.releasedPass = Impl::timelineAt(inst.loop, m.tauOf(inst, nowFrame), INT_MAX).first;
         // what was scheduled for the next pass will not play; what this pass cut at loopEnd plays on
         for (auto& v : inst.voices) {
             if (v->pass > inst.releasedPass && v->startFrame > nowFrame) {
@@ -2255,7 +2558,7 @@ void AudioEngine::release(InstanceId id) {
         uint64_t length = 0;
         uint32_t channels = 0;
         const double speed = m.playRate(inst, *v);
-        if (!v->stream && m.cache.info(v->source, length, channels) && length > 0 && speed > 0.0 && nowFrame > v->startFrame) {
+        if (!v->stream && m.cache.info(v->key, length, channels) && length > 0 && speed > 0.0 && nowFrame > v->startFrame) {
             const double played = static_cast<double>(nowFrame - v->startFrame) * speed;
             const double rounds = std::floor(played / static_cast<double>(length));
             v->startFrame += static_cast<Frame>(rounds * static_cast<double>(length) / speed);
@@ -2318,14 +2621,13 @@ void AudioEngine::seek(InstanceId id, float seconds) {
     auto it = m.instances.find(id);
     if (it == m.instances.end() || !m.running) return;
     Instance& inst = *it->second;
-    const AudioEventDesc& d = *inst.desc;
     const Frame nowFrame = m.instanceNow(inst, m.engineTime());
     for (auto& v : inst.voices) m.unrealizeVoice(inst, *v);
     inst.voices.clear();
     double tau = std::max(0.0f, seconds);
-    if (d.loopRegion && tau >= d.loopEnd && inst.releasedPass == INT_MAX) {
-        const double r = d.loopEnd - d.loopStart;
-        tau = Impl::linearTime(d, d.loopStart + std::fmod(tau - d.loopStart, r), 1);
+    if (inst.loop.on && tau >= inst.loop.end && inst.releasedPass == INT_MAX) {
+        const double r = inst.loop.end - inst.loop.start;
+        tau = Impl::linearTime(inst.loop, inst.loop.start + std::fmod(tau - inst.loop.start, r), 1);
     }
     inst.baseFrame = nowFrame - m.frames(tau);
     inst.faded = true;
@@ -2397,13 +2699,105 @@ float AudioEngine::globalParameter(std::string_view name) const {
     return it != impl_->globals.end() ? it->second.current : 0.0f;
 }
 
+bool AudioEngine::transitionTo(InstanceId id, std::string_view target, int quantize) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    auto it = m.instances.find(id);
+    if (it == m.instances.end() || !m.running) return false;
+    Instance& inst = *it->second;
+    const AudioEventDesc& d = *inst.desc;
+    double to = -1.0;
+    if (const AudioSection* s = d.findSection(target)) to = s->start;
+    else if (const AudioMarker* mk = d.findMarker(target)) to = mk->time;
+    if (to < 0.0) return false;
+    const Frame nowFrame = m.engineTime();
+    const AudioSection* here = d.sectionAt(static_cast<float>(m.timelineAtFrame(inst, m.instanceNow(inst, nowFrame)).second));
+    // the event's own rule to there: from this section first, else from anywhere
+    const AudioTransition* rule = nullptr;
+    for (const AudioTransition& t : d.transitions)
+        if (t.to == target && here && t.from == here->name) rule = &t;
+    if (!rule)
+        for (const AudioTransition& t : d.transitions)
+            if (t.to == target && t.from.empty()) rule = &t;
+    Quantize q = rule ? rule->quantize : Quantize::Bar;
+    if (quantize >= 0 && quantize <= static_cast<int>(Quantize::Marker)) q = static_cast<Quantize>(quantize);
+    m.requestJump(inst, nowFrame, to, std::string(target), q, rule ? rule->kind : TransitionKind::Crossfade, rule ? rule->fade : 0.1f);
+    return true;
+}
+
+InstanceId AudioEngine::playStinger(InstanceId music, AssetId key, std::shared_ptr<const AudioEventDesc> stinger, Quantize quantize, const PlayParams& params) {
+    PlayParams p = params;
+    {
+        Impl& m = *impl_;
+        std::lock_guard lock(m.mutex);
+        auto it = m.instances.find(music);
+        if (it == m.instances.end() || !m.running) return 0;
+        const Instance& inst = *it->second;
+        p.atFrame = m.quantizedFrame(inst, quantize, m.instanceNow(inst, m.engineTime()) + m.frames(0.02));
+    }
+    return stinger ? play(key, std::move(stinger), p) : play(key, p);
+}
+
+InstanceId AudioEngine::playStinger(InstanceId music, AssetId stinger, Quantize quantize, const PlayParams& params) {
+    return playStinger(music, stinger, nullptr, quantize, params);
+}
+
+bool AudioEngine::musicPosition(InstanceId id, MusicPosition& out) const {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    auto it = m.instances.find(id);
+    if (it == m.instances.end() || !m.running) return false;
+    const Instance& inst = *it->second;
+    const AudioEventDesc& d = *inst.desc;
+    out = MusicPosition{};
+    const Frame now = m.instanceNow(inst, m.engineTime());
+    out.audioTime = static_cast<double>(now) / m.rate;
+    out.timeline = m.timelineAtFrame(inst, now).second;
+    const TempoMap map = d.tempoMap();
+    if (!map.empty()) {
+        out.tempo = map.tempoAt(out.timeline);
+        map.meterAt(out.timeline, out.beatsPerBar, out.beatNote);
+        const double bar = map.barAt(out.timeline) + 1e-9;
+        out.bar = static_cast<int>(std::floor(bar));
+        out.barPhase = bar - std::floor(bar);
+        out.beat = std::clamp(static_cast<int>(std::floor(out.barPhase * out.beatsPerBar)), 0, out.beatsPerBar - 1);
+    }
+    if (const AudioSection* s = d.sectionAt(static_cast<float>(out.timeline))) {
+        out.section = s->name;
+        out.sectionTime = out.timeline - s->start;
+    }
+    if (inst.jump.pending) out.pendingTransition = inst.jump.target;
+    return true;
+}
+
+std::vector<MusicEvent> AudioEngine::takeMusicEvents() {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<MusicEvent> out;
+    out.swap(impl_->musicEvents);
+    return out;
+}
+
+double AudioEngine::audioTime() const {
+    std::lock_guard lock(impl_->mutex);
+    return impl_->running ? static_cast<double>(impl_->engineTime()) / impl_->rate : 0.0;
+}
+
+double AudioEngine::outputLatency() const {
+    std::lock_guard lock(impl_->mutex);
+    Impl& m = *impl_;
+    if (!m.running) return 0.0;
+    if (ma_device* d = ma_engine_get_device(&m.engine))
+        return static_cast<double>(d->playback.internalPeriodSizeInFrames) * std::max<ma_uint32>(1, d->playback.internalPeriods) / std::max<ma_uint32>(1, d->playback.internalSampleRate);
+    return 0.0;
+}
+
 float AudioEngine::timelinePosition(InstanceId id) const {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
     auto it = m.instances.find(id);
     if (it == m.instances.end() || !m.running) return -1.0f;
     const Instance& inst = *it->second;
-    return static_cast<float>(Impl::timelineAt(*inst.desc, m.tauOf(inst, m.engineTime()), inst.releasedPass).second);
+    return static_cast<float>(Impl::timelineAt(inst.loop, m.tauOf(inst, m.engineTime()), inst.releasedPass).second);
 }
 
 void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDesc> desc) {
@@ -2417,14 +2811,16 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
     const AudioEventDesc& d = *desc;
     // clips added on a track: the ones the playhead is past do not start late
     const Frame nowFrame = m.instanceNow(inst, m.engineTime());
-    const int pass = Impl::timelineAt(d, m.tauOf(inst, nowFrame), inst.releasedPass).first;
+    inst.loop = Impl::loopFor(d, m.timelineAtFrame(inst, nowFrame).second);
+    inst.music = d.tempo > 0.0f || !d.markers.empty() || !d.sections.empty();
+    const int pass = Impl::timelineAt(inst.loop, m.tauOf(inst, nowFrame), inst.releasedPass).first;
     inst.triggeredPass.resize(d.tracks.size());
     for (size_t t = 0; t < d.tracks.size(); ++t) {
         auto& passes = inst.triggeredPass[t];
         const size_t before = passes.size();
         passes.resize(d.tracks[t].clips.size(), -1);
         for (size_t i = before; i < passes.size(); ++i)
-            if (inst.baseFrame + m.frames(Impl::linearTime(d, d.tracks[t].clips[i].start, pass)) < nowFrame) passes[i] = pass;
+            if (inst.baseFrame + m.frames(Impl::linearTime(inst.loop, d.tracks[t].clips[i].start, pass)) < nowFrame) passes[i] = pass;
     }
     for (auto& v : inst.voices)  // voices of clips that are gone end
         if (v->track >= static_cast<int>(d.tracks.size()) || v->instrument >= static_cast<int>(d.tracks[static_cast<size_t>(v->track)].clips.size())) {
@@ -2848,7 +3244,7 @@ std::vector<InstanceInfo> AudioEngine::instanceInfos() const {
         info.stopping = inst->stopping;
         info.spatialized = inst->spatialized;
         for (const auto& v : inst->voices) info.voices += v->real() ? 1 : 0;
-        info.timeline = static_cast<float>(Impl::timelineAt(d, m.tauOf(*inst, nowFrame), inst->releasedPass).second);
+        info.timeline = static_cast<float>(Impl::timelineAt(inst->loop, m.tauOf(*inst, nowFrame), inst->releasedPass).second);
         info.bus = d.bus.empty() ? "Master" : d.bus;
         out.push_back(std::move(info));
     }

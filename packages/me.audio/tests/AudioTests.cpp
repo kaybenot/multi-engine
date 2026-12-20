@@ -585,6 +585,7 @@ void testAcoustics(AssetId toneId) {
 #include "ChainTests.inl"
 #include "EffectTests.inl"
 #include "ModTests.inl"
+#include "MusicTests.inl"
 
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
@@ -796,6 +797,8 @@ int main(int argc, char** argv) {
     testChains();
     testEffects();
     testModulation();
+    testMusic();
+    testMusicTiming();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }
