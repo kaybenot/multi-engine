@@ -336,7 +336,7 @@ unit, typed values, double click = default, Shift = fine, wheel; base and modula
 | 3 | The full effect set with tests and presets, custom panels, spectrum and loudness meters, snapshots of any effect parameter | done |
 | 4 | Modulation: ids and addresses, curves, time automation, modulators, parameter kinds, built-in parameters, UI | done |
 | 5 | Tempo, sections, transitions, music clock, stingers, music player, clip stretching | done |
-| 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | |
+| 6 | `me.audio.music`: instruments, patterns, sampler, synthesizer, piano roll, step sequencer, MIDI | done |
 | 7 | Export, stems, freezing, baking in builds, Vorbis, Profiler costs | |
 | 8 | C# effects (measured), editor C# API, MCP tools, documentation, samples, UX review | |
 
@@ -353,6 +353,8 @@ Each is checked again (license file, version) when it goes in.
 
 ## 13. Open issues
 
+- MIDI keyboard input and recording notes (a system MIDI library), a sampler panel that draws the zones as a keyboard
+  map.
 - A bridge segment between two sections (a transition that plays a short section on the way), gradual tempo
   changes, curves drawn with their shape (smooth, steps) in the editor.
 - Out of scope (task): VST / CLAP hosting, microphone recording, destructive sample editing, FM / wavetable /
@@ -574,3 +576,40 @@ Each is checked again (license file, version) when it goes in.
   curve of tempo changes; both are in the open issues. Sound markers in the sound's `.meta` and transient slicing
   move to stage 6 with the sampler, where slices become zones.
 - Screenshot: `docs/design/audio-workstation/stage5-music.png`.
+
+### Stage 6: instruments and notes
+
+- **Format**: a track's `instrument` (an element: plugin, params, state; its id `inst`), `patterns` on the event
+  (`{"id", "name", "length" (beats), "notes": [[key, start, length, velocity], ...]}`) and `pattern` on a clip. A
+  note clip repeats its pattern over its length; without a length it is one round.
+- **Where an instrument runs**: it is the first element of its track's chain (`AudioTrack::elements()`), so it gets
+  the chain's parameter ramps, modulation (`t1.inst.cutoff`), readouts, bypass and missing-plugin handling for free.
+  An element of kind Instrument receives the block's notes (`ProcessContext::notes`, offsets in the block) and writes
+  its output instead of processing its input.
+- **Scheduling**: notes are scheduled with the same timeline walk as the music clock: each tick sends the notes of
+  the next lookahead (100 ms) to the node as commands with frames (note-on, and the note-off from its length, cut at
+  the clip's end); the node hands each block's notes to the track's instrument in time order. A jump sends every
+  note off at its frame (cut, crossfade). Notes are placed by the tempo map; an event without a tempo places them at
+  120 bpm. An event of only notes plays while its timeline has notes to come (or loops), and while its instruments
+  still sound (`ringing()`).
+- **Package `me.audio.music`** registers `me.synth` and `me.sampler` and the sampler's editor panel (through
+  me.audio's panel registry). The piano roll, step sequencer, MIDI import / export and pattern data are in
+  `me.audio`, because the format and the Designer are there; a project without the package keeps instrument tracks
+  in its files and shows the instruments as missing.
+- **Synthesizer**: PolyBLEP saw and pulse, a triangle integrated from the band-limited square, sine; a TPT
+  state-variable filter per voice whose cutoff follows its envelope, key tracking and the LFO per sample; unison up to
+  7. Stealing fades the stolen voice over 5 ms in one of 8 spare slots while the new note starts in another (test: no
+  discontinuity of slope above the sines' own).
+- **Sampler**: zones decoded at the engine's rate through `loadPluginSound` (now public in `Plugin.h`); loop points
+  in seconds (so a sample's own rate does not matter), crossfaded; round robin per group; drum kits with choke groups.
+  SFZ import is our own parser of the common opcodes; SoundFont 2 import uses TinySoundFont (MIT, header-only, pinned
+  to a commit: it has no releases) in the editor library only, and writes the preset's samples as WAV files of the
+  project, so games never load a SoundFont.
+- **MIDI**: `me/audio/Midi.h` reads type 0 and 1 files (tempo, meter, track names, running status, note-on with
+  velocity 0 as note-off) and writes a pattern as a type 0 file. MIDI keyboard input and recording would need a new
+  system library: left in the open issues.
+- **Files are found in Audio/**: imports (MIDI, SFZ, SoundFont) list the files of the project's `Audio/` folder
+  instead of opening a native file dialog, so they work in the background editor and for assistants too.
+- **Presets**: `Audio/Instruments/*.audioinstrument` (an instrument element) and `Audio/Presets/*.audiofx` (a chain),
+  saved and loaded from the Effects tab.
+- Screenshots: `docs/design/audio-workstation/stage6-notes.png`.

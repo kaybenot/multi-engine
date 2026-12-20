@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "NotesUi.h"
 #include "Waveforms.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
@@ -181,6 +182,13 @@ private:
     int laneMenuMarker_ = -1, laneMenuSection_ = -1;
     double laneMenuTime_ = 0.0;
     void drawArrangementLane(ImVec2 min, ImVec2 max, bool& changed);
+    // instruments and notes
+    audioui::NotesView notesView_;
+    std::string notesPattern_;  // the pattern the Notes tab shows (its view is reset when it changes)
+    void drawNotesPanel(EditorContext& context);
+    void importMidi(EditorContext& context, const std::filesystem::path& file, bool newTracks);
+    std::string newPattern(float beats);
+    void makeUnique(int track, int clip);
     void drawTransitionsPanel(EditorContext& context);
     WaveformCache waves_;
     // browser

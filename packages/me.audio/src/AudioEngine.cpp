@@ -299,6 +299,7 @@ struct Instance {
     int layerBar = INT_MIN;
     bool metronome = false;
     Frame metronomeFrame = INT64_MIN;  // clicks are sent up to here
+    Frame noteFrame = INT64_MIN;       // the notes of instrument tracks are sent up to here
     float fadeIn = -1.0f;              // PlayParams::fadeIn
     Frame stopFrame = 0;               // stopAt(): the stop's fade begins at this frame
     Frame stopFade = 0;
@@ -1184,7 +1185,7 @@ struct AudioEngine::Impl {
         cs.trackUser = &d;
         // a track's chain hands the mix on in the mix's channels (a stereo-only effect on a mono 3D event's track
         // is fed the mono signal twice and mixed down after)
-        return std::make_unique<EffectChain>(track.chain, cs);
+        return std::make_unique<EffectChain>(track.elements(), cs);
     }
 
     // Whether a 3D instance can go through a mono graph: every sound of its voices is known and mono.
@@ -1236,7 +1237,7 @@ struct AudioEngine::Impl {
         inst.spatialized = inst.positioned && setup.chain && spatialPlugin(inst) != std::string("me.panner");
         setup.trackChains.resize(setup.tracks);
         for (size_t t = 0; t < d.tracks.size(); ++t)
-            if (!d.tracks[t].chain.empty()) setup.trackChains[t] = makeTrackChain(d, d.tracks[t], setup.channels);
+            if (!d.tracks[t].chain.empty() || d.tracks[t].isInstrument()) setup.trackChains[t] = makeTrackChain(d, d.tracks[t], setup.channels);
         // tracks line up for the latency of their chains (look-ahead limiters, pitch shifters, convolution)
         uint32_t latest = 0;
         for (const auto& c : setup.trackChains) latest = std::max(latest, c ? c->latencyFrames() : 0u);
@@ -1263,6 +1264,7 @@ struct AudioEngine::Impl {
             setup.mods = makeMods(inst, setup.chain.get(), tracks, nullptr);
         }
         inst.node = std::make_unique<EventNode>(std::move(setup));
+        inst.noteFrame = INT64_MIN;
         inst.sentBase = INT64_MIN;
         inst.sentPass = -2;
         inst.sentRelease = false;
@@ -1719,6 +1721,9 @@ struct AudioEngine::Impl {
                 if (v->sound) ma_sound_set_stop_time_with_fade_in_pcm_frames(v->sound.get(), clampFrame(stop), clampFrame(fade));
             }
         std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
+        if (kind != TransitionKind::Ring && inst.node)  // notes the jump cuts get their note-off there
+            for (size_t t = 0; t < inst.desc->tracks.size(); ++t)
+                if (inst.desc->tracks[t].isInstrument()) inst.node->note(static_cast<int>(t), kind == TransitionKind::Cut ? at : at + fade, 255, 0);
         inst.previous = {true, at, inst.baseFrame, inst.loop, inst.releasedPass};
         const AudioEventDesc& d = *inst.desc;
         inst.baseFrame = at - frames(inst.jump.to);
@@ -1838,6 +1843,64 @@ struct AudioEngine::Impl {
         inst.metronomeFrame = upTo;
     }
 
+    // Where the last note clip ends (timeline seconds).
+    static double notesEnd(const AudioEventDesc& d) {
+        const TempoMap map = d.noteMap();
+        double end = 0.0;
+        for (const AudioTrack& t : d.tracks) {
+            if (!t.isInstrument()) continue;
+            for (const AudioClip& c : t.clips) {
+                const AudioPattern* p = c.pattern.empty() ? nullptr : d.findPattern(c.pattern);
+                if (!p) continue;
+                end = std::max(end, c.length > 0.0f ? static_cast<double>(c.end()) : map.timeOfBeat(map.beatAt(c.start) + p->length));
+            }
+        }
+        return end;
+    }
+
+    // The notes of instrument tracks for the next lookahead: walks the timeline as the clock does, and sends each
+    // note that starts in it with its frame and the frame of its end (clipped to its clip).
+    void scheduleNotes(Instance& inst, Frame nowFrame) {
+        const AudioEventDesc& d = *inst.desc;
+        const Frame upTo = nowFrame + frames(kLookahead);
+        if (inst.noteFrame == INT64_MIN || !inst.node) inst.noteFrame = nowFrame;
+        if (upTo <= inst.noteFrame || !inst.node) {
+            inst.noteFrame = std::max(inst.noteFrame, upTo);
+            return;
+        }
+        const TempoMap map = d.noteMap();
+        walkTimeline(inst, inst.noteFrame, upTo, [&](double a, double b, Frame f0) {
+            for (size_t t = 0; t < d.tracks.size(); ++t) {
+                const AudioTrack& track = d.tracks[t];
+                if (!track.isInstrument() || track.mute) continue;
+                for (const AudioClip& clip : track.clips) {
+                    const AudioPattern* pattern = clip.pattern.empty() ? nullptr : d.findPattern(clip.pattern);
+                    if (!pattern || pattern->notes.empty()) continue;
+                    const double clipEnd = clip.length > 0.0f ? clip.end() : clip.start + map.timeOfBeat(map.beatAt(clip.start) + pattern->length) - clip.start;
+                    if (clip.start >= b || clipEnd <= a) continue;
+                    const double beat0 = map.beatAt(clip.start);
+                    const double len = std::max(0.25f, pattern->length);
+                    // the pattern's passes that reach into [a, b)
+                    const int firstPass = std::max(0, static_cast<int>(std::floor((map.beatAt(std::max(a, static_cast<double>(clip.start))) - beat0) / len)) - 1);
+                    for (int pass = firstPass;; ++pass) {
+                        const double passBeat = beat0 + pass * len;
+                        if (map.timeOfBeat(passBeat) >= std::min(b, clipEnd)) break;
+                        for (const PatternNote& n : pattern->notes) {
+                            if (n.start >= len) continue;
+                            const double at = map.timeOfBeat(passBeat + n.start);
+                            if (at < a - 1e-9 || at >= b - 1e-9 || at < clip.start - 1e-9 || at >= clipEnd - 1e-9) continue;
+                            const double end = std::min(map.timeOfBeat(passBeat + n.start + n.length), clipEnd);
+                            const Frame on = f0 + frames(at - a);
+                            inst.node->note(static_cast<int>(t), on, n.key, n.velocity);
+                            inst.node->note(static_cast<int>(t), on + std::max<Frame>(1, frames(end - at)), n.key, 0);
+                        }
+                    }
+                }
+            }
+        });
+        inst.noteFrame = upTo;
+    }
+
     // The timeline the frames [from, to) play, in linear pieces: `piece(a, b, f0)` gets timeline [a, b) played from
     // frame f0 (loop passes and the last jump split it).
     template <class Piece>
@@ -1945,6 +2008,11 @@ struct AudioEngine::Impl {
         for (auto& [name, p] : inst.params) p.step(dt);
         if (inst.music || inst.metronome || !inst.desc->transitions.empty()) tickMusic(inst, nowFrame, dt);
         inst.pending = schedule(inst, nowFrame);
+        if (inst.real && !inst.desc->patterns.empty()) {
+            scheduleNotes(inst, instanceNow(inst, nowFrame));
+            // an event of notes plays on while its timeline has notes to come (or loops)
+            if (!inst.pending) inst.pending = inst.loop.on ? inst.releasedPass == INT_MAX : timelineAtFrame(inst, instanceNow(inst, nowFrame)).second < notesEnd(*inst.desc);
+        }
         for (auto& v : inst.voices) {
             bool over = false;
             if (v->slot >= 0) {
@@ -2398,7 +2466,7 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     std::lock_guard lock(m.mutex);
     if (!desc || !ensureRunning(*this)) return 0;
     const AudioEventDesc& d = *desc;
-    if (d.allSounds().empty()) return 0;
+    if (d.allSounds().empty() && std::none_of(d.tracks.begin(), d.tracks.end(), [](const AudioTrack& t) { return t.isInstrument(); })) return 0;
     const double t = m.clock();
     // cooldown and instance limits
     if (d.cooldown > 0.0f) {
@@ -2923,7 +2991,7 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
         const auto& b = old->tracks[t].sends;
         remake = a.size() != b.size();
         for (size_t s = 0; s < a.size() && !remake; ++s) remake = a[s].bus != b[s].bus;
-        if ((d.tracks[t].chain.empty() != old->tracks[t].chain.empty())) remake = true;
+        if ((d.tracks[t].elements().empty() != old->tracks[t].elements().empty())) remake = true;
     }
     if (d.chain.empty() != old->chain.empty() && !inst.positioned) remake = true;
     if (remake) {
@@ -2939,8 +3007,8 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
     for (size_t t = 0; t < d.tracks.size(); ++t) {
         const AudioTrack& track = d.tracks[t];
         if (EffectChain* c = inst.node->trackChain(static_cast<int>(t))) {
-            if (c->sameShape(track.chain)) {
-                c->setValues(track.chain);
+            if (const std::vector<EffectElement> elements = track.elements(); c->sameShape(elements)) {
+                c->setValues(elements);
             } else {
                 auto next = m.makeTrackChain(d, track, channels);
                 if (next->latencyFrames() != c->latencyFrames()) {  // the tracks' alignment changes: the node is made again

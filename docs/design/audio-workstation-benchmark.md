@@ -198,3 +198,17 @@ on the delay's mix).
   per modulation per block, the curves against parameters included (their evaluation on the control thread is
   inside the tick's 0.028 ms).
 - **Events without modulations** run the code of stage 3: the node checks for a program once per block.
+
+## Stage 6: a song
+
+`music_bench` (package me.audio.music): 16 bars at 120 bpm with drums (the sampler as a drum kit: kick, snare and
+16th-note hats), bass (the synthesizer, mono, filter envelope), a pad (the synthesizer, 5 unison voices, four-note
+chords, room reverb), a lead (the synthesizer with a delay; a layer brought in by Intensity), EQ and compressor on the
+drums, a compressor and the look-ahead limiter on the event, and the pad's cutoff modulated by Intensity.
+
+| Scene | What | Mix avg ms | 99% ms | Worst ms | % of real time |
+|---|---|---|---|---|---|
+| song | 16 bars: drums (sampler), bass, pad (5 unison), lead (synth), EQ / compressor / reverb / delay, compressor + limiter, Intensity modulation | 0.978 | 1.570 | 2.097 | 9.2% |
+
+The target was under 20% of a core: met with room. Most of it is the pad: 4 notes x 5 unison voices x 2 oscillators,
+each voice with its own filter computed per sample.

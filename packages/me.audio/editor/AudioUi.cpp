@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "me/core/Log.h"
 #include "me/editor/CurveEditor.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorUi.h"
@@ -128,6 +129,95 @@ std::vector<std::pair<std::string, std::string>> soundChoices(EditorContext& con
         if (a->type == AssetType::Audio) out.emplace_back(AssetDatabase::idToString(a->id), a->relative);
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second < b.second; });
     return out;
+}
+
+namespace {
+
+std::vector<fs::path> presetFilesIn(const fs::path& dir, const char* extension) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; it != end && !ec; it.increment(ec))
+        if (it->path().extension() == extension) out.push_back(it->path());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// "Save as..." with a name, and a list of the files to load; `save` writes `json` to a file, `load` takes one.
+bool presetButtons(const char* id, const char* saveLabel, const char* loadLabel, const fs::path& dir, const char* extension,
+                   const std::function<nlohmann::json()>& save, const std::function<bool(const nlohmann::json&)>& load) {
+    bool changed = false;
+    ImGui::PushID(id);
+    static std::string name;
+    if (ui::button(saveLabel, ui::Icon::None, tr("Keeps these settings as a file of the project, to load in other events"))) {
+        name.clear();
+        ImGui::OpenPopup("save");
+    }
+    if (ImGui::BeginPopup("save")) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+        inputText(tr("Name"), name);
+        ImGui::BeginDisabled(name.empty());
+        if (ui::button(tr("Save"))) {
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            std::string error;
+            nlohmann::json j = save();
+            if (!writeJsonFile(dir / (name + extension), j, &error)) logError("{}", error);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
+    if (ui::button(loadLabel)) ImGui::OpenPopup("load");
+    if (ImGui::BeginPopup("load")) {
+        const auto files = presetFilesIn(dir, extension);
+        if (files.empty()) ImGui::TextDisabled("%s", trf("No presets in {} yet.", pathToUtf8(dir.filename())).c_str());
+        for (const fs::path& f : files)
+            if (ImGui::MenuItem(pathToUtf8(f.stem()).c_str())) {
+                nlohmann::json j;
+                if (readJsonFile(f, j) && load(j)) changed = true;
+                else logError("{}", trf("Cannot read the preset {}", pathToUtf8(f.filename())));
+            }
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+}  // namespace
+
+bool instrumentPresets(EditorContext& context, EffectElement& element) {
+    return presetButtons(
+        "instrumentPresets", tr("Save instrument"), tr("Load instrument"), context.project().audioDir() / "Instruments", ".audioinstrument",
+        [&] {
+            nlohmann::json j = element.toJson();
+            j.erase("id");
+            j["version"] = 1;
+            return j;
+        },
+        [&](const nlohmann::json& j) {
+            EffectElement e = EffectElement::fromJson(j);
+            if (e.plugin.empty()) return false;
+            e.id = element.id.empty() ? "inst" : element.id;
+            element = e;
+            return true;
+        });
+}
+
+bool chainPresets(EditorContext& context, std::vector<EffectElement>& chain) {
+    return presetButtons(
+        "chainPresets", tr("Save chain"), tr("Load chain"), context.project().audioDir() / "Presets", ".audiofx",
+        [&] {
+            nlohmann::json list = nlohmann::json::array();
+            for (const EffectElement& e : chain) list.push_back(e.toJson());
+            return nlohmann::json{{"version", 1}, {"chain", list}};
+        },
+        [&](const nlohmann::json& j) {
+            if (!j.is_object() || !j.contains("chain") || !j["chain"].is_array()) return false;
+            chain.clear();
+            for (const auto& ej : j["chain"]) chain.push_back(EffectElement::fromJson(ej));
+            return true;
+        });
 }
 
 bool soundsList(EditorContext& context, AudioClip& in, void (*playSound)(void*, AssetId), void* user) {

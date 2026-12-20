@@ -163,6 +163,8 @@ if /i "%ACTION%"=="test" (
     call scripts\build-package.bat "!AUDIOPROJ!\Packages\com.example.audiogain\Native" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain\obj" "!AUDIOPROJ!\Library\PackageBuilds\com.example.audiogain" %CONFIG% "%CD%\%BUILDDIR%\sdk\cmake" >"%BUILDDIR%\audio-sample-test.log" 2>&1 || ( type "%BUILDDIR%\audio-sample-test.log" & echo BLAD: przykladowy pakiet z efektem audio. & exit /b 1 )
     "%BIN%\audio_tests.exe" --sample-package "!AUDIOPROJ!" || exit /b 1
     "%BIN%\steamaudio_tests.exe" || exit /b 1
+    rem instruments ^(me.audio.music^): notes to the sample, tuning, voices, the sampler, SFZ import
+    "%BIN%\music_tests.exe" || exit /b 1
     rem game UI: the document format, layout, styles, input, bindings (no window needed)
     "%BIN%\ui_tests.exe" || exit /b 1
     rem charts of the game UI: every kind drawn and rasterized on the CPU (image test)

@@ -135,6 +135,28 @@ costs. Streamed events are not stretched.
 *Adaptive music* (sections *Explore* and *Combat*, a labeled `State` that moves between them on the bar, a layer
 that comes in with `Intensity`).
 
+### Instruments and notes
+
+*Add track > Instrument track* adds a track that plays notes with an instrument: the synthesizer or the sampler of
+[Audio: Music](package:me.audio.music), or an instrument of your own (a plugin of kind Instrument, `me/audio/Plugin.h`).
+Double-click its lane for a **note clip**: a clip that plays a **pattern** (notes in beats), repeated over the clip's
+length. A pattern is shared: clips that play the same one change together (*x2* on the clip says so), and *Make unique*
+(right-click the clip) gives a clip a copy of its own.
+
+The **Notes** tab edits the selected clip's pattern:
+
+- **Piano roll**: click to add a note (drag on to set its length), drag a note to move it, drag its right end to make
+  it longer, right-click or Delete removes it; Ctrl + click selects several. The velocities are bars under the notes:
+  drag one up or down. Ctrl + wheel zooms, the wheel scrolls the keys. Notes snap to the grid (beats, halves,
+  quarters, eighths, triplets); Shift: freely.
+- **Steps**: a row per key (a drum kit's sounds), a cell per grid step; click a cell to switch it on or off.
+- **MIDI**: put a `.mid` file into `Audio/` and import it into the pattern, or as new instrument tracks (one per MIDI
+  track, a synthesizer each and the sampler as a drum kit for General MIDI drums, with the file's tempo when the
+  event has none); *Export this pattern as MIDI* writes a `.mid` into `Audio/`.
+
+The *Effects* tab of an instrument track shows the instrument first (choose another, presets, its panel and knobs),
+then the track's effects. Notes play to the sample like clips; a note cut by a transition gets its note-off there.
+
 ### Music in game code
 
 ```csharp

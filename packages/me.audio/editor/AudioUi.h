@@ -23,6 +23,11 @@ std::filesystem::path uniqueFile(const std::filesystem::path& folder, const std:
 std::vector<std::string> busNames(EditorContext& context);
 // The project's sounds as (asset id as text, path): what an effect may name in its state (an impulse response).
 std::vector<std::pair<std::string, std::string>> soundChoices(EditorContext& context);
+// Presets kept as files of the project: instruments (Audio/Instruments/*.audioinstrument: an instrument element) and
+// effect chains (Audio/Presets/*.audiofx). A "Save as" and a list to load, inside the current line; true when
+// `element` / `chain` changed.
+bool instrumentPresets(EditorContext& context, audio::EffectElement& element);
+bool chainPresets(EditorContext& context, std::vector<audio::EffectElement>& chain);
 // Local (the event's) and global (audio.project.json) parameters, for pickers.
 std::vector<audio::AudioParameterDesc> parametersOf(EditorContext& context, const audio::AudioEventDesc& event);
 const audio::AudioParameterDesc* findParameter(const std::vector<audio::AudioParameterDesc>& params, const std::string& name);

@@ -139,6 +139,8 @@ public:
     void setRelease(Frame frame);
     // A metronome click at `frame` (accented: the first beat of a bar), mixed into the output (the editor's preview).
     void click(Frame frame, bool accent);
+    // A note for a track's instrument at `frame`: on (velocity 1..127), off (velocity 0), or every note off (key 255).
+    void note(int track, Frame frame, int key, int velocity);
     // Any thread: something of the event still sounds though nothing plays into it (a tail of its effects).
     bool ringing() const { return ringing_.load(std::memory_order_relaxed); }
     // The plugin id of an element that went faulty since the last call ("" = none).
@@ -156,7 +158,7 @@ public:
     void process(const float** framesIn, ma_uint32* frameCountIn, float** framesOut, ma_uint32* frameCountOut);
 
 private:
-    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click };
+    enum class Op : uint8_t { Start, Stop, Loop, Gain, Rate, Kill, EventGain, EventFade, SwapChain, SendGain, SwapMods, Clock, Release, Click, Note };
     struct Command {
         Op op = Op::Start;
         uint32_t seq = 0;
@@ -267,7 +269,14 @@ private:
         bool accent = false;
         bool active = false;
     };
-    Click clicks_[8];  // the first block of a program (after none) starts at its values, without a ramp
+    Click clicks_[8];
+    struct PendingNote {  // a note waiting for its block (audio thread)
+        Frame frame = 0;
+        int track = 0;
+        uint8_t key = 0, velocity = 0;
+    };
+    std::vector<PendingNote> notes_;   // capacity reserved: no allocation on the audio thread
+    std::vector<NoteEvent> blockNotes_;  // this block's notes of one track  // the first block of a program (after none) starts at its values, without a ramp
     uint32_t silentFrames_ = 0;
     uint32_t chainTail_ = 0;
     std::atomic<bool> ringing_{false};

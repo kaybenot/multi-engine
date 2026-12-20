@@ -85,6 +85,7 @@ EffectChain::EffectChain(const std::vector<EffectElement>& elements, const Setup
         } else {
             el->kind = Element::Kind::Plugin;
             el->info = factory->info;
+            if (factory->info->kind == PluginKind::Instrument) instrument_ = true;
             const uint32_t flags = factory->info->flags;
             el->spatial = (flags & kPluginSpatial) != 0;
             if (el->spatial) {
@@ -429,6 +430,10 @@ void EffectChain::process(const float* io, float* out, uint32_t frames, const fl
         ctx.sidechain = key;
         ctx.transport = transport;
         ctx.spatial = spatial;
+        if (el.info && el.info->kind == PluginKind::Instrument) {
+            ctx.notes = notes_;
+            ctx.noteCount = noteCount_;
+        }
         el.effect->process(ctx);
         // an effect that outputs NaN or infinity is taken out (its input goes on) and reported once
         bool finite = true;

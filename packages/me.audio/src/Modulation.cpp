@@ -234,7 +234,7 @@ ModTarget resolveModTarget(const AudioEventDesc& event, std::string_view address
         if (track.id != head) continue;
         if (rest == "volume") t.kind = ModTargetKind::TrackVolume, t.track = static_cast<int>(k), t.unit = ModUnit::Decibels, t.min = -80.0f, t.max = 24.0f;
         else if (rest == "pitch") t.kind = ModTargetKind::TrackPitch, t.track = static_cast<int>(k), t.unit = ModUnit::Semitones, t.min = -48.0f, t.max = 48.0f;
-        else param(track.chain, rest, static_cast<int>(k));
+        else param(track.elements(), rest, static_cast<int>(k));
         return t;
     }
     param(event.chain, address, -1);

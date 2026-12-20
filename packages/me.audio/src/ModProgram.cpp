@@ -54,7 +54,7 @@ std::unique_ptr<ModProgram> ModProgram::build(const AudioEventDesc& desc, uint32
         if (t.kind == ModTargetKind::Param) {
             element = elementIndex ? elementIndex(t.track, t.element, user) : -1;
             if (element < 0) continue;  // the chain the instance runs does not have it (yet)
-            for (const EffectElement& e : t.track >= 0 ? desc.tracks[static_cast<size_t>(t.track)].chain : desc.chain)
+            for (const EffectElement& e : t.track >= 0 ? desc.tracks[static_cast<size_t>(t.track)].elements() : desc.chain)
                 if (e.id == t.element)
                     if (const PluginFactory* f = findPlugin(e.plugin)) param = paramIndex(*f->info, t.param);
             if (param < 0) continue;

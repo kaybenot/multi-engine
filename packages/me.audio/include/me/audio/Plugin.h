@@ -32,6 +32,7 @@
 
 #include <nlohmann/json_fwd.hpp>
 
+#include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
 
 namespace me::audio {
@@ -190,5 +191,10 @@ uint64_t pluginRevision();
 
 // The index of the parameter `id` in `info`, or -1.
 int paramIndex(const PluginInfo& info, const std::string& id);
+
+// A sound of the project (Audio/Sources) decoded at `sampleRate`, for a plugin's state that names one (an impulse
+// response, a sampler's zones): through the active asset database and the engine's cache. Control thread
+// (prepare / loadState). Null when it cannot be read.
+std::shared_ptr<SoundData> loadPluginSound(uint64_t sound, uint32_t sampleRate);
 
 }  // namespace me::audio

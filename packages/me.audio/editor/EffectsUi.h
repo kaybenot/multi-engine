@@ -4,6 +4,7 @@
 // from its ParamInfo (knobs for numbers, checkboxes for toggles, lists for choices), the chain as a rack of devices
 // left to right (drag a device by its title to move it) or as a column of buttons on a mixer strip, bypass, remove,
 // a missing plugin shown as such (its settings stay in the file), a live readout (gain reduction).
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -26,6 +27,10 @@ struct ChainContext {
     // sounds of the project an element may name in its state (the convolution reverb's impulse response):
     // asset id as text, path shown
     std::vector<std::pair<std::string, std::string>> sounds;
+    // the project's Audio/ folder (importers of instruments write their sounds into Audio/Sources), and the id of a
+    // sound file there once the assets know it (it refreshes them first); unset outside the Audio Designer
+    std::filesystem::path audioDir;
+    std::function<uint64_t(const std::filesystem::path& file)> soundOf;
 };
 
 // A panel of its own for a plugin, drawn above (or instead of) the controls made from its parameters: the EQ's
@@ -48,6 +53,10 @@ bool chainList(const char* id, std::vector<audio::EffectElement>& chain, const C
 // The chain as a rack of devices, left to right, each with its title (drag it to move the device), bypass, menu and
 // controls; "+" at the end adds one.
 bool chainRack(const char* id, std::vector<audio::EffectElement>& chain, const ChainContext& ctx);
+// The menu of instrument plugins (inside an open popup or menu): the id chosen, or "".
+std::string instrumentMenu();
+// An instrument track's instrument as a device: its name (click to change it), presets, and its panel / knobs.
+bool instrumentDevice(audio::EffectElement& instrument, const ChainContext& ctx);
 // The name of an element: its plugin's name, or "Missing: <plugin id>".
 std::string elementName(const audio::EffectElement& e);
 

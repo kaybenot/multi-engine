@@ -118,6 +118,22 @@ struct AutomationCurve {
     void sort();
 };
 
+// A note of a pattern: its key (MIDI number, 60 = middle C, A4 = 69 = 440 Hz), where it starts and how long it is
+// in beats from the pattern's start, its velocity (1..127).
+struct PatternNote {
+    int key = 60;
+    float start = 0.0f;
+    float length = 1.0f;
+    int velocity = 100;
+};
+// Notes that clips of instrument tracks play: shared data, so editing a pattern changes every clip that plays it.
+struct AudioPattern {
+    std::string id;    // stable within the event ("p1")
+    std::string name;
+    float length = 4.0f;  // beats; the pattern repeats after this
+    std::vector<PatternNote> notes;  // sorted by start
+};
+
 // Something placed on a track's timeline that plays one of its sounds.
 struct AudioClip {
     std::string id;  // stable within the event ("c1"); assignIds() gives one to clips without
@@ -145,6 +161,9 @@ struct AudioClip {
     // instead. Not for streamed events.
     float stretch = 1.0f;
     float sourceTempo = 0.0f;
+    // A note clip (on an instrument track): the pattern it plays (AudioEventDesc::patterns), repeated over the
+    // clip's length. Empty: an audio clip.
+    std::string pattern;
     // Trigger condition: plays only if this parameter is within
     // [conditionMin, conditionMax] when the playhead reaches the instrument. Empty = always.
     std::string conditionParameter;
@@ -171,6 +190,12 @@ struct AudioTrack {
     // the event's chain: what is sent is not spatialized.
     std::vector<SendDesc> sends;
     LayerCondition layer;  // plays only while this holds (adaptive music)
+    // An instrument track: the instrument (a plugin of kind Instrument, me/audio/Plugin.h) that its note clips play.
+    // Empty plugin: an audio track.
+    EffectElement instrument;
+    bool isInstrument() const { return !instrument.plugin.empty(); }
+    // What the track's sound goes through: the instrument (when it has one), then its chain.
+    std::vector<EffectElement> elements() const;
 };
 
 struct AudioEventDesc {
@@ -192,7 +217,11 @@ struct AudioEventDesc {
     std::vector<AudioMarker> markers;
     std::vector<AudioSection> sections;
     std::vector<AudioTransition> transitions;
+    std::vector<AudioPattern> patterns;  // notes of instrument tracks' clips
     TempoMap tempoMap() const { return TempoMap(tempo, meterBeats, meterNote, markers); }
+    // The tempo map notes are placed by: the event's, or 120 bpm in 4/4 when it has no tempo.
+    TempoMap noteMap() const { return TempoMap(tempo > 0.0f ? tempo : 120.0f, meterBeats, meterNote, markers); }
+    const AudioPattern* findPattern(std::string_view id) const;
     const AudioSection* findSection(std::string_view name) const;
     const AudioMarker* findMarker(std::string_view name) const;
     // How many times as long a clip's sound plays (its stretch, or its tempo fitted to the event's); 1 when it is
@@ -247,8 +276,8 @@ struct AudioEventDesc {
     // The clip a simple event edits (created if there is none).
     AudioClip& simpleInstrument();
     AudioClip& simpleClip() { return simpleInstrument(); }
-    // Gives every track, clip and modulation without an id (or with one already used) a new one: "t<n>", "c<n>",
-    // "m<n>".
+    // Gives every track, clip, modulation, transition and pattern without an id (or with one already used) a new one:
+    // "t<n>", "c<n>", "m<n>", "x<n>", "p<n>".
     void assignIds();
     // Plays until stopped: a loop region or a looping instrument without a length.
     bool loops() const;

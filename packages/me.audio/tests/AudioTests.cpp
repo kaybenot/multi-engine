@@ -26,6 +26,7 @@
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
 #include "me/audio/Loudness.h"
+#include "me/audio/Midi.h"
 #include "me/audio/OfflineRender.h"
 #include "me/audio/Plugin.h"
 #include "me/packages/Package.h"
@@ -799,6 +800,7 @@ int main(int argc, char** argv) {
     testModulation();
     testMusic();
     testMusicTiming();
+    testMidi();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -343,3 +343,49 @@ void testMusicTiming() {
     CHECK(sinceStart >= 48000 && offGrid <= 3);  // the sine's first samples are near zero
     std::printf("  music timing: with 500 ms game frames the target sounded %lld frames after timeline 0 (%lld off the bar)\n", sinceStart, offGrid);
 }
+
+// MIDI: a hand-made type 1 file (a tempo track, a note track with running status) and a pattern written and read.
+void testMidi() {
+    const std::vector<uint8_t> file = {
+        'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0, 96,  // type 1, two tracks, 96 ticks a beat
+        'M', 'T', 'r', 'k', 0, 0, 0, 19,                      // the tempo track: 100 bpm (600000 us), 3/4
+        0, 0xFF, 0x51, 3, 0x09, 0x27, 0xC0, 0, 0xFF, 0x58, 4, 3, 2, 24, 8, 0, 0xFF, 0x2F, 0,
+        'M', 'T', 'r', 'k', 0, 0, 0, 25,                      // notes: C4 at beat 0 for a beat, E4 at 1 for half
+        0, 0xFF, 0x03, 4, 'B', 'a', 's', 's', 0, 0x90, 60, 100, 96, 60, 0,  // (running status, velocity 0 = off)
+        0, 64, 80, 48, 0x80, 64, 0, 0, 0xFF, 0x2F, 0};
+    MidiSong song;
+    std::string error;
+    CHECK(readMidi(file, song, &error));
+    CHECK(near(song.tempo, 100.0f, 0.01f) && song.meterBeats == 3 && song.meterNote == 4);
+    CHECK(song.tracks.size() == 1 && song.tracks[0].name == "Bass" && song.tracks[0].notes.size() == 2);
+    if (song.tracks.size() == 1 && song.tracks[0].notes.size() == 2) {
+        const auto& n = song.tracks[0].notes;
+        CHECK(n[0].key == 60 && near(n[0].start, 0.0f) && near(n[0].length, 1.0f) && n[0].velocity == 100);
+        CHECK(n[1].key == 64 && near(n[1].start, 1.0f) && near(n[1].length, 0.5f) && n[1].velocity == 80);
+    }
+    CHECK(near(song.length, 1.5f));
+    MidiSong bad;
+    CHECK(!readMidi(std::vector<uint8_t>{'R', 'I', 'F', 'F'}, bad, &error) && !error.empty());
+    // a pattern out and back
+    AudioPattern p;
+    p.name = "Lead";
+    p.length = 4.0f;
+    p.notes = {{72, 0.0f, 0.25f, 90}, {74, 0.5f, 0.5f, 127}, {72, 0.5f, 0.25f, 64}};
+    MidiSong back;
+    CHECK(readMidi(midiBytes(p, 140.0f, 6, 8), back, &error));
+    CHECK(near(back.tempo, 140.0f, 0.05f) && back.meterBeats == 6 && back.meterNote == 8 && back.tracks.size() == 1);
+    if (back.tracks.size() == 1) {
+        CHECK(back.tracks[0].name == "Lead" && back.tracks[0].notes.size() == 3);
+        bool same = back.tracks[0].notes.size() == 3;
+        for (size_t i = 0; same && i < 3; ++i) {
+            const PatternNote& a = p.notes[i];
+            bool found = false;
+            for (const PatternNote& b : back.tracks[0].notes)
+                found = found || (a.key == b.key && near(a.start, b.start, 0.002f) && near(a.length, b.length, 0.002f) && a.velocity == b.velocity);
+            same = found;
+        }
+        CHECK(same);
+    }
+    std::printf("  midi: a type 1 file read (tempo %.0f, %d/%d, %zu notes), a pattern written and read back\n", song.tempo, song.meterBeats, song.meterNote,
+                song.tracks.empty() ? size_t(0) : song.tracks[0].notes.size());
+}

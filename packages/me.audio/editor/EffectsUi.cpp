@@ -292,7 +292,7 @@ void registerBuiltinPanels() {
 bool elementBody(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) {
     registerBuiltinPanels();
     bool changed = false, full = true;
-    if (auto it = panels().find(info.id); it != panels().end()) changed |= it->second(e, info, ctx, full);
+    if (auto it = panels().find(info.id); it != panels().end() && it->second) changed |= it->second(e, info, ctx, full);
     if (full) changed |= effectControls(e, info, ctx, wide);
     return changed;
 }
@@ -327,6 +327,56 @@ EffectElement newElement(const std::vector<EffectElement>& chain, const PluginIn
     }
     for (int i = 0; i < info.paramCount; ++i) e.params.emplace_back(info.params[i].id, info.params[i].defaultValue);
     return e;
+}
+
+std::string instrumentMenu() {
+    std::string chosen;
+    bool any = false;
+    for (const PluginFactory& f : plugins()) {
+        if (f.info->kind != PluginKind::Instrument || (f.info->flags & kPluginHidden)) continue;
+        any = true;
+        if (ImGui::MenuItem(tr(f.info->name))) chosen = f.info->id;
+        if (f.info->description && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(f.info->description));
+    }
+    if (!any) ImGui::TextDisabled("%s", tr("No instruments: enable the package me.audio.music (Package Manager)."));
+    return chosen;
+}
+
+bool instrumentDevice(EffectElement& e, const ChainContext& ctx) {
+    bool changed = false;
+    const PluginInfo* info = infoOf(e);
+    ImGui::PushID("instrument");
+    if (ui::button((info ? std::string(tr(info->name)) : elementName(e)).c_str(), ui::Icon::None, tr("The track's instrument: click to choose another")))
+        ImGui::OpenPopup("change");
+    if (ImGui::BeginPopup("change")) {
+        const std::string chosen = instrumentMenu();
+        if (!chosen.empty() && chosen != e.plugin)
+            if (const PluginFactory* f = findPlugin(chosen)) {
+                const std::string id = e.id.empty() ? "inst" : e.id;
+                e = newElement({}, *f->info);
+                e.id = id;
+                changed = true;
+            }
+        ImGui::EndPopup();
+    }
+    if (info && info->presetCount > 0) {
+        ImGui::SameLine();
+        if (ui::button(tr("Presets"))) ImGui::OpenPopup("presets");
+        if (ImGui::BeginPopup("presets")) {
+            for (int p = 0; p < info->presetCount; ++p)
+                if (ImGui::MenuItem(tr(info->presets[p].name))) applyPreset(e, *info, info->presets[p]), changed = true;
+            ImGui::EndPopup();
+        }
+    }
+    if (!info) {
+        ui::helpBox(trf("The instrument {} is not here (a package that is off?). The track is silent; its settings stay in the file.", e.plugin).c_str(), 1);
+    } else {
+        ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
+        changed |= elementBody(e, *info, ctx, true);
+        ImGui::PopItemWidth();
+    }
+    ImGui::PopID();
+    return changed;
 }
 
 std::string pluginMenu(bool allowSpatial) {

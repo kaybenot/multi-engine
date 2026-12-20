@@ -39,6 +39,7 @@ me_add_package(
         src/ModProgram.cpp
         src/Music.cpp
         src/Stretch.cpp
+        src/Midi.cpp
         src/PluginRegistry.cpp
         src/Loudness.cpp
         src/OfflineRender.cpp
@@ -57,6 +58,7 @@ me_add_package(
         editor/AudioUi.cpp
         editor/EffectsUi.cpp
         editor/ModulationUi.cpp
+        editor/NotesUi.cpp
         editor/AudioDesigner.cpp
         editor/AudioMixerWindow.cpp
         editor/AudioProfilerWindow.cpp

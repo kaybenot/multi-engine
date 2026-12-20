@@ -9,6 +9,8 @@
 #include "AudioUi.h"
 #include "EffectsUi.h"
 #include "ModulationUi.h"
+#include "NotesUi.h"
+#include "me/audio/Midi.h"
 #include "me/audio/Loudness.h"
 #include "me/audio/OfflineRender.h"
 #include "me/audio/SoundFile.h"
@@ -288,6 +290,11 @@ std::vector<double> AudioDesigner::snapEdges() const {
 
 float AudioDesigner::instrumentLength(const AudioClip& in) const {
     if (in.length > 0.0f) return in.length;
+    if (!in.pattern.empty()) {  // a note clip without a length: one round of its pattern
+        const AudioPattern* p = event_.findPattern(in.pattern);
+        const TempoMap map = event_.noteMap();
+        return p ? static_cast<float>(map.timeOfBeat(map.beatAt(in.start) + p->length) - in.start) : 1.0f;
+    }
     float longest = 0.0f;
     for (const AudioEventSound& s : in.sounds) longest = std::max(longest, AudioEngine::instance().soundLength(s.source));
     return longest > 0.0f ? longest * event_.clipStretch(in) : 1.0f;
@@ -388,6 +395,10 @@ void AudioDesigner::draw(EditorContext& context) {
                         drawEffectsPanel(context);
                         ImGui::EndTabItem();
                     }
+                    if (ImGui::BeginTabItem(tr("Notes"))) {
+                        drawNotesPanel(context);
+                        ImGui::EndTabItem();
+                    }
                     if (ImGui::BeginTabItem(event_.transitions.empty() ? tr("Transitions") : trf("Transitions ({})", event_.transitions.size()).c_str())) {
                         drawTransitionsPanel(context);
                         ImGui::EndTabItem();
@@ -424,7 +435,13 @@ const std::string& AudioDesigner::problemsOf(EditorContext& context, const Asset
     }
     std::string& out = it->second;
     const std::vector<AssetId> sounds = d.allSounds();
-    if (sounds.empty()) out += tr("No sound in it.");
+    const bool instruments = std::any_of(d.tracks.begin(), d.tracks.end(), [](const AudioTrack& t) { return t.isInstrument(); });
+    if (sounds.empty() && !instruments) out += tr("No sound in it.");
+    for (const AudioTrack& t : d.tracks)
+        if (t.isInstrument() && !findPlugin(t.instrument.plugin)) {
+            if (!out.empty()) out += "\n";
+            out += trf("The instrument {} of track {} is missing (enable its package).", t.instrument.plugin, t.name);
+        }
     for (AssetId sound : sounds) {
         const AssetInfo* s = context.assets().find(sound);
         if (s && s->type == AssetType::Audio) continue;
@@ -1017,12 +1034,32 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
     }
 
     // ---- the ruler: the loop region's handles, the playhead (click or drag)
-    if (ui::button(tr("Add track"), ui::Icon::Plus)) {
-        AudioTrack t;
-        t.name = "Audio " + std::to_string(event_.tracks.size() + 1);
-        event_.tracks.push_back(t);
-        selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
-        changed = true;
+    if (ui::button(tr("Add track"), ui::Icon::Plus)) ImGui::OpenPopup("addTrack");
+    if (ImGui::BeginPopup("addTrack")) {
+        if (ImGui::MenuItem(tr("Audio track"))) {
+            AudioTrack t;
+            t.name = "Audio " + std::to_string(event_.tracks.size() + 1);
+            event_.tracks.push_back(t);
+            selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Clips of sounds."));
+        if (ImGui::BeginMenu(tr("Instrument track"))) {
+            const std::string chosen = audioui::instrumentMenu();
+            if (!chosen.empty())
+                if (const PluginFactory* f = findPlugin(chosen)) {
+                    AudioTrack t;
+                    t.name = std::string(tr(f->info->name)) + " " + std::to_string(event_.tracks.size() + 1);
+                    t.instrument = audioui::newElement({}, *f->info);
+                    t.instrument.id = "inst";
+                    event_.tracks.push_back(t);
+                    selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
+                    if (event_.tempo <= 0.0f) event_.tempo = 120.0f;  // notes count in beats
+                    changed = true;
+                }
+            ImGui::EndMenu();
+        }
+        ImGui::EndPopup();
     }
     const ImVec2 r0(lanesMin.x, origin.y), r1(lanesMax.x, origin.y + kRulerHeight);
     view_.drawRuler(dl, r0, r1);
@@ -1240,6 +1277,31 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         // the sound's shape: the first sound of the clip, from its offset (reversed: backwards); a looping clip
         // repeats it, with a mark where each round begins
         const float ratio = semitonesToPitch(in.pitchSemitones);
+        if (const AudioPattern* pattern = in.pattern.empty() ? nullptr : event_.findPattern(in.pattern); pattern && !pattern->notes.empty()) {
+            // the pattern's notes, repeated over the clip
+            int lo = 127, hi = 0;
+            for (const PatternNote& n : pattern->notes) lo = std::min(lo, n.key), hi = std::max(hi, n.key);
+            const float span = static_cast<float>(std::max(12, hi - lo + 1));
+            const TempoMap map = event_.noteMap();
+            const double beat0 = map.beatAt(in.start), end = in.start + len;
+            dl->PushClipRect(ImVec2(std::max(c0.x, l0.x), c0.y), ImVec2(std::min(c1.x, l1.x), c1.y), true);
+            for (int pass = 0; pass < 256; ++pass) {
+                const double passBeat = beat0 + pass * std::max(0.25f, pattern->length);
+                if (map.timeOfBeat(passBeat) >= end) break;
+                for (const PatternNote& n : pattern->notes) {
+                    if (n.start >= pattern->length) continue;
+                    const double t0 = map.timeOfBeat(passBeat + n.start), t1 = std::min(end, map.timeOfBeat(passBeat + n.start + n.length));
+                    if (t0 >= end) continue;
+                    const float y = c1.y - 3.0f - (static_cast<float>(n.key - lo) + 1.0f) / span * (c1.y - c0.y - fs - 6.0f);
+                    dl->AddRectFilled(ImVec2(view_.x(t0), y), ImVec2(std::max(view_.x(t0) + 2.0f, view_.x(t1)), y + 2.5f), ui::color(ui::Role::Waveform, 0.85f));
+                }
+                if (pass > 0) {
+                    const float mx = view_.x(map.timeOfBeat(passBeat));
+                    dl->AddLine(ImVec2(mx, c0.y + 2), ImVec2(mx, c1.y - 2), ui::color(ui::Role::Loop, 0.5f), 1.0f);
+                }
+            }
+            dl->PopClipRect();
+        }
         if (!in.sounds.empty()) {
             if (const Waveform* wave = waves_.get(context, in.sounds.front().source); wave && wave->seconds > 0.0f) {
                 const ImU32 waveColor = ui::color(ui::Role::Waveform, track.mute ? 0.35f : 0.8f);
@@ -1299,6 +1361,14 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         dl->AddRect(c0, c1, isSelected ? ui::color(ui::Role::Selection) : ui::seriesColor(ti), round, isSelected ? 2.0f : 1.0f);
         // label: name or the first sound, the condition below
         std::string label = in.name;
+        if (label.empty() && !in.pattern.empty()) {
+            const AudioPattern* p = event_.findPattern(in.pattern);
+            label = p && !p->name.empty() ? p->name : in.pattern;
+            int uses = 0;
+            for (const AudioTrack& t : event_.tracks)
+                for (const AudioClip& c : t.clips) uses += c.pattern == in.pattern ? 1 : 0;
+            if (uses > 1) label += "  x" + std::to_string(uses);
+        }
         if (label.empty() && !in.sounds.empty())
             if (const AssetInfo* s = context.assets().find(in.sounds.front().source)) label = pathToUtf8(s->path.stem());
         if (in.sounds.size() > 1) label += " (" + std::to_string(in.sounds.size()) + ")";
@@ -1306,7 +1376,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         if (in.reverse) label += "  <<";
         if (in.volumeDb != 0.0f) label += trf("  {:+.1f} dB", in.volumeDb);
         dl->PushClipRect(ImVec2(std::max(c0.x, l0.x), c0.y), ImVec2(std::min(c1.x - 2, l1.x), c1.y), true);
-        dl->AddText(ImVec2(c0.x + 5, c0.y + 3), ui::color(ui::Role::Text), label.empty() ? tr("(no sound)") : label.c_str());
+        dl->AddText(ImVec2(c0.x + 5, c0.y + 3), ui::color(ui::Role::Text), label.empty() ? (track.isInstrument() ? tr("(no notes)") : tr("(no sound)")) : label.c_str());
         if (!in.conditionParameter.empty())
             dl->AddText(ImVec2(c0.x + 5, c1.y - fs - 2), ui::color(ui::Role::Warn),
                         trf("{} {:.2f}..{:.2f}", in.conditionParameter, in.conditionMin, in.conditionMax).c_str());
@@ -1474,6 +1544,11 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     if (laneHovered && hovered < 0 && tool_ == Tool::Select && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         AudioClip in;
         in.start = static_cast<float>(view_.snap(mouseTime));
+        if (track.isInstrument()) {  // a bar of a new pattern
+            in.pattern = newPattern(static_cast<float>(event_.meterBeats));
+            const TempoMap map = event_.noteMap();
+            in.length = static_cast<float>(map.timeOfBeat(map.beatAt(in.start) + event_.meterBeats) - in.start);
+        }
         track.clips.push_back(in);
         selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
         changed = true;
@@ -1511,6 +1586,13 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
                 changed = true;
             }
             if (ImGui::MenuItem(tr("Cut at the playhead"), "S")) splitAtPlayhead(), changed = true;
+            if (AudioClip* in = primary(); in && !in->pattern.empty()) {
+                int uses = 0;
+                for (const AudioTrack& t : event_.tracks)
+                    for (const AudioClip& c : t.clips) uses += c.pattern == in->pattern ? 1 : 0;
+                if (ImGui::MenuItem(tr("Make unique"), nullptr, false, uses > 1)) makeUnique(track_, instrument_), changed = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The clip gets a copy of its pattern: editing it no longer changes the other clips."));
+            }
             if (ImGui::MenuItem(tr("Join"), "Ctrl+J", false, selection_.size() == 2) && joinSelection()) changed = true;
             if (AudioClip* in = primary()) {
                 if (ImGui::MenuItem(tr("Reverse"), nullptr, in->reverse, !event_.stream)) {
@@ -1660,6 +1742,26 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
     const bool hasTrack = track_ >= 0 && track_ < static_cast<int>(event_.tracks.size());
     AudioClip* in = primary();
     bool changed = false;
+    if (in && !in->pattern.empty()) {  // a note clip: its pattern and where it is
+        ImGui::SeparatorText(tr("Note clip"));
+        ImGui::PushID("noteClip");
+        AudioPattern* pattern = nullptr;
+        for (AudioPattern& p : event_.patterns)
+            if (p.id == in->pattern) pattern = &p;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##pattern", pattern ? (pattern->name.empty() ? pattern->id.c_str() : pattern->name.c_str()) : tr("(missing pattern)"))) {
+            for (const AudioPattern& p : event_.patterns)
+                if (ImGui::Selectable((p.name.empty() ? p.id : p.name).c_str(), p.id == in->pattern)) in->pattern = p.id, changed = true;
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The pattern it plays: clips that play the same pattern change together."));
+        changed |= ui::dragFloat(tr("Start (s)"), &in->start, 0.01f, 0.0f, 3600.0f, "%.2f");
+        changed |= ui::dragFloat(tr("Length (s)"), &in->length, 0.01f, 0.0f, 3600.0f, in->length > 0.0f ? "%.2f" : tr("one round"));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The pattern repeats over the clip's length."));
+        ui::hint(tr("Its notes are in the Notes tab under the arrangement."));
+        ImGui::PopID();
+        in = nullptr;  // (not an audio clip)
+    }
     if (in) {
         ImGui::SeparatorText(selection_.size() > 1 ? trf("Clip ({} selected)", selection_.size()).c_str() : tr("Clip"));
         ImGui::PushID("clip");
@@ -2130,6 +2232,214 @@ void AudioDesigner::drawTransitionsPanel(EditorContext& context) {
     if (changed) save(context);
 }
 
+// A new pattern of `beats` (no notes yet): its id.
+std::string AudioDesigner::newPattern(float beats) {
+    AudioPattern p;
+    p.length = std::max(0.25f, beats);
+    p.name = trf("Pattern {}", event_.patterns.size() + 1);
+    event_.patterns.push_back(p);
+    event_.assignIds();
+    return event_.patterns.back().id;
+}
+
+// The clip gets a copy of its pattern (editing it no longer changes the clips that shared it).
+void AudioDesigner::makeUnique(int track, int clip) {
+    if (track < 0 || track >= static_cast<int>(event_.tracks.size())) return;
+    AudioTrack& t = event_.tracks[static_cast<size_t>(track)];
+    if (clip < 0 || clip >= static_cast<int>(t.clips.size())) return;
+    const AudioPattern* p = event_.findPattern(t.clips[static_cast<size_t>(clip)].pattern);
+    if (!p) return;
+    AudioPattern copy = *p;
+    copy.id.clear();
+    copy.name = p->name + " " + tr("(copy)");
+    event_.patterns.push_back(copy);
+    event_.assignIds();
+    t.clips[static_cast<size_t>(clip)].pattern = event_.patterns.back().id;
+}
+
+// The notes of the selected note clip's pattern: the piano roll or the step sequencer, and MIDI in and out.
+void AudioDesigner::drawNotesPanel(EditorContext& context) {
+    AudioEngine& engine = AudioEngine::instance();
+    const float fs = ImGui::GetFontSize();
+    AudioClip* clip = primary();
+    const bool instrumentTrack = track_ >= 0 && track_ < static_cast<int>(event_.tracks.size()) && event_.tracks[static_cast<size_t>(track_)].isInstrument();
+    // MIDI files of the project (put a .mid anywhere in Audio/: import makes patterns of it)
+    std::vector<fs::path> midis;
+    {
+        std::error_code ec;
+        const fs::path audio = context.project().audioDir();
+        for (fs::recursive_directory_iterator it(audio, fs::directory_options::skip_permission_denied, ec), end; it != end && !ec; it.increment(ec)) {
+            const std::string ext = pathToUtf8(it->path().extension());
+            if (ext == ".mid" || ext == ".midi" || ext == ".MID") midis.push_back(it->path());
+        }
+    }
+    auto midiMenu = [&](bool newTracks) {
+        if (midis.empty()) ImGui::TextDisabled("%s", tr("No .mid files in Audio/ (put one there)."));
+        for (const fs::path& m : midis)
+            if (ImGui::MenuItem(pathToUtf8(m.lexically_relative(context.project().audioDir())).c_str())) importMidi(context, m, newTracks);
+    };
+    if (!clip || clip->pattern.empty()) {
+        if (!instrumentTrack) {
+            ui::emptyState(tr("No note clip selected"),
+                           tr("Add an instrument track (Add track > Instrument track), double-click its lane for a clip of a new pattern, and draw its notes here."),
+                           ui::Icon::Audio);
+        } else {
+            ui::emptyState(tr("No note clip selected"), tr("Double-click the instrument track's lane: a clip of a new pattern."), ui::Icon::Audio);
+        }
+        if (ui::button(tr("New tracks from a MIDI file"))) ImGui::OpenPopup("midiTracks");
+        if (ImGui::BeginPopup("midiTracks")) {
+            midiMenu(true);
+            ImGui::EndPopup();
+        }
+        return;
+    }
+    AudioPattern* pattern = nullptr;
+    for (AudioPattern& p : event_.patterns)
+        if (p.id == clip->pattern) pattern = &p;
+    if (!pattern) {
+        ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", trf("The clip's pattern {} is missing.", clip->pattern).c_str());
+        if (ui::button(tr("Give it a new pattern"))) {
+            clip->pattern = newPattern(static_cast<float>(event_.meterBeats));
+            save(context);
+        }
+        return;
+    }
+    if (notesPattern_ != pattern->id) {  // another pattern: fit its view again
+        notesPattern_ = pattern->id;
+        notesView_.fitted = false;
+        notesView_.selected.clear();
+    }
+    bool changed = false;
+    // the pattern: its name, who else plays it, MIDI
+    ImGui::SetNextItemWidth(fs * 9);
+    changed |= audioui::inputText("##patternName", pattern->name);
+    int uses = 0;
+    for (const AudioTrack& t : event_.tracks)
+        for (const AudioClip& c : t.clips) uses += c.pattern == pattern->id ? 1 : 0;
+    if (uses > 1) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", trf("played by {} clips: editing changes all of them", uses).c_str());
+        ImGui::SameLine();
+        if (ui::button(tr("Make unique"))) {
+            makeUnique(track_, instrument_);
+            changed = true;
+        }
+    }
+    ImGui::SameLine();
+    if (ui::button(tr("MIDI"), ui::Icon::None, tr("Import the notes of a .mid file of Audio/, or export this pattern"))) ImGui::OpenPopup("midi");
+    if (ImGui::BeginPopup("midi")) {
+        if (ImGui::BeginMenu(tr("Import into this pattern"))) {
+            midiMenu(false);
+            ImGui::EndMenu();
+        }
+        if (ImGui::BeginMenu(tr("New tracks from a MIDI file"))) {
+            midiMenu(true);
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem(tr("Export this pattern as MIDI"))) {
+            const fs::path file = audioui::uniqueFile(context.project().audioDir(), pattern->name.empty() ? std::string("Pattern") : pattern->name, ".mid");
+            std::string error;
+            if (writeMidi(file, *pattern, event_.tempo > 0.0f ? event_.tempo : 120.0f, event_.meterBeats, event_.meterNote, 0, &error))
+                logInfo("{}", trf("Wrote {}", pathToUtf8(file.lexically_relative(context.project().root))));
+            else
+                logError("{}", error);
+        }
+        ImGui::EndPopup();
+    }
+    // where the preview's playhead is in the pattern
+    audioui::NotesContext nctx;
+    nctx.beatsPerBar = event_.meterBeats;
+    if (preview_ && engine.playing(preview_)) {
+        const TempoMap map = event_.noteMap();
+        const double t = engine.timelinePosition(preview_);
+        const float len = instrumentLength(*clip);
+        if (t >= clip->start && t < clip->start + len) nctx.playhead = static_cast<float>(std::fmod(map.beatAt(t) - map.beatAt(clip->start), static_cast<double>(pattern->length)));
+    }
+    // a drum kit (the sampler): its keys and their sounds' names
+    const AudioTrack& track = event_.tracks[static_cast<size_t>(track_)];
+    if (track.instrument.state.is_object() && track.instrument.state.value("drumKit", false)) {
+        std::map<int, std::string> names;
+        if (auto it = track.instrument.state.find("zones"); it != track.instrument.state.end() && it->is_array())
+            for (const auto& z : *it) {
+                const int key = z.value("keyLow", 0);
+                const AssetId sound = AssetDatabase::idFromString(z.value("sound", std::string()));
+                if (const AssetInfo* info = context.assets().find(sound)) names[key] = pathToUtf8(info->path.stem());
+                nctx.stepKeys.push_back(key);
+            }
+        std::sort(nctx.stepKeys.begin(), nctx.stepKeys.end(), std::greater<int>());
+        nctx.stepKeys.erase(std::unique(nctx.stepKeys.begin(), nctx.stepKeys.end()), nctx.stepKeys.end());
+        nctx.keyName = [names](int key) {
+            auto it = names.find(key);
+            return it != names.end() ? it->second : std::string();
+        };
+    }
+    changed |= audioui::notesEditor(*pattern, notesView_, nctx);
+    if (changed) save(context);
+}
+
+// A .mid file of the project: into the selected clip's pattern (its first track with notes), or as new instrument
+// tracks (one per MIDI track, a synthesizer each, drums with the sampler as a drum kit), with the file's tempo when
+// the event has none.
+void AudioDesigner::importMidi(EditorContext& context, const fs::path& file, bool newTracks) {
+    MidiSong song;
+    std::string error;
+    if (!readMidi(file, song, &error)) {
+        logError("{}", trf("{}: {}", pathToUtf8(file.filename()), error));
+        return;
+    }
+    if (song.tracks.empty()) {
+        logWarn("{}", trf("{} has no notes.", pathToUtf8(file.filename())));
+        return;
+    }
+    if (event_.tempo <= 0.0f) {
+        event_.tempo = song.tempo;
+        event_.meterBeats = song.meterBeats;
+        event_.meterNote = song.meterNote;
+    }
+    const float bars = std::max(1.0f, std::ceil(song.length / std::max(1, event_.meterBeats)));
+    const float beats = bars * static_cast<float>(event_.meterBeats);
+    if (!newTracks) {
+        AudioClip* clip = primary();
+        if (!clip || clip->pattern.empty()) return;
+        for (AudioPattern& p : event_.patterns)
+            if (p.id == clip->pattern) {
+                p.notes = song.tracks.front().notes;
+                p.length = beats;
+            }
+        notesView_.fitted = false;
+        save(context);
+        return;
+    }
+    const TempoMap map = event_.noteMap();
+    for (const MidiTrack& mt : song.tracks) {
+        AudioTrack t;
+        t.name = mt.name;
+        const char* plugin = mt.drums() && findPlugin("me.sampler") ? "me.sampler" : "me.synth";
+        if (const PluginFactory* f = findPlugin(plugin)) {
+            t.instrument = audioui::newElement({}, *f->info);
+            if (std::string(plugin) == "me.sampler") t.instrument.state = nlohmann::json{{"drumKit", true}, {"zones", nlohmann::json::array()}};
+        } else {
+            t.instrument.plugin = plugin;  // the package is off: kept, shown as missing
+        }
+        t.instrument.id = "inst";
+        AudioPattern p;
+        p.name = mt.name;
+        p.length = beats;
+        p.notes = mt.notes;
+        event_.patterns.push_back(p);
+        event_.assignIds();
+        AudioClip c;
+        c.start = 0.0f;
+        c.pattern = event_.patterns.back().id;
+        c.length = static_cast<float>(map.timeOfBeat(beats));
+        t.clips.push_back(c);
+        event_.tracks.push_back(t);
+    }
+    event_.assignIds();
+    logInfo("{}", trf("{}: {} tracks, {:.0f} bpm", pathToUtf8(file.filename()), song.tracks.size(), song.tempo));
+    save(context);
+}
+
 // The event's modulations: the list and the editor of the selected one (ModulationUi.h).
 void AudioDesigner::drawModulationPanel(EditorContext& context) {
     AudioEngine& engine = AudioEngine::instance();
@@ -2173,6 +2483,12 @@ void AudioDesigner::drawEffectsPanel(EditorContext& context) {
     audioui::ChainContext ctx;
     ctx.allowSpatial = target < 0;
     ctx.sounds = audioui::soundChoices(context);
+    ctx.audioDir = context.project().audioDir();
+    ctx.soundOf = [&context](const fs::path& file) -> uint64_t {
+        context.refreshAssets();
+        const AssetInfo* info = context.assets().findByPath(file);
+        return info ? info->id : 0;
+    };
     {
         AudioEngine& engine = AudioEngine::instance();
         if (const uint32_t rate = engine.stats().sampleRate) ctx.sampleRate = static_cast<float>(rate);
@@ -2187,10 +2503,19 @@ void AudioDesigner::drawEffectsPanel(EditorContext& context) {
         ctx.sidechainLabels.push_back(bus);
     }
     bool changed = false;
+    ImGui::SameLine();
+    changed |= audioui::chainPresets(context, target < 0 ? event_.chain : event_.tracks[static_cast<size_t>(target)].chain);
     if (target < 0) {
         changed |= audioui::chainRack("eventChain", event_.chain, ctx);
     } else {
         AudioTrack& track = event_.tracks[static_cast<size_t>(target)];
+        if (track.isInstrument()) {  // the instrument, then its effects
+            if (ImGui::BeginChild("instrumentDevice", ImVec2(0, ImGui::GetContentRegionAvail().y * 0.5f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY)) {
+                changed |= audioui::instrumentPresets(context, track.instrument);
+                changed |= audioui::instrumentDevice(track.instrument, ctx);
+            }
+            ImGui::EndChild();
+        }
         const float sendsW = fs * 15;
         if (ImGui::BeginChild("trackChain", ImVec2(std::max(fs * 10, ImGui::GetContentRegionAvail().x - sendsW), 0))) changed |= audioui::chainRack("trackChain", track.chain, ctx);
         ImGui::EndChild();

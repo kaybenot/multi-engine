@@ -58,6 +58,13 @@ public:
     // every modulation off (a new set of modulations).
     void setMod(int element, int param, float offset, ModUnit unit, float min, float max);
     void clearMods();
+    // Audio thread: the notes of this block for its instrument (an element of kind Instrument, which writes its
+    // output instead of processing its input); valid until process() returns.
+    void setNotes(const NoteEvent* notes, uint32_t count) {
+        notes_ = notes;
+        noteCount_ = count;
+    }
+    bool instrument() const { return instrument_; }
     int find(const std::string& elementId) const;
     int count() const;
     const PluginInfo* info(int element) const;  // null for a missing plugin or the fader
@@ -113,6 +120,9 @@ private:
     std::vector<Mod> mods_;
     std::vector<uint8_t> modOn_;
     bool modded_ = false;
+    const NoteEvent* notes_ = nullptr;
+    uint32_t noteCount_ = 0;
+    bool instrument_ = false;
     float target(const Element& el, int p) const;
     uint32_t sharedVersion_ = 0, audioVersion_ = 0;
     std::atomic<int> fault_{-1};

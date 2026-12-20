@@ -78,10 +78,12 @@ EventNode::EventNode(Setup setup)
     mix_.assign(static_cast<size_t>(maxFrames_) * 2, 0.0f);
     // tracks need buffers of their own when there are several, or a track has a chain or sends
     bool split = tracks_ > 1 || anySend;
-    for (EffectChain* c : trackChains_) split = split || c;
+    for (EffectChain* c : trackChains_) split = split || c;  // (an instrument is the first element of its track's chain)
     if (split) trackMix_.assign(static_cast<size_t>(maxFrames_) * 2 * tracks_, 0.0f);
     fader_.assign(maxFrames_, 1.0f);
     keys_.assign(64, nullptr);
+    notes_.reserve(1024);
+    blockNotes_.reserve(1024);
     trackGainNow_.assign(tracks_, 1.0f);
     trackGainTo_.assign(tracks_, 1.0f);
     trackRate_.assign(tracks_, 1.0);
@@ -301,6 +303,16 @@ void EventNode::setClock(Frame baseFrame, bool loopRegion, double loopStart, dou
     push(c);
 }
 
+void EventNode::note(int track, Frame frame, int key, int velocity) {
+    Command c;
+    c.op = Op::Note;
+    c.slot = track;
+    c.frame = frame;
+    c.send = key;
+    c.value = static_cast<float>(velocity);
+    push(c);
+}
+
 void EventNode::click(Frame frame, bool accent) {
     Command c;
     c.op = Op::Click;
@@ -460,6 +472,9 @@ void EventNode::apply(const Command& c, Frame now) {
             break;
         case Op::Release:
             if (releaseFrame_ < 0) releaseFrame_ = c.frame;
+            break;
+        case Op::Note:
+            if (notes_.size() < notes_.capacity()) notes_.push_back({c.frame, c.slot, static_cast<uint8_t>(std::clamp(c.send, 0, 255)), static_cast<uint8_t>(std::clamp(static_cast<int>(c.value), 0, 127))});
             break;
         case Op::Click:
             for (Click& k : clicks_)
@@ -674,6 +689,14 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
         }
     }
     const bool meter = metering_.load(std::memory_order_relaxed);
+    // the notes of this block are handed out below; the later ones stay
+    struct NotesDone {
+        std::vector<PendingNote>& notes;
+        Frame end;
+        ~NotesDone() {
+            std::erase_if(notes, [&](const PendingNote& n) { return n.frame < end; });
+        }
+    } notesDone{notes_, now + frames};
     for (uint32_t t = 0; t < (split ? tracks_ : 1u); ++t) {
         float* tb = split ? trackMix_.data() + t * stride : mix;
         // the track's modulated volume (before its chain, where the track's own volume is)
@@ -685,7 +708,23 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
             }
             trackGainNow_[t] = trackGainTo_[t];
         }
+        // its instrument's notes of this block, in time order (an "all off" note sends note-offs for every key)
+        if (split && audioTracks_[t] && audioTracks_[t]->instrument()) {
+            blockNotes_.clear();
+            for (const PendingNote& n : notes_)
+                if (n.track == static_cast<int>(t) && n.frame < now + frames) {
+                    const uint32_t offset = n.frame > now ? static_cast<uint32_t>(n.frame - now) : 0u;
+                    if (n.key == 255) {
+                        for (int k = 0; k < 128 && blockNotes_.size() < blockNotes_.capacity(); ++k) blockNotes_.push_back({offset, static_cast<uint8_t>(k), 0, 0});
+                    } else if (blockNotes_.size() < blockNotes_.capacity()) {
+                        blockNotes_.push_back({offset, n.key, n.velocity, 0});
+                    }
+                }
+            std::stable_sort(blockNotes_.begin(), blockNotes_.end(), [](const NoteEvent& a, const NoteEvent& b) { return a.offset < b.offset; });
+            audioTracks_[t]->setNotes(blockNotes_.data(), static_cast<uint32_t>(blockNotes_.size()));
+        }
         if (split && (audioTracks_[t] || fades_[t + 1].old)) runChain(static_cast<int>(t), tb, tb, frames, nullptr);
+        if (split && audioTracks_[t]) audioTracks_[t]->setNotes(nullptr, 0);
         // its level, for followers of the next block
         if (audioMods_ && t < audioMods_->followedTracks().size() && audioMods_->followedTracks()[t]) {
             float sum = 0.0f;
@@ -816,6 +855,8 @@ void EventNode::process(const float** framesIn, ma_uint32* frameCountIn, float**
     }
     bool ringing = silentFrames_ < chainTail_;
     if (audioChain_ && audioChain_->ringing()) ringing = true;
+    for (EffectChain* c : audioTracks_)  // an instrument's notes still sounding (their release)
+        if (c && c->ringing()) ringing = true;
     ringing_.store(ringing, std::memory_order_relaxed);
     if (frames < *frameCountOut) std::memset(out + frames * 2, 0, sizeof(float) * (*frameCountOut - frames) * 2);
     if (frameCountIn)
