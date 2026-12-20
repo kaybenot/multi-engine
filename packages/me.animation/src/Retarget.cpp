@@ -141,6 +141,18 @@ std::vector<std::pair<std::string, std::string>> autoMapNames(const Skeleton& so
     return out;
 }
 
+Humanoid humanoidOf(const Skeleton& s) {
+    if (!s.hasHumanoid()) return detectHumanoid(s);
+    Humanoid h;
+    for (size_t b = 0; b < kHumanBones; ++b)
+        if (const int i = s.humanoid[b]; i >= 0 && static_cast<size_t>(i) < s.bones.size()) h.bones[b] = s.bones[static_cast<size_t>(i)].name;
+    return h;
+}
+
+void setHumanoid(Skeleton& s, const Humanoid& h) {
+    for (size_t b = 0; b < kHumanBones; ++b) s.humanoid[b] = h.bones[b].empty() ? -1 : s.find(h.bones[b]);
+}
+
 Humanoid detectHumanoid(const Skeleton& s) {
     Humanoid h;
     std::vector<NameParts> parts;
@@ -323,8 +335,8 @@ bool retargetClip(const AnimationClip& clip, const Skeleton& src, const Skeleton
         const float hs = srcRest[static_cast<size_t>(hipsSrc)].translation().y, hd = dstRest[static_cast<size_t>(hipsDst)].translation().y;
         if (profile.scaleHips && hs > 1e-4f && hd > 1e-4f) scale = hd / hs;
     } else if (profile.mode == RetargetMode::Humanoid) {
-        const Humanoid hs = profile.sourceHumanoid.mapped() ? profile.sourceHumanoid : detectHumanoid(src);
-        const Humanoid hd = profile.targetHumanoid.mapped() ? profile.targetHumanoid : detectHumanoid(dst);
+        const Humanoid hs = profile.sourceHumanoid.mapped() ? profile.sourceHumanoid : humanoidOf(src);
+        const Humanoid hd = profile.targetHumanoid.mapped() ? profile.targetHumanoid : humanoidOf(dst);
         if (!hs.complete()) return fail("the source is not a complete humanoid (set its bones in the Retarget window)");
         if (!hd.complete()) return fail("the target is not a complete humanoid (set its bones in the Retarget window)");
         for (size_t i = 0; i < kHumanBones; ++i)
@@ -415,8 +427,8 @@ bool retargetClip(const AnimationClip& clip, const Skeleton& src, const Skeleton
     };
     std::vector<Leg> legs;
     if (profile.mode == RetargetMode::Humanoid && profile.footIk) {
-        const Humanoid hs = profile.sourceHumanoid.mapped() ? profile.sourceHumanoid : detectHumanoid(src);
-        const Humanoid hd = profile.targetHumanoid.mapped() ? profile.targetHumanoid : detectHumanoid(dst);
+        const Humanoid hs = profile.sourceHumanoid.mapped() ? profile.sourceHumanoid : humanoidOf(src);
+        const Humanoid hd = profile.targetHumanoid.mapped() ? profile.targetHumanoid : humanoidOf(dst);
         for (bool left : {true, false}) {
             Leg l;
             l.upper = dst.find(hd[left ? HumanBone::LeftUpperLeg : HumanBone::RightUpperLeg]);

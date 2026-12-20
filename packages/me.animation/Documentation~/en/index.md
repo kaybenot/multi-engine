@@ -198,6 +198,28 @@ A clip of an entity whose model has a skeleton shows the bones in the Scene view
 - **Onion skin** (the skeleton a few frames before and after the cursor) and the selected bone's **Trajectory** (clicking the path sets the time).
 - **Pose library** (Window → Animation → Pose Library, a `.poselib` file): poses with thumbnails, inserted into the clip with a weight or mirrored.
 
+## Rigs and joint limits
+
+A **rig** (`.rig`, Create from a template or by hand) says how a skeleton is animated: the **joint limits** of its bones, its IK chains, the controls you drag and selection sets. It belongs to Animation Studio, the character animation workspace being built (see the design note `docs/design/animation-studio.md`); the file and the limits work today.
+
+- **Joint limits** per bone, relative to its rest pose: `hinge` (turns only about one axis, between a minimum and a maximum angle: elbows, knees, fingers), `ball` (a cone of swing with two half-angles and a twist range: shoulders, hips, the spine), locked rotation or position axes, and a stiffness.
+- A model uses a rig through its `.meta`: `"rig": "<the .rig's asset id>"`. The model's import bakes the rig's limits into its skeleton, so **every IK solver keeps to them**: posing in the Animation window and run-time IK (`AnimationIk`) alike. An elbow no longer bends backwards when the pole is on the wrong side; the solver bends it the right way and turns the shoulder instead.
+- Templates: **humanoid** (needs a complete humanoid: two-bone arms and legs with hinge elbows and knees, ball joints with human ranges elsewhere, a FABRIK spine, hand and foot IK handles, a look-at head), **chains** (every chain of the skeleton, or each unbranched run of 3+ bones, with ball joints) and **empty**.
+
+```json
+{ "version": 1, "skeleton": "<model id>", "template": "humanoid",
+  "joints": {
+    "LeftForeArm": {"type": "hinge", "axis": [0, -1, 0], "min": -5, "max": 150},
+    "LeftArm": {"type": "ball", "axis": [1, 0, 0], "swing": [100, 95], "twist": [-90, 90]}
+  },
+  "chains": [{"name": "LeftArm", "start": "LeftArm", "end": "LeftHand", "solver": "twoBone", "pole": "auto"}],
+  "controls": [{"name": "LeftHandIK", "chain": "LeftArm", "shape": "cube", "color": "#3fa9f5"}],
+  "selectionSets": [{"name": "Left arm", "bones": ["LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand"]}],
+  "picker": "humanoid" }
+```
+
+Angles are degrees, axes are in the bone's own frame. **Humanoid** is not a kind of skeleton but a profile of one: the import finds the humanoid bones by name (or takes the description set in the Retarget window) and stores them with the skeleton, which turns on presets (layer masks, mirroring, retargeting, the humanoid rig). A skeleton without a profile works the same, without those presets.
+
 ## Run-time IK
 
 Each client can bend the pose it shows with **inverse kinematics** while the game runs: a head that looks at the locked-on enemy, a hand on a ledge, feet on uneven ground. The `AnimationIk` component holds four goals, solved in order after the Animator's layers and an action's clip:
@@ -208,6 +230,8 @@ Each client can bend the pose it shows with **inverse kinematics** while the gam
 | `Chain` | FABRIK: the end bone reaches the target | the bones above it (3) |
 | `Ccd` | CCD: the same, one joint at a time | the bones above it (3) |
 | `Aim` | the end bone's `axis` points at the target, the turn spread over the chain | the end bone and the ones above it (1) |
+
+Solvers keep to the skeleton's [joint limits](#rigs-and-joint-limits) when its model has a rig.
 
 ```csharp
 // client, every frame: the head (and the neck, the upper spine) look at the enemy's head

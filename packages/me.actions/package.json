@@ -10,7 +10,7 @@
     "me.netcode": "^0.4.1"
   },
   "optionalDependencies": {
-    "me.animation": "^0.5.0"
+    "me.animation": "^0.6.0"
   },
   "contexts": [
     "server",

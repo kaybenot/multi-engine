@@ -50,7 +50,7 @@ std::vector<float> resolveMask(const BoneMask& mask, const Skeleton& s) {
         }
     };
     if (!mask.preset.empty()) {
-        const Humanoid h = detectHumanoid(s);
+        const Humanoid h = humanoidOf(s);
         auto bone = [&](HumanBone b) { return h[b].empty() ? -1 : s.find(h[b]); };
         auto first = [&](std::initializer_list<HumanBone> bones) {
             for (HumanBone b : bones)

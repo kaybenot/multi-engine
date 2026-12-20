@@ -1,6 +1,7 @@
 #include "ModelImporter.h"
 
 #include "me/animation/Bvh.h"
+#include "me/animation/Rig.h"
 
 #include <algorithm>
 #include <cctype>
@@ -848,6 +849,23 @@ bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std
         return writeCollisionMesh(collision, col, error);
     }
     fs::remove(collision, ec);  // skinned: no mesh collider (the bind pose is not what you see)
+    // what the model's settings add to its skeleton (.skel v2): the humanoid profile, chains and the joint limits
+    // of its rig (docs/design/animation-studio.md)
+    if (const AssetInfo* info = assets.find(id)) {
+        nlohmann::json meta;
+        scene::readJson(metaOf(info->path), meta);
+        std::vector<std::string> warnings;
+        const auto loadRig = [&](uint64_t rigId, anim::Rig& rig, std::string& rigError) {
+            const AssetInfo* rigInfo = assets.find(rigId);
+            if (!rigInfo) {
+                rigError = "no such asset";
+                return false;
+            }
+            return anim::readRig(rigInfo->path, rig, &rigError);
+        };
+        anim::applyModelSettings(model.skeleton, meta, loadRig, &warnings);
+        for (const std::string& w : warnings) logWarn("import: {}: {}", info->path.filename().string(), w);
+    }
     if (!anim::writeSkeleton(skel, model.skeleton, error)) return false;
     if (model.clips.clips.empty()) {
         fs::remove(clips, ec);

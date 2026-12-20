@@ -19,7 +19,7 @@ public enum AssetKind
     ShaderGraph = 9,
     /// <summary>Materials (.mat).</summary>
     Material = 10,
-    /// <summary>Animation assets (.clip, .animator, .blendtree, .retarget, .poselib).</summary>
+    /// <summary>Animation assets (.clip, .animator, .blendtree, .retarget, .poselib, .rig).</summary>
     Animation = 11,
     /// <summary>Audio events (.audioevent, in the project's Audio/ folder; package me.audio).</summary>
     AudioEvent = 12,

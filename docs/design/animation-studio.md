@@ -1,0 +1,365 @@
+# Animation Studio: in-engine character animation (the me.animation.studio package)
+
+Design note for **Animation Studio**, the engine's main tool for making and editing character animation: skinned
+meshes with a rig, posed by dragging limbs with configurable joint constraints, keyed on a timeline with editable
+interpolation curves, with imported animation converted into editable keys by default. The goal is that a game made with the
+engine can be animated in the engine, not in Blender or Maya.
+
+It builds on what `me.animation` already has ([animation-editing.md](animation-editing.md), stages 0–8). This note
+lists what exists, what is missing, the decisions, the formats, the UI and the stages. Status: **approved 2026-12-20, stage 1 in progress.**
+
+---
+
+## 1. Starting state (checked in the code, me.animation 0.5.1)
+
+A lot of what Animation Studio needs is already there. It is spread over several windows and built for "doors and
+lamps" as much as for characters.
+
+| Area | What exists | Where |
+|---|---|---|
+| Skeleton | `.skel`: bones (name, parent, rest, inverse bind, bounds). One kind of skeleton; no humanoid/generic type. | `Skeleton.h` |
+| Humanoid | A 22-bone humanoid description (`Humanoid`), detected by name (Mixamo, UE, Rigify, VRM, CMU) or set by hand; stored in the model's `.meta`, editor only. Layer mask presets detect it again by name at run time. | `Retarget.h` |
+| Clips | `.clip` source (JSON): bone and component-field tracks, curves with Hermite keys (`constant` / `linear` / `cubic`, tangent modes `clamped` / `auto` / `free` / `broken`, weights), events, markers. Compiled to `.anim` v3 (sampled at 30/60 Hz). Euler rotations (unwrapped) or quaternion tracks. | `ClipSource.h`, `AnimationClip.h` |
+| Imported clips | The model importer samples every take at 30 Hz into `Library/Imported/<id>.anim`. "Extract as clip" turns one into a `.clip` (a key per frame, then key reduction). Correction layers (`base`) keep edits over an imported clip across reimports. | `ModelImporter.cpp`, `ClipTools.h` |
+| Posing | Animation window, Pose panel: bones as solids in the Scene view, a click selects, rotate/move gizmo, IK by moving the end bone (2 bones: two-bone with a pole, 3–6: FABRIK), pins (a bone stays in world space while others move), copy/paste/mirror pose, mirror clip, onion skin (skeleton lines), bone trajectories, a pose library. **No joint limits** of any kind: IK bends elbows backwards if the target asks for it. | `AnimationWindowPose.cpp`, `IkSolvers.h`, `PoseTools.h` |
+| Timeline | Dopesheet (box select, move, scale, copy/paste, snap), curve editor (tangents, weights, normalize, fit), record / auto-key, events lane, preview loop range. | `AnimationWindow.cpp`, `editor/include/me/editor/Timeline.h`, `CurveEditor.h` |
+| Clean-up | Key reduction, smoothing, loop repair, trim, retime, foot contacts, bake layer. | `ClipTools.h` |
+| Retargeting | Names / humanoid / chains, BVH import, Retarget window, results as `.clip`. | `Retarget.h`, `RetargetWindow.cpp` |
+| Playback | `AnimationPlayer` (cross-fade `fade`), animator controllers with blend trees, layers, masks, additive clips. Transitions are **cross-fades** only. | `AnimationSystem.cpp`, `AnimatorController.h` |
+| Run-time IK | `AnimationIk` (4 goals: two-bone, FABRIK, CCD, aim), `AnimationAim` for actions. No limits either. | `RuntimeIk.h` |
+| Previews | Animation Preview window with its own `SceneRenderer`, inspector previews. No semi-transparent ("ghost") skinned mesh in the renderer. | `PreviewWindow.cpp`, `PosePreview.cpp` |
+
+**What is missing for character animation done in the engine:**
+
+1. A **rig**: which bones are animated through which controls, joint limits, IK/FK chains, pole vectors, foot roll, look-at,
+   props changing hands (space switching). Today a "rig" is just the skeleton.
+2. **Constraint-aware posing**: dragging a hand moves the arm within the elbow's hinge and the shoulder's cone; dragging the
+   hips keeps planted feet; full-body pulls (drag the hand far and the spine follows).
+3. **A body region per clip** ("what part of the body this animation is about"), used by layers and blending.
+4. **Continuity between clips**: a clip that starts from wherever the previous one ended (section 2.6).
+5. **Blocking-to-spline workflow** tools animators expect: stepped preview, breakdown (tween) slider, ease presets, retime
+   by dragging, per-region summary rows, ghost meshes.
+6. **Import as the default path into editable keys** (Kamil, 2026-12-20: "it should be the engine's main animation
+   solution; imported animations could convert to it by default").
+7. A **single workspace**: today the Animation, Animation Preview, Pose Library and Retarget windows are separate.
+
+---
+
+## 2. Key decisions
+
+### 2.1 Package: `me.animation.studio` (editor), run-time parts in `me.animation`
+
+* **`me.animation.studio`** is a new, enabled-by-default, editor-only package with the Animation Studio workspace, the
+  rig editor, constraint-aware posing and the import conversion. The current Animation window, Pose Library window and
+  Animation Preview window **move into it** (they become panels of the Studio), so there is one place to edit clips, not
+  two. `me.animation` keeps the run time, the importers' data, the Animator window and the Retarget window (which the Studio
+  also opens as a panel).
+* Anything a running game needs goes into **`me.animation`**: the rig's constraint solver (run-time IK should respect the same
+  limits), the humanoid description in `.skel`, inertialized transitions, clip regions. Rule of thumb: the Studio writes
+  files; `me.animation` reads and plays them.
+* Why not keep everything in `me.animation`: its editor library is already ~7,000 lines over 9 windows; a character
+  animation workspace roughly doubles that, and the package split matches the repository rule "new functionality goes into a
+  package". Why not a fully separate tool with its own clip format: one clip format (`.clip` → `.anim`) means everything
+  the Studio makes plays through `AnimationPlayer`, blend trees and controllers with no conversion.
+* Packages' editor libraries link the editor libraries of their dependencies (`cmake/Packages.cmake`), so the Studio
+  can use the posing, preview and clip-document code that stays in `me.animation`'s editor library through a small header set
+  (`packages/me.animation/editor/include/me/animation/editor/`).
+
+### 2.2 Skeleton model: one skeleton, an optional humanoid profile, and a rig on top
+
+Unity's Generic/Humanoid split exists mostly because Humanoid converts clips into a muscle space for retargeting at run time.
+That costs precision (hands and feet drift, fingers are simplified) and the engine already retargets **offline** into plain
+clips. So:
+
+* **There is one kind of skeleton.** Every skinned model's clips are bone clips, played the same way.
+* **Humanoid is a profile, not a type**: the 22-bone description (already in `Retarget.h`) moves from the model's `.meta`
+  into **`.skel` v2**, written at import (detected by name, editable in the Studio). It turns on features that need to know
+  what a bone is: retargeting presets, mirror pairs, body-region presets for masks, foot roll and the humanoid rig template.
+  Quadrupeds, tentacles and props simply have no humanoid profile; they get chains (also in `.skel` v2) instead.
+* **A rig (`.rig`) describes how a skeleton is animated**: controls, constraints, IK chains (section 4). It is a separate
+  asset so that one rig serves every model with the same skeleton, and a model without one still works (the Studio offers
+  "Create rig from template": humanoid, quadruped, chain, or empty).
+
+### 2.3 Posing: constraint-aware IK on top of FK keys
+
+* **Keys are always FK** (local bone rotations and positions), as today. IK is how the animator *poses*, not what the clip
+  stores. Reasons: clips stay cheap to play and blend, every existing tool (layers, mirroring, retarget, reduction) keeps
+  working, and a pose looks the same on the server-less client and in the editor.
+* Optional **IK channels** per chain (an IK target with an IK/FK blend, keyed like any track) are stored in the clip for
+  re-editing and baked to FK when compiling (`.anim` stays bone-only). That gives animators the IK/FK switch they know from
+  Maya/Blender without changing the run time. Run-time IK (`AnimationIk`) stays for game-driven goals (feet on slopes, hands on
+  weapons) and gains the rig's joint limits.
+* **Solver**: per-chain analytic two-bone IK where it applies (limbs; exact, stable, supports poles), and a
+  **constrained FABRIK** for longer chains and full-body pulls: after each forward/backward pass the joint is projected back
+  into its limits (hinge plane + angle range, swing cone + twist range). Full-body mode = a hierarchical pass (limbs first,
+  then the spine as a chain towards the pulled effector, with pins as fixed points), weighted by per-bone stiffness. This is
+  the approach of FABRIK-based full-body solvers (and close to what Cascadeur's "auto posing" builds on), predictable enough to
+  key by hand, and cheap enough to run on every drag event.
+* **Constraint kinds** (configurable per bone in the rig):
+  `hinge` (axis, min/max angle; elbows, knees, fingers), `ball` (swing cone half-angles, twist min/max; shoulders, hips,
+  neck), `fixed` / `locked axes` (per axis lock of rotation or translation), `stiffness` (0..1, how much a bone takes part in a
+  full-body pull), `aim` / `look-at` (eyes, head with weight), `parent` (a prop follows a hand from a frame on; space switching
+  with keyed switch frames), `copy rotation` / `copy position` with weight (twist bones, hair roots).
+
+### 2.4 Curves and interpolation
+
+The curve model exists and stays (Hermite keys with tangents and weights). Additions:
+
+* **Ease presets per key** in a toolbar and the key's context menu: linear, ease in, ease out, ease in-out, stepped,
+  overshoot (back), settle (elastic damping), and "match previous / next". A preset writes tangents and weights; it is not a new
+  key type, so the run time is unchanged.
+* **Blocking mode**: the timeline shows every curve stepped (a view mode, keys unchanged) and a "convert to spline" action;
+  the standard blocking → spline workflow.
+* **Breakdown (tween) slider**: inserts a key at the cursor between the previous and next pose (0–100 %, also "overshoot"
+  past 100 %), on the selected controls.
+* **Rotation interpolation per track**: Euler (editable curves per axis, as today) or quaternion (slerp, no gimbal problems; the
+  curve editor shows the angle to the previous key). Euler filter on demand.
+* **Retime**: drag a range on the ruler to stretch it; "time warp" curve per clip (optional, compiled into sample times).
+
+### 2.5 Import: converted to Studio clips by default
+
+Kamil wants imported animation converted into the Studio's keys by default. Decision:
+
+* A model's import settings gain **"Animation: Convert to Studio clips"**, **on by default in every project, existing ones
+  included** (Kamil, 2026-12-20: existing projects adapt; the next import of each model converts its takes). Each take becomes `Assets/<model folder>/<Model>.anim/<Take>.clip` (a folder next to the model):
+  a key per frame reduced with the existing `reduceKeys` (0.25° / 2 mm default), events and markers kept, foot contacts detected
+  for humanoids. The `.clip` remembers its source: `"source": {"model": "<id>", "take": "Run", "hash": "<content hash>"}`.
+* **Reimport**: a clip nobody edited (its content still matches the hash it was written with) is regenerated silently; an
+  edited clip keeps the user's keys and the Studio shows "source changed" with **Update keeping my edits** (the user's changes are
+  stored as a correction layer over the new source, using the stage-4 machinery) or **Replace**. So the default is editable keys,
+  and nothing a user did is lost on reimport.
+* Turning the setting off gives today's behaviour (clips played from the imported `.anim`, editable through "Edit (correction
+  layer)"). Useful for huge mocap libraries where nobody will hand-edit.
+* Retargeted clips (Retarget window, BVH) already land as `.clip` and get the same `source` record.
+
+### 2.6 Chaining clips that depend on the previous pose (Kamil's open question)
+
+Two options were on the table: (a) the next clip starts from the **last frame of the previous one**, or (b) the next clip has its
+**own start pose** and the engine blends; (b) with a plain cross-fade does not fit every predecessor (an attack starting from a run
+looks different than from idle, and a cross-fade averages two moving poses into mush).
+
+**Recommendation: both, split between authoring and run time, with neither as a hard requirement:**
+
+1. **Run time: inertialized transitions instead of cross-fades** (the technique from Gears of War / "Dead blending"). When clip B
+   starts, the engine records the difference between the pose actually shown (and its velocity) and B's first frame, then
+   decays that offset to zero over the transition time with a smooth curve that preserves velocity. Only B is evaluated (cheaper than
+   a cross-fade), B's start pose is honoured exactly after the decay, and it fits **any** previous pose, including ones from blend trees,
+   layers or IK. This becomes the default transition for `AnimationPlayer` and animator transitions (`"blend": "inertial"`; cross-fade
+   stays available). Cost: one offset per bone per transition.
+2. **Authoring: "follows" links with entry variants** for transitions that must match exactly (combo attacks, sit → stand):
+   * A clip can declare `"follows": [{"clip": "<id>", "at": "end" | <time>}]`. In the Studio, the predecessor plays before the clip in the
+     timeline (greyed lead-in), its last pose is a ghost, and **"Match start"** sets the clip's first key to the predecessor's pose at
+     that moment (exact continuity, option (a)).
+   * When one clip follows several predecessors, the clip keeps its own neutral start (option (b)) and each predecessor gets an
+     **entry variant**: a short additive correction (first N frames, decaying to zero) that turns that predecessor's end pose into the
+     clip's start. Stored in the clip, compiled as small additive tracks; the animator picks the variant whose predecessor just played,
+     otherwise falls back to inertialization. The Studio makes a variant with one click ("Make entry from Run") and the animator can
+     edit it like any layer.
+   * Exit side: `"exitPose"` time markers say where a clip can hand over; the Studio's **Sequence** panel lays clips end to end
+     (A → B → C) and previews the chain with the chosen transitions, so a combo is authored and checked as one.
+3. **Pose matching at the transition (later stage)**: an animator transition can start B at the frame whose pose best matches the
+   current pose (search over B's first second using a few key bones' positions and velocities). This is what motion matching does in
+   general; here only for picking B's start time.
+
+Why this split: inertialization solves the general case (unknown predecessor) with no authoring work; follows/entry variants give
+artists exact control where it matters; both keep clips independent files that still play anywhere.
+
+### 2.7 Clip regions ("which part of the body this animation is about")
+
+* A clip gets a **region**: `"region": {"preset": "upperBody" | "fullBody" | "leftArm" | ..., "bones": [...], "exclude": [...]}`, the
+  same shape as animator layer masks (presets need the humanoid profile; custom regions are bone lists, so they work for any skeleton).
+* The Studio sets it automatically from the bones the animator actually keyed (with a "lock region" option) and shows it as a highlighted
+  body area in the picker.
+* At run time a layer with no explicit mask uses its clip's region; `Animation.Play` on a layer can overlay a regional clip without
+  writing a mask. Bones outside the region are never written by the clip (today an untracked bone falls back to rest pose in some paths:
+  regional clips use `sampleClipOver`).
+
+---
+
+## 3. Formats
+
+### 3.1 `.skel` v2
+
+v1 + an optional humanoid block (`HumanBone` → bone index) and named chains. Written by the importer (detection), editable in the
+Studio's Skeleton panel. `.meta`'s `"humanoid"` / `"chains"` are read once and migrated.
+
+### 3.2 `.rig` (JSON, `Assets/**`)
+
+```json
+{ "version": 1, "skeleton": "<model id>", "template": "humanoid",
+  "joints": {
+    "LeftLowerArm": {"type": "hinge", "axis": [1, 0, 0], "min": 0, "max": 150, "stiffness": 0.5},
+    "LeftUpperArm": {"type": "ball", "swing": [80, 110], "twist": [-60, 60]},
+    "Hips":        {"lockTranslation": [false, false, false]}
+  },
+  "chains": [
+    {"name": "LeftArm", "start": "LeftUpperArm", "end": "LeftHand", "solver": "twoBone", "pole": "auto"},
+    {"name": "Spine", "start": "Spine", "end": "Head", "solver": "fabrik"}
+  ],
+  "controls": [
+    {"name": "LeftHandIK", "chain": "LeftArm", "shape": "cube", "color": "#3fa9f5", "space": "world"},
+    {"name": "LeftFoot", "chain": "LeftLeg", "shape": "foot", "roll": {"heel": "LeftFoot", "ball": "LeftToes"}},
+    {"name": "Head", "bone": "Head", "shape": "circle", "lookAt": true}
+  ],
+  "selectionSets": [{"name": "Fingers L", "bones": ["LeftThumb1", "..."]}],
+  "picker": "humanoid" }
+```
+
+Joint angles in degrees in the bone's local frame relative to its rest pose. The run time reads `joints` (limits for `AnimationIk`);
+controls, sets and the picker are editor data.
+
+### 3.3 `.clip` additions (format version 2, version 1 still read)
+
+* `"source"` (2.5), `"region"` (2.7), `"follows"` + `"entries"` (2.6), `"rig"` (the rig the clip was posed with).
+* IK channels: `{"ik": "LeftArm", "property": "target" | "pole" | "blend", "space": "world" | "<bone>", "curves": [...]}`, baked into
+  the chain's bone tracks at compile time (the bone tracks the bake overwrites are not stored).
+* Per-key `"ease"` is not stored: presets write tangents. `"rotation": "quaternion"` tracks get `"interp": "slerp"`.
+
+### 3.4 `.anim` v4
+
+Adds the clip region (bone hashes) and entry variants (additive tracks per predecessor clip hash) to the metadata. Bone tracks unchanged.
+
+---
+
+## 4. The rig and posing in detail
+
+* **Templates**: humanoid (from the humanoid profile: two-bone arms and legs with auto poles, foot roll, FABRIK spine, look-at head,
+  default limits from human ranges of motion), quadruped (four two-bone/three-bone legs, spine, tail chain), chain (any bone chain),
+  empty. A template fills the `.rig`; the animator tunes limits with live gizmos (cone and arc shapes drawn on the joint).
+* **Manipulation in the viewport**:
+  * click a control or bone; **drag** = move the effector (IK) or rotate (FK), depending on the tool and the chain's IK/FK blend;
+  * **pins** (as today, now part of the rig session and saveable per clip as "planted" ranges: a foot pinned between frames 12 and 30
+    stays there while the hips move);
+  * **full-body pull** (Alt+drag): the spine and the other limbs follow with their stiffness;
+  * **symmetry** toggle: edits on one side apply mirrored on the other (uses mirror pairs);
+  * gizmo spaces: local, parent, world, gimbal (shows Euler axes as they are keyed).
+* **Constraint feedback**: a joint at its limit turns orange; Shift while dragging ignores limits for the drag (for cartoony poses),
+  the key is still written.
+* **Picker panel**: a 2D body diagram (humanoid) or the rig's control list (other rigs); click = select, drag = box select,
+  double-click = select chain. Selection sets as buttons.
+
+---
+
+## 5. Feature list ("feature complete" for in-engine animation)
+
+Grouped by priority. **P1** is needed to call Animation Studio usable as the main tool; **P2** makes it competitive with DCC tools
+for game animation; **P3** is later.
+
+**P1, core**
+* Workspace with viewport, picker/outliner, timeline (dopesheet + curves), inspector, pose library (section 6).
+* `.skel` v2 humanoid profile, `.rig` with templates and constraint editing (hinge, ball, locks, stiffness).
+* Constraint-aware IK posing (two-bone, constrained FABRIK), pins and planted ranges, full-body pull, symmetry.
+* IK/FK channels per chain with blend, baked at compile.
+* Ease presets, blocking (stepped) mode, breakdown slider, retime by dragging.
+* Import converts to Studio clips by default, with source tracking and safe reimport.
+* Inertialized transitions at run time (default), clip regions.
+* Undo everywhere, auto-key, copy/paste of poses and keys across clips, mirror.
+* Ghost (semi-transparent) skinned mesh in the renderer for onion skin and lead-in poses (the open issue from animation-editing.md).
+
+**P2, workflow**
+* Follows links, Match start, entry variants, Sequence panel for chains/combos.
+* Editable motion trails (drag a point on the trail to move the key), arcs view.
+* Foot roll / heel-ball-toe pivots, look-at control, parent (space-switch) constraint with keyed switches for props.
+* Root motion editing: a root track derived from the hips, editable path in the viewport, "in place" toggle.
+* Per-region summary rows in the dopesheet, selection sets, key filters (only selected controls / only rotation).
+* Reference: an image or video plane in the viewport (rotoscoping), camera bookmarks.
+* Retarget, pose library, clean-up tools as Studio panels (they exist; moved and restyled).
+* MCP tools and the C# editor API extended: `animation_rig`, posing with constraints, entry variants (AI assistants can animate too).
+
+**P3, later**
+* Pose matching for transition start (2.6.3).
+* Secondary motion helpers: spring/jiggle bake for tails, hair, antennae.
+* Physics assists: centre of mass display, balance hint, ballistic arc for jumps (Cascadeur-style fulcrum points).
+* Blend shapes / morph-target tracks for faces (needs morph targets in `me.rendering`, which do not exist yet).
+* Export of clips to glTF (for people who still want to finish in a DCC tool).
+* Clip compression (ACL-like) for shipping; already an open issue.
+
+---
+
+## 6. UI layout
+
+The Studio opens as a **workspace** (its own dock layout, switched from the main toolbar: Scene | Animation Studio), not as one more
+floating window. It previews in its own world (the `PosePreview` renderer), so the scene is never touched; a "Preview in scene" toggle
+shows the clip on the selected entity as today.
+
+```
++--------------------------------------------------------------------------------------------+
+| [Clip: Attack_01 v]  [Model: Knight v] [Rig: Humanoid v]   Select Move Rotate Pin  | Sym IK/FK |  Auto-key ● |
++---------------+----------------------------------------------------------+-----------------+
+| PICKER        |                                                          | INSPECTOR       |
+|  (body map)   |                    VIEWPORT                              |  LeftLowerArm   |
+|   o           |     character on a floor grid, controls drawn as         |  Rotation  x y z|
+|  /|\  [sets]  |     shapes, joint limits as arcs, ghosts of prev/next    |  IK/FK  ----o-- |
+|  / \          |     keys, motion trail of the selected control            |  Limits: hinge  |
+|---------------|                                                          |   0° .. 150°    |
+| OUTLINER      |    [camera: persp v]  [ghosts: 2]  [trail]  [grid]        |  Stiffness 0.5  |
+|  Hips         |                                                          |-----------------|
+|   Spine ...   |                                                          | POSE LIBRARY    |
+|  Controls     |                                                          |  [thumbs grid]  |
++---------------+----------------------------------------------------------+-----------------+
+| TIMELINE  [Dopesheet | Curves | Sequence]   ease: [lin][in][out][in-out][step][back]  tween ─o─ |
+|  |0    |10    |20    |30 ...   ruler with loop range, events lane, markers                     |
+|  Full body ◆----◆-------◆                                                                       |
+|   L arm      ◆-----◆--◆                                                                         |
+|   R arm   ◆------◆                                                                              |
+|  ◀◀ ◀ ▶ ▶▶  0:00.40 / 1:20  30 fps  speed 1×  loop                                              |
++--------------------------------------------------------------------------------------------+
+```
+
+Design principles:
+* **One selection** shared by picker, outliner, viewport, timeline and inspector.
+* **Common actions on the surface** (keyboard first: W/E/R tools, S key, K key all, Alt+drag full body, X symmetry, Space play, , . frame
+  step, [ ] previous/next key), rare actions in menus.
+* **Clear visual language**: left side blue, right side red, centre yellow (controls and outliner rows); keyed values in the inspector
+  tinted, keys on the current frame filled; joints at limit orange.
+* Built with the editor's ImGui widgets and colours (`Colors.h`, `Widgets.h`, `Timeline.h`, `CurveEditor.h`), restyled where the
+  timeline needs it; translations in `packages/me.animation.studio/locales/pl.json`.
+* Empty states that teach: no model → "Drop a skinned model here"; no rig → "Create rig from template".
+
+---
+
+## 7. Stages
+
+Each stage is a commit series on its own branch and a pull request (merged only after Kamil's go-ahead).
+
+| Stage | Scope |
+|---|---|
+| 0 | This note. |
+| 1 | `.skel` v2 (humanoid profile + chains, migration from `.meta`), `.rig` format + templates, joint limits in `IkSolvers` (constrained two-bone and FABRIK) and in run-time `AnimationIk`; tests. |
+| 2 | Package `me.animation.studio`: workspace, viewport (own preview world), picker/outliner/inspector, the Animation window's timeline and posing moved in, constraint-aware posing, pins, symmetry; undo; MCP `animation_rig`. |
+| 3 | Curves: ease presets, blocking mode, breakdown slider, retime drag, quaternion slerp tracks; IK/FK channels and bake. |
+| 4 | Import conversion by default (source tracking, reimport with "update keeping edits"), clip regions, `.anim` v4. |
+| 5 | Inertialized transitions (run time, `AnimationPlayer` + animator), follows links, Match start, entry variants, Sequence panel. |
+| 6 | Ghost skinned mesh in `me.render.universal`, onion skin and lead-in with meshes, editable motion trails, foot roll, look-at, parent constraint, root motion editing. |
+| 7 | Documentation (package page, tutorial "Animate a character in the Studio"), sample, C# editor API, P3 items as separate tasks. |
+
+## 8. Open questions
+
+* ~~Default for existing projects~~: decided (Kamil, 2026-12-20): conversion is on in existing projects too.
+* Whether the old Animation window should remain as a compact "property clip" editor for doors/lamps (proposed: the Studio handles
+  both; property tracks show as their own group).
+* Full-body solver quality is the main technical risk; stage 1 includes a test set of poses (reach, crouch with planted feet, look-at)
+  with expected joint ranges, and the solver can be swapped behind the same rig API.
+
+## 9. Progress
+
+* Stage 0: done: this note (approved by Kamil on 2026-12-20, with import conversion on in existing projects too).
+* Stage 1: done: `HumanBones.h` (the humanoid bone list and `BoneChainDef`, split out of `Retarget.h`), `JointLimits.h`
+  (hinge, ball with an elliptical swing cone and a twist range, locked rotation / translation axes, stiffness; swing-twist
+  decomposition; `limitRotation`, `atLimit`), `.skel` v2 (the humanoid profile, chains and per-bone limits; v1 files still
+  read), `humanoidOf` / `setHumanoid` (layer mask presets and retargeting use the stored profile first), `Rig.h` (`.rig`
+  JSON, templates humanoid / chains / empty, `applyRig`, `applyModelSettings`), `.rig` as an `Animation` asset. The solvers
+  keep to the limits (two-bone: a pole on the wrong side of a hinge flips the bend, then clamped CCD passes; FABRIK: a pass,
+  the joints clamped, a clamped CCD pass, repeated; CCD: clamped per step), with `limits = false` to ignore them. Run-time
+  `AnimationIk` and the Animation window's posing pick the limits up from the skeleton with no change of their own. The model
+  import bakes the `.meta`'s humanoid (or the one found by name, kept only when complete), chains and the rig named by
+  `"rig"` into the `.skel`; saving a humanoid or chains in the Retarget window patches the `.skel` too. Tests
+  (`RigTests.cpp`, procedural skeletons): limit math, `.skel` v2 round trip and v1 reading, the humanoid template on T- and
+  A-pose skeletons (an elbow with the pole in front: -79° free, +79° limited, the hand still on the target), the chains
+  template keeping a curled tentacle within its cones, `.rig` round trip, model settings with a missing rig and missing bones.
+  me.animation 0.6.0.
+  Changes against the plan: the ball joint got an explicit `swingAxis` (the direction its first half-angle is measured
+  towards) so the humanoid template can orient hip and shoulder cones anatomically; cones are symmetric per axis (as far
+  forward as back), an asymmetric cone is a later refinement. The quadruped template moved to stage 2 (with the rig editor,
+  where its legs can be checked visually). A rig edited after import applies at the model's next import until stage 2
+  re-bakes on save.

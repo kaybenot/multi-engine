@@ -52,8 +52,9 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".scene") return AssetType::Scene;
     if (ext == ".shadergraph") return AssetType::ShaderGraph;
     if (ext == ".mat") return AssetType::Material;
-    // package me.animation: blend trees, animator controllers, clips, retarget profiles, pose libraries
-    if (ext == ".blendtree" || ext == ".animator" || ext == ".clip" || ext == ".retarget" || ext == ".poselib") return AssetType::Animation;
+    // package me.animation: blend trees, animator controllers, clips, retarget profiles, pose libraries, rigs
+    if (ext == ".blendtree" || ext == ".animator" || ext == ".clip" || ext == ".retarget" || ext == ".poselib" || ext == ".rig")
+        return AssetType::Animation;
     if (ext == ".prefab") return AssetType::Prefab;
     if (ext == ".cs") return AssetType::Script;
     if (ext == ".wav" || ext == ".ogg" || ext == ".mp3" || ext == ".flac") return AssetType::Audio;
