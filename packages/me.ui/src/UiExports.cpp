@@ -254,6 +254,29 @@ extern "C" ME_EXPORT void meUiSetVar(void* host, int32_t isServer, uint32_t doc,
     ui->setVar(name, text ? Value::str(text) : Value::num(number));
 }
 
+// ListView: how many items it has.
+extern "C" ME_EXPORT void meUiListSetCount(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t count) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->setListCount(node, count);
+}
+
+extern "C" ME_EXPORT int32_t meUiListCount(void* host, int32_t isServer, uint32_t doc, uint32_t id) {
+    ME_UI_NODE(host, isServer, doc, id);
+    return node >= 0 ? ui->listCount(node) : 0;
+}
+
+// ListView: one field of one item (item.<field> in the rows' bindings); text null: the number.
+extern "C" ME_EXPORT void meUiListSetItem(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t item, const char* field, double number,
+                                          const char* text) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0 && field) ui->setListItem(node, item, field, text ? Value::str(text) : Value::num(number));
+}
+
+extern "C" ME_EXPORT void meUiListScrollTo(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t item) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->scrollToItem(node, item);
+}
+
 // A copy of another document's root (a .meui used as a template: list items, cards) under `parent`.
 // Returns the new element's id (0 on failure).
 extern "C" ME_EXPORT uint32_t meUiInstantiate(void* host, int32_t isServer, uint32_t doc, uint64_t templateDocument, uint32_t parent,

@@ -370,6 +370,11 @@
     "Time": "Czas",
     "Times it plays; 0 = forever": "Ile razy się odtwarza; 0 = bez końca",
     "Translate": "Przesunięcie",
-    "on the selected element": "na zaznaczonym elemencie"
+    "on the selected element": "na zaznaczonym elemencie",
+    "Row height": "Wysokość wiersza",
+    "Every row is this high; Layout > Gap is the space between rows": "Każdy wiersz ma tę wysokość; Układ > Odstęp to miejsce między wierszami",
+    "Items side by side in a row (an inventory grid)": "Elementy obok siebie w wierszu (siatka ekwipunku)",
+    "Row document": "Dokument wiersza",
+    "Rows made from another .meui; empty: from this list's first child. Bindings in a row read item.X": "Wiersze z innego pliku .meui; puste: z pierwszego dziecka listy. Bindingi w wierszu czytają item.X"
   }
 }

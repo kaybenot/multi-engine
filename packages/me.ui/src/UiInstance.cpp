@@ -22,6 +22,8 @@ bool isInteractive(ElementType t) {
            t == ElementType::Dropdown;
 }
 
+bool scrolls(ElementType t) { return t == ElementType::ScrollView || t == ElementType::ListView; }
+
 bool hasLabel(ElementType t) {
     return t == ElementType::Text || t == ElementType::Button || t == ElementType::Toggle || t == ElementType::InputField ||
            t == ElementType::Dropdown || t == ElementType::ProgressBar;
@@ -63,6 +65,8 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.navDown = e.navDown;
     c.navLeft = e.navLeft;
     c.navRight = e.navRight;
+    c.itemSize = e.itemSize;
+    c.columns = e.columns;
     c.showAnimation = e.showAnimation;
     c.hideAnimation = e.hideAnimation;
     return c;
@@ -244,6 +248,7 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     n.checked = e.checked;
     n.caret = n.anchor = static_cast<int>(n.text.size());
     if (e.type == ElementType::Dropdown) n.value = std::clamp(std::round(n.value), 0.0f, std::max(0.0f, static_cast<float>(e.options.size()) - 1));
+    if (e.type == ElementType::ListView) n.value = -1.0f;  // no item selected
     if (e.type == ElementType::Chart) {
         n.chart = std::make_shared<ChartData>();
         n.chart->configure(e.chart);
@@ -279,6 +284,25 @@ int UiInstance::build(const ElementDesc& e, int parent, int depth) {
             }
             build(tdoc->root, index, depth + 1);
         }
+    }
+    if (e.type == ElementType::ListView) {  // rows come from the first child (or the template document) during layout
+        auto data = std::make_shared<Node::ListData>();
+        if (e.templateDocument) {
+            auto tdoc = resources_ ? resources_->document(e.templateDocument) : nullptr;
+            if (!tdoc || tdoc.get() == doc_.get()) {
+                problems_.push_back(e.name + ": row template document not found");
+            } else {
+                templates_.push_back(tdoc);
+                mergeStyles(*tdoc, true);
+                data->row = std::shared_ptr<const ElementDesc>(tdoc, &tdoc->root);
+            }
+        } else if (!e.children.empty()) {
+            data->row = std::make_shared<const ElementDesc>(e.children.front());
+        } else {
+            problems_.push_back(e.name + ": a list needs a row (its first child or a template document)");
+        }
+        nodes_[static_cast<size_t>(index)].list = std::move(data);
+        return index;
     }
     for (const ElementDesc& c : e.children) build(c, index, depth + 1);
     return index;
@@ -465,6 +489,29 @@ bool UiInstance::Scope::lookup(std::string_view ref, Value& out) {
         return i >= 0 && prop(i, p);
     }
     if (ref.size() > 5 && ref.substr(0, 5) == "self." && node_ >= 0) return prop(node_, ref.substr(5));
+    if (ref.size() > 5 && ref.substr(0, 5) == "item." && node_ >= 0) {  // the list item a row shows
+        int list = -1;
+        const int item = ui_.itemOf(node_, &list);
+        if (item < 0) return outer_ && outer_->lookup(ref, out);
+        const std::string_view field = ref.substr(5);
+        if (field == "index") {
+            out = Value::num(item);
+            return true;
+        }
+        if (field == "selected") {
+            out = Value::num(static_cast<int>(ui_.node(list).value) == item ? 1 : 0);
+            return true;
+        }
+        const Node::ListData& data = *ui_.node(list).list;
+        if (static_cast<size_t>(item) < data.items.size())
+            for (const auto& [k, v] : data.items[static_cast<size_t>(item)])
+                if (k == field) {
+                    out = v;
+                    return true;
+                }
+        out = Value::str("");  // not given (yet): empty rather than a binding error
+        return true;
+    }
     return outer_ && outer_->lookup(ref, out);
 }
 
@@ -619,7 +666,7 @@ int UiInstance::linkUnder(int i, Vec2 p) {
     Node& n = nodes_[static_cast<size_t>(i)];
     if (!n.alive || !n.visible || n.hiding) return -1;
     p = unTransform(n, p);
-    const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
+    const bool clips = n.desc.layout.clip || scrolls(n.desc.type);
     if (clips && !n.rect.contains(p)) return -1;
     for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         const int found = linkUnder(*it, p);
@@ -647,6 +694,7 @@ void UiInstance::resolveStyle(Node& n, float dt) {
     if (!n.enabled) state |= kStateDisabled;
     if ((n.desc.type == ElementType::Toggle && n.checked) || (n.desc.type == ElementType::Dropdown && dropdown_ >= 0 && &nodes_[static_cast<size_t>(dropdown_)] == &n))
         state |= kStateSelected;
+    if (n.listIndex >= 0 && n.parent >= 0 && static_cast<int>(nodes_[static_cast<size_t>(n.parent)].value) == n.listIndex) state |= kStateSelected;
     if (state != n.styleState || n.styleVersion != styleVersion_) {
         const StyleProps p = cascade(n, state);
         ResolvedStyle t;
@@ -689,6 +737,7 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         touched();
     }
     if (!n.styled || dt <= 0.0f || n.target.transition <= 0.0f) {
+        if (!n.styled) n.look = n.target;  // drawn as styled before its first update (rows a list just made)
         if (!n.styled || n.target.transition <= 0.0f) n.shown = n.target;
         n.styled = true;
         return;
@@ -744,6 +793,153 @@ void UiInstance::flash(int i, const std::string& cls, float seconds) {
     if (hasClass(i, cls)) return;  // already has it for good
     n.flashes.emplace_back(cls, seconds);
     addClass(i, cls);
+}
+
+void UiInstance::bind(int i) {
+    Scope scope(*this, i, game_);
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    if (const TextTemplate* source = !n.bindText.empty() ? &n.bindText : !n.keyText.empty() ? &n.keyText : nullptr) {
+        std::string t = source->evaluate(scope);
+        if (t != nodes_[static_cast<size_t>(i)].text) assignText(i, std::move(t));
+    }
+    Node& m = nodes_[static_cast<size_t>(i)];
+    if (!m.bindValue.empty()) {
+        const float v = static_cast<float>(m.bindValue.evaluate(scope).asNumber());
+        if (v != m.value && pressed_ != i) {  // a slider being dragged keeps the player's value
+            m.value = v;
+            touched();
+        }
+    }
+    if (!m.bindVisible.empty()) {
+        const bool v = m.bindVisible.evaluate(scope).truthy();
+        if (v != wantsVisible(i)) setVisible(i, v);
+    }
+    if (!m.bindEnabled.empty()) {
+        const bool v = m.bindEnabled.evaluate(scope).truthy();
+        if (v != m.enabled) setEnabled(i, v);
+    }
+    if (!m.bindChecked.empty()) {
+        const bool v = m.bindChecked.evaluate(scope).truthy();
+        if (v != m.checked) {
+            m.checked = v;
+            touched();
+        }
+    }
+    for (size_t c = 0; c < nodes_[static_cast<size_t>(i)].classIf.size(); ++c) {
+        const bool on = nodes_[static_cast<size_t>(i)].classIf[c].second.evaluate(scope).truthy();
+        const std::string cls = nodes_[static_cast<size_t>(i)].classIf[c].first;
+        if (on) addClass(i, cls);
+        else removeClass(i, cls);
+    }
+}
+
+// ============================================================================ lists
+
+int UiInstance::itemOf(int i, int* list) const {
+    for (; i >= 0; i = nodes_[static_cast<size_t>(i)].parent) {
+        const Node& n = nodes_[static_cast<size_t>(i)];
+        if (n.listIndex >= 0 && n.parent >= 0 && nodes_[static_cast<size_t>(n.parent)].list) {
+            if (list) *list = n.parent;
+            return n.listIndex;
+        }
+    }
+    return -1;
+}
+
+void UiInstance::setListCount(int list, int count) {
+    if (!isAlive(list) || !nodes_[static_cast<size_t>(list)].list) return;
+    Node::ListData& data = *nodes_[static_cast<size_t>(list)].list;
+    data.count = std::max(0, count);
+    if (data.items.size() > static_cast<size_t>(data.count)) data.items.resize(static_cast<size_t>(data.count));
+    for (int r : data.rows) nodes_[static_cast<size_t>(r)].listIndex = -1;  // rebound by the next layout
+    layoutDirty_ = true;
+    touched();
+}
+
+int UiInstance::listCount(int list) const {
+    return isAlive(list) && nodes_[static_cast<size_t>(list)].list ? nodes_[static_cast<size_t>(list)].list->count : 0;
+}
+
+void UiInstance::setListItem(int list, int item, const std::string& field, Value value) {
+    if (!isAlive(list) || !nodes_[static_cast<size_t>(list)].list || item < 0) return;
+    Node::ListData& data = *nodes_[static_cast<size_t>(list)].list;
+    if (item >= data.count) setListCount(list, item + 1);
+    if (data.items.size() <= static_cast<size_t>(item)) data.items.resize(static_cast<size_t>(item) + 1);
+    auto& fields = data.items[static_cast<size_t>(item)];
+    for (auto& [k, v] : fields)
+        if (k == field) {
+            v = std::move(value);
+            touched();
+            return;
+        }
+    fields.emplace_back(field, std::move(value));
+    touched();
+}
+
+void UiInstance::scrollToItem(int list, int item) {
+    if (!isAlive(list) || !nodes_[static_cast<size_t>(list)].list) return;
+    Node& n = nodes_[static_cast<size_t>(list)];
+    const float pitch = n.desc.itemSize + n.desc.layout.gap;
+    const float top = static_cast<float>(std::max(0, item) / std::max(1, n.desc.columns)) * pitch;
+    const float viewH = std::max(0.0f, n.rect.h - n.desc.layout.padding.vertical());
+    if (top < n.scroll.y) n.scroll.y = top;
+    else if (top + n.desc.itemSize > n.scroll.y + viewH) n.scroll.y = top + n.desc.itemSize - viewH;
+    layoutDirty_ = true;
+    touched();
+}
+
+void UiInstance::layoutList(int i, const Rect& inner) {
+    // only the rows in view exist: each shows the item at its place, and scrolling gives them other items
+    const ElementDesc& d = nodes_[static_cast<size_t>(i)].desc;
+    const auto data = nodes_[static_cast<size_t>(i)].list;
+    const int cols = std::max(1, d.columns);
+    const float itemH = std::max(1.0f, d.itemSize), gap = d.layout.gap, pitch = itemH + gap;
+    const int count = data->count == 0 && preview_ ? 8 : data->count;  // the editor shows a few rows of an empty list
+    const int lines = (count + cols - 1) / cols;
+    const float contentH = lines > 0 ? static_cast<float>(lines) * pitch - gap : 0.0f;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    n.contentSize = {inner.w, contentH + d.layout.padding.bottom};
+    n.scroll = {0.0f, std::clamp(n.scroll.y, 0.0f, std::max(0.0f, contentH - inner.h))};
+    const int first = static_cast<int>(n.scroll.y / pitch);
+    const int inView = (static_cast<int>(std::ceil(inner.h / pitch)) + 1) * cols;
+    const int needed = data->row ? std::clamp(count - first * cols, 0, inView) : 0;
+    const bool dirty = layoutDirty_;
+    while (static_cast<int>(data->rows.size()) < needed) {
+        const int row = instantiate(*data->row, i, data->row->name);
+        if (row < 0) break;
+        nodes_[static_cast<size_t>(row)].listIndex = -1;
+        data->rows.push_back(row);
+    }
+    layoutDirty_ = dirty;
+    const float colW = std::max(0.0f, (inner.w - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
+    const float scrollY = nodes_[static_cast<size_t>(i)].scroll.y;
+    for (size_t k = 0; k < data->rows.size(); ++k) {
+        const int row = data->rows[k];
+        if (!isAlive(row)) continue;
+        Node& r = nodes_[static_cast<size_t>(row)];
+        if (static_cast<int>(k) >= needed) {
+            r.visible = false;  // not in view: kept for later
+            continue;
+        }
+        r.visible = true;
+        const int item = first * cols + static_cast<int>(k);
+        if (r.listIndex != item) {  // shows another item now: its bindings at once, before it is measured
+            r.listIndex = item;
+            r.tag = item;
+            r.styleState = ~0u;
+            std::vector<int> stack{row};
+            while (!stack.empty()) {
+                const int c = stack.back();
+                stack.pop_back();
+                if (nodes_[static_cast<size_t>(c)].hasBindings) bind(c);
+                if (!nodes_[static_cast<size_t>(c)].styled) resolveStyle(nodes_[static_cast<size_t>(c)], 0.0f);  // a new row: drawn styled at once
+                const auto& children = nodes_[static_cast<size_t>(c)].children;
+                stack.insert(stack.end(), children.begin(), children.end());
+            }
+        }
+        const int line = item / cols, col = item % cols;
+        layoutNode(row, {inner.x + static_cast<float>(col) * (colW + gap), inner.y + static_cast<float>(line) * pitch - scrollY, colW, itemH});
+    }
 }
 
 // ============================================================================ animations
@@ -989,42 +1185,7 @@ void UiInstance::update(float dt, ExpressionScope* game) {
                 }
             }
         }
-        if (!n.hasBindings) continue;
-        const int i = static_cast<int>(idx);
-        Scope scope(*this, i, game_);
-        if (const TextTemplate* source = !n.bindText.empty() ? &n.bindText : !n.keyText.empty() ? &n.keyText : nullptr) {
-            std::string t = source->evaluate(scope);
-            if (t != nodes_[idx].text) assignText(i, std::move(t));
-        }
-        Node& m = nodes_[idx];
-        if (!m.bindValue.empty()) {
-            const float v = static_cast<float>(m.bindValue.evaluate(scope).asNumber());
-            if (v != m.value && pressed_ != i) {  // a slider being dragged keeps the player's value
-                m.value = v;
-                touched();
-            }
-        }
-        if (!m.bindVisible.empty()) {
-            const bool v = m.bindVisible.evaluate(scope).truthy();
-            if (v != wantsVisible(i)) setVisible(i, v);
-        }
-        if (!m.bindEnabled.empty()) {
-            const bool v = m.bindEnabled.evaluate(scope).truthy();
-            if (v != m.enabled) setEnabled(i, v);
-        }
-        if (!m.bindChecked.empty()) {
-            const bool v = m.bindChecked.evaluate(scope).truthy();
-            if (v != m.checked) {
-                m.checked = v;
-                touched();
-            }
-        }
-        for (size_t c = 0; c < nodes_[idx].classIf.size(); ++c) {
-            const bool on = nodes_[idx].classIf[c].second.evaluate(scope).truthy();
-            const std::string cls = nodes_[idx].classIf[c].first;
-            if (on) addClass(i, cls);
-            else removeClass(i, cls);
-        }
+        if (n.hasBindings) bind(static_cast<int>(idx));
     }
     // styles of what is shown (hidden subtrees keep theirs until they appear)
     std::vector<int> stack{0};
@@ -1221,6 +1382,10 @@ void UiInstance::layoutNode(int i, const Rect& r) {
     const LayoutDesc& l = n.desc.layout;
     const Rect inner{r.x + l.padding.left, r.y + l.padding.top, std::max(0.0f, r.w - l.padding.horizontal()),
                      std::max(0.0f, r.h - l.padding.vertical())};
+    if (n.list) {
+        layoutList(i, inner);
+        return;
+    }
     const bool scrolls = n.desc.type == ElementType::ScrollView;
     for (int pass = 0; pass < 2; ++pass) {
         Rect content = inner;
@@ -1420,7 +1585,7 @@ void UiInstance::layoutWrap(int i, const Rect& inner) {
 bool UiInstance::scrollbar(int i, Rect& track, Rect& thumb) const {
     if (!isAlive(i)) return false;
     const Node& n = nodes_[static_cast<size_t>(i)];
-    if (n.desc.type != ElementType::ScrollView || !n.desc.scrollVertical) return false;
+    if (!scrolls(n.desc.type) || !n.desc.scrollVertical) return false;
     const float viewH = n.rect.h;
     const float contentH = n.contentSize.y + n.desc.layout.padding.top;
     if (contentH <= viewH + 0.5f || viewH <= 0.0f) return false;
@@ -1749,7 +1914,7 @@ int UiInstance::hitNode(int i, Vec2 p) const {
     if (!n.alive || !n.visible || n.hiding) return -1;
     p = unTransform(n, p);
     const bool inside = n.rect.contains(p);
-    const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
+    const bool clips = n.desc.layout.clip || scrolls(n.desc.type);
     if (clips && !inside) return -1;
     for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         const int h = hitNode(*it, p);
@@ -1757,7 +1922,7 @@ int UiInstance::hitNode(int i, Vec2 p) const {
     }
     if (!inside || n.desc.ignorePointer) return -1;
     const ResolvedStyle& s = n.look;
-    const bool solid = isInteractive(n.desc.type) || n.desc.type == ElementType::ScrollView || s.background.a > 0.01f ||
+    const bool solid = isInteractive(n.desc.type) || scrolls(n.desc.type) || s.background.a > 0.01f ||
                        (s.image != 0 && n.desc.type == ElementType::Image) || (s.borderWidth > 0.0f && s.borderColor.a > 0.01f);
     return solid ? i : -1;
 }
@@ -1774,7 +1939,7 @@ int UiInstance::interactiveAncestor(int i) const {
 
 int UiInstance::scrollAncestor(int i) const {
     for (; i >= 0; i = nodes_[static_cast<size_t>(i)].parent)
-        if (nodes_[static_cast<size_t>(i)].desc.type == ElementType::ScrollView) return i;
+        if (scrolls(nodes_[static_cast<size_t>(i)].desc.type)) return i;
     return -1;
 }
 
@@ -2107,6 +2272,11 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             layoutDirty_ = true;
             touched();
         }
+    }
+    if (in.pressed && in.hasPointer && hit >= 0 && !overPopup) {  // a press on a list's row selects its item
+        int list = -1;
+        const int item = itemOf(hit, &list);
+        if (item >= 0) setValue(list, static_cast<float>(item), true);
     }
     if (in.pressed && in.hasPointer) {
         navigating_ = false;

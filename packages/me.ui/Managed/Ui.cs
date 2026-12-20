@@ -81,6 +81,11 @@ public static unsafe class Ui
     [DllImport(Lib, EntryPoint = "meUiTween")]
     private static extern void NativeTween(void* host, int isServer, uint doc, uint id, byte* name, int property, float* from, float* to, float duration,
                                            float delay, int easing, int repeat, int flags);
+    [DllImport(Lib, EntryPoint = "meUiListSetCount")] private static extern void NativeListSetCount(void* host, int isServer, uint doc, uint id, int count);
+    [DllImport(Lib, EntryPoint = "meUiListCount")] private static extern int NativeListCount(void* host, int isServer, uint doc, uint id);
+    [DllImport(Lib, EntryPoint = "meUiListSetItem")]
+    private static extern void NativeListSetItem(void* host, int isServer, uint doc, uint id, int item, byte* field, double number, byte* text);
+    [DllImport(Lib, EntryPoint = "meUiListScrollTo")] private static extern void NativeListScrollTo(void* host, int isServer, uint doc, uint id, int item);
     [DllImport(Lib, EntryPoint = "meUiFocus")] private static extern void NativeFocus(void* host, int isServer, uint doc, uint id);
     [DllImport(Lib, EntryPoint = "meUiSetImage")] private static extern void NativeSetImage(void* host, int isServer, uint doc, uint id, ulong image);
     [DllImport(Lib, EntryPoint = "meUiSetOptions")] private static extern void NativeSetOptions(void* host, int isServer, uint doc, uint id, byte** options, int count);
@@ -289,8 +294,8 @@ public static unsafe class Ui
     /// <returns>The text with <c>&lt;</c> as <c>&lt;&lt;</c>.</returns>
     public static string EscapeRichText(string text) => string.IsNullOrEmpty(text) ? "" : text.Replace("<", "<<");
 
-    /// <summary>Sets a slider's or progress bar's value (clamped to its min / max, snapped to its step) or a dropdown's
-    /// selected index.</summary>
+    /// <summary>Sets a slider's or progress bar's value (clamped to its min / max, snapped to its step), a dropdown's
+    /// selected index, or a ListView's selected item (-1: none).</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The element.</param>
     /// <param name="value">The new value.</param>
@@ -301,7 +306,7 @@ public static unsafe class Ui
         if (h != null) NativeSetValue(h, 0, document.Value, element.Value, value, notify ? 1 : 0);
     }
 
-    /// <summary>A slider's or progress bar's value, or a dropdown's selected index.</summary>
+    /// <summary>A slider's or progress bar's value, a dropdown's selected index, or a ListView's selected item.</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The element.</param>
     public static float GetValue(EntityId document, UiId element)
@@ -595,6 +600,74 @@ public static unsafe class Ui
     public static void SetVar(EntityId document, string name, bool value) => SetVar(document, name, value ? 1.0 : 0.0);
 
     // ------------------------------------------------------------------ lists
+
+    /// <summary>Sets how many items a ListView has. Only the rows in view exist, so a list of thousands costs what a
+    /// screenful does; give each item's values with <see cref="SetListItem"/>.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <param name="count">The number of items (fewer drops the items past it).</param>
+    public static void SetListCount(EntityId document, UiId list, int count)
+    {
+        var h = Host;
+        if (h != null) NativeListSetCount(h, 0, document.Value, list.Value, count);
+    }
+
+    /// <summary>How many items a ListView has.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <returns>The count (0 for other elements).</returns>
+    public static int GetListCount(EntityId document, UiId list)
+    {
+        var h = Host;
+        return h != null ? NativeListCount(h, 0, document.Value, list.Value) : 0;
+    }
+
+    /// <summary>Gives the values of one item of a ListView: its rows' bindings read them as <c>item.name</c>
+    /// (also <c>item.index</c> and <c>item.selected</c>). Numbers (and bools as 1 / 0) stay numbers, anything else
+    /// becomes its text. An index past the count adds items.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <param name="index">The item, from 0.</param>
+    /// <param name="fields">Field names and values: <c>("name", "Sword"), ("count", 3)</c>.</param>
+    /// <example>
+    /// <code>
+    /// Ui.SetListCount(_menu, UiDocuments.Inventory.Items, items.Count);
+    /// for (int i = 0; i &lt; items.Count; i++)
+    ///     Ui.SetListItem(_menu, UiDocuments.Inventory.Items, i, ("name", items[i].Name), ("count", items[i].Count));
+    /// </code>
+    /// </example>
+    public static void SetListItem(EntityId document, UiId list, int index, params (string Name, object? Value)[] fields)
+    {
+        var h = Host;
+        if (h == null) return;
+        foreach (var (name, value) in fields)
+        {
+            using var n = new Utf8(name);
+            switch (value)
+            {
+                case bool b: NativeListSetItem(h, 0, document.Value, list.Value, index, n.Pointer, b ? 1 : 0, null); break;
+                case sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal:
+                    NativeListSetItem(h, 0, document.Value, list.Value, index, n.Pointer, Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture), null);
+                    break;
+                default:
+                {
+                    using var t = new Utf8(value?.ToString() ?? "");
+                    NativeListSetItem(h, 0, document.Value, list.Value, index, n.Pointer, 0, t.Pointer);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>Scrolls a ListView so that an item is in view (the least it has to).</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <param name="index">The item.</param>
+    public static void ScrollToItem(EntityId document, UiId list, int index)
+    {
+        var h = Host;
+        if (h != null) NativeListScrollTo(h, 0, document.Value, list.Value, index);
+    }
 
     /// <summary>Adds a copy of another document's root (a template: a list row, a card, a slot) inside an element.</summary>
     /// <param name="document">The document's entity.</param>

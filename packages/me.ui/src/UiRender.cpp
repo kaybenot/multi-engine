@@ -321,22 +321,22 @@ private:
             case ElementType::Chart: chart(n, s, opacity); break;
             default:
                 box(r, s, opacity);
-                if (s.image && n.desc.type != ElementType::ScrollView) image(content(n), s, opacity);
+                if (s.image && n.desc.type != ElementType::ScrollView && n.desc.type != ElementType::ListView) image(content(n), s, opacity);
                 if (ui_.isRichText(i)) richLabel(i, s, opacity);
                 else if (n.desc.type == ElementType::Text || n.desc.type == ElementType::Button) text(content(n), s, n.text, opacity);
                 break;
         }
-        const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
+        const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView || n.desc.type == ElementType::ListView;
         if (clips) pushClip(r);
         for (int c : n.children) node(c, opacity);
         if (clips) popClip();
         Rect track, thumb;
-        if (n.desc.type == ElementType::ScrollView && ui_.scrollbar(i, track, thumb))
+        if (ui_.scrollbar(i, track, thumb))
             p_.draw->AddRectFilled(pmin(thumb), pmax(thumb), toU32(s.handleColor, opacity), thumb.w * 0.5f * p_.scale);
     }
 
     bool hasOverflowingChildren(const UiInstance::Node& n) const {
-        return !n.children.empty() && !(n.desc.layout.clip || n.desc.type == ElementType::ScrollView);
+        return !n.children.empty() && !(n.desc.layout.clip || n.desc.type == ElementType::ScrollView || n.desc.type == ElementType::ListView);
     }
 
     void pushClip(const Rect& r) {

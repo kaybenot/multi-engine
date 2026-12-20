@@ -211,6 +211,15 @@ public:
         };
         std::vector<Animation> animations;
         bool hiding = false;    // a hide animation plays: still drawn, no longer takes input
+        // ListView: the item template, the items game code gave and the rows that show them (only what is in view)
+        struct ListData {
+            std::shared_ptr<const ElementDesc> row;  // the template of a row
+            int count = 0;
+            std::vector<std::vector<std::pair<std::string, Value>>> items;  // item.X values by item
+            std::vector<int> rows;                   // row nodes, reused while scrolling
+        };
+        std::shared_ptr<ListData> list;
+        int listIndex = -1;     // a ListView's row: the item it shows now
         bool styled = false;
         uint32_t styleState = ~0u;
         uint64_t styleVersion = 0;
@@ -332,6 +341,17 @@ public:
     // Point p (document units) in element i's own units: undoes the translate and scale of i and its ancestors.
     Vec2 toLocal(int i, Vec2 p) const;
 
+    // ---- lists (ListView)
+    // How many items a list has; the values of one item's fields (item.name in the row's bindings). Setting a field
+    // of an item past the count adds items.
+    void setListCount(int list, int count);
+    int listCount(int list) const;
+    void setListItem(int list, int item, const std::string& field, Value value);
+    // Scrolls the list so that an item is in view.
+    void scrollToItem(int list, int item);
+    // The item a row (or an element inside one) shows, and its list; -1 outside lists.
+    int itemOf(int i, int* list = nullptr) const;
+
     // ---- variables ($name in bindings)
     void setVar(const std::string& name, Value value);
     bool var(std::string_view name, Value& out) const;
@@ -429,6 +449,8 @@ private:
     void touched() { ++version_; }
     void assignText(int i, std::string text);
     void hideNow(int i);
+    void bind(int i);           // evaluates element i's bindings
+    void layoutList(int i, const Rect& inner);
     void releaseInside(int i);  // hover, press, focus and an open dropdown leave element i and what is in it
     void animate(Node& n, float dt);
     static Vec2 unTransform(const Node& n, Vec2 p);

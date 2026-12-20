@@ -798,7 +798,7 @@ Color lerp(const Color& a, const Color& b, float t) {
 
 namespace {
 constexpr const char* kTypeNames[] = {"Panel",      "Text",       "Image",    "Button",   "Toggle", "Slider",
-                                      "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer", "Chart"};
+                                      "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer", "Chart", "ListView"};
 static_assert(std::size(kTypeNames) == static_cast<size_t>(ElementType::Count));
 constexpr const char* kActionNames[] = {"emit",  "show",    "hide",   "toggle", "addClass", "removeClass", "toggleClass",
                                         "flash", "setText", "setVar", "focus",  "close",    "play",        "stop"};
@@ -1113,7 +1113,8 @@ StyleRule makeBuiltin(ElementType t) {
             r.focused.borderColor = c("#4a90e2");
             r.disabled.opacity = 0.45f;
             break;
-        case ElementType::ScrollView: n.handleColor = c("#ffffff55"); break;
+        case ElementType::ScrollView:
+        case ElementType::ListView: n.handleColor = c("#ffffff55"); break;
         case ElementType::Chart:  // the plot's background, the grid (borderColor), labels (color), the first series (fillColor)
             n.background = c("#10131acc");
             n.borderColor = c("#ffffff22");
@@ -1192,6 +1193,26 @@ ElementDesc ElementDesc::make(ElementType type, std::string name) {
             e.options = {"Option A", "Option B", "Option C"};
             break;
         case ElementType::Template: l.size = {200, 100}; break;
+        case ElementType::ListView: {
+            l.size = {400, 300};
+            l.gap = 4.0f;
+            l.padding = {8, 8, 8, 8};
+            ElementDesc row = make(ElementType::Panel, "Row");
+            ColorValue rowBg;
+            parseColor("#ffffff14", rowBg.color);
+            row.style.normal.background = rowBg;
+            row.style.normal.radius = 4.0f;
+            row.style.selected.background = ColorValue{{}, "accent"};
+            row.layout.container = Container::Row;
+            row.layout.padding = {12, 0, 12, 0};
+            row.layout.align = Align::Center;
+            ElementDesc label = make(ElementType::Text, "Label");
+            label.text.clear();
+            label.bind.text = "{item.name}";
+            row.children.push_back(std::move(label));
+            e.children.push_back(std::move(row));
+            break;
+        }
         case ElementType::Spacer:
             l.size = {16, 16};
             l.grow = 1.0f;
@@ -1260,6 +1281,8 @@ ojson toJson(const ElementDesc& e) {
     if (e.richText) o["richText"] = true;
     if (e.scrollHorizontal != d.scrollHorizontal) o["scrollHorizontal"] = e.scrollHorizontal;
     if (e.scrollVertical != d.scrollVertical) o["scrollVertical"] = e.scrollVertical;
+    if (e.itemSize != d.itemSize) o["itemSize"] = e.itemSize;
+    if (e.columns != d.columns) o["columns"] = e.columns;
     if (e.templateDocument) o["template"] = assetToString(e.templateDocument);
     if (e.type == ElementType::Chart) o["chart"] = chartToJson(e.chart);
     if (!e.visible) o["visible"] = false;
@@ -1342,6 +1365,10 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
     r.get(j, "richText", e.richText);
     r.get(j, "scrollHorizontal", e.scrollHorizontal);
     r.get(j, "scrollVertical", e.scrollVertical);
+    r.get(j, "itemSize", e.itemSize);
+    r.get(j, "columns", e.columns);
+    e.itemSize = std::max(1.0f, e.itemSize);
+    e.columns = std::clamp(e.columns, 1, 64);
     if (auto it = j.find("template"); it != j.end()) e.templateDocument = assetFromJson(*it);
     if (auto it = j.find("chart"); it != j.end()) chartFromJson(*it, e.chart, r);
     r.get(j, "visible", e.visible);

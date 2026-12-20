@@ -925,6 +925,14 @@ struct BuilderPanels {
                     c |= checkbox(tr("Scroll vertically"), e->scrollVertical);
                     c |= checkbox(tr("Scroll horizontally"), e->scrollHorizontal);
                 }
+                if (t == ElementType::ListView) {
+                    c |= dragFloat(tr("Row height"), e->itemSize, 0.5f, 1.0f, 4096.0f, "%.0f", tr("Every row is this high; Layout > Gap is the space between rows"));
+                    editor::ui::propertyRow(tr("Columns"), tr("Items side by side in a row (an inventory grid)"));
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    c |= ImGui::DragInt("##columns", &e->columns, 0.05f, 1, 64);
+                    editor::ui::propertyRow(tr("Row document"), tr("Rows made from another .meui; empty: from this list's first child. Bindings in a row read item.X"));
+                    c |= uib::assetField(b.context_, "##rowdoc", e->templateDocument, AssetType::UiDocument);
+                }
                 if (t == ElementType::Template) {
                     editor::ui::propertyRow(tr("Document"), tr("Another .meui whose root is shown here (a reusable widget)"));
                     c |= uib::assetField(b.context_, "##tpl", e->templateDocument, AssetType::UiDocument);

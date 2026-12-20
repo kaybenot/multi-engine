@@ -52,7 +52,8 @@ ImU32 typeColor(ElementType t) {
         case ElementType::InputField:
         case ElementType::Dropdown: return ui::hueColor(ui::Hue::Sky);
         case ElementType::ProgressBar: return ui::hueColor(ui::Hue::Orange);
-        case ElementType::ScrollView: return ui::hueColor(ui::Hue::Violet);
+        case ElementType::ScrollView:
+        case ElementType::ListView: return ui::hueColor(ui::Hue::Violet);
         case ElementType::Template: return ui::hueColor(ui::Hue::Cyan);
         case ElementType::Chart: return ui::hueColor(ui::Hue::Pink);
         default: return ui::hueColor(ui::Hue::Gray);
@@ -74,11 +75,14 @@ const char* typeLetter(ElementType t) {
         case ElementType::Template: return "@";
         case ElementType::Spacer: return "_";
         case ElementType::Chart: return "~";
+        case ElementType::ListView: return "L";
         default: return "?";
     }
 }
 
-bool canHaveChildren(ElementType t) { return t == ElementType::Panel || t == ElementType::ScrollView || t == ElementType::Button || t == ElementType::Template; }
+bool canHaveChildren(ElementType t) {
+    return t == ElementType::Panel || t == ElementType::ScrollView || t == ElementType::Button || t == ElementType::Template || t == ElementType::ListView;
+}
 
 void collectNames(const ElementDesc& e, std::vector<std::string>& out) {
     if (!e.name.empty()) out.push_back(e.name);
@@ -415,6 +419,8 @@ int UiBuilder::nodeFor(const std::vector<int>& path) const {
 }
 
 bool UiBuilder::pathOfNode(int node, std::vector<int>& out) const {
+    // a list's rows are made after loading: they stand for their list
+    while (node >= 0 && static_cast<size_t>(node) >= nodePaths_.size() && preview_.isAlive(node)) node = preview_.node(node).parent;
     if (node < 0 || static_cast<size_t>(node) >= nodePaths_.size()) return false;
     out = nodePaths_[static_cast<size_t>(node)];
     return true;
@@ -431,7 +437,7 @@ int UiBuilder::pickNode(Vec2 p) const {
         const auto& n = preview_.node(i);
         if (!n.alive || !n.visible) continue;
         const bool inside = n.rect.contains(p);
-        if ((n.desc.layout.clip || n.desc.type == ElementType::ScrollView) && !inside) continue;
+        if ((n.desc.layout.clip || n.desc.type == ElementType::ScrollView || n.desc.type == ElementType::ListView) && !inside) continue;
         if (inside) best = i;
         stack.insert(stack.end(), n.children.begin(), n.children.end());
     }
@@ -600,7 +606,7 @@ void UiBuilder::drawAddMenu(const std::vector<int>& parentPath) {
     static const ElementType kTypes[] = {ElementType::Panel,      ElementType::Text,       ElementType::Image,    ElementType::Button,
                                          ElementType::Toggle,     ElementType::Slider,     ElementType::ProgressBar, ElementType::InputField,
                                          ElementType::ScrollView, ElementType::Dropdown,   ElementType::Template, ElementType::Spacer,
-                                         ElementType::Chart};
+                                         ElementType::Chart,      ElementType::ListView};
     for (ElementType t : kTypes) {
         ImGui::PushStyleColor(ImGuiCol_Text, typeColor(t));
         ImGui::TextUnformatted(typeLetter(t));

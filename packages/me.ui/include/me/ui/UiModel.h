@@ -78,6 +78,8 @@ enum class ElementType : uint8_t {
     Template,     // an instance of another document (`template`): reusable widgets
     Spacer,       // empty room in rows and columns (usually with grow)
     Chart,        // values over time: lines, areas, bars, stacked bars, a histogram, a sparkline (`chart`)
+    ListView,     // a long list that scrolls: rows made from its first child (or `template`) only for what is in view,
+                  // each showing one item that game code gives (item.X in bindings); `value` is the selected item
     Count
 };
 const char* elementTypeName(ElementType type);  // "Button"
@@ -314,6 +316,8 @@ struct ElementDesc {
     std::vector<std::string> options;  // Dropdown
     bool richText = false;    // Text, Button, Toggle: tags in the text (<b>, <color=...>, <icon=...>, UiRichText.h)
     bool scrollHorizontal = false, scrollVertical = true;  // ScrollView
+    float itemSize = 48.0f;   // ListView: the height of a row (document units); layout.gap is the space between rows
+    int columns = 1;          // ListView: items per row (a grid of slots)
     AssetId templateDocument = 0;     // Template: a .meui
     ChartDesc chart;                  // Chart
     bool visible = true;
