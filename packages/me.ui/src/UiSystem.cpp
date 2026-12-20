@@ -434,11 +434,17 @@ public:
         bus.emit(static_cast<uint32_t>(type), data.data(), "UI");
     }
 
-    void close(UiInstance& /*ui*/) override {
+    void close(UiInstance& ui) override {
         World& w = world_.world();
         const ComponentId id = documentId(w);
         if (auto* c = static_cast<UiDocument*>(w.get(id, entity_))) c->flags |= kUiHidden;
-        if (UiWorld::Doc* doc = world_.find(entity_)) doc->flags |= kUiHidden;
+        if (UiWorld::Doc* doc = world_.find(entity_); doc && !(doc->flags & kUiHidden)) {
+            doc->flags |= kUiHidden;
+            ui.resetPointer();
+            ui.focus(-1);
+            ui.setVisible(ui.root(), false);  // the root's hide animation plays before it goes
+            doc->closing = ui.node(ui.root()).hiding;
+        }
     }
 
     void signal(UiInstance& /*ui*/, SignalKind kind, int node) override {
@@ -542,10 +548,19 @@ void UiWorld::sync() {
             uint64_t stamp = 0;
             for (AssetId dep : doc->dependencies) stamp = stamp * 31 + UiAssets::instance().version(dep);
             if (doc->asset != c->document || stamp != doc->stamp) load(*doc, *c);
-            if (!wasHidden && (doc->flags & kUiHidden) && doc->ui) {
-                doc->ui->resetPointer();
-                doc->ui->focus(-1);
+            UiInstance* ui = doc->ui && doc->ui->loaded() ? doc->ui.get() : nullptr;
+            if (!wasHidden && (doc->flags & kUiHidden) && ui) {
+                ui->resetPointer();
+                ui->focus(-1);
+                ui->setVisible(ui->root(), false);  // plays the root's hide animation, if it has one
+                doc->closing = ui->node(ui->root()).hiding;
+            } else if (wasHidden && !(doc->flags & kUiHidden) && ui) {
+                doc->closing = false;
+                const UiInstance::Node& root = ui->node(ui->root());
+                if (!root.visible || root.hiding) ui->setVisible(ui->root(), true);  // plays its show animation
+                else if (!root.desc.showAnimation.empty()) ui->play(ui->root(), root.desc.showAnimation);
             }
+            if (doc->closing && (!ui || !ui->node(ui->root()).hiding)) doc->closing = false;
         }
     }
     docs_.erase(std::remove_if(docs_.begin(), docs_.end(), [](const Doc& d) { return !d.seen; }), docs_.end());

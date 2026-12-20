@@ -63,6 +63,8 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.navDown = e.navDown;
     c.navLeft = e.navLeft;
     c.navRight = e.navRight;
+    c.showAnimation = e.showAnimation;
+    c.hideAnimation = e.hideAnimation;
     return c;
 }
 
@@ -161,6 +163,7 @@ void UiInstance::load(std::shared_ptr<const DocumentDesc> doc, UiResources& reso
     classes_.clear();
     tokens_.clear();
     icons_.clear();
+    animations_.clear();
     vars_.clear();
     reactions_.clear();
     problems_.clear();
@@ -185,6 +188,13 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
     std::vector<std::pair<std::string, const StyleRule*>> rules;
     std::vector<std::pair<std::string, Color>> tokens;
     std::vector<std::pair<std::string, AssetId>> icons;
+    // animations: a later one wins, but a template's never replace the host's (non-owning: the descs live as long as
+    // the documents and sheets the instance keeps)
+    auto addAnimation = [&](const AnimationDesc& a) {
+        std::shared_ptr<const AnimationDesc> ptr(std::shared_ptr<const AnimationDesc>{}, &a);
+        if (front) animations_.emplace(a.name, std::move(ptr));
+        else animations_.insert_or_assign(a.name, std::move(ptr));
+    };
     for (AssetId id : doc.styleSheets) {
         auto sheet = resources_ ? resources_->styleSheet(id) : nullptr;
         if (!sheet) {
@@ -195,10 +205,12 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
         for (const StyleClass& c : sheet->classes) rules.emplace_back(c.name, &c.rule);
         for (const auto& t : sheet->tokens) tokens.push_back(t);
         for (const auto& t : sheet->icons) icons.push_back(t);
+        for (const AnimationDesc& a : sheet->animations) addAnimation(a);
     }
     for (const StyleClass& c : doc.classes) rules.emplace_back(c.name, &c.rule);
     for (const auto& t : doc.tokens) tokens.push_back(t);
     for (const auto& t : doc.icons) icons.push_back(t);
+    for (const AnimationDesc& a : doc.animations) addAnimation(a);
     if (front) {
         std::unordered_map<std::string, std::vector<const StyleRule*>> added;
         for (const auto& [name, rule] : rules) added[name].push_back(rule);
@@ -246,6 +258,7 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     }
     for (size_t r = 0; r < added.desc.reactions.size(); ++r) reactions_.push_back({index, r});
     if (parent >= 0) nodes_[static_cast<size_t>(parent)].children.push_back(index);
+    if (e.visible && !e.showAnimation.empty()) play(index, e.showAnimation);
     return index;
 }
 
@@ -431,7 +444,7 @@ bool UiInstance::Scope::lookup(std::string_view ref, Value& out) {
         if (p == "value" || p == "index") out = Value::num(n.value);
         else if (p == "checked") out = Value::num(n.checked ? 1 : 0);
         else if (p == "text") out = Value::str(n.text);
-        else if (p == "visible") out = Value::num(ui_.isShown(i) ? 1 : 0);
+        else if (p == "visible") out = Value::num(ui_.isShown(i) && !ui_.node(i).hiding ? 1 : 0);
         else if (p == "enabled") out = Value::num(n.enabled ? 1 : 0);
         else if (p == "min") out = Value::num(n.desc.min);
         else if (p == "max") out = Value::num(n.desc.max);
@@ -596,6 +609,7 @@ void UiInstance::scrollToCaret(int i) {
 }
 
 int UiInstance::caretFromPointer(int i, Vec2 p) {
+    p = toLocal(i, p);
     Vec2 origin;
     const TextLayout& l = fieldLayout(i, origin);
     return textOffset(i, l.caretAt({p.x - origin.x, p.y - origin.y}, measurer()));
@@ -603,7 +617,8 @@ int UiInstance::caretFromPointer(int i, Vec2 p) {
 
 int UiInstance::linkUnder(int i, Vec2 p) {
     Node& n = nodes_[static_cast<size_t>(i)];
-    if (!n.alive || !n.visible) return -1;
+    if (!n.alive || !n.visible || n.hiding) return -1;
+    p = unTransform(n, p);
     const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
     if (clips && !n.rect.contains(p)) return -1;
     for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
@@ -651,6 +666,8 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         t.opacity = std::clamp(p.opacity.value_or(1.0f), 0.0f, 1.0f);
         t.shadowSize = p.shadowSize.value_or(0.0f);
         t.shadowOffset = p.shadowOffset.value_or(Vec2{});
+        t.translate = p.translate.value_or(Vec2{});
+        t.scale = p.scale.value_or(Vec2{1.0f, 1.0f});
         t.transition = p.transition.value_or(0.0f);
         t.font = p.font.value_or(0);
         t.boldFont = p.boldFont.value_or(0);
@@ -687,7 +704,9 @@ void UiInstance::resolveStyle(Node& n, float dt) {
     s.shadowColor = lerp(n.shown.shadowColor, n.target.shadowColor, k);
     s.opacity = n.shown.opacity + (n.target.opacity - n.shown.opacity) * k;
     s.borderWidth = n.shown.borderWidth + (n.target.borderWidth - n.shown.borderWidth) * k;
-    if (s.background != n.shown.background || s.opacity != n.shown.opacity) touched();
+    s.translate = {n.shown.translate.x + (n.target.translate.x - n.shown.translate.x) * k, n.shown.translate.y + (n.target.translate.y - n.shown.translate.y) * k};
+    s.scale = {n.shown.scale.x + (n.target.scale.x - n.shown.scale.x) * k, n.shown.scale.y + (n.target.scale.y - n.shown.scale.y) * k};
+    if (s.background != n.shown.background || s.opacity != n.shown.opacity || s.translate != n.shown.translate || s.scale != n.shown.scale) touched();
     n.shown = s;
 }
 
@@ -725,6 +744,190 @@ void UiInstance::flash(int i, const std::string& cls, float seconds) {
     if (hasClass(i, cls)) return;  // already has it for good
     n.flashes.emplace_back(cls, seconds);
     addClass(i, cls);
+}
+
+// ============================================================================ animations
+
+namespace {
+
+// Where an animation is at `time` seconds: the eased 0..1 (may overshoot) and whether it has ended.
+float animationPhase(const AnimationDesc& a, float time, bool& ended) {
+    const float duration = std::max(a.duration, 1e-4f);
+    const float t = std::max(0.0f, time - a.delay);
+    const float total = a.repeat > 0 ? duration * static_cast<float>(a.repeat) : 0.0f;
+    ended = a.repeat > 0 && t >= total;
+    float phase;
+    int cycle;
+    if (ended) {
+        cycle = a.repeat - 1;
+        phase = 1.0f;
+    } else {
+        cycle = static_cast<int>(t / duration);
+        phase = t / duration - static_cast<float>(cycle);
+    }
+    if (a.alternate && (cycle & 1)) phase = 1.0f - phase;
+    return ease(a.easing, phase);
+}
+
+// The value of one property at `e` (0..1, may overshoot: then the outer keys extrapolate). False if no key has it.
+template <class T, class Get, class Mix>
+bool sampleKeys(const std::vector<AnimationKey>& keys, float e, Get get, Mix mix, T& out) {
+    const AnimationKey* first = nullptr;
+    const AnimationKey* prev = nullptr;
+    const AnimationKey* next = nullptr;
+    const AnimationKey* last = nullptr;
+    const AnimationKey* beforeLast = nullptr;
+    const AnimationKey* second = nullptr;
+    for (const AnimationKey& k : keys) {
+        if (!get(k)) continue;
+        if (!first) first = &k;
+        else if (!second) second = &k;
+        beforeLast = last;
+        last = &k;
+        if (k.time <= e) prev = &k;
+        else if (!next) next = &k;
+    }
+    if (!first) return false;
+    const AnimationKey* a = prev;
+    const AnimationKey* b = next;
+    if (!a && !b) return false;
+    if (!a) {  // before the first key: extrapolate its first segment backwards (undershoot)
+        if (!second || e >= 0.0f) {
+            out = *get(*first);
+            return true;
+        }
+        a = first;
+        b = second;
+    } else if (!b) {  // after the last key: extrapolate the last segment (overshoot)
+        if (!beforeLast || e <= 1.0f) {
+            out = *get(*last);
+            return true;
+        }
+        a = beforeLast;
+        b = last;
+    }
+    const float span = b->time - a->time;
+    const float u = span > 1e-6f ? (e - a->time) / span : 1.0f;
+    out = mix(*get(*a), *get(*b), u);
+    return true;
+}
+
+Vec2 mixVec(Vec2 a, Vec2 b, float u) { return {a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u}; }
+
+}  // namespace
+
+std::shared_ptr<const AnimationDesc> UiInstance::animation(std::string_view name) const {
+    if (name.empty()) return nullptr;
+    auto it = animations_.find(std::string(name));
+    if (it != animations_.end()) return it->second;
+    if (const AnimationDesc* b = builtinAnimation(name)) return std::shared_ptr<const AnimationDesc>(std::shared_ptr<const AnimationDesc>{}, b);
+    return nullptr;
+}
+
+bool UiInstance::play(int i, std::string_view name) {
+    auto anim = animation(name);
+    if (!anim || !isAlive(i)) return false;
+    play(i, std::move(anim));
+    return true;
+}
+
+void UiInstance::play(int i, std::shared_ptr<const AnimationDesc> animation) {
+    if (!isAlive(i) || !animation) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    std::erase_if(n.animations, [&](const Node::Animation& a) { return !a.hide && a.desc->name == animation->name; });
+    n.animations.push_back({std::move(animation), 0.0f, false, false});
+    touched();
+}
+
+void UiInstance::stop(int i, std::string_view name) {
+    if (!isAlive(i)) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    bool hide = false;
+    std::erase_if(n.animations, [&](const Node::Animation& a) {
+        const bool match = name.empty() || a.desc->name == name;
+        if (match && a.hide) hide = true;
+        return match;
+    });
+    touched();
+    if (hide) hideNow(i);
+}
+
+bool UiInstance::isPlaying(int i, std::string_view name) const {
+    if (!isAlive(i)) return false;
+    for (const Node::Animation& a : nodes_[static_cast<size_t>(i)].animations)
+        if (!a.done && (name.empty() || a.desc->name == name)) return true;
+    return false;
+}
+
+Vec2 UiInstance::unTransform(const Node& n, Vec2 p) {
+    const ResolvedStyle& s = n.look;
+    if (s.translate == Vec2{} && s.scale == Vec2{1.0f, 1.0f}) return p;
+    const Vec2 c = n.rect.center();
+    const float sx = std::fabs(s.scale.x) > 1e-4f ? s.scale.x : 1e-4f;
+    const float sy = std::fabs(s.scale.y) > 1e-4f ? s.scale.y : 1e-4f;
+    return {c.x + (p.x - c.x - s.translate.x) / sx, c.y + (p.y - c.y - s.translate.y) / sy};
+}
+
+Vec2 UiInstance::toLocal(int i, Vec2 p) const {
+    if (!isAlive(i)) return p;
+    int chain[64];
+    int count = 0;
+    for (int k = i; k >= 0 && count < 64; k = nodes_[static_cast<size_t>(k)].parent) chain[count++] = k;
+    while (count > 0) p = unTransform(nodes_[static_cast<size_t>(chain[--count])], p);  // the root's first
+    return p;
+}
+
+void UiInstance::animate(Node& n, float dt) {
+    n.look = n.shown;
+    if (n.animations.empty()) return;
+    bool hideEnded = false;
+    for (size_t k = 0; k < n.animations.size();) {
+        Node::Animation& run = n.animations[k];
+        if (!run.done) run.time += dt;
+        const AnimationDesc& a = *run.desc;
+        bool ended = false;
+        const float e = animationPhase(a, run.time, ended);
+        if (ended && !a.hold && !run.hide) {  // the element looks as before
+            n.animations.erase(n.animations.begin() + static_cast<ptrdiff_t>(k));
+            touched();
+            continue;
+        }
+        if (ended) {
+            run.done = true;
+            hideEnded |= run.hide;
+        }
+        float opacity;
+        if (sampleKeys(a.keys, e, [](const AnimationKey& key) { return key.opacity ? &*key.opacity : nullptr; },
+                       [](float x, float y, float u) { return x + (y - x) * u; }, opacity))
+            n.look.opacity *= std::clamp(opacity, 0.0f, 1.0f);
+        Vec2 v;
+        if (sampleKeys(a.keys, e, [](const AnimationKey& key) { return key.translate ? &*key.translate : nullptr; }, mixVec, v)) {
+            n.look.translate.x += v.x;
+            n.look.translate.y += v.y;
+        }
+        if (sampleKeys(a.keys, e, [](const AnimationKey& key) { return key.scale ? &*key.scale : nullptr; }, mixVec, v)) {
+            n.look.scale.x *= v.x;
+            n.look.scale.y *= v.y;
+        }
+        auto color = [&](std::optional<ColorValue> AnimationKey::* member, Color& out) {
+            std::optional<ColorValue> c;
+            auto get = [&](const AnimationKey& key) -> const std::optional<ColorValue>* { return (key.*member) ? &(key.*member) : nullptr; };
+            auto mix = [&](const std::optional<ColorValue>& x, const std::optional<ColorValue>& y, float u) {
+                Color m = lerp(resolveColor(*x), resolveColor(*y), u);
+                m = {std::clamp(m.r, 0.0f, 1.0f), std::clamp(m.g, 0.0f, 1.0f), std::clamp(m.b, 0.0f, 1.0f), std::clamp(m.a, 0.0f, 1.0f)};
+                return std::optional<ColorValue>(ColorValue{m, {}});
+            };
+            if (sampleKeys(a.keys, e, get, mix, c) && c) out = resolveColor(*c);
+        };
+        color(&AnimationKey::background, n.look.background);
+        color(&AnimationKey::color, n.look.color);
+        color(&AnimationKey::tint, n.look.tint);
+        color(&AnimationKey::borderColor, n.look.borderColor);
+        color(&AnimationKey::fillColor, n.look.fillColor);
+        ++k;
+    }
+    touched();
+    if (hideEnded) hideNow(static_cast<int>(&n - nodes_.data()));
 }
 
 // ============================================================================ frame
@@ -803,7 +1006,7 @@ void UiInstance::update(float dt, ExpressionScope* game) {
         }
         if (!m.bindVisible.empty()) {
             const bool v = m.bindVisible.evaluate(scope).truthy();
-            if (v != m.visible) setVisible(i, v);
+            if (v != wantsVisible(i)) setVisible(i, v);
         }
         if (!m.bindEnabled.empty()) {
             const bool v = m.bindEnabled.evaluate(scope).truthy();
@@ -831,6 +1034,8 @@ void UiInstance::update(float dt, ExpressionScope* game) {
         Node& n = nodes_[static_cast<size_t>(i)];
         if (!n.alive || !n.visible) continue;
         resolveStyle(n, dt);
+        animate(n, dt);
+        if (!n.alive || !n.visible) continue;  // a hide animation ended
         stack.insert(stack.end(), n.children.begin(), n.children.end());
     }
     if (dropdown_ >= 0 && !isShown(dropdown_)) setDropdown(-1);
@@ -1286,11 +1491,41 @@ void UiInstance::setChecked(int i, bool checked, bool notify) {
 void UiInstance::setVisible(int i, bool visible) {
     if (!isAlive(i)) return;
     Node& n = nodes_[static_cast<size_t>(i)];
-    if (n.visible == visible) return;
-    n.visible = visible;
+    if (visible) {
+        if (n.visible && !n.hiding) return;
+        n.hiding = false;
+        std::erase_if(n.animations, [](const Node::Animation& a) { return a.hide; });
+        n.visible = true;
+        layoutDirty_ = true;
+        touched();
+        if (!n.desc.showAnimation.empty()) play(i, n.desc.showAnimation);
+        return;
+    }
+    if (!n.visible || n.hiding) return;
+    std::shared_ptr<const AnimationDesc> anim = n.desc.hideAnimation.empty() ? nullptr : animation(n.desc.hideAnimation);
+    if (anim && isShown(i)) {  // stays until the animation ends; input leaves it now
+        std::erase_if(n.animations, [&](const Node::Animation& a) { return a.desc->name == n.desc.showAnimation; });
+        n.animations.push_back({std::move(anim), 0.0f, true, false});
+        n.hiding = true;
+        touched();
+        releaseInside(i);
+    } else {
+        hideNow(i);
+    }
+}
+
+void UiInstance::hideNow(int i) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    n.hiding = false;
+    std::erase_if(n.animations, [](const Node::Animation& a) { return a.hide; });
+    n.visible = false;
     layoutDirty_ = true;
     touched();
-    if (!visible) {
+    releaseInside(i);
+}
+
+void UiInstance::releaseInside(int i) {
+    {
         auto inside = [&](int k) {
             for (; k >= 0; k = nodes_[static_cast<size_t>(k)].parent)
                 if (k == i) return true;
@@ -1433,7 +1668,7 @@ void UiInstance::runActions(int node, const std::vector<ActionDesc>& actions, Ex
             case ActionKind::Show: setVisible(t, true); break;
             case ActionKind::Hide: setVisible(t, false); break;
             case ActionKind::Toggle:
-                if (isAlive(t)) setVisible(t, !nodes_[static_cast<size_t>(t)].visible);
+                if (isAlive(t)) setVisible(t, !wantsVisible(t));
                 break;
             case ActionKind::AddClass: addClass(t, a.value); break;
             case ActionKind::RemoveClass: removeClass(t, a.value); break;
@@ -1461,6 +1696,10 @@ void UiInstance::runActions(int node, const std::vector<ActionDesc>& actions, Ex
             case ActionKind::Close:
                 if (host_) host_->close(*this);
                 break;
+            case ActionKind::Play:
+                if (isAlive(t) && !play(t, a.value)) problems_.push_back("no animation \"" + a.value + "\"");
+                break;
+            case ActionKind::Stop: stop(t, a.value); break;
             case ActionKind::Count: break;
         }
     }
@@ -1507,7 +1746,8 @@ void UiInstance::cancel() {
 
 int UiInstance::hitNode(int i, Vec2 p) const {
     const Node& n = nodes_[static_cast<size_t>(i)];
-    if (!n.alive || !n.visible) return -1;
+    if (!n.alive || !n.visible || n.hiding) return -1;
+    p = unTransform(n, p);
     const bool inside = n.rect.contains(p);
     const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
     if (clips && !inside) return -1;
@@ -1516,7 +1756,7 @@ int UiInstance::hitNode(int i, Vec2 p) const {
         if (h >= 0) return h;
     }
     if (!inside || n.desc.ignorePointer) return -1;
-    const ResolvedStyle& s = n.shown;
+    const ResolvedStyle& s = n.look;
     const bool solid = isInteractive(n.desc.type) || n.desc.type == ElementType::ScrollView || s.background.a > 0.01f ||
                        (s.image != 0 && n.desc.type == ElementType::Image) || (s.borderWidth > 0.0f && s.borderColor.a > 0.01f);
     return solid ? i : -1;
@@ -1541,7 +1781,10 @@ int UiInstance::scrollAncestor(int i) const {
 bool UiInstance::focusable(int i) const {
     if (!isAlive(i)) return false;
     const Node& n = nodes_[static_cast<size_t>(i)];
-    return isInteractive(n.desc.type) && isShown(i) && enabledChain(i);
+    if (!isInteractive(n.desc.type) || !isShown(i) || !enabledChain(i)) return false;
+    for (int k = i; k >= 0; k = nodes_[static_cast<size_t>(k)].parent)
+        if (nodes_[static_cast<size_t>(k)].hiding) return false;
+    return true;
 }
 
 float UiInstance::dropdownItemHeight() const {
@@ -1610,6 +1853,7 @@ void UiInstance::pointerButton(int button, bool pressed, bool released, int over
 }
 
 void UiInstance::sliderFromPointer(int i, Vec2 p) {
+    p = toLocal(i, p);
     const Node& n = nodes_[static_cast<size_t>(i)];
     const float handle = n.rect.h * 0.5f;
     const float span = std::max(1.0f, n.rect.w - 2.0f * handle);

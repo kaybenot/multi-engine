@@ -158,7 +158,9 @@ struct StyleProps {
     std::optional<ColorValue> shadowColor;
     std::optional<float> shadowSize;       // how far the soft shadow reaches
     std::optional<Vec2> shadowOffset;
-    std::optional<float> transition;       // seconds to blend colors when the state changes
+    std::optional<Vec2> translate;         // moves the element as drawn (document units), not its layout
+    std::optional<Vec2> scale;             // scales it as drawn around its pivot (1 = as laid out)
+    std::optional<float> transition;       // seconds to blend colors, opacity, translate and scale when the state changes
     bool operator==(const StyleProps&) const = default;
     bool empty() const { return *this == StyleProps{}; }
     // Copies every value `over` has into this one.
@@ -199,6 +201,8 @@ enum class ActionKind : uint8_t {
     SetVar,       // target: variable name, value: an expression
     Focus,        // target
     Close,        // hides the document (UiDocument flags: hidden)
+    Play,         // target, value: an animation's name
+    Stop,         // target, value: an animation's name ("" = every one)
     Count
 };
 const char* actionKindName(ActionKind kind);  // "emit"
@@ -319,12 +323,63 @@ struct ElementDesc {
     std::vector<ActionDesc> onClick, onChange, onSubmit;
     std::vector<ReactionDesc> reactions;
     std::string navUp, navDown, navLeft, navRight;  // focus moves (gamepad / arrows): element names, "" = nearest
+    // animations (by name) played when the element appears (also when its document opens) and before it hides:
+    // it stays until the hide animation ends
+    std::string showAnimation, hideAnimation;
     std::vector<ElementDesc> children;
 
     bool operator==(const ElementDesc&) const = default;
     // What a new element of `type` looks like in the editor (size, padding, sample text).
     static ElementDesc make(ElementType type, std::string name);
 };
+
+// ============================================================================ animations
+
+// How time runs through an animation (t 0..1 -> 0..1).
+enum class Easing : uint8_t {
+    Linear,
+    In,          // slow start (cubic)
+    Out,         // slow end
+    InOut,
+    InBack,      // pulls back first
+    OutBack,     // overshoots, then settles (pop-ins)
+    OutBounce,   // bounces at the end
+    OutElastic,  // springs around the end
+    Count
+};
+const char* easingName(Easing easing);  // "outBack"
+bool parseEasing(std::string_view name, Easing& out);
+float ease(Easing easing, float t);
+
+// Values at one moment of an animation; what a key does not set comes from the keys around it.
+struct AnimationKey {
+    float time = 0.0f;  // 0..1 of the duration
+    std::optional<float> opacity;    // multiplies the element's opacity
+    std::optional<Vec2> translate;   // added to the style's translate
+    std::optional<Vec2> scale;       // multiplies the style's scale
+    std::optional<ColorValue> background, color, tint, borderColor, fillColor;  // replace the style's
+    bool operator==(const AnimationKey&) const = default;
+};
+
+// A named animation of an element's look (keyframes): played by actions ("play"), as an element's show / hide
+// animation, or from code (Ui.Play). A document's animations win over its style sheets'; a few are built in
+// (builtinAnimation).
+struct AnimationDesc {
+    std::string name;
+    float duration = 0.3f;  // seconds
+    float delay = 0.0f;     // seconds before it starts (the first key shows meanwhile)
+    Easing easing = Easing::Out;
+    int repeat = 1;         // times it plays; 0 = forever
+    bool alternate = false; // every other time backwards (a pulse)
+    bool hold = false;      // keeps the last key when it ends (otherwise the element looks as before)
+    std::vector<AnimationKey> keys;  // by time
+    bool operator==(const AnimationDesc&) const = default;
+};
+// Built in, used when no document or style sheet has an animation of that name: fadeIn, fadeOut, popIn, popOut,
+// slideInUp, slideInDown, slideInLeft, slideInRight, slideOutUp, slideOutDown, slideOutLeft, slideOutRight, pulse,
+// shake, blink. Null for any other name.
+const AnimationDesc* builtinAnimation(std::string_view name);
+std::vector<std::string> builtinAnimationNames();
 
 // ============================================================================ documents
 
@@ -356,6 +411,7 @@ struct DocumentDesc {
     std::vector<std::pair<std::string, Color>> tokens;       // "accent" -> color
     std::vector<StyleClass> classes;                         // the document's own classes (win over sheets)
     std::vector<std::pair<std::string, AssetId>> icons;      // rich text <icon=name> -> a texture (win over sheets)
+    std::vector<AnimationDesc> animations;                   // by name (win over sheets and built-in ones)
     std::vector<std::pair<std::string, std::string>> variables;  // initial values of $variables
     bool navigation = false;   // gamepad / arrow keys move the focus between controls (menus)
     std::string firstFocus;    // the element focused first when navigation starts
@@ -374,6 +430,7 @@ struct StyleSheetDesc {
     std::vector<std::pair<std::string, Color>> tokens;
     std::vector<StyleClass> classes;
     std::vector<std::pair<std::string, AssetId>> icons;  // rich text <icon=name>: gamepad buttons, currencies
+    std::vector<AnimationDesc> animations;
     bool operator==(const StyleSheetDesc&) const = default;
 };
 
@@ -383,6 +440,8 @@ nlohmann::ordered_json toJson(const DocumentDesc& doc);
 nlohmann::ordered_json toJson(const StyleSheetDesc& sheet);
 nlohmann::ordered_json toJson(const ElementDesc& element);
 nlohmann::ordered_json toJson(const StyleProps& style);
+nlohmann::ordered_json toJson(const AnimationDesc& animation);
+bool fromJson(const nlohmann::ordered_json& j, AnimationDesc& out, std::vector<std::string>* warnings = nullptr);
 // Unknown keys are ignored, bad values keep their defaults; `warnings` gets what was wrong.
 bool fromJson(const nlohmann::ordered_json& j, DocumentDesc& out, std::vector<std::string>* warnings = nullptr);
 bool fromJson(const nlohmann::ordered_json& j, StyleSheetDesc& out, std::vector<std::string>* warnings = nullptr);

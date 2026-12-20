@@ -16,6 +16,8 @@
 #include "me/netcode/NetComponents.h"
 #include "me/render/SceneRenderer.h"
 #include "me/ui/UiComponents.h"
+#include "me/ui/UiLocalization.h"
+#include "me/ui/UiSystem.h"
 #include "me/ui/UiRender.h"
 #include "me/world/World.h"
 
@@ -559,6 +561,19 @@ void UiBuilder::drawToolbar() {
                               tr("The preview takes clicks, typing and the mouse wheel like the game does (no events reach the game)")))
             interactive_ = !interactive_;
         if (ui::toolbarToggle("bounds", Icon::Grid, nullptr, showBounds_, tr("Show the outlines of every element"))) showBounds_ = !showBounds_;
+        // the language "@key" texts show in (string tables in Assets/Localization)
+        refreshLocalization();
+        Localization& loc = Localization::instance();
+        if (!loc.tables().empty()) {
+            ImGui::SetNextItemWidth(120);
+            const std::string current = loc.language();
+            if (ImGui::BeginCombo("##language", current.c_str())) {
+                for (const StringTable& t : loc.tables())
+                    if (ImGui::Selectable((t.name.empty() ? t.code : t.name + " (" + t.code + ")").c_str(), t.code == current)) loc.setLanguage(t.code);
+                ImGui::EndCombo();
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The language of texts written as @key (the game picks the player's system language)"));
+        }
         if (ui::toolbarButton("entity", Icon::Entity, tr("Add to scene"),
                               tr("Creates an entity with a UiDocument showing this document in the open scene (ClientOnly: every client shows it)")))
             createSceneEntity();

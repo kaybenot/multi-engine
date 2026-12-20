@@ -92,7 +92,8 @@ public:
         Vec2 origin;
         float scale = 1.0f;
         Vec2 drawnSize;                  // document units
-        bool visible() const { return (flags & kUiHidden) == 0 && ui && ui->loaded(); }
+        bool closing = false;            // hidden, but its root's hide animation still plays
+        bool visible() const { return ((flags & kUiHidden) == 0 || closing) && ui && ui->loaded(); }
     };
 
     // interactive: a client's world (input, events, reactions); false: a preview of an edited scene.

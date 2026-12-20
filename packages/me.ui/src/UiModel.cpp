@@ -191,6 +191,8 @@ void writeProps(const StyleProps& s, ojson& o) {
     if (s.shadowColor) o["shadowColor"] = colorValue(*s.shadowColor);
     if (s.shadowSize) o["shadowSize"] = *s.shadowSize;
     if (s.shadowOffset) o["shadowOffset"] = vec2(*s.shadowOffset);
+    if (s.translate) o["translate"] = vec2(*s.translate);
+    if (s.scale) o["scale"] = vec2(*s.scale);
     if (s.transition) o["transition"] = *s.transition;
 }
 
@@ -269,6 +271,17 @@ void readProps(const ojson& j, StyleProps& s, const Reader& r) {
         s.shadowOffset = o;
         return true;
     });
+    auto v2 = [&](const char* key, std::optional<Vec2>& out) {
+        r.with(j, key, [&](const ojson& v) {
+            Vec2 x;
+            if (v.is_number()) x = {v.get<float>(), v.get<float>()};  // "scale": 1.1
+            else if (!readVec2(v, x)) return false;
+            out = x;
+            return true;
+        });
+    };
+    v2("translate", s.translate);
+    v2("scale", s.scale);
     number("transition", s.transition);
 }
 
@@ -317,6 +330,114 @@ void classesFromJson(const ojson& j, std::vector<StyleClass>& out, const Reader&
         c.name = it.key();
         ruleFromJson(it.value(), c.rule, Reader{r.warnings, "class " + c.name});
         out.push_back(std::move(c));
+    }
+}
+
+constexpr EnumName<Easing> kEasings[] = {{Easing::Linear, "linear"},   {Easing::In, "in"},           {Easing::Out, "out"},
+                                         {Easing::InOut, "inOut"},     {Easing::InBack, "inBack"},   {Easing::OutBack, "outBack"},
+                                         {Easing::OutBounce, "outBounce"}, {Easing::OutElastic, "outElastic"}};
+
+ojson animationToJson(const AnimationDesc& a) {
+    const AnimationDesc d;
+    ojson o = ojson::object();
+    o["duration"] = a.duration;
+    if (a.delay != d.delay) o["delay"] = a.delay;
+    if (a.easing != d.easing) o["easing"] = enumName(kEasings, a.easing);
+    if (a.repeat != d.repeat) o["repeat"] = a.repeat;
+    if (a.alternate) o["alternate"] = true;
+    if (a.hold) o["hold"] = true;
+    ojson keys = ojson::array();
+    for (const AnimationKey& k : a.keys) {
+        ojson x = ojson::object();
+        x["t"] = k.time;
+        if (k.opacity) x["opacity"] = *k.opacity;
+        if (k.translate) x["translate"] = vec2(*k.translate);
+        if (k.scale) x["scale"] = vec2(*k.scale);
+        if (k.background) x["background"] = colorValue(*k.background);
+        if (k.color) x["color"] = colorValue(*k.color);
+        if (k.tint) x["tint"] = colorValue(*k.tint);
+        if (k.borderColor) x["borderColor"] = colorValue(*k.borderColor);
+        if (k.fillColor) x["fillColor"] = colorValue(*k.fillColor);
+        keys.push_back(std::move(x));
+    }
+    o["keys"] = std::move(keys);
+    return o;
+}
+
+void animationFromJson(const ojson& j, AnimationDesc& a, const Reader& r) {
+    if (!j.is_object()) {
+        r.warn("an animation must be an object");
+        return;
+    }
+    r.get(j, "duration", a.duration);
+    r.get(j, "delay", a.delay);
+    r.with(j, "easing", [&](const ojson& v) { return readEnum(kEasings, v, a.easing); });
+    r.get(j, "repeat", a.repeat);
+    r.get(j, "alternate", a.alternate);
+    r.get(j, "hold", a.hold);
+    a.duration = std::max(0.0f, a.duration);
+    a.delay = std::max(0.0f, a.delay);
+    a.repeat = std::max(0, a.repeat);
+    auto it = j.find("keys");
+    if (it == j.end() || !it->is_array()) {
+        r.warn("an animation needs \"keys\": [{\"t\": 0, ...}, {\"t\": 1, ...}]");
+        return;
+    }
+    for (const auto& x : *it) {
+        if (!x.is_object()) continue;
+        AnimationKey k;
+        r.get(x, "t", k.time);
+        k.time = std::clamp(k.time, 0.0f, 1.0f);
+        r.with(x, "opacity", [&](const ojson& v) {
+            if (!v.is_number()) return false;
+            k.opacity = v.get<float>();
+            return true;
+        });
+        auto v2 = [&](const char* key, std::optional<Vec2>& out) {
+            r.with(x, key, [&](const ojson& v) {
+                Vec2 p;
+                if (v.is_number()) p = {v.get<float>(), v.get<float>()};
+                else if (!readVec2(v, p)) return false;
+                out = p;
+                return true;
+            });
+        };
+        v2("translate", k.translate);
+        v2("scale", k.scale);
+        auto color = [&](const char* key, std::optional<ColorValue>& out) {
+            r.with(x, key, [&](const ojson& v) {
+                ColorValue c;
+                if (!readColorValue(v, c)) return false;
+                out = c;
+                return true;
+            });
+        };
+        color("background", k.background);
+        color("color", k.color);
+        color("tint", k.tint);
+        color("borderColor", k.borderColor);
+        color("fillColor", k.fillColor);
+        a.keys.push_back(std::move(k));
+    }
+    std::stable_sort(a.keys.begin(), a.keys.end(), [](const AnimationKey& x, const AnimationKey& y) { return x.time < y.time; });
+}
+
+ojson animationsToJson(const std::vector<AnimationDesc>& list) {
+    ojson o = ojson::object();
+    for (const AnimationDesc& a : list) o[a.name] = animationToJson(a);
+    return o;
+}
+void animationsFromJson(const ojson& j, std::vector<AnimationDesc>& out, const Reader& r) {
+    if (!j.is_object()) {
+        r.warn("\"animations\" must be an object: {\"name\": {...}}");
+        return;
+    }
+    for (auto it = j.begin(); it != j.end(); ++it) {
+        AnimationDesc a;
+        a.name = it.key();
+        Reader sub{r.warnings, "animation " + it.key()};
+        animationFromJson(it.value(), a, sub);
+        out.push_back(std::move(a));
     }
 }
 
@@ -465,6 +586,11 @@ ojson actionToJson(const ActionDesc& a) {
             o["name"] = a.target;
             o["value"] = a.value;
             break;
+        case ActionKind::Play:
+        case ActionKind::Stop:
+            if (!a.target.empty()) o["target"] = a.target;
+            if (!a.value.empty() || a.kind == ActionKind::Play) o["animation"] = a.value;
+            break;
         case ActionKind::Close:
         case ActionKind::Count: break;
     }
@@ -473,7 +599,7 @@ ojson actionToJson(const ActionDesc& a) {
 
 bool actionFromJson(const ojson& j, ActionDesc& a, const Reader& r) {
     if (!j.is_object() || !j.contains("do") || !j["do"].is_string() || !parseActionKind(j["do"].get<std::string>(), a.kind)) {
-        r.warn("an action needs \"do\": emit, show, hide, toggle, addClass, removeClass, toggleClass, flash, setText, setVar, focus or close");
+        r.warn("an action needs \"do\": emit, show, hide, toggle, addClass, removeClass, toggleClass, flash, setText, setVar, focus, close, play or stop");
         return false;
     }
     r.get(j, "target", a.target);
@@ -490,6 +616,8 @@ bool actionFromJson(const ojson& j, ActionDesc& a, const Reader& r) {
             r.get(j, "seconds", a.seconds);
             break;
         case ActionKind::SetText: r.get(j, "text", a.value); break;
+        case ActionKind::Play:
+        case ActionKind::Stop: r.get(j, "animation", a.value); break;
         case ActionKind::SetVar:
             r.get(j, "name", a.target);
             if (auto it = j.find("value"); it != j.end()) a.value = argValue(*it);
@@ -672,8 +800,8 @@ namespace {
 constexpr const char* kTypeNames[] = {"Panel",      "Text",       "Image",    "Button",   "Toggle", "Slider",
                                       "ProgressBar", "InputField", "ScrollView", "Dropdown", "Template", "Spacer", "Chart"};
 static_assert(std::size(kTypeNames) == static_cast<size_t>(ElementType::Count));
-constexpr const char* kActionNames[] = {"emit",        "show",  "hide",    "toggle", "addClass", "removeClass",
-                                        "toggleClass", "flash", "setText", "setVar", "focus",    "close"};
+constexpr const char* kActionNames[] = {"emit",  "show",    "hide",   "toggle", "addClass", "removeClass", "toggleClass",
+                                        "flash", "setText", "setVar", "focus",  "close",    "play",        "stop"};
 static_assert(std::size(kActionNames) == static_cast<size_t>(ActionKind::Count));
 }  // namespace
 
@@ -715,6 +843,121 @@ bool parseActionKind(std::string_view name, ActionKind& out) {
     return false;
 }
 
+const char* easingName(Easing easing) { return enumName(kEasings, easing); }
+bool parseEasing(std::string_view name, Easing& out) {
+    for (const auto& e : kEasings)
+        if (name == e.name) {
+            out = e.value;
+            return true;
+        }
+    return false;
+}
+
+float ease(Easing easing, float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    constexpr float c1 = 1.70158f, c3 = c1 + 1.0f;
+    switch (easing) {
+        case Easing::Linear: return t;
+        case Easing::In: return t * t * t;
+        case Easing::Out: return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        case Easing::InOut: return t < 0.5f ? 4.0f * t * t * t : 1.0f - std::pow(-2.0f * t + 2.0f, 3.0f) * 0.5f;
+        case Easing::InBack: return c3 * t * t * t - c1 * t * t;
+        case Easing::OutBack: return 1.0f + c3 * std::pow(t - 1.0f, 3.0f) + c1 * std::pow(t - 1.0f, 2.0f);
+        case Easing::OutBounce: {
+            constexpr float n = 7.5625f, d = 2.75f;
+            if (t < 1.0f / d) return n * t * t;
+            if (t < 2.0f / d) {
+                const float u = t - 1.5f / d;
+                return n * u * u + 0.75f;
+            }
+            if (t < 2.5f / d) {
+                const float u = t - 2.25f / d;
+                return n * u * u + 0.9375f;
+            }
+            const float u = t - 2.625f / d;
+            return n * u * u + 0.984375f;
+        }
+        case Easing::OutElastic: {
+            if (t <= 0.0f || t >= 1.0f) return t;
+            constexpr float c4 = 2.0f * 3.14159265f / 3.0f;
+            return std::pow(2.0f, -10.0f * t) * std::sin((t * 10.0f - 0.75f) * c4) + 1.0f;
+        }
+        case Easing::Count: break;
+    }
+    return t;
+}
+
+namespace {
+std::vector<AnimationDesc> makeBuiltinAnimations() {
+    std::vector<AnimationDesc> list;
+    auto add = [&](const char* name, float duration, Easing easing, std::vector<AnimationKey> keys, bool hold = false) {
+        AnimationDesc a;
+        a.name = name;
+        a.duration = duration;
+        a.easing = easing;
+        a.keys = std::move(keys);
+        a.hold = hold;
+        list.push_back(std::move(a));
+        return &list.back();
+    };
+    auto key = [](float t, std::optional<float> opacity, std::optional<Vec2> translate = {}, std::optional<Vec2> scale = {}) {
+        AnimationKey k;
+        k.time = t;
+        k.opacity = opacity;
+        k.translate = translate;
+        k.scale = scale;
+        return k;
+    };
+    constexpr float d = 40.0f;  // how far slides go (document units)
+    add("fadeIn", 0.25f, Easing::Out, {key(0, 0.0f), key(1, 1.0f)});
+    add("fadeOut", 0.2f, Easing::In, {key(0, 1.0f), key(1, 0.0f)}, true);
+    add("popIn", 0.3f, Easing::OutBack, {key(0, 0.0f, {}, Vec2{0.8f, 0.8f}), key(1, 1.0f, {}, Vec2{1, 1})});
+    add("popOut", 0.18f, Easing::In, {key(0, 1.0f, {}, Vec2{1, 1}), key(1, 0.0f, {}, Vec2{0.85f, 0.85f})}, true);
+    const std::pair<const char*, Vec2> slides[] = {{"Up", {0, d}}, {"Down", {0, -d}}, {"Left", {-d, 0}}, {"Right", {d, 0}}};
+    for (const auto& [dir, from] : slides)  // slideInUp comes up from below, slideInLeft from the left
+        add((std::string("slideIn") + dir).c_str(), 0.3f, Easing::Out, {key(0, 0.0f, from), key(1, 1.0f, Vec2{0, 0})});
+    for (const auto& [dir, from] : slides) {  // slideOutUp leaves upwards
+        const Vec2 to{-from.x, -from.y};
+        add((std::string("slideOut") + dir).c_str(), 0.22f, Easing::In, {key(0, 1.0f, Vec2{0, 0}), key(1, 0.0f, to)}, true);
+    }
+    AnimationDesc* pulse = add("pulse", 0.15f, Easing::InOut, {key(0, {}, {}, Vec2{1, 1}), key(1, {}, {}, Vec2{1.08f, 1.08f})});
+    pulse->repeat = 2;
+    pulse->alternate = true;
+    add("shake", 0.4f, Easing::Linear,
+        {key(0, {}, Vec2{0, 0}), key(0.2f, {}, Vec2{-10, 0}), key(0.4f, {}, Vec2{10, 0}), key(0.6f, {}, Vec2{-6, 0}), key(0.8f, {}, Vec2{6, 0}),
+         key(1, {}, Vec2{0, 0})});
+    AnimationDesc* blink = add("blink", 0.5f, Easing::InOut, {key(0, 1.0f), key(1, 0.2f)});
+    blink->repeat = 0;
+    blink->alternate = true;
+    return list;
+}
+}  // namespace
+
+const AnimationDesc* builtinAnimation(std::string_view name) {
+    static const std::vector<AnimationDesc> list = makeBuiltinAnimations();
+    for (const AnimationDesc& a : list)
+        if (a.name == name) return &a;
+    return nullptr;
+}
+
+std::vector<std::string> builtinAnimationNames() {
+    std::vector<std::string> out;
+    for (const char* n : {"fadeIn", "fadeOut", "popIn", "popOut", "slideInUp", "slideInDown", "slideInLeft", "slideInRight", "slideOutUp",
+                          "slideOutDown", "slideOutLeft", "slideOutRight", "pulse", "shake", "blink"})
+        out.emplace_back(n);
+    return out;
+}
+
+ojson toJson(const AnimationDesc& a) { return animationToJson(a); }
+bool fromJson(const ojson& j, AnimationDesc& out, std::vector<std::string>* warnings) {
+    if (!j.is_object()) return false;
+    const std::string name = out.name;
+    out = AnimationDesc{};
+    out.name = name;
+    animationFromJson(j, out, Reader{warnings, ""});
+    return true;
+}
+
 uint32_t elementHash(std::string_view name) { return name.empty() ? 0 : fnv1a32(name); }
 
 // ============================================================================ styles
@@ -746,6 +989,8 @@ void StyleProps::overlay(const StyleProps& o) {
     take(shadowColor, o.shadowColor);
     take(shadowSize, o.shadowSize);
     take(shadowOffset, o.shadowOffset);
+    take(translate, o.translate);
+    take(scale, o.scale);
     take(transition, o.transition);
 }
 
@@ -1056,6 +1301,8 @@ ojson toJson(const ElementDesc& e) {
         if (!e.navRight.empty()) n["right"] = e.navRight;
         o["nav"] = std::move(n);
     }
+    if (!e.showAnimation.empty()) o["showAnimation"] = e.showAnimation;
+    if (!e.hideAnimation.empty()) o["hideAnimation"] = e.hideAnimation;
     if (!e.children.empty()) {
         ojson children = ojson::array();
         for (const ElementDesc& c : e.children) children.push_back(toJson(c));
@@ -1130,6 +1377,8 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
         r.get(*it, "left", e.navLeft);
         r.get(*it, "right", e.navRight);
     }
+    r.get(j, "showAnimation", e.showAnimation);
+    r.get(j, "hideAnimation", e.hideAnimation);
     if (auto it = j.find("children"); it != j.end() && it->is_array()) {
         for (const auto& c : *it) {
             ElementDesc child;
@@ -1162,6 +1411,7 @@ ojson toJson(const DocumentDesc& d) {
     if (!d.tokens.empty()) o["tokens"] = tokensToJson(d.tokens);
     if (!d.classes.empty()) o["classes"] = classesToJson(d.classes);
     if (!d.icons.empty()) o["icons"] = iconsToJson(d.icons);
+    if (!d.animations.empty()) o["animations"] = animationsToJson(d.animations);
     if (!d.variables.empty()) o["variables"] = argsToJson(d.variables);
     if (d.navigation) o["navigation"] = true;
     if (!d.firstFocus.empty()) o["firstFocus"] = d.firstFocus;
@@ -1189,6 +1439,7 @@ bool fromJson(const ojson& j, DocumentDesc& d, std::vector<std::string>* warning
     if (auto it = j.find("tokens"); it != j.end()) tokensFromJson(*it, d.tokens, r);
     if (auto it = j.find("classes"); it != j.end()) classesFromJson(*it, d.classes, r);
     if (auto it = j.find("icons"); it != j.end()) iconsFromJson(*it, d.icons, r);
+    if (auto it = j.find("animations"); it != j.end()) animationsFromJson(*it, d.animations, r);
     if (auto it = j.find("variables"); it != j.end()) d.variables = argsFromJson(*it);
     r.get(j, "navigation", d.navigation);
     r.get(j, "firstFocus", d.firstFocus);
@@ -1209,6 +1460,7 @@ ojson toJson(const StyleSheetDesc& s) {
     o["tokens"] = tokensToJson(s.tokens);
     o["classes"] = classesToJson(s.classes);
     if (!s.icons.empty()) o["icons"] = iconsToJson(s.icons);
+    if (!s.animations.empty()) o["animations"] = animationsToJson(s.animations);
     return o;
 }
 
@@ -1220,6 +1472,7 @@ bool fromJson(const ojson& j, StyleSheetDesc& s, std::vector<std::string>* warni
     if (auto it = j.find("tokens"); it != j.end()) tokensFromJson(*it, s.tokens, r);
     if (auto it = j.find("classes"); it != j.end()) classesFromJson(*it, s.classes, r);
     if (auto it = j.find("icons"); it != j.end()) iconsFromJson(*it, s.icons, r);
+    if (auto it = j.find("animations"); it != j.end()) animationsFromJson(*it, s.animations, r);
     return true;
 }
 

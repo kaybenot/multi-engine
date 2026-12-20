@@ -275,9 +275,38 @@ private:
     void node(int i, float opacity) {
         const UiInstance::Node& n = ui_.node(i);
         if (!n.alive || !n.visible) return;
-        const ResolvedStyle& s = n.shown;
-        opacity *= s.opacity;
-        if (opacity <= 0.003f) return;
+        const ResolvedStyle& s = n.look;
+        if (opacity * s.opacity <= 0.003f) return;
+        if (s.translate == Vec2{} && s.scale == Vec2{1.0f, 1.0f}) {
+            body(i, n, s, opacity * s.opacity);
+            return;
+        }
+        if (std::fabs(s.scale.x) < 1e-3f || std::fabs(s.scale.y) < 1e-3f) return;
+        // translate / scale (animations): drawn as laid out, then its vertices and clip rects moved. Meanwhile the clip
+        // is the outer one moved back, so that after the move it is where it was.
+        const ImVec2 pivot = pt(n.rect.center().x, n.rect.center().y);
+        const ImVec2 sc(s.scale.x, s.scale.y), off(s.translate.x * p_.scale, s.translate.y * p_.scale);
+        auto forward = [&](ImVec2 v) { return ImVec2(pivot.x + (v.x - pivot.x) * sc.x + off.x, pivot.y + (v.y - pivot.y) * sc.y + off.y); };
+        auto back = [&](ImVec2 v) { return ImVec2(pivot.x + (v.x - off.x - pivot.x) / sc.x, pivot.y + (v.y - off.y - pivot.y) / sc.y); };
+        const ImVec4 outer = p_.clip;
+        const ImVec2 c0 = back(ImVec2(outer.x, outer.y)), c1 = back(ImVec2(outer.z, outer.w));
+        p_.clip = ImVec4(std::min(c0.x, c1.x), std::min(c0.y, c1.y), std::max(c0.x, c1.x), std::max(c0.y, c1.y));
+        ImDrawList* d = p_.draw;
+        d->PushClipRect(ImVec2(p_.clip.x, p_.clip.y), ImVec2(p_.clip.z, p_.clip.w), false);
+        const int firstCmd = d->CmdBuffer.Size - 1;
+        const int firstVtx = d->VtxBuffer.Size;
+        body(i, n, s, opacity * s.opacity);
+        for (int v = firstVtx; v < d->VtxBuffer.Size; ++v) d->VtxBuffer[v].pos = forward(d->VtxBuffer[v].pos);
+        for (int c = std::max(0, firstCmd); c < d->CmdBuffer.Size; ++c) {
+            ImVec4& clip = d->CmdBuffer[c].ClipRect;
+            const ImVec2 a = forward(ImVec2(clip.x, clip.y)), b = forward(ImVec2(clip.z, clip.w));
+            clip = ImVec4(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+        }
+        d->PopClipRect();
+        p_.clip = outer;
+    }
+
+    void body(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
         const Rect& r = n.rect;
         // nothing of it is on screen: skip the subtree (long lists)
         if (pmax(r).x < p_.clip.x || pmax(r).y < p_.clip.y || pmin(r).x > p_.clip.z || pmin(r).y > p_.clip.w) {
@@ -485,7 +514,7 @@ private:
         const int i = ui_.openDropdown();
         if (i < 0 || !ui_.isShown(i)) return;
         const UiInstance::Node& n = ui_.node(i);
-        const ResolvedStyle& s = n.shown;
+        const ResolvedStyle& s = n.look;
         const Rect r = ui_.dropdownRect();
         ResolvedStyle panel = s;
         Color bg = s.background;

@@ -134,7 +134,7 @@ extern "C" ME_EXPORT void meUiSetVisible(void* host, int32_t isServer, uint32_t 
 // 1 when the element and every ancestor are visible.
 extern "C" ME_EXPORT int32_t meUiIsVisible(void* host, int32_t isServer, uint32_t doc, uint32_t id) {
     ME_UI_NODE(host, isServer, doc, id);
-    return node >= 0 && ui->isShown(node) ? 1 : 0;
+    return node >= 0 && ui->isShown(node) && ui->wantsVisible(node) ? 1 : 0;
 }
 
 extern "C" ME_EXPORT void meUiSetEnabled(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t enabled) {
@@ -165,6 +165,57 @@ extern "C" ME_EXPORT int32_t meUiHasClass(void* host, int32_t isServer, uint32_t
 extern "C" ME_EXPORT void meUiFlash(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* cls, float seconds) {
     ME_UI_NODE(host, isServer, doc, id);
     if (node >= 0 && cls) ui->flash(node, cls, seconds);
+}
+
+// Plays an animation by name (the document's, its style sheets', or a built-in one). 0 if there is none.
+extern "C" ME_EXPORT int32_t meUiPlay(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name) {
+    ME_UI_NODE(host, isServer, doc, id);
+    return node >= 0 && name && ui->play(node, name) ? 1 : 0;
+}
+
+// name null or "": every animation.
+extern "C" ME_EXPORT void meUiStop(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->stop(node, name ? std::string_view(name) : std::string_view());
+}
+
+extern "C" ME_EXPORT int32_t meUiIsPlaying(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name) {
+    ME_UI_NODE(host, isServer, doc, id);
+    return node >= 0 && ui->isPlaying(node, name ? std::string_view(name) : std::string_view()) ? 1 : 0;
+}
+
+// One property from one value to another (C# UiTweenProperty: 0 opacity, 1 translate, 2 scale, 3 background, 4 color,
+// 5 tint). from / to: 4 floats (x y for vectors, r g b a for colors). Flags: 1 alternate, 2 hold.
+extern "C" ME_EXPORT void meUiTween(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name, int32_t property, const float* from,
+                                    const float* to, float duration, float delay, int32_t easing, int32_t repeat, int32_t flags) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node < 0 || !from || !to) return;
+    auto a = std::make_shared<AnimationDesc>();
+    a->name = name ? name : "tween";
+    a->duration = std::max(0.0f, duration);
+    a->delay = std::max(0.0f, delay);
+    a->easing = easing >= 0 && easing < static_cast<int32_t>(Easing::Count) ? static_cast<Easing>(easing) : Easing::Out;
+    a->repeat = std::max(0, repeat);
+    a->alternate = (flags & 1) != 0;
+    a->hold = (flags & 2) != 0;
+    AnimationKey k0, k1;
+    k1.time = 1.0f;
+    auto set = [&](AnimationKey& k, const float* v) {
+        const Color c{v[0], v[1], v[2], v[3]};
+        switch (property) {
+            case 0: k.opacity = v[0]; break;
+            case 1: k.translate = Vec2{v[0], v[1]}; break;
+            case 2: k.scale = Vec2{v[0], v[1]}; break;
+            case 3: k.background = ColorValue{c, {}}; break;
+            case 4: k.color = ColorValue{c, {}}; break;
+            case 5: k.tint = ColorValue{c, {}}; break;
+            default: break;
+        }
+    };
+    set(k0, from);
+    set(k1, to);
+    a->keys = {k0, k1};
+    ui->play(node, std::move(a));
 }
 
 // id 0: takes the focus away.

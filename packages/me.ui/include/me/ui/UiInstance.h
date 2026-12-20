@@ -71,6 +71,8 @@ struct ResolvedStyle {
     float borderWidth = 0.0f, radius = 0.0f, fontSize = 24.0f, opacity = 1.0f, shadowSize = 0.0f, transition = 0.0f;
     float lineSpacing = 1.0f;
     Vec2 shadowOffset;
+    Vec2 translate;            // drawn moved by (document units), around the layout
+    Vec2 scale{1.0f, 1.0f};    // drawn scaled around the element's center
     AssetId font = 0, image = 0, boldFont = 0, italicFont = 0;
     ImageMode imageMode = ImageMode::Stretch;
     Edges slice;
@@ -198,7 +200,17 @@ public:
         std::shared_ptr<TextCache> textCache;
         Rect rect;              // layout result, document units
         ResolvedStyle target;   // where the style is going (state changes)
-        ResolvedStyle shown;    // what is drawn (blends toward target)
+        ResolvedStyle shown;    // the style blended toward target (transitions)
+        ResolvedStyle look;     // what is drawn: shown with the playing animations
+        // playing animations (in order: later ones apply over earlier ones)
+        struct Animation {
+            std::shared_ptr<const AnimationDesc> desc;
+            float time = 0.0f;   // seconds since it started (the delay included)
+            bool hide = false;   // the hide animation: the element hides when it ends
+            bool done = false;   // ended and holds its last key
+        };
+        std::vector<Animation> animations;
+        bool hiding = false;    // a hide animation plays: still drawn, no longer takes input
         bool styled = false;
         uint32_t styleState = ~0u;
         uint64_t styleVersion = 0;
@@ -267,7 +279,10 @@ public:
     void setText(int i, std::string text);
     void setValue(int i, float value, bool notify = false);
     void setChecked(int i, bool checked, bool notify = false);
+    // Hiding plays the element's hide animation first (when it has one); showing plays its show animation.
     void setVisible(int i, bool visible);
+    // Visible as code and bindings see it: false once it is told to hide, while its hide animation still plays.
+    bool wantsVisible(int i) const { return isAlive(i) && nodes_[static_cast<size_t>(i)].visible && !nodes_[static_cast<size_t>(i)].hiding; }
     void setEnabled(int i, bool enabled);
     void setImage(int i, AssetId image);
     // Layout from code: the offset from the anchor point and the fixed size (LayoutDesc::position / size), for
@@ -301,6 +316,21 @@ public:
     int instantiate(const ElementDesc& element, int parent, const std::string& name);
     void destroy(int i);
     void clearChildren(int i);
+
+    // ---- animations (AnimationDesc)
+    // Plays an animation by name (the document's, its style sheets', or a built-in one) from its start; false if
+    // there is none. Playing one that already plays restarts it.
+    bool play(int i, std::string_view name);
+    // Plays an animation that is not in the document (tweens from code). Its name lets stop() find it.
+    void play(int i, std::shared_ptr<const AnimationDesc> animation);
+    // Stops an animation by name ("" = every one); the element looks as without it. A stopped hide animation
+    // hides the element at once.
+    void stop(int i, std::string_view name = {});
+    bool isPlaying(int i, std::string_view name = {}) const;
+    // An animation by name, as play() finds it (null if none).
+    std::shared_ptr<const AnimationDesc> animation(std::string_view name) const;
+    // Point p (document units) in element i's own units: undoes the translate and scale of i and its ancestors.
+    Vec2 toLocal(int i, Vec2 p) const;
 
     // ---- variables ($name in bindings)
     void setVar(const std::string& name, Value value);
@@ -398,6 +428,11 @@ private:
     int targetOf(int node, const std::string& name) const;
     void touched() { ++version_; }
     void assignText(int i, std::string text);
+    void hideNow(int i);
+    void releaseInside(int i);  // hover, press, focus and an open dropdown leave element i and what is in it
+    void animate(Node& n, float dt);
+    static Vec2 unTransform(const Node& n, Vec2 p);
+    std::unordered_map<std::string, std::shared_ptr<const AnimationDesc>> animations_;  // the document's and its sheets'
 
 
     std::shared_ptr<const DocumentDesc> doc_;

@@ -1025,6 +1025,7 @@ static void testPointerEventsAndLayoutFromCode() {
 }
 
 void runTextTests();  // UiTextTests.cpp
+void runAnimationTests();  // UiAnimationTests.cpp
 
 int main() {
     testSampleDocuments();
@@ -1044,6 +1045,7 @@ int main() {
     testTemplatesAndBindings();
     testCharts();
     runTextTests();
+    runAnimationTests();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

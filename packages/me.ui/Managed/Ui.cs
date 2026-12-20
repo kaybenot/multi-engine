@@ -75,6 +75,12 @@ public static unsafe class Ui
     [DllImport(Lib, EntryPoint = "meUiClass")] private static extern int NativeClass(void* host, int isServer, uint doc, uint id, byte* cls, int op);
     [DllImport(Lib, EntryPoint = "meUiHasClass")] private static extern int NativeHasClass(void* host, int isServer, uint doc, uint id, byte* cls);
     [DllImport(Lib, EntryPoint = "meUiFlash")] private static extern void NativeFlash(void* host, int isServer, uint doc, uint id, byte* cls, float seconds);
+    [DllImport(Lib, EntryPoint = "meUiPlay")] private static extern int NativePlay(void* host, int isServer, uint doc, uint id, byte* name);
+    [DllImport(Lib, EntryPoint = "meUiStop")] private static extern void NativeStop(void* host, int isServer, uint doc, uint id, byte* name);
+    [DllImport(Lib, EntryPoint = "meUiIsPlaying")] private static extern int NativeIsPlaying(void* host, int isServer, uint doc, uint id, byte* name);
+    [DllImport(Lib, EntryPoint = "meUiTween")]
+    private static extern void NativeTween(void* host, int isServer, uint doc, uint id, byte* name, int property, float* from, float* to, float duration,
+                                           float delay, int easing, int repeat, int flags);
     [DllImport(Lib, EntryPoint = "meUiFocus")] private static extern void NativeFocus(void* host, int isServer, uint doc, uint id);
     [DllImport(Lib, EntryPoint = "meUiSetImage")] private static extern void NativeSetImage(void* host, int isServer, uint doc, uint id, ulong image);
     [DllImport(Lib, EntryPoint = "meUiSetOptions")] private static extern void NativeSetOptions(void* host, int isServer, uint doc, uint id, byte** options, int count);
@@ -421,6 +427,73 @@ public static unsafe class Ui
         NativeFlash(h, 0, document.Value, element.Value, c.Pointer, seconds);
     }
 
+    /// <summary>Plays an animation on an element: one of the document's or its style sheets' (Animations in the UI
+    /// Builder), or a built-in one (<c>fadeIn</c>, <c>popIn</c>, <c>slideInUp</c>, <c>pulse</c>, <c>shake</c>, ...).
+    /// Playing one that already plays starts it again.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="animation">The animation's name.</param>
+    /// <returns>False if there is no animation of that name.</returns>
+    public static bool Play(EntityId document, UiId element, string animation)
+    {
+        var h = Host;
+        if (h == null) return false;
+        using var n = new Utf8(animation);
+        return NativePlay(h, 0, document.Value, element.Value, n.Pointer) != 0;
+    }
+
+    /// <summary>Stops an animation; the element looks as it did without it.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="animation">The animation's name (or the tween's); null stops every one.</param>
+    public static void Stop(EntityId document, UiId element, string? animation = null)
+    {
+        var h = Host;
+        if (h == null) return;
+        using var n = new Utf8(animation ?? "");
+        NativeStop(h, 0, document.Value, element.Value, n.Pointer);
+    }
+
+    /// <summary>Whether an animation still plays on an element (one that ended and holds its last key does not).</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="animation">The animation's name; null: any.</param>
+    /// <returns>True while it plays.</returns>
+    public static bool IsPlaying(EntityId document, UiId element, string? animation = null)
+    {
+        var h = Host;
+        if (h == null) return false;
+        using var n = new Utf8(animation ?? "");
+        return NativeIsPlaying(h, 0, document.Value, element.Value, n.Pointer) != 0;
+    }
+
+    /// <summary>Animates one value of an element from code, from one value to another: a number popping up, a bar
+    /// flashing red. The style is untouched: when the tween ends the element looks as before, unless
+    /// <paramref name="hold"/>.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="property">What changes.</param>
+    /// <param name="from">The start: x for opacity, (x, y) for translate (document units) and scale, (r, g, b, a) for colors.</param>
+    /// <param name="to">The end, the same way.</param>
+    /// <param name="duration">Seconds.</param>
+    /// <param name="easing">How time runs through it.</param>
+    /// <param name="delay">Seconds before it starts.</param>
+    /// <param name="repeat">Times it plays; 0 = forever.</param>
+    /// <param name="alternate">Every other time backwards.</param>
+    /// <param name="hold">Keeps the end value when it ends.</param>
+    /// <param name="name">A name for <see cref="Stop"/>; a new tween replaces one of the same name.</param>
+    public static void Tween(EntityId document, UiId element, UiTweenProperty property, System.Numerics.Vector4 from, System.Numerics.Vector4 to, float duration,
+                             UiEasing easing = UiEasing.Out, float delay = 0, int repeat = 1, bool alternate = false, bool hold = false, string name = "tween")
+    {
+        var h = Host;
+        if (h == null) return;
+        using var n = new Utf8(name);
+        float* f = stackalloc float[4] { from.X, from.Y, from.Z, from.W };
+        float* t = stackalloc float[4] { to.X, to.Y, to.Z, to.W };
+        NativeTween(h, 0, document.Value, element.Value, n.Pointer, (int)property, f, t, duration, delay, (int)easing, repeat,
+                    (alternate ? 1 : 0) | (hold ? 2 : 0));
+    }
+
     /// <summary>Gives a control the focus (a text field starts taking the keyboard).</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The control; <see cref="UiId.Root"/> takes the focus away.</param>
@@ -675,4 +748,42 @@ public static unsafe class Ui
         element = new UiId(id);
         return true;
     }
+}
+
+/// <summary>How time runs through a UI animation (<see cref="Ui.Tween"/>).</summary>
+public enum UiEasing
+{
+    /// <summary>Evenly.</summary>
+    Linear,
+    /// <summary>Slow start.</summary>
+    In,
+    /// <summary>Slow end.</summary>
+    Out,
+    /// <summary>Slow start and end.</summary>
+    InOut,
+    /// <summary>Pulls back first.</summary>
+    InBack,
+    /// <summary>Overshoots, then settles (pop-ins).</summary>
+    OutBack,
+    /// <summary>Bounces at the end.</summary>
+    OutBounce,
+    /// <summary>Springs around the end.</summary>
+    OutElastic,
+}
+
+/// <summary>What <see cref="Ui.Tween"/> animates.</summary>
+public enum UiTweenProperty
+{
+    /// <summary>Multiplies the element's opacity (x).</summary>
+    Opacity,
+    /// <summary>Moves it as drawn (x, y in document units), not its layout.</summary>
+    Translate,
+    /// <summary>Scales it as drawn around its center (x, y; 1 = as laid out).</summary>
+    Scale,
+    /// <summary>Its background color (r, g, b, a).</summary>
+    Background,
+    /// <summary>Its text color.</summary>
+    Color,
+    /// <summary>The tint of its image.</summary>
+    Tint,
 }
