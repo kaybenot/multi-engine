@@ -2,7 +2,7 @@
 
 What is planned next, roughly in order. Larger items get a design note in [docs/design](docs/design) before work starts.
 
-1. **Host co-op.** A player opens their local game to friends: the local server (`LocalServer`) gets a second transport (ENet) next to the in-memory network, and the game code does not change. Optionally the local server on its own thread, and a server tick right after the player's commands in action games.
+1. **Host co-op, stage 2.** The first version is in (`Session.OpenToNetwork`: the local server gets a second ENet transport next to the in-memory network). Next: stable accounts for friends, co-op in single-player games, NAT traversal, the local server on its own thread and a server tick right after the player's commands in action games (see [design/singleplayer.md](docs/design/singleplayer.md), section 8).
 2. **Linux and macOS.** The editor on Linux (the code is ready; tests and file dialogs are missing), macOS game builds through MoltenVK on a Mac, a ready Docker image with the server.
 3. **More physics.** Constraints (hinged doors), lag compensation for hits.
 4. **Graphics.** GPU culling of the camera view and shadows with multi-draw indirect, light-to-cluster assignment on the GPU (compute) for very many lights, textures from model files on import, subgraphs in Shader Graph, per-entity material values (a component).

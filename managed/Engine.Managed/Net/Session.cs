@@ -155,6 +155,44 @@ public static unsafe class Session
     public static void Leave() => Native.Api->SessionLeave(Client());
 
     /// <summary>
+    /// Host co-op: opens this player's local game to friends. The local server listens on a UDP port and
+    /// friends join it with <see cref="Connect"/> ("host:port") like any server; the game's code does not
+    /// change. Players who come over the network are guests without package me.auth (accounts
+    /// <c>guest-&lt;n&gt;</c>), the host keeps the account <c>local</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>Needs a local game (<see cref="SessionMode.Local"/>) and Player &gt; Game type <c>both</c> (friends
+    /// need <see cref="Connect"/>). The friends' players stay until <see cref="CloseToNetwork"/> or the host
+    /// leaves the game (they are disconnected then). <see cref="ServerNet.IsLocal"/> stays true, so a pause
+    /// asked by any player is granted unless <see cref="GlobalSystem.OnPauseRequested"/> decides otherwise.</para>
+    /// <para>The port must be reachable by friends (a LAN, port forwarding or a VPN): the engine does not do
+    /// NAT traversal. In the editor's play mode it returns false: test clients join the play server anyway.</para>
+    /// </remarks>
+    /// <param name="port">The UDP port; 0: Project Settings &gt; Network &gt; port.</param>
+    /// <returns>True when the game is open (or already was); false with a warning in the log (not a local
+    /// game, wrong game type, the port is taken).</returns>
+    /// <example>
+    /// <code>
+    /// if (Input.WasPressed(Key.O) &amp;&amp; Session.IsLocal)
+    ///     if (Session.IsOpenToNetwork) Session.CloseToNetwork(); else Session.OpenToNetwork();
+    /// </code>
+    /// </example>
+    public static bool OpenToNetwork(ushort port = 0)
+    {
+        void* client = Client();
+        byte* error = stackalloc byte[256];
+        if (Native.Api->SessionOpenToNetwork(client, port, error, 256) != 0) return true;
+        Log.Warn($"Session.OpenToNetwork: {Marshal.PtrToStringUTF8((IntPtr)error)}");
+        return false;
+    }
+
+    /// <summary>Host co-op: stops taking players over the network and disconnects the ones who came that way; the local game goes on.</summary>
+    public static void CloseToNetwork() => Native.Api->SessionCloseToNetwork(Client());
+
+    /// <summary>True while this client's local game takes players over the network (<see cref="OpenToNetwork"/>).</summary>
+    public static bool IsOpenToNetwork => Native.Api->SessionOpenToNetworkActive(Client()) != 0;
+
+    /// <summary>
     /// Asks the server to pause (or resume) the game. In a local game the server agrees by itself; on a
     /// dedicated server the game's code decides (<see cref="GlobalSystem.OnPauseRequested"/>; without an answer
     /// it refuses: other players play on). <see cref="ClientNet.ServerPaused"/> shows the result.

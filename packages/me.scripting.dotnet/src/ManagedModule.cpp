@@ -300,6 +300,21 @@ const abi::NativeApi& nativeApi() {
         a.sessionLeave = [](void* c) {
             if (ISessionControl* session = sessionControl()) session->leave(*static_cast<ClientHost*>(c));
         };
+        a.sessionOpenToNetwork = [](void* c, uint32_t port, char* error, uint32_t capacity) -> int32_t {
+            std::string why = "no game session in this process";
+            ISessionControl* session = sessionControl();
+            if (port <= 0xFFFF && session && session->openToNetwork(*static_cast<ClientHost*>(c), static_cast<uint16_t>(port), &why)) return 1;
+            if (port > 0xFFFF) why = "no such port";
+            if (error && capacity) std::snprintf(error, capacity, "%s", why.c_str());
+            return 0;
+        };
+        a.sessionCloseToNetwork = [](void* c) {
+            if (ISessionControl* session = sessionControl()) session->closeToNetwork(*static_cast<ClientHost*>(c));
+        };
+        a.sessionOpenToNetworkActive = [](void* c) -> int32_t {
+            const ISessionControl* session = sessionControl();
+            return session && session->openToNetworkActive(*static_cast<ClientHost*>(c)) ? 1 : 0;
+        };
         a.processIsLocal = [](void* p) -> int32_t { return p && static_cast<IInstanceHost*>(p)->isLocal() ? 1 : 0; };
         a.processPaused = [](void* p) -> int32_t { return static_cast<IInstanceHost*>(p)->paused() ? 1 : 0; };
         a.processSetPaused = [](void* p, int32_t paused) { static_cast<IInstanceHost*>(p)->setPaused(paused != 0); };

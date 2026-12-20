@@ -45,6 +45,12 @@ public:
         ClientSettings remoteClient;  // clientSettings(project)
         // Opens a connection to "host[:port]" (ENet in the game client). Null: no remote play.
         std::function<std::unique_ptr<ITransport>(const std::string& address, std::string* error)> connectRemote;
+        // Host co-op: listens for friends on a port (ENet in the game client; port 0: the project's
+        // Network port). Null: a local game cannot be opened to the network.
+        std::function<std::unique_ptr<ITransport>(uint16_t port, std::string* error)> listenRemote;
+        // Players who join a local game over the network: unreliable bytes per tick each (Network >
+        // snapshotBudgetBytes; the local player keeps localServer.snapshotBudgetBytes).
+        uint32_t remoteSnapshotBudgetBytes = 1200;
         // Prepares a new client before its game code starts: map loader, input, package hooks.
         std::function<void(ClientHost&)> prepareClient;
         // Before a client goes away (packages' hooks).
@@ -72,12 +78,18 @@ public:
     bool connect(ClientHost& client, const std::string& address, std::string* error) override;
     void leave(ClientHost& client) override;
     void quit() override { quitRequested_ = true; }
+    bool openToNetwork(ClientHost& client, uint16_t port, std::string* error) override;
+    void closeToNetwork(ClientHost& client) override;
+    bool openToNetworkActive(const ClientHost& client) const override;
     bool quitRequested() const { return quitRequested_; }  // the game's code asked to close (Session.Quit)
 
     // The same requests without a client (the game client's command line, tests).
     bool startLocal(const LocalGame& game, std::string* error = nullptr);
     bool connect(const std::string& address, std::string* error = nullptr);
     void leave();
+    bool openToNetwork(uint16_t port, std::string* error = nullptr);
+    void closeToNetwork();
+    bool openToNetworkActive() const { return local_ && local_->openToNetworkActive(); }
 
     SessionMode mode() const { return mode_; }
     ClientHost* client() { return client_.get(); }

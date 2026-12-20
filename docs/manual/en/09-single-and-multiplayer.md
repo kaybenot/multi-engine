@@ -62,6 +62,24 @@ On the server, [Net.IsLocal](api:ServerNet.IsLocal) says the server runs inside 
 
 **In the editor's play mode** the session stands in for the built game: with start mode `auto` the test clients are in the game at once (`Local` for a single-player game, `Remote` otherwise), with `menu` they stay offline. `Connect` joins the test client to the play server (the address is ignored), `Leave` starts that client again offline while the play server keeps running (Stop ends play mode). `Net.IsLocal` of the play server: `true` for a single-player game, `false` for a multiplayer one (the play server stands in for the dedicated server), for both it follows the last request of a test client.
 
+## Co-op with a host
+
+A player can open their local game to friends: the local server then gets a second transport (ENet, UDP) next to the in-memory network. Friends join with `Session.Connect("address:port")` like any server, and the game's code does not change.
+
+```csharp
+// the host's client, in a local game
+if (Input.WasPressed(Key.O) && Session.IsLocal)
+    if (Session.IsOpenToNetwork) Session.CloseToNetwork(); else Session.OpenToNetwork();
+```
+
+- [Session.OpenToNetwork](api:Session.OpenToNetwork)`(port)`: only in a local game (`Session.IsLocal`) with game type `both`, because friends need `Session.Connect`. Port `0` is the port of Project Settings → Network. Returns `false` (with a warning in the log) when the port is taken.
+- `Session.CloseToNetwork()` disconnects the friends; the host's game goes on. The host leaving the game (`Leave`, quitting) disconnects them too.
+- Without package me.auth the host has the account `local` and friends get guest accounts `guest-<n>` (new for every connection). With me.auth authentication decides as usual.
+- Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
+- `Net.IsLocal` stays `true`, so a pause asked by any player is granted (unless `GlobalSystem.OnPauseRequested` decides otherwise). Cheats and other things allowed "only locally" are then available to friends too.
+- The port must be reachable by friends (a LAN, port forwarding or a VPN). The engine does no NAT traversal.
+- In the editor's play mode `OpenToNetwork` returns `false`: test clients join the play server anyway.
+
 ## Pause and time scale
 
 ```csharp
@@ -134,7 +152,5 @@ For singleplayer and both the build window warns that the server's code goes to 
 - **Logic on the server, presentation on the client, state in components.** What breaks a game only on the network is worth avoiding from the start: state the logic needs kept in a client system, assuming the client sees every entity (it sees only those in range), decisions (a hit, picking up an item) made on the client.
 - **Checking messages from the client stays.** It costs nothing and the game is ready for co-op.
 - **`[Sync]` and `OwnerOnly` still decide** what the client sees. In a single-player game this is not about security but about the code working the same way in both modes.
-
-Co-op with a host (a player opens their local game to friends) is a future step: the local server will get a second transport (ENet) next to the in-memory network, and the game's code will not change.
 
 Step by step: [6. A single-player game](singleplayer.md). A sample to import: package [Netcode](package:me.netcode) → **Main Menu**.

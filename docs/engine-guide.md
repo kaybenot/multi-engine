@@ -553,6 +553,7 @@ A single-player game is a client that runs the server in its own process (**the 
 | **Pause** | `Simulation.Paused` and `Simulation.TimeScale` (server), `Session.RequestPause(bool)` and `Net.ServerPaused` (client). While paused the server does not tick, and the client's interpolation stops with it. |
 | **Saved games** | `SaveGames.SaveAsync(slot)` / `LoadAsync` / `List` / `Latest` / `Delete`: all map instances, the global world, characters and player owners, simulation time. `[Transient]` skips momentary state. Files `Saves/<slot>.mesave` next to Prefs, saved atomically with a `.bak`. |
 | **Local network** | Network → Local game: 60 Hz, 1.5 ticks of interpolation, no snapshot budget. Prediction stays. A player without `me.auth` has the account `local`. |
+| **Host co-op** | `Session.OpenToNetwork(port)` opens a local game to friends: the local server gets a second transport (ENet, UDP) next to the in-memory network, and friends join with `Session.Connect`. Needs game type `both`; `Session.CloseToNetwork()` disconnects them. No NAT traversal: the port must be reachable (LAN, port forwarding, VPN). |
 | **Build** | `singleplayer`: only the client folder, with `Game.Server.dll` and the server parts of packages. `both`: such a client + a dedicated server. The build window warns that server code goes to players. |
 
 More: the manual page [Single- and multiplayer games](manual/en/09-single-and-multiplayer.md), the tutorial [Single-player game](tutorials/en/07-singleplayer.md), the design: [design/singleplayer.md](design/singleplayer.md).

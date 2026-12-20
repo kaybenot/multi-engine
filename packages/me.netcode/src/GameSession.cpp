@@ -96,6 +96,40 @@ bool GameSession::connect(const std::string& address, std::string* error) {
 
 void GameSession::leave() { request_ = Request::Leave; }
 
+bool GameSession::openToNetwork(ClientHost&, uint16_t port, std::string* error) { return openToNetwork(port, error); }
+void GameSession::closeToNetwork(ClientHost&) { closeToNetwork(); }
+bool GameSession::openToNetworkActive(const ClientHost&) const { return openToNetworkActive(); }
+
+bool GameSession::openToNetwork(uint16_t port, std::string* error) {
+    // GUESS (first version): friends join with Session.Connect, which a singleplayer game does not have,
+    // so host co-op needs gameType both.
+    if (setup_.gameType != GameType::Both) {
+        if (error) *error = "friends join with Session.Connect: host co-op needs Project Settings > Player > Game type: both";
+        return false;
+    }
+    if (!setup_.listenRemote) {
+        if (error) *error = "this program cannot open a game to the network";
+        return false;
+    }
+    // A local game requested in this frame starts at the next update: open it then.
+    if (mode_ != SessionMode::Local || !local_ || !local_->running() || request_ != Request::None) {
+        if (error) *error = "not in a local game (Session.StartLocal first)";
+        return false;
+    }
+    if (local_->openToNetworkActive()) return true;
+    std::string why;
+    auto listener = setup_.listenRemote(port, &why);
+    if (!listener) {
+        if (error) *error = why.empty() ? std::string("cannot listen on the network") : why;
+        return false;
+    }
+    return local_->openToNetwork(std::move(listener), error);
+}
+
+void GameSession::closeToNetwork() {
+    if (local_) local_->closeToNetwork();
+}
+
 void GameSession::apply() {
     const Request request = std::exchange(request_, Request::None);
     if (request == Request::None) return;
@@ -136,6 +170,7 @@ bool GameSession::startLocalServer(std::string* error) {
     LocalServer::Settings settings;
     settings.server = setup_.localServer;
     settings.localAccount = true;
+    settings.remoteSnapshotBudgetBytes = setup_.remoteSnapshotBudgetBytes;
     // LocalGame::save: the game's slot. Saved before: continued; otherwise a new game saved there later.
     const bool load = !game_.save.empty() && saveGameExists(game_.save);
     settings.openDefaultMap = !load;
@@ -241,7 +276,10 @@ std::string GameSession::status() const {
     if (mode_ == SessionMode::None) return "menu";
     if (client_->connected()) {
         const PlayerAccount& account = client_->account();
-        if (mode_ == SessionMode::Local) return where;
+        if (mode_ == SessionMode::Local) {
+            if (!local_ || !local_->openToNetworkActive()) return where;
+            return std::format("{}, open to the network ({} connected)", where, local_->remoteConnections());
+        }
         return account.displayName.empty() ? std::format("{}  player {}", where, client_->id()) : std::format("{}  {}", where, account.displayName);
     }
     if (client_->phase() == ClientHost::Phase::Offline) return "signing in...";

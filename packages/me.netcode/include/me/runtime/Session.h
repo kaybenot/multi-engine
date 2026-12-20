@@ -39,6 +39,21 @@ public:
     virtual bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) = 0;
     virtual bool connect(ClientHost& client, const std::string& address, std::string* error) = 0;
     virtual void leave(ClientHost& client) = 0;
+    // Host co-op: the local game this client runs takes players over the network too (port 0: the
+    // project's Network port) until closeToNetwork or the game ends. Carried out at once (the answer
+    // says whether the port could be opened). Only a game client in a local game of a game with
+    // gameType both (friends join with connect); play mode already runs several clients.
+    virtual bool openToNetwork(ClientHost& client, uint16_t port, std::string* error) {
+        (void)client;
+        (void)port;
+        if (error) *error = "this program cannot open a game to the network";
+        return false;
+    }
+    virtual void closeToNetwork(ClientHost& client) { (void)client; }
+    virtual bool openToNetworkActive(const ClientHost& client) const {
+        (void)client;
+        return false;
+    }
     // The player closes the game (a menu's Quit). The game client ends after this frame; the editor's
     // play mode only notes it.
     virtual void quit() {}

@@ -10,6 +10,8 @@ namespace Samples.MainMenu;
 //   J    join the server at 127.0.0.1 (multiplayer / both; in play mode the play server stands in)
 //   K    save now (the server saves; only in a local game)
 //   P    pause / resume (a local game pauses at once; a dedicated server asks the game's code)
+//   O    open / close the local game to friends (host co-op, Game type both): they press J with your address
+//        (in play mode test clients join the play server anyway, so it only says so)
 //   Q    leave the game and go back to this menu: a local game is saved into its slot first
 // (In the editor F5 stops play mode and Esc gives the mouse back to the editor, so neither is used here.)
 // This package has no UI, so the menu is written to the console; with package me.ui the same calls go
@@ -53,12 +55,24 @@ public sealed class MainMenuSystem : ClientSystem
         if (Input.WasPressed(Key.Q)) Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
         else if (Input.WasPressed(Key.P)) Session.RequestPause(!Net.ServerPaused);
         else if (Input.WasPressed(Key.K) && Session.IsLocal) Net.Send(new SaveGameRequest(Slot));
+        else if (Input.WasPressed(Key.O) && Session.IsLocal)
+        {
+            if (Session.IsOpenToNetwork)
+            {
+                Session.CloseToNetwork();
+                Log.Info("[menu] closed to friends");
+            }
+            else if (Session.OpenToNetwork())
+            {
+                Log.Info("[menu] open to friends: they join with your address (O: close)");
+            }
+        }
     }
 
     [Handler]
     void OnSession(in SessionChanged e)
     {
-        if (e.Mode == SessionMode.Local) Log.Info("[menu] local game: the server runs in this client. K: save, Q: save and back to the menu");
+        if (e.Mode == SessionMode.Local) Log.Info("[menu] local game: the server runs in this client. K: save, O: open to friends, Q: save and back to the menu");
         else if (e.Mode == SessionMode.Remote) Log.Info("[menu] connecting to the server... Q: back to the menu");
     }
 
