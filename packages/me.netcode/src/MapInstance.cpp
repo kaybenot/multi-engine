@@ -159,7 +159,9 @@ void MapInstance::tick() {
         events.endFrame();  // delivers what physics emitted; events older than a tick are dropped
     }
     updateAttachments(world_);  // attached entities follow their parents (as the tick left them)
-    if (fidelityId_ != kInvalidComponent && (groups_ || !world_.entitiesWith(fidelityId_).empty())) {
+    // groups, and the history of their members and of every entity with a HistoryShape (lag compensation)
+    if (fidelityId_ != kInvalidComponent && (groups_ || !world_.entitiesWith(fidelityId_).empty() ||
+                                              (historyShapeId_ != kInvalidComponent && !world_.entitiesWith(historyShapeId_).empty()))) {
         ME_PROFILE_SCOPE("Groups and history");
         updateGroups();
     }

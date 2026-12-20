@@ -398,6 +398,9 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address."));
+        changed |= ui::sliderFloat(tr("Max rewind"), &n.security.maxRewindMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 2000.0f, 1.0f);
+        help(tr("Lag compensation (History.Raycast): a hitscan shot sees targets where the shooter's screen showed them, but never further "
+                "back than this. A player with a higher ping must lead its targets."));
         changed |= ImGui::Checkbox(tr("Encrypt connections"), &n.security.encryption);
         help(tr("Every connection starts with a key exchange and every packet is encrypted and signed. The dedicated server keeps its key in "
                 "server.key and writes the public half to server.pub: put it in client.json (\"serverKey\") so clients refuse any other server. "

@@ -1609,6 +1609,97 @@ void testNoGroupsNoCost() {
     SC_CHECK(sc.client(0).groupViews().groups().empty());
 }
 
+// ---------------------------------------------------------------- lag compensation of hitscan (network-security.md, stage 3)
+
+// A player with a 100 ms ping shoots at a moving target where its screen showed it: the server, rewinding the target to
+// the shooter's view time, counts the hit, although the target is far from there by the time the shot arrives. A claimed
+// view time a second back is clamped (the shot at where the target was then misses), and an entity without a group is
+// recorded because it has a HistoryShape.
+void testHitscanLagCompensation() {
+    std::printf("lag compensation: a hitscan shot hits where the shooter saw the target\n");
+    ArenaModule game;
+    game.spawnAt = [](ClientId) { return Vec3{0.0f, 0.0f, 0.0f}; };
+    EntityId target = kInvalidEntity;
+    float serverTime = 0.0f;
+    game.serverStart = [&](MapInstance& s) {
+        target = s.world().create();
+        s.world().add<Transform>(target)->position = {0, 0, 10};
+        *s.world().add<HistoryShape>(target) = HistoryShape{};  // radius 0.4, 1.8 tall: no NetFidelity, no group
+    };
+    game.serverTick = [&](MapInstance& s, float dt) {
+        serverTime += dt;
+        if (Transform* t = s.world().get<Transform>(target)) t->position.x = 10.0f * serverTime;  // 10 m/s along x
+    };
+    struct Shot {
+        bool taken = false;
+        NetTime shotTime = 0, viewTime = 0;
+        float aimX = 0;
+    } shot;
+    game.clientTick = [&](ClientHost& c, int index, float) {
+        if (index != 0 || shot.taken || c.netNow() < 1500 * kNetMillisecond || target == kInvalidEntity) return;
+        Transform t;
+        if (!c.sampleTransform(target, t)) return;
+        shot.taken = true;
+        shot.shotTime = c.netNow();
+        shot.viewTime = c.viewTime(target);
+        shot.aimX = t.position.x;
+    };
+    Scenario sc(game, {.clients = 1, .tickRate = 60, .network = {.latencyMs = 50}});
+    SC_CHECK(sc.start());
+    sc.client(0).enableRealtime();
+    SC_CHECK(sc.runUntil([&] { return shot.taken; }, 5.0));
+    sc.run(0.1);  // the shot "arrives" (an RPC or an input would take ~50 ms)
+    MapInstance& s = sc.instance();
+    SC_CHECK(s.history().recording(target));
+    const ClientId shooter = sc.client(0).id();
+    const float nowX = s.world().get<Transform>(target)->position.x;
+    std::printf("  shown at x %.2f, now at x %.2f, rewound %.0f ms\n", shot.aimX, nowX,
+                static_cast<double>(shot.shotTime - shot.viewTime) / static_cast<double>(kNetMillisecond));
+    SC_CHECK(nowX - shot.aimX > 1.0f);  // without compensation the shot misses by far
+
+    PastRay ray;
+    ray.shooter = shooter;
+    ray.shotTime = shot.shotTime;
+    ray.viewTime = shot.viewTime;
+    ray.origin = {shot.aimX, 1.0f, 0.0f};
+    ray.direction = {0, 0, 1};
+    ray.maxDistance = 30.0f;
+    ray.ignore = game.players.count(shooter) ? game.players[shooter] : kInvalidEntity;
+    PastHit hit;
+    SC_CHECK(s.raycastPast(ray, hit));
+    SC_CHECK(hit.entity == target && !hit.world);
+    SC_CHECK(std::abs(hit.distance - 9.6f) < 0.05f);  // the capsule's front (z 10 - 0.4)
+    SC_CHECK(std::abs(static_cast<double>(hit.time - shot.viewTime)) < 1.0 * kNetMillisecond);
+
+    // the same shot aimed where the target is now misses in the past
+    PastRay atNow = ray;
+    atNow.origin.x = nowX;
+    SC_CHECK(!s.raycastPast(atNow, hit));
+
+    // a view time claimed a second back is clamped: where the target was then is not where the shot looks
+    PastRay cheat = ray;
+    cheat.viewTime = shot.shotTime - 1000 * kNetMillisecond;
+    SC_CHECK(shot.shotTime - s.pastTimeFor(cheat, target) <= 250 * kNetMillisecond);
+    HistoryState then;
+    SC_CHECK(s.history().tryGet(target, cheat.viewTime, HistoryAxis::Server, then));
+    cheat.origin.x = then.position.x;
+    SC_CHECK(!s.raycastPast(cheat, hit));
+    // a wall (the physics world, now) between the shooter and the target stops the shot
+    const EntityId wall = s.world().create();
+    s.world().add<Transform>(wall)->position = {shot.aimX, 0.0f, 5.0f};
+    s.world().add<Collider>(wall)->size = {2.0f, 4.0f, 0.5f};
+    sc.run(0.05);
+    SC_CHECK(s.raycastPast(ray, hit));
+    SC_CHECK(hit.world && hit.entity == wall && std::abs(hit.distance - 4.75f) < 0.05f);
+    PastRay throughWalls = ray;
+    throughWalls.worldLayers = 0;
+    SC_CHECK(s.raycastPast(throughWalls, hit) && hit.entity == target);
+    // a shot from the future is moved back to the server's now
+    PastRay future = ray;
+    future.shotTime = s.netNow() + 5000 * kNetMillisecond;
+    SC_CHECK(s.pastTimeFor(future, target) <= s.netNow());
+}
+
 // ---------------------------------------------------------------- stage 5: judging interactions
 
 constexpr uint32_t kHitType = 0;
@@ -2498,6 +2589,7 @@ int main(int argc, char** argv) {
         {"testStateHistory", testStateHistory},
         {"testGroupViews", testGroupViews},
         {"testNoGroupsNoCost", testNoGroupsNoCost},
+        {"testHitscanLagCompensation", testHitscanLagCompensation},
         {"testTargetViewJudging", testTargetViewJudging},
         {"testLagSwitchJudging", testLagSwitchJudging},
         {"testThreeWayCausality", testThreeWayCausality},

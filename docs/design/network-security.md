@@ -1,6 +1,6 @@
 # Network security: limits, encryption, lag compensation, NAT traversal
 
-Status: **stages 1–2 implemented** (limits against abusive clients, the ENet slot fix, encrypted connections). Stages 3–4 are planned below.
+Status: **stages 1–3 implemented** (limits against abusive clients, the ENet slot fix, encrypted connections, lag compensation for hitscan). Stage 4 is planned below.
 Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Project Settings → Network, `runtime/server`,
 `runtime/client`.
 
@@ -97,17 +97,32 @@ ServerHello, another version, tampered, replayed, skipped, reordered and too old
 ENet" (verified, unverified, a wrong key, plaintext to an encrypting server, encryption to a plain server, both off). The
 existing "gameplay over UDP (ENet)" test now runs encrypted.
 
-## 5. Stage 3: lag compensation for hits (planned)
+## 5. Stage 3: lag compensation for hitscan (implemented)
 
-What exists covers melee and projectiles in high-fidelity groups. Missing for shooters:
+What existed covered melee and projectiles in high-fidelity groups (`me.interactions`, `me.projectiles`: judged on the
+history, as the player saw it). Added for shooters:
 
-- **Recording without groups:** entities with `HistoryShape` and a `LagCompensated` flag are always recorded (every player's
-  character in a shooter), not only while they are in a group.
-- **A hitscan helper:** `History.Raycast(shooter, origin, direction, maxDistance, out hit)`: for every candidate it rewinds to
-  the time the shooter saw it (`NetView.ViewTimeOf` in a group, else the client's interpolation delay plus its input lag),
-  stops at the static world (a physics raycast through a hook `me.physics` registers, because `me.netcode` must not depend on
-  physics), and limits the rewind (`maxRewindMs`, 250 ms by default) so a very high ping does not shoot around corners.
-- The Interaction Debugger shows the rewound capsules of a shot.
+- **Recording without groups:** every entity with a `HistoryShape` is recorded each tick, in a group or not (before, only
+  group members and a second after they left). A game without `HistoryShape` and `NetFidelity` still pays nothing.
+- **`MapInstance::raycastPast(PastRay, PastHit&)`** (C#: `History.Raycast`): every entity with history is rewound to the
+  time the shooter showed it (`pastTimeFor`): a group member by the delay the shooter reported for its group
+  (`viewOffset`, clamped to its tier already); any other by the shot's `viewTime`, which the client takes from
+  `NetView.ViewTimeOf` (its interpolation time) and sends with the shot. The server clamps: the shot's time to
+  `[now - maxInputAge, now]`, the rewind to `min(maxRewindMs, the Engaged view offset its lag allows + the interpolation
+  delay)`. Ray against each capsule at its time (analytic ray-capsule; a thick shot adds its radius).
+- **Walls:** the physics world as it is now (`PhysicsWorld::raycast` on the instance; no new hook was needed, the interface
+  is in the core) stops the shot; bodies of entities with history are passed through, their past capsule counts instead.
+  `worldLayers` picks the layers (0: nothing stops it).
+- **Setting:** Network → Security → Max rewind (250 ms). `ServerSettings::lagCompensation.interpolationDelay` comes from the
+  project's interpolation delay (local games: their own).
+
+Not done: the Interaction Debugger does not draw past shots yet; a game that wants it can add a history event
+(`History.AddEvent`).
+
+Test (`tests/realtime`, "testHitscanLagCompensation"): a client with a 100 ms ping shoots at a target moving 10 m/s where
+its screen showed it (2.5 m behind the target's place on the server when the shot arrives): hit, rewound to the
+client's view time; the same ray at the target's current place misses; a view time claimed a second back is clamped to
+250 ms; a wall added in between stops the shot (and `worldLayers = 0` passes it); a shot from the future is moved to now.
 
 ## 6. Stage 4: NAT traversal for host co-op (planned)
 
@@ -123,3 +138,4 @@ What exists covers melee and projectiles in high-fidelity groups. Missing for sh
 
 - Stage 1: done.
 - Stage 2: done.
+- Stage 3: done.

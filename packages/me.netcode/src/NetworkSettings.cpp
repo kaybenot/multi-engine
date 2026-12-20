@@ -41,7 +41,8 @@ json NetworkSettings::write() const {
               {"kilobytesPerSecond", security.kilobytesPerSecond},
               {"maxStrikes", security.maxStrikes},
               {"maxConnectionsPerAddress", security.maxConnectionsPerAddress},
-              {"encryption", security.encryption}}},
+              {"encryption", security.encryption},
+              {"maxRewindMs", security.maxRewindMs}}},
             {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
 }
 
@@ -82,7 +83,9 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "maxStrikes", security.maxStrikes);
         jsonRead(*it, "maxConnectionsPerAddress", security.maxConnectionsPerAddress);
         jsonRead(*it, "encryption", security.encryption);
+        jsonRead(*it, "maxRewindMs", security.maxRewindMs);
     }
+    security.maxRewindMs = std::clamp(security.maxRewindMs, 0.0f, 2000.0f);
     security.rpcsPerSecond = std::clamp(security.rpcsPerSecond, 0.0f, 100000.0f);
     security.rpcBurst = std::clamp(security.rpcBurst, 1.0f, 100000.0f);
     security.kilobytesPerSecond = std::clamp(security.kilobytesPerSecond, 0.0f, 1000000.0f);
@@ -155,6 +158,9 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;
     s.limits.bytesBurst = std::max(64.0f * 1024.0f, s.limits.bytesPerSecond * 4.0f);  // a few seconds' worth
     s.limits.maxStrikes = network.security.maxStrikes;
+    s.lagCompensation.interpolationDelay =
+        local ? network.local.interpolationTicks / static_cast<float>(network.local.tickRate) : network.interpolationDelay;
+    s.lagCompensation.maxRewindMs = network.security.maxRewindMs;
     return s;
 }
 

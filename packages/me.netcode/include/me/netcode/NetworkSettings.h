@@ -57,6 +57,7 @@ struct NetworkSettings {
         float maxStrikes = 20.0f;           // points for malformed or dropped messages before a kick (0: never)
         uint32_t maxConnectionsPerAddress = 16;  // connections from one IP address at once (0: no limit)
         bool encryption = true;             // encrypted connections (server and client must agree; off: plain UDP)
+        float maxRewindMs = 250.0f;         // lag compensation: a shot never sees the world further back than this
     } security;
     struct Local {
         uint32_t tickRate = 60;             // Hz
