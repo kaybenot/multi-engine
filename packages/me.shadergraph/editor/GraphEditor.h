@@ -104,6 +104,8 @@ private:
     std::string nodeTitle(const Node& node) const;
     void drawInspector();
     void drawGraphSettings();
+    void drawSubgraphSettings();
+    bool usesSubgraph(uint64_t subgraph) const;
     void drawNodeSettings(Node& node);
     void drawPropertySettings(Property& property);
     bool drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width, float zoom);

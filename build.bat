@@ -12,9 +12,9 @@ rem    build.bat editor [args]    builds and starts the editor (e.g. --project D
 rem
 rem  Release is the default so that the editor used every day is the fast one; a Debug editor has "[Debug]" in its title.
 rem    build.bat clean            deletes build\ and bin\
-rem    build.bat web              the renderer experiment in the browser (Emscripten, the browser's WebGPU):
-rem                               build\web\me_web_probe.html; needs emsdk (the EMSDK variable or emcc in PATH) and the .wgsl
-rem                               shaders of an earlier build (packages\me.graphics.webgpu\web\CMakeLists.txt)
+rem    build.bat web [test]       the engine for the browser (Emscripten 6.0.2: the EMSDK variable or emcc in PATH):
+rem                               build\web\bin with MultiEngineWeb.o, what a game's web build links (docs\design\web-builds.md),
+rem                               and me_web_probe.html; "web test" also builds the engine tests and runs them in Node.js
 rem
 rem  Every build installs the engine's SDK into build\<Config>\sdk (cmake --install): headers, libraries and
 rem  find_package(MultiEngine). The editor builds projects' C++ packages against it, and package authors can build
@@ -38,6 +38,8 @@ cd /d "%~dp0"
 set "CONFIG="
 set "ACTION=build"
 set "FORCE=0"
+set "WEB=0"
+set "WEBTEST=0"
 set "EDITORARGS="
 :args
 if "%~1"=="" goto args_done
@@ -45,7 +47,7 @@ if /i "%~1"=="release" ( set "CONFIG=Release" & shift & goto args )
 if /i "%~1"=="debug"   ( set "CONFIG=Debug"   & shift & goto args )
 if /i "%~1"=="test"    ( set "ACTION=test"    & shift & goto args )
 if /i "%~1"=="clean"   ( set "ACTION=clean"   & shift & goto args )
-if /i "%~1"=="web"     ( set "ACTION=web"     & shift & goto args )
+if /i "%~1"=="web"     ( set "WEB=1"          & shift & goto args )
 if /i "%~1"=="force"   ( set "FORCE=1"        & shift & goto args )
 if /i "%~1"=="editor"  ( set "ACTION=editor"  & shift & goto collect_editor )
 echo Unknown argument: %~1
@@ -56,6 +58,11 @@ set "EDITORARGS=!EDITORARGS! %1"
 shift
 goto collect_editor
 :args_done
+rem "web" / "web test": the browser build (its tests with "test")
+if "%WEB%"=="1" (
+    if /i "%ACTION%"=="test" set "WEBTEST=1"
+    set "ACTION=web"
+)
 rem No configuration given: Release, except for the tests (Debug: the engine's assertions are on).
 if not defined CONFIG (
     if /i "%ACTION%"=="test" ( set "CONFIG=Debug" ) else ( set "CONFIG=Release" )
@@ -68,7 +75,7 @@ if /i "%ACTION%"=="clean" (
     exit /b 0
 )
 
-rem The web probe needs no C# and no MSVC compiler, only CMake and Ninja (found below with MSVC).
+rem The browser build needs no C# and no MSVC compiler, only CMake and Ninja (found below with MSVC).
 if /i "%ACTION%"=="web" goto msvc
 
 rem ---------------------------------------------------------------- C#
@@ -232,17 +239,19 @@ if /i "%ACTION%"=="editor" (
 )
 exit /b 0
 
-rem ---------------------------------------------------------------- web probe (Emscripten)
+rem ---------------------------------------------------------------- the engine for the browser (Emscripten)
 :web
 echo.
-echo === Browser experiment (Emscripten) ===
+echo === C++ for the browser (Emscripten) ===
 if defined EMSDK if exist "%EMSDK%\emsdk_env.bat" call "%EMSDK%\emsdk_env.bat" >nul 2>nul
 where emcc >nul 2>nul || ( echo ERROR: Emscripten not found: set EMSDK to the emsdk folder ^(e.g. set EMSDK=D:\Apps\emsdk^) or add emcc to PATH. & exit /b 1 )
-if not exist "build\%CONFIG%\shaders\*.wgsl" ( echo ERROR: no .wgsl shaders in build\%CONFIG%\shaders: run build.bat %CONFIG% first. & exit /b 1 )
-call emcmake cmake -S packages\me.graphics.webgpu\web -B build\web -G Ninja -DCMAKE_BUILD_TYPE=Release "-DME_SHADER_DIR=%CD%\build\%CONFIG%\shaders" || exit /b 1
-cmake --build build\web || exit /b 1
+set "WEBTESTS=OFF"
+if /i "%WEBTEST%"=="1" set "WEBTESTS=ON"
+call emcmake cmake -S . -B build\web -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=%WEBTESTS% || exit /b 1
+if "%WEBTESTS%"=="ON" ( cmake --build build\web || exit /b 1 ) else ( cmake --build build\web --target MultiEngineWeb me_web_probe || exit /b 1 )
 echo.
-echo Done: build\web\me_web_probe.html  (serve this folder over http, e.g. py -m http.server -d build\web, and open it in a browser with WebGPU)
+echo Done: build\web\bin (MultiEngineWeb.o for game builds; me_web_probe.html: serve the folder over http and open it in a browser with WebGPU)
+if "%WEBTESTS%"=="ON" ( ctest --test-dir build\web --output-on-failure || exit /b 1 )
 exit /b 0
 
 rem ---------------------------------------------------------------- helpers

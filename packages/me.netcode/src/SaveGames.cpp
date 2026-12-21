@@ -13,6 +13,7 @@
 #include <sstream>
 
 #include "me/assets/Scene.h"
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Version.h"
 #include "me/replication/ServerHost.h"
@@ -430,7 +431,7 @@ struct ServerHost::Job {
 void ServerHost::startSave(std::shared_ptr<Job> job) {
     job->state = captureState();
     job->header = saveHeader(job->slot, job->header);
-    job->work = std::async(std::launch::async, [job] {
+    job->work = runAsync([job] {
         std::string error;
         return writeSaveGame(job->slot, job->header, job->state, &error) ? std::string() : error;
     });
@@ -464,7 +465,7 @@ uint64_t ServerHost::requestLoad(std::string slot) {
     auto job = std::make_shared<Job>();
     job->load = true;
     job->slot = std::move(slot);
-    job->work = std::async(std::launch::async, [job] {
+    job->work = runAsync([job] {
         std::string error;
         return readSaveGame(job->slot, &job->header, &job->state, &error) ? std::string() : error;
     });

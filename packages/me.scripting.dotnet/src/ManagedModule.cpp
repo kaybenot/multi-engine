@@ -19,6 +19,12 @@
 
 namespace me {
 
+#ifdef __EMSCRIPTEN__
+constexpr bool kWebHosted = true;  // .NET runs first and hosts the engine (DotNetHost::registerFunction)
+#else
+constexpr bool kWebHosted = false;
+#endif
+
 namespace {
 // C# game code: every world's systems, handlers and events per frame
 perf::MetricId scriptsMetric() {
@@ -591,7 +597,7 @@ std::vector<std::filesystem::path> ManagedModule::packageAssemblies(const Packag
             fs::path file = engineManagedDir / (name + ".dll");
             if (m->source == PackageSource::Project && !m->folder.empty() && fs::exists(m->folder / "Plugins" / "Managed" / (name + ".dll"), ec))
                 file = m->folder / "Plugins" / "Managed" / (name + ".dll");
-            if (fs::exists(file, ec)) out.push_back(file);
+            if (kWebHosted || fs::exists(file, ec)) out.push_back(file);  // (a browser: by name, from the .NET bundle)
             else logWarn("package {}: C# assembly {} not found ({})", id, name, file.string());
         }
     }
@@ -610,7 +616,8 @@ std::unique_ptr<ManagedModule> ManagedModule::load(const std::filesystem::path& 
     const fs::path dll = engineManagedDir / "Engine.Managed.dll";
     const fs::path config = engineManagedDir / "Engine.Managed.runtimeconfig.json";
     std::error_code ec;
-    if (!fs::exists(dll, ec) || !fs::exists(config, ec)) {
+    // (in a browser Engine.Managed is part of the .NET bundle that started the engine, not a file)
+    if (!kWebHosted && (!fs::exists(dll, ec) || !fs::exists(config, ec))) {
         if (error) *error = "Engine.Managed.dll not found in " + engineManagedDir.string() + " - run build.bat";
         return nullptr;
     }

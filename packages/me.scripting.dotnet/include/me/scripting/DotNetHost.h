@@ -26,10 +26,15 @@ public:
 
     bool initialized() const { return loadAssemblyAndGetFunctionPointer_ != nullptr; }
 
+    // In a browser the .NET runtime starts first and hosts the engine (one WebAssembly module, see
+    // docs/design/web-builds.md): it hands over its [UnmanagedCallersOnly] entry points before the engine
+    // starts, and getFunction returns them. Unused elsewhere.
+    static void registerFunction(const std::string& typeName, const std::string& method, void* function);
+
 private:
-    void* library_ = nullptr;
-    void* closeFn_ = nullptr;
-    void* hostContext_ = nullptr;
+    [[maybe_unused]] void* library_ = nullptr;  // (unused in a browser)
+    [[maybe_unused]] void* closeFn_ = nullptr;
+    [[maybe_unused]] void* hostContext_ = nullptr;
     void* loadAssemblyAndGetFunctionPointer_ = nullptr;
 };
 

@@ -38,6 +38,7 @@ me_add_package(
         src/LagCompensation.cpp
         src/Telemetry.cpp
         src/GroupsExports.cpp
-    # ws2_32: HTTP (admin channel, the editor's MCP server); monocypher: the hash of a guest's id (LocalServer)
-    PRIVATE_LINK me_monocypher $<$<PLATFORM_ID:Windows>:ws2_32>
+        src/SecureChannel.cpp
+    # HTTP (admin channel, the editor's MCP server); Monocypher: encrypted connections (me/net/SecureChannel.h), the hash of a guest's id (LocalServer)
+    PRIVATE_LINK $<$<PLATFORM_ID:Windows>:ws2_32> me_monocypher
     RUNTIME_FACTORY createNetcodePackage)

@@ -74,7 +74,8 @@ json NetworkSettings::write() const {
               {"mapPort", local.mapPort},
               {"serverLoop", localServerLoopName(local.serverLoop)},
               {"rendezvous", local.rendezvous},
-              {"relay", local.relay}}}};
+              {"relay", local.relay}}},
+            {"webSocket", {{"enabled", webSocket.enabled}, {"port", webSocket.port}, {"allowedOrigins", webSocket.allowedOrigins}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -145,6 +146,15 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "rendezvous", local.rendezvous);
         jsonRead(*it, "relay", local.relay);
     }
+    if (auto it = j.find("webSocket"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "enabled", webSocket.enabled);
+        jsonRead(*it, "port", webSocket.port);
+        webSocket.allowedOrigins.clear();
+        if (auto o = it->find("allowedOrigins"); o != it->end() && o->is_array())
+            for (const json& origin : *o)
+                if (origin.is_string() && !origin.get<std::string>().empty()) webSocket.allowedOrigins.push_back(origin.get<std::string>());
+    }
+    if (webSocket.port == 0) webSocket.port = 7778;
     local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
     local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);
     if (local.snapshotBudgetBytes != 0) local.snapshotBudgetBytes = std::clamp<uint32_t>(local.snapshotBudgetBytes, 200, 1u << 24);

@@ -13,7 +13,9 @@
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 
+#ifndef ME_NO_VULKAN
 #include "VulkanWindow.h"
+#endif
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/rendering/RenderingSettings.h"
@@ -43,7 +45,9 @@ void unregisterWindowBackend(rhi::Backend backend) {
 }
 
 WindowBackendFactory findWindowBackend(rhi::Backend backend) {
+#ifndef ME_NO_VULKAN
     if (backend == rhi::Backend::Vulkan) return [] { return createVulkanWindow(); };
+#endif
     std::lock_guard lock(g_backendsMutex);
     auto it = backends().find(backend);
     return it == backends().end() ? WindowBackendFactory{} : it->second;
@@ -153,7 +157,11 @@ const char* apiName(rhi::Backend backend) { return backend == rhi::Backend::WebG
 AppWindow::AppWindow() = default;
 AppWindow::~AppWindow() { shutdown(); }
 
+#ifdef ME_NO_VULKAN
+VulkanContext* AppWindow::vulkan() { return nullptr; }  // the web build: WebGPU only
+#else
 VulkanContext* AppWindow::vulkan() { return vulkanContextOf(backend_.get()); }
+#endif
 
 bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     shaderDirectory_ = settings.shaderDirectory;
@@ -167,9 +175,14 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     // --- the API (docs/design/rhi.md §7): the one asked for first, then (backendFallback) the other.
     // Each attempt gets a new hidden window: Vulkan needs SDL_WINDOW_VULKAN, which cannot be created
     // without a Vulkan driver at all, and a failed attempt may leave its surface on the window.
+#ifdef ME_NO_VULKAN
+    const rhi::Backend first = rhi::Backend::WebGPU;  // the web build: the browser's WebGPU is the only API
+    std::vector<rhi::Backend> order{first};
+#else
     const rhi::Backend first = context.backend == rhi::BackendChoice::WebGPU ? rhi::Backend::WebGPU : rhi::Backend::Vulkan;
     std::vector<rhi::Backend> order{first};
     if (context.backendFallback) order.push_back(first == rhi::Backend::Vulkan ? rhi::Backend::WebGPU : rhi::Backend::Vulkan);
+#endif
     const bool webgpuAvailable = static_cast<bool>(findWindowBackend(rhi::Backend::WebGPU));
     std::string tried;  // one line "<API>: <why>" for every API that did not run
     auto failed = [&](rhi::Backend api, const std::string& why) {
@@ -269,8 +282,11 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     applyStyle(SDL_GetWindowDisplayScale(window_));
     loadFont();
 
+#ifndef ME_NO_VULKAN
     if (api == rhi::Backend::Vulkan) ImGui_ImplSDL3_InitForVulkan(window_);
-    else ImGui_ImplSDL3_InitForOther(window_);
+    else
+#endif
+        ImGui_ImplSDL3_InitForOther(window_);
     g_window = this;
     if (!backend_->initUi(error)) return false;
     uiBackend_ = true;

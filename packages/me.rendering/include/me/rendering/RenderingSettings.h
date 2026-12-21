@@ -13,6 +13,13 @@ namespace me {
 // so other paths (plain forward, deferred) can be added without changing projects.
 enum class RenderPath : uint8_t { ClusteredForward };
 
+/// Whether a part of the frame runs on the GPU (compute shaders, indirect draws) or the CPU
+/// (docs/design/gpu-culling.md). Auto: the GPU when the scene is big enough for it to pay off and the
+/// device can; Off: always the CPU; On: the GPU whenever the device can. Saved as "auto" / "off" / "on".
+enum class GpuWork : uint8_t { Auto, Off, On };
+const char* gpuWorkName(GpuWork mode);
+bool gpuWorkFromName(std::string_view name, GpuWork& out);
+
 /// The graphics API a game client tries first (docs/design/rhi.md §7): Auto = Vulkan, then WebGPU
 /// (package me.graphics.webgpu) when Vulkan cannot run. Saved as "auto" / "vulkan" / "webgpu".
 enum class GraphicsApi : uint8_t { Auto, Vulkan, WebGPU };
@@ -176,6 +183,11 @@ struct RenderingSettings {
     static constexpr const char* kSection = "Rendering";
     RenderPath renderPath = RenderPath::ClusteredForward;
     uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
+    // Lights -> clusters on the GPU (compute; Auto: from 128 lights in view) or the CPU.
+    GpuWork lightAssignment = GpuWork::Auto;
+    // Culling of the camera and the shadow cascades on the GPU, drawn with (multi-)draw indirect
+    // (Auto: from 256 opaque objects, on devices with indirect first instance: Vulkan).
+    GpuWork gpuCulling = GpuWork::Auto;
     ShadowSettings shadows;
     std::vector<RendererFeatureEntry> features;  // in the order they run at the same injection point
     // Applied under every Volume (the default volume): a .volume asset, 0 = built-in defaults.

@@ -24,6 +24,7 @@
 
 namespace me {
 class AssetDatabase;
+struct MaterialValues;  // me/rendering/RenderComponents.h
 }
 
 namespace me::render {
@@ -36,7 +37,7 @@ struct SceneInstance {
     float color[4];  // tint (sRGB), multiplied with vertex colors
     float roll;
     float highlight;  // 0..1, selection glow
-    float pad[2];
+    float pad[2];     // pad[0]: set by the renderer (the item's MaterialValues: first float4 of them + 1)
 };
 static_assert(sizeof(SceneInstance) == 64);
 
@@ -63,6 +64,9 @@ struct DrawItem {
     // The entity it comes from (0 = none): its last frame's transform gives motion vectors
     // (temporal anti-aliasing, motion blur). Items without one are treated as static.
     uint32_t entity = 0;
+    // The entity's own material values (component MaterialValues; must stay valid until render()
+    // returns): drawn with a copy of the material's values with these changed. Null: the material's.
+    const MaterialValues* values = nullptr;
 };
 
 // What the last render() did. Always collected (cheap); used by the profiler, the F3 overlay and

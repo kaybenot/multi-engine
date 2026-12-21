@@ -10,6 +10,22 @@
 namespace me {
 using nlohmann::json;
 
+const char* gpuWorkName(GpuWork mode) {
+    switch (mode) {
+        case GpuWork::Off: return "off";
+        case GpuWork::On: return "on";
+        default: return "auto";
+    }
+}
+
+bool gpuWorkFromName(std::string_view name, GpuWork& out) {
+    if (name == "auto") out = GpuWork::Auto;
+    else if (name == "off") out = GpuWork::Off;
+    else if (name == "on") out = GpuWork::On;
+    else return false;
+    return true;
+}
+
 const char* renderPathName(RenderPath path) {
     switch (path) {
         case RenderPath::ClusteredForward: return "clusteredForward";
@@ -402,6 +418,8 @@ json RenderingSettings::write() const {
     const RenderingSettings& s = *this;
     return {{"renderPath", renderPathName(s.renderPath)},
             {"maxLights", s.maxLights},
+            {"lightAssignment", gpuWorkName(s.lightAssignment)},
+            {"gpuCulling", gpuWorkName(s.gpuCulling)},
             {"shadows", s.shadows.write()},
             {"features", featuresJson(s.features)},
             {"defaultVolumeProfile", s.defaultVolumeProfile ? AssetDatabase::idToString(s.defaultVolumeProfile) : std::string()},
@@ -418,6 +436,12 @@ json RenderingSettings::write() const {
 void RenderingSettings::read(const json& j) {
     RenderingSettings& s = *this;
     jsonRead(j, "maxLights", s.maxLights);
+    std::string gpuWork;
+    jsonRead(j, "lightAssignment", gpuWork);
+    if (!gpuWorkFromName(gpuWork, s.lightAssignment)) s.lightAssignment = GpuWork::Auto;
+    gpuWork.clear();
+    jsonRead(j, "gpuCulling", gpuWork);
+    if (!gpuWorkFromName(gpuWork, s.gpuCulling)) s.gpuCulling = GpuWork::Auto;
     if (j.is_object() && j.contains("shadows")) s.shadows.read(j["shadows"]);
     s.features.clear();
     if (j.is_object() && j.contains("features") && j["features"].is_array())

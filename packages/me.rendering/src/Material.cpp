@@ -326,17 +326,22 @@ void buildMaterialBlock(const CompiledShader& shader, const MaterialFile* materi
             auto it = material->values.find(p.reference);
             if (it != material->values.end()) v = it->second;
         }
-        switch (p.type) {
-            case ShaderPropertyType::Color:
-                if (!p.hdr)
-                    for (int i = 0; i < 3; ++i) v[i] = srgbToLinear(std::clamp(v[i], 0.0f, 1.0f));
-                break;
-            case ShaderPropertyType::Bool: v[0] = v[0] != 0.0f ? 1.0f : 0.0f; break;
-            case ShaderPropertyType::Int: v[0] = std::round(v[0]); break;
-            default: break;
-        }
+        v = shaderValue(p, v);
         std::memcpy(out.data() + p.offset, v.data(), 16);
     }
+}
+
+std::array<float, 4> shaderValue(const ShaderProperty& p, std::array<float, 4> v) {
+    switch (p.type) {
+        case ShaderPropertyType::Color:
+            if (!p.hdr)
+                for (int i = 0; i < 3; ++i) v[i] = srgbToLinear(std::clamp(v[i], 0.0f, 1.0f));
+            break;
+        case ShaderPropertyType::Bool: v[0] = v[0] != 0.0f ? 1.0f : 0.0f; break;
+        case ShaderPropertyType::Int: v[0] = std::round(v[0]); break;
+        default: break;
+    }
+    return v;
 }
 
 void materialTextures(const CompiledShader& shader, const MaterialFile* material, std::vector<AssetId>& outBySlot) {
