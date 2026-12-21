@@ -104,6 +104,10 @@ struct ComponentDesc {
     // "Combat/Weapons" (C# [Component(Category = ...)]); empty = "Other". Editor metadata only: not part of the
     // schema hash, the network or saved scenes.
     std::string category;
+    // How much its changes matter when a client's snapshot budget runs out (package me.netcode: entities whose changed
+    // components have a higher priority are sent first; 1 = normal). setNetPriority(); a project can override it per
+    // type (Project Settings > Network > Crowds). Server only: not part of the schema hash.
+    float netPriority = 1.0f;
 
     uint64_t unreliableMask = 0;
     uint64_t reliableMask = 0;  // Reliable fields
@@ -148,6 +152,9 @@ public:
     // The editor's group of a registered component (see ComponentDesc::category). Any time: it changes nothing
     // but where the editor lists it.
     bool setCategory(std::string_view name, std::string category);
+    // The replication priority of a registered component (see ComponentDesc::netPriority). Any time before a server
+    // starts with it; clamped to [0.01, 100].
+    bool setNetPriority(std::string_view name, float priority);
 
     void finalize();
     bool finalized() const { return finalized_; }

@@ -28,6 +28,11 @@ struct EnetServerSettings {
     // The seed of the server's identity key (it signs the key exchange; clients that were given its public key check
     // it). None: a new key every start (encrypted, but clients cannot verify the server).
     std::optional<std::array<uint8_t, 32>> identitySeed;
+    // Host co-op over the internet (Rendezvous.h): "host[:port]" of a rendezvous service. The server registers there,
+    // gets a join code (reach()) and punches through its router toward every friend who joins with the code. Empty:
+    // none (friends need the address: a LAN, port mapping, port forwarding).
+    std::string rendezvous;
+    bool relay = true;  // friends whose router does not let a direct path through may come through the service's relay
 };
 
 struct EnetClientSettings {
@@ -45,6 +50,19 @@ std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::
 // Disconnected's data may hold the reason for people (UTF-8: a wrong server key, an encryption mismatch).
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, std::string* error = nullptr);
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, const EnetClientSettings& settings, std::string* error = nullptr);
+
+// Joins a host co-op game by its code (EnetServerSettings::rendezvous): asks the rendezvous service for the host's
+// addresses, punches a path through both routers and connects over it, or through the service's relay when no
+// direct path works. The transport works like connectEnet's (connection 1; Disconnected with a reason when it fails).
+// Without a server key in `settings` the host's key comes from the service.
+struct EnetJoinSettings {
+    std::string rendezvous;  // "host[:port]" of the service (the same as the host's)
+    std::string code;        // what the host's player sees ("K7QM2X"; case, spaces and dashes do not matter)
+    bool punch = true;       // try a direct path first (false: the relay at once)
+    bool relay = true;       // fall back to the relay
+    double punchSeconds = 2.5;  // how long to try a direct path
+};
+std::unique_ptr<ITransport> joinEnet(const EnetJoinSettings& join, const EnetClientSettings& settings, std::string* error = nullptr);
 
 // A server transport that also asks the router to forward its port (PortMapping.h) while it exists: host co-op. The
 // result is logged when it is known (the address friends can use).

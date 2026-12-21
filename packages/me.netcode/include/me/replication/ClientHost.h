@@ -125,6 +125,7 @@ public:
     bool hostPaused() const override { return serverPaused_; }
     bool hostTransform(EntityId e, Transform& out) const override;
     PhysicsWorld* hostPhysics() const override { return physics_.get(); }
+    std::string_view hostMap() const override { return map_; }
     void addHostSystem(std::unique_ptr<HostSystem> system) override { systems_.add(std::move(system)); }
     const SystemSchedule& hostSystems() const override { return systems_; }
     bool owns(EntityId e) const { return id_ != kNoClient && world_.owner(e) == id_; }
@@ -185,6 +186,7 @@ public:
     struct Stats {
         uint64_t snapshotsApplied = 0;
         uint64_t snapshotsDiscarded = 0;  // arrived after a newer one
+        uint64_t snapshotsUnconfirmed = 0;  // applied, but a difference named a value this client did not have: not acknowledged
         uint64_t bytesReceived = 0;
     };
     const Stats& stats() const { return stats_; }
@@ -365,7 +367,8 @@ private:
     bool readComponentInto(BitReader& r, EntityId e, Tick baseline, ComponentId* outId, uint64_t* outMask);
     bool applySnapshot(BitReader& r);
     void applyPending(EntityId e, ComponentId c, Tick baseline);
-    void recordTransform(EntityId e, Tick tick);
+    // interval: the entity's send interval (ServerSettings::crowd); a sample that far back is followed directly
+    void recordTransform(EntityId e, Tick tick, uint32_t interval = 1);
     void forgetEntity(EntityId e);
     void flush();
     void readCharacterAck(BitReader& r);
@@ -423,6 +426,16 @@ private:
     double renderTick_ = 0.0;
 
     std::unordered_map<uint64_t, Tick> baseline_;  // (entity, component) -> tick of spawn/add
+    // (entity, component) -> the numeric values of the last snapshots: what the server's differences are added to
+    std::unordered_map<uint64_t, proto::DeltaHistory> deltas_;
+    // Entities the server sends less often than every tick (far away): shown that much further back, so there are
+    // two samples to interpolate between. lag eases towards interval - 1 ticks.
+    struct EntityRate {
+        uint32_t interval = 1;
+        float lag = 0.0f;
+    };
+    std::unordered_map<EntityId, EntityRate> rates_;
+    void updateRates(float dt);
     std::unordered_map<uint64_t, PendingComp> pending_;
     std::unordered_map<EntityId, std::deque<Sample>> history_;
     std::unordered_map<EntityId, uint8_t> drivenTransform_;  // setTransformDriven

@@ -1,9 +1,9 @@
 #include "me/world/ComponentRegistry.h"
 
-#include <atomic>
-#include <mutex>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <mutex>
 
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
@@ -130,6 +130,16 @@ bool ComponentRegistry::setCategory(std::string_view name, std::string category)
     for (ComponentDesc& c : components_)
         if (c.name == name) {
             c.category = std::move(category);
+            return true;
+        }
+    return false;
+}
+
+bool ComponentRegistry::setNetPriority(std::string_view name, float priority) {
+    if (!(priority > 0.0f)) priority = 0.01f;  // also NaN
+    for (ComponentDesc& c : components_)
+        if (c.name == name) {
+            c.netPriority = std::clamp(priority, 0.01f, 100.0f);
             return true;
         }
     return false;

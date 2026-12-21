@@ -35,6 +35,7 @@
 #include "me/audio/OfflineRender.h"
 #include "me/audio/Plugin.h"
 #include "me/packages/Package.h"
+#include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
 #include "ModProgram.h"
@@ -355,6 +356,8 @@ void testTimeline(AssetId shortId, AssetId toneId) {
     }
 }
 
+#include "NestedTests.inl"
+
 void testParameters(AssetId toneId) {
     AudioEngine& engine = AudioEngine::instance();
     PlayParams p;
@@ -522,6 +525,76 @@ void testAcoustics(AssetId toneId) {
         b = acousticBoxOf(g, t);
         CHECK(near(b.center.x, 10.0f) && near(b.center.z, -3.0f));
         CHECK(near(std::fabs(b.axes[0].z), 2.0f) && near(b.axes[0].x, 0.0f));
+    }
+
+    // materials guessed from names (Entity > Audio > Acoustic Geometry from Models)
+    CHECK(acousticMaterialFromName("Concrete_Wall_01") == 2 && acousticMaterialFromName("oak_floor") == 8);
+    CHECK(acousticMaterialFromName(" SM_Window glass") == 6 && acousticMaterialFromName("BRICKS") == 1);
+    CHECK(acousticMaterialFromName("rug") == 5 && acousticMaterialFromName("thing") == 0 && acousticMaterialFromName("") == 0);
+
+    // a probe volume: like a box, with its spacing and height
+    {
+        AcousticProbes probes;
+        probes.size = {20, 4, 10};
+        probes.spacing = 3.0f;
+        Transform t;
+        t.position = {5, 1, 0};
+        const AcousticProbeVolume v = acousticProbeVolumeOf(probes, t);
+        CHECK(near(v.center.x, 5.0f) && near(v.center.y, 3.0f) && near(v.axes[0].x, 10.0f) && near(v.axes[1].y, 2.0f) && near(v.axes[2].z, 5.0f));
+        CHECK(near(v.spacing, 3.0f) && near(v.height, 1.5f));
+        // a baked file's header
+        std::vector<uint8_t> file;
+        auto put = [&](const void* data, size_t n) { file.insert(file.end(), static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + n); };
+        put("MEAC", 4);
+        const uint32_t header[4] = {1, 3, 2, 77};
+        put(header, sizeof(header));
+        const float volume[14] = {v.center.x, v.center.y, v.center.z, 10, 0, 0, 0, 2, 0, 0, 0, 5, 3, 1.5f};
+        put(volume, sizeof(volume));
+        AcousticProbeInfo info;
+        CHECK(readAcousticProbeInfo(file, info));
+        CHECK(info.version == 1 && info.reverb && info.pathing && info.order == 2 && info.probes == 77);
+        CHECK(near(info.volume.center.y, 3.0f) && near(info.volume.axes[2].z, 5.0f) && near(info.volume.spacing, 3.0f));
+        file[0] = 'X';
+        CHECK(!readAcousticProbeInfo(file, info));
+        CHECK(!readAcousticProbeInfo({}, info));
+    }
+
+    // a world's acoustic geometry for a bake: boxes, and the triangles of a built-in cube (no collision mesh: its
+    // render mesh)
+    {
+        ComponentRegistry registry;
+        registerBuiltins(registry);
+        registerAudioComponents(registry);
+        registry.finalize();
+        World w(registry);
+        const ComponentId transformId = registry.idOf(kTransformName), geometryId = registry.idOf(kAcousticGeometryName);
+        const EntityId wall = w.create(), cube = w.create(), nothing = w.create();
+        for (EntityId e : {wall, cube, nothing}) w.add(transformId, e);
+        static_cast<Transform*>(w.get(transformId, cube))->position = {0, 10, 0};
+        w.add(geometryId, wall);
+        auto* g = static_cast<AcousticGeometry*>(w.add(geometryId, cube));
+        g->shape = static_cast<uint32_t>(AcousticShape::Mesh);
+        g->mesh = 0x4D45'0000'0000'0005ull;  // BuiltinMesh::Cube
+        g->material = 9;
+        auto* missing = static_cast<AcousticGeometry*>(w.add(geometryId, nothing));
+        missing->shape = static_cast<uint32_t>(AcousticShape::Mesh);  // no Model, no mesh
+        AssetDatabase noAssets;
+        std::vector<AcousticBox> boxes;
+        std::vector<AcousticMesh> meshes;
+        const int unread = collectAcousticGeometry(w, noAssets, [&](EntityId e, Transform& out) {
+            out = *static_cast<const Transform*>(w.get(transformId, e));
+            return true;
+        }, boxes, meshes);
+        CHECK(boxes.size() == 1 && meshes.size() == 1 && unread == 1);
+        CHECK(!meshes.empty() && meshes[0].material == 9 && meshes[0].indices.size() >= 36 && meshes[0].id == cube);
+        float lowest = 1e9f;
+        for (const Vec3& v : meshes.empty() ? std::vector<Vec3>{} : meshes[0].vertices) lowest = std::min(lowest, v.y);
+        CHECK(near(lowest, 10.0f));  // the built-in cube stands on its origin, moved up by its Transform
+        const char* from = nullptr;
+        std::vector<Vec3> vertices;
+        std::vector<uint32_t> indices;
+        CHECK(readAcousticTriangles(noAssets, 0x4D45'0000'0000'0005ull, vertices, indices, &from) && std::string(from) == "built-in mesh");
+        CHECK(!readAcousticTriangles(noAssets, 0x1234, vertices, indices, &from));
     }
 
     FakeSpatializer fake;
@@ -713,6 +786,8 @@ void testEngine() {
     testSnapshots(toneId, highId);
     testAcoustics(toneId);
     testVoicesAndMixer(root, toneId, shortId, highId, ev->id);
+    testNested(assets, root, toneId, shortId);
+    testSoundBanks(assets, root, toneId, shortId, highId);
 
     engine.shutdown();
     CHECK(!engine.running());

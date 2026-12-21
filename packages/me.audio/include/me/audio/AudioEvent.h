@@ -168,6 +168,13 @@ struct AudioClip {
     // A note clip (on an instrument track): the pattern it plays (AudioEventDesc::patterns), repeated over the
     // clip's length. Empty: an audio clip.
     std::string pattern;
+    // A nested event: the clip plays another .audioevent (an AssetId) instead of sounds, as an instance of its own
+    // that follows this one: it starts when the playhead reaches the clip (`offset` seconds into the nested
+    // event's timeline), ends with the clip's length (0: when the nested event ends; a looping one plays until
+    // this event stops), moves with this event, and gets this event's parameters of the same names, its volume
+    // (event, track, clip and automation) and pitch. It plays into this event's bus unless it names a bus of its
+    // own. `sounds` and `pattern` are ignored. See AudioEngine.h for what it does not share (the track's chain).
+    AssetId event = 0;
     // Trigger condition: plays only if this parameter is within
     // [conditionMin, conditionMax] when the playhead reaches the instrument. Empty = always.
     std::string conditionParameter;
@@ -299,8 +306,10 @@ struct AudioEventDesc {
     // (clips without a length count as `soundLength`).
     float timelineLength(float soundLength = 0.0f) const;
     const AudioParameterDesc* findParameter(const std::string& name) const;
-    // Every sound the event can play.
+    // Every sound the event can play (its own clips; not the sounds of nested events, see nestedEvents()).
     std::vector<AssetId> allSounds() const;
+    // The events its clips nest (AudioClip::event), each once.
+    std::vector<AssetId> nestedEvents() const;
     // Meters beyond which the event is not heard (cullDistance, or its automatic value); 0 = never culled.
     float effectiveCullDistance() const;
     // Loudness (0..1) at `distance`: distanceGain() of the event's rolloff, faded to 0 at the cull distance.
