@@ -9,6 +9,9 @@
 //     Managed/                        Engine.Managed.dll (+ runtimeconfig) and Game.*.dll
 //                                     (the server gets Game.Server.dll, the client Game.Client.dll;
 //                                     a client with a local server, gameType singleplayer / both, both)
+//     Content.mepak                   the content below, packed (me/core/ContentPackage.h; Player > Pack content,
+//     Audio.mepak, Shaders.mepak      on by default): mounted over Content/, Content/Audio/ and shaders/, so the
+//                                     folders exist only in builds with loose files
 //     Content/Assets/...              maps, scenes, prefabs (+ .meta files with asset ids)
 //     Managed/Database/               database drivers (server only, when the Database module is on)
 //     Content/Library/Imported/       converted meshes (client only)
@@ -82,7 +85,8 @@ private:
     std::filesystem::path dir_;
     GameConfig config_;
     uint32_t context_ = 0;
-    bool loaded_ = false, hotReloadBefore_ = true;  // (AssetManager::hotReload: off while a build runs)
+    bool loaded_ = false, hotReloadBefore_ = true;
+    bool mountedPackages_ = false;  // content packages this runtime mounted (unmounted with it)  // (AssetManager::hotReload: off while a build runs)
     AssetDatabase assets_;
     PackageSet packages_;
     std::unique_ptr<ManagedModule> module_;

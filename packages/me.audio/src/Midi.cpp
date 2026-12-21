@@ -1,4 +1,5 @@
 #include "me/audio/Midi.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -135,7 +136,7 @@ bool readMidi(const std::vector<uint8_t>& bytes, MidiSong& out, std::string* err
 }
 
 bool readMidi(const std::filesystem::path& file, MidiSong& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot open the file";
         return false;

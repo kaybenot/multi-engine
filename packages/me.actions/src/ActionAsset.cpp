@@ -9,6 +9,7 @@
 
 #include "me/core/Hash.h"
 #include "me/replication/Protocol.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::actions {
 
@@ -590,7 +591,7 @@ bool writeActionFile(const std::filesystem::path& file, const ActionDef& d, std:
 }
 
 bool readActionFile(const std::filesystem::path& file, ActionDef& out, std::string* error) {
-    std::ifstream f(file, std::ios::binary);
+    vfs::IStream f(file);
     if (!f) {
         if (error) *error = "cannot read " + file.string();
         return false;

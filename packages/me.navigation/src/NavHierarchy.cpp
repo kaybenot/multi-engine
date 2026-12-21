@@ -14,6 +14,7 @@
 #include <DetourNavMeshQuery.h>
 
 #include "me/navigation/NavMeshBuild.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::nav {
 
@@ -409,7 +410,7 @@ bool NavHierarchy::write(const std::filesystem::path& file, std::string* error) 
 }
 
 bool NavHierarchy::read(const std::filesystem::path& file, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
+    vfs::IStream in(file);
     auto get = [&](void* p, size_t n) {
         in.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
         return static_cast<bool>(in);

@@ -1,4 +1,5 @@
 #include "me/assets/Material.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <cmath>
@@ -48,15 +49,13 @@ float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 
 float linearToSrgb(float c) { return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f; }
 
 bool readFile(const fs::path& path, std::vector<char>& bytes, std::string* error) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    auto in = vfs::open(path);  // loose, or in a game build's content package
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;
     }
-    bytes.resize(static_cast<size_t>(in.tellg()));
-    in.seekg(0);
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    return static_cast<bool>(in) || bytes.empty();
+    bytes.resize(static_cast<size_t>(in->size()));
+    return in->read(0, bytes.data(), bytes.size()) == bytes.size();
 }
 
 struct Reader {
@@ -277,7 +276,7 @@ const char* builtinMaterialName(uint64_t assetId) {
 }
 
 bool readMaterialFile(const fs::path& path, MaterialFile& out, std::string* error) {
-    std::ifstream in(path);
+    vfs::IStream in(path);
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

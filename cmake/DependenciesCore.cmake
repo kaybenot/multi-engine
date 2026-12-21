@@ -15,6 +15,9 @@ endmacro()
 FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz)
 FetchContent_MakeAvailable(nlohmann_json)
 
+# --- zstd: compression of content packages (.mepak), shared with the web probe -----------
+include(${CMAKE_CURRENT_LIST_DIR}/DependenciesZstd.cmake)
+
 # --- ENet: UDP transport for the game server and client (reliable + unreliable channels) ----
 FetchContent_Declare(enet
     URL https://github.com/lsalzman/enet/archive/refs/tags/v1.3.18.tar.gz

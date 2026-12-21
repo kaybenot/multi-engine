@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -20,6 +21,7 @@
 #include "me/ui/UiSystem.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::ui {
 
@@ -58,7 +60,12 @@ ImFont* ImGuiResources::font(AssetId id) {
     if (info) {
         ImFontConfig cfg;
         cfg.OversampleH = 2;
-        f = io.Fonts->AddFontFromFileTTF(info->path.string().c_str(), 32.0f, &cfg);
+        std::vector<uint8_t> bytes;  // loose, or in a game build's content package
+        if (vfs::read(info->path, bytes) && !bytes.empty() && bytes.size() <= static_cast<size_t>(INT_MAX)) {
+            void* data = IM_ALLOC(bytes.size());  // the atlas owns it (frees it with IM_FREE)
+            std::memcpy(data, bytes.data(), bytes.size());
+            f = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes.size()), 32.0f, &cfg);
+        }
     }
     if (!f) {
         logWarn("UI: cannot load the font {}", info ? info->path.string() : AssetDatabase::idToString(id));

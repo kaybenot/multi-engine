@@ -10,6 +10,7 @@
 #include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/navigation/NavMeshFiles.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::nav {
 
@@ -261,8 +262,7 @@ std::shared_ptr<const NavHierarchy> NavMeshSet::hierarchyOf(const std::string& a
         auto graph = std::make_shared<NavHierarchy>();
         std::string error;
         const std::filesystem::path file = folder / (agentFileName(agentName) + ".navgraph");
-        std::error_code ec;
-        if (std::filesystem::exists(file, ec)) {
+        if (vfs::isFile(file)) {  // loose, or in a game build's content package
             if (graph->read(file, &error)) result = std::move(graph);
             else logWarn("navigation: {}", error);
         }

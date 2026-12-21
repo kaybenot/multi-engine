@@ -17,6 +17,7 @@
 #include "me/replication/ClientHost.h"
 #include "me/rhi/PipelineCacheFile.h"
 #include "me/world/World.h"
+#include "me/core/VirtualFiles.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -79,9 +80,10 @@ const ShaderWarmupBridge kBridge{bridgeStatus, bridgeBegin, bridgeProgress, brid
 
 std::vector<SceneRenderer::PipelineRecipe> readPipelineKeys(const fs::path& file) {
     std::vector<SceneRenderer::PipelineRecipe> out;
-    std::ifstream in(file);
+    vfs::IStream in(file);
     std::string line;
     while (std::getline(in, line)) {
+        while (!line.empty() && line.back() == '\r') line.pop_back();  // written in text mode on Windows
         SceneRenderer::PipelineRecipe r;
         if (SceneRenderer::parseRecipe(line, r) && std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
     }
@@ -115,7 +117,7 @@ bool appendPipelineKeys(const fs::path& file, const std::vector<SceneRenderer::P
 
 std::vector<SpawnedPrefab> readSpawnedPrefabs(const fs::path& file) {
     std::vector<SpawnedPrefab> out;
-    std::ifstream in(file);
+    vfs::IStream in(file);
     std::string line;
     while (std::getline(in, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();

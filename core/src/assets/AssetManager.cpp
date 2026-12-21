@@ -8,6 +8,7 @@
 
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 namespace fs = std::filesystem;
@@ -22,7 +23,7 @@ double nowSeconds() {
 FileStamp stampOf(const fs::path& file) {
     std::error_code ec;
     const auto t = fs::last_write_time(file, ec);
-    if (ec) return 0;
+    if (ec) return vfs::isFile(file) ? 1 : 0;  // a file in a content package: there, and it never changes
     const FileStamp stamp = static_cast<FileStamp>(t.time_since_epoch().count());
     return stamp == 0 ? 1 : stamp;  // 0 means "not looked at"
 }

@@ -1,4 +1,5 @@
 #include "me/rendering/VfxEffect.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <charconv>
@@ -202,14 +203,11 @@ bool writeCompiledEffect(const fs::path& path, const CompiledEffect& effect, std
 }
 
 bool readCompiledEffect(const fs::path& path, CompiledEffect& effect, std::string* error) {
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) {
+    std::vector<uint8_t> bytes;
+    if (!vfs::read(path, bytes)) {  // loose, or in a game build's content package
         if (error) *error = "cannot open " + path.string();
         return false;
     }
-    std::vector<uint8_t> bytes(static_cast<size_t>(in.tellg()));
-    in.seekg(0);
-    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     size_t at = 0;
     bool ok = true;
     auto u32 = [&]() -> uint32_t {
