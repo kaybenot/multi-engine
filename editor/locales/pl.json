@@ -922,7 +922,6 @@
     "reads (pull)": "odczytuje (Read)",
     "Ready": "Gotowe",
     "Rebuild Editor from Source": "Przebuduj edytor ze źródeł",
-    "Rebuild the editor with CMake in the engine folder (cmake --build).": "Przebuduj edytor przez CMake w folderze silnika (cmake --build).",
     "Received": "Odebrane",
     "Recent Projects": "Ostatnie projekty",
     "Record": "Nagrywaj",

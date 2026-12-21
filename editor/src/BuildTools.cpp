@@ -130,14 +130,15 @@ void EditorApp::checkBuildEnvironment() {
 
 std::string EditorApp::engineRebuildBlocker() {
     if (!engineHasSources()) return "This is an installed engine without sources: there is nothing to rebuild.";
-#ifndef _WIN32
-    return "Rebuilding from the editor works on Windows only: run ./build.sh in the engine folder.";
-#else
     if (!buildEnv_.checked) checkBuildEnvironment();
     std::string missing;
     for (const BuildEnvironment::Tool& t : buildEnv_.tools)
         if (t.needed && !t.found && t.name != "Engine SDK") missing += (missing.empty() ? "" : ", ") + t.name;
     if (!missing.empty()) return "Build tools are missing (" + missing + "): see build_environment / Tools > Build Tools.";
+#ifndef _WIN32
+    // Linux / macOS: a running program's files can be replaced, so other editors do not block the build
+    return {};
+#else
     // the build overwrites files every editor of this engine keeps open, so the script waits for all of them
     std::string others;
     std::error_code ec;
@@ -206,8 +207,40 @@ void EditorApp::rebuildEngine(const std::string& config) {
     logInfo("{}", trf("Rebuilding the engine ({}): the editor closes now and starts again when the build is done.", name));
     quitAfter_ = 0.3f;  // an answer to engine_rebuild goes out first
 #else
-    (void)config;
-    logInfo("{}", tr("Rebuild the editor with CMake in the engine folder (cmake --build)."));
+    // Linux / macOS: the same with a shell script and build.sh (bash: macOS's sh is no bash)
+    const bool debug = config == "Debug";
+    const char* name = debug ? "Debug" : "Release";
+    const fs::path script = options_.userDir / "rebuild-editor.sh";
+    const fs::path log = options_.userDir / "rebuild-editor.log";
+    const fs::path result = options_.userDir / "rebuild-editor.result";
+#ifdef __APPLE__
+    const char* os = "macos";
+#else
+    const char* os = "linux";
+#endif
+    const fs::path built = options_.engineDir / "build" / (std::string(os) + "-" + (debug ? "debug" : "release")) / "bin";
+    std::error_code ec;
+    fs::create_directories(options_.userDir, ec);
+    fs::remove(result, ec);
+    std::string args;
+    if (projectOpen_) args += " --project " + quoted(project_.root);
+    if (options_.background) args += " --background --user-dir " + quoted(options_.userDir);
+    {
+        std::ofstream out(script, std::ios::binary | std::ios::trunc);
+        out << "#!/usr/bin/env bash\n"
+            << "cd " << quoted(options_.engineDir) << " || exit 1\n"
+            << "while kill -0 " << currentProcessId() << " 2>/dev/null; do sleep 0.5; done  # this editor closes first\n"
+            << "bash ./build.sh " << (debug ? "debug" : "release") << " > " << quoted(log) << " 2>&1\n"
+            << "RC=$?\n"
+            << "echo \"$RC " << name << "\" > " << quoted(result) << "\n"
+            // after a failure the editor that ran comes back (what did not compile was not linked) and shows the errors
+            << "EXE=" << quoted(built / "editor") << "\n"
+            << "if [ \"$RC\" != 0 ] || [ ! -x \"$EXE\" ]; then EXE=" << quoted(options_.binDir / "editor") << "; fi\n"
+            << "exec \"$EXE\"" << args << "\n";
+    }
+    launchDetached("bash " + quoted(script));
+    logInfo("{}", trf("Rebuilding the engine ({}): the editor closes now and starts again when the build is done.", name));
+    quitAfter_ = 0.3f;  // an answer to engine_rebuild goes out first
 #endif
 }
 

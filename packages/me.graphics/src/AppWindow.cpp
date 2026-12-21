@@ -280,7 +280,11 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     if (settings.docking) io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     iniFile_ = settings.imguiIniFile;
     io.IniFilename = iniFile_.empty() ? nullptr : iniFile_.c_str();
-    applyStyle(SDL_GetWindowDisplayScale(window_));
+    // ImGui works in window coordinates: on a Retina Mac (and Wayland with scaling) those are points, and the pixel
+    // density (2) is already in io.DisplayFramebufferScale; only the user's content scale remains (1 on a Mac, 1.5 on
+    // Windows at 150 %, where the density is 1).
+    const float density = SDL_GetWindowPixelDensity(window_);
+    applyStyle(SDL_GetWindowDisplayScale(window_) / (density > 0.0f ? density : 1.0f));
     loadFont();
 
     if (api == rhi::Backend::Vulkan) ImGui_ImplSDL3_InitForVulkan(window_);
