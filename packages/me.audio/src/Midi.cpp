@@ -67,7 +67,8 @@ bool readMidi(const std::vector<uint8_t>& bytes, MidiSong& out, std::string* err
     bool tempoSet = false, meterSet = false;
     for (uint32_t t = 0; t < count && r.ok && r.at < bytes.size(); ++t) {
         if (r.be(4) != 0x4D54726B /* MTrk */) return fail("a broken MIDI track");
-        const size_t end = std::min(bytes.size(), r.at + r.be(4));
+        const uint32_t length = r.be(4);  // read first: in one expression with r.at the order is unspecified (GCC reads r.at first)
+        const size_t end = std::min(bytes.size(), r.at + length);
         MidiTrack track;
         bool programSet = false;
         std::map<int, std::pair<uint64_t, int>> open;  // key + 128 * channel -> (start tick, velocity)

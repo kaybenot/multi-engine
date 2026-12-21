@@ -27,6 +27,24 @@ if(WIN32)
     target_compile_definitions(me_volk PRIVATE VK_USE_PLATFORM_WIN32_KHR)
 endif()
 
+# --- MoltenVK: Vulkan on macOS (over Metal). Prebuilt, next to the executables (libMoltenVK.dylib), which
+# me.graphics loads directly (no Vulkan loader needed; a Vulkan SDK's loader is used instead with ME_VULKAN_LIBRARY).
+if(APPLE)
+    set(ME_MOLTENVK_VERSION 1.4.1)
+    FetchContent_Declare(moltenvk
+        URL https://github.com/KhronosGroup/MoltenVK/releases/download/v${ME_MOLTENVK_VERSION}/MoltenVK-macos.tar
+        SOURCE_SUBDIR __no_cmake__)
+    FetchContent_MakeAvailable(moltenvk)
+    set(_mvk_dylib ${moltenvk_SOURCE_DIR}/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib)
+    if(NOT EXISTS ${_mvk_dylib})
+        file(GLOB_RECURSE _mvk_dylib ${moltenvk_SOURCE_DIR}/*/libMoltenVK.dylib)
+        list(GET _mvk_dylib 0 _mvk_dylib)
+    endif()
+    file(MAKE_DIRECTORY ${ME_BIN_DIR})
+    configure_file(${_mvk_dylib} ${ME_BIN_DIR}/libMoltenVK.dylib COPYONLY)
+    install(FILES ${_mvk_dylib} DESTINATION bin)
+endif()
+
 # --- Vulkan Memory Allocator (header-only; implemented in me.graphics) ------------------
 me_fetch_sources(vma https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.5.0.tar.gz)
 
@@ -64,7 +82,12 @@ set(ASSIMP_BUILD_ASSIMP_TOOLS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_SAMPLES OFF CACHE BOOL "" FORCE)
 set(ASSIMP_INSTALL OFF CACHE BOOL "" FORCE)
 set(ASSIMP_NO_EXPORT ON CACHE BOOL "" FORCE)
-set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "" FORCE)
+# macOS: the system's zlib (assimp's bundled copy defines fdopen away, which Apple's current SDK headers reject)
+if(APPLE)
+    set(ASSIMP_BUILD_ZLIB OFF CACHE BOOL "" FORCE)
+else()
+    set(ASSIMP_BUILD_ZLIB ON CACHE BOOL "" FORCE)
+endif()
 set(ASSIMP_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_INJECT_DEBUG_POSTFIX OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF CACHE BOOL "" FORCE)

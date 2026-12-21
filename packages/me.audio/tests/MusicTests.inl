@@ -362,7 +362,7 @@ void testMidi() {
         'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 2, 0, 96,  // type 1, two tracks, 96 ticks a beat
         'M', 'T', 'r', 'k', 0, 0, 0, 19,                      // the tempo track: 100 bpm (600000 us), 3/4
         0, 0xFF, 0x51, 3, 0x09, 0x27, 0xC0, 0, 0xFF, 0x58, 4, 3, 2, 24, 8, 0, 0xFF, 0x2F, 0,
-        'M', 'T', 'r', 'k', 0, 0, 0, 25,                      // notes: C4 at beat 0 for a beat, E4 at 1 for half
+        'M', 'T', 'r', 'k', 0, 0, 0, 26,                      // notes: C4 at beat 0 for a beat, E4 at 1 for half
         0, 0xFF, 0x03, 4, 'B', 'a', 's', 's', 0, 0x90, 60, 100, 96, 60, 0,  // (running status, velocity 0 = off)
         0, 64, 80, 48, 0x80, 64, 0, 0, 0xFF, 0x2F, 0};
     MidiSong song;

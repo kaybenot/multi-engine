@@ -44,8 +44,11 @@ std::string& packageAssemblyList() {
 namespace {
 
 DotNetHost& host() {
-    static DotNetHost h;  // the CLR lives for the whole process
-    return h;
+    // The CLR lives for the whole process, and so does its host context: never destroyed. hostfxr is loaded after this
+    // object is made, so at exit its own statics are gone before a static host's destructor would call hostfxr_close
+    // (on Linux: "Invalid host context handle marker", then a double free as the process ends).
+    static DotNetHost* h = new DotNetHost;
+    return *h;
 }
 
 std::span<const uint8_t> bytes(const uint8_t* data, uint32_t length) { return {data, length}; }

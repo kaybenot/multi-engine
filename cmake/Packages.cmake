@@ -30,6 +30,13 @@
 
 # Shared library defaults: everything exported (see core/include/me/core/Export.h), output next
 # to the executables, found there at run time on Linux too.
+if(NOT ME_RPATH)  # set by the engine's CMakeLists.txt; the SDK includes this file without it
+    if(APPLE)
+        set(ME_RPATH "@loader_path")
+    else()
+        set(ME_RPATH "$ORIGIN")
+    endif()
+endif()
 
 # Outside the engine's own build (find_package(MultiEngine): a project's package against the SDK) nothing has set the
 # platform or the library type yet: packages are shared libraries for the platform the SDK is used on.
@@ -54,8 +61,8 @@ function(me_shared_library target)
         RUNTIME_OUTPUT_DIRECTORY ${ME_BIN_DIR}
         LIBRARY_OUTPUT_DIRECTORY ${ME_BIN_DIR}
         ARCHIVE_OUTPUT_DIRECTORY ${ME_LIB_DIR}
-        BUILD_RPATH "$ORIGIN"
-        INSTALL_RPATH "$ORIGIN")
+        BUILD_RPATH "${ME_RPATH}"
+        INSTALL_RPATH "${ME_RPATH}")
     foreach(config Debug Release RelWithDebInfo MinSizeRel)
         string(TOUPPER ${config} upper)
         set_target_properties(${target} PROPERTIES

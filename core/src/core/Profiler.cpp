@@ -146,9 +146,24 @@ const char* zoneName(const ZoneDesc* zone) {
     static auto* names = new std::unordered_map<const ZoneDesc*, const char*>();
     std::lock_guard lock(mutex);
     if (auto it = names->find(zone); it != names->end()) return it->second;
+    // Clang: "void (anonymous namespace)::foo(int)", GCC: "void {anonymous}::foo(int)": the parameter list is the last
+    // bracket group, the return type ends at the last space outside brackets
     std::string_view f = zone->function ? zone->function : "";
-    if (const size_t paren = f.find('('); paren != std::string_view::npos) f = f.substr(0, paren);
-    if (const size_t space = f.find_last_of(' '); space != std::string_view::npos) f = f.substr(space + 1);
+    auto lastTopLevel = [](std::string_view text, auto isWanted) -> size_t {
+        int depth = 0;
+        for (size_t i = text.size(); i-- > 0;) {
+            const char c = text[i];
+            if (c == ')' || c == '>') ++depth;
+            else if (c == '(' || c == '<') {
+                if (--depth == 0 && isWanted(c)) return i;
+            } else if (depth == 0 && isWanted(c)) {
+                return i;
+            }
+        }
+        return std::string_view::npos;
+    };
+    if (const size_t paren = lastTopLevel(f, [](char c) { return c == '('; }); paren != std::string_view::npos) f = f.substr(0, paren);
+    if (const size_t space = lastTopLevel(f, [](char c) { return c == ' '; }); space != std::string_view::npos) f = f.substr(space + 1);
     const char* name = intern(f.empty() ? std::string_view("?") : f);
     names->emplace(zone, name);
     return name;
@@ -226,6 +241,10 @@ thread_local ThreadRegistration t_registration;
 uint64_t currentThreadId() {
 #ifdef _WIN32
     return GetCurrentThreadId();
+#elif defined(__APPLE__)
+    uint64_t id = 0;  // pthread_t is a pointer on macOS; this is the system's thread id
+    pthread_threadid_np(nullptr, &id);
+    return id;
 #else
     return static_cast<uint64_t>(pthread_self());
 #endif
@@ -248,6 +267,8 @@ void setThreadName(const char* name) {
     char shortName[16] = {};  // Linux: at most 15 characters
     std::strncpy(shortName, name, 15);
     pthread_setname_np(pthread_self(), shortName);
+#elif defined(__APPLE__)
+    pthread_setname_np(name);  // macOS: only the calling thread, up to 63 characters
 #endif
 }
 

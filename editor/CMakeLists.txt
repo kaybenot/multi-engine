@@ -92,6 +92,8 @@ set(_editor_paths
 target_compile_definitions(me_editor PRIVATE ${_editor_paths})
 if(WIN32)
     target_link_libraries(me_editor PRIVATE dbghelp)  # crash reports (minidumps)
+elseif(APPLE)
+    target_link_libraries(me_editor PRIVATE "-framework Foundation" objc)  # the Trash (NSFileManager, Platform.cpp)
 endif()
 me_warnings(me_editor)
 

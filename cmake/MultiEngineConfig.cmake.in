@@ -32,6 +32,8 @@ if(MSVC)
     # /FS: a package's sources compile in parallel into one program database (/Zi, the Debug default); without it two
     # compilers can collide on the .pdb (C1041), which CI hit with sccache as the launcher
     add_compile_options(/utf-8 /Zc:__cplusplus /permissive- /wd4251 /wd4275 /FS)
+else()
+    add_compile_options(-ffp-contract=off)  # the engine's floating point rules: the same results on every platform
 endif()
 
 function(me_sdk_import name file kind includes deps defs)

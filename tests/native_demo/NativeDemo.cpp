@@ -1,6 +1,7 @@
 #include "NativeDemo.h"
 
 #include <cmath>
+#include <cstdint>
 #include <random>
 #include <unordered_map>
 
@@ -15,6 +16,28 @@ namespace {
 constexpr RpcId kUseAbility = fnv1a32("Demo.UseAbility");
 constexpr RpcId kDamageDealt = fnv1a32("Demo.DamageDealt");
 
+// The standard distributions are implementation-defined: libc++ (macOS) gives other numbers than libstdc++ and MSVC, and
+// the replication fingerprint depends on where the NPCs stand. These give the same numbers everywhere (the ones
+// libstdc++ gives: generate_canonical<float, 24> and Lemire's method), from mt19937, which the standard does fix.
+float unitFloat(std::mt19937& g) {
+    const float r = static_cast<float>(g()) / 4294967296.0f;
+    return r >= 1.0f ? std::nextafter(1.0f, 0.0f) : r;
+}
+float uniformFloat(std::mt19937& g, float a, float b) { return unitFloat(g) * (b - a) + a; }
+int uniformInt(std::mt19937& g, int a, int b) {
+    const uint32_t range = static_cast<uint32_t>(b - a) + 1;
+    uint64_t product = static_cast<uint64_t>(g()) * range;
+    uint32_t low = static_cast<uint32_t>(product);
+    if (low < range) {
+        const uint32_t threshold = (0u - range) % range;
+        while (low < threshold) {
+            product = static_cast<uint64_t>(g()) * range;
+            low = static_cast<uint32_t>(product);
+        }
+    }
+    return a + static_cast<int>(product >> 32);
+}
+
 // ------------------------------------------------------------------ server
 
 class Server final : public IServerListener {
@@ -23,7 +46,6 @@ public:
 
     void onStart() override {
         World& w = host_.world();
-        std::uniform_real_distribution<float> unit(0.0f, 1.0f);
         for (int i = 0; i < cfg_.npcCount; ++i) {
             EntityId e = w.create();
             auto* t = w.add<Transform>(e);
@@ -32,9 +54,9 @@ public:
             h->current = h->max = 100;
             auto* brain = w.add<NpcBrain>(e);
             brain->center = t->position;
-            brain->radius = 5.0f + 20.0f * unit(rng_);
-            brain->phase = 6.28f * unit(rng_);
-            brain->speed = 0.2f + 0.8f * unit(rng_);
+            brain->radius = 5.0f + 20.0f * uniformFloat(rng_, 0.0f, 1.0f);
+            brain->phase = 6.28f * uniformFloat(rng_, 0.0f, 1.0f);
+            brain->speed = 0.2f + 0.8f * uniformFloat(rng_, 0.0f, 1.0f);
         }
         logInfo("[server] spawned {} NPCs", cfg_.npcCount);
     }
@@ -47,8 +69,8 @@ public:
         h->current = h->max = 200;
         w.add<Wallet>(e);
         w.add<Cooldown>(e);
-        std::uniform_real_distribution<float> dir(-1.0f, 1.0f);
-        w.add<Walker>(e)->velocity = Vec3{dir(rng_), 0, dir(rng_)} * 6.0f;
+        const float dx = uniformFloat(rng_, -1.0f, 1.0f);
+        w.add<Walker>(e)->velocity = Vec3{dx, 0, uniformFloat(rng_, -1.0f, 1.0f)} * 6.0f;
         w.setOwner(e, client);
         host_.setViewer(client, e);
         players_[client] = e;
@@ -105,10 +127,8 @@ public:
         if (distanceSq(selfT->position, targetT->position) > cfg_.abilityRange * cfg_.abilityRange) return;
         cd->readyAtTick = host_.currentTick() + host_.settings().tickRate / 2;
 
-        std::uniform_int_distribution<int> dmg(10, 25);
-        std::uniform_int_distribution<int> roll(0, 9);
-        bool crit = roll(rng_) == 0;
-        int amount = dmg(rng_) * (crit ? 2 : 1);
+        bool crit = uniformInt(rng_, 0, 9) == 0;
+        int amount = uniformInt(rng_, 10, 25) * (crit ? 2 : 1);
         hp->current -= amount;
         if (hp->current <= 0) {
             hp->current = hp->max;
@@ -124,8 +144,8 @@ public:
 
 private:
     Vec3 randomPoint() {
-        std::uniform_real_distribution<float> d(-cfg_.areaSize * 0.5f, cfg_.areaSize * 0.5f);
-        return {d(rng_), 0.0f, d(rng_)};
+        const float x = uniformFloat(rng_, -cfg_.areaSize * 0.5f, cfg_.areaSize * 0.5f);
+        return {x, 0.0f, uniformFloat(rng_, -cfg_.areaSize * 0.5f, cfg_.areaSize * 0.5f)};
     }
 
     MapInstance& host_;

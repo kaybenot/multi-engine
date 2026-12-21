@@ -38,11 +38,12 @@ build.bat editor           :: build and start the editor
 build.bat test             :: build and run the tests
 ```
 
-**Linux.** gcc 13+ or clang 17+, CMake, Ninja or make, the .NET 8 SDK:
+**Linux and macOS.** Linux: gcc 13+ or clang 17+, CMake, Ninja, the .NET 8 SDK. macOS (Apple Silicon, experimental): the Xcode command line tools, `brew install cmake ninja`, the .NET 8 SDK. Then:
 
 ```sh
+./build.sh                 # engine, editor, server and client (Release)
+./build.sh editor          # build and start the editor
 ./build.sh release server  # dedicated server only
-./build.sh                 # everything (Debug)
 ```
 
 The first build downloads and compiles the third-party libraries and takes a few minutes. The editor opens on a project hub: create a project from a template, then press F5 to play. To share a compiled engine without sources, run `deploy.bat`.

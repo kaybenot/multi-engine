@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -335,8 +336,8 @@ PropertyOverrides parseOverrides(const char* text) {
             while (!values.empty() && values.front() == ' ') values.remove_prefix(1);
             const size_t comma = values.find(',');
             const std::string_view number = values.substr(0, comma);
-            float f = 0.0f;
-            std::from_chars(number.data(), number.data() + number.size(), f);
+            // strtof, not std::from_chars: Apple's libc++ has from_chars for floats only from macOS 26
+            const float f = std::strtof(std::string(number).c_str(), nullptr);
             v[static_cast<size_t>(i)] = f;
             values = comma == std::string_view::npos ? std::string_view{} : values.substr(comma + 1);
         }

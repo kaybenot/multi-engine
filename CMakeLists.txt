@@ -11,6 +11,10 @@ if(DEFINED ENV{CMAKE_CXX_COMPILER_LAUNCHER} OR CMAKE_CXX_COMPILER_LAUNCHER)
         set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded)
     endif()
 endif()
+# macOS: Apple Silicon, macOS 14+ (std::format and std::to_chars for floats need 13.3+ in Apple's libc++).
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Oldest macOS the engine runs on")
+endif()
 project(MultiEngine VERSION 0.5.0 LANGUAGES C CXX)
 
 # The engine version lives in two places (C++ needs it as a constant); releases change both (scripts/release).
@@ -18,6 +22,12 @@ file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/core/include/me/core/EngineVersion.h _m
 string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" _me_header_version "${_me_version_line}")
 if(NOT "${_me_header_version}" STREQUAL "${PROJECT_VERSION}")
     message(FATAL_ERROR "EngineVersion.h says ${_me_header_version}, CMakeLists.txt says ${PROJECT_VERSION}: keep them equal")
+endif()
+
+# The same floating point results on every platform (the server and a predicting client may run on different ones):
+# no fused multiply-add from separate * and +. Clang contracts by default, on ARM64 (macOS) that changes results.
+if(NOT MSVC)
+    add_compile_options(-ffp-contract=off)
 endif()
 
 # The platform of this build: windows, linux, macos or web (Emscripten: the game client in a browser,
@@ -74,8 +84,14 @@ set(ME_LIB_DIR ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${ME_BIN_DIR})
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${ME_BIN_DIR})
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${ME_LIB_DIR})
-set(CMAKE_BUILD_RPATH "$ORIGIN")
-set(CMAKE_INSTALL_RPATH "$ORIGIN")
+# Libraries are found next to the executable that loads them ($ORIGIN on Linux, @loader_path on macOS).
+if(APPLE)
+    set(ME_RPATH "@loader_path")
+else()
+    set(ME_RPATH "$ORIGIN")
+endif()
+set(CMAKE_BUILD_RPATH "${ME_RPATH}")
+set(CMAKE_INSTALL_RPATH "${ME_RPATH}")
 
 # Compiled engine shaders (SPIR-V) and the shader library shader graphs build on (package
 # me.render.universal).

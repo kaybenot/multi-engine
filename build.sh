@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-#  Multi Engine - build on Linux (the counterpart of build.bat; no IDE needed)
+#  Multi Engine - build on Linux and macOS (the counterpart of build.bat; no IDE needed)
 #
 #    ./build.sh                     engine + editor + tests (Release)
 #    ./build.sh debug               the same in Debug (a several times slower editor: to debug the engine)
@@ -10,18 +10,21 @@
 #    ./build.sh runtime             only the game executables (GameServer + GameClient)
 #    ./build.sh server              only the dedicated server and the rendezvous service (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
-#    ./build.sh clean               remove build/linux-* and bin/
+#    ./build.sh clean               remove build/linux-* (build/macos-*) and bin/
 #    ./build.sh web [test]          the engine for the browser (Emscripten 6.0.2, emsdk_env first): build/web/bin with
 #                                   MultiEngineWeb.o (what a game's web build links, docs/design/web-builds.md) and
 #                                   me_web_probe.html; "web test" also builds the engine tests and runs them in Node.js
 #
-#  Output: build/linux-<config>/bin. The Windows editor uses "./build.sh release runtime"
-#  (or "server") through WSL to make Linux game builds.
+#  Output: build/linux-<config>/bin (build/macos-<config>/bin on a Mac). The Windows editor uses
+#  "./build.sh release runtime" (or "server") through WSL to make Linux game builds.
 #
 #  Needs: CMake 3.20+, a C++20 compiler (g++ 13+ / clang 17+), ninja; for the client and the
 #  editor also the X11/Wayland development packages, e.g. on Ubuntu:
 #    sudo apt install build-essential cmake ninja-build libx11-dev libxext-dev libxrandr-dev \
 #         libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
+#  macOS (Apple Silicon, macOS 14+): the Xcode command line tools (xcode-select --install) and
+#    brew install cmake ninja
+#  Vulkan comes from MoltenVK, which the build downloads and puts next to the executables.
 #  The editor and C# need the .NET 8+ SDK (dotnet).
 #  Extra CMake options: ME_CMAKE_ARGS="-DSOME_OPTION=ON" ./build.sh
 #
@@ -62,7 +65,8 @@ if [ -z "$CONFIG" ]; then
     if [ "$ACTION" = test ]; then CONFIG=Debug; else CONFIG=Release; fi
 fi
 LOWER=$(echo "$CONFIG" | tr '[:upper:]' '[:lower:]')
-BUILDDIR="build/linux-$LOWER"
+if [ "$(uname -s)" = Darwin ]; then OS=macos; else OS=linux; fi
+BUILDDIR="build/$OS-$LOWER"
 
 # The browser: its own build folder (Emscripten), no editor, no server, no C# (the game's web project links C#)
 if [ "$WEB" = 1 ]; then
@@ -81,7 +85,7 @@ if [ "$WEB" = 1 ]; then
 fi
 
 if [ "$ACTION" = clean ]; then
-    rm -rf build/linux-* bin
+    rm -rf "build/$OS-"* bin
     echo "Cleaned."
     exit 0
 fi
@@ -144,10 +148,13 @@ if [ "$FORCE" = 1 ] || [ ! -f "$BUILDDIR/CMakeCache.txt" ] || [ "$(cat "$BUILDDI
     cmake -S . -B "$BUILDDIR" $CONFIGURE_ARGS
     echo "$CONFIGURE_ARGS" > "$BUILDDIR/.configure-args"
 fi
+# ME_BUILD_KEEP_GOING=1: compile everything that can be compiled after an error, so one run shows every error (CI)
+BUILD_ARGS=()
+if [ "${ME_BUILD_KEEP_GOING:-}" = 1 ]; then BUILD_ARGS=(-- -k 0); fi
 if [ ${#TARGETS[@]} -gt 0 ]; then
-    cmake --build "$BUILDDIR" --target "${TARGETS[@]}"
+    cmake --build "$BUILDDIR" --target "${TARGETS[@]}" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
 else
-    cmake --build "$BUILDDIR"
+    cmake --build "$BUILDDIR" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
 fi
 # The SDK: what package authors (and the editor, for project packages with C++) build against.
 if [ ${#TARGETS[@]} -eq 0 ]; then
@@ -173,9 +180,35 @@ if [ "$ACTION" = test ]; then
     if [ -x "$BUILDDIR/bin/managed_auth_tests" ]; then "$BUILDDIR/bin/managed_auth_tests"; fi
     # the editor's tool registry and MCP server (only where the editor is built)
     if [ -x "$BUILDDIR/bin/editor_tools_tests" ]; then "$BUILDDIR/bin/editor_tools_tests"; fi
+    # undo / redo of every window and the background agent mode: the editor itself. Needs a GPU and a desktop
+    # (an X server or Wayland; Xvfb with Mesa's lavapipe works): ME_TEST_SKIP_EDITOR=1 skips it.
+    if [ -x "$BUILDDIR/bin/editor" ] && [ "${ME_TEST_SKIP_EDITOR:-}" != 1 ]; then
+        "$BUILDDIR/bin/editor" --self-test undo --report "$PWD/$BUILDDIR/undo-selftest.json" \
+            || { echo "ERROR: undo in the editor's windows, report: $BUILDDIR/undo-selftest.json"; exit 1; }
+        echo "Undo in the editor's windows: OK"
+        "$BUILDDIR/bin/editor" --self-test agent --report "$PWD/$BUILDDIR/agent-selftest.json" \
+            || { echo "ERROR: background agent mode, report: $BUILDDIR/agent-selftest.json"; exit 1; }
+        echo "Background agent mode: OK"
+    fi
+    # Frame Debugger coverage (needs a GPU: ME_TEST_SKIP_GPU=1 skips it)
+    if [ -x "$BUILDDIR/bin/frame_capture_tests" ] && [ "${ME_TEST_SKIP_GPU:-}" != 1 ]; then
+        "$BUILDDIR/bin/frame_capture_tests" --stress || { echo "ERROR: Frame Debugger coverage (frame_capture_tests)"; exit 1; }
+    fi
     # shader warm-up and the pipeline cache (docs/design/pipeline-cache.md): ME_TEST_SKIP_GPU=1 keeps the GPU part out
     if [ -x "$BUILDDIR/bin/pipeline_cache_tests" ]; then "$BUILDDIR/bin/pipeline_cache_tests"; fi
-    for t in animation_tests audio_tests steamaudio_tests ui_tests chart_tests water_tests deferred_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests; do
+    for t in animation_tests audio_tests; do
+        if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
+    done
+    # an audio effect of a project package (me.audio's sample Custom Effect), built against the SDK and played through
+    if [ -x "$BUILDDIR/bin/audio_tests" ]; then
+        AUDIOPROJ="$PWD/$BUILDDIR/audio-sample-test"
+        rm -rf "$AUDIOPROJ" && cp -r "packages/me.audio/Samples~/CustomEffect" "$AUDIOPROJ"
+        bash ./scripts/build-package.sh "$AUDIOPROJ/Packages/com.example.audiogain/Native" "$AUDIOPROJ/Library/PackageBuilds/com.example.audiogain/obj" \
+            "$AUDIOPROJ/Library/PackageBuilds/com.example.audiogain" "$CONFIG" "$PWD/$BUILDDIR/sdk/cmake" > "$BUILDDIR/audio-sample-test.log" 2>&1 \
+            || { cat "$BUILDDIR/audio-sample-test.log"; echo "ERROR: the sample package with an audio effect"; exit 1; }
+        "$BUILDDIR/bin/audio_tests" --sample-package "$AUDIOPROJ"
+    fi
+    for t in steamaudio_tests music_tests ui_tests chart_tests water_tests deferred_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests realtime_tests; do
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     if [ -f bin/tests/Engine.Managed.Tests.dll ]; then
@@ -190,5 +223,5 @@ if [ "$ACTION" = test ]; then
     dotnet bin/tests/TutorialSnippets/TutorialSnippets.dll "$PWD"
 fi
 if [ "$ACTION" = editor ]; then
-    "$BUILDDIR/bin/editor" "${EDITOR_ARGS[@]}" &
+    "$BUILDDIR/bin/editor" ${EDITOR_ARGS[@]+"${EDITOR_ARGS[@]}"} &
 fi

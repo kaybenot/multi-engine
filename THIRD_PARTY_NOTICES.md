@@ -18,6 +18,7 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | SDK 1.4.363.0 | Apache-2.0 OR MIT | Vulkan backend (`me.graphics`) |
 | [volk](https://github.com/zeux/volk) | SDK 1.4.363.0 | MIT | Vulkan loader (`me.graphics`) |
 | [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | 3.5.0 | MIT | Vulkan backend (`me.graphics`) |
+| [MoltenVK](https://github.com/KhronosGroup/MoltenVK) | 1.4.1 | Apache-2.0 | Vulkan on macOS (prebuilt library next to the executables) |
 | [Dawn](https://github.com/google/dawn) | v20261113.214538 | BSD-3-Clause | WebGPU backend (`me.graphics.webgpu`), browser build |
 | [Slang](https://github.com/shader-slang/slang) | 2026.21 | Apache-2.0 WITH LLVM-exception | shader compiler (`me.render.universal`, Shader Graph) |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.93.0 (docking) | MIT | editor UI, debug UI |

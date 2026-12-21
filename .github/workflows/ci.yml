@@ -1,7 +1,10 @@
 # Every commit is built and tested.
 #   windows: build.bat test without the parts that need a GPU and a desktop (the editor's self-tests, the Frame
 #            Debugger coverage). The build itself checks package manifests against #include (tests/dependency_tests.cpp).
-#   linux:   the dedicated server alone, without the graphics libraries (./build.sh server).
+#   linux:   ./build.sh test (the engine, the editor and the tests, Debug) with the editor's self-tests on Xvfb and
+#            Mesa's CPU Vulkan driver, without the GPU tests; and the dedicated server alone, without the graphics
+#            libraries (./build.sh release server: what a server machine builds).
+#   macos:   ./build.sh test on Apple Silicon (Vulkan through MoltenVK), without the GPU and desktop parts.
 name: CI
 
 on:
@@ -83,6 +86,117 @@ jobs:
         if: always()
         with:
           name: windows-build-log
+          path: build-test.log
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      ME_TEST_SKIP_GPU: "1"
+      ME_BUILD_KEEP_GOING: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          # 10 as on the Windows runner, where it is preinstalled: the C# tests run on the newest runtime (RollForward
+          # LatestMajor), and .NET 8 allocates in places .NET 10 does not (QueryTests: foreach over a query)
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Tools and libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev \
+            xvfb mesa-vulkan-drivers
+      - uses: actions/cache@v5
+        with:
+          path: build/linux-debug/_deps
+          key: deps-linux-debug-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-linux-debug-${{ github.run_id }}
+          restore-keys: ccache-linux-debug-
+      # the editor's self-tests (undo in every window, the background agent mode) run on a virtual screen with Mesa's
+      # CPU Vulkan driver (lavapipe): the editor really starts on Linux in every run
+      - name: Build and test
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bash ./build.sh test 2>&1 | tee build-test.log
+      - name: Compiler cache stats
+        if: always()
+        run: ccache --show-stats
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-linux-debug-${{ github.run_id }}
+      - name: Verify the log
+        run: bash ./scripts/ci/verify-test-log.sh build-test.log
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: linux-build-log
+          path: build-test.log
+
+  macos:
+    # Apple Silicon. Nobody on the team has a Mac yet: this job is what keeps the macOS build working.
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      ME_TEST_SKIP_EDITOR: "1"
+      ME_TEST_SKIP_GPU: "1"
+      ME_BUILD_KEEP_GOING: "1"
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          # 10 as on the Windows runner, where it is preinstalled: the C# tests run on the newest runtime (RollForward
+          # LatestMajor), and .NET 8 allocates in places .NET 10 does not (QueryTests: foreach over a query)
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Tools
+        run: |
+          brew install ninja ccache
+          clang++ --version
+      - uses: actions/cache@v5
+        with:
+          path: build/macos-debug/_deps
+          key: deps-macos-debug-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-macos-debug-${{ github.run_id }}
+          restore-keys: ccache-macos-debug-
+      - name: Build and test
+        run: bash ./build.sh test 2>&1 | tee build-test.log
+      - name: Compiler cache stats
+        if: always()
+        run: ccache --show-stats
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-macos-debug-${{ github.run_id }}
+      - name: Verify the log
+        run: bash ./scripts/ci/verify-test-log.sh build-test.log
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: macos-build-log
           path: build-test.log
 
   linux-server:

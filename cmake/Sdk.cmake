@@ -40,7 +40,7 @@ install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
 # licenses/<library>/. A library the build did not fetch (e.g. no editor, no Steam Audio) is skipped.
 include(FetchContent)
 foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp slang dawn nlohmann_json enet monocypher zstd jolt
-            recastnavigation miniaudio signalsmith_linear signalsmith_stretch libogg libvorbis tinysoundfont steamaudio)
+            recastnavigation miniaudio signalsmith_linear signalsmith_stretch libogg libvorbis tinysoundfont steamaudio moltenvk)
     FetchContent_GetProperties(${dep})
     string(TOLOWER ${dep} _dep_lc)
     if(NOT ${_dep_lc}_POPULATED OR NOT EXISTS "${${_dep_lc}_SOURCE_DIR}")
@@ -101,6 +101,12 @@ if(TARGET me_graphics)
         install(DIRECTORY ${_slang_bin}/ DESTINATION bin/slang USE_SOURCE_PERMISSIONS
                 PATTERN "slang-llvm*" EXCLUDE PATTERN "gfx*" EXCLUDE PATTERN "slangd*" EXCLUDE PATTERN "slangi*" EXCLUDE
                 PATTERN "slang.exe" EXCLUDE PATTERN "*.slang" EXCLUDE)
+        # Linux / macOS: slangc finds its libraries in ../lib (its rpath), so bin/lib; Windows has them in bin/
+        if(NOT WIN32)
+            install(DIRECTORY ${_slang_bin}/../lib/ DESTINATION bin/lib USE_SOURCE_PERMISSIONS
+                    PATTERN "libslang-llvm*" EXCLUDE PATTERN "libgfx*" EXCLUDE PATTERN "cmake" EXCLUDE PATTERN "pkgconfig" EXCLUDE
+                    PATTERN "*.a" EXCLUDE)
+        endif()
     endif()
 endif()
 if(TARGET me_editor)

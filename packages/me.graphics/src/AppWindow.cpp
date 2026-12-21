@@ -171,6 +171,20 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         return false;
     }
     sdl_ = true;
+#ifdef __APPLE__
+    // Vulkan on macOS is MoltenVK, shipped next to the executable (no Vulkan SDK needed). ME_VULKAN_LIBRARY names
+    // another one (e.g. a Vulkan SDK's libvulkan.1.dylib, for the validation layers); SDL loads it for the window and
+    // VulkanContext takes its functions from SDL.
+    if (!SDL_GetHint(SDL_HINT_VULKAN_LIBRARY)) {
+        std::string library;
+        if (const char* chosen = SDL_getenv("ME_VULKAN_LIBRARY"); chosen && *chosen) library = chosen;
+        else if (const char* base = SDL_GetBasePath()) {
+            std::error_code ec;
+            if (std::filesystem::exists(std::filesystem::path(base) / "libMoltenVK.dylib", ec)) library = std::string(base) + "libMoltenVK.dylib";
+        }
+        if (!library.empty()) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, library.c_str());
+    }
+#endif
 
     // --- the API (docs/design/rhi.md §7): the one asked for first, then (backendFallback) the other.
     // Each attempt gets a new hidden window: Vulkan needs SDL_WINDOW_VULKAN, which cannot be created
@@ -279,7 +293,11 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     if (settings.docking) io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     iniFile_ = settings.imguiIniFile;
     io.IniFilename = iniFile_.empty() ? nullptr : iniFile_.c_str();
-    applyStyle(SDL_GetWindowDisplayScale(window_));
+    // ImGui works in window coordinates: on a Retina Mac (and Wayland with scaling) those are points, and the pixel
+    // density (2) is already in io.DisplayFramebufferScale; only the user's content scale remains (1 on a Mac, 1.5 on
+    // Windows at 150 %, where the density is 1).
+    const float density = SDL_GetWindowPixelDensity(window_);
+    applyStyle(SDL_GetWindowDisplayScale(window_) / (density > 0.0f ? density : 1.0f));
     loadFont();
 
 #ifndef ME_NO_VULKAN

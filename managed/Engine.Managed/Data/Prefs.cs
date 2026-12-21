@@ -316,7 +316,7 @@ internal static class PrefsLocation
         }
     }
 
-    /// <summary>%APPDATA%\Company\Game (Windows), ~/.config/Company/Game (Linux).</summary>
+    /// <summary>%APPDATA%\Company\Game (Windows), ~/.config/Company/Game (Linux and macOS).</summary>
     public static string UserFolder()
     {
         string root = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create);
