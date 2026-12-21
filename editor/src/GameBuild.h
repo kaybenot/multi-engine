@@ -86,6 +86,9 @@ GameBuildOutput gameBuildPaths(const Project& project, const std::filesystem::pa
 //                                     file streams from the mapped package: music); events, mixer: zstd
 //   Content/       -> Content.mepak   everything else of the content
 //   shaders/       -> Shaders.mepak   the engine's compiled shaders (client)
+// Packages' build steps can split files off into packages of their own with Content/Packs.json (read and removed
+// here): {"packs": [{"file": "Audio.Forest.mepak", "mount": "Content/Audio", "files": ["Sources/wind.wav", ...]}]}
+// (files relative to the mount folder; me.audio puts the sounds only one map plays there, me/audio/SoundBanks.h).
 // level: zstd level (Player > Compression).
 bool packGameContent(const std::filesystem::path& sideDir, int level, const std::function<void(const std::string&)>& log, std::string* error);
 

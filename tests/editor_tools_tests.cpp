@@ -1085,12 +1085,27 @@ static void testGamePackaging() {
     write(side / "Content/Audio/Events/Hit.audioevent", std::string(400, ' ') + "{}");
     write(side / "shaders/mesh.vsMain.spv", std::string(3000, 's'));
     write(side / "game.json", "{}");
+    // a map's own sounds in a package of their own (Content/Packs.json, me.audio's sound banks); a package that
+    // would land outside the side's folder is not made
+    write(side / "Content/Audio/Sources/Forest/wind.wav", wav);
+    write(side / "Content/Audio/Sources/Forest/wind.wav.meta", "{\"guid\": \"00000000000000c1\"}");
+    write(side / "Content/Packs.json", R"({"packs": [
+        {"file": "Audio.Forest.mepak", "mount": "Content/Audio", "files": ["Sources/Forest/wind.wav", "Sources/Forest/wind.wav.meta", "Sources/gone.wav"]},
+        {"file": "../Outside.mepak", "mount": "Content/Audio", "files": ["Sources/hit.wav"]}]})");
     std::vector<std::string> lines;
     std::string error;
     CHECK(me::editor::packGameContent(side, 3, [&](const std::string& l) { lines.push_back(l); }, &error));
     if (!error.empty()) std::printf("  %s\n", error.c_str());
-    CHECK(lines.size() == 3);
+    CHECK(lines.size() == 4);
     CHECK(fs::exists(side / "Content.mepak") && fs::exists(side / "Audio.mepak") && fs::exists(side / "Shaders.mepak"));
+    CHECK(fs::exists(side / "Audio.Forest.mepak") && !fs::exists(side.parent_path() / "Outside.mepak"));
+    if (auto forest = me::ContentPackage::open(side / "Audio.Forest.mepak")) {
+        CHECK(forest->mountFolder() == "Content/Audio" && forest->files().size() == 2 && forest->find("Sources/Forest/wind.wav"));
+    } else {
+        CHECK(false);
+    }
+    if (auto audio = me::ContentPackage::open(side / "Audio.mepak")) CHECK(!audio->find("Sources/Forest/wind.wav") && audio->find("Sources/hit.wav"));
+    if (auto content = me::ContentPackage::open(side / "Content.mepak")) CHECK(!content->find("Packs.json"));
     CHECK(!fs::exists(side / "Content") && !fs::exists(side / "shaders"));
     CHECK(fs::exists(side / "game.json"));  // the rest of the folder stays
     if (auto audio = me::ContentPackage::open(side / "Audio.mepak")) {
@@ -1102,13 +1117,14 @@ static void testGamePackaging() {
     } else {
         CHECK(false);
     }
-    CHECK(me::vfs::mountAll(side, &error) == 3);
+    CHECK(me::vfs::mountAll(side, &error) == 4);
     std::string text;
     CHECK(me::vfs::read(side / "Content/Assets/Maps/Town.scene", text) && text == scene);
     CHECK(me::vfs::read(side / "Content/Audio/Sources/hit.wav", text) && text == wav);
+    CHECK(me::vfs::read(side / "Content/Audio/Sources/Forest/wind.wav", text) && text == wav);  // two packages, one folder
     CHECK(me::vfs::isFile(side / "shaders/mesh.vsMain.spv"));
     me::AssetDatabase db;
-    CHECK(db.open(side / "Content", &error) && db.readOnly() && db.find(0xb1));
+    CHECK(db.open(side / "Content", &error) && db.readOnly() && db.find(0xb1) && db.find(0xc1));
     db.close();
     me::vfs::unmountAll();
     fs::remove_all(side.parent_path(), ec);

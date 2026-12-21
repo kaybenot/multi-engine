@@ -6,8 +6,14 @@
 // the engine's state), Project Settings > Audio (output, global parameters, Steam Audio), distance
 // circles of the selected emitter in the scene view, and the audio_event / audio_status tools.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <format>
+#include <fstream>
+#include <map>
+#include <thread>
+#include <unordered_map>
 
 #include <nlohmann/json.hpp>
 
@@ -24,7 +30,9 @@
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
+#include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
+#include "me/maps/Maps.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/editor/Colors.h"
@@ -67,6 +75,11 @@ public:
     }
 
     void detach() override {
+        if (bake_) {
+            bake_->cancel = true;
+            bake_->thread.join();
+            bake_.reset();
+        }
         setAudioEditorContext(nullptr);
         AudioEngine::instance().stopOwner(previewOwner(), true);
         designer_.stopPreview();
@@ -84,6 +97,7 @@ public:
         engine.setListener(previewOwner(), Listener{});
         if (preview_ && engine.playing(preview_) && previewIn3d_) engine.setPosition(preview_, previewPosition(), {0, 0, -1});
         if (!context_->windowOpen("AudioDesigner")) designer_.stopPreview();
+        finishProbeBake();
         if (!engine.frameDriven()) engine.update();  // (the editor's frame does it once: the package's FrameHooks)
     }
 
@@ -113,6 +127,80 @@ public:
             if (build.log)
                 for (const std::string& line : bakeReportLines(baked)) build.log("build:   audio: " + line);
         }
+        return buildSoundBanks(build, error);
+    }
+
+    // The sound banks of the maps (me/audio/SoundBanks.h): Audio/Banks.json, and with more than one map, the sounds
+    // only one map plays split off into its package (Content/Packs.json, read when the content is packed).
+    bool buildSoundBanks(BuildContent& build, std::string* error) {
+        if (!context_) return true;
+        const fs::path audioOut = build.content / "Audio";
+        std::error_code ec;
+        if (!fs::is_directory(audioOut, ec)) return true;
+        MapRegistry maps;
+        maps.load(context_->project().settings, context_->assets(), context_->project().startupScene);
+        if (maps.empty()) return true;
+        // the built Audio/ folder by asset id: events as they were built (baked events play other sounds), files as
+        // they were written (compressed sounds keep their id under a new name)
+        std::unordered_map<AssetId, fs::path> built;
+        for (auto it = fs::recursive_directory_iterator(audioOut, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (!it->is_regular_file() || it->path().extension() != ".meta") continue;
+            nlohmann::json j;
+            if (!readJsonFile(it->path(), j) || !j.is_object()) continue;
+            if (const AssetId id = AssetDatabase::idFromString(j.value("guid", std::string()))) built[id] = fs::path(it->path()).replace_extension();
+        }
+        std::unordered_map<AssetId, std::shared_ptr<const AudioEventDesc>> events;
+        auto readEvent = [&](AssetId id) -> std::shared_ptr<const AudioEventDesc> {
+            if (auto found = events.find(id); found != events.end()) return found->second;
+            std::shared_ptr<AudioEventDesc> desc;
+            if (auto file = built.find(id); file != built.end() && file->second.extension() == ".audioevent") {
+                desc = std::make_shared<AudioEventDesc>();
+                if (!readAudioEvent(file->second, *desc)) desc.reset();
+            }
+            events[id] = desc;
+            return desc;
+        };
+        std::map<std::string, std::vector<AssetId>> refs;
+        for (const MapDefinition& map : maps.maps()) {
+            std::vector<AssetId>& ids = refs[map.name];
+            for (AssetId id : mapAssetReferences(map, build.projectRoot, context_->assets(), {AssetType::AudioEvent, AssetType::Audio, AssetType::Unknown})) {
+                const AssetInfo* info = context_->assets().find(id);
+                // an event, a sound, or baked acoustics (AcousticProbes): what is in the built Audio/ folder
+                if (!info || !built.count(id) || (info->type == AssetType::Unknown && info->path.extension() != ".acoustics")) continue;
+                ids.push_back(id);
+            }
+        }
+        std::map<std::string, std::vector<AssetId>> exclusive;
+        const SoundBanks banks = computeSoundBanks(refs, readEvent, &exclusive);
+        nlohmann::json packs = nlohmann::json::array();
+        SoundBanks written = banks;
+        for (SoundBank& bank : written.banks) {
+            if (maps.maps().size() < 2) bank.pack.clear();  // one map: Audio.mepak is its package
+            if (bank.pack.empty()) continue;
+            nlohmann::json files = nlohmann::json::array();
+            for (AssetId id : exclusive[bank.name]) {
+                const fs::path file = built[id];
+                std::string relative = pathToUtf8(file.lexically_relative(audioOut));  // UTF-8, '/' separators
+                std::replace(relative.begin(), relative.end(), '\\', '/');
+                files.push_back(relative);
+                files.push_back(relative + ".meta");
+            }
+            packs.push_back({{"file", bank.pack}, {"mount", "Content/Audio"}, {"files", std::move(files)}});
+        }
+        if (!writeJsonFile(audioOut / kSoundBanksFile, written.toJson(), error)) return false;
+        ++build.files;
+        if (!packs.empty()) {  // (other packages may have asked for packages too)
+            const fs::path packsFile = build.content / "Packs.json";
+            nlohmann::json j;
+            if (!readJsonFile(packsFile, j) || !j.is_object()) j = nlohmann::json::object();
+            if (!j.contains("packs") || !j["packs"].is_array()) j["packs"] = nlohmann::json::array();
+            for (auto& p : packs) j["packs"].push_back(std::move(p));
+            if (!writeJsonFile(packsFile, j, error)) return false;
+        }
+        if (build.log)
+            for (const SoundBank& bank : written.banks)
+                build.log(std::format("build:   audio: bank {}: {} events, {} sounds{}", bank.name, bank.events.size(), bank.sounds.size(),
+                                      bank.pack.empty() ? std::string() : std::format(" ({} files only it plays -> {})", exclusive[bank.name].size(), bank.pack)));
         return true;
     }
 
@@ -165,6 +253,22 @@ public:
             }
             return true;
         }
+        if (c.name == kAcousticProbesName) {
+            if (f.name == "flags") {
+                out.kind = FieldWidget::Kind::Hidden;  // drawComponentExtras: checkboxes
+            } else if (f.name == "size") {
+                out.tooltip = TR_NOOP("The volume in meters (times the Transform's scale): the rooms and corridors where the listener can be.");
+            } else if (f.name == "spacing") {
+                out.tooltip = TR_NOOP("Meters between probes: smaller is finer, takes longer to bake and makes a larger file.");
+            } else if (f.name == "height") {
+                out.tooltip = TR_NOOP("How far above the floor the probes are: where the listener's ears are.");
+            } else if (f.name == "pathRange") {
+                out.tooltip = TR_NOOP("Pathing: the longest path between two probes that is baked (meters).");
+            } else if (f.name == "data") {
+                out.tooltip = TR_NOOP("The baked file (Audio/Acoustics). Bake writes it.");
+            }
+            return true;
+        }
         if (c.name == kAudioParametersName) {  // hashes: drawComponentExtras shows the event's parameters by name
             out.kind = FieldWidget::Kind::Hidden;
             return true;
@@ -197,6 +301,7 @@ public:
 
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kAudioParametersName) return drawParametersComponent(world, e);
+        if (c.name == kAcousticProbesName) return drawProbesComponent(world, e);
         if (c.name != kAudioEmitterName) return false;
         auto* em = static_cast<AudioEmitter*>(world.get(world.registry().idOf(kAudioEmitterName), e));
         if (!em) return false;
@@ -234,6 +339,13 @@ public:
             if (ImGui::MenuItem(tr("Acoustic Geometry"))) createEntityWith(TR_NOOP("Acoustic Wall"), kAcousticGeometryName);
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tr("A box sound meets (wall, floor, obstacle): with Steam Audio it muffles sounds behind it and gives rooms their reverb."));
+            if (ImGui::MenuItem(tr("Acoustic Geometry from Models"))) acousticGeometryFromModels();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Gives the selected models (none selected: every model of the scene) an Acoustic Geometry of their mesh, "
+                                           "with a material guessed from their names. Models that have one keep it."));
+            if (ImGui::MenuItem(tr("Acoustic Probes"))) createEntityWith(TR_NOOP("Acoustic Probes"), kAcousticProbesName);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("A volume of baked reverb and pathing: place it over the level, then Bake in the inspector."));
             ImGui::EndMenu();
         }
     }
@@ -257,6 +369,7 @@ public:
         const ComponentId emitterId = reg.idOf(kAudioEmitterName), transformId = reg.idOf(kTransformName);
         if (transformId == kInvalidComponent) return;
         drawAcousticBox(view, reg.idOf(kAcousticGeometryName), transformId);
+        drawProbeVolume(view, reg.idOf(kAcousticProbesName), transformId);
         if (emitterId == kInvalidComponent) return;
         const auto* em = static_cast<const AudioEmitter*>(view.world->get(emitterId, view.selected));
         const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
@@ -282,14 +395,30 @@ public:
         const auto* g = static_cast<const AcousticGeometry*>(view.world->get(geometryId, view.selected));
         const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
         if (!g || !t) return;
-        const AcousticBox box = acousticBoxOf(*g, *t);
+        drawBox(view, acousticBoxOf(*g, *t), ui::color(ui::Role::Accent, 0.85f));
+    }
+
+    // The selected AcousticProbes volume, and its probes once baked (dots: the header holds no positions, so the
+    // grid they were placed on).
+    void drawProbeVolume(const SceneOverlay& view, ComponentId probesId, ComponentId transformId) {
+        if (probesId == kInvalidComponent) return;
+        const auto* p = static_cast<const AcousticProbes*>(view.world->get(probesId, view.selected));
+        const auto* t = static_cast<const Transform*>(view.world->get(transformId, view.selected));
+        if (!p || !t) return;
+        const AcousticProbeVolume v = acousticProbeVolumeOf(*p, *t);
+        AcousticBox box;
+        box.center = v.center;
+        for (int i = 0; i < 3; ++i) box.axes[i] = v.axes[i];
+        drawBox(view, box, ui::color(ui::Role::Loop, 0.85f));
+    }
+
+    void drawBox(const SceneOverlay& view, const AcousticBox& box, ImU32 color) {
         Vec3 corner[8];
         for (int c = 0; c < 8; ++c) {
             Vec3 p = box.center;
             for (int a = 0; a < 3; ++a) p = p + box.axes[a] * (((c >> a) & 1) ? 1.0f : -1.0f);
             corner[c] = p;
         }
-        const ImU32 color = ui::color(ui::Role::Accent, 0.85f);
         for (int c = 0; c < 8; ++c)
             for (int a = 0; a < 3; ++a)
                 if (!((c >> a) & 1)) view.line(corner[c], corner[c | (1 << a)], color, 1.5f);
@@ -533,6 +662,25 @@ private:
             if (ui::sliderInt(tr("Bounces"), &bounces, 2, 32, "%d", 1, 64)) s["reverbBounces"] = bounces, changed = true;
             float duration = s.value("reverbDuration", 2.0f);
             if (ui::sliderFloat(tr("Longest reverb (s)"), &duration, 0.5f, 5.0f, "%.1f", 0.1f, 10.0f)) s["reverbDuration"] = duration, changed = true;
+            int type = s.value("reverbType", std::string("parametric")) == "convolution" ? 1 : 0;
+            const char* types[] = {TR_NOOP("Parametric (a decay per band)"), TR_NOOP("Convolution (ambisonic)")};
+            if (audioui::combo(tr("Reverb type"), type, types, 2)) s["reverbType"] = type ? "convolution" : "parametric", changed = true;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", tr("Parametric: cheap, the room's character. Convolution: the simulated response itself, with its echoes "
+                                           "and the directions they come from, decoded for where the listener looks (more CPU and memory)."));
+            if (type == 1) {
+                int order = s.value("ambisonicOrder", 1);
+                if (ui::sliderInt(tr("Ambisonic order"), &order, 1, 3, "%d", 1, 3)) s["ambisonicOrder"] = order, changed = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How sharp the directions of the reverb are: 1 is enough for most rooms, 3 costs 4 times as much."));
+            }
+        }
+        bool pathing = s.value("pathing", true);
+        if (ImGui::Checkbox(tr("Pathing from baked probes"), &pathing)) s["pathing"] = pathing, changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Where Acoustic Probes were baked with pathing, sounds behind walls reach the listener around corners and through doors."));
+        if (pathing) {
+            float gain = s.value("pathingGain", 1.0f);
+            if (ui::sliderFloat(tr("Pathing level"), &gain, 0.0f, 2.0f, "%.2f", 0.0f, 4.0f)) s["pathingGain"] = gain, changed = true;
         }
         return changed;
     }
@@ -601,6 +749,197 @@ private:
             preview_ = engine.play(asset.id, p);
         }
         if (!preview_ && !engine.running()) logWarn("{}", tr("No sound: the audio device could not be opened (see the console)."));
+    }
+
+    // ---- baked acoustics (AcousticProbes)
+    struct ProbeBake {
+        EntityId entity = kInvalidEntity;
+        fs::path file;
+        std::thread thread;
+        std::atomic<float> progress{0.0f};
+        std::atomic<bool> cancel{false}, done{false};
+        bool ok = false;
+        std::string error, summary;
+    };
+
+    bool drawProbesComponent(World& world, EntityId e) {
+        auto* p = static_cast<AcousticProbes*>(world.get(world.registry().idOf(kAcousticProbesName), e));
+        if (!p) return false;
+        bool changed = false;
+        auto flag = [&](const char* label, uint32_t bit, const char* tooltip) {
+            bool on = (p->flags & bit) != 0;
+            if (ImGui::Checkbox(tr(label), &on)) {
+                p->flags = on ? p->flags | bit : p->flags & ~bit;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr(tooltip));
+        };
+        flag(TR_NOOP("Bake reverb"), kAcousticProbesReverb, TR_NOOP("The room's reverb at every probe: no ray tracing while the game runs."));
+        flag(TR_NOOP("Bake pathing"), kAcousticProbesPathing, TR_NOOP("Paths between the probes: sounds behind walls are heard around corners and through doors."));
+        // what is baked
+        if (const AssetInfo* info = p->data ? context_->assets().find(p->data) : nullptr) {
+            std::vector<uint8_t> header(4 + 16 + 56);
+            std::ifstream in(info->path, std::ios::binary);
+            in.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
+            AcousticProbeInfo baked;
+            std::error_code ec;
+            if (in && readAcousticProbeInfo(header, baked))
+                ImGui::TextDisabled("%s", trf("Baked: {} probes, {}, {} KB", baked.probes,
+                                              baked.reverb && baked.pathing ? tr("reverb + pathing") : baked.reverb ? tr("reverb") : tr("pathing"),
+                                              fs::file_size(info->path, ec) / 1024).c_str());
+            else
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The baked file cannot be read: bake again."));
+        } else {
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Not baked yet."));
+        }
+        if (bake_ && bake_->entity == e && !bake_->done) {
+            ImGui::ProgressBar(bake_->progress.load(), ImVec2(-1, 0), tr("Baking..."));
+            if (ui::button(tr("Cancel"), ui::Icon::Close)) bake_->cancel = true;
+        } else {
+            ImGui::BeginDisabled(bake_ != nullptr || !(p->flags & (kAcousticProbesReverb | kAcousticProbesPathing)));
+            if (ui::button(tr("Bake"))) startProbeBake(world, e, *p);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", tr("Bakes the probes from the Acoustic Geometry of the scene (on a worker thread). Bake again after the level changed."));
+        }
+        if (!probeBakeMessage_.empty() && probeBakeEntity_ == e) ImGui::TextWrapped("%s", probeBakeMessage_.c_str());
+        return changed;
+    }
+
+    void startProbeBake(World& world, EntityId e, const AcousticProbes& p) {
+        const ComponentId transformId = world.registry().idOf(kTransformName);
+        const auto* t = static_cast<const Transform*>(world.get(transformId, e));
+        if (!t) return;
+        AcousticBakeInput input;
+        const int missing = collectAcousticGeometry(
+            world, context_->assets(),
+            [&](EntityId entity, Transform& out) {
+                const auto* tt = static_cast<const Transform*>(world.get(transformId, entity));
+                if (!tt) return false;
+                out = *tt;
+                return true;
+            },
+            input.boxes, input.meshes);
+        if (missing > 0) logWarn("{}", trf("Acoustic probes: {} acoustic meshes could not be read (import their models first)", missing));
+        input.volume = acousticProbeVolumeOf(p, *t);
+        input.settings.reverb = (p.flags & kAcousticProbesReverb) != 0;
+        input.settings.pathing = (p.flags & kAcousticProbesPathing) != 0;
+        input.settings.pathRange = p.pathRange;
+        input.settings.visibilityRange = std::min(p.pathRange, 50.0f);
+        {  // the reverb as long and of the order the project's settings ask for
+            nlohmann::json j;
+            AudioProjectSettings settings;
+            if (readJsonFile(context_->project().audioDir() / "audio.project.json", j)) settings = AudioProjectSettings::fromJson(j);
+            if (settings.spatializer.is_object()) {
+                input.settings.duration = std::clamp(settings.spatializer.value("reverbDuration", 2.0f), 0.1f, 4.0f);
+                if (settings.spatializer.value("reverbType", std::string()) == "convolution")
+                    input.settings.order = std::clamp(settings.spatializer.value("ambisonicOrder", 1), 1, 3);
+            }
+        }
+        auto bake = std::make_unique<ProbeBake>();
+        bake->entity = e;
+        // baked again: into the same file (the component keeps its asset); else a new one in Audio/Acoustics
+        if (const AssetInfo* info = p.data ? context_->assets().find(p.data) : nullptr) {
+            bake->file = info->path;
+        } else {
+            const fs::path scene = context_->sceneFile();
+            bake->file = uniqueFile(context_->project().audioDir() / "Acoustics", scene.empty() ? std::string("Scene") : pathToUtf8(scene.stem()), ".acoustics");
+        }
+        ProbeBake* b = bake.get();
+        b->thread = std::thread([b, input = std::move(input)] {
+            AcousticBakeResult result;
+            b->ok = AudioEngine::instance().bakeAcoustics(
+                input, result,
+                [b](float at) {
+                    b->progress = at;
+                    return !b->cancel.load();
+                },
+                &b->error);
+            if (b->ok) {
+                std::error_code ec;
+                fs::create_directories(b->file.parent_path(), ec);
+                std::ofstream out(b->file, std::ios::binary | std::ios::trunc);
+                out.write(reinterpret_cast<const char*>(result.data.data()), static_cast<std::streamsize>(result.data.size()));
+                if (!out) {
+                    b->ok = false;
+                    b->error = "cannot write " + pathToUtf8(b->file);
+                }
+                b->summary = result.summary;
+            }
+            b->done = true;
+        });
+        probeBakeMessage_.clear();
+        bake_ = std::move(bake);
+    }
+
+    // Every frame: a finished bake's file goes to the component (one undo step) and to every world that hears it.
+    void finishProbeBake() {
+        if (!bake_ || !bake_->done) return;
+        bake_->thread.join();
+        std::unique_ptr<ProbeBake> b = std::move(bake_);
+        probeBakeEntity_ = b->entity;
+        if (!b->ok) {
+            probeBakeMessage_ = trf("Bake failed: {}", b->error);
+            logWarn("acoustic probes: {}", probeBakeMessage_);
+            return;
+        }
+        context_->refreshAssets();
+        const AssetId id = context_->assets().ensure(b->file);
+        World& world = context_->editWorld();
+        if (auto* p = static_cast<AcousticProbes*>(world.get(world.registry().idOf(kAcousticProbesName), b->entity)); p && id) {
+            p->data = id;
+            context_->markSceneChanged();
+        }
+        acousticProbesChanged();
+        probeBakeMessage_ = trf("Baked: {} ({})", b->summary, pathToUtf8(b->file.filename()));
+        logInfo("acoustic probes: {}", probeBakeMessage_);
+    }
+
+    // Entity > Audio > Acoustic Geometry from Models: an AcousticGeometry of its mesh on every chosen model, of a
+    // material guessed from the names of its model, material and entity.
+    void acousticGeometryFromModels() {
+        World& world = context_->editWorld();
+        const ComponentRegistry& reg = world.registry();
+        const ComponentId modelId = reg.idOf("MultiEngine.Model"), geometryId = reg.idOf(kAcousticGeometryName), nameId = reg.idOf(kNameName);
+        if (modelId == kInvalidComponent || geometryId == kInvalidComponent) return;
+        auto field = [&](const char* name) -> const FieldDesc* {
+            for (const FieldDesc& f : reg.get(modelId).fields)
+                if (f.name == name && f.size == 8) return &f;
+            return nullptr;
+        };
+        const FieldDesc* meshField = field("mesh");
+        const FieldDesc* materialField = field("material");
+        std::vector<EntityId> entities = context_->selectedEntities();
+        if (entities.empty()) entities = world.entitiesWith(modelId);
+        int added = 0, kept = 0;
+        for (EntityId e : entities) {
+            const auto* model = static_cast<const uint8_t*>(world.get(modelId, e));
+            if (!model) continue;
+            if (world.get(geometryId, e)) {
+                ++kept;
+                continue;
+            }
+            std::string names;
+            auto addName = [&](const FieldDesc* f) {
+                if (!f) return;
+                uint64_t id = 0;
+                std::memcpy(&id, model + f->offset, 8);
+                if (const AssetInfo* info = id ? context_->assets().find(id) : nullptr) names += " " + pathToUtf8(info->path.stem());
+            };
+            addName(meshField);
+            addName(materialField);
+            if (const auto* n = nameId != kInvalidComponent ? static_cast<const Name*>(world.get(nameId, e)) : nullptr)
+                names += " " + std::string(n->text, strnlen(n->text, sizeof(n->text)));
+            world.add(geometryId, e);
+            if (auto* g = static_cast<AcousticGeometry*>(world.get(geometryId, e))) {
+                g->shape = static_cast<uint32_t>(AcousticShape::Mesh);
+                g->mesh = 0;  // the entity's Model
+                g->material = acousticMaterialFromName(names);
+            }
+            ++added;
+        }
+        if (added > 0) context_->markSceneChanged();
+        logInfo("{}", trf("Acoustic geometry: {} models got one, {} had one already", added, kept));
     }
 
     void createEntityWith(const char* name, const char* component) {
@@ -983,6 +1322,10 @@ private:
     std::string newGlobal_;
     AudioProjectSettings settings_;
     bool settingsLoaded_ = false;
+    // a bake of AcousticProbes on its worker thread
+    std::unique_ptr<ProbeBake> bake_;
+    std::string probeBakeMessage_;
+    EntityId probeBakeEntity_ = kInvalidEntity;
 };
 
 }  // namespace

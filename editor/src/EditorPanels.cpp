@@ -575,8 +575,20 @@ bool EditorApp::drawComponentFields(const ComponentDesc& desc, uint8_t* data, co
                     }
                     break;
                 case FieldKind::Vec3:
-                    if (widget.kind == FieldWidget::Kind::Color) changed |= ImGui::ColorEdit3(label, reinterpret_cast<float*>(p), ImGuiColorEditFlags_Float);
-                    else changed |= ImGui::DragFloat3(label, reinterpret_cast<float*>(p), 0.05f);
+                    if (widget.kind == FieldWidget::Kind::Color) {
+                        changed |= ImGui::ColorEdit3(label, reinterpret_cast<float*>(p), ImGuiColorEditFlags_Float);
+                    } else if (widget.kind == FieldWidget::Kind::Degrees) {  // three angles in radians
+                        float v[3];
+                        std::memcpy(v, p, 12);
+                        float degrees[3] = {v[0] * kRadToDeg, v[1] * kRadToDeg, v[2] * kRadToDeg};
+                        if (ImGui::DragFloat3(label, degrees, 0.5f, 0.0f, 0.0f, "%.1f°")) {
+                            for (int i = 0; i < 3; ++i) v[i] = degrees[i] / kRadToDeg;
+                            std::memcpy(p, v, 12);
+                            changed = true;
+                        }
+                    } else {
+                        changed |= ImGui::DragFloat3(label, reinterpret_cast<float*>(p), 0.05f);
+                    }
                     break;
                 case FieldKind::Quat: {
                     // Shown as angles in degrees (X pitch, Y yaw, Z roll). The angles shown last are kept

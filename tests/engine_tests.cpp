@@ -3674,6 +3674,166 @@ static void testPhysicsJoints() {
     CHECK(created.size() == 2 && created[0] != leaf && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->connected == created[1]);
 }
 
+// More joints: cone limits of a ragdoll limb (swing towards `normal` and across it), a six-degrees-of-freedom
+// joint with locked, limited and free axes, gears turning with their hinges (and going with them), a pulley,
+// and several joints on one body (Joint.body), also through a prefab.
+static void testPhysicsJointsMore() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 30;
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    auto tick = [&] {
+        physics.sync(world, dt);
+        physics.step(world, dt);
+        world.events().endFrame();
+    };
+    auto joined = [&](EntityId e, Joint joint) {
+        *world.add<Joint>(e) = joint;
+        return world.get<Joint>(e);
+    };
+    auto near = [](Vec3 a, Vec3 b, float eps) { return std::sqrt(distanceSq(a, b)) < eps; };
+    addBox(world, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+
+    // ---- a ragdoll limb (1 m bone) hanging from a shoulder in the world on a cone joint: the bone may swing
+    // 0.3 rad towards X (`normal`) and 1.0 rad towards Z; pushed hard each way, it stops at its limit
+    auto limb = [&](float x) {
+        const EntityId e = addBox(world, {x, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(e)->gravityScale = 0;
+        Joint cone;
+        cone.type = static_cast<uint32_t>(JointKind::Cone);
+        cone.anchor = {0, 1, 0};  // the top of the bone
+        cone.axis = {0, -1, 0};   // along the bone
+        cone.normal = {1, 0, 0};
+        cone.coneAngle = 0.3f;
+        cone.coneAngle2 = 1.0f;
+        joined(e, cone);
+        return e;
+    };
+    const EntityId towardsX = limb(0), towardsZ = limb(3);
+    tick();
+    physics.addImpulse(towardsX, {20, 0, 0});
+    physics.addImpulse(towardsZ, {0, 0, 20});
+    float swingX = 0, swingZ = 0;
+    auto swing = [&](EntityId e) {
+        const Vec3 bone = rotate(normalize(world.get<Transform>(e)->rotation), Vec3{0, -1, 0});
+        return std::acos(std::clamp(-bone.y, -1.0f, 1.0f));
+    };
+    for (int i = 0; i < 40; ++i) {
+        tick();
+        swingX = std::max(swingX, swing(towardsX));
+        swingZ = std::max(swingZ, swing(towardsZ));
+    }
+    CHECK(swingX > 0.25f && swingX < 0.36f);
+    CHECK(swingZ > 0.9f && swingZ < 1.07f);
+    CHECK(near(world.get<Transform>(towardsX)->position + rotate(normalize(world.get<Transform>(towardsX)->rotation), Vec3{0, 1, 0}), {0, 5, 0}, 0.03f));
+
+    // ---- six degrees of freedom: a crate may only drop 2 m along its Y axis (`normal`), nothing else
+    const EntityId crate = addBox(world, {10, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    Joint six;
+    six.type = static_cast<uint32_t>(JointKind::SixDof);
+    six.axis = {1, 0, 0};
+    six.normal = {0, 1, 0};
+    six.linearMin = {0, -2, 0};
+    joined(crate, six);
+    physics.addImpulse(crate, {5, 0, 5});
+    for (int i = 0; i < 60; ++i) tick();
+    {
+        const Transform* t = world.get<Transform>(crate);
+        CHECK(near(t->position, {10, 3, 0}, 0.03f));
+        CHECK(std::abs(normalize(t->rotation).w) > 0.999f);
+    }
+    // freeing that axis lets it fall to the ground (the limits change in place)
+    world.get<Joint>(crate)->freeAxes = 1u << 1;
+    for (int i = 0; i < 60; ++i) tick();
+    CHECK(std::abs(world.get<Transform>(crate)->position.y) < 0.05f && std::abs(world.get<Transform>(crate)->position.x - 10) < 0.03f);
+
+    // ---- gears: two wheels on hinges (axles along Z), A driven at 1 rad/s; a gear on an entity of its own
+    // (body = A, a second joint on A) makes B turn twice as far the other way
+    auto wheel = [&](float x) {
+        const EntityId e = addBox(world, {x, 5, 0}, {1, 1, 0.2f}, BodyMotion::Dynamic, true);
+        Joint axle;
+        axle.type = static_cast<uint32_t>(JointKind::Hinge);
+        axle.anchor = {0, 0.5f, 0};
+        axle.axis = {0, 0, 1};
+        joined(e, axle);
+        return e;
+    };
+    const EntityId wheelA = wheel(20), wheelB = wheel(23);
+    world.get<Joint>(wheelA)->motor = static_cast<uint32_t>(JointMotor::Velocity);
+    world.get<Joint>(wheelA)->motorTarget = 1.0f;
+    const EntityId gearLink = world.create();
+    Joint gear;
+    gear.type = static_cast<uint32_t>(JointKind::Gear);
+    gear.body = wheelA;
+    gear.connected = wheelB;
+    gear.ratio = 2.0f;
+    joined(gearLink, gear);
+    const size_t before = physics.jointCount();
+    for (int i = 0; i < 15; ++i) tick();
+    CHECK(physics.jointCount() == before + 3);  // two axles and the gear
+    {
+        const float a = world.get<Joint>(wheelA)->position, b = world.get<Joint>(wheelB)->position;
+        CHECK(a > 0.3f && std::abs(b + 2.0f * a) < 0.05f);
+    }
+    // the gear needs both hinges: taking A's axle away takes the gear with it (and nothing crashes)
+    world.remove(reg.idOf(kJointName), wheelA);
+    tick();
+    CHECK(physics.jointCount() == before + 1);
+    *world.add<Joint>(wheelA) = world.get<Joint>(wheelB) ? *world.get<Joint>(wheelB) : Joint{};
+    for (int i = 0; i < 3; ++i) tick();
+    CHECK(physics.jointCount() == before + 3);  // the gear came back with the axle
+
+    // ---- a pulley: 10 kg and 20 kg on one rope over two fixed points; the heavier one goes down, the rope
+    // keeps its length (2.5 m + 2.5 m)
+    const EntityId light = addBox(world, {30, 5, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    const EntityId heavy = addBox(world, {34, 5, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    world.get<RigidBody>(light)->mass = 10;
+    world.get<RigidBody>(heavy)->mass = 20;
+    Joint rope;
+    rope.type = static_cast<uint32_t>(JointKind::Pulley);
+    rope.connected = heavy;
+    rope.anchor = {0, 0.5f, 0};
+    rope.connectedAnchor = {0, 0.5f, 0};
+    rope.pulleyPoint = {30, 8, 0};
+    rope.connectedPulleyPoint = {34, 8, 0};
+    joined(light, rope);
+    for (int i = 0; i < 20; ++i) tick();
+    {
+        const float up = world.get<Transform>(light)->position.y, down = world.get<Transform>(heavy)->position.y;
+        CHECK(up > 5.2f && down < 4.8f);
+        CHECK(std::abs((8 - (up + 0.5f)) + (8 - (down + 0.5f)) - 5.0f) < 0.05f);
+        CHECK(std::abs(world.get<Joint>(light)->position - 5.0f) < 0.05f);
+    }
+
+    // ---- several joints on one body: a plank hung from two ropes, one at each end, stays level
+    const EntityId plank = addBox(world, {40, 5, 0}, {2, 0.1f, 0.5f}, BodyMotion::Dynamic, true);
+    for (float side : {-1.0f, 1.0f}) {
+        Joint hang;
+        hang.type = static_cast<uint32_t>(JointKind::Distance);
+        hang.body = plank;
+        hang.anchor = {side, 0.1f, 0};
+        hang.connectedAnchor = {40 + side, 7, 0};
+        joined(world.create(), hang);
+    }
+    for (int i = 0; i < 30; ++i) tick();
+    CHECK(near(world.get<Transform>(plank)->position, {40, 5, 0}, 0.03f) && std::abs(normalize(world.get<Transform>(plank)->rotation).w) > 0.999f);
+
+    // ---- a prefab: Joint.body points to the part created with it
+    World source(reg);
+    const EntityId part = addBox(source, {0, 0, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    const EntityId holder = source.create();
+    *source.add<Joint>(holder) = Joint{};
+    source.get<Joint>(holder)->body = part;
+    const nlohmann::json prefab{{"entities", nlohmann::json::array({scene::saveEntity(source, holder, true), scene::saveEntity(source, part, true)})}};
+    World target(reg);
+    for (int i = 0; i < 5; ++i) target.create();
+    const std::vector<EntityId> created = scene::loadPrefabEntities(target, prefab);
+    CHECK(created.size() == 2 && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->body == created[1]);
+}
+
 // Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
 // an impulse rises v^2 / 2g (also with another gravity scale), a wall stops a dash, NoJump keeps it on the ground.
 static void testCharacterDrive() {
@@ -6623,6 +6783,7 @@ int main(int argc, char** argv) {
         {"physics collision layers", testPhysicsLayers},
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
         {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
+        {"physics joints (cone, six degrees of freedom, gears, pulleys, several on one body)", testPhysicsJointsMore},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},

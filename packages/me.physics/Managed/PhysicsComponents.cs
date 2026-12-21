@@ -272,6 +272,44 @@ public enum JointType : uint
     Point = 3,
     /// <summary>Keeps <see cref="Joint.Anchor"/> and <see cref="Joint.ConnectedAnchor"/> at a distance (ropes, chains, springs).</summary>
     Distance = 4,
+    /// <summary>
+    /// A ball and socket whose <see cref="Joint.Axis"/> (the bone) swings within a cone (<see cref="Joint.ConeAngle"/>,
+    /// <see cref="Joint.ConeAngle2"/>) and twists within <see cref="Joint.LimitMin"/> .. <see cref="Joint.LimitMax"/>: ragdoll shoulders, hips, necks.
+    /// </summary>
+    Cone = 5,
+    /// <summary>
+    /// Six degrees of freedom: moving along and turning around each axis of the frame (<see cref="Joint.Axis"/>,
+    /// <see cref="Joint.Normal"/>, and the one across both) is locked, limited or free. Knees that also slide, wheels on suspension, anything in between.
+    /// </summary>
+    SixDof = 6,
+    /// <summary>Couples the turning of two hinged bodies (gears, belts): each body needs a <see cref="Hinge"/> joint of its own.</summary>
+    Gear = 7,
+    /// <summary>A rope over two fixed points (<see cref="Joint.PulleyPoint"/>, <see cref="Joint.ConnectedPulleyPoint"/>): one side gets longer as the other gets shorter (lifts, counterweights).</summary>
+    Pulley = 8,
+}
+
+/// <summary>Axes of a <see cref="JointType.SixDof"/> joint's frame (X = <see cref="Joint.Axis"/>, Y = <see cref="Joint.Normal"/>, Z across both).</summary>
+[System.Flags]
+public enum JointAxes : uint
+{
+    /// <summary>No axis.</summary>
+    None = 0,
+    /// <summary>Moving along X.</summary>
+    MoveX = 1 << 0,
+    /// <summary>Moving along Y.</summary>
+    MoveY = 1 << 1,
+    /// <summary>Moving along Z.</summary>
+    MoveZ = 1 << 2,
+    /// <summary>Turning around X (twist).</summary>
+    TurnX = 1 << 3,
+    /// <summary>Turning around Y.</summary>
+    TurnY = 1 << 4,
+    /// <summary>Turning around Z.</summary>
+    TurnZ = 1 << 5,
+    /// <summary>Moving along every axis.</summary>
+    Move = MoveX | MoveY | MoveZ,
+    /// <summary>Turning around every axis.</summary>
+    Turn = TurnX | TurnY | TurnZ,
 }
 
 /// <summary>How the motor of a hinge or slider <see cref="Joint"/> drives it.</summary>
@@ -293,6 +331,8 @@ public enum JointMotor : uint
 /// The joint is made when both bodies exist, from where they stand then: that pose is angle / position 0 for
 /// <see cref="LimitMin"/>, <see cref="LimitMax"/> and the motor. <see cref="Anchor"/> and <see cref="Axis"/> are in
 /// this entity's space. One joint per entity: a chain is one joint per link, each connected to the link before.
+/// For several joints on one body (a ragdoll's pelvis, a gear on its axle) give each joint an entity of its own
+/// and set <see cref="Body"/> to the body it moves.
 /// Change the motor, limits or spring at any time (opening a door is <c>World.Get&lt;Joint&gt;(door).MotorTarget = ...</c>).
 /// </para>
 /// </summary>
@@ -313,15 +353,15 @@ public partial struct Joint : IComponent
     public EntityId Connected;
     /// <summary>Where the bodies are joined, in this entity's space (scaled by Transform.Scale).</summary>
     public Vector3 Anchor;
-    /// <summary>Hinge: the axis it turns around. Slider: the direction it moves along. In this entity's space.</summary>
+    /// <summary>Hinge: the axis it turns around. Slider: the direction it moves along. Cone: the twist axis (along the bone). SixDof: the X axis. In this entity's space.</summary>
     public Vector3 Axis;
-    /// <summary>Distance: the point on the connected body (in its space), or in world space when connected to the world.</summary>
+    /// <summary>Distance, Pulley: the point on the connected body (in its space), or in world space when connected to the world.</summary>
     public Vector3 ConnectedAnchor;
     /// <summary>1 = <see cref="LimitMin"/> .. <see cref="LimitMax"/> apply; see <see cref="WithLimits"/>.</summary>
     public uint Limits;
-    /// <summary>Hinge: radians (-π .. 0). Slider: meters (≤ 0). Distance: the shortest length in meters.</summary>
+    /// <summary>Hinge, Cone (twist): radians (-π .. 0). Slider: meters (≤ 0). Distance, Pulley: the shortest length in meters.</summary>
     public float LimitMin;
-    /// <summary>Hinge: radians (0 .. π). Slider: meters (≥ 0). Distance: the longest length in meters.</summary>
+    /// <summary>Hinge, Cone (twist): radians (0 .. π). Slider: meters (≥ 0). Distance, Pulley: the longest length in meters.</summary>
     public float LimitMax;
     /// <summary>Hz. 0 = hard limits; above 0 the limits (Distance: the length) are a spring of that frequency.</summary>
     public float Spring;
@@ -343,8 +383,39 @@ public partial struct Joint : IComponent
     public uint CollideConnected;
     /// <summary>1 once the joint broke (set by the server, with a <see cref="JointBroken"/> event). Set it back to 0 to join the bodies again where they are.</summary>
     public uint Broken;
-    /// <summary>Written by the server: the hinge's angle (radians), the slider's position (meters) or the distance's length (meters).</summary>
+    /// <summary>Written by the server: the hinge's angle (radians), the slider's position (meters) or the distance's or pulley's length (meters).</summary>
     public float Position;
+    /// <summary>
+    /// The body the joint moves. None (default) = this entity's own. Another entity = one more joint on that body:
+    /// <see cref="Anchor"/>, <see cref="Axis"/> and <see cref="Normal"/> are then in that entity's space.
+    /// </summary>
+    public EntityId Body;
+    /// <summary>A direction across <see cref="Axis"/> that turns the frame around it (zero = any). Cone: what <see cref="ConeAngle"/> swings towards. SixDof: the Y axis.</summary>
+    public Vector3 Normal;
+    /// <summary>Cone: how far the axis may swing towards <see cref="Normal"/>, in radians (0 .. π).</summary>
+    public float ConeAngle;
+    /// <summary>Cone: how far the axis may swing across <see cref="Normal"/> (towards Axis × Normal), in radians (0 .. π).</summary>
+    public float ConeAngle2;
+    /// <summary>
+    /// Gear: the connected body turns <c>-Ratio</c> times as far as this one (2 = a gear with twice the teeth on this
+    /// body; negative = the same way, like a belt). Pulley: the rope's length is
+    /// <c>|Anchor - PulleyPoint| + Ratio * |ConnectedAnchor - ConnectedPulleyPoint|</c> (2 = a block and tackle).
+    /// </summary>
+    public float Ratio;
+    /// <summary>Pulley: the fixed point in the world that the rope from <see cref="Anchor"/> runs over.</summary>
+    public Vector3 PulleyPoint;
+    /// <summary>Pulley: the fixed point in the world that the rope from <see cref="ConnectedAnchor"/> runs over.</summary>
+    public Vector3 ConnectedPulleyPoint;
+    /// <summary>SixDof: the lowest position along X (<see cref="Axis"/>), Y (<see cref="Normal"/>) and Z, in meters. Min = max locks the axis.</summary>
+    public Vector3 LinearMin;
+    /// <summary>SixDof: the highest position along X, Y and Z, in meters.</summary>
+    public Vector3 LinearMax;
+    /// <summary>SixDof: the lowest angle around X, Y and Z, in radians (-π .. π). Min = max locks the axis.</summary>
+    public Vector3 AngularMin;
+    /// <summary>SixDof: the highest angle around X, Y and Z, in radians (-π .. π).</summary>
+    public Vector3 AngularMax;
+    /// <summary>SixDof: the axes without limits, see <see cref="JointAxes"/>.</summary>
+    public JointAxes FreeAxes;
 
     /// <summary>True once the joint broke.</summary>
     public readonly bool IsBroken => Broken != 0;
@@ -371,6 +442,15 @@ public partial struct Joint : IComponent
         CollideConnected = 0;
         Broken = 0;
         Position = 0;
+        Body = default;
+        Normal = Vector3.Zero;
+        ConeAngle = 0.5f;
+        ConeAngle2 = 0.5f;
+        Ratio = 1f;
+        PulleyPoint = Vector3.Zero;
+        ConnectedPulleyPoint = Vector3.Zero;
+        LinearMin = LinearMax = AngularMin = AngularMax = Vector3.Zero;
+        FreeAxes = JointAxes.None;
     }
 
     /// <summary>Welds the body to another one (or to the world) where they are now.</summary>
@@ -416,9 +496,94 @@ public partial struct Joint : IComponent
     public static Joint Distance(Vector3 anchor, Vector3 connectedAnchor, EntityId connected = default) =>
         new() { Type = JointType.Distance, Anchor = anchor, ConnectedAnchor = connectedAnchor, Connected = connected };
 
-    /// <summary>The same joint with limits: radians for a hinge, meters for a slider (from the start pose) and a distance.</summary>
-    /// <param name="min">Hinge: -π .. 0. Slider: ≤ 0. Distance: the shortest length.</param>
-    /// <param name="max">Hinge: 0 .. π. Slider: ≥ 0. Distance: the longest length.</param>
+    /// <summary>
+    /// A ragdoll joint: a ball and socket at <paramref name="anchor"/> whose <paramref name="axis"/> (along the bone) swings
+    /// at most <paramref name="swing"/> radians towards <paramref name="normal"/> and <paramref name="swing2"/> across it.
+    /// Twisting around the bone is free until <see cref="WithLimits"/> limits it.
+    /// </summary>
+    /// <param name="anchor">The pivot (the shoulder), in this entity's space.</param>
+    /// <param name="axis">Along the bone, in this entity's space.</param>
+    /// <param name="normal">A direction across the bone that <paramref name="swing"/> is measured towards.</param>
+    /// <param name="swing">Radians towards <paramref name="normal"/> (0 .. π).</param>
+    /// <param name="swing2">Radians across <paramref name="normal"/> (0 .. π).</param>
+    /// <param name="connected">The parent bone's body; none = the world.</param>
+    /// <example>
+    /// <code>
+    /// // an upper arm on the chest: 80 degrees forward and back, 45 up and down, a quarter turn of twist each way
+    /// World.Add(upperArm, Joint.Cone(new Vector3(0, 0.15f, 0), -Vector3.UnitY, Vector3.UnitZ, 1.4f, 0.8f, chest)
+    ///     .WithLimits(-MathF.PI / 4, MathF.PI / 4));
+    /// </code>
+    /// </example>
+    public static Joint Cone(Vector3 anchor, Vector3 axis, Vector3 normal, float swing, float swing2, EntityId connected = default) =>
+        new() { Type = JointType.Cone, Anchor = anchor, Axis = axis, Normal = normal, ConeAngle = swing, ConeAngle2 = swing2, Connected = connected };
+
+    /// <summary>
+    /// Six degrees of freedom at <paramref name="anchor"/>, in the frame of <paramref name="axis"/> (X) and
+    /// <paramref name="normal"/> (Y): everything locked until <see cref="WithLinearLimits"/>, <see cref="WithAngularLimits"/>
+    /// or <see cref="WithFreeAxes"/> opens an axis.
+    /// </summary>
+    /// <param name="anchor">The joint's origin, in this entity's space.</param>
+    /// <param name="axis">The frame's X axis, in this entity's space.</param>
+    /// <param name="normal">The frame's Y axis (made square to <paramref name="axis"/>).</param>
+    /// <param name="connected">The other body; none = the world.</param>
+    public static Joint SixDof(Vector3 anchor, Vector3 axis, Vector3 normal, EntityId connected = default) =>
+        new() { Type = JointType.SixDof, Anchor = anchor, Axis = axis, Normal = normal, Connected = connected };
+
+    /// <summary>
+    /// A gear between <paramref name="body"/> and <paramref name="connected"/>, both turning on hinges of their own: the
+    /// connected one turns <c>-ratio</c> times as far. Put it on an entity of its own (it is a second joint on the body).
+    /// </summary>
+    /// <param name="body">The body this gear turns with (it has a hinge).</param>
+    /// <param name="connected">The other hinged body.</param>
+    /// <param name="ratio">How far the connected body turns for each turn of <paramref name="body"/>, the other way (2: it has half the teeth).</param>
+    /// <example>
+    /// <code>
+    /// var link = World.Create();
+    /// World.Add(link, Joint.Gear(bigWheel, smallWheel, ratio: 3f));
+    /// </code>
+    /// </example>
+    public static Joint Gear(EntityId body, EntityId connected, float ratio = 1f) =>
+        new() { Type = JointType.Gear, Body = body, Connected = connected, Ratio = ratio };
+
+    /// <summary>
+    /// A rope from <paramref name="anchor"/> up over <paramref name="pulley"/>, across to <paramref name="connectedPulley"/> and
+    /// down to <paramref name="connectedAnchor"/> on the connected body. It can go slack but not get longer than at the start
+    /// (<see cref="WithLimits"/>: other lengths).
+    /// </summary>
+    /// <param name="anchor">Where the rope is tied to this body, in its space.</param>
+    /// <param name="pulley">The fixed point in the world above this body.</param>
+    /// <param name="connectedAnchor">Where the rope is tied to the connected body, in its space.</param>
+    /// <param name="connectedPulley">The fixed point in the world above the connected body.</param>
+    /// <param name="connected">The body on the other end.</param>
+    /// <param name="ratio">The connected side's share of the length (2 = a block and tackle: it moves half as far).</param>
+    public static Joint Pulley(Vector3 anchor, Vector3 pulley, Vector3 connectedAnchor, Vector3 connectedPulley, EntityId connected, float ratio = 1f) =>
+        new()
+        {
+            Type = JointType.Pulley, Anchor = anchor, PulleyPoint = pulley, ConnectedAnchor = connectedAnchor, ConnectedPulleyPoint = connectedPulley,
+            Connected = connected, Ratio = ratio,
+        };
+
+    /// <summary>The same joint on another entity's body: one more joint on that body (put this one on an entity of its own).</summary>
+    /// <param name="body">The body the joint moves.</param>
+    public readonly Joint OnBody(EntityId body) => this with { Body = body };
+
+    /// <summary>SixDof: the range of movement along X, Y and Z in meters (min = max: locked).</summary>
+    /// <param name="min">The lowest position along each axis.</param>
+    /// <param name="max">The highest position along each axis.</param>
+    public readonly Joint WithLinearLimits(Vector3 min, Vector3 max) => this with { LinearMin = min, LinearMax = max };
+
+    /// <summary>SixDof: the range of turning around X, Y and Z in radians, -π .. π (min = max: locked).</summary>
+    /// <param name="min">The lowest angle around each axis.</param>
+    /// <param name="max">The highest angle around each axis.</param>
+    public readonly Joint WithAngularLimits(Vector3 min, Vector3 max) => this with { AngularMin = min, AngularMax = max };
+
+    /// <summary>SixDof: axes that move or turn freely (their limits are ignored).</summary>
+    /// <param name="axes">The free axes.</param>
+    public readonly Joint WithFreeAxes(JointAxes axes) => this with { FreeAxes = axes };
+
+    /// <summary>The same joint with limits: radians for a hinge and a cone's twist, meters for a slider (from the start pose), a distance and a pulley.</summary>
+    /// <param name="min">Hinge, Cone: -π .. 0. Slider: ≤ 0. Distance, Pulley: the shortest length.</param>
+    /// <param name="max">Hinge, Cone: 0 .. π. Slider: ≥ 0. Distance, Pulley: the longest length.</param>
     public readonly Joint WithLimits(float min, float max) => this with { Limits = 1, LimitMin = min, LimitMax = max };
 
     /// <summary>The same joint with a motor that keeps it turning (rad/s) or sliding (m/s).</summary>
