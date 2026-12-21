@@ -17,10 +17,14 @@
 // Shadow maps are drawn with the same vsMain (meFrame then describes the light's view, see
 // meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs are also
 // compiled with psShadow, which only clips: opaque ones need no fragment stage there.
+//
+// Lit opaque graphs also have psGBuffer: the same surface as psMain, written into the G-buffer of a
+// deferred lighting path (me_gbuffer.slang) instead of being lit here.
 #pragma once
 #include "me_core.slang"
 #include "me_lighting.slang"
 #include "me_fog.slang"
+#include "me_gbuffer.slang"
 
 #ifndef ME_UNLIT
 #define ME_UNLIT 0
@@ -198,6 +202,31 @@ void psShadow(MEVaryings v, bool frontFace : SV_IsFrontFace)
         discard;
 }
 
+// The surface a lit graph's lighting sees (psMain lights it, psGBuffer stores it): the graph's outputs with the
+// normal in world space (t, b: the tangent frame of meFragmentInput).
+MESurface meLitSurface(SGSurface s, MEGraphInput g, float3 t, float3 b)
+{
+    MESurface surface;
+    surface.baseColor = max(s.baseColor, 0.0);
+    surface.metallic = s.metallic;
+    surface.smoothness = s.smoothness;
+    surface.emission = s.emission;
+    surface.occlusion = s.occlusion;
+    surface.alpha = s.alpha;
+#if ME_HAS_NORMAL
+#if ME_NORMAL_SPACE == 1
+    surface.normalWS = meObjectToWorldNormal(g.instance, s.normal);
+#elif ME_NORMAL_SPACE == 2
+    surface.normalWS = normalize(s.normal);
+#else
+    surface.normalWS = normalize(t * s.normal.x + b * s.normal.y + g.normalWS * s.normal.z);
+#endif
+#else
+    surface.normalWS = g.normalWS;
+#endif
+    return surface;
+}
+
 [shader("fragment")]
 float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 {
@@ -215,25 +244,7 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #if ME_UNLIT
     float3 color = s.baseColor;
 #else
-    MESurface surface;
-    surface.baseColor = max(s.baseColor, 0.0);
-    surface.metallic = s.metallic;
-    surface.smoothness = s.smoothness;
-    surface.emission = s.emission;
-    surface.occlusion = s.occlusion;
-    surface.alpha = s.alpha;
-#if ME_HAS_NORMAL
-#if ME_NORMAL_SPACE == 1
-    surface.normalWS = meObjectToWorldNormal(inst, s.normal);
-#elif ME_NORMAL_SPACE == 2
-    surface.normalWS = normalize(s.normal);
-#else
-    surface.normalWS = normalize(t * s.normal.x + b * s.normal.y + g.normalWS * s.normal.z);
-#endif
-#else
-    surface.normalWS = g.normalWS;
-#endif
-    float3 color = meShadeLit(surface, g.positionWS, g.viewDirWS);
+    float3 color = meShadeLit(meLitSurface(s, g, t, b), g.positionWS, g.viewDirWS);
 #endif
 
     float3 outColor = color;  // the camera color is linear HDR (post-processing encodes it)
@@ -250,3 +261,20 @@ float4 psMain(MEVaryings v, bool frontFace : SV_IsFrontFace) : SV_Target
 #endif
     return float4(outColor, alpha);
 }
+
+#if !ME_UNLIT && !ME_TRANSPARENT
+// The G-buffer of a deferred lighting path (me_gbuffer.slang): the surface psMain would light, stored. Clips like
+// psMain; the lighting, the editor's selection highlight and everything after them happen in the lighting pass.
+[shader("fragment")]
+MEGBufferOutput psGBuffer(MEVaryings v, bool frontFace : SV_IsFrontFace)
+{
+    float3 t, b;
+    MEGraphInput g = meFragmentInput(v, frontFace, t, b);
+    SGSurface s = sgSurface(g);
+#if ME_ALPHA_CLIP
+    if (s.alpha < s.alphaClip)
+        discard;
+#endif
+    return meEncodeGBuffer(meLitSurface(s, g, t, b), g.instance.highlight);
+}
+#endif

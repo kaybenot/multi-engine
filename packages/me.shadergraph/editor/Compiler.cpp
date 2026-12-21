@@ -110,10 +110,18 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     }
     const fs::path slangc = slangcPath();
     const fs::path lib = shaderLibraryDir();
-    // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way).
+    // vsMain + psMain; alpha-clipped graphs also get psShadow (clips the shadow maps the same way), lit opaque ones psGBuffer.
     // Every stage three times: for the Full tier, for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1)
     // and for WebGPU (WGSL, ME_TIER_COMPAT=1 ME_BACKEND_WEBGPU=1); the slangc runs go in parallel.
     const bool shadowStage = result.shader.state.alphaClip && !result.shader.state.transparent && options.previewNode == kNoNode;
+    // lit opaque mesh graphs also get psGBuffer: their surface into the G-buffer of a deferred lighting path
+    // (shaders/lib/me_gbuffer.slang, package me.render.deferred)
+    const ShaderRenderState& state = result.shader.state;
+    const bool gbufferStage = graph.settings.model == MaterialModel::Lit && !state.transparent && !state.fullScreen && state.vertexSource == 0 &&
+                              options.previewNode == kNoNode;
+    std::vector<int> stages = {0, 1};
+    if (shadowStage) stages.push_back(2);
+    if (gbufferStage) stages.push_back(3);
     struct Run {
         int code = 0;
         std::string log;
@@ -121,8 +129,8 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
     std::vector<std::future<Run>> jobs;
     std::vector<std::pair<fs::path, std::vector<uint32_t>*>> outputs;
     for (int variant = 0; variant < 3; ++variant)
-        for (int stage = 0; stage < (shadowStage ? 3 : 2); ++stage) {
-            const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : "psShadow";
+        for (int stage : stages) {
+            const std::string entry = stage == 0 ? "vsMain" : stage == 1 ? "psMain" : stage == 2 ? "psShadow" : "psGBuffer";
             const char* suffix = variant == 2 ? ".wgsl" : variant == 1 ? ".compat.spv" : ".spv";
             const fs::path spv = workDir / (baseName + "." + entry + suffix);
             fs::remove(spv, ec);
@@ -133,9 +141,10 @@ CompileResult compileGraph(const Graph& graph, const CodeGenOptions& options, co
                                   " -fvk-use-entrypoint-name -entry " + entry +
                                   " -stage " + (stage == 0 ? "vertex" : "fragment") + " -o " + editor::quoted(spv);
             CompiledShader& s = result.shader;
-            outputs.push_back({spv, variant == 2   ? (stage == 0 ? &s.wgslVertex : stage == 1 ? &s.wgslFragment : &s.wgslShadow)
-                                    : variant == 1 ? (stage == 0 ? &s.compatVertexSpirv : stage == 1 ? &s.compatFragmentSpirv : &s.compatShadowSpirv)
-                                                   : (stage == 0 ? &s.vertexSpirv : stage == 1 ? &s.fragmentSpirv : &s.shadowSpirv)});
+            std::vector<uint32_t>* const full[4] = {&s.vertexSpirv, &s.fragmentSpirv, &s.shadowSpirv, &s.gbufferSpirv};
+            std::vector<uint32_t>* const compat[4] = {&s.compatVertexSpirv, &s.compatFragmentSpirv, &s.compatShadowSpirv, &s.compatGBufferSpirv};
+            std::vector<uint32_t>* const wgsl[4] = {&s.wgslVertex, &s.wgslFragment, &s.wgslShadow, &s.wgslGBuffer};
+            outputs.push_back({spv, variant == 2 ? wgsl[stage] : variant == 1 ? compat[stage] : full[stage]});
             jobs.push_back(std::async(std::launch::async, [command] {
                 Run r;
                 r.code = editor::runCaptured(command, [&](std::string_view l) {
