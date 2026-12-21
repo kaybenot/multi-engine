@@ -54,6 +54,7 @@
 #include "SoundCache.h"
 #include "me/audio/Plugin.h"
 #include "me/audio/Spatializer.h"
+#include "me/core/JobSystem.h"  // kThreads
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
 
@@ -2351,7 +2352,8 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         else logWarn("audio: {}", readError);
     }
     m.noDevice = options.noDevice || m.offline;
-    m.threaded = !m.noDevice || options.controlThread;
+    // without threads (the web build) update() ticks once a frame, like a silent engine without the control thread
+    m.threaded = kThreads && (!m.noDevice || options.controlThread);
     m.enginePaused = false;
     std::string why;
     if (!m.openOutput(&why)) {

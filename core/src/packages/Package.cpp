@@ -20,7 +20,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <dlfcn.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -147,6 +147,9 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
     if (auto it = j.find("libraries"); it != j.end() && it->is_array())
         for (const auto& m : *it)
             if (m.is_string()) out.libraries.push_back(m.get<std::string>());
+    if (auto it = j.find("platforms"); it != j.end() && it->is_array())
+        for (const auto& p : *it)
+            if (p.is_string()) out.platforms.push_back(p.get<std::string>());
     if (auto it = j.find("samples"); it != j.end() && it->is_array())
         for (const auto& s : *it) {
             if (!s.is_object() || !s.contains("path")) continue;
@@ -189,7 +192,12 @@ json PackageManifest::toJson() const {
            {"samples", samplesJson}};
     if (!optional.empty()) j["optionalDependencies"] = optional;
     if (!editorOnly.empty()) j["editorDependencies"] = editorOnly;
+    if (!platforms.empty()) j["platforms"] = platforms;
     return j;
+}
+
+bool PackageManifest::runsOn(std::string_view platform) const {
+    return platforms.empty() || std::find(platforms.begin(), platforms.end(), platform) != platforms.end();
 }
 
 bool PackageManifest::load(const fs::path& folder, PackageManifest& out, std::string* error) {
@@ -230,9 +238,48 @@ const char* PackageManifest::contextNames() const {
 
 namespace native {
 
+namespace {
+std::vector<PackageEntryFunction>& staticEntries() {
+    static std::vector<PackageEntryFunction> entries;
+    return entries;
+}
+}  // namespace
+
+void registerStatic(PackageEntryFunction entry) {
+    if (entry) staticEntries().push_back(entry);
+}
+
+const PackageEntry* staticEntry(std::string_view id) {
+    for (PackageEntryFunction fn : staticEntries())
+        if (const PackageEntry* e = fn(); e && e->id && id == e->id) return e;
+    return nullptr;
+}
+
+const char* platformFamily() {
+#if defined(_WIN32)
+    return "windows";
+#elif defined(__EMSCRIPTEN__)
+    return "web";
+#elif defined(__APPLE__)
+    return "macos";
+#else
+    return "linux";
+#endif
+}
+
+bool staticPackages() {
+#ifdef __EMSCRIPTEN__
+    return true;
+#else
+    return false;
+#endif
+}
+
 std::string libraryFileName(std::string_view base) {
 #if defined(_WIN32)
     return std::string(base) + ".dll";
+#elif defined(__EMSCRIPTEN__)
+    return std::string(base) + " (linked into the module)";
 #elif defined(__APPLE__)
     return "lib" + std::string(base) + ".dylib";
 #else
@@ -243,6 +290,8 @@ std::string libraryFileName(std::string_view base) {
 const char* platformName() {
 #if defined(_WIN32)
     return "windows-x64";
+#elif defined(__EMSCRIPTEN__)
+    return "web-wasm32";
 #elif defined(__APPLE__)
     return "macos-arm64";
 #else
@@ -261,6 +310,10 @@ void* open(const fs::path& file, std::string* error) {
         while (!error->empty() && (error->back() == '\n' || error->back() == '\r' || error->back() == ' ')) error->pop_back();
     }
     return h;
+#elif defined(__EMSCRIPTEN__)
+    if (error) *error = "the web build has no shared libraries (packages are linked into the module)";
+    (void)file;
+    return nullptr;
 #else
     void* h = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h && error) *error = dlerror();
@@ -271,6 +324,10 @@ void* open(const fs::path& file, std::string* error) {
 void* symbol(void* library, const char* name) {
 #if defined(_WIN32)
     return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(library), name));
+#elif defined(__EMSCRIPTEN__)
+    (void)library;
+    (void)name;
+    return nullptr;
 #else
     return dlsym(library, name);
 #endif
@@ -286,6 +343,8 @@ fs::path executableDirectory() {
     uint32_t size = sizeof(buffer);
     if (_NSGetExecutablePath(buffer, &size) != 0) return fs::current_path();
     return fs::weakly_canonical(buffer).parent_path();
+#elif defined(__EMSCRIPTEN__)
+    return fs::current_path();  // the module's file system: the folder the page put the game in
 #else
     std::error_code ec;
     fs::path p = fs::read_symlink("/proc/self/exe", ec);
@@ -417,6 +476,11 @@ const PackageEntry* PackageCatalog::loadRuntime(const PackageManifest& m, std::s
     const std::string base = m.runtimeLibrary();
     for (auto& [name, lib] : libraries_)
         if (name == base && lib.entry) return lib.entry;
+    if (const PackageEntry* linked = native::staticEntry(m.id)) return linked;  // linked into the executable
+    if (native::staticPackages()) {
+        if (error) *error = "package " + m.id + " is not part of this build (not linked into the module)";
+        return nullptr;
+    }
     void* handle = loadLibrary(m, base, error);
     if (!handle) return nullptr;
     auto fn = reinterpret_cast<PackageEntryFunction>(native::symbol(handle, "mePackageEntry"));
@@ -547,6 +611,7 @@ void PackageSet::load(const ProjectSettings& settings, uint32_t context, std::ve
     for (const std::string& id : enabled_) {
         const PackageManifest* m = catalog.find(id);
         if (!m || !(m->contexts & context) || !m->nativeRuntime) continue;
+        if (!m->runsOn(native::platformFamily())) continue;  // e.g. the UDP transport in a browser: another one takes its place
         std::string error;
         const PackageEntry* entry = catalog.loadRuntime(*m, &error);
         if (!entry) {

@@ -164,6 +164,8 @@ int main() {
     }
     webgpu::WebGpuDevice device;
     ContextSettings context;
+    // ?cpu: accept a software adapter (SwiftShader in a headless browser: tests without a graphics card)
+    if (urlFlag("cpu")) context.webgpuAdapter = "cpu";
     std::string error;
     if (!device.init(window, context, &error)) {
         std::printf("WebGPU: %s\n", error.c_str());

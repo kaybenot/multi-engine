@@ -21,13 +21,9 @@ constexpr unsigned kNotAWorker = ~0u;
 thread_local unsigned t_worker = kNotAWorker;  // index of this thread in the pool
 thread_local int t_parallelDepth = 0;
 
-// A browser build without pthreads (the web probe, packages/me.graphics.webgpu/web) cannot start threads: a job
-// runs when it is handed in, on the calling thread, and a parallelFor is one chunk.
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-constexpr bool kJobThreads = false;
-#else
-constexpr bool kJobThreads = true;
-#endif
+// A build without threads (the web build, kThreads) cannot start workers: a job runs when it is handed in, on the
+// calling thread, and a parallelFor is one chunk.
+constexpr bool kJobThreads = kThreads;
 
 }  // namespace
 
@@ -179,6 +175,7 @@ struct JobSystem::Impl {
     }
 
     void start(unsigned wanted) {
+        if (!kJobThreads) return;  // no workers: everything runs where it is handed in
         std::lock_guard lock(grow);
         wanted = std::min(wanted, kMaxWorkers);
         unsigned n = count.load();

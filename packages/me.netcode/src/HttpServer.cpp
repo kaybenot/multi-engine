@@ -1,4 +1,5 @@
 #include "me/net/HttpServer.h"
+#include "me/core/JobSystem.h"  // kThreads
 
 #include <algorithm>
 #include <cctype>
@@ -285,6 +286,10 @@ HttpServer::~HttpServer() { stop(); }
 
 bool HttpServer::start(uint16_t port, Handler handler, std::string* error, const std::string& bindAddress) {
     stop();
+    if constexpr (!kThreads) {  // the web build: a page cannot listen for connections (and has no threads to serve them)
+        if (error) *error = "this build cannot serve HTTP (no listening sockets or threads in a browser)";
+        return false;
+    }
     if (!socketsReady(error)) return false;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
