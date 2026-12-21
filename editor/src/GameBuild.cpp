@@ -684,8 +684,12 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     if (!dedicated && !web) fs::remove_all(out.folder / (p.name + "Server"), ec);
     if (web) {
         dirs.push_back(out.clientExe.parent_path());  // the site
-        if (p.settings.player.hasDedicatedServer())
+        if (p.settings.player.hasDedicatedServer()) {
             log("build: Web: the browser client of a multiplayer game; its server is a Windows or Linux build (players connect over WebSocket)");
+            if (!p.settings.get<NetworkSettings>().webSocket.enabled)
+                log("build: warning: the server does not listen for browsers: turn on Project Settings > Network > WebSocket (or start it "
+                    "with --websocket-port)");
+        }
     }
     // client.json / server.json (the server to join, where to listen) may have been edited by hand: kept, and so is
     // the server's identity key (clients may have been given its public key)
