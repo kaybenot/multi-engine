@@ -78,6 +78,8 @@ public:
     // Disconnects the players who came over the network and stops listening; the local game goes on.
     void closeToNetwork();
     bool openToNetworkActive() const { return joined_ && joined_->attached(); }
+    // How friends on the internet reach the game opened to them (TransportReach). False: not open or not known.
+    bool networkReach(TransportReach& out) const { return joined_ && joined_->reach(out); }
     // Players connected over the network now (handshake included).
     size_t remoteConnections() const { return joined_ ? joined_->remoteConnections() : 0; }
 
