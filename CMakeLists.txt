@@ -15,7 +15,7 @@ endif()
 if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Oldest macOS the engine runs on")
 endif()
-project(MultiEngine VERSION 0.5.0 LANGUAGES C CXX)
+project(MultiEngine VERSION 0.6.0 LANGUAGES C CXX)
 
 # The engine version lives in two places (C++ needs it as a constant); releases change both (scripts/release).
 file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/core/include/me/core/EngineVersion.h _me_version_line REGEX "kEngineVersion = \"")
