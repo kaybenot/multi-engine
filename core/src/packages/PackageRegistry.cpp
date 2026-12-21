@@ -174,6 +174,11 @@ std::vector<std::string> validatePackageRegistry(const json& j) {
             if (engine.empty()) errors.push_back(vw + ": \"engine\" (the engine versions it works with, e.g. \"^0.5.0\") is missing");
             const std::string url = text(v, "url");
             if (!https(url) || !url.ends_with(".tar.gz")) errors.push_back(vw + ": \"url\" must be an https URL of a .tar.gz archive");
+            // files come from the Releases of the package's own repository
+            std::string repository = text(e, "repository");
+            while (repository.ends_with("/")) repository.pop_back();
+            if (repository.starts_with("https://github.com/") && !url.starts_with(repository + "/releases/download/"))
+                errors.push_back(vw + ": \"url\" must be a release file of " + repository + " (" + repository + "/releases/download/...)");
             if (!isHex(text(v, "sha256"), 64)) errors.push_back(vw + ": \"sha256\" must be 64 lowercase hex digits");
         }
     }

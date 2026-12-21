@@ -232,11 +232,11 @@ void testRegistry() {
               "documentation": "https://github.com/example/me-inventory/tree/main/Documentation~/en",
               "publicKey": "ed25519:d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
               "versions": [
-                { "version": "1.0.0", "engine": "^0.4.0", "url": "https://example.com/a-1.0.0.tar.gz",
+                { "version": "1.0.0", "engine": "^0.4.0", "url": "https://github.com/example/me-inventory/releases/download/v1.0.0/a-1.0.0.tar.gz",
                   "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
-                { "version": "1.10.0", "engine": "^0.6.0", "url": "https://example.com/a-1.10.0.tar.gz",
+                { "version": "1.10.0", "engine": "^0.6.0", "url": "https://github.com/example/me-inventory/releases/download/v1.10.0/a-1.10.0.tar.gz",
                   "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
-                { "version": "1.2.0", "engine": "^0.5.0", "url": "https://example.com/a-1.2.0.tar.gz",
+                { "version": "1.2.0", "engine": "^0.5.0", "url": "https://github.com/example/me-inventory/releases/download/v1.2.0/a-1.2.0.tar.gz",
                   "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" } ] },
             { "id": "old.git.package", "name": "Old", "version": "0.3.0", "git": "https://github.com/example/old.git", "tag": "v0.3.0" },
             { "id": "Bad Id", "versions": [] },
@@ -259,7 +259,7 @@ void testRegistry() {
         CHECK(inv->newestFor("0.6.0") && inv->newestFor("0.6.0")->version == "1.10.0");
         CHECK(inv->newestFor("0.4.9") && inv->newestFor("0.4.9")->version == "1.0.0");
         CHECK(!inv->newestFor("0.3.0"));
-        CHECK(inv->find("1.2.0") && inv->find("1.2.0")->url == "https://example.com/a-1.2.0.tar.gz");
+        CHECK(inv->find("1.2.0") && inv->find("1.2.0")->url == "https://github.com/example/me-inventory/releases/download/v1.2.0/a-1.2.0.tar.gz");
         CHECK(!inv->find("9.9.9"));
     }
     const RegistryPackage* old = reg.find("old.git.package");
@@ -295,6 +295,7 @@ void testRegistry() {
     CHECK(has(problems([](json& p) { p.erase("license"); }), "\"license\" is missing"));
     CHECK(has(problems([](json& p) { p["repository"] = "http://github.com/x"; }), "https"));
     CHECK(has(problems([](json& p) { p["versions"][0]["url"] = "https://example.com/a.zip"; }), ".tar.gz"));
+    CHECK(has(problems([](json& p) { p["versions"][0]["url"] = "https://github.com/someone/else/releases/download/v1/a.tar.gz"; }), "release file of"));
     CHECK(has(problems([](json& p) { p["versions"][0]["sha256"] = "ABC"; }), "sha256"));
     CHECK(has(problems([](json& p) { p["versions"][0].erase("engine"); }), "\"engine\""));
     CHECK(has(problems([](json& p) { p["versions"][1]["version"] = "1.0.0"; }), "listed twice"));

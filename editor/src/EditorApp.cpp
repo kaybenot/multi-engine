@@ -268,6 +268,7 @@ void EditorApp::shutdown() {
     build_.scripts.job.wait();
     build_.packages.job.wait();
     if (registryThread_.joinable()) registryThread_.join();
+    if (registryInstall_.thread.joinable()) registryInstall_.thread.join();
     stopPlay();
     savePrefabIfChanged();
     prefabWorld_.reset();
@@ -1295,6 +1296,7 @@ void EditorApp::update(float dt) {
     }
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
+    updateRegistryInstall();
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
     if (mcp_) mcp_->update();  // tells clients when the tool list changed

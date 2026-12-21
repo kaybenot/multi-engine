@@ -154,7 +154,7 @@ std::map<std::string, fs::path> packageSignedFiles(const fs::path& folder) {
             if (rel == ".git") it.disable_recursion_pending();
             continue;
         }
-        if (!it->is_regular_file(ec) || ignoredFile(rel)) continue;
+        if (it->is_symlink(ec) || !it->is_regular_file(ec) || ignoredFile(rel)) continue;  // links: never followed
         files.emplace(rel, it->path());
     }
     return files;

@@ -528,6 +528,13 @@ void EditorApp::drawProjectSettings() {
         ImGui::Spacing();
         for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
         for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
+        ImGui::Spacing();
+        if (ImGui::Checkbox(tr("Only signed packages may load C++ code"), &s.packages.requireSigned)) {
+            saveProjectSettings();
+            reloadPackages();
+        }
+        help(tr("Project packages whose files are not signed by their publisher (signature.json) load no native libraries. A package with "
+                "an invalid signature, or installed signed from the registry and changed since, never loads them."));
     } else if (managedPage) {
         changed |= drawManagedSettingsPage(settingsPage_, s);
         for (const ManagedSettingsPage& p : managedSettingsPages_)
