@@ -184,7 +184,7 @@ Packages add their own items to these menus (e.g. Gizmos → "Show all collision
 | **Network** | In play mode: kB/s, visible entities and snapshots per client. |
 | **Version Control** | The project's git: changes (select files, message, Commit / Commit and Push), history with a branch graph, branches (new, switch, merge), remote (origin URL or "Publish to GitHub" through the GitHub CLI), Fetch / Pull / Push. A project without git can be initialised with one click. Files changed since the last commit are marked in the Project panel, and the branch is shown on the top bar. Signing in to GitHub is handled by git itself (Git Credential Manager). |
 | **Build Settings** | Platform (Windows, Linux, macOS) with the state of its tools, "dedicated server only", Build: scripts + ready folders `Builds/<Platform>/<Game>Server` and `Builds/<Platform>/<Game>`, their content packed into compressed `.mepak` files (see [Content packages](#content-packages)). Build and Run (Ctrl+B / F7): build, then the server and the set number of clients, each in its own process, over real UDP. You can also start only the server, add a client or stop everything. |
-| **Package Manager** | Engine packages (enable / disable for the project) and project packages (add from git, a folder or a registry, update, remove, build C++, import samples). See [Packages](#packages). |
+| **Package Manager** | Engine packages (enable / disable for the project) and project packages (add from git, a folder or the package registry, update, remove, build C++, import samples, signatures). See [Packages](#packages). |
 | **Project Settings** | Player, Network, Prediction, Rendering, Packages and package pages (Physics, Database). See [Project settings](#project-settings). |
 | **Events** | Window → Analysis → Events (Ctrl+8). In play mode: every world's events live, who sent them, who received them, pause on a chosen event, manual sending. See [Events (Event Bus)](#events-event-bus). |
 | **Profiler / Frame Debugger** | Window → Analysis. See [Profiler, Frame Debugger and in-game performance](#profiler-frame-debugger-and-in-game-performance). |
@@ -720,14 +720,16 @@ When loading, the engine checks the package's ABI version (`kPackageAbiVersion`)
 **The Package Manager** (Tools → Package Manager) has two parts:
 
 - **Engine packages** are enabled and disabled per project (also in Project Settings → Packages). The choice is saved in `ProjectSettings/Packages.json`, required packages are locked, and dependencies are enabled automatically. A change takes effect at once (no rebuild). Components of a disabled package stay in the scene with their data, marked "?", and come back when it is enabled again. A game build gets the same choice (`game.json`) and only the libraries of the enabled packages.
-- **Project packages** in `Packages/<id>/`: + Add → from git (URL, optionally a `#tag` or branch), from a folder, or from a registry. Where a package comes from is saved in `Packages.json`, so after cloning a project "Restore" fetches the missing packages. There is also Update and Remove (to the recycle bin). In a package's details: documentation, dependencies, Build (C++) and **Samples → Import** (a copy into `Assets/Samples/<package>/<sample>`, whose scripts compile with the game).
+- **Project packages** in `Packages/<id>/`: + Add → from git (URL, optionally a `#tag` or branch), from a folder, or from the registry (the Registry list). Where a package comes from is saved in `Packages.json`, so after cloning a project "Restore" fetches the missing packages. There is also Update and Remove (to the recycle bin). In a package's details: documentation, dependencies, Build (C++) and **Samples → Import** (a copy into `Assets/Samples/<package>/<sample>`, whose scripts compile with the game).
 
-**A registry** is one JSON file on any web server (e.g. GitHub Pages). Enter its address at the bottom of the Package Manager, and install packages from the list with one click.
+**The package registry** is free and lives on GitHub: [multi-engine-packages](https://github.com/kaybenot/multi-engine-packages) holds only `index.json`, a list of packages in their own repositories; a package is added by a pull request, its versions are `.tar.gz` archives in its repository's Releases, and its manual is its `Documentation~` folder. The Package Manager loads the list (another registry can be set per project), installs a version (newest for this engine by default) after checking the archive's SHA-256 and the publisher's **signature**, and offers updates; the hub's Packages page shows the same list. Publishers sign every file with an Ed25519 key (`me-package keygen / sign / pack`, `signature.json`); the engine refuses native libraries of a package whose files do not match, and a package installed signed keeps its key. Details: [design/package-registry.md](design/package-registry.md).
 
 ```jsonc
-{ "packages": [
-  { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...",
-    "description": "...", "git": "https://github.com/example/inventory.git", "tag": "v1.0.0" }
+{ "schema": 1, "packages": [
+  { "id": "com.example.inventory", "displayName": "Inventory", "description": "...", "author": "...", "license": "MIT",
+    "category": "Gameplay", "repository": "https://github.com/example/me-inventory", "publicKey": "ed25519:<hex>",
+    "versions": [ { "version": "1.0.0", "engine": "^0.5.0", "sha256": "<hex>",
+                    "url": "https://github.com/example/me-inventory/releases/download/v1.0.0/com.example.inventory-1.0.0.tar.gz" } ] }
 ] }
 ```
 
