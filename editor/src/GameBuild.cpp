@@ -496,10 +496,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     if (dedicated) dirs.push_back(serverDir);
     if (!in.serverOnly) dirs.push_back(clientDir);
     if (!dedicated) fs::remove_all(out.folder / (p.name + "Server"), ec);
-    // client.json / server.json (the server to join, where to listen) may have been edited by hand: kept
+    // client.json / server.json (the server to join, where to listen) may have been edited by hand: kept, and so is
+    // the server's identity key (clients may have been given its public key)
     std::map<fs::path, std::string> kept;
     for (const fs::path& dir : dirs)
-        for (const char* name : {kClientConnectionFile, kServerListenFile})
+        for (const char* name : {kClientConnectionFile, kServerListenFile, kServerKeyFile, kServerPublicKeyFile})
             if (std::ifstream file(dir / name); file) kept[dir / name] = std::string(std::istreambuf_iterator<char>(file), {});
     for (const fs::path& dir : dirs) {
         fs::remove_all(dir, ec);
@@ -637,6 +638,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             }
             log(std::string("build:   ") + (client ? kClientConnectionFile : kServerListenFile) + (kept.count(file) ? " (kept)" : ""));
         }
+        for (const char* name : {kServerKeyFile, kServerPublicKeyFile})  // the server's identity, from an earlier start
+            if (auto it = kept.find(side.dir / name); it != kept.end()) {
+                std::ofstream(side.dir / name, std::ios::binary) << it->second;
+                log(std::string("build:   ") + name + " (kept)");
+            }
         log("build:   " + std::to_string(files) + " content files");
         // debug symbols of the engine's executable and libraries in this side: not for players, beside the build
         // (Symbols/<side>/), so a crash report (Crashes/crash-*.dmp) of exactly this build can be read later

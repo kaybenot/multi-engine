@@ -48,10 +48,22 @@ struct NetworkSettings {
         // code has seen every input up to then (an action started from an input drives that step, as predicted).
         bool commandsWaitForInputs = true;
     } realtime;
+    // Limits against clients that flood or fuzz the server (docs/design/network-security.md; ServerSettings::limits).
+    // Not for the player of a local game. JSON: "security": {...}.
+    struct Security {
+        float rpcsPerSecond = 60.0f;        // RPCs a player may call a second (0: no limit); more are dropped
+        float rpcBurst = 120.0f;            // ...and at once
+        float kilobytesPerSecond = 256.0f;  // what a player may send a second (0: no limit); more is dropped
+        float maxStrikes = 20.0f;           // points for malformed or dropped messages before a kick (0: never)
+        uint32_t maxConnectionsPerAddress = 16;  // connections from one IP address at once (0: no limit)
+        bool encryption = true;             // encrypted connections (server and client must agree; off: plain UDP)
+        float maxRewindMs = 250.0f;         // lag compensation: a shot never sees the world further back than this
+    } security;
     struct Local {
         uint32_t tickRate = 60;             // Hz
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
         uint32_t snapshotBudgetBytes = 0;   // 0: no limit
+        bool mapPort = true;                // host co-op: ask the router to forward the port (NAT-PMP, UPnP)
     } local;
 
     void read(const nlohmann::json& j);
@@ -80,9 +92,14 @@ ClientSettings clientSettings(const ProjectSettings& settings, bool local = fals
 //   server.json  {"port": 7777, "bind": "0.0.0.0"}   where the dedicated server listens (--port, --bind win)
 inline constexpr const char* kClientConnectionFile = "client.json";
 inline constexpr const char* kServerListenFile = "server.json";
+// The dedicated server's identity key (secret: the seed in hex), created on its first start; server.pub next to it
+// holds the public key to give clients (client.json "serverKey", or "host:port#key" for Session.Connect).
+inline constexpr const char* kServerKeyFile = "server.key";
+inline constexpr const char* kServerPublicKeyFile = "server.pub";
 struct ClientConnectionFile {
     std::string host = "127.0.0.1";
     uint16_t port = 7777;
+    std::string serverKey;  // the server's public key (hex), empty: not checked
 };
 struct ServerListenFile {
     uint16_t port = 7777;
@@ -90,6 +107,8 @@ struct ServerListenFile {
 };
 // "host", "host:port" (port 0 or missing: keeps `port`).
 void parseHostPort(const std::string& text, std::string& host, uint16_t& port);
+// A server address may end with "#<the server's public key in hex>": removes it from `address` and returns it ("": none).
+std::string takeServerKey(std::string& address);
 // false: no file (nothing changes) or a malformed one (error set, nothing changes).
 bool readClientConnectionFile(const std::filesystem::path& file, ClientConnectionFile& inOut, std::string* error = nullptr);
 bool readServerListenFile(const std::filesystem::path& file, ServerListenFile& inOut, std::string* error = nullptr);

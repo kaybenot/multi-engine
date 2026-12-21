@@ -39,7 +39,7 @@ bool JoinedTransport::poll(NetEvent& out) {
         if (out.connection & kRemoteBit) continue;  // ids that high never come from ENet; ignore rather than mix up
         out.connection |= kRemoteBit;
         if (out.type == NetEvent::Type::Connected) remote_.insert(out.connection);
-        else if (out.type == NetEvent::Type::Disconnected) remote_.erase(out.connection);
+        else if (out.type == NetEvent::Type::Disconnected && !remote_.erase(out.connection)) continue;  // reported already
         return true;
     }
     return false;
@@ -53,7 +53,7 @@ void JoinedTransport::disconnect(ConnectionId connection) {
     if (!second_ || !remote_.erase(connection)) return;
     second_->disconnect(connection & ~kRemoteBit);
     // Like the in-memory network: the server gets its own Disconnected, so it has a single cleanup path
-    // (an ENet server transport reports none for a connection the server closed itself).
+    // (now, even if the second transport reports one later: that one is skipped in poll).
     NetEvent ev;
     ev.type = NetEvent::Type::Disconnected;
     ev.connection = connection;

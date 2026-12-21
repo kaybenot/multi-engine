@@ -44,6 +44,7 @@ inline constexpr const char* kNotWhitelisted = "not_whitelisted";
 inline constexpr const char* kRejected = "rejected";                    // the game's own rule
 inline constexpr const char* kDuplicateLogin = "duplicate_login";
 inline constexpr const char* kKicked = "kicked";
+inline constexpr const char* kProtocol = "protocol";                    // malformed or too many messages (ServerSettings::limits)
 inline constexpr const char* kShutdown = "shutdown";
 }  // namespace reject
 

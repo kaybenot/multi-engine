@@ -3,9 +3,13 @@
 // fragmentation, connection timeouts). Used by the game server and the game client; the
 // editor's play mode uses LoopbackNetwork instead.
 #include <cstdint>
+#include <array>
 #include <memory>
+#include <optional>
 #include <string>
 
+#include "me/net/PortMapping.h"
+#include "me/net/SecureChannel.h"
 #include "me/net/Transport.h"
 
 namespace me {
@@ -14,13 +18,36 @@ struct EnetServerSettings {
     uint16_t port = 7777;
     uint32_t maxClients = 512;
     std::string bindAddress;  // empty = all interfaces; "127.0.0.1" = this machine only
+    // Limits against a peer that floods the server (docs/design/network-security.md):
+    uint32_t maxConnectionsPerAddress = 16;      // connections from one IP address at once (0: no limit)
+    size_t maxMessageBytes = 512 * 1024;         // a bigger incoming message is dropped (ENet default: 32 MB)
+    size_t maxWaitingBytes = 4 * 1024 * 1024;    // received data of one peer waiting to be read (ENet default: 32 MB)
+    // Encryption (SecureChannel.h): every connection starts with a key exchange and every packet is sealed. A client
+    // that sends plaintext is refused, and so is a client that wants encryption from a server without it.
+    bool encrypt = true;
+    // The seed of the server's identity key (it signs the key exchange; clients that were given its public key check
+    // it). None: a new key every start (encrypted, but clients cannot verify the server).
+    std::optional<std::array<uint8_t, 32>> identitySeed;
 };
 
-// Listens for clients. Connection ids are assigned by the transport (1, 2, 3, ...).
-std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::string* error = nullptr);
+struct EnetClientSettings {
+    bool encrypt = true;                  // must match the server's setting
+    std::optional<PublicKey> serverKey;   // the server's identity key: another key is refused (none: not checked)
+};
+
+// Listens for clients. Connection ids are assigned by the transport (1, 2, 3, ...). A connection the
+// server closes (disconnect) gets a Disconnected event right away, as from LoopbackNetwork.
+// identity: receives the server's public identity key (zeros without encryption).
+std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::string* error = nullptr, PublicKey* identity = nullptr);
 
 // Connects to a server. The connection to the server is always ConnectionId 1. A Connected
-// event arrives once the handshake succeeded, Disconnected if it failed or timed out.
+// event arrives once the handshake (and the key exchange) succeeded, Disconnected if it failed or timed out; a
+// Disconnected's data may hold the reason for people (UTF-8: a wrong server key, an encryption mismatch).
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, std::string* error = nullptr);
+std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, const EnetClientSettings& settings, std::string* error = nullptr);
+
+// A server transport that also asks the router to forward its port (PortMapping.h) while it exists: host co-op. The
+// result is logged when it is known (the address friends can use).
+std::unique_ptr<ITransport> withPortMapping(std::unique_ptr<ITransport> transport, PortMappingOptions options);
 
 }  // namespace me

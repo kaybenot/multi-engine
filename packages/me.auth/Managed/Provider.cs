@@ -195,6 +195,8 @@ public static class RejectCodes
     public const string DuplicateLogin = "duplicate_login";
     /// <summary>Removed from the game by the server or an admin.</summary>
     public const string Kicked = "kicked";
+    /// <summary>Removed for malformed messages or for sending too much (RPCs or bytes over the server's limits).</summary>
+    public const string Protocol = "protocol";
     /// <summary>The server is stopping.</summary>
     public const string Shutdown = "shutdown";
     /// <summary>The client's own: the connection ended before the server answered (nothing listens at the address, or

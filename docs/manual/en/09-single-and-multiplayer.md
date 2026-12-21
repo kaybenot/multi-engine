@@ -77,7 +77,8 @@ if (Input.WasPressed(Key.O) && Session.IsLocal)
 - Without package me.auth the host has the account `local` and friends get guest accounts `guest-<n>` (new for every connection). With me.auth authentication decides as usual.
 - Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
 - `Net.IsLocal` stays `true`, so a pause asked by any player is granted (unless `GlobalSystem.OnPauseRequested` decides otherwise). Cheats and other things allowed "only locally" are then available to friends too.
-- The port must be reachable by friends (a LAN, port forwarding or a VPN). The engine does no NAT traversal.
+- The port must be reachable by friends. On a LAN it is; for friends on the internet the game asks the host's router to forward the port (NAT-PMP, then UPnP; Project Settings → Network → Local game → **Forward the port on the router**, on by default) and the log says the address to give them (`port mapping (UPnP): friends can join at 198.51.100.4:7777`) or why it failed. Routers with both turned off, and carrier-grade NAT (some mobile and fiber providers), still need port forwarding by hand or a VPN.
+- Friends' connections are encrypted, with a new host key every time (friends cannot verify the host, see [UDP transport](package:me.net.enet)).
 - In the editor's play mode `OpenToNetwork` returns `false`: test clients join the play server anyway.
 
 ## Pause and time scale

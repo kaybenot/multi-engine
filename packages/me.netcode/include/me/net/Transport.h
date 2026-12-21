@@ -19,7 +19,7 @@ struct NetEvent {
     Type type = Type::Message;
     ConnectionId connection = 0;
     Channel channel = Channel::Reliable;
-    std::vector<uint8_t> data;
+    std::vector<uint8_t> data;  // Message: the bytes; Disconnected on a client: why, for people (UTF-8, may be empty)
 };
 
 // What a transport knows about a connection's quality (performance statistics: ping, jitter, loss).
