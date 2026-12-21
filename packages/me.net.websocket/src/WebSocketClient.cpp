@@ -4,6 +4,7 @@
 #include "me/net/WebSocketTransport.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 
