@@ -44,7 +44,8 @@ void openWithDefaultApp(const std::filesystem::path& path);
 void openInScriptEditor(const std::string& editorCommand, const std::filesystem::path& projectRoot,
                         const std::filesystem::path& file, int line = 0, int column = 0);
 
-// Moves a file or folder to the recycle bin (Windows); elsewhere deletes it.
+// Moves a file or folder to the recycle bin (Windows), the Trash (macOS) or the desktop's trash (Linux: the
+// freedesktop.org home trash, else `gio trash`). False (and nothing deleted) when there is no trash for it.
 bool moveToTrash(const std::filesystem::path& path, std::string* error = nullptr);
 
 // Runs a program, calling onLine for every output line (stdout + stderr). Returns the exit code.

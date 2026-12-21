@@ -154,9 +154,35 @@ if [ "$ACTION" = test ]; then
     if [ -x "$BUILDDIR/bin/managed_auth_tests" ]; then "$BUILDDIR/bin/managed_auth_tests"; fi
     # the editor's tool registry and MCP server (only where the editor is built)
     if [ -x "$BUILDDIR/bin/editor_tools_tests" ]; then "$BUILDDIR/bin/editor_tools_tests"; fi
+    # undo / redo of every window and the background agent mode: the editor itself. Needs a GPU and a desktop
+    # (an X server or Wayland; Xvfb with Mesa's lavapipe works): ME_TEST_SKIP_EDITOR=1 skips it.
+    if [ -x "$BUILDDIR/bin/editor" ] && [ "${ME_TEST_SKIP_EDITOR:-}" != 1 ]; then
+        "$BUILDDIR/bin/editor" --self-test undo --report "$PWD/$BUILDDIR/undo-selftest.json" \
+            || { echo "ERROR: undo in the editor's windows, report: $BUILDDIR/undo-selftest.json"; exit 1; }
+        echo "Undo in the editor's windows: OK"
+        "$BUILDDIR/bin/editor" --self-test agent --report "$PWD/$BUILDDIR/agent-selftest.json" \
+            || { echo "ERROR: background agent mode, report: $BUILDDIR/agent-selftest.json"; exit 1; }
+        echo "Background agent mode: OK"
+    fi
+    # Frame Debugger coverage (needs a GPU: ME_TEST_SKIP_GPU=1 skips it)
+    if [ -x "$BUILDDIR/bin/frame_capture_tests" ] && [ "${ME_TEST_SKIP_GPU:-}" != 1 ]; then
+        "$BUILDDIR/bin/frame_capture_tests" --stress || { echo "ERROR: Frame Debugger coverage (frame_capture_tests)"; exit 1; }
+    fi
     # shader warm-up and the pipeline cache (docs/design/pipeline-cache.md): ME_TEST_SKIP_GPU=1 keeps the GPU part out
     if [ -x "$BUILDDIR/bin/pipeline_cache_tests" ]; then "$BUILDDIR/bin/pipeline_cache_tests"; fi
-    for t in animation_tests audio_tests steamaudio_tests ui_tests chart_tests water_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests; do
+    for t in animation_tests audio_tests; do
+        if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
+    done
+    # an audio effect of a project package (me.audio's sample Custom Effect), built against the SDK and played through
+    if [ -x "$BUILDDIR/bin/audio_tests" ]; then
+        AUDIOPROJ="$PWD/$BUILDDIR/audio-sample-test"
+        rm -rf "$AUDIOPROJ" && cp -r "packages/me.audio/Samples~/CustomEffect" "$AUDIOPROJ"
+        bash ./scripts/build-package.sh "$AUDIOPROJ/Packages/com.example.audiogain/Native" "$AUDIOPROJ/Library/PackageBuilds/com.example.audiogain/obj" \
+            "$AUDIOPROJ/Library/PackageBuilds/com.example.audiogain" "$CONFIG" "$PWD/$BUILDDIR/sdk/cmake" > "$BUILDDIR/audio-sample-test.log" 2>&1 \
+            || { cat "$BUILDDIR/audio-sample-test.log"; echo "ERROR: the sample package with an audio effect"; exit 1; }
+        "$BUILDDIR/bin/audio_tests" --sample-package "$AUDIOPROJ"
+    fi
+    for t in steamaudio_tests music_tests ui_tests chart_tests water_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests realtime_tests; do
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     if [ -f bin/tests/Engine.Managed.Tests.dll ]; then

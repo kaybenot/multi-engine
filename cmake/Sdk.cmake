@@ -83,6 +83,12 @@ if(TARGET me_graphics)
         install(DIRECTORY ${_slang_bin}/ DESTINATION bin/slang USE_SOURCE_PERMISSIONS
                 PATTERN "slang-llvm*" EXCLUDE PATTERN "gfx*" EXCLUDE PATTERN "slangd*" EXCLUDE PATTERN "slangi*" EXCLUDE
                 PATTERN "slang.exe" EXCLUDE PATTERN "*.slang" EXCLUDE)
+        # Linux / macOS: slangc finds its libraries in ../lib (its rpath), so bin/lib; Windows has them in bin/
+        if(NOT WIN32)
+            install(DIRECTORY ${_slang_bin}/../lib/ DESTINATION bin/lib USE_SOURCE_PERMISSIONS
+                    PATTERN "libslang-llvm*" EXCLUDE PATTERN "libgfx*" EXCLUDE PATTERN "cmake" EXCLUDE PATTERN "pkgconfig" EXCLUDE
+                    PATTERN "*.a" EXCLUDE)
+        endif()
     endif()
 endif()
 if(TARGET me_editor)

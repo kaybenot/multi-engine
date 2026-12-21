@@ -226,6 +226,10 @@ thread_local ThreadRegistration t_registration;
 uint64_t currentThreadId() {
 #ifdef _WIN32
     return GetCurrentThreadId();
+#elif defined(__APPLE__)
+    uint64_t id = 0;  // pthread_t is a pointer on macOS; this is the system's thread id
+    pthread_threadid_np(nullptr, &id);
+    return id;
 #else
     return static_cast<uint64_t>(pthread_self());
 #endif
@@ -248,6 +252,8 @@ void setThreadName(const char* name) {
     char shortName[16] = {};  // Linux: at most 15 characters
     std::strncpy(shortName, name, 15);
     pthread_setname_np(pthread_self(), shortName);
+#elif defined(__APPLE__)
+    pthread_setname_np(name);  // macOS: only the calling thread, up to 63 characters
 #endif
 }
 

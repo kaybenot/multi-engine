@@ -21,11 +21,16 @@
 #include <shellapi.h>
 #include <crtdbg.h>
 #else
+#include <cctype>
 #include <csignal>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 #endif
 
 namespace me::editor {
@@ -398,12 +403,83 @@ void openWithDefaultApp(const fs::path& path) {
 #endif
 }
 
+#ifdef __APPLE__
 bool moveToTrash(const fs::path& path, std::string* error) {
+    // [[NSFileManager defaultManager] trashItemAtURL:url resultingItemURL:nil error:&e] through the Objective-C
+    // runtime's C functions (no Objective-C++ file in the editor)
+    using Send = id (*)(id, SEL);
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    id manager = reinterpret_cast<Send>(objc_msgSend)(reinterpret_cast<id>(objc_getClass("NSFileManager")), sel_registerName("defaultManager"));
     std::error_code ec;
-    fs::remove_all(path, ec);
-    if (ec && error) *error = ec.message();
-    return !ec;
+    const BOOL directory = fs::is_directory(path, ec) ? YES : NO;
+    id url = reinterpret_cast<id (*)(id, SEL, const char*, BOOL, id)>(objc_msgSend)(
+        reinterpret_cast<id>(objc_getClass("NSURL")), sel_registerName("fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:"),
+        file.c_str(), directory, nullptr);
+    id failure = nullptr;
+    const BOOL ok = url && manager ? reinterpret_cast<BOOL (*)(id, SEL, id, id*, id*)>(objc_msgSend)(
+                                         manager, sel_registerName("trashItemAtURL:resultingItemURL:error:"), url, nullptr, &failure)
+                                   : NO;
+    if (!ok && error) {
+        *error = "the Finder's Trash refused it";
+        if (failure) {
+            id text = reinterpret_cast<Send>(objc_msgSend)(failure, sel_registerName("localizedDescription"));
+            if (text) *error = reinterpret_cast<const char* (*)(id, SEL)>(objc_msgSend)(text, sel_registerName("UTF8String"));
+        }
+    }
+    return ok == YES;
 }
+#else
+namespace {
+// "%"-encoding of a path for a .trashinfo file (the freedesktop.org Trash specification)
+std::string trashUrlPath(const std::string& path) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : path) {
+        if (std::isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') out += static_cast<char>(c);
+        else out += {'%', hex[c >> 4], hex[c & 15]};
+    }
+    return out;
+}
+}  // namespace
+
+bool moveToTrash(const fs::path& path, std::string* error) {
+    // The home trash of the freedesktop.org specification (what GNOME, KDE and other file managers show):
+    // the file moves to Trash/files and Trash/info gets where it came from, so "Restore" puts it back.
+    std::error_code ec;
+    const fs::path source = fs::absolute(path, ec).lexically_normal();
+    fs::path trash;
+    if (const char* data = std::getenv("XDG_DATA_HOME"); data && *data) trash = fs::path(data) / "Trash";
+    else if (const char* home = std::getenv("HOME"); home && *home) trash = fs::path(home) / ".local" / "share" / "Trash";
+    if (!trash.empty()) {
+        fs::create_directories(trash / "files", ec);
+        fs::create_directories(trash / "info", ec);
+        const std::string name = pathToUtf8(source.filename());
+        for (int n = 1; n < 1000 && !ec; ++n) {
+            const std::string candidate = n == 1 ? name : name + "." + std::to_string(n);
+            const fs::path info = trash / "info" / (candidate + ".trashinfo");
+            // O_EXCL: the name is ours even when another program trashes a file of the same name now
+            const int fd = open(info.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd < 0) {
+                if (errno == EEXIST) continue;
+                break;
+            }
+            char when[32] = {};
+            const std::time_t now = std::time(nullptr);
+            if (std::tm* local = std::localtime(&now)) std::strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%S", local);
+            const std::string text = "[Trash Info]\nPath=" + trashUrlPath(pathToUtf8(source)) + "\nDeletionDate=" + when + "\n";
+            const bool written = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+            close(fd);
+            if (written && std::rename(source.c_str(), (trash / "files" / candidate).c_str()) == 0) return true;
+            fs::remove(info, ec);  // another file system (no rename across them): gio below
+            break;
+        }
+    }
+    // a trash on another drive: GLib's tool knows where (gio is on GNOME and most desktops)
+    if (std::system(("gio trash -- " + quoted(source) + " >/dev/null 2>&1").c_str()) == 0) return true;
+    if (error) *error = "no trash for " + pathToUtf8(source) + " (not in the home trash and gio could not move it)";
+    return false;
+}
+#endif
 
 int runCaptured(const std::string& commandLine, const std::function<void(std::string_view)>& onLine) {
     FILE* pipe = popen((commandLine + " 2>&1").c_str(), "r");

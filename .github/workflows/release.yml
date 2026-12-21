@@ -2,7 +2,7 @@
 #
 # Every push to main does one of two things:
 #   - the version in CMakeLists.txt has no tag yet (the release pull request was just merged): build the engine
-#     for Windows and Linux, then tag v<version> and publish a GitHub Release with the archives and
+#     for Windows, Linux and macOS (Apple Silicon), then tag v<version> and publish a GitHub Release with the archives and
 #     engine-release.json, the manifest the hub reads;
 #   - otherwise: refresh the release pull request (branch release/next): the next version and the changelog of
 #     every pull request merged since the last release.
@@ -14,7 +14,64 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      publish:
+      macos:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Tools
+        run: brew install ninja ccache
+      - uses: actions/cache@v5
+        with:
+          path: build/macos-release/_deps
+          key: deps-macos-release-${{ hashFiles('cmake/Dependencies*.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-macos-release-${{ github.run_id }}
+          restore-keys: ccache-macos-release-
+      - name: Build
+        env:
+          ME_CMAKE_ARGS: -DME_BUILD_TESTS=OFF
+        run: bash ./build.sh release
+      # Not signed with an Apple Developer ID: the hub's download is not quarantined, so it runs; an archive opened
+      # from a browser download needs "xattr -dr com.apple.quarantine <folder>" first (docs/design/desktop-platforms.md).
+      - name: Package
+        run: |
+          name="MultiEngine-${{ needs.plan.outputs.version }}-macos-arm64"
+          cmake --install build/macos-release --prefix "dist/$name" > /dev/null
+          for f in bin/editor bin/GameServer bin/GameClient bin/libMoltenVK.dylib bin/managed/Engine.Managed.dll templates/project; do
+            [ -e "dist/$name/$f" ] || { echo "::error::the package lacks $f"; exit 1; }
+          done
+          printf 'Multi Engine %s\nCommit: %s\n' "${{ needs.plan.outputs.version }}" "$GITHUB_SHA" > "dist/$name/VERSION.txt"
+          mkdir -p release
+          tar -C dist -czf "release/$name.tar.gz" "$name"
+          ls -l release
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-macos-release-${{ github.run_id }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-arm64
+          path: release/*.tar.gz
+          compression-level: 0
+
+  publish:
         description: "Publish the release (off: only build, e.g. to try the build of a branch)"
         type: boolean
         default: true
@@ -159,7 +216,7 @@ jobs:
           compression-level: 0
 
   publish:
-    needs: [plan, windows, linux]
+    needs: [plan, windows, linux, macos]
     # only main is released; a run by hand can turn publishing off to try a branch's build
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-24.04
