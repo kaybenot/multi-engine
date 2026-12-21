@@ -21,6 +21,7 @@ add_library(me_core SHARED
     src/assets/AssetDatabase.cpp
     src/assets/AssetManager.cpp
     src/assets/Scene.cpp
+    src/assets/PrefabInstances.cpp
 )
 add_library(MultiEngine::core ALIAS me_core)
 set_target_properties(me_core PROPERTIES OUTPUT_NAME me.core)

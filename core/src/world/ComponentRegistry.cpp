@@ -58,7 +58,8 @@ bool validateField(const ComponentDesc& c, const FieldDesc& f) {
     if (f.quantBits > 32) return bad("quantBits must be <= 32");
     if (f.quantBits && f.kind != FieldKind::Quat && !(f.quantMax > f.quantMin)) return bad("quantMax must be > quantMin");
     if ((f.flags & kFieldAngle) && !f.quantBits) return bad("an angle field must be quantized");
-    if (f.flags & ~(kFieldAngle | kFieldTransient | kFieldUniqueOnCopy)) return bad("unknown field flags");
+    if (f.flags & ~(kFieldAngle | kFieldTransient | kFieldUniqueOnCopy | kFieldEntity)) return bad("unknown field flags");
+    if ((f.flags & kFieldEntity) && (f.kind != FieldKind::UInt || f.size != sizeof(EntityId))) return bad("an entity field must be a 4-byte UInt");
     if ((f.flags & kFieldUniqueOnCopy) && (f.kind != FieldKind::UInt || f.size != 8)) return bad("a unique-on-copy field must be an 8-byte UInt");
     if (static_cast<int>(f.mode) > static_cast<int>(SyncMode::OwnerOnly)) return bad("unknown sync mode");
     return true;

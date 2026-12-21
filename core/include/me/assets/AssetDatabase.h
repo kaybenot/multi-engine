@@ -31,6 +31,7 @@ enum class AssetType : uint8_t {
     Map,           // .map: the scenes of a map and how the server runs copies of it (package me.netcode)
     Foliage,       // .foliage: instances of one mesh drawn without entities (grass, trees; package me.rendering)
     Action,        // .action: a timed action (ranges, events, root motion, volumes; package me.actions)
+    RenderTexture, // .rendertexture: a texture a camera draws into (mirrors, monitors, minimaps; package me.rendering)
 };
 
 struct AssetInfo {

@@ -19,6 +19,12 @@
 //
 // The pieces come from me/render/GameFrame.h (camera, quality, drawing), WorldView.h (draw items, cuts),
 // ViewOverlay.h and GameWarmup.h; this class is the one place that puts them in order.
+//
+// A game's picture can take several cameras (WorldView.h: planCameras, docs/design/render-targets.md): cameras
+// that draw into render textures go first, each into a render target of its own that is then copied into its
+// texture; then the screen's camera into the caller's target; then cameras with a part of the screen (split screen),
+// each into a target of its own copied into its part of the caller's target. The caller sees one picture in its
+// target, as with one camera: the editor's Game view, a built client and screenshots need nothing else.
 #include <chrono>
 #include <cstdint>
 #include <vector>
@@ -45,7 +51,10 @@ public:
         // screen instead).
         bool editor = false;
     };
-    void configure(const Config& config) { config_ = config; }
+    void configure(const Config& config) {
+        if (config.renderer != config_.renderer) cameraTargets_.clear();  // the targets were the other renderer's
+        config_ = config;
+    }
     const Config& config() const { return config_; }
     // The packages changed (the editor reloads them): the same object, or another.
     void setPackages(const PackageSet* packages) { config_.packages = packages; }
@@ -71,12 +80,16 @@ public:
         double time = -1.0;                  // seconds, for animated materials (negative: the frame's clock, time())
         float deltaTime = 0.0f;
     };
-    // While the UI is built: what the world's active camera sees this frame (camera, lighting, environment), the
-    // cut after a map change, and a step of the warm-up. True when there is a camera.
+    // While the UI is built: what the world's cameras see this frame (camera, lighting, environment), the cut after
+    // a map change, and a step of the warm-up. True when a camera draws on the screen.
     bool prepareGameView(const GameViewInput& input);
     bool hasCamera() const { return hasCamera_; }
+    // The view of the active camera (findActiveCamera: the screen's camera, or with split screen only the one with the
+    // highest priority): what overlays and the game's UI are drawn for.
     const SceneView& gameView() const { return view_; }
     SceneView& gameView() { return view_; }
+    // This frame's cameras and where they draw (planCameras).
+    const CameraPlan& cameraPlan() const { return plan_; }
     // The game's UI (package me.ui) and other overlays of packages over the picture: fills in the world, client,
     // renderer, camera and dt of `overlay` (the caller gives where it is drawn).
     void drawGameOverlays(ViewOverlay overlay);
@@ -102,6 +115,27 @@ public:
     void endRender();
 
 private:
+    // A camera with a render target of its own (a render texture's, a part of the screen): kept while the camera is
+    // there, so its temporal history (anti-aliasing, exposure) goes on from frame to frame.
+    struct CameraTarget {
+        EntityId camera = kInvalidEntity;
+        uint32_t target = 0;  // SceneRenderer::TargetHandle
+        bool used = false;    // by this frame
+        bool fresh = true;    // made this frame: its picture starts over
+    };
+    // What one of those cameras sees this frame.
+    struct CameraView {
+        EntityId camera = kInvalidEntity;
+        size_t target = 0;            // into cameraTargets_
+        uint64_t texture = 0;         // the render texture it draws into (0: a part of the screen)
+        CameraViewport viewport;      // its part of the screen
+        SceneView view;
+    };
+    size_t cameraTarget(EntityId camera);
+    void releaseUnusedTargets();
+    bool prepareCameraView(EntityId camera, float aspect, const SceneLighting& lighting, CameraView& out);
+    void renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& view, uint32_t width, uint32_t height, bool warmupFrame);
+
     Config config_;
     std::chrono::steady_clock::time_point last_{};
     double time_ = 0.0;
@@ -111,7 +145,13 @@ private:
     ViewCuts cuts_;
     std::vector<DrawItem> items_;
     bool hasCamera_ = false;
+    bool drawScreen_ = false;  // a camera fills the screen (view_ is drawn into the caller's target)
     bool collected_ = false;
+    // the other cameras
+    CameraPlan plan_;
+    std::vector<CameraView> textureViews_, overlayViews_;
+    std::vector<CameraTarget> cameraTargets_;
+    const World* targetsWorld_ = nullptr;  // whose cameras cameraTargets_ are
 };
 
 }  // namespace me::render

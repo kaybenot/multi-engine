@@ -36,6 +36,12 @@ add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)
 
+# Prefab instances and nested prefabs (docs/design/nested-prefabs.md): the core only.
+add_executable(prefab_tests prefab_tests.cpp)
+target_link_libraries(prefab_tests PRIVATE me_core)
+me_warnings(prefab_tests)
+add_test(NAME prefab_tests COMMAND prefab_tests)
+
 # Content packages (.mepak) and the virtual file system (docs/design/content-packages.md): the core only.
 add_executable(content_package_tests content_package_tests.cpp)
 target_link_libraries(content_package_tests PRIVATE me_core)

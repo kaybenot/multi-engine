@@ -84,6 +84,8 @@ public:
                 out.kind = FieldWidget::Kind::Checkbox;
                 return true;
             }
+        } else if (c.name == kJointName) {
+            return customizeJointField(f, *reinterpret_cast<const Joint*>(data), out);
         } else if (c.name == kCharacterControllerName) {
             if (f.name == "grounded") {
                 out.kind = FieldWidget::Kind::Checkbox;
@@ -97,7 +99,126 @@ public:
         return false;
     }
 
+    // Only the fields the joint's type uses; angles of hinges in degrees.
+    bool customizeJointField(const FieldDesc& f, const Joint& joint, FieldWidget& out) {
+        const auto type = static_cast<JointKind>(joint.type);
+        const bool hinge = type == JointKind::Hinge, slider = type == JointKind::Slider, distance = type == JointKind::Distance;
+        const bool limited = hinge || slider || distance;
+        const bool motorized = hinge || slider;
+        if (f.name == "type") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("Fixed"), TR_NOOP("Hinge"), TR_NOOP("Slider"), TR_NOOP("Point"), TR_NOOP("Distance")};
+            out.tooltip = TR_NOOP(
+                "Fixed: welded. Hinge: turns around the axis (doors, wheels). Slider: moves along the axis (drawers, lifts).\n"
+                "Point: a ball and socket (hanging lamps). Distance: keeps two points apart (ropes, chains, springs).");
+            return true;
+        }
+        if (f.name == "connected") {  // drawn below the fields, as a list of the scene's bodies
+            out.kind = FieldWidget::Kind::Hidden;
+            return true;
+        }
+        if ((f.name == "axis" && !(hinge || slider)) || (f.name == "connectedAnchor" && !distance) || (f.name == "limits" && !limited) ||
+            ((f.name == "limitMin" || f.name == "limitMax") && (!limited || !joint.limits)) ||
+            ((f.name == "spring" || f.name == "damping") && !limited) ||
+            ((f.name == "motor" || f.name == "friction") && !motorized) ||
+            ((f.name == "motorTarget" || f.name == "motorStrength") && (!motorized || joint.motor == static_cast<uint32_t>(JointMotor::Off))) ||
+            (f.name == "breakTorque" && (type == JointKind::Point || distance))) {
+            out.kind = FieldWidget::Kind::Hidden;
+            return true;
+        }
+        if (f.name == "anchor") {
+            out.tooltip = TR_NOOP("Where the bodies are joined, in this entity's space.");
+            return true;
+        }
+        if (f.name == "axis") {
+            out.tooltip = hinge ? TR_NOOP("The axis it turns around, in this entity's space.") : TR_NOOP("The direction it moves along, in this entity's space.");
+            return true;
+        }
+        if (f.name == "connectedAnchor") {
+            out.tooltip = TR_NOOP("The point on the connected body, in its space (in world space when connected to the world).");
+            return true;
+        }
+        if (f.name == "limits" || f.name == "collideConnected" || f.name == "broken") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            if (f.name == "limits") out.tooltip = TR_NOOP("Limit how far it turns or slides (Distance: how short and long it gets), from where it starts.");
+            if (f.name == "collideConnected") out.tooltip = TR_NOOP("The two joined bodies collide with each other (otherwise they pass through each other).");
+            if (f.name == "broken") out.tooltip = TR_NOOP("Set when the joint broke during play. Untick to join the bodies again where they are.");
+            return true;
+        }
+        if ((f.name == "limitMin" || f.name == "limitMax") && hinge) {
+            out.kind = FieldWidget::Kind::Degrees;
+            out.tooltip = f.name == "limitMin" ? TR_NOOP("-180 .. 0 degrees from the start pose.") : TR_NOOP("0 .. 180 degrees from the start pose.");
+            return true;
+        }
+        if (f.name == "limitMin" || f.name == "limitMax") {
+            out.tooltip = slider ? TR_NOOP("Meters from the start position (minimum <= 0 <= maximum).") : TR_NOOP("Length in meters.");
+            return true;
+        }
+        if (f.name == "spring") {
+            out.tooltip = TR_NOOP("Hz. 0: hard limits. Above 0 the limits (Distance: the length) are a spring.");
+            return true;
+        }
+        if (f.name == "motor") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("Off"), TR_NOOP("Velocity"), TR_NOOP("Position")};
+            out.tooltip = TR_NOOP("Velocity: keeps turning (rad/s) or sliding (m/s). Position: goes to an angle (rad) or position (m) and holds it.");
+            return true;
+        }
+        if (f.name == "motorStrength") {
+            out.tooltip = TR_NOOP("Maximum torque (N·m) or force (N). A weak motor can be pushed back.");
+            return true;
+        }
+        if (f.name == "breakForce" || f.name == "breakTorque") {
+            out.tooltip = TR_NOOP("The joint breaks above this force (N) / torque (N·m), with a JointBroken event. 0: never.");
+            return true;
+        }
+        if (f.name == "position") {
+            out.readOnly = true;
+            out.tooltip = TR_NOOP("During play: the hinge's angle (rad), the slider's position or the distance's length (m).");
+            return true;
+        }
+        return false;
+    }
+
+    static std::string entityLabel(const World& world, EntityId e) {
+        if (const Name* name = world.get<Name>(e); name && name->text[0]) return std::string(name->text);
+        return trf("Entity {}", e);
+    }
+
+    // What the joint connects to: the world or another body of the scene.
+    bool drawJointExtras(World& world, EntityId e) {
+        Joint* joint = world.get<Joint>(e);
+        if (!joint) return false;
+        bool changed = false;
+        if (!world.get<Collider>(e) || !world.get<RigidBody>(e))
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider and a RigidBody (the body that is joined)."));
+        const bool toWorld = joint->connected == kInvalidEntity;
+        const std::string current = toWorld ? std::string(tr("The world")) : world.alive(joint->connected) ? entityLabel(world, joint->connected)
+                                                                                                             : trf("Entity {} (missing)", joint->connected);
+        if (ImGui::BeginCombo(tr("Connected to"), current.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable(tr("The world"), toWorld)) {
+                joint->connected = kInvalidEntity;
+                changed = true;
+            }
+            for (EntityId other : world.entitiesWith(world.registry().idOf(kColliderName))) {
+                if (other == e || world.get<Collider>(other)->trigger) continue;
+                ImGui::PushID(static_cast<int>(other));
+                if (ImGui::Selectable(entityLabel(world, other).c_str(), other == joint->connected)) {
+                    joint->connected = other;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The body this one is joined to (it needs a Collider). The world: held in place."));
+        if (!toWorld && world.alive(joint->connected) && !world.get<Collider>(joint->connected))
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The connected entity has no Collider: the joint waits for one."));
+        return changed;
+    }
+
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
+        if (c.name == kJointName) return drawJointExtras(world, e);
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
             return false;
@@ -216,6 +337,78 @@ public:
                     return ToolResult::text(args.boolean("show", true) ? "Colliders are shown." : "Colliders are hidden.");
                 },
         });
+        registerJointTool(tools);
+    }
+
+    void registerJointTool(ToolRegistry& tools) {
+        tools.add({
+            .name = "physics_add_joint",
+            .title = "Join two bodies",
+            .description =
+                "Gives an entity of the edited scene a Joint: its body (Collider + RigidBody, added as a dynamic body when missing) "
+                "is joined to another entity's body or to the world. 'fixed' welds, 'hinge' turns around axis through anchor (doors), "
+                "'slider' moves along axis (drawers), 'point' is a ball and socket (lamps), 'distance' keeps anchor and connectedAnchor "
+                "apart (ropes). The pose in the scene is angle / position 0. Limits: radians for hinges (min -pi..0, max 0..pi), meters "
+                "otherwise. One undo step; set other Joint fields (spring, friction, breakForce) with scene_update_entity.",
+            .input = ToolSchema()
+                         .integer("id", "Entity id of the joined body", true)
+                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance"}, true)
+                         .integer("connected", "Entity id of the other body (default: the world)")
+                         .vec3("anchor", "Where they are joined, in the entity's space (default 0, 0, 0)")
+                         .vec3("axis", "Hinge / slider axis in the entity's space (default 0, 1, 0)")
+                         .vec3("connectedAnchor", "Distance: the point on the connected body (its space), or in world space without one")
+                         .number("limitMin", "Lower limit (sets limits on together with limitMax)")
+                         .number("limitMax", "Upper limit")
+                         .choice("motor", "Motor of a hinge or slider (default off)", {"off", "velocity", "position"})
+                         .number("motorTarget", "rad/s or m/s (velocity), rad or m (position)")
+                         .number("motorStrength", "Max torque (N·m) / force (N) of the motor (default 1000)")
+                         .number("breakForce", "Newtons above which it breaks (default 0: never)"),
+            .handler =
+                [this](const ToolArgs& args, ToolCall&) {
+                    if (context_->playSession()) throw ToolError("Stop play mode first (play_stop).");
+                    World& world = context_->editWorld();
+                    const auto e = static_cast<EntityId>(args.integer("id"));
+                    if (!world.alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
+                    Joint joint;
+                    const std::string type = args.string("type", "hinge");
+                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance"};
+                    joint.type = static_cast<uint32_t>(std::find(types.begin(), types.end(), type) - types.begin());
+                    if (joint.type >= types.size()) throw ToolError("Unknown joint type '" + type + "'.");
+                    if (args.has("connected")) {
+                        joint.connected = static_cast<EntityId>(args.integer("connected"));
+                        if (joint.connected == e) throw ToolError("An entity cannot be joined to itself.");
+                        if (joint.connected != kInvalidEntity && !world.alive(joint.connected))
+                            throw ToolError("No entity " + std::to_string(joint.connected) + " to connect to.");
+                    }
+                    joint.anchor = args.vec3("anchor", {});
+                    joint.axis = args.vec3("axis", {0, 1, 0});
+                    joint.connectedAnchor = args.vec3("connectedAnchor", {});
+                    if (args.has("limitMin") || args.has("limitMax")) {
+                        joint.limits = 1;
+                        joint.limitMin = static_cast<float>(args.number("limitMin", 0.0));
+                        joint.limitMax = static_cast<float>(args.number("limitMax", 0.0));
+                    }
+                    const std::string motor = args.string("motor", "off");
+                    joint.motor = static_cast<uint32_t>(motor == "velocity" ? JointMotor::Velocity : motor == "position" ? JointMotor::Position : JointMotor::Off);
+                    joint.motorTarget = static_cast<float>(args.number("motorTarget", 0.0));
+                    joint.motorStrength = static_cast<float>(args.number("motorStrength", 1000.0));
+                    joint.breakForce = static_cast<float>(std::max(0.0, args.number("breakForce", 0.0)));
+                    nlohmann::json out{{"id", e}, {"type", type}, {"connected", joint.connected}};
+                    if (!world.get<Collider>(e)) {
+                        *world.add<Collider>(e) = Collider{};
+                        out["addedCollider"] = true;
+                    }
+                    if (!world.get<RigidBody>(e)) {
+                        *world.add<RigidBody>(e) = RigidBody{};
+                        out["addedRigidBody"] = "dynamic";
+                    }
+                    *world.add<Joint>(e) = joint;
+                    if (joint.connected != kInvalidEntity && !world.get<Collider>(joint.connected))
+                        out["note"] = "The connected entity has no Collider: the joint waits until it has one (physics_make_physical).";
+                    context_->markSceneChanged();
+                    return ToolResult::json(out);
+                },
+        });
     }
 
     void drawMenu(Menu menu) override {
@@ -228,6 +421,7 @@ public:
     }
 
     void drawSceneOverlay(const SceneOverlay& view) override;
+    void drawJoint(const SceneOverlay& view, World& world, EntityId e, bool selected);
 
     std::vector<std::string> settingsPages() const override { return {"Physics"}; }
 
@@ -471,6 +665,15 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         }
     };
 
+    // joints: the selected entity's, and every joint while all colliders are shown
+    if (const ComponentId jointId = reg.idOf(kJointName); jointId != kInvalidComponent) {
+        if (showAll()) {
+            for (EntityId e : world->entitiesWith(jointId)) drawJoint(view, *world, e, e == view.selected);
+        } else if (view.selected != kInvalidEntity && world->alive(view.selected) && world->has(jointId, view.selected)) {
+            drawJoint(view, *world, view.selected, true);
+        }
+    }
+
     if (showAll()) {
         for (EntityId e : world->entitiesWith(colliderId)) drawEntity(e);
         if (characterId != kInvalidComponent)
@@ -482,6 +685,76 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     for (EntityId e : world->entitiesWith(colliderId))
         if (e != view.selected && (modelId == kInvalidComponent || !world->has(modelId, e))) drawEntity(e);
     if (view.selected != kInvalidEntity && world->alive(view.selected) && world->has(transformId, view.selected)) drawEntity(view.selected);
+}
+
+// A joint in the scene view: its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a
+// slider), and a line to what it is connected to. Red once broken.
+void PhysicsEditor::drawJoint(const SceneOverlay& view, World& world, EntityId e, bool selected) {
+    const Joint* joint = world.get<Joint>(e);
+    const Transform* t = world.get<Transform>(e);
+    if (!joint || !t) return;
+    Transform shown = *t;
+    if (ClientHost* viewer = view.playing ? context_->viewedClient() : nullptr) viewer->sampleTransform(e, shown);
+    const Quat r = normalize(shown.rotation);
+    auto scaled = [](Vec3 v, Vec3 s) { return Vec3{v.x * s.x, v.y * s.y, v.z * s.z}; };
+    const Vec3 anchor = shown.position + rotate(r, scaled(joint->anchor, shown.scale));
+    ImU32 color = joint->broken ? ui::overlayColor(ui::Hue::Red) : ui::overlayColor(ui::Hue::Yellow);
+    if (!selected) color = (color & 0x00FFFFFFu) | (150u << 24);
+
+    // the anchor: a small cross
+    const float k = 0.08f;
+    view.line(anchor - Vec3{k, 0, 0}, anchor + Vec3{k, 0, 0}, color, 2.0f);
+    view.line(anchor - Vec3{0, k, 0}, anchor + Vec3{0, k, 0}, color, 2.0f);
+    view.line(anchor - Vec3{0, 0, k}, anchor + Vec3{0, 0, k}, color, 2.0f);
+
+    const auto type = static_cast<JointKind>(joint->type);
+    const Vec3 axisLocal = lengthSq(joint->axis) > 1e-12f ? normalize(joint->axis) : Vec3{0, 1, 0};
+    const Vec3 axis = rotate(r, axisLocal);
+    if (type == JointKind::Hinge) {
+        view.line(anchor - axis * 0.5f, anchor + axis * 0.5f, color, 2.0f);
+        // the range it may turn through, in the plane across the axis (all the way round without limits)
+        const Vec3 other = std::abs(axisLocal.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+        const Vec3 u = rotate(r, normalize(cross(axisLocal, other)));
+        const Vec3 v = cross(axis, u);
+        const float from = joint->limits ? std::clamp(joint->limitMin, -3.1415927f, 0.0f) : -3.1415927f;
+        const float to = joint->limits ? std::clamp(joint->limitMax, 0.0f, 3.1415927f) : 3.1415927f;
+        const float radius = 0.35f;
+        const int n = 32;
+        Vec3 prev{};
+        for (int i = 0; i <= n; ++i) {
+            const float a = from + (to - from) * static_cast<float>(i) / n;
+            const Vec3 p = anchor + u * (std::cos(a) * radius) + v * (std::sin(a) * radius);
+            if (i) view.line(prev, p, color);
+            prev = p;
+        }
+        if (joint->limits) {
+            view.line(anchor, anchor + u * (std::cos(from) * radius) + v * (std::sin(from) * radius), color);
+            view.line(anchor, anchor + u * (std::cos(to) * radius) + v * (std::sin(to) * radius), color);
+        }
+    } else if (type == JointKind::Slider) {
+        const float lo = joint->limits ? std::min(0.0f, joint->limitMin) : -1.0f, hi = joint->limits ? std::max(0.0f, joint->limitMax) : 1.0f;
+        view.line(anchor + axis * lo, anchor + axis * hi, color, 2.0f);
+        const Vec3 other = std::abs(axisLocal.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+        const Vec3 across = rotate(r, normalize(cross(axisLocal, other))) * 0.1f;
+        if (joint->limits)
+            for (float d : {lo, hi}) view.line(anchor + axis * d - across, anchor + axis * d + across, color, 2.0f);
+    }
+
+    // what it is connected to: the connected anchor (Distance), else the connected entity's origin; nothing for the world
+    Vec3 target;
+    bool hasTarget = false;
+    if (joint->connected != kInvalidEntity && world.alive(joint->connected)) {
+        if (const Transform* ct = world.get<Transform>(joint->connected)) {
+            Transform other = *ct;
+            if (ClientHost* viewer = view.playing ? context_->viewedClient() : nullptr) viewer->sampleTransform(joint->connected, other);
+            target = type == JointKind::Distance ? other.position + rotate(normalize(other.rotation), scaled(joint->connectedAnchor, other.scale)) : other.position;
+            hasTarget = true;
+        }
+    } else if (type == JointKind::Distance) {
+        target = joint->connectedAnchor;
+        hasTarget = true;
+    }
+    if (hasTarget) view.line(anchor, target, color, type == JointKind::Distance ? 2.0f : 1.0f);
 }
 
 }  // namespace

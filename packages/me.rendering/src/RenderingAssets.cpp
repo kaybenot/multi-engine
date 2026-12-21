@@ -1,10 +1,18 @@
 #include "me/rendering/RenderingAssets.h"
 
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+
+#include <nlohmann/json.hpp>
+
+#include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/assets/Material.h"
 #include "me/assets/Mesh.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 
@@ -22,6 +30,15 @@ AssetLoaderSet& loaders() {
                     return readFoliage(file, asset->instances, error) ? asset : nullptr;
                 },
                 [](const FoliageAsset& asset) { return sizeof(FoliageAsset) + asset.instances.capacity() * sizeof(FoliageInstance); }, foliage);
+            AssetLoaderOptions renderTexture;
+            renderTexture.kind = AssetType::RenderTexture;
+            renderTexture.label = "render texture";
+            manager.registerLoader<RenderTextureAsset>(
+                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<RenderTextureAsset> {
+                    auto asset = std::make_shared<RenderTextureAsset>();
+                    return readRenderTexture(file, *asset, error) ? asset : nullptr;
+                },
+                nullptr, renderTexture);
             AssetLoaderOptions profile;
             profile.kind = AssetType::VolumeProfile;
             profile.label = "volume profile";
@@ -103,6 +120,7 @@ AssetLoaderSet& loaders() {
         },
         [](AssetManager& manager) {
             manager.unregisterLoader<FoliageAsset>();
+            manager.unregisterLoader<RenderTextureAsset>();
             manager.unregisterLoader<VolumeProfile>();
             manager.unregisterLoader<MeshData>();
             manager.unregisterLoader<TextureData>();
@@ -117,6 +135,60 @@ AssetLoaderSet& loaders() {
 
 void registerRenderingAssetLoaders() { loaders().ensure(); }
 void unregisterRenderingAssetLoaders() { loaders().remove(); }
+
+bool parseRenderTexture(std::string_view text, RenderTextureAsset& out, std::string* error) {
+    const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+    if (!j.is_object()) {
+        if (error) *error = "not a render texture (a JSON object with width and height)";
+        return false;
+    }
+    auto size = [&](const char* key, uint32_t& value) {
+        const auto it = j.find(key);
+        if (it == j.end() || !it->is_number()) return;
+        const double v = it->get<double>();
+        value = static_cast<uint32_t>(std::clamp(v, static_cast<double>(RenderTextureAsset::kMinSize), static_cast<double>(RenderTextureAsset::kMaxSize)));
+    };
+    out = RenderTextureAsset{};
+    size("width", out.width);
+    size("height", out.height);
+    return true;
+}
+
+std::string renderTextureJson(const RenderTextureAsset& asset) {
+    const nlohmann::ordered_json j = {{"version", 1}, {"width", asset.width}, {"height", asset.height}};
+    return j.dump(2) + "\n";
+}
+
+bool readRenderTexture(const std::filesystem::path& file, RenderTextureAsset& out, std::string* error) {
+    std::string text;
+    if (!vfs::read(file, text)) {  // loose, or in a game build's content package
+        if (error) *error = "cannot open " + file.string();
+        return false;
+    }
+    std::string why;
+    if (parseRenderTexture(text, out, &why)) return true;
+    if (error) *error = file.string() + ": " + why;
+    return false;
+}
+
+bool writeRenderTexture(const std::filesystem::path& file, const RenderTextureAsset& asset, std::string* error) {
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        if (error) *error = "cannot write " + file.string();
+        return false;
+    }
+    out << renderTextureJson(asset);
+    return static_cast<bool>(out);
+}
+
+std::shared_ptr<const RenderTextureAsset> renderTextureAsset(uint64_t id) {
+    if (id == 0) return nullptr;
+    const AssetDatabase* assets = activeAssets();
+    const AssetInfo* info = assets ? assets->find(id) : nullptr;
+    if (!info || info->type != AssetType::RenderTexture) return nullptr;  // (asked of every texture: no warnings for the others)
+    loaders().ensure();
+    return AssetManager::instance().get<RenderTextureAsset>(id);
+}
 
 std::shared_ptr<const FoliageAsset> foliageAsset(uint64_t id) {
     if (id == 0) return nullptr;

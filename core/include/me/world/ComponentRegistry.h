@@ -59,6 +59,9 @@ inline constexpr uint8_t kFieldTransient = 2;
 // AnimationTarget): the editor gives a duplicated entity a new random value in such a field (when it is not 0).
 // Loading a scene or instantiating a prefab keeps the stored value. 8-byte UInt fields only.
 inline constexpr uint8_t kFieldUniqueOnCopy = 4;
+// Another entity of the same world (Attachment::parent, Joint::connected): placing a prefab or pasting a group of
+// entities under new ids points such a field to the entity created for the stored one. 4-byte UInt fields only.
+inline constexpr uint8_t kFieldEntity = 8;
 
 struct FieldDesc {
     std::string name;
@@ -248,6 +251,13 @@ const Set& resolvedComponents(const ComponentRegistry& registry) {
 
 // An angle in radians, wrapped into [-pi, pi) and sent with `bits` bits (see kFieldAngle).
 #define ME_FIELD_ANGLE(Type, member, kind, mode, bits)                                                  ::me::FieldDesc {                                                                                        #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)),             ::me::FieldKind::kind, ::me::SyncMode::mode, static_cast<uint8_t>(bits), -3.14159265f, 3.14159265f, 0,             ::me::kFieldAngle                                                                            }
+
+// An entity id of the same world (see kFieldEntity).
+#define ME_FIELD_ENTITY(Type, member, mode)                                                         \
+    ::me::FieldDesc {                                                                                \
+        #member, static_cast<uint32_t>(offsetof(Type, member)), static_cast<uint32_t>(sizeof(Type::member)), \
+            ::me::FieldKind::UInt, ::me::SyncMode::mode, 0, 0.0f, 0.0f, 0, ::me::kFieldEntity          \
+    }
 
 #define ME_FIELD_Q(Type, member, kind, mode, bits, minValue, maxValue)                              \
     ::me::FieldDesc {                                                                                \

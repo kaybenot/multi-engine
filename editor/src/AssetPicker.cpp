@@ -40,7 +40,7 @@ uint32_t assetTypesFromName(std::string_view fieldName) {
     if (n.find("material") != std::string::npos) return bit(AssetType::Material) | bit(AssetType::ShaderGraph);
     if (n.find("mesh") != std::string::npos || n.find("model") != std::string::npos) return bit(AssetType::Model);
     if (n.find("texture") != std::string::npos || n.find("icon") != std::string::npos || n.find("image") != std::string::npos)
-        return bit(AssetType::Texture);
+        return bit(AssetType::Texture) | bit(AssetType::RenderTexture);
     if (n.find("scene") != std::string::npos || n.find("level") != std::string::npos) return bit(AssetType::Scene);
     // game code plays audio events (Audio/Events, package me.audio), not sound files
     if (n.find("sound") != std::string::npos || n.find("audio") != std::string::npos || n.find("music") != std::string::npos)

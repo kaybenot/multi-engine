@@ -8,8 +8,11 @@
 #include <iterator>
 #include <map>
 #include <sstream>
+#include <unordered_map>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/PrefabInstances.h"
+#include "me/assets/Scene.h"
 #include "me/core/ContentPackage.h"
 #include "me/core/EngineVersion.h"
 #include "me/editor/Git.h"
@@ -136,6 +139,20 @@ int copyMsvcRuntime(const fs::path& to) {
 bool copyContent(const fs::path& project, const fs::path& to, int& files, std::string* error, bool navMeshes = true) {
     const fs::path assets = project / "Assets";
     std::error_code ec;
+    // Prefab instances in scenes, cells and prefabs follow their prefabs (also changes the editor did not see, such
+    // as a prefab from git): the copies are brought up to date with the prefab files (me/assets/PrefabInstances.h).
+    std::unordered_map<AssetId, fs::path> prefabFiles;
+    for (auto it = fs::recursive_directory_iterator(assets, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (!it->is_regular_file() || it->path().extension() != ".prefab") continue;
+        std::ifstream meta(fs::path(it->path()) += ".meta");
+        const nlohmann::json j = nlohmann::json::parse(meta, nullptr, false);
+        if (j.is_object() && j.contains("guid") && j["guid"].is_string()) prefabFiles[AssetDatabase::idFromString(j["guid"].get<std::string>())] = it->path();
+    }
+    ec.clear();
+    scene::PrefabLibrary prefabs([&](AssetId id) {
+        auto found = prefabFiles.find(id);
+        return found == prefabFiles.end() ? fs::path() : found->second;
+    });
     for (auto it = fs::recursive_directory_iterator(assets, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (!it->is_regular_file()) continue;
         fs::path file = it->path();
@@ -148,6 +165,17 @@ bool copyContent(const fs::path& project, const fs::path& to, int& files, std::s
             bool inNavMesh = false;
             for (const fs::path& part : file.lexically_relative(assets)) inNavMesh |= part.extension() == ".navmesh";
             if (inNavMesh) continue;
+        }
+        if (file == source && (ext == ".scene" || ext == ".prefab" || ext == ".cell")) {
+            nlohmann::json data;
+            if (scene::readJson(file, data) && !scene::linkedPrefabs(data).empty()) {
+                const scene::PrefabSyncResult r = scene::syncPrefabInstances(data, prefabs.source(), {.partial = ext == ".cell"});
+                if (r.changed) {
+                    if (!scene::writeJson(to / "Assets" / file.lexically_relative(assets), data, error)) return false;
+                    ++files;
+                    continue;
+                }
+            }
         }
         if (!copyFile(file, to / "Assets" / file.lexically_relative(assets), error)) return false;
         ++files;

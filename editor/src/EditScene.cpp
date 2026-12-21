@@ -19,7 +19,8 @@ constexpr size_t kMaxUndo = 200;
 json metaToJson(const EntityMeta& m) {
     json j = json::object();
     if (!m.folder.empty()) j["folder"] = m.folder;
-    if (m.prefab) j["prefab"] = AssetDatabase::idToString(m.prefab);
+    if (m.link.is_object()) j["prefab"] = m.link;  // linked to its prefab (me/assets/PrefabInstances.h)
+    else if (m.prefab) j["prefab"] = AssetDatabase::idToString(m.prefab);  // a copy that only remembers it
     if (m.hidden) j["hidden"] = true;
     if (m.locked) j["locked"] = true;
     return j;
@@ -31,6 +32,11 @@ EntityMeta metaFromJson(const json& entity) {
     if (it == entity.end() || !it->is_object()) return m;
     if (auto f = it->find("folder"); f != it->end() && f->is_string()) m.folder = f->get<std::string>();
     if (auto p = it->find("prefab"); p != it->end() && p->is_string()) m.prefab = AssetDatabase::idFromString(p->get<std::string>());
+    else if (p != it->end() && p->is_object())
+        if (const auto link = scene::prefabLinkFromJson(*p)) {
+            m.link = *p;
+            m.prefab = link->asset;
+        }
     m.hidden = it->value("hidden", false);
     m.locked = it->value("locked", false);
     return m;
@@ -125,7 +131,9 @@ bool EditScene::loadData(const json& data, const fs::path& file, std::string* er
         return false;
     }
     std::vector<std::string> warnings;
-    load(data, &warnings);
+    json synced = data;
+    syncLoadedPrefabs(synced, false);
+    load(synced, &warnings);
     for (const auto& w : warnings)
         if (w.rfind("unknown component", 0) != 0) logWarn("scene: {}", w);
     size_t missingCount = 0;
@@ -133,8 +141,36 @@ bool EditScene::loadData(const json& data, const fs::path& file, std::string* er
     if (missingCount) logWarn("scene: {} component(s) of unknown type - data kept (scripts not built, or a package is disabled?)", missingCount);
     file_ = file;
     cells_ = {};
+    prefabRoot_ = kInvalidEntity;
+    if (editingPrefab() && !synced["entities"].empty() && synced["entities"][0].is_object())
+        prefabRoot_ = synced["entities"][0].value("id", kInvalidEntity);
     resetHistory();
+    if (synced != data) markChanged(tr("Update Prefab Instances"));  // the file is older than its prefabs: saving keeps the update
     return true;
+}
+
+// A file read from disk: its instances follow their prefabs' current content, with the lists the file stored.
+void EditScene::syncLoadedPrefabs(json& data, bool partial) {
+    if (!prefabSource_ || scene::linkedPrefabs(data).empty()) return;
+    const scene::PrefabSyncResult r = scene::syncPrefabInstances(data, prefabSource_, {.partial = partial});
+    for (const std::string& w : r.warnings) logWarn("prefabs: {}", w);
+    if (r.changed)
+        logInfo("{}", trf("Prefab instances brought up to date: {} entities changed, {} added, {} removed", r.updated, r.created, r.deleted));
+}
+
+bool EditScene::editingPrefab() const {
+    return !cells_.active && AssetDatabase::typeFromExtension(file_) == AssetType::Prefab;
+}
+
+scene::PrefabSyncResult EditScene::syncPrefabInstances(json sceneData, const std::unordered_set<AssetId>& only, const std::string& stepName) {
+    scene::PrefabSyncResult r;
+    if (!prefabSource_) return r;
+    r = scene::syncPrefabInstances(sceneData, prefabSource_, {.partial = partialScene()}, only);
+    for (const std::string& w : r.warnings) logWarn("prefabs: {}", w);
+    if (!r.changed) return r;
+    load(sceneData);
+    markChanged(stepName.empty() ? std::string(tr("Update Prefab Instances")) : stepName);
+    return r;
 }
 
 bool EditScene::loadCells(const fs::path& folder, float cellSize, const CellRegion* region, std::string* error) {
@@ -146,13 +182,17 @@ bool EditScene::loadCells(const fs::path& folder, float cellSize, const CellRegi
     }
     std::vector<CellCoord> loaded;
     std::vector<std::string> warnings;
-    const json data = me::loadCells(folder, region, &loaded, &warnings);
+    json data = me::loadCells(folder, region, &loaded, &warnings);
+    const json read = data;
+    syncLoadedPrefabs(data, region != nullptr);
     load(data, &warnings);
     for (const auto& w : warnings)
         if (w.rfind("unknown component", 0) != 0) logWarn("cells: {}", w);
     file_ = folder;
     cells_ = {true, cellSize > 0.0f ? cellSize : 256.0f, region != nullptr, region ? *region : CellRegion{}, std::move(loaded)};
+    prefabRoot_ = kInvalidEntity;
     resetHistory();
+    if (data != read) markChanged(tr("Update Prefab Instances"));
     return true;
 }
 
@@ -164,7 +204,12 @@ bool EditScene::saveFile(const fs::path& file, std::string* error) {
         for (const auto& [c, s] : split.cells)
             if (!cells_.hasRegion || cells_.region.contains(c)) cells_.loaded.push_back(c);
     } else {
-        if (!scene::writeJson(file, save(), error)) return false;
+        json out = save();
+        if (AssetDatabase::typeFromExtension(file) == AssetType::Prefab) {  // a prefab edited in the Scene view
+            scene::putPrefabRootFirst(out, prefabRoot_);
+            if (!out["entities"].empty()) prefabRoot_ = out["entities"][0].value("id", kInvalidEntity);
+        }
+        if (!scene::writeJson(file, out, error)) return false;
         cells_ = {};  // "Save As" a scene: no longer the cells
     }
     file_ = file;
@@ -278,6 +323,8 @@ json EditScene::save() const {
     for (EntityId e : ids) entities.push_back(saveEntity(e));
     json out{{"version", scene::kVersion}, {"entities", std::move(entities)}};
     if (!folders_.empty()) out["folders"] = folders_;  // the Hierarchy's folders (editor only)
+    // what each prefab instance changed, against its prefab as the scene last followed it
+    if (prefabSource_) scene::updatePrefabOverrides(out, prefabSource_, {.partial = partialScene()});
     return out;
 }
 
@@ -339,6 +386,7 @@ EntityId EditScene::instantiate(const json& entityData, std::vector<std::string>
     if (e != kInvalidEntity) {
         EntityMeta m = metaFromJson(entityData);
         m.hidden = m.locked = false;  // a copy starts visible
+        m.link = nullptr;             // and is not a part of the instance it was copied from (placeAsset links its own)
         if (!m.empty()) meta_[e] = m;
         normalizeFolders();
     }
@@ -350,6 +398,7 @@ EntityId EditScene::duplicate(EntityId e) {
     nameStep(tr("Duplicate Entity"));
     if (!world_->alive(e)) return kInvalidEntity;
     const EntityId copy = instantiate(saveEntity(e));
+    if (copy == kInvalidEntity) return copy;
     // identifiers of parts (kFieldUniqueOnCopy, e.g. AnimationTarget): the copy is another part, with an id of its own
     if (const auto* comps = copy != kInvalidEntity ? world_->componentsOf(copy) : nullptr)
         for (ComponentId c : std::vector<ComponentId>(*comps))
@@ -363,6 +412,23 @@ EntityId EditScene::duplicate(EntityId e) {
                 while (value == 0);
                 std::memcpy(data, &value, 8);
             }
+    // a copy of an instance's root is another instance, with the same overrides and all its parts
+    const auto link = meta(e).prefabLink();
+    if (link && link->linked() && link->instance == e && prefabSource_) {
+        json all = save();  // (the lists as they are now: also the original's removed parts)
+        std::optional<scene::PrefabLink> current;
+        for (const json& entity : all["entities"])
+            if (entity.value("id", kInvalidEntity) == e) current = scene::readPrefabLink(entity);
+        for (json& entity : all["entities"])
+            if (entity.value("id", kInvalidEntity) == copy && current) {
+                scene::PrefabLink own = *current;
+                own.instance = copy;
+                scene::writePrefabLink(entity, own);
+            }
+        scene::syncPrefabInstances(all, prefabSource_, {.partial = partialScene()}, {link->asset});
+        load(all);
+        markChanged();
+    }
     return copy;
 }
 
