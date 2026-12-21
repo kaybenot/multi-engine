@@ -8,7 +8,7 @@
   "author": "Multi Engine",
   "license": "MIT",
   "dependencies": {
-    "me.animation": "^0.10.0"
+    "me.animation": "^0.11.0"
   },
   "editorDependencies": {
     "me.graphics": "^0.4.0",
