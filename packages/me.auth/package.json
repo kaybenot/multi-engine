@@ -6,6 +6,7 @@
   "category": "Networking",
   "description": "Who players are: the server verifies every player in the handshake and game code gets player.Account (a stable AccountId, a display name, the provider, claims) instead of trusting what the client says. Providers are pluggable and several work at once: Steam, OpenID Connect services (Supabase, Firebase, Auth0, Keycloak, Cognito, EOS), the engine's own account service, a webhook to your backend, guests, and your own. Bans, whitelists and the game's own admission rules; session tickets for reconnecting; Auth.LoginAsync for the game's login screen and encrypted storage of refresh tokens on the client. Play mode signs every test client in with a dev account, no login needed.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
     "me.scripting.dotnet": "^0.4.0",
     "me.netcode": "^0.4.0"
