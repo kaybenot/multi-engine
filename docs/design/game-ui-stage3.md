@@ -89,5 +89,6 @@ to duplicate or delete keys and remove one property from a key. Scrubbing and pa
   screen) need a UV picking pass.
 - The font atlas is uploaded whole when it changes; a large atlas that changes often (many font sizes appearing)
   costs a few MB of upload in those frames.
+- With split screen the pointer on a texture document is mapped through the screen's camera only (not each part's).
 - A render texture document is drawn every frame, like a camera; drawing less often belongs with the render texture
   camera interval (roadmap item 5).
