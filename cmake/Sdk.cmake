@@ -34,7 +34,25 @@ install(DIRECTORY core/include/ DESTINATION core/include)
 install(FILES cmake/Packages.cmake DESTINATION cmake)
 # Without local builds of the templates (templates/services/*/bin, obj: ignored by git).
 install(DIRECTORY templates/ DESTINATION templates PATTERN "bin" EXCLUDE PATTERN "obj" EXCLUDE)
-install(FILES README.md DESTINATION .)
+install(FILES README.md LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
+
+# The license files of the third-party libraries this build downloaded (THIRD_PARTY_NOTICES.md lists them):
+# licenses/<library>/. A library the build did not fetch (e.g. no editor, no Steam Audio) is skipped.
+include(FetchContent)
+foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp slang dawn nlohmann_json enet monocypher zstd jolt
+            recastnavigation miniaudio signalsmith_linear signalsmith_stretch libogg libvorbis tinysoundfont steamaudio)
+    FetchContent_GetProperties(${dep})
+    string(TOLOWER ${dep} _dep_lc)
+    if(NOT ${_dep_lc}_POPULATED OR NOT EXISTS "${${_dep_lc}_SOURCE_DIR}")
+        continue()
+    endif()
+    file(GLOB _dep_licenses LIST_DIRECTORIES false "${${_dep_lc}_SOURCE_DIR}/[Ll][Ii][Cc][Ee][Nn][CcSs][Ee]*" "${${_dep_lc}_SOURCE_DIR}/COPYING*"
+         "${${_dep_lc}_SOURCE_DIR}/NOTICE*")
+    if(_dep_licenses)
+        install(FILES ${_dep_licenses} DESTINATION licenses/${_dep_lc})
+    endif()
+endforeach()
+
 install(FILES docs/engine-guide.md DESTINATION docs)
 # The manual (the editor's MCP tools read it) and the scripts the editor builds project packages with.
 install(DIRECTORY docs/manual/ DESTINATION docs/manual)

@@ -6,6 +6,7 @@
   "category": "Tools",
   "description": "Shows where every frame's time and memory go: a CPU timeline of the editor, server ticks and clients with zone sources, arguments and C# allocations, a GPU track of render graph passes and their labelled groups aligned with the CPU, modules (counter groups packages register), memory snapshots, C++ call stack sampling and deep profiling of C# scripts; the Frame Debugger captures a frame and shows every pass and command with textures before and after it, pipeline state, buffers, replay and pixel history. Captures save as .meprof and export for Perfetto. Game builds record with F9 (client), --profile (server) or from the editor (--remote-profiler). Costs nothing while not recording.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {},
   "editorDependencies": {
     "me.netcode": "^0.4.2",

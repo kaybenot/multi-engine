@@ -323,6 +323,7 @@ void testStateMachine() {
 #include "InertializationTests.cpp"
 #include "ConstraintTests.cpp"
 #include "RootMotionTests.cpp"
+#include "Stage3Tests.cpp"
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps what was printed (which test)
@@ -342,6 +343,7 @@ int main() {
     inertial::run();
     constraints::run();
     rootmotion::run();
+    stage3::run();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

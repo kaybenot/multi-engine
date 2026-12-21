@@ -235,7 +235,7 @@ Angles are degrees, axes are in the bone's own frame. **Humanoid** is not a kind
 
 ## Run-time IK
 
-Each client can bend the pose it shows with **inverse kinematics** while the game runs: a head that looks at the locked-on enemy, a hand on a ledge, feet on uneven ground. The `AnimationIk` component holds four goals, solved in order after the Animator's layers and an action's clip:
+Each client can bend the pose it shows with **inverse kinematics** while the game runs: a head that looks at the locked-on enemy, a hand on a ledge. (Feet on uneven ground have a component of their own: [foot placement](#foot-placement).) The `AnimationIk` component holds four goals, solved in order after the Animator's layers and an action's clip:
 
 | Solver | What it does | Bones that turn (`chain`, 0 = default) |
 |---|---|---|
@@ -254,7 +254,40 @@ Animation.SetIkGoal(hero, 1, "mixamorig:LeftHand", IkSolver.TwoBone, ledgePoint,
 Animation.ClearIkGoal(hero, 1);   // fades out over AnimationIk.Fade (0.15 s)
 ```
 
-Targets and poles are world positions; a goal's weight reaches what you set over `Fade` and fades out the same way when the goal is cleared. `AnimationIk` is not replicated: each client keeps its own (a prefab may carry one with goals switched off). It changes **only what a client shows**: the server never poses bones, so hits and other gameplay do not see it. For an attack that should hit where it is aimed, use an action's **aim** (package me.actions, `"aim"` in the .action): the server turns the attack's swept volumes the same way every client turns the pose (`AnimationAim`, written by me.actions; game code leaves it alone).
+Targets and poles are world positions; a goal's weight reaches what you set over `Fade` and fades out the same way when the goal is cleared. `AnimationIk` is not replicated: each client keeps its own (a prefab may carry one with goals switched off). It changes **only what a client shows**: the server poses bones only on demand for [hit capsules](#hit-capsules-on-bones), without IK, so hits and other gameplay do not see it. For an attack that should hit where it is aimed, use an action's **aim** (package me.actions, `"aim"` in the .action): the server turns the attack's swept volumes the same way every client turns the pose (`AnimationAim`, written by me.actions; game code leaves it alone).
+
+## Foot placement
+
+The `FootPlacement` component puts a character's feet on the ground it walks on (stairs, slopes, rocks) instead of on the flat floor its clips were made on. Each client casts a ray down under each foot (from `StepUp` above the character's ground to `StepDown` below it, against colliders of `Layers`), lowers the hips by what the lower foot needs, bends each leg with two-bone IK so the ankle keeps its height above the ground found under it, and tilts the feet to the slope (at most `MaxSlope` degrees; flag `Align`). The heights follow the ground smoothly (`Speed`), and a ray that finds nothing (a jump, a ledge too deep) lets the foot go back to the clip.
+
+```csharp
+World.Add(hero, new FootPlacement());            // humanoid feet, 45 cm steps
+World.Get<FootPlacement>(hero).Weight = 0f;      // off while ragdolling (fades at Speed)
+// legs that are not humanoid: name the ankle bones
+World.Add(horse, new FootPlacement { LeftFoot = AnimationParameters.Hash("FrontLeftHoof"), RightFoot = AnimationParameters.Hash("FrontRightHoof") });
+```
+
+It needs two-bone legs (the skeleton's humanoid profile, or the ankle bones named in `LeftFoot` / `RightFoot`) and package me.physics (on clients, colliders are placed where the client shows them). It is solved after the Animator's layers, an action's clip and aim, and before `AnimationIk`, whose goals win where both move a leg. Like IK it is cosmetic: only clients show it, the server's hit capsules do not include it. The component replicates, so the server can switch it off.
+
+## Hit capsules on bones
+
+Every bone that moves vertices has a **hit capsule**, made from the bone's box (the vertices it moves, stored with the skeleton at import): along the box's longest side, as thick as its other two sides. No setup is needed; bones thinner than *Project Settings → Animation → Thinnest bone* (1.5 cm) get none. They answer "which bone did it hit": a head shot, a hand.
+
+The server does not pose bones every tick. It poses an entity's bones **on demand**, when game code asks, from what plays: the Animator's base layer and override layers with their masks, an action's clip over the machine, or the `AnimationPlayer`'s clip with its fade. Additive layers, `AnimationIk` and foot placement are cosmetic and left out. Pass a time and the clips and states playing now are wound back to it, and the entity's place comes from its history: give it the time of a lag-compensated hit, and the bones are where the shooter saw them (a clip or state that started after that time is taken at its start).
+
+```csharp
+// server: the coarse lag-compensated hit first (History.Raycast, the entity's HistoryShape), then its bones as the shooter saw them
+if (History.Raycast(player, msg.ShotTime, msg.ViewTime, msg.Origin, msg.Direction, 80f, out var past, ignore: shooter) && !past.World
+    && Animation.RaycastBones(past.Entity, msg.Origin, msg.Direction, 80f, out var bone, time: past.Time))
+    Damage(past.Entity, bone.Name.EndsWith("Head") ? 100 : 25);
+
+// a sword's tip touching a bone now; all capsules, e.g. to draw them
+if (Animation.OverlapBones(target, tip, 0.05f, out var touched)) Hit(target, touched.Bone);
+Span<HitCapsule> capsules = stackalloc HitCapsule[64];
+int count = Animation.GetHitCapsules(target, capsules);
+```
+
+`RaycastBones` takes a `radius` for a thick shot. On a client the same calls test the pose the client shows (aim assist, cosmetic decals). `Animation.TryGetBone` works on the server too now, with the same on-demand pose. A game build ships the skeletons (`.skel`) to the server for this.
 
 ## Animations from files: correction layers and tools
 
@@ -338,15 +371,19 @@ The mesh is deformed before the shader runs, so graphs get the skinned positions
 - Skinning is one dispatch per character and frame, however many passes draw it (shadow cascades, the atlas, features). Skinned characters are not instanced: each is a draw call of its own.
 - An animated character always redraws the shadow tile of a local light it stands in.
 - Field clips: ≈ 0.09 µs per entity with four animated fields on a client (10,000 entities: 0.9 ms a frame), about the same on the server per tick. Animator layers: override ≈ 1 µs, additive ≈ 2 µs per character with 60 bones.
+- **Pose update LOD** (*Project Settings → Animation*): a skinned model farther than 25 / 50 / 100 m from the nearest camera gets new bones every 2nd / 4th / 8th frame (spread over the frames, so a crowd is not posed all at once). Its clips still run every frame and events still fire; a transition that starts poses it at once. 0 switches a step off.
+- **Clip compression**: bone keys are stored in the `.anim` (version 6) as 48-bit rotations ("smallest three"), translations and scales as 16 bits an axis within the channel's range, and only the frames that linear interpolation between the kept ones does not reproduce within 0.03° and 0.2 mm. A clip that moves every bone all the time keeps about 40% of its bytes on disk and in game packages (mostly from the smaller keys); still channels and holds keep almost nothing. Loading rebuilds one key per frame, so playback costs the same (reading a 10 s clip of 60 bones: ≈ 0.5 ms). The imported takes kept for Animation Studio (`.source.anim`) stay exact.
+- **Hit capsules**: a ray against a character's capsules on the server costs a pose (what a client spends on it: a few µs for 60 bones) and ≈ 0.02 µs per capsule, only when asked.
 
 ## In C++
 
-- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimatorLayers`, `AnimationTarget`, `AnimationEvent` (the same layouts as in C#).
+- `me/animation/AnimationComponents.h`: `AnimationPlayer`, `AnimationParameters`, `Animator`, `AnimatorLayers`, `AnimationTarget`, `AnimationEvent`, `AnimationIk`, `FootPlacement` (the same layouts as in C#).
 - `me/animation/ClipConversion.h`: takes converted to Studio clips, edit detection, patching a model's compiled clips. `me/animation/CurveTools.h`: ease presets, blocking, breakdowns, rotation modes, regions.
 - `me/animation/ClipSource.h`, `me/animation/ClipTools.h`: the `.clip` source (curves, tracks, events), compiling to `.anim` v4, correction layers, additive clips, reduction / smoothing / loops / trimming / retiming / foot contacts.
 - `me/animation/PropertyAnimation.h`: tracks of component fields (addresses, mixing, who computes a field).
 - `me/animation/Retarget.h`, `me/animation/Bvh.h`, `me/animation/IkSolvers.h`, `me/animation/PoseTools.h`: retargeting, BVH, IK (two-bone, FABRIK, CCD), mirroring and pose libraries.
 - `me/animation/AnimatorController.h`, `me/animation/StateMachine.h`: the `.animator` format (with layers and masks) and the state machine without poses (`stepMachine`, `enterState`); `AnimatorServerSystem` in `AnimationSystem.h` runs the machines of every layer on the server.
 - `me/animation/AnimationSystem.h`: the client system (a `me::HostSystem` from package me.netcode), `AnimationSystem::forWorld(world)->boneMatrix(entity, "bone", m)`; `AnimationAssets` (loaded skeletons and clips).
-- `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: the `.skel` / `.anim` formats, `sampleClip`, `localToModel`, `posedBounds`.
+- `me/animation/Skeleton.h`, `me/animation/AnimationClip.h`: the `.skel` / `.anim` formats (`ClipCompression`), `sampleClip`, `localToModel`, `posedBounds`.
+- `me/animation/HitCapsules.h`: capsules from a skeleton, placed by a pose, ray and sphere tests; `AnimationServerSystem::bonePose` / `hitCapsules` / `raycastBones` pose on demand (at a network time). `me/animation/FootPlacement.h`: the foot placement solver; `me/animation/AnimationSettings.h`: Project Settings → Animation.
 - The renderer does not depend on this package: it asks `me::skinPoseSource()` (`me/rendering/SkinnedPose.h`) for an entity's bone palette, so another package (a ragdoll, say) can provide poses the same way.

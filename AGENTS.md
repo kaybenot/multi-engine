@@ -95,6 +95,7 @@ The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP 
 - C++20 in the core and packages, C# (.NET 8) for the managed layer and gameplay. Follow the style of the surrounding code.
 - The core stays small: new functionality goes into a package. Packages talk to each other through interfaces (`me::NetcodeHooks`, `RendererExtensionRegistry`, `RendererFeatureRegistry`, ...), and a package's `package.json` must list every package whose headers it includes (`tests/dependency_tests.cpp` checks this).
 - Game state is data in components; logic lives in systems. Anything a client sends must be validated on the server.
+- A new third-party library gets a row in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (and its FetchContent name in the license list of `cmake/Sdk.cmake`). Only permissive licenses (MIT, BSD, Zlib, Apache-2.0, ...): nothing copyleft that would bind games made with the engine. The engine is MIT ([LICENSE](LICENSE)); engine packages say `"license": "MIT"` in `package.json`.
 - Add tests next to the code they cover (`tests/` or `packages/<id>/tests/`), and keep CI green.
 
 **Branches and commits.** Larger pieces of work are developed on a feature branch and merged into `main` through a pull request. Commit messages and pull request descriptions say what changed and why, in English.
