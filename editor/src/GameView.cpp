@@ -109,6 +109,12 @@ void EditorApp::updateGameInput() {
     playInput_.focused = focused ? 1 : 0;
     // the Game view's target has one pixel per UI unit, like the Scene view's
     const ImGuiIO& io = ImGui::GetIO();
+    // touches come in parts of the window: the view is a part of it
+    int windowWidth = 0, windowHeight = 0;
+    if (window_) SDL_GetWindowSize(window_, &windowWidth, &windowHeight);
+    if (windowWidth > 0 && windowHeight > 0)
+        gameInput_.setTouchArea(gameOrigin_.x / static_cast<float>(windowWidth), gameOrigin_.y / static_cast<float>(windowHeight),
+                                gameSize_.x / static_cast<float>(windowWidth), gameSize_.y / static_cast<float>(windowHeight));
     gameInput_.update(playInput_, io.MousePos.x - gameOrigin_.x, io.MousePos.y - gameOrigin_.y, gameSize_.x, gameSize_.y);
 }
 

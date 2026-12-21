@@ -17,6 +17,7 @@ enum GamepadCode : int32_t {
     kPadLeftStick = 100, kPadLeftStickX, kPadLeftStickY, kPadRightStick, kPadRightStickX, kPadRightStickY,
     kPadLeftTrigger, kPadRightTrigger, kPadDpad,
 };
+enum TouchCode : int32_t { kTouchPress = 0, kTouchPosition = 100, kTouchDelta };
 
 constexpr InputControlInfo kControls[] = {
     // --- keyboard (SDL scancodes; names = the C# Key enum)
@@ -133,6 +134,10 @@ constexpr InputControlInfo kControls[] = {
     {"Gamepad/Start", "Start / Menu", D::Gamepad, K::Button, kGamepadStart},
     {"Gamepad/Back", "Back / View / Share", D::Gamepad, K::Button, kGamepadBack},
     {"Gamepad/Guide", "Guide / Home", D::Gamepad, K::Button, kGamepadGuide},
+    // --- touch screen: the primary touch (the first finger on the screen)
+    {"Touch/Press", "Press", D::Touch, K::Button, kTouchPress},
+    {"Touch/Position", "Position", D::Touch, K::Vector2, kTouchPosition},
+    {"Touch/Delta", "Movement", D::Touch, K::Vector2, kTouchDelta},
 };
 
 }  // namespace
@@ -167,6 +172,7 @@ const char* inputDeviceName(InputDevice device) {
     switch (device) {
         case InputDevice::Keyboard: return "Keyboard";
         case InputDevice::Mouse: return "Mouse";
+        case InputDevice::Touch: return "Touch";
         default: return "Gamepad";
     }
 }

@@ -21,9 +21,10 @@ public enum CameraProjection : uint
 /// entity (Entity &gt; Camera in the editor) or create it in a client system; nothing about it is
 /// replicated. With several cameras the one with the highest <see cref="Priority"/> draws
 /// (<see cref="FindActive"/>), so switching cameras is changing priorities.</para>
-/// <para>A camera with a <see cref="TargetTexture"/> draws into that render texture instead of the screen, every
-/// frame before the screen: materials and UI images that use the texture show its picture (mirrors, monitors of
-/// security cameras, minimaps). A camera with a smaller <see cref="SetViewport">viewport</see> draws only that
+/// <para>A camera with a <see cref="TargetTexture"/> draws into that render texture instead of the screen, before
+/// the screen: materials and UI images that use the texture show its picture (mirrors, monitors of security cameras,
+/// minimaps). It draws every frame unless <see cref="RenderInterval"/> says otherwise: every Nth frame, or only when
+/// game code calls <see cref="RequestRender"/>. A camera with a smaller <see cref="SetViewport">viewport</see> draws only that
 /// part of the screen, over the full-screen camera: two or four of them make split screen, a small one a
 /// picture in picture.</para>
 /// </remarks>
@@ -81,6 +82,15 @@ public partial struct Camera : IComponent
     /// active one (<see cref="FindActive"/>): it does not take the screen, the audio listener or map streaming.
     /// </summary>
     [AssetType(AssetKind.RenderTexture)] public AssetRef TargetTexture;
+    /// <summary>
+    /// With a <see cref="TargetTexture"/>: how often the camera draws into it. 1 (the default) = every frame, 3 = every
+    /// third frame (a security monitor at 20 fps costs a third), 0 = only when game code calls <see cref="RequestRender"/>
+    /// (a minimap redrawn when something on it changed). The texture keeps its last picture in between. Cameras with the
+    /// same interval take turns, so four monitors at interval 4 draw one a frame.
+    /// </summary>
+    public uint RenderInterval;
+    /// <summary>Counts <see cref="RequestRender"/> calls: every change draws the camera's texture in the next frame.</summary>
+    public uint RenderRequest;
 
     /// <summary>Perspective, 60° field of view, 0.1–2000 m, priority 0, a dark grey background, the whole screen.</summary>
     public Camera()
@@ -99,7 +109,15 @@ public partial struct Camera : IComponent
         ViewportWidth = 1;
         ViewportHeight = 1;
         TargetTexture = AssetRef.None;
+        RenderInterval = 1;
+        RenderRequest = 0;
     }
+
+    /// <summary>
+    /// Draws the camera's <see cref="TargetTexture"/> in the next frame, whatever its <see cref="RenderInterval"/>:
+    /// <c>World.Get&lt;Camera&gt;(minimap).RequestRender();</c>
+    /// </summary>
+    public void RequestRender() => RenderRequest++;
 
     /// <summary>
     /// The part of the screen the camera draws, in 0..1 of the screen from its top-left corner:

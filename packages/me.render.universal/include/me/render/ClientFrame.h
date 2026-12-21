@@ -21,8 +21,8 @@
 // ViewOverlay.h and GameWarmup.h; this class is the one place that puts them in order.
 //
 // A game's picture can take several cameras (WorldView.h: planCameras, docs/design/render-targets.md): cameras
-// that draw into render textures go first, each into a render target of its own that is then copied into its
-// texture; then the screen's camera into the caller's target; then cameras with a part of the screen (split screen),
+// that draw into render textures go first (in the frames their Camera::renderInterval / renderRequest pick:
+// cameraRenderDue), each into a render target of its own that is then copied into its texture; then the screen's camera into the caller's target; then cameras with a part of the screen (split screen),
 // each into a target of its own copied into its part of the caller's target. The caller sees one picture in its
 // target, as with one camera: the editor's Game view, a built client and screenshots need nothing else.
 #include <chrono>
@@ -90,6 +90,8 @@ public:
     SceneView& gameView() { return view_; }
     // This frame's cameras and where they draw (planCameras).
     const CameraPlan& cameraPlan() const { return plan_; }
+    // Render texture cameras that draw this frame (the others keep their texture's last picture).
+    size_t textureViewCount() const { return textureViews_.size(); }
     // The game's UI (package me.ui) and other overlays of packages over the picture: fills in the world, client,
     // renderer, camera and dt of `overlay` (the caller gives where it is drawn).
     void drawGameOverlays(ViewOverlay overlay);
@@ -122,6 +124,9 @@ private:
         uint32_t target = 0;  // SceneRenderer::TargetHandle
         bool used = false;    // by this frame
         bool fresh = true;    // made this frame: its picture starts over
+        uint32_t request = 0;  // the camera's renderRequest when it drew last (render textures)
+        uint32_t width = 0, height = 0;  // the render texture's size when it drew last
+        bool drawn = false;    // it has drawn at least once
     };
     // What one of those cameras sees this frame.
     struct CameraView {
@@ -133,7 +138,7 @@ private:
     };
     size_t cameraTarget(EntityId camera);
     void releaseUnusedTargets();
-    bool prepareCameraView(EntityId camera, float aspect, const SceneLighting& lighting, CameraView& out);
+    bool prepareCameraView(EntityId camera, size_t target, float aspect, const SceneLighting& lighting, CameraView& out);
     void renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, const CameraView& view, uint32_t width, uint32_t height, bool warmupFrame);
 
     Config config_;
@@ -151,7 +156,9 @@ private:
     CameraPlan plan_;
     std::vector<CameraView> textureViews_, overlayViews_;
     std::vector<CameraTarget> cameraTargets_;
+    std::vector<ViewOverlayCamera> overlayCameras_;  // what drawGameOverlays passes on
     const World* targetsWorld_ = nullptr;  // whose cameras cameraTargets_ are
+    uint64_t frame_ = 0;  // game views prepared (render texture cameras that draw every Nth frame)
 };
 
 }  // namespace me::render

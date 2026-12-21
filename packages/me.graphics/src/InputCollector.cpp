@@ -28,7 +28,64 @@ float axisValue(SDL_Gamepad* pad, SDL_GamepadAxis axis) {
 }  // namespace
 
 InputCollector::~InputCollector() {
-    if (gamepad_) SDL_CloseGamepad(gamepad_);
+    for (Pad& p : pads_)
+        if (p.pad) SDL_CloseGamepad(p.pad);
+}
+
+namespace {
+
+int32_t gamepadType(SDL_Gamepad* pad) {
+    switch (SDL_GetGamepadType(pad)) {
+        case SDL_GAMEPAD_TYPE_STANDARD:
+        case SDL_GAMEPAD_TYPE_STEAM: return kGamepadTypeStandard;
+        case SDL_GAMEPAD_TYPE_XBOX360:
+        case SDL_GAMEPAD_TYPE_XBOXONE: return kGamepadTypeXbox;
+        case SDL_GAMEPAD_TYPE_PS3:
+        case SDL_GAMEPAD_TYPE_PS4:
+        case SDL_GAMEPAD_TYPE_PS5: return kGamepadTypePlayStation;
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        case SDL_GAMEPAD_TYPE_GAMECUBE: return kGamepadTypeNintendo;
+        default: return kGamepadTypeUnknown;
+    }
+}
+
+}  // namespace
+
+void InputCollector::openGamepad(uint32_t id, InputState& s) {
+    for (const Pad& p : pads_)
+        if (p.pad && p.id == id) return;  // already has a slot
+    for (int i = 0; i < InputState::kMaxGamepads; ++i) {
+        if (pads_[i].pad) continue;
+        SDL_Gamepad* pad = SDL_OpenGamepad(id);
+        if (!pad) return;
+        pads_[i] = {pad, id};
+        InputState::Gamepad& g = s.gamepads[i];
+        g = InputState::Gamepad{};
+        g.connected = 1;
+        g.type = gamepadType(pad);
+        g.id = id;
+        return;
+    }
+    // every slot is taken: it gets one when another gamepad goes
+}
+
+void InputCollector::closeGamepad(int slot, InputState& s) {
+    Pad& p = pads_[slot];
+    if (p.pad) SDL_CloseGamepad(p.pad);
+    p = Pad{};
+    InputState::Gamepad& g = s.gamepads[slot];
+    const uint32_t held = g.buttons;
+    g = InputState::Gamepad{};
+    g.released = held;  // what was held goes up (no stuck buttons)
+}
+
+InputCollector::Finger* InputCollector::finger(uint64_t id) {
+    for (Finger& f : fingers_)
+        if (f.finger == id && !(f.phase & kTouchEnded)) return &f;
+    return nullptr;
 }
 
 void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
@@ -65,25 +122,16 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
             s.wheel += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.y : e.wheel.y;
             s.wheelX += e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e.wheel.x : e.wheel.x;
             break;
-        case SDL_EVENT_GAMEPAD_ADDED:
-            if (!gamepad_) {
-                gamepad_ = SDL_OpenGamepad(e.gdevice.which);
-                gamepadId_ = gamepad_ ? e.gdevice.which : 0;
-            }
-            break;
+        case SDL_EVENT_GAMEPAD_ADDED: openGamepad(e.gdevice.which, s); break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (gamepad_ && e.gdevice.which == gamepadId_) {
-                SDL_CloseGamepad(gamepad_);
-                gamepad_ = nullptr;
-                gamepadId_ = 0;
-                s.gamepadReleased |= s.gamepadButtons;
-                s.gamepadButtons = 0;
-                for (float& a : s.gamepadAxes) a = 0.0f;
-                // another one that is still plugged in takes over
+            for (int i = 0; i < InputState::kMaxGamepads; ++i) {
+                if (!pads_[i].pad || pads_[i].id != e.gdevice.which) continue;
+                closeGamepad(i, s);
+                // one that is still plugged in without a slot (a fifth gamepad) takes it
                 int count = 0;
                 if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
-                    for (int i = 0; i < count && !gamepad_; ++i)
-                        if (ids[i] != e.gdevice.which && (gamepad_ = SDL_OpenGamepad(ids[i]))) gamepadId_ = ids[i];
+                    for (int k = 0; k < count && !pads_[i].pad; ++k)
+                        if (ids[k] != e.gdevice.which) openGamepad(ids[k], s);
                     SDL_free(ids);
                 }
             }
@@ -91,20 +139,48 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: {
             if (e.gbutton.button >= kGamepadButtonCount) break;
-            if (e.gbutton.which != gamepadId_) {  // the gamepad used last is the one that plays
-                if (SDL_Gamepad* other = SDL_GetGamepadFromID(e.gbutton.which)) {
-                    gamepad_ = other;
-                    gamepadId_ = e.gbutton.which;
+            for (int i = 0; i < InputState::kMaxGamepads; ++i) {
+                if (!pads_[i].pad || pads_[i].id != e.gbutton.which) continue;
+                InputState::Gamepad& g = s.gamepads[i];
+                const uint32_t bit = 1u << e.gbutton.button;
+                if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                    g.buttons |= bit;
+                    g.pressed |= bit;
+                } else if (g.buttons & bit) {
+                    g.buttons &= ~bit;
+                    g.released |= bit;
                 }
             }
-            const uint32_t bit = 1u << e.gbutton.button;
-            if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                s.gamepadButtons |= bit;
-                s.gamepadPressed |= bit;
-            } else if (s.gamepadButtons & bit) {
-                s.gamepadButtons &= ~bit;
-                s.gamepadReleased |= bit;
-            }
+            break;
+        }
+        case SDL_EVENT_FINGER_DOWN: {
+            // touch screens only: a touchpad's fingers move the mouse
+            if (SDL_GetTouchDeviceType(e.tfinger.touchID) != SDL_TOUCH_DEVICE_DIRECT) break;
+            if (finger(e.tfinger.fingerID)) break;
+            if (fingers_.size() >= static_cast<size_t>(InputState::kMaxTouches)) break;
+            Finger f;
+            f.finger = e.tfinger.fingerID;
+            f.id = nextTouchId_++;
+            if (nextTouchId_ == 0) nextTouchId_ = 1;
+            f.phase = kTouchDown | kTouchBegan;
+            f.x = e.tfinger.x;
+            f.y = e.tfinger.y;
+            f.pressure = e.tfinger.pressure > 0.0f ? e.tfinger.pressure : 1.0f;
+            fingers_.push_back(f);
+            break;
+        }
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: {
+            Finger* f = finger(e.tfinger.fingerID);
+            if (!f) break;
+            f->dx += e.tfinger.x - f->x;
+            f->dy += e.tfinger.y - f->y;
+            if (e.tfinger.x != f->x || e.tfinger.y != f->y) f->phase |= kTouchMoved;
+            f->x = e.tfinger.x;
+            f->y = e.tfinger.y;
+            if (e.tfinger.pressure > 0.0f) f->pressure = e.tfinger.pressure;
+            if (e.type != SDL_EVENT_FINGER_MOTION) f->phase = (f->phase & ~kTouchDown) | kTouchEnded;
             break;
         }
         default: break;
@@ -116,14 +192,47 @@ void InputCollector::update(InputState& s, float cursorX, float cursorY, float v
     s.mouseY = cursorY;
     s.viewWidth = viewWidth;
     s.viewHeight = viewHeight;
-    s.gamepadConnected = gamepad_ ? 1 : 0;
-    if (!gamepad_ || !s.focused) return;
-    s.gamepadAxes[kGamepadLeftX] = axisValue(gamepad_, SDL_GAMEPAD_AXIS_LEFTX);
-    s.gamepadAxes[kGamepadLeftY] = -axisValue(gamepad_, SDL_GAMEPAD_AXIS_LEFTY);  // SDL: + is down
-    s.gamepadAxes[kGamepadRightX] = axisValue(gamepad_, SDL_GAMEPAD_AXIS_RIGHTX);
-    s.gamepadAxes[kGamepadRightY] = -axisValue(gamepad_, SDL_GAMEPAD_AXIS_RIGHTY);
-    s.gamepadAxes[kGamepadLeftTrigger] = std::max(0.0f, axisValue(gamepad_, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
-    s.gamepadAxes[kGamepadRightTrigger] = std::max(0.0f, axisValue(gamepad_, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    for (int i = 0; i < InputState::kMaxGamepads; ++i) {
+        SDL_Gamepad* pad = pads_[i].pad;
+        InputState::Gamepad& g = s.gamepads[i];
+        // (every frame: the owner may have cleared the state, e.g. the editor's Game view switching clients)
+        g.connected = pad ? 1 : 0;
+        g.id = pad ? pads_[i].id : 0;
+        g.type = pad ? gamepadType(pad) : kGamepadTypeUnknown;
+        if (!pad || !s.focused) {
+            for (float& a : g.axes) a = 0.0f;
+            continue;
+        }
+        g.axes[kGamepadLeftX] = axisValue(pad, SDL_GAMEPAD_AXIS_LEFTX);
+        g.axes[kGamepadLeftY] = -axisValue(pad, SDL_GAMEPAD_AXIS_LEFTY);  // SDL: + is down
+        g.axes[kGamepadRightX] = axisValue(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+        g.axes[kGamepadRightY] = -axisValue(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+        g.axes[kGamepadLeftTrigger] = std::max(0.0f, axisValue(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+        g.axes[kGamepadRightTrigger] = std::max(0.0f, axisValue(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+    }
+    s.mergeGamepads();
+
+    // touches: from parts of the window into the view's units
+    const float ax = touchArea_[0], ay = touchArea_[1];
+    const float aw = touchArea_[2] > 0.0f ? touchArea_[2] : 1.0f, ah = touchArea_[3] > 0.0f ? touchArea_[3] : 1.0f;
+    s.touchCount = 0;
+    for (Finger& f : fingers_) {
+        if (!s.focused) f.phase = (f.phase & ~kTouchDown) | kTouchEnded;  // without focus nothing touches
+        InputState::Touch& t = s.touches[s.touchCount++];
+        t.id = f.id;
+        t.phase = f.phase;
+        t.x = (f.x - ax) / aw * viewWidth;
+        t.y = (f.y - ay) / ah * viewHeight;
+        t.deltaX = f.dx / aw * viewWidth;
+        t.deltaY = f.dy / ah * viewHeight;
+        t.pressure = f.pressure;
+    }
+    // the next frame: ended touches are gone, edges and movement start over
+    std::erase_if(fingers_, [](const Finger& f) { return (f.phase & kTouchEnded) != 0; });
+    for (Finger& f : fingers_) {
+        f.phase &= ~(kTouchBegan | kTouchMoved);
+        f.dx = f.dy = 0.0f;
+    }
 }
 
 void InputCollector::applyCursor(SDL_Window* window, const InputState& s, const SDL_Rect* view) {
@@ -175,6 +284,7 @@ const char* InputCollector::pressedControl(const SDL_Event& e) {
     else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && mouseBit(e.button.button) >= 0)
         c = mouseButtonControl(static_cast<uint32_t>(mouseBit(e.button.button)));
     else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) c = gamepadButtonControl(e.gbutton.button);
+    else if (e.type == SDL_EVENT_FINGER_DOWN && SDL_GetTouchDeviceType(e.tfinger.touchID) == SDL_TOUCH_DEVICE_DIRECT) c = findInputControl("Touch/Press");
     else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && (e.gaxis.value > 24000 || e.gaxis.value < -24000)) {
         switch (e.gaxis.axis) {
             case SDL_GAMEPAD_AXIS_LEFTX:
