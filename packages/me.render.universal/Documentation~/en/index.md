@@ -2,7 +2,7 @@
 
 The engine's default render pipeline, used by game clients and the editor:
 
-- **clustered forward lighting**: thousands of point, spot and area lights, each pixel shaded only by the lights of its cluster;
+- **clustered forward lighting**: thousands of point, spot and area lights, each pixel shaded only by the lights of its cluster; with the [Deferred Rendering](package:me.render.deferred) package, the render path *Deferred* lights the lit opaque materials from a G-buffer instead (same clusters, same shadows, same look);
 - **shadows**: cascaded shadow maps for the sun, an atlas for local lights, hardware PCF or PCSS soft shadows, caching of static shadows;
 - **materials and shader graphs** ([Shader Graph](package:me.shadergraph)), instanced drawing, transparent objects sorted back to front;
 - **GPU skinning**: skinned models posed by the [Animation](package:me.animation) package are deformed once per frame by the *Skinning* compute pass; shadows and renderer features draw the result like any mesh;
@@ -20,6 +20,7 @@ AfterShadows         | Sky        (lookup tables, cubemap, harmonics, aerial per
                      | Water Spectrum, Water Waves, Water Slopes
                      | Fog Inject, Fog Integrate (volumetric fog)
 BeforeOpaque         | Depth Prepass, GTAO, SSR, SSGI (when on)
+                     | Deferred: G-Buffer, Deferred Lighting  (render path Deferred, package me.render.deferred)
                      | Opaque       (clears the camera targets unless a feature drew first)
                      | MSAA: Far Depth, Sky + Clouds into the background, Resolve
                      | Sky, Clouds (apply), Water, Aerial Perspective (apply), Fog / Underwater

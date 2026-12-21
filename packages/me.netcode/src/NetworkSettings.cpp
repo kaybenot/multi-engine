@@ -12,6 +12,22 @@
 namespace me {
 using nlohmann::json;
 
+const char* localServerLoopName(LocalServerLoop loop) {
+    switch (loop) {
+        case LocalServerLoop::Thread: return "thread";
+        case LocalServerLoop::AfterCommands: return "afterCommands";
+        default: return "frame";
+    }
+}
+
+bool localServerLoopFromName(std::string_view name, LocalServerLoop& out) {
+    if (name == "frame") out = LocalServerLoop::Frame;
+    else if (name == "thread") out = LocalServerLoop::Thread;
+    else if (name == "afterCommands") out = LocalServerLoop::AfterCommands;
+    else return false;
+    return true;
+}
+
 json NetworkSettings::write() const {
     json priorities = json::object();
     for (const auto& [component, priority] : crowd.priorities) priorities[component] = priority;
@@ -56,6 +72,7 @@ json NetworkSettings::write() const {
               {"interpolationTicks", local.interpolationTicks},
               {"snapshotBudgetBytes", local.snapshotBudgetBytes},
               {"mapPort", local.mapPort},
+              {"serverLoop", localServerLoopName(local.serverLoop)},
               {"rendezvous", local.rendezvous},
               {"relay", local.relay}}},
             {"webSocket", {{"enabled", webSocket.enabled}, {"port", webSocket.port}, {"allowedOrigins", webSocket.allowedOrigins}}}};
@@ -124,6 +141,8 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
         jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
         jsonRead(*it, "mapPort", local.mapPort);
+        if (auto loop = it->find("serverLoop"); loop != it->end() && loop->is_string())
+            localServerLoopFromName(loop->get<std::string>(), local.serverLoop);  // an unknown name keeps the default
         jsonRead(*it, "rendezvous", local.rendezvous);
         jsonRead(*it, "relay", local.relay);
     }
@@ -172,6 +191,15 @@ void PredictionSettings::read(const json& j) {
     snapDistance = std::max(0.0f, snapDistance);
 }
 
+namespace {
+// How far the player of a local game stays behind its server: none when the server ticks right after their
+// commands (they draw the newest tick), otherwise Local > interpolation ticks.
+float localInterpolationDelay(const NetworkSettings& network) {
+    if (network.local.serverLoop == LocalServerLoop::AfterCommands) return 0.0f;
+    return network.local.interpolationTicks / static_cast<float>(network.local.tickRate);
+}
+}  // namespace
+
 ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     const NetworkSettings& network = settings.get<NetworkSettings>();
     ServerSettings s;
@@ -202,8 +230,7 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;
     s.limits.bytesBurst = std::max(64.0f * 1024.0f, s.limits.bytesPerSecond * 4.0f);  // a few seconds' worth
     s.limits.maxStrikes = network.security.maxStrikes;
-    s.lagCompensation.interpolationDelay =
-        local ? network.local.interpolationTicks / static_cast<float>(network.local.tickRate) : network.interpolationDelay;
+    s.lagCompensation.interpolationDelay = local ? localInterpolationDelay(network) : network.interpolationDelay;
     s.lagCompensation.maxRewindMs = network.security.maxRewindMs;
     return s;
 }
@@ -212,7 +239,7 @@ ClientSettings clientSettings(const ProjectSettings& settings, bool local) {
     const NetworkSettings& network = settings.get<NetworkSettings>();
     const PredictionSettings& prediction = settings.get<PredictionSettings>();
     ClientSettings c;
-    c.interpolationDelay = local ? network.local.interpolationTicks / static_cast<float>(network.local.tickRate) : network.interpolationDelay;
+    c.interpolationDelay = local ? localInterpolationDelay(network) : network.interpolationDelay;
     c.predictCharacter = prediction.enabled;
     c.correctionThreshold = prediction.correctionThreshold;
     c.correctionSmoothing = prediction.correctionSmoothing;

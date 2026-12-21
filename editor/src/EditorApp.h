@@ -51,6 +51,7 @@
 #include "me/editor/Undo.h"
 #include "me/netcode/NetComponents.h"
 #include "me/packages/Package.h"
+#include "me/packages/PackageRegistry.h"
 #include "me/render/AppWindow.h"
 #include "me/render/ClientFrame.h"
 #include "me/render/GameWarmup.h"
@@ -751,7 +752,14 @@ private:
     void updatePackage(const std::string& id);
     void onPackagesInstalled();
     void importSample(const PackageManifest& m, const PackageSample& sample);
+    // ---- the package registry (PackageManager.cpp, docs/design/package-registry.md)
+    std::string registryUrl() const;  // the project's, or the engine's public registry
     void fetchRegistry();
+    // Downloads a version's archive from the package's Releases, checks its SHA-256 and signature (in the background),
+    // then installs it into Packages/<id> (replacing an older version). False when it cannot start (`error` says why).
+    bool installFromRegistry(const std::string& id, const std::string& version, std::string* error = nullptr);
+    void updateRegistryInstall();  // every frame: finishes a download on the main thread
+    void drawRegistryDetails(const std::string& id);
 
     // ---- build settings & run (BuildAndRun.cpp)
     void drawBuildSettings();
@@ -1053,11 +1061,22 @@ private:
     bool projectSettingsDirty_ = false;
     std::string selectedPackage_;
     char packageUrl_[512] = {};
-    nlohmann::json registryIndex_;
+    PackageRegistryIndex registryIndex_;
     std::string registryStatus_;
+    std::string registryLoadedFrom_;  // URL of registryIndex_
     std::atomic<int> registryState_{0};  // 0 idle, 1 loading, 2 done
     std::thread registryThread_;
     std::mutex registryMutex_;
+    struct RegistryInstall {
+        std::thread thread;
+        std::atomic<int> state{0};  // 0 idle, 1 downloading and checking, 2 done (main thread finishes it)
+        std::string id, version, publicKey, status;
+        bool ok = false;
+        std::filesystem::path work, folder;  // Library/PackageDownloads/<id>-<version>, the checked package folder in it
+        std::vector<std::function<void(bool ok, const std::string& status)>> waiters;  // packages_install (MCP)
+    } registryInstall_;
+    std::vector<std::function<void()>> registryWaiters_;  // packages_registry (MCP): called once the index is loaded
+    std::string registryVersionChoice_;  // the version picked in the details of a registry package
     std::string languageCode_;  // Preferences: new translation file
     std::string languageName_;
 

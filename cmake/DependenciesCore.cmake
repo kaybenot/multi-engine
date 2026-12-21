@@ -39,16 +39,17 @@ else()
 endif()
 
 # --- Monocypher: encryption of connections (package me.net.enet: X25519, EdDSA, XChaCha20-Poly1305, BLAKE2b) -------
-# One C file, CC0 / BSD-2-Clause. Static and position independent: compiled into me.net.enet only.
+# and signed packages (me.core: Ed25519 with SHA-512 from optional/monocypher-ed25519.c, me/packages/PackageSigning.h).
+# Two C files, CC0 / BSD-2-Clause. Static, position independent and hidden: each library that links it has its own copy.
 FetchContent_Declare(monocypher
     URL https://github.com/LoupVaillant/Monocypher/archive/refs/tags/4.0.3.tar.gz
     SOURCE_SUBDIR __no_cmake__)
 FetchContent_MakeAvailable(monocypher)
-add_library(me_monocypher STATIC ${monocypher_SOURCE_DIR}/src/monocypher.c)
+add_library(me_monocypher STATIC ${monocypher_SOURCE_DIR}/src/monocypher.c ${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c)
 target_include_directories(me_monocypher SYSTEM PUBLIC ${monocypher_SOURCE_DIR}/src)
-set_target_properties(me_monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(me_monocypher PROPERTIES C_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON)
 if(WIN32)
-    target_link_libraries(me_monocypher PUBLIC bcrypt)  # BCryptGenRandom (me/net/SecureChannel.h: secureRandom)
+    target_link_libraries(me_monocypher PUBLIC bcrypt)  # BCryptGenRandom (me/net/SecureChannel.h: secureRandom; PackageSigning.cpp)
 endif()
 
 # --- Jolt Physics: rigid bodies, collisions, character controller (server and client) -------

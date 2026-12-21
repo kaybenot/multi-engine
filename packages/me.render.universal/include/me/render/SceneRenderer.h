@@ -37,10 +37,12 @@
 // "psShadow" fragment entry. Renderers that never get shadow settings (thumbnails, previews)
 // have no shadows.
 //
-// Render path (how lights reach pixels) is chosen with setRenderPath(); today there is one:
+// Render path (how lights reach pixels) is chosen with setRenderPath(). The renderer's own is
 // clustered forward (ClusteredForward.h) - the view frustum is split into a 3D grid of clusters,
 // every frame each light is assigned to the clusters its range touches, and a pixel only loops
-// over the lights of its own cluster. Other paths (plain forward, deferred) would plug in here.
+// over the lights of its own cluster. Other paths come from packages as lighting paths
+// (LightingPath.h; Deferred: package me.render.deferred): they take over the lit opaque materials
+// and read the same clusters and shadow maps; everything else stays clustered forward.
 //
 // Skinned meshes (.mesh files with skin weights): a DrawItem that carries a bone palette (from
 // me::skinPoseSource(), package me.animation) is deformed once per frame by a compute pass
@@ -69,8 +71,10 @@
 // renderer's materials use pipelineLayout() and its descriptor sets:
 //   set 2, binding 0  Blit Source (full-screen passes: what they read, sampler linear clamp)
 //   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
+#include "me/render/LightingPath.h"
 #include "me/render/VisibilitySystem.h"
 #include "me/render/SceneTypes.h"
+#include "me/render/UiTexture.h"
 
 namespace me::render {
 
@@ -83,6 +87,7 @@ class Clouds;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
+class UiTexturePass;
 
 // The class is built in layers, each a class of its own that sees the ones below it:
 //   GpuResources (GpuResources.h)      the device's objects: buffers, images, meshes, textures, their loading
@@ -105,9 +110,14 @@ public:
     // What a Model shows when its mesh could not be loaded (a cube drawn with the error material) and the error
     // material itself (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken assets.
 
-    // How lights are applied (Project Settings > Rendering). Only clustered forward exists today.
+    // How lights are applied (Project Settings > Rendering). Paths other than clustered forward need a package
+    // that registers them (LightingPath.h); without it the renderer stays clustered forward.
     void setRenderPath(RenderPath path) { renderPath_ = path; }
     RenderPath renderPath() const { return renderPath_; }
+    /// The path that lights the scene now: renderPath(), or ClusteredForward when no lighting path implements it here.
+    RenderPath activeRenderPath() const { return lightingPath_ ? renderPath_ : RenderPath::ClusteredForward; }
+    /// Opaque items the lighting path drew in the last render() (0: every item was lit forward).
+    size_t lightingPathItems() const { return lightingPathItems_; }
     // At most this many lights per view (the nearest win); directional lights count too.
     void setMaxLights(uint32_t count) { maxLights_ = count; }
     /// Lights -> clusters on the GPU (a compute pass) or the CPU (Project Settings > Rendering;
@@ -176,6 +186,14 @@ public:
     void copyToTarget(rhi::CommandList& cmd, TargetHandle target, uint32_t x, uint32_t y);
     /// Fills the current target's picture with a color (sRGB-encoded, 0..1): the screen where no camera draws.
     void clearPicture(rhi::CommandList& cmd, const float color[4]);
+
+    // ---- UI drawn into render textures (me/render/UiTexture.h; package me.ui: UiDocument::targetTexture)
+    /// Queues this frame's picture of a UI for its render texture (a later one for the same texture replaces it).
+    void queueUiTexture(UiTextureDraw draw);
+    /// Draws what was queued this frame into the render textures and empties the queue; the textures are readable
+    /// afterwards (SHADER_READ_ONLY). render::ClientFrame::renderGameView calls it before every camera, so a camera that
+    /// sees an in-game screen shows this frame's UI on it. Leaves the current target as it was.
+    void drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex);
 
     // Renderer features (Project Settings > Rendering > Renderer Features). Cheap to call every
     // frame: features are recreated only when the list (or a registered type) changes.
@@ -320,6 +338,7 @@ private:
         rhi::Buffer ringBuffer = {};
         uint64_t instanceOffset = 0;
         size_t opaqueCount = 0;
+        size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
         rhi::ResourceSet skinFrameSet = {};  // palettes + output
@@ -369,6 +388,15 @@ private:
     void runFeatures(InjectionPoint point);
     void destroyFeatures();
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    // Lighting paths (LightingPath.h): the one of renderPath_ (created again when it or the registry changes),
+    // and the draws of its items with their G-buffer stage (the first build_.gbufferCount opaque items).
+    void syncLightingPath();
+    void shutdownLightingPath();
+    void drawGBuffer(RGContext& c);
+    std::unique_ptr<LightingPath> lightingPath_;
+    uint64_t lightingPathVersion_ = 0;  // of the registry it was made for
+    RenderPath lightingPathFor_ = RenderPath::ClusteredForward;
+    size_t lightingPathItems_ = 0;
     void drawPrepass(RGContext& c, size_t begin, size_t end);
     // ---- GPU-driven work (src/GpuDriven.cpp, docs/design/gpu-culling.md)
     // One instanced draw of the opaque items (a run of sameDraw items): one indirect draw per culling view.
@@ -510,6 +538,14 @@ private:
     std::unique_ptr<ScreenEffects> effects_;
     std::unique_ptr<ScreenSpaceGI> ssgi_;  // src/ScreenSpaceGI.h (off unless a map turns it on)
     std::string shaderDirectory_;          // of init(): extensions load the renderer's kernels from it
+    // UI in render textures (drawUiTextures): the pass is made the first time one is drawn
+    std::unique_ptr<UiTexturePass> uiPass_;
+    bool uiPassFailed_ = false;
+    std::vector<UiTextureDraw> uiQueue_;
+    uint64_t uiQueueFrame_ = 0;  // rhi::Device::frameNumber() of the queued draws
+    // A picture (TransferSrc, kept so) into a render texture, from its top-left corner; the texture is made again when its
+    // asset's size changed. False: no render texture.
+    bool copyIntoRenderTexture(rhi::CommandList& cmd, uint64_t assetId, rhi::Texture picture, uint32_t width, uint32_t height);
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;

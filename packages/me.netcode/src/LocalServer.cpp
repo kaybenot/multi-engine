@@ -1,5 +1,12 @@
 #include "me/runtime/LocalServer.h"
 
+#include <monocypher.h>
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <random>
+
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
@@ -19,7 +26,34 @@ public:
         AuthDecision decision;
         decision.accepted = true;
         const bool remote = JoinedTransport::isRemote(server_.connectionOfClient(request.client));
-        decision.account = remote ? guestPlayerAccount(request.client) : localPlayerAccount();
+        if (!remote) {
+            decision.account = localPlayerAccount();
+            server_.completeAuth(request.client, decision);
+            return;
+        }
+        // A friend over the network: their client's guest id (guestCredentials) makes the account stable, so they
+        // get their character back after joining again or after the host loads a saved game.
+        std::string_view id;
+        if (request.provider == kGuestProvider)
+            id = std::string_view(reinterpret_cast<const char*>(request.credential.data()), request.credential.size());
+        if (!id.empty() && !validGuestId(id)) {
+            decision.accepted = false;
+            decision.code = reject::kAuthFailed;
+            decision.reason = "malformed guest id";
+            server_.completeAuth(request.client, decision);
+            return;
+        }
+        decision.account = guestPlayerAccount(request.client, id);
+        // The same id twice at once (one PC, two game windows): the second one is refused, as a second login.
+        for (ClientId other : server_.clients()) {
+            const PlayerAccount* account = server_.accountOf(other);
+            if (!id.empty() && account && account->accountId == decision.account.accountId) {
+                decision.accepted = false;
+                decision.code = reject::kDuplicateLogin;
+                decision.reason = "this guest is already in the game";
+                break;
+            }
+        }
         server_.completeAuth(request.client, decision);
     }
 
@@ -28,16 +62,80 @@ private:
 };
 }  // namespace
 
-// GUESS (first version): a guest's account is new for every connection, so a friend who joins again
-// (or a saved game) does not get their character back. A stable id kept by the friend's client is
-// listed in the design doc's open questions.
-PlayerAccount guestPlayerAccount(ClientId client) {
+PlayerAccount guestPlayerAccount(ClientId client, std::string_view guestId) {
     PlayerAccount account;
-    account.accountId = "guest-" + std::to_string(client);
-    account.displayName = "Guest " + std::to_string(client);
-    account.provider = "guest";
+    if (guestId.empty()) {  // a client without a guest id (an older one, a test): new for every connection
+        account.accountId = "guest-" + std::to_string(client);
+        account.displayName = "Guest " + std::to_string(client);
+    } else {
+        // A hash of the id, never the id itself: whoever knows a guest's id can play as them, and game code may show
+        // account ids to other players.
+        uint8_t hash[32];
+        crypto_blake2b(hash, sizeof(hash), reinterpret_cast<const uint8_t*>(guestId.data()), guestId.size());
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string hex;
+        for (int i = 0; i < 10; ++i) {
+            hex += kHex[hash[i] >> 4];
+            hex += kHex[hash[i] & 15];
+        }
+        account.accountId = "guest:" + hex;
+        account.displayName = "Guest " + hex.substr(0, 4);
+    }
+    account.provider = kGuestProvider;
     account.claimsJson = "{}";
     return account;
+}
+
+bool validGuestId(std::string_view id) {
+    if (id.size() < 16 || id.size() > 64) return false;
+    return std::all_of(id.begin(), id.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+    });
+}
+
+std::string newGuestId() {
+    std::random_device device;
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string id;
+    for (int i = 0; i < 32; ++i) id += kHex[device() & 15u];
+    return id;
+}
+
+std::string loadOrCreateGuestId(const std::filesystem::path& file) {
+    if (file.empty()) return newGuestId();
+    std::error_code ec;
+    if (std::ifstream in(file); in) {
+        std::string id;
+        std::getline(in, id);
+        while (!id.empty() && (id.back() == '\r' || id.back() == ' ')) id.pop_back();
+        if (validGuestId(id)) return id;
+    }
+    std::string id = newGuestId();
+    std::filesystem::create_directories(file.parent_path(), ec);
+    std::ofstream out(file, std::ios::trunc);
+    if (out) out << id << '\n';
+    if (!out) logWarn("guest id: cannot write {} (a new id next time)", file.string());
+    return id;
+}
+
+namespace {
+class GuestCredentials final : public ICredentialSource {
+public:
+    explicit GuestCredentials(std::string id) : id_(std::move(id)) {}
+    State poll(std::string& provider, std::vector<uint8_t>& credential) override {
+        provider = kGuestProvider;
+        credential.assign(id_.begin(), id_.end());
+        return State::Ready;
+    }
+
+private:
+    std::string id_;
+};
+}  // namespace
+
+std::unique_ptr<ICredentialSource> guestCredentials(std::string guestId) {
+    if (!validGuestId(guestId)) return nullptr;
+    return std::make_unique<GuestCredentials>(std::move(guestId));
 }
 
 PlayerAccount localPlayerAccount() {
@@ -113,6 +211,7 @@ bool LocalServer::start() {
 }
 
 void LocalServer::stop() {
+    stopThread();
     if (!server_) {
         joined_.reset();
         network_.reset();
@@ -128,6 +227,7 @@ void LocalServer::stop() {
 std::unique_ptr<ITransport> LocalServer::connect() { return network_ ? network_->connect() : nullptr; }
 
 bool LocalServer::openToNetwork(std::unique_ptr<ITransport> listener, std::string* error) {
+    auto guard = lock();
     if (!server_ || !joined_) {
         if (error) *error = "the local server is not running";
         return false;
@@ -142,26 +242,75 @@ bool LocalServer::openToNetwork(std::unique_ptr<ITransport> listener, std::strin
 }
 
 void LocalServer::closeToNetwork() {
+    auto guard = lock();
     if (!joined_ || !joined_->attached()) return;
     const size_t players = joined_->remoteConnections();
     joined_->detach();  // the server sees them disconnect on its next tick
     logInfo("local game: closed to the network ({} connection(s) dropped)", players);
 }
 
-void LocalServer::update(float dt) {
-    if (!server_) return;
+int LocalServer::update(float dt) {
+    if (threaded()) return 0;  // its own thread ticks it
+    auto guard = lock();
+    return step(dt);
+}
+
+int LocalServer::step(float dt) {
+    if (!server_) return 0;
     time_ += dt;
     network_->setTime(time_);
-    const double step = server_->tickInterval();
+    const double interval = server_->tickInterval();
     accumulator_ += dt;
     int steps = 0;
-    while (accumulator_ >= step && steps < 8) {  // cap catch-up after a hitch
+    while (accumulator_ >= interval && steps < 8) {  // cap catch-up after a hitch
         ME_PROFILE_SCOPE("Server tick");
         server_->tick();
-        accumulator_ -= step;
+        accumulator_ -= interval;
         ++steps;
     }
     if (steps == 8) accumulator_ = 0.0;
+    ticks_.fetch_add(static_cast<uint64_t>(steps), std::memory_order_relaxed);
+    return steps;
+}
+
+bool LocalServer::startThread() {
+    if (!server_) return false;
+    if (threaded()) return true;
+    {
+        auto guard = lock();
+        quit_ = false;
+    }
+    thread_ = std::thread([this] { threadMain(); });
+    logInfo("local server: ticking on its own thread");
+    return true;
+}
+
+void LocalServer::stopThread() {
+    if (!thread_.joinable()) return;
+    {
+        auto guard = lock();
+        quit_ = true;
+    }
+    wake_.notify_all();
+    thread_.join();
+}
+
+void LocalServer::threadMain() {
+    profiling::setThreadName("Local server");
+    using Clock = std::chrono::steady_clock;
+    auto last = Clock::now();
+    std::unique_lock guard(mutex_);
+    while (!quit_) {
+        const auto now = Clock::now();
+        // a long stop (a debugger, the system asleep) is one hitch: at most the catch-up of step()
+        const float dt = std::min(std::chrono::duration<float>(now - last).count(), 1.0f);
+        last = now;
+        step(dt);
+        // sleep until the next tick is due (the lock is free meanwhile: the client may save, open the game, ...)
+        const double interval = server_ ? server_->tickInterval() : 0.05;
+        const double wait = std::max(0.0, interval - accumulator_);
+        wake_.wait_for(guard, std::chrono::duration<double>(wait), [this] { return quit_; });
+    }
 }
 
 }  // namespace me

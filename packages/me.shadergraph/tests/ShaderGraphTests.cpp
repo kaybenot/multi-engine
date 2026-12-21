@@ -36,10 +36,14 @@ bool compile(const std::string& name, const std::string& source) {
     }
     // vsMain, psMain and psShadow (the shadow map stage of alpha-clipped graphs; it exists in every
     // graph, so every node is checked in it too), for both tiers: Full and Compat (SPIR-V 1.3 with
-    // ME_TIER_COMPAT=1, whose version is checked: a Vulkan 1.1 device loads nothing newer)
+    // ME_TIER_COMPAT=1, whose version is checked: a Vulkan 1.1 device loads nothing newer). Lit opaque
+    // graphs also psGBuffer (the G-buffer stage of deferred lighting, shaders/lib/me_gbuffer.slang).
+    const bool gbuffer = source.find("#define ME_UNLIT 0") != std::string::npos && source.find("#define ME_TRANSPARENT 0") != std::string::npos &&
+                         source.find("#define ME_FULLSCREEN 1") == std::string::npos;
     for (int compat = 0; compat < 3; ++compat)  // 2: WebGPU (WGSL)
-    for (const char* entryName : {"vsMain", "psMain", "psShadow"}) {
+    for (const char* entryName : {"vsMain", "psMain", "psShadow", "psGBuffer"}) {
         const std::string entry = entryName;
+        if (entry == "psGBuffer" && !gbuffer) continue;
         const char* stage = entry == "vsMain" ? "vertex" : "fragment";
         const std::string suffix = compat == 2 ? ".webgpu" : compat ? ".compat" : "";
         const fs::path spv = g_work / (name + "." + entry + suffix + (compat == 2 ? ".wgsl" : ".spv"));

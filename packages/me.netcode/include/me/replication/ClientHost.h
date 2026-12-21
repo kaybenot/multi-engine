@@ -105,6 +105,10 @@ public:
     const ClientSettings& settings() const { return settings_; }
     ICredentialSource* credentialSource() { return credentials_.get(); }
     void update(float dt);  // call every frame
+    // Takes what arrived since update() and shows the newest state, without running game code or moving the
+    // clock (a local game whose server ticks right after this client's commands, LocalServerLoop::AfterCommands:
+    // the frame draws the state those commands made). Events it causes reach game code in the next update.
+    void receive();
 
     enum class Phase : uint8_t { Offline, Connecting, Authenticating, Connected, Closed };
     Phase phase() const { return phase_; }
@@ -371,6 +375,7 @@ private:
     void recordTransform(EntityId e, Tick tick, uint32_t interval = 1);
     void forgetEntity(EntityId e);
     void flush();
+    void receiveMessages();  // the transport's events and messages (update, receive)
     void readCharacterAck(BitReader& r);
     EntityId findOwnCharacter() const;
     void predict(float dt);

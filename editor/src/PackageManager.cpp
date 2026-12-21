@@ -8,9 +8,10 @@
 //     Native/CMakeLists.txt           C++ built by the editor against the engine's SDK (optional)
 //     Documentation~/  Samples~/      manual and examples (Import in the details)
 //
-// A registry is a JSON file on a web server listing packages:
-//   { "packages": [ { "id": "...", "name": "...", "version": "...", "description": "...",
-//                     "git": "https://github.com/...git", "tag": "v1.0" } ] }
+// A registry is a JSON file listing packages that live in their own repositories (me/packages/PackageRegistry.h):
+// the engine's public one is a GitHub repository (kDefaultPackageRegistry). A version is a .tar.gz from the
+// package repository's Releases: the editor downloads it, checks its SHA-256 and the publisher's signature
+// (me/packages/PackageSigning.h) and only then moves it into Packages/<id>. See docs/design/package-registry.md.
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -19,7 +20,10 @@
 #include "EditorApp.h"
 #include "me/editor/EditorUi.h"
 #include "me/assets/Scene.h"
+#include "me/core/EngineVersion.h"
 #include "me/core/Log.h"
+#include "me/core/Sha256.h"
+#include "me/packages/PackageSigning.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -70,6 +74,12 @@ void splitGitUrl(const std::string& text, std::string& url, std::string& ref, st
 std::string lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return s;
+}
+
+// a is a newer version than b
+bool versionNewer(const std::string& a, const std::string& b) {
+    Version va, vb;
+    return Version::parse(a, va) && Version::parse(b, vb) && vb < va;
 }
 
 ImVec4 kGreen(0.45f, 0.9f, 0.45f, 1), kGrey(0.6f, 0.6f, 0.6f, 1), kYellow(1, 0.8f, 0.35f, 1), kRed(1, 0.5f, 0.4f, 1);
@@ -155,6 +165,11 @@ void EditorApp::removePackage(const std::string& id) {
 void EditorApp::updatePackage(const std::string& id) {
     for (const ProjectPackage& p : projectPackages(project_)) {
         if (p.id != id) continue;
+        if (p.source.rfind("registry:", 0) == 0) {  // registry:<id>@<version>: the same version back, or the newest
+            const size_t at = p.source.rfind('@');
+            installFromRegistry(id, p.manifest || at == std::string::npos ? std::string() : p.source.substr(at + 1));
+            return;
+        }
         if (!p.manifest) {  // restore from where it came from
             if (p.source.rfind("git+", 0) == 0) addPackageFromGit(p.source.substr(4));
             else if (p.source.rfind("file:", 0) == 0) addPackageFromFolder(pathFromUtf8(p.source.substr(5)));
@@ -233,29 +248,173 @@ void EditorApp::importSample(const PackageManifest& m, const PackageSample& samp
     contentFolder_ = to;
 }
 
+std::string EditorApp::registryUrl() const {
+    return project_.settings.packages.registry.empty() ? std::string(kDefaultPackageRegistry) : project_.settings.packages.registry;
+}
+
 void EditorApp::fetchRegistry() {
-    const std::string url = project_.settings.packages.registry;
+    const std::string url = registryUrl();
     if (url.empty() || registryState_ == 1) return;
     if (registryThread_.joinable()) registryThread_.join();
     registryState_ = 1;
-    registryStatus_ = tr("Loading...");
+    {
+        std::lock_guard lock(registryMutex_);
+        registryStatus_ = tr("Loading...");
+    }
     registryThread_ = std::thread([this, url] {
         std::string out;
         int rc = GitClient::exec("curl -fsSL --max-time 20 " + GitClient::quote(url), out);
-        json j = rc == 0 ? json::parse(out, nullptr, false) : json();
+        const json j = rc == 0 ? json::parse(out, nullptr, false) : json();
+        PackageRegistryIndex index;
+        std::string error;
+        std::vector<std::string> warnings;
+        const bool ok = rc == 0 && !j.is_discarded() && PackageRegistryIndex::parse(j, index, &error, &warnings);
+        for (const std::string& w : warnings) logWarn("{}: {}", url, w);
         std::lock_guard lock(registryMutex_);
-        if (rc != 0) {
-            registryIndex_ = json();
-            registryStatus_ = "curl: " + out.substr(0, 200);
-        } else if (j.is_discarded() || !j.is_object() || !j.contains("packages")) {
-            registryIndex_ = json();
-            registryStatus_ = "not a package index (expected {\"packages\": [...]})";
-        } else {
-            registryIndex_ = j["packages"];
-            registryStatus_.clear();
-        }
+        if (rc != 0) registryStatus_ = "curl: " + out.substr(0, 200);
+        else if (!ok) registryStatus_ = error.empty() ? std::string("not JSON") : error;
+        else registryStatus_.clear();
+        registryIndex_ = ok ? std::move(index) : PackageRegistryIndex{};
+        registryLoadedFrom_ = url;
         registryState_ = 2;
     });
+}
+
+bool EditorApp::installFromRegistry(const std::string& id, const std::string& version, std::string* error) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        logError("{}", why);
+        return false;
+    };
+    if (!projectOpen_) return fail(tr("Open a project first."));
+    if (registryInstall_.state != 0) return fail(trf("{} is being installed: wait until it is done.", registryInstall_.id));
+    RegistryPackage package;
+    {
+        std::lock_guard lock(registryMutex_);
+        const RegistryPackage* found = registryIndex_.find(id);
+        if (!found) return fail(trf("The registry has no package {} (load it first).", id));
+        package = *found;
+    }
+    const RegistryVersion* v = version.empty() ? package.newestFor(kEngineVersion) : package.find(version);
+    if (!v) return fail(version.empty() ? trf("No version of {} works with engine {}.", id, kEngineVersion) : trf("{} has no version {}.", id, version));
+    // a package installed with a key keeps it: an update signed by someone else is refused
+    for (const PackageRef& ref : project_.settings.packages.installed)
+        if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != package.publicKey)
+            return fail(trf("The registry lists another signing key for {} than the one it was installed with: not updated. Remove the package to install it with the new key.", id));
+    if (!v->git.empty()) {  // an older index: a git repository and a tag
+        addPackageFromGit(v->tag.empty() ? v->git : v->git + "#" + v->tag);
+        return true;
+    }
+    if (registryInstall_.thread.joinable()) registryInstall_.thread.join();
+    RegistryInstall& job = registryInstall_;
+    job.id = id;
+    job.version = v->version;
+    job.publicKey = package.publicKey;
+    job.ok = false;
+    job.folder.clear();
+    job.work = project_.libraryDir() / "PackageDownloads" / pathFromUtf8(id + "-" + v->version);
+    job.status = trf("Downloading {} {}...", id, v->version);
+    job.state = 1;
+    logInfo("{}", job.status);
+    job.thread = std::thread([this, url = v->url, sha = v->sha256] {
+        RegistryInstall& j = registryInstall_;
+        auto done = [&](bool ok, const std::string& status) {
+            j.ok = ok;
+            j.status = status;
+            j.state = 2;
+        };
+        std::error_code ec;
+        fs::remove_all(j.work, ec);
+        fs::create_directories(j.work / "unpacked", ec);
+        const fs::path archive = j.work / "package.tar.gz";
+        std::string out;
+        if (GitClient::exec("curl -fsSL --max-time 600 -o " + GitClient::quote(pathToUtf8(archive)) + " " + GitClient::quote(url), out) != 0)
+            return done(false, "curl: " + out.substr(0, 300));
+        const std::string actual = sha256File(archive);
+        if (actual != sha) return done(false, trf("The download of {} does not match the registry (SHA-256 {}, expected {}): not installed.", j.id, actual, sha));
+        // no links in the archive: they could point outside the folder (tar refuses absolute paths and '..' itself)
+        if (GitClient::exec("tar -tvzf " + GitClient::quote(pathToUtf8(archive)), out) != 0) return done(false, "tar: " + out.substr(0, 300));
+        for (size_t line = 0; line < out.size();) {
+            const size_t end = std::min(out.find('\n', line), out.size());
+            if (end > line && (out[line] == 'l' || out[line] == 'h')) return done(false, trf("The archive of {} contains links: not installed.", j.id));
+            line = end + 1;
+        }
+        if (GitClient::exec("tar -xzf " + GitClient::quote(pathToUtf8(archive)) + " -C " + GitClient::quote(pathToUtf8(j.work / "unpacked")), out) != 0)
+            return done(false, "tar: " + out.substr(0, 300));
+        fs::path folder = j.work / "unpacked";
+        if (!fs::exists(folder / "package.json", ec)) {  // or in one top folder
+            std::vector<fs::path> dirs;
+            for (const auto& e : fs::directory_iterator(folder, ec))
+                if (e.is_directory()) dirs.push_back(e.path());
+            if (dirs.size() == 1 && fs::exists(dirs[0] / "package.json", ec)) folder = dirs[0];
+            else return done(false, trf("The archive of {} has no package.json.", j.id));
+        }
+        PackageManifest m;
+        std::string why;
+        if (!PackageManifest::load(folder, m, &why)) return done(false, why);
+        if (m.id != j.id || m.version != j.version) return done(false, trf("The archive holds {} {}, not {} {}: not installed.", m.id, m.version, j.id, j.version));
+        const PackageSignatureCheck check = verifyPackageSignature(folder, j.publicKey);
+        if (!j.publicKey.empty() && check.status != PackageSignatureStatus::Valid)
+            return done(false, trf("{} {} is not signed by its publisher ({}): not installed.", j.id, j.version,
+                                   check.status == PackageSignatureStatus::Unsigned ? std::string(tr("no signature")) : check.error));
+        j.folder = folder;
+        done(true, trf("{} {} downloaded and checked.", j.id, j.version));
+    });
+    return true;
+}
+
+void EditorApp::updateRegistryInstall() {
+    if (!registryWaiters_.empty() && registryState_ != 1) {
+        auto waiters = std::move(registryWaiters_);
+        registryWaiters_.clear();
+        for (auto& w : waiters) w();
+    }
+    RegistryInstall& job = registryInstall_;
+    if (job.state != 2) return;
+    if (job.thread.joinable()) job.thread.join();
+    std::error_code ec;
+    const bool ok = [&] {
+        if (!job.ok) return false;
+        const fs::path target = project_.packagesDir() / pathFromUtf8(job.id);
+        if (fs::exists(target, ec)) {  // an update: the old version goes to the recycle bin
+            std::string error;
+            if (!moveToTrash(target, &error)) {
+                job.status = trf("Cannot replace {}: {} (its library may be in use: disable the package, restart the editor and update again).",
+                                 pathToUtf8(target), error);
+                return false;
+            }
+        }
+        fs::create_directories(project_.packagesDir(), ec);
+        fs::rename(job.folder, target, ec);
+        if (ec) {  // another volume
+            ec.clear();
+            fs::copy(job.folder, target, fs::copy_options::recursive, ec);
+        }
+        if (!fs::exists(target / "package.json", ec)) {
+            job.status = trf("Cannot move {} into {}.", job.id, pathToUtf8(project_.packagesDir()));
+            return false;
+        }
+        auto& refs = project_.settings.packages.installed;
+        refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const PackageRef& r) { return r.id == job.id; }), refs.end());
+        refs.push_back({job.id, "registry:" + job.id + "@" + job.version, job.publicKey});
+        saveProjectSettings();
+        job.status = trf("Package installed: {} {}", job.id, job.version);
+        return true;
+    }();
+    fs::remove_all(job.work, ec);
+    job.ok = ok;
+    job.state = 0;
+    if (ok) {
+        logInfo("{}", job.status);
+        selectedPackage_ = "pkg:" + job.id;
+        PackageCatalog::instance().forgetSignatures();
+        onPackagesInstalled();
+    } else {
+        logError("{}", job.status);
+    }
+    auto waiters = std::move(job.waiters);
+    job.waiters.clear();
+    for (auto& w : waiters) w(ok, job.status);
 }
 
 // ============================================================================ window
@@ -284,6 +443,9 @@ void EditorApp::drawPackageManager() {
     } else if (build_.packages.job.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Building C++ of packages..."));
+    } else if (registryInstall_.state != 0) {
+        ImGui::SameLine();
+        ImGui::TextColored(kYellow, "%s", trf("Downloading {}...", registryInstall_.id).c_str());
     } else if (play_.running()) {
         ImGui::SameLine();
         ImGui::TextColored(kYellow, "%s", tr("Changes stop play mode."));
@@ -345,35 +507,51 @@ void EditorApp::drawPackageManager() {
         }
 
         ImGui::SeparatorText(tr("Registry"));
+        if (registryState_ == 0 || (registryState_ == 2 && registryLoadedFrom_ != registryUrl())) fetchRegistry();  // first open, another URL
         std::string registry = project_.settings.packages.registry;
         char buf[512] = {};
         std::strncpy(buf, registry.c_str(), sizeof(buf) - 1);
         ImGui::SetNextItemWidth(-60);
-        if (ImGui::InputTextWithHint("##registry", "https://example.com/packages.json", buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        if (ImGui::InputTextWithHint("##registry", kDefaultPackageRegistry, buf, sizeof(buf), ImGuiInputTextFlags_EnterReturnsTrue)) {
             project_.settings.packages.registry = buf;
             saveProjectSettings();
             fetchRegistry();
         }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("The package registry: a JSON list of packages (index.json). Empty: the engine's public registry, free packages from GitHub."));
         ImGui::SameLine();
-        ImGui::BeginDisabled(project_.settings.packages.registry.empty() || registryState_ == 1);
+        ImGui::BeginDisabled(registryState_ == 1);
         if (ui::button(tr("Load"))) fetchRegistry();
         ImGui::EndDisabled();
-        if (project_.settings.packages.registry.empty())
-            ImGui::TextWrapped("%s", tr("A registry is a JSON list of packages on a web page (e.g. a file in a GitHub repository). Paste its URL to browse and install them here."));
         std::lock_guard lock(registryMutex_);
         if (!registryStatus_.empty()) ImGui::TextColored(registryState_ == 1 ? kYellow : kRed, "%s", registryStatus_.c_str());
-        if (registryIndex_.is_array()) {
-            for (const auto& r : registryIndex_) {
-                if (!r.is_object()) continue;
-                const std::string id = r.value("id", ""), name = r.value("displayName", r.value("name", id));
-                if (id.empty() || !matches(name, id)) continue;
-                const bool installed = catalog.find(id) != nullptr;
-                ImGui::PushID(id.c_str());
-                ImGui::TextColored(installed ? kGreen : kGrey, "%s", installed ? "*" : "+");
-                ImGui::SameLine();
-                if (ImGui::Selectable(name.c_str(), selectedPackage_ == "reg:" + id)) selectedPackage_ = "reg:" + id;
-                ImGui::PopID();
+        else if (registryState_ == 2 && registryIndex_.packages.empty()) ui::hint(tr("The registry has no packages yet."));
+        std::vector<const RegistryPackage*> listed;
+        for (const RegistryPackage& r : registryIndex_.packages)
+            if (matches(r.displayName, r.id) || std::any_of(r.keywords.begin(), r.keywords.end(), [&](const std::string& k) { return matches(k, k); }))
+                listed.push_back(&r);
+        std::sort(listed.begin(), listed.end(), [](auto* a, auto* b) { return a->category != b->category ? a->category < b->category : a->displayName < b->displayName; });
+        std::string registryCategory;
+        for (const RegistryPackage* r : listed) {
+            if (r->category != registryCategory) {
+                registryCategory = r->category;
+                ImGui::TextDisabled("%s", tr(registryCategory.c_str()));
             }
+            const PackageManifest* installed = catalog.find(r->id);
+            const RegistryVersion* newest = r->newestFor(kEngineVersion);
+            const bool update = installed && newest && versionNewer(newest->version, installed->version);
+            ImGui::PushID(r->id.c_str());
+            ImGui::TextColored(update ? kYellow : installed ? kGreen : kGrey, "%s", update ? "^" : installed ? "*" : "+");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", update ? trf("Update: {}", newest->version).c_str() : installed ? tr("Installed") : tr("Not installed"));
+            ImGui::SameLine();
+            if (ImGui::Selectable(r->displayName.c_str(), selectedPackage_ == "reg:" + r->id)) {
+                selectedPackage_ = "reg:" + r->id;
+                registryVersionChoice_.clear();
+            }
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - 50);
+            ImGui::TextDisabled("%s", newest ? newest->version.c_str() : "-");
+            ImGui::PopID();
         }
     }
     ImGui::EndChild();
@@ -402,7 +580,25 @@ void EditorApp::drawPackageManager() {
             ImGui::Separator();
             ImGui::TextWrapped("%s", tr(m.description.c_str()));
             ImGui::Spacing();
-            if (ui::button(tr("Documentation"))) openDocumentation("packages/" + m.id + "/index.html");
+            // the registry's entry of a project package: its manual online, a newer version
+            std::string documentation;
+            const RegistryVersion* newer = nullptr;
+            if (project) {
+                std::lock_guard lock(registryMutex_);
+                if (const RegistryPackage* r = registryIndex_.find(m.id)) {
+                    documentation = r->documentation.empty() ? r->repository : r->documentation;
+                    newer = r->newestFor(kEngineVersion);
+                    if (newer && !versionNewer(newer->version, m.version)) newer = nullptr;
+                }
+            }
+            if (ui::button(tr("Documentation"))) {
+                std::error_code dec;
+                const fs::path manual = m.folder / "Documentation~" / "en" / "index.md";
+                if (!project) openDocumentation("packages/" + m.id + "/index.html");
+                else if (!documentation.empty()) openUrl(documentation);
+                else if (fs::exists(manual, dec)) openInScriptEditor(settings_.scriptEditor, project_.root, manual);
+                else logWarn("{}", trf("{} has no manual (Documentation~/en/index.md).", m.displayName));
+            }
             ImGui::SameLine();
             if (ui::button(tr("Show in Explorer"))) revealInFileManager(m.folder);
             ImGui::Spacing();
@@ -443,6 +639,17 @@ void EditorApp::drawPackageManager() {
             if (m.nativeEditor) code += std::string(code.empty() ? "" : ", ") + "C++ (editor)";
             for (const std::string& a : m.managed) code += (code.empty() ? "" : ", ") + a + ".dll";
             field(tr("Code"), code);
+            if (project) {
+                const PackageSignatureCheck& sig = PackageCatalog::instance().signature(m);
+                ImGui::TextDisabled("%s", tr("Signature"));
+                ImGui::SameLine(120);
+                if (sig.status == PackageSignatureStatus::Valid) ImGui::TextColored(kGreen, "%s", trf("signed ({})", sig.publicKey.substr(0, 24) + "...").c_str());
+                else if (sig.status == PackageSignatureStatus::Invalid) ImGui::TextColored(kRed, "%s", trf("invalid: {}", sig.error).c_str());
+                else ImGui::TextColored(project_.settings.packages.requireSigned ? kRed : kGrey, "%s", tr("not signed"));
+                if (sig.status == PackageSignatureStatus::Valid && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", sig.publicKey.c_str());
+                if (sig.status == PackageSignatureStatus::Invalid && (m.nativeRuntime || m.nativeEditor))
+                    ui::hint(tr("Its C++ libraries are not loaded: the files differ from what the publisher signed."));
+            }
 
             // native code of a project package: built by the editor
             if (hasNativeSource(m)) {
@@ -490,6 +697,12 @@ void EditorApp::drawPackageManager() {
                     if (p.id == m.id && p.source.rfind("git+", 0) == 0) fromGit = true;
                 if (fromGit && ui::button(tr("Update (git pull)"), ui::Icon::None, nullptr, false, 140)) updatePackage(m.id);
                 if (fromGit) ImGui::SameLine();
+                if (newer) {
+                    ImGui::BeginDisabled(registryInstall_.state != 0);
+                    if (ui::button(trf("Update to {}", newer->version).c_str(), ui::Icon::None, nullptr, false, 140)) installFromRegistry(m.id, newer->version);
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                }
                 if (ui::button(tr("Remove"), ui::Icon::None, nullptr, false, 140)) removePackage(m.id);
                 ImGui::EndDisabled();
             }
@@ -509,32 +722,97 @@ void EditorApp::drawPackageManager() {
             ImGui::EndDisabled();
         }
     } else if (kind == "reg:") {
-        std::lock_guard lock(registryMutex_);
-        if (registryIndex_.is_array())
-            for (const auto& r : registryIndex_) {
-                if (!r.is_object() || r.value("id", "") != id) continue;
-                ImGui::Text("%s", r.value("displayName", r.value("name", id)).c_str());
-                ImGui::Separator();
-                ImGui::TextWrapped("%s", r.value("description", "").c_str());
-                field(tr("Id"), id);
-                field(tr("Version"), r.value("version", ""));
-                field(tr("Author"), r.value("author", ""));
-                field(tr("License"), r.value("license", ""));
-                field(tr("Source"), r.value("git", ""));
-                const bool installed = catalog.find(id) != nullptr;
-                ImGui::BeginDisabled(installed || git_.busy() || r.value("git", "").empty());
-                if (ui::button(installed ? tr("Installed") : tr("Install"), ui::Icon::None, nullptr, false, 140)) {
-                    std::string source = r.value("git", "");
-                    if (!r.value("tag", "").empty()) source += "#" + r.value("tag", "");
-                    addPackageFromGit(source);
-                }
-                ImGui::EndDisabled();
-            }
+        drawRegistryDetails(id);
     } else {
         ImGui::TextWrapped("%s", tr("Everything the engine does beyond its core is a package: networking, physics, rendering, scripting, editor tools. Engine packages ship with the engine; project packages are installed into Packages/ from git, a folder or a registry. A package may bring C# (compiled with the game), C++ (built by the editor against the engine's SDK), a manual and samples."));
     }
     ImGui::EndChild();
     ImGui::End();
+}
+
+void EditorApp::drawRegistryDetails(const std::string& id) {
+    auto field = [](const char* label, const std::string& value) {
+        if (value.empty()) return;
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine(120);
+        ImGui::TextWrapped("%s", value.c_str());
+    };
+    RegistryPackage r;
+    {
+        std::lock_guard lock(registryMutex_);
+        const RegistryPackage* found = registryIndex_.find(id);
+        if (!found) return;
+        r = *found;
+    }
+    const PackageManifest* installed = PackageCatalog::instance().find(id);
+    const RegistryVersion* newest = r.newestFor(kEngineVersion);
+    if (registryVersionChoice_.empty() || !r.find(registryVersionChoice_)) registryVersionChoice_ = newest ? newest->version : r.versions.front().version;
+    const RegistryVersion* chosen = r.find(registryVersionChoice_);
+
+    ImGui::Text("%s", r.displayName.c_str());
+    if (installed) ImGui::TextColored(kGreen, "%s", trf("Installed: {}", installed->version).c_str());
+    else ImGui::TextColored(kGrey, "%s", tr("Not installed"));
+    ImGui::Separator();
+    ImGui::TextWrapped("%s", r.description.c_str());
+    ImGui::Spacing();
+    const std::string manual = r.documentation.empty() ? r.repository : r.documentation;
+    ImGui::BeginDisabled(manual.empty());
+    if (ui::button(tr("Documentation"))) openUrl(manual);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::BeginDisabled(r.repository.empty());
+    if (ui::button(tr("Repository"))) openUrl(r.repository);
+    ImGui::EndDisabled();
+    ImGui::Spacing();
+    field(tr("Id"), r.id);
+    field(tr("Author"), r.author);
+    field(tr("Category"), tr(r.category.c_str()));
+    field(tr("License"), r.license);
+    std::string keywords;
+    for (const std::string& k : r.keywords) keywords += (keywords.empty() ? "" : ", ") + k;
+    field(tr("Keywords"), keywords);
+    field(tr("Signed by"), r.publicKey.empty() ? std::string(tr("nobody (the registry does not check this package's files)")) : r.publicKey);
+
+    // versions: the newest one for this engine is picked; older ones stay installable
+    ImGui::TextDisabled("%s", tr("Version"));
+    ImGui::SameLine(120);
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::BeginCombo("##version", registryVersionChoice_.c_str())) {
+        for (const RegistryVersion& v : r.versions) {
+            const bool works = v.engine.empty() || versionMatches(kEngineVersion, v.engine);
+            const std::string label = v.version + (works ? "" : std::string("  (") + tr("another engine") + ")");
+            if (ImGui::Selectable(label.c_str(), v.version == registryVersionChoice_)) registryVersionChoice_ = v.version;
+        }
+        ImGui::EndCombo();
+    }
+    if (chosen) {
+        field(tr("Engine"), chosen->engine.empty() ? std::string(tr("any")) : chosen->engine);
+        if (!chosen->engine.empty() && !versionMatches(kEngineVersion, chosen->engine))
+            ImGui::TextColored(kYellow, "%s", trf("Made for engine {}; this is {}.", chosen->engine, kEngineVersion).c_str());
+        field(tr("Download"), chosen->url.empty() ? chosen->git + (chosen->tag.empty() ? "" : "#" + chosen->tag) : chosen->url);
+    }
+    for (const PackageRef& ref : project_.settings.packages.installed)
+        if (ref.id == id && !ref.publicKey.empty() && ref.publicKey != r.publicKey)
+            ImGui::TextColored(kRed, "%s", tr("The registry now lists another signing key than the one this package was installed with: it is not updated from here."));
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    const bool busy = registryInstall_.state != 0 || git_.busy();
+    if (busy) {
+        ImGui::TextColored(kYellow, "%s", registryInstall_.state != 0 ? trf("Installing {}...", registryInstall_.id).c_str() : tr("git is busy..."));
+    } else if (chosen) {
+        ImGui::BeginDisabled(!projectOpen_ || (installed && installed->version == chosen->version));
+        const std::string label = !installed ? std::string(tr("Install"))
+                                  : installed->version == chosen->version ? std::string(tr("Installed"))
+                                  : versionNewer(chosen->version, installed->version) ? trf("Update to {}", chosen->version)
+                                                                                     : trf("Install {} instead", chosen->version);
+        if (ui::button(label.c_str(), ui::Icon::None, nullptr, false, 180)) installFromRegistry(id, chosen->version);
+        ImGui::EndDisabled();
+    }
+    if (registryInstall_.state == 0 && registryInstall_.id == id && !registryInstall_.status.empty())
+        ImGui::TextColored(registryInstall_.ok ? kGreen : kRed, "%s", registryInstall_.status.c_str());
+    ui::hint(tr("The archive comes from the Releases of the package's repository. Its SHA-256 and the publisher's signature are checked before it goes into Packages/."));
+
 }
 
 }  // namespace me::editor

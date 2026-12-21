@@ -65,6 +65,42 @@ The runtime library exposes one object derived from `me::Package` (components, s
 
 Packages build with the same compiler as the engine (on Windows: Visual Studio 2022 or its Build Tools) and the same configuration (Debug / Release).
 
+## The package registry
+
+The engine has a free, public **package registry**: a list of packages that live in their own GitHub repositories
+([multi-engine-packages](https://github.com/kaybenot/multi-engine-packages), with a [page](https://kaybenot.github.io/multi-engine-packages/)
+that lists them). Package Manager → **Registry** shows it; pick a package, a version (the newest one for your engine is
+chosen) and **Install**. The editor downloads the version's archive from the package repository's Releases, compares its
+SHA-256 with the registry, checks the publisher's signature and only then puts it into `Packages/<id>/`. An installed
+package shows **Update to x.y.z** when a newer version for your engine appears. The hub's **Packages** page shows the
+same list. A project can name another registry (a JSON file anywhere: the field at the top of the Registry list).
+
+AI assistants use `packages_registry` (the list) and `packages_install` (install or update).
+
+### Signed packages
+
+A publisher signs every file of a package with a key of their own (`signature.json` next to `package.json`). The
+registry lists each package's public key and checks every new release; the editor checks the files again when it
+installs a package and before it loads its native libraries:
+
+- A package whose files differ from the signature (changed, added or removed) never loads its C++ libraries.
+- A package installed signed from the registry remembers its key: an update signed with another key is refused.
+- Project Settings → Packages → **Only signed packages may load C++ code** extends that to every project package.
+
+The Package Manager shows each project package's signature. Signing covers the files of a package, not what its code
+does: install packages you trust.
+
+### Publishing a package
+
+1. Put the package at the root of a public GitHub repository, with a license and `Documentation~/en/index.md`
+   (`templates/package` in the engine is a starting point, with a release workflow).
+2. Make a key once: `me-package keygen my.key` (`me-package` is in the engine's `bin` folder). Keep the secret key
+   private (a repository secret); the public key goes into the registry.
+3. For every version: `me-package sign <folder> my.key`, `me-package pack <folder> out --url <release download URL>`
+   and attach the `.tar.gz` to a GitHub Release (the template's workflow does both on a `v*` tag).
+4. Open a pull request in the registry that adds the package (or a version) to `index.json`; its check downloads the
+   archive and verifies the hash and the signature. `me-package check-index index.json` runs the same rules locally.
+
 ## Documentation and samples of a package
 
 Write `Documentation~/en/index.md`: a title, what the package is for, and a **Usage example** section with code. Further `.md` files become further pages; link API types as `[Text](api:TypeName)`, other packages as `[Text](package:me.physics)`. The docs site adds the package's facts (dependencies, where it runs, libraries), its samples and its C# API by itself.

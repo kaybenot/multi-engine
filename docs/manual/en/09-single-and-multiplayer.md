@@ -14,7 +14,19 @@ Multi Engine has a client–server architecture: the server is authoritative and
 | Prediction of the own character | yes | yes (the same code, negligible cost) |
 | Player account | package `me.auth` | without `me.auth`: the fixed account `local` |
 
-The local server is the same `ServerHost` a dedicated server runs: maps, instances, packages, replication, interest management and sleeping cells work the same way, they are just faster in memory. The client ticks the server on its own thread, before its own frame, so the order is fixed and debugging is simple. Play mode in the editor (F5) has always done the same: a server and clients in one process.
+The local server is the same `ServerHost` a dedicated server runs: maps, instances, packages, replication, interest management and sleeping cells work the same way, they are just faster in memory. Play mode in the editor (F5) has always done the same: a server and clients in one process.
+
+**When the server ticks** (Project Settings → Network → Local game → **Server loop**):
+
+| Server loop | What happens in a frame | For |
+|---|---|---|
+| **In the frame** (`frame`, the default) | the server's ticks on the game's thread, then the client (input, game code, commands out) | most games: a fixed order, simple debugging |
+| **Own thread** (`thread`) | the server ticks at its rate on a thread of its own, the frame only runs the client | heavy simulations: a slow frame (rendering, loading) does not slow the server, and the server's work does not lengthen the frame |
+| **Right after the player's commands** (`afterCommands`) | the client (its commands go out), then the server's ticks, then the client takes the new state, all before drawing; no interpolation | action games: what the player did is on screen in the same frame |
+
+- *In the frame*, a command reaches the server in the next frame and other entities are drawn 1.5 ticks (about 25 ms) behind the server. *Right after the player's commands* removes both: the frame shows the tick that handled this frame's input. Other entities then move in steps of the tick rate (60 Hz by default); raise **Local tick rate** for smoother motion. **Local interpolation** is not used in this mode.
+- With *Own thread* the client's and the server's code run at the same time. Server and client systems never share a world, but static fields in `Scripts/Shared` (caches, counters) are then reached from two threads: keep them out of shared code or make them thread-safe. Saving on leaving and opening the game to friends wait for the server's thread by themselves.
+- Play mode in the editor ticks *right after the player's commands* like the build when that loop is chosen (a single-player game), and *in the frame* for *Own thread* (its test clients share one thread), so check a game that relies on its own thread in a build.
 
 ## Game type
 
@@ -72,9 +84,10 @@ if (Input.WasPressed(Key.O) && Session.IsLocal)
     if (Session.IsOpenToNetwork) Session.CloseToNetwork(); else Session.OpenToNetwork();
 ```
 
-- [Session.OpenToNetwork](api:Session.OpenToNetwork)`(port)`: only in a local game (`Session.IsLocal`) with game type `both`, because friends need `Session.Connect`. Port `0` is the port of Project Settings → Network. Returns `false` (with a warning in the log) when the port is taken.
+- [Session.OpenToNetwork](api:Session.OpenToNetwork)`(port)`: only in a local game (`Session.IsLocal`) of a game of type `both`, or `singleplayer` with **Project Settings → Player → Host co-op** on (friends need `Session.Connect`, which such a game then has too). [Session.CanOpenToNetwork](api:Session.CanOpenToNetwork) says whether the game allows it (for a menu button). Port `0` is the port of Project Settings → Network. Returns `false` (with a warning in the log) when the port is taken.
+- **A single-player game with co-op** stays a single-player build (only the client) and starts like one; the player opens their game to friends from the game's menu, and the friends' copies of the same game join it with `Session.Connect`.
 - `Session.CloseToNetwork()` disconnects the friends; the host's game goes on. The host leaving the game (`Leave`, quitting) disconnects them too.
-- Without package me.auth the host has the account `local` and friends get guest accounts `guest-<n>` (new for every connection). With me.auth authentication decides as usual.
+- Without package me.auth the host has the account `local` and friends are guests with **stable accounts**: a game that allows host co-op keeps a random guest id for the player (`guest-id.txt` next to their Prefs; `--user-data` gives a second copy on one PC its own) and sends it when joining a friend's game. The friend's account is `guest:<hash of the id>`, the same every time, so a server keyed by [Account.AccountId](api:Account.AccountId) knows them again after a reconnect, and a saved game the host loads later gives them their character back ([OnPlayerArrived](api:ServerSystem.OnPlayerArrived)). A second connection with the same id while the first is in the game is refused. Nothing proves an id belongs to that friend, as with the `guest` provider of me.auth. A client too old to send an id gets `guest-<n>`, new for every connection. With me.auth authentication decides as usual.
 - Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
 - `Net.IsLocal` stays `true`, so a pause asked by any player is granted (unless `GlobalSystem.OnPauseRequested` decides otherwise). Cheats and other things allowed "only locally" are then available to friends too.
 - The port must be reachable by friends. On a LAN it is; for friends on the internet the game asks the host's router to forward the port (NAT-PMP, then UPnP; Project Settings → Network → Local game → **Forward the port on the router**, on by default). [Session.PublicAddress](api:Session.PublicAddress) then holds the address to give them (`198.51.100.4:7777`), and the log says it too, or why it failed. Routers with both turned off and carrier-grade NAT (some mobile and fiber providers) need a join code (below), port forwarding by hand or a VPN.

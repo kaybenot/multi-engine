@@ -127,6 +127,19 @@ private:
     me::ui::LayoutDesc dragLayout_;
     me::ui::Vec2 dragFrame_;
 
+    // the animation timeline (UiBuilderPanels.cpp): the animation it shows, its selected key, the playhead
+    struct Timeline {
+        std::string animation;  // the animation's name ("" = none yet)
+        int key = -1;           // the selected key (index into its keys)
+        int drag = -1;          // a key being dragged
+        int menuLane = -1;      // the lane whose key's menu is open (its property can be removed)
+        float time = 0.0f;      // the playhead: seconds from the start, the delay included
+        bool scrubbing = false; // the playhead is being dragged
+        bool playing = false;
+        bool showing = false;   // the preview shows the animation at the playhead (on the selected element)
+    };
+    Timeline timeline_;
+
     // preview
     struct SheetResources;
     std::unique_ptr<me::ui::WorldResources> resources_;

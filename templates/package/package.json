@@ -1,0 +1,12 @@
+{
+  "id": "com.yourname.example",
+  "displayName": "Example",
+  "version": "1.0.0",
+  "engine": "0.5.0",
+  "description": "What the package adds, in one or two sentences (shown in the Package Manager and on the registry's page).",
+  "category": "Gameplay",
+  "author": "Your Name",
+  "url": "https://github.com/you/your-repo",
+  "dependencies": {},
+  "contexts": ["server", "client", "editor"]
+}

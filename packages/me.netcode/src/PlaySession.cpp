@@ -227,7 +227,8 @@ bool PlaySession::connect(ClientHost& client, const std::string& address, std::s
     const int at = positionOf(client);
     if (at < 0) return false;
     if (!canConnect()) {
-        if (error) *error = "this game does not play over the network (Project Settings > Player > Game type: singleplayer)";
+        if (error)
+            *error = "this game does not play over the network (Project Settings > Player > Game type: singleplayer without Host co-op)";
         return false;
     }
     if (states_[at].mode != SessionMode::None) {
@@ -294,7 +295,8 @@ void PlaySession::update(float dt) {
         if (!readSaveGame(slot, &header, &state, &error) || !local_->server().restoreState(state, &warnings))
             logError("play: cannot load saved game {}: {}", slot, error.empty() && !warnings.empty() ? warnings.front() : error);
     }
-    local_->update(dt);  // the server first: clients see this frame's ticks
+    const bool afterCommands = settings_.ticksAfterCommands;
+    if (!afterCommands) local_->update(dt);  // the server first: clients see this frame's ticks
     for (size_t i = 0; i < clients_.size(); ++i) {
         ME_PROFILE_SCOPE("Client update");
         float clientDt = dt;
@@ -302,6 +304,9 @@ void PlaySession::update(float dt) {
             if (auto it = clockRates_.find(states_[i].index); it != clockRates_.end()) clientDt = static_cast<float>(dt * it->second);
         clients_[i]->update(clientDt);
     }
+    // afterCommands: the commands the clients just sent are ticked at once, and the frame shows the result
+    if (afterCommands && local_->update(dt) > 0)
+        for (auto& client : clients_) client->receive();
 }
 
 ConnectionId PlaySession::linkOfIndex(int clientIndex) const {

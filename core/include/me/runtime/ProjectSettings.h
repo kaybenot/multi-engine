@@ -78,6 +78,9 @@ struct PlayerSettings {
     int contentCompression = 9;
     GameType gameType = GameType::Multiplayer;  // existing projects stay networked games
     StartMode startMode = StartMode::Auto;
+    // Host co-op in a singleplayer game: the player may open their local game to friends (C# Session.OpenToNetwork),
+    // and friends join it with Session.Connect. A game of type both always may; a multiplayer game has no local game.
+    bool hostCoop = false;
     // Play mode in the editor (F5) only: unset = startMode. E.g. builds open the game's main menu (menu) while
     // F5 puts every test client into the game at once (auto).
     bool playStartModeSet = false;
@@ -88,18 +91,24 @@ struct PlayerSettings {
     bool hasLocalServer() const { return gameType != GameType::Multiplayer; }
     // The game has a dedicated server (its own build folder).
     bool hasDedicatedServer() const { return gameType != GameType::Singleplayer; }
+    // A player may open their local game to friends (host co-op): type both, or singleplayer with hostCoop.
+    bool allowsHostCoop() const { return gameType == GameType::Both || (gameType == GameType::Singleplayer && hostCoop); }
+    // The game client plays on servers over the network: a dedicated server, or a friend's game (host co-op).
+    bool connectsOverNetwork() const { return gameType != GameType::Singleplayer || hostCoop; }
 };
 
 // A package installed into the project (Packages/<id>) from git, a folder or a registry.
 struct PackageRef {
     std::string id;
-    std::string source;  // "git+https://...#tag", "file:../shared/inventory", "registry:<id>@<version>"
+    std::string source;     // "git+https://...#tag", "file:../shared/inventory", "registry:<id>@<version>"
+    std::string publicKey;  // "ed25519:...": the key it was installed signed with (updates must use it too)
 };
 
 struct PackageSettings {
     std::map<std::string, bool> enabled;  // packages switched on/off (missing = the package's default)
     std::vector<PackageRef> installed;    // project packages and where they come from
-    std::string registry;                 // URL of a package index (JSON); empty = none
+    std::string registry;                 // URL of a package index (JSON); empty = the engine's public registry
+    bool requireSigned = false;           // project packages load native code only when signed
 };
 
 struct ProjectSettings {

@@ -14,6 +14,7 @@ public:
         net_.transmit(c, /*toServer*/ false, ch, data);
     }
     bool poll(NetEvent& out) override {
+        std::lock_guard lock(net_.mutex_);
         net_.deliverDue();
         if (inbox_.empty()) return false;
         out = std::move(inbox_.front());
@@ -42,6 +43,7 @@ public:
         net_.transmit(link_, /*toServer*/ true, ch, data);
     }
     bool poll(NetEvent& out) override {
+        std::lock_guard lock(net_.mutex_);
         net_.deliverDue();
         if (inbox_.empty()) return false;
         out = std::move(inbox_.front());
@@ -63,6 +65,7 @@ private:
 LoopbackNetwork::LoopbackNetwork(uint64_t seed) : rng_(seed), server_(std::make_unique<ServerEndpoint>(*this)) {}
 
 LoopbackNetwork::~LoopbackNetwork() {
+    std::lock_guard lock(mutex_);
     // Endpoints that are still alive must not call back into a dead network.
     for (auto& [id, link] : links_) link.client = nullptr;
 }
@@ -70,6 +73,7 @@ LoopbackNetwork::~LoopbackNetwork() {
 ITransport& LoopbackNetwork::server() { return *server_; }
 
 std::unique_ptr<ITransport> LoopbackNetwork::connect() {
+    std::lock_guard lock(mutex_);
     ConnectionId id = nextLink_++;
     auto endpoint = std::make_unique<ClientEndpoint>(*this, id);
     Link link;
@@ -89,6 +93,7 @@ double LoopbackNetwork::randomDelay(const NetConditions& c) {
 }
 
 void LoopbackNetwork::setLinkConditions(ConnectionId linkId, const NetConditions& c) {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it == links_.end()) return;
     it->second.custom = true;
@@ -96,11 +101,13 @@ void LoopbackNetwork::setLinkConditions(ConnectionId linkId, const NetConditions
 }
 
 void LoopbackNetwork::clearLinkConditions(ConnectionId linkId) {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it != links_.end()) it->second.custom = false;
 }
 
 const NetConditions& LoopbackNetwork::conditionsOf(ConnectionId linkId) const {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     return it != links_.end() && it->second.custom ? it->second.conditions : conditions_;
 }
@@ -112,6 +119,7 @@ bool LoopbackNetwork::roll(double percent) {
 }
 
 void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel channel, std::span<const uint8_t> data) {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it == links_.end() || !it->second.open) return;
     Link& link = it->second;
@@ -157,6 +165,7 @@ void LoopbackNetwork::transmit(ConnectionId linkId, bool toServer, Channel chann
 }
 
 bool LoopbackNetwork::linkStats(ConnectionId linkId, TransportStats& out) const {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it == links_.end() || !it->second.open) return false;
     // the simulated conditions are what a real network would measure
@@ -170,6 +179,7 @@ bool LoopbackNetwork::linkStats(ConnectionId linkId, TransportStats& out) const 
 }
 
 void LoopbackNetwork::transmitControl(ConnectionId linkId, bool toServer, NetEvent::Type type, double delay) {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it == links_.end()) return;
     double& last = toServer ? it->second.lastReliableToServer : it->second.lastReliableToClient;
@@ -182,6 +192,7 @@ void LoopbackNetwork::transmitControl(ConnectionId linkId, bool toServer, NetEve
 }
 
 void LoopbackNetwork::deliverDue() {
+    std::lock_guard lock(mutex_);
     while (!inFlight_.empty() && inFlight_.top().deliverAt <= now_) {
         InFlight packet = std::move(const_cast<InFlight&>(inFlight_.top()));
         inFlight_.pop();
@@ -200,6 +211,7 @@ void LoopbackNetwork::deliverDue() {
 }
 
 void LoopbackNetwork::closeFromClient(ConnectionId linkId) {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it == links_.end() || !it->second.open) return;
     // Stop accepting new traffic; the server is told after the usual delay (in order).
@@ -209,6 +221,7 @@ void LoopbackNetwork::closeFromClient(ConnectionId linkId) {
 }
 
 void LoopbackNetwork::closeFromServer(ConnectionId linkId) {
+    std::lock_guard lock(mutex_);
     auto it = links_.find(linkId);
     if (it == links_.end()) return;
     if (it->second.client) {

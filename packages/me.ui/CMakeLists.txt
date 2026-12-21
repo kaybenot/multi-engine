@@ -1,7 +1,7 @@
 # Package me.ui: game UI documents (.meui), their layout, styles, input, bindings and events, drawn
 # over the game client's window and the editor's Game view; the UI Builder in the editor. Only the
 # game client and the editor have it (UI is client-side, like cameras).
-set(_ui_core src/UiModel.cpp src/UiExpression.cpp src/UiInstance.cpp src/UiChart.cpp src/UiLocalization.cpp src/UiRichText.cpp src/UiSplitScreen.cpp)
+set(_ui_core src/UiModel.cpp src/UiExpression.cpp src/UiInstance.cpp src/UiChart.cpp src/UiLocalization.cpp src/UiRichText.cpp src/UiSplitScreen.cpp src/UiMask.cpp)
 
 # The document model, layout and input without ImGui or a world: the tests build it on its own.
 if(ME_BUILD_TESTS)
@@ -9,7 +9,7 @@ if(ME_BUILD_TESTS)
     target_include_directories(me_ui_core_tests PUBLIC include)
     target_link_libraries(me_ui_core_tests PUBLIC me_core)
     me_warnings(me_ui_core_tests)
-    add_executable(ui_tests tests/UiTests.cpp tests/UiTextTests.cpp tests/UiAnimationTests.cpp tests/UiListTests.cpp tests/UiSplitScreenTests.cpp)
+    add_executable(ui_tests tests/UiTests.cpp tests/UiTextTests.cpp tests/UiAnimationTests.cpp tests/UiListTests.cpp tests/UiSplitScreenTests.cpp tests/UiMaskTests.cpp)
     target_link_libraries(ui_tests PRIVATE me_ui_core_tests)
     target_compile_definitions(ui_tests PRIVATE ME_UI_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
     me_warnings(ui_tests)
@@ -20,9 +20,9 @@ if(NOT ME_BUILD_GRAPHICS)
     return()
 endif()
 
-# Image tests of the Chart drawing: ImGui's triangles rasterized on the CPU (no window, no GPU).
+# Image tests of the Chart drawing, rich text and masks: ImGui's triangles rasterized on the CPU (no window, no GPU).
 if(ME_BUILD_TESTS)
-    add_executable(chart_tests tests/ChartImageTests.cpp src/UiChartDraw.cpp src/UiTextDraw.cpp)
+    add_executable(chart_tests tests/ChartImageTests.cpp src/UiChartDraw.cpp src/UiTextDraw.cpp src/UiMaskDraw.cpp)
     target_link_libraries(chart_tests PRIVATE me_ui_core_tests me_imgui)
     me_warnings(chart_tests)
     add_test(NAME chart_tests COMMAND chart_tests)
@@ -37,6 +37,7 @@ me_add_package(
         src/UiRender.cpp
         src/UiChartDraw.cpp
         src/UiTextDraw.cpp
+        src/UiMaskDraw.cpp
         src/UiDebugHud.cpp
         src/UiExports.cpp
         src/UiPackage.cpp

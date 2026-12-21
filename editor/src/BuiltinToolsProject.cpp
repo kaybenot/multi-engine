@@ -590,9 +590,84 @@ void EditorApp::registerProjectTools() {
                            {"source", m.source == PackageSource::Project ? "project" : "engine"}};
                     if (projectOpen_) p["enabled"] = packages_.enabled(m.id);
                     if (m.required) p["required"] = true;
+                    if (m.source == PackageSource::Project) {
+                        const PackageSignatureCheck& sig = PackageCatalog::instance().signature(m);
+                        p["signature"] = packageSignatureStatusName(sig.status);
+                        if (!sig.error.empty()) p["signatureError"] = sig.error;
+                    }
                     list.push_back(std::move(p));
                 }
                 return ToolResult::json({{"packages", std::move(list)}});
+            },
+    });
+
+    tools_.add({
+        .name = "packages_registry",
+        .title = "Packages in the registry",
+        .description = "Packages of the package registry (the engine's public one, free packages from GitHub, unless the project names "
+                       "another): id, name, description, versions, the newest version for this engine, whether it is installed. "
+                       "Install one with packages_install.",
+        .input = ToolSchema().string("search", "Only packages whose id, name, description or keywords contain this"),
+        .readOnly = true,
+        .timeoutSeconds = 30,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                auto answer = [this](std::string search) {
+                    std::lock_guard lock(registryMutex_);
+                    if (!registryStatus_.empty()) return ToolResult::error("Cannot read the registry " + registryLoadedFrom_ + ": " + registryStatus_);
+                    std::transform(search.begin(), search.end(), search.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    auto hit = [&](std::string text) {
+                        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                        return text.find(search) != std::string::npos;
+                    };
+                    json list = json::array();
+                    for (const RegistryPackage& r : registryIndex_.packages) {
+                        bool match = search.empty() || hit(r.id) || hit(r.displayName) || hit(r.description);
+                        for (const std::string& k : r.keywords) match |= hit(k);
+                        if (!match) continue;
+                        json versions = json::array();
+                        for (const RegistryVersion& v : r.versions) versions.push_back({{"version", v.version}, {"engine", v.engine}});
+                        const RegistryVersion* newest = r.newestFor(kEngineVersion);
+                        const PackageManifest* installed = PackageCatalog::instance().find(r.id);
+                        json p{{"id", r.id},          {"name", r.displayName}, {"description", r.description}, {"author", r.author},
+                               {"category", r.category}, {"license", r.license}, {"repository", r.repository},  {"documentation", r.documentation},
+                               {"signed", !r.publicKey.empty()}, {"versions", versions}};
+                        p["newestForThisEngine"] = newest ? json(newest->version) : json(nullptr);
+                        if (installed) p["installed"] = installed->version;
+                        list.push_back(std::move(p));
+                    }
+                    return ToolResult::json({{"registry", registryLoadedFrom_}, {"engine", kEngineVersion}, {"packages", std::move(list)}});
+                };
+                if (registryState_ == 0 || (registryState_ == 2 && registryLoadedFrom_ != registryUrl())) fetchRegistry();
+                if (registryState_ != 1) return answer(args.string("search"));
+                ToolReply reply = call.defer();  // answered on the main thread when the index is loaded (updateRegistryInstall)
+                registryWaiters_.push_back([reply, answer, search = args.string("search")] { reply.finish(answer(search)); });
+                return ToolResult{};
+            },
+    });
+
+    tools_.add({
+        .name = "packages_install",
+        .title = "Install package from the registry",
+        .description = "Installs (or updates) a package of the registry into the project's Packages/ folder: downloads the version's "
+                       "archive from the package's GitHub Releases, checks its SHA-256 and the publisher's signature, then the editor "
+                       "builds its C++ and C#. Without 'version' the newest one for this engine. Returns when it is installed.",
+        .input = ToolSchema().string("id", "Package id (packages_registry lists them)", true).string("version", "A version (default: the newest for this engine)"),
+        .destructive = true,
+        .timeoutSeconds = 600,
+        .handler =
+            [this](const ToolArgs& args, ToolCall& call) {
+                requireProject();
+                std::string error;
+                if (!installFromRegistry(args.string("id"), args.string("version"), &error)) throw ToolError(error);
+                if (registryInstall_.state == 0) return ToolResult::text("Installing " + args.string("id") + " from git (console_read shows how it went).");
+                ToolReply reply = call.defer();
+                registryInstall_.waiters.push_back([reply](bool ok, const std::string& status) {
+                    ToolResult r = ToolResult::text(status + (ok ? " Its C++ and C# are building now (packages_build waits for the C++)." : ""));
+                    r.isError = !ok;
+                    reply.finish(std::move(r));
+                });
+                return ToolResult{};
             },
     });
 

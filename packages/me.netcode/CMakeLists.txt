@@ -39,6 +39,6 @@ me_add_package(
         src/Telemetry.cpp
         src/GroupsExports.cpp
         src/SecureChannel.cpp
-    # HTTP (admin channel, the editor's MCP server); Monocypher: encrypted connections (me/net/SecureChannel.h)
+    # HTTP (admin channel, the editor's MCP server); Monocypher: encrypted connections (me/net/SecureChannel.h), the hash of a guest's id (LocalServer)
     PRIVATE_LINK $<$<PLATFORM_ID:Windows>:ws2_32> me_monocypher
     RUNTIME_FACTORY createNetcodePackage)

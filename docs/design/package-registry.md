@@ -1,0 +1,156 @@
+# Package registry and signed packages
+
+ROADMAP item 10: a public package registry, signing package libraries, further render pipelines as packages. This
+note covers the registry and signing; the deferred render path has its own note, [deferred-rendering.md](deferred-rendering.md).
+
+## Decision
+
+- **The registry is free and hosted on GitHub** (decided 2026-12-21). A repository, `kaybenot/multi-engine-packages`,
+  holds only `index.json`. A package lives in its own repository; it is added to the list by a pull request; its files
+  are `.tar.gz` archives in the Releases of its own repository; its manual is its `Documentation~` folder (or a page
+  the entry names). Nothing costs anything: GitHub hosts the list, the checks, a page with the list (GitHub Pages)
+  and every package's files.
+- **Every file of a package is signed** by its publisher with an Ed25519 key. The registry lists the publisher's public
+  key; the editor checks the signature when it installs a package and again before it loads the package's native
+  libraries.
+- The editor's Package Manager installs and updates packages per project; the hub only shows the list.
+
+## Approaches considered
+
+| | For | Against |
+|---|---|---|
+| **A registry repository with `index.json` (chosen)** | free; review by pull request; history of every change; no server; works with any static host for private registries | the index grows by hand (fine for hundreds of packages); review is human |
+| A registry service (npm-like, with uploads) | uploads, search, statistics | a server to run and pay for, accounts, abuse handling |
+| GitHub search by topic (`multi-engine-package`) | no list to keep | anyone appears, no review, no fixed versions, API rate limits |
+| Packages as git repositories only (the 0.5 index: `git` + `tag`) | nothing to build | needs git on every machine; tags move; no hash; prebuilt libraries in git history |
+
+Signing:
+
+| | For | Against |
+|---|---|---|
+| **Ed25519 over a file list (chosen)** | Monocypher was already in the engine (me.net.enet); tiny keys; one signature covers C#, C++ sources and prebuilt libraries; checkable in Python for the registry's CI | publishers keep a key |
+| Authenticode / codesign | the OS shows the signer | paid certificates, Windows/macOS only, does not cover C# sources or data |
+| Only the archive's SHA-256 in the index | simple | protects the download, not the files later on disk; no proof who made a release |
+| Sigstore (keyless, OIDC) | no keys to keep | a service and a large client library in the engine |
+
+## Design
+
+### The index (schema 1)
+
+`core/include/me/packages/PackageRegistry.h`: `PackageRegistryIndex::parse` reads it, `validatePackageRegistry`
+holds the rules (also `me-package check-index` and the registry's Python check).
+
+```jsonc
+{ "schema": 1, "name": "Multi Engine packages",
+  "packages": [ {
+      "id": "com.example.inventory",          // lowercase, dots between parts; "me." is reserved for engine packages
+      "displayName": "Inventory", "description": "...", "author": "...", "license": "MIT",
+      "category": "Gameplay", "keywords": ["items"],
+      "repository": "https://github.com/example/me-inventory",
+      "documentation": "https://github.com/example/me-inventory/tree/main/Documentation~/en",
+      "publicKey": "ed25519:<64 hex digits>",
+      "versions": [ { "version": "1.2.0", "engine": "^0.5.0",
+                      "url": "https://github.com/example/me-inventory/releases/download/v1.2.0/com.example.inventory-1.2.0.tar.gz",
+                      "sha256": "<64 hex digits>" } ] } ] }
+```
+
+- `engine` uses the engine's version ranges (`versionMatches`): `^0.5.0` means 0.5.x, because a 0.x minor version
+  may change the package ABI. The editor offers the newest version whose range fits; older ones stay installable.
+- A release URL must be a release file of the package's own repository (`<repository>/releases/download/...`).
+- Published versions never change (the registry's check refuses a changed `url` or `sha256`), and only the registry's
+  maintainer changes a package's `publicKey`.
+- Engine 0.5's flat entries (`git` + `tag`) are still read: one version, installed with `git clone`.
+
+### Signatures
+
+`core/include/me/packages/PackageSigning.h`. `signature.json` beside `package.json`:
+
+```jsonc
+{ "schema": 1, "id": "com.example.inventory", "version": "1.2.0", "key": "ed25519:<hex>",
+  "files": { "package.json": "<sha256>", "Plugins/windows-x64/com.example.inventory.dll": "<sha256>", ... },
+  "signature": "<128 hex digits>" }
+```
+
+The signed message is text, so another language can rebuild it byte for byte:
+
+```text
+multi-engine package signature 1
+id <id>
+version <version>
+<sha256> <path>          one line per file, paths with '/', sorted by their UTF-8 bytes
+```
+
+A package is valid when the signature matches the key, every listed file has its hash and every file in the folder
+is listed, except `signature.json`, `.git/` and the `.meta` files the editor writes next to assets. Links are never
+followed. Ed25519 is RFC 8032 (SHA-512), from Monocypher's optional `monocypher-ed25519.c`, linked into me.core;
+`package_registry_tests` checks a signature against one made by Python's `cryptography` for the same files and key.
+
+### Trust in the engine
+
+`PackageCatalog` checks a project package's signature (cached per package until the project is scanned again) before
+it loads one of its libraries:
+
+- an **invalid** signature always stops its native libraries;
+- a package installed from the registry remembers the key in `Packages.json` (`PackageRef::publicKey`): unsigned or
+  signed with another key, its libraries do not load, and the editor refuses an update whose registry entry lists
+  another key;
+- `requireSigned` (Project Settings → Packages) stops native libraries of every unsigned project package.
+
+Engine packages and game builds are not checked: they come with the engine or are the game itself.
+
+### Installing (editor)
+
+`editor/src/PackageManager.cpp`, in the background: download the archive (`curl`) into
+`Library/PackageDownloads/<id>-<version>`, compare the SHA-256 with the index, list the archive and refuse links
+(`tar` itself refuses absolute paths and `..`), unpack, find `package.json` (at the root or in one top folder), check id
+and version, check the signature with the registry's key. Then on the main thread: the old version goes to the recycle
+bin, the new folder moves into `Packages/<id>`, `Packages.json` records `registry:<id>@<version>` and the key, and the
+package's C++ and C# build as for any other package. MCP: `packages_registry`, `packages_install`; `packages_list`
+shows signatures.
+
+### Publishing
+
+- `me-package` (tools/me-package, installed into `bin/` and the SDK): `keygen`, `sign`, `verify`, `pack` (a `.tar.gz`
+  without `.git` plus the version's index entry), `check-index`, `hash`. The secret key is a 64-hex-digit file or the
+  `ME_PACKAGE_SIGNING_KEY` environment variable.
+- `templates/package`: a package repository whose `v*` tags are signed, packed and released by a workflow (Python, so
+  it needs no engine build).
+- `tools/package-registry`: the registry repository's files. `scripts/validate.py` applies the rules and, for every new
+  or changed version, downloads the archive, compares the hash, unpacks it safely and checks `package.json` and the
+  signature (`scripts/package_signature.py`, the same format). Workflows: **Check** on pull requests and pushes,
+  **Page** publishes `site/index.html` (search, categories, versions, links) with `index.json` on GitHub Pages.
+
+### The hub
+
+The hub's Packages page (hub repository, `src/core/Packages.*`) reads the same index: search, categories, the newest
+version for the installed engines, signed packages, links to the manual and the repository. Installing stays in the
+editor, which knows the project.
+
+## Stages
+
+1. Core: index, validation, SHA-256, Ed25519 signing and checking, trust in `PackageCatalog`, project settings, tests. Done.
+2. `me-package`, the package template, the registry repository's files (check, page). Done.
+3. Package Manager: the registry by default, install / update from Releases with hash and signature, signature status, MCP tools. Done.
+4. The hub's Packages page. Done (hub repository).
+5. Create the registry repository and turn on GitHub Pages (needs the repository owner), then publish a first package (e.g. a sample
+   moved out of the engine) to try the whole path.
+6. Later: per-package documentation inside the editor's docs site (today: the package's own `Documentation~` or its
+   link), revoking keys (a `revoked` list in the index), install from the hub straight into a project, download counts
+   (GitHub's release asset counters).
+
+## What changed during implementation
+
+- The plan said "signing package libraries"; the signature covers every file of the package instead, because C#
+  scripts and C++ sources compile into code too and one file list is as simple as a list of libraries.
+- `.meta` files are left out of the signature: the editor's asset database writes them into package folders.
+- The registry check refuses a changed `publicKey` in a pull request: a stolen GitHub account could otherwise publish
+  a new key and a malicious version in one step.
+- Archives are `.tar.gz`, not `.zip`: the system `tar` reads them on Windows 10+, Linux and macOS, so neither the
+  editor nor the hub needs an unzip library.
+
+## Open
+
+- The registry repository does not exist yet: `tools/package-registry` holds its files until it is created.
+- Signing covers what a package is, not what it does: review in the registry stays a human's job.
+- Native libraries in `Plugins/` must match the engine's ABI (`kPackageAbiVersion`); a registry version's `engine`
+  range should be narrow (`^0.5.0`) for packages with C++.

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <queue>
 #include <random>
 #include <unordered_map>
@@ -26,6 +27,10 @@ struct NetConditions {
 //
 // Time is driven explicitly with setTime() so tests and play mode are deterministic.
 // The LoopbackNetwork must outlive every endpoint created from it.
+//
+// Thread-safe: the server and its clients may run on different threads (a local game whose server has
+// its own thread, LocalServerLoop::Thread). One lock guards the whole network; it is never contended in
+// the usual single-threaded use.
 class LoopbackNetwork {
 public:
     explicit LoopbackNetwork(uint64_t seed = 1);
@@ -33,10 +38,19 @@ public:
     LoopbackNetwork(const LoopbackNetwork&) = delete;
     LoopbackNetwork& operator=(const LoopbackNetwork&) = delete;
 
-    void setTime(double seconds) { now_ = seconds; }
-    double time() const { return now_; }
+    void setTime(double seconds) {
+        std::lock_guard lock(mutex_);
+        now_ = seconds;
+    }
+    double time() const {
+        std::lock_guard lock(mutex_);
+        return now_;
+    }
     // Conditions of every link without its own (setLinkConditions).
-    void setConditions(const NetConditions& c) { conditions_ = c; }
+    void setConditions(const NetConditions& c) {
+        std::lock_guard lock(mutex_);
+        conditions_ = c;
+    }
     const NetConditions& conditions() const { return conditions_; }
     // One client's link (both directions): play mode's network simulator per client, scenario tests.
     void setLinkConditions(ConnectionId link, const NetConditions& c);
@@ -92,6 +106,7 @@ private:
     double randomDelay(const NetConditions& c);
     bool roll(double percent);
 
+    mutable std::recursive_mutex mutex_;  // endpoints call back into the network while it holds it
     double now_ = 0.0;
     NetConditions conditions_;
     std::mt19937_64 rng_;

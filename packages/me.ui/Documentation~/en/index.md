@@ -91,11 +91,21 @@ Texts are translated by **keys**: a text that starts with `@` (`@menu.play`) is 
 
 An **animation** is a named set of keyframes of an element's look: *opacity* (multiplies), *translate* (added), *scale* (multiplies) and colors (*background*, *text color*, *tint*, *border*, *fill*, replacing the style's). It has a *duration*, *delay*, *easing* (linear, slow start / end, pull back, overshoot, bounce, spring), *repeat* (0 = forever), *alternate* (every other time backwards) and *hold* (keep the last key when it ends; otherwise the element looks as before). The style itself is never changed.
 
-- Documents and style sheets define them (Document → *Animations*, with a *Preview* on the selected element); a document's win over the style sheets', and these over the built-in ones: `fadeIn`, `fadeOut`, `popIn`, `popOut`, `slideInUp` / `Down` / `Left` / `Right`, `slideOutUp` / `Down` / `Left` / `Right`, `pulse`, `shake`, `blink`.
+- Documents and style sheets define them (Document → *Animations*, edited on a timeline: see [UI Builder](#ui-builder)); a document's win over the style sheets', and these over the built-in ones: `fadeIn`, `fadeOut`, `popIn`, `popOut`, `slideInUp` / `Down` / `Left` / `Right`, `slideOutUp` / `Down` / `Left` / `Right`, `pulse`, `shake`, `blink`.
 - An element's **show animation** plays when it appears (and when its document opens); its **hide animation** plays before it hides: meanwhile it is drawn but takes no input and code sees it hidden. A document closed by a `close` action or `Ui.Hide` waits for its root's hide animation.
 - Actions `play` / `stop` (*Events*), and from C#: `Ui.Play(doc, element, "shake")`, `Ui.Stop`, `Ui.IsPlaying`, and `Ui.Tween` for one value from code (`Ui.Tween(doc, gold, UiTweenProperty.Scale, new(1.4f, 1.4f, 0, 0), new(1, 1, 0, 0), 0.3f, UiEasing.OutBack)`).
 
 What an animation moves or scales is hit-tested where it is drawn.
+
+## Masks
+
+An element's **mask** shows it and its children only inside a shape (*Layout* → *Mask* in the UI Builder, under *Clip children*):
+
+- *Rounded corners*: the element's own rectangle with its style's corner radius (round portraits with a radius of half the size).
+- *Ellipse*: the ellipse inside the element (minimaps, round buttons).
+- *Polygon*: points in 0..1 of the element from its top-left corner, convex or not, but its edges must not cross. *Preset...* starts from a triangle, diamond, pentagon, hexagon, octagon, star or arrow; the canvas outlines the selected element's mask.
+
+In a `.meui`: `"mask": "ellipse"` or `"mask": {"shape": "polygon", "points": [[0.5, 0], [1, 1], [0, 1]]}`. Clicks outside the shape go to what is below it. Masks have hard edges and work inside other masks, scroll views and animations.
 
 ## Long lists (ListView)
 
@@ -254,6 +264,12 @@ It is always there in the editor. In a game build only with **Project Settings �
 
 *World space* draws the document above its entity (`worldOffset`, 2 m up by default): name plates, enemies' health bars, labels over NPCs. The size follows the distance (`worldScale`: meters per document unit) or stays the same (*Constant size*); beyond `maxDistance` it is hidden. Bindings read the components of that entity, so one `NamePlate.meui` with `{Name.text}` and `{Health.current}` serves every enemy.
 
+## Documents in render textures
+
+A `UiDocument` with a **Target Texture** (a `.rendertexture`) draws into that texture instead of the screen: monitors, terminals, control panels and signs in the world. The document is laid out at the texture's size in pixels (its scaling applies as on a screen of that size), drawn every frame before the cameras, and any material can show the texture.
+
+The mouse reaches it on the entity's **Plane**: put the `UiDocument` on an entity with the built-in Plane mesh (scaled to the screen's size) and a material that shows the texture; where the pointer's ray hits the plane's front is the point of the document, so buttons, sliders and text fields work like on the screen. Other meshes show the texture but take no pointer. *Mouse passes through* and *Modal* apply as on the screen.
+
 ## Split screen
 
 With several local players at one screen, each player's camera has a part of it (`Camera.SetViewport`). A document with a **camera** (`UiDocument.Camera`, *Screen Part Of* in the inspector) is laid out in that camera's part as if the part were the whole screen (anchors, scaling), so one `Hud.meui` serves every player; a world-space document with a camera is seen through that camera only. Without a camera a screen-space document covers the whole screen (a shared pause menu), and world-space documents (name plates) are seen through every player's camera. A document whose camera does not draw this frame (a player who has not joined) is not shown.
@@ -270,10 +286,11 @@ Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer | UiFlag
 - **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document), the language `@key` texts show in (when the project has string tables).
 - **Hierarchy**: add (the *Add* button or right-click), drag to reorder and reparent, right-click: duplicate (Ctrl+D), wrap in a group, move, copy / paste as JSON, delete (Delete).
 - **Canvas**: click selects, dragging moves (Ctrl: steps of 8, arrows: 1, Shift: 10), handles resize (margins when stretched), yellow triangles show the anchors; the wheel zooms, the middle button pans, the frame's corner changes the resolution.
-- **Inspector**: *Content*, *Layout* (anchor presets), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, animations, rich text icons, classes, variables, navigation and cancel actions.
+- **Inspector**: *Content*, *Layout* (anchor presets, clipping, masks), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, animations, rich text icons, classes, variables, navigation and cancel actions.
+- **Animations** (Document → *Animations*): a timeline with one lane per animated property. Drag key diamonds in time, drag in the ruler to scrub, play / pause / stop on the selected element; *+ key* adds a key at the playhead with what the animation shows there, *+ property* adds a lane, double-click a lane adds a key, right-click a key duplicates or deletes it or removes one property from it. The selected key's values are edited under the timeline.
 - A `.meuss` opens in the same window: tokens and classes, previewed on sample controls.
 
-The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Modal*) and *Open in UI Builder*; Entity → UI creates a screen or a world-space plate.
+The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Modal*) and *Open in UI Builder*; *Target Texture* picks a render texture to draw into; Entity → UI creates a screen or a world-space plate.
 
 ## AI assistants
 
