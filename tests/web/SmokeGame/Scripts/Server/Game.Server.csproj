@@ -1,0 +1,2 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><AssemblyName>Game.Server</AssemblyName></PropertyGroup>
+<ItemGroup><ProjectReference Include="..\Shared\Game.Shared.csproj" Private="false" /></ItemGroup></Project>
