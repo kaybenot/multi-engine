@@ -337,6 +337,7 @@ void EditorApp::drawItemContextMenu(const fs::path& path) {
     if (info) forEachPackage("drawFileContextMenu", [&](EditorPackage& m) { m.drawFileContextMenu(*info); });
     if (type == AssetType::Prefab && info && ImGui::MenuItem(tr("Place in scene"), nullptr, false, !play_.running()))
         placeAsset(info->id, placementPoint());
+    if (type == AssetType::Prefab && ImGui::MenuItem(tr("Open in Scene view"))) openPrefab(path);
     if (type == AssetType::Scene && ImGui::MenuItem(tr("Set as startup scene")))
         setStartupScene(pathToUtf8(path.lexically_relative(project_.root).generic_u8string()));  // the default map's first scene
     if (path.extension() == ".cs" && ImGui::MenuItem(tr("Open in code editor"))) openScript(path);
