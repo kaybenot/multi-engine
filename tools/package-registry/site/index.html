@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi Engine packages</title>
+<style>
+  :root {
+    --bg: #17181b; --panel: #1f2125; --line: #2e3137; --text: #e3e5e8; --dim: #9aa0a8; --accent: #4f8ff7; --ok: #6cc788; --warn: #e2b45a;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f5f6f8; --panel: #ffffff; --line: #dde0e5; --text: #1d2026; --dim: #5d636d; --accent: #2a6fdb; --ok: #2e8b4e; --warn: #a66d00; color-scheme: light; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 32px 24px 16px; max-width: 1100px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 26px; font-weight: 650; }
+  header p { margin: 0; color: var(--dim); max-width: 760px; }
+  .bar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; padding: 0 24px 16px; max-width: 1100px; margin: 0 auto; }
+  input, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font: inherit; }
+  input { flex: 1; min-width: 220px; }
+  .count { color: var(--dim); font-size: 13px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 0 24px 48px; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+  .card h2 { margin: 0; font-size: 17px; font-weight: 620; }
+  .id { color: var(--dim); font: 12px ui-monospace, SFMono-Regular, Consolas, monospace; word-break: break-all; }
+  .desc { margin: 0; flex: 1; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--dim); font-size: 13px; }
+  .tag { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; font-size: 12px; color: var(--dim); }
+  .signed { color: var(--ok); }
+  .links { display: flex; gap: 14px; font-size: 14px; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  details { font-size: 13px; color: var(--dim); }
+  details table { border-collapse: collapse; margin-top: 6px; width: 100%; }
+  details td { padding: 2px 8px 2px 0; border-top: 1px solid var(--line); }
+  .empty { grid-column: 1 / -1; color: var(--dim); text-align: center; padding: 48px 0; }
+  footer { max-width: 1100px; margin: 0 auto; padding: 0 24px 32px; color: var(--dim); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Multi Engine packages</h1>
+  <p>Free packages for <a href="https://github.com/kaybenot/multi-engine">Multi Engine</a>, each in its own repository. Install them from the editor
+    (Window &gt; Package Manager &gt; Registry) or browse them in the hub. Every release is signed by its publisher and checked before it is listed.</p>
+</header>
+<div class="bar">
+  <input id="search" type="search" placeholder="Search packages" autofocus>
+  <select id="category"><option value="">All categories</option></select>
+  <span class="count" id="count"></span>
+</div>
+<main id="list"><div class="empty">Loading…</div></main>
+<footer>
+  Add your package: <a id="add" href="https://github.com/kaybenot/multi-engine-packages#adding-a-package">how to publish</a> ·
+  <a href="index.json">index.json</a>
+</footer>
+<script>
+"use strict";
+const list = document.getElementById("list");
+const search = document.getElementById("search");
+const category = document.getElementById("category");
+const count = document.getElementById("count");
+let packages = [];
+
+function parseVersion(v) {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v || "");
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [-1, -1, -1];
+}
+function newerFirst(a, b) {
+  const x = parseVersion(a.version), y = parseVersion(b.version);
+  for (let i = 0; i < 3; ++i) if (x[i] !== y[i]) return y[i] - x[i];
+  return 0;
+}
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === "class") e.className = v; else e.setAttribute(k, v);
+  }
+  for (const c of children) if (c !== null && c !== undefined) e.append(c);
+  return e;
+}
+function safeUrl(u) { return typeof u === "string" && u.startsWith("https://") ? u : null; }
+
+function card(p) {
+  const versions = (p.versions || []).slice().sort(newerFirst);
+  const latest = versions[0] || {};
+  const links = el("div", {class: "links"});
+  if (safeUrl(p.repository)) links.append(el("a", {href: p.repository}, "Repository"));
+  if (safeUrl(p.documentation)) links.append(el("a", {href: p.documentation}, "Documentation"));
+  if (safeUrl(latest.url)) links.append(el("a", {href: latest.url}, "Download " + latest.version));
+  const rows = versions.map(v => el("tr", {}, el("td", {}, v.version || "?"), el("td", {}, "engine " + (v.engine || "any"))));
+  return el("article", {class: "card"},
+    el("h2", {}, p.displayName || p.id),
+    el("div", {class: "id"}, p.id),
+    el("p", {class: "desc"}, p.description || ""),
+    el("div", {class: "meta"},
+      el("span", {}, latest.version ? "v" + latest.version : ""),
+      el("span", {}, latest.engine ? "engine " + latest.engine : ""),
+      el("span", {}, p.author ? "by " + p.author : ""),
+      el("span", {}, p.license || ""),
+      p.publicKey ? el("span", {class: "signed", title: p.publicKey}, "signed") : null,
+      p.category ? el("span", {class: "tag"}, p.category) : null),
+    links,
+    versions.length > 1 ? el("details", {}, el("summary", {}, versions.length + " versions"), el("table", {}, ...rows)) : null);
+}
+
+function render() {
+  const q = search.value.trim().toLowerCase();
+  const c = category.value;
+  const shown = packages.filter(p => (!c || p.category === c) &&
+    (!q || [p.id, p.displayName, p.description, p.author, ...(p.keywords || [])].some(s => typeof s === "string" && s.toLowerCase().includes(q))));
+  list.replaceChildren(...(shown.length ? shown.map(card) : [el("div", {class: "empty"}, packages.length ? "No package matches." : "No packages yet - be the first.")]));
+  count.textContent = shown.length + " of " + packages.length;
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (c) params.set("category", c);
+  history.replaceState(null, "", params.toString() ? "?" + params : location.pathname);
+}
+
+fetch("index.json", {cache: "no-cache"})
+  .then(r => r.json())
+  .then(index => {
+    packages = (index.packages || []).filter(p => p && typeof p.id === "string")
+      .sort((a, b) => (a.displayName || a.id).localeCompare(b.displayName || b.id));
+    const categories = [...new Set(packages.map(p => p.category).filter(Boolean))].sort();
+    for (const name of categories) category.append(el("option", {value: name}, name));
+    const params = new URLSearchParams(location.search);
+    search.value = params.get("q") || "";
+    category.value = params.get("category") || "";
+    render();
+  })
+  .catch(e => list.replaceChildren(el("div", {class: "empty"}, "Cannot read index.json: " + e)));
+search.addEventListener("input", render);
+category.addEventListener("change", render);
+</script>
+</body>
+</html>

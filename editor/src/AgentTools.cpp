@@ -78,6 +78,7 @@ json EditorApp::tasksState() const {
     if (playWarmup_ && playWarmup_->progress() < 1.0f) tasks.push_back({{"task", "Shader warm-up of play mode"}, {"progress", playWarmup_->progress()}});
     if (ctx_ && ctx_->pendingPipelines() > 0) tasks.push_back({{"task", "Compiling shaders (pipelines)"}, {"pending", ctx_->pendingPipelines()}});
     if (registryState_.load() == 1) tasks.push_back({{"task", "Loading the package registry"}});
+    if (registryInstall_.state.load() != 0) tasks.push_back({{"task", "Installing a package from the registry"}, {"package", registryInstall_.id}});
     return tasks;
 }
 

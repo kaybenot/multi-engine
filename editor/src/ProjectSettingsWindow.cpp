@@ -549,7 +549,8 @@ void EditorApp::drawProjectSettings() {
         RenderingSettings r = s.get<RenderingSettings>();
         ui::hint(tr("Field of view and background are set on each camera (the Camera component)."));
         ImGui::Spacing();
-        // Render path: how lights reach the pixels. A list so more paths (forward, deferred) can be added.
+        // Render path: how lights reach the pixels. Paths other than clustered forward come from packages
+        // (lighting paths, me/render/LightingPath.h): Deferred from me.render.deferred.
         struct PathItem {
             RenderPath path;
             const char* label;
@@ -560,6 +561,11 @@ void EditorApp::drawProjectSettings() {
              "The view is split into a 3D grid of clusters; each frame lights are assigned to the clusters they reach and every pixel "
              "only evaluates the lights of its own cluster. Handles thousands of point, spot and area lights, works with transparent "
              "materials and any shader graph."},
+            {RenderPath::Deferred, "Deferred",
+             "Lit opaque materials write their surface into a G-buffer and one full-screen pass lights it, with the same light clusters, "
+             "shadows, sky and screen-space effects as Clustered Forward: the same look, each pixel lit once however many objects overlap. "
+             "Transparent, unlit and custom-depth materials, terrains, water and particles stay forward; views with MSAA are lit forward. "
+             "Needs the package Deferred Rendering."},
         };
         const PathItem* current = &paths[0];
         for (const PathItem& p : paths)
@@ -573,6 +579,8 @@ void EditorApp::drawProjectSettings() {
             ImGui::EndCombo();
         }
         help(tr(current->help));
+        if (r.renderPath == RenderPath::Deferred && !packages_.enabled("me.render.deferred"))
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The package Deferred Rendering is off: the scene is lit with Clustered Forward."));
         int maxLights = static_cast<int>(r.maxLights);
         if (ui::sliderInt(tr("Max lights"), &maxLights, 16, 8192, "%d", 1, 65536)) {
             r.maxLights = static_cast<uint32_t>(maxLights);
@@ -623,6 +631,13 @@ void EditorApp::drawProjectSettings() {
         ImGui::Spacing();
         for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
         for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
+        ImGui::Spacing();
+        if (ImGui::Checkbox(tr("Only signed packages may load C++ code"), &s.packages.requireSigned)) {
+            saveProjectSettings();
+            reloadPackages();
+        }
+        help(tr("Project packages whose files are not signed by their publisher (signature.json) load no native libraries. A package with "
+                "an invalid signature, or installed signed from the registry and changed since, never loads them."));
     } else if (managedPage) {
         changed |= drawManagedSettingsPage(settingsPage_, s);
         for (const ManagedSettingsPage& p : managedSettingsPages_)

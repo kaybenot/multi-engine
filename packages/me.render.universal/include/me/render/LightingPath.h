@@ -1,0 +1,137 @@
+#pragma once
+// Lighting paths: who lights a view's opaque objects (docs/design/deferred-rendering.md). The Universal Render
+// Pipeline lights every material while it draws it (clustered forward). A package can take that over for the
+// materials it can handle: it registers a LightingPathType for a RenderPath (Project Settings > Rendering > Render
+// path, RenderingSettings::renderPath) while it is loaded, and every SceneRenderer whose render path names that
+// path creates one LightingPath of it. Without a registered type (the package is off or missing, or the device's
+// tier is too low) the renderer stays clustered forward, which is also what every renderer does by default.
+//
+// Which items a lighting path gets: the opaque mesh items whose shader has a G-buffer stage (CompiledShader::
+// gbufferSpirv: lit opaque shader graphs and the default material, shaders/lib/me_gbuffer.slang) and draws with the
+// standard depth state (gbufferEligible). The renderer puts them first among the opaque items. Everything else
+// stays forward and is drawn after them, over the same color and depth: unlit graphs, custom depth states,
+// transparent materials, renderer extensions (terrains, water), particles, the editor's grid.
+//
+// What a lighting path is called for, in every render():
+//   acceptsView()   before the items are sorted: whether it lights this view (false: the whole view is forward,
+//                   e.g. with MSAA, which a G-buffer does not have)
+//   recordOpaque()  where the opaque pass would begin, when the view has items for it: the passes that draw them
+//                   (LightingPathFrame::drawGBuffer draws them with their shaders' G-buffer stage inside a raster
+//                   pass whose color targets are gbufferFormats()) and light them into the camera color and depth.
+//                   True: done, the renderer then draws the forward opaque items over them (color and depth
+//                   loaded). False: nothing was recorded, every item is drawn forward as without the path.
+// The lighting reads what the forward path reads: the camera's frame set (set 0: light clusters, shadow maps,
+// sky, clouds, screen-space effects; LightingPathFrame::reads declares them to the graph) and meShadeLit()
+// (shaders/lib/me_lighting.slang), so a surface looks the same whichever path lights it.
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "me/assets/Material.h"
+#include "me/render/RenderGraph.h"
+#include "me/rendering/RenderingSettings.h"
+#include "me/rhi/Rhi.h"
+
+namespace me {
+struct QualityLevel;
+}
+
+namespace me::render {
+
+class SceneRenderer;
+struct RenderStats;
+
+/// What a lighting path gets to create its GPU objects.
+struct LightingPathInit {
+    rhi::Device* device = nullptr;
+    rhi::ResourceSetLayout frameSetLayout = {};  ///< set 0 of every shader of the renderer (the camera's frame set)
+    std::string shaderDirectory;                 ///< the compiled shaders ("<name>.<entry>" + rhi::shaderFileSuffix)
+};
+
+/// What decides whether a lighting path can light a view (acceptsView).
+struct LightingPathView {
+    uint32_t samples = 1;         ///< MSAA samples of the camera targets (1 = off)
+    bool orthographic = false;
+    const QualityLevel* quality = nullptr;
+};
+
+/// One view of render(), at the place of the opaque pass.
+struct LightingPathFrame {
+    RenderGraph* graph = nullptr;
+    uint32_t frameIndex = 0;
+    uint32_t target = 0;                 ///< SceneRenderer::target(): what is kept per render target
+    uint32_t width = 0, height = 0;      ///< of the camera targets (the render resolution)
+    RGTexture color, depth;              ///< the camera targets (HDR color, D32 depth) the lit result goes into
+    RGLoad colorLoad = RGLoad::Clear;    ///< Load: something was drawn into them already (renderer features)
+    RGLoad depthLoad = RGLoad::Clear;    ///< Load: the depth prepass (or a feature) drew; the opaque depth is there
+    std::array<float, 4> clearColor{};   ///< the background where nothing is drawn (linear), with colorLoad Clear
+    uint32_t items = 0;                  ///< how many items drawGBuffer() draws (> 0 when recordOpaque is called)
+    // The camera's descriptor set and frame data offset: filled later in render(), read when the passes run.
+    const rhi::ResourceSet* frameSet = nullptr;
+    const size_t* frameOffset = nullptr;
+    /// Declares what the lighting samples through the frame set to a pass (shadow maps, sky, clouds, screen-space
+    /// effects), so the graph orders the passes and transitions those textures.
+    std::function<void(RGBuilder&)> reads;
+    /// Draws the path's items with their G-buffer stage, inside a raster pass whose color targets are the
+    /// path's gbufferFormats() in that order and whose depth is `depth` (depth test less-or-equal, depth write on).
+    std::function<void(RGContext&)> drawGBuffer;
+    RenderStats* stats = nullptr;        ///< this render()'s counters (draw calls)
+};
+
+/// The shader warm-up (SceneRenderer::prewarmEngine, docs/design/pipeline-cache.md), inside an rhi::AsyncPipelines scope.
+struct LightingPathPrewarm {
+    rhi::Format color = rhi::Format::Undefined;  ///< the camera color
+    const QualityLevel* quality = nullptr;
+};
+
+class LightingPath {
+public:
+    virtual ~LightingPath() = default;
+    virtual bool init(SceneRenderer& renderer, const LightingPathInit& in, std::string* error) = 0;
+    virtual void shutdown() = 0;
+    /// The color targets its G-buffer pass draws the items into (the G-buffer stages of the shaders write
+    /// shaders/lib/me_gbuffer.slang's three targets). The renderer makes every shader's G-buffer pipeline for them.
+    virtual std::span<const rhi::Format> gbufferFormats() const = 0;
+    virtual bool acceptsView(const LightingPathView& /*view*/) { return true; }
+    virtual bool recordOpaque(const LightingPathFrame& frame) = 0;
+    virtual void prewarm(const LightingPathPrewarm& /*p*/) {}
+    virtual void dropTarget(uint32_t /*target*/) {}  ///< a render target is gone: what was kept for it
+};
+
+struct LightingPathType {
+    std::string id;                                         ///< the package: "me.render.deferred"
+    RenderPath path = RenderPath::Deferred;                 ///< the render path it implements
+    std::function<std::unique_ptr<LightingPath>()> create;
+    /// The lowest renderer tier it runs on (docs/design/rhi.md); a lower device stays clustered forward.
+    rhi::Tier tier = rhi::Tier::Compat;
+};
+
+class LightingPathRegistry {
+public:
+    static LightingPathRegistry& instance();
+    void add(LightingPathType type);  ///< replaces a type with the same id
+    void remove(std::string_view id);
+    const LightingPathType* find(std::string_view id) const;
+    /// The type that implements a render path on a device of this tier (nullptr: none, the renderer stays
+    /// clustered forward). ClusteredForward is the renderer's own: always nullptr.
+    const LightingPathType* forPath(RenderPath path, rhi::Tier tier) const;
+    const std::vector<LightingPathType>& types() const { return types_; }
+    /// Changes whenever the registry does (renderers then recreate their lighting path).
+    uint64_t version() const { return version_; }
+
+private:
+    std::vector<LightingPathType> types_;
+    uint64_t version_ = 1;
+};
+
+/// Whether opaque items drawn with this shader can go to a lighting path: it has a G-buffer stage, draws meshes
+/// (not particles, not full screen), is opaque and keeps the standard depth state (written, tested less or
+/// less-or-equal; other tests rely on the forward pass's order). Its cull mode and alpha clip do not matter.
+bool gbufferEligible(const CompiledShader& shader);
+
+}  // namespace me::render

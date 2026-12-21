@@ -271,9 +271,29 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         if (qa != qb) return qa < qb;
         return distance2(a) > distance2(b);
     });
+    // a lighting path (Render path in Project Settings > Rendering, LightingPath.h): the opaque items it can draw go
+    // first, in their order; the rest of the opaque items keep theirs after them and are drawn forward
+    syncLightingPath();
+    size_t gbufferCount = 0;
+    if (lightingPath_) {
+        LightingPathView lv;
+        lv.samples = msaaSamples();
+        lv.orthographic = view.orthographic;
+        lv.quality = &quality_;
+        if (lv.samples <= 1 && lightingPath_->acceptsView(lv)) {
+            // (a shader whose G-buffer pipeline failed is lit forward from the next frame on)
+            const auto firstForward = std::stable_partition(sorted_.begin(), firstTransparent, [&](const DrawItem& i) {
+                const GpuShader& sh = shaderOf(i);
+                return !sh.gbufferFailed && gbufferEligible(*sh.meta);
+            });
+            gbufferCount = static_cast<size_t>(firstForward - sorted_.begin());
+        }
+    }
+    lightingPathItems_ = 0;
     const size_t opaqueCount = static_cast<size_t>(firstTransparent - sorted_.begin());
 
     build_ = FrameBuild{};
+    build_.gbufferCount = gbufferCount;
     build_.view = &view;
     build_.frameIndex = frameIndex;
     build_.opaqueCount = opaqueCount;
@@ -751,6 +771,36 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     };
     graph_.endGroup();  // Depth and Screen Effects
     graph_.beginGroup("Opaque");
+    // the lighting path's items: drawn and lit by its passes; the forward opaque pass then draws the others over them
+    size_t forwardBegin = 0;
+    if (lightingPath_ && build_.gbufferCount > 0 && !msaa) {
+        LightingPathFrame lf;
+        lf.graph = &graph_;
+        lf.frameIndex = frameIndex;
+        lf.target = current_;
+        lf.width = width_;
+        lf.height = height_;
+        lf.color = build_.color;
+        lf.depth = build_.depth;
+        lf.colorLoad = build_.colorStarted ? RGLoad::Load : RGLoad::Clear;
+        lf.depthLoad = build_.depthStarted ? RGLoad::Load : RGLoad::Clear;
+        lf.clearColor = clearColor;
+        lf.items = static_cast<uint32_t>(build_.gbufferCount);
+        lf.frameSet = &build_.frameSet;
+        lf.frameOffset = &build_.frameOffset;
+        lf.reads = [readShadows, readEnvironment, readScreenEffects](RGBuilder& b) {
+            readShadows(b);
+            readEnvironment(b);
+            readScreenEffects(b);
+        };
+        lf.drawGBuffer = [this](RGContext& c) { drawGBuffer(c); };
+        lf.stats = &stats_;
+        if (lightingPath_->recordOpaque(lf)) {
+            forwardBegin = build_.gbufferCount;
+            lightingPathItems_ = build_.gbufferCount;
+            build_.colorStarted = build_.depthStarted = true;
+        }
+    }
     if (msaa) {
         graph_.addPass("Opaque (MSAA)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
             b.setColor(0, msColor, RGLoad::Clear, clearColor);
@@ -771,8 +821,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             readShadows(b);
             readEnvironment(b);
             readScreenEffects(b);
-            return [this, opaqueCount, terrainVisible](RGContext& c) {
-                drawRange(c, 0, opaqueCount, false);
+            return [this, forwardBegin, opaqueCount, terrainVisible](RGContext& c) {
+                drawRange(c, forwardBegin, opaqueCount, false);
                 if (terrainVisible) drawExtensionsOpaque(c);
                 drawExtensionEffects(c);
             };
@@ -1370,6 +1420,7 @@ void SceneRenderer::shutdown() {
     rhi::Device& device = *ctx_;
     ctx_->waitIdle();
     destroyFeatures();
+    shutdownLightingPath();
     shutdownExtensions();  // first: they destroy shaders and materials of their own (effects)
     extensionsVersion_ = 0;  // a renderer that is set up again makes them again
     if (motionPipeline_) {
@@ -1437,6 +1488,7 @@ void SceneRenderer::shutdown() {
         if (s.shadowPipeline) device.destroyPipeline(s.shadowPipeline);
         for (rhi::Pipeline p : s.prepassPipeline)
             if (p) device.destroyPipeline(p);
+        if (s.gbufferPipeline) device.destroyPipeline(s.gbufferPipeline);
         for (const PipelineVariant& v : s.variants)
             if (v.pipeline) device.destroyPipeline(v.pipeline);
     }

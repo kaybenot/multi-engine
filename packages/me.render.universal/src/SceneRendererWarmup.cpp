@@ -37,6 +37,7 @@ uint64_t SceneRenderer::pipelineSettingsHash() const {
                            (uint64_t{quality_.contactShadowSteps > 0} << 32));
     h = hashCombine(h, (uint64_t{shadowSettings_.enabled} << 0) | (uint64_t{shadowSettings_.contact.enabled} << 1) |
                            (uint64_t{shadowSettings_.precision == ShadowPrecision::Depth16} << 2));
+    h = hashCombine(h, static_cast<uint64_t>(renderPath_) + 1);  // a lighting path: the shaders' G-buffer pipelines
     return h;
 }
 
@@ -52,7 +53,15 @@ void SceneRenderer::prewarmEngine() {
     if (fog_) fog_->prewarm(kHdrFormat);
     if (clouds_) clouds_->prewarm(kHdrFormat);
     if (effects_) effects_->prewarm(kHdrFormat, kDepthFormat, samples);
-    // the built-in and default materials (and any shader loaded so far): MSAA, prepass, shadows
+    // the lighting path of the render path (LightingPath.h): its own pipelines
+    syncLightingPath();
+    if (lightingPath_) {
+        LightingPathPrewarm lp;
+        lp.color = kHdrFormat;
+        lp.quality = &quality_;
+        lightingPath_->prewarm(lp);
+    }
+    // the built-in and default materials (and any shader loaded so far): MSAA, prepass, shadows, G-buffer
     for (ShaderHandle h = 0; h < shaders_.size(); ++h)
         if (shaders_[h].alive && !shaders_[h].meta->state.fullScreen) prewarmShader(h);
     // renderer extensions (terrain, water): their pipelines for these targets
@@ -94,6 +103,7 @@ void SceneRenderer::prewarmShader(ShaderHandle shader) {
         prepassAlphaClip_ = clip;
     }
     if (ensureShadowMaps()) shadowPipelineFor(shader);
+    if (lightingPath_ && samples <= 1 && gbufferEligible(*shaders_[shader].meta)) gbufferPipelineFor(shader, lightingPath_->gbufferFormats());
     // the DrawRenderers variants of renderer features (prewarmFeatures)
     for (const FeatureVariant& v : featureVariants_) prewarmFeatureVariant(shader, v);
 }

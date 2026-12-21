@@ -93,13 +93,15 @@ struct PlayerSettings {
 // A package installed into the project (Packages/<id>) from git, a folder or a registry.
 struct PackageRef {
     std::string id;
-    std::string source;  // "git+https://...#tag", "file:../shared/inventory", "registry:<id>@<version>"
+    std::string source;     // "git+https://...#tag", "file:../shared/inventory", "registry:<id>@<version>"
+    std::string publicKey;  // "ed25519:...": the key it was installed signed with (updates must use it too)
 };
 
 struct PackageSettings {
     std::map<std::string, bool> enabled;  // packages switched on/off (missing = the package's default)
     std::vector<PackageRef> installed;    // project packages and where they come from
-    std::string registry;                 // URL of a package index (JSON); empty = none
+    std::string registry;                 // URL of a package index (JSON); empty = the engine's public registry
+    bool requireSigned = false;           // project packages load native code only when signed
 };
 
 struct ProjectSettings {

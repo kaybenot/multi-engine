@@ -79,9 +79,15 @@ json packagesJson(const PackageSettings& s) {
     json enabled = json::object();
     for (const auto& [id, on] : s.enabled) enabled[id] = on;
     json installed = json::array();
-    for (const auto& p : s.installed) installed.push_back({{"id", p.id}, {"source", p.source}});
+    for (const auto& p : s.installed) {
+        json ref{{"id", p.id}, {"source", p.source}};
+        if (!p.publicKey.empty()) ref["publicKey"] = p.publicKey;
+        installed.push_back(std::move(ref));
+    }
     // Key names kept from engine 0.3 ("modules" / "packages"), so older projects open unchanged.
-    return {{"modules", enabled}, {"packages", installed}, {"registry", s.registry}};
+    json j{{"modules", enabled}, {"packages", installed}, {"registry", s.registry}};
+    if (s.requireSigned) j["requireSigned"] = true;
+    return j;
 }
 void packagesFrom(const json& j, PackageSettings& s) {
     if (!j.is_object()) return;
@@ -100,10 +106,12 @@ void packagesFrom(const json& j, PackageSettings& s) {
             PackageRef ref;
             jsonRead(p, "id", ref.id);
             jsonRead(p, "source", ref.source);
+            jsonRead(p, "publicKey", ref.publicKey);
             if (!ref.id.empty()) s.installed.push_back(ref);
         }
     }
     jsonRead(j, "registry", s.registry);
+    s.requireSigned = j.value("requireSigned", false);
 }
 
 struct Section {
