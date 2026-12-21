@@ -17,6 +17,8 @@ me_add_package(
         src/RootMotion.cpp
         src/ClipSequence.cpp
         src/RuntimeIk.cpp
+        src/FootPlacement.cpp
+        src/HitCapsules.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
         src/PropertyAnimation.cpp

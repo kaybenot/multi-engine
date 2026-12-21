@@ -888,7 +888,7 @@ bool writeModelImport(AssetDatabase& assets, AssetId id, ModelImport& model, std
     // the takes become Studio clips ("<Model> Animations/<Take>.clip") and the model plays those (docs/design/animation-studio.md):
     // the takes as imported are kept in .source.anim for "Replace" in the studio
     if (info && anim::convertsTakes(meta)) {
-        if (!anim::writeClips(takes, model.clips, error)) return false;
+        if (!anim::writeClips(takes, model.clips, error, anim::ClipCompression::off())) return false;  // the source, exact
         anim::AnimationClipSet play;
         const anim::ConvertReport report = anim::convertModelTakes(info->path, id, model.clips, play);
         for (const std::string& w : report.warnings) logWarn("import: {}: {}", info->relative, w);

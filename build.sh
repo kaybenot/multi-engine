@@ -8,7 +8,7 @@
 #                                   also run on PostgreSQL / MySQL when ME_TEST_POSTGRES / ME_TEST_MYSQL are set).
 #                                   Tests run in Debug by default (the engine's assertions on): ./build.sh release test
 #    ./build.sh runtime             only the game executables (GameServer + GameClient)
-#    ./build.sh server              only the dedicated server (no graphics libraries needed)
+#    ./build.sh server              only the dedicated server and the rendezvous service (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
 #    ./build.sh clean               remove build/linux-* (build/macos-*) and bin/
 #
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
         clean) ACTION=clean ;;
         force) FORCE=1 ;;
         runtime) TARGETS=(GameServer GameClient); TESTS=OFF ;;
-        server) TARGETS=(GameServer); GRAPHICS=OFF; TESTS=OFF ;;
+        server) TARGETS=(GameServer MultiEngineRendezvous); GRAPHICS=OFF; TESTS=OFF ;;
         editor) ACTION=editor; shift; EDITOR_ARGS=("$@"); break ;;
         *) echo "Unknown argument: $1"; exit 2 ;;
     esac

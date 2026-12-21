@@ -81,6 +81,7 @@ public:
     bool openToNetwork(ClientHost& client, uint16_t port, std::string* error) override;
     void closeToNetwork(ClientHost& client) override;
     bool openToNetworkActive(const ClientHost& client) const override;
+    bool networkReach(const ClientHost& client, TransportReach& out) const override;
     bool quitRequested() const { return quitRequested_; }  // the game's code asked to close (Session.Quit)
 
     // The same requests without a client (the game client's command line, tests).
@@ -90,6 +91,7 @@ public:
     bool openToNetwork(uint16_t port, std::string* error = nullptr);
     void closeToNetwork();
     bool openToNetworkActive() const { return local_ && local_->openToNetworkActive(); }
+    bool networkReach(TransportReach& out) const { return local_ && local_->networkReach(out); }
 
     SessionMode mode() const { return mode_; }
     ClientHost* client() { return client_.get(); }
