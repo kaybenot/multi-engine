@@ -989,7 +989,7 @@ static void testReplicationConverges() {
     ps.clientCount = 3;
     ps.network = {.latencyMs = 80, .jitterMs = 40, .lossPercent = 15};
     ps.server.interestRadius = 150;
-    ps.server.snapshotBudgetBytes = 600;  // small budget => exercises prioritization/starvation
+    ps.server.snapshotBudgetBytes = 300;  // small budget => exercises prioritization/starvation
     PlaySession session(module, ps);
     CHECK(session.start());
 
@@ -4889,8 +4889,295 @@ static void testReplicationFingerprint() {
     // have a credential), one frame later than before: 150 snapshots instead of 151.
     // Transform rotation as a quaternion: the demo's NPCs turn every tick, which now costs 32 bits
     // ("smallest three") instead of a 12-bit yaw; spawns are smaller (no reliable pitch / roll).
-    const ReplicationFingerprint before{2704, 120857, 456, 0, {36413, 49240, 36233}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 9 (crowds, docs/design/crowd-replication.md): numeric fields as differences to confirmed values and the
+    // distance-based send rate halve the unreliable bytes (120857 before).
+    const ReplicationFingerprint before{2704, 60473, 456, 0, {21695, 22537, 18102}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
+}
+
+// ---------------------------------------------------------------- crowds (docs/design/crowd-replication.md)
+
+// Numeric fields as differences to a confirmed value: the same bits as the full encoding gives, fewer of them, angles the
+// short way round, and a difference to a value the client does not have is skipped without losing the stream.
+static void testDeltaFields() {
+    struct D {
+        int32_t i;
+        uint64_t u;
+        float q;
+        float a;
+        Vec3 p;
+        float raw;
+    };
+    ComponentRegistry reg;
+    CHECK(reg.add<D>("T.Delta", {ME_FIELD(D, i, Int, Unreliable), ME_FIELD(D, u, UInt, Unreliable), ME_FIELD_Q(D, q, Float, Unreliable, 16, -100.0f, 100.0f),
+                                 ME_FIELD_ANGLE(D, a, Float, Unreliable, 24), ME_FIELD_Q(D, p, Vec3, Unreliable, 24, -kWorldExtent, kWorldExtent),
+                                 ME_FIELD(D, raw, Float, Unreliable)}));
+    reg.finalize();
+    const ComponentDesc& desc = reg.get(reg.idOf("T.Delta"));
+    CHECK(proto::deltaLaneCount(desc) == 7);  // i, u, q, a, p x 3; raw floats are sent as they are
+    const uint64_t all = desc.allFieldsMask();
+    const D before{1000000, 5000000000ull, 12.3f, kPi - 0.0001f, {1000.0f, 2.0f, -3000.0f}, 1.5f};
+    const D after{1000003, 5000000007ull, 12.31f, -kPi + 0.0001f, {1000.25f, 2.0f, -3000.5f}, 2.5f};
+
+    // tick 10: in full, recorded by the client
+    proto::DeltaHistory history;
+    BitWriter full;
+    CHECK(proto::writeSnapshotFields(full, desc, reinterpret_cast<const uint8_t*>(&before), all, {}) == 0);
+    D seen{};
+    uint64_t missing = 0;
+    {
+        BitReader r(full.bytes());
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&seen), all, 10, &history, true, &missing) && missing == 0);
+    }
+    D expected{};  // what the old full encoding gives
+    {
+        BitWriter w;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&before), all);
+        BitReader r(w.bytes());
+        CHECK(proto::readFields(r, desc, reinterpret_cast<uint8_t*>(&expected), all));
+    }
+    CHECK(std::memcmp(&seen, &expected, sizeof(D)) == 0);
+
+    // tick 14: differences to tick 10 (the server's acked copy holds the raw values it sent then); the angle crossed
+    // from +pi to -pi: a small difference the short way round
+    const Tick fieldTicks[6] = {10, 10, 10, 10, 10, 10};
+    BitWriter delta;
+    CHECK(proto::writeSnapshotFields(delta, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), fieldTicks, 14}) == 5);
+    delta.writeBits(0x2A, 6);  // whatever follows must still be read right
+    BitWriter afterFull;
+    proto::writeSnapshotFields(afterFull, desc, reinterpret_cast<const uint8_t*>(&after), all, {});
+    std::printf("  one component: %zu bits in full, %zu as differences\n", afterFull.bitCount(), delta.bitCount() - 6);
+    CHECK(delta.bitCount() - 6 < afterFull.bitCount() * 2 / 3);
+    {
+        BitReader r(delta.bytes());
+        D now = seen;
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&now), all, 14, &history, true, &missing) && missing == 0);
+        CHECK(r.readBits(6) == 0x2A);
+        D want{};
+        BitWriter w;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&after), all);
+        BitReader rf(w.bytes());
+        CHECK(proto::readFields(rf, desc, reinterpret_cast<uint8_t*>(&want), all));
+        CHECK(std::memcmp(&now, &want, sizeof(D)) == 0);  // bit for bit what the full encoding gives
+        CHECK(now.i == 1000003 && now.u == 5000000007ull && std::abs(now.a - (-kPi + 0.0001f)) < 1e-5f);
+    }
+    // a client without tick 10 (another history): those fields are left alone and reported, the rest is read
+    {
+        proto::DeltaHistory empty;
+        BitReader r(delta.bytes());
+        D now{};
+        missing = 0;
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&now), all, 14, &empty, true, &missing));
+        CHECK(missing == (all & ~(uint64_t{1} << 5)) && now.raw == 2.5f && now.i == 0);
+        CHECK(r.readBits(6) == 0x2A);
+    }
+    // a baseline older than the window: in full
+    const Tick old[6] = {1, 1, 1, 1, 1, 1};
+    BitWriter tooOld;
+    CHECK(proto::writeSnapshotFields(tooOld, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), old, 1 + proto::kDeltaWindow}) == 0);
+    // malformed: an age of 0
+    BitWriter bad;
+    bad.writeBool(true);
+    bad.writeBits(0, proto::kDeltaAgeBits);
+    bad.writeBits(0, 8);
+    BitReader r(bad.bytes());
+    D sink{};
+    CHECK(!proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&sink), 1, 20, &history, true, &missing));
+}
+
+namespace {
+struct CrowdHot {
+    int32_t count = 0;
+};
+struct CrowdCold {
+    int32_t count = 0;
+};
+// A crowd around a player who stands still: NPCs walking in circles at every distance up to the view distance.
+class CrowdModule final : public IGameModule {
+public:
+    const char* name() const override { return "crowd-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        c.add<CrowdHot>("T.CrowdHot", {ME_FIELD(CrowdHot, count, Int, Unreliable)});
+        c.add<CrowdCold>("T.CrowdCold", {ME_FIELD(CrowdCold, count, Int, Unreliable)});
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(MapInstance& s, CrowdModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            std::mt19937 rng(7);
+            std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+            for (int i = 0; i < m_.count; ++i) {
+                const EntityId e = w.create();
+                Npc npc{e, 5.0f + 105.0f * std::sqrt(unit(rng)), unit(rng) * 2 * kPi, 1.5f / (5.0f + 10.0f * unit(rng))};
+                npcs_.push_back(npc);
+                w.add<Transform>(e)->position = place(npc, 0.0f);
+                if (m_.counters) {
+                    if (i % 2) w.add<CrowdHot>(e);
+                    else w.add<CrowdCold>(e);
+                }
+            }
+        }
+        void onClientConnected(ClientId c) override {
+            const EntityId e = s_.world().create();
+            s_.world().add<Transform>(e);
+            s_.world().setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+        void onTick(float dt) override {
+            if (!m_.moving) return;
+            time_ += dt;
+            World& w = s_.world();
+            for (const Npc& npc : npcs_) {
+                Transform* t = w.get<Transform>(npc.entity);
+                t->position = place(npc, time_);
+                t->rotation = quatFromYawPitchRoll(npc.phase + npc.speed * time_);
+                if (auto* hot = w.get<CrowdHot>(npc.entity)) ++hot->count;
+                if (auto* cold = w.get<CrowdCold>(npc.entity)) ++cold->count;
+            }
+        }
+
+    private:
+        struct Npc {
+            EntityId entity;
+            float radius, phase, speed;
+        };
+        static Vec3 place(const Npc& n, float t) {
+            const float a = n.phase + n.speed * t;
+            return {n.radius * std::cos(a), 0.0f, n.radius * std::sin(a)};
+        }
+        MapInstance& s_;
+        CrowdModule& m_;
+        std::vector<Npc> npcs_;
+        float time_ = 0.0f;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    int count = 300;
+    bool counters = false;
+    bool moving = true;
+};
+
+struct CrowdRun {
+    uint64_t unreliableBytes = 0, deltaFields = 0, deferred = 0, truncated = 0;
+    size_t mismatches = 0, known = 0;
+    float stalledFrames = 0.0f;  // share of frames in which a far NPC stood still on the client while it walked
+    double hotLag = 0.0, coldLag = 0.0;  // ticks the counters are behind on the client, on average
+    float tickMs = 0.0f;                 // the server's tick while the crowd walked (smoothed)
+};
+
+CrowdRun runCrowd(bool deltas, uint32_t farInterval, uint32_t budget, bool counters, float hotPriority) {
+    CrowdModule module;
+    module.counters = counters;
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.network = {.latencyMs = 50};
+    ps.server.snapshotBudgetBytes = budget;
+    ps.server.crowd.deltaCompression = deltas;
+    ps.server.crowd.farSendInterval = farInterval;
+    if (hotPriority != 1.0f) ps.server.crowd.priorities = {{"T.CrowdHot", hotPriority}};
+    ps.seed = 5;
+    PlaySession session(module, ps);
+    CrowdRun run;
+    if (!session.start()) return run;
+    const float dt = 1.0f / 60.0f;
+    MapInstance& server = *session.server().defaultInstance();
+    World& sw = server.world();
+    ClientHost& client = session.client(0);
+    // a far NPC (about 100 m away) to watch on the client
+    EntityId far = kInvalidEntity;
+    for (EntityId e : sw.entitiesWith(sw.registry().idOf(kTransformName)))
+        if (const auto* t = sw.get<Transform>(e); t && std::sqrt(t->position.x * t->position.x + t->position.z * t->position.z) > 95.0f) {
+            far = e;
+            break;
+        }
+    Vec3 last{};
+    int frames = 0, stalled = 0;
+    uint64_t lagSamples = 0;
+    for (int i = 0; i < 60 * 8; ++i) {
+        session.update(dt);
+        Transform seen;
+        if (i > 60 * 3 && client.sampleTransform(far, seen)) {
+            ++frames;
+            if (distanceSq(seen.position, last) < 1e-8f) ++stalled;
+            last = seen.position;
+        }
+        if (counters && i > 60 * 3 && i % 10 == 0) {
+            for (EntityId e : sw.entitiesWith(sw.registry().idOf("T.CrowdHot")))
+                if (const auto* c = client.world().get<CrowdHot>(e)) run.hotLag += sw.get<CrowdHot>(e)->count - c->count, ++lagSamples;
+            for (EntityId e : sw.entitiesWith(sw.registry().idOf("T.CrowdCold")))
+                if (const auto* c = client.world().get<CrowdCold>(e)) run.coldLag += sw.get<CrowdCold>(e)->count - c->count;
+        }
+    }
+    if (lagSamples) run.hotLag /= static_cast<double>(lagSamples), run.coldLag /= static_cast<double>(lagSamples);
+    run.stalledFrames = frames ? static_cast<float>(stalled) / static_cast<float>(frames) : 1.0f;
+    run.tickMs = server.stats().tickMsAverage;
+    module.moving = false;
+    for (int i = 0; i < 60 * 3; ++i) session.update(dt);
+    const auto& stats = server.stats();
+    run.unreliableBytes = stats.unreliableBytes;
+    run.deltaFields = stats.deltaFields;
+    run.deferred = stats.updatesDeferred;
+    run.truncated = stats.snapshotsTruncated;
+    sw.forEachEntity([&](EntityId e) {
+        if (!server.knows(client.id(), e)) return;
+        ++run.known;
+        const auto* st = sw.get<Transform>(e);
+        const auto* ct = client.world().get<Transform>(e);
+        if (!st || !ct || std::sqrt(distanceSq(st->position, ct->position)) > 0.01f || angleBetween(st->rotation, ct->rotation) > 0.01f) ++run.mismatches;
+        if (const auto* h = sw.get<CrowdHot>(e)) {
+            const auto* c = client.world().get<CrowdHot>(e);
+            if (!c || c->count != h->count) ++run.mismatches;
+        }
+    });
+    return run;
+}
+}  // namespace
+
+// A crowd: fewer bytes with differences, fewer again with the distance-based send rate, the same state on the client in the
+// end, far entities still moving smoothly; and with a small budget, the component type with the higher priority goes first.
+static void testCrowdReplication() {
+    {  // Project Settings > Network > Crowds reach the server
+        NetworkSettings n;
+        n.crowd.deltaCompression = false;
+        n.crowd.farSendInterval = 5;
+        n.crowd.priorities = {{"T.CrowdHot", 3.0f}};
+        NetworkSettings back;
+        back.read(nlohmann::json::parse(n.write().dump()));
+        CHECK(!back.crowd.deltaCompression && back.crowd.farSendInterval == 5 && back.crowd.priorities.size() == 1 &&
+              back.crowd.priorities[0].first == "T.CrowdHot" && back.crowd.priorities[0].second == 3.0f);
+        back.read(nlohmann::json::parse(R"({"crowd": {"farSendInterval": 99, "priorities": {"X": -4}}})"));
+        CHECK(back.crowd.farSendInterval == 8 && back.crowd.priorities[0].second == 0.01f);
+        ProjectSettings ps;
+        ps.set(n);
+        const ServerSettings server = serverSettings(ps);
+        CHECK(!server.crowd.deltaCompression && server.crowd.farSendInterval == 5 && server.crowd.priorities.size() == 1);
+    }
+    const CrowdRun off = runCrowd(false, 1, 60000, false, 1.0f);
+    const CrowdRun deltas = runCrowd(true, 1, 60000, false, 1.0f);
+    const CrowdRun both = runCrowd(true, 3, 60000, false, 1.0f);
+    std::printf("  300 NPCs, 8 s at 20 Hz, unreliable bytes: %llu in full, %llu with differences (%llu fields), %llu with the send rate too (%llu updates deferred)\n",
+                (unsigned long long)off.unreliableBytes, (unsigned long long)deltas.unreliableBytes, (unsigned long long)deltas.deltaFields,
+                (unsigned long long)both.unreliableBytes, (unsigned long long)both.deferred);
+    std::printf("  a far NPC stood still in %.1f%% / %.1f%% / %.1f%% of the frames; server tick %.3f / %.3f / %.3f ms\n", off.stalledFrames * 100,
+                deltas.stalledFrames * 100, both.stalledFrames * 100, off.tickMs, deltas.tickMs, both.tickMs);
+    CHECK(off.known == 301 && deltas.known == 301 && both.known == 301);
+    CHECK(off.mismatches == 0 && deltas.mismatches == 0 && both.mismatches == 0);
+    CHECK(off.deltaFields == 0 && deltas.deltaFields > 0 && deltas.deferred == 0 && both.deferred > 0);
+    CHECK(deltas.unreliableBytes < off.unreliableBytes * 4 / 5);
+    CHECK(both.unreliableBytes < deltas.unreliableBytes * 4 / 5);
+    CHECK(both.stalledFrames < 0.05f);  // interpolated over the longer gaps, not held
+
+    // priorities: a budget too small for everything; T.CrowdHot entities come first
+    const CrowdRun even = runCrowd(true, 1, 1500, true, 1.0f);
+    const CrowdRun hot = runCrowd(true, 1, 1500, true, 4.0f);
+    std::printf("  budget 1500 B: counters behind by %.1f / %.1f ticks (equal priority), %.1f / %.1f (T.CrowdHot priority 4)\n", even.hotLag,
+                even.coldLag, hot.hotLag, hot.coldLag);
+    CHECK(even.truncated > 0 && hot.truncated > 0);
+    CHECK(hot.hotLag < hot.coldLag * 0.75);
+    CHECK(hot.hotLag < even.hotLag);
+    CHECK(hot.mismatches == 0);  // everything arrives once nothing changes
 }
 
 // ---------------------------------------------------------------- maps
@@ -5959,6 +6246,8 @@ int main(int argc, char** argv) {
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
+        {"delta fields (crowds)", testDeltaFields},
+        {"crowd replication", testCrowdReplication},
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},

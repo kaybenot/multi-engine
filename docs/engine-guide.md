@@ -131,7 +131,7 @@ Edit → Project Settings. Each section is a separate file in `ProjectSettings/`
 |---|---|
 | `Player.json` | the game's name for players (window title, exe name), company, version, window size, full screen, vsync, where the client keeps Prefs (user folder or game folder), whether builds pack their content and how hard they compress it |
 | `Input.json` | input actions: maps, actions, bindings, composites, interactions, stick dead zone, press threshold (Input Actions window) |
-| `Network.json` | port, tickrate, view distance (AOI), max clients, snapshot budget, interpolation delay |
+| `Network.json` | port, tickrate, view distance (AOI), max clients, snapshot budget, interpolation delay, crowds (differences, send rate by distance, component priorities) |
 | `Prediction.json` | player character prediction: on/off, correction threshold, smoothing, teleport distance |
 | `Physics.json` | gravity, simulation steps per second, body limit, push force of characters, collision layers and their matrix (a page added by the physics package; C#: `PhysicsLayers`) |
 | `Rendering.json` | render path (clustered forward), max lights in view, shadows (`shadows`: filter, PCF kernel, depth precision, cascades, distance, atlas, shadow caching, bias) |
@@ -516,7 +516,8 @@ The database code is in C# (`managed/Engine.Managed/Database`, through ADO.NET).
 | **`Unreliable` fields** (position) | Unreliable channel. A field is sent until the client acknowledges it (ACK: the newest tick + a bitmask of the 32 previous). A lost packet breaks nothing; whole packets are never retransmitted. |
 | **`Reliable` / `OwnerOnly` fields** (HP, gold) | Reliable, ordered channel, sent only on change. |
 | **AOI (interest management)** | A 2D grid. A client gets only entities within `interestRadius` of its "viewer", with hysteresis when leaving. Spawn and despawn are automatic. |
-| **Bandwidth budget** | A snapshot has about 1200 B per client per tick. Entities that did not fit get a higher priority in the next tick. |
+| **Bandwidth budget** | A snapshot has about 1200 B per client per tick. Entities that did not fit get a higher priority in the next tick; component types can have their own priority (Network → Crowds). |
+| **Crowds** | Numbers (integers, quantized floats, positions) go as differences to the values the client confirmed; entities beyond 40 m are sent less often (up to every 3rd tick at the view distance) and clients interpolate over the longer gaps. A crowd of 300 NPCs costs about half the bytes ([design](design/crowd-replication.md)). |
 | **Quantisation** | `[Quantize(min, max, bits)]`: a position takes 24 bits per axis instead of 32. Rotation (`Transform.Rotation`, a quaternion, and any `Quaternion` field) goes as "smallest three": 2 bits + 3 × 10 bits, error below 0.2°. `[Angle]` wraps an angle into its range (instead of clamping), so an angle that grows forever on the server reaches clients correctly. |
 | **Interpolation** | The client renders about 100 ms in the past and interpolates between states: position linearly, rotation by slerp, both from the same moment (`ClientNet.TryGetInterpolated`). |
 | **RPC** | Typed messages. The ID is an FNV-1a hash of the name, computed the same way in C++ and C#. The server rejects unknown IDs and messages in the wrong direction. |

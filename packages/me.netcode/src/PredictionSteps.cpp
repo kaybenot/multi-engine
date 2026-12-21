@@ -297,7 +297,11 @@ NetTime ClientHost::classicDelay() const {
 
 double ClientHost::viewTick(EntityId e) const {
     NetTime delay;
-    if (!clock_.synced() || !views_.delayOf(e, classicDelay(), delay)) return renderTick_;
+    if (!clock_.synced() || !views_.delayOf(e, classicDelay(), delay)) {
+        if (rates_.empty()) return renderTick_;
+        const auto rate = rates_.find(e);  // sent less often (far away): further back
+        return rate != rates_.end() ? renderTick_ - rate->second.lag : renderTick_;
+    }
     return static_cast<double>(netNow_ - delay) * static_cast<double>(tickRate_) / 1e6;
 }
 

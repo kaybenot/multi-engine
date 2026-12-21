@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace me {
 
@@ -59,6 +61,14 @@ struct NetworkSettings {
         bool encryption = true;             // encrypted connections (server and client must agree; off: plain UDP)
         float maxRewindMs = 250.0f;         // lag compensation: a shot never sees the world further back than this
     } security;
+    // Many entities in view (docs/design/crowd-replication.md; ServerSettings::crowd). JSON: "crowd": {...}.
+    struct Crowd {
+        bool deltaCompression = true;     // numeric fields as differences to the values the client confirmed
+        float fullRateDistance = 40.0f;   // m: closer entities are sent every tick...
+        uint32_t farSendInterval = 3;     // ...farther ones less often, every Nth tick at the view distance (1: off, at most 8)
+        // component type -> priority when the snapshot budget runs out (1 = normal). JSON: {"Name": priority, ...}
+        std::vector<std::pair<std::string, float>> priorities;
+    } crowd;
     struct Local {
         uint32_t tickRate = 60;             // Hz
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
