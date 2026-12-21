@@ -18,6 +18,7 @@ constexpr uint32_t kShaderMagic = 0x4453454D;  // "MESD"
 constexpr uint32_t kShaderVersion = 1;
 constexpr uint32_t kCompatTag = 0x54504D43;   // "CMPT": the Compat tier's stages follow
 constexpr uint32_t kWgslTag = 0x4C534757;     // "WGSL": the WebGPU stages follow
+constexpr uint32_t kGBufferTag = 0x46554247;  // "GBUF": the G-buffer stages follow (Full, Compat, WebGPU)
 constexpr uint32_t kTextureMagic = 0x5845544D;  // "MTEX"
 constexpr uint32_t kTextureVersion = 1;
 
@@ -157,6 +158,14 @@ std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
             out.insert(out.end(), p, p + code->size() * 4);
         }
     }
+    if (!shader.gbufferSpirv.empty() || !shader.compatGBufferSpirv.empty() || !shader.wgslGBuffer.empty()) {
+        appendU32(out, kGBufferTag);
+        for (const auto* code : {&shader.gbufferSpirv, &shader.compatGBufferSpirv, &shader.wgslGBuffer}) {
+            appendU32(out, static_cast<uint32_t>(code->size()));
+            const auto* p = reinterpret_cast<const uint8_t*>(code->data());
+            out.insert(out.end(), p, p + code->size() * 4);
+        }
+    }
     return out;
 }
 
@@ -198,12 +207,16 @@ bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader&
     shader.wgslVertex.clear();
     shader.wgslFragment.clear();
     shader.wgslShadow.clear();
-    // tagged sections in any order after the stages: CMPT (Compat SPIR-V), WGSL (WebGPU)
+    shader.gbufferSpirv.clear();
+    shader.compatGBufferSpirv.clear();
+    shader.wgslGBuffer.clear();
+    // tagged sections in any order after the stages: CMPT (Compat SPIR-V), WGSL (WebGPU), GBUF (G-buffer stages)
     while (r.ok && r.at + 4 <= bytes.size()) {
         const uint32_t tag = r.u32();
         std::vector<uint32_t>* codes[3] = {};
         if (tag == kCompatTag) codes[0] = &shader.compatVertexSpirv, codes[1] = &shader.compatFragmentSpirv, codes[2] = &shader.compatShadowSpirv;
         else if (tag == kWgslTag) codes[0] = &shader.wgslVertex, codes[1] = &shader.wgslFragment, codes[2] = &shader.wgslShadow;
+        else if (tag == kGBufferTag) codes[0] = &shader.gbufferSpirv, codes[1] = &shader.compatGBufferSpirv, codes[2] = &shader.wgslGBuffer;
         else break;
         for (auto* code : codes) {
             code->resize(r.u32());

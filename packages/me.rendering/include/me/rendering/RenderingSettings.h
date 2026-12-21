@@ -9,9 +9,12 @@
 
 namespace me {
 
-// How the renderer lights the scene. Only clustered forward exists today; the setting is there
-// so other paths (plain forward, deferred) can be added without changing projects.
-enum class RenderPath : uint8_t { ClusteredForward };
+// How the renderer lights the scene.
+//   ClusteredForward  every material lights itself while it is drawn (the built-in path of me.render.universal)
+//   Deferred          lit opaque materials write a G-buffer and one full-screen pass lights it with the same
+//                     light clusters and shadow maps (package me.render.deferred, docs/design/deferred-rendering.md);
+//                     everything else stays forward. Without the package the renderer falls back to clustered forward.
+enum class RenderPath : uint8_t { ClusteredForward, Deferred };
 
 /// The graphics API a game client tries first (docs/design/rhi.md §7): Auto = Vulkan, then WebGPU
 /// (package me.graphics.webgpu) when Vulkan cannot run. Saved as "auto" / "vulkan" / "webgpu".
@@ -317,7 +320,8 @@ inline constexpr const char* kShaderWarmupCompletedName = "MultiEngine.ShaderWar
 class World;
 int32_t registerShaderWarmupEvent(World& world);  ///< the event type's id in that world
 
-const char* renderPathName(RenderPath path);        // "clusteredForward" (as saved)
+const char* renderPathName(RenderPath path);        // "clusteredForward" / "deferred" (as saved)
+bool renderPathFromName(std::string_view name, RenderPath& out);  // false: unknown (the caller keeps its default)
 const char* shadowFilterName(ShadowFilter filter);  // "hardwarePCF" / "pcss" (as saved)
 const char* cascadeUpdateName(CascadeUpdate update);  // "everyFrame" / "staggered" (as saved)
 
