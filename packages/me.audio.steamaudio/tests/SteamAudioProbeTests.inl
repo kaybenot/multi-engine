@@ -75,7 +75,9 @@ double hear(AssetId event, Vec3 position) {
     return energy;
 }
 
-// Energy 0.5 s after a 0.3 s sound started (its reverb's tail).
+// Energy of the 0.2 s after a 0.3 s sound ended (0.35..0.55 s: its reverb's tail; nothing of the sound itself). A
+// whole window, not one block: a short baked reverb has decayed by 0.5 s, and one block of it varies with where the
+// reflection thread's runs fall.
 double tail(AssetId tone, double& during) {
     AudioEngine& engine = AudioEngine::instance();
     AudioEventDesc shortDesc;
@@ -89,17 +91,17 @@ double tail(AssetId tone, double& during) {
     const InstanceId id = engine.play(0x5151, shortEvent, p);
     CHECK(id != 0);
     std::vector<float> buffer(2400 * 2);
-    double at05 = 0.0;
+    double after = 0.0;
     for (int b = 0; b < 12; ++b) {
         engine.update();
         engine.readFrames(buffer.data(), 2400);
         double e = 0.0;
         for (float s : buffer) e += s * s;
-        if (b == 10) at05 = e;
+        if (b >= 7 && b <= 10) after += e;
         if (b == 2) during = e;
     }
     engine.stop(id, true);
-    return at05;
+    return after;
 }
 
 void writeSpatializerSettings(const fs::path& audioDir, const nlohmann::json& spatializerSettings) {
@@ -120,6 +122,7 @@ void testProbes(AssetDatabase& assets, const fs::path& root, AssetId tone) {
     input.settings.duration = 1.0f;
     input.settings.pathRange = 40.0f;
     input.settings.visibilityRange = 30.0f;
+    // (baked with ambisonic order 1: the convolution reverb below runs with order 2 and must use the probes' order)
     AcousticBakeResult baked;
     std::string error;
     float lastProgress = 0.0f;
@@ -194,18 +197,20 @@ void testProbes(AssetDatabase& assets, const fs::path& root, AssetId tone) {
         engine.setProbes(&g_owner, {});
         engine.update();
         const double openTail = tail(tone, openDuring);
-        std::printf("  %s tail at 0.5 s: baked %.6f, open air %.6f\n", kind, bakedTail, openTail);
-        CHECK(bakedTail > 1e-4 && openTail < bakedTail * 0.01);
+        std::printf("  %s tail 0.35..0.55 s: baked %.6f, open air %.6f\n", kind, bakedTail, openTail);
+        CHECK(bakedTail > 1e-3 && openTail < bakedTail * 0.01);
 
         // ---- traced reverb in the geometry (the convolution reverb's response comes from the simulation)
         engine.setGeometry(&g_owner, twoRooms());
         CHECK(waitForStatus(convolution ? "convolution reverb" : ", reverb "));
         const double tracedTail = tail(tone, tracedDuring);
         std::printf("  %s, traced: %s, tail %.6f\n", kind, engine.stats().acoustics.c_str(), tracedTail);
-        CHECK(tracedTail > 1e-4);
+        CHECK(tracedTail > 1e-3);
         // the reverb is not louder than the sound (0.1 s in: the sound with its reverb against the sound alone)
         std::printf("  %s at 0.1 s: open %.1f, baked %.1f, traced %.1f\n", kind, openDuring, bakedDuring, tracedDuring);
         CHECK(bakedDuring < openDuring * 3.0 && tracedDuring < openDuring * 3.0);
+        // (not "louder than the sound alone": a reverb of a pure tone can be out of phase with it, and was on Windows)
+        CHECK(std::isfinite(bakedDuring) && std::isfinite(tracedDuring) && bakedDuring > openDuring * 0.25 && tracedDuring > openDuring * 0.25);
 
         // ---- pathing: the sound in room B, behind the wall, heard through the door
         if (!convolution) {

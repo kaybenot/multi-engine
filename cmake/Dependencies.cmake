@@ -91,20 +91,8 @@ endif()
 set(CMAKE_C_COMPILER_LAUNCHER "${_me_c_launcher}")
 set(CMAKE_CXX_COMPILER_LAUNCHER "${_me_cxx_launcher}")
 
-# --- Slang shader compiler (prebuilt) ------------------------------------------------------
-set(ME_SLANG_VERSION 2026.21)
-if(WIN32)
-    set(_slang_pkg slang-${ME_SLANG_VERSION}-windows-x86_64.zip)
-    set(_slangc_name slangc.exe)
-elseif(APPLE)
-    set(_slang_pkg slang-${ME_SLANG_VERSION}-macos-aarch64.zip)
-    set(_slangc_name slangc)
-else()
-    set(_slang_pkg slang-${ME_SLANG_VERSION}-linux-x86_64.tar.gz)
-    set(_slangc_name slangc)
-endif()
-me_fetch_sources(slang https://github.com/shader-slang/slang/releases/download/v${ME_SLANG_VERSION}/${_slang_pkg})
-set(ME_SLANGC ${slang_SOURCE_DIR}/bin/${_slangc_name} CACHE FILEPATH "Slang compiler" FORCE)
+# --- Slang shader compiler (prebuilt, for the machine that builds; shared with the web build) ---------------------
+include(${CMAKE_CURRENT_LIST_DIR}/DependenciesSlang.cmake)
 
 # --- Dawn: WebGPU (D3D12 / D3D11 / Vulkan) for package me.graphics.webgpu (prebuilt, Release) -----
 # The official release of google/dawn: webgpu_dawn.dll with the C API (webgpu.h), so one Release

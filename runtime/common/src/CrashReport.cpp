@@ -1,5 +1,12 @@
 #include "me/runtime/CrashReport.h"
 
+#ifdef __EMSCRIPTEN__
+// In a browser a crash ends in the page's console, with the call stack the browser shows: nothing to install.
+namespace me {
+void installGameCrashHandler(const std::filesystem::path&, const std::string&, bool) {}
+}  // namespace me
+#else
+
 #include <atomic>
 #include <csignal>
 #include <cstdio>
@@ -221,3 +228,4 @@ void installGameCrashHandler(const fs::path& reportDir, const std::string& produ
 }
 
 }  // namespace me
+#endif  // __EMSCRIPTEN__

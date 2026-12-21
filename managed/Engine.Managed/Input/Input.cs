@@ -17,6 +17,13 @@ namespace MultiEngine;
 /// <para>The device members (<see cref="IsDown(Key)"/>, <see cref="MousePosition"/>, ...) read the
 /// hardware directly: for things that are not actions, such as the cursor position for picking,
 /// typing or developer shortcuts. Without focus everything reads as not pressed and zero.</para>
+/// <para><b>Local players.</b> One client can have several players at one screen (split screen): <see cref="Player(int)"/>
+/// gives player <c>i</c>'s own input, whose actions read only gamepad slot <c>i</c> (gamepads keep their slot while they
+/// stay connected) and, for player 0, the keyboard, mouse and touch screen. This input itself reads every device:
+/// any gamepad plays a one-player game.</para>
+/// <para><b>Touch.</b> <see cref="Touches"/> lists the fingers on a touch screen; the first one is the primary touch,
+/// which bindings read as <c>Touch/Press</c>, <c>Touch/Position</c> and <c>Touch/Delta</c>. The primary touch also
+/// moves and clicks the mouse, so the game's UI and mouse bindings work on a touch screen as they are.</para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -29,6 +36,10 @@ namespace MultiEngine;
 ///         if (Input.Action("Interact").Triggered) ...          // held for 0.5 s (a Hold action)
 ///     }
 /// }
+///
+/// // split screen: each local player moves with their own gamepad
+/// for (int p = 0; p &lt; 2; p++)
+///     Move(p, Input.Player(p).Action("Move").Vector);
 /// </code>
 /// </example>
 public sealed unsafe class Input
@@ -42,6 +53,14 @@ public sealed unsafe class Input
     private bool _hasNetworkActions;
     private readonly HashSet<string> _reportedMissing = new();
     private const string OverridesKey = "input.bindings";
+    // local players (Player(i)): theirs are inputs of their own that read a copy of the devices with only their gamepad
+    private readonly int _player = -1;
+    private readonly NativeInput* _playerState;
+    private Input?[]? _players;
+    private readonly List<Touch> _touches = new();
+
+    /// <summary>How many local players <see cref="Player(int)"/> takes: one per gamepad slot.</summary>
+    public const int MaxPlayers = NativeInput.MaxGamepads;
 
     internal Input(void* client, WorldContext? context = null)
     {
@@ -49,7 +68,107 @@ public sealed unsafe class Input
         _context = context;
     }
 
-    private NativeInput* State => (NativeInput*)Native.Api->ClientInput(_client);
+    private Input(WorldContext? context, int player)
+    {
+        _context = context;
+        _player = player;
+        _playerState = (NativeInput*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)sizeof(NativeInput));
+        GamepadSlot = player;
+        KeyboardAndMouse = player == 0;
+    }
+
+    /// <summary>Frees a local player's copy of the devices.</summary>
+    ~Input()
+    {
+        if (_playerState != null) System.Runtime.InteropServices.NativeMemory.Free(_playerState);
+    }
+
+    private NativeInput* State => _playerState != null ? _playerState : (NativeInput*)Native.Api->ClientInput(_client);
+
+    // ------------------------------------------------------------------ local players
+
+    /// <summary>
+    /// The input of local player <paramref name="index"/> (0..<see cref="MaxPlayers"/> - 1) of a split screen game: the
+    /// same actions (Project Settings > Input), read only from that player's devices: gamepad slot
+    /// <see cref="GamepadSlot"/> (the player's index unless changed) and, when <see cref="KeyboardAndMouse"/> is on (player
+    /// 0's default), the keyboard, mouse and touch screen. Each player's actions have their own state (holds, taps), and
+    /// a player can rebind or disable maps without touching the others. A player starts reading from the frame after
+    /// the first call. Simulated input (the editor's tools for AI assistants) plays player 0.
+    /// </summary>
+    /// <param name="index">The local player, from 0.</param>
+    /// <example>
+    /// <code>
+    /// // "press a button to join": the first free gamepad becomes player 1's
+    /// if (Input.Gamepad(1).AnyPressed) Join(1);
+    /// var move = Input.Player(1).Action("Move").Vector;
+    /// </code>
+    /// </example>
+    public Input Player(int index)
+    {
+        if (_player >= 0) throw new InvalidOperationException("Input.Player is asked of the client's input (Input.Player(i)), not of a player's");
+        if ((uint)index >= MaxPlayers) throw new ArgumentOutOfRangeException(nameof(index), $"a local player is 0..{MaxPlayers - 1}");
+        _players ??= new Input?[MaxPlayers];
+        return _players[index] ??= new Input(_context, index);
+    }
+
+    /// <summary>Which local player this input is (<see cref="Player(int)"/>), or -1 for the client's input of every device.</summary>
+    public int PlayerIndex => _player;
+
+    /// <summary>
+    /// A local player's gamepad: the slot of <see cref="Gamepad(int)"/> its actions read (-1: none). Starts as the player's
+    /// index; change it to let players pick their gamepad ("press Start to join"). Ignored on the client's input.
+    /// </summary>
+    public int GamepadSlot { get; set; } = -1;
+
+    /// <summary>
+    /// Whether this local player also plays with the keyboard, mouse and touch screen (on for player 0). Ignored on the
+    /// client's input, which reads every device.
+    /// </summary>
+    public bool KeyboardAndMouse { get; set; } = true;
+
+    /// <summary>
+    /// One gamepad by slot (0..<see cref="MaxPlayers"/> - 1), read directly. A gamepad gets the lowest free slot when it
+    /// connects and keeps it until it disconnects; a fifth one waits for a free slot.
+    /// </summary>
+    /// <param name="slot">The slot, from 0.</param>
+    public GamepadState Gamepad(int slot)
+    {
+        var s = State;
+        return new GamepadState(NativeInput.Gamepad(s, slot), s->Focused != 0);
+    }
+
+    /// <summary>How many gamepads are connected (each has a slot of <see cref="Gamepad(int)"/>).</summary>
+    public int GamepadCount
+    {
+        get
+        {
+            var s = State;
+            int count = 0;
+            for (int i = 0; i < NativeInput.MaxGamepads; i++)
+                if (NativeInput.Gamepad(s, i)->Connected != 0) count++;
+            return count;
+        }
+    }
+
+    // ------------------------------------------------------------------ touch
+
+    /// <summary>
+    /// Fingers on a touch screen this frame, in the order they touched it (the first is the primary touch). A finger that
+    /// left the screen is listed once more with <see cref="TouchPhase.Ended"/>. Empty without focus, and for a local
+    /// player without <see cref="KeyboardAndMouse"/>. The list is reused: read it in the frame.
+    /// </summary>
+    public IReadOnlyList<Touch> Touches
+    {
+        get
+        {
+            _touches.Clear();
+            var s = State;
+            if (s->Focused == 0 && (s->SimulatedDevices & 1) == 0) return _touches;
+            uint count = Math.Min(s->TouchCount, (uint)NativeInput.MaxTouches);
+            for (int i = 0; i < count; i++) _touches.Add(NativeInput.Touch(s, i)->ToTouch());
+            return _touches;
+        }
+    }
 
     // ------------------------------------------------------------------ actions
 
@@ -167,7 +286,7 @@ public sealed unsafe class Input
     /// <summary>Size of the game view in pixels (the window, or the editor's Game view).</summary>
     public Vector2 ViewSize => new(State->ViewWidth, State->ViewHeight);
 
-    /// <summary>True while a gamepad is connected.</summary>
+    /// <summary>True while a gamepad is connected (a local player's input: while its gamepad is).</summary>
     public bool GamepadConnected => State->GamepadConnected != 0;
 
     /// <summary>
@@ -208,6 +327,54 @@ public sealed unsafe class Input
         PressedControl = focused ? InputControls.FirstPressed(s) : null;
         Evaluate(s, dt, focused);
         if (_hasNetworkActions) StreamNetworkActions();
+        EvaluatePlayers(s, dt, focused);
+    }
+
+    /// <summary>The local players' inputs (<see cref="Player(int)"/>) from the client's devices.</summary>
+    internal void EvaluatePlayers(NativeInput* s, float dt, bool focused)
+    {
+        if (_players is null) return;
+        foreach (var player in _players)
+        {
+            if (player is null) continue;
+            player.EnsureSettings();
+            NativeInput* own = player._playerState;
+            CopyForPlayer(s, own, player._player, player.GamepadSlot, player.KeyboardAndMouse);
+            player.PressedControl = focused ? InputControls.FirstPressed(own) : null;
+            player.Evaluate(own, dt, focused);
+        }
+    }
+
+    /// <summary>
+    /// What one local player reads: the client's devices with the single gamepad fields taken from the player's slot
+    /// (none: zero), and without the keyboard, mouse and touches unless the player has them. Simulated actions play
+    /// player 0.
+    /// </summary>
+    internal static void CopyForPlayer(NativeInput* from, NativeInput* to, int player, int gamepadSlot, bool keyboardAndMouse)
+    {
+        int cursorMode = to->CursorMode;
+        *to = *from;
+        to->CursorMode = cursorMode;  // (a player's own; the client's window follows the client's input)
+        NativeGamepad* pad = NativeInput.Gamepad(from, gamepadSlot);
+        to->GamepadButtons = pad != null ? pad->Buttons : 0;
+        to->GamepadPressed = pad != null ? pad->Pressed : 0;
+        to->GamepadReleased = pad != null ? pad->Released : 0;
+        to->GamepadConnected = pad != null ? pad->Connected : 0;
+        for (int a = 0; a < 6; a++) to->GamepadAxes[a] = pad != null ? pad->Axes[a] : 0;
+        if (!keyboardAndMouse)
+        {
+            new Span<byte>(to->Keys, NativeInput.KeyCount).Clear();
+            new Span<byte>(to->Pressed, NativeInput.KeyCount).Clear();
+            new Span<byte>(to->Released, NativeInput.KeyCount).Clear();
+            to->MouseButtons = to->MousePressed = to->MouseReleased = 0;
+            to->MouseDeltaX = to->MouseDeltaY = to->Wheel = to->WheelX = 0;
+            to->TextLength = 0;
+            to->Text[0] = 0;
+            to->RepeatedCount = 0;
+            to->TouchCount = 0;
+            to->SimulatedDevices = 0;
+        }
+        if (player != 0) to->SimulatedCount = 0;
     }
 
     // Input actions marked Network: every press, release and change of value into the input stream, at the moment

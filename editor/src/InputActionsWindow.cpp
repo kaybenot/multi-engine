@@ -73,7 +73,7 @@ std::string uniqueName(const json& list, const std::string& base) {
 
 // Device names for the control list (translated).
 const char* deviceLabel(InputDevice device) {
-    static const char* names[] = {TR_NOOP("Keyboard"), TR_NOOP("Mouse"), TR_NOOP("Gamepad")};
+    static const char* names[] = {TR_NOOP("Keyboard"), TR_NOOP("Mouse"), TR_NOOP("Gamepad"), TR_NOOP("Touch")};
     return tr(names[static_cast<int>(device)]);
 }
 
@@ -156,7 +156,7 @@ bool EditorApp::controlPicker(const char* id, json& owner, const char* key, cons
         ImGui::InputTextWithHint("##filter", tr("search"), controlFilter_, sizeof(controlFilter_));
         const std::string filter = lower(controlFilter_);
         if (ImGui::BeginChild("list", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
-            for (InputDevice device : {InputDevice::Keyboard, InputDevice::Mouse, InputDevice::Gamepad}) {
+            for (InputDevice device : {InputDevice::Keyboard, InputDevice::Mouse, InputDevice::Gamepad, InputDevice::Touch}) {
                 const bool searching = !filter.empty();
                 if (searching) ImGui::SetNextItemOpen(true);
                 if (!ImGui::TreeNodeEx(inputDeviceName(device), searching ? ImGuiTreeNodeFlags_DefaultOpen : 0, "%s", deviceLabel(device))) continue;

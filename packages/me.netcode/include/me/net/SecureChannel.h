@@ -1,7 +1,7 @@
 #pragma once
 // Encryption of a connection (docs/design/network-security.md, stage 2): a key exchange when the connection starts,
-// then every packet sealed. Used by the ENet transport around its packets; it knows nothing about ENet, so it can be
-// tested on its own.
+// then every packet sealed. Used by the transports around their packets (me.net.enet, me.net.websocket); it knows nothing
+// about them, so it can be tested on its own. Part of me.netcode, so every transport has it.
 //
 //   client -> server  ClientHello  [0xE1][version][ephemeral X25519 key 32][random 32]
 //   server -> client  ServerHello  [0xE2][version][ephemeral X25519 key 32][random 32][identity Ed25519 key 32][signature 64]

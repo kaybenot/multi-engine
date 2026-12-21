@@ -20,9 +20,11 @@ me_add_package(
         editor/MusicEditor.cpp
         editor/InstrumentImport.cpp
     EDITOR_FACTORY createMusicEditor)
-target_include_directories(me_audio_music_editor SYSTEM PRIVATE ${tinysoundfont_SOURCE_DIR})
-# the panel registry and controls of me.audio's editor (its editor library is linked: a dependency's)
-target_include_directories(me_audio_music_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../me.audio/editor)
+if(TARGET me_audio_music_editor)  # (not in the web build)
+    target_include_directories(me_audio_music_editor SYSTEM PRIVATE ${tinysoundfont_SOURCE_DIR})
+    # the panel registry and controls of me.audio's editor (its editor library is linked: a dependency's)
+    target_include_directories(me_audio_music_editor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../me.audio/editor)
+endif()
 
 if(ME_BUILD_TESTS)
     add_executable(music_tests tests/MusicTests.cpp editor/InstrumentImport.cpp)
