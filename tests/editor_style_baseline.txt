@@ -15,5 +15,4 @@ packages/me.profiler/editor/FrameDebuggerView.cpp 0 1
 packages/me.profiler/editor/ProfilerWindow.cpp 0 1
 packages/me.terrain/editor/TerrainInspector.cpp 1 0
 packages/me.ui/editor/UiBuilderPanels.cpp 0 6
-packages/me.vfx/editor/VfxGraphCanvas.cpp 0 1
 packages/me.vfx/editor/VfxGraphWidgets.cpp 1 0

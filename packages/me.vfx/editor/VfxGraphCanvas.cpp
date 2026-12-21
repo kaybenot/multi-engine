@@ -1,11 +1,9 @@
-// VFX Graph window: the canvas (contexts with their stacked blocks, operators, links), the node
-// search and the block menu.
+// VFX Graph window: the canvas, as a host of the editor's NodeCanvas (contexts are container nodes
+// whose rows are their blocks, operators are plain nodes), sticky notes, the node search and the
+// block menu.
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <set>
-
-#include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
 
 #include "me/editor/EditorUi.h"
 #include "VfxEditorUi.h"
@@ -35,22 +33,6 @@ const char* bindingLabel(Binding b) {
     }
 }
 
-
-ImVec2 add(ImVec2 a, ImVec2 b, float s) { return ImVec2(a.x + b.x * s, a.y + b.y * s); }
-
-ImVec2 bezier(ImVec2 p0, ImVec2 p1, ImVec2 p2, ImVec2 p3, float t) {
-    const float u = 1 - t;
-    const float a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
-    return ImVec2(a * p0.x + b * p1.x + c * p2.x + d * p3.x, a * p0.y + b * p1.y + c * p2.y + d * p3.y);
-}
-
-void controls(ImVec2 p0, ImVec2 d0, ImVec2 p3, ImVec2 d3, float zoom, ImVec2& c1, ImVec2& c2) {
-    const float dist = std::sqrt((p3.x - p0.x) * (p3.x - p0.x) + (p3.y - p0.y) * (p3.y - p0.y));
-    const float d = std::max(40.0f * zoom, dist * 0.4f);
-    c1 = add(p0, d0, d);
-    c2 = add(p3, d3, d);
-}
-
 bool hasCompatiblePort(const Node& sample, PortType type, bool needInput) {
     std::vector<PortDef> ins, outs;
     NodeLibrary::instance().portsOf(sample, ins, outs);
@@ -59,45 +41,17 @@ bool hasCompatiblePort(const Node& sample, PortType type, bool needInput) {
     return false;
 }
 
+// Graph units for an operator's inline value after the input's name (unlinked inputs).
+float inlineWidth(const PortDef& p, PortType t) {
+    if (p.binding != Binding::None) return 70.0f;
+    if (t == PortType::Texture2D) return 96.0f;
+    if (p.color || t == PortType::Bool) return 26.0f;
+    return shadergraph::isVector(t) ? kField * static_cast<float>(shadergraph::components(t)) : 0.0f;
+}
+
 }  // namespace
 
-// ==================================================================================== layout
-
-ImVec2 VfxGraphEditor::toScreen(float x, float y) const {
-    return ImVec2(canvasMin_.x + (x - graph().viewX) * graph().zoom, canvasMin_.y + (y - graph().viewY) * graph().zoom);
-}
-
-ImVec2 VfxGraphEditor::toGraph(ImVec2 s) const {
-    return ImVec2((s.x - canvasMin_.x) / graph().zoom + graph().viewX, (s.y - canvasMin_.y) / graph().zoom + graph().viewY);
-}
-
 std::vector<bool> VfxGraphEditor::inputVisibility(const Node& node, const std::vector<PortDef>& ins) const { return visibleInputs(node, ins); }
-
-int VfxGraphEditor::bodyRows(const Node& node, Layout& l) const {
-    l.optionRows = 0;
-    if (l.def)
-        for (const OptionDef& o : l.def->options)
-            if (optionRow(o, false)) ++l.optionRows;
-    l.inVisible = inputVisibility(node, l.inDefs);
-    int rows = l.optionRows;
-    for (size_t i = 0; i < l.inDefs.size(); ++i)
-        if (l.inVisible[i] && l.inDefs[i].type != PortType::Flow) ++rows;
-    return rows;
-}
-
-void VfxGraphEditor::placeRows(const Node& node, Layout& l, float x, float y, float width) {
-    (void)node;
-    l.bodyY = y;
-    l.rowX = x;
-    l.rowWidth = width;
-    l.ins.assign(l.inDefs.size(), Pin{});
-    int row = l.optionRows;
-    for (size_t i = 0; i < l.inDefs.size(); ++i) {
-        if (!l.inVisible[i] || l.inDefs[i].type == PortType::Flow) continue;
-        l.ins[i] = {toScreen(x, y + (static_cast<float>(row) + 0.5f) * kRow), ImVec2(-1, 0), true};
-        ++row;
-    }
-}
 
 // A context that grew (a block added) pushes the contexts its Flow leads to down, so a column
 // never overlaps itself. Only down, never up: what the user placed stays where it is otherwise.
@@ -122,202 +76,113 @@ void VfxGraphEditor::pushDownOverlaps() {
     }
 }
 
-void VfxGraphEditor::layoutNodes() {
-    pushDownOverlaps();
-    layout_.clear();
-    const float z = graph().zoom;
-    for (const Node& node : graph().nodes) {
-        if (isBlock(node.type)) continue;
-        Layout& l = layout_[node.id];
-        l.def = NodeLibrary::instance().find(node.type);
-        l.kind = contextKind(node.type);
-        NodeLibrary::instance().portsOf(node, l.inDefs, l.outDefs, &graph());
-        for (const PortDef& p : l.inDefs) l.inTypes.push_back(p.type);
-        for (const PortDef& p : l.outDefs) l.outTypes.push_back(p.type);
+// ==================================================================================== describing the graph
 
-        if (l.kind != ContextKind::None) {
-            // ---- a context: flow in on top, rows, its blocks, "+", flow out at the bottom
-            const float w = kContextWidth;
-            float y = node.y + kContextHeader;
-            bodyRows(node, l);
-            placeRows(node, l, node.x, y, w);
-            y += static_cast<float>(bodyRows(node, l)) * kRow;
-            std::vector<int> flows;
-            for (size_t i = 0; i < l.inDefs.size(); ++i)
-                if (l.inDefs[i].type == PortType::Flow) flows.push_back(static_cast<int>(i));
-            for (size_t k = 0; k < flows.size(); ++k)
-                l.ins[static_cast<size_t>(flows[k])] = {toScreen(node.x + w * static_cast<float>(k + 1) / static_cast<float>(flows.size() + 1), node.y),
-                                                         ImVec2(0, -1), true};
-            auto it = doc_.blocks.find(node.id);
-            if (it != doc_.blocks.end()) {
-                y += 4;
-                for (NodeId b : it->second) {
-                    const Node* block = graph().find(b);
-                    if (!block) continue;
-                    Layout& bl = layout_[b];
-                    bl.def = NodeLibrary::instance().find(block->type);
-                    bl.context = node.id;
-                    NodeLibrary::instance().portsOf(*block, bl.inDefs, bl.outDefs, &graph());
-                    for (const PortDef& p : bl.inDefs) bl.inTypes.push_back(p.type);
-                    for (const PortDef& p : bl.outDefs) bl.outTypes.push_back(p.type);
-                    bl.min = toScreen(node.x + kBlockInset, y);
-                    bl.header = kBlockHeader * z;
-                    const int rows = bodyRows(*block, bl);
-                    placeRows(*block, bl, node.x, y + kBlockHeader, w);
-                    // trigger blocks: their Spawn flow leaves on the right of the title
-                    for (size_t i = 0; i < bl.outDefs.size(); ++i)
-                        bl.outs.push_back({toScreen(node.x + w, y + kBlockHeader * 0.5f), ImVec2(1, 0), true});
-                    y += kBlockHeader + static_cast<float>(rows) * kRow + (rows ? 4.0f : 0.0f);
-                    bl.max = toScreen(node.x + w - kBlockInset, y);
-                    y += kBlockGap;
-                }
-            }
-            if (l.kind != ContextKind::Event) {
-                l.addMin = toScreen(node.x + kBlockInset, y + 3);
-                l.addMax = toScreen(node.x + w - kBlockInset, y + kAddRow - 3);
-                y += kAddRow;
-            }
-            y += 6;
-            l.header = kContextHeader * z;
-            l.min = toScreen(node.x, node.y);
-            l.max = toScreen(node.x + w, y);
-            for (size_t i = 0; i < l.outDefs.size(); ++i) l.outs.push_back({toScreen(node.x + w * 0.5f, y), ImVec2(0, 1), true});
-            continue;
-        }
-
-        // ---- an operator: inputs left, outputs right (like the Shader Graph)
-        l.operatorNode = true;
-        // dynamic ports take the widest connected type (for colors)
+void VfxGraphEditor::describeNode(const Node& node, editor::CanvasNode& n) {
+    NodeInfo& info = info_[node.id];
+    info.def = NodeLibrary::instance().find(node.type);
+    NodeLibrary::instance().portsOf(node, info.ins, info.outs, &graph());
+    const ContextKind kind = contextKind(node.type);
+    const bool block = isBlock(node.type);
+    info.form = block || kind != ContextKind::None;
+    for (const PortDef& p : info.ins) info.inTypes.push_back(p.type);
+    for (const PortDef& p : info.outs) info.outTypes.push_back(p.type);
+    if (!info.form) {
+        // an operator's dynamic ports take the widest connected type (for colors)
         int width = 0;
-        for (size_t i = 0; i < l.inDefs.size(); ++i)
-            if (const Link* link = graph().linkTo(node.id, static_cast<int>(i)); link && l.inDefs[i].type == PortType::Dynamic)
-                if (auto from = layout_.find(link->fromNode); from != layout_.end() && link->fromPort < static_cast<int>(from->second.outTypes.size()))
+        for (size_t i = 0; i < info.ins.size(); ++i)
+            if (const Link* link = graph().linkTo(node.id, static_cast<int>(i)); link && info.ins[i].type == PortType::Dynamic)
+                if (auto from = info_.find(link->fromNode); from != info_.end() && link->fromPort < static_cast<int>(from->second.outTypes.size()))
                     width = std::max(width, std::max(1, shadergraph::components(from->second.outTypes[static_cast<size_t>(link->fromPort)])));
         auto concrete = [&](PortType t) { return t == PortType::Dynamic ? shadergraph::vectorOf(width ? width : 1) : t; };
-        for (PortType& t : l.inTypes) t = concrete(t);
-        for (PortType& t : l.outTypes) t = concrete(t);
-        const std::string title = nodeTitle(node);
-        float w = ImGui::CalcTextSize(title.c_str()).x + 30;
-        l.optionRows = 0;
-        if (l.def)
-            for (const OptionDef& o : l.def->options) {
-                if (!optionRow(o, true)) continue;
-                ++l.optionRows;
-                w = std::max(w, ImGui::CalcTextSize(o.name.c_str()).x + (o.name == "Curve" || o.name == "Gradient" ? 150.0f : 120.0f));
-            }
-        l.inVisible.assign(l.inDefs.size(), true);
-        const int rows = std::max(static_cast<int>(l.inDefs.size()), static_cast<int>(l.outDefs.size()));
-        for (int i = 0; i < rows; ++i) {
-            float rw = 2 * kPad + 16;
-            if (i < static_cast<int>(l.inDefs.size())) {
-                const PortDef& p = l.inDefs[static_cast<size_t>(i)];
-                rw += ImGui::CalcTextSize(p.name.c_str()).x + 6;
-                if (!graph().linkTo(node.id, i)) {
-                    const PortType t = l.inTypes[static_cast<size_t>(i)];
-                    rw += p.binding != Binding::None ? 70.0f
-                          : t == PortType::Texture2D ? 96.0f
-                          : (p.color || t == PortType::Bool) ? 26.0f
-                          : shadergraph::isVector(t) ? kField * static_cast<float>(shadergraph::components(t))
-                                                     : 0.0f;
-                }
-            }
-            if (i < static_cast<int>(l.outDefs.size())) rw += ImGui::CalcTextSize(l.outDefs[static_cast<size_t>(i)].name.c_str()).x + 16;
-            w = std::max(w, rw);
+        for (PortType& t : info.inTypes) t = concrete(t);
+        for (PortType& t : info.outTypes) t = concrete(t);
+    }
+
+    n.id = node.id;
+    n.x = node.x;
+    n.y = node.y;
+    n.title = nodeTitle(node);
+    n.description = info.def ? info.def->description : std::string();
+    n.error = errorOf(node.id);
+    bool wideOption = false;
+    if (info.def)
+        for (const OptionDef& o : info.def->options) {
+            if (!optionRow(o, !info.form)) continue;
+            info.options.push_back(&o);
+            n.options.push_back(tr(o.name.c_str()));
+            wideOption |= o.name == "Curve" || o.name == "Gradient";
         }
-        w = std::max(w, 130.0f);
-        const float h = kHeader + static_cast<float>(l.optionRows + rows) * kRow + 6;
-        l.header = kHeader * z;
-        l.min = toScreen(node.x, node.y);
-        l.max = toScreen(node.x + w, node.y + h);
-        l.bodyY = node.y + kHeader;
-        l.rowX = node.x;
-        l.rowWidth = w;
-        const float firstRow = node.y + kHeader + static_cast<float>(l.optionRows) * kRow + kRow * 0.5f + 2;
-        for (size_t i = 0; i < l.inDefs.size(); ++i) l.ins.push_back({toScreen(node.x, firstRow + static_cast<float>(i) * kRow), ImVec2(-1, 0), true});
-        for (size_t i = 0; i < l.outDefs.size(); ++i) l.outs.push_back({toScreen(node.x + w, firstRow + static_cast<float>(i) * kRow), ImVec2(1, 0), true});
+    const std::vector<bool> visible = info.form ? inputVisibility(node, info.ins) : std::vector<bool>(info.ins.size(), true);
+    for (size_t i = 0; i < info.ins.size(); ++i) {
+        editor::CanvasPort& p = n.ins.emplace_back();
+        const bool flow = info.ins[i].type == PortType::Flow;
+        p.name = flow && info.ins[i].name == "Flow" ? std::string() : info.ins[i].name;  // a flow input is named only when there are several
+        p.color = typeColor(info.inTypes[i]);
+        p.visible = visible[i] && !(flow && block);
+        p.flow = flow;
+        p.connected = graph().linkTo(node.id, static_cast<int>(i)) != nullptr;
+        if (flow)
+            for (const Link& link : graph().links) p.connected |= link.toNode == node.id && link.toPort == static_cast<int>(i);
+        if (!info.form) p.inlineWidth = inlineWidth(info.ins[i], info.inTypes[i]);
+    }
+    for (size_t i = 0; i < info.outs.size(); ++i) {
+        editor::CanvasPort& p = n.outs.emplace_back();
+        p.color = typeColor(info.outTypes[i]);
+        p.flow = kind != ContextKind::None;  // a context's Flow leaves at its bottom
+        p.arrow = block;                     // a trigger block's Spawn flow leaves on the right of its title
+        if (!info.form) p.name = info.outs[i].name;
+        for (const Link& link : graph().links) p.connected |= link.fromNode == node.id && link.fromPort == static_cast<int>(i);
+    }
+    if (block) {
+        n.header = info.def ? blockColor(info.def->category) : eui::hueFill(eui::Hue::Gray);
+        n.headerHeight = kBlockHeader;
+        n.disabled = doc_.disabled(node.id);
+    } else if (kind != ContextKind::None) {
+        n.header = contextColor(kind);
+        n.headerHeight = kContextHeader;
+        n.titleScale = 1.15f;
+        n.labelColumn = kLabelColumn;
+        n.minWidth = kContextWidth;
+        if (kind != ContextKind::Event) n.addRowLabel = tr("+ Add block");
+    } else {
+        n.header = operatorColor(info.def ? info.def->category : std::string());
+        n.headerHeight = kHeader;
+        n.optionWidth = wideOption ? 150.0f : 120.0f;
     }
 }
 
-// ==================================================================================== hit tests
-
-VfxGraphEditor::PinRef VfxGraphEditor::pinAt(ImVec2 s) const {
-    const float r = std::max(8.0f, kPin * 2.0f * graph().zoom);
-    auto near = [&](ImVec2 p) { return (p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y) < r * r; };
-    for (auto it = layout_.rbegin(); it != layout_.rend(); ++it) {
-        const Layout& l = it->second;
-        for (size_t i = 0; i < l.outs.size(); ++i)
-            if (l.outs[i].visible && near(l.outs[i].pos)) return {it->first, static_cast<int>(i), true};
-        for (size_t i = 0; i < l.ins.size(); ++i)
-            if (l.ins[i].visible && near(l.ins[i].pos)) return {it->first, static_cast<int>(i), false};
+void VfxGraphEditor::canvasNodes(std::vector<editor::CanvasNode>& nodes) {
+    pushDownOverlaps();
+    info_.clear();
+    for (const Node& node : graph().nodes) {
+        if (isBlock(node.type)) continue;
+        editor::CanvasNode& n = nodes.emplace_back();
+        describeNode(node, n);
+        if (auto it = doc_.blocks.find(node.id); it != doc_.blocks.end() && n.labelColumn > 0.0f)
+            for (NodeId b : it->second)
+                if (const Node* block = graph().find(b)) describeNode(*block, n.rows.emplace_back());
     }
-    return {};
 }
 
-NodeId VfxGraphEditor::nodeAt(ImVec2 s) const {
-    for (auto it = graph().nodes.rbegin(); it != graph().nodes.rend(); ++it) {
-        if (isBlock(it->type)) continue;
-        auto l = layout_.find(it->id);
-        if (l != layout_.end() && s.x >= l->second.min.x && s.x <= l->second.max.x && s.y >= l->second.min.y && s.y <= l->second.max.y) return it->id;
+void VfxGraphEditor::canvasLinks(std::vector<editor::CanvasLink>& links) {
+    for (const Link& l : graph().links) {
+        auto from = info_.find(l.fromNode);
+        const PortType t = from != info_.end() && l.fromPort < static_cast<int>(from->second.outTypes.size())
+                               ? from->second.outTypes[static_cast<size_t>(l.fromPort)]
+                               : PortType::Float;
+        links.push_back({{l.fromNode, l.fromPort, true}, {l.toNode, l.toPort, false}, typeColor(t)});
     }
-    return kNoNode;
 }
 
-NodeId VfxGraphEditor::blockAt(ImVec2 s) const {
-    const NodeId context = nodeAt(s);
-    auto it = doc_.blocks.find(context);
-    if (!context || it == doc_.blocks.end()) return kNoNode;
-    for (NodeId b : it->second) {
-        auto l = layout_.find(b);
-        if (l != layout_.end() && s.x >= l->second.min.x && s.x <= l->second.max.x && s.y >= l->second.min.y && s.y <= l->second.max.y) return b;
-    }
-    return kNoNode;
+PortType VfxGraphEditor::pinType(editor::CanvasPin pin) const {
+    auto it = info_.find(pin.node);
+    if (it == info_.end() || pin.port < 0) return PortType::Float;
+    const std::vector<PortType>& types = pin.output ? it->second.outTypes : it->second.inTypes;
+    return static_cast<size_t>(pin.port) < types.size() ? types[static_cast<size_t>(pin.port)] : PortType::Float;
 }
 
-bool VfxGraphEditor::linkPoints(const Link& link, ImVec2& p0, ImVec2& d0, ImVec2& p3, ImVec2& d3) const {
-    auto a = layout_.find(link.fromNode), b = layout_.find(link.toNode);
-    if (a == layout_.end() || b == layout_.end() || link.fromPort >= static_cast<int>(a->second.outs.size()) ||
-        link.toPort >= static_cast<int>(b->second.ins.size()))
-        return false;
-    const Pin& from = a->second.outs[static_cast<size_t>(link.fromPort)];
-    const Pin& to = b->second.ins[static_cast<size_t>(link.toPort)];
-    if (!from.visible || !to.visible) return false;
-    p0 = from.pos, d0 = from.dir, p3 = to.pos, d3 = to.dir;
-    return true;
-}
-
-int VfxGraphEditor::linkAt(ImVec2 s) const {
-    for (size_t i = 0; i < graph().links.size(); ++i) {
-        ImVec2 p0, d0, p3, d3, c1, c2;
-        if (!linkPoints(graph().links[i], p0, d0, p3, d3)) continue;
-        controls(p0, d0, p3, d3, graph().zoom, c1, c2);
-        for (int k = 0; k <= 24; ++k) {
-            const ImVec2 p = bezier(p0, c1, c2, p3, static_cast<float>(k) / 24.0f);
-            if ((p.x - s.x) * (p.x - s.x) + (p.y - s.y) * (p.y - s.y) < 36.0f) return static_cast<int>(i);
-        }
-    }
-    return -1;
-}
-
-NodeId VfxGraphEditor::dropContext(ImVec2 s, NodeId block) const {
-    const Node* b = graph().find(block);
-    const NodeId context = nodeAt(s);
-    const Node* c = graph().find(context);
-    if (!b || !c) return kNoNode;
-    return (blockContexts(b->type) & contextBit(contextKind(c->type))) ? context : kNoNode;
-}
-
-int VfxGraphEditor::dropIndex(NodeId context, float y) const {
-    auto it = doc_.blocks.find(context);
-    if (it == doc_.blocks.end()) return 0;
-    int index = 0;
-    for (NodeId b : it->second) {
-        auto l = layout_.find(b);
-        if (l != layout_.end() && y > (l->second.min.y + l->second.max.y) * 0.5f) index++;
-    }
-    return index;
-}
-
-// ==================================================================================== drawing
+// ==================================================================================== widgets on the canvas
 
 bool VfxGraphEditor::drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width) {
     bool c = false;
@@ -363,216 +228,50 @@ bool VfxGraphEditor::drawInlineValue(Node& node, int input, const PortDef& port,
     return c;
 }
 
-// Options and value inputs of a context / block, one row each.
-bool VfxGraphEditor::drawBody(Node& node, Layout& l) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float z = graph().zoom;
-    const float fontSize = ImGui::GetFontSize();
-    const bool widgets = z >= 0.45f;
-    bool c = false;
-    const float labelX = l.rowX + kBlockInset + kPad;
-    const float fieldX = l.rowX + kLabelColumn;
-    const float fieldW = l.rowWidth - kLabelColumn - kBlockInset - kPad;
-    float y = l.bodyY;
-    std::vector<PortDef> before = l.inDefs;
-    bool choice = false;
-    if (l.def)
-        for (const OptionDef& o : l.def->options) {
-            if (!optionRow(o, false)) continue;
-            const ImVec2 at = toScreen(labelX, y + kRow * 0.5f);
-            dl->AddText(nullptr, fontSize, ImVec2(at.x, at.y - fontSize * 0.5f), eui::color(eui::Role::TextDim), tr(o.name.c_str()));
-            if (widgets) {
-                const ImVec2 f = toScreen(fieldX, y + kRow * 0.5f);
-                ImGui::SetCursorScreenPos(ImVec2(f.x, f.y - ImGui::GetFrameHeight() * 0.5f));
-                ImGui::PushID(o.name.c_str());
-                const int old = node.choices.count(o.name) ? node.choices[o.name] : o.defaultChoice;
-                if (drawOption(node, o, fieldW * z, false)) {
-                    c = true;
-                    if (!o.choices.empty() && node.choices[o.name] != old) choice = true;
-                }
-                ImGui::PopID();
+// Options and unlinked input values of a context, a block or an operator (the canvas draws the
+// labels and pins), and a block's on / off switch.
+void VfxGraphEditor::drawNodeWidgets(const editor::CanvasNode& cn, const editor::CanvasNodeLayout& l, float z) {
+    Node* node = graph().find(cn.id);
+    auto infoIt = info_.find(cn.id);
+    if (!node || infoIt == info_.end() || z < 0.45f) return;
+    const NodeInfo& info = infoIt->second;
+    bool c = false, choice = false;
+    for (size_t i = 0; i < info.options.size() && i < l.optionWidgets.size(); ++i) {
+        const OptionDef& o = *info.options[i];
+        ImGui::SetCursorScreenPos(ImVec2(l.optionWidgets[i].x, l.optionWidgets[i].y - ImGui::GetFrameHeight() * 0.5f));
+        ImGui::PushID(o.name.c_str());
+        const int old = node->choices.count(o.name) ? node->choices[o.name] : o.defaultChoice;
+        if (drawOption(*node, o, l.optionWidths[i], false)) {
+            c = true;
+            if (!o.choices.empty() && node->choices[o.name] != old) choice = true;
+        }
+        ImGui::PopID();
+    }
+    if (choice) choicesChanged(*node, info.ins);
+    for (size_t i = 0; i < info.ins.size() && i < cn.ins.size(); ++i) {
+        const editor::CanvasPort& port = cn.ins[i];
+        if (!port.visible || port.flow) continue;
+        if (port.connected) {
+            if (info.form) {
+                const float fontSize = ImGui::GetFontSize();
+                ImGui::GetWindowDrawList()->AddText(nullptr, fontSize, ImVec2(l.inValues[i].x, l.inValues[i].y - fontSize * 0.5f), eui::color(eui::Role::Info, 0.8f),
+                                                    tr("(linked)"));
             }
-            y += kRow;
+            continue;
         }
-    if (choice) choicesChanged(node, before);
-    for (size_t i = 0; i < l.inDefs.size(); ++i) {
-        if (i >= l.ins.size() || !l.ins[i].visible || l.inDefs[i].type == PortType::Flow) continue;
-        const ImVec2 p = l.ins[i].pos;
-        const bool linked = graph().linkTo(node.id, static_cast<int>(i)) != nullptr;
-        const ImU32 col = typeColor(l.inTypes[i]);
-        if (linked) dl->AddCircleFilled(p, kPin * z, col);
-        else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
-        const float rowY = p.y;
-        const ImVec2 label = ImVec2(toScreen(labelX, 0).x, rowY - fontSize * 0.5f);
-        dl->AddText(nullptr, fontSize, label, eui::color(eui::Role::Text), l.inDefs[i].name.c_str());
-        if (!linked && widgets)
-            c |= drawInlineValue(node, static_cast<int>(i), l.inDefs[i], l.inTypes[i], ImVec2(toScreen(fieldX, 0).x, rowY), fieldW);
-        else if (linked) {
-            const ImVec2 f = ImVec2(toScreen(fieldX, 0).x, rowY - fontSize * 0.5f);
-            dl->AddText(nullptr, fontSize, f, eui::color(eui::Role::Info, 0.8f), tr("(linked)"));
+        const float width = info.form ? l.inWidths[i] / z : inlineWidth(info.ins[i], info.inTypes[i]);
+        c |= drawInlineValue(*node, static_cast<int>(i), info.ins[i], info.inTypes[i], l.inValues[i], width);
+    }
+    if (isBlock(node->type)) {
+        const float h = ImGui::GetFrameHeight();
+        ImGui::SetCursorScreenPos(ImVec2(l.max.x - h - 4 * z, l.min.y + (l.header - h) * 0.5f));
+        bool enabled = !doc_.disabled(node->id);
+        if (ImGui::Checkbox("##on", &enabled)) {
+            node->choices["__disabled"] = enabled ? 0 : 1;
+            c = true;
         }
+        ImGui::SetItemTooltip("%s", tr("Enabled (a disabled block is not compiled)"));
     }
-    return c;
-}
-
-void VfxGraphEditor::drawContext(Node& node, Layout& l) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float z = graph().zoom;
-    const float fontSize = ImGui::GetFontSize();
-    const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z;
-    const bool selected = selection_.count(node.id) > 0;
-    const std::string error = errorOf(node.id);
-    dl->AddRectFilled(ImVec2(l.min.x + 4 * z, l.min.y + 5 * z), ImVec2(l.max.x + 4 * z, l.max.y + 5 * z), eui::color(eui::Role::Shadow), rounding);
-    dl->AddRectFilled(l.min, l.max, eui::color(eui::Role::NodeBack, 0.97f), rounding);
-    dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), contextColor(l.kind), rounding, ImDrawFlags_RoundTop);
-    const std::string title = nodeTitle(node);
-    dl->AddText(nullptr, fontSize * 1.15f, ImVec2(l.min.x + 12 * z, l.min.y + (l.header - fontSize * 1.15f) * 0.5f), eui::color(eui::Role::OnFill), title.c_str());
-    const ImU32 border = !error.empty() ? eui::color(eui::Role::Bad) : selected ? eui::color(eui::Role::Highlight) : eui::color(eui::Role::Outline);
-    dl->AddRect(l.min, l.max, border, rounding, (selected || !error.empty() ? 2.5f : 1.0f) * std::max(z, 0.6f));
-
-    ImGui::PushID(static_cast<int>(node.id));
-    bool c = drawBody(node, l);
-    // flow pins
-    for (size_t i = 0; i < l.inDefs.size(); ++i) {
-        if (l.inDefs[i].type != PortType::Flow || i >= l.ins.size()) continue;
-        const ImVec2 p = l.ins[i].pos;
-        bool linked = false;
-        for (const Link& link : graph().links) linked |= link.toNode == node.id && link.toPort == static_cast<int>(i);
-        const float r = kPin * 1.4f * z;
-        dl->AddTriangleFilled(ImVec2(p.x - r, p.y - r), ImVec2(p.x + r, p.y - r), ImVec2(p.x, p.y + r * 0.6f),
-                              linked ? eui::portColor(eui::Port::Flow) : eui::portColor(eui::Port::Flow, 0.5f));
-        if (l.inDefs[i].name != "Flow") {
-            const float tw = ImGui::CalcTextSize(l.inDefs[i].name.c_str()).x;
-            dl->AddText(nullptr, fontSize, ImVec2(p.x - tw * 0.5f, p.y - r - fontSize - 2 * z), eui::color(eui::Role::Text), l.inDefs[i].name.c_str());
-        }
-    }
-    for (size_t i = 0; i < l.outs.size(); ++i) {
-        const ImVec2 p = l.outs[i].pos;
-        const float r = kPin * 1.4f * z;
-        dl->AddTriangleFilled(ImVec2(p.x - r, p.y), ImVec2(p.x + r, p.y), ImVec2(p.x, p.y + r * 1.4f), eui::portColor(eui::Port::Flow));
-    }
-
-    // blocks
-    auto it = doc_.blocks.find(node.id);
-    if (it != doc_.blocks.end()) {
-        for (NodeId b : it->second) {
-            Node* block = graph().find(b);
-            auto bl = layout_.find(b);
-            if (!block || bl == layout_.end()) continue;
-            Layout& L = bl->second;
-            const bool off = doc_.disabled(b);
-            const bool sel = selection_.count(b) > 0;
-            const std::string berr = errorOf(b);
-            const float br = ::me::editor::ui::rounding(::me::editor::ui::Shape::Frame) * z;
-            dl->AddRectFilled(L.min, L.max, eui::color(eui::Role::NodePart), br);
-            dl->AddRectFilled(L.min, ImVec2(L.min.x + 4 * z, L.max.y), L.def ? blockColor(L.def->category) : eui::hueFill(eui::Hue::Gray), br,
-                              ImDrawFlags_RoundLeft);
-            dl->AddRectFilled(ImVec2(L.min.x + 4 * z, L.min.y), ImVec2(L.max.x, L.min.y + L.header), eui::color(eui::Role::NodePartHead), br, ImDrawFlags_RoundTopRight);
-            dl->AddText(nullptr, fontSize, ImVec2(L.min.x + 12 * z, L.min.y + (L.header - fontSize) * 0.5f), eui::color(eui::Role::Text),
-                        nodeTitle(*block).c_str());
-            ImGui::PushID(static_cast<int>(b));
-            if (z >= 0.45f) {
-                // enable / disable
-                ImGui::SetCursorScreenPos(ImVec2(L.max.x - ImGui::GetFrameHeight() - 4 * z, L.min.y + (L.header - ImGui::GetFrameHeight()) * 0.5f));
-                bool enabled = !off;
-                if (ImGui::Checkbox("##on", &enabled)) {
-                    block->choices["__disabled"] = enabled ? 0 : 1;
-                    c = true;
-                }
-                ImGui::SetItemTooltip("%s", tr("Enabled (a disabled block is not compiled)"));
-            }
-            c |= drawBody(*block, L);
-            for (size_t i = 0; i < L.outs.size(); ++i) {
-                const ImVec2 p = L.outs[i].pos;
-                const float r = kPin * 1.3f * z;
-                dl->AddTriangleFilled(ImVec2(p.x - r * 0.4f, p.y - r), ImVec2(p.x - r * 0.4f, p.y + r), ImVec2(p.x + r, p.y), eui::portColor(eui::Port::Flow));
-            }
-            ImGui::PopID();
-            if (off) dl->AddRectFilled(L.min, L.max, eui::color(eui::Role::Canvas, 0.6f), br);
-            if (sel || !berr.empty())
-                dl->AddRect(L.min, L.max, !berr.empty() ? eui::color(eui::Role::Bad) : eui::color(eui::Role::Highlight), br, 2.0f * std::max(z, 0.6f));
-        }
-    }
-    // "+": add a block
-    if (l.kind != ContextKind::Event && z >= 0.35f) {
-        ImGui::SetCursorScreenPos(l.addMin);
-        ImGui::PushStyleColor(ImGuiCol_Button, eui::color(eui::Role::NodePart));
-        if (ImGui::Button(tr("+ Add block"), ImVec2(l.addMax.x - l.addMin.x, l.addMax.y - l.addMin.y))) {
-            openBlockMenu_ = true;
-            blockMenuContext_ = node.id;
-            blockMenuAt_ = -1;
-        }
-        ImGui::PopStyleColor();
-    }
-    ImGui::PopID();
-    if (c) changed();
-}
-
-void VfxGraphEditor::drawOperator(Node& node, Layout& l) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float z = graph().zoom;
-    const float fontSize = ImGui::GetFontSize();
-    const bool selected = selection_.count(node.id) > 0;
-    const std::string error = errorOf(node.id);
-    const float rounding = ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z;
-    dl->AddRectFilled(ImVec2(l.min.x + 3 * z, l.min.y + 4 * z), ImVec2(l.max.x + 3 * z, l.max.y + 4 * z), eui::color(eui::Role::Shadow), rounding);
-    dl->AddRectFilled(l.min, l.max, eui::color(eui::Role::NodeBack, 0.96f), rounding);
-    dl->AddRectFilled(l.min, ImVec2(l.max.x, l.min.y + l.header), operatorColor(l.def ? l.def->category : std::string()), rounding, ImDrawFlags_RoundTop);
-    dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, l.min.y + (l.header - fontSize) * 0.5f), eui::color(eui::Role::OnFill), nodeTitle(node).c_str());
-    const ImU32 border = !error.empty() ? eui::color(eui::Role::Bad) : selected ? eui::color(eui::Role::Highlight) : eui::color(eui::Role::Outline);
-    dl->AddRect(l.min, l.max, border, rounding, (selected || !error.empty() ? 2.0f : 1.0f) * std::max(z, 0.6f));
-
-    ImGui::PushID(static_cast<int>(node.id));
-    bool c = false;
-    const bool widgets = z >= 0.45f;
-    float y = l.min.y + l.header;
-    std::vector<PortDef> before = l.inDefs;
-    bool choice = false;
-    if (l.def)
-        for (const OptionDef& o : l.def->options) {
-            if (!optionRow(o, true)) continue;
-            const float cy = y + kRow * z * 0.5f;
-            dl->AddText(nullptr, fontSize, ImVec2(l.min.x + kPad * z, cy - fontSize * 0.5f), eui::color(eui::Role::TextDim), tr(o.name.c_str()));
-            if (widgets) {
-                const float labelW = ImGui::CalcTextSize(tr(o.name.c_str())).x + 12 * z;
-                ImGui::SetCursorScreenPos(ImVec2(l.min.x + kPad * z + labelW, cy - ImGui::GetFrameHeight() * 0.5f));
-                ImGui::PushID(o.name.c_str());
-                const int old = node.choices.count(o.name) ? node.choices[o.name] : o.defaultChoice;
-                if (drawOption(node, o, std::max(40.0f * z, l.max.x - l.min.x - 2 * kPad * z - labelW), false)) {
-                    c = true;
-                    if (!o.choices.empty() && node.choices[o.name] != old) choice = true;
-                }
-                ImGui::PopID();
-            }
-            y += kRow * z;
-        }
-    if (choice) choicesChanged(node, before);
-    for (size_t i = 0; i < l.inDefs.size() && i < l.ins.size(); ++i) {
-        const ImVec2 p = l.ins[i].pos;
-        const bool linked = graph().linkTo(node.id, static_cast<int>(i)) != nullptr;
-        const ImU32 col = typeColor(l.inTypes[i]);
-        if (linked) dl->AddCircleFilled(p, kPin * z, col);
-        else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
-        dl->AddText(nullptr, fontSize, ImVec2(p.x + 10 * z, p.y - fontSize * 0.5f), eui::color(eui::Role::Text), l.inDefs[i].name.c_str());
-        if (!linked && widgets) {
-            const PortDef& port = l.inDefs[i];
-            const PortType t = l.inTypes[i];
-            const float x = p.x + 10 * z + ImGui::CalcTextSize(port.name.c_str()).x + 6 * z;
-            const float w = t == PortType::Texture2D ? 96.0f : shadergraph::isVector(t) ? kField * static_cast<float>(shadergraph::components(t)) : 26.0f;
-            c |= drawInlineValue(node, static_cast<int>(i), port, t, ImVec2(x, p.y), w);
-        }
-    }
-    for (size_t i = 0; i < l.outDefs.size() && i < l.outs.size(); ++i) {
-        const ImVec2 p = l.outs[i].pos;
-        bool linked = false;
-        for (const Link& link : graph().links) linked |= link.fromNode == node.id && link.fromPort == static_cast<int>(i);
-        const ImU32 col = typeColor(l.outTypes[i]);
-        if (linked) dl->AddCircleFilled(p, kPin * z, col);
-        else dl->AddCircle(p, kPin * z, col, 0, 1.5f * std::max(z, 0.6f));
-        const float tw = ImGui::CalcTextSize(l.outDefs[i].name.c_str()).x;
-        dl->AddText(nullptr, fontSize, ImVec2(p.x - 10 * z - tw, p.y - fontSize * 0.5f), eui::color(eui::Role::Text), l.outDefs[i].name.c_str());
-    }
-    ImGui::PopID();
     if (c) changed();
 }
 
@@ -588,324 +287,246 @@ void VfxGraphEditor::popNormalUi() {
     ImGui::PopFont();
 }
 
+// ==================================================================================== edits from the canvas
+
+void VfxGraphEditor::moveNodes(const std::set<editor::CanvasNodeId>& nodes, float dx, float dy) {
+    for (NodeId id : nodes)
+        if (Node* n = graph().find(id); n && !isBlock(n->type)) {  // blocks move with their context
+            n->x += dx;
+            n->y += dy;
+        }
+    document_.changed();
+    ++revision_;  // positions are saved too (no recompile needed)
+}
+
+void VfxGraphEditor::bringToFront(editor::CanvasNodeId node) {
+    auto it = std::find_if(graph().nodes.begin(), graph().nodes.end(), [&](const Node& n) { return n.id == node; });
+    if (it != graph().nodes.end()) std::rotate(it, it + 1, graph().nodes.end());
+}
+
+bool VfxGraphEditor::connect(editor::CanvasPin output, editor::CanvasPin input) {
+    std::string why;
+    if (doc_.connect(output.node, output.port, input.node, input.port, &why)) {
+        changed();
+        return true;
+    }
+    if (!why.empty()) logWarn("{}", trf("Cannot connect: {}", why));
+    return false;
+}
+
+editor::CanvasPin VfxGraphEditor::detachInput(editor::CanvasPin input) {
+    const Link* link = graph().linkTo(input.node, input.port);
+    if (!link) return {};
+    const editor::CanvasPin from{link->fromNode, link->fromPort, true};
+    graph().disconnectInput(input.node, input.port);
+    changed();
+    return from;
+}
+
+void VfxGraphEditor::deleteLink(const editor::CanvasLink& link) {
+    const auto it = std::find_if(graph().links.begin(), graph().links.end(), [&](const Link& l) {
+        return l.fromNode == link.from.node && l.fromPort == link.from.port && l.toNode == link.to.node && l.toPort == link.to.port;
+    });
+    if (it == graph().links.end()) return;
+    graph().links.erase(it);
+    changed();
+}
+
+void VfxGraphEditor::disconnectNodes(const std::set<editor::CanvasNodeId>& nodes) {
+    graph().links.erase(
+        std::remove_if(graph().links.begin(), graph().links.end(), [&](const Link& l) { return nodes.count(l.fromNode) || nodes.count(l.toNode); }),
+        graph().links.end());
+    changed();
+}
+
+void VfxGraphEditor::deleteNodes(const std::set<editor::CanvasNodeId>& nodes) {
+    bool any = false;
+    for (NodeId id : nodes)
+        if (graph().find(id)) {  // (a block of a context deleted before it is gone already)
+            doc_.remove(id);
+            any = true;
+        }
+    selection().clear();
+    if (any) changed();
+}
+
+void VfxGraphEditor::nodeClicked(editor::CanvasNodeId node, bool doubleClick) {
+    inspectorTab_ = InspectorTab::Node;
+    if (doubleClick)
+        if (const Node* n = graph().find(node); n && n->type == "property") {
+            selectedProperty_ = n->texts.count("Property") ? n->texts.at("Property") : std::string();
+            inspectorTab_ = InspectorTab::Property;
+        }
+}
+
+// Items of the node menu before the canvas's Disconnect all / Delete: a block's place and switch.
+void VfxGraphEditor::nodeMenu(const std::set<editor::CanvasNodeId>& selected) {
+    const NodeId one = selected.size() == 1 ? *selected.begin() : kNoNode;
+    Node* n = graph().find(one);
+    const NodeId context = one ? doc_.contextOf(one) : kNoNode;
+    if (n && context) {
+        ImGui::Separator();
+        const bool off = doc_.disabled(one);
+        if (ImGui::MenuItem(off ? tr("Enable") : tr("Disable"))) {
+            n->choices["__disabled"] = off ? 0 : 1;
+            changed();
+        }
+        const auto& list = doc_.blocks[context];
+        const int index = static_cast<int>(std::find(list.begin(), list.end(), one) - list.begin());
+        const int count = static_cast<int>(list.size());
+        if (ImGui::MenuItem(tr("Move up"), nullptr, false, index > 0)) {
+            doc_.moveBlock(one, context, index - 1);
+            changed();
+        }
+        if (ImGui::MenuItem(tr("Move down"), nullptr, false, index + 1 < count)) {
+            doc_.moveBlock(one, context, index + 1);
+            changed();
+        }
+        if (ImGui::MenuItem(tr("Insert block above..."))) {
+            openBlockMenu_ = true;
+            blockMenuContext_ = context;
+            blockMenuAt_ = index;
+        }
+    }
+    if (n && contextKind(n->type) != ContextKind::None && contextKind(n->type) != ContextKind::Event && ImGui::MenuItem(tr("Add block..."))) addRowClicked(one);
+}
+
+void VfxGraphEditor::canvasDrop(float x, float y) {
+    // properties dropped from the blackboard
+    if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("VFX_PROPERTY")) {
+        const NodeId id = addNode("property", ImVec2(x, y));
+        graph().find(id)->texts["Property"] = static_cast<const char*>(p->Data);
+        changed();
+    }
+}
+
+void VfxGraphEditor::addRowClicked(editor::CanvasNodeId node) {
+    openBlockMenu_ = true;
+    blockMenuContext_ = node;
+    blockMenuAt_ = -1;
+}
+
+bool VfxGraphEditor::canDropRow(editor::CanvasNodeId row, editor::CanvasNodeId container) {
+    const Node* b = graph().find(row);
+    const Node* c = graph().find(container);
+    return b && c && (blockContexts(b->type) & contextBit(contextKind(c->type)));
+}
+
+void VfxGraphEditor::dropRow(editor::CanvasNodeId row, editor::CanvasNodeId container, int index) {
+    doc_.moveBlock(row, container, index);
+    changed();
+}
+
+void VfxGraphEditor::drawOverlay(ImVec2 min, ImVec2 max) {
+    drawNotePopups();
+    if (showPreview_) drawPreviewPanel(min, max);
+}
+
+void VfxGraphEditor::drawCanvas() {
+    // what popups opened from the canvas's widgets go back to (the canvas draws at its zoom)
+    const ImGuiStyle& style = ImGui::GetStyle();
+    uiFontSize_ = style.FontSizeBase;
+    uiFramePadding_ = style.FramePadding;
+    uiInnerSpacing_ = style.ItemInnerSpacing;
+    uiFrameRounding_ = style.FrameRounding;
+    canvas_.setKeyboardNav(false);  // Space would press the last clicked button ("+ Add block") instead of opening the search
+    editor::CanvasView v = view();
+    canvas_.draw(*this, v, focused_);
+    setView(v);
+    const ImVec2 size(canvas_.canvasMax().x - canvas_.canvasMin().x, canvas_.canvasMax().y - canvas_.canvasMin().y);
+    if (frameAfterLayout_ && size.x > 100 && size.y > 100) {
+        frameAfterLayout_ = false;
+        frameNodes(false);
+    }
+}
+
 // ==================================================================================== notes
 
-int VfxGraphEditor::noteAt(ImVec2 s) const {
+int VfxGraphEditor::noteAt(float x, float y) const {
     for (int i = static_cast<int>(graph().notes.size()) - 1; i >= 0; --i) {
         const shadergraph::Note& n = graph().notes[static_cast<size_t>(i)];
-        const ImVec2 a = toScreen(n.x, n.y), b = toScreen(n.x + n.w, n.y + n.h);
-        if (s.x >= a.x && s.x <= b.x && s.y >= a.y && s.y <= b.y) return i;
+        if (x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) return i;
     }
     return -1;
 }
 
 void VfxGraphEditor::drawNotes() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float z = graph().zoom;
+    const editor::CanvasView v = view();
+    const float z = v.zoom;
     for (const shadergraph::Note& n : graph().notes) {
-        const ImVec2 a = toScreen(n.x, n.y), b = toScreen(n.x + n.w, n.y + n.h);
-        dl->AddRectFilled(a, b, eui::hueFill(eui::Hue::Yellow, 0.5f), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
-        dl->AddRect(a, b, eui::hueFill(eui::Hue::Yellow), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node) * z);
+        const ImVec2 a = canvas_.toScreen(v, n.x, n.y), b = canvas_.toScreen(v, n.x + n.w, n.y + n.h);
+        dl->AddRectFilled(a, b, eui::hueFill(eui::Hue::Yellow, 0.5f), eui::rounding(eui::Shape::Node) * z);
+        dl->AddRect(a, b, eui::hueFill(eui::Hue::Yellow), eui::rounding(eui::Shape::Node) * z);
         const float pad = 8.0f * z;
         dl->PushClipRect(a, b, true);
-        dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(a.x + pad, a.y + pad), eui::color(eui::Role::Text), n.text.c_str(), nullptr,
-                    b.x - a.x - 2 * pad);
+        dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(a.x + pad, a.y + pad), eui::color(eui::Role::Text), n.text.c_str(), nullptr, b.x - a.x - 2 * pad);
         dl->PopClipRect();
     }
 }
 
-// ==================================================================================== canvas
-
-void VfxGraphEditor::drawCanvas() {
-    // no keyboard navigation on the canvas: Space would press the last clicked button ("+ Add block")
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, eui::color(eui::Role::Canvas));
-    ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_None, flags);
-    ImGui::PopStyleColor();
-    canvasMin_ = ImGui::GetCursorScreenPos();
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    canvasMax_ = ImVec2(canvasMin_.x + avail.x, canvasMin_.y + avail.y);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
+void VfxGraphEditor::drawBackground(ImVec2 min, ImVec2 max, float zoom) {
     ImGuiIO& io = ImGui::GetIO();
-    const float z = graph().zoom;
-
-    // grid
-    const float step = 20.0f * z;
-    if (step > 4.0f) {
-        const float ox = std::fmod(-graph().viewX * z, step), oy = std::fmod(-graph().viewY * z, step);
-        int k = static_cast<int>(std::floor(graph().viewX / 20.0f));
-        for (float x = canvasMin_.x + ox; x < canvasMax_.x; x += step, ++k)
-            dl->AddLine(ImVec2(x, canvasMin_.y), ImVec2(x, canvasMax_.y), eui::color(eui::Role::Grid, k % 5 == 0 ? 0.75f : 0.3f));
-        k = static_cast<int>(std::floor(graph().viewY / 20.0f));
-        for (float y = canvasMin_.y + oy; y < canvasMax_.y; y += step, ++k)
-            dl->AddLine(ImVec2(canvasMin_.x, y), ImVec2(canvasMax_.x, y), eui::color(eui::Role::Grid, k % 5 == 0 ? 0.75f : 0.3f));
+    // a note being dragged (started in backgroundClicked)
+    if (dragNote_ >= 0) {
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) || dragNote_ >= static_cast<int>(graph().notes.size())) {
+            dragNote_ = -1;
+        } else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f) && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0)) {
+            shadergraph::Note& n = graph().notes[static_cast<size_t>(dragNote_)];
+            n.x += io.MouseDelta.x / zoom;
+            n.y += io.MouseDelta.y / zoom;
+            document_.changed();
+            ++revision_;
+        }
     }
+    drawNotes();
     if (graph().nodes.empty()) {
         const char* text = tr("Empty effect: right-click or Space adds contexts (Spawn, Initialize, Update, Output).");
-        const ImVec2 ts = ImGui::CalcTextSize(text);
-        dl->AddText(ImVec2((canvasMin_.x + canvasMax_.x - ts.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f), eui::color(eui::Role::TextDim), text);
+        const ImVec2 ts = ImGui::CalcTextSize(text, nullptr);
+        const float scale = uiFontSize_ / ImGui::GetFontSize();  // the canvas's font follows the zoom: the hint does not
+        ImGui::GetWindowDrawList()->AddText(nullptr, uiFontSize_, ImVec2((min.x + max.x - ts.x * scale) * 0.5f, (min.y + max.y) * 0.5f),
+                                            eui::color(eui::Role::TextDim), text);
     }
+}
 
-    uiFontSize_ = ImGui::GetStyle().FontSizeBase;
-    uiFramePadding_ = ImGui::GetStyle().FramePadding;
-    uiInnerSpacing_ = ImGui::GetStyle().ItemInnerSpacing;
-    uiFrameRounding_ = ImGui::GetStyle().FrameRounding;
-    // canvas widgets never take keyboard navigation (Space would press the last clicked button)
-    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * z, 1 * z));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(3 * z, 2 * z));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, uiFrameRounding_ * z);
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);  // sizes in graph units
-    layoutNodes();
-    ImGui::PopFont();
-    if (frameAfterLayout_ && avail.x > 100 && avail.y > 100) {
-        frameAfterLayout_ = false;
-        frameNodes(false);
+bool VfxGraphEditor::backgroundClicked(float x, float y, ImGuiMouseButton button, bool doubleClick) {
+    const int note = noteAt(x, y);
+    if (button == ImGuiMouseButton_Right) {
+        if (note < 0) return false;
+        editNote_ = note;
+        openNoteMenu_ = true;
+        return true;
     }
+    if (button != ImGuiMouseButton_Left) return false;
+    if (note >= 0) {
+        if (doubleClick) {
+            editNote_ = note;
+            noteText_ = graph().notes[static_cast<size_t>(note)].text;
+            openNoteEditor_ = true;
+        } else {
+            dragNote_ = note;
+        }
+        return true;
+    }
+    // a click on empty space shows the effect's settings (unless it adds to the selection)
+    const ImGuiIO& io = ImGui::GetIO();
+    if ((!io.KeyCtrl && !io.KeyShift) || selection().empty()) inspectorTab_ = InspectorTab::Effect;
+    return false;
+}
 
-    const ImVec2 mouse = io.MousePos;
-    const bool canvasHovered = ImGui::IsWindowHovered() && mouse.x >= canvasMin_.x && mouse.y >= canvasMin_.y && mouse.x < canvasMax_.x && mouse.y < canvasMax_.y;
-    hoveredLink_ = canvasHovered && drag_ == Drag::None ? linkAt(mouse) : -1;
+void VfxGraphEditor::extendBounds(float& minX, float& minY, float& maxX, float& maxY) {
+    for (const shadergraph::Note& n : graph().notes) {
+        minX = std::min(minX, n.x);
+        minY = std::min(minY, n.y);
+        maxX = std::max(maxX, n.x + n.w);
+        maxY = std::max(maxY, n.y + n.h);
+    }
+}
 
-    drawNotes();
-    // links behind the nodes
-    for (size_t i = 0; i < graph().links.size(); ++i) {
-        const Link& link = graph().links[i];
-        ImVec2 p0, d0, p3, d3, c1, c2;
-        if (!linkPoints(link, p0, d0, p3, d3)) continue;
-        controls(p0, d0, p3, d3, z, c1, c2);
-        const Layout& from = layout_[link.fromNode];
-        const PortType t = from.outTypes[static_cast<size_t>(link.fromPort)];
-        const bool hot = static_cast<int>(i) == hoveredLink_;
-        const float width = (t == PortType::Flow ? 3.2f : 2.2f) * (hot ? 1.5f : 1.0f) * std::max(z, 0.5f);
-        dl->AddBezierCubic(p0, c1, c2, p3, typeColor(t, hot ? 255 : 200), width);
-    }
-    if (drag_ == Drag::Link && dragPin_.valid()) {
-        auto l = layout_.find(dragPin_.node);
-        if (l != layout_.end()) {
-            const Pin& pin = dragPin_.output ? l->second.outs[static_cast<size_t>(dragPin_.port)] : l->second.ins[static_cast<size_t>(dragPin_.port)];
-            const PortType t = dragPin_.output ? l->second.outTypes[static_cast<size_t>(dragPin_.port)] : l->second.inTypes[static_cast<size_t>(dragPin_.port)];
-            const ImVec2 back(-pin.dir.x, -pin.dir.y);
-            ImVec2 c1, c2;
-            if (dragPin_.output) {
-                controls(pin.pos, pin.dir, mouse, back, z, c1, c2);
-                dl->AddBezierCubic(pin.pos, c1, c2, mouse, typeColor(t), 2.5f * std::max(z, 0.5f));
-            } else {
-                controls(mouse, back, pin.pos, pin.dir, z, c1, c2);
-                dl->AddBezierCubic(mouse, c1, c2, pin.pos, typeColor(t), 2.5f * std::max(z, 0.5f));
-            }
-        }
-    }
-
-    // contexts and operators (the last is on top)
-    for (Node& node : graph().nodes) {
-        if (isBlock(node.type)) continue;
-        auto it = layout_.find(node.id);
-        if (it == layout_.end()) continue;
-        Layout& l = it->second;
-        if (l.max.x < canvasMin_.x || l.min.x > canvasMax_.x || l.max.y < canvasMin_.y || l.min.y > canvasMax_.y) continue;
-        if (l.operatorNode) drawOperator(node, l);
-        else drawContext(node, l);
-        // drawing may have changed the graph (a block's option): the layout is redone next frame
-    }
-    ImGui::PopStyleVar(3);
-    ImGui::PopFont();
-    ImGui::PopItemFlag();
-
-    // block being moved: where it lands
-    if (drag_ == Drag::Block && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 4.0f)) {
-        const Node* block = graph().find(dragBlock_);
-        const NodeId target = dropContext(mouse, dragBlock_);
-        if (block) dl->AddText(ImVec2(mouse.x + 14, mouse.y + 6), eui::color(eui::Role::Highlight), nodeTitle(*block).c_str());
-        if (target) {
-            const Layout& tl = layout_[target];
-            const int at = dropIndex(target, mouse.y);
-            float y = tl.addMin.y - kBlockGap * z * 0.5f;
-            auto list = doc_.blocks.find(target);
-            if (list != doc_.blocks.end() && at < static_cast<int>(list->second.size()))
-                if (auto bl = layout_.find(list->second[static_cast<size_t>(at)]); bl != layout_.end()) y = bl->second.min.y - kBlockGap * z * 0.5f;
-            dl->AddLine(ImVec2(tl.min.x + 6 * z, y), ImVec2(tl.max.x - 6 * z, y), eui::color(eui::Role::Highlight), 3.0f);
-        }
-    }
-
-    // tooltips
-    const bool overWidget = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
-    const NodeId hoveredNode = canvasHovered ? nodeAt(mouse) : kNoNode;
-    const NodeId hoveredBlock = canvasHovered ? blockAt(mouse) : kNoNode;
-    if (hoveredNode && !overWidget && drag_ == Drag::None) {
-        const NodeId which = hoveredBlock ? hoveredBlock : hoveredNode;
-        const Layout& l = layout_[which];
-        const std::string error = errorOf(which);
-        if (mouse.y < l.min.y + l.header || !error.empty())
-            if (ImGui::BeginTooltip()) {
-                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
-                if (l.def) ImGui::TextUnformatted(l.def->description.c_str());
-                if (!error.empty()) ImGui::TextColored(eui::colorVec(eui::Role::Bad), "%s", error.c_str());
-                ImGui::PopTextWrapPos();
-                ImGui::EndTooltip();
-            }
-    }
-
-    // ---- mouse
-    if (canvasHovered && !overWidget) {
-        if (io.MouseWheel != 0) {
-            const ImVec2 before = toGraph(mouse);
-            graph().zoom = std::clamp(graph().zoom * std::pow(1.12f, std::clamp(io.MouseWheel, -6.0f, 6.0f)), 0.15f, 2.0f);
-            graph().viewX = before.x - (mouse.x - canvasMin_.x) / graph().zoom;
-            graph().viewY = before.y - (mouse.y - canvasMin_.y) / graph().zoom;
-        }
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            ImGui::SetWindowFocus();
-            dragStart_ = mouse;
-            const PinRef pin = pinAt(mouse);
-            if (pin.valid()) {
-                drag_ = Drag::Link;
-                dragPin_ = pin;
-                const Layout& pl = layout_[pin.node];
-                const bool flow = !pin.output && pin.port < static_cast<int>(pl.inTypes.size()) && pl.inTypes[static_cast<size_t>(pin.port)] == PortType::Flow;
-                if (!pin.output && !flow)
-                    if (const Link* link = graph().linkTo(pin.node, pin.port)) {  // picks the link up
-                        dragPin_ = {link->fromNode, link->fromPort, true};
-                        graph().disconnectInput(pin.node, pin.port);
-                        changed();
-                    }
-            } else if (hoveredLink_ >= 0 && io.KeyAlt) {
-                graph().links.erase(graph().links.begin() + hoveredLink_);
-                changed();
-            } else if (hoveredBlock) {
-                if (io.KeyCtrl || io.KeyShift) {
-                    if (!selection_.erase(hoveredBlock)) selection_.insert(hoveredBlock);
-                } else {
-                    selection_ = {hoveredBlock};
-                }
-                inspectorTab_ = InspectorTab::Node;
-                const Layout& bl = layout_[hoveredBlock];
-                if (mouse.y < bl.min.y + bl.header) {
-                    drag_ = Drag::Block;
-                    dragBlock_ = hoveredBlock;
-                }
-            } else if (hoveredNode) {
-                if (io.KeyCtrl || io.KeyShift) {
-                    if (!selection_.erase(hoveredNode)) selection_.insert(hoveredNode);
-                } else if (!selection_.count(hoveredNode)) {
-                    selection_ = {hoveredNode};
-                }
-                inspectorTab_ = InspectorTab::Node;
-                auto it = std::find_if(graph().nodes.begin(), graph().nodes.end(), [&](const Node& n) { return n.id == hoveredNode; });
-                if (it != graph().nodes.end()) std::rotate(it, it + 1, graph().nodes.end());
-                drag_ = Drag::Nodes;
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-                    if (const Node* n = graph().find(hoveredNode); n && n->type == "property") {
-                        selectedProperty_ = n->texts.count("Property") ? n->texts.at("Property") : std::string();
-                        inspectorTab_ = InspectorTab::Property;
-                    }
-            } else if (const int note = noteAt(mouse); note >= 0) {
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-                    editNote_ = note;
-                    noteText_ = graph().notes[static_cast<size_t>(note)].text;
-                    ImGui::OpenPopup("editNote");
-                } else {
-                    drag_ = Drag::Note;
-                    dragNote_ = note;
-                }
-            } else {
-                if (!io.KeyCtrl && !io.KeyShift) selection_.clear();
-                inspectorTab_ = selection_.empty() ? InspectorTab::Effect : inspectorTab_;
-                drag_ = io.KeyAlt ? Drag::Pan : Drag::Box;
-            }
-        }
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) drag_ = Drag::Pan;
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-            dragStart_ = mouse;
-            rightDragged_ = false;
-        }
-    }
-    if (drag_ == Drag::Nodes && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
-        for (NodeId id : selection_)
-            if (Node* n = graph().find(id); n && !isBlock(n->type)) {
-                n->x += io.MouseDelta.x / graph().zoom;
-                n->y += io.MouseDelta.y / graph().zoom;
-            }
-        if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            document_.changed();
-            ++revision_;
-        }
-    }
-    if (drag_ == Drag::Note && dragNote_ >= 0 && dragNote_ < static_cast<int>(graph().notes.size()) && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
-        shadergraph::Note& n = graph().notes[static_cast<size_t>(dragNote_)];
-        n.x += io.MouseDelta.x / graph().zoom;
-        n.y += io.MouseDelta.y / graph().zoom;
-        if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) {
-            document_.changed();
-            ++revision_;
-        }
-    }
-    if (drag_ == Drag::Pan || (ImGui::IsMouseDragging(ImGuiMouseButton_Right, 4.0f) && canvasHovered) || (rightDragged_ && ImGui::IsMouseDown(ImGuiMouseButton_Right))) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) rightDragged_ = true;
-        graph().viewX -= io.MouseDelta.x / graph().zoom;
-        graph().viewY -= io.MouseDelta.y / graph().zoom;
-    }
-    if (drag_ == Drag::Box) {
-        const ImVec2 a(std::min(dragStart_.x, mouse.x), std::min(dragStart_.y, mouse.y)), b(std::max(dragStart_.x, mouse.x), std::max(dragStart_.y, mouse.y));
-        dl->AddRectFilled(a, b, eui::color(eui::Role::Accent, 0.16f));
-        dl->AddRect(a, b, eui::color(eui::Role::Accent, 0.8f));
-        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
-            for (const auto& [id, l] : layout_)
-                if (!l.context && l.max.x >= a.x && l.min.x <= b.x && l.max.y >= a.y && l.min.y <= b.y) selection_.insert(id);
-    }
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (drag_ == Drag::Link && dragPin_.valid()) {
-            const PinRef target = pinAt(mouse);
-            if (target.valid() && target.output != dragPin_.output) {
-                std::string why;
-                if (connect(dragPin_, target, &why)) changed();
-                else if (!why.empty()) logWarn("{}", trf("Cannot connect: {}", why));
-            } else if (!target.valid() && canvasHovered) {
-                openSearch_ = true;
-                searchGraphPos_ = toGraph(mouse);
-                searchPin_ = dragPin_;
-            }
-        }
-        if (drag_ == Drag::Block && ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x * ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).x +
-                                                ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).y * ImGui::GetMouseDragDelta(ImGuiMouseButton_Left).y >
-                                            16.0f) {
-            if (const NodeId target = dropContext(mouse, dragBlock_)) {
-                int at = dropIndex(target, mouse.y);
-                const NodeId from = doc_.contextOf(dragBlock_);
-                if (from == target) {
-                    const auto& list = doc_.blocks[from];
-                    const int old = static_cast<int>(std::find(list.begin(), list.end(), dragBlock_) - list.begin());
-                    if (old < at) --at;
-                }
-                doc_.moveBlock(dragBlock_, target, at);
-                changed();
-            }
-        }
-        drag_ = Drag::None;
-        dragPin_ = {};
-        dragBlock_ = kNoNode;
-    }
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Middle) && drag_ == Drag::Pan) drag_ = Drag::None;
-    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-        if (!rightDragged_ && canvasHovered && !overWidget) {
-            const NodeId which = hoveredBlock ? hoveredBlock : hoveredNode;
-            if (which) {
-                if (!selection_.count(which)) selection_ = {which};
-                ImGui::OpenPopup("nodeMenu");
-            } else if (hoveredLink_ >= 0) {
-                menuLink_ = hoveredLink_;
-                ImGui::OpenPopup("linkMenu");
-            } else if (const int note = noteAt(mouse); note >= 0) {
-                editNote_ = note;
-                ImGui::OpenPopup("noteMenu");
-            } else {
-                openSearch_ = true;
-                searchGraphPos_ = toGraph(mouse);
-                searchPin_ = {};
-            }
-        }
-        rightDragged_ = false;
+void VfxGraphEditor::drawNotePopups() {
+    if (openNoteMenu_) {
+        ImGui::OpenPopup("noteMenu");
+        openNoteMenu_ = false;
     }
     if (ImGui::BeginPopup("noteMenu")) {
         if (ImGui::MenuItem(tr("Edit note")) && editNote_ >= 0 && editNote_ < static_cast<int>(graph().notes.size())) {
@@ -943,244 +564,83 @@ void VfxGraphEditor::drawCanvas() {
         }
         ImGui::EndPopup();
     }
-    if (ImGui::BeginPopup("linkMenu")) {
-        if (ImGui::MenuItem(tr("Delete link")) && menuLink_ >= 0 && menuLink_ < static_cast<int>(graph().links.size())) {
-            graph().links.erase(graph().links.begin() + menuLink_);
-            changed();
-        }
-        ImGui::EndPopup();
-    }
-    if (ImGui::BeginPopup("nodeMenu")) {
-        const NodeId one = selection_.size() == 1 ? *selection_.begin() : kNoNode;
-        Node* n = graph().find(one);
-        const NodeId context = one ? doc_.contextOf(one) : kNoNode;
-        if (n && context) {
-            const bool off = doc_.disabled(one);
-            if (ImGui::MenuItem(off ? tr("Enable") : tr("Disable"))) {
-                n->choices["__disabled"] = off ? 0 : 1;
-                changed();
-            }
-            const auto& list = doc_.blocks[context];
-            const int index = static_cast<int>(std::find(list.begin(), list.end(), one) - list.begin());
-            if (ImGui::MenuItem(tr("Move up"), nullptr, false, index > 0)) {
-                doc_.moveBlock(one, context, index - 1);
-                changed();
-            }
-            if (ImGui::MenuItem(tr("Move down"), nullptr, false, index + 1 < static_cast<int>(list.size()))) {
-                doc_.moveBlock(one, context, index + 1);
-                changed();
-            }
-            if (ImGui::MenuItem(tr("Insert block above..."))) {
-                openBlockMenu_ = true;
-                blockMenuContext_ = context;
-                blockMenuAt_ = index;
-            }
-            ImGui::Separator();
-        }
-        if (n && contextKind(n->type) != ContextKind::None && contextKind(n->type) != ContextKind::Event && ImGui::MenuItem(tr("Add block..."))) {
-            openBlockMenu_ = true;
-            blockMenuContext_ = one;
-            blockMenuAt_ = -1;
-        }
-        if (ImGui::MenuItem(tr("Copy"), "Ctrl+C")) copySelection();
-        if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) duplicateSelection();
-        if (ImGui::MenuItem(tr("Disconnect all"))) {
-            for (NodeId id : selection_)
-                graph().links.erase(std::remove_if(graph().links.begin(), graph().links.end(), [&](const Link& l) { return l.fromNode == id || l.toNode == id; }),
-                                    graph().links.end());
-            changed();
-        }
-        ImGui::Separator();
-        if (ImGui::MenuItem(tr("Delete"), "Del")) deleteSelection();
-        ImGui::EndPopup();
-    }
-
-    // properties dropped from the blackboard
-    if (ImGui::BeginDragDropTargetCustom(ImRect(canvasMin_, canvasMax_), ImGui::GetID("canvasDrop"))) {
-        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("VFX_PROPERTY")) {
-            const NodeId id = addNode("property", toGraph(mouse));
-            graph().find(id)->texts["Property"] = static_cast<const char*>(p->Data);
-            changed();
-        }
-        ImGui::EndDragDropTarget();
-    }
-
-    // ---- keys
-    if (focused_ && !io.WantTextInput) {
-        const ImVec2 at = canvasHovered ? toGraph(mouse) : toGraph(ImVec2((canvasMin_.x + canvasMax_.x) * 0.5f, (canvasMin_.y + canvasMax_.y) * 0.5f));
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) deleteSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) copySelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
-            copySelection();
-            deleteSelection();
-        }
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) paste(at);
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();
-        if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false))
-            for (const Node& n : graph().nodes)
-                if (!isBlock(n.type)) selection_.insert(n.id);
-        // (Ctrl+Z / Ctrl+Y and Ctrl+S: the document's, AssetDocument::handleShortcuts)
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F, false)) frameNodes(!selection_.empty());
-        if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false) && !openBlockMenu_) {
-            openSearch_ = true;
-            searchGraphPos_ = at;
-            searchPin_ = {};
-        }
-    }
-
-    if (showPreview_) drawPreviewPanel(canvasMin_, canvasMax_);
-    ImGui::EndChild();
 }
 
 // ==================================================================================== node search
 
 void VfxGraphEditor::drawSearchPopup() {
-    if (openSearch_) {
-        ImGui::OpenPopup("##vfxsearch");
-        openSearch_ = false;
-        searchText_.clear();
-        searchIndex_ = 0;
-        ImGui::SetNextWindowPos(ImGui::GetIO().MousePos);
-    }
-    ImGui::SetNextWindowSize(ImVec2(360, 440));
-    if (!ImGui::BeginPopup("##vfxsearch")) return;
-    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-    ImGui::SetNextItemWidth(-1);
-    if (inputString("##q", searchText_)) searchIndex_ = 0;
+    if (!search_.isOpen()) return;
+    const editor::CanvasPin pin = search_.pin();
+    const bool filterByPin = pin.valid() && info_.count(pin.node);
+    const PortType type = filterByPin ? pinType(pin) : PortType::Float;
+    const bool flowPin = filterByPin && type == PortType::Flow;  // only contexts continue a flow
 
-    PortType pinType = PortType::Float;
-    bool filterByPin = false;
-    if (searchPin_.valid())
-        if (auto l = layout_.find(searchPin_.node); l != layout_.end()) {
-            pinType = searchPin_.output ? l->second.outTypes[static_cast<size_t>(searchPin_.port)] : l->second.inTypes[static_cast<size_t>(searchPin_.port)];
-            filterByPin = true;
-        }
-    const bool flowPin = filterByPin && pinType == PortType::Flow;
-
-    struct Entry {
+    struct Choice {
         const NodeDef* def = nullptr;
         const Property* property = nullptr;
         const shadergraph::EngineInput* engine = nullptr;
-        int score = 0;
-        std::string label() const { return property ? property->name : engine ? engine->group + " " + engine->name : def->name; }
-        std::string key() const { return property ? property->id : engine ? engine->id : def->id; }
-        std::string category() const {
-            if (property) return tr("Properties");
-            if (engine) return tr("Engine Inputs");
-            return def->category == "Context" ? std::string("  ") + tr("Contexts") : def->category;
-        }
     };
-    std::vector<Entry> entries;
-    const std::string q = lower(searchText_);
-    auto score = [&](const NodeDef& def) {
-        if (q.empty()) return 1;
-        const std::string name = lower(def.name);
-        if (name.rfind(q, 0) == 0) return 100;
-        if (name.find(q) != std::string::npos) return 60;
-        if (lower(def.category).find(q) != std::string::npos) return 20;
-        int s = 0;
-        for (const std::string& k : def.keywords)
-            if (lower(k).find(q) != std::string::npos) s = std::max(s, 40);
-        return s;
-    };
+    std::vector<editor::NodeSearchEntry> entries;
+    std::vector<Choice> choices;
     for (const NodeDef& def : NodeLibrary::instance().all()) {
         const bool isContext = contextKind(def.id) != ContextKind::None;
         if (isBlock(def.id) || (def.hidden && !isContext)) continue;
-        Node sample;
-        sample.type = def.id;
-        for (const OptionDef& o : def.options)
-            if (o.choices.empty()) sample.texts[o.name] = o.defaultText;
-        if (flowPin != isContext && filterByPin) continue;
-        if (filterByPin && !hasCompatiblePort(sample, pinType, searchPin_.output)) continue;
-        const int s = score(def);
-        if (!s) continue;
-        entries.push_back({&def, nullptr, nullptr, s});
+        if (filterByPin && flowPin != isContext) continue;
+        if (filterByPin) {
+            Node sample;
+            sample.type = def.id;
+            for (const OptionDef& o : def.options)
+                if (o.choices.empty()) sample.texts[o.name] = o.defaultText;
+            if (!hasCompatiblePort(sample, type, pin.output)) continue;
+        }
+        // contexts first ("  " sorts before the categories' letters)
+        entries.push_back({def.name, isContext ? std::string("  ") + tr("Contexts") : def.category, def.description, def.keywords, def.id});
+        choices.push_back({&def, nullptr, nullptr});
     }
     if (!flowPin) {
         for (const Property& p : graph().properties) {
-            if (!q.empty() && lower(p.name).find(q) == std::string::npos) continue;
-            entries.push_back({nullptr, &p, nullptr, q.empty() ? 1 : 80});
+            entries.push_back({p.name, tr("Properties"), std::string(), {}, "property:" + p.id});
+            choices.push_back({nullptr, &p, nullptr});
         }
         for (const shadergraph::EngineInput& e : shadergraph::engineInputs()) {
-            if (filterByPin && (searchPin_.output || !shadergraph::canConnect(e.type, pinType))) continue;
-            const std::string name = lower(e.group + " " + e.name);
-            int s = q.empty() ? 1 : name.rfind(q, 0) == 0 ? 90 : name.find(q) != std::string::npos ? 50 : 0;
-            if (!s) continue;
-            entries.push_back({nullptr, nullptr, &e, s});
+            if (filterByPin && (pin.output || !shadergraph::canConnect(e.type, type))) continue;
+            entries.push_back({e.group + " " + e.name, tr("Engine Inputs"), std::string(), {}, "engine:" + e.id});
+            choices.push_back({nullptr, nullptr, &e});
         }
     }
-    if (!q.empty()) std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.score > b.score; });
+    const int picked = search_.draw("##vfxsearch", entries, filterByPin);
+    if (picked < 0) return;
 
-    auto create = [&](const Entry& e) {
-        ImVec2 pos = searchGraphPos_;
-        if (e.def && contextKind(e.def->id) != ContextKind::None) {
-            pos.x -= kContextWidth * 0.5f;
-            if (searchPin_.valid() && !searchPin_.output) pos.y -= 320.0f;  // feeds the pin from above
-        }
-        NodeId id = kNoNode;
-        if (e.property) {
-            id = addNode("property", pos);
-            graph().find(id)->texts["Property"] = e.property->id;
-        } else if (e.engine) {
-            id = addNode("engine", pos);
-            graph().find(id)->texts["Input"] = e.engine->id;
-        } else {
-            id = addNode(e.def->id, pos);
-        }
-        if (searchPin_.valid()) {
-            std::vector<PortDef> ins, outs;
-            NodeLibrary::instance().portsOf(*graph().find(id), ins, outs, &graph());
-            if (searchPin_.output) {
-                for (size_t i = 0; i < ins.size(); ++i)
-                    if (shadergraph::canConnect(pinType, ins[i].type) && doc_.connect(searchPin_.node, searchPin_.port, id, static_cast<int>(i))) break;
-            } else {
-                for (size_t i = 0; i < outs.size(); ++i)
-                    if (shadergraph::canConnect(outs[i].type, pinType) && doc_.connect(id, static_cast<int>(i), searchPin_.node, searchPin_.port)) break;
-                if (!(e.def && contextKind(e.def->id) != ContextKind::None)) graph().find(id)->x -= 240;
-            }
-        }
-        changed();
-        ImGui::CloseCurrentPopup();
-    };
-
-    if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) searchIndex_ = std::min(searchIndex_ + 1, static_cast<int>(entries.size()) - 1);
-    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) searchIndex_ = std::max(searchIndex_ - 1, 0);
-    const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
-    ImGui::BeginChild("results");
-    if (q.empty()) {
-        std::map<std::string, std::vector<const Entry*>> byCategory;
-        for (const Entry& e : entries) byCategory[e.category()].push_back(&e);
-        for (const auto& [category, list] : byCategory) {
-            const bool contexts = category.rfind("  ", 0) == 0;
-            if (!ImGui::TreeNodeEx(category.c_str(), (filterByPin || contexts) ? ImGuiTreeNodeFlags_DefaultOpen : 0)) continue;
-            for (const Entry* e : list) {
-                if (ImGui::Selectable((e->label() + "##" + e->key()).c_str())) create(*e);
-                if (e->def && ImGui::IsItemHovered() && !e->def->description.empty()) {
-                    ImGui::BeginTooltip();
-                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
-                    ImGui::TextUnformatted(e->def->description.c_str());
-                    ImGui::PopTextWrapPos();
-                    ImGui::EndTooltip();
-                }
-            }
-            ImGui::TreePop();
-        }
+    const Choice& choice = choices[static_cast<size_t>(picked)];
+    const bool context = choice.def && contextKind(choice.def->id) != ContextKind::None;
+    ImVec2 pos(search_.x(), search_.y());
+    if (context) {
+        pos.x -= kContextWidth * 0.5f;
+        if (pin.valid() && !pin.output) pos.y -= 320.0f;  // feeds the pin from above
+    }
+    NodeId id = kNoNode;
+    if (choice.property) {
+        id = addNode("property", pos);
+        graph().find(id)->texts["Property"] = choice.property->id;
+    } else if (choice.engine) {
+        id = addNode("engine", pos);
+        graph().find(id)->texts["Input"] = choice.engine->id;
     } else {
-        for (size_t i = 0; i < entries.size(); ++i) {
-            const Entry& e = entries[i];
-            const bool current = static_cast<int>(i) == searchIndex_;
-            if (ImGui::Selectable((e.label() + "##" + e.key()).c_str(), current) || (current && enter)) {
-                create(e);
-                break;
-            }
-            if (current) ImGui::SetScrollHereY();
-            ImGui::SameLine(220);
-            ImGui::TextDisabled("%s", e.category().c_str());
-        }
-        if (entries.empty()) ImGui::TextDisabled("%s", tr("Nothing found."));
+        id = addNode(choice.def->id, pos);
     }
-    ImGui::EndChild();
-    ImGui::EndPopup();
+    if (filterByPin) {
+        std::vector<PortDef> ins, outs;
+        NodeLibrary::instance().portsOf(*graph().find(id), ins, outs, &graph());
+        if (pin.output) {
+            for (size_t i = 0; i < ins.size(); ++i)
+                if (shadergraph::canConnect(type, ins[i].type) && doc_.connect(pin.node, pin.port, id, static_cast<int>(i))) break;
+        } else {
+            for (size_t i = 0; i < outs.size(); ++i)
+                if (shadergraph::canConnect(outs[i].type, type) && doc_.connect(id, static_cast<int>(i), pin.node, pin.port)) break;
+            if (!context) graph().find(id)->x -= 240;
+        }
+    }
+    changed();
 }
 
 // ==================================================================================== block menu
