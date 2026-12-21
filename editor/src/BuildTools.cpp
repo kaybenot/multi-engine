@@ -13,7 +13,6 @@
 // scripts/build-package.bat find them, so "found" here means those scripts will work.
 #include <algorithm>
 #include <chrono>
-#include <format>
 #include <fstream>
 
 #include <imgui.h>
@@ -22,6 +21,7 @@
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Platform.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -224,8 +224,8 @@ void EditorApp::readEngineRebuildResult() {
         in >> code >> r.config;
         r.ok = in && code == 0;
     }
-    const auto when = std::chrono::clock_cast<std::chrono::system_clock>(fs::last_write_time(result, ec));
-    r.finished = std::format("{:%Y-%m-%d %H:%M}", std::chrono::zoned_time{std::chrono::current_zone(), std::chrono::floor<std::chrono::minutes>(when)});
+    // local time without std::chrono::clock_cast / zoned_time, which Apple's libc++ lacks
+    r.finished = formatFileTime(fs::last_write_time(result, ec));
     fs::remove(result, ec);  // told once
     if (!r.ok) {
         std::ifstream in(r.log, std::ios::binary);
