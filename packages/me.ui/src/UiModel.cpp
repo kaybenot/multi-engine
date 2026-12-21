@@ -105,6 +105,9 @@ constexpr EnumName<TextAlign> kTextAligns[] = {{TextAlign::Left, "left"}, {TextA
 constexpr EnumName<VerticalAlign> kVerticalAligns[] = {{VerticalAlign::Top, "top"}, {VerticalAlign::Middle, "middle"},
                                                        {VerticalAlign::Bottom, "bottom"}};
 
+constexpr EnumName<MaskShape> kMaskShapes[] = {{MaskShape::None, "none"}, {MaskShape::Rounded, "rounded"}, {MaskShape::Ellipse, "ellipse"},
+                                               {MaskShape::Polygon, "polygon"}};
+
 template <class E, size_t N>
 const char* enumName(const EnumName<E> (&table)[N], E value) {
     for (const auto& e : table)
@@ -825,6 +828,16 @@ const char* actionKindName(ActionKind kind) {
     return i < std::size(kActionNames) ? kActionNames[i] : "emit";
 }
 
+const char* maskShapeName(MaskShape shape) { return enumName(kMaskShapes, shape); }
+bool parseMaskShape(std::string_view name, MaskShape& out) {
+    for (const auto& e : kMaskShapes)
+        if (name == e.name) {
+            out = e.value;
+            return true;
+        }
+    return false;
+}
+
 const char* chartKindName(ChartKind kind) { return enumName(kChartKinds, kind); }
 bool parseChartKind(std::string_view name, ChartKind& out) {
     for (const auto& e : kChartKinds)
@@ -1289,6 +1302,16 @@ ojson toJson(const ElementDesc& e) {
     if (!e.visible) o["visible"] = false;
     if (!e.interactable) o["interactable"] = false;
     if (e.ignorePointer) o["ignorePointer"] = true;
+    if (e.mask.shape != MaskShape::None) {
+        ojson m = ojson::object();
+        m["shape"] = maskShapeName(e.mask.shape);
+        if (e.mask.shape == MaskShape::Polygon) {
+            ojson points = ojson::array();
+            for (const Vec2& p : e.mask.points) points.push_back(vec2(p));
+            m["points"] = std::move(points);
+        }
+        o["mask"] = std::move(m);
+    }
     if (!e.bind.empty()) {
         ojson b = ojson::object();
         if (!e.bind.text.empty()) b["text"] = e.bind.text;
@@ -1375,6 +1398,23 @@ bool fromJson(const ojson& j, ElementDesc& e, std::vector<std::string>* warnings
     r.get(j, "visible", e.visible);
     r.get(j, "interactable", e.interactable);
     r.get(j, "ignorePointer", e.ignorePointer);
+    if (auto it = j.find("mask"); it != j.end()) {
+        // "mask": "ellipse", or {"shape": "polygon", "points": [[0.5, 0], [1, 1], [0, 1]]}
+        const ojson* shape = it->is_object() ? (it->contains("shape") ? &(*it)["shape"] : nullptr) : &*it;
+        if (!shape || !shape->is_string() || !parseMaskShape(shape->get<std::string>(), e.mask.shape)) {
+            r.warn("bad value for \"mask\" (none, rounded, ellipse or polygon)");
+            e.mask = {};
+        } else if (it->is_object()) {
+            if (auto p = it->find("points"); p != it->end() && p->is_array()) {
+                for (const auto& v : *p) {
+                    Vec2 point;
+                    if (readVec2(v, point)) e.mask.points.push_back(point);
+                    else r.warn("bad point of the mask");
+                }
+            }
+        }
+        if (e.mask.shape == MaskShape::Polygon && e.mask.points.size() < 3) r.warn("a polygon mask needs at least 3 points (shown without a mask)");
+    }
     if (auto it = j.find("bind"); it != j.end() && it->is_object()) {
         r.get(*it, "text", e.bind.text);
         r.get(*it, "value", e.bind.value);

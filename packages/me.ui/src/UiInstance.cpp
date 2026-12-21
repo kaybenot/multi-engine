@@ -1,4 +1,5 @@
 #include "me/ui/UiInstance.h"
+#include "me/ui/UiMask.h"
 #include "me/ui/UiLocalization.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
@@ -56,6 +57,7 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.visible = e.visible;
     c.interactable = e.interactable;
     c.ignorePointer = e.ignorePointer;
+    c.mask = e.mask;
     c.bind = e.bind;
     c.onClick = e.onClick;
     c.onChange = e.onChange;
@@ -668,6 +670,7 @@ int UiInstance::linkUnder(int i, Vec2 p) {
     p = unTransform(n, p);
     const bool clips = n.desc.layout.clip || scrolls(n.desc.type);
     if (clips && !n.rect.contains(p)) return -1;
+    if (n.desc.mask.shape != MaskShape::None && !maskContains(n.desc.mask, n.rect, n.look.radius, p)) return -1;
     for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         const int found = linkUnder(*it, p);
         if (found >= 0) return found;
@@ -1031,7 +1034,7 @@ void UiInstance::play(int i, std::shared_ptr<const AnimationDesc> animation) {
     if (!isAlive(i) || !animation) return;
     Node& n = nodes_[static_cast<size_t>(i)];
     std::erase_if(n.animations, [&](const Node::Animation& a) { return !a.hide && a.desc->name == animation->name; });
-    n.animations.push_back({std::move(animation), 0.0f, false, false});
+    n.animations.push_back({std::move(animation), 0.0f, false, false, false});
     touched();
 }
 
@@ -1046,6 +1049,14 @@ void UiInstance::stop(int i, std::string_view name) {
     });
     touched();
     if (hide) hideNow(i);
+}
+
+void UiInstance::seek(int i, std::shared_ptr<const AnimationDesc> animation, float seconds) {
+    if (!isAlive(i) || !animation) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    std::erase_if(n.animations, [&](const Node::Animation& a) { return !a.hide && a.desc->name == animation->name; });
+    n.animations.push_back({std::move(animation), std::max(0.0f, seconds), false, false, true});
+    touched();
 }
 
 bool UiInstance::isPlaying(int i, std::string_view name) const {
@@ -1079,10 +1090,11 @@ void UiInstance::animate(Node& n, float dt) {
     bool hideEnded = false;
     for (size_t k = 0; k < n.animations.size();) {
         Node::Animation& run = n.animations[k];
-        if (!run.done) run.time += dt;
+        if (!run.done && !run.paused) run.time += dt;
         const AnimationDesc& a = *run.desc;
         bool ended = false;
         const float e = animationPhase(a, run.time, ended);
+        if (run.paused) ended = false;  // seek(): shows the end without ending
         if (ended && !a.hold && !run.hide) {  // the element looks as before
             n.animations.erase(n.animations.begin() + static_cast<ptrdiff_t>(k));
             touched();
@@ -1670,7 +1682,7 @@ void UiInstance::setVisible(int i, bool visible) {
     std::shared_ptr<const AnimationDesc> anim = n.desc.hideAnimation.empty() ? nullptr : animation(n.desc.hideAnimation);
     if (anim && isShown(i)) {  // stays until the animation ends; input leaves it now
         std::erase_if(n.animations, [&](const Node::Animation& a) { return a.desc->name == n.desc.showAnimation; });
-        n.animations.push_back({std::move(anim), 0.0f, true, false});
+        n.animations.push_back({std::move(anim), 0.0f, true, false, false});
         n.hiding = true;
         touched();
         releaseInside(i);
@@ -1916,6 +1928,7 @@ int UiInstance::hitNode(int i, Vec2 p) const {
     const bool inside = n.rect.contains(p);
     const bool clips = n.desc.layout.clip || scrolls(n.desc.type);
     if (clips && !inside) return -1;
+    if (n.desc.mask.shape != MaskShape::None && !maskContains(n.desc.mask, n.rect, n.look.radius, p)) return -1;  // outside the shape: nothing of it
     for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         const int h = hitNode(*it, p);
         if (h >= 0) return h;

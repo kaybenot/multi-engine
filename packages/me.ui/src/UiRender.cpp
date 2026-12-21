@@ -6,6 +6,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #include "me/render/AppWindow.h"
 
@@ -13,6 +14,8 @@
 #include "me/core/Log.h"
 #include "me/ui/UiChartDraw.h"
 #include "me/ui/UiLocalization.h"
+#include "me/ui/UiMask.h"
+#include "me/ui/UiMaskDraw.h"
 #include "me/ui/UiTextDraw.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
@@ -314,6 +317,38 @@ private:
     }
 
     void body(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        if (n.desc.mask.shape == MaskShape::None) {
+            content(i, n, s, opacity);
+            return;
+        }
+        // a mask (UiMask.h): the element and its children drawn into a list of their own, then their triangles cut against
+        // the shape into the real one (where outer transforms move them like any other vertices)
+        const Rect screen{pmin(n.rect).x, pmin(n.rect).y, n.rect.w * p_.scale, n.rect.h * p_.scale};
+        std::vector<Vec2> outline;
+        maskOutline(n.desc.mask, screen, s.radius * p_.scale, 1.0f, outline);
+        if (outline.empty()) {  // a polygon without 3 points: drawn as if it had no mask
+            content(i, n, s, opacity);
+            return;
+        }
+        ImDrawList* real = p_.draw;
+        ImDrawList* own = maskList(real);
+        p_.draw = own;
+        content(i, n, s, opacity);
+        p_.draw = real;
+        --maskDepth_;
+        appendMasked(*own, *real, outline);
+    }
+
+    // A draw list for a masked subtree, set up like the real one (one per nesting depth, kept between frames).
+    ImDrawList* maskList(ImDrawList* like) {
+        static std::vector<std::unique_ptr<ImDrawList>> pool;
+        if (static_cast<size_t>(maskDepth_) >= pool.size()) pool.push_back(std::make_unique<ImDrawList>(like->_Data));
+        ImDrawList* d = pool[static_cast<size_t>(maskDepth_++)].get();
+        beginMaskList(*d, *like, p_.clip);
+        return d;
+    }
+
+    void content(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
         const Rect& r = n.rect;
         // nothing of it is on screen: skip the subtree (long lists)
         if (pmax(r).x < p_.clip.x || pmax(r).y < p_.clip.y || pmin(r).x > p_.clip.z || pmin(r).y > p_.clip.w) {
@@ -554,6 +589,7 @@ private:
     ImGuiResources& res_;
     std::vector<std::string_view> lines_;
     std::vector<ImVec4> clips_;
+    int maskDepth_ = 0;  // masked subtrees being drawn (each into a list of its own)
 };
 
 }  // namespace
