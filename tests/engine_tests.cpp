@@ -4141,6 +4141,16 @@ static void testRemoteProfiler() {
 // A future package's metric (stage 10): registered by it alone, it is in the performance statistics and
 // in a profiler recording as a counter of its own module, with nothing changed in either (a Chart binds to it
 // by name: ui_tests "charts", a metric registered after the document loaded).
+static void testPackageManifestLicense() {
+    PackageManifest m;
+    CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.licensed"}, {"license", "MIT"}}, m));
+    CHECK(m.license == "MIT");
+    PackageManifest back;
+    CHECK(PackageManifest::fromJson(m.toJson(), back) && back.license == "MIT");
+    PackageManifest none;
+    CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.unlicensed"}}, none) && none.license.empty());
+}
+
 static void testFuturePackageMetric() {
     auto& recorder = profiler::Recorder::instance();
     recorder.start("Test", 100);
@@ -6241,6 +6251,7 @@ int main(int argc, char** argv) {
         {"performance", testPerformance},
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
+        {"package manifest license", testPackageManifestLicense},
         {"a future package's metric", testFuturePackageMetric},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},

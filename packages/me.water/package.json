@@ -6,6 +6,7 @@
   "category": "Rendering",
   "description": "Oceans, lakes and rivers: FFT waves (three bands of a wind-driven spectrum), currents, foam, refraction, reflections of the sky and underwater. The waves are a deterministic simulation the dedicated server runs too: Water.SampleHeight in C# and the Buoyancy component float things on the same waves every client sees.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {},
   "optionalDependencies": {
     "me.rendering": "^0.4.0",
