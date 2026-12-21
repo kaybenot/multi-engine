@@ -66,8 +66,9 @@ struct CharacterController {
 
 // A joint (constraint) connects the body of its entity (Collider + RigidBody) to another body, or to the
 // world: a door on a hinge, a drawer on a slider, a lamp on a chain, a crate welded to a cart. Simulated on
-// the server only (clients see the results through Transform). One joint per entity; a chain is one joint
-// per link, each pointing to the previous link.
+// the server only (clients see the results through Transform). One Joint per entity: a chain is one joint
+// per link, each pointing to the previous link. Several joints on one body (a ragdoll's pelvis, a gear on its
+// axle) sit on entities of their own whose `body` names it.
 //
 // The joint is made the first time both bodies exist, from where they stand then: that pose is angle /
 // position 0 for limits and motors. Frames are given in this entity's space (anchor, axis), scaled by
@@ -79,6 +80,10 @@ enum class JointKind : uint32_t {
     Slider = 2,    // moves along `axis`, no turning (drawers, elevators, pistons)
     Point = 3,     // ball and socket at `anchor`: turns freely (ragdoll shoulders, hanging lamps)
     Distance = 4,  // keeps `anchor` and `connectedAnchor` apart (ropes, chains, springs)
+    Cone = 5,      // ball and socket whose `axis` swings within a cone and twists within limits (ragdoll shoulders, hips, necks)
+    SixDof = 6,    // six degrees of freedom: each move along / turn around the frame's axes locked, limited or free
+    Gear = 7,      // couples the turning of two hinged bodies (gears, belts): needs a Hinge on each body
+    Pulley = 8,    // a rope over two fixed points: one side gets longer as the other gets shorter (lifts, counterweights)
 };
 enum class JointMotor : uint32_t {
     Off = 0,
@@ -89,12 +94,13 @@ enum class JointMotor : uint32_t {
 struct Joint {
     uint32_t type = 1;                  // JointKind
     EntityId connected = kInvalidEntity;  // the other body; kInvalidEntity = the world (fixed in place)
-    Vec3 anchor;                        // where it joins, in this entity's space
-    Vec3 axis{0.0f, 1.0f, 0.0f};        // Hinge: turning axis, Slider: sliding direction (this entity's space)
-    Vec3 connectedAnchor;               // Distance: the point on the connected body (its space; world space without one)
+    Vec3 anchor;                        // where it joins, in this entity's space (Pulley: where its rope is tied)
+    Vec3 axis{0.0f, 1.0f, 0.0f};        // Hinge: turning axis, Slider: sliding direction, Cone: the twist axis (the bone),
+                                        // SixDof: the X axis (this entity's space)
+    Vec3 connectedAnchor;               // Distance, Pulley: the point on the connected body (its space; world space without one)
     uint32_t limits = 0;                // 1 = limitMin .. limitMax apply
-    float limitMin = 0.0f;              // Hinge: rad (-pi .. 0), Slider: m (<= 0), Distance: m
-    float limitMax = 0.0f;              // Hinge: rad (0 .. pi), Slider: m (>= 0), Distance: m
+    float limitMin = 0.0f;              // Hinge, Cone (twist): rad (-pi .. 0), Slider: m (<= 0), Distance, Pulley: m
+    float limitMax = 0.0f;              // Hinge, Cone (twist): rad (0 .. pi), Slider: m (>= 0), Distance, Pulley: m
     float spring = 0.0f;                // Hz: 0 = hard limits; > 0 = the limits (Distance: the length) are a spring
     float damping = 0.5f;               // of the spring: 0 = keeps bouncing, 1 = no overshoot
     uint32_t motor = 0;                 // JointMotor (Hinge, Slider)
@@ -105,7 +111,19 @@ struct Joint {
     float breakTorque = 0.0f;           // N·m: the same for turning (Fixed, Hinge, Slider); 0 = never
     uint32_t collideConnected = 0;      // 1 = the two bodies still collide with each other
     uint32_t broken = 0;                // 1 = broke (written by the server); set back to 0 to join again where they are
-    float position = 0.0f;              // written by the server: Hinge angle (rad), Slider position (m), Distance length (m)
+    float position = 0.0f;              // written by the server: Hinge angle (rad), Slider position (m), Distance / Pulley length (m)
+    // the body the joint moves: kInvalidEntity = this entity's own; another entity's = one more joint on that body
+    // (anchor, axis and normal are then in that entity's space)
+    EntityId body = kInvalidEntity;
+    Vec3 normal;                        // a direction across `axis` (0 = any): Cone: what coneAngle swings towards; SixDof: the Y axis
+    float coneAngle = 0.5f;             // Cone: how far `axis` may swing towards `normal` (rad, 0 .. pi)
+    float coneAngle2 = 0.5f;            // Cone: the same towards axis x normal; twist: limitMin .. limitMax when limits = 1
+    float ratio = 1.0f;                 // Gear: the connected body turns -ratio times as far; Pulley: see `pulleyPoint`
+    Vec3 pulleyPoint;                   // Pulley: the world point the rope from `anchor` runs over; the rope's length is
+    Vec3 connectedPulleyPoint;          //   |anchor - pulleyPoint| + ratio * |connectedAnchor - connectedPulleyPoint|
+    Vec3 linearMin, linearMax;          // SixDof: meters along axis, normal, axis x normal (min = max: locked)
+    Vec3 angularMin, angularMax;        // SixDof: radians around them (x: -pi .. pi; y, z: -pi .. pi)
+    uint32_t freeAxes = 0;              // SixDof: bits 0..2 move freely along x, y, z; bits 3..5 turn freely around them
 };
 
 // A joint broke (Joint.breakForce / breakTorque exceeded), on the server's EventBus after the physics step.

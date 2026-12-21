@@ -8,7 +8,7 @@ Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](htt
 | Collider + [RigidBody](api:RigidBody) `Dynamic` | fall, collide, get pushed (crates, barrels, ragdoll parts) |
 | Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
 | [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
-| Collider + RigidBody + [Joint](api:Joint) | hang on another body or on the world: a door on a hinge, a drawer on a slider, a rope, a weld |
+| Collider + RigidBody + [Joint](api:Joint) | hang on another body or on the world: a door on a hinge, a drawer on a slider, a rope, a weld, ragdoll limbs, gears, pulleys |
 | Collider with `Trigger` = 1 | a zone: nothing collides with it, and bodies and characters coming in and going out are events (portals, traps, checkpoints) |
 
 Clients also get a physics world, built from the colliders they can see: the player's own character is predicted against it, and client code can cast rays (aiming, ground checks).
@@ -103,6 +103,10 @@ A [Joint](api:Joint) connects the body of its entity (a `Collider` with a `Rigid
 | `Slider` | move along `Axis`, without turning | drawers, lifts, pistons, sliding doors |
 | `Point` | turn freely around `Anchor` (ball and socket) | hanging lamps, chains, simple ragdoll joints |
 | `Distance` | keep `Anchor` and `ConnectedAnchor` at a distance | ropes, rods, springs |
+| `Cone` | turn around `Anchor` with `Axis` inside a cone, twisting within limits | ragdoll shoulders, hips, necks, spines |
+| `SixDof` | move along and turn around each axis of its frame: locked, limited or free | knees that also slide, suspension, anything in between |
+| `Gear` | turn together with another hinged body | gears, belts, linked levers |
+| `Pulley` | hang on a rope over two fixed points, against the other body | lifts, counterweights, block and tackle |
 
 ```csharp
 // a door hinged at its left edge, opening up to 100 degrees, pushed open by a motor a player can push back
@@ -124,10 +128,44 @@ World.Add(crate, Joint.Fixed(connected: cart, breakForce: 2000f));
 - **Breaking.** With `BreakForce` (N) or `BreakTorque` (N·m), a joint that has to hold more breaks: `Broken` becomes 1 and the server emits [JointBroken](api:JointBroken). Set `Broken` back to 0 to join the bodies again where they are then.
 - **Collisions.** Joined bodies pass through each other (a door and its frame, the links of a chain), unless `CollideConnected` = 1.
 - **Reading it.** The server writes `Position`: the hinge's angle, the slider's position or the distance's length. Read it to know whether a door is open.
-- **One joint per entity.** A chain is one joint per link, each connected to the link before. A body made again (its collider edited during play) keeps its joint and its start pose.
-- **Prefabs.** `Connected` pointing to another entity of the same prefab is pointed to the new entity when the prefab is placed or spawned.
+- **Several joints on one body.** An entity has one `Joint`; a chain is one joint per link, each connected to the link before. When a body needs more (a plank hung from two ropes, a wheel on an axle that also drives a gear), put each extra joint on an entity of its own (an empty child is handy) and set `Body` to the body it moves (`OnBody(plank)` in C#): `Anchor`, `Axis` and `Normal` are then in that body's space. A body made again (its collider edited during play) keeps its joints and their start pose.
+- **Prefabs.** `Connected` and `Body` pointing to another entity of the same prefab are pointed to the new entity when the prefab is placed or spawned.
 
-In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses and lists the scene's bodies under *Connected to*. The scene view draws a selected joint (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider) and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
+### Ragdolls: cone and six degrees of freedom
+
+A ragdoll is one body per bone (a capsule along it), each joined to its parent bone, all with `Connected` = the parent: the chest to the pelvis, the upper arm to the chest, the forearm to the upper arm. Knees and elbows are hinges; shoulders, hips, the neck and the spine are cones:
+
+```csharp
+// an upper arm hanging from the chest: its bone points down (-Y); it swings 80 degrees forward and back
+// (towards Normal = Z), 45 degrees sideways, and twists a quarter turn each way
+World.Add(upperArm, Joint.Cone(anchor: new Vector3(0, 0.15f, 0), axis: -Vector3.UnitY, normal: Vector3.UnitZ,
+        swing: 80f * MathF.PI / 180f, swing2: 45f * MathF.PI / 180f, connected: chest)
+    .WithLimits(-MathF.PI / 4, MathF.PI / 4));
+World.Add(forearm, Joint.Hinge(anchor: new Vector3(0, 0.13f, 0), axis: Vector3.UnitX, connected: upperArm)
+    .WithLimits(0f, 2.5f));
+```
+
+- `Axis` points along the bone, away from the pivot, in the start pose. `ConeAngle` is how far it may swing towards `Normal`, `ConeAngle2` across it (an elliptical cone: a hip swings further forward than sideways). With `Limits` = 1, `LimitMin` .. `LimitMax` limit the twist around the bone; otherwise it twists freely. `Friction` makes the limb stiff.
+- `SixDof` is the general joint: its frame is `Axis` (X), `Normal` (Y) and the axis across both (Z). Each of the six (`Move X/Y/Z`, `Turn X/Y/Z`) is locked (`LinearMin` = `LinearMax`, `AngularMin` = `AngularMax`, the default), limited to the range between them (meters, radians from the start pose; turns around Y and Z may be uneven) or free (`FreeAxes`, `WithFreeAxes(JointAxes.MoveY | JointAxes.TurnX)`). `Spring` makes the move limits soft, `Friction` resists every axis.
+- Cones and six-degrees-of-freedom joints have no motor yet: a ragdoll falls, it does not pose itself.
+
+### Gears and pulleys
+
+```csharp
+// two wheels on axles (hinges to a frame); the gear sits on an entity of its own: a second joint on the big wheel
+World.Add(bigWheel, Joint.Hinge(Vector3.Zero, Vector3.UnitZ, connected: frame).WithVelocityMotor(2f, strength: 500f));
+World.Add(smallWheel, Joint.Hinge(Vector3.Zero, Vector3.UnitZ, connected: frame));
+World.Add(World.Create(), Joint.Gear(bigWheel, smallWheel, ratio: 3f));   // the small one turns 3x as fast, the other way
+
+// a lift and its counterweight on one rope over two pulleys in the ceiling
+World.Add(cabin, Joint.Pulley(anchor: new Vector3(0, 2, 0), pulley: new Vector3(0, 20, 0),
+    connectedAnchor: new Vector3(0, 0.5f, 0), connectedPulley: new Vector3(3, 20, 0), connected: counterweight));
+```
+
+- **Gear.** `Body` and `Connected` must each have a `Hinge` of their own (to the world or to a frame); the gear turns with those hinges and waits until both exist. The connected body turns `-Ratio` times as far (meshing gears turn opposite ways; a negative ratio turns them the same way, like a belt). Gears pass through each other, so their colliders may overlap where the teeth would mesh.
+- **Pulley.** The rope runs from `Anchor` up to `PulleyPoint`, across to `ConnectedPulleyPoint` and down to `ConnectedAnchor` (both pulley points in world space). Its length, `|anchor - pulley| + Ratio * |connected anchor - connected pulley|`, stays at most what it was at the start: the rope can go slack but not stretch. `Ratio` 2 makes a block and tackle (the connected side moves half as far, with twice the force); `Limits` set the shortest and longest rope. `Position` is the rope's length.
+
+In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
 
 ## Queries: ray, overlap, sphere cast
 
