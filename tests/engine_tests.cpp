@@ -6615,7 +6615,7 @@ static void testDisplayPrefs() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 2240);  // = NativeInput.Size in C# (Devices.cs)
+    CHECK(sizeof(InputState) == 2716);  // = NativeInput.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");
@@ -6638,6 +6638,35 @@ static void testInputControls() {
     CHECK(s.keys[26] == 0 && s.released[26] == 1 && s.mouseButtons == 0 && (s.mouseReleased & 1u) != 0);
     s.endFrame();
     CHECK(s.released[26] == 0 && s.mouseReleased == 0);
+    CHECK(findInputControl("Touch/Press") && findInputControl("Touch/Press")->device == InputDevice::Touch);
+    CHECK(std::string_view(inputDeviceName(InputDevice::Touch)) == "Touch");
+    // several gamepads: the single fields are all of them together
+    s.clear();
+    s.gamepads[0].connected = s.gamepads[2].connected = 1;
+    s.gamepads[0].buttons = s.gamepads[0].pressed = 1u << kGamepadSouth;
+    s.gamepads[2].buttons = s.gamepads[2].pressed = 1u << kGamepadEast;
+    s.gamepads[0].axes[kGamepadLeftX] = 0.3f;
+    s.gamepads[2].axes[kGamepadLeftX] = -0.8f;
+    s.mergeGamepads();
+    CHECK(s.gamepadConnected == 1 && s.gamepadButtons == ((1u << kGamepadSouth) | (1u << kGamepadEast)));
+    CHECK(s.gamepadPressed == s.gamepadButtons && s.gamepadAxes[kGamepadLeftX] == -0.8f);
+    s.takeGamepadPresses(1u << kGamepadSouth);  // the UI used it
+    CHECK((s.gamepadPressed & (1u << kGamepadSouth)) == 0 && s.gamepads[0].pressed == 0 && s.gamepads[2].pressed != 0);
+    s.releaseAll();
+    CHECK(s.gamepads[0].buttons == 0 && s.gamepads[0].released == (1u << kGamepadSouth) && s.gamepads[2].axes[kGamepadLeftX] == 0.0f);
+    s.endFrame();
+    CHECK(s.gamepads[0].released == 0 && s.gamepads[2].pressed == 0);
+    // touches: an ended one stays one frame, edges and movement last one frame
+    s.clear();
+    s.touchCount = 2;
+    s.touches[0] = {1, kTouchDown | kTouchBegan | kTouchMoved, 10.0f, 20.0f, 1.0f, 2.0f, 1.0f};
+    s.touches[1] = {2, kTouchEnded, 30.0f, 40.0f, 0.0f, 0.0f, 1.0f};
+    s.endFrame();
+    CHECK(s.touchCount == 1 && s.touches[0].id == 1 && s.touches[0].phase == kTouchDown && s.touches[0].deltaX == 0.0f);
+    s.releaseAll();  // focus lost: the finger is up this frame
+    CHECK(s.touches[0].phase == kTouchEnded);
+    s.endFrame();
+    CHECK(s.touchCount == 0);
     // simulated input (play_input): written into whatever InputState the client reads, held for
     // its time but always seen at least once, replaced by the same action, released
     {

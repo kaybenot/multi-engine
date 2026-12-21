@@ -545,6 +545,7 @@ void UiWorld::sync() {
             const bool wasHidden = (doc->flags & kUiHidden) != 0;
             doc->flags = c->flags;
             doc->order = c->order;
+            doc->player = c->player;
             uint64_t stamp = 0;
             for (AssetId dep : doc->dependencies) stamp = stamp * 31 + UiAssets::instance().version(dep);
             if (doc->asset != c->document || stamp != doc->stamp) load(*doc, *c);
@@ -839,26 +840,8 @@ void UiWorld::processInput(InputState& in, float dt) {
     if (!pointerIn) pointerHold_ = {};
     const bool down = pointerHold_.down((in.mouseButtons & (1u << kMouseLeft)) != 0, pressed, released);
 
-    // navigation from the gamepad: d-pad presses, and the left stick crossing half way
-    const float sx = in.gamepadAxes[kGamepadLeftX], sy = in.gamepadAxes[kGamepadLeftY];
-    auto edge = [](float now, float before, float dir) { return now * dir > 0.5f && before * dir <= 0.5f; };
-    bool stickUp = edge(sy, stickY_, 1), stickDown = edge(sy, stickY_, -1), stickLeft = edge(sx, stickX_, -1), stickRight = edge(sx, stickX_, 1);
-    // held: repeat every 0.15 s after 0.4 s
-    if (std::fabs(sx) > 0.5f || std::fabs(sy) > 0.5f) {
-        stickRepeat_ += dt;
-        if (stickRepeat_ > 0.4f) {
-            stickRepeat_ -= 0.15f;
-            stickUp |= sy > 0.5f;
-            stickDown |= sy < -0.5f;
-            stickLeft |= sx < -0.5f;
-            stickRight |= sx > 0.5f;
-        }
-    } else {
-        stickRepeat_ = 0.0f;
-    }
-    stickX_ = sx;
-    stickY_ = sy;
-    auto pad = [&](uint32_t b) { return (in.gamepadPressed & (1u << b)) != 0; };
+    // menu navigation: the keyboard and every gamepad, or one local player's gamepad (UiSplitScreen.h)
+    navigation_.read(in, dt, keysIn);
     auto key = [&](int sc) { return in.pressedOrRepeated(sc); };
 
     UiInputFrame base;
@@ -894,12 +877,6 @@ void UiWorld::processInput(InputState& in, float dt) {
             base.cut = key(kKeyX);
             base.paste = key(kKeyV);
         }
-        base.navUp = key(kKeyUp) || pad(kGamepadDpadUp) || stickUp;
-        base.navDown = key(kKeyDown) || pad(kGamepadDpadDown) || stickDown;
-        base.navLeft = key(kKeyLeft) || pad(kGamepadDpadLeft) || stickLeft;
-        base.navRight = key(kKeyRight) || pad(kGamepadDpadRight) || stickRight;
-        base.submit = base.enter || in.pressed[kKeySpace] || pad(kGamepadSouth);
-        base.cancel = base.escape || pad(kGamepadEast);
     }
     // the clipboard is ImGui's (the editor and tests swap in a private one: AppWindow::setPrivateClipboard)
     std::string clipboard;
@@ -908,7 +885,8 @@ void UiWorld::processInput(InputState& in, float dt) {
         base.clipboard = clipboard;
     }
 
-    bool overUi = false, captured = false, keyboard = false, navigation = false, wantsText = false, modal = false;
+    bool overUi = false, captured = false, keyboard = false, wantsText = false, modal = false;
+
     // top first: the last document is drawn on top
     for (auto it = docs_.rbegin(); it != docs_.rend(); ++it) {
         Doc& d = *it;
@@ -924,7 +902,15 @@ void UiWorld::processInput(InputState& in, float dt) {
             f.selectAll = f.copy = f.cut = f.paste = false;
             f.clipboard = {};
         }
-        if (navigation || modal) f.navUp = f.navDown = f.navLeft = f.navRight = f.submit = f.cancel = false;
+        // navigation: once a document above used a source, the documents below do not get it
+        const UiNavigation::Nav nav = navigation_.forPlayer(d.player);
+        f.navUp = nav.up;
+        f.navDown = nav.down;
+        f.navLeft = nav.left;
+        f.navRight = nav.right;
+        f.submit = nav.submit;
+        f.cancel = nav.cancel;
+        if (modal) f.navUp = f.navDown = f.navLeft = f.navRight = f.submit = f.cancel = false;
         if (modal) f.hasPointer = false;
         const UiInputResult r = d.ui->processInput(f);
         if (r.copied && ImGui::GetCurrentContext()) ImGui::SetClipboardText(r.copied->c_str());
@@ -935,7 +921,7 @@ void UiWorld::processInput(InputState& in, float dt) {
         }
         captured |= r.pointerCaptured && !passThrough;
         keyboard |= r.keyboardCaptured;
-        navigation |= r.navigationUsed;
+        if (r.navigationUsed) navigation_.used(d.player);
         wantsText |= r.wantsText;
         if (d.flags & kUiModal) modal = true;
     }
@@ -956,11 +942,7 @@ void UiWorld::processInput(InputState& in, float dt) {
         std::memset(in.pressed, 0, sizeof(in.pressed));
         in.repeatedCount = 0;
     }
-    if (navigation) {
-        for (int k : {kKeyUp, kKeyDown, kKeyLeft, kKeyRight, kKeyReturn, kKeyPadEnter, kKeyEscape, kKeySpace}) in.pressed[k] = 0;
-        in.gamepadPressed &= ~((1u << kGamepadDpadUp) | (1u << kGamepadDpadDown) | (1u << kGamepadDpadLeft) | (1u << kGamepadDpadRight) |
-                               (1u << kGamepadSouth) | (1u << kGamepadEast));
-    }
+    navigation_.apply(in);
     if (modal) {  // a pause menu: the game gets nothing at all
         std::memset(in.keys, 0, sizeof(in.keys));
         std::memset(in.pressed, 0, sizeof(in.pressed));
@@ -968,6 +950,11 @@ void UiWorld::processInput(InputState& in, float dt) {
         in.mouseDeltaX = in.mouseDeltaY = in.wheel = in.wheelX = 0.0f;
         in.gamepadButtons = in.gamepadPressed = 0;
         for (float& a : in.gamepadAxes) a = 0.0f;
+        for (InputState::Gamepad& g : in.gamepads) {
+            g.buttons = g.pressed = 0;
+            for (float& a : g.axes) a = 0.0f;
+        }
+        in.touchCount = 0;
     }
     in.text[0] = 0;
     in.textLength = 0;

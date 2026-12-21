@@ -168,6 +168,14 @@ public:
         } else if (f.name == "maxDistance") {
             out.kind = world ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
             out.tooltip = "World space: hidden farther from the camera (0 = always shown)";
+        } else if (f.name == "camera") {
+            out.label = "Screen Part Of";
+            out.tooltip = "Split screen: the camera whose part of the screen this document is in (a player's HUD). None: the whole screen";
+        } else if (f.name == "player") {
+            out.label = "Local Player";
+            out.tooltip = "Split screen: the local player whose gamepad navigates this document (player 0 also with the keyboard); -1 = any";
+            out.min = -1.0f;
+            out.max = 3.0f;
         } else {
             return false;
         }

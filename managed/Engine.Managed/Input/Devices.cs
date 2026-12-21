@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace MultiEngine;
@@ -181,12 +182,137 @@ public enum CursorMode
     Confined = 2,
 }
 
+/// <summary>The family of a gamepad (<see cref="GamepadState.Type"/>): which button prompts to show.</summary>
+public enum GamepadType
+{
+    /// <summary>Not known (or no gamepad): show generic prompts.</summary>
+    Unknown = 0,
+    /// <summary>A generic gamepad with the Xbox layout.</summary>
+    Standard = 1,
+    /// <summary>Xbox 360, One or Series: A B X Y.</summary>
+    Xbox = 2,
+    /// <summary>DualShock or DualSense: Cross, Circle, Square, Triangle.</summary>
+    PlayStation = 3,
+    /// <summary>A Nintendo controller: South is B and East is A.</summary>
+    Nintendo = 4,
+}
+
+/// <summary>Where a finger is in its touch (<see cref="Touch.Phase"/>).</summary>
+public enum TouchPhase
+{
+    /// <summary>It touched the screen this frame.</summary>
+    Began,
+    /// <summary>It is on the screen and moved this frame.</summary>
+    Moved,
+    /// <summary>It is on the screen and did not move this frame.</summary>
+    Stationary,
+    /// <summary>It left the screen this frame (or the system canceled the touch, e.g. a notification came over it).</summary>
+    Ended,
+}
+
+/// <summary>A finger on a touch screen (<see cref="Input.Touches"/>).</summary>
+/// <param name="Id">The same number while the finger stays on the screen (never 0).</param>
+/// <param name="Phase">Began, moved, stationary or ended this frame.</param>
+/// <param name="Position">Where it is, in pixels from the view's top-left corner (the units of <see cref="Input.MousePosition"/>).</param>
+/// <param name="Delta">How far it moved this frame, in pixels (X right, Y down).</param>
+/// <param name="Pressure">0..1; 1 on screens that cannot tell.</param>
+public readonly record struct Touch(int Id, TouchPhase Phase, Vector2 Position, Vector2 Delta, float Pressure)
+{
+    /// <summary>True while the finger is on the screen (every phase but <see cref="TouchPhase.Ended"/>).</summary>
+    public bool IsDown => Phase != TouchPhase.Ended;
+}
+
+/// <summary>
+/// One gamepad (<see cref="Input.Gamepad(int)"/>): its buttons, sticks and triggers, read directly. Gamepads keep their
+/// slot while they stay connected, so slot <c>i</c> is local player <c>i</c>'s gamepad in a split screen game
+/// (<see cref="Input.Player(int)"/> reads actions from it). Without focus everything reads as zero.
+/// </summary>
+public readonly unsafe struct GamepadState
+{
+    private readonly NativeGamepad* _pad;
+    private readonly bool _focused;
+
+    internal GamepadState(NativeGamepad* pad, bool focused)
+    {
+        _pad = pad;
+        _focused = focused;
+    }
+
+    /// <summary>True while a gamepad is in this slot.</summary>
+    public bool Connected => _pad != null && _pad->Connected != 0;
+
+    /// <summary>Its family, for button prompts.</summary>
+    public GamepadType Type => _pad != null ? (GamepadType)_pad->Type : GamepadType.Unknown;
+
+    /// <summary>True while the button is held down.</summary>
+    /// <param name="button">Which button.</param>
+    public bool IsDown(GamepadButton button) => _focused && _pad != null && (_pad->Buttons & (1u << (int)button)) != 0;
+
+    /// <summary>True only in the frame the button went down.</summary>
+    /// <param name="button">Which button.</param>
+    public bool WasPressed(GamepadButton button) => _focused && _pad != null && (_pad->Pressed & (1u << (int)button)) != 0;
+
+    /// <summary>True only in the frame the button went up.</summary>
+    /// <param name="button">Which button.</param>
+    public bool WasReleased(GamepadButton button) => _focused && _pad != null && (_pad->Released & (1u << (int)button)) != 0;
+
+    /// <summary>The left stick, -1..1 on each axis (+Y up), without a dead zone.</summary>
+    public Vector2 LeftStick => Axes(0, 1);
+
+    /// <summary>The right stick, -1..1 on each axis (+Y up), without a dead zone.</summary>
+    public Vector2 RightStick => Axes(2, 3);
+
+    /// <summary>The left trigger, 0..1.</summary>
+    public float LeftTrigger => _focused && _pad != null ? _pad->Axes[4] : 0;
+
+    /// <summary>The right trigger, 0..1.</summary>
+    public float RightTrigger => _focused && _pad != null ? _pad->Axes[5] : 0;
+
+    /// <summary>True when any button went down this frame ("press any button to join").</summary>
+    public bool AnyPressed => _focused && _pad != null && _pad->Pressed != 0;
+
+    private Vector2 Axes(int x, int y) => _focused && _pad != null ? new Vector2(_pad->Axes[x], _pad->Axes[y]) : default;
+}
+
+/// <summary>Mirrors me::InputState::Gamepad.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeGamepad
+{
+    public const int Size = 48;
+    public uint Buttons;
+    public uint Pressed;
+    public uint Released;
+    public fixed float Axes[6];
+    public int Connected;
+    public int Type;    // a GamepadType
+    public uint Id;
+}
+
+/// <summary>Mirrors me::InputState::Touch.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeTouch
+{
+    public const int Size = 28;
+    public const uint Down = 1, Began = 2, Ended = 4, Moved = 8;  // InputTouchPhase bits
+    public uint Id;
+    public uint Phase;
+    public float X, Y;
+    public float DeltaX, DeltaY;
+    public float Pressure;
+
+    public readonly Touch ToTouch() => new((int)Id,
+        (Phase & Ended) != 0 ? TouchPhase.Ended : (Phase & Began) != 0 ? TouchPhase.Began : (Phase & Moved) != 0 ? TouchPhase.Moved : TouchPhase.Stationary,
+        new Vector2(X, Y), new Vector2(DeltaX, DeltaY), Pressure);
+}
+
 /// <summary>Mirrors me::InputState (core/include/me/core/Input.h) field for field.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeInput
 {
     public const int KeyCount = 512;
-    public const int Size = 2240;  // sizeof(me::InputState)
+    public const int Size = 2240 + MaxGamepads * NativeGamepad.Size + MaxTouches * NativeTouch.Size + 4;  // sizeof(me::InputState)
+    public const int MaxGamepads = 4;
+    public const int MaxTouches = 10;
     public const int SimulatedSlots = 8;
     public const int SimulatedNameSize = 56;
     public const int SimulatedSlotSize = SimulatedNameSize + 8;  // name, x, y
@@ -223,6 +349,14 @@ internal unsafe struct NativeInput
     // The mouse (bit 0) / keyboard (bit 1) played by a tool (the editor's play_pointer and ui_interact): their fields
     // count even without focus.
     public uint SimulatedDevices;
+    // Gamepads by slot (local players), and fingers on a touch screen.
+    public NativeGamepad Gamepad0, Gamepad1, Gamepad2, Gamepad3;
+    public NativeTouch Touch0, Touch1, Touch2, Touch3, Touch4, Touch5, Touch6, Touch7, Touch8, Touch9;
+    public uint TouchCount;
+
+    public static NativeGamepad* Gamepad(NativeInput* s, int slot) => (uint)slot < MaxGamepads ? &s->Gamepad0 + slot : null;
+
+    public static NativeTouch* Touch(NativeInput* s, int index) => (uint)index < MaxTouches ? &s->Touch0 + index : null;
 
     /// <summary>One slot of <see cref="Simulated"/>: the name (without the terminator) and the value.</summary>
     public readonly ref struct SimulatedSlot

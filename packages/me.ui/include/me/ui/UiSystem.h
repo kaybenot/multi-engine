@@ -26,6 +26,7 @@
 #include "me/ui/UiDebugHud.h"
 #include "me/ui/UiComponents.h"
 #include "me/ui/UiInstance.h"
+#include "me/ui/UiSplitScreen.h"
 #include "me/world/EventBus.h"
 
 namespace me {
@@ -86,6 +87,7 @@ public:
         std::unique_ptr<UiHost> host;
         uint32_t flags = 0;
         int32_t order = 0;
+        int32_t player = -1;             // UiDocument::player: whose gamepad navigates it (-1: any, and the keyboard)
         bool seen = false;
         // where it was drawn last (overlay-local view units), for pointer input
         bool drawn = false;
@@ -179,8 +181,7 @@ private:
     std::vector<std::string> warned_;
     bool pointerOverUi_ = false;
     float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
-    float stickX_ = 0.0f, stickY_ = 0.0f;  // gamepad stick last frame (navigation repeats on edges)
-    float stickRepeat_ = 0.0f;
+    UiNavigation navigation_;  // menu navigation per local player (split screen)
     UiPointerHold pointerHold_;  // the left button while the UI keeps it from the game
     std::deque<SignalRecord> signalLog_;
     uint64_t signalSeq_ = 0;
