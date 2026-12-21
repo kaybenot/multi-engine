@@ -297,6 +297,24 @@ struct ChartDesc {
 const char* chartKindName(ChartKind kind);  // "line"
 bool parseChartKind(std::string_view name, ChartKind& out);
 
+// A mask: the element and its children show only inside a shape (round avatars, a circular minimap, a hexagon, a
+// star). Unlike layout.clip it follows any outline, and clicks outside the shape go to what is below (UiMask.h).
+enum class MaskShape : uint8_t {
+    None,
+    Rounded,  // the element's rect with its style's radius (corners cut round, also for images and children)
+    Ellipse,  // the ellipse inside the rect (a circle when it is square)
+    Polygon,  // `points`: any outline whose edges do not cross (concave too), 0..1 of the rect from its top-left corner
+    Count
+};
+const char* maskShapeName(MaskShape shape);  // "ellipse"
+bool parseMaskShape(std::string_view name, MaskShape& out);
+
+struct MaskDesc {
+    MaskShape shape = MaskShape::None;
+    std::vector<Vec2> points;  // Polygon
+    bool operator==(const MaskDesc&) const = default;
+};
+
 struct ElementDesc {
     ElementType type = ElementType::Panel;
     std::string name;  // unique in the document: how code and actions find it
@@ -323,6 +341,7 @@ struct ElementDesc {
     bool visible = true;
     bool interactable = true;
     bool ignorePointer = false;  // clicks go through to what is below (and to the game)
+    MaskDesc mask;               // shows itself and its children only inside a shape
     BindingDesc bind;
     std::vector<ActionDesc> onClick, onChange, onSubmit;
     std::vector<ReactionDesc> reactions;

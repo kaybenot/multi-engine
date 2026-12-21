@@ -11,7 +11,8 @@ core/                C++ core (me.core.dll): world, components, events, assets, 
   include/me/world/        ComponentRegistry, World, EventBus, Transform/Name/ServerOnly
   include/me/assets/       AssetDatabase (.meta + id), Scene/prefab (JSON)
   include/me/runtime/      Project, ProjectSettings
-  include/me/packages/     Package, PackageCatalog, PackageSet (packages enabled in a project), package ABI
+  include/me/packages/     Package, PackageCatalog, PackageSet (packages enabled in a project), package ABI,
+                           PackageRegistry (the registry's index.json), PackageSigning (signed packages)
   include/me/core/         Log, Hash, Input, Math, Profiler (ME_PROFILE_* macros), Performance, Version
 packages/            engine packages (each: package.json, CMakeLists.txt, include/, src/, editor/, Managed/,
                      Documentation~/en/, Samples~/, locales/, tests/)
@@ -39,6 +40,8 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
 cmake/Packages.cmake me_add_package (a package library from package.json: entry points, dependencies)
 cmake/Sdk.cmake      installs the SDK (build/<Config>/sdk) for packages built outside the engine; also the deploy layout
 cmake/Dependencies*.cmake  pinned third-party versions (fetched with FetchContent)
+tools/               me-package (signing keys, signing and packing packages, registry entries), package-registry/
+                     (the files of the package registry repository: index.json, its checks, its page)
 scripts/             build-package.bat/.sh (a project's native package against the SDK), deploy/ (files for deploy.bat)
 runtime/common/      GameRuntime: loading a built game (game.json, settings, packages)
 runtime/server/      GameServer: the dedicated server (<Game>Server.exe in a game build)
@@ -53,7 +56,7 @@ managed/             C#: Engine.Managed (the core API for games: World, systems,
                      Engine.Generators (code generator and linter rules), Engine.Tools (language server,
                      documentation generator, lint, MCP stdio bridge), Engine.DatabaseDrivers, Engine.Managed.Tests
 docs/                engine-guide.md (the full tour), manual/en, tutorials/en, design/ (design notes and benchmarks)
-templates/           new-project and script templates, web/ (the .NET WebAssembly project of Web builds), prompts for AI
+templates/           new-project, package-repository and script templates, web/ (the .NET WebAssembly project of Web builds), prompts for AI
                      assistants (prompts/), services/AccountService
 tests/               engine tests (incl. a game over real UDP), sdk_project (a package built from the SDK), TutorialSnippets,
                      web/ (a C# game played in headless Chromium: run-smoke.sh)

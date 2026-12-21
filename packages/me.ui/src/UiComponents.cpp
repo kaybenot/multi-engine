@@ -19,6 +19,7 @@ void registerUiComponents(ComponentRegistry& registry) {
                                                   ME_FIELD(UiDocument, maxDistance, Float, None),
                                                   ME_FIELD_ENTITY(UiDocument, camera, None),
                                                   ME_FIELD(UiDocument, player, Int, None),
+                                                  ME_FIELD_ASSET(UiDocument, targetTexture, None, ME_ASSET_TYPE(RenderTexture)),
                                               });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kUiDocumentName, "UI");

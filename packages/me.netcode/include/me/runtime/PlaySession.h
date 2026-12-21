@@ -53,6 +53,10 @@ struct PlaySettings {
     // local game and the dedicated server of a networked one (see PlaySession's ISessionControl).
     GameType gameType = GameType::Multiplayer;
     StartMode startMode = StartMode::Auto;
+    bool hostCoop = false;  // Player > Host co-op: a singleplayer game's Session.Connect joins the play server too
+    // Network > Local game > Server loop afterCommands (a singleplayer game): the clients first, then the server's
+    // ticks, then the clients take the new state (as GameSession does). The loop thread ticks in the frame here.
+    bool ticksAfterCommands = false;
 };
 
 // What the editor runs when you press Play: one server and N clients in the same process,
@@ -111,7 +115,11 @@ public:
     // ISessionControl: what a test client's game code asks (C#: Session); see above.
     SessionMode mode(const ClientHost& client) const override;
     bool canStartLocal() const override { return settings_.gameType != GameType::Multiplayer; }
-    bool canConnect() const override { return settings_.gameType != GameType::Singleplayer; }
+    bool canConnect() const override { return settings_.gameType != GameType::Singleplayer || settings_.hostCoop; }
+    // As the built game says (C#: Session.CanOpenToNetwork); openToNetwork itself refuses: the test clients share one game.
+    bool canOpenToNetwork() const override {
+        return settings_.gameType == GameType::Both || (settings_.gameType == GameType::Singleplayer && settings_.hostCoop);
+    }
     bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) override;
     bool connect(ClientHost& client, const std::string& address, std::string* error) override;
     void leave(ClientHost& client) override;

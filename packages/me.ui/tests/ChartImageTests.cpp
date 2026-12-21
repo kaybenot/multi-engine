@@ -21,6 +21,8 @@
 #include "me/core/Performance.h"
 #include "me/ui/UiChartDraw.h"
 #include "me/ui/UiInstance.h"
+#include "me/ui/UiMask.h"
+#include "me/ui/UiMaskDraw.h"
 #include "me/ui/UiRichText.h"
 #include "me/ui/UiTextDraw.h"
 #include "me/testing/Check.h"
@@ -406,6 +408,59 @@ void testRichText() {
     CHECK(box);
 }
 
+// Masks (UiMaskDraw.h): a red square and a white text line drawn into a list of their own, cut against an ellipse and a
+// star, then rasterized: the shape's inside is red, the square's corners are empty, nothing leaks out of a concave star.
+void testMasks() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(W, H);
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui::NewFrame();
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    ImDrawList own(bg->_Data);
+    // left: an ellipse on 10..150 x 10..150; right: a 5-pointed star on 170..310 x 10..150
+    const Rect left{10, 10, 140, 140}, right{170, 10, 140, 140};
+    std::vector<Vec2> ellipse, star;
+    maskOutline(MaskDesc{MaskShape::Ellipse, {}}, left, 0, 1, ellipse);
+    MaskDesc starMask{MaskShape::Polygon, {}};
+    for (int i = 0; i < 10; ++i) {
+        const float a = -1.5707963f + 6.2831853f * static_cast<float>(i) / 10.0f, r = (i % 2) ? 0.2f : 0.5f;
+        starMask.points.push_back({0.5f + std::cos(a) * r, 0.5f + std::sin(a) * r});
+    }
+    maskOutline(starMask, right, 0, 1, star);
+    for (const auto& [rect, outline] : {std::pair{left, ellipse}, std::pair{right, star}}) {
+        beginMaskList(own, *bg, ImVec4(0, 0, W, H));
+        own.AddRectFilled(ImVec2(rect.x, rect.y), ImVec2(rect.right(), rect.bottom()), IM_COL32(255, 0, 0, 255));
+        own.AddText(ImGui::GetFont(), 14.0f, ImVec2(rect.x + 2, rect.y + 64), IM_COL32(255, 255, 255, 255), "MASKED TEXT LINE");
+        appendMasked(own, *bg, outline);
+    }
+    ImGui::Render();
+    Image img;
+    rasterize(ImGui::GetDrawData(), img);
+    writePpm(img, "masks");
+    auto red = [&](int x, int y) {
+        const Rgba p = img.at(x, y);
+        return p.a > 0.9f && p.r > 0.9f && p.g < 0.1f;
+    };
+    auto empty = [&](int x, int y) { return img.at(x, y).a < 0.05f; };
+    CHECK(red(80, 30) && red(80, 140) && red(15, 100));  // inside the ellipse, near its edges
+    CHECK(empty(12, 12) && empty(147, 147) && empty(147, 12));  // the square's corners
+    CHECK(empty(5, 80) && empty(155, 80));  // nothing outside the square either
+    float textLight = 0.0f;  // the white text is cut by the same outline: some of it shows inside
+    for (int x = 20; x < 140; ++x)
+        for (int y = 66; y < 78; ++y) textLight = std::max(textLight, img.at(x, y).g);
+    CHECK(textLight > 0.5f);
+    CHECK(red(240, 100) && red(240, 20));  // the star's middle and its top point
+    CHECK(empty(175, 15) && empty(240, 140) && empty(305, 145));  // between its points
+    // the inner corners: just inside the star's concave notch at the top right is empty, the arm next to it is red
+    CHECK(empty(270, 40));
+    CHECK(red(295, 60));
+    int leaked = 0;  // nothing of the right square outside the star's bounds
+    for (int y = 0; y < H; ++y)
+        for (int x = 165; x < W; ++x)
+            if (!pointInPolygon(star, {x + 0.5f, y + 0.5f}) && img.at(x, y).a > 0.5f) ++leaked;
+    CHECK(leaked < 40);  // (only rasterizer edge pixels)
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--images") == 0) g_images = argv[i + 1];
@@ -421,6 +476,7 @@ int main(int argc, char** argv) {
     testLabelsAndLegend();
     testCost();
     testRichText();
+    testMasks();
     ImGui::DestroyContext();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

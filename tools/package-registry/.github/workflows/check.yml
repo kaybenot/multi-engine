@@ -1,0 +1,29 @@
+# Every pull request (a new package or version) and every push: index.json follows the rules, and each new
+# version's archive is downloaded from the package's Releases, its SHA-256 compared and its signature checked.
+name: Check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography==44.0.0
+      - name: The index before this change
+        run: |
+          if [ "${{ github.event_name }}" = pull_request ]; then
+            git show "origin/${{ github.base_ref }}:index.json" > "$RUNNER_TEMP/base.json" || echo '{"schema": 1, "packages": []}' > "$RUNNER_TEMP/base.json"
+          else
+            git show HEAD~1:index.json > "$RUNNER_TEMP/base.json" 2>/dev/null || echo '{"schema": 1, "packages": []}' > "$RUNNER_TEMP/base.json"
+          fi
+      - name: Check index.json and new releases
+        run: python scripts/validate.py index.json --download --base "$RUNNER_TEMP/base.json"

@@ -1,0 +1,49 @@
+# A tag v<version> (the version in package.json): sign the package with the secret ME_PACKAGE_SIGNING_KEY, pack it into
+# <id>-<version>.tar.gz, attach it to a GitHub Release and write its entry for the registry's index.json into the notes.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography==44.0.0
+      - name: Sign and pack
+        env:
+          ME_PACKAGE_SIGNING_KEY: ${{ secrets.ME_PACKAGE_SIGNING_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          id=$(python -c "import json; print(json.load(open('package.json'))['id'])")
+          version=$(python -c "import json; print(json.load(open('package.json'))['version'])")
+          engine=$(python -c "import json; print(json.load(open('package.json')).get('engine', '0.5.0'))")
+          if [ "v$version" != "$TAG" ]; then echo "ERROR: the tag $TAG is not v$version (package.json)"; exit 1; fi
+          # the package without the repository's own files
+          mkdir -p "$RUNNER_TEMP/pkg" out
+          tar --exclude=.git --exclude=.github --exclude=out --exclude='*.key' -cf - . | tar -xf - -C "$RUNNER_TEMP/pkg"
+          curl -fsSL -o "$RUNNER_TEMP/package_signature.py" \
+            https://raw.githubusercontent.com/kaybenot/multi-engine-packages/main/scripts/package_signature.py
+          python "$RUNNER_TEMP/package_signature.py" sign "$RUNNER_TEMP/pkg"
+          python "$RUNNER_TEMP/package_signature.py" verify "$RUNNER_TEMP/pkg"
+          archive="out/$id-$version.tar.gz"
+          tar -czf "$archive" -C "$RUNNER_TEMP/pkg" .
+          sha=$(sha256sum "$archive" | cut -d' ' -f1)
+          url="https://github.com/${{ github.repository }}/releases/download/$TAG/$id-$version.tar.gz"
+          {
+            echo "Add this to the package's \"versions\" in the registry's index.json:"
+            echo '```json'
+            printf '{ "version": "%s", "engine": "^%s", "url": "%s", "sha256": "%s" }\n' "$version" "$engine" "$url" "$sha"
+            echo '```'
+          } > out/notes.md
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" "$ARCHIVE" --title "${{ github.ref_name }}" --notes-file out/notes.md

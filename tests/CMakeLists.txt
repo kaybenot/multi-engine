@@ -71,6 +71,12 @@ target_link_libraries(content_package_tests PRIVATE me_core)
 me_warnings(content_package_tests)
 add_test(NAME content_package_tests COMMAND content_package_tests)
 
+# The package registry and signed packages (docs/design/package-registry.md): the core only.
+add_executable(package_registry_tests package_registry_tests.cpp)
+target_link_libraries(package_registry_tests PRIVATE me_core)
+me_warnings(package_registry_tests)
+add_test(NAME package_registry_tests COMMAND package_registry_tests)
+
 # Fast networked interactions (docs/design/realtime-interactions.md): scenario tests with a simulated network
 # per client, and the benchmark (run it in Release).
 add_executable(realtime_tests realtime/RealtimeTests.cpp)

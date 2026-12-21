@@ -1,4 +1,5 @@
 #include "UiBuilder.h"
+#include "me/ui/UiMask.h"
 
 #include <algorithm>
 #include <cmath>
@@ -860,6 +861,14 @@ void UiBuilder::drawSelectionOverlay(ImDrawList* d, ImVec2 origin, float unit) {
         for (int k = 0; k < 8; ++k) handles[k] = scr(xs[order[k][0]], ys[order[k][1]]);
         const ImU32 accent = ui::accentColor();
         d->AddRect(scr(r.x, r.y), scr(r.right(), r.bottom()), accent, 0, 2.0f);
+        // its mask (UiMask.h): the outline the drawing cuts at
+        if (e->mask.shape != MaskShape::None) {
+            std::vector<Vec2> outline;
+            maskOutline(e->mask, r, preview_.node(node).look.radius, unit, outline);
+            std::vector<ImVec2> pts;
+            for (const Vec2& p : outline) pts.push_back(scr(p.x, p.y));
+            if (pts.size() >= 3) d->AddPolyline(pts.data(), static_cast<int>(pts.size()), ui::overlayColor(ui::Hue::Amber, 0.9f), 1.5f, ImDrawFlags_Closed);
+        }
         // the anchors on the parent: small triangles
         const int parent = preview_.node(node).parent;
         if (parent >= 0 && !selection_.empty()) {

@@ -364,38 +364,7 @@ void ClientHost::update(float dt) {
         credentialReady_ = true;  // Hello goes out as soon as the transport is up
     }
 
-    {
-        ME_PROFILE_SCOPE("Network: receive");
-        transport_->update();
-        NetEvent ev;
-        while (!closed_ && transport_->poll(ev)) {
-            switch (ev.type) {
-                case NetEvent::Type::Connected: {
-                    transportUp_ = true;
-                    phase_ = Phase::Authenticating;
-                    // A client made with a transport asks for its credential now; one made offline has it.
-                    if (credentialReady_ || takeCredential()) sendHello();
-                    break;
-                }
-                case NetEvent::Type::Disconnected:
-                    // the transport may say why (an encryption mismatch, a wrong server key)
-                    if (!closed_) close("", ev.data.empty() ? std::string("connection closed") : std::string(ev.data.begin(), ev.data.end()));
-                    break;
-                case NetEvent::Type::Message: {
-                    static const perf::MetricId messages = perf::metric("Network: messages received", perf::Unit::Count, perf::Kind::PerFrame, "Network");
-                    static const perf::MetricId reliableIn = perf::metric("Network: reliable bytes received", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
-                    static const perf::MetricId unreliableIn = perf::metric("Network: unreliable bytes received", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
-                    perf::add(messages, 1);
-                    perf::add(ev.channel == Channel::Reliable ? reliableIn : unreliableIn, static_cast<double>(ev.data.size()));
-                    stats_.bytesReceived += ev.data.size();
-                    handleMessage(ev.channel, ev.data);
-                    break;
-                }
-            }
-        }
-        // A client made with a transport whose credential was not ready when the connection came up.
-        if (!closed_ && transportUp_ && !helloSent_ && takeCredential()) sendHello();
-    }
+    receiveMessages();
 
     // Early data for entities whose spawn never arrived (e.g. despawned in between).
     for (auto it = pending_.begin(); it != pending_.end();) {
@@ -439,6 +408,49 @@ void ClientHost::update(float dt) {
     }
     ME_PROFILE_SCOPE("Network: send");
     flush();
+}
+
+void ClientHost::receiveMessages() {
+    ME_PROFILE_SCOPE("Network: receive");
+    transport_->update();
+    NetEvent ev;
+    while (!closed_ && transport_->poll(ev)) {
+        switch (ev.type) {
+            case NetEvent::Type::Connected: {
+                transportUp_ = true;
+                phase_ = Phase::Authenticating;
+                // A client made with a transport asks for its credential now; one made offline has it.
+                if (credentialReady_ || takeCredential()) sendHello();
+                break;
+            }
+            case NetEvent::Type::Disconnected:
+                // the transport may say why (an encryption mismatch, a wrong server key)
+                if (!closed_) close("", ev.data.empty() ? std::string("connection closed") : std::string(ev.data.begin(), ev.data.end()));
+                break;
+            case NetEvent::Type::Message: {
+                static const perf::MetricId messages = perf::metric("Network: messages received", perf::Unit::Count, perf::Kind::PerFrame, "Network");
+                static const perf::MetricId reliableIn = perf::metric("Network: reliable bytes received", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
+                static const perf::MetricId unreliableIn = perf::metric("Network: unreliable bytes received", perf::Unit::Bytes, perf::Kind::PerFrame, "Network");
+                perf::add(messages, 1);
+                perf::add(ev.channel == Channel::Reliable ? reliableIn : unreliableIn, static_cast<double>(ev.data.size()));
+                stats_.bytesReceived += ev.data.size();
+                handleMessage(ev.channel, ev.data);
+                break;
+            }
+        }
+    }
+    // A client made with a transport whose credential was not ready when the connection came up.
+    if (!closed_ && transportUp_ && !helloSent_ && takeCredential()) sendHello();
+}
+
+void ClientHost::receive() {
+    if (closed_ || !transport_ || phase_ == Phase::Offline) return;
+    receiveMessages();
+    if (!connected_) return;
+    // the newest tick is shown at once (no dt passed: the clock does not move, it only catches up)
+    if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
+    renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
+    showPredicted();  // the snapshots wrote the server's older state over the own character
 }
 
 void ClientHost::flush() {

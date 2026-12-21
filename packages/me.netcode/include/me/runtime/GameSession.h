@@ -4,6 +4,7 @@
 #include <string>
 
 #include "me/maps/Maps.h"
+#include "me/netcode/NetworkSettings.h"
 #include "me/replication/ClientHost.h"
 #include "me/runtime/GameModule.h"
 #include "me/runtime/LocalServer.h"
@@ -40,6 +41,13 @@ public:
         MapRegistry maps;                      // the game's maps (copied: a local game may start elsewhere)
         LocalServer::SceneSource serverScenes;  // the scenes a local server loads into its map instances
         GameType gameType = GameType::Multiplayer;
+        // Player > Host co-op: a singleplayer game may be opened to friends, who join with connect (type both may anyway).
+        bool hostCoop = false;
+        // Network > Local game > Server loop: where and when the local server ticks.
+        LocalServerLoop serverLoop = LocalServerLoop::Frame;
+        // Host co-op without package me.auth: the id this player is known by in friends' games (loadOrCreateGuestId),
+        // sent when joining one. Empty: a new guest account in every game.
+        std::string guestId;
         ServerSettings localServer;   // serverSettings(project, true)
         ClientSettings localClient;   // clientSettings(project, true)
         ClientSettings remoteClient;  // clientSettings(project)
@@ -65,7 +73,9 @@ public:
 
     // The game starts (see above). address: where Auto connects ("host:port").
     void begin(StartMode mode, const std::string& address);
-    // Every frame: carries out requests, ticks the local server, then updates the client.
+    // Every frame: carries out requests, ticks the local server, then updates the client (server loop Frame).
+    // AfterCommands: the client first (its commands go out), then the server's ticks, then the client takes their
+    // state (ClientHost::receive) for this frame's picture. Thread: the server ticks on its own thread meanwhile.
     void update(float dt);
     // Ends everything (the program quits): the client, then the local server.
     void end();
@@ -73,7 +83,13 @@ public:
     // ISessionControl (the client argument is ignored: a game client has one client)
     SessionMode mode(const ClientHost& client) const override { return mode_; }
     bool canStartLocal() const override { return setup_.gameType != GameType::Multiplayer; }
-    bool canConnect() const override { return setup_.gameType != GameType::Singleplayer && setup_.connectRemote != nullptr; }
+    bool canConnect() const override {
+        return (setup_.gameType != GameType::Singleplayer || setup_.hostCoop) && setup_.connectRemote != nullptr;
+    }
+    // Host co-op: game type both, or singleplayer with Player > Host co-op (friends join with connect).
+    bool canOpenToNetwork() const override {
+        return (setup_.gameType == GameType::Both || (setup_.gameType == GameType::Singleplayer && setup_.hostCoop)) && setup_.listenRemote;
+    }
     bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) override;
     bool connect(ClientHost& client, const std::string& address, std::string* error) override;
     void leave(ClientHost& client) override;

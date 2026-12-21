@@ -31,14 +31,16 @@ me_add_package(
         src/ScreenEffects.cpp
         src/ScreenSpaceGI.cpp
         src/RendererExtension.cpp
+        src/LightingPath.cpp
         src/TexturePreview.cpp
-        src/GpuDriven.cpp)
+        src/GpuDriven.cpp
+        src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too).
 # Packages drawing through renderer extensions compile their own (me_add_package_rendering).
 me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
-    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
+    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment default:psGBuffer:fragment
     defaultclip:vsMain:vertex defaultclip:psMain:fragment defaultclip:psShadow:fragment
     defaultemissive:vsMain:vertex defaultemissive:psMain:fragment
     error:vsMain:vertex error:psMain:fragment ghost:vsMain:vertex ghost:psMain:fragment
@@ -63,6 +65,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     screenhistory:csColorHistory0:compute screenhistory:csColorHistory1:compute
     ssgi:csSsgiTrace:compute ssgi:csSsgiTemporal:compute ssgi:csSsgiFilter:compute
     msaa:psResolvePrepass:fragment msaa:psFarDepth:fragment msaa:psResolve:fragment
+    uitexture:vsUi:vertex uitexture:psUi:fragment
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)
 add_dependencies(me_render me_shaders)
 

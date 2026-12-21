@@ -87,10 +87,10 @@ and recycling arbitrary children made by `Ui.Instantiate`, which cannot know the
 
 ## Open questions
 
-- UI rendered to textures in the world (in-game screens) and arbitrarily shaped masks (roadmap item 12) are not part
-  of this stage.
+- UI rendered to textures in the world (in-game screens) and arbitrarily shaped masks came in stage 3
+  ([game-ui-stage3.md](game-ui-stage3.md)).
 - ListView rows are recycled: state code puts on a row's elements (classes, texts set with `Ui.SetText`) moves with
   the row to other items. Rows should be styled through bindings (`item.X`, `classIf`); a per-row "reset" hook may be
   needed later.
 - Animations cannot rotate (axis-aligned clip rects stay correct only for translate and scale).
-- The UI Builder has no timeline for animations; keys are edited as a list with a preview button.
+- The UI Builder's timeline for animations came in stage 3.

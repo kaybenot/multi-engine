@@ -6,6 +6,7 @@
 // shares and how a missing pipeline is treated during gameplay; it knows nothing about materials or frames.
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -85,6 +86,10 @@ protected:
         bool shadowFailed = false;
         rhi::Pipeline prepassPipeline[4] = {};  // depth + normals prepass (1, 2, 4, 8 samples), created on first use
         bool prepassFailed[4] = {};
+        // the G-buffer of a lighting path (LightingPath.h): the shader's psGBuffer into these targets, made on first use
+        rhi::Pipeline gbufferPipeline = {};
+        std::vector<rhi::Format> gbufferFormats;  // what it was made for (other formats: made again)
+        bool gbufferFailed = false;
         uint64_t asset = 0;  // 0: built-in or transient
         bool alive = false;
     };
@@ -96,6 +101,7 @@ protected:
         bool meshes = true;                       // mesh + instance vertex input (false: SV_VertexID only)
         ShaderRenderState state;
         rhi::Format color = kHdrFormat;              // UNDEFINED: no color target
+        std::span<const rhi::Format> colors;         // several color targets (a G-buffer): used instead of `color`, no blending
         rhi::Format depth = kDepthFormat;            // UNDEFINED: no depth target
         bool shadow = false;                      // shadow caster: depth clamp, LESS_OR_EQUAL, writes depth
         int depthTest = -1, depthWrite = -1, cull = -1;  // overrides of state
@@ -114,6 +120,9 @@ protected:
                                        bool background = false);
     rhi::Pipeline shadowPipelineFor(ShaderHandle shader, bool background = false);
     rhi::Pipeline prepassPipelineFor(ShaderHandle shader, uint32_t samples = 1, bool background = false);
+    // The G-buffer stage of a shader into these color targets + kDepthFormat (LightingPath.h). None for shaders
+    // gbufferEligible() refuses.
+    rhi::Pipeline gbufferPipelineFor(ShaderHandle shader, std::span<const rhi::Format> colors, bool background = false);
     // pipelineFor() of a shader (variants)
     rhi::Pipeline variantFor(ShaderHandle shader, rhi::Format color, rhi::Format depth, int depthTest, int depthWrite, int cull, uint32_t samples,
                              bool background = false);

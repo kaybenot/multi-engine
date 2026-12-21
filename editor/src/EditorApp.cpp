@@ -277,6 +277,7 @@ void EditorApp::shutdown() {
     build_.scripts.job.wait();
     build_.packages.job.wait();
     if (registryThread_.joinable()) registryThread_.join();
+    if (registryInstall_.thread.joinable()) registryInstall_.thread.join();
     stopPlay();
     savePrefabIfChanged();
     prefabWorld_.reset();
@@ -1179,6 +1180,9 @@ void EditorApp::startPlay() {
     play_.settings().localAccount = project_.settings.player.hasLocalServer();
     // Session (C#): test clients start as the built game would (Player > Game type, Start mode)
     play_.settings().gameType = project_.settings.player.gameType;
+    play_.settings().hostCoop = project_.settings.player.hostCoop;
+    // Server loop afterCommands: play mode ticks right after the clients' commands too (thread: in the frame)
+    play_.settings().ticksAfterCommands = localGame && project_.settings.get<NetworkSettings>().local.serverLoop == LocalServerLoop::AfterCommands;
     play_.settings().startMode = project_.settings.player.playModeStart();  // its own when set (builds: the menu, F5: the game)
     packages_.configure(project_.settings);
     if (!play_.start(*managedModule_, &packages_)) return;
@@ -1304,6 +1308,7 @@ void EditorApp::update(float dt) {
     }
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
+    updateRegistryInstall();
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
     if (mcp_) mcp_->update();  // tells clients when the tool list changed

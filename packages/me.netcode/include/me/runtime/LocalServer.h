@@ -1,7 +1,13 @@
 #pragma once
+#include <atomic>
+#include <condition_variable>
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -9,6 +15,7 @@
 #include "me/maps/Maps.h"
 #include "me/net/JoinedTransport.h"
 #include "me/net/LoopbackTransport.h"
+#include "me/replication/Auth.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/GameModule.h"
 
@@ -29,6 +36,10 @@ namespace me {
 // Host co-op (docs/design/singleplayer.md, "open the game to friends"): openToNetwork() joins a second
 // transport (ENet in the game client) to the in-memory one while the server runs (JoinedTransport); the
 // server, the maps and the game code stay as they are. Friends join with Session.Connect like to any server.
+//
+// Threads: by default the owner calls update() on its own thread (the client's) every frame. startThread()
+// moves the ticks to a thread of the server's own (LocalServerLoop::Thread); then everything that touches the
+// server from another thread holds lock() (openToNetwork and the other calls here take it themselves).
 class LocalServer {
 public:
     // Gives the scenes of a map to `load`, in order, for every new instance of the map (whole
@@ -77,15 +88,36 @@ public:
     bool openToNetwork(std::unique_ptr<ITransport> listener, std::string* error = nullptr);
     // Disconnects the players who came over the network and stops listening; the local game goes on.
     void closeToNetwork();
-    bool openToNetworkActive() const { return joined_ && joined_->attached(); }
+    bool openToNetworkActive() const {
+        auto guard = lock();
+        return joined_ && joined_->attached();
+    }
     // How friends on the internet reach the game opened to them (TransportReach). False: not open or not known.
-    bool networkReach(TransportReach& out) const { return joined_ && joined_->reach(out); }
+    bool networkReach(TransportReach& out) const {
+        auto guard = lock();
+        return joined_ && joined_->reach(out);
+    }
     // Players connected over the network now (handshake included).
-    size_t remoteConnections() const { return joined_ ? joined_->remoteConnections() : 0; }
+    size_t remoteConnections() const {
+        auto guard = lock();
+        return joined_ ? joined_->remoteConnections() : 0;
+    }
 
     // Advances the server clock by dt: fixed ticks (1 / tickRate), catching up at most 8 ticks after
-    // a hitch. Call it on the client's thread before the clients update (deterministic order).
-    void update(float dt);
+    // a hitch. Call it on the client's thread before the clients update (deterministic order). Does nothing
+    // while the server has its own thread. Returns the number of ticks run.
+    int update(float dt);
+
+    // The server ticks on a thread of its own at its tick rate (real time) until stopThread() or stop().
+    // Call after start() and after restoring a saved game. False when it is not running.
+    bool startThread();
+    void stopThread();
+    bool threaded() const { return thread_.joinable(); }
+    // Held while the server's thread ticks: take it to touch server() from another thread (saving the game,
+    // reading its state). Cheap without a thread.
+    std::unique_lock<std::mutex> lock() const { return std::unique_lock<std::mutex>(mutex_); }
+    // Ticks run so far (any thread).
+    uint64_t ticks() const { return ticks_.load(std::memory_order_relaxed); }
 
     ServerHost& server() { return *server_; }
     LoopbackNetwork& network() { return *network_; }
@@ -109,11 +141,32 @@ private:
     std::unique_ptr<ServerHost> server_;
     double time_ = 0.0;
     double accumulator_ = 0.0;
+    int step(float dt);  // update() without the thread check; the caller holds mutex_
+    void threadMain();
+    mutable std::mutex mutex_;
+    std::thread thread_;
+    std::condition_variable wake_;
+    bool quit_ = false;  // under mutex_
+    std::atomic<uint64_t> ticks_{0};
 };
 
 // The account players of a local game get without package me.auth.
 PlayerAccount localPlayerAccount();
 // The account of a friend who joined a local game over the network (host co-op) without package me.auth.
-PlayerAccount guestPlayerAccount(ClientId client);
+// guestId: the id the friend's client keeps (guestCredentials): the account is "guest:<20 hex digits of its hash>",
+// the same every time. Without one the account is new for every connection ("guest-<client>").
+PlayerAccount guestPlayerAccount(ClientId client, std::string_view guestId = {});
+
+// Host co-op without package me.auth: a friend's client sends a guest id it keeps (provider "guest", the id as the
+// credential), so the host gives them the same account (guestPlayerAccount) every time they join. Nothing proves an id
+// belongs to that friend: whoever knows it can play as them (the same as package me.auth's guest provider).
+inline constexpr const char* kGuestProvider = "guest";
+bool validGuestId(std::string_view id);  // 16-64 characters: letters, digits, '-', '_'
+std::string newGuestId();                // 32 random hex digits
+// The id kept in `file` (a line of text), created there the first time; an empty path or an unreadable file:
+// a new id (for this run only, with a warning when it cannot be written).
+std::string loadOrCreateGuestId(const std::filesystem::path& file);
+// A credential source that always offers the guest id (null for an invalid one).
+std::unique_ptr<ICredentialSource> guestCredentials(std::string guestId);
 
 }  // namespace me

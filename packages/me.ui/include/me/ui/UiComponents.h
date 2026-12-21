@@ -28,6 +28,10 @@ struct UiDocument {
     uint32_t camera = 0;    // the camera entity whose part of the screen it is in (0 = the whole screen; world space:
                             // the screen's camera, or with split screen every part)
     int32_t player = -1;    // the local player whose gamepad navigates it (-1 = any gamepad and the keyboard)
+    // AssetId of a .rendertexture the document draws into instead of the screen (0: the screen). The document gets
+    // the texture's size in pixels; a pointer reaches it where it hits the entity's Plane mesh (a monitor, a
+    // terminal): see docs/design/game-ui-stage3.md.
+    uint64_t targetTexture = 0;
 };
 
 enum UiDocumentFlags : uint32_t {

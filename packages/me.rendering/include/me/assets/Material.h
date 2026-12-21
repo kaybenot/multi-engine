@@ -95,6 +95,10 @@ struct CompiledShader {
     /// The same stages for WebGPU: WGSL text in 32-bit words, zero-padded (compiled with
     /// ME_TIER_COMPAT=1 and ME_BACKEND_WEBGPU=1). Empty in files compiled before WebGPU existed.
     std::vector<uint32_t> wgslVertex, wgslFragment, wgslShadow;
+    /// Entry point "psGBuffer": the lit surface written into a G-buffer instead of being lit (lit opaque mesh graphs
+    /// only; what a deferred lighting path draws them with, shaders/lib/me_gbuffer.slang). Empty: the shader is always
+    /// lit forward. Per tier and backend like the stages above; files compiled before it have none (reimport them).
+    std::vector<uint32_t> gbufferSpirv, compatGBufferSpirv, wgslGBuffer;
 
     /// Makes the Compat stages the ones the renderer uses (on a Compat device). False when there are
     /// none (the shader then cannot be drawn there).
@@ -104,9 +108,11 @@ struct CompiledShader {
         vertexSpirv = std::move(wgslVertex);
         fragmentSpirv = std::move(wgslFragment);
         shadowSpirv = std::move(wgslShadow);
+        gbufferSpirv = std::move(wgslGBuffer);
         wgslVertex.clear();
         wgslFragment.clear();
         wgslShadow.clear();
+        wgslGBuffer.clear();
         return true;
     }
 
@@ -115,9 +121,11 @@ struct CompiledShader {
         vertexSpirv = std::move(compatVertexSpirv);
         fragmentSpirv = std::move(compatFragmentSpirv);
         shadowSpirv = std::move(compatShadowSpirv);
+        gbufferSpirv = std::move(compatGBufferSpirv);
         compatVertexSpirv.clear();
         compatFragmentSpirv.clear();
         compatShadowSpirv.clear();
+        compatGBufferSpirv.clear();
         return true;
     }
 

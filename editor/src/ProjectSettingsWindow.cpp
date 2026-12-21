@@ -245,6 +245,11 @@ void EditorApp::drawProjectSettings() {
             }
             help(tr("Play mode (F5) only. As the game: like Start mode. E.g. the game opens its main menu (Start mode: Menu) while "
                     "F5 puts every test client into the game at once (Auto)."));
+            if (s.player.gameType == GameType::Singleplayer) {
+                changed |= ImGui::Checkbox(tr("Host co-op"), &s.player.hostCoop);
+                help(tr("The player may open their local game to friends (Session.OpenToNetwork), and friends join it with Session.Connect. "
+                        "The build stays the client alone; the game's server code is in it anyway. A game of type Both always may."));
+            }
         }
         ImGui::SeparatorText(tr("Window"));
         changed |= ImGui::DragInt(tr("Width"), &s.player.windowWidth, 4.0f, 320, 16384);
@@ -293,7 +298,7 @@ void EditorApp::drawProjectSettings() {
         NetworkSettings n = s.get<NetworkSettings>();
         // Singleplayer: no network between players, so the port, the player limit, the snapshot budget, the
         // interpolation over the network and the handshake do not apply (Local game below does).
-        const bool networked = s.player.gameType != GameType::Singleplayer;
+        const bool networked = s.player.connectsOverNetwork();  // singleplayer with host co-op: friends come over the network
         ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));
         if (!networked)
             ui::hint(tr("Singleplayer game (Player > Game type): settings of the network between players are hidden; the local server uses Local game below."));
@@ -500,6 +505,19 @@ void EditorApp::drawProjectSettings() {
             n.local.tickRate = static_cast<uint32_t>(localTick);
             changed = true;
         }
+        {
+            const char* loops[] = {tr("In the frame"), tr("Own thread"), tr("Right after the player's commands")};
+            int loop = static_cast<int>(n.local.serverLoop);
+            if (ImGui::Combo(tr("Server loop"), &loop, loops, 3)) {
+                n.local.serverLoop = static_cast<LocalServerLoop>(loop);
+                changed = true;
+            }
+            help(tr("In the frame: the server ticks on the game's thread before the client, simple and deterministic. Own thread: the "
+                    "server ticks at its rate on a thread of its own, so a slow frame does not slow the game's simulation (client and "
+                    "server code run at the same time: shared static data in Scripts/Shared must be thread-safe). Right after the "
+                    "player's commands: the server ticks after the client sent its input and the frame shows the result at once, with "
+                    "no interpolation (action games; the local interpolation below is not used). Play mode ticks in the frame with Own thread."));
+        }
         changed |= ImGui::Checkbox(tr("Forward the port on the router"), &n.local.mapPort);
         help(tr("Co-op with a host (Session.OpenToNetwork): ask the player's router to forward the port (NAT-PMP, UPnP) while the game is open, "
                 "so friends on the internet can join. The log shows the address to give them, or why it did not work."));
@@ -549,7 +567,8 @@ void EditorApp::drawProjectSettings() {
         RenderingSettings r = s.get<RenderingSettings>();
         ui::hint(tr("Field of view and background are set on each camera (the Camera component)."));
         ImGui::Spacing();
-        // Render path: how lights reach the pixels. A list so more paths (forward, deferred) can be added.
+        // Render path: how lights reach the pixels. Paths other than clustered forward come from packages
+        // (lighting paths, me/render/LightingPath.h): Deferred from me.render.deferred.
         struct PathItem {
             RenderPath path;
             const char* label;
@@ -560,6 +579,11 @@ void EditorApp::drawProjectSettings() {
              "The view is split into a 3D grid of clusters; each frame lights are assigned to the clusters they reach and every pixel "
              "only evaluates the lights of its own cluster. Handles thousands of point, spot and area lights, works with transparent "
              "materials and any shader graph."},
+            {RenderPath::Deferred, "Deferred",
+             "Lit opaque materials write their surface into a G-buffer and one full-screen pass lights it, with the same light clusters, "
+             "shadows, sky and screen-space effects as Clustered Forward: the same look, each pixel lit once however many objects overlap. "
+             "Transparent, unlit and custom-depth materials, terrains, water and particles stay forward; views with MSAA are lit forward. "
+             "Needs the package Deferred Rendering."},
         };
         const PathItem* current = &paths[0];
         for (const PathItem& p : paths)
@@ -573,6 +597,8 @@ void EditorApp::drawProjectSettings() {
             ImGui::EndCombo();
         }
         help(tr(current->help));
+        if (r.renderPath == RenderPath::Deferred && !packages_.enabled("me.render.deferred"))
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The package Deferred Rendering is off: the scene is lit with Clustered Forward."));
         int maxLights = static_cast<int>(r.maxLights);
         if (ui::sliderInt(tr("Max lights"), &maxLights, 16, 8192, "%d", 1, 65536)) {
             r.maxLights = static_cast<uint32_t>(maxLights);
@@ -623,6 +649,13 @@ void EditorApp::drawProjectSettings() {
         ImGui::Spacing();
         for (const std::string& id : packages_.enabledIds()) ImGui::BulletText("%s", id.c_str());
         for (const auto& p : s.packages.installed) ImGui::BulletText("%s  (%s)", p.id.c_str(), p.source.c_str());
+        ImGui::Spacing();
+        if (ImGui::Checkbox(tr("Only signed packages may load C++ code"), &s.packages.requireSigned)) {
+            saveProjectSettings();
+            reloadPackages();
+        }
+        help(tr("Project packages whose files are not signed by their publisher (signature.json) load no native libraries. A package with "
+                "an invalid signature, or installed signed from the registry and changed since, never loads them."));
     } else if (managedPage) {
         changed |= drawManagedSettingsPage(settingsPage_, s);
         for (const ManagedSettingsPage& p : managedSettingsPages_)

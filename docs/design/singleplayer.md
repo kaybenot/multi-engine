@@ -179,12 +179,83 @@ A player opens their local game to friends (`Session.OpenToNetwork(port)`, `Clos
 - **The editor's play mode** does not open the game (`ISessionControl::openToNetwork` refuses by default): test clients are in one game anyway.
 - Main Menu sample: key O opens and closes the game to friends.
 
-### Open questions (guessed in the first version, to decide)
+### Open questions (guessed in the first version)
 
-1. **A stable account for a friend.** A guest gets a new account on every connection, so after rejoining (or after loading a saved game) they do not get their character back. Proposal: the friend's client sends a stable id kept in Prefs as a `guest` provider credential.
-2. **Game type.** Should a `singleplayer` game allow co-op too (then `Connect` would have to work in a single-player game, or a separate switch in Project Settings > Player is needed)?
+Questions 1, 2 and 6 are answered by stage 8 (section 9).
+
+1. ~~**A stable account for a friend.**~~ Done: a guest id kept by the friend's client (9.1).
+2. ~~**Game type.**~~ Done: Player > Host co-op for `singleplayer` games (9.2).
 3. **`Net.IsLocal` while open** stays `true`: any player's pause request is granted and "local only" cheats are available to friends too. Maybe `Net.IsRemotePlayer(client)` or `Net.IsOpenToNetwork` for server code is needed.
 4. **Connection limit** (64) and a 60 Hz tick over the network: no measurements, rough values.
 5. **NAT.** The host asks its router to forward the port (NAT-PMP, UPnP), and with a rendezvous service friends join with a
    code: hole punching, or the service's relay (`docs/design/network-security.md`, sections 6.1 and 6.2).
-6. Unchanged from section 4.6: a separate thread for the local server and a server tick right after the player's commands.
+6. ~~A separate thread for the local server and a server tick right after the player's commands.~~ Done (9.3, 9.4).
+
+## 9. Stage 8: host co-op, stage 2
+
+ROADMAP item 1: stable accounts for friends, co-op in single-player games, the local server on its own thread and a server
+tick right after the player's commands.
+
+### 9.1 Stable guest accounts
+
+- **Decision.** Without package me.auth a game that allows host co-op keeps a random id for its player (32 hex digits in
+  `guest-id.txt` next to `prefs.json`, so `--user-data` gives a second copy on one PC its own) and sends it in the Hello as
+  the credential of provider `guest` (`guestCredentials`). The host's `LocalAuthenticator` turns it into the account
+  `guest:<20 hex digits of BLAKE2b(id)>`; a client without an id still gets `guest-<client id>`.
+- **Why a hash.** Whoever knows a guest id can play as that guest, and game code may show account ids to other players. The
+  host sees the id anyway (it is the credential), so the hash protects the id from other players, not from the host. Nothing
+  proves an id belongs to its friend; that is the same trade-off as me.auth's `guest` provider (its accounts are
+  `guest:<SHA-256 prefix>`; the two never meet, a game uses one or the other).
+- **Considered.** Keeping the id in C# Prefs (the proposal of section 8): the engine writes `prefs.json` only through C#, and
+  a C++ write next to it would race with `Prefs.Save`; a separate file avoids that. A key pair with a signature (a real
+  identity): more than friends' co-op needs, and me.auth exists for that.
+- **Duplicates.** A second connection with an id that is already in the game is refused (`duplicate_login`), otherwise two
+  players would share one entry of a saved game.
+- **Reach.** The id is sent only by games that allow host co-op and only when no me.auth credential source exists. A
+  dedicated server without me.auth ignores credentials, so `both` games lose nothing.
+
+### 9.2 Co-op in single-player games
+
+- **Decision.** Player > **Host co-op** (`hostCoop`, off by default, shown for `singleplayer`): `Session.OpenToNetwork` works,
+  and so does `Session.Connect` (to join a friend's game). The build stays a client alone, start mode `auto` still starts a
+  local game. `both` keeps allowing it without the switch.
+- **Considered.** Allowing it in every `singleplayer` game: a game whose author never thought of other players (a pause that
+  stops everyone, cheats in server code) would get a co-op button by accident. Telling authors to switch to `both`: that also
+  builds a dedicated server they do not want.
+- `ProjectSettings::PlayerSettings::allowsHostCoop()` / `connectsOverNetwork()`, `ISessionControl::canOpenToNetwork()`
+  (C# `Session.CanOpenToNetwork`, bit 4 of the session caps, so a menu shows the button only when it can work). Play mode
+  answers like the build, and its `OpenToNetwork` still refuses. Project Settings > Network shows the network settings for
+  such a game (friends come over the network).
+
+### 9.3 The local server on its own thread
+
+- **Decision.** Network > Local game > **Server loop** `thread`: `LocalServer::startThread()` ticks the server by the clock on
+  a thread of its own (it sleeps until the next tick is due, catches up at most 8 ticks like `update`). `GameSession` starts it
+  after a saved game is restored. Opt-in: `frame` stays the default.
+- **Locking.** One mutex in `LocalServer` is held while the thread ticks and by every call that touches the server from the
+  client's thread (`openToNetwork`, `closeToNetwork`, `remoteConnections`, `saveLocalGame` through `lock()`). Play mode
+  does not use the thread. The in-memory
+  network (`LoopbackNetwork`) has its own lock now (recursive: endpoints call back into it); the order is always the server's
+  lock, then a network's, never the other way.
+- **Why opt-in.** Game code of the client and of the server now runs at the same time. Worlds are separate and C#'s
+  `WorldContext` is per thread already (map instances tick on worker threads), but static fields in `Scripts/Shared` are
+  shared; a game that has them would break in ways that are hard to debug. Pause, saving from game code and `await` run on
+  the server's thread as before.
+- **Considered.** Running the server on the job system: its tick already uses workers for map instances; a dedicated thread
+  keeps the tick's own order and its timing.
+
+### 9.4 A server tick right after the player's commands
+
+- **Decision.** Server loop `afterCommands`: `GameSession::update` runs the client first (input, game code, commands and RPCs go
+  out), then the server's ticks, then `ClientHost::receive()` takes what they sent and shows the newest tick before the frame is
+  drawn. The local client's interpolation delay is 0 (and lag compensation's too), so it draws the newest state.
+- **Result** (`engine_tests`, "server loops"): with `frame` an RPC's answer arrives one frame after the request and other
+  entities are drawn 0.5–1.5 ticks behind; with `afterCommands` every answer arrives in the frame of its request and the render
+  lag is 0.
+- **Cost.** Without an interpolation buffer, entities the client does not predict move in steps of the tick rate (60 Hz by
+  default) and a frame without a tick shows the previous one; games that want this raise the local tick rate.
+  `receive()` runs no game code: events it causes reach game code in the next update.
+- **Considered.** Ticking the server once per frame with a variable `dt`: breaks the fixed tick that physics, prediction and
+  the input stream rely on. Extrapolating instead of no interpolation: wrong positions after every change of direction.
+- Play mode of a `singleplayer` game ticks after the commands too (`PlaySettings::ticksAfterCommands`), so the game feels the same
+  under F5; with `thread` it ticks in the frame (its clients share one thread, and the editor's tools expect the order).

@@ -29,8 +29,16 @@ bool gpuWorkFromName(std::string_view name, GpuWork& out) {
 const char* renderPathName(RenderPath path) {
     switch (path) {
         case RenderPath::ClusteredForward: return "clusteredForward";
+        case RenderPath::Deferred: return "deferred";
     }
     return "clusteredForward";
+}
+
+bool renderPathFromName(std::string_view name, RenderPath& out) {
+    if (name == "clusteredForward") out = RenderPath::ClusteredForward;
+    else if (name == "deferred") out = RenderPath::Deferred;
+    else return false;
+    return true;
 }
 
 const char* graphicsApiName(GraphicsApi api) {
@@ -476,7 +484,9 @@ void RenderingSettings::read(const json& j) {
     if (s.qualityLevels.empty()) s.qualityLevels = defaultQualityLevels();
     s.defaultQuality = std::min<uint32_t>(s.defaultQuality, static_cast<uint32_t>(s.qualityLevels.size() - 1));
     s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);
-    s.renderPath = RenderPath::ClusteredForward;  // the only path so far (unknown names fall back to it)
+    std::string path;
+    jsonRead(j, "renderPath", path);
+    if (!renderPathFromName(path, s.renderPath)) s.renderPath = RenderPath::ClusteredForward;  // unknown names fall back to it
     // (field of view and background are per camera now: the Camera component)
 }
 

@@ -2,7 +2,9 @@
 // state, bindings, events, reactions and navigation; the document's settings; style sheets.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <optional>
 
 #include <imgui_internal.h>
 
@@ -234,6 +236,20 @@ static_assert(std::size(kActionNames) == static_cast<size_t>(ActionKind::Count))
 const char* const kEasingNames[] = {TR_NOOP("Linear"),   TR_NOOP("Slow start"), TR_NOOP("Slow end"),    TR_NOOP("Slow start and end"),
                                     TR_NOOP("Pull back"), TR_NOOP("Overshoot"),  TR_NOOP("Bounce"),      TR_NOOP("Spring")};
 static_assert(std::size(kEasingNames) == static_cast<size_t>(Easing::Count));
+const char* const kMaskNames[] = {TR_NOOP("None"), TR_NOOP("Rounded corners"), TR_NOOP("Ellipse"), TR_NOOP("Polygon")};
+static_assert(std::size(kMaskNames) == static_cast<size_t>(MaskShape::Count));
+
+// Outlines to start a polygon mask from (0..1 of the element, from its top-left corner).
+std::vector<Vec2> regularPolygon(int corners, float innerRadius = 0.0f) {
+    std::vector<Vec2> out;
+    const int n = innerRadius > 0.0f ? corners * 2 : corners;
+    for (int i = 0; i < n; ++i) {
+        const float a = -1.5707963f + 6.2831853f * static_cast<float>(i) / static_cast<float>(n);  // the first corner at the top
+        const float r = innerRadius > 0.0f && (i % 2) ? innerRadius : 0.5f;
+        out.push_back({0.5f + std::cos(a) * r, 0.5f + std::sin(a) * r});
+    }
+    return out;
+}
 const char* const kStateLabels[] = {TR_NOOP("Normal"), TR_NOOP("Hover"), TR_NOOP("Pressed"), TR_NOOP("Focused"), TR_NOOP("Disabled"), TR_NOOP("Selected")};
 
 }  // namespace
@@ -732,6 +748,66 @@ struct BuilderPanels {
         return c;
     }
 
+    // The mask (UiMask.h): a shape that cuts the element and its children; polygons as a list of points with presets.
+    bool maskEditor(MaskDesc& m) {
+        bool c = enumCombo(tr("Mask"), m.shape, kMaskNames, static_cast<int>(MaskShape::Count),
+                           tr("Shows the element and its children only inside a shape; clicks outside it go through"));
+        if (m.shape == MaskShape::Rounded) {
+            editor::ui::propertyRow("");
+            ImGui::TextDisabled("%s", tr("the radius of its style"));
+        }
+        if (m.shape != MaskShape::Polygon) return c;
+        if (m.points.size() < 3 && c) {
+            m.points = regularPolygon(6);
+        }
+        editor::ui::propertyRow(tr("Shape"), tr("Start from a shape, then move the points"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##maskPreset", tr("Preset..."))) {
+            const std::pair<const char*, std::vector<Vec2>> presets[] = {
+                {TR_NOOP("Triangle"), regularPolygon(3)},         {TR_NOOP("Diamond"), regularPolygon(4)},
+                {TR_NOOP("Pentagon"), regularPolygon(5)},         {TR_NOOP("Hexagon"), regularPolygon(6)},
+                {TR_NOOP("Octagon"), regularPolygon(8)},          {TR_NOOP("Star"), regularPolygon(5, 0.2f)},
+                {TR_NOOP("Arrow"), {{0, 0.3f}, {0.6f, 0.3f}, {0.6f, 0}, {1, 0.5f}, {0.6f, 1}, {0.6f, 0.7f}, {0, 0.7f}}},
+            };
+            for (const auto& [name, points] : presets)
+                if (ImGui::Selectable(tr(name))) {
+                    m.points = points;
+                    c = true;
+                }
+            ImGui::EndCombo();
+        }
+        for (size_t k = 0; k < m.points.size(); ++k) {
+            ImGui::PushID(static_cast<int>(k));
+            editor::ui::propertyRow(k == 0 ? tr("Points") : "", k == 0 ? tr("0..1 of the element from its top-left corner; edges must not cross") : nullptr);
+            ImGui::SetNextItemWidth(std::max(30.0f, ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 4));
+            float f[2] = {m.points[k].x, m.points[k].y};
+            if (ImGui::DragFloat2("##p", f, 0.005f, -1.0f, 2.0f, "%.3f")) {
+                m.points[k] = {f[0], f[1]};
+                c = true;
+            }
+            ImGui::SameLine(0, 4);
+            const bool remove = editor::ui::iconButton("##remove", editor::ui::Icon::Close, tr("Remove point"));
+            ImGui::PopID();
+            if (remove) {
+                m.points.erase(m.points.begin() + static_cast<ptrdiff_t>(k));
+                c = true;
+                break;
+            }
+        }
+        editor::ui::propertyRow("");
+        if (ui::smallButton(tr("+ point"))) {
+            // halfway along the last edge
+            const Vec2 a = m.points.empty() ? Vec2{0.5f, 0.5f} : m.points.back(), b = m.points.empty() ? Vec2{0.5f, 0.5f} : m.points.front();
+            m.points.push_back({(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f});
+            c = true;
+        }
+        if (m.points.size() < 3) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "%s", tr("needs 3 points"));
+        }
+        return c;
+    }
+
     bool layoutEditor(ElementDesc& e, bool inContainer) {
         LayoutDesc& l = e.layout;
         bool c = false;
@@ -786,6 +862,7 @@ struct BuilderPanels {
         c |= dragEdges(tr("Margin"), l.margin, tr("Left, top, right, bottom: space around it (insets when stretched)"));
         c |= dragEdges(tr("Padding"), l.padding, tr("Left, top, right, bottom: space inside, around the content and children"));
         c |= checkbox(tr("Clip children"), l.clip, tr("Children are cut at its edges"));
+        c |= maskEditor(e.mask);
         if (inContainer) {
             c |= dragFloat(tr("Grow"), l.grow, 0.05f, 0, 100, "%.2f", tr("Share of the free room in its row / column"));
             c |= enumCombo(tr("Align self"), l.alignSelf, kAlignNames, 5);
@@ -1107,9 +1184,326 @@ struct BuilderPanels {
     // Plays an animation on the selected element of the preview (the document root when nothing is selected).
     void previewAnimation(const AnimationDesc& a) {
         if (b.mode_ != UiBuilder::Mode::Document) return;
+        b.timeline_.showing = b.timeline_.playing = false;
+        const int node = previewNode();
+        if (node >= 0) b.preview_.play(node, std::make_shared<AnimationDesc>(a));
+    }
+    int previewNode() const {
         int node = b.nodeFor(b.selection_);
         if (node < 0) node = b.preview_.root();
-        if (node >= 0) b.preview_.play(node, std::make_shared<AnimationDesc>(a));
+        return node;
+    }
+
+    // ---- the timeline: the animation's keys over time, one lane per property they set
+    enum Track { kOpacity, kTranslate, kScale, kBackground, kTextColor, kTint, kBorderColor, kFillColor, kTrackCount };
+    static constexpr const char* kTrackNames[kTrackCount] = {TR_NOOP("Opacity"),    TR_NOOP("Translate"),  TR_NOOP("Scale"),
+                                                             TR_NOOP("Background"), TR_NOOP("Text color"), TR_NOOP("Image tint"),
+                                                             TR_NOOP("Border color"), TR_NOOP("Fill color")};
+    static std::optional<ColorValue>* colorOf(AnimationKey& k, int t) {
+        switch (t) {
+            case kBackground: return &k.background;
+            case kTextColor: return &k.color;
+            case kTint: return &k.tint;
+            case kBorderColor: return &k.borderColor;
+            case kFillColor: return &k.fillColor;
+            default: return nullptr;
+        }
+    }
+    static bool hasTrack(const AnimationKey& k, int t) {
+        if (t == kOpacity) return k.opacity.has_value();
+        if (t == kTranslate) return k.translate.has_value();
+        if (t == kScale) return k.scale.has_value();
+        return colorOf(const_cast<AnimationKey&>(k), t)->has_value();
+    }
+    static void clearTrack(AnimationKey& k, int t) {
+        if (t == kOpacity) k.opacity.reset();
+        else if (t == kTranslate) k.translate.reset();
+        else if (t == kScale) k.scale.reset();
+        else colorOf(k, t)->reset();
+    }
+    // Sets a property on key `k` of `a` to what the animation shows there: between the keys around it (by key time), or
+    // the nearest one, or the property's neutral value.
+    static void setTrack(AnimationDesc& a, size_t k, int t) {
+        const float at = a.keys[k].time;
+        const AnimationKey* before = nullptr;
+        const AnimationKey* after = nullptr;
+        for (size_t i = 0; i < a.keys.size(); ++i) {
+            if (i == k || !hasTrack(a.keys[i], t)) continue;
+            if (a.keys[i].time <= at && (!before || a.keys[i].time >= before->time)) before = &a.keys[i];
+            if (a.keys[i].time > at && (!after || a.keys[i].time < after->time)) after = &a.keys[i];
+        }
+        const float u = before && after && after->time > before->time ? (at - before->time) / (after->time - before->time) : 0.0f;
+        auto mix = [&](float x, float y) { return x + (y - x) * u; };
+        AnimationKey& key = a.keys[k];
+        if (t == kOpacity) {
+            const float x = before ? *before->opacity : after ? *after->opacity : 1.0f;
+            key.opacity = before && after ? mix(*before->opacity, *after->opacity) : x;
+        } else if (t == kTranslate || t == kScale) {
+            std::optional<Vec2> AnimationKey::* m = t == kTranslate ? &AnimationKey::translate : &AnimationKey::scale;
+            const Vec2 neutral = t == kTranslate ? Vec2{} : Vec2{1.0f, 1.0f};
+            Vec2 v = before ? *(before->*m) : after ? *(after->*m) : neutral;
+            if (before && after) v = {mix((before->*m)->x, (after->*m)->x), mix((before->*m)->y, (after->*m)->y)};
+            key.*m = v;
+        } else {
+            const AnimationKey* from = before ? before : after;
+            *colorOf(key, t) = from ? *colorOf(const_cast<AnimationKey&>(*from), t) : std::optional<ColorValue>(ColorValue{{1, 1, 1, 1}, {}});
+        }
+    }
+    // Keys by time; the timeline's selected and dragged keys follow theirs.
+    void sortKeys(AnimationDesc& a) {
+        std::vector<size_t> order(a.keys.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) { return a.keys[x].time < a.keys[y].time; });
+        std::vector<AnimationKey> sorted;
+        sorted.reserve(order.size());
+        int key = -1, drag = -1;
+        for (size_t i = 0; i < order.size(); ++i) {
+            sorted.push_back(a.keys[order[i]]);
+            if (static_cast<int>(order[i]) == b.timeline_.key) key = static_cast<int>(i);
+            if (static_cast<int>(order[i]) == b.timeline_.drag) drag = static_cast<int>(i);
+        }
+        a.keys = std::move(sorted);
+        b.timeline_.key = key;
+        b.timeline_.drag = drag;
+    }
+
+    bool timelineEditor(AnimationDesc& a) {
+        UiBuilder::Timeline& tl = b.timeline_;
+        const bool active = tl.animation == a.name;
+        bool c = false;
+        const float delay = std::max(0.0f, a.delay), duration = std::max(0.01f, a.duration), total = delay + duration;
+        if (active) {
+            if (tl.key >= static_cast<int>(a.keys.size())) tl.key = -1;
+            if (tl.playing) {
+                tl.time += ImGui::GetIO().DeltaTime;
+                if (tl.time > total) tl.time = std::fmod(tl.time, total);
+            }
+            tl.time = std::clamp(tl.time, 0.0f, total);
+        }
+        auto activate = [&] {
+            if (active) return;
+            tl = {};
+            tl.animation = a.name;
+        };
+        // ---- the toolbar
+        ImGui::PushID("timeline");
+        if (ui::iconButton("##play", active && tl.playing ? ui::Icon::Pause : ui::Icon::Play, tr("Play the timeline on the selected element (loops)"))) {
+            activate();
+            tl.playing = !tl.playing;
+            tl.showing = true;
+        }
+        ImGui::SameLine();
+        if (ui::iconButton("##stop", ui::Icon::Stop, tr("Stop: the preview looks as without the animation"))) {
+            if (active) {
+                tl.playing = tl.showing = false;
+                tl.time = 0.0f;
+                if (b.mode_ == UiBuilder::Mode::Document && previewNode() >= 0) b.preview_.stop(previewNode(), a.name);
+            }
+        }
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%.2f / %.2f s", active ? tl.time : 0.0f, total);
+        ImGui::SameLine();
+        if (ui::smallButton(tr("+ key"), tr("A key at the playhead with what the animation shows there"))) {
+            activate();
+            AnimationKey k;
+            k.time = std::clamp((tl.time - delay) / duration, 0.0f, 1.0f);
+            a.keys.push_back(k);
+            tl.key = static_cast<int>(a.keys.size()) - 1;
+            for (int t = 0; t < kTrackCount; ++t) {
+                bool used = false;
+                for (const AnimationKey& other : a.keys) used |= hasTrack(other, t);
+                if (used) setTrack(a, static_cast<size_t>(tl.key), t);
+            }
+            if (a.keys.size() == 1) a.keys[0].opacity = 1.0f;  // the first key of an empty animation animates something
+            c = true;
+        }
+        ImGui::SameLine();
+        // a lane for a property no key sets yet: the selected key (or a new one at the playhead) gets it
+        bool used[kTrackCount] = {};
+        for (const AnimationKey& k : a.keys)
+            for (int t = 0; t < kTrackCount; ++t) used[t] |= hasTrack(k, t);
+        ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x));
+        if (ImGui::BeginCombo("##track", tr("+ property"))) {
+            for (int t = 0; t < kTrackCount; ++t) {
+                if (used[t]) continue;
+                if (!ImGui::Selectable(tr(kTrackNames[t]))) continue;
+                activate();
+                if (tl.key < 0 || tl.key >= static_cast<int>(a.keys.size())) {
+                    AnimationKey k;
+                    k.time = std::clamp((tl.time - delay) / duration, 0.0f, 1.0f);
+                    a.keys.push_back(k);
+                    tl.key = static_cast<int>(a.keys.size()) - 1;
+                }
+                setTrack(a, static_cast<size_t>(tl.key), t);
+                c = true;
+            }
+            ImGui::EndCombo();
+        }
+
+        // ---- the lanes: a ruler, every key, then one lane per property in use
+        std::vector<int> lanes;
+        for (int t = 0; t < kTrackCount; ++t)
+            if (used[t]) lanes.push_back(t);
+        const float rowH = ImGui::GetFrameHeight();
+        const float labelW = std::min(110.0f, ImGui::GetContentRegionAvail().x * 0.3f);
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const float width = std::max(120.0f, ImGui::GetContentRegionAvail().x);
+        const float rulerH = rowH * 0.8f;
+        const float height = rulerH + rowH * static_cast<float>(1 + lanes.size());
+        ImGui::InvisibleButton("##lanes", ImVec2(width, height), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+        const bool hovered = ImGui::IsItemHovered();
+        ImDrawList* d = ImGui::GetWindowDrawList();
+        const float x0 = origin.x + labelW + 6.0f, x1 = origin.x + width - 6.0f;
+        auto xOf = [&](float seconds) { return x0 + (x1 - x0) * seconds / total; };
+        auto timeAt = [&](float x) { return std::clamp((x - x0) / std::max(1.0f, x1 - x0) * total, 0.0f, total); };
+        auto keyX = [&](const AnimationKey& k) { return xOf(delay + std::clamp(k.time, 0.0f, 1.0f) * duration); };
+        d->AddRectFilled(origin, ImVec2(origin.x + width, origin.y + height), ui::color(ui::Role::Canvas));
+        // the ruler: ticks every 0.1 s (labels every 0.5 s, or every second for long ones)
+        const float step = total > 4.0f ? 0.5f : 0.1f, labelEvery = total > 4.0f ? 1.0f : 0.5f;
+        for (int i = 0; static_cast<float>(i) * step <= total + 1e-4f; ++i) {
+            const float t = static_cast<float>(i) * step, x = xOf(t);
+            const bool major = std::fabs(std::fmod(t + 1e-4f, labelEvery)) < 2e-4f;
+            d->AddLine(ImVec2(x, origin.y + rulerH * (major ? 0.35f : 0.65f)), ImVec2(x, origin.y + height), ui::color(major ? ui::Role::GridMajor : ui::Role::Grid));
+            if (major) {
+                char label[16];
+                std::snprintf(label, sizeof label, "%.1f", t);
+                d->AddText(ImVec2(x + 2, origin.y), ui::color(ui::Role::TextDim), label);
+            }
+        }
+        if (delay > 0.0f)  // the delay: the first key shows meanwhile
+            d->AddRectFilled(ImVec2(x0, origin.y + rulerH), ImVec2(xOf(delay), origin.y + height), ui::color(ui::Role::Loop, 0.15f));
+        // lanes and their keys
+        const float diamond = rowH * 0.28f;
+        int overKey = -1, overLane = -2;  // lane -1: every key
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        for (int row = -1; row < static_cast<int>(lanes.size()); ++row) {
+            const float y = origin.y + rulerH + rowH * static_cast<float>(row + 1);
+            d->AddRectFilled(ImVec2(origin.x, y), ImVec2(origin.x + width, y + rowH), ui::color((row & 1) ? ui::Role::LaneAlt : ui::Role::Lane, 0.6f));
+            const char* label = row < 0 ? tr("Keys") : tr(kTrackNames[lanes[static_cast<size_t>(row)]]);
+            d->PushClipRect(ImVec2(origin.x, y), ImVec2(origin.x + labelW, y + rowH), true);
+            d->AddText(ImVec2(origin.x + 4, y + (rowH - ImGui::GetFontSize()) * 0.5f), ui::color(row < 0 ? ui::Role::Text : ui::Role::TextDim), label);
+            d->PopClipRect();
+            if (mouse.y >= y && mouse.y < y + rowH && hovered) overLane = row;
+            for (size_t k = 0; k < a.keys.size(); ++k) {
+                if (row >= 0 && !hasTrack(a.keys[k], lanes[static_cast<size_t>(row)])) continue;
+                const ImVec2 p(keyX(a.keys[k]), y + rowH * 0.5f);
+                const bool selected = active && tl.key == static_cast<int>(k);
+                const ImVec2 pts[4] = {ImVec2(p.x, p.y - diamond), ImVec2(p.x + diamond, p.y), ImVec2(p.x, p.y + diamond), ImVec2(p.x - diamond, p.y)};
+                d->AddConvexPolyFilled(pts, 4, ui::color(selected ? ui::Role::Highlight : row < 0 ? ui::Role::Text : ui::Role::Handle));
+                d->AddPolyline(pts, 4, ui::color(ui::Role::Outline), 1.0f, ImDrawFlags_Closed);
+                if (hovered && std::fabs(mouse.x - p.x) <= diamond + 2 && std::fabs(mouse.y - p.y) <= rowH * 0.5f) overKey = static_cast<int>(k);
+            }
+        }
+        // the playhead
+        if (active) {
+            const float x = xOf(tl.time);
+            d->AddLine(ImVec2(x, origin.y), ImVec2(x, origin.y + height), ui::color(ui::Role::Playhead), 2.0f);
+            d->AddTriangleFilled(ImVec2(x - 5, origin.y), ImVec2(x + 5, origin.y), ImVec2(x, origin.y + 6), ui::color(ui::Role::Playhead));
+        }
+        // ---- the mouse: a key selects and drags, the ruler or empty room moves the playhead, a double click on a lane
+        // adds a key there (or puts the lane's property on the key under it), a right click on a key opens its menu
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            activate();
+            if (overKey >= 0) {
+                tl.key = tl.drag = overKey;
+            } else {
+                tl.scrubbing = true;
+                tl.playing = false;
+            }
+            tl.showing = true;
+        }
+        if (active && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (tl.drag >= 0 && tl.drag < static_cast<int>(a.keys.size()) && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+                const float t = std::clamp((timeAt(mouse.x) - delay) / duration, 0.0f, 1.0f);
+                if (t != a.keys[static_cast<size_t>(tl.drag)].time) {
+                    a.keys[static_cast<size_t>(tl.drag)].time = std::round(t * 1000.0f) / 1000.0f;
+                    c = true;
+                }
+                tl.time = timeAt(mouse.x);
+            } else if (tl.scrubbing) {
+                tl.time = timeAt(mouse.x);
+            }
+        } else {
+            tl.drag = -1;
+            tl.scrubbing = false;
+        }
+        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && overLane >= 0 && overKey < 0) {
+            const int t = lanes[static_cast<size_t>(overLane)];
+            const float at = std::clamp((timeAt(mouse.x) - delay) / duration, 0.0f, 1.0f);
+            int near = -1;  // a key a few pixels away gets the property instead of a new key next to it
+            for (size_t k = 0; k < a.keys.size(); ++k)
+                if (std::fabs(keyX(a.keys[k]) - mouse.x) < 5.0f) near = static_cast<int>(k);
+            if (near < 0) {
+                AnimationKey k;
+                k.time = std::round(at * 1000.0f) / 1000.0f;
+                a.keys.push_back(k);
+                near = static_cast<int>(a.keys.size()) - 1;
+            }
+            tl.key = near;
+            setTrack(a, static_cast<size_t>(near), t);
+            c = true;
+        }
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && overKey >= 0) {
+            activate();
+            tl.key = overKey;
+            ImGui::OpenPopup("##keyMenu");
+            tl.menuLane = overLane >= 0 ? lanes[static_cast<size_t>(overLane)] : -1;
+        }
+        if (ImGui::BeginPopup("##keyMenu")) {
+            if (tl.key >= 0 && tl.key < static_cast<int>(a.keys.size())) {
+                if (tl.menuLane >= 0 && tl.menuLane < kTrackCount &&
+                    ImGui::MenuItem(trf("Remove {} from this key", tr(kTrackNames[tl.menuLane])).c_str())) {
+                    clearTrack(a.keys[static_cast<size_t>(tl.key)], tl.menuLane);
+                    c = true;
+                }
+                if (ImGui::MenuItem(tr("Duplicate key"))) {
+                    AnimationKey copy = a.keys[static_cast<size_t>(tl.key)];
+                    copy.time = std::min(1.0f, copy.time + 0.1f);
+                    a.keys.push_back(copy);
+                    tl.key = static_cast<int>(a.keys.size()) - 1;
+                    c = true;
+                }
+                if (ImGui::MenuItem(tr("Delete key"))) {
+                    a.keys.erase(a.keys.begin() + tl.key);
+                    tl.key = -1;
+                    c = true;
+                }
+            }
+            ImGui::EndPopup();
+        }
+        if (hovered && overKey >= 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            char at[16];
+            std::snprintf(at, sizeof at, "%.2f", delay + a.keys[static_cast<size_t>(overKey)].time * duration);
+            ImGui::SetTooltip("%s", trf("Key at {} s (drag to move it, right click for more)", at).c_str());
+        }
+        sortKeys(a);
+
+        // ---- the selected key's values
+        if (tl.animation == a.name && tl.key >= 0 && tl.key < static_cast<int>(a.keys.size())) {
+            if (editor::ui::beginProperties("##key")) {
+                c |= keyEditor(a.keys[static_cast<size_t>(tl.key)]);
+                editor::ui::propertyRow("");
+                if (ui::smallButton(tr("Remove key"))) {
+                    a.keys.erase(a.keys.begin() + tl.key);
+                    tl.key = -1;
+                    c = true;
+                }
+                editor::ui::endProperties();
+            }
+            sortKeys(a);
+        } else if (a.keys.empty()) {
+            ImGui::TextDisabled("%s", tr("No keys: add one with + key, or double-click a lane"));
+        } else {
+            ImGui::TextDisabled("%s", tr("Click a key to edit its values"));
+        }
+        ImGui::PopID();
+        // the preview shows the animation at the playhead (seeking every frame: edits show at once)
+        if (tl.animation == a.name && tl.showing && b.mode_ == UiBuilder::Mode::Document) {
+            const int node = previewNode();
+            if (node >= 0) b.preview_.seek(node, std::make_shared<AnimationDesc>(a), tl.time);
+        }
+        return c;
     }
 
     bool animationsEditor(std::vector<AnimationDesc>& list) {
@@ -1132,28 +1526,9 @@ struct BuilderPanels {
                     c |= ImGui::DragInt("##repeat", &a.repeat, 0.1f, 0, 1000);
                     c |= checkbox(tr("Alternate"), a.alternate, tr("Every other time backwards (a pulse)"));
                     c |= checkbox(tr("Hold the end"), a.hold, tr("Keeps the last key when it ends (otherwise the element looks as before)"));
-                    for (size_t k = 0; k < a.keys.size(); ++k) {
-                        ImGui::PushID(static_cast<int>(k));
-                        ImGui::Separator();
-                        c |= keyEditor(a.keys[k]);
-                        editor::ui::propertyRow("");
-                        if (ui::smallButton(tr("Remove key"))) {
-                            a.keys.erase(a.keys.begin() + static_cast<ptrdiff_t>(k));
-                            c = true;
-                            ImGui::PopID();
-                            break;
-                        }
-                        ImGui::PopID();
-                    }
                     editor::ui::endProperties();
                 }
-                if (ui::smallButton(tr("+ key"))) {
-                    AnimationKey k;
-                    k.time = a.keys.empty() ? 0.0f : 1.0f;
-                    a.keys.push_back(k);
-                    c = true;
-                }
-                std::stable_sort(a.keys.begin(), a.keys.end(), [](const AnimationKey& x, const AnimationKey& y) { return x.time < y.time; });
+                c |= timelineEditor(a);
                 if (ui::smallButton(tr("Preview"))) previewAnimation(a);
                 ImGui::SameLine();
                 ImGui::TextDisabled("%s", tr("on the selected element"));
