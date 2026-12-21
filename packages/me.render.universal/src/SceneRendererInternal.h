@@ -39,6 +39,7 @@
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::render {
 namespace scene_detail {
@@ -123,20 +124,19 @@ struct Hasher {
 };
 
 inline std::vector<uint32_t> readSpirv(const std::string& path, std::string* error) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    auto file = vfs::open(path);  // loose, or in a game build's shader package
     if (!file) {
         if (error) *error = "shader not found: " + path;
         return {};
     }
-    const size_t size = static_cast<size_t>(file.tellg());
+    const size_t size = static_cast<size_t>(file->size());
     if (size == 0) {
         if (error) *error = "empty shader file: " + path;
         return {};
     }
     // SPIR-V words, or WGSL text padded with zeros to whole words (rhi::ShaderCode)
     std::vector<uint32_t> words((size + 3) / 4, 0u);
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
+    file->read(0, words.data(), size);
     return words;
 }
 

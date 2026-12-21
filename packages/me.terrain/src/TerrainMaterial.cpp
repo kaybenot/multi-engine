@@ -8,6 +8,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/core/Json.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 namespace {
@@ -238,7 +239,7 @@ bool TerrainMaterial::save(const std::filesystem::path& file, std::string* error
 }
 
 bool TerrainMaterial::load(const std::filesystem::path& file, std::string* error) {
-    std::ifstream in(file);
+    vfs::IStream in(file);
     if (!in) {
         if (error) *error = "cannot open " + file.string();
         return false;

@@ -9,6 +9,7 @@
 
 #include "me/core/Log.h"
 #include "me/rhi/Debug.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::render {
 
@@ -27,12 +28,11 @@ static_assert(sizeof(ViewPush) == 96);
 enum Kind { kArray = 0, kArrayUint = 1, kVolume = 2, kMultisampled = 3, kDifference = 4 };
 
 std::vector<uint32_t> readWords(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    auto f = vfs::open(path);  // loose, or in a game build's shader package
     if (!f) return {};
-    const std::streamsize size = f.tellg();
-    std::vector<uint32_t> words((static_cast<size_t>(size) + 3) / 4, 0u);
-    f.seekg(0);
-    f.read(reinterpret_cast<char*>(words.data()), size);
+    const size_t size = static_cast<size_t>(f->size());
+    std::vector<uint32_t> words((size + 3) / 4, 0u);
+    f->read(0, words.data(), size);
     return words;
 }
 

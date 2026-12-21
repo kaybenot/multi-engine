@@ -11,6 +11,8 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/audio/AudioEvent.h"
+#include "me/core/VirtualFiles.h"
+#include "AudioFiles.h"
 
 namespace me::audio {
 namespace fs = std::filesystem;
@@ -71,11 +73,7 @@ int16_t toInt16(float v) { return static_cast<int16_t>(std::lround(std::clamp(v,
 std::shared_ptr<SoundData> decodeSoundFile(const fs::path& file, uint32_t sampleRate) {
     ma_decoder decoder;
     const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, sampleRate);
-#ifdef _WIN32
-    if (ma_decoder_init_file_w(file.c_str(), &config, &decoder) != MA_SUCCESS) return nullptr;
-#else
-    if (ma_decoder_init_file(file.string().c_str(), &config, &decoder) != MA_SUCCESS) return nullptr;
-#endif
+    if (initDecoder(file, config, decoder) != MA_SUCCESS) return nullptr;  // loose, or in a game build's content package
     auto data = std::make_shared<SoundData>();
     data->channels = decoder.outputChannels;
     data->sampleRate = decoder.outputSampleRate;
@@ -106,7 +104,7 @@ bool readSoundFileInfo(const fs::path& file, SoundFileInfo& out) {
     const std::string ext = lowerExtension(file);
     out.compressed = ext == ".mp3" || ext == ".ogg";
     if (ext == ".wav") {  // PCM (1) and float (3) are plain; anything else (ADPCM, ...) is compressed already
-        std::ifstream in(file, std::ios::binary);
+        std::ifstream in(file, std::ios::binary);  // the editor's sources (the header only)
         char riff[12] = {};
         if (!in.read(riff, 12) || std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) return false;
         for (;;) {
@@ -128,11 +126,7 @@ bool readSoundFileInfo(const fs::path& file, SoundFileInfo& out) {
     }
     ma_decoder decoder;
     const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-#ifdef _WIN32
-    if (ma_decoder_init_file_w(file.c_str(), &config, &decoder) != MA_SUCCESS) return false;
-#else
-    if (ma_decoder_init_file(file.string().c_str(), &config, &decoder) != MA_SUCCESS) return false;
-#endif
+    if (initDecoder(file, config, decoder) != MA_SUCCESS) return false;
     out.channels = decoder.outputChannels;
     out.sampleRate = decoder.outputSampleRate;
     ma_uint64 length = 0;

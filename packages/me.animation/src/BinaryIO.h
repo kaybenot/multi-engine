@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "me/animation/AnimMath.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::anim {
 
@@ -54,18 +55,17 @@ class Reader {
 public:
     // limit: read at most this many bytes (0 = the whole file)
     bool load(const std::filesystem::path& path, std::string* error, size_t limit = 0) {
-        std::ifstream in(path, std::ios::binary | std::ios::ate);
+        // vfs: loose files or a game build's content package
+        auto in = vfs::open(path);
         if (!in) {
             if (error) *error = "cannot open " + path.string();
             return false;
         }
-        size_t size = static_cast<size_t>(in.tellg());
+        size_t size = static_cast<size_t>(in->size());
         if (limit && size > limit) size = limit;
-        in.seekg(0);
         data_.resize(size);
-        in.read(reinterpret_cast<char*>(data_.data()), static_cast<std::streamsize>(size));
         pos_ = 0;
-        ok_ = static_cast<bool>(in);
+        ok_ = in->read(0, data_.data(), size) == size;
         return true;
     }
     bool ok() const { return ok_; }

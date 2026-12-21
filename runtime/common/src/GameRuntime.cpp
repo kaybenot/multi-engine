@@ -7,6 +7,7 @@
 #include "me/assets/AssetManager.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
+#include "me/core/VirtualFiles.h"
 #include "me/scripting/ManagedModule.h"
 #include "me/world/Builtins.h"
 
@@ -68,6 +69,7 @@ GameRuntime::GameRuntime() = default;
 GameRuntime::~GameRuntime() {
     if (loaded_) AssetManager::instance().setHotReload(hotReloadBefore_);
     if (activeAssets() == &assets_) setActiveAssets(nullptr);
+    if (mountedPackages_) vfs::unmountAll();
 }
 
 namespace {
@@ -122,6 +124,13 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     // packages' server parts and Game.Server.dll (in the build's Managed/) are loaded as well.
     if ((context & kContextClient) && config_.settings.player.hasLocalServer()) context |= kContextServer;
     context_ = context;
+    // content packages (Content.mepak, Audio.mepak, Shaders.mepak, patches after them): mounted over the folders
+    // they replace, so everything below reads the same paths as in a build with loose files
+    if (!mountedPackages_) {
+        const int packages = vfs::mountAll(gameDir, error);
+        if (packages < 0) return false;
+        mountedPackages_ = packages > 0;
+    }
     if (!assets_.open(gameDir / "Content", error)) return false;
     setActiveAssets(&assets_);
 

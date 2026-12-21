@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "me/core/Types.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 
@@ -51,7 +52,7 @@ inline bool writeCollisionMesh(const std::filesystem::path& path, const Collisio
 }
 
 inline bool readCollisionMesh(const std::filesystem::path& path, CollisionMesh& mesh, std::string* error = nullptr) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::IStream in(path);  // loose, or in a game build's content package
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

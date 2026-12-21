@@ -13,6 +13,7 @@
 #include "me/assets/AssetManager.h"
 #include "me/core/Log.h"
 #include "me/rendering/RenderingAssets.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 using nlohmann::json;
@@ -519,7 +520,7 @@ json VolumeProfile::write() const {
 }
 
 bool readVolumeProfile(const std::filesystem::path& path, VolumeProfile& out, std::string* error) {
-    std::ifstream in(path);
+    vfs::IStream in(path);
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

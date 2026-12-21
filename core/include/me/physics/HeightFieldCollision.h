@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "me/core/VirtualFiles.h"
+
 namespace me {
 
 struct HeightFieldCollision {
@@ -53,7 +55,7 @@ inline bool writeHeightFieldCollision(const std::filesystem::path& path, const H
 }
 
 inline bool readHeightFieldCollision(const std::filesystem::path& path, HeightFieldCollision& hf, std::string* error = nullptr) {
-    std::ifstream in(path, std::ios::binary);
+    vfs::IStream in(path);  // loose, or in a game build's content package
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

@@ -257,6 +257,15 @@ void EditorApp::drawProjectSettings() {
         help(tr("Off: each player's settings (Prefs in C#) are in their user folder, e.g. %APPDATA%\\Company\\Game\\prefs.json. "
                 "On: in Saved/prefs.json next to the game, for portable games. The game folder may be read-only (Program Files) "
                 "and is replaced by updates, so leave it off unless the game is portable."));
+        ImGui::SeparatorText(tr("Content in builds"));
+        changed |= ImGui::Checkbox(tr("Pack content"), &s.player.packContent);
+        help(tr("On: a game build's content (scenes, meshes, textures, sounds, shaders) is packed into a few compressed .mepak "
+                "files next to the executable: smaller, quicker to copy and install, and nobody edits the files by accident. "
+                "Off: loose files, as in the project, for looking into a build."));
+        if (s.player.packContent) {
+            changed |= ImGui::SliderInt(tr("Compression"), &s.player.contentCompression, 1, 19);
+            help(tr("1: fast builds, larger files. 19: the smallest files, slow builds. The game unpacks every level equally fast."));
+        }
         ImGui::SeparatorText(tr("Diagnostics"));
         changed |= ImGui::Checkbox(tr("Debug HUD in builds"), &s.player.debugHudInBuilds);
         changed |= ImGui::Checkbox(tr("Remote profiler in builds"), &s.player.remoteProfiler);

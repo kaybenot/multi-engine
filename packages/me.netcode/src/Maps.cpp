@@ -12,6 +12,7 @@
 #include "me/maps/MapCells.h"
 #include "me/core/Json.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 namespace fs = std::filesystem;
@@ -256,7 +257,7 @@ std::vector<AssetId> followReferences(std::vector<AssetId>& found, const AssetDa
         const AssetInfo* info = assets.find(id);
         if (!info) continue;
         if (info->type == AssetType::Prefab) {
-            std::ifstream in(info->path);
+            vfs::IStream in(info->path);
             const nlohmann::json prefab = nlohmann::json::parse(in, nullptr, false);
             if (!prefab.is_discarded()) collectIds(prefab, assets, found);
         }

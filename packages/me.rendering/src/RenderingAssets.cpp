@@ -12,6 +12,7 @@
 #include "me/assets/Mesh.h"
 #include "me/rendering/Environment.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 
@@ -159,15 +160,13 @@ std::string renderTextureJson(const RenderTextureAsset& asset) {
 }
 
 bool readRenderTexture(const std::filesystem::path& file, RenderTextureAsset& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
+    std::string text;
+    if (!vfs::read(file, text)) {  // loose, or in a game build's content package
         if (error) *error = "cannot open " + file.string();
         return false;
     }
-    std::stringstream text;
-    text << in.rdbuf();
     std::string why;
-    if (parseRenderTexture(text.str(), out, &why)) return true;
+    if (parseRenderTexture(text, out, &why)) return true;
     if (error) *error = file.string() + ": " + why;
     return false;
 }

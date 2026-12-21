@@ -42,6 +42,12 @@ target_link_libraries(prefab_tests PRIVATE me_core)
 me_warnings(prefab_tests)
 add_test(NAME prefab_tests COMMAND prefab_tests)
 
+# Content packages (.mepak) and the virtual file system (docs/design/content-packages.md): the core only.
+add_executable(content_package_tests content_package_tests.cpp)
+target_link_libraries(content_package_tests PRIVATE me_core)
+me_warnings(content_package_tests)
+add_test(NAME content_package_tests COMMAND content_package_tests)
+
 # Fast networked interactions (docs/design/realtime-interactions.md): scenario tests with a simulated network
 # per client, and the benchmark (run it in Release).
 add_executable(realtime_tests realtime/RealtimeTests.cpp)

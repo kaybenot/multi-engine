@@ -46,6 +46,7 @@
 #include <miniaudio.h>
 #include <nlohmann/json.hpp>
 
+#include "AudioFiles.h"
 #include "BusStrip.h"
 #include "EffectChain.h"
 #include "EventNode.h"
@@ -54,6 +55,7 @@
 #include "me/audio/Plugin.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/Log.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::audio {
 namespace fs = std::filesystem;
@@ -468,6 +470,7 @@ struct AudioEngine::Impl {
         config.periodSizeInFrames = settings.frameSize;
         config.listenerCount = 1;
         config.noDevice = wantDevice ? MA_FALSE : MA_TRUE;
+        config.pResourceManagerVFS = contentVfs();  // streamed sounds: loose, or in a game build's content package
         ma_device_id deviceId{};
         if (wantDevice) {
             if (!haveContext) haveContext = ma_context_init(nullptr, 0, nullptr, &context) == MA_SUCCESS;
@@ -710,8 +713,7 @@ struct AudioEngine::Impl {
         mixer = MixerDesc::defaults();
         nlohmann::json j;
         std::string error;
-        std::error_code ec;
-        if (fs::exists(audioDir / "Mixer.json", ec)) {
+        if (vfs::isFile(audioDir / "Mixer.json")) {
             if (readJsonFile(audioDir / "Mixer.json", j, &error)) mixer = MixerDesc::fromJson(j);
             else logWarn("audio: {}", error);
         }
@@ -944,8 +946,8 @@ struct AudioEngine::Impl {
 #ifdef _WIN32
             sc.pFilePathW = v.file->c_str();
 #else
-            const std::string file = v.file->string();
-            sc.pFilePath = file.c_str();
+            const std::u8string file = v.file->u8string();  // UTF-8, as contentVfs() reads it
+            sc.pFilePath = reinterpret_cast<const char*>(file.c_str());
 #endif
             // the file opens on miniaudio's job thread unless the engine loads synchronously (tests)
             sc.flags = flags | static_cast<ma_uint32>(MA_SOUND_FLAG_STREAM) | (cache.async() ? static_cast<ma_uint32>(MA_SOUND_FLAG_ASYNC) : 0u);
@@ -2343,8 +2345,7 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         if (AssetDatabase* assets = activeAssets()) m.audioDir = assets->audioDir();
     m.settings = AudioProjectSettings{};
     nlohmann::json j;
-    std::error_code ec;
-    if (!m.audioDir.empty() && fs::exists(m.audioDir / "audio.project.json", ec)) {
+    if (!m.audioDir.empty() && vfs::isFile(m.audioDir / "audio.project.json")) {
         std::string readError;
         if (readJsonFile(m.audioDir / "audio.project.json", j, &readError)) m.settings = AudioProjectSettings::fromJson(j);
         else logWarn("audio: {}", readError);
@@ -3336,11 +3337,7 @@ float AudioEngine::soundLength(AssetId sound) {
     float seconds = 0.0f;
     ma_decoder decoder;
     ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 0, 0);
-#ifdef _WIN32
-    const ma_result r = ma_decoder_init_file_w(info->path.c_str(), &dc, &decoder);
-#else
-    const ma_result r = ma_decoder_init_file(info->path.string().c_str(), &dc, &decoder);
-#endif
+    const ma_result r = initDecoder(info->path, dc, decoder);
     if (r == MA_SUCCESS) {
         ma_uint64 length = 0;
         if (ma_decoder_get_length_in_pcm_frames(&decoder, &length) != MA_SUCCESS || length == 0) {  // ogg: count by decoding

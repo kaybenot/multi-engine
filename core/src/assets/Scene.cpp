@@ -13,6 +13,7 @@
 #include "me/core/Log.h"
 #include "me/core/Math.h"
 #include "me/world/Builtins.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::scene {
 using nlohmann::json;
@@ -290,7 +291,7 @@ void upgradeScene(json& data) {
 }
 
 bool readJson(const fs::path& path, json& out, std::string* error) {
-    std::ifstream in(path);
+    vfs::IStream in(path);
     if (!in) {
         if (error) *error = "cannot open " + path.string();
         return false;

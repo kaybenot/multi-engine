@@ -19,6 +19,7 @@
 
 #include "ComponentTree.h"
 #include "EditScene.h"
+#include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
@@ -29,6 +30,8 @@
 #include "me/editor/EditorUi.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
+#include "me/core/ContentPackage.h"
+#include "me/core/VirtualFiles.h"
 #include "me/editor/Platform.h"
 #include "me/editor/I18n.h"
 #include "me/testing/Check.h"
@@ -1060,6 +1063,57 @@ static void testComponentTree() {
     CHECK(reg->get(reg->idOf("Game.Weapon")).category == "Combat/Weapons" && moved->get(moved->idOf("Game.Weapon")).category == "Inventory");
 }
 
+// The last step of a game build (Player > Pack content): a side's Content/, Content/Audio/ and shaders/ become
+// Content.mepak, Audio.mepak and Shaders.mepak, the loose folders go, and the game reads the same paths through them.
+static void testGamePackaging() {
+    namespace fs = std::filesystem;
+    const fs::path side = fs::temp_directory_path() / "me_editor_tests_packaging" / "Game";
+    std::error_code ec;
+    fs::remove_all(side.parent_path(), ec);
+    auto write = [](const fs::path& file, const std::string& text) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file, std::ios::binary) << text;
+    };
+    std::string scene;
+    for (int i = 0; i < 2000; ++i) scene += "{\"name\": \"tree\", \"position\": [1, 2, 3]},\n";
+    write(side / "Content/Assets/Maps/Town.scene", scene);
+    write(side / "Content/Assets/Maps/Town.scene.meta", "{\"guid\": \"00000000000000b1\"}");
+    write(side / "Content/Library/Imported/00000000000000b1.mesh", std::string(5000, 'm'));
+    std::string wav = "RIFF";
+    wav += std::string(8000, '\0');  // silence: zstd would shrink it, the audio package stores it
+    write(side / "Content/Audio/Sources/hit.wav", wav);
+    write(side / "Content/Audio/Events/Hit.audioevent", std::string(400, ' ') + "{}");
+    write(side / "shaders/mesh.vsMain.spv", std::string(3000, 's'));
+    write(side / "game.json", "{}");
+    std::vector<std::string> lines;
+    std::string error;
+    CHECK(me::editor::packGameContent(side, 3, [&](const std::string& l) { lines.push_back(l); }, &error));
+    if (!error.empty()) std::printf("  %s\n", error.c_str());
+    CHECK(lines.size() == 3);
+    CHECK(fs::exists(side / "Content.mepak") && fs::exists(side / "Audio.mepak") && fs::exists(side / "Shaders.mepak"));
+    CHECK(!fs::exists(side / "Content") && !fs::exists(side / "shaders"));
+    CHECK(fs::exists(side / "game.json"));  // the rest of the folder stays
+    if (auto audio = me::ContentPackage::open(side / "Audio.mepak")) {
+        CHECK(audio->mountFolder() == "Content/Audio");
+        const me::PackedFile* hit = audio->find("Sources/hit.wav");
+        const me::PackedFile* event = audio->find("Events/Hit.audioevent");
+        CHECK(hit && hit->method == me::PackedMethod::Stored);
+        CHECK(event && event->method == me::PackedMethod::Zstd);
+    } else {
+        CHECK(false);
+    }
+    CHECK(me::vfs::mountAll(side, &error) == 3);
+    std::string text;
+    CHECK(me::vfs::read(side / "Content/Assets/Maps/Town.scene", text) && text == scene);
+    CHECK(me::vfs::read(side / "Content/Audio/Sources/hit.wav", text) && text == wav);
+    CHECK(me::vfs::isFile(side / "shaders/mesh.vsMain.spv"));
+    me::AssetDatabase db;
+    CHECK(db.open(side / "Content", &error) && db.readOnly() && db.find(0xb1));
+    db.close();
+    me::vfs::unmountAll();
+    fs::remove_all(side.parent_path(), ec);
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -1080,7 +1134,8 @@ int main() {
                           {"editor tasks, opening a project without a window", testEditorTask},
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
-                          {"undo stacks", testUndoStacks}};
+                          {"undo stacks", testUndoStacks},
+                          {"game build content packages", testGamePackaging}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

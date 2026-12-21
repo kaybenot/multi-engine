@@ -115,13 +115,21 @@ A project does not contain the path to the engine. The editor writes it to `Libr
 
 Every file in `Assets/` gets a `.meta` file with a stable id. Components refer to models and prefabs by that id (`AssetRef` in C#), so renaming or moving a file breaks nothing. You create a new project in the editor (File → New Project...) from a template in `templates/`.
 
+### Content packages
+
+A game build does not ship its content as thousands of loose files. The last step of a build packs each folder's `Content/` into `Content.mepak`, the sounds and audio events (`Content/Audio/`) into `Audio.mepak` and the client's compiled shaders into `Shaders.mepak`, next to the executable. Files are compressed with zstd (Project Settings → Player → *Compression*, 1 to 19; the game unpacks every level equally fast), except formats that are compressed already, and sounds, which stay as they are so music streams straight from the package.
+
+The game opens the packages at start and mounts them over the folders they replaced, through the engine's virtual file system (`me/core/VirtualFiles.h`). Every reader of content (scenes, prefabs, meshes, textures, animation, navigation, terrain, UI, fonts, sounds, shaders) asks it for the same paths as before, so a packed build and a build with loose files behave the same, and so does play mode in the editor, which reads the project's loose files. Packages are memory-mapped and read from any thread. Packages mounted later win (`Content.patch1.mepak` after `Content.mepak`), and a path no package has is looked for on disk.
+
+*Pack content* off (Player) gives the old layout with loose files, handy for looking into a build. The format and the design: [content packages](design/content-packages.md).
+
 ### Project settings
 
 Edit → Project Settings. Each section is a separate file in `ProjectSettings/`, so changes are easy to read in a diff and easy to merge in git:
 
 | File | Contents |
 |---|---|
-| `Player.json` | the game's name for players (window title, exe name), company, version, window size, full screen, vsync, where the client keeps Prefs (user folder or game folder) |
+| `Player.json` | the game's name for players (window title, exe name), company, version, window size, full screen, vsync, where the client keeps Prefs (user folder or game folder), whether builds pack their content and how hard they compress it |
 | `Input.json` | input actions: maps, actions, bindings, composites, interactions, stick dead zone, press threshold (Input Actions window) |
 | `Network.json` | port, tickrate, view distance (AOI), max clients, snapshot budget, interpolation delay |
 | `Prediction.json` | player character prediction: on/off, correction threshold, smoothing, teleport distance |
@@ -175,7 +183,7 @@ Packages add their own items to these menus (e.g. Gizmos → "Show all collision
 | **Console** | Engine, C# and compiler logs. Double-click on a compiler error opens the file at that line. |
 | **Network** | In play mode: kB/s, visible entities and snapshots per client. |
 | **Version Control** | The project's git: changes (select files, message, Commit / Commit and Push), history with a branch graph, branches (new, switch, merge), remote (origin URL or "Publish to GitHub" through the GitHub CLI), Fetch / Pull / Push. A project without git can be initialised with one click. Files changed since the last commit are marked in the Project panel, and the branch is shown on the top bar. Signing in to GitHub is handled by git itself (Git Credential Manager). |
-| **Build Settings** | Platform (Windows, Linux, macOS) with the state of its tools, "dedicated server only", Build: scripts + ready folders `Builds/<Platform>/<Game>Server` and `Builds/<Platform>/<Game>`. Build and Run (Ctrl+B / F7): build, then the server and the set number of clients, each in its own process, over real UDP. You can also start only the server, add a client or stop everything. |
+| **Build Settings** | Platform (Windows, Linux, macOS) with the state of its tools, "dedicated server only", Build: scripts + ready folders `Builds/<Platform>/<Game>Server` and `Builds/<Platform>/<Game>`, their content packed into compressed `.mepak` files (see [Content packages](#content-packages)). Build and Run (Ctrl+B / F7): build, then the server and the set number of clients, each in its own process, over real UDP. You can also start only the server, add a client or stop everything. |
 | **Package Manager** | Engine packages (enable / disable for the project) and project packages (add from git, a folder or a registry, update, remove, build C++, import samples). See [Packages](#packages). |
 | **Project Settings** | Player, Network, Prediction, Rendering, Packages and package pages (Physics, Database). See [Project settings](#project-settings). |
 | **Events** | Window → Analysis → Events (Ctrl+8). In play mode: every world's events live, who sent them, who received them, pause on a chosen event, manual sending. See [Events (Event Bus)](#events-event-bus). |

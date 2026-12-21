@@ -51,6 +51,7 @@
 #include "me/audio/Spatializer.h"
 #include "me/core/Log.h"
 #include "me/packages/Package.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 
@@ -409,7 +410,7 @@ public:
         if (!hrtfFile.empty() && hrtfFile != "default") {
             fs::path file = fs::path(std::u8string(hrtfFile.begin(), hrtfFile.end()));
             if (file.is_relative()) file = fs::path(std::u8string(setup.audioDir.begin(), setup.audioDir.end())) / file;
-            std::ifstream in(file, std::ios::binary);
+            vfs::IStream in(file);
             sofa.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
             if (sofa.empty()) {
                 logWarn("steam audio: cannot read the HRTF {}: using the default one", file.generic_string());

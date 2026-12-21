@@ -79,6 +79,7 @@ me_add_package(
         src/OfflineRender.cpp
         src/SoundCache.cpp
         src/SoundFile.cpp
+        src/AudioFiles.cpp
         src/BusStrip.cpp
         src/Panner.cpp
         src/AudioSystem.cpp

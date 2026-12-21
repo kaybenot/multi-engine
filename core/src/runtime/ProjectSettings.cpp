@@ -41,6 +41,7 @@ json playerJson(const PlayerSettings& s) {
               {"windowWidth", s.windowWidth}, {"windowHeight", s.windowHeight}, {"fullscreen", s.fullscreen},
               {"vsync", s.vsync}, {"prefsInGameFolder", s.prefsInGameFolder}, {"debugHudInBuilds", s.debugHudInBuilds},
               {"remoteProfiler", s.remoteProfiler}, {"remoteProfilerPort", s.remoteProfilerPort},
+              {"packContent", s.packContent}, {"contentCompression", s.contentCompression},
               {"gameType", gameTypeName(s.gameType)}, {"startMode", startModeName(s.startMode)}};
     if (s.playStartModeSet) j["playStartMode"] = startModeName(s.playStartMode);  // absent: as startMode
     return j;
@@ -57,6 +58,9 @@ void playerFrom(const json& j, PlayerSettings& s) {
     jsonRead(j, "debugHudInBuilds", s.debugHudInBuilds);
     jsonRead(j, "remoteProfiler", s.remoteProfiler);
     jsonRead(j, "remoteProfilerPort", s.remoteProfilerPort);
+    jsonRead(j, "packContent", s.packContent);
+    jsonRead(j, "contentCompression", s.contentCompression);
+    s.contentCompression = std::clamp(s.contentCompression, 1, 19);
     if (auto it = j.find("gameType"); it != j.end() && it->is_string()) gameTypeFromName(it->get<std::string>(), s.gameType);
     if (auto it = j.find("startMode"); it != j.end() && it->is_string()) startModeFromName(it->get<std::string>(), s.startMode);
     if (auto it = j.find("playStartMode"); it != j.end() && it->is_string())

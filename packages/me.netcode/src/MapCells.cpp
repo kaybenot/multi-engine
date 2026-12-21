@@ -9,6 +9,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Json.h"
 #include "me/world/ComponentRegistry.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me {
 namespace fs = std::filesystem;
@@ -33,10 +34,9 @@ bool parseCellFile(const fs::path& file, CellCoord& out) {
 
 std::vector<CellCoord> cellFiles(const fs::path& folder) {
     std::vector<CellCoord> out;
-    std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(folder, ec)) {
+    for (const vfs::Entry& entry : vfs::list(folder)) {  // loose, or in a game build's content package
         CellCoord c;
-        if (entry.is_regular_file(ec) && parseCellFile(entry.path(), c)) out.push_back(c);
+        if (!entry.directory && parseCellFile(folder / fs::path(entry.name), c)) out.push_back(c);
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -165,16 +165,14 @@ CellSplit splitIntoCells(const nlohmann::json& scene, float cellSize, const Comp
 
 nlohmann::json loadCell(const fs::path& folder, CellCoord c, std::string* error) {
     nlohmann::json j;
-    std::error_code ec;
-    if (!fs::exists(folder / cellFileName(c), ec)) return emptyScene();
+    if (!vfs::isFile(folder / cellFileName(c))) return emptyScene();
     if (!scene::readJson(folder / cellFileName(c), j, error) || !j.is_object()) return emptyScene();
     return j;
 }
 
 nlohmann::json loadGlobalCell(const fs::path& folder, std::string* error) {
     nlohmann::json j;
-    std::error_code ec;
-    if (!fs::exists(folder / kGlobalCellFile, ec)) return emptyScene();
+    if (!vfs::isFile(folder / kGlobalCellFile)) return emptyScene();
     if (!scene::readJson(folder / kGlobalCellFile, j, error) || !j.is_object()) return emptyScene();
     return j;
 }

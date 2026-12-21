@@ -1,5 +1,6 @@
 #include "me/ui/UiLocalization.h"
 #include "me/ui/UiExpression.h"
+#include "me/core/VirtualFiles.h"
 
 #include <algorithm>
 #include <cctype>
@@ -236,12 +237,11 @@ ojson toJson(const StringTable& t) {
 }
 
 bool readStringTable(const std::filesystem::path& file, StringTable& out, std::string* error) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) {
+    std::string text;
+    if (!vfs::read(file, text)) {  // loose, or in a game build's content package
         if (error) *error = "cannot open " + file.string();
         return false;
     }
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (text.size() >= 3 && text.compare(0, 3, "\xEF\xBB\xBF") == 0) text.erase(0, 3);  // a byte order mark (spreadsheet exports)
     const ojson j = ojson::parse(text, nullptr, false, true);
     if (j.is_discarded()) {
