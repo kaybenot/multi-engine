@@ -20,7 +20,10 @@ namespace fs = std::filesystem;
 using namespace me::anim;
 
 namespace {
-constexpr float kStateW = 150.0f, kStateH = 46.0f;
+// A state's position is its center; on the canvas it is a node of at least this size around it.
+constexpr float kStateW = 150.0f, kStateH = 48.0f;
+constexpr CanvasNodeId kAnyState = 0x7fffffffu;  // the "Any State" node (states are index + 1)
+constexpr const char* kClipboardTag = "me.animator.states:";
 constexpr const char* kOpLabels[] = {">", "<", "==", "!=", "true", "false", "trigger"};
 
 bool inputString(const char* label, std::string& value) {
@@ -32,15 +35,6 @@ bool inputString(const char* label, std::string& value) {
     value = buf;
     return true;
 }
-
-float distanceToSegment(ImVec2 p, ImVec2 a, ImVec2 b) {
-    const float dx = b.x - a.x, dy = b.y - a.y;
-    const float len2 = dx * dx + dy * dy;
-    float t = len2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0.0f;
-    t = std::clamp(t, 0.0f, 1.0f);
-    const float x = a.x + dx * t - p.x, y = a.y + dy * t - p.y;
-    return std::sqrt(x * x + y * y);
-}
 }  // namespace
 
 AnimatorWindow::AnimatorWindow() {
@@ -50,7 +44,7 @@ AnimatorWindow::AnimatorWindow() {
             AnimatorController::fromJson(j, c_);
             layer_ = std::min(layer_, static_cast<int>(c_.layers.size()));
             layerForced_ = true;
-            selectedState_ = selectedTransition_ = -1;
+            clearSelection();
         },
         .save = [this](std::string* error) { return writeAnimatorController(path_, c_, error); },
     });
@@ -83,21 +77,9 @@ void AnimatorWindow::load(const fs::path& file) {
     loaded_ = readAnimatorController(path_, c_, &error);
     error_ = error;
     layer_ = 0;
-    selectedState_ = selectedTransition_ = -1;
-    linkingFrom_ = dragging_ = -2;
-    // "Any State" above the states, the view centered on all of them
-    float minX = 0, minY = 0, maxX = 0, maxY = 0;
-    for (size_t i = 0; i < m().states.size(); ++i) {
-        const AnimatorStateDef& st = m().states[i];
-        minX = i ? std::min(minX, st.x) : st.x;
-        maxX = i ? std::max(maxX, st.x) : st.x;
-        minY = i ? std::min(minY, st.y) : st.y;
-        maxY = i ? std::max(maxY, st.y) : st.y;
-    }
-    anyX_ = minX;
-    anyY_ = minY - 110.0f;
-    panX_ = -(minX + maxX) * 0.5f;
-    panY_ = -(anyY_ + maxY) * 0.5f;
+    layerForced_ = true;
+    views_.clear();
+    clearSelection();
     doc_.opened();
 }
 
@@ -127,7 +109,43 @@ void AnimatorWindow::removeState(int index) {
     m().states.erase(m().states.begin() + index);
     if (m().defaultState == index) m().defaultState = 0;
     else if (m().defaultState > index) --m().defaultState;
-    selectedState_ = selectedTransition_ = -1;
+}
+
+void AnimatorWindow::clearSelection() {
+    canvas_.selection().clear();
+    canvas_.edgeSelection().clear();
+    canvas_.cancelEdge();
+}
+
+void AnimatorWindow::selectLayer(int layer) {
+    layer_ = layer;
+    clearSelection();
+}
+
+int AnimatorWindow::selectedState() const {
+    if (canvas_.selection().size() != 1 || !canvas_.edgeSelection().empty()) return -1;
+    const CanvasNodeId id = *canvas_.selection().begin();
+    return id != kAnyState && id >= 1 && id <= m().states.size() ? static_cast<int>(id) - 1 : -1;
+}
+
+int AnimatorWindow::selectedTransition() const {
+    if (canvas_.edgeSelection().size() != 1 || !canvas_.selection().empty()) return -1;
+    const uint32_t key = *canvas_.edgeSelection().begin();
+    return key < m().transitions.size() ? static_cast<int>(key) : -1;
+}
+
+AnimatorWindow::LayerView& AnimatorWindow::layerView() {
+    auto [it, inserted] = views_.try_emplace(layer_);
+    if (inserted) {  // "Any State" above the states (left); the view is framed on them after the first draw
+        float minX = 0, minY = 0;
+        for (size_t i = 0; i < m().states.size(); ++i) {
+            minX = i ? std::min(minX, m().states[i].x) : m().states[i].x;
+            minY = i ? std::min(minY, m().states[i].y) : m().states[i].y;
+        }
+        it->second.anyX = minX;
+        it->second.anyY = minY - 110.0f;
+    }
+    return it->second;
 }
 
 void AnimatorWindow::draw(EditorContext& context) {
@@ -141,7 +159,7 @@ void AnimatorWindow::draw(EditorContext& context) {
     }
     ImGui::TextUnformatted(pathToUtf8(path_.filename()).c_str());
     ImGui::SameLine();
-    ::me::editor::ui::hint(tr("(right-click the graph: new state; right-click a state: transition, default, delete)"));
+    ::me::editor::ui::hint(tr("(right-click the graph: new state; drag from a state's dot to another state: transition; right-click a state: more)"));
     drawLayerTabs();
     const float side = 300.0f;
     ImGui::BeginChild("##left", ImVec2(side, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX);
@@ -150,10 +168,8 @@ void AnimatorWindow::draw(EditorContext& context) {
     ImGui::Spacing();
     drawSelection(context);
     ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("##graph", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::SameLine(0, 2);
     drawGraph(context);
-    ImGui::EndChild();
 }
 
 namespace {
@@ -174,7 +190,7 @@ void AnimatorWindow::drawLayerTabs() {
         // a tab chosen by code (a new layer, undo) is selected once; afterwards clicks decide
         const bool force = layerForced_ && l == layer_;
         if (ImGui::BeginTabItem(label.c_str(), nullptr, force ? ImGuiTabItemFlags_SetSelected : 0)) {
-            if (!layerForced_ && layer_ != l) layer_ = l, selectedState_ = selectedTransition_ = -1, linkingFrom_ = -2;
+            if (!layerForced_ && layer_ != l) selectLayer(l);
             ImGui::EndTabItem();
         }
     }
@@ -189,9 +205,8 @@ void AnimatorWindow::drawLayerTabs() {
         layer.machine.states.push_back(empty);
         c_.layers.push_back(std::move(layer));
         c_.shareParameters();
-        layer_ = c_.layerCount() - 1;
+        selectLayer(c_.layerCount() - 1);
         layerForced_ = true;
-        selectedState_ = selectedTransition_ = -1;
         doc_.changed(tr("Add Layer"));
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A layer: a state machine of its own over the base (an upper-body attack while walking, breathing on top)."));
@@ -260,9 +275,10 @@ void AnimatorWindow::drawLayerSettings() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Bones (with the bones below them) the layer leaves alone."));
     if (ui::button(tr("Delete Layer"))) {
         c_.layers.erase(c_.layers.begin() + (layer_ - 1));
-        layer_ = std::min(layer_, static_cast<int>(c_.layers.size()));
+        views_.erase(layer_);  // the layers after it move down: their views are found again
+        for (int l = layer_ + 1; l <= static_cast<int>(c_.layers.size()) + 1; ++l) views_.erase(l);
+        selectLayer(std::min(layer_, static_cast<int>(c_.layers.size())));
         layerForced_ = true;
-        selectedState_ = selectedTransition_ = -1;
         doc_.changed(tr("Delete Layer"));
         return;
     }
@@ -360,8 +376,9 @@ bool AnimatorWindow::drawMotionPicker(EditorContext& context, AnimatorStateDef& 
 
 void AnimatorWindow::drawSelection(EditorContext& context) {
     bool changed = false;
-    if (selectedState_ >= 0 && static_cast<size_t>(selectedState_) < m().states.size()) {
-        AnimatorStateDef& s = m().states[static_cast<size_t>(selectedState_)];
+    const int selectedState = this->selectedState(), selectedTransition = this->selectedTransition();
+    if (selectedState >= 0) {
+        AnimatorStateDef& s = m().states[static_cast<size_t>(selectedState)];
         ImGui::SeparatorText(tr("State"));
         std::string name = s.name;
         if (inputString(tr("Name"), name) && !name.empty() && m().findState(name) < 0) {
@@ -373,7 +390,7 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         ImGui::DragFloat(tr("Speed"), &s.speed, 0.01f, -4.0f, 4.0f, "%.2f");
         changed |= ImGui::IsItemDeactivatedAfterEdit();
         changed |= ImGui::Checkbox(tr("Loop"), &s.loop);
-        if (m().defaultState != selectedState_ && ui::button(tr("Set as default state"))) m().defaultState = selectedState_, changed = true;
+        if (m().defaultState != selectedState && ui::button(tr("Set as default state"))) m().defaultState = selectedState, changed = true;
         ImGui::SeparatorText(tr("Events"));
         int remove = -1;
         for (size_t i = 0; i < s.events.size(); ++i) {
@@ -395,8 +412,8 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         }
         if (remove >= 0) s.events.erase(s.events.begin() + remove), changed = true;
         if (ui::smallButton(tr("+ Event"))) s.events.push_back({"Event", 0.5f, true}), changed = true;
-    } else if (selectedTransition_ >= 0 && static_cast<size_t>(selectedTransition_) < m().transitions.size()) {
-        AnimatorTransition& t = m().transitions[static_cast<size_t>(selectedTransition_)];
+    } else if (selectedTransition >= 0) {
+        AnimatorTransition& t = m().transitions[static_cast<size_t>(selectedTransition)];
         ImGui::SeparatorText(tr("Transition"));
         ImGui::Text("%s -> %s", t.from < 0 ? tr("Any State") : m().states[static_cast<size_t>(t.from)].name.c_str(), m().states[static_cast<size_t>(t.to)].name.c_str());
         bool hasExit = t.exitTime >= 0.0f;
@@ -455,8 +472,8 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
         if (t.conditions.empty() && t.exitTime < 0.0f) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No condition and no exit time: it is never taken."));
         ImGui::Spacing();
         if (ui::button(tr("Delete transition"))) {
-            m().transitions.erase(m().transitions.begin() + selectedTransition_);
-            selectedTransition_ = -1;
+            m().transitions.erase(m().transitions.begin() + selectedTransition);
+            clearSelection();
             changed = true;
         }
     } else {
@@ -465,173 +482,253 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
     if (changed) doc_.changed();
 }
 
-void AnimatorWindow::drawGraph(EditorContext& context) {
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const ImVec2 size = ImGui::GetContentRegionAvail();
-    ImGui::InvisibleButton("##canvas", size, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
-    const bool canvasHovered = ImGui::IsItemHovered();
-    const ImVec2 center(origin.x + size.x * 0.5f + panX_, origin.y + size.y * 0.5f + panY_);
-    auto toScreen = [&](float x, float y) { return ImVec2(center.x + x, center.y + y); };
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    dl->PushClipRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), true);
-    // grid
-    for (float gx = std::fmod(center.x - origin.x, 40.0f); gx < size.x; gx += 40.0f)
-        dl->AddLine(ImVec2(origin.x + gx, origin.y), ImVec2(origin.x + gx, origin.y + size.y), ui::color(ui::Role::Grid, 0.5f));
-    for (float gy = std::fmod(center.y - origin.y, 40.0f); gy < size.y; gy += 40.0f)
-        dl->AddLine(ImVec2(origin.x, origin.y + gy), ImVec2(origin.x + size.x, origin.y + gy), ui::color(ui::Role::Grid, 0.5f));
-    if (canvasHovered && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
-        panX_ += ImGui::GetIO().MouseDelta.x;
-        panY_ += ImGui::GetIO().MouseDelta.y;
-    }
-
+void AnimatorWindow::updateLiveState(EditorContext& context) {
     // the selected entity in play mode: which state it is in (this client's machine)
-    int liveState = -1, liveNext = -1;
-    float liveTime = 0.0f;
-    if (World* world = context.viewedWorld(); world && context.playSession()) {
-        const EntityId e = context.selectedEntity();
-        const ComponentId id = world->registry().idOf(kAnimatorName);
-        const auto* a = id != kInvalidComponent && e != kInvalidEntity ? static_cast<const Animator*>(world->get(id, e)) : nullptr;
-        const AssetInfo* info = a ? context.assets().find(a->controller) : nullptr;
-        if (info && info->path == path_)
-            if (const AnimationSystem* sys = AnimationSystem::forWorld(*world))
-                if (const MachineState* ms = sys->machine(e, layer_)) liveState = ms->state, liveNext = ms->next, liveTime = ms->time;
-        if (info && info->path == path_ && liveState < 0) {  // e.g. the server world: its replicated state
-            if (layer_ == 0) {
-                liveState = m().findStateHash(a->state);
-            } else if (const ComponentId lid = world->registry().idOf(kAnimatorLayersName); lid != kInvalidComponent) {
-                if (const auto* l = static_cast<const AnimatorLayers*>(world->get(lid, e))) liveState = m().findStateHash(l->state(layer_));
-            }
-        }
+    liveState_ = liveNext_ = -1;
+    liveTime_ = 0.0f;
+    World* world = context.viewedWorld();
+    if (!world || !context.playSession()) return;
+    const EntityId e = context.selectedEntity();
+    const ComponentId id = world->registry().idOf(kAnimatorName);
+    const auto* a = id != kInvalidComponent && e != kInvalidEntity ? static_cast<const Animator*>(world->get(id, e)) : nullptr;
+    const AssetInfo* info = a ? context.assets().find(a->controller) : nullptr;
+    if (!info || info->path != path_) return;
+    if (const AnimationSystem* sys = AnimationSystem::forWorld(*world))
+        if (const MachineState* ms = sys->machine(e, layer_)) liveState_ = ms->state, liveNext_ = ms->next, liveTime_ = ms->time;
+    if (liveState_ >= 0) return;
+    // e.g. the server world: its replicated state
+    if (layer_ == 0) {
+        liveState_ = m().findStateHash(a->state);
+    } else if (const ComponentId lid = world->registry().idOf(kAnimatorLayersName); lid != kInvalidComponent) {
+        if (const auto* l = static_cast<const AnimatorLayers*>(world->get(lid, e))) liveState_ = m().findStateHash(l->state(layer_));
     }
+}
 
-    auto rectOf = [&](int s) {
-        const ImVec2 p = s < 0 ? toScreen(anyX_, anyY_) : toScreen(m().states[static_cast<size_t>(s)].x, m().states[static_cast<size_t>(s)].y);
-        return std::pair{ImVec2(p.x - kStateW * 0.5f, p.y - kStateH * 0.5f), ImVec2(p.x + kStateW * 0.5f, p.y + kStateH * 0.5f)};
-    };
-    auto centerOf = [&](int s) {
-        auto [a, b] = rectOf(s);
-        return ImVec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-    };
-    auto hit = [&](int s) {
-        auto [a, b] = rectOf(s);
-        return mouse.x >= a.x && mouse.x <= b.x && mouse.y >= a.y && mouse.y <= b.y;
-    };
-
-    // transitions
-    int hoveredTransition = -1;
-    for (size_t i = 0; i < m().transitions.size(); ++i) {
-        const AnimatorTransition& t = m().transitions[i];
-        ImVec2 a = centerOf(t.from), b = centerOf(t.to);
-        // two arrows between the same states: side by side
-        const float dx = b.x - a.x, dy = b.y - a.y, len = std::max(std::sqrt(dx * dx + dy * dy), 1.0f);
-        const ImVec2 n(-dy / len * 6.0f, dx / len * 6.0f);
-        a = ImVec2(a.x + n.x, a.y + n.y);
-        b = ImVec2(b.x + n.x, b.y + n.y);
-        const bool selected = selectedTransition_ == static_cast<int>(i);
-        if (canvasHovered && distanceToSegment(mouse, a, b) < 5.0f) hoveredTransition = static_cast<int>(i);
-        const ImU32 col = selected ? ui::color(ui::Role::Highlight) : hoveredTransition == static_cast<int>(i) ? ui::color(ui::Role::Text) : ui::color(ui::Role::TextDim);
-        dl->AddLine(a, b, col, selected ? 2.5f : 1.5f);
-        const ImVec2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), d(dx / len, dy / len);
-        dl->AddTriangleFilled(ImVec2(m.x + d.x * 8, m.y + d.y * 8), ImVec2(m.x - d.x * 4 + d.y * 6, m.y - d.y * 4 - d.x * 6),
-                              ImVec2(m.x - d.x * 4 - d.y * 6, m.y - d.y * 4 + d.x * 6), col);
+void AnimatorWindow::drawGraph(EditorContext& context) {
+    context_ = &context;
+    updateLiveState(context);
+    LayerView& view = layerView();
+    canvas_.draw(*this, view.view, ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows));
+    if (!view.framed) {  // the first time the layer is shown: all of it (the canvas knows the nodes' sizes now)
+        canvas_.frame(view.view, false);
+        view.framed = true;
     }
-    if (linkingFrom_ >= -1) dl->AddLine(centerOf(linkingFrom_), mouse, ui::color(ui::Role::Highlight), 2.0f);
-
-    // states (+ "Any State")
-    int hoveredState = -2;
-    for (int s = -1; s < static_cast<int>(m().states.size()); ++s) {
-        auto [a, b] = rectOf(s);
-        const bool isDefault = s == m().defaultState;
-        const bool selected = s >= 0 && s == selectedState_;
-        const bool fadingTo = s >= 0 && s == liveNext;
-        if (canvasHovered && hit(s)) hoveredState = s;
-        ImU32 fill = s < 0 ? ui::hueFill(ui::Hue::Blue) : isDefault ? ui::hueFill(ui::Hue::Orange) : ui::hueFill(ui::Hue::Gray);
-        if (s >= 0 && s == liveState) fill = ui::hueFill(ui::Hue::Green);
-        dl->AddRectFilled(a, b, fill, ::me::editor::ui::rounding(::me::editor::ui::Shape::Node));
-        dl->AddRect(a, b, selected ? ui::color(ui::Role::Highlight) : fadingTo ? ui::color(ui::Role::Good) : ui::color(ui::Role::Outline), ::me::editor::ui::rounding(::me::editor::ui::Shape::Node),
-                    selected || fadingTo ? 2.5f : 1.0f);
-        const char* text = s < 0 ? tr("Any State") : m().states[static_cast<size_t>(s)].name.c_str();
-        const ImVec2 ts = ImGui::CalcTextSize(text);
-        dl->AddText(ImVec2((a.x + b.x - ts.x) * 0.5f, (a.y + b.y - ts.y) * 0.5f - (s >= 0 ? 6 : 0)), ui::color(ui::Role::OnFill), text);
-        if (s >= 0) {
-            const AnimatorStateDef& st = m().states[static_cast<size_t>(s)];
-            const std::string motion = st.motion ? (st.clip.empty() ? context.assets().displayName(st.motion) : st.clip) : std::string("-");
-            const ImVec2 ms = ImGui::CalcTextSize(motion.c_str());
-            dl->AddText(ImVec2((a.x + b.x - ms.x) * 0.5f, (a.y + b.y) * 0.5f + 3), ui::color(ui::Role::OnFill, 0.8f), motion.c_str());
-            if (s == liveState) {  // progress through the cycle
-                const float f = st.loop ? liveTime - std::floor(liveTime) : std::min(liveTime, 1.0f);
-                dl->AddRectFilled(ImVec2(a.x + 4, b.y - 5), ImVec2(a.x + 4 + (kStateW - 8) * f, b.y - 2), ui::color(ui::Role::OnFill));
-            }
-        }
-    }
-
-    // interaction
-    bool changed = false;
-    if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        if (linkingFrom_ >= -1) {
-            if (hoveredState >= 0 && hoveredState != linkingFrom_) {
-                AnimatorTransition t;
-                t.from = linkingFrom_;
-                t.to = hoveredState;
-                t.exitTime = linkingFrom_ >= 0 ? 1.0f : -1.0f;
-                m().transitions.push_back(t);
-                selectedTransition_ = static_cast<int>(m().transitions.size()) - 1;
-                selectedState_ = -1;
-                changed = true;
-            }
-            linkingFrom_ = -2;
-        } else if (hoveredState >= -1) {
-            dragging_ = hoveredState;
-            selectedState_ = hoveredState >= 0 ? hoveredState : -1;
-            selectedTransition_ = -1;
-        } else if (hoveredTransition >= 0) {
-            selectedTransition_ = hoveredTransition;
-            selectedState_ = -1;
-        } else {
-            selectedState_ = selectedTransition_ = -1;
-        }
-    }
-    if (dragging_ >= -1 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-        const ImVec2 d = ImGui::GetIO().MouseDelta;
-        if (dragging_ < 0) anyX_ += d.x, anyY_ += d.y;
-        else m().states[static_cast<size_t>(dragging_)].x += d.x, m().states[static_cast<size_t>(dragging_)].y += d.y;
-    }
-    if (dragging_ >= -1 && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-        if (dragging_ >= 0) changed = true;  // moved: keep the layout
-        dragging_ = -2;
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape)) linkingFrom_ = -2;
-    static int menuState = -2;
-    static ImVec2 menuAt;
-    if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        menuState = hoveredState;
-        menuAt = ImVec2(mouse.x - center.x, mouse.y - center.y);
-        if (hoveredTransition >= 0 && hoveredState < -1) {
-            selectedTransition_ = hoveredTransition;
-            selectedState_ = -1;
-        }
+    if (menuRequested_) {
         ImGui::OpenPopup("##graphmenu");
+        menuRequested_ = false;
     }
     if (ImGui::BeginPopup("##graphmenu")) {
-        if (menuState >= -1) {
-            if (ImGui::MenuItem(tr("Make transition"))) linkingFrom_ = menuState;
-            if (menuState >= 0) {
-                if (ImGui::MenuItem(tr("Set as default state"))) m().defaultState = menuState, changed = true;
-                if (ImGui::MenuItem(tr("Delete state"))) removeState(menuState), changed = true;
-            }
-        } else {
-            if (ImGui::MenuItem(tr("Create state"))) {
-                selectedState_ = addState("New State", menuAt.x, menuAt.y);
-                selectedTransition_ = -1;
-                changed = true;
-            }
+        if (ImGui::MenuItem(tr("Create state"))) {
+            const int s = addState("New State", menuX_, menuY_);
+            canvas_.selection() = {static_cast<CanvasNodeId>(s) + 1};
+            canvas_.edgeSelection().clear();
+            doc_.changed();
+        }
+        nlohmann::json clipboard;
+        if (ImGui::MenuItem(tr("Paste"), "Ctrl+V", false, readGraphClipboard(kClipboardTag, clipboard))) {
+            std::set<CanvasNodeId> pasted = paste(menuX_ - kStateW * 0.5f, menuY_ - kStateH * 0.5f);
+            if (!pasted.empty()) canvas_.selection() = std::move(pasted);
         }
         ImGui::EndPopup();
     }
-    if (selectedState_ >= 0 && ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete)) removeState(selectedState_), changed = true;
+    context_ = nullptr;
+}
+
+// ==================================================================================== canvas
+
+void AnimatorWindow::canvasNodes(std::vector<CanvasNode>& nodes) {
+    const LayerView& view = layerView();
+    CanvasNode any;
+    any.id = kAnyState;
+    any.x = view.anyX - kStateW * 0.5f;
+    any.y = view.anyY - kStateH * 0.5f;
+    any.title = tr("Any State");
+    any.header = ui::hueFill(ui::Hue::Blue);
+    any.minWidth = kStateW;
+    any.bodyHeight = kStateH - 30.0f;  // (header and padding: 30)
+    any.edgeHandle = true;
+    any.description = tr("Transitions from Any State can be taken in every state (a jump, a hit reaction).");
+    nodes.push_back(std::move(any));
+    for (size_t i = 0; i < m().states.size(); ++i) {
+        const AnimatorStateDef& st = m().states[i];
+        const int index = static_cast<int>(i);
+        CanvasNode n;
+        n.id = static_cast<CanvasNodeId>(i) + 1;
+        n.x = st.x - kStateW * 0.5f;
+        n.y = st.y - kStateH * 0.5f;
+        n.title = st.name;
+        n.header = index == liveState_ ? ui::hueFill(ui::Hue::Green) : index == m().defaultState ? ui::hueFill(ui::Hue::Orange) : ui::hueFill(ui::Hue::Gray);
+        n.minWidth = kStateW;
+        n.bodyHeight = kStateH - 30.0f;
+        n.edgeHandle = true;
+        if (index == m().defaultState) n.description = tr("The default state: the machine starts here.");
+        if (index == liveState_) {  // play mode: where it is and how far through the cycle
+            n.ring = ui::color(ui::Role::Good);
+            n.progress = st.loop ? liveTime_ - std::floor(liveTime_) : std::min(liveTime_, 1.0f);
+        } else if (index == liveNext_) {
+            n.ring = ui::color(ui::Role::Good, 0.5f);
+        }
+        nodes.push_back(std::move(n));
+    }
+}
+
+void AnimatorWindow::drawNodeWidgets(const CanvasNode& node, const CanvasNodeLayout& layout, float zoom) {
+    (void)zoom;
+    if (node.id == kAnyState || node.id > m().states.size() || !context_) return;
+    const AnimatorStateDef& st = m().states[node.id - 1];
+    const std::string motion = st.motion ? (st.clip.empty() ? context_->assets().displayName(st.motion) : st.clip) : std::string("-");
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 size = ImGui::CalcTextSize(motion.c_str());
+    dl->PushClipRect(layout.bodyMin, layout.bodyMax, true);
+    dl->AddText(ImVec2(std::max(layout.bodyMin.x, (layout.bodyMin.x + layout.bodyMax.x - size.x) * 0.5f), (layout.bodyMin.y + layout.bodyMax.y - size.y) * 0.5f),
+                ui::color(ui::Role::TextDim), motion.c_str());
     dl->PopClipRect();
-    if (changed) doc_.changed();
+}
+
+void AnimatorWindow::canvasEdges(std::vector<CanvasEdge>& edges) {
+    auto name = [&](int s) { return s < 0 ? std::string(tr("Any State")) : m().states[static_cast<size_t>(s)].name; };
+    for (size_t i = 0; i < m().transitions.size(); ++i) {
+        const AnimatorTransition& t = m().transitions[i];
+        CanvasEdge e;
+        e.key = static_cast<uint32_t>(i);
+        e.from = t.from < 0 ? kAnyState : static_cast<CanvasNodeId>(t.from) + 1;
+        e.to = static_cast<CanvasNodeId>(t.to) + 1;
+        if (t.conditions.empty() && t.exitTime < 0.0f) e.color = ui::color(ui::Role::Warn);  // never taken
+        // the tooltip: what it waits for
+        e.description = name(t.from) + " -> " + name(t.to);
+        char value[32];
+        for (const AnimatorCondition& c : t.conditions) {
+            e.description += "\n" + (c.parameter.empty() ? std::string("-") : c.parameter) + " " + kOpLabels[static_cast<int>(c.op)];
+            if (c.op <= ConditionOp::NotEqual) std::snprintf(value, sizeof(value), " %.2f", c.value), e.description += value;
+        }
+        if (t.exitTime >= 0.0f) std::snprintf(value, sizeof(value), ": %.2f", t.exitTime), e.description += "\n" + std::string(tr("Exit time")) + value;
+        edges.push_back(std::move(e));
+    }
+}
+
+void AnimatorWindow::moveNodes(const std::set<CanvasNodeId>& nodes, float dx, float dy) {
+    bool moved = false;
+    for (CanvasNodeId id : nodes) {
+        if (id == kAnyState) {  // (not saved)
+            layerView().anyX += dx;
+            layerView().anyY += dy;
+        } else if (id >= 1 && id <= m().states.size()) {
+            m().states[id - 1].x += dx;
+            m().states[id - 1].y += dy;
+            moved = true;
+        }
+    }
+    if (moved) doc_.changed();  // one step for the whole drag (it ends when the mouse is released)
+}
+
+bool AnimatorWindow::connectNodes(CanvasNodeId from, CanvasNodeId to) {
+    if (to == kAnyState || to < 1 || to > m().states.size() || from == to) return false;  // (nothing goes into Any State)
+    if (from != kAnyState && (from < 1 || from > m().states.size())) return false;
+    AnimatorTransition t;
+    t.from = from == kAnyState ? -1 : static_cast<int>(from) - 1;
+    t.to = static_cast<int>(to) - 1;
+    t.exitTime = t.from >= 0 ? 1.0f : -1.0f;  // from a state: at the end of it, until conditions are added
+    m().transitions.push_back(t);
+    canvas_.selection().clear();
+    canvas_.edgeSelection() = {static_cast<uint32_t>(m().transitions.size() - 1)};
+    doc_.changed();
+    return true;
+}
+
+void AnimatorWindow::deleteEdges(const std::set<uint32_t>& edges) {
+    bool removed = false;
+    for (auto it = edges.rbegin(); it != edges.rend(); ++it)  // from the last: the indices before it stay
+        if (*it < m().transitions.size()) m().transitions.erase(m().transitions.begin() + *it), removed = true;
+    canvas_.edgeSelection().clear();
+    if (removed) doc_.changed();
+}
+
+void AnimatorWindow::disconnectNodes(const std::set<CanvasNodeId>& nodes) {
+    auto touches = [&](int state) { return nodes.count(state < 0 ? kAnyState : static_cast<CanvasNodeId>(state) + 1) > 0; };
+    const size_t before = m().transitions.size();
+    std::erase_if(m().transitions, [&](const AnimatorTransition& t) { return touches(t.from) || touches(t.to); });
+    canvas_.edgeSelection().clear();
+    if (m().transitions.size() != before) doc_.changed();
+}
+
+void AnimatorWindow::deleteNodes(const std::set<CanvasNodeId>& nodes) {
+    const std::set<CanvasNodeId> remove = nodes;  // (often the canvas's selection, cleared below)
+    bool removed = false;
+    for (auto it = remove.rbegin(); it != remove.rend(); ++it)  // from the last: the indices before it stay (Any State stays)
+        if (*it != kAnyState && *it >= 1 && *it <= m().states.size()) removeState(static_cast<int>(*it) - 1), removed = true;
+    if (!removed) return;
+    clearSelection();  // the states after them were renumbered
+    doc_.changed();
+}
+
+void AnimatorWindow::copyNodes(const std::set<CanvasNodeId>& nodes) {
+    // the states and the transitions between them, as a small controller
+    AnimatorController copy;
+    std::map<int, int> index;  // state -> its index in the copy
+    for (CanvasNodeId id : nodes)
+        if (id != kAnyState && id >= 1 && id <= m().states.size()) {
+            index[static_cast<int>(id) - 1] = static_cast<int>(copy.states.size());
+            copy.states.push_back(m().states[id - 1]);
+        }
+    if (copy.states.empty()) return;
+    for (const AnimatorTransition& t : m().transitions)
+        if (index.count(t.from) && index.count(t.to)) {
+            AnimatorTransition c = t;
+            c.from = index[t.from];
+            c.to = index[t.to];
+            copy.transitions.push_back(std::move(c));
+        }
+    copyGraphClipboard(kClipboardTag, copy.toJson());
+}
+
+std::set<CanvasNodeId> AnimatorWindow::paste(float x, float y) {
+    nlohmann::json j;
+    AnimatorController copy;
+    if (!readGraphClipboard(kClipboardTag, j) || !AnimatorController::fromJson(j, copy) || copy.states.empty()) return {};
+    // the copied states' top-left corner goes to (x, y); names that are taken get a number
+    float minX = 1e9f, minY = 1e9f;
+    for (const AnimatorStateDef& s : copy.states) minX = std::min(minX, s.x), minY = std::min(minY, s.y);
+    const float dx = x + kStateW * 0.5f - minX, dy = y + kStateH * 0.5f - minY;
+    std::vector<int> index;
+    std::set<CanvasNodeId> pasted;
+    for (const AnimatorStateDef& s : copy.states) {
+        const int at = addState(s.name, s.x + dx, s.y + dy);
+        AnimatorStateDef& n = m().states[static_cast<size_t>(at)];
+        n.motion = s.motion;
+        n.clip = s.clip;
+        n.speed = s.speed;
+        n.loop = s.loop;
+        n.events = s.events;
+        index.push_back(at);
+        pasted.insert(static_cast<CanvasNodeId>(at) + 1);
+    }
+    for (AnimatorTransition t : copy.transitions) {
+        if (t.from < 0) continue;
+        t.from = index[static_cast<size_t>(t.from)];
+        t.to = index[static_cast<size_t>(t.to)];
+        m().transitions.push_back(std::move(t));
+    }
+    canvas_.edgeSelection().clear();
+    doc_.changed();
+    return pasted;
+}
+
+void AnimatorWindow::openSearch(float x, float y, CanvasPin pin) {
+    (void)pin;
+    menuRequested_ = true;  // opened after the canvas is drawn (the popup belongs to the window, not to the canvas)
+    menuX_ = x;
+    menuY_ = y;
+}
+
+void AnimatorWindow::nodeMenu(const std::set<CanvasNodeId>& selection) {
+    if (selection.size() != 1) return;
+    const CanvasNodeId id = *selection.begin();
+    if (ImGui::MenuItem(tr("Make transition"))) canvas_.beginEdge(id);
+    if (id != kAnyState && id >= 1 && id <= m().states.size() && static_cast<int>(id) - 1 != m().defaultState &&
+        ImGui::MenuItem(tr("Set as default state"))) {
+        m().defaultState = static_cast<int>(id) - 1;
+        doc_.changed();
+    }
 }
 
 }  // namespace me::editor

@@ -13,6 +13,12 @@
 //   keys    Space: node search. F: frame (the selection or everything). Delete / Backspace,
 //           Ctrl+C / X / V / D, Ctrl+A, Ctrl+S (Ctrl+Z / Y: the editor's undo service, see me/editor/Undo.h).
 //
+// State machines (the Animator) use nodes without ports and edges from node to node (CanvasEdge):
+//   mouse   drag from a node's edge handle (the dot on its right border) and drop on another node: an edge;
+//           after NodeCanvas::beginEdge (a "make transition" menu item) a click on a node does the same.
+//           Click an edge: select it (Ctrl / Shift: add), Alt+click: delete it, right-click: its menu.
+//   keys    Delete / Backspace: the selected edges too. Escape: cancels an edge being made.
+//
 // Also here: the node search popup (NodeSearch), a JSON undo stack (JsonUndo) and clipboard
 // helpers, which every graph window needs the same way.
 #include <cstdint>
@@ -66,11 +72,25 @@ struct CanvasNode {
     bool marked = false;      // a dot in the header (e.g. the previewed node)
     std::string description;  // tooltip of the header
     std::string error;        // red border + tooltip
+    // (state machines, see CanvasEdge)
+    bool edgeHandle = false;  // a handle on the right border: drag from it to another node to make an edge
+    ImU32 ring = 0;           // a ring around the node (play mode: the active state); 0: none
+    float progress = -1.0f;   // a bar along the bottom, 0..1 (play mode: how far the state is); < 0: none
 };
 
 struct CanvasLink {
     CanvasPin from, to;  // an output and an input
     ImU32 color = ui::portColor(ui::Port::Other);
+};
+
+// A directed edge from one node to another (a state machine's transition), for nodes without ports: a straight
+// line from border to border with an arrow at its end. Several edges between the same two nodes are drawn side by
+// side; the ones going back are on the other side.
+struct CanvasEdge {
+    uint32_t key = 0;  // the host's id (unique among the edges of a frame): selection and the host's calls use it
+    CanvasNodeId from = 0, to = 0;  // from == to: a loop over the node
+    ImU32 color = 0;                // 0: the theme's
+    std::string description;        // tooltip
 };
 
 // Screen positions of a node after layout (what the host needs to place its widgets).
@@ -124,6 +144,16 @@ public:
     virtual void nodeMenu(const std::set<CanvasNodeId>& selection) { (void)selection; }  // extra items of the node menu
     virtual void canvasDrop(float x, float y) { (void)x, (void)y; }  // inside a drag & drop target over the canvas
     virtual void drawOverlay(ImVec2 min, ImVec2 max) { (void)min, (void)max; }  // over the canvas, in its child window
+
+    // --- state machines: edges from node to node (CanvasEdge); graphs with ports need none of these
+    virtual void canvasEdges(std::vector<CanvasEdge>& edges) { (void)edges; }  // every frame
+    // An edge was drawn from one node to another (`from` != `to`). Logs why when it cannot be made.
+    virtual bool connectNodes(CanvasNodeId from, CanvasNodeId to) {
+        (void)from, (void)to;
+        return false;
+    }
+    virtual void deleteEdges(const std::set<uint32_t>& edges) { (void)edges; }
+    virtual void edgeMenu(uint32_t edge) { (void)edge; }  // extra items of an edge's menu (above Delete)
 };
 
 class NodeCanvas {
@@ -147,8 +177,17 @@ public:
     ImVec2 canvasMin() const { return min_; }
     ImVec2 canvasMax() const { return max_; }
 
+    // --- state machines (CanvasEdge)
+    std::set<uint32_t>& edgeSelection() { return edgeSelection_; }  // by CanvasEdge::key
+    const std::set<uint32_t>& edgeSelection() const { return edgeSelection_; }
+    // An edge from this node follows the mouse until the next click: on another node it is made
+    // (NodeCanvasHost::connectNodes); elsewhere, or Escape, cancels it.
+    void beginEdge(CanvasNodeId from) { edgeFrom_ = from, edgeClick_ = true; }
+    void cancelEdge() { edgeFrom_ = 0, edgeClick_ = false; }
+    bool makingEdge() const { return edgeFrom_ != 0; }
+
 private:
-    enum class Drag { None, Nodes, Link, Box, Pan };
+    enum class Drag { None, Nodes, Link, Box, Pan, Edge };
     void layoutNodes(const CanvasView& view);
     CanvasPin pinAt(ImVec2 screen, float zoom) const;
     CanvasNodeId nodeAt(ImVec2 screen) const;
@@ -167,6 +206,26 @@ private:
     bool rightDragged_ = false;
     int hoveredLink_ = -1;
     int menuLink_ = -1;
+
+    // state machines (CanvasEdge)
+    struct EdgeShape {
+        ImVec2 a, b;           // start and end on the nodes' borders (a loop: its two ends on the top border)
+        bool loop = false;
+        bool visible = false;  // both nodes exist
+    };
+    void layoutEdges(float zoom);
+    int edgeAt(ImVec2 screen) const;
+    CanvasNodeId edgeHandleAt(ImVec2 screen, float zoom) const;
+    void drawEdges(float zoom, ImVec2 mouse);
+    void drawNodeMarkers(const CanvasNode& node, const CanvasNodeLayout& l, float zoom);
+    void finishEdge(NodeCanvasHost& host, CanvasNodeId target);
+    std::vector<CanvasEdge> edges_;
+    std::vector<EdgeShape> edgeShapes_;  // by index in edges_
+    std::set<uint32_t> edgeSelection_;
+    int hoveredEdge_ = -1;
+    int64_t menuEdge_ = -1;  // the key of the edge whose menu is open
+    CanvasNodeId edgeFrom_ = 0;  // an edge being made from this node
+    bool edgeClick_ = false;     // ... by beginEdge (ends with a click), not by dragging a handle
 };
 
 // The node search: a popup with a filter field and the matches (by name, category and keywords;
