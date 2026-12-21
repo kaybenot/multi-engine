@@ -30,6 +30,24 @@
 
 # Shared library defaults: everything exported (see core/include/me/core/Export.h), output next
 # to the executables, found there at run time on Linux too.
+
+# Outside the engine's own build (find_package(MultiEngine): a project's package against the SDK) nothing has set the
+# platform or the library type yet: packages are shared libraries for the platform the SDK is used on.
+if(NOT ME_LIBRARY_TYPE)
+    set(ME_LIBRARY_TYPE SHARED)
+endif()
+if(NOT ME_PLATFORM)
+    if(EMSCRIPTEN)
+        set(ME_PLATFORM web)
+    elseif(WIN32)
+        set(ME_PLATFORM windows)
+    elseif(APPLE)
+        set(ME_PLATFORM macos)
+    else()
+        set(ME_PLATFORM linux)
+    endif()
+endif()
+
 function(me_shared_library target)
     set_target_properties(${target} PROPERTIES
         WINDOWS_EXPORT_ALL_SYMBOLS ON
