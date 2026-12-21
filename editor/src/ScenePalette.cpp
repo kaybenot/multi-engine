@@ -180,16 +180,13 @@ std::string tooltipOf(const PaletteTool& t, const std::string& owner, bool enabl
 
 bool toolButton(const PaletteTool& t, const std::string& owner, const char* id, bool active, bool enabled, float size, const std::string& tip) {
     ImGui::BeginDisabled(!enabled);
-    if (active) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ui::accentColor(0.85f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ui::accentColor(1.0f));
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_ButtonHovered));
-    }
+    // drawn by hand on an invisible button: the icon is the package's own (PaletteTool::drawIcon), not a ui::Icon
     const ImVec2 pos = ImGui::GetCursorScreenPos();
-    const bool clicked = ImGui::Button(id, ImVec2(size, size));
-    ImGui::PopStyleColor(2);
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(size, size));
+    const ImVec2 max(pos.x + size, pos.y + size);
+    const float rounding = ImGui::GetStyle().FrameRounding;
+    if (active) ImGui::GetWindowDrawList()->AddRectFilled(pos, max, ui::accentColor(ImGui::IsItemHovered() ? 1.0f : 0.85f), rounding);
+    else if (ImGui::IsItemHovered()) ImGui::GetWindowDrawList()->AddRectFilled(pos, max, ImGui::GetColorU32(ImGuiCol_ButtonHovered), rounding);
     ui::logItemText(text(owner, t.label));
     const ImU32 color = ImGui::GetColorU32(ImGuiCol_Text, enabled ? 1.0f : 0.45f);
     const ImVec2 center(pos.x + size * 0.5f, pos.y + size * 0.5f);
