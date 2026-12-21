@@ -1,0 +1,51 @@
+# Third-party software
+
+Multi Engine itself is under the [MIT License](LICENSE). It is built with the libraries below, which keep their own
+licenses. None of them is copyleft, so games made with the engine can be closed source and sold; shipping a game (or a
+build of the engine) means keeping these libraries' copyright and license notices with it.
+
+The build downloads each library at the version pinned in `cmake/Dependencies*.cmake` or in a package's
+`CMakeLists.txt`. Installing the engine (`cmake --install`, `build.bat sdk`, `deploy.bat`, the release archives) copies
+the license files that ship with those sources into `licenses/<library>/`.
+
+Keep this list in step with the pinned versions: a new dependency gets a row here.
+
+## C and C++ libraries
+
+| Library | Version | License | Used by |
+|---|---|---|---|
+| [SDL](https://github.com/libsdl-org/SDL) | 3.4.20 | Zlib | windows and input (editor, game client) |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | SDK 1.4.363.0 | Apache-2.0 OR MIT | Vulkan backend (`me.graphics`) |
+| [volk](https://github.com/zeux/volk) | SDK 1.4.363.0 | MIT | Vulkan loader (`me.graphics`) |
+| [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator) | 3.5.0 | MIT | Vulkan backend (`me.graphics`) |
+| [Dawn](https://github.com/google/dawn) | v20261113.214538 | BSD-3-Clause | WebGPU backend (`me.graphics.webgpu`), browser build |
+| [Slang](https://github.com/shader-slang/slang) | 2026.21 | Apache-2.0 WITH LLVM-exception | shader compiler (`me.render.universal`, Shader Graph) |
+| [Dear ImGui](https://github.com/ocornut/imgui) | 1.93.0 (docking) | MIT | editor UI, debug UI |
+| [ImGuizmo](https://github.com/CedricGuillemet/ImGuizmo) | commit 105e4fd | MIT | editor gizmos |
+| [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | scenes, settings, every JSON file |
+| [ENet](https://github.com/lsalzman/enet) | 1.3.18 | MIT | UDP transport (`me.net.enet`) |
+| [Monocypher](https://github.com/LoupVaillant/Monocypher) | 4.0.3 | BSD-2-Clause OR CC0-1.0 | connection encryption (`me.net.enet`) |
+| [zstd](https://github.com/facebook/zstd) | 1.5.7 | BSD-3-Clause (dual-licensed with GPL-2.0; used under BSD) | `.mepak` content packages (core) |
+| [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.6.0 | MIT | `me.physics` |
+| [Recast & Detour](https://github.com/recastnavigation/recastnavigation) | 1.6.0 | Zlib | `me.navigation` |
+| [Open Asset Import Library (assimp)](https://github.com/assimp/assimp) | 6.0.5 | BSD-3-Clause | model import (editor only) |
+| [miniaudio](https://github.com/mackron/miniaudio) | 0.11.26 | Unlicense OR MIT-0 | `me.audio` |
+| [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) | 0.6.4 | MIT | `me.audio` (time stretching) |
+| [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) | 1.4.0 | MIT | `me.audio` (time stretching) |
+| [libogg](https://github.com/xiph/ogg) | 1.3.6 | BSD-3-Clause | `me.audio` (Ogg Vorbis) |
+| [libvorbis](https://github.com/xiph/vorbis) | 1.3.7 | BSD-3-Clause | `me.audio` (Ogg Vorbis) |
+| [TinySoundFont](https://github.com/schellingb/TinySoundFont) | commit a3621a1 | MIT | `me.audio.music` (SoundFont synthesis) |
+| [Steam Audio](https://github.com/ValveSoftware/steam-audio) | 4.8.1 | Apache-2.0 | `me.audio.steamaudio` (prebuilt library) |
+
+## .NET libraries
+
+| Library | Version | License | Used by |
+|---|---|---|---|
+| [.NET runtime](https://github.com/dotnet/runtime) (hostfxr) | 8+ | MIT | C# scripting (installed separately, not shipped) |
+| [Microsoft.Data.Sqlite](https://github.com/dotnet/efcore) | 8.0.31 | MIT | database drivers, account service |
+| [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw) (with Microsoft.Data.Sqlite) | | Apache-2.0 | SQLite bindings |
+| [SQLite](https://sqlite.org) (with SQLitePCLRaw) | | Public domain | SQLite engine |
+| [Npgsql](https://github.com/npgsql/npgsql) | 8.0.9 | PostgreSQL | PostgreSQL driver |
+| [MySqlConnector](https://github.com/mysql-net/MySqlConnector) | 2.6.2 | MIT | MySQL driver |
+| [Konscious.Security.Cryptography.Argon2](https://github.com/kmaragon/Konscious.Security.Cryptography) | 1.3.1 | MIT | account service (password hashing) |
+| [Roslyn](https://github.com/dotnet/roslyn) (Microsoft.CodeAnalysis) | 4.8.0 | MIT | code generator and linter (the language server uses the Roslyn of the installed .NET SDK) |

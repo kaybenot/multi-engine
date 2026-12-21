@@ -6,6 +6,7 @@
   "category": "Gameplay",
   "description": "Timed actions for fast networked gameplay: .action assets with a length, tracks of tagged ranges (the project names its tags; the engine does not interpret them), events, root motion and swept volumes baked from a clip, evaluated as functions of time with integers, the same on the server and every client. An action is replicated as one reliable change when it starts or is interrupted, never per tick; the owner's client starts it at once at the time of its input and the server confirms it. Queries: IsInWindow, phase, root motion, sweeps. The Action window edits tracks and events on a timeline over the model with its clip.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
     "me.netcode": "^0.4.1"
   },

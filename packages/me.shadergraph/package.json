@@ -6,6 +6,7 @@
   "category": "Rendering",
   "description": "Node-based shaders compiled with Slang, materials, texture import (PNG, JPG, TGA, BMP, HDR) and custom nodes written in Slang. Editor only: games get the compiled shaders and textures.",
   "author": "Multi Engine",
+  "license": "MIT",
   "url": "https://shader-slang.org",
   "dependencies": {
     "me.render.universal": "^0.4.0"

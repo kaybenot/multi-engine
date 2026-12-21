@@ -6,6 +6,7 @@
   "category": "Rendering",
   "description": "What the world looks like, as data every process shares: the Model component (mesh + material), lights (directional, point, spot, area, ambient), the mesh and material formats and Project Settings > Rendering. The dedicated server keeps and replicates these components without any graphics code; me.graphics and a render pipeline draw them.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {},
   "contexts": [
     "server",
