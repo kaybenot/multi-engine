@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace me {
 
@@ -69,6 +70,14 @@ struct NetworkSettings {
         std::string rendezvous;
         bool relay = true;                  // ...and its relay for friends whose router blocks a direct path
     } local;
+    // Browsers (Web builds, package me.net.websocket): the dedicated server also listens for WebSocket connections, and a
+    // web client joins over WebSocket (docs/design/web-builds.md). JSON: "webSocket": {...}.
+    struct WebSocket {
+        bool enabled = false;               // the dedicated server listens on `port` (TCP) beside UDP
+        uint16_t port = 7778;
+        // Pages a browser may connect from ("https://game.example.com": the Origin header). Empty: any page.
+        std::vector<std::string> allowedOrigins;
+    } webSocket;
 
     void read(const nlohmann::json& j);
     nlohmann::json write() const;

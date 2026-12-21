@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "Game connections over WebSocket: how a game in a browser (a Web build) plays on a dedicated server. The server listens for browsers beside UDP (Project Settings > Network > WebSocket).": "Połączenia gry przez WebSocket: tak gra w przeglądarce (wersja Web) gra na serwerze dedykowanym. Serwer przyjmuje przeglądarki obok UDP (Project Settings > Network > WebSocket)."
+  }
+}

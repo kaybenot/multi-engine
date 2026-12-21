@@ -100,6 +100,7 @@
 #else
 #include "me/net/EnetTransport.h"
 #endif
+#include "me/net/WebSocketTransport.h"
 #include "me/netcode/NetworkSettings.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
@@ -324,6 +325,7 @@ ClientRun runClient(int argc, char** argv) {
     else if (!fileError.empty()) logWarn("{} (ignored)", fileError);
     std::string serverHost = connection.host;
     uint16_t serverPort = connection.port;
+    std::string serverUrl;  // --connect ws://... / wss://...: the whole address (not host:port)
     bool connectArg = false;
     std::string userData;  // --user-data
     for (int i = 1; i + 1 < argc; ++i)
@@ -384,7 +386,8 @@ ClientRun runClient(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--connect") == 0 && i + 1 < argc) {
             std::string address = argv[++i];
             if (std::string key = takeServerKey(address); !key.empty()) connection.serverKey = key;  // host:port#key
-            parseAddress(address, serverHost, serverPort);
+            if (address.starts_with("ws://") || address.starts_with("wss://")) serverUrl = address;  // WebSocket (me.net.websocket)
+            else parseAddress(address, serverHost, serverPort);
             connectArg = true;
         }
         else if (std::strcmp(argv[i], "--validation") == 0) settings.context.validation = true;
@@ -507,13 +510,36 @@ ClientRun runClient(int argc, char** argv) {
         for (const auto& w : warnings) logWarn("{}: {}", name, w);
     };
     setup.connectRemote = [defaultPort = serverPort, encrypt = project.get<NetworkSettings>().security.encryption,
-                           rendezvous = project.get<NetworkSettings>().local.rendezvous,
-                           relay = project.get<NetworkSettings>().local.relay](const std::string& address, std::string* err) {
+                           rendezvous = project.get<NetworkSettings>().local.rendezvous, relay = project.get<NetworkSettings>().local.relay,
+                           webSocketPort = project.get<NetworkSettings>().webSocket.port](const std::string& address, std::string* err) {
+        // WebSocket (package me.net.websocket): always in a browser, elsewhere for ws:// addresses
+        std::string rest = address;
+        const std::string key = takeServerKey(rest);  // "host:port#<the server's public key>"
+        PublicKey serverKey{};
+        if (!key.empty() && !fromHex(key, serverKey)) {
+            if (err) *err = "the server key after # is not 64 hex digits";
+            return std::unique_ptr<ITransport>();
+        }
 #ifdef __EMSCRIPTEN__
-        (void)defaultPort, (void)encrypt, (void)rendezvous, (void)relay, (void)address;
-        if (err) *err = "a browser reaches game servers over WebSocket only (package me.net.websocket)";
-        return std::unique_ptr<ITransport>();
+        (void)defaultPort, (void)rendezvous, (void)relay;
+        if (rest.starts_with("code:")) {
+            if (err) *err = "a game in a browser cannot join a host co-op game (it has no UDP)";
+            return std::unique_ptr<ITransport>();
+        }
+        // a page served over https may only open wss:// (a TLS proxy in front of the server: docs/design/web-builds.md)
+        const bool secure = EM_ASM_INT({ return location.protocol === 'https:' ? 1 : 0; }) != 0;
+        WebSocketClientSettings settings;
+        settings.encrypt = encrypt;
+        if (!key.empty()) settings.serverKey = serverKey;
+        return connectWebSocket(webSocketUrl(rest, webSocketPort, secure), settings, err);
 #else
+        (void)webSocketPort;
+        if (rest.starts_with("ws://")) {
+            WebSocketClientSettings settings;
+            settings.encrypt = encrypt;
+            if (!key.empty()) settings.serverKey = serverKey;
+            return connectWebSocket(rest, settings, err);
+        }
         if (address.starts_with("code:")) {  // host co-op over the internet: a friend's game by its code (Session.JoinCode)
             if (rendezvous.empty()) {
                 if (err) *err = "joining by a code needs Project Settings > Network > Local game > Rendezvous service";
@@ -523,21 +549,12 @@ ClientRun runClient(int argc, char** argv) {
             settings.encrypt = encrypt;
             return joinEnet({.rendezvous = rendezvous, .code = address.substr(5), .relay = relay}, settings, err);
         }
-        std::string rest = address;
-        const std::string key = takeServerKey(rest);  // "host:port#<the server's public key>"
         std::string host = rest;
         uint16_t port = defaultPort;
         parseAddress(rest, host, port);
         EnetClientSettings settings;
         settings.encrypt = encrypt;
-        if (!key.empty()) {
-            PublicKey serverKey{};
-            if (!fromHex(key, serverKey)) {
-                if (err) *err = "the server key after # is not 64 hex digits";
-                return std::unique_ptr<ITransport>();
-            }
-            settings.serverKey = serverKey;
-        }
+        if (!key.empty()) settings.serverKey = serverKey;
         return connectEnet(host, port, settings, err);
 #endif
     };
@@ -579,7 +596,8 @@ ClientRun runClient(int argc, char** argv) {
     GameSession session(std::move(setup));
     setSessionControl(&session);
     // client.json's server key goes with the address (Session.Connect takes "host:port#key" too)
-    const std::string address = std::format("{}:{}", serverHost, serverPort) + (connection.serverKey.empty() ? "" : "#" + connection.serverKey);
+    const std::string address = (serverUrl.empty() ? std::format("{}:{}", serverHost, serverPort) : serverUrl) +
+                                (connection.serverKey.empty() ? "" : "#" + connection.serverKey);
     if (connectArg && session.canConnect()) {
         session.connect(address);
         session.update(0.0f);
