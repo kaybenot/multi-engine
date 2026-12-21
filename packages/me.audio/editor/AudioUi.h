@@ -35,6 +35,9 @@ const audio::AudioParameterDesc* findParameter(const std::vector<audio::AudioPar
 // Sounds of an instrument with a playlist; files can be dropped on it. `playSound` previews one.
 // Returns true if anything changed.
 bool soundsList(EditorContext& context, audio::AudioClip& instrument, void (*playSound)(void*, AssetId), void* user);
+// What a clip plays: its sounds, or another event nested in it (AudioClip::event). A combo of the project's events
+// (`self`, the event being edited, is not offered) that also takes an event dropped from the content browser.
+bool nestedEventField(EditorContext& context, audio::AudioClip& clip, AssetId self);
 // An instrument's own settings (not its sounds): timing, volume, pitch, fades, probability, condition.
 bool instrumentSettings(EditorContext& context, const audio::AudioEventDesc& event, audio::AudioClip& instrument);
 // The event's macros: volume / pitch, bus, 3D, voices, fades.

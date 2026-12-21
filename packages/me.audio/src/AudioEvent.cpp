@@ -76,6 +76,7 @@ json instrumentToJson(const AudioClip& in) {
     if (in.stretch != 1.0f) j["stretch"] = in.stretch;
     if (in.sourceTempo > 0.0f) j["sourceTempo"] = in.sourceTempo;
     if (!in.pattern.empty()) j["pattern"] = in.pattern;
+    if (in.event) j["event"] = AssetDatabase::idToString(in.event);
     if (!in.conditionParameter.empty())
         j["condition"] = {{"parameter", in.conditionParameter}, {"min", in.conditionMin}, {"max", in.conditionMax}};
     return j;
@@ -117,6 +118,7 @@ AudioClip instrumentFromJson(const json& j) {
     in.probability = std::clamp(in.probability, 0.0f, 1.0f);
     jsonRead(j, "stretch", in.stretch);
     jsonRead(j, "pattern", in.pattern);
+    in.event = AssetDatabase::idFromString(readValue<std::string>(j, "event", ""));
     jsonRead(j, "sourceTempo", in.sourceTempo);
     in.stretch = std::clamp(in.stretch, 0.25f, 4.0f);
     in.sourceTempo = in.sourceTempo > 0.0f ? std::clamp(in.sourceTempo, 10.0f, 999.0f) : 0.0f;
@@ -384,6 +386,14 @@ std::vector<AssetId> AudioEventDesc::allSounds() const {
         for (const AudioClip& in : t.clips)
             for (const AudioEventSound& s : in.sounds)
                 if (s.source && std::find(out.begin(), out.end(), s.source) == out.end()) out.push_back(s.source);
+    return out;
+}
+
+std::vector<AssetId> AudioEventDesc::nestedEvents() const {
+    std::vector<AssetId> out;
+    for (const AudioTrack& t : tracks)
+        for (const AudioClip& in : t.clips)
+            if (in.event && std::find(out.begin(), out.end(), in.event) == out.end()) out.push_back(in.event);
     return out;
 }
 

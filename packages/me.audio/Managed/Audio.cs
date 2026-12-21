@@ -54,6 +54,15 @@ public static unsafe class Audio
     [DllImport("me.audio", EntryPoint = "meAudioIsLoaded")]
     private static extern int NativeIsLoaded(ulong audioEvent);
 
+    [DllImport("me.audio", EntryPoint = "meAudioLoadBank")]
+    private static extern int NativeLoadBank(byte* name);
+
+    [DllImport("me.audio", EntryPoint = "meAudioUnloadBank")]
+    private static extern void NativeUnloadBank(byte* name);
+
+    [DllImport("me.audio", EntryPoint = "meAudioIsBankLoaded")]
+    private static extern int NativeIsBankLoaded(byte* name);
+
     [DllImport("me.audio", EntryPoint = "meAudioPause")]
     internal static extern void NativePause(ulong id, int paused);
 
@@ -409,6 +418,48 @@ public static unsafe class Audio
     /// <returns>Whether it is ready; a streaming event always is.</returns>
     public static bool IsLoaded(AssetRef audioEvent) =>
         CurrentWorld.Exists && !CurrentWorld.IsServer && audioEvent.IsValid && NativeIsLoaded(audioEvent.Id) != 0;
+
+    /// <summary>Preloads a map's sound bank (client): every audio event the map's scenes, cells and prefabs name, with
+    /// the events they nest, decoded in the background and kept until <see cref="UnloadBank"/>. A game build works
+    /// the banks out (Audio/Banks.json); a client loads the bank of the map it is in by itself, so this is for a map
+    /// the player is about to go to. Counted: every call needs its <see cref="UnloadBank"/>. In the editor there are
+    /// no banks (sounds are decoded at their first play).</summary>
+    /// <param name="map">The map's name (Project Settings &gt; Maps).</param>
+    /// <returns>False when the build has no bank of that name.</returns>
+    /// <example>
+    /// <code>
+    /// // the loading screen before the travel
+    /// Audio.LoadBank("Forest");
+    /// </code>
+    /// </example>
+    public static bool LoadBank(string map)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer || string.IsNullOrEmpty(map)) return false;
+        byte* n = Utf8(map);
+        try { return NativeLoadBank(n) != 0; }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>Lets go of what <see cref="LoadBank"/> preloaded (once every call to it has its unload).</summary>
+    /// <param name="map">The map's name.</param>
+    public static void UnloadBank(string map)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer || string.IsNullOrEmpty(map)) return;
+        byte* n = Utf8(map);
+        try { NativeUnloadBank(n); }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
+
+    /// <summary>True when a map's bank is loaded and every sound of it decoded (client).</summary>
+    /// <param name="map">The map's name.</param>
+    /// <returns>Whether its sounds would all start at once.</returns>
+    public static bool IsBankLoaded(string map)
+    {
+        if (!CurrentWorld.Exists || CurrentWorld.IsServer || string.IsNullOrEmpty(map)) return false;
+        byte* n = Utf8(map);
+        try { return NativeIsBankLoaded(n) != 0; }
+        finally { Marshal.FreeHGlobal((nint)n); }
+    }
 
     private static string ReadText(delegate*<byte*, uint, uint> read)
     {

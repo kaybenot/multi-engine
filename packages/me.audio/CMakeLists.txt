@@ -63,6 +63,7 @@ me_add_package(
     SOURCES
         src/AudioComponents.cpp
         src/AudioEvent.cpp
+        src/SoundBanks.cpp
         src/AudioEngine.cpp
         src/EventNode.cpp
         src/EffectChain.cpp

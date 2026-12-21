@@ -6,17 +6,23 @@
 //     that started less than its length ago (AudioEmitter::playedAt); stops on Audio.Stop, follows the
 //     entity, fades its sounds out when the entity goes away;
 //   - sounds C# started on an entity (Audio.Start(event, entity)) follow it too;
-//   - AcousticGeometry boxes go to the engine (and its spatializer: occlusion, reverb).
+//   - AcousticGeometry (boxes, the triangles of models and terrain) goes to the engine (and its spatializer:
+//     occlusion, reverb), and so do the baked files of AcousticProbes (baked reverb, pathing);
+//   - the sound bank of the map the client is in (a game build's Audio/Banks.json) is loaded, the last one let go of.
 // Sounds of the world stop when the client goes away (end of play mode, disconnect) and stand still while
 // the server is paused.
 //
 // On the server (one AudioEmitterClock per map instance) nothing plays: it stamps emitters with the time
 // they were played at, so clients that come later know how old a sound is.
+#include <functional>
+#include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
+#include "me/core/JobSystem.h"
 #include "me/runtime/WorldHost.h"
 #include "me/world/Builtins.h"
 
@@ -25,6 +31,28 @@ namespace me::audio {
 // The world-space box of an AcousticGeometry on an entity with this Transform (center moved by the
 // component's `center`, axes turned and scaled like the entity).
 AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t);
+
+// Where the triangles of an acoustic mesh come from (AcousticShape::Mesh): the model's collision mesh
+// (Library/Imported/<id>.col, static models), else its render mesh (<id>.mesh: skinned models, models not imported
+// again since collision meshes came, built-in shapes such as the cube of Entity > 3D Object). False when the model
+// has neither. `from` says which ("collision mesh", "model mesh", "built-in mesh"). Any thread.
+bool readAcousticTriangles(const AssetDatabase& assets, AssetId model, std::vector<Vec3>& vertices, std::vector<uint32_t>& indices,
+                           const char** from = nullptr);
+// The same moved to world space by a Transform, with the id, revision and material of the result left as they are.
+bool acousticMeshOf(const AssetDatabase& assets, AssetId model, const Transform& t, AcousticMesh& out, const char** from = nullptr);
+
+// The world-space probe volume of an AcousticProbes on an entity with this Transform (like acousticBoxOf).
+AcousticProbeVolume acousticProbeVolumeOf(const AcousticProbes& p, const Transform& t);
+
+// Every AcousticGeometry of a world as the spatializer gets it (boxes, and triangles read now: the editor's Bake of
+// AcousticProbes). `worldTransform` gives an entity's Transform in world space (false: leave the entity out).
+// Returns how many entities had triangles that could not be read.
+int collectAcousticGeometry(const World& world, const AssetDatabase& assets, const std::function<bool(EntityId, Transform&)>& worldTransform,
+                            std::vector<AcousticBox>& boxes, std::vector<AcousticMesh>& meshes);
+
+// Baked probe files (AcousticProbes::data) are read once and kept: after baking one again, the editor calls this
+// so that every world reads them again.
+void acousticProbesChanged();
 
 class AudioSystem final : public HostSystem {
 public:
@@ -59,7 +87,8 @@ private:
     void updateListener(World& world);
     void updateEmitters(World& world);
     void updateGeometry(World& world);
-    float eventLength(AssetId event);
+    void updateProbes(World& world);
+    float eventLength(AssetId event, int depth = 0);
 
     WorldHost& client_;
     World& world_;
@@ -68,11 +97,15 @@ private:
     std::unordered_map<InstanceId, EntityId> attached_;  // sounds following an entity (Audio.Start)
     uint64_t frame_ = 0;
     std::vector<AcousticBox> boxes_;
-    // triangle geometry: what each entity gave last time (rebuilt only when its asset or Transform changed)
+    // triangle geometry: what each entity gave last time (rebuilt only when its asset, Transform or material
+    // changed). Files are read on a background job; until it is done the entity keeps what it had.
     struct MeshSource {
         uint64_t revision = 0;
         AcousticMesh mesh;
         uint64_t seen = 0;
+        uint64_t loadingRevision = 0;
+        JobSystem::Handle job;
+        std::shared_ptr<AcousticMesh> loading;
     };
     std::unordered_map<EntityId, MeshSource> meshSources_;
     std::vector<AcousticMesh> meshes_;
@@ -92,6 +125,15 @@ private:
     const FieldDesc* listenerPriority_ = nullptr;
     const FieldDesc* cameraPriority_ = nullptr;
     const FieldDesc* cameraTexture_ = nullptr;  // Camera.targetTexture: such cameras draw into a texture, nobody hears from them
+    // baked probes: the files of the world's AcousticProbes (read once; acousticProbesChanged() reads them again)
+    ComponentId probesId_ = kInvalidComponent;
+    std::unordered_map<AssetId, std::shared_ptr<const std::vector<uint8_t>>> probeFiles_;
+    std::vector<AssetId> probeIds_;
+    uint64_t probeGeneration_ = 0;
+    // the sound bank of the map the client is in (SoundBanks.h): loaded when it gets there, let go of when it leaves
+    std::string bankMap_;
+    bool bankLoaded_ = false;
+    void updateBank();
 };
 
 // Server: stamps AudioEmitter::playedAt (see AudioComponents.h).

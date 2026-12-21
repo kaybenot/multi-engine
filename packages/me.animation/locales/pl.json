@@ -406,6 +406,16 @@
     "Track Side": "Strona ścieżki",
     "Cross-fade": "Przenikanie",
     "Inertialized": "Inercjalizowane",
-    "Inertialized: only the new state plays and the difference from the pose on screen fades out. Cross-fade: both states play and are mixed.": "Inercjalizowane: gra tylko nowy stan, a różnica od pozy na ekranie płynnie wygasa. Przenikanie: grają oba stany i są mieszane."
+    "Inertialized: only the new state plays and the difference from the pose on screen fades out. Cross-fade: both states play and are mixed.": "Inercjalizowane: gra tylko nowy stan, a różnica od pozy na ekranie płynnie wygasa. Przenikanie: grają oba stany i są mieszane.",
+    "Pose update LOD": "LOD aktualizacji pozy",
+    "Fewer poses far away": "Rzadziej pozuj daleko",
+    "Skinned models far from every camera get new bones less often; their clips still run every frame, and a transition that starts poses them at once.": "Modele ze szkieletem daleko od każdej kamery dostają nowe kości rzadziej; ich klipy nadal biegną co klatkę, a rozpoczęte przejście pozuje je od razu.",
+    "Every 2nd frame beyond": "Co 2. klatkę dalej niż",
+    "Every 4th frame beyond": "Co 4. klatkę dalej niż",
+    "Every 8th frame beyond": "Co 8. klatkę dalej niż",
+    "Meters from the nearest camera. 0 switches a step off.": "Metry od najbliższej kamery. 0 wyłącza próg.",
+    "Hit capsules": "Kapsuły trafień",
+    "Thinnest bone": "Najcieńsza kość",
+    "Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none.": "Kości poruszające wierzchołki dostają kapsułę ze swojego prostopadłościanu (Animation.RaycastBones); cieńsze (końce palców, kości pomocnicze) nie dostają żadnej."
   }
 }

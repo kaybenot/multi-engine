@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "me/net/Transport.h"
 #include "me/replication/Auth.h"
 
 namespace me {
@@ -52,6 +53,13 @@ public:
     virtual void closeToNetwork(ClientHost& client) { (void)client; }
     virtual bool openToNetworkActive(const ClientHost& client) const {
         (void)client;
+        return false;
+    }
+    // Host co-op: how friends on the internet reach this client's game opened to the network (its public address from
+    // the router or the rendezvous service, the join code). False: not open, or nothing known yet.
+    virtual bool networkReach(const ClientHost& client, TransportReach& out) const {
+        (void)client;
+        (void)out;
         return false;
     }
     // The player closes the game (a menu's Quit). The game client ends after this frame; the editor's

@@ -57,6 +57,11 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     for (size_t i = 0; i < components.count(); ++i)
         if (components.get(static_cast<ComponentId>(i)).alwaysRelevant) globalComponents_.push_back(static_cast<ComponentId>(i));
     characterId_ = components.idOf(kCharacterControllerName);
+    priorities_.resize(components.count());
+    for (size_t i = 0; i < components.count(); ++i) priorities_[i] = components.get(static_cast<ComponentId>(i)).netPriority;
+    for (const auto& [component, priority] : settings.crowd.priorities)
+        if (const ComponentId id = components.idOf(component); id != kInvalidComponent)
+            priorities_[id] = std::isfinite(priority) ? std::clamp(priority, 0.01f, 100.0f) : 1.0f;
     predicted_.init(components);
     fidelityId_ = components.idOf(kNetFidelityName);
     historyShapeId_ = components.idOf(kHistoryShapeName);
@@ -517,8 +522,14 @@ void MapInstance::applyAck(Member& c, Tick tick) {
         if (view == c.known.end() || tick < view->second.spawnTick) continue;  // entity was re-spawned since
         auto shadow = view->second.comps.find(entry.component);
         if (shadow == view->second.comps.end() || tick <= shadow->second.ackedTick) continue;
-        proto::copyFields(components_.get(entry.component), shadow->second.acked.data(), entry.values.data(), entry.mask);
+        const ComponentDesc& desc = components_.get(entry.component);
+        proto::copyFields(desc, shadow->second.acked.data(), entry.values.data(), entry.mask);
         shadow->second.ackedTick = tick;
+        // the client has these values of this tick (proto::DeltaHistory): baselines of later differences
+        std::vector<Tick>& fieldTicks = shadow->second.fieldTicks;
+        if (fieldTicks.size() != desc.fields.size()) fieldTicks.assign(desc.fields.size(), 0);
+        for (size_t i = 0; i < desc.fields.size(); ++i)
+            if (entry.mask & (uint64_t{1} << i)) fieldTicks[i] = tick;
     }
     snap.entries.clear();
 }
@@ -580,6 +591,20 @@ void MapInstance::broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool 
 }
 
 // ---------------------------------------------------------------- replication
+
+uint32_t MapInstance::sendInterval(EntityId e, float distSq) const {
+    const ServerSettings::Crowd& crowd = settings_.crowd;
+    const uint32_t far = std::clamp<uint32_t>(crowd.farSendInterval, 1, proto::kMaxSendInterval);
+    if (far <= 1) return 1;
+    const float near = std::max(0.0f, crowd.fullRateDistance);
+    if (distSq <= near * near) return 1;  // also the player's own entities and global ones (distance 0)
+    // what lag compensation rewinds and what a group shows closely: every tick
+    if (historyShapeId_ != kInvalidComponent && world_.has(historyShapeId_, e)) return 1;
+    if (groups_ && groups_->groupOf(e) != 0) return 1;
+    const float span = settings_.interestRadius - near;
+    const float t = span > 0.0f ? std::clamp((std::sqrt(distSq) - near) / span, 0.0f, 1.0f) : 1.0f;
+    return 1 + static_cast<uint32_t>(std::lround(t * static_cast<float>(far - 1)));
+}
 
 uint64_t MapInstance::replicatedMask(const ComponentDesc& desc, bool isOwner) const {
     return desc.unreliableMask | desc.reliableMask | (isOwner ? desc.ownerOnlyMask : 0);
@@ -772,8 +797,15 @@ void MapInstance::replicate() {
             float distSq;
             uint32_t starvation;
             std::vector<std::pair<ComponentId, uint64_t>> comps;
+            float priority = 0.0f;  // the highest of its changed components (ServerSettings::crowd.priorities)
+            uint32_t interval = 1;  // send it every Nth tick (its distance)
         };
         std::vector<Candidate> candidates;
+        // 0: no budget (a local game: the network is in memory; its players over ENet have one). Without one,
+        // everything goes every tick in full: there is no bandwidth to save.
+        const uint32_t budget = host_.snapshotBudget(c.id, settings_.snapshotBudgetBytes);
+        const bool crowd = budget != 0;
+        const bool deltas = crowd && settings_.crowd.deltaCompression;
 
         for (const auto& [e, d2] : relevant) {
             auto known = c.known.find(e);
@@ -838,19 +870,35 @@ void MapInstance::replicate() {
                 if (uint64_t mask = proto::diffFields(desc, data, shadow.acked.data(), desc.unreliableMask & ~driven))
                     cand.comps.emplace_back(id, mask);
             }
-            if (!cand.comps.empty()) candidates.push_back(std::move(cand));
+            if (cand.comps.empty()) continue;
+            for (auto [id, mask] : cand.comps) cand.priority = std::max(cand.priority, priorities_[id]);
+            if (crowd) {
+                cand.interval = sendInterval(e, d2);
+                // not yet: the client interpolates between the samples it has (the snapshot tells it the interval)
+                if (cand.interval > 1 && view.lastSent != 0 && tick_ - view.lastSent < cand.interval) {
+                    ++stats_.updatesDeferred;
+                    continue;
+                }
+            }
+            candidates.push_back(std::move(cand));
         }
 
-        // --- unreliable snapshot: most starved first, then closest, until the budget is used
-        if (groups_) {  // members of high-fidelity groups first (their positions matter most), then as before
-            for (Candidate& cand : candidates)
-                if (groups_->groupOf(cand.entity) != 0) cand.starvation += 1u << 20;
-        }
-        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-            return a.starvation != b.starvation ? a.starvation > b.starvation : a.distSq < b.distSq;
-        });
+        // --- unreliable snapshot: members of high-fidelity groups first (their positions matter most), then by the
+        // priority of what changed times the ticks it has waited (a low priority entity still comes once it waited
+        // long enough), then closest, until the budget is used
+        std::vector<uint8_t> grouped(candidates.size(), 0);
         if (groups_)
-            for (Candidate& cand : candidates) cand.starvation &= (1u << 20) - 1;
+            for (size_t i = 0; i < candidates.size(); ++i) grouped[i] = groups_->groupOf(candidates[i].entity) != 0;
+        std::vector<uint32_t> order(candidates.size());
+        for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+        auto score = [](const Candidate& cand) { return cand.priority * static_cast<float>(cand.starvation + 1); };
+        std::sort(order.begin(), order.end(), [&](uint32_t ia, uint32_t ib) {
+            const Candidate &a = candidates[ia], &b = candidates[ib];
+            if (grouped[ia] != grouped[ib]) return grouped[ia] > grouped[ib];
+            const float sa = score(a), sb = score(b);
+            if (sa != sb) return sa > sb;
+            return a.distSq < b.distSq;
+        });
 
         BitWriter unreliable;
         SentSnapshot& record = c.history[tick_ % kSnapshotHistory];
@@ -859,12 +907,11 @@ void MapInstance::replicate() {
         if (!candidates.empty()) {
             proto::writeMsg(unreliable, Msg::Snapshot);
             unreliable.writeU32(tick_);
-            // 0: no budget (a local game: the network is in memory; its players over ENet have one)
-            const uint32_t budget = host_.snapshotBudget(c.id, settings_.snapshotBudgetBytes);
             const size_t budgetBits = budget ? size_t{budget} * 8 : SIZE_MAX;
             BitWriter entityBits;
             bool truncated = false;
-            for (Candidate& cand : candidates) {
+            for (uint32_t index : order) {
+                Candidate& cand = candidates[index];
                 EntityView& view = c.known[cand.entity];
                 if (truncated) {
                     ++view.starvation;
@@ -872,12 +919,19 @@ void MapInstance::replicate() {
                 }
                 entityBits.clear();
                 entityBits.writeVarUInt(cand.entity);
+                entityBits.writeBits(cand.interval - 1, proto::kSendIntervalBits);
                 entityBits.writeVarUInt(cand.comps.size());
+                uint32_t deltaFields = 0;
                 for (auto [id, mask] : cand.comps) {
                     const ComponentDesc& desc = components_.get(id);
                     entityBits.writeVarUInt(id);
                     proto::writeMask(entityBits, desc, mask);
-                    proto::writeFields(entityBits, desc, static_cast<const uint8_t*>(world_.get(id, cand.entity)), mask);
+                    proto::DeltaBaseline baseline;
+                    if (deltas) {
+                        const CompShadow& shadow = view.comps[id];
+                        if (shadow.fieldTicks.size() == desc.fields.size()) baseline = {shadow.acked.data(), shadow.fieldTicks.data(), tick_};
+                    }
+                    deltaFields += proto::writeSnapshotFields(entityBits, desc, static_cast<const uint8_t*>(world_.get(id, cand.entity)), mask, baseline);
                 }
                 // Always send at least one entity, even if it alone exceeds the budget.
                 if (!record.entries.empty() && unreliable.bitCount() + entityBits.bitCount() > budgetBits) {
@@ -887,6 +941,8 @@ void MapInstance::replicate() {
                 }
                 unreliable.append(entityBits);
                 view.starvation = 0;
+                view.lastSent = tick_;
+                stats_.deltaFields += deltaFields;
                 for (auto [id, mask] : cand.comps) {
                     const auto* data = static_cast<const uint8_t*>(world_.get(id, cand.entity));
                     record.entries.push_back(
