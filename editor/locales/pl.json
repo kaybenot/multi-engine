@@ -1511,7 +1511,6 @@
     "Installing {}...": "Instalowanie {}...",
     "Its C++ libraries are not loaded: the files differ from what the publisher signed.": "Jej biblioteki C++ nie są wczytywane: pliki różnią się od podpisanych przez wydawcę.",
     "Keywords": "Słowa kluczowe",
-    "License": "Licencja",
     "Made for engine {}; this is {}.": "Zrobiona dla silnika {}; ten to {}.",
     "No version of {} works with engine {}.": "Żadna wersja {} nie działa z silnikiem {}.",
     "Not installed": "Niezainstalowana",
