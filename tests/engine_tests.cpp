@@ -5245,11 +5245,6 @@ static void testDeltaFields() {
         Vec3 p;
         float raw;
     };
-    // Member by member, bit for bit: memcmp would also compare the padding after i, which is not initialized
-    auto same = [](const D& x, const D& y) {
-        return x.i == y.i && x.u == y.u && std::memcmp(&x.q, &y.q, 4) == 0 && std::memcmp(&x.a, &y.a, 4) == 0 &&
-               std::memcmp(&x.p, &y.p, sizeof(Vec3)) == 0 && std::memcmp(&x.raw, &y.raw, 4) == 0;
-    };
     ComponentRegistry reg;
     CHECK(reg.add<D>("T.Delta", {ME_FIELD(D, i, Int, Unreliable), ME_FIELD(D, u, UInt, Unreliable), ME_FIELD_Q(D, q, Float, Unreliable, 16, -100.0f, 100.0f),
                                  ME_FIELD_ANGLE(D, a, Float, Unreliable, 24), ME_FIELD_Q(D, p, Vec3, Unreliable, 24, -kWorldExtent, kWorldExtent),
