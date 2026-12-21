@@ -13,12 +13,13 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 9. **Crowd optimisations.** Deltas of numeric values against acknowledged ones, priorities per component type, send rate depending on distance.
 10. **Packages.** A public package registry (one page with a list), signing package libraries, further render pipelines as separate packages (e.g. deferred).
 11. **Audio, stage 3.** Convolution reverb and effect chains on event tracks are in. Next: acoustic geometry from model meshes (today boxes), baked probes and Steam Audio pathing, convolution reverb with an ambisonic mix in Steam Audio, nested events, per-map sound banks in game builds.
-12. **UI, stage 3.** Stage 2 is in (animations, virtualised lists, multi-line text fields, rich text, localisation by keys: see [design/game-ui-stage2.md](docs/design/game-ui-stage2.md)). Next: UI rendered to textures in the world (in-game screens), arbitrarily shaped masks, a timeline for animations in the UI Builder.
+12. **UI, stage 4.** Stages 2 and 3 are in (animations, virtualised lists, rich text, localisation by keys; masks of any shape, UI drawn into render textures in the world with the pointer on the entity's plane, an animation timeline in the UI Builder: see [design/game-ui-stage3.md](docs/design/game-ui-stage3.md)). Next: soft-edged and image masks, the pointer on any mesh showing a UI texture (UV picking), drawing UI textures less often than every frame.
 
 ## Recently changed
 
 Changes after the engine review:
 
+- **Game UI, stage 3.** Masks of any shape (rounded, ellipse, polygon with presets), documents drawn into render textures (`UiDocument.TargetTexture`: in-game screens that take the mouse where it points at the entity's plane) and a timeline for animations in the UI Builder (see [design/game-ui-stage3.md](docs/design/game-ui-stage3.md)).
 - **Angles and rotations over the network.** `Transform.Rotation` is a quaternion (sent together with the position as 32-bit "smallest three", interpolated by slerp from the same moment as the position); `Yaw` / `Pitch` / `Roll` / `Forward` / `LookAt` work as before. `[Angle]` fields wrap into their range instead of clamping. Old scenes and prefabs (versions 1–2) are converted on load. A character faces where it walks.
 - **Translations in domains.** Every package translates its texts with its own file, so it never changes the editor's texts (e.g. "Edit" in a graph and the Edit menu).
 - **A renderer without hard dependencies.** Terrain, water and effects are renderer extensions (`RendererExtension`); each of these packages can be disabled.

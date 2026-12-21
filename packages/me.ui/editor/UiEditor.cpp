@@ -168,6 +168,11 @@ public:
         } else if (f.name == "maxDistance") {
             out.kind = world ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
             out.tooltip = "World space: hidden farther from the camera (0 = always shown)";
+        } else if (f.name == "targetTexture") {
+            out.label = "Target Texture";
+            out.tooltip = "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a "
+                          "material on this entity's Plane and the mouse reaches the document where it points at the plane";
+            out.assetTypes = 1u << static_cast<uint32_t>(AssetType::RenderTexture);
         } else {
             return false;
         }
