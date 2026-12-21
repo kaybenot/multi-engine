@@ -122,7 +122,7 @@ struct Theme {
     float scrollbarRounding = -1.0f;  // < 0: follows the fields (max(frame, 2) x 2), as before the setting existed
     float pillRounding = 100.0f;      // chips and badges ("Server + clients"); at most half their height: large = a pill
     float nodeRounding = 6.0f;        // nodes of graph canvases (Shader Graph, VFX, Terrain Graph, Animator, Audio)
-    float cardRounding = 6.0f;        // cards and pictures (Hub, Project window, previews, overlays in views)
+    float cardRounding = 6.0f;        // cards and pictures (Project window, previews, overlays in views)
     float framePaddingX = 6.0f, framePaddingY = 4.0f, itemSpacingX = 8.0f, itemSpacingY = 5.0f;
     float windowBorder = 1.0f, frameBorder = 0.0f;
     float labelColumn = 0.4f;           // property grid: share of the width for names

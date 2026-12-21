@@ -14,7 +14,7 @@
 //   from this engine's template in <parent folder>/<name>, then opened (with --git a repository and a first commit).
 //   Used by Multi Engine Hub, so the template always matches the engine version. A project that cannot be created:
 //   "ERROR: ..." on stderr and exit code 1 before any window opens; created: its folder on stdout.
-// Without --project the project hub opens (pick, create or clone a project).
+// Without --project the start screen opens (open, create or clone a project; Multi Engine Hub manages projects).
 #include <cctype>
 #include <chrono>
 #include <csignal>

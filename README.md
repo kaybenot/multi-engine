@@ -46,7 +46,7 @@ build.bat test             :: build and run the tests
 ./build.sh release server  # dedicated server only
 ```
 
-The first build downloads and compiles the third-party libraries and takes a few minutes. The editor opens on a project hub: create a project from a template, then press F5 to play. To share a compiled engine without sources, run `deploy.bat`.
+The first build downloads and compiles the third-party libraries and takes a few minutes. The editor opens on a start screen: create a project from a template, then press F5 to play. To work with released engine versions, use [Multi Engine Hub](https://github.com/kaybenot/multi-engine-hub). To share a compiled engine without sources, run `deploy.bat`.
 
 More in [Building](docs/engine-guide.md#building).
 

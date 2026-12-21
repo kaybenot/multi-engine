@@ -133,7 +133,7 @@ struct EditorOptions {
     // the default per-user folder, also when --user-dir chose another one: the list of running editors
     // (instances/<pid>.json, for Engine.Tools mcp) is shared by all of them
     std::filesystem::path sharedUserDir;
-    std::filesystem::path project;     // project to open at start (optional; else the hub)
+    std::filesystem::path project;     // project to open at start (optional; else the start screen)
     std::filesystem::path open;        // then a file of it to open (optional)
     bool initGit = false;              // then a git repository with a first commit (--create-project --git)
     // --self-test undo: opens every window, edits a value in each and checks Ctrl+Z / Ctrl+Y (UndoSelfTest.cpp); without
@@ -498,7 +498,7 @@ private:
 
     // ---- menus and windows (Menus.cpp)
     void drawMainMenu();
-    void drawHubMenu();
+    void drawStartMenu();
     void drawPlayControls();
     void drawStatus();
     void drawWindowMenu();
@@ -514,8 +514,7 @@ private:
     void drawAbout();
 
     // ---- panels
-    void drawHub();
-    void drawDeleteProjectDialog(bool open);
+    void drawStartScreen();
     void drawPlaySettings();
     // Play settings that fit Player > Game type (singleplayer: one client, no simulated network).
     void playDefaultsForGameType();
@@ -862,7 +861,7 @@ private:
     // the built-in code editor (+ the C# language server it runs for the project)
     CodeEditor codeEditor_;
 
-    // git: hub operations (clone, init of new projects); the project's git is a module
+    // git: operations with no project (clone, init of new projects); the project's git is a module
     GitClient git_;
 
     // builds on worker threads (BuildService.h): the scripts, the game, native packages; the games started after
@@ -870,8 +869,7 @@ private:
     bool newProjectGit_ = true;
     int newProjectGameType_ = 0;  // GameType of a new project
 
-    // hub
-    char hubFilter_[64] = {};
+    // no project open
     char cloneUrl_[512] = {};
 
     // project
@@ -1091,9 +1089,6 @@ private:
     std::filesystem::path createFolder_;
     char nameBuffer_[128] = {};
     std::filesystem::path deleteTarget_;
-    std::string hubDeletePath_;  // hub: the project folder to delete with its files (confirm dialog)
-    std::string hubDeleteName_;
-    char hubDeleteConfirm_[128] = {};
     char newProjectName_[64] = "MyGame";
     char newProjectLocation_[512] = {};
 

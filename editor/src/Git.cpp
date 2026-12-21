@@ -348,7 +348,7 @@ void initRepository(GitClient& git, const std::filesystem::path& root, const std
         std::error_code ec;
         if (!fs::exists(root / name, ec)) fs::copy_file(engineDir / "templates" / "project" / templ, root / name, ec);
     }
-    // runIn: works whether or not this client has the project open (the hub's has none)
+    // runIn: works whether or not this client has the project open (the start screen's has none)
     auto done = [](bool ok, const std::string&) {
         if (ok) logInfo("{}", tr("Git repository created."));
     };

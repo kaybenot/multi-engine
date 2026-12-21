@@ -4,7 +4,7 @@ These tutorials take you from an empty project to a small multiplayer game: a fe
 
 | Part | What you learn |
 |---|---|
-| [1. Your first scene](first-scene.md) | the project hub, the editor's windows, entities and components, light and camera, play mode (F5) |
+| [1. Your first scene](first-scene.md) | Multi Engine Hub, the editor's windows, entities and components, light and camera, play mode (F5) |
 | [2. Your first script](first-script.md) | a component and a server system in C#, hot reload, what reaches the clients (`[Sync]`) |
 | [3. The player character](player.md) | prefabs, spawning players, movement with prediction, a follow camera, two clients at once |
 | [4. Coins](coins.md) | RPC messages both ways, validation on the server, events, fields only the owner sees |

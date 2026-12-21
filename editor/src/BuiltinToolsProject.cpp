@@ -407,7 +407,7 @@ void EditorApp::registerProjectTools() {
                 if (!projectOpen_) {
                     out["projectOpen"] = false;
                     out["recentProjects"] = settings_.recentProjects;
-                    out["hint"] = "The editor shows the project hub: open a project with project_open.";
+                    out["hint"] = "No project is open (the start screen): open a project with project_open.";
                     return ToolResult::json(out);
                 }
                 out["projectOpen"] = true;

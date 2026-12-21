@@ -101,7 +101,7 @@ void EditorApp::drawAppearancePreferences() {
                 {&themeDraft_.scrollbarRounding, TR_NOOP("Scrollbars"), nullptr, 12.0f},
                 {&themeDraft_.pillRounding, TR_NOOP("Chips and badges"), TR_NOOP("\"Server + clients\" and other labels; at most half their height (the maximum is a pill)."), 20.0f},
                 {&themeDraft_.nodeRounding, TR_NOOP("Graph nodes"), TR_NOOP("Shader Graph, VFX Graph, Terrain Graph, Animator, Audio Designer."), 16.0f},
-                {&themeDraft_.cardRounding, TR_NOOP("Cards and pictures"), TR_NOOP("Hub, thumbnails in the Project window, previews."), 16.0f},
+                {&themeDraft_.cardRounding, TR_NOOP("Cards and pictures"), TR_NOOP("Thumbnails in the Project window, previews."), 16.0f},
             };
             if (themeDraft_.scrollbarRounding < 0.0f) themeDraft_.scrollbarRounding = std::max(themeDraft_.frameRounding, 2.0f) * 2.0f;  // was derived
             for (const Corner& c : corners) {

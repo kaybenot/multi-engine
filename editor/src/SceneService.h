@@ -31,7 +31,7 @@ public:
     };
     // What the service needs from the editor around it.
     struct Host {
-        std::function<const Project*()> project;  // the open project (null in the hub)
+        std::function<const Project*()> project;  // the open project (null on the start screen)
         std::function<bool()> playing;            // play mode runs: no reload, no recovery copies
         std::function<int()> autosaveSeconds;     // Preferences: how often the recovery copy is written (<= 0: never)
         std::function<void()> opened;             // a scene file was opened (packages hear SceneOpened)
@@ -45,7 +45,7 @@ public:
     EditScene& scene() { return edit_; }
     const EditScene& scene() const { return edit_; }
 
-    // "Hub", "Untitled", "Forest (cells)": the scene's name in titles.
+    // "Untitled", "Forest (cells)": the scene's name in titles.
     std::string displayName() const;
 
     void newScene();

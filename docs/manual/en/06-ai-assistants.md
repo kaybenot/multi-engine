@@ -2,7 +2,7 @@
 
 The editor has a built-in **MCP** (Model Context Protocol) server. With it an AI assistant, such as Claude Code, Claude Desktop, Cursor or VS Code, connects to the open editor and works with the engine the way you do. It can look at and change the scene, add components, write and compile C# scripts, start play mode and check what happens on the server, take a picture of the scene view, build the game and read the documentation.
 
-The server runs from the moment the editor starts, also in the project hub (the assistant can open a project), and listens on this computer only: `http://127.0.0.1:47100/mcp`.
+The server runs from the moment the editor starts, also with no project open (the assistant can open one), and listens on this computer only: `http://127.0.0.1:47100/mcp`.
 
 ## Connecting
 

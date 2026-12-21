@@ -28,7 +28,7 @@ struct PanelContext {
     BuildService& build;
     AgentService& agent;
     // ---- what the editor does for a panel
-    std::function<const Project*()> project;  // the open project (null in the hub)
+    std::function<const Project*()> project;  // the open project (null on the start screen)
     // The open / closed flag of a window, remembered across sessions (EditorContext::windowOpen): a window's close box.
     std::function<bool&(const std::string& id)> windowOpen;
     // A text file in the code editor (or the external one), at a line / column (1-based; 0: the start).
