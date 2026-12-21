@@ -1,8 +1,8 @@
 # Network security: limits, encryption, lag compensation, NAT traversal
 
-Status: **implemented**: limits against abusive clients and the ENet slot fix (stage 1), encrypted connections (2), lag compensation for hitscan (3), router port mapping for host co-op (4, first part). Hole punching and a relay are open (section 6).
+Status: **implemented**: limits against abusive clients and the ENet slot fix (stage 1), encrypted connections (2), lag compensation for hitscan (3), router port mapping, UDP hole punching through a rendezvous service and a relay for host co-op (4). What is still open: section 6.3.
 Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Project Settings → Network, `runtime/server`,
-`runtime/client`.
+`runtime/client`, `runtime/rendezvous`.
 
 ## 1. Starting state (checked in the code, v0.5.0)
 
@@ -141,19 +141,81 @@ client's view time; the same ray at the target's current place misses; a view ti
   pretend router (the engine's `HttpServer`) after NAT-PMP gets no answer, the removal on destruction, and the error text
   when neither works.
 
-### 6.2 Open
+### 6.2 Hole punching, rendezvous and relay (implemented)
 
-1. **The address in the game.** The external address is only in the log; `Session` needs a property (a new entry in the
-   native API) so a game can show "your friends can join at ...".
-2. **Hole punching** for routers without NAT-PMP / UPnP: both sides learn their public address from a STUN server and
-   exchange it through a rendezvous (an endpoint of `templates/services/AccountService`, or a platform lobby), then send to
-   each other at once. ENet's socket can send the punching packets (`enet_socket_send` on the host's socket) before the
-   guest connects.
-3. **A relay** (TURN-like) for symmetric and carrier-grade NAT; games on Steam get it from a Steam Networking transport.
+**Decision: one small UDP service of the engine's own** (`me/net/Rendezvous.h`, the program `MultiEngineRendezvous`)
+instead of a public STUN server plus a rendezvous endpoint in `templates/services/AccountService`:
+
+- The rendezvous must see the router mapping of the *game's* UDP socket. AccountService speaks HTTP over TCP, so it sees
+  another mapping; a STUN answer would have to be carried there by the game. A UDP service that the game's socket talks to
+  sees the mapping itself: it is the STUN server and the rendezvous at once.
+- The relay must be UDP too, and it needs the same state (which host, which guest). One process, one port to document.
+- Public STUN servers belong to someone else (rate limits, privacy: they see every player); a game's own service is one
+  more small program its developer already runs next to the dedicated server or the account service.
+- Platform lobbies (Steam) stay possible: a transport of their own, through `ITransport`.
+
+**Protocol** (`Rendezvous.h`): fixed 86-byte datagrams starting with `FF FF 'M' 'R'`, which an ENet packet never starts
+with (peer id 0xFFF with session bits and the compressed flag), so the protocol shares the game's socket with ENet: ENet's
+`intercept` callback takes them out before ENet parses anything. Every answer has the size of its request (no
+amplification).
+
+1. **Register.** A host opened to the network (`EnetServerSettings::rendezvous`) sends `Register` every 10 s (1 s until
+   the first answer). The service answers with a 6-character code (no 0/O, 1/I/L), a 16-byte token (only the holder can
+   refresh or close the code; the host keeps its code across a restart of the service) and the host's public address as
+   it saw it. The refresh also keeps the router's mapping open. `Unregister` when the game closes; 45 s without a
+   refresh forgets it.
+2. **Join.** A guest (`joinEnet`) sends `Join(code, nonce, local address)`. The service answers `JoinInfo` (the host's
+   public and LAN address, its public identity key, whether the relay is available) and sends `Introduce` (the guest's
+   public and LAN address) to the host.
+3. **Punch.** Both sides send `Punch(nonce)` to the other's addresses every 100 ms; each `Punch` with a known nonce is
+   answered with `PunchAck`. The guest connects ENet to the first address a `PunchAck` comes from (a path that works in
+   both directions; the LAN address wins on one network). 2.5 s without one: the relay.
+4. **Relay.** `RelayRequest(code, nonce)`: the service opens a UDP port for this guest and sends `RelayOffer(port, token)`
+   to both. Both send `RelayBind(token, role)` to that port (from their game socket, so a symmetric NAT's new mapping is
+   learned there); the relay answers `RelayBound` and from then on forwards every datagram from the host's bound address
+   to the guest's and back. The guest connects ENet to `service:port`; the host sees the guest at that address. ENet and
+   the encryption run end to end through it, the relay only copies bytes. A direct ENet connection that times out before
+   the handshake also falls back to the relay.
+5. **The host's key.** `Register` carries the host's public identity key and `JoinInfo` passes it on; a guest without a
+   key of its own pins it, so someone on the path between host and guest cannot pose as the host (the service has to be
+   trusted for that, which it is anyway: it hands out the addresses).
+
+**Limits of the service:** 4096 games, 8 per public IP address; 256 relays, 16 per game; 512 KiB/s each direction of a
+relay (more is dropped); 10 requests a second per IP address (a wrong code costs 3, so guessing codes is slow: 31^6 ≈ 900
+million codes); a relay port closes after 30 s without traffic, every relay of a game closes with the game.
+
+**In the engine:**
+
+- Settings: Network → Local game → Rendezvous service (`local.rendezvous`, `host[:port]`, default port 7790) and Relay when
+  there is no direct path (`local.relay`). `runtime/client` passes them to `listenEnet` for host co-op and answers
+  `Session.Connect("code:K7QM2X")` with `joinEnet`.
+- `ITransport::reach(TransportReach&)`: a server transport says how the internet reaches it (public address, join code).
+  `JoinedTransport` and the port-mapping wrapper pass it on (a forwarded port's address wins: friends can connect to it
+  directly); `ISessionControl::networkReach` → native API v26 `sessionNetworkReach` → C# `Session.PublicAddress`,
+  `Session.JoinCode`, and `Session.ConnectWithCode(code)`.
+- `MultiEngineRendezvous [--port 7790] [--bind ADDRESS] [--relay-ports 40000-40999] [--no-relay] [--max-games N]
+  [--max-relays N] [--relay-kbps N]`: built with the server (`build.sh server`), installed in the SDK's `bin/`.
+- ENet counts connections per IP address (`maxConnectionsPerAddress`, 16): every relayed guest of a host comes from the
+  service's address, so a host takes at most that many relayed friends (co-op hosts allow at most 64 players anyway).
+- Test: "rendezvous, hole punching and relay for host co-op" (`tests/engine_tests.cpp`): the protocol's encoding, a host
+  that registers and gets its code, a guest that joins over a punched direct path (encrypted, the key from the service),
+  one that comes through the relay (`punch = false`: on one machine every path is direct), a wrong code, a guest that
+  pins another key (refused), and the code and relays gone when the host closes. The host co-op test checks
+  `GameSession::networkReach`.
+
+### 6.3 Open
+
+1. **Real routers.** The test runs on one machine. Hole punching through two real NATs (and the relay behind carrier-grade
+   NAT) has to be tried with a friend over the internet: the logs on both sides say which path was taken.
+2. **IPv6.** ENet 1.3 is IPv4 only, and so is the protocol (an IPv6-only guest cannot join; most home connections are dual
+   stack).
+3. **Port prediction** for symmetric NAT on one side only (guessing the next port) is not attempted: those guests use the
+   relay.
+4. **Steam:** games on Steam would get punching and relays from Steam Networking (a transport of its own).
 
 ## 7. Progress
 
 - Stage 1: done.
 - Stage 2: done.
 - Stage 3: done.
-- Stage 4: port mapping done; hole punching, a relay and the address in the C# API open (6.2).
+- Stage 4: done: port mapping (6.1), hole punching, rendezvous, relay and the address in the C# API (6.2); open: 6.3.

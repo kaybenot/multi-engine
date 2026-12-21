@@ -1,0 +1,515 @@
+#include "me/net/Rendezvous.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+#include <unordered_map>
+
+#include "Sockets.h"
+
+#include "me/core/Log.h"
+#include "me/net/SecureChannel.h"
+
+namespace me::rendezvous {
+
+using namespace sockets;
+
+const char* errorText(Error error) {
+    switch (error) {
+        case Error::None: return "no error";
+        case Error::UnknownCode: return "no game with this code (it was closed, or the code is wrong)";
+        case Error::Full: return "the rendezvous service is full, try again later";
+        case Error::NoRelay: return "no relay: the rendezvous service or the host does not relay";
+        case Error::TooMany: return "too many requests, wait a moment";
+        case Error::BadToken: return "this code belongs to another game";
+    }
+    return "unknown error";
+}
+
+std::string toString(const Endpoint& e) {
+    return std::to_string(e.ip >> 24) + "." + std::to_string((e.ip >> 16) & 0xFF) + "." + std::to_string((e.ip >> 8) & 0xFF) + "." +
+           std::to_string(e.ip & 0xFF) + ":" + std::to_string(e.port);
+}
+
+namespace {
+
+void put16(uint8_t* p, uint16_t v) {
+    p[0] = static_cast<uint8_t>(v >> 8);
+    p[1] = static_cast<uint8_t>(v);
+}
+void put32(uint8_t* p, uint32_t v) {
+    put16(p, static_cast<uint16_t>(v >> 16));
+    put16(p + 2, static_cast<uint16_t>(v));
+}
+uint16_t get16(const uint8_t* p) { return static_cast<uint16_t>(p[0] << 8 | p[1]); }
+uint32_t get32(const uint8_t* p) { return static_cast<uint32_t>(get16(p)) << 16 | get16(p + 2); }
+
+}  // namespace
+
+bool isProtocolPacket(std::span<const uint8_t> packet) {
+    return packet.size() >= kMagic.size() && std::equal(kMagic.begin(), kMagic.end(), packet.begin());
+}
+
+std::vector<uint8_t> encode(const Message& m) {
+    std::vector<uint8_t> out(kMessageSize, 0);
+    uint8_t* p = out.data();
+    std::copy(kMagic.begin(), kMagic.end(), p);
+    p[4] = kVersion;
+    p[5] = static_cast<uint8_t>(m.type);
+    p[6] = m.flags;
+    p[7] = static_cast<uint8_t>(m.error);
+    std::memcpy(p + 8, m.code.data(), std::min<size_t>(m.code.size(), 8));
+    std::copy(m.token.begin(), m.token.end(), p + 16);
+    put32(p + 32, static_cast<uint32_t>(m.nonce >> 32));
+    put32(p + 36, static_cast<uint32_t>(m.nonce));
+    put32(p + 40, m.publicAddress.ip);
+    put16(p + 44, m.publicAddress.port);
+    put32(p + 46, m.localAddress.ip);
+    put16(p + 50, m.localAddress.port);
+    std::copy(m.identity.begin(), m.identity.end(), p + 52);
+    put16(p + 84, m.relayPort);
+    return out;
+}
+
+bool decode(std::span<const uint8_t> packet, Message& out) {
+    if (packet.size() != kMessageSize || !isProtocolPacket(packet) || packet[4] != kVersion) return false;
+    const uint8_t* p = packet.data();
+    if (p[5] < static_cast<uint8_t>(Type::Register) || p[5] > static_cast<uint8_t>(Type::Error)) return false;
+    out.type = static_cast<Type>(p[5]);
+    out.flags = p[6];
+    out.error = static_cast<Error>(p[7]);
+    out.code.clear();
+    for (int i = 0; i < 8 && p[8 + i]; ++i) out.code.push_back(static_cast<char>(p[8 + i]));
+    std::copy(p + 16, p + 32, out.token.begin());
+    out.nonce = static_cast<uint64_t>(get32(p + 32)) << 32 | get32(p + 36);
+    out.publicAddress = {get32(p + 40), get16(p + 44)};
+    out.localAddress = {get32(p + 46), get16(p + 50)};
+    std::copy(p + 52, p + 84, out.identity.begin());
+    out.relayPort = get16(p + 84);
+    return true;
+}
+
+std::string normalizeCode(std::string_view typed) {
+    std::string code;
+    for (char c : typed) {
+        if (c == ' ' || c == '-') continue;
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (kCodeAlphabet.find(c) == std::string_view::npos) return {};
+        code.push_back(c);
+    }
+    return code.size() == kCodeLength ? code : std::string();
+}
+
+// ---------------------------------------------------------------- the service
+
+namespace {
+
+double nowSeconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+Endpoint endpointOf(const sockaddr_in& a) { return {ntohl(a.sin_addr.s_addr), ntohs(a.sin_port)}; }
+sockaddr_in sockaddrOf(const Endpoint& e) {
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(e.ip);
+    a.sin_port = htons(e.port);
+    return a;
+}
+
+bool setNonBlocking(SocketHandle s) {
+#if defined(_WIN32)
+    u_long on = 1;
+    return ioctlsocket(s, FIONBIO, &on) == 0;
+#else
+    const int flags = fcntl(s, F_GETFL, 0);
+    return flags >= 0 && fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
+#endif
+}
+
+// A non-blocking UDP socket bound to address:port (port 0: any free one). Null when the port is taken.
+std::unique_ptr<Socket> bindUdp(const std::string& address, uint16_t port) {
+    auto s = std::make_unique<Socket>(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+    if (!s->ok()) return nullptr;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (!address.empty() && inet_pton(AF_INET, address.c_str(), &a.sin_addr) != 1) return nullptr;
+    if (::bind(s->s, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) != 0 || !setNonBlocking(s->s)) return nullptr;
+    return s;
+}
+
+uint16_t boundPort(const Socket& s) {
+    sockaddr_in a{};
+    socklen_t size = sizeof(a);
+    if (::getsockname(s.s, reinterpret_cast<sockaddr*>(&a), &size) != 0) return 0;
+    return ntohs(a.sin_port);
+}
+
+void sendTo(const Socket& s, const Endpoint& to, std::span<const uint8_t> data) {
+    const sockaddr_in a = sockaddrOf(to);
+    ::sendto(s.s, reinterpret_cast<const char*>(data.data()), static_cast<int>(data.size()), 0, reinterpret_cast<const sockaddr*>(&a), sizeof(a));
+}
+
+// One datagram; false when nothing waits.
+bool receiveFrom(const Socket& s, std::vector<uint8_t>& buffer, Endpoint& from) {
+    sockaddr_in a{};
+    socklen_t size = sizeof(a);
+    buffer.resize(2048);
+    const auto n = ::recvfrom(s.s, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0, reinterpret_cast<sockaddr*>(&a), &size);
+    if (n < 0) {
+#if defined(_WIN32)
+        // a datagram to a closed port came back as ICMP: Windows reports it on the next receive, skip it
+        if (WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAEMSGSIZE) {
+            buffer.clear();
+            from = {};
+            return true;
+        }
+#endif
+        return false;
+    }
+    buffer.resize(static_cast<size_t>(n));
+    from = endpointOf(a);
+    return true;
+}
+
+struct Bucket {
+    double tokens = 0.0;
+    double last = 0.0;
+    // Takes `cost` when there is enough (refills at `rate` a second up to `burst`).
+    bool take(double cost, double rate, double burst, double now) {
+        if (last == 0.0) tokens = burst;
+        tokens = std::min(burst, tokens + (now - last) * rate);
+        last = now;
+        if (tokens < cost) return false;
+        tokens -= cost;
+        return true;
+    }
+};
+
+}  // namespace
+
+struct Server::Impl {
+    struct Game {
+        std::string code;
+        Token token{};
+        Endpoint publicAddress, localAddress;
+        std::array<uint8_t, 32> identity{};
+        bool relay = false;
+        double lastSeen = 0.0;
+    };
+    struct Relay {
+        std::unique_ptr<Socket> socket;
+        uint16_t port = 0;
+        Token token{};
+        std::string code;
+        uint64_t nonce = 0;
+        Endpoint requester;    // the guest's public address that asked (a repeated request gets the same relay)
+        Endpoint host, guest;  // learned from RelayBind (a symmetric NAT gives the relay another port than the service)
+        double lastActive = 0.0;
+        Bucket toHost, toGuest;
+    };
+
+    [[maybe_unused]] NetInit init;  // first: Winsock outlives the sockets
+    ServerOptions options;
+    std::unique_ptr<Socket> socket;
+    uint16_t port = 0;
+    std::unordered_map<std::string, Game> games;  // by code
+    std::vector<std::unique_ptr<Relay>> relays;
+    std::unordered_map<uint32_t, Bucket> requests;  // per IP address
+    ServerStats stats;
+    double lastSweep = 0.0;
+    std::vector<uint8_t> buffer;
+
+    void reply(const Endpoint& to, const Message& m) { sendTo(*socket, to, encode(m)); }
+
+    void replyError(const Endpoint& to, Error error, uint64_t nonce) {
+        Message m;
+        m.type = Type::Error;
+        m.error = error;
+        m.nonce = nonce;
+        reply(to, m);
+    }
+
+    bool allowRequest(const Endpoint& from, double cost, double now) {
+        return requests[from.ip].take(cost, options.requestsPerSecond, options.requestBurst, now);
+    }
+
+    std::string newCode() {
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            std::array<uint8_t, kCodeLength> random{};
+            if (!secureRandom(random)) return {};
+            std::string code;
+            for (uint8_t r : random) code.push_back(kCodeAlphabet[r % kCodeAlphabet.size()]);
+            if (!games.contains(code)) return code;
+        }
+        return {};
+    }
+
+    void onRegister(const Endpoint& from, const Message& m, double now) {
+        const bool fresh = std::all_of(m.token.begin(), m.token.end(), [](uint8_t b) { return b == 0; });
+        Game* game = nullptr;
+        if (!fresh) {
+            auto it = games.find(m.code);
+            if (it != games.end()) {
+                if (it->second.token != m.token) {
+                    replyError(from, Error::BadToken, 0);
+                    return;
+                }
+                game = &it->second;
+            }
+        }
+        if (!game) {  // a new game, or one the service forgot (restarted): it keeps its code when it is still free
+            if (games.size() >= options.maxGames) {
+                replyError(from, Error::Full, 0);
+                return;
+            }
+            const auto fromHere = std::count_if(games.begin(), games.end(), [&](const auto& g) { return g.second.publicAddress.ip == from.ip; });
+            if (options.maxGamesPerAddress && static_cast<uint32_t>(fromHere) >= options.maxGamesPerAddress) {
+                replyError(from, Error::TooMany, 0);
+                return;
+            }
+            Game g;
+            g.code = fresh || normalizeCode(m.code) != m.code ? newCode() : m.code;
+            if (g.code.empty()) {
+                replyError(from, Error::Full, 0);
+                return;
+            }
+            if (fresh) {
+                if (!secureRandom(g.token)) return;
+            } else {
+                g.token = m.token;
+            }
+            const std::string code = g.code;
+            game = &(games[code] = std::move(g));
+        }
+        game->publicAddress = from;
+        game->localAddress = m.localAddress;
+        game->identity = m.identity;
+        game->relay = (m.flags & kFlagRelay) != 0;
+        game->lastSeen = now;
+        Message answer;
+        answer.type = Type::Registered;
+        answer.code = game->code;
+        answer.token = game->token;
+        answer.publicAddress = from;
+        answer.flags = options.relay && game->relay ? kFlagRelay : 0;
+        reply(from, answer);
+    }
+
+    void onUnregister(const Message& m) {
+        auto it = games.find(m.code);
+        if (it == games.end() || it->second.token != m.token) return;
+        closeRelaysOf(m.code);
+        games.erase(it);
+    }
+
+    void onJoin(const Endpoint& from, const Message& m, double now) {
+        auto it = games.find(m.code);
+        if (!allowRequest(from, it == games.end() ? 3.0 : 1.0, now)) return;  // guessing codes costs more
+        if (it == games.end()) {
+            replyError(from, Error::UnknownCode, m.nonce);
+            return;
+        }
+        const Game& game = it->second;
+        Message info;
+        info.type = Type::JoinInfo;
+        info.nonce = m.nonce;
+        info.publicAddress = game.publicAddress;
+        info.localAddress = game.localAddress;
+        info.identity = game.identity;
+        info.flags = options.relay && game.relay ? kFlagRelay : 0;
+        reply(from, info);
+        Message intro;
+        intro.type = Type::Introduce;
+        intro.nonce = m.nonce;
+        intro.publicAddress = from;
+        intro.localAddress = m.localAddress;
+        reply(game.publicAddress, intro);
+    }
+
+    void onRelayRequest(const Endpoint& from, const Message& m, double now) {
+        if (!allowRequest(from, 1.0, now)) return;
+        auto it = games.find(m.code);
+        if (it == games.end()) {
+            replyError(from, Error::UnknownCode, m.nonce);
+            return;
+        }
+        Game& game = it->second;
+        if (!options.relay || !game.relay) {
+            replyError(from, Error::NoRelay, m.nonce);
+            return;
+        }
+        Relay* relay = nullptr;
+        for (auto& r : relays)
+            if (r->code == m.code && r->nonce == m.nonce && r->requester == from) relay = r.get();
+        if (!relay) {
+            const auto ofGame = std::count_if(relays.begin(), relays.end(), [&](const auto& r) { return r->code == m.code; });
+            if (relays.size() >= options.maxRelays || static_cast<uint32_t>(ofGame) >= options.maxRelaysPerGame) {
+                replyError(from, Error::Full, m.nonce);
+                return;
+            }
+            auto r = std::make_unique<Relay>();
+            r->socket = openRelaySocket();
+            if (!r->socket || !secureRandom(r->token)) {
+                replyError(from, Error::Full, m.nonce);
+                return;
+            }
+            r->port = boundPort(*r->socket);
+            r->code = m.code;
+            r->nonce = m.nonce;
+            r->requester = from;
+            r->lastActive = now;
+            relay = r.get();
+            relays.push_back(std::move(r));
+            logInfo("rendezvous: relay on port {} for game {} ({} -> {})", relay->port, game.code, toString(from), toString(game.publicAddress));
+        }
+        Message offer;
+        offer.type = Type::RelayOffer;
+        offer.nonce = m.nonce;
+        offer.relayPort = relay->port;
+        offer.token = relay->token;
+        reply(from, offer);
+        offer.flags = kFlagHost;
+        reply(game.publicAddress, offer);
+    }
+
+    std::unique_ptr<Socket> openRelaySocket() {
+        if (options.relayPortFirst == 0) return bindUdp(options.bindAddress, 0);
+        for (uint32_t p = options.relayPortFirst; p <= options.relayPortLast; ++p) {
+            const bool used = std::any_of(relays.begin(), relays.end(), [&](const auto& r) { return r->port == p; });
+            if (used) continue;
+            if (auto s = bindUdp(options.bindAddress, static_cast<uint16_t>(p))) return s;
+        }
+        return nullptr;
+    }
+
+    void closeRelaysOf(const std::string& code) {
+        std::erase_if(relays, [&](const auto& r) { return r->code == code; });
+    }
+
+    void onMain(const Endpoint& from, std::span<const uint8_t> packet, double now) {
+        Message m;
+        if (!decode(packet, m)) {
+            ++stats.droppedPackets;
+            return;
+        }
+        switch (m.type) {
+            case Type::Register: onRegister(from, m, now); break;
+            case Type::Unregister: onUnregister(m); break;
+            case Type::Join: onJoin(from, m, now); break;
+            case Type::RelayRequest: onRelayRequest(from, m, now); break;
+            default: ++stats.droppedPackets; break;  // only the service's own requests come here
+        }
+    }
+
+    void onRelay(Relay& r, const Endpoint& from, std::span<const uint8_t> packet, double now) {
+        Message m;
+        if (isProtocolPacket(packet)) {
+            if (decode(packet, m) && m.type == Type::RelayBind && m.token == r.token) {
+                ((m.flags & kFlagHost) ? r.host : r.guest) = from;
+                r.lastActive = now;
+                Message bound;
+                bound.type = Type::RelayBound;
+                bound.token = r.token;
+                bound.flags = m.flags & kFlagHost;
+                sendTo(*r.socket, from, encode(bound));
+            } else {
+                ++stats.droppedPackets;
+            }
+            return;
+        }
+        const bool fromHost = from == r.host && r.host.valid();
+        const bool fromGuest = from == r.guest && r.guest.valid();
+        const Endpoint& to = fromHost ? r.guest : r.host;
+        Bucket& bucket = fromHost ? r.toGuest : r.toHost;
+        const double rate = options.relayBytesPerSecond;
+        if ((!fromHost && !fromGuest) || !to.valid() || !bucket.take(static_cast<double>(packet.size()), rate, rate, now)) {
+            ++stats.droppedPackets;
+            return;
+        }
+        sendTo(*r.socket, to, packet);
+        r.lastActive = now;
+        ++stats.relayedPackets;
+        stats.relayedBytes += packet.size();
+    }
+
+    void sweep(double now) {
+        if (now - lastSweep < 1.0) return;
+        lastSweep = now;
+        for (auto it = games.begin(); it != games.end();) {
+            if (now - it->second.lastSeen > options.gameTimeout) {
+                closeRelaysOf(it->first);
+                it = games.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        std::erase_if(relays, [&](const auto& r) {
+            const bool idle = now - r->lastActive > options.relayIdleTimeout;
+            if (idle) logInfo("rendezvous: relay on port {} closed (idle)", r->port);
+            return idle;
+        });
+        std::erase_if(requests, [&](const auto& b) { return now - b.second.last > 60.0; });
+    }
+};
+
+Server::Server() : impl_(std::make_unique<Impl>()) {}
+Server::~Server() = default;
+
+bool Server::start(const ServerOptions& options, std::string* error) {
+    impl_->options = options;
+    if (options.relayPortFirst > options.relayPortLast) {
+        if (error) *error = "the relay's first port is above its last";
+        return false;
+    }
+    impl_->socket = bindUdp(options.bindAddress, options.port);
+    if (!impl_->socket) {
+        if (error) *error = "cannot listen on UDP port " + std::to_string(options.port) + " (in use, or a wrong bind address)";
+        return false;
+    }
+    impl_->port = boundPort(*impl_->socket);
+    return true;
+}
+
+void Server::update() {
+    Impl& s = *impl_;
+    if (!s.socket) return;
+    const double now = nowSeconds();
+    Endpoint from;
+    for (int i = 0; i < 4096 && receiveFrom(*s.socket, s.buffer, from); ++i)
+        if (from.valid()) s.onMain(from, s.buffer, now);
+    for (size_t r = 0; r < s.relays.size(); ++r) {
+        Impl::Relay& relay = *s.relays[r];
+        for (int i = 0; i < 4096 && receiveFrom(*relay.socket, s.buffer, from); ++i)
+            if (from.valid()) s.onRelay(relay, from, s.buffer, now);
+    }
+    s.sweep(now);
+}
+
+void Server::wait(int ms) {
+    Impl& s = *impl_;
+    if (!s.socket) return;
+#if defined(_WIN32)
+    std::vector<WSAPOLLFD> fds;
+    fds.push_back({s.socket->s, POLLRDNORM, 0});
+    for (const auto& r : s.relays) fds.push_back({r->socket->s, POLLRDNORM, 0});
+    WSAPoll(fds.data(), static_cast<ULONG>(fds.size()), ms);
+#else
+    std::vector<pollfd> fds;
+    fds.push_back({s.socket->s, POLLIN, 0});
+    for (const auto& r : s.relays) fds.push_back({r->socket->s, POLLIN, 0});
+    ::poll(fds.data(), fds.size(), ms);
+#endif
+}
+
+uint16_t Server::port() const { return impl_->port; }
+
+ServerStats Server::stats() const {
+    ServerStats out = impl_->stats;
+    out.games = impl_->games.size();
+    out.relays = impl_->relays.size();
+    return out;
+}
+
+}  // namespace me::rendezvous

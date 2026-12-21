@@ -47,7 +47,9 @@ json NetworkSettings::write() const {
              {{"tickRate", local.tickRate},
               {"interpolationTicks", local.interpolationTicks},
               {"snapshotBudgetBytes", local.snapshotBudgetBytes},
-              {"mapPort", local.mapPort}}}};
+              {"mapPort", local.mapPort},
+              {"rendezvous", local.rendezvous},
+              {"relay", local.relay}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -100,6 +102,8 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
         jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
         jsonRead(*it, "mapPort", local.mapPort);
+        jsonRead(*it, "rendezvous", local.rendezvous);
+        jsonRead(*it, "relay", local.relay);
     }
     local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
     local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);

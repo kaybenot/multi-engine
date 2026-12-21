@@ -64,6 +64,10 @@ struct NetworkSettings {
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
         uint32_t snapshotBudgetBytes = 0;   // 0: no limit
         bool mapPort = true;                // host co-op: ask the router to forward the port (NAT-PMP, UPnP)
+        // Host co-op over the internet (me/net/Rendezvous.h): "host[:port]" of the game's rendezvous service
+        // (MultiEngineRendezvous). The host gets a code, friends join with Session.Connect("code:<code>"). Empty: none.
+        std::string rendezvous;
+        bool relay = true;                  // ...and its relay for friends whose router blocks a direct path
     } local;
 
     void read(const nlohmann::json& j);

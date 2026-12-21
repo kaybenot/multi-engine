@@ -75,4 +75,6 @@ bool JoinedTransport::stats(ConnectionId connection, TransportStats& out) const 
     return second_ && remote_.count(connection) && second_->stats(connection & ~kRemoteBit, out);
 }
 
+bool JoinedTransport::reach(TransportReach& out) const { return second_ && second_->reach(out); }
+
 }  // namespace me
