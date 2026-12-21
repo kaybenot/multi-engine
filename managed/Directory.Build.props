@@ -13,6 +13,10 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Assembly and NuGet metadata: the engine is under the MIT License (LICENSE). -->
+    <Authors>Kamil Butryn</Authors>
+    <Copyright>Copyright (c) 2026 Kamil Butryn</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <!-- Every project except the generator itself, the tools and the database drivers gets the networking source generator. -->

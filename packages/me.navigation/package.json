@@ -6,6 +6,7 @@
   "category": "Simulation",
   "description": "Navigation meshes (Recast) baked in the background, tile by tile and incrementally, and agents that walk on them (Detour): thousands of NPCs per map instance in a data-oriented system of the server - path requests within a fixed budget per tick, steering along corridors, reciprocal avoidance, Direct movement for crowds or the CharacterController, areas with costs, links (jumps, ladders), carving obstacles, sleeping cells, long paths over kilometers (a graph of tiles), flow fields for crowds going to one place, tiles streamed with the cells on clients of open worlds. Queries for game code on the server (and on clients when switched on): SamplePosition, Raycast, Linecast, FindPath.",
   "author": "Multi Engine",
+  "license": "MIT",
   "url": "https://github.com/recastnavigation/recastnavigation",
   "dependencies": {
     "me.netcode": "^0.4.0"

@@ -6,6 +6,7 @@
   "category": "Gameplay",
   "description": "Judging fast interactions between entities as one of the parties saw them: types with policies (TargetView, SourceView, ServerTime) and compensation limits, a deferred queue that waits for the judge's inputs covering the moment it saw the contact, resolvers written by the game (pure functions of a context with the parties as the judge saw them), results applied in a fixed order and sent to everyone who sees a party, the judge's client predicting the result the moment it sees the contact, corrections, a log of resolutions with their reasons. No combat rules in the engine.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
     "me.netcode": "^0.4.1"
   },
