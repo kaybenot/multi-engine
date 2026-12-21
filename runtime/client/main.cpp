@@ -485,8 +485,18 @@ int main(int argc, char** argv) {
         for (const nlohmann::json& scene : loadMapScenes(*map, content, &warnings)) load(scene);
         for (const auto& w : warnings) logWarn("{}: {}", name, w);
     };
-    setup.connectRemote = [defaultPort = serverPort, encrypt = project.get<NetworkSettings>().security.encryption](const std::string& address,
-                                                                                                             std::string* err) {
+    setup.connectRemote = [defaultPort = serverPort, encrypt = project.get<NetworkSettings>().security.encryption,
+                           rendezvous = project.get<NetworkSettings>().local.rendezvous,
+                           relay = project.get<NetworkSettings>().local.relay](const std::string& address, std::string* err) {
+        if (address.starts_with("code:")) {  // host co-op over the internet: a friend's game by its code (Session.JoinCode)
+            if (rendezvous.empty()) {
+                if (err) *err = "joining by a code needs Project Settings > Network > Local game > Rendezvous service";
+                return std::unique_ptr<ITransport>();
+            }
+            EnetClientSettings settings;
+            settings.encrypt = encrypt;
+            return joinEnet({.rendezvous = rendezvous, .code = address.substr(5), .relay = relay}, settings, err);
+        }
         std::string rest = address;
         const std::string key = takeServerKey(rest);  // "host:port#<the server's public key>"
         std::string host = rest;
@@ -509,9 +519,11 @@ int main(int argc, char** argv) {
     setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
     setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients,
                           perAddress = network.security.maxConnectionsPerAddress,
-                          encrypt = network.security.encryption, mapPort = network.local.mapPort,
-                          product = project.player.productName](uint16_t port, std::string* err) {
+                          encrypt = network.security.encryption, mapPort = network.local.mapPort, rendezvous = network.local.rendezvous,
+                          relay = network.local.relay, product = project.player.productName](uint16_t port, std::string* err) {
         EnetServerSettings listen;
+        listen.rendezvous = rendezvous;  // friends on the internet join with a code (Session.JoinCode)
+        listen.relay = relay;
         listen.port = port ? port : defaultPort;
         listen.maxConnectionsPerAddress = perAddress;
         listen.encrypt = encrypt;  // a new key every time: encrypted, friends cannot verify the host

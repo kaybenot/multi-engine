@@ -40,6 +40,7 @@ public:
     void update() override;
     void flush() override;
     bool stats(ConnectionId connection, TransportStats& out) const override;
+    bool reach(TransportReach& out) const override;  // the second transport's (in memory: nobody reaches it)
 
 private:
     ITransport& primary_;

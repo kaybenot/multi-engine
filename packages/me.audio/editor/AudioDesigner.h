@@ -125,6 +125,7 @@ private:
     void findUses(EditorContext& context, const AssetInfo& info);
 
     std::filesystem::path path_;
+    std::filesystem::path openNested_;  // a nested event to open at the next draw (the inspector's Open)
     AssetDocument doc_;
     AssetId asset_ = 0;
     audio::AudioEventDesc event_;

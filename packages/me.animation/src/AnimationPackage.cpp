@@ -7,6 +7,7 @@
 #include "me/animation/AnimationSystem.h"
 #include "me/netcode/NetcodeHooks.h"
 #include "me/packages/Package.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/rendering/SkinnedPose.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
@@ -33,9 +34,16 @@ public:
 
     // Clients pose what they draw. The server poses nothing: it runs the animator state machines
     // (states, gameplay events), which need no poses.
-    void onClientCreated(ClientHost& client) override { client.addSystem(std::make_unique<anim::AnimationSystem>(client.world(), &client)); }
+    void configure(const ProjectSettings& settings) override { settings_ = settings.get<anim::AnimationSettings>(); }
+    void onClientCreated(ClientHost& client) override {
+        auto system = std::make_unique<anim::AnimationSystem>(client.world(), &client);
+        system->setSettings(settings_);
+        client.addSystem(std::move(system));
+    }
     void onInstanceCreated(MapInstance& instance) override {
-        instance.addSystem(std::make_unique<anim::AnimationServerSystem>(instance.world(), &instance));
+        auto system = std::make_unique<anim::AnimationServerSystem>(instance.world(), &instance);
+        system->setSettings(settings_);
+        instance.addSystem(std::move(system));
     }
 
     static bool locateBone(const World& world, EntityId entity, const char* bone, Vec3& position, Quat& rotation) {
@@ -57,6 +65,9 @@ public:
         if (system && system->pose(entity, out)) return true;
         return anim::PoseOverrides::instance().pose(world, entity, out);  // the editor's previews
     }
+
+private:
+    anim::AnimationSettings settings_;
 };
 
 }  // namespace

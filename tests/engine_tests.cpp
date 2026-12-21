@@ -35,6 +35,7 @@
 #include "me/net/EnetTransport.h"
 #include "me/net/HttpServer.h"
 #include "me/net/PortMapping.h"
+#include "me/net/Rendezvous.h"
 #include "me/net/SecureChannel.h"
 #include "me/net/JoinedTransport.h"
 #include "me/runtime/RemoteProfiler.h"
@@ -989,7 +990,7 @@ static void testReplicationConverges() {
     ps.clientCount = 3;
     ps.network = {.latencyMs = 80, .jitterMs = 40, .lossPercent = 15};
     ps.server.interestRadius = 150;
-    ps.server.snapshotBudgetBytes = 600;  // small budget => exercises prioritization/starvation
+    ps.server.snapshotBudgetBytes = 300;  // small budget => exercises prioritization/starvation
     PlaySession session(module, ps);
     CHECK(session.start());
 
@@ -2032,6 +2033,148 @@ static void testEnetEncryption() {
 
 // ---------------------------------------------------------------- port mapping for host co-op (me/net/PortMapping.h)
 
+// Host co-op over the internet (docs/design/network-security.md, section 6): a host registers with a rendezvous service and
+// gets a code; one guest joins by the code over a punched direct path, another through the service's relay. On one
+// machine every path is direct, so the relay is forced (punch = false); the packets still go through the relay port.
+static void testRendezvous() {
+    namespace rv = me::rendezvous;
+    // The protocol
+    rv::Message m;
+    m.type = rv::Type::JoinInfo;
+    m.code = "K7QM2X";
+    m.nonce = 0x0102030405060708ull;
+    m.publicAddress = {0xCB007105, 7777};
+    m.localAddress = {0xC0A80102, 7777};
+    m.identity[0] = 9;
+    m.relayPort = 40001;
+    m.flags = rv::kFlagRelay;
+    const std::vector<uint8_t> bytes = rv::encode(m);
+    rv::Message back;
+    CHECK(bytes.size() == rv::kMessageSize && rv::decode(bytes, back));
+    CHECK(back.type == m.type && back.code == m.code && back.nonce == m.nonce && back.publicAddress == m.publicAddress &&
+          back.localAddress == m.localAddress && back.identity == m.identity && back.relayPort == 40001 && back.flags == rv::kFlagRelay);
+    CHECK(rv::toString(m.publicAddress) == "203.0.113.5:7777");
+    std::vector<uint8_t> other = bytes;
+    other[4] = rv::kVersion + 1;
+    CHECK(!rv::decode(other, back));  // another version
+    CHECK(!rv::decode(std::span(bytes).first(40), back));
+    CHECK(rv::normalizeCode("k7qm-2x") == "K7QM2X" && rv::normalizeCode("K7QM2") == "" && rv::normalizeCode("K7QM2O") == "");
+
+    rv::Server service;
+    std::string error;
+    rv::ServerOptions options;
+    options.port = 0;
+    options.bindAddress = "127.0.0.1";
+    CHECK(service.start(options, &error));
+    if (!service.port()) {
+        std::printf("  %s\n", error.c_str());
+        return;
+    }
+    const std::string serviceAddress = "127.0.0.1:" + std::to_string(service.port());
+
+    EnetServerSettings net{.port = 47396, .maxClients = 8, .bindAddress = "127.0.0.1"};
+    net.rendezvous = serviceAddress;
+    PublicKey hostKey{};
+    auto host = listenEnet(net, &error, &hostKey);
+    CHECK(host != nullptr);
+    if (!host) {
+        std::printf("  %s\n", error.c_str());
+        return;
+    }
+    struct Side {
+        std::unique_ptr<ITransport> transport;
+        bool connected = false, closed = false;
+        std::string reason;
+        std::vector<std::string> received;
+    };
+    std::vector<ConnectionId> guests;
+    std::vector<std::string> hostReceived;
+    auto pump = [&](std::vector<Side*> sides, auto done) {
+        for (int i = 0; i < 600 && !done(); ++i) {
+            service.update();
+            host->update();
+            NetEvent ev;
+            while (host->poll(ev)) {
+                if (ev.type == NetEvent::Type::Connected) guests.push_back(ev.connection);
+                if (ev.type == NetEvent::Type::Message) {
+                    hostReceived.emplace_back(ev.data.begin(), ev.data.end());
+                    host->send(ev.connection, Channel::Reliable, ev.data);  // echo
+                }
+            }
+            host->flush();
+            for (Side* side : sides) {
+                side->transport->update();
+                while (side->transport->poll(ev)) {
+                    if (ev.type == NetEvent::Type::Connected) side->connected = true;
+                    if (ev.type == NetEvent::Type::Disconnected) {
+                        side->closed = true;
+                        side->reason.assign(ev.data.begin(), ev.data.end());
+                    }
+                    if (ev.type == NetEvent::Type::Message) side->received.emplace_back(ev.data.begin(), ev.data.end());
+                }
+                side->transport->flush();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+
+    // The host registers and gets a code.
+    TransportReach reach;
+    pump({}, [&] { return host->reach(reach) && !reach.joinCode.empty(); });
+    CHECK(reach.joinCode.size() == rv::kCodeLength && reach.publicAddress == "127.0.0.1:47396");
+    CHECK(service.stats().games == 1);
+
+    // A guest joins by the code over a direct path (the host's key comes from the service and is checked).
+    EnetJoinSettings join{.rendezvous = serviceAddress, .code = reach.joinCode};
+    Side direct{joinEnet(join, EnetClientSettings{}, &error)};
+    CHECK(direct.transport != nullptr);
+    if (!direct.transport) return;
+    pump({&direct}, [&] { return direct.connected || direct.closed; });
+    CHECK(direct.connected);
+    const std::string hello = "hello host";
+    direct.transport->send(1, Channel::Reliable, std::span(reinterpret_cast<const uint8_t*>(hello.data()), hello.size()));
+    pump({&direct}, [&] { return !direct.received.empty(); });
+    CHECK(direct.received.size() == 1 && direct.received[0] == hello);
+    CHECK(service.stats().relayedPackets == 0);
+
+    // Another one through the relay.
+    join.punch = false;
+    Side relayed{joinEnet(join, EnetClientSettings{}, &error)};
+    CHECK(relayed.transport != nullptr);
+    if (!relayed.transport) return;
+    pump({&direct, &relayed}, [&] { return relayed.connected || relayed.closed; });
+    CHECK(relayed.connected && service.stats().relays == 1);
+    const std::string relayedHello = "through the relay";
+    relayed.transport->send(1, Channel::Reliable, std::span(reinterpret_cast<const uint8_t*>(relayedHello.data()), relayedHello.size()));
+    pump({&direct, &relayed}, [&] { return !relayed.received.empty(); });
+    CHECK(relayed.received.size() == 1 && relayed.received[0] == relayedHello);
+    CHECK(guests.size() == 2 && service.stats().relayedPackets > 0);
+    std::printf("  code %s, relay: %llu packets, %llu bytes\n", reach.joinCode.c_str(), static_cast<unsigned long long>(service.stats().relayedPackets),
+                static_cast<unsigned long long>(service.stats().relayedBytes));
+
+    // A wrong code, and a key that is not the host's.
+    Side wrong{joinEnet({.rendezvous = serviceAddress, .code = reach.joinCode == "AAAAAA" ? "BBBBBB" : "AAAAAA"}, EnetClientSettings{}, &error)};
+    pump({&wrong}, [&] { return wrong.connected || wrong.closed; });
+    CHECK(!wrong.connected && wrong.reason.find("no game") != std::string::npos);
+    EnetClientSettings pinned;
+    pinned.serverKey = PublicKey{};
+    pinned.serverKey->fill(7);
+    Side impostor{joinEnet({.rendezvous = serviceAddress, .code = reach.joinCode}, pinned, &error)};
+    pump({&impostor}, [&] { return impostor.connected || impostor.closed; });
+    CHECK(!impostor.connected && impostor.closed);
+    CHECK(joinEnet({.rendezvous = serviceAddress, .code = "no!"}, EnetClientSettings{}, &error) == nullptr && error.find("not a game code") != std::string::npos);
+
+    // The host closes the game: the service forgets the code and its relays.
+    direct.transport.reset();
+    relayed.transport.reset();
+    host.reset();
+    for (int i = 0; i < 20 && service.stats().games; ++i) {
+        service.wait(10);
+        service.update();
+    }
+    CHECK(service.stats().games == 0 && service.stats().relays == 0);
+}
+
 static void testPortMapping() {
     // NAT-PMP packets
     const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
@@ -2324,6 +2467,11 @@ static void testHostCoop() {
         void disconnect(ConnectionId c) override { to.disconnect(c); }
         void update() override { to.update(); }
         void flush() override { to.flush(); }
+        bool reach(TransportReach& out) const override {  // as if a rendezvous service had answered
+            out.publicAddress = "203.0.113.5:7777";
+            out.joinCode = "K7QM2X";
+            return true;
+        }
     };
     auto friends = std::make_unique<LoopbackNetwork>(7);
     int listens = 0;
@@ -2371,6 +2519,8 @@ static void testHostCoop() {
     CHECK(session.openToNetwork(*host, 0, &error));  // C#: Session.OpenToNetwork()
     CHECK(session.openToNetworkActive() && listens == 1 && askedPort == 0);
     CHECK(session.openToNetwork(0, &error) && listens == 1);  // already open: nothing new
+    TransportReach reach;
+    CHECK(session.networkReach(*host, reach) && reach.joinCode == "K7QM2X" && reach.publicAddress == "203.0.113.5:7777");  // Session.JoinCode
 
     guest = std::make_unique<ClientHost>(friends->connect(), components, rpcs, clientSettings(project));
     for (int i = 0; i < 180; ++i) frame();
@@ -2391,7 +2541,7 @@ static void testHostCoop() {
 
     // Closed to the network: the guest is dropped, the host plays on.
     session.closeToNetwork(*host);
-    CHECK(!session.openToNetworkActive());
+    CHECK(!session.openToNetworkActive() && !session.networkReach(*host, reach));
     for (int i = 0; i < 30; ++i) frame();
     CHECK(server.clients().size() == 1 && host->connected());
     CHECK(guest->closed() || !guest->connected());
@@ -3297,6 +3447,166 @@ static void testPhysicsJoints() {
     CHECK(created.size() == 2 && created[0] != leaf && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->connected == created[1]);
 }
 
+// More joints: cone limits of a ragdoll limb (swing towards `normal` and across it), a six-degrees-of-freedom
+// joint with locked, limited and free axes, gears turning with their hinges (and going with them), a pulley,
+// and several joints on one body (Joint.body), also through a prefab.
+static void testPhysicsJointsMore() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 30;
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    auto tick = [&] {
+        physics.sync(world, dt);
+        physics.step(world, dt);
+        world.events().endFrame();
+    };
+    auto joined = [&](EntityId e, Joint joint) {
+        *world.add<Joint>(e) = joint;
+        return world.get<Joint>(e);
+    };
+    auto near = [](Vec3 a, Vec3 b, float eps) { return std::sqrt(distanceSq(a, b)) < eps; };
+    addBox(world, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+
+    // ---- a ragdoll limb (1 m bone) hanging from a shoulder in the world on a cone joint: the bone may swing
+    // 0.3 rad towards X (`normal`) and 1.0 rad towards Z; pushed hard each way, it stops at its limit
+    auto limb = [&](float x) {
+        const EntityId e = addBox(world, {x, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(e)->gravityScale = 0;
+        Joint cone;
+        cone.type = static_cast<uint32_t>(JointKind::Cone);
+        cone.anchor = {0, 1, 0};  // the top of the bone
+        cone.axis = {0, -1, 0};   // along the bone
+        cone.normal = {1, 0, 0};
+        cone.coneAngle = 0.3f;
+        cone.coneAngle2 = 1.0f;
+        joined(e, cone);
+        return e;
+    };
+    const EntityId towardsX = limb(0), towardsZ = limb(3);
+    tick();
+    physics.addImpulse(towardsX, {20, 0, 0});
+    physics.addImpulse(towardsZ, {0, 0, 20});
+    float swingX = 0, swingZ = 0;
+    auto swing = [&](EntityId e) {
+        const Vec3 bone = rotate(normalize(world.get<Transform>(e)->rotation), Vec3{0, -1, 0});
+        return std::acos(std::clamp(-bone.y, -1.0f, 1.0f));
+    };
+    for (int i = 0; i < 40; ++i) {
+        tick();
+        swingX = std::max(swingX, swing(towardsX));
+        swingZ = std::max(swingZ, swing(towardsZ));
+    }
+    CHECK(swingX > 0.25f && swingX < 0.36f);
+    CHECK(swingZ > 0.9f && swingZ < 1.07f);
+    CHECK(near(world.get<Transform>(towardsX)->position + rotate(normalize(world.get<Transform>(towardsX)->rotation), Vec3{0, 1, 0}), {0, 5, 0}, 0.03f));
+
+    // ---- six degrees of freedom: a crate may only drop 2 m along its Y axis (`normal`), nothing else
+    const EntityId crate = addBox(world, {10, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    Joint six;
+    six.type = static_cast<uint32_t>(JointKind::SixDof);
+    six.axis = {1, 0, 0};
+    six.normal = {0, 1, 0};
+    six.linearMin = {0, -2, 0};
+    joined(crate, six);
+    physics.addImpulse(crate, {5, 0, 5});
+    for (int i = 0; i < 60; ++i) tick();
+    {
+        const Transform* t = world.get<Transform>(crate);
+        CHECK(near(t->position, {10, 3, 0}, 0.03f));
+        CHECK(std::abs(normalize(t->rotation).w) > 0.999f);
+    }
+    // freeing that axis lets it fall to the ground (the limits change in place)
+    world.get<Joint>(crate)->freeAxes = 1u << 1;
+    for (int i = 0; i < 60; ++i) tick();
+    CHECK(std::abs(world.get<Transform>(crate)->position.y) < 0.05f && std::abs(world.get<Transform>(crate)->position.x - 10) < 0.03f);
+
+    // ---- gears: two wheels on hinges (axles along Z), A driven at 1 rad/s; a gear on an entity of its own
+    // (body = A, a second joint on A) makes B turn twice as far the other way
+    auto wheel = [&](float x) {
+        const EntityId e = addBox(world, {x, 5, 0}, {1, 1, 0.2f}, BodyMotion::Dynamic, true);
+        Joint axle;
+        axle.type = static_cast<uint32_t>(JointKind::Hinge);
+        axle.anchor = {0, 0.5f, 0};
+        axle.axis = {0, 0, 1};
+        joined(e, axle);
+        return e;
+    };
+    const EntityId wheelA = wheel(20), wheelB = wheel(23);
+    world.get<Joint>(wheelA)->motor = static_cast<uint32_t>(JointMotor::Velocity);
+    world.get<Joint>(wheelA)->motorTarget = 1.0f;
+    const EntityId gearLink = world.create();
+    Joint gear;
+    gear.type = static_cast<uint32_t>(JointKind::Gear);
+    gear.body = wheelA;
+    gear.connected = wheelB;
+    gear.ratio = 2.0f;
+    joined(gearLink, gear);
+    const size_t before = physics.jointCount();
+    for (int i = 0; i < 15; ++i) tick();
+    CHECK(physics.jointCount() == before + 3);  // two axles and the gear
+    {
+        const float a = world.get<Joint>(wheelA)->position, b = world.get<Joint>(wheelB)->position;
+        CHECK(a > 0.3f && std::abs(b + 2.0f * a) < 0.05f);
+    }
+    // the gear needs both hinges: taking A's axle away takes the gear with it (and nothing crashes)
+    world.remove(reg.idOf(kJointName), wheelA);
+    tick();
+    CHECK(physics.jointCount() == before + 1);
+    *world.add<Joint>(wheelA) = world.get<Joint>(wheelB) ? *world.get<Joint>(wheelB) : Joint{};
+    for (int i = 0; i < 3; ++i) tick();
+    CHECK(physics.jointCount() == before + 3);  // the gear came back with the axle
+
+    // ---- a pulley: 10 kg and 20 kg on one rope over two fixed points; the heavier one goes down, the rope
+    // keeps its length (2.5 m + 2.5 m)
+    const EntityId light = addBox(world, {30, 5, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    const EntityId heavy = addBox(world, {34, 5, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    world.get<RigidBody>(light)->mass = 10;
+    world.get<RigidBody>(heavy)->mass = 20;
+    Joint rope;
+    rope.type = static_cast<uint32_t>(JointKind::Pulley);
+    rope.connected = heavy;
+    rope.anchor = {0, 0.5f, 0};
+    rope.connectedAnchor = {0, 0.5f, 0};
+    rope.pulleyPoint = {30, 8, 0};
+    rope.connectedPulleyPoint = {34, 8, 0};
+    joined(light, rope);
+    for (int i = 0; i < 20; ++i) tick();
+    {
+        const float up = world.get<Transform>(light)->position.y, down = world.get<Transform>(heavy)->position.y;
+        CHECK(up > 5.2f && down < 4.8f);
+        CHECK(std::abs((8 - (up + 0.5f)) + (8 - (down + 0.5f)) - 5.0f) < 0.05f);
+        CHECK(std::abs(world.get<Joint>(light)->position - 5.0f) < 0.05f);
+    }
+
+    // ---- several joints on one body: a plank hung from two ropes, one at each end, stays level
+    const EntityId plank = addBox(world, {40, 5, 0}, {2, 0.1f, 0.5f}, BodyMotion::Dynamic, true);
+    for (float side : {-1.0f, 1.0f}) {
+        Joint hang;
+        hang.type = static_cast<uint32_t>(JointKind::Distance);
+        hang.body = plank;
+        hang.anchor = {side, 0.1f, 0};
+        hang.connectedAnchor = {40 + side, 7, 0};
+        joined(world.create(), hang);
+    }
+    for (int i = 0; i < 30; ++i) tick();
+    CHECK(near(world.get<Transform>(plank)->position, {40, 5, 0}, 0.03f) && std::abs(normalize(world.get<Transform>(plank)->rotation).w) > 0.999f);
+
+    // ---- a prefab: Joint.body points to the part created with it
+    World source(reg);
+    const EntityId part = addBox(source, {0, 0, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    const EntityId holder = source.create();
+    *source.add<Joint>(holder) = Joint{};
+    source.get<Joint>(holder)->body = part;
+    const nlohmann::json prefab{{"entities", nlohmann::json::array({scene::saveEntity(source, holder, true), scene::saveEntity(source, part, true)})}};
+    World target(reg);
+    for (int i = 0; i < 5; ++i) target.create();
+    const std::vector<EntityId> created = scene::loadPrefabEntities(target, prefab);
+    CHECK(created.size() == 2 && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->body == created[1]);
+}
+
 // Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
 // an impulse rises v^2 / 2g (also with another gravity scale), a wall stops a dash, NoJump keeps it on the ground.
 static void testCharacterDrive() {
@@ -4141,6 +4451,16 @@ static void testRemoteProfiler() {
 // A future package's metric (stage 10): registered by it alone, it is in the performance statistics and
 // in a profiler recording as a counter of its own module, with nothing changed in either (a Chart binds to it
 // by name: ui_tests "charts", a metric registered after the document loaded).
+static void testPackageManifestLicense() {
+    PackageManifest m;
+    CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.licensed"}, {"license", "MIT"}}, m));
+    CHECK(m.license == "MIT");
+    PackageManifest back;
+    CHECK(PackageManifest::fromJson(m.toJson(), back) && back.license == "MIT");
+    PackageManifest none;
+    CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.unlicensed"}}, none) && none.license.empty());
+}
+
 static void testFuturePackageMetric() {
     auto& recorder = profiler::Recorder::instance();
     recorder.start("Test", 100);
@@ -4889,8 +5209,295 @@ static void testReplicationFingerprint() {
     // have a credential), one frame later than before: 150 snapshots instead of 151.
     // Transform rotation as a quaternion: the demo's NPCs turn every tick, which now costs 32 bits
     // ("smallest three") instead of a 12-bit yaw; spawns are smaller (no reliable pitch / roll).
-    const ReplicationFingerprint before{2704, 120857, 456, 0, {36413, 49240, 36233}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 9 (crowds, docs/design/crowd-replication.md): numeric fields as differences to confirmed values and the
+    // distance-based send rate halve the unreliable bytes (120857 before).
+    const ReplicationFingerprint before{2704, 60473, 456, 0, {21695, 22537, 18102}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
+}
+
+// ---------------------------------------------------------------- crowds (docs/design/crowd-replication.md)
+
+// Numeric fields as differences to a confirmed value: the same bits as the full encoding gives, fewer of them, angles the
+// short way round, and a difference to a value the client does not have is skipped without losing the stream.
+static void testDeltaFields() {
+    struct D {
+        int32_t i;
+        uint64_t u;
+        float q;
+        float a;
+        Vec3 p;
+        float raw;
+    };
+    ComponentRegistry reg;
+    CHECK(reg.add<D>("T.Delta", {ME_FIELD(D, i, Int, Unreliable), ME_FIELD(D, u, UInt, Unreliable), ME_FIELD_Q(D, q, Float, Unreliable, 16, -100.0f, 100.0f),
+                                 ME_FIELD_ANGLE(D, a, Float, Unreliable, 24), ME_FIELD_Q(D, p, Vec3, Unreliable, 24, -kWorldExtent, kWorldExtent),
+                                 ME_FIELD(D, raw, Float, Unreliable)}));
+    reg.finalize();
+    const ComponentDesc& desc = reg.get(reg.idOf("T.Delta"));
+    CHECK(proto::deltaLaneCount(desc) == 7);  // i, u, q, a, p x 3; raw floats are sent as they are
+    const uint64_t all = desc.allFieldsMask();
+    const D before{1000000, 5000000000ull, 12.3f, kPi - 0.0001f, {1000.0f, 2.0f, -3000.0f}, 1.5f};
+    const D after{1000003, 5000000007ull, 12.31f, -kPi + 0.0001f, {1000.25f, 2.0f, -3000.5f}, 2.5f};
+
+    // tick 10: in full, recorded by the client
+    proto::DeltaHistory history;
+    BitWriter full;
+    CHECK(proto::writeSnapshotFields(full, desc, reinterpret_cast<const uint8_t*>(&before), all, {}) == 0);
+    D seen{};
+    uint64_t missing = 0;
+    {
+        BitReader r(full.bytes());
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&seen), all, 10, &history, true, &missing) && missing == 0);
+    }
+    D expected{};  // what the old full encoding gives
+    {
+        BitWriter w;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&before), all);
+        BitReader r(w.bytes());
+        CHECK(proto::readFields(r, desc, reinterpret_cast<uint8_t*>(&expected), all));
+    }
+    CHECK(std::memcmp(&seen, &expected, sizeof(D)) == 0);
+
+    // tick 14: differences to tick 10 (the server's acked copy holds the raw values it sent then); the angle crossed
+    // from +pi to -pi: a small difference the short way round
+    const Tick fieldTicks[6] = {10, 10, 10, 10, 10, 10};
+    BitWriter delta;
+    CHECK(proto::writeSnapshotFields(delta, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), fieldTicks, 14}) == 5);
+    delta.writeBits(0x2A, 6);  // whatever follows must still be read right
+    BitWriter afterFull;
+    proto::writeSnapshotFields(afterFull, desc, reinterpret_cast<const uint8_t*>(&after), all, {});
+    std::printf("  one component: %zu bits in full, %zu as differences\n", afterFull.bitCount(), delta.bitCount() - 6);
+    CHECK(delta.bitCount() - 6 < afterFull.bitCount() * 2 / 3);
+    {
+        BitReader r(delta.bytes());
+        D now = seen;
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&now), all, 14, &history, true, &missing) && missing == 0);
+        CHECK(r.readBits(6) == 0x2A);
+        D want{};
+        BitWriter w;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&after), all);
+        BitReader rf(w.bytes());
+        CHECK(proto::readFields(rf, desc, reinterpret_cast<uint8_t*>(&want), all));
+        CHECK(std::memcmp(&now, &want, sizeof(D)) == 0);  // bit for bit what the full encoding gives
+        CHECK(now.i == 1000003 && now.u == 5000000007ull && std::abs(now.a - (-kPi + 0.0001f)) < 1e-5f);
+    }
+    // a client without tick 10 (another history): those fields are left alone and reported, the rest is read
+    {
+        proto::DeltaHistory empty;
+        BitReader r(delta.bytes());
+        D now{};
+        missing = 0;
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&now), all, 14, &empty, true, &missing));
+        CHECK(missing == (all & ~(uint64_t{1} << 5)) && now.raw == 2.5f && now.i == 0);
+        CHECK(r.readBits(6) == 0x2A);
+    }
+    // a baseline older than the window: in full
+    const Tick old[6] = {1, 1, 1, 1, 1, 1};
+    BitWriter tooOld;
+    CHECK(proto::writeSnapshotFields(tooOld, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), old, 1 + proto::kDeltaWindow}) == 0);
+    // malformed: an age of 0
+    BitWriter bad;
+    bad.writeBool(true);
+    bad.writeBits(0, proto::kDeltaAgeBits);
+    bad.writeBits(0, 8);
+    BitReader r(bad.bytes());
+    D sink{};
+    CHECK(!proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&sink), 1, 20, &history, true, &missing));
+}
+
+namespace {
+struct CrowdHot {
+    int32_t count = 0;
+};
+struct CrowdCold {
+    int32_t count = 0;
+};
+// A crowd around a player who stands still: NPCs walking in circles at every distance up to the view distance.
+class CrowdModule final : public IGameModule {
+public:
+    const char* name() const override { return "crowd-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        c.add<CrowdHot>("T.CrowdHot", {ME_FIELD(CrowdHot, count, Int, Unreliable)});
+        c.add<CrowdCold>("T.CrowdCold", {ME_FIELD(CrowdCold, count, Int, Unreliable)});
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(MapInstance& s, CrowdModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            std::mt19937 rng(7);
+            std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+            for (int i = 0; i < m_.count; ++i) {
+                const EntityId e = w.create();
+                Npc npc{e, 5.0f + 105.0f * std::sqrt(unit(rng)), unit(rng) * 2 * kPi, 1.5f / (5.0f + 10.0f * unit(rng))};
+                npcs_.push_back(npc);
+                w.add<Transform>(e)->position = place(npc, 0.0f);
+                if (m_.counters) {
+                    if (i % 2) w.add<CrowdHot>(e);
+                    else w.add<CrowdCold>(e);
+                }
+            }
+        }
+        void onClientConnected(ClientId c) override {
+            const EntityId e = s_.world().create();
+            s_.world().add<Transform>(e);
+            s_.world().setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+        void onTick(float dt) override {
+            if (!m_.moving) return;
+            time_ += dt;
+            World& w = s_.world();
+            for (const Npc& npc : npcs_) {
+                Transform* t = w.get<Transform>(npc.entity);
+                t->position = place(npc, time_);
+                t->rotation = quatFromYawPitchRoll(npc.phase + npc.speed * time_);
+                if (auto* hot = w.get<CrowdHot>(npc.entity)) ++hot->count;
+                if (auto* cold = w.get<CrowdCold>(npc.entity)) ++cold->count;
+            }
+        }
+
+    private:
+        struct Npc {
+            EntityId entity;
+            float radius, phase, speed;
+        };
+        static Vec3 place(const Npc& n, float t) {
+            const float a = n.phase + n.speed * t;
+            return {n.radius * std::cos(a), 0.0f, n.radius * std::sin(a)};
+        }
+        MapInstance& s_;
+        CrowdModule& m_;
+        std::vector<Npc> npcs_;
+        float time_ = 0.0f;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    int count = 300;
+    bool counters = false;
+    bool moving = true;
+};
+
+struct CrowdRun {
+    uint64_t unreliableBytes = 0, deltaFields = 0, deferred = 0, truncated = 0;
+    size_t mismatches = 0, known = 0;
+    float stalledFrames = 0.0f;  // share of frames in which a far NPC stood still on the client while it walked
+    double hotLag = 0.0, coldLag = 0.0;  // ticks the counters are behind on the client, on average
+    float tickMs = 0.0f;                 // the server's tick while the crowd walked (smoothed)
+};
+
+CrowdRun runCrowd(bool deltas, uint32_t farInterval, uint32_t budget, bool counters, float hotPriority) {
+    CrowdModule module;
+    module.counters = counters;
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.network = {.latencyMs = 50};
+    ps.server.snapshotBudgetBytes = budget;
+    ps.server.crowd.deltaCompression = deltas;
+    ps.server.crowd.farSendInterval = farInterval;
+    if (hotPriority != 1.0f) ps.server.crowd.priorities = {{"T.CrowdHot", hotPriority}};
+    ps.seed = 5;
+    PlaySession session(module, ps);
+    CrowdRun run;
+    if (!session.start()) return run;
+    const float dt = 1.0f / 60.0f;
+    MapInstance& server = *session.server().defaultInstance();
+    World& sw = server.world();
+    ClientHost& client = session.client(0);
+    // a far NPC (about 100 m away) to watch on the client
+    EntityId far = kInvalidEntity;
+    for (EntityId e : sw.entitiesWith(sw.registry().idOf(kTransformName)))
+        if (const auto* t = sw.get<Transform>(e); t && std::sqrt(t->position.x * t->position.x + t->position.z * t->position.z) > 95.0f) {
+            far = e;
+            break;
+        }
+    Vec3 last{};
+    int frames = 0, stalled = 0;
+    uint64_t lagSamples = 0;
+    for (int i = 0; i < 60 * 8; ++i) {
+        session.update(dt);
+        Transform seen;
+        if (i > 60 * 3 && client.sampleTransform(far, seen)) {
+            ++frames;
+            if (distanceSq(seen.position, last) < 1e-8f) ++stalled;
+            last = seen.position;
+        }
+        if (counters && i > 60 * 3 && i % 10 == 0) {
+            for (EntityId e : sw.entitiesWith(sw.registry().idOf("T.CrowdHot")))
+                if (const auto* c = client.world().get<CrowdHot>(e)) run.hotLag += sw.get<CrowdHot>(e)->count - c->count, ++lagSamples;
+            for (EntityId e : sw.entitiesWith(sw.registry().idOf("T.CrowdCold")))
+                if (const auto* c = client.world().get<CrowdCold>(e)) run.coldLag += sw.get<CrowdCold>(e)->count - c->count;
+        }
+    }
+    if (lagSamples) run.hotLag /= static_cast<double>(lagSamples), run.coldLag /= static_cast<double>(lagSamples);
+    run.stalledFrames = frames ? static_cast<float>(stalled) / static_cast<float>(frames) : 1.0f;
+    run.tickMs = server.stats().tickMsAverage;
+    module.moving = false;
+    for (int i = 0; i < 60 * 3; ++i) session.update(dt);
+    const auto& stats = server.stats();
+    run.unreliableBytes = stats.unreliableBytes;
+    run.deltaFields = stats.deltaFields;
+    run.deferred = stats.updatesDeferred;
+    run.truncated = stats.snapshotsTruncated;
+    sw.forEachEntity([&](EntityId e) {
+        if (!server.knows(client.id(), e)) return;
+        ++run.known;
+        const auto* st = sw.get<Transform>(e);
+        const auto* ct = client.world().get<Transform>(e);
+        if (!st || !ct || std::sqrt(distanceSq(st->position, ct->position)) > 0.01f || angleBetween(st->rotation, ct->rotation) > 0.01f) ++run.mismatches;
+        if (const auto* h = sw.get<CrowdHot>(e)) {
+            const auto* c = client.world().get<CrowdHot>(e);
+            if (!c || c->count != h->count) ++run.mismatches;
+        }
+    });
+    return run;
+}
+}  // namespace
+
+// A crowd: fewer bytes with differences, fewer again with the distance-based send rate, the same state on the client in the
+// end, far entities still moving smoothly; and with a small budget, the component type with the higher priority goes first.
+static void testCrowdReplication() {
+    {  // Project Settings > Network > Crowds reach the server
+        NetworkSettings n;
+        n.crowd.deltaCompression = false;
+        n.crowd.farSendInterval = 5;
+        n.crowd.priorities = {{"T.CrowdHot", 3.0f}};
+        NetworkSettings back;
+        back.read(nlohmann::json::parse(n.write().dump()));
+        CHECK(!back.crowd.deltaCompression && back.crowd.farSendInterval == 5 && back.crowd.priorities.size() == 1 &&
+              back.crowd.priorities[0].first == "T.CrowdHot" && back.crowd.priorities[0].second == 3.0f);
+        back.read(nlohmann::json::parse(R"({"crowd": {"farSendInterval": 99, "priorities": {"X": -4}}})"));
+        CHECK(back.crowd.farSendInterval == 8 && back.crowd.priorities[0].second == 0.01f);
+        ProjectSettings ps;
+        ps.set(n);
+        const ServerSettings server = serverSettings(ps);
+        CHECK(!server.crowd.deltaCompression && server.crowd.farSendInterval == 5 && server.crowd.priorities.size() == 1);
+    }
+    const CrowdRun off = runCrowd(false, 1, 60000, false, 1.0f);
+    const CrowdRun deltas = runCrowd(true, 1, 60000, false, 1.0f);
+    const CrowdRun both = runCrowd(true, 3, 60000, false, 1.0f);
+    std::printf("  300 NPCs, 8 s at 20 Hz, unreliable bytes: %llu in full, %llu with differences (%llu fields), %llu with the send rate too (%llu updates deferred)\n",
+                (unsigned long long)off.unreliableBytes, (unsigned long long)deltas.unreliableBytes, (unsigned long long)deltas.deltaFields,
+                (unsigned long long)both.unreliableBytes, (unsigned long long)both.deferred);
+    std::printf("  a far NPC stood still in %.1f%% / %.1f%% / %.1f%% of the frames; server tick %.3f / %.3f / %.3f ms\n", off.stalledFrames * 100,
+                deltas.stalledFrames * 100, both.stalledFrames * 100, off.tickMs, deltas.tickMs, both.tickMs);
+    CHECK(off.known == 301 && deltas.known == 301 && both.known == 301);
+    CHECK(off.mismatches == 0 && deltas.mismatches == 0 && both.mismatches == 0);
+    CHECK(off.deltaFields == 0 && deltas.deltaFields > 0 && deltas.deferred == 0 && both.deferred > 0);
+    CHECK(deltas.unreliableBytes < off.unreliableBytes * 4 / 5);
+    CHECK(both.unreliableBytes < deltas.unreliableBytes * 4 / 5);
+    CHECK(both.stalledFrames < 0.05f);  // interpolated over the longer gaps, not held
+
+    // priorities: a budget too small for everything; T.CrowdHot entities come first
+    const CrowdRun even = runCrowd(true, 1, 1500, true, 1.0f);
+    const CrowdRun hot = runCrowd(true, 1, 1500, true, 4.0f);
+    std::printf("  budget 1500 B: counters behind by %.1f / %.1f ticks (equal priority), %.1f / %.1f (T.CrowdHot priority 4)\n", even.hotLag,
+                even.coldLag, hot.hotLag, hot.coldLag);
+    CHECK(even.truncated > 0 && hot.truncated > 0);
+    CHECK(hot.hotLag < hot.coldLag * 0.75);
+    CHECK(hot.hotLag < even.hotLag);
+    CHECK(hot.mismatches == 0);  // everything arrives once nothing changes
 }
 
 // ---------------------------------------------------------------- maps
@@ -5931,6 +6538,7 @@ int main(int argc, char** argv) {
         {"secure channel (key exchange, sealed packets, replays)", testSecureChannel},
         {"encrypted connections over ENet", testEnetEncryption},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
+        {"rendezvous, hole punching and relay for host co-op", testRendezvous},
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
@@ -5947,6 +6555,7 @@ int main(int argc, char** argv) {
         {"physics collision layers", testPhysicsLayers},
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
         {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
+        {"physics joints (cone, six degrees of freedom, gears, pulleys, several on one body)", testPhysicsJointsMore},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
@@ -5954,11 +6563,14 @@ int main(int argc, char** argv) {
         {"performance", testPerformance},
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
+        {"package manifest license", testPackageManifestLicense},
         {"a future package's metric", testFuturePackageMetric},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
+        {"delta fields (crowds)", testDeltaFields},
+        {"crowd replication", testCrowdReplication},
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},

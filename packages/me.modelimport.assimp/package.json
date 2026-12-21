@@ -6,10 +6,11 @@
   "category": "Assets",
   "description": "Imports 3D models (FBX, glTF, OBJ, DAE, 3DS, PLY, STL) through assimp and converts them into the engine's formats in Library/Imported: the .mesh, and for skinned or animated models the skeleton (.skel) and the animation clips (.anim). Editor only: games load the converted files and never contain assimp.",
   "author": "Multi Engine",
+  "license": "MIT",
   "url": "https://github.com/assimp/assimp",
   "dependencies": {
     "me.rendering": "^0.4.0",
-    "me.animation": "^0.10.0"
+    "me.animation": "^0.11.0"
   },
   "optionalDependencies": {
     "me.physics": "^0.4.0"

@@ -26,6 +26,7 @@
 #include "me/animation/BlendTree.h"
 #include "me/core/Log.h"
 #include "me/packages/Package.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
@@ -122,6 +123,28 @@ public:
     // .clip files compile into Library/Imported/<id>.anim (what every process plays)
     bool importsFile(const fs::path& file) const override { return file.extension() == ".clip"; }
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override { return anim::importOutdatedClips(assets, force); }
+
+    // Project Settings > Animation: pose update LOD and hit capsules (me/animation/AnimationSettings.h)
+    std::vector<std::string> settingsPages() const override { return {"Animation"}; }
+    bool drawSettingsPage(const std::string& page, ProjectSettings& settings) override {
+        if (page != "Animation") return false;
+        anim::AnimationSettings s = settings.get<anim::AnimationSettings>();
+        bool changed = false;
+        ImGui::SeparatorText(tr("Pose update LOD"));
+        changed |= ImGui::Checkbox(tr("Fewer poses far away"), &s.poseLod);
+        ui::hint(tr("Skinned models far from every camera get new bones less often; their clips still run every frame, and a transition "
+                    "that starts poses them at once."));
+        ImGui::BeginDisabled(!s.poseLod);
+        const char* steps[] = {tr("Every 2nd frame beyond"), tr("Every 4th frame beyond"), tr("Every 8th frame beyond")};
+        for (int i = 0; i < 3; ++i) changed |= ui::sliderFloat(steps[i], &s.lodDistances[i], 0.0f, 300.0f, "%.0f m", 0.0f, 100000.0f, 1.0f);
+        ui::hint(tr("Meters from the nearest camera. 0 switches a step off."));
+        ImGui::EndDisabled();
+        ImGui::SeparatorText(tr("Hit capsules"));
+        changed |= ui::sliderFloat(tr("Thinnest bone"), &s.hitCapsuleMinRadius, 0.0f, 0.1f, "%.3f m", 0.0f, 1.0f, 0.001f);
+        ui::hint(tr("Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none."));
+        if (changed) settings.set(s);
+        return true;
+    }
 
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);

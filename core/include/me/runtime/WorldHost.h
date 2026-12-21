@@ -11,6 +11,7 @@
 // The C functions of a package's C# assembly get the calling world's host as an opaque pointer
 // (CurrentWorld.NativeHost): it is the WorldHost (worldHostOf()).
 #include <memory>
+#include <string_view>
 
 #include "me/core/Types.h"
 #include "me/runtime/HostSystem.h"
@@ -48,6 +49,9 @@ public:
     T* findHostSystem() const {
         return hostSystems().find<T>();
     }
+
+    // The map the world is of (a client: the map the server put it in; "" before that, or without maps).
+    virtual std::string_view hostMap() const { return {}; }
 };
 
 // The host behind the pointer a package's C functions get from C# (null stays null).
