@@ -4,7 +4,7 @@
   "version": "0.5.0",
   "engine": "0.4.0",
   "category": "Audio",
-  "description": "3D sound by Valve's Steam Audio (Apache-2.0) for the me.audio package: binaural rendering with an HRTF (above, below and behind you on headphones; your own .sofa HRTF if you like), speaker panning, distance attenuation and air absorption, per 3D audio event; and acoustics from the scene's AcousticGeometry boxes: occlusion and transmission through walls by material, and the reverb of the room the listener is in (a reflection simulation on a thread of its own, parametric reverb). Settings in Project Settings > Audio.",
+  "description": "3D sound by Valve's Steam Audio (Apache-2.0) for the me.audio package: binaural rendering with an HRTF (above, below and behind you on headphones; your own .sofa HRTF if you like), speaker panning, distance attenuation and air absorption, per 3D audio event; and acoustics from the scene's AcousticGeometry (boxes, model meshes, terrain): occlusion and transmission through walls by material, the reverb of the room the listener is in (a reflection simulation on a thread of its own; parametric, or convolution in ambisonics), and AcousticProbes baked in the editor: baked reverb and pathing (sound around corners and through doors). Settings in Project Settings > Audio.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://valvesoftware.github.io/steam-audio/",

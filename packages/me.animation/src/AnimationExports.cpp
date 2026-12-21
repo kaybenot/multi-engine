@@ -2,9 +2,11 @@
 // [DllImport("me.animation")].
 #include <cstring>
 #include <string_view>
+#include <vector>
 
 #include "me/animation/AnimationSystem.h"
 #include "me/core/Export.h"
+#include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
 
@@ -16,9 +18,27 @@ Quat entityRotation(const Transform& t) { return normalize(t.rotation); }
 }  // namespace
 
 // host: ClientHost* (isServer == 0) or MapInstance* (a server world). out7 = world position xyz, world rotation
-// xyzw. 1 = found. Only clients pose models: the server always answers 0.
+// xyzw. 1 = found. A client answers with the pose it shows; the server poses the bones on demand (what plays now).
 extern "C" ME_EXPORT int32_t meAnimationBone(void* host, int32_t isServer, uint32_t entity, const char* boneUtf8, float* out7) {
-    if (!host || isServer || !boneUtf8) return 0;
+    if (!host || !boneUtf8) return 0;
+    if (isServer) {
+        AnimationServerSystem* s = static_cast<MapInstance*>(host)->findSystem<AnimationServerSystem>();
+        static thread_local std::vector<Mat34> model;
+        Transform t;
+        if (!s || !s->bonePose(entity, 0, model, t)) return 0;
+        const ComponentId id = static_cast<MapInstance*>(host)->world().registry().idOf(kModelName);
+        const auto* m = id != kInvalidComponent ? static_cast<const Model*>(static_cast<MapInstance*>(host)->world().get(id, entity)) : nullptr;
+        const auto skeleton = m ? AnimationAssets::instance().skeleton(m->mesh) : nullptr;
+        const int b = skeleton ? skeleton->find(boneUtf8) : -1;
+        if (b < 0 || static_cast<size_t>(b) >= model.size()) return 0;
+        const Quat q = entityRotation(t);
+        const Vec3 local = model[static_cast<size_t>(b)].translation();
+        const Vec3 world = t.position + rotate(q, Vec3{local.x * t.scale.x, local.y * t.scale.y, local.z * t.scale.z});
+        const Quat r = normalize(q * rotationOf(model[static_cast<size_t>(b)]));
+        const float values[7] = {world.x, world.y, world.z, r.x, r.y, r.z, r.w};
+        std::memcpy(out7, values, sizeof(values));
+        return 1;
+    }
     ClientHost* client = static_cast<ClientHost*>(host);
     const AnimationSystem* system = client->findSystem<AnimationSystem>();
     Mat34 bone;
@@ -123,4 +143,73 @@ extern "C" ME_EXPORT int32_t meAnimationClipLoops(uint64_t asset, const char* cl
 extern "C" ME_EXPORT int32_t meAnimationLayerIndex(uint64_t controller, const char* nameUtf8) {
     auto c = AnimationAssets::instance().controller(controller);
     return c && nameUtf8 ? c->findLayer(nameUtf8) : -1;
+}
+
+namespace {
+// The hit capsules of an entity: the server poses its bones at `time` (0: now), a client takes the pose it shows.
+bool capsulesOf(void* host, int32_t isServer, uint32_t entity, int64_t time, std::vector<PlacedCapsule>& out) {
+    if (!host) return false;
+    if (isServer) {
+        AnimationServerSystem* s = static_cast<MapInstance*>(host)->findSystem<AnimationServerSystem>();
+        return s && s->hitCapsules(entity, time, out);
+    }
+    AnimationSystem* s = static_cast<ClientHost*>(host)->findSystem<AnimationSystem>();
+    return s && s->hitCapsules(entity, out);
+}
+thread_local std::vector<PlacedCapsule> g_capsules;
+}  // namespace
+
+// The nearest bone of an entity a ray hits (radius > 0: a sphere moving along it), at network time `time` (server; 0:
+// now; a lag-compensated hit's time winds the clips back). out8 = point xyz, normal xyz, distance, bone index (as a
+// float). 1: hit.
+extern "C" ME_EXPORT int32_t meAnimationRaycastBones(void* host, int32_t isServer, uint32_t entity, int64_t time, const float* origin3,
+                                                     const float* direction3, float maxDistance, float radius, float* out8) {
+    if (!capsulesOf(host, isServer, entity, time, g_capsules)) return 0;
+    CapsuleHit hit;
+    if (!raycastCapsules(g_capsules, Vec3{origin3[0], origin3[1], origin3[2]}, Vec3{direction3[0], direction3[1], direction3[2]}, maxDistance, radius, hit))
+        return 0;
+    const float values[8] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance, static_cast<float>(hit.bone)};
+    std::memcpy(out8, values, sizeof(values));
+    return 1;
+}
+
+// The bone nearest to a sphere's center among those it touches. out8 as meAnimationRaycastBones (distance: from the
+// sphere's center to the capsule's surface, 0 inside). 1: touches one.
+extern "C" ME_EXPORT int32_t meAnimationOverlapBones(void* host, int32_t isServer, uint32_t entity, int64_t time, const float* center3, float radius,
+                                                     float* out8) {
+    if (!capsulesOf(host, isServer, entity, time, g_capsules)) return 0;
+    CapsuleHit hit;
+    if (!overlapCapsules(g_capsules, Vec3{center3[0], center3[1], center3[2]}, radius, hit)) return 0;
+    const float values[8] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance, static_cast<float>(hit.bone)};
+    std::memcpy(out8, values, sizeof(values));
+    return 1;
+}
+
+// An entity's hit capsules in world space: up to `capacity`, 8 floats each (a xyz, b xyz, radius, bone index). Returns
+// how many it has (-1: no skinned model).
+extern "C" ME_EXPORT int32_t meAnimationHitCapsules(void* host, int32_t isServer, uint32_t entity, int64_t time, float* out, int32_t capacity) {
+    if (!capsulesOf(host, isServer, entity, time, g_capsules)) return -1;
+    for (size_t i = 0; i < g_capsules.size() && static_cast<int32_t>(i) < capacity; ++i) {
+        const PlacedCapsule& c = g_capsules[i];
+        const float values[8] = {c.a.x, c.a.y, c.a.z, c.b.x, c.b.y, c.b.z, c.radius, static_cast<float>(c.bone)};
+        std::memcpy(out + i * 8, values, sizeof(values));
+    }
+    return static_cast<int32_t>(g_capsules.size());
+}
+
+// The name of bone `bone` of an entity's model into `out` (UTF-8, cut to `capacity`). Returns its length (-1: none).
+extern "C" ME_EXPORT int32_t meAnimationBoneName(void* host, int32_t isServer, uint32_t entity, int32_t bone, char* out, int32_t capacity) {
+    if (!host || bone < 0) return -1;
+    World& world = isServer ? static_cast<MapInstance*>(host)->world() : static_cast<ClientHost*>(host)->world();
+    const ComponentId id = world.registry().idOf(kModelName);
+    const auto* m = id != kInvalidComponent ? static_cast<const Model*>(world.get(id, entity)) : nullptr;
+    const auto skeleton = m ? AnimationAssets::instance().skeleton(m->mesh) : nullptr;
+    if (!skeleton || static_cast<size_t>(bone) >= skeleton->bones.size()) return -1;
+    const std::string& name = skeleton->bones[static_cast<size_t>(bone)].name;
+    if (out && capacity > 0) {
+        const size_t n = std::min(name.size(), static_cast<size_t>(capacity - 1));
+        std::memcpy(out, name.data(), n);
+        out[n] = 0;
+    }
+    return static_cast<int32_t>(name.size());
 }

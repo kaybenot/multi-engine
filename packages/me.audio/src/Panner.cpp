@@ -1,6 +1,9 @@
 // The built-in panner (3D sound without a spatializer package) and the spatializer registry.
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstring>
+#include <string>
 
 #include "me/audio/AudioEngine.h"
 #include "me/audio/Spatializer.h"
@@ -81,6 +84,53 @@ const AcousticMaterial kMaterials[] = {
 uint32_t acousticMaterialCount() { return static_cast<uint32_t>(sizeof(kMaterials) / sizeof(kMaterials[0])); }
 
 const AcousticMaterial& acousticMaterial(uint32_t index) { return kMaterials[index < acousticMaterialCount() ? index : 0]; }
+
+uint32_t acousticMaterialFromName(std::string_view name) {
+    std::string lower(name);
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // the first word found wins: the more specific ones first ("stone tiles" are tiles, "glass door" is glass)
+    static const std::pair<const char*, uint32_t> kWords[] = {
+        {"carpet", 5}, {"rug", 5},       {"fabric", 5},   {"cloth", 5},     {"curtain", 5},  {"glass", 6},   {"window", 6},
+        {"tile", 3},   {"ceramic", 3},   {"porcelain", 3}, {"marble", 3},   {"brick", 1},    {"concrete", 2}, {"cement", 2},
+        {"asphalt", 2}, {"plaster", 7},  {"drywall", 7},  {"stucco", 7},    {"wallpaper", 7}, {"wood", 8},   {"plank", 8},
+        {"timber", 8}, {"oak", 8},       {"pine", 8},     {"parquet", 8},   {"plywood", 8},  {"metal", 9},   {"steel", 9},
+        {"iron", 9},   {"alumin", 9},    {"copper", 9},   {"brass", 9},     {"gravel", 4},   {"sand", 4},    {"dirt", 4},
+        {"soil", 4},   {"grass", 4},     {"rock", 10},    {"stone", 10},    {"cliff", 10},   {"cave", 10},   {"boulder", 10},
+    };
+    for (const auto& [word, material] : kWords)
+        if (lower.find(word) != std::string::npos) return material;
+    return 0;
+}
+
+bool readAcousticProbeInfo(const std::vector<uint8_t>& data, AcousticProbeInfo& out) {
+    // "MEAC", version, flags (1 reverb, 2 pathing), order, probes, the volume (14 floats), then the spatializer's data
+    constexpr size_t kHeader = 4 + 4 * 4 + 14 * 4;
+    if (data.size() < kHeader || std::memcmp(data.data(), "MEAC", 4) != 0) return false;
+    auto u32 = [&](size_t at) {
+        uint32_t v;
+        std::memcpy(&v, data.data() + at, 4);
+        return v;
+    };
+    auto f32 = [&](size_t at) {
+        float v;
+        std::memcpy(&v, data.data() + at, 4);
+        return v;
+    };
+    out.version = u32(4);
+    const uint32_t flags = u32(8);
+    out.reverb = (flags & 1) != 0;
+    out.pathing = (flags & 2) != 0;
+    out.order = static_cast<int>(u32(12));
+    out.probes = static_cast<int>(u32(16));
+    size_t at = 20;
+    float v[14];
+    for (float& x : v) x = f32(at), at += 4;
+    out.volume.center = {v[0], v[1], v[2]};
+    for (int i = 0; i < 3; ++i) out.volume.axes[i] = {v[3 + i * 3], v[4 + i * 3], v[5 + i * 3]};
+    out.volume.spacing = v[12];
+    out.volume.height = v[13];
+    return out.version >= 1;
+}
 
 Vec3 directionInListenerSpace(const SpatialParams& p) {
     const Vec3 d = p.source - p.listener;

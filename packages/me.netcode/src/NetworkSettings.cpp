@@ -1,6 +1,7 @@
 #include "me/netcode/NetworkSettings.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 
 #include "me/core/Json.h"
@@ -12,6 +13,8 @@ namespace me {
 using nlohmann::json;
 
 json NetworkSettings::write() const {
+    json priorities = json::object();
+    for (const auto& [component, priority] : crowd.priorities) priorities[component] = priority;
     return {{"port", port},
             {"tickRate", tickRate},
             {"interestRadius", interestRadius},
@@ -43,11 +46,18 @@ json NetworkSettings::write() const {
               {"maxConnectionsPerAddress", security.maxConnectionsPerAddress},
               {"encryption", security.encryption},
               {"maxRewindMs", security.maxRewindMs}}},
+            {"crowd",
+             {{"deltaCompression", crowd.deltaCompression},
+              {"fullRateDistance", crowd.fullRateDistance},
+              {"farSendInterval", crowd.farSendInterval},
+              {"priorities", priorities}}},
             {"local",
              {{"tickRate", local.tickRate},
               {"interpolationTicks", local.interpolationTicks},
               {"snapshotBudgetBytes", local.snapshotBudgetBytes},
-              {"mapPort", local.mapPort}}}};
+              {"mapPort", local.mapPort},
+              {"rendezvous", local.rendezvous},
+              {"relay", local.relay}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -95,11 +105,26 @@ void NetworkSettings::read(const json& j) {
     security.kilobytesPerSecond = std::clamp(security.kilobytesPerSecond, 0.0f, 1000000.0f);
     security.maxStrikes = std::clamp(security.maxStrikes, 0.0f, 100000.0f);
     security.maxConnectionsPerAddress = std::min<uint32_t>(security.maxConnectionsPerAddress, 4095);
+    if (auto it = j.find("crowd"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "deltaCompression", crowd.deltaCompression);
+        jsonRead(*it, "fullRateDistance", crowd.fullRateDistance);
+        jsonRead(*it, "farSendInterval", crowd.farSendInterval);
+        if (auto p = it->find("priorities"); p != it->end() && p->is_object()) {
+            crowd.priorities.clear();
+            for (auto e = p->begin(); e != p->end(); ++e)
+                if (e->is_number() && !e.key().empty()) crowd.priorities.emplace_back(e.key(), e->get<float>());
+        }
+    }
+    crowd.fullRateDistance = std::clamp(crowd.fullRateDistance, 0.0f, 100000.0f);
+    crowd.farSendInterval = std::clamp<uint32_t>(crowd.farSendInterval, 1, 8);
+    for (auto& [component, priority] : crowd.priorities) priority = std::isfinite(priority) ? std::clamp(priority, 0.01f, 100.0f) : 1.0f;
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
         jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
         jsonRead(*it, "mapPort", local.mapPort);
+        jsonRead(*it, "rendezvous", local.rendezvous);
+        jsonRead(*it, "relay", local.relay);
     }
     local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
     local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);
@@ -158,6 +183,10 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.inputRatePerSecond = network.realtime.inputRatePerSecond;
     s.inputRateBurst = network.realtime.inputRateBurst;
     s.commandsWaitForInputs = network.realtime.commandsWaitForInputs;
+    s.crowd.deltaCompression = network.crowd.deltaCompression;
+    s.crowd.fullRateDistance = network.crowd.fullRateDistance;
+    s.crowd.farSendInterval = network.crowd.farSendInterval;
+    s.crowd.priorities = network.crowd.priorities;
     s.limits.rpcsPerSecond = network.security.rpcsPerSecond;
     s.limits.rpcBurst = network.security.rpcBurst;
     s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;

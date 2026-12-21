@@ -407,32 +407,68 @@ bool packGameContent(const fs::path& sideDir, int level, const std::function<voi
     std::error_code ec;
     struct Pack {
         fs::path folder;
-        const char* mount;
-        const char* file;
+        std::string mount;
+        std::string file;
         bool storeSounds;
+        std::vector<std::string> only;  // a package of chosen files (Packs.json); empty: the whole folder
     };
-    const Pack packs[] = {{sideDir / "Content" / "Audio", "Content/Audio", "Audio.mepak", true},
-                          {sideDir / "Content", "Content", "Content.mepak", false},
-                          {sideDir / "shaders", "shaders", "Shaders.mepak", false}};
+    std::vector<Pack> packs;
+    // packages of chosen files first (Content/Packs.json, written by packages' build steps: a map's sounds): what
+    // they take is not in the folder's own package
+    const fs::path packsFile = sideDir / "Content" / "Packs.json";
+    if (fs::is_regular_file(packsFile, ec)) {
+        nlohmann::json j;
+        std::ifstream in(packsFile);
+        j = nlohmann::json::parse(in, nullptr, false);
+        in.close();
+        fs::remove(packsFile, ec);
+        if (j.is_object() && j.contains("packs") && j["packs"].is_array())
+            for (const nlohmann::json& e : j["packs"]) {
+                if (!e.is_object() || !e.contains("files") || !e["files"].is_array()) continue;
+                const std::string mount = e.value("mount", std::string()), file = e.value("file", std::string());
+                // only below this side's folder, into a package next to the others
+                if (mount.empty() || file.empty() || file.find_first_of("/\\") != std::string::npos || mount.find("..") != std::string::npos) continue;
+                Pack pack{sideDir / pathFromUtf8(mount), mount, file, true, {}};
+                for (const nlohmann::json& f : e["files"])
+                    if (f.is_string() && f.get<std::string>().find("..") == std::string::npos) pack.only.push_back(f.get<std::string>());
+                if (!pack.only.empty()) packs.push_back(std::move(pack));
+            }
+    }
+    packs.push_back({sideDir / "Content" / "Audio", "Content/Audio", "Audio.mepak", true, {}});
+    packs.push_back({sideDir / "Content", "Content", "Content.mepak", false, {}});
+    packs.push_back({sideDir / "shaders", "shaders", "Shaders.mepak", false, {}});
     for (const Pack& pack : packs) {
         if (!fs::is_directory(pack.folder, ec)) continue;
         ContentPackageInput input;
         input.mountFolder = pack.mount;
         input.level = level;
-        for (auto it = fs::recursive_directory_iterator(pack.folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (!it->is_regular_file(ec)) continue;
-            std::string ext = pathToUtf8(it->path().extension());
+        const auto add = [&](const fs::path& path) {
+            std::string ext = pathToUtf8(path.extension());
             std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             const bool sound = ext == ".wav" || ext == ".flac" || ext == ".ogg" || ext == ".mp3";
-            input.files.push_back({it->path(), pathToUtf8(it->path().lexically_relative(pack.folder)), !(pack.storeSounds && sound)});
+            input.files.push_back({path, pathToUtf8(path.lexically_relative(pack.folder)), !(pack.storeSounds && sound)});
+        };
+        if (pack.only.empty()) {
+            for (auto it = fs::recursive_directory_iterator(pack.folder, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+                if (it->is_regular_file(ec)) add(it->path());
+        } else {
+            for (const std::string& name : pack.only) {
+                std::error_code missing;  // a file that is not there is left out
+                if (const fs::path path = pack.folder / pathFromUtf8(name); fs::is_regular_file(path, missing)) add(path);
+            }
         }
         if (ec) {
             if (error) *error = "cannot list " + pathToUtf8(pack.folder) + ": " + ec.message();
             return false;
         }
+        if (input.files.empty()) continue;
         ContentPackageStats stats;
-        if (!writeContentPackage(input, sideDir / pack.file, &stats, error)) return false;
-        fs::remove_all(pack.folder, ec);
+        if (!writeContentPackage(input, sideDir / pathFromUtf8(pack.file), &stats, error)) return false;
+        if (pack.only.empty()) {
+            fs::remove_all(pack.folder, ec);
+        } else {
+            for (const ContentPackageInput::File& f : input.files) fs::remove(f.source, ec);
+        }
         if (ec) {
             if (error) *error = "cannot remove " + pathToUtf8(pack.folder) + " after packing it: " + ec.message();
             return false;
@@ -629,11 +665,12 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyContent(p.root, side.dir / "Content", files, error, runsServer || clientNavMesh)) return false;
         // what packages own of the content (me.audio: the Audio/ folder of the client, sounds compressed)
         if (in.packageContent && !in.packageContent(side.dir / "Content", client, runsServer, files, error)) return false;
-        // animation clips: the server reads their metadata (lengths) too, clients the keys;
-        // collision meshes (Mesh colliders) and terrain height fields (.hcol): both simulate them
+        // animation clips: the server reads their metadata (lengths) too, clients the keys; skeletons: clients pose
+        // models, the server poses bones on demand (hit capsules); collision meshes (Mesh colliders) and terrain
+        // height fields (.hcol): both simulate them
         for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
             const fs::path ext = entry.path().extension();
-            if (ext != ".anim" && ext != ".col" && ext != ".hcol" && ext != ".action") continue;  // .action: package me.actions
+            if (ext != ".anim" && ext != ".skel" && ext != ".col" && ext != ".hcol" && ext != ".action") continue;  // .action: package me.actions
             if (!copyFile(entry.path(), side.dir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++files;
         }
@@ -715,15 +752,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         return true;
     };
     if (in.serverOnly) return packSides();
-    // Client only: converted meshes (+ skeletons), textures, compiled shader graphs and visual effects (.vfxc,
-    // package me.vfx), and the engine's shaders.
+    // Client only: converted meshes, textures, compiled shader graphs and visual effects (.vfxc, package me.vfx), and
+    // the engine's shaders.
     int meshes = 0, textures = 0, materials = 0, effects = 0;
     for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
         const fs::path ext = entry.path().extension();
-        if (ext == ".skel") {
-            if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
-            continue;
-        }
         if (ext == ".vfxc") {
             if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++effects;

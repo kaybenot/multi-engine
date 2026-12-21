@@ -223,10 +223,8 @@ windows draw and respond; the `--self-test undo` self-test confirms undo in the 
 
 ## 12. What is not there
 
-- A lock-free command queue of the engine's API (§4) and banks (§9).
+- A lock-free command queue of the engine's API (§4). (Banks came with audio stage 3: [audio-stage3.md](audio-stage3.md).)
 - An `AudioWorld` handle instead of `Owner = const void*`: the pointer stayed, but `removeWorld` clears all of a
   world's state.
-- Asynchronous reading of collision meshes for acoustic geometry: the `.col` / `.hcol` file is read on the game thread
-  when the entity first appears (to move to the `AssetManager`).
 - Instanced meshes in Steam Audio: a moved mesh is built again.
 - (Meters on an event's tracks came with the audio workstation, in the Designer's preview.)

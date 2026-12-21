@@ -414,6 +414,53 @@ void EditorApp::drawProjectSettings() {
         help(tr("Every connection starts with a key exchange and every packet is encrypted and signed. The dedicated server keeps its key in "
                 "server.key and writes the public half to server.pub: put it in client.json (\"serverKey\") so clients refuse any other server. "
                 "Off: plain UDP (debugging with a packet sniffer); server and clients must agree."));
+        ImGui::SeparatorText(tr("Crowds"));
+        changed |= ImGui::Checkbox(tr("Send differences"), &n.crowd.deltaCompression);
+        help(tr("Numbers (integers, positions and other quantized values) go as the difference to the value the player's client confirmed, "
+                "when that is shorter. Helps most with many entities that move a little every tick."));
+        changed |= ui::sliderFloat(tr("Full rate distance"), &n.crowd.fullRateDistance, 0.0f, 500.0f, "%.0f m", 0.0f, 100000.0f, 1.0f);
+        help(tr("Entities closer than this to the player are sent every tick; farther ones less often (Far send interval)."));
+        int farInterval = static_cast<int>(n.crowd.farSendInterval);
+        if (ui::sliderInt(tr("Far send interval"), &farInterval, 1, 8, farInterval == 1 ? tr("every tick") : "%d", 1, 8)) {
+            n.crowd.farSendInterval = static_cast<uint32_t>(farInterval);
+            changed = true;
+        }
+        help(tr("At the view distance an entity is sent every Nth tick, in between it goes from every tick to that. Clients show such "
+                "entities a little further back, so they still move smoothly. Entities of high-fidelity groups, with a HistoryShape "
+                "(lag compensation) and the player's own are always sent every tick."));
+        ImGui::TextDisabled("%s", tr("Component priorities"));
+        help(tr("When a player's snapshot budget runs out, entities whose changed components have a higher priority go first (1: normal). "
+                "An entity that waited long enough comes anyway."));
+        for (size_t i = 0; i < n.crowd.priorities.size();) {
+            auto& [component, priority] = n.crowd.priorities[i];
+            ImGui::PushID(static_cast<int>(i));
+            const bool remove = ui::smallButton("x", tr("Remove"));
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.35f);
+            changed |= ui::sliderFloat("##priority", &priority, 0.1f, 10.0f, "%.2f", 0.01f, 100.0f, 0.01f);
+            ImGui::SameLine();
+            ImGui::TextUnformatted(component.c_str());
+            ImGui::PopID();
+            if (remove) {
+                n.crowd.priorities.erase(n.crowd.priorities.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+            } else {
+                ++i;
+            }
+        }
+        if (ImGui::BeginCombo("##addPriority", tr("Add a component type..."))) {
+            const ComponentRegistry& components = registry();
+            for (size_t i = 0; i < components.count(); ++i) {
+                const ComponentDesc& desc = components.get(static_cast<ComponentId>(i));
+                if (!desc.replicated()) continue;
+                const bool listed = std::any_of(n.crowd.priorities.begin(), n.crowd.priorities.end(), [&](const auto& p) { return p.first == desc.name; });
+                if (!listed && ImGui::Selectable(desc.name.c_str())) {
+                    n.crowd.priorities.emplace_back(desc.name, 2.0f);
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
         }  // networked
         ImGui::SeparatorText(tr("Local game"));
         ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "
@@ -426,6 +473,15 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Forward the port on the router"), &n.local.mapPort);
         help(tr("Co-op with a host (Session.OpenToNetwork): ask the player's router to forward the port (NAT-PMP, UPnP) while the game is open, "
                 "so friends on the internet can join. The log shows the address to give them, or why it did not work."));
+        changed |= inputText(tr("Rendezvous service"), n.local.rendezvous);
+        help(tr("Co-op with a host over the internet: host[:port] of the game's rendezvous service (MultiEngineRendezvous, run it on a server "
+                "with a public address). The host gets a code (Session.JoinCode), friends join with Session.Connect(\"code:<code>\"): both "
+                "routers are punched through, no port forwarding needed. Empty: friends need the host's address."));
+        if (!n.local.rendezvous.empty()) {
+            changed |= ImGui::Checkbox(tr("Relay when there is no direct path"), &n.local.relay);
+            help(tr("Friends whose router (or the host's) does not let a direct connection through (symmetric or carrier-grade NAT) play "
+                    "through the rendezvous service, which forwards the game's packets. They stay encrypted; the service's bandwidth is used."));
+        }
         changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 20.0f, 0.1f);
         help(tr("How far behind the server the client shows other entities, in ticks. 1.5 ticks at 60 Hz = 25 ms."));
         ImGui::TextDisabled("%s", trf("= {:.0f} ms", 1000.0f * n.local.interpolationTicks / static_cast<float>(std::max(1u, n.local.tickRate))).c_str());

@@ -10,7 +10,7 @@
   "url": "https://github.com/assimp/assimp",
   "dependencies": {
     "me.rendering": "^0.4.0",
-    "me.animation": "^0.10.0"
+    "me.animation": "^0.11.0"
   },
   "optionalDependencies": {
     "me.physics": "^0.4.0"

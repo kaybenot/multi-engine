@@ -34,11 +34,21 @@ void registerAudioComponents(ComponentRegistry& registry) {
                                                               ME_FIELD(AcousticGeometry, shape, UInt, Reliable),
                                                               ME_FIELD_ASSET(AcousticGeometry, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                                           });
+    registry.add<AcousticProbes>(kAcousticProbesName, {
+                                                          ME_FIELD(AcousticProbes, size, Vec3, Reliable),
+                                                          ME_FIELD(AcousticProbes, spacing, Float, Reliable),
+                                                          ME_FIELD(AcousticProbes, center, Vec3, Reliable),
+                                                          ME_FIELD(AcousticProbes, height, Float, Reliable),
+                                                          ME_FIELD(AcousticProbes, flags, UInt, Reliable),
+                                                          ME_FIELD(AcousticProbes, pathRange, Float, Reliable),
+                                                          ME_FIELD_ASSET(AcousticProbes, data, Reliable, 0),
+                                                      });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAudioEmitterName, "Audio");
     registry.setCategory(kAudioListenerName, "Audio");
     registry.setCategory(kAudioParametersName, "Audio");
     registry.setCategory(kAcousticGeometryName, "Audio");
+    registry.setCategory(kAcousticProbesName, "Audio");
 }
 
 }  // namespace me

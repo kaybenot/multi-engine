@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace me {
 
@@ -59,11 +61,23 @@ struct NetworkSettings {
         bool encryption = true;             // encrypted connections (server and client must agree; off: plain UDP)
         float maxRewindMs = 250.0f;         // lag compensation: a shot never sees the world further back than this
     } security;
+    // Many entities in view (docs/design/crowd-replication.md; ServerSettings::crowd). JSON: "crowd": {...}.
+    struct Crowd {
+        bool deltaCompression = true;     // numeric fields as differences to the values the client confirmed
+        float fullRateDistance = 40.0f;   // m: closer entities are sent every tick...
+        uint32_t farSendInterval = 3;     // ...farther ones less often, every Nth tick at the view distance (1: off, at most 8)
+        // component type -> priority when the snapshot budget runs out (1 = normal). JSON: {"Name": priority, ...}
+        std::vector<std::pair<std::string, float>> priorities;
+    } crowd;
     struct Local {
         uint32_t tickRate = 60;             // Hz
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
         uint32_t snapshotBudgetBytes = 0;   // 0: no limit
         bool mapPort = true;                // host co-op: ask the router to forward the port (NAT-PMP, UPnP)
+        // Host co-op over the internet (me/net/Rendezvous.h): "host[:port]" of the game's rendezvous service
+        // (MultiEngineRendezvous). The host gets a code, friends join with Session.Connect("code:<code>"). Empty: none.
+        std::string rendezvous;
+        bool relay = true;                  // ...and its relay for friends whose router blocks a direct path
     } local;
 
     void read(const nlohmann::json& j);
