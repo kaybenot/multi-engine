@@ -47,6 +47,8 @@ bool inputMultiline(const char* label, std::string& value, float height) {
 }
 
 bool assetField(EditorContext& context, const char* label, AssetId& id, AssetType type) {
+    // an image may also be a render texture: what a camera draws (a minimap, a monitor)
+    auto takes = [type](AssetType t) { return t == type || (type == AssetType::Texture && t == AssetType::RenderTexture); };
     ImGui::PushID(label);
     bool changed = false;
     const AssetInfo* info = id ? context.assets().find(id) : nullptr;
@@ -59,7 +61,7 @@ bool assetField(EditorContext& context, const char* label, AssetId& id, AssetTyp
             AssetId dropped;
             std::memcpy(&dropped, p->Data, sizeof(dropped));
             const AssetInfo* di = context.assets().find(dropped);
-            if (di && di->type == type) {
+            if (di && takes(di->type)) {
                 id = dropped;
                 changed = true;
             }
@@ -80,7 +82,7 @@ bool assetField(EditorContext& context, const char* label, AssetId& id, AssetTyp
         if (ImGui::BeginChild("##list", ImVec2(320, 260))) {
             std::vector<const AssetInfo*> list;
             for (const AssetInfo* a : context.assets().all())
-                if (a->type == type && (filter[0] == 0 || a->relative.find(filter) != std::string::npos)) list.push_back(a);
+                if (takes(a->type) && (filter[0] == 0 || a->relative.find(filter) != std::string::npos)) list.push_back(a);
             std::sort(list.begin(), list.end(), [](const AssetInfo* a, const AssetInfo* b) { return a->relative < b->relative; });
             if (ImGui::Selectable(tr("None"), id == 0)) {
                 id = 0;

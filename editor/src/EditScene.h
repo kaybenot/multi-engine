@@ -5,13 +5,16 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/PrefabInstances.h"
 #include "me/maps/MapCells.h"
 #include "me/packages/Package.h"
 #include "me/runtime/GameModule.h"
@@ -20,14 +23,20 @@
 namespace me::editor {
 
 // What the editor keeps about an entity besides its components (saved in the scene file under
-// "editor"; the game never reads it): its folder in the Hierarchy, the prefab it was placed from,
-// and whether it is hidden / locked in the Scene view.
+// "editor"; the game never reads it): its folder in the Hierarchy, the prefab it was placed from
+// (and its link to it: me/assets/PrefabInstances.h), and whether it is hidden / locked in the Scene view.
 struct EntityMeta {
     std::string folder;  // "Enemies/Goblins"; empty = top level
     AssetId prefab = 0;  // placed from this prefab (Hierarchy: group by prefab)
+    nlohmann::json link;  // the prefab link as saved (null: a plain entity, or an old unlinked copy)
     bool hidden = false;
     bool locked = false;
-    bool empty() const { return folder.empty() && prefab == 0 && !hidden && !locked; }
+    bool empty() const { return folder.empty() && prefab == 0 && link.is_null() && !hidden && !locked; }
+    std::optional<scene::PrefabLink> prefabLink() const { return link.is_null() ? std::nullopt : scene::prefabLinkFromJson(link); }
+    void setPrefabLink(const scene::PrefabLink& l) {
+        link = scene::prefabLinkToJson(l);
+        prefab = l.asset;
+    }
 };
 
 class EditScene {
@@ -62,9 +71,20 @@ public:
     const std::filesystem::path& file() const { return file_; }
     void setFile(const std::filesystem::path& file) { file_ = file; }
 
-    // Whole scene as JSON (with entity ids and missing components), for play mode / undo.
+    // Whole scene as JSON (with entity ids and missing components), for play mode / undo. The prefab instances'
+    // lists of overrides are worked out against their prefabs as they are now (setPrefabSource).
     nlohmann::json save() const;
     void load(const nlohmann::json& scene, std::vector<std::string>* warnings = nullptr);
+
+    // Prefab instances (me/assets/PrefabInstances.h). The source gives a prefab's resolved content.
+    void setPrefabSource(scene::PrefabSource source) { prefabSource_ = std::move(source); }
+    const scene::PrefabSource& prefabSource() const { return prefabSource_; }
+    // Brings the instances of `scene` (save() from before a prefab changed: its lists of overrides are right) up
+    // to the prefabs' current content and loads it when anything changed (an undo step). `only`: these prefabs.
+    scene::PrefabSyncResult syncPrefabInstances(nlohmann::json scene, const std::unordered_set<AssetId>& only = {}, const std::string& stepName = {});
+    // The open file is a prefab (opened in the Scene view to edit it): its root, written first.
+    bool editingPrefab() const;
+    EntityId prefabRoot() const { return prefabRoot_; }
 
     // Entities
     EntityId createEntity(const char* name);  // Transform + Name
@@ -142,6 +162,10 @@ private:
     std::vector<std::string> folders_;  // sorted
     void normalizeFolders();
     std::filesystem::path file_;
+    scene::PrefabSource prefabSource_;
+    EntityId prefabRoot_ = kInvalidEntity;
+    bool partialScene() const { return cells_.active && cells_.hasRegion; }
+    void syncLoadedPrefabs(nlohmann::json& data, bool partial);
     struct CellsMode {
         bool active = false;
         float cellSize = 256.0f;

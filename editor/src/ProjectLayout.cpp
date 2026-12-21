@@ -56,7 +56,8 @@ bool isContent(AssetType t) {
         case AssetType::TerrainMaterial:
         case AssetType::Map:
         case AssetType::Foliage:
-        case AssetType::Action: return true;
+        case AssetType::Action:
+        case AssetType::RenderTexture: return true;
         default: return false;
     }
 }
@@ -120,7 +121,8 @@ ScriptArea guessScriptArea(const std::string& code) {
 const char* assetFolderFor(AssetType type) {
     switch (type) {
         case AssetType::Model: return "Models";
-        case AssetType::Texture: return "Textures";
+        case AssetType::Texture:
+        case AssetType::RenderTexture: return "Textures";
         case AssetType::Scene: return "Scenes";
         case AssetType::Prefab: return "Prefabs";
         case AssetType::ShaderGraph: return "Shaders";

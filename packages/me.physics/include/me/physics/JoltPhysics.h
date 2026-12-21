@@ -12,7 +12,7 @@
 
 namespace me {
 
-// Collider, RigidBody, CharacterController (and their replication rules).
+// Collider, RigidBody, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
 
 class JoltPhysicsWorld final : public PhysicsWorld {
@@ -41,6 +41,7 @@ public:
     void addImpulse(EntityId e, Vec3 impulse) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;
+    size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
 
 private:
     struct Impl;

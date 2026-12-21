@@ -26,11 +26,18 @@
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -38,9 +45,11 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "me/assets/AssetDatabase.h"
@@ -150,6 +159,22 @@ public:
     std::vector<JPH::BodyID> bodies;
 };
 
+// Bodies joined by a Joint without collideConnected pass through each other (a door and its frame,
+// the links of a chain). Read by the simulation's threads; changed only between steps.
+class JointContactFilter final : public JPH::ContactListener {
+public:
+    JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b, JPH::RVec3Arg, const JPH::CollideShapeResult&) override {
+        if (!pairs.empty() && pairs.count(key(a.GetID(), b.GetID()))) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+        return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
+    }
+    static uint64_t key(JPH::BodyID x, JPH::BodyID y) {
+        uint64_t a = x.GetIndexAndSequenceNumber(), b = y.GetIndexAndSequenceNumber();
+        if (a > b) std::swap(a, b);
+        return a << 32 | b;
+    }
+    std::unordered_set<uint64_t> pairs;
+};
+
 // ---------------------------------------------------------------- process-wide Jolt setup
 
 struct JoltGlobals {
@@ -205,11 +230,12 @@ struct PhysicsComponents {
     PhysicsComponents() = default;
     explicit PhysicsComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), collider(r, kColliderName), rigidBody(r, kRigidBodyName), character(r, kCharacterControllerName),
-          model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")) {}
+          joint(r, kJointName), model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Collider> collider;
     ComponentHandle<RigidBody> rigidBody;
     ComponentHandle<CharacterController> character;
+    ComponentHandle<Joint> joint{};
     ComponentId model = kInvalidComponent, terrain = kInvalidComponent;
 };
 
@@ -481,15 +507,35 @@ struct JoltPhysicsWorld::Impl {
         bool seen = false;
     };
 
+    // A Joint: its constraint (while both bodies exist) and its frames, kept so that a body made again (its
+    // collider edited) is joined where it was first joined, with the same zero angle / position.
+    struct JointRec {
+        JPH::Ref<JPH::TwoBodyConstraint> constraint;
+        JPH::BodyID a, b;    // b invalid: the world
+        uint64_t key = 0;    // what the frames were made from (type, connected, anchor, axis, ...)
+        uint64_t tuning = 0; // the limits, motor, spring and friction last given to the constraint
+        bool framed = false;
+        Vec3 pointA, axisA, normalA;  // in the entity's space (scaled)
+        Vec3 pointB, axisB, normalB;  // in the connected entity's space (world space for the world)
+        float length = 0.0f;          // Distance: when first joined
+        JointKind type = JointKind::Hinge;
+        bool collide = false;
+        bool seen = false;
+    };
+
     JoltGlobals& globals;  // first: Jolt (allocator, factory) must be set up before any member below
     Role role;
     PhysicsSettings settings;
     ObjectPairs pairs;  // the layer matrix (Jolt keeps a reference: declared before the system)
+    JointContactFilter jointContacts;  // (also referenced by the system)
     JPH::TempAllocatorImpl temp;
     JPH::PhysicsSystem system;
     std::unordered_map<EntityId, BodyRec> bodies;
     std::unordered_map<EntityId, CharRec> characters;
     std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
+    std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
+    bool jointPairsDirty = false;
+    int32_t jointBrokenType = -1;
     size_t addedSinceOptimize = 0;
     // the world whose EventBus gets the zone events, and their types there
     World* eventWorld = nullptr;
@@ -502,9 +548,13 @@ struct JoltPhysicsWorld::Impl {
         const unsigned maxBodies = role == Role::Server ? settings.maxBodies : std::max(1024u, settings.maxBodies / 4);
         system.Init(maxBodies, 0, maxBodies, maxBodies / 2, g.broadPhaseLayers, g.objectVsBroadPhase, pairs);
         system.SetGravity(toJ(settings.gravity));
+        system.SetContactListener(&jointContacts);
     }
 
     ~Impl() {
+        for (auto& [e, j] : joints)
+            if (j.constraint) system.RemoveConstraint(j.constraint);
+        joints.clear();
         characters.clear();  // removes inner bodies through CharacterVirtual's destructor
         JPH::BodyInterface& bi = system.GetBodyInterface();
         for (auto& [e, rec] : bodies) {
@@ -516,6 +566,7 @@ struct JoltPhysicsWorld::Impl {
     JPH::BodyInterface& bi() { return system.GetBodyInterface(); }
 
     void removeBody(BodyRec& rec) {
+        dropJointsOf(rec.id);  // a constraint must never outlive its bodies
         bi().RemoveBody(rec.id);
         bi().DestroyBody(rec.id);
     }
@@ -700,6 +751,324 @@ struct JoltPhysicsWorld::Impl {
         rec.yaw = yawOf(t.rotation);
     }
 
+    // ---- joints (constraints between bodies)
+
+    void dropConstraint(JointRec& j) {
+        if (!j.constraint) return;
+        system.RemoveConstraint(j.constraint);
+        j.constraint = nullptr;
+        jointPairsDirty = true;
+    }
+    void dropJointsOf(JPH::BodyID id) {
+        for (auto& [e, j] : joints)
+            if (j.constraint && (j.a == id || j.b == id)) dropConstraint(j);
+    }
+
+    static uint64_t jointKey(const Joint& joint) {
+        uint64_t h = hashCombine(joint.type, joint.connected);
+        h = hashCombine(h, hashBytes(&joint.anchor, sizeof(Vec3)));
+        h = hashCombine(h, hashBytes(&joint.axis, sizeof(Vec3)));
+        h = hashCombine(h, hashBytes(&joint.connectedAnchor, sizeof(Vec3)));
+        return hashCombine(h, joint.collideConnected);
+    }
+    static uint64_t tuningKey(const Joint& joint) {
+        const float values[] = {joint.limitMin, joint.limitMax, joint.spring, joint.damping, joint.motorTarget, joint.motorStrength, joint.friction};
+        return hashCombine(hashCombine(hashBytes(values, sizeof(values)), joint.limits), joint.motor);
+    }
+
+    // Any vector at right angles to a unit vector.
+    static Vec3 perpendicular(Vec3 v) {
+        const Vec3 other = std::abs(v.x) < 0.9f ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+        return me::normalize(me::cross(v, other));
+    }
+    static Vec3 scaled(Vec3 v, Vec3 s) { return {v.x * s.x, v.y * s.y, v.z * s.z}; }
+
+    // The joint's frames in both bodies' spaces, from where the bodies stand now (once per joint).
+    void frameJoint(JointRec& j, const Joint& joint, const Transform& ta, const Transform* tb) {
+        const Vec3 axis = lengthSq(joint.axis) > 1e-12f ? me::normalize(joint.axis) : Vec3{0, 1, 0};
+        const Quat ra = me::normalize(ta.rotation);
+        j.pointA = scaled(joint.anchor, ta.scale);
+        j.axisA = axis;
+        j.normalA = perpendicular(axis);
+        const Vec3 point = ta.position + rotate(ra, j.pointA);
+        const Vec3 axisW = rotate(ra, j.axisA), normalW = rotate(ra, j.normalA);
+        Vec3 pointB;
+        if (tb) {
+            const Quat inv = conjugate(me::normalize(tb->rotation));
+            j.pointB = j.type == JointKind::Distance ? scaled(joint.connectedAnchor, tb->scale) : rotate(inv, point - tb->position);
+            j.axisB = rotate(inv, axisW);
+            j.normalB = rotate(inv, normalW);
+            pointB = tb->position + rotate(me::normalize(tb->rotation), j.pointB);
+        } else {
+            j.pointB = j.type == JointKind::Distance ? joint.connectedAnchor : point;
+            j.axisB = axisW;
+            j.normalB = normalW;
+            pointB = j.pointB;
+        }
+        j.length = std::sqrt(distanceSq(point, pointB));
+        j.framed = true;
+    }
+
+    // A frame of one body in world space, from where the body stands now.
+    struct WorldFrame {
+        JPH::RVec3 point;
+        JPH::Vec3 axis, normal;
+    };
+    static WorldFrame worldFrame(const Transform* t, Vec3 point, Vec3 axis, Vec3 normal) {
+        if (!t) return {toJR(point), toJ(axis), toJ(normal)};
+        const Quat r = me::normalize(t->rotation);
+        return {toJR(t->position + rotate(r, point)), toJ(rotate(r, axis)).NormalizedOr(JPH::Vec3::sAxisY()),
+                toJ(rotate(r, normal)).NormalizedOr(JPH::Vec3::sAxisX())};
+    }
+
+    JPH::Ref<JPH::TwoBodyConstraint> makeConstraint(const JointRec& j, JPH::Body& a, JPH::Body& b, const Transform& ta, const Transform* tb) {
+        // Jolt measures body 2 against body 1: body 1 is the connected body (or the world), body 2 the joint's own, so
+        // angles and positions say where this entity is relative to what it hangs on.
+        const WorldFrame f1 = worldFrame(tb, j.pointB, j.axisB, j.normalB);
+        const WorldFrame f2 = worldFrame(&ta, j.pointA, j.axisA, j.normalA);
+        switch (j.type) {
+            case JointKind::Fixed: {
+                JPH::FixedConstraintSettings s;
+                s.mPoint1 = f1.point;
+                s.mAxisX1 = f1.normal;
+                s.mAxisY1 = f1.axis;
+                s.mPoint2 = f2.point;
+                s.mAxisX2 = f2.normal;
+                s.mAxisY2 = f2.axis;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Slider: {
+                JPH::SliderConstraintSettings s;
+                s.mPoint1 = f1.point;
+                s.mSliderAxis1 = f1.axis;
+                s.mNormalAxis1 = f1.normal;
+                s.mPoint2 = f2.point;
+                s.mSliderAxis2 = f2.axis;
+                s.mNormalAxis2 = f2.normal;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Point: {
+                JPH::PointConstraintSettings s;
+                s.mPoint1 = f1.point;
+                s.mPoint2 = f2.point;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Distance: {
+                JPH::DistanceConstraintSettings s;
+                s.mPoint1 = f1.point;
+                s.mPoint2 = f2.point;
+                s.mMinDistance = s.mMaxDistance = j.length;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Hinge:
+            default: {
+                JPH::HingeConstraintSettings s;
+                s.mPoint1 = f1.point;
+                s.mHingeAxis1 = f1.axis;
+                s.mNormalAxis1 = f1.normal;
+                s.mPoint2 = f2.point;
+                s.mHingeAxis2 = f2.axis;
+                s.mNormalAxis2 = f2.normal;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+        }
+    }
+
+    // Limits, spring, motor and friction: changed in place (game code opening a door every tick costs nothing).
+    void tuneConstraint(JointRec& j, const Joint& joint) {
+        const auto finite = [](float v, float fallback = 0.0f) { return std::isfinite(v) ? v : fallback; };
+        const JPH::SpringSettings spring(JPH::ESpringMode::FrequencyAndDamping, std::max(0.0f, finite(joint.spring)), std::max(0.0f, finite(joint.damping, 0.5f)));
+        // never unlimited: a motor without a limit of its own overpowers the joint's limits and pulls the bodies apart
+        const float strength = std::clamp(finite(joint.motorStrength), 0.0f, 1.0e9f);
+        const auto motorState = static_cast<JointMotor>(joint.motor) == JointMotor::Velocity   ? JPH::EMotorState::Velocity
+                                : static_cast<JointMotor>(joint.motor) == JointMotor::Position ? JPH::EMotorState::Position
+                                                                                               : JPH::EMotorState::Off;
+        const float target = finite(joint.motorTarget);
+        const float friction = std::max(0.0f, finite(joint.friction));
+        switch (j.type) {
+            case JointKind::Hinge: {
+                auto& c = static_cast<JPH::HingeConstraint&>(*j.constraint);
+                if (joint.limits) {
+                    const float lo = std::clamp(finite(joint.limitMin), -JPH::JPH_PI, 0.0f), hi = std::clamp(finite(joint.limitMax), 0.0f, JPH::JPH_PI);
+                    c.SetLimits(lo, hi);
+                } else {
+                    c.SetLimits(-JPH::JPH_PI, JPH::JPH_PI);
+                }
+                c.SetLimitsSpringSettings(spring);
+                c.SetMaxFrictionTorque(friction);
+                c.GetMotorSettings().SetTorqueLimit(strength);
+                c.SetMotorState(motorState);
+                if (motorState == JPH::EMotorState::Velocity) c.SetTargetAngularVelocity(target);
+                if (motorState == JPH::EMotorState::Position) c.SetTargetAngle(target);
+                break;
+            }
+            case JointKind::Slider: {
+                auto& c = static_cast<JPH::SliderConstraint&>(*j.constraint);
+                if (joint.limits) c.SetLimits(std::min(0.0f, finite(joint.limitMin)), std::max(0.0f, finite(joint.limitMax)));
+                else c.SetLimits(-FLT_MAX, FLT_MAX);
+                c.SetLimitsSpringSettings(spring);
+                c.SetMaxFrictionForce(friction);
+                c.GetMotorSettings().SetForceLimit(strength);
+                c.SetMotorState(motorState);
+                if (motorState == JPH::EMotorState::Velocity) c.SetTargetVelocity(target);
+                if (motorState == JPH::EMotorState::Position) c.SetTargetPosition(target);
+                break;
+            }
+            case JointKind::Distance: {
+                auto& c = static_cast<JPH::DistanceConstraint&>(*j.constraint);
+                float lo = j.length, hi = j.length;
+                if (joint.limits) {
+                    lo = std::max(0.0f, finite(joint.limitMin));
+                    hi = std::max(lo, finite(joint.limitMax));
+                }
+                c.SetDistance(lo, hi);
+                c.SetLimitsSpringSettings(spring);
+                break;
+            }
+            default: break;
+        }
+    }
+
+    void syncJoint(World& world, ComponentId transformId, EntityId e, const Joint& joint, JointRec& j) {
+        auto ia = bodies.find(e);
+        const bool toWorld = joint.connected == kInvalidEntity;
+        auto ib = toWorld ? bodies.end() : bodies.find(joint.connected);
+        const auto* ta = static_cast<const Transform*>(world.get(transformId, e));
+        const auto* tb = toWorld ? nullptr : static_cast<const Transform*>(world.get(transformId, joint.connected));
+        if (joint.broken || ia == bodies.end() || !ta || joint.connected == e || (!toWorld && (ib == bodies.end() || !tb))) {
+            dropConstraint(j);  // waits for both bodies (or for game code to join it again)
+            if (joint.broken) j.framed = false;  // joined again: from where the bodies are then
+            return;
+        }
+        const uint64_t key = jointKey(joint);
+        if (j.key != key) {  // edited: new frames from the current poses
+            dropConstraint(j);
+            j.key = key;
+            j.framed = false;
+        }
+        const JPH::BodyID a = ia->second.id;
+        const JPH::BodyID b = toWorld ? JPH::BodyID() : ib->second.id;
+        if (j.constraint && (j.a != a || j.b != b)) dropConstraint(j);  // a body was made again
+        bool tune = j.tuning != tuningKey(joint);
+        if (!j.constraint) {
+            j.type = static_cast<JointKind>(std::min<uint32_t>(joint.type, static_cast<uint32_t>(JointKind::Distance)));
+            j.collide = joint.collideConnected != 0;
+            if (!j.framed) frameJoint(j, joint, *ta, tb);
+            const JPH::BodyLockInterface& locks = system.GetBodyLockInterfaceNoLock();
+            JPH::BodyLockWrite lockA(locks, a);
+            if (!lockA.Succeeded()) return;
+            JPH::Body* bodyB = &JPH::Body::sFixedToWorld;
+            std::optional<JPH::BodyLockWrite> lockB;
+            if (!toWorld) {
+                lockB.emplace(locks, b);
+                if (!lockB->Succeeded()) return;
+                bodyB = &lockB->GetBody();
+            }
+            j.constraint = makeConstraint(j, lockA.GetBody(), *bodyB, *ta, tb);
+            if (!j.constraint) return;
+            j.a = a;
+            j.b = b;
+            system.AddConstraint(j.constraint);
+            jointPairsDirty = true;
+            tune = true;
+        }
+        if (tune) {
+            tuneConstraint(j, joint);
+            j.tuning = tuningKey(joint);
+            // a motor or a new limit must wake the bodies up (a door told to open while it sleeps)
+            if (bi().GetMotionType(a) == JPH::EMotionType::Dynamic) bi().ActivateBody(a);
+            if (!toWorld && bi().GetMotionType(b) == JPH::EMotionType::Dynamic) bi().ActivateBody(b);
+        }
+    }
+
+    // The pairs of joined bodies that must not collide, after joints came or went.
+    void refreshJointPairs() {
+        if (!jointPairsDirty) return;
+        jointContacts.pairs.clear();
+        for (const auto& [e, j] : joints)
+            if (j.constraint && !j.collide && !j.b.IsInvalid()) jointContacts.pairs.insert(JointContactFilter::key(j.a, j.b));
+        jointPairsDirty = false;
+    }
+
+    void syncJoints(World& world, ComponentId transformId, ComponentId jointId) {
+        for (auto& [e, j] : joints) j.seen = false;
+        if (jointId != kInvalidComponent && role == Role::Server)  // clients simulate nothing: no joints there
+            for (EntityId e : world.entitiesWith(jointId)) {
+                const auto* joint = static_cast<const Joint*>(world.get(jointId, e));
+                if (!joint) continue;
+                JointRec& j = joints[e];
+                j.seen = true;
+                syncJoint(world, transformId, e, *joint, j);
+            }
+        for (auto it = joints.begin(); it != joints.end();) {
+            if (!it->second.seen) {
+                dropConstraint(it->second);
+                it = joints.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        refreshJointPairs();
+    }
+
+    // After a step: what each joint did (Joint.position) and which ones broke. `stepDt`: one collision step,
+    // over which the constraint's impulses were applied.
+    void updateJoints(World& world, ComponentId jointId, float stepDt) {
+        if (joints.empty() || jointId == kInvalidComponent) return;
+        for (auto& [e, j] : joints) {
+            if (!j.constraint) continue;
+            auto* joint = static_cast<Joint*>(world.get(jointId, e));
+            if (!joint) continue;
+            float force = 0.0f, torque = 0.0f;  // impulses of the last collision step
+            switch (j.type) {
+                case JointKind::Fixed: {
+                    const auto& c = static_cast<const JPH::FixedConstraint&>(*j.constraint);
+                    force = c.GetTotalLambdaPosition().Length();
+                    torque = c.GetTotalLambdaRotation().Length();
+                    break;
+                }
+                case JointKind::Hinge: {
+                    const auto& c = static_cast<const JPH::HingeConstraint&>(*j.constraint);
+                    force = c.GetTotalLambdaPosition().Length();
+                    const float limits = c.GetTotalLambdaRotationLimits();
+                    torque = std::sqrt(c.GetTotalLambdaRotation().LengthSq() + limits * limits);
+                    joint->position = c.GetCurrentAngle();
+                    break;
+                }
+                case JointKind::Slider: {
+                    const auto& c = static_cast<const JPH::SliderConstraint&>(*j.constraint);
+                    const float limits = c.GetTotalLambdaPositionLimits();
+                    force = std::sqrt(c.GetTotalLambdaPosition().LengthSq() + limits * limits);
+                    torque = c.GetTotalLambdaRotation().Length();
+                    joint->position = c.GetCurrentPosition();
+                    break;
+                }
+                case JointKind::Point: {
+                    force = static_cast<const JPH::PointConstraint&>(*j.constraint).GetTotalLambdaPosition().Length();
+                    break;
+                }
+                case JointKind::Distance: {
+                    const auto& c = static_cast<const JPH::DistanceConstraint&>(*j.constraint);
+                    force = std::abs(c.GetTotalLambdaPosition());
+                    const JPH::RVec3 p1 = c.GetBody1()->GetCenterOfMassTransform() * c.GetConstraintToBody1Matrix().GetTranslation();
+                    const JPH::RVec3 p2 = c.GetBody2()->GetCenterOfMassTransform() * c.GetConstraintToBody2Matrix().GetTranslation();
+                    joint->position = static_cast<float>((p2 - p1).Length());
+                    break;
+                }
+            }
+            force /= stepDt;
+            torque /= stepDt;
+            const bool overForce = joint->breakForce > 0.0f && force > joint->breakForce;
+            const bool overTorque = joint->breakTorque > 0.0f && torque > joint->breakTorque;
+            if (!overForce && !overTorque) continue;
+            joint->broken = 1;
+            dropConstraint(j);
+            j.framed = false;
+            emit(world, jointBrokenType, JointBroken{e, joint->connected});
+        }
+        refreshJointPairs();
+    }
+
     // ---- zones (triggers)
 
     void registerEvents(World& world) {
@@ -714,6 +1083,10 @@ struct JoltPhysicsWorld::Impl {
             FieldDesc{"Trigger", offsetof(TriggerExited, trigger), sizeof(EntityId), FieldKind::UInt},
             FieldDesc{"Entity", offsetof(TriggerExited, entity), sizeof(EntityId), FieldKind::UInt},
             FieldDesc{"Gone", offsetof(TriggerExited, gone), sizeof(bool), FieldKind::Bool},
+        });
+        jointBrokenType = world.events().registerType<JointBroken>(kJointBrokenName, {
+            FieldDesc{"Entity", offsetof(JointBroken, entity), sizeof(EntityId), FieldKind::UInt},
+            FieldDesc{"Connected", offsetof(JointBroken, connected), sizeof(EntityId), FieldKind::UInt},
         });
     }
 
@@ -801,6 +1174,11 @@ JoltPhysicsWorld::~JoltPhysicsWorld() = default;
 PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
 size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size(); }
 size_t JoltPhysicsWorld::characterCount() const { return impl_->characters.size(); }
+size_t JoltPhysicsWorld::jointCount() const {
+    size_t n = 0;
+    for (const auto& [e, j] : impl_->joints) n += j.constraint != nullptr;
+    return n;
+}
 bool JoltPhysicsWorld::hasCharacter(EntityId e) const { return impl_->characters.count(e) != 0; }
 
 void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, EntityId predicted) {
@@ -915,6 +1293,9 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         }
     }
 
+    // Joints last: both of their bodies are where the components say (made, moved or made again above).
+    im.syncJoints(world, transformId, ids.joint.id);
+
     if (im.addedSinceOptimize > 256) {  // many new bodies (scene load): rebuild the broadphase tree
         im.system.OptimizeBroadPhase();
         im.addedSinceOptimize = 0;
@@ -960,6 +1341,7 @@ void JoltPhysicsWorld::step(World& world, float dt) {
             rec.velocity = rb->velocity;
         }
     }
+    im.updateJoints(world, ids.joint.id, dt / static_cast<float>(collisionSteps));
     im.updateTriggers(world, kInvalidEntity);
 }
 

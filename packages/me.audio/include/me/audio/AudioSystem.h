@@ -91,6 +91,7 @@ private:
     ComponentId paramsId_ = kInvalidComponent, geometryId_ = kInvalidComponent, transformId_ = kInvalidComponent;
     const FieldDesc* listenerPriority_ = nullptr;
     const FieldDesc* cameraPriority_ = nullptr;
+    const FieldDesc* cameraTexture_ = nullptr;  // Camera.targetTexture: such cameras draw into a texture, nobody hears from them
 };
 
 // Server: stamps AudioEmitter::playedAt (see AudioComponents.h).

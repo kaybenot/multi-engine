@@ -249,6 +249,7 @@ void EditorApp::drawAssetsMenu() {
             for (AssetId id : m.importAssets(assets_, true)) assetChanged(id);
         });
     }
+    if (ImGui::MenuItem(tr("Update Prefab Instances"), nullptr, false, !play_.running())) updateAllPrefabInstances();
     forEachPackage("drawMenu", [](EditorPackage& m) { m.drawMenu(Menu::Assets); });
     drawManagedMenuItems("Assets");
     ImGui::Separator();
