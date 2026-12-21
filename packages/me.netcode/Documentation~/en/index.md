@@ -159,13 +159,15 @@ In play mode, **Play settings → Simulated network** has presets (LAN, good, av
 
 ## Settings
 
-Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
+Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view distance, maximum players, snapshot budget (bytes per client per tick), the interpolation delay of clients and sleeping cells (cell size, how long a cell stays awake after the last player left, how often far cells tick). **Crowds** (for players with a snapshot budget, so not the player of a local game): numbers (integers, quantized floats and positions) go as differences to the values the client confirmed when that is shorter; entities farther than the full rate distance (40 m) are sent less often, up to every 3rd tick at the view distance, and clients show them a little further back so they still move smoothly (the player's own entities, members of high-fidelity groups and entities with a `HistoryShape` always go every tick); and component types can have a priority: when the budget runs out, entities whose changed components have a higher priority go first. Details and measurements: the design note `docs/design/crowd-replication.md` in the engine's repository. Project Settings → **Prediction**: when and how smoothly a client corrects its predicted character.
 
 | You want | Use |
 |---|---|
 | send to one player / everybody near an entity / everybody | [ServerNet.Send](api:ServerNet.Send), [SendNearby](api:ServerNet.SendNearby), [Broadcast](api:ServerNet.Broadcast) |
 | which entity a player looks from (view distance center) | [ServerNet.SetViewer](api:ServerNet.SetViewer) |
 | an entity sent to everybody regardless of distance | the [AlwaysRelevant](api:AlwaysRelevant) component |
+| some component types first when bandwidth is short (projectiles before cosmetic state) | Project Settings → Network → Crowds → **Component priorities** (1: normal); a package in C++: `ComponentRegistry::setNetPriority` |
+| fewer bytes for a float field that changes every tick | `[Quantize(min, max, bits)]` on it: quantized numbers go as differences to what the client confirmed |
 | a different view distance for one entity (a landmark seen from afar, a pebble only up close) | the [Relevance](api:Relevance) component: its radius instead of the view distance (server only; a change counts from the next tick) |
 | skip work where no player is (sleeping cells) | [Simulation.ShouldTick](api:Simulation.ShouldTick) / [Simulation.Lod](api:Simulation.Lod); catch up in a handler of the [CellWoke](api:CellWoke) event. NPC characters in sleeping cells stand still by themselves |
 | a scene entity on the server only (spawner, start point) | the `ServerOnly` component (Entity → Server-only Marker) |

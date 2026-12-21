@@ -56,6 +56,7 @@ std::string trackLiveReason(const AudioEventDesc& d, size_t track) {
     }
     if (listenedTo(d).count(t.id)) return "another part listens to it (sidechain, follower)";
     for (const AudioClip& c : t.clips) {
+        if (c.event) return "it nests another event";  // an instance of its own, not a sound of this track
         if (c.probability < 1.0f) return "a clip that plays by chance";
         if (!c.conditionParameter.empty()) return "a clip that follows " + c.conditionParameter;
         if (c.volumeRandomDb > 0.0f || c.pitchRandomSemitones > 0.0f) return "a clip with random volume or pitch";
@@ -89,8 +90,10 @@ std::vector<int> tracksToBake(const AudioEventDesc& d) {
     for (size_t t = 0; t < d.tracks.size(); ++t) {
         const AudioTrack& track = d.tracks[t];
         if (d.bake == BakeMode::Always) {
-            // everything that sounds, at the parameters' defaults; layers stay live (they are what adapts)
+            // everything that sounds, at the parameters' defaults; layers stay live (they are what adapts), and so
+            // do tracks that nest events (instances of their own)
             if (track.mute || track.clips.empty() || track.layer.active()) continue;
+            if (std::any_of(track.clips.begin(), track.clips.end(), [](const AudioClip& c) { return c.event != 0; })) continue;
             if (track.isInstrument() && !findPlugin(track.instrument.plugin)) continue;
             out.push_back(static_cast<int>(t));
         } else if (trackLiveReason(d, t).empty()) {

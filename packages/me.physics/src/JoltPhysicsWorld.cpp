@@ -29,9 +29,13 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/GearConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/PulleyConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
@@ -517,8 +521,9 @@ struct JoltPhysicsWorld::Impl {
         bool framed = false;
         Vec3 pointA, axisA, normalA;  // in the entity's space (scaled)
         Vec3 pointB, axisB, normalB;  // in the connected entity's space (world space for the world)
-        float length = 0.0f;          // Distance: when first joined
+        float length = 0.0f;          // Distance, Pulley: when first joined
         JointKind type = JointKind::Hinge;
+        JPH::Ref<JPH::TwoBodyConstraint> gear1, gear2;  // Gear: the hinges of the connected body and of its own
         bool collide = false;
         bool seen = false;
     };
@@ -756,24 +761,41 @@ struct JoltPhysicsWorld::Impl {
     void dropConstraint(JointRec& j) {
         if (!j.constraint) return;
         system.RemoveConstraint(j.constraint);
+        if (j.type == JointKind::Hinge)  // gears turning with this hinge go with it (they read it every step)
+            for (auto& [e, gear] : joints)
+                if (gear.constraint && (gear.gear1 == j.constraint || gear.gear2 == j.constraint)) dropConstraint(gear);
         j.constraint = nullptr;
+        j.gear1 = j.gear2 = nullptr;
         jointPairsDirty = true;
     }
+    static JointKind kindOf(uint32_t type) { return static_cast<JointKind>(std::min<uint32_t>(type, static_cast<uint32_t>(JointKind::Pulley))); }
+
+    // A Gear's hinge on a body: the first Hinge joint that moves it or holds it (`except`: one taken already).
+    const JointRec* hingeOf(JPH::BodyID id, const JointRec* except) const {
+        for (const auto& [e, h] : joints)
+            if (&h != except && h.type == JointKind::Hinge && h.constraint && (h.a == id || h.b == id)) return &h;
+        return nullptr;
+    }
+    // That hinge's axis in the body's own space.
+    static Vec3 hingeAxisIn(const JointRec& h, JPH::BodyID id) { return h.a == id ? h.axisA : h.axisB; }
     void dropJointsOf(JPH::BodyID id) {
         for (auto& [e, j] : joints)
             if (j.constraint && (j.a == id || j.b == id)) dropConstraint(j);
     }
 
     static uint64_t jointKey(const Joint& joint) {
-        uint64_t h = hashCombine(joint.type, joint.connected);
-        h = hashCombine(h, hashBytes(&joint.anchor, sizeof(Vec3)));
-        h = hashCombine(h, hashBytes(&joint.axis, sizeof(Vec3)));
-        h = hashCombine(h, hashBytes(&joint.connectedAnchor, sizeof(Vec3)));
+        uint64_t h = hashCombine(hashCombine(joint.type, joint.connected), joint.body);
+        for (const Vec3* v : {&joint.anchor, &joint.axis, &joint.connectedAnchor, &joint.normal, &joint.pulleyPoint, &joint.connectedPulleyPoint})
+            h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
+        h = hashCombine(h, hashBytes(&joint.ratio, sizeof(float)));
         return hashCombine(h, joint.collideConnected);
     }
     static uint64_t tuningKey(const Joint& joint) {
-        const float values[] = {joint.limitMin, joint.limitMax, joint.spring, joint.damping, joint.motorTarget, joint.motorStrength, joint.friction};
-        return hashCombine(hashCombine(hashBytes(values, sizeof(values)), joint.limits), joint.motor);
+        const float values[] = {joint.limitMin, joint.limitMax, joint.spring, joint.damping, joint.motorTarget, joint.motorStrength, joint.friction,
+                                joint.coneAngle, joint.coneAngle2};
+        uint64_t h = hashCombine(hashCombine(hashBytes(values, sizeof(values)), joint.limits), joint.motor);
+        for (const Vec3* v : {&joint.linearMin, &joint.linearMax, &joint.angularMin, &joint.angularMax}) h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
+        return hashCombine(h, joint.freeAxes);
     }
 
     // Any vector at right angles to a unit vector.
@@ -789,25 +811,31 @@ struct JoltPhysicsWorld::Impl {
         const Quat ra = me::normalize(ta.rotation);
         j.pointA = scaled(joint.anchor, ta.scale);
         j.axisA = axis;
-        j.normalA = perpendicular(axis);
+        // `normal` made square to the axis; any perpendicular when not given (or along the axis)
+        const Vec3 across = joint.normal - axis * dot(joint.normal, axis);
+        j.normalA = lengthSq(across) > 1e-8f ? me::normalize(across) : perpendicular(axis);
+        const bool toPoint = j.type == JointKind::Distance || j.type == JointKind::Pulley;  // connectedAnchor given
         const Vec3 point = ta.position + rotate(ra, j.pointA);
         const Vec3 axisW = rotate(ra, j.axisA), normalW = rotate(ra, j.normalA);
         Vec3 pointB;
         if (tb) {
             const Quat inv = conjugate(me::normalize(tb->rotation));
-            j.pointB = j.type == JointKind::Distance ? scaled(joint.connectedAnchor, tb->scale) : rotate(inv, point - tb->position);
+            j.pointB = toPoint ? scaled(joint.connectedAnchor, tb->scale) : rotate(inv, point - tb->position);
             j.axisB = rotate(inv, axisW);
             j.normalB = rotate(inv, normalW);
             pointB = tb->position + rotate(me::normalize(tb->rotation), j.pointB);
         } else {
-            j.pointB = j.type == JointKind::Distance ? joint.connectedAnchor : point;
+            j.pointB = toPoint ? joint.connectedAnchor : point;
             j.axisB = axisW;
             j.normalB = normalW;
             pointB = j.pointB;
         }
         j.length = std::sqrt(distanceSq(point, pointB));
+        if (j.type == JointKind::Pulley)
+            j.length = std::sqrt(distanceSq(point, joint.pulleyPoint)) + pulleyRatio(joint) * std::sqrt(distanceSq(pointB, joint.connectedPulleyPoint));
         j.framed = true;
     }
+    static float pulleyRatio(const Joint& joint) { return std::isfinite(joint.ratio) ? std::clamp(joint.ratio, 0.01f, 100.0f) : 1.0f; }
 
     // A frame of one body in world space, from where the body stands now.
     struct WorldFrame {
@@ -821,7 +849,8 @@ struct JoltPhysicsWorld::Impl {
                 toJ(rotate(r, normal)).NormalizedOr(JPH::Vec3::sAxisX())};
     }
 
-    JPH::Ref<JPH::TwoBodyConstraint> makeConstraint(const JointRec& j, JPH::Body& a, JPH::Body& b, const Transform& ta, const Transform* tb) {
+    JPH::Ref<JPH::TwoBodyConstraint> makeConstraint(const JointRec& j, const Joint& joint, JPH::Body& a, JPH::Body& b, const Transform& ta,
+                                                    const Transform* tb) {
         // Jolt measures body 2 against body 1: body 1 is the connected body (or the world), body 2 the joint's own, so
         // angles and positions say where this entity is relative to what it hangs on.
         const WorldFrame f1 = worldFrame(tb, j.pointB, j.axisB, j.normalB);
@@ -859,6 +888,46 @@ struct JoltPhysicsWorld::Impl {
                 s.mPoint2 = f2.point;
                 s.mMinDistance = s.mMaxDistance = j.length;
                 return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Cone: {
+                JPH::SwingTwistConstraintSettings s;  // the limits come from tuneConstraint
+                s.mPosition1 = f1.point;
+                s.mTwistAxis1 = f1.axis;
+                s.mPlaneAxis1 = f1.normal;
+                s.mPosition2 = f2.point;
+                s.mTwistAxis2 = f2.axis;
+                s.mPlaneAxis2 = f2.normal;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::SixDof: {
+                JPH::SixDOFConstraintSettings s;  // the limits come from tuneConstraint
+                s.mPosition1 = f1.point;
+                s.mAxisX1 = f1.axis;
+                s.mAxisY1 = f1.normal;
+                s.mPosition2 = f2.point;
+                s.mAxisX2 = f2.axis;
+                s.mAxisY2 = f2.normal;
+                s.mSwingType = JPH::ESwingType::Pyramid;  // limits around Y and Z may differ and need not be symmetric
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Gear: {
+                JPH::GearConstraintSettings s;  // the axes are the two hinges' (see syncJoint)
+                s.mHingeAxis1 = f1.axis;
+                s.mHingeAxis2 = f2.axis;
+                s.mRatio = std::isfinite(joint.ratio) ? joint.ratio : 1.0f;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(b, a));
+            }
+            case JointKind::Pulley: {
+                // body 1 is this one here: the length is |anchor - pulleyPoint| + ratio * |connectedAnchor - connectedPulleyPoint|
+                JPH::PulleyConstraintSettings s;
+                s.mBodyPoint1 = f2.point;
+                s.mFixedPoint1 = toJR(joint.pulleyPoint);
+                s.mBodyPoint2 = f1.point;
+                s.mFixedPoint2 = toJR(joint.connectedPulleyPoint);
+                s.mRatio = pulleyRatio(joint);
+                s.mMinLength = 0.0f;
+                s.mMaxLength = j.length;
+                return static_cast<JPH::TwoBodyConstraint*>(s.Create(a, b));
             }
             case JointKind::Hinge:
             default: {
@@ -925,17 +994,62 @@ struct JoltPhysicsWorld::Impl {
                 c.SetLimitsSpringSettings(spring);
                 break;
             }
+            case JointKind::Pulley: {  // a rope: slack down to 0, never longer than at the start (or limitMin .. limitMax)
+                auto& c = static_cast<JPH::PulleyConstraint&>(*j.constraint);
+                float lo = 0.0f, hi = j.length;
+                if (joint.limits) {
+                    lo = std::max(0.0f, finite(joint.limitMin));
+                    hi = std::max(lo, finite(joint.limitMax));
+                }
+                c.SetLength(lo, hi);
+                break;
+            }
+            case JointKind::Cone: {
+                auto& c = static_cast<JPH::SwingTwistConstraint&>(*j.constraint);
+                // `normal` is Jolt's plane axis; its plane half angle limits the swing towards it (measured: engine_tests)
+                c.SetPlaneHalfConeAngle(std::clamp(finite(joint.coneAngle, 0.5f), 0.0f, JPH::JPH_PI));
+                c.SetNormalHalfConeAngle(std::clamp(finite(joint.coneAngle2, 0.5f), 0.0f, JPH::JPH_PI));
+                c.SetTwistMinAngle(joint.limits ? std::clamp(finite(joint.limitMin), -JPH::JPH_PI, 0.0f) : -JPH::JPH_PI);
+                c.SetTwistMaxAngle(joint.limits ? std::clamp(finite(joint.limitMax), 0.0f, JPH::JPH_PI) : JPH::JPH_PI);
+                c.SetMaxFrictionTorque(friction);
+                break;
+            }
+            case JointKind::SixDof: {
+                auto& c = static_cast<JPH::SixDOFConstraint&>(*j.constraint);
+                using Axis = JPH::SixDOFConstraintSettings::EAxis;
+                const float lmin[] = {joint.linearMin.x, joint.linearMin.y, joint.linearMin.z, joint.angularMin.x, joint.angularMin.y, joint.angularMin.z};
+                const float lmax[] = {joint.linearMax.x, joint.linearMax.y, joint.linearMax.z, joint.angularMax.x, joint.angularMax.y, joint.angularMax.z};
+                float lo[6], hi[6];
+                for (int i = 0; i < 6; ++i) {
+                    if (joint.freeAxes & (1u << i)) {
+                        lo[i] = -FLT_MAX;
+                        hi[i] = FLT_MAX;
+                        continue;
+                    }
+                    const float range = i < 3 ? 1.0e6f : JPH::JPH_PI;
+                    lo[i] = std::clamp(finite(lmin[i]), -range, range);
+                    hi[i] = std::clamp(finite(lmax[i]), lo[i], range);  // min = max: locked
+                }
+                c.SetTranslationLimits(JPH::Vec3(lo[0], lo[1], lo[2]), JPH::Vec3(hi[0], hi[1], hi[2]));
+                c.SetRotationLimits(JPH::Vec3(lo[3], lo[4], lo[5]), JPH::Vec3(hi[3], hi[4], hi[5]));
+                for (int i = 0; i < 3; ++i) c.SetLimitsSpringSettings(static_cast<Axis>(i), spring);
+                for (int i = 0; i < 6; ++i) c.SetMaxFriction(static_cast<Axis>(i), friction);
+                break;
+            }
             default: break;
         }
     }
 
     void syncJoint(World& world, ComponentId transformId, EntityId e, const Joint& joint, JointRec& j) {
-        auto ia = bodies.find(e);
+        const EntityId own = joint.body != kInvalidEntity ? joint.body : e;  // the body it moves (several joints on one body)
+        const JointKind kind = kindOf(joint.type);
+        auto ia = bodies.find(own);
         const bool toWorld = joint.connected == kInvalidEntity;
         auto ib = toWorld ? bodies.end() : bodies.find(joint.connected);
-        const auto* ta = static_cast<const Transform*>(world.get(transformId, e));
+        const auto* ta = static_cast<const Transform*>(world.get(transformId, own));
         const auto* tb = toWorld ? nullptr : static_cast<const Transform*>(world.get(transformId, joint.connected));
-        if (joint.broken || ia == bodies.end() || !ta || joint.connected == e || (!toWorld && (ib == bodies.end() || !tb))) {
+        if (joint.broken || ia == bodies.end() || !ta || joint.connected == own || (!toWorld && (ib == bodies.end() || !tb)) ||
+            (kind == JointKind::Gear && toWorld)) {
             dropConstraint(j);  // waits for both bodies (or for game code to join it again)
             if (joint.broken) j.framed = false;  // joined again: from where the bodies are then
             return;
@@ -949,11 +1063,32 @@ struct JoltPhysicsWorld::Impl {
         const JPH::BodyID a = ia->second.id;
         const JPH::BodyID b = toWorld ? JPH::BodyID() : ib->second.id;
         if (j.constraint && (j.a != a || j.b != b)) dropConstraint(j);  // a body was made again
+        // a gear turns with a hinge on each body: it waits for both, and is made again with them
+        const JointRec* hingeA = nullptr;
+        const JointRec* hingeB = nullptr;
+        if (kind == JointKind::Gear) {
+            hingeA = hingeOf(a, nullptr);
+            hingeB = hingeA ? hingeOf(b, hingeA) : nullptr;
+            if (!hingeA || !hingeB) {
+                dropConstraint(j);
+                return;
+            }
+            if (j.constraint && (j.gear1 != hingeB->constraint || j.gear2 != hingeA->constraint)) dropConstraint(j);
+        }
         bool tune = j.tuning != tuningKey(joint);
         if (!j.constraint) {
-            j.type = static_cast<JointKind>(std::min<uint32_t>(joint.type, static_cast<uint32_t>(JointKind::Distance)));
+            j.type = kind;
             j.collide = joint.collideConnected != 0;
-            if (!j.framed) frameJoint(j, joint, *ta, tb);
+            if (kind == JointKind::Gear) {  // the frames are the hinges' axes, as they are now
+                j.pointA = j.pointB = {};
+                j.axisA = hingeAxisIn(*hingeA, a);
+                j.axisB = hingeAxisIn(*hingeB, b);
+                j.normalA = perpendicular(j.axisA);
+                j.normalB = perpendicular(j.axisB);
+                j.framed = false;
+            } else if (!j.framed) {
+                frameJoint(j, joint, *ta, tb);
+            }
             const JPH::BodyLockInterface& locks = system.GetBodyLockInterfaceNoLock();
             JPH::BodyLockWrite lockA(locks, a);
             if (!lockA.Succeeded()) return;
@@ -964,8 +1099,13 @@ struct JoltPhysicsWorld::Impl {
                 if (!lockB->Succeeded()) return;
                 bodyB = &lockB->GetBody();
             }
-            j.constraint = makeConstraint(j, lockA.GetBody(), *bodyB, *ta, tb);
+            j.constraint = makeConstraint(j, joint, lockA.GetBody(), *bodyB, *ta, tb);
             if (!j.constraint) return;
+            if (kind == JointKind::Gear) {  // gear 1 is the connected body's (Jolt's body 1), gear 2 this one's
+                static_cast<JPH::GearConstraint&>(*j.constraint).SetConstraints(hingeB->constraint, hingeA->constraint);
+                j.gear1 = hingeB->constraint;
+                j.gear2 = hingeA->constraint;
+            }
             j.a = a;
             j.b = b;
             system.AddConstraint(j.constraint);
@@ -993,13 +1133,14 @@ struct JoltPhysicsWorld::Impl {
     void syncJoints(World& world, ComponentId transformId, ComponentId jointId) {
         for (auto& [e, j] : joints) j.seen = false;
         if (jointId != kInvalidComponent && role == Role::Server)  // clients simulate nothing: no joints there
-            for (EntityId e : world.entitiesWith(jointId)) {
-                const auto* joint = static_cast<const Joint*>(world.get(jointId, e));
-                if (!joint) continue;
-                JointRec& j = joints[e];
-                j.seen = true;
-                syncJoint(world, transformId, e, *joint, j);
-            }
+            for (int pass = 0; pass < 2; ++pass)  // gears after the hinges they turn with
+                for (EntityId e : world.entitiesWith(jointId)) {
+                    const auto* joint = static_cast<const Joint*>(world.get(jointId, e));
+                    if (!joint || (kindOf(joint->type) == JointKind::Gear) != (pass == 1)) continue;
+                    JointRec& j = joints[e];
+                    j.seen = true;
+                    syncJoint(world, transformId, e, *joint, j);
+                }
         for (auto it = joints.begin(); it != joints.end();) {
             if (!it->second.seen) {
                 dropConstraint(it->second);
@@ -1045,6 +1186,29 @@ struct JoltPhysicsWorld::Impl {
                 }
                 case JointKind::Point: {
                     force = static_cast<const JPH::PointConstraint&>(*j.constraint).GetTotalLambdaPosition().Length();
+                    break;
+                }
+                case JointKind::Cone: {
+                    const auto& c = static_cast<const JPH::SwingTwistConstraint&>(*j.constraint);
+                    force = c.GetTotalLambdaPosition().Length();
+                    torque = std::sqrt(c.GetTotalLambdaTwist() * c.GetTotalLambdaTwist() + c.GetTotalLambdaSwingY() * c.GetTotalLambdaSwingY() +
+                                       c.GetTotalLambdaSwingZ() * c.GetTotalLambdaSwingZ());
+                    break;
+                }
+                case JointKind::SixDof: {
+                    const auto& c = static_cast<const JPH::SixDOFConstraint&>(*j.constraint);
+                    force = c.GetTotalLambdaPosition().Length();
+                    torque = c.GetTotalLambdaRotation().Length();
+                    break;
+                }
+                case JointKind::Gear: {
+                    torque = std::abs(static_cast<const JPH::GearConstraint&>(*j.constraint).GetTotalLambda());
+                    break;
+                }
+                case JointKind::Pulley: {
+                    const auto& c = static_cast<const JPH::PulleyConstraint&>(*j.constraint);
+                    force = std::abs(c.GetTotalLambdaPosition());
+                    joint->position = c.GetCurrentLength();
                     break;
                 }
                 case JointKind::Distance: {

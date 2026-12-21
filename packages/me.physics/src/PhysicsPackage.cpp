@@ -70,6 +70,18 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                         ME_FIELD(Joint, collideConnected, UInt, None),
                                         ME_FIELD(Joint, broken, UInt, None),
                                         ME_FIELD(Joint, position, Float, None),
+                                        ME_FIELD_ENTITY(Joint, body, None),
+                                        ME_FIELD(Joint, normal, Vec3, None),
+                                        ME_FIELD(Joint, coneAngle, Float, None),
+                                        ME_FIELD(Joint, coneAngle2, Float, None),
+                                        ME_FIELD(Joint, ratio, Float, None),
+                                        ME_FIELD(Joint, pulleyPoint, Vec3, None),
+                                        ME_FIELD(Joint, connectedPulleyPoint, Vec3, None),
+                                        ME_FIELD(Joint, linearMin, Vec3, None),
+                                        ME_FIELD(Joint, linearMax, Vec3, None),
+                                        ME_FIELD(Joint, angularMin, Vec3, None),
+                                        ME_FIELD(Joint, angularMax, Vec3, None),
+                                        ME_FIELD(Joint, freeAxes, UInt, None),
                                     });
     // Static level geometry with a Collider is loaded by the server too (it collides with it).
     registry.setServerStatic(kColliderName);

@@ -43,6 +43,16 @@ Clips start sample-accurately when the playhead reaches them, and their fades, o
 
 A car engine, for example: an *Idle* track with a looping sound and volume automation that falls with the `Rpm` parameter, a *High* track whose volume rises, both with pitch automation; game code sets `Rpm`, and the seek speed smooths the changes.
 
+### Nested events
+
+A clip can play **another event** instead of sounds: drag an event from the browser onto a track, or pick it in the clip's inspector (*Nested event*; *Open* edits it in the Designer). The nested event starts when the playhead reaches the clip, as an instance of its own with everything it is (its tracks, parameters, effects, voices), and:
+
+- it plays where the outer event plays and follows it, on the outer event's bus unless it has a bus of its own;
+- it gets the outer event's **parameters** of the same name, and its volume and pitch (the event's, the track's and the clip's gain);
+- it ends with the clip's length (a clip without a length lets it play to its end), and with the outer event: a stop, a fade-out or a release reaches it too.
+
+A footstep event, for example, can nest a "cloth rustle" event used by other events too, or a vehicle event its engine, tyres and wind events, each with their own parameters. Nesting goes 8 levels deep at most, and an event that would nest itself (also through others) is refused with a warning. Preloading an event preloads what it nests. Baking leaves tracks with nested clips live.
+
 ## Parameters
 
 - **Local** ones belong to the event. Game code sets them on a playing instance: `instance.SetParameter("Rpm", 3500)`, or when starting it: `Audio.Start(ev, car, 1f, 1f, ("Rpm", 800f))`. For emitters the server sets them with the [AudioParameters](api:AudioParameters) component (`Audio.SetParameter(entity, "Rpm", 3500)`), which replicates. Up to 8 per entity.
@@ -239,6 +249,7 @@ What is on screen is heard at once, before it is saved too; **Ctrl+S** writes `M
 
 - **Voices.** A project has a budget of mixed voices (Project Settings → Audio → *Max voices*). When more sounds want to play, the engine mixes the ones heard loudest (volume × distance attenuation), weighted by the event's **priority** (0–100; dialogue and music high, footsteps low). The others become **virtual**: their time goes on, nothing is mixed, and when there is room or you come closer they return at the right place. A one-shot nobody would hear (beyond its *reach*, or quieter than everything that plays) does not start at all.
 - **Memory.** Files are decoded in the background and kept in a cache with a budget (*Decoded sounds (MB)*). An event with *Preload* is decoded when the engine starts; the others at their first play, without stopping the game (the sound starts a moment later, from where it would be, or not at all with *Skip when late*). From code: `Audio.Preload(AudioEvents.Boss.Roar)`, `Audio.Unload`, `Audio.IsLoaded`.
+- **Sound banks.** A game build works out, for every map (Project Settings → Maps), the audio events its scenes, cells and placed prefabs use, with the events they nest and every sound they play, and writes them to `Audio/Banks.json`. A client loads the bank of the map the server puts it in (its sounds are decoded in the background as the map loads) and lets go of the last map's. With more than one map, the sounds only one map plays go into a content package of that map, `Audio.<Map>.mepak` (with *Pack content* on), and the shared ones stay in `Audio.mepak`. Every package is mounted when the game starts, so any event plays anywhere (also one a script starts that no scene names): a bank is what is decoded ahead of time. From code, before travelling: `Audio.LoadBank("Forest")`, `Audio.UnloadBank`, `Audio.IsBankLoaded`. The editor has no banks.
 - **Pause and seek.** `instance.Pause()` / `Resume()`, `instance.Seek(seconds)`, `Audio.SetBusPaused("SFX", true)`. While the server is paused the world's sounds stand still and go on from the same place.
 - **Devices.** `Audio.Devices`, `Audio.SetDevice(name)`, `Audio.Device`. Without a device (or after it is unplugged) the engine keeps running silently and plays again by itself when a device appears.
 
@@ -327,7 +338,9 @@ Their sounds and events go into the project's `Audio/` folder (under `Samples/`)
 
 ## Acoustics
 
-Walls, floors and obstacles are entities with the [AcousticGeometry](api:AcousticGeometry) component (Entity → Audio → *Acoustic Geometry*) with a material (concrete, wood, glass, carpet...). Its shape is a box, the **collision mesh of a model** (`Shape = Mesh`: buildings, rocks) or the entity's **terrain** (`Shape = Terrain`). With Steam Audio sounds behind a wall get quieter and lose their highs (occlusion, transmission through the material), and rooms get a reverb worked out from the geometry around the listener. An event can turn this off (*Occlusion*, *Reverb* in its 3D section). Details: [Steam Audio](../../../me.audio.steamaudio/Documentation~/en/index.md).
+Walls, floors and obstacles are entities with the [AcousticGeometry](api:AcousticGeometry) component (Entity → Audio → *Acoustic Geometry*) with a material (concrete, wood, glass, carpet...). Its shape is a box, the **mesh of a model** (`Shape = Mesh`: its collision mesh, or its render mesh when it has none: buildings, rocks, built-in shapes) or the entity's **terrain** (`Shape = Terrain`). Entity → Audio → *Acoustic Geometry from Models* gives the selected models (none selected: every model of the scene) a mesh shape with a material guessed from the names of the model, its material and the entity ("Concrete_Wall" → Concrete, "oak_floor" → Wood, "window" → Glass). With Steam Audio sounds behind a wall get quieter and lose their highs (occlusion, transmission through the material), and rooms get a reverb worked out from the geometry around the listener. An event can turn this off (*Occlusion*, *Reverb* in its 3D section).
+
+**Baked probes** ([AcousticProbes](api:AcousticProbes), Entity → Audio → *Acoustic Probes*): a box over the level, filled with probes over its floors; *Bake* in the inspector works out the reverb at every probe and the paths sound takes between them, into a file in `Audio/Acoustics/`. Where the listener is inside a baked volume, the reverb comes from the probes (no ray tracing while the game runs), and sounds behind walls are heard **around corners and through doors** (pathing). Details: [Steam Audio](../../../me.audio.steamaudio/Documentation~/en/index.md).
 
 ## Play mode and several clients
 
@@ -335,10 +348,10 @@ In play mode only the client shown in the Game view (the *Client N* switch) is h
 
 ## Limits of this version
 
-- Nested events (an event inside an event) are a later stage. Tempo changes are steps at markers (no gradual
+- Tempo changes are steps at markers (no gradual
   accelerando), and a bridge played between two sections is not there yet. Curves draw straight lines between their points in the editor whatever their shape (*Smooth* and *Steps* are heard as set).
 - Meters are on buses and, in the Audio Designer's preview, on an event's tracks.
 - Streamed events fade linearly whatever curve a clip asks for, and cannot play clips backwards.
 - Baking renders the timeline straight through: a baked event that loops plays its render from the loop's start again, so a reverb tail that crossed the loop's end live is cut there.
-- A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. There are no banks (one file per map) yet.
-- Baked acoustic probes and pathing are a later stage.
+- A game build writes `.wav` and `.flac` sounds as ADPCM (about a quarter of the size; Project Settings → Audio → *Compress sounds in game builds*). Streamed and looping events and those marked *Lossless in builds* keep their files. Sounds an event plays only from a script (no scene names it) are in no map's bank: they are decoded at their first play, or preload them.
+- Baked probes are static: bake again after the level changed. Pathing needs the acoustic geometry loaded too (a path only adds what walls take away).

@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
+#include "me/core/Types.h"
 #include "me/net/BitStream.h"
 #include "me/world/ComponentRegistry.h"
 
@@ -13,8 +15,9 @@ namespace me::proto {
 // (PauseRequest / SimulationState); 6: network time and the input stream (TimeRequest / TimeResponse,
 // InputStream / InputAck; docs/design/realtime-interactions.md); 7: predicted steps (PredictionAck), high-fidelity
 // groups (Groups), the time of every movement command; 8: CharacterAck carries the time of the command and the memo of
-// what drives the character (me/netcode/MoveDrive.h: root motion of actions)
-inline constexpr uint32_t kVersion = 8;
+// what drives the character (me/netcode/MoveDrive.h: root motion of actions); 9: crowds (docs/design/crowd-replication.md):
+// numeric fields of a Snapshot as differences to values the client confirmed, the send interval of every entity in it
+inline constexpr uint32_t kVersion = 9;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -52,7 +55,8 @@ enum class Msg : uint8_t {
     AddComponent = 20,     // reliable: entity, component (full state)
     RemoveComponent = 21,  // reliable: entity, component
     ReliableUpdate = 22,   // reliable: entity, component, field mask, values
-    Snapshot = 23,         // unreliable: tick, then per entity: changed unreliable fields
+    Snapshot = 23,         // unreliable: tick, then per entity: id, send interval - 1 (3 bits), changed unreliable fields
+                           // (writeSnapshotFields: numeric ones may be differences to a confirmed value)
     RpcToClient = 24,
     CharacterAck = 25,     // unreliable: state of your character after your last processed command, the command's time and
                            // the drive memo after it (varint run, f32 yaw)
@@ -114,5 +118,55 @@ inline uint64_t readMask(BitReader& r, const ComponentDesc& desc) {
 // Bit i set when field i (restricted to `candidates`) differs between a and b.
 uint64_t diffFields(const ComponentDesc& desc, const uint8_t* a, const uint8_t* b, uint64_t candidates);
 void copyFields(const ComponentDesc& desc, uint8_t* dst, const uint8_t* src, uint64_t mask);
+
+// ---------------------------------------------------------------- delta compression (crowds)
+//
+// A numeric field in a Snapshot may be sent as the difference to a value the client confirmed (acknowledged) at most
+// kDeltaWindow - 1 ticks ago: a flag bit, the age of that value (5 bits), then the difference of every lane (the
+// integers the full encoding sends: a quantized float, each axis of a quantized Vec3, an Int / UInt) with a shared bit
+// length. Other fields, and numeric ones without such a value, are sent in full (flag 0). The client keeps the lanes
+// it received in the last kDeltaWindow ticks (DeltaHistory) and adds the difference to the one the server names.
+inline constexpr uint32_t kDeltaWindow = 32;
+inline constexpr int kDeltaAgeBits = 5;  // ages 1 .. kDeltaWindow - 1
+// Every entity of a Snapshot carries the interval (in ticks) at which the server sends it to this client now, minus one
+// (ServerSettings::crowd): the client shows an entity sent less often that much further back, so it has two samples to
+// interpolate between.
+inline constexpr uint32_t kMaxSendInterval = 8;
+inline constexpr int kSendIntervalBits = 3;
+
+// Lanes of a field that can be sent as a difference: 1 (Int, UInt, quantized 4-byte Float), 3 (quantized Vec3), else 0.
+int deltaLanes(const FieldDesc& f);
+// Lanes of every such field of a component (their sum) and whether it has any.
+int deltaLaneCount(const ComponentDesc& desc);
+// The integers the full encoding sends for the field (deltaLanes(f) of them).
+void fieldLanes(const FieldDesc& f, const uint8_t* p, int64_t* lanes);
+
+// The client's record of the lanes it received for one component of one entity, by tick (ring of kDeltaWindow).
+struct DeltaHistory {
+    struct Entry {
+        Tick tick = 0;
+        uint64_t mask = 0;  // fields whose lanes this entry holds
+    };
+    Entry entries[kDeltaWindow];
+    std::vector<int64_t> lanes;  // kDeltaWindow x deltaLaneCount(desc)
+    Tick newest = 0;
+};
+
+// Where a field's baseline comes from on the server: the value the client confirmed and its tick (0: none).
+struct DeltaBaseline {
+    const uint8_t* acked = nullptr;  // component bytes: what the client confirmed
+    const Tick* fieldTicks = nullptr;  // per field: the tick of that value (0: never confirmed in a snapshot)
+    Tick now = 0;
+};
+
+// The changed fields of a component in a Snapshot. baseline.acked == nullptr: every field in full (no delta).
+// Returns how many fields went as differences.
+uint32_t writeSnapshotFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, uint64_t mask, const DeltaBaseline& baseline);
+
+// Reads what writeSnapshotFields wrote, into data. history (may be null): the lanes received before, and where the
+// lanes of this tick are recorded when record is true. Fields whose baseline the client does not have are left
+// unchanged and set in *missing. Returns false on malformed data.
+bool readSnapshotFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t mask, Tick tick, DeltaHistory* history, bool record,
+                        uint64_t* missing);
 
 }  // namespace me::proto

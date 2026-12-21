@@ -1,0 +1,231 @@
+// Baked probes (included by SteamAudioTests.cpp): two concrete rooms joined by a door, baked with reverb and
+// pathing; the baked reverb without any geometry, a sound in the other room heard through the door (pathing),
+// and the convolution (ambisonic) reverb, traced and baked.
+
+namespace {
+
+// Room A (x -4..4) where the listener is (the origin, 1.5 m above the floor) and room B (x 4..12); the wall
+// between them has a door at z 2..4.
+std::vector<AcousticBox> twoRooms() {
+    std::vector<AcousticBox> boxes;
+    auto slab = [&](Vec3 c, Vec3 x, Vec3 y, Vec3 z) {
+        AcousticBox b;
+        b.center = c;
+        b.axes[0] = x;
+        b.axes[1] = y;
+        b.axes[2] = z;
+        b.material = 2;  // concrete
+        boxes.push_back(b);
+    };
+    slab({4, -1.6f, 0}, {8.2f, 0, 0}, {0, 0.1f, 0}, {0, 0, 4.2f});  // floor
+    slab({4, 1.6f, 0}, {8.2f, 0, 0}, {0, 0.1f, 0}, {0, 0, 4.2f});   // ceiling
+    slab({-4.1f, 0, 0}, {0.1f, 0, 0}, {0, 1.5f, 0}, {0, 0, 4.2f});
+    slab({12.1f, 0, 0}, {0.1f, 0, 0}, {0, 1.5f, 0}, {0, 0, 4.2f});
+    slab({4, 0, -4.1f}, {8.2f, 0, 0}, {0, 1.5f, 0}, {0, 0, 0.1f});
+    slab({4, 0, 4.1f}, {8.2f, 0, 0}, {0, 1.5f, 0}, {0, 0, 0.1f});
+    slab({4, 0, -1}, {0.1f, 0, 0}, {0, 1.5f, 0}, {0, 0, 3});  // the wall between, up to the door
+    return boxes;
+}
+
+AcousticProbeVolume twoRoomsVolume() {
+    AcousticProbeVolume v;
+    v.center = {4, -0.1f, 0};
+    v.axes[0] = {8, 0, 0};
+    v.axes[1] = {0, 1.3f, 0};
+    v.axes[2] = {0, 0, 4};
+    v.spacing = 2.0f;
+    v.height = 1.5f;
+    return v;
+}
+
+// Waits (running the engine's frame) until the spatializer's status has `text`.
+bool waitForStatus(const char* text) {
+    AudioEngine& engine = AudioEngine::instance();
+    for (int i = 0; i < 100; ++i) {
+        engine.update();
+        if (engine.stats().acoustics.find(text) != std::string::npos) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+}
+
+// Energy of a sound at `position` after the simulation (direct, reflections, paths) had time to follow it.
+double hear(AssetId event, Vec3 position) {
+    AudioEngine& engine = AudioEngine::instance();
+    engine.setListener(&g_owner, Listener{});
+    PlayParams p;
+    p.owner = &g_owner;
+    p.positioned = true;
+    p.position = position;
+    const InstanceId id = engine.play(event, p);
+    CHECK(id != 0);
+    std::vector<float> buffer(2400 * 2);
+    for (int i = 0; i < 12; ++i) {  // ~0.7 s of real time: a few runs of the reflection thread
+        engine.update();
+        engine.readFrames(buffer.data(), 2400);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    }
+    double energy = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        engine.update();
+        engine.readFrames(buffer.data(), 2400);
+        for (float s : buffer) energy += s * s;
+    }
+    engine.stop(id, true);
+    return energy;
+}
+
+// Energy 0.5 s after a 0.3 s sound started (its reverb's tail).
+double tail(AssetId tone, double& during) {
+    AudioEngine& engine = AudioEngine::instance();
+    AudioEventDesc shortDesc;
+    shortDesc.simpleInstrument().sounds = {{tone, 1.0f}};
+    shortDesc.simpleInstrument().length = 0.3f;
+    auto shortEvent = std::make_shared<AudioEventDesc>(shortDesc);
+    PlayParams p;
+    p.owner = &g_owner;
+    p.positioned = true;
+    p.position = {0, 0, -2};
+    const InstanceId id = engine.play(0x5151, shortEvent, p);
+    CHECK(id != 0);
+    std::vector<float> buffer(2400 * 2);
+    double at05 = 0.0;
+    for (int b = 0; b < 12; ++b) {
+        engine.update();
+        engine.readFrames(buffer.data(), 2400);
+        double e = 0.0;
+        for (float s : buffer) e += s * s;
+        if (b == 10) at05 = e;
+        if (b == 2) during = e;
+    }
+    engine.stop(id, true);
+    return at05;
+}
+
+void writeSpatializerSettings(const fs::path& audioDir, const nlohmann::json& spatializerSettings) {
+    nlohmann::json j;
+    std::ifstream(audioDir / "audio.project.json") >> j;
+    j["spatializer"] = spatializerSettings;
+    std::ofstream(audioDir / "audio.project.json") << j.dump(2);
+}
+
+void testProbes(AssetDatabase& assets, const fs::path& root, AssetId tone) {
+    AudioEngine& engine = AudioEngine::instance();
+    // ---- bake (no engine needed)
+    AcousticBakeInput input;
+    input.boxes = twoRooms();
+    input.volume = twoRoomsVolume();
+    input.settings.rays = 2048;
+    input.settings.bounces = 8;
+    input.settings.duration = 1.0f;
+    input.settings.pathRange = 40.0f;
+    input.settings.visibilityRange = 30.0f;
+    AcousticBakeResult baked;
+    std::string error;
+    float lastProgress = 0.0f;
+    const auto started = std::chrono::steady_clock::now();
+    const bool ok = engine.bakeAcoustics(input, baked, [&](float p) {
+        lastProgress = p;
+        return true;
+    }, &error);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    std::printf("  bake: %s (%s) in %.1f s\n", ok ? baked.summary.c_str() : "failed", error.c_str(), seconds);
+    CHECK(ok);
+    // 9 x 5 points over the floor, 1.5 m above it (those on the walls at the ends and between may be missing)
+    CHECK(baked.probes >= 25 && baked.probes <= 50);
+    CHECK(lastProgress == 1.0f);
+    AcousticProbeInfo info;
+    CHECK(readAcousticProbeInfo(baked.data, info));
+    CHECK(info.reverb && info.pathing && info.order == 1 && info.probes == baked.probes);
+    CHECK(std::fabs(info.volume.center.x - 4.0f) < 1e-5f && std::fabs(info.volume.axes[2].z - 4.0f) < 1e-5f);
+    // nothing to bake in, a volume without floors, cancelled
+    {
+        AcousticBakeInput empty = input;
+        empty.boxes.clear();
+        AcousticBakeResult r;
+        CHECK(!engine.bakeAcoustics(empty, r, {}, &error));
+        AcousticBakeInput above = input;
+        above.volume.center = {4, 50, 0};
+        CHECK(!engine.bakeAcoustics(above, r, {}, &error));
+        CHECK(error.find("floor") != std::string::npos);
+        AcousticBakeInput cancelled = input;
+        cancelled.settings.pathing = false;
+        CHECK(!engine.bakeAcoustics(cancelled, r, [](float) { return false; }, &error));
+        CHECK(error.find("cancelled") != std::string::npos);
+    }
+    auto data = std::make_shared<const std::vector<uint8_t>>(baked.data);
+
+    // a long tone without reverb (the direct path and the paths only)
+    AudioEventDesc d;
+    d.simpleInstrument().sounds = {{tone, 1.0f}};
+    d.reverb = false;
+    writeAudioEvent(root / "Audio" / "Events" / "Dry.audioevent", d);
+    assets.refresh();
+    const AssetInfo* dryInfo = assets.findByPath(root / "Audio" / "Events" / "Dry.audioevent");
+    CHECK(dryInfo != nullptr);
+    const AssetId dry = dryInfo ? dryInfo->id : 0;
+
+    for (int convolution = 0; convolution <= 1; ++convolution) {
+        if (convolution) writeSpatializerSettings(root / "Audio", {{"reverbType", "convolution"}, {"ambisonicOrder", 2}});
+        StartOptions options;
+        options.noDevice = true;
+        CHECK(engine.start(options));
+        const char* kind = convolution ? "convolution" : "parametric";
+
+        // ---- the baked reverb: no geometry at all, the listener inside the volume
+        engine.addWorld(&g_owner);
+        engine.setListener(&g_owner, Listener{});
+        engine.setProbes(&g_owner, {data});
+        CHECK(waitForStatus("baked "));
+        std::printf("  %s, probes only: %s\n", kind, engine.stats().acoustics.c_str());
+        CHECK(engine.stats().acoustics.find(std::to_string(baked.probes) + " probes") != std::string::npos);
+        double bakedDuring = 0.0, openDuring = 0.0, tracedDuring = 0.0;
+        const double bakedTail = tail(tone, bakedDuring);
+        // outside the volume: no reverb
+        Listener away;
+        away.position = {0, 0, 40};
+        engine.setListener(&g_owner, away);
+        for (int i = 0; i < 20 && engine.stats().acoustics.find("baked ") != std::string::npos; ++i) {
+            engine.update();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(engine.stats().acoustics.find("baked ") == std::string::npos);
+        engine.setListener(&g_owner, Listener{});
+        engine.setProbes(&g_owner, {});
+        engine.update();
+        const double openTail = tail(tone, openDuring);
+        std::printf("  %s tail at 0.5 s: baked %.6f, open air %.6f\n", kind, bakedTail, openTail);
+        CHECK(bakedTail > 1e-4 && openTail < bakedTail * 0.01);
+
+        // ---- traced reverb in the geometry (the convolution reverb's response comes from the simulation)
+        engine.setGeometry(&g_owner, twoRooms());
+        CHECK(waitForStatus(convolution ? "convolution reverb" : ", reverb "));
+        const double tracedTail = tail(tone, tracedDuring);
+        std::printf("  %s, traced: %s, tail %.6f\n", kind, engine.stats().acoustics.c_str(), tracedTail);
+        CHECK(tracedTail > 1e-4);
+        // the reverb is not louder than the sound (0.1 s in: the sound with its reverb against the sound alone)
+        std::printf("  %s at 0.1 s: open %.1f, baked %.1f, traced %.1f\n", kind, openDuring, bakedDuring, tracedDuring);
+        CHECK(bakedDuring < openDuring * 3.0 && tracedDuring < openDuring * 3.0);
+
+        // ---- pathing: the sound in room B, behind the wall, heard through the door
+        if (!convolution) {
+            const double occluded = hear(dry, {8, 0, -2});
+            engine.setProbes(&g_owner, {data});
+            CHECK(waitForStatus(", pathing"));
+            const double pathed = hear(dry, {8, 0, -2});
+            // in the same room the paths change little (the direct sound is there anyway)
+            const double sameRoom = hear(dry, {0, 0, -2});
+            engine.setProbes(&g_owner, {});
+            engine.update();
+            const double sameRoomNoPaths = hear(dry, {0, 0, -2});
+            std::printf("  pathing: behind the wall %.3f, through the door %.3f; same room %.1f / %.1f\n", occluded, pathed, sameRoomNoPaths, sameRoom);
+            CHECK(pathed > occluded * 2.0 + 1e-3);
+            CHECK(sameRoom < sameRoomNoPaths * 3.0);
+        }
+        engine.removeWorld(&g_owner);
+        engine.shutdown();
+    }
+    writeSpatializerSettings(root / "Audio", nlohmann::json::object());
+}
+
+}  // namespace

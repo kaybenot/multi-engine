@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace me {
@@ -31,6 +32,13 @@ struct TransportStats {
     uint64_t bytesOut = 0;  // sent
 };
 
+// How players on the internet reach a server transport (host co-op): what it learned from the router (port mapping) or
+// from a rendezvous service (docs/design/network-security.md, section 6). Empty: not known (yet).
+struct TransportReach {
+    std::string publicAddress;  // "203.0.113.5:7777": the address the internet sees this server at
+    std::string joinCode;       // the code friends join with through the rendezvous service ("K7QM2X")
+};
+
 // The only thing the engine knows about networking. Implementations:
 //  - LoopbackNetwork (in-memory, used by editor play mode and tests, with simulated lag/loss)
 //  - EnetServerTransport / EnetClientTransport (UDP, used by the game server and client)
@@ -49,6 +57,11 @@ public:
     // The quality of a connection (a client transport: its one connection). False when unknown.
     virtual bool stats(ConnectionId connection, TransportStats& out) const {
         (void)connection;
+        (void)out;
+        return false;
+    }
+    // A server transport: how players on the internet reach it. False when it does not know.
+    virtual bool reach(TransportReach& out) const {
         (void)out;
         return false;
     }
