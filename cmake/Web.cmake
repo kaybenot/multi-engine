@@ -34,9 +34,9 @@ endif()
 
 # What the web build has. The server, the editor and its tools stay on the desktop.
 set(ME_WITH_WEBGPU ON CACHE BOOL "" FORCE)
-# C# in the browser needs the .NET WebAssembly host (stage 3 of docs/design/web-builds.md): until then the packages
-# and the renderer build, the game runtime does not.
-set(ME_WITH_DOTNET OFF CACHE BOOL "" FORCE)
+# C#: the browser's .NET runtime starts first and hosts the engine (DotNetHost.cpp, docs/design/web-builds.md); the
+# engine's static libraries are linked into the .NET module by the game's web project (templates/web).
+set(ME_WITH_DOTNET ON CACHE BOOL "" FORCE)
 set(ME_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
 # Jolt Physics: its SSE code translated to WebAssembly SIMD (Emscripten maps the SSE 4.2 intrinsics)
 set(USE_WASM_SIMD ON CACHE BOOL "" FORCE)

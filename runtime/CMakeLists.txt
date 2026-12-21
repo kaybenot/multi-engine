@@ -18,7 +18,9 @@ if(WIN32)
 endif()
 me_warnings(me_game_runtime)
 
-add_subdirectory(server)    # GameServer: dedicated server (headless)
+if(NOT ME_PLATFORM_WEB)  # (a browser runs no game server)
+    add_subdirectory(server)  # GameServer: dedicated server (headless)
+endif()
 if(ME_BUILD_GRAPHICS)
     add_subdirectory(client)  # GameClient: the game window
 endif()

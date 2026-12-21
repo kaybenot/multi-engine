@@ -67,6 +67,7 @@
 #include <cstdio>
 
 #include "Automation.h"
+#include "ClientRun.h"
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -91,7 +92,14 @@
 #include "me/core/Performance.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+
+#include "me/render/WebGpuBackend.h"
+#include "me/scripting/DotNetHost.h"
+#else
 #include "me/net/EnetTransport.h"
+#endif
 #include "me/netcode/NetworkSettings.h"
 #include "me/netcode/NetComponents.h"
 #include "me/render/AppWindow.h"
@@ -240,7 +248,10 @@ void parseAddress(const std::string& text, std::string& host, uint16_t& port) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+// The client from the start to the end. A coroutine: one resumption is one frame (co_await NextFrame{}), so the same
+// code runs on the desktop, which resumes it in a loop (main), and in a browser, which resumes it from its animation
+// frames (WebMain at the end of this file) because nothing there may wait or loop.
+ClientRun runClient(int argc, char** argv) {
     me::profiling::setThreadName("Main");
     SDL_SetMainReady();
     // --background / --automation / --log-file (an AI assistant's tools, docs/design/agent-mode.md): read first, the
@@ -284,7 +295,7 @@ int main(int argc, char** argv) {
     if (!game.load(executableDirectory(), kContextClient, &error, GameRuntime::managedArgs(argc, argv))) {
         logError("cannot start: {}", error);
         if (!background) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Game", error.c_str(), nullptr);
-        return 1;
+        co_return 1;
     }
 
     const ProjectSettings& project = game.config().settings;
@@ -392,7 +403,20 @@ int main(int argc, char** argv) {
         settings.height = std::clamp(backgroundHeight, 240, 8192);
         settings.errorDialogs = false;
     }
-    if (!app.init(settings, &error)) return 1;  // logged and shown to the player
+#ifdef __EMSCRIPTEN__
+    // the browser's WebGPU device: its promises are answered between frames (--webgpu-cpu: an adapter drawing on the
+    // processor too, for tests in a headless browser)
+    for (bool cpu = std::find_if(argv, argv + argc, [](const char* a) { return std::strcmp(a, "--webgpu-cpu") == 0; }) != argv + argc;;) {
+        const render::BrowserDeviceState state = render::prepareBrowserDevice(cpu, &error);
+        if (state == render::BrowserDeviceState::Ready) break;
+        if (state == render::BrowserDeviceState::Failed) {
+            logError("cannot start: {}", error);
+            co_return 1;
+        }
+        co_await NextFrame{};
+    }
+#endif
+    if (!app.init(settings, &error)) co_return 1;  // logged and shown to the player
     g_display.app = &app;
     g_display.background = background;
     setDisplayBridge(&kDisplayBridge);
@@ -400,7 +424,7 @@ int main(int argc, char** argv) {
     if (!renderer.init(app.device(), settings.shaderDirectory, &error)) {
         logError("renderer: {}", error);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, settings.title.c_str(), error.c_str(), nullptr);
-        return 1;
+        co_return 1;
     }
     renderer.setLabel("Game");
 
@@ -457,7 +481,6 @@ int main(int argc, char** argv) {
     input.clear();
     input.focused = background ? 0 : 1;  // the background: the player's devices never reach it (tools simulate theirs)
     render::InputCollector inputCollector;
-    double time = 0;
     bool toggleProfile = false;
     bool debugOverlay = false;  // F3: graphics, the cells of a streaming map
 
@@ -486,6 +509,11 @@ int main(int argc, char** argv) {
     setup.connectRemote = [defaultPort = serverPort, encrypt = project.get<NetworkSettings>().security.encryption,
                            rendezvous = project.get<NetworkSettings>().local.rendezvous,
                            relay = project.get<NetworkSettings>().local.relay](const std::string& address, std::string* err) {
+#ifdef __EMSCRIPTEN__
+        (void)defaultPort, (void)encrypt, (void)rendezvous, (void)relay, (void)address;
+        if (err) *err = "a browser reaches game servers over WebSocket only (package me.net.websocket)";
+        return std::unique_ptr<ITransport>();
+#else
         if (address.starts_with("code:")) {  // host co-op over the internet: a friend's game by its code (Session.JoinCode)
             if (rendezvous.empty()) {
                 if (err) *err = "joining by a code needs Project Settings > Network > Local game > Rendezvous service";
@@ -511,6 +539,7 @@ int main(int argc, char** argv) {
             settings.serverKey = serverKey;
         }
         return connectEnet(host, port, settings, err);
+#endif
     };
     // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP.
     const NetworkSettings& network = project.get<NetworkSettings>();
@@ -519,6 +548,11 @@ int main(int argc, char** argv) {
                           perAddress = network.security.maxConnectionsPerAddress,
                           encrypt = network.security.encryption, mapPort = network.local.mapPort, rendezvous = network.local.rendezvous,
                           relay = network.local.relay, product = project.player.productName](uint16_t port, std::string* err) {
+#ifdef __EMSCRIPTEN__
+        (void)defaultPort, (void)maxClients, (void)perAddress, (void)encrypt, (void)mapPort, (void)rendezvous, (void)relay, (void)product, (void)port;
+        if (err) *err = "a game in a browser cannot be opened to the network (a page cannot listen for connections)";
+        return std::unique_ptr<ITransport>();
+#else
         EnetServerSettings listen;
         listen.rendezvous = rendezvous;  // friends on the internet join with a code (Session.JoinCode)
         listen.relay = relay;
@@ -535,6 +569,7 @@ int main(int argc, char** argv) {
         mapping.port = listen.port;
         mapping.description = product.empty() ? std::string("Multi Engine game") : product;
         return withPortMapping(std::move(transport), std::move(mapping));
+#endif
     };
     setup.prepareClient = [&loadMap, &input, &game](ClientHost& client) {
         client.setMaps(&game.maps());  // packages find a map's files through it (its navigation mesh)
@@ -557,7 +592,9 @@ int main(int argc, char** argv) {
     // The steps of a frame and their order are render::ClientFrame's, the same as in the editor's Play mode.
     render::ClientFrame frame;
     frame.configure({&renderer, &game.packages(), "Client", false});
-    while (app.pollEvents([&](const SDL_Event& e) {
+    for (;;) {
+        co_await NextFrame{};  // (the browser: the next animation frame; the desktop: at once)
+        if (!app.pollEvents([&](const SDL_Event& e) {
         if (e.type == SDL_EVENT_QUIT) app.requestQuit();
         inputCollector.handleEvent(e, input);
         if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED && !background) input.focused = 1;
@@ -567,11 +604,11 @@ int main(int argc, char** argv) {
         }
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F9 && !e.key.repeat) toggleProfile = true;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) debugOverlay = !debugOverlay;
-    })) {
+    }))
+            break;
         if (session.quitRequested() || perf::benchmarkFinished()) app.requestQuit();  // Session.Quit, --benchmark done
         // statistics and the profiler's frame, changed asset files (nothing in a build), the clock
         const float dt = frame.begin();
-        time = frame.time();
         applyDisplay(app);  // DisplaySettings.Apply of the last frame
         if (toggleProfile) {
             toggleProfile = false;
@@ -617,7 +654,9 @@ int main(int argc, char** argv) {
         frame.endUpdate(dt);  // what packages do once a frame, after the worlds: the audio engine's update
 
         if (app.minimized()) {
+#ifndef __EMSCRIPTEN__  // (a browser sends no animation frames to a hidden page)
             SDL_Delay(16);
+#endif
             continue;
         }
         ClientHost* host = session.client();  // (another one after a session change)
@@ -726,5 +765,45 @@ int main(int argc, char** argv) {
     app.device().waitIdle();
     renderer.shutdown();
     app.shutdown();
+    co_return 0;
+}
+
+#ifndef __EMSCRIPTEN__
+int main(int argc, char** argv) {
+    ClientRun run = runClient(argc, argv);
+    while (!run.done()) run.resume();
+    return run.result();
+}
+#else
+// A web game: the browser's .NET runtime starts first (C#: MultiEngine.Interop.WebHost.Run) and calls this with its
+// entry point, the game's folder in the page's file system and the command line (one argument per line). Frames are
+// the browser's animation frames; this returns at once.
+extern "C" EMSCRIPTEN_KEEPALIVE int me_web_main(void* managedInit, const char* gameDirectory, const char* arguments) {
+    static std::vector<std::string> args;
+    static std::vector<char*> argv;
+    args = {"Game"};
+    for (std::string_view rest = arguments ? arguments : ""; !rest.empty();) {
+        const size_t end = rest.find('\n');
+        if (const std::string_view a = rest.substr(0, end); !a.empty()) args.emplace_back(a);
+        rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+    }
+    for (std::string& a : args) argv.push_back(a.data());
+    std::error_code ec;
+    std::filesystem::current_path(gameDirectory ? gameDirectory : "/game", ec);  // the game's folder (executableDirectory)
+    if (ec) {
+        std::printf("the game's folder %s: %s\n", gameDirectory ? gameDirectory : "", ec.message().c_str());
+        return 1;
+    }
+    DotNetHost::registerFunction("MultiEngine.Interop.Bootstrap, Engine.Managed", "Init", managedInit);
+    render::registerWebGpuBackend();  // the only graphics of a browser, whatever the game's settings enable
+    static ClientRun run = runClient(static_cast<int>(argv.size()), argv.data());
+    emscripten_set_main_loop([] {
+        if (!run.done()) run.resume();
+        if (run.done()) {
+            logInfo("the game ended ({})", run.result());
+            emscripten_cancel_main_loop();
+        }
+    }, 0, false);
     return 0;
 }
+#endif
