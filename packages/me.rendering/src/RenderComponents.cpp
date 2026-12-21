@@ -136,6 +136,8 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                           ME_FIELD(Camera, viewportWidth, Float, None),
                                           ME_FIELD(Camera, viewportHeight, Float, None),
                                           ME_FIELD_ASSET(Camera, targetTexture, None, ME_ASSET_TYPE(RenderTexture)),
+                                          ME_FIELD(Camera, renderInterval, UInt, None),
+                                          ME_FIELD(Camera, renderRequest, UInt, None),
                                       });
     // Replicated when the server owns them (weather); usually ClientOnly scene entities.
     registry.add<Volume>(kVolumeName, {
@@ -181,6 +183,12 @@ CameraViewport cameraViewport(const Camera& c) {
     v.width = std::clamp(finite(c.viewportWidth, 1.0f), 0.0f, 1.0f - v.x);
     v.height = std::clamp(finite(c.viewportHeight, 1.0f), 0.0f, 1.0f - v.y);
     return v;
+}
+
+bool cameraRenderDue(const Camera& c, uint32_t entity, uint64_t frame, uint32_t seenRequest, bool fresh) {
+    if (fresh || c.renderRequest != seenRequest) return true;
+    if (c.renderInterval <= 1) return c.renderInterval == 1;
+    return (frame + entity) % c.renderInterval == 0;
 }
 
 bool cameraFillsScreen(const Camera& c) {

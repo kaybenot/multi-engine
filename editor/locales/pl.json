@@ -1507,6 +1507,7 @@
     "Revert all": "Przywróć wszystko",
     "Select": "Zaznacz",
     "Show the prefab in the inspector": "Pokaż prefab w inspektorze",
+    "Touch": "Dotyk",
     "Unpack Prefab": "Rozpakuj prefab",
     "Unpack": "Rozpakuj",
     "What this instance changed: revert it, or apply it to the prefab (every instance gets it)": "Co ta instancja zmieniła: przywróć to albo zastosuj w prefabie (dostanie to każda instancja)",

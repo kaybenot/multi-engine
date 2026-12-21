@@ -38,9 +38,9 @@ internal static partial class Program
         public readonly Input Input;
         public NativeInput State;  // a field: its address stays put (the rig is a heap object, pinned while used)
 
-        public InputRig()
+        public InputRig(string settings = InputSettings)
         {
-            EngineEnvironment.Set(EngineRole.Client, "", new JsonObject { ["Input"] = JsonNode.Parse(InputSettings) });
+            EngineEnvironment.Set(EngineRole.Client, "", new JsonObject { ["Input"] = JsonNode.Parse(settings) });
             Input = new Input(null);
             _ = Input.Maps;  // reads the settings
         }
@@ -49,13 +49,96 @@ internal static partial class Program
 
         public void Frame(float dt = 1 / 60f, bool focused = true)
         {
-            fixed (NativeInput* s = &State) Input.Evaluate(s, dt, focused);
+            fixed (NativeInput* s = &State)
+            {
+                s->Focused = focused ? 1 : 0;
+                Input.Evaluate(s, dt, focused);
+                Input.EvaluatePlayers(s, dt, focused);
+            }
             // what InputState::endFrame does
             fixed (NativeInput* s = &State)
             {
                 for (int i = 0; i < NativeInput.KeyCount; i++) s->Pressed[i] = s->Released[i] = 0;
                 s->MouseDeltaX = s->MouseDeltaY = s->Wheel = s->WheelX = 0;
                 s->MousePressed = s->MouseReleased = s->GamepadPressed = s->GamepadReleased = 0;
+                for (int i = 0; i < NativeInput.MaxGamepads; i++) NativeInput.Gamepad(s, i)->Pressed = NativeInput.Gamepad(s, i)->Released = 0;
+                uint kept = 0;
+                for (int i = 0; i < s->TouchCount; i++)
+                {
+                    NativeTouch t = *NativeInput.Touch(s, i);
+                    if ((t.Phase & NativeTouch.Ended) != 0) continue;
+                    t.Phase &= ~(NativeTouch.Began | NativeTouch.Moved);
+                    t.DeltaX = t.DeltaY = 0;
+                    *NativeInput.Touch(s, (int)kept++) = t;
+                }
+                s->TouchCount = kept;
+            }
+        }
+
+        // a gamepad in a slot: its own fields, and the single fields as InputState::mergeGamepads makes them
+        public void Pad(int slot, GamepadButton b, bool down)
+        {
+            fixed (NativeInput* s = &State)
+            {
+                NativeGamepad* g = NativeInput.Gamepad(s, slot);
+                g->Connected = 1;
+                uint bit = 1u << (int)b;
+                if (down && (g->Buttons & bit) == 0) g->Pressed |= bit;
+                if (!down && (g->Buttons & bit) != 0) g->Released |= bit;
+                g->Buttons = down ? g->Buttons | bit : g->Buttons & ~bit;
+                Merge(s);
+            }
+        }
+
+        public void PadStick(int slot, float x, float y)
+        {
+            fixed (NativeInput* s = &State)
+            {
+                NativeGamepad* g = NativeInput.Gamepad(s, slot);
+                g->Connected = 1;
+                g->Axes[0] = x;
+                g->Axes[1] = y;
+                Merge(s);
+            }
+        }
+
+        private static void Merge(NativeInput* s)
+        {
+            s->GamepadButtons = 0;
+            s->GamepadConnected = 0;
+            for (int a = 0; a < 6; a++) s->GamepadAxes[a] = 0;
+            for (int i = 0; i < NativeInput.MaxGamepads; i++)
+            {
+                NativeGamepad* g = NativeInput.Gamepad(s, i);
+                if (g->Connected == 0) continue;
+                s->GamepadConnected = 1;
+                s->GamepadButtons |= g->Buttons;
+                s->GamepadPressed |= g->Pressed;
+                s->GamepadReleased |= g->Released;
+                for (int a = 0; a < 6; a++)
+                    if (MathF.Abs(g->Axes[a]) > MathF.Abs(s->GamepadAxes[a])) s->GamepadAxes[a] = g->Axes[a];
+            }
+        }
+
+        public void Touch(uint id, float x, float y, bool down)
+        {
+            fixed (NativeInput* s = &State)
+            {
+                for (int i = 0; i < s->TouchCount; i++)
+                {
+                    NativeTouch* t = NativeInput.Touch(s, i);
+                    if (t->Id != id) continue;
+                    t->DeltaX += x - t->X;
+                    t->DeltaY += y - t->Y;
+                    t->X = x;
+                    t->Y = y;
+                    t->Phase |= NativeTouch.Moved;
+                    if (!down) t->Phase = (t->Phase & ~NativeTouch.Down) | NativeTouch.Ended;
+                    return;
+                }
+                if (!down) return;
+                *NativeInput.Touch(s, (int)s->TouchCount++) = new NativeTouch
+                    { Id = id, Phase = NativeTouch.Down | NativeTouch.Began, X = x, Y = y, Pressure = 1 };
             }
         }
 
@@ -290,5 +373,96 @@ internal static partial class Program
             s->Pressed[(int)Key.K] = 1;
             Equal("Keyboard/K", InputControls.FirstPressed(s), "pressed control");
         }
+    }
+
+    private static unsafe void InputLocalPlayers()
+    {
+        Equal(NativeGamepad.Size, sizeof(NativeGamepad), "NativeGamepad mirrors me::InputState::Gamepad");
+        Equal(NativeTouch.Size, sizeof(NativeTouch), "NativeTouch mirrors me::InputState::Touch");
+        var rig = new InputRig();
+        var one = rig.Input.Player(0);
+        var two = rig.Input.Player(1);
+        Check(ReferenceEquals(one, rig.Input.Player(0)), "a player's input is kept");
+        Equal(1, two.PlayerIndex, "player index");
+        Check(one.KeyboardAndMouse && !two.KeyboardAndMouse, "the keyboard is player 0's");
+        rig.Frame();
+
+        // gamepad 1 jumps: player 1 jumps, player 0 does not; the client's input (every device) does
+        rig.Pad(1, GamepadButton.South, true);
+        rig.Frame();
+        Check(two.Action("Jump").Triggered && !one.Action("Jump").Triggered, "slot 1 plays player 1");
+        Check(rig["Jump"].Triggered, "any gamepad plays the client's input");
+        rig.Pad(1, GamepadButton.South, false);
+        rig.PadStick(0, 0, 1);
+        rig.Frame();
+        Equal(1f, one.Action("Move").Vector.Y, "player 0 moves with gamepad 0");
+        Equal(0f, two.Action("Move").Vector.Y, "player 1 does not");
+        rig.PadStick(0, 0, 0);
+
+        // the keyboard: player 0 only (until another player takes it)
+        rig.Key(Key.Space, true);
+        rig.Frame();
+        Check(one.Action("Jump").Triggered && !two.Action("Jump").Triggered, "keyboard plays player 0");
+        rig.Key(Key.Space, false);
+        rig.Frame();
+
+        // players pick their gamepad ("press Start to join"): player 1 takes slot 3
+        two.GamepadSlot = 3;
+        rig.Pad(3, GamepadButton.South, true);
+        rig.Frame();
+        Check(two.Action("Jump").Triggered, "a player's gamepad slot can change");
+        rig.Pad(3, GamepadButton.South, false);
+        rig.Frame();
+
+        // each player's maps are their own
+        two.Map("Player")!.Enabled = false;
+        rig.Key(Key.Space, true);
+        rig.Frame();
+        Check(one.Action("Jump").Triggered, "player 0 keeps its map");
+        rig.Key(Key.Space, false);
+        rig.Frame();
+
+        bool threw = false;
+        try { rig.Input.Player(Input.MaxPlayers); }
+        catch (ArgumentOutOfRangeException) { threw = true; }
+        Check(threw, "players are 0..MaxPlayers-1");
+    }
+
+    private const string TouchSettings = """
+    {
+      "maps": [ { "name": "Touch", "actions": [
+        { "name": "Tap", "type": "button", "interaction": "tap", "tapTime": 0.3, "bindings": [ { "path": "Touch/Press" } ] },
+        { "name": "Point", "type": "vector2", "bindings": [ { "path": "Touch/Position" } ] },
+        { "name": "Swipe", "type": "vector2", "bindings": [ { "path": "Touch/Delta" } ] }
+      ] } ]
+    }
+    """;
+
+    private static unsafe void InputTouch()
+    {
+        var rig = new InputRig(TouchSettings);
+        rig.Touch(7, 100, 200, true);
+        fixed (NativeInput* s = &rig.State) Equal("Touch/Press", InputControls.FirstPressed(s) ?? "", "listening hears a touch");
+        rig.Frame();
+        var tap = rig["Tap"];
+        Check(tap.IsPressed && tap.WasPressed && !tap.Triggered, "a finger down presses Touch/Press");
+        Equal(new Vector2(100, 200), rig["Point"].Vector, "Touch/Position");
+        // a second finger: the first stays the primary touch
+        rig.Touch(8, 500, 500, true);
+        rig.Touch(7, 110, 190, true);
+        rig.Frame();
+        Equal(new Vector2(110, 190), rig["Point"].Vector, "the primary touch is the first finger");
+        Equal(new Vector2(10, 10), rig["Swipe"].Vector, "Touch/Delta: + up like Mouse/Delta");
+        rig.Touch(7, 110, 190, false);
+        rig.Frame();
+        Check(tap.Triggered && tap.WasReleased, "a quick touch is a tap");
+        // the first finger is gone: the second one is the primary touch now
+        rig.Frame();
+        Equal(new Vector2(500, 500), rig["Point"].Vector, "the next finger becomes the primary touch");
+        Check(tap.IsPressed, "and it is still down");
+        rig.Touch(8, 500, 500, false);
+        rig.Frame();
+        rig.Frame();
+        Check(!tap.IsPressed && rig["Point"].Vector == Vector2.Zero, "no fingers: nothing");
     }
 }
