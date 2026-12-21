@@ -270,6 +270,17 @@ A `UiDocument` with a **Target Texture** (a `.rendertexture`) draws into that te
 
 The mouse reaches it on the entity's **Plane**: put the `UiDocument` on an entity with the built-in Plane mesh (scaled to the screen's size) and a material that shows the texture; where the pointer's ray hits the plane's front is the point of the document, so buttons, sliders and text fields work like on the screen. Other meshes show the texture but take no pointer. *Mouse passes through* and *Modal* apply as on the screen.
 
+## Split screen
+
+With several local players at one screen, each player's camera has a part of it (`Camera.SetViewport`). A document with a **camera** (`UiDocument.Camera`, *Screen Part Of* in the inspector) is laid out in that camera's part as if the part were the whole screen (anchors, scaling), so one `Hud.meui` serves every player; a world-space document with a camera is seen through that camera only. Without a camera a screen-space document covers the whole screen (a shared pause menu), and world-space documents (name plates) are seen through every player's camera. A document whose camera does not draw this frame (a player who has not joined) is not shown.
+
+A document's **player** (`UiDocument.Player`, *Local Player*) gives its menu navigation to that local player's gamepad (gamepad slot `Player`, see `Input.Player(i)`; player 0 also navigates with the keyboard). -1, the default, takes every gamepad and the keyboard. Each player's menu moves on its own: player 2 pressing down does not move player 1's focus, and a press a menu used does not reach that player's game actions.
+
+```csharp
+// each player's HUD in their half of the screen, navigated by their gamepad
+Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer | UiFlags.PassThrough), player, playerCamera);
+```
+
 ## UI Builder
 
 - **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document), the language `@key` texts show in (when the project has string tables).

@@ -12,6 +12,7 @@
     "me.netcode": "^0.4.0"
   },
   "contexts": ["server", "client"],
+  "platforms": ["windows", "linux", "macos"],
   "required": true,
   "native": ["runtime"]
 }

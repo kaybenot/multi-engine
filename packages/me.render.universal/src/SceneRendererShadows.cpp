@@ -51,7 +51,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         return;
     }
 
-    selectShadowCasters(view, settings, shadowMaps_.cascadeResolution, shadowMaps_.format, opaqueCount, stats_);
+    selectShadowCasters(view, settings, shadowMaps_.cascadeResolution, shadowMaps_.format, opaqueCount, stats_, build_.gpuCulling);
 }
 
 // ================================================================================== visibility
@@ -60,7 +60,7 @@ VisibilitySystem::VisibilitySystem() : shadowPlanner_(std::make_unique<ShadowPla
 VisibilitySystem::~VisibilitySystem() = default;
 
 void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSettings& settings, uint32_t cascadeResolution, rhi::Format shadowFormat,
-                                           size_t opaqueCount, RenderStats& stats) {
+                                           size_t opaqueCount, RenderStats& stats, bool cascadesOnGpu) {
     ShadowPlanner& planner = *shadowPlanner_;
     // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
     // The bounds (and, below, the tests against the cascades) of an item depend on nothing but the item: scenes with
@@ -117,7 +117,7 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
     uint32_t drawnCascades = 0;
     for (size_t c = 0; c < cascadeCount; ++c)
         if (planner.cascades()[c].render) drawnCascades |= 1u << c;
-    if (drawnCascades) {  // which of them each caster is in
+    if (drawnCascades && !cascadesOnGpu) {  // which of them each caster is in (the GPU finds that itself)
         casterCascades_.resize(opaqueCount);
         const std::vector<ShadowCascade>& cascades = planner.cascades();
         JobSystem::instance().parallelFor(opaqueCount, kCasterGrain, [this, &cascades, drawnCascades, cascadeCount](size_t begin, size_t end, unsigned) {
@@ -142,7 +142,9 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
         d.layer = static_cast<int>(c);
         d.size = cascadeResolution;
         d.first = static_cast<uint32_t>(shadowCasters_.size());
-        if (c < cascadeCount) {
+        if (cascadesOnGpu && c < cascadeCount) {
+            d.cullView = static_cast<int>(c);  // (the renderer's planCulling turns the cascade into its culling view)
+        } else if (c < cascadeCount) {
             const uint8_t bit = static_cast<uint8_t>(1u << c);
             for (size_t i = 0; i < opaqueCount; ++i)
                 if (casterCascades_[i] & bit) shadowCasters_.push_back(static_cast<uint32_t>(i));
@@ -221,6 +223,10 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
 
     // The casters of one view, instanced like the camera pass: one draw per (material, mesh) run.
     auto drawCasters = [&](const ShadowDraw& d) {
+        if (d.cullView >= 0) {  // culled on the GPU: the cascade's indirect draws
+            drawCulled(cmd, static_cast<uint32_t>(d.cullView), CulledPass::Shadow, rhi::Format::Undefined, shadowMaps_.format, 1, casterSet, d.frameOffset);
+            return;
+        }
         if (d.count == 0) return;
         cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&buffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
         rhi::Pipeline bound = {};

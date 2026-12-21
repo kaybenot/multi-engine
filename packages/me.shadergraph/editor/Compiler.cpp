@@ -2,11 +2,13 @@
 
 #include <fstream>
 #include <future>
+#include <map>
 #include <regex>
 #include <sstream>
 
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
+#include "Subgraph.h"
 
 namespace me::shadergraph {
 namespace fs = std::filesystem;
@@ -195,6 +197,16 @@ std::vector<AssetId> importOutdatedGraphs(AssetDatabase& assets, bool force) {
     std::error_code libError;
     for (const auto& entry : fs::directory_iterator(shaderLibraryDir(), libError))
         if (entry.path().extension() == ".slang") library = std::max(library, entry.last_write_time(libError));
+    // Subgraphs are copied into the graphs that use them: a changed subgraph outdates those graphs.
+    std::map<AssetId, fs::file_time_type> subgraphTimes;
+    fs::file_time_type newestSubgraph{};
+    for (const AssetInfo* info : assets.all())
+        if (info->type == AssetType::ShaderGraph && info->path.extension() == ".shadersubgraph") {
+            std::error_code ec;
+            const auto t = fs::last_write_time(info->path, ec);
+            subgraphTimes[info->id] = t;
+            newestSubgraph = std::max(newestSubgraph, t);
+        }
     for (const AssetInfo* info : assets.all()) {
         if (info->type != AssetType::ShaderGraph) continue;
         const fs::path target = assets.importedPath(info->id, ".shader");
@@ -203,6 +215,10 @@ std::vector<AssetId> importOutdatedGraphs(AssetDatabase& assets, bool force) {
         if (!outdated) {
             const auto built = fs::last_write_time(target, ec);
             outdated = fs::last_write_time(info->path, ec) > built || library > built;
+            Graph graph;
+            if (!outdated && newestSubgraph > built && loadGraph(info->path, graph))
+                for (AssetId used : subgraphsUsed(graph))
+                    if (auto it = subgraphTimes.find(used); it != subgraphTimes.end() && it->second > built) outdated = true;
         }
         if (outdated && importGraph(assets, *info)) changed.push_back(info->id);
     }

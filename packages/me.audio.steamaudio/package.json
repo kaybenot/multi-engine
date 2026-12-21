@@ -15,6 +15,7 @@
     "client",
     "editor"
   ],
+  "platforms": ["windows", "linux", "macos"],
   "enabledByDefault": true,
   "native": [
     "runtime"

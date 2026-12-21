@@ -173,6 +173,14 @@ public:
             out.tooltip = "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a "
                           "material on this entity's Plane and the mouse reaches the document where it points at the plane";
             out.assetTypes = 1u << static_cast<uint32_t>(AssetType::RenderTexture);
+        } else if (f.name == "camera") {
+            out.label = "Screen Part Of";
+            out.tooltip = "Split screen: the camera whose part of the screen this document is in (a player's HUD). None: the whole screen";
+        } else if (f.name == "player") {
+            out.label = "Local Player";
+            out.tooltip = "Split screen: the local player whose gamepad navigates this document (player 0 also with the keyboard); -1 = any";
+            out.min = -1.0f;
+            out.max = 3.0f;
         } else {
             return false;
         }

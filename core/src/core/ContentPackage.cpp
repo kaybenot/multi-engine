@@ -1,4 +1,5 @@
 #include "me/core/ContentPackage.h"
+#include "me/core/JobSystem.h"  // kThreads
 
 #include <algorithm>
 #include <atomic>
@@ -250,7 +251,8 @@ bool writeContentPackage(const ContentPackageInput& in, const fs::path& out, Con
     std::mutex mutex;
     std::condition_variable cv;
     size_t written = 0;  // results [0, written) are in the file and freed
-    const size_t window = 64;
+    // results waiting to be written at most (memory); without threads (the web build) everything is packed first
+    const size_t window = kThreads ? 64 : std::max<size_t>(n, 1);
     auto work = [&] {
         ZSTD_CCtx* cctx = ZSTD_createCCtx();
         ZSTD_CCtx_setParameter(cctx, ZSTD_c_compressionLevel, std::clamp(in.level, 1, ZSTD_maxCLevel()));
@@ -321,7 +323,11 @@ bool writeContentPackage(const ContentPackageInput& in, const fs::path& out, Con
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
     const size_t threads = std::min<size_t>(in.threads > 0 ? static_cast<size_t>(in.threads) : hw, std::max<size_t>(n, 1));
     std::vector<std::thread> pool;
-    for (size_t t = 0; t < threads; ++t) pool.emplace_back(work);
+    if constexpr (kThreads) {
+        for (size_t t = 0; t < threads; ++t) pool.emplace_back(work);
+    } else {
+        work();
+    }
     std::string writeError;
     for (size_t i = 0; i < n; ++i) {
         Result r;

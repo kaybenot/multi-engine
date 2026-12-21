@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "Subgraph.h"
+
 namespace me::shadergraph {
 
 NodeLibrary& NodeLibrary::instance() {
@@ -14,6 +16,7 @@ NodeLibrary& NodeLibrary::instance() {
         registerProceduralNodes(l);
         registerUvNodes(l);
         registerUtilityNodes(l);
+        registerSubgraphNodes(l);
         l.builtinCount_ = l.defs_.size();
         return l;
     }();
@@ -32,6 +35,7 @@ void NodeLibrary::add(NodeDef def) {
 const NodeDef* NodeLibrary::find(const std::string& id) const {
     for (const NodeDef& d : defs_)
         if (d.id == id) return &d;
+    if (subgraphAsset(id)) return fallbackSubgraphDef();  // a subgraph not scanned yet (or deleted: no ports)
     return nullptr;
 }
 

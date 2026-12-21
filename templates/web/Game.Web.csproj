@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!--
+    The web project of a game: the browser's .NET runtime, the game's C# and the engine (MultiEngineWeb.o) in one
+    WebAssembly module, and a page that loads them (docs/design/web-builds.md). The editor's Web build fills it in
+    and publishes it; by hand:
+
+      dotnet publish Game.Web.csproj -c Release -o out -p:MeGame=<the game's client folder> -p:MeEngineWeb=<engine>/build/web/bin
+
+    MeGame: a client build (game.json, the content packages or Content/, shaders/ with the .wgsl shaders, Managed/
+    with Engine.Managed.dll, the packages' and the game's assemblies). MeEngineWeb: the engine's web build
+    (build.bat web / ./build.sh web): MultiEngineWeb.o and MultiEngineWeb.rsp. Needs the .NET wasm-tools workload
+    (dotnet workload install wasm-tools) and Emscripten 6.0.2 active (emsdk_env: EMSDK, EMSDK_NODE).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>Game.Web</AssemblyName>
+    <!-- the engine's C++ is linked into the runtime's module (NativeFileReference below) -->
+    <WasmBuildNative>true</WasmBuildNative>
+    <WasmEnableSIMD>true</WasmEnableSIMD>
+    <WasmEnableExceptionHandling>true</WasmEnableExceptionHandling>
+    <!-- the engine finds game types by reflection: nothing may be trimmed away -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Emscripten 6's binaryen fails on the runtime's DWARF, and the runtime's own wasm-opt pass knows fewer
+         WebAssembly features than the engine uses: neither is needed for a release build -->
+    <WasmNativeDebugSymbols>false</WasmNativeDebugSymbols>
+    <WasmRunWasmOpt>false</WasmRunWasmOpt>
+    <EmccExtraLDFlags>@&quot;$(MeEngineWeb)/MultiEngineWeb.rsp&quot;</EmccExtraLDFlags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <NativeFileReference Include="$(MeEngineWeb)/MultiEngineWeb.o" />
+    <!-- Engine.Managed (WebHost), the packages' and the game's assemblies: part of the bundle, loaded by name -->
+    <Reference Include="$(MeGame)/Managed/*.dll" />
+    <!-- Emscripten 4+ no longer puts these on Module by itself; the runtime reads them there -->
+    <EmccExportedRuntimeMethod Include="HEAP8;HEAP16;HEAP32;HEAP64;HEAPU8;HEAPU16;HEAPU32;HEAPU64;HEAPF32;HEAPF64" />
+  </ItemGroup>
+
+  <Import Project="WebRuntime.targets" />
+</Project>

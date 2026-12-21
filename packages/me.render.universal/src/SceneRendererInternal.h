@@ -8,6 +8,7 @@
 //   SceneRendererTargets.cpp    render targets, shadow maps, per-frame resource sets, quality limits
 //   SceneRendererDraw.cpp       drawing ranges of items, motion vectors, GPU skinning, extensions, the grid
 //   SceneRendererShadows.cpp    planning and recording the shadow pass
+//   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
 #include "me/render/SceneRenderer.h"
 
 #include "ClusteredForward.h"
@@ -105,7 +106,7 @@ struct ShadowViewGpu {
 static_assert(sizeof(ShadowViewGpu) == 96);
 
 constexpr uint32_t kSetsPerPool = 16;
-constexpr uint32_t kFrameBindings = 25;
+constexpr uint32_t kFrameBindings = 26;
 constexpr uint32_t kTimestampsPerFrame = 3;  // start, shadows done, end
 
 // 64-bit FNV-1a: what a cached shadow tile shows.

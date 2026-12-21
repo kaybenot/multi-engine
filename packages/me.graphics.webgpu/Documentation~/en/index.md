@@ -60,6 +60,8 @@ Details and limits: `docs/design/rhi.md`.
 
 `webgpu_tests` checks the adapters (D3D12, D3D11, Vulkan, WARP), the WGSL fixes and the choice of API (Vulkan hidden from SDL: Auto ends on WebGPU, `--rhi=vulkan` ends with a message), and compiles every engine shader in Dawn; `--wgsl <folder>` adds the files of the Shader Graph / VFX Graph tests. Rendering is tested by `render_tests --gpu <prefix> --rhi=webgpu` (and `webgpu-d3d11`, `webgpu-vulkan`, `webgpu-warp`).
 
-## In a browser (probe)
+## In a browser
 
-`packages/me.graphics.webgpu/web` builds the C++ renderer with this backend for a browser (Emscripten, the browser's WebGPU through emdawnwebgpu): the engine's test scenes, without C# or networking. It checks whether the renderer and the RHI suit a browser; it is not a game export. Build: `build.bat web` (needs emsdk: `set EMSDK=<emsdk folder>`), then an http server in `build\web` (e.g. `py -m http.server -d build\web`) and `me_web_probe.html` in a browser with WebGPU. `?scene=many` picks the second scene, `?bench` draws without waiting for the display refresh. Results and what a game in a browser still needs: `docs/design/rhi.md` §13.
+Games run in a browser through this backend: Build Settings → Web makes a site with the engine, the game's C# and the renderer in one WebAssembly module, drawing with the browser's WebGPU (Chrome, Edge; Firefox and Safari where WebGPU is on). The editor builds the engine for the browser the first time (`build.bat web`, needs emsdk with Emscripten 6.0.2 in `EMSDK` and the .NET 10 SDK with `dotnet workload install wasm-tools`). Put `Builds/Web/<Game>/` on any web server, or try it with `py -m http.server -d Builds/Web/<Game>`, and open `index.html`. A multiplayer game joins its dedicated server over WebSocket ([WebSocket transport](package:me.net.websocket)). How it works and what is still missing: `docs/design/web-builds.md`.
+
+`packages/me.graphics.webgpu/web` still builds the renderer probe (`me_web_probe.html` in `build\web\bin`): the engine's test scenes without C#. `?scene=many` picks the second scene, `?bench` draws without waiting for the display refresh, `?cpu` allows a software adapter.

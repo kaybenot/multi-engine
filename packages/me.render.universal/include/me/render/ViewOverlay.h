@@ -9,6 +9,9 @@
 //   };
 //
 // It is called even when no camera draws (menus need none): `camera` is null then.
+#include <cstddef>
+#include <cstdint>
+
 #include "me/packages/Package.h"
 
 struct ImDrawList;
@@ -23,6 +26,14 @@ namespace me::render {
 class SceneRenderer;
 struct SceneView;
 
+// A camera that draws on the screen this frame and its part of it (split screen, picture in picture).
+struct ViewOverlayCamera {
+    uint32_t camera = 0;                // its entity
+    float x = 0.0f, y = 0.0f;           // its part of the view, 0..1 from the top-left corner
+    float width = 1.0f, height = 1.0f;
+    const SceneView* view = nullptr;    // what it sees
+};
+
 struct ViewOverlay {
     ImDrawList* draw = nullptr;
     float x = 0.0f, y = 0.0f;           // the view's top-left corner (ImGui coordinates)
@@ -34,6 +45,10 @@ struct ViewOverlay {
     ClientHost* client = nullptr;       // whose view it is (null: the editor's edit mode)
     SceneRenderer* renderer = nullptr;  // textures (by asset id)
     const SceneView* camera = nullptr;  // what the camera sees (null: no camera draws)
+    // Every camera on the screen and its part of it: the full-screen one first, then the smaller parts in drawing
+    // order (split screen). Empty when no camera draws.
+    const ViewOverlayCamera* cameras = nullptr;
+    size_t cameraCount = 0;
     bool editor = false;                // the editor's Game view
     float dt = 0.0f;                    // seconds since the last frame
 };

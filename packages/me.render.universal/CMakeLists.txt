@@ -32,6 +32,7 @@ me_add_package(
         src/ScreenSpaceGI.cpp
         src/RendererExtension.cpp
         src/TexturePreview.cpp
+        src/GpuDriven.cpp
         src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -44,7 +45,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     error:vsMain:vertex error:psMain:fragment ghost:vsMain:vertex ghost:psMain:fragment
     fullscreen:vsFullscreen:vertex fullscreen:psCopy:fragment fullscreen:psGrayscale:fragment
     fullscreen:psInvert:fragment fullscreen:psSepia:fragment fullscreen:psVignette:fragment shadowdebug:psShadowDebug:fragment
-    skinning:csSkin:compute
+    skinning:csSkin:compute lightclusters:csLightClusters:compute culling:csCull:compute
     post:csHistogram:compute post:csExposure:compute post:csBloomDown:compute post:csBloomUp:compute
     post:csLut:compute post:vsPost:vertex post:psUber:fragment post:psEncode:fragment
     post:psFxaa:fragment post:psSmaaEdges:fragment post:psSmaaWeights:fragment post:psSmaaBlend:fragment
@@ -77,8 +78,10 @@ if(ME_BUILD_TESTS)
     target_include_directories(render_tests PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
                                                      ${PROJECT_SOURCE_DIR}/packages/me.vfx/render)
     # the packages drawing through renderer extensions (water and effects have GPU tests here)
-    target_link_libraries(render_tests PRIVATE me_render me_terrain me_water me_vfx)
-    target_compile_definitions(render_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    # me_shadergraph_core: a shader graph made and compiled by the test (per-entity material values)
+    target_link_libraries(render_tests PRIVATE me_render me_terrain me_water me_vfx me_shadergraph_core)
+    target_compile_definitions(render_tests PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
+                                                    ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
     add_dependencies(render_tests me_shaders)
     me_warnings(render_tests)
     add_test(NAME render_tests COMMAND render_tests)

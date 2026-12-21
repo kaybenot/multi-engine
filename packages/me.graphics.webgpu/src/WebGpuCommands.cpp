@@ -85,6 +85,10 @@ public:
         // timestamps: resolved into the pool's readback buffer (read when the submit is done)
         for (QueryPoolRec* q : d_.queryPools_) {
             if (std::find(q->written.begin(), q->written.end(), true) == q->written.end()) continue;
+            if (q->readbacks[seg_].mapping) {  // a browser has not answered the last read yet: these values are lost
+                std::fill(q->written.begin(), q->written.end(), false);
+                continue;
+            }
             wgpuCommandEncoderResolveQuerySet(enc_, q->set, 0, q->count, q->resolve, 0);
             // only the queries this list wrote (the others belong to a frame still in flight)
             for (uint32_t i = 0; i < q->count;) {
@@ -672,7 +676,7 @@ private:
         const auto c = rhi::readCmd<rhi::cmd::CopyBuffer>(d);
         BufferRec* src = rec<BufferRec>(c.src.value);
         BufferRec* dst = rec<BufferRec>(c.dst.value);
-        if (!src || !dst) return;
+        if (!src || !dst || mapped(dst)) return;
         outsidePasses();
         const uint8_t* p = d + sizeof(rhi::cmd::CopyBuffer);
         for (uint32_t i = 0; i < c.count; ++i) {
@@ -680,6 +684,15 @@ private:
             wgpuCommandEncoderCopyBufferToBuffer(enc_, src->buffer, r.srcOffset, dst->buffer, r.dstOffset, alignUp(r.size, 4));
         }
         readback(dst);
+    }
+
+    // In a browser a Readback buffer stays mapped until the browser answers (WebGpuDevice::PendingMap): a copy
+    // into it then would fail the whole submit, so it is skipped (the CPU copy keeps the older values).
+    static bool mapped(const BufferRec* b) {
+        if (!b->mapping) return false;
+        static bool warned = false;
+        warnOnce(warned, "a copy into a Readback buffer whose last read the browser has not answered yet is skipped");
+        return true;
     }
 
     void readback(BufferRec* b) {
@@ -769,6 +782,7 @@ private:
             WGPUTexelCopyTextureInfo src = textureInfo(t, r.texture);
             WGPUTexelCopyBufferInfo dst = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
             if (rowBytes % 256 == 0) {
+                if (mapped(b)) continue;
                 dst.buffer = b->buffer;
                 dst.layout.offset = r.bufferOffset;
                 dst.layout.bytesPerRow = rowBytes;

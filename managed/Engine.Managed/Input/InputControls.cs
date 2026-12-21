@@ -20,12 +20,13 @@ internal sealed record InputControl(string Path, string DisplayName, InputContro
 /// <summary>The controls input actions can be bound to, and how their values are read from <see cref="NativeInput"/>.</summary>
 internal static unsafe class InputControls
 {
-    public enum Source { Key, MouseButton, MouseValue, GamepadButton, GamepadValue }
+    public enum Source { Key, MouseButton, MouseValue, GamepadButton, GamepadValue, Touch }
 
     // Codes of mouse / gamepad controls that are not buttons (the same numbers as InputControls.cpp).
     public const int MouseDelta = 100, MouseDeltaX = 101, MouseDeltaY = 102, MouseScroll = 103, MouseScrollX = 104, MouseScrollY = 105, MousePosition = 106;
     public const int PadLeftStick = 100, PadLeftStickX = 101, PadLeftStickY = 102, PadRightStick = 103, PadRightStickX = 104, PadRightStickY = 105,
                      PadLeftTrigger = 106, PadRightTrigger = 107, PadDpad = 108;
+    public const int TouchPress = 0, TouchPosition = 100, TouchDelta = 101;
 
     private static readonly Dictionary<string, InputControl> s_byPath = Build();
     private static readonly Dictionary<int, InputControl> s_byKey = s_byPath.Values.Where(c => c.Source == Source.Key).ToDictionary(c => c.Code);
@@ -66,6 +67,10 @@ internal static unsafe class InputControls
         list.Add(new InputControl("Gamepad/LeftTrigger", "Left Trigger", InputControlKind.Axis, Source.GamepadValue, PadLeftTrigger));
         list.Add(new InputControl("Gamepad/RightTrigger", "Right Trigger", InputControlKind.Axis, Source.GamepadValue, PadRightTrigger));
         list.Add(new InputControl("Gamepad/Dpad", "D-Pad", InputControlKind.Vector2, Source.GamepadValue, PadDpad));
+        // the primary touch: the first finger on the screen
+        list.Add(new InputControl("Touch/Press", "Press", InputControlKind.Button, Source.Touch, TouchPress));
+        list.Add(new InputControl("Touch/Position", "Position", InputControlKind.Vector2, Source.Touch, TouchPosition));
+        list.Add(new InputControl("Touch/Delta", "Movement", InputControlKind.Vector2, Source.Touch, TouchDelta));
         return list.ToDictionary(c => c.Path, StringComparer.Ordinal);
     }
 
@@ -129,8 +134,27 @@ internal static unsafe class InputControls
                     _ => default,
                 };
             }
+            case Source.Touch:
+            {
+                if (s->TouchCount == 0) return default;
+                NativeTouch* t = NativeInput.Touch(s, 0);  // the primary touch
+                return c.Code switch
+                {
+                    TouchPress => PrimaryPress(t, out pressed, out released),
+                    TouchPosition => new Vector2(t->X, t->Y),
+                    TouchDelta => new Vector2(t->DeltaX, -t->DeltaY),  // + up, like the sticks and Mouse/Delta
+                    _ => default,
+                };
+            }
         }
         return default;
+    }
+
+    private static Vector2 PrimaryPress(NativeTouch* t, out bool pressed, out bool released)
+    {
+        pressed = (t->Phase & NativeTouch.Began) != 0;
+        released = (t->Phase & NativeTouch.Ended) != 0;
+        return new Vector2((t->Phase & NativeTouch.Down) != 0 ? 1 : 0, 0);
     }
 
     private static Vector2 Dpad(uint buttons)
@@ -169,6 +193,7 @@ internal static unsafe class InputControls
         if (MathF.Abs(a[2]) > stickThreshold || MathF.Abs(a[3]) > stickThreshold) return "Gamepad/RightStick";
         if (a[4] > stickThreshold) return "Gamepad/LeftTrigger";
         if (a[5] > stickThreshold) return "Gamepad/RightTrigger";
+        if (s->TouchCount > 0 && (NativeInput.Touch(s, 0)->Phase & NativeTouch.Began) != 0) return "Touch/Press";
         return null;
     }
 }

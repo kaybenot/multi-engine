@@ -48,6 +48,7 @@ struct BufferRec {
     bool writeWatch = false;     // shadow from VirtualAlloc(MEM_WRITE_WATCH)
     bool mapRead = false;        // Readback: the WebGPU buffer is MapRead | CopyDst (filled by copies)
     uint64_t pendingSubmit = 0;  // Readback: the submit whose copies it waits for (0: none)
+    bool mapping = false;        // in a browser: mapped for a readback, the answer not read yet (no copies into it)
 };
 
 struct TextureRec {
@@ -173,6 +174,7 @@ struct QueryPoolRec {
         WGPUBuffer buffer = nullptr;
         uint64_t pendingSubmit = 0;
         std::vector<bool> written;  // which queries that submit wrote
+        bool mapping = false;       // in a browser: mapped, the answer not read yet (no resolves into it)
     };
     std::array<Readback, 3> readbacks;
     uint32_t count = 0;
@@ -253,6 +255,7 @@ public:
 
     /// WebGPU errors so far (validation, out of memory): logged as "[webgpu] ...".
     uint32_t errorCount() const { return errors_; }
+    void countError() { ++errors_; }  // a WebGPU error reported to a callback (logged there)
 
 private:
     friend class Translator;
@@ -313,6 +316,22 @@ private:
     uint64_t submit(WGPUCommandBuffer commands);  // sends the Upload buffers' writes first; returns the submit number
     void waitSubmit(WGPUFuture future);
     void finishSubmit(uint64_t submit);  // the GPU is done with it: readbacks, timestamps
+    // A browser cannot wait: it answers only after the page's task has ended (and Asyncify, which would make
+    // waiting possible, breaks the .NET runtime of a web game). Readbacks there map their buffers and are copied
+    // in a later frame, once the browser has answered (finishMaps, at the start of every frame).
+    struct PendingMap {
+        WGPUBuffer buffer = nullptr;
+        uint64_t bytes = 0;
+        const void* owner = nullptr;  // the record the copy writes into (abandonMaps when it goes away)
+        bool* busy = nullptr;         // the owner's "mapping" flag, cleared when done
+        std::function<void(const uint8_t*)> copy;
+        bool owned = false;           // a staging buffer of its own: destroyed when done
+        bool answered = false, ok = false, abandoned = false;
+    };
+    std::vector<PendingMap*> pendingMaps_;
+    void mapLater(WGPUBuffer buffer, uint64_t bytes, const void* owner, bool* busy, std::function<void(const uint8_t*)> copy, bool owned);
+    void finishMaps();
+    void abandonMaps(const void* owner);
     void uploadWrittenBuffers();
     void translate(const rhi::CommandList& list, WGPUCommandEncoder encoder, uint32_t ringSegment);
     // per-frame staging ring (updateBuffer, fills, repacked texture rows)

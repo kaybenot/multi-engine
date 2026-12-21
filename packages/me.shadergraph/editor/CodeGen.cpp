@@ -6,10 +6,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 
 #include "NodeLibrary.h"
+#include "Subgraph.h"
 
 namespace me::shadergraph {
 
@@ -91,12 +93,23 @@ private:
 
 class Generator {
 public:
-    Generator(const Graph& g, const CodeGenOptions& o) : graph(g), options(o), lib(NodeLibrary::instance()) {}
+    Generator(const Graph& g, const CodeGenOptions& o)
+        : flat(hasSubgraphs(g) ? flattenSubgraphs(g) : FlatGraph{}),
+          graph(hasSubgraphs(g) ? flat.graph : g),
+          options(o),
+          lib(NodeLibrary::instance()) {
+        for (const auto& [node, message] : flat.errors) err(node, message);
+        previewNode = o.previewNode;
+        // previewing a subgraph node: its first output
+        if (auto it = flat.outputs.find({previewNode, 0}); it != flat.outputs.end()) previewNode = it->second;
+    }
 
+    FlatGraph flat;  // the graph with subgraphs copied in (when it uses any)
     const Graph& graph;
     const CodeGenOptions& options;
     NodeLibrary& lib;
     CodeGenResult result;
+    NodeId previewNode = kNoNode;
     std::map<NodeId, Resolved> resolved;
     std::vector<ShaderProperty> properties;  // user properties, then hidden ones (inline textures)
     std::map<std::string, int> propertyById;
@@ -110,7 +123,14 @@ public:
     std::vector<std::string> lines;
     std::map<std::pair<NodeId, int>, std::string> outExpr;
 
+    // A node copied from a subgraph: the subgraph node of the graph being generated.
+    NodeId originOf(NodeId node) const {
+        auto it = flat.origin.find(node);
+        return it != flat.origin.end() ? it->second : node;
+    }
+
     void err(NodeId node, const std::string& message) {
+        node = originOf(node);
         for (const CodeGenError& e : result.errors)
             if (e.node == node && e.message == message) return;
         result.errors.push_back({node, message});
@@ -142,8 +162,11 @@ public:
         auto it = inlineTextures.find(key);
         if (it != inlineTextures.end()) return it->second;
         ShaderProperty sp;
-        sp.name = "Texture (node " + std::to_string(node.id) + ")";
-        sp.reference = "_Tex" + std::to_string(node.id) + "_" + std::to_string(input);
+        // the input of a subgraph node: named after it, so the editor's preview finds the texture picked there
+        std::pair<NodeId, int> named = key;
+        if (auto alias = flat.inputs.find(key); alias != flat.inputs.end()) named = alias->second;
+        sp.name = "Texture (node " + std::to_string(originOf(named.first)) + ")";
+        sp.reference = "_Tex" + std::to_string(named.first) + "_" + std::to_string(named.second);
         sp.type = ShaderPropertyType::Texture2D;
         sp.exposed = false;
         auto t = node.textures.find(input);
@@ -250,10 +273,14 @@ public:
     int liveSlot(const Node& node, int input, const PortDef& port) {
         const auto key = std::make_pair(node.id, input);
         if (auto it = liveSlots.find(key); it != liveSlots.end()) return it->second;
+        // values inside subgraphs are literals; those typed on a subgraph node are live constants of that node
+        std::pair<NodeId, int> named = key;
+        if (auto alias = flat.inputs.find(key); alias != flat.inputs.end()) named = alias->second;
+        else if (flat.origin.count(node.id)) return -1;
         if (properties.size() + 16 >= kMaxMaterialBytes / 16) return -1;  // keep room for textures
         ShaderProperty sp;
-        sp.name = "Value (node " + std::to_string(node.id) + ")";
-        sp.reference = liveReference(node.id, input);
+        sp.name = "Value (node " + std::to_string(named.first) + ")";
+        sp.reference = liveReference(named.first, named.second);
         sp.type = ShaderPropertyType::Vector4;  // already linear (colors converted here)
         sp.value = inputValue(node, input, port);
         sp.exposed = false;
@@ -289,7 +316,7 @@ public:
         if (def->stage == StageRule::VertexOnly && !vertex)
             err(id, def->name + " works only in the vertex stage (it is connected to the Fragment outputs)");
 
-        lines.push_back("    // #node " + std::to_string(id) + " " + def->name);
+        lines.push_back("    // #node " + std::to_string(originOf(id)) + " " + def->name);
         for (size_t k = 0; k < res.outTypes.size(); ++k) {
             const PortType t = res.outTypes[k];
             if (t == PortType::Texture2D || t == PortType::Flow) continue;  // set by the node (setTextureOutput) / not a value
@@ -353,10 +380,21 @@ public:
     std::string generateSource() {
         addUserProperties();
         const GraphSettings& s = graph.settings;
-        const bool preview = options.previewNode != kNoNode;
+        const bool preview = previewNode != kNoNode;
         const NodeId vm = graph.master(true), fm = graph.master(false);
-        const bool lit = s.model == MaterialModel::Lit && !preview;
-        const bool fullScreen = s.model == MaterialModel::FullScreen && !preview;
+        // a subgraph compiles to an unlit preview of its first output
+        const NodeId sm = graph.subgraph ? graph.subgraphOutput() : kNoNode;
+        const bool lit = s.model == MaterialModel::Lit && !preview && !graph.subgraph;
+        const bool fullScreen = s.model == MaterialModel::FullScreen && !preview && !graph.subgraph;
+        auto colorOf = [&](const std::string& expr, PortType t) {
+            if (!isVector(t) && t != PortType::Bool) return std::string("float3(0, 0, 0)");
+            if (t == PortType::Float || t == PortType::Bool) {
+                const std::string c = convert(expr, t, PortType::Float);
+                return "float3(" + c + ", " + c + ", " + c + ")";
+            }
+            if (t == PortType::Vec2) return "float3((" + expr + ").xy, 0)";
+            return convert(expr, t, PortType::Vec3);
+        };
 
         // --- vertex stage
         beginStage(true);
@@ -375,19 +413,18 @@ public:
         std::string surface;
         bool hasNormal = false;
         if (preview) {
-            const Node* pn = graph.find(options.previewNode);
-            Resolved& res = resolve(options.previewNode);
+            const Node* pn = graph.find(previewNode);
+            Resolved& res = resolve(previewNode);
             std::string color = "float3(0, 0, 0)";
             if (pn && !res.outTypes.empty()) {
-                emit(options.previewNode);
-                const PortType t = res.outTypes[0];
-                auto it = outExpr.find({options.previewNode, 0});
-                if (it != outExpr.end() && (isVector(t) || t == PortType::Bool)) {
-                    color = convert(it->second, t, t == PortType::Float || t == PortType::Bool ? PortType::Float : PortType::Vec3);
-                    if (t == PortType::Float || t == PortType::Bool) color = "float3(" + color + ", " + color + ", " + color + ")";
-                    else if (t == PortType::Vec2) color = "float3((" + it->second + ").xy, 0)";
-                }
+                emit(previewNode);
+                auto it = outExpr.find({previewNode, 0});
+                if (it != outExpr.end()) color = colorOf(it->second, res.outTypes[0]);
             }
+            surface = "    s.baseColor = " + color + ";\n    s.alpha = 1.0;\n";
+        } else if (sm) {
+            Resolved& res = resolve(sm);
+            const std::string color = res.inTypes.empty() ? std::string("float3(0, 0, 0)") : colorOf(masterInput(sm, 0), res.inTypes[0]);
             surface = "    s.baseColor = " + color + ";\n    s.alpha = 1.0;\n";
         } else if (fm) {
             // fragment master inputs: 0 Base Color, 1 Normal, 2 Metallic, 3 Smoothness, 4 Emission,
@@ -404,7 +441,20 @@ public:
             surface += "    s.alpha = " + masterInput(fm, 6) + ";\n";
             surface += "    s.alphaClip = " + masterInput(fm, 7) + ";\n";
         }
-        const std::string fragmentBody = stageBody() + "    // #node " + std::to_string(preview ? options.previewNode : fm) + " Fragment\n" + surface;
+        const std::string fragmentBody = stageBody() + "    // #node " + std::to_string(preview ? originOf(previewNode) : sm ? sm : fm) + " Fragment\n" + surface;
+
+        // --- per-entity values (MaterialValues component): the renderer writes the material's handle
+        // into a hidden property, which tells the values of the material apart from another material's
+        int materialId = -1;
+        if (!fullScreen) {
+            ShaderProperty sp;
+            sp.name = "Material id";
+            sp.reference = kMaterialIdReference;
+            sp.type = ShaderPropertyType::Vector4;
+            sp.exposed = false;
+            materialId = static_cast<int>(properties.size());
+            properties.push_back(std::move(sp));
+        }
 
         // --- properties: one float4 each; texture slots in order
         layoutProperties();
@@ -424,6 +474,22 @@ public:
         src << "#include \"me_nodes.slang\"\n\n";
         src << "struct MEMaterial\n{\n    float4 p[" << std::max<size_t>(1, properties.size()) << "];\n};\n";
         src << "[[vk::binding(1, 0)]] ConstantBuffer<MEMaterial> meMaterial;\n";
+        if (materialId >= 0) {
+            // Property reads go through meProperty(): an entity's own values (component MaterialValues) are a
+            // copy of the block in meMaterialOverrides, selected per instance by me_graph_main.slang.
+            src << "#define ME_MATERIAL_OVERRIDES 1\n#define ME_MATERIAL_ID " << materialId
+                << "u\n"
+                   "[[vk::binding(25, 0)]] StructuredBuffer<float4> meMaterialOverrides;\n"
+                   "static uint meMaterialOverride = 0u;  // first float4 of this instance's values + 1 (0: the material's)\n"
+                   "void meSelectMaterialOverride(float first)\n{\n"
+                   "    uint o = uint(first);\n"
+                   "    // only values made for this material (a renderer feature may draw the entity with another one)\n"
+                   "    float4 id = meMaterialOverrides[max(o, 1u) - 1u + ME_MATERIAL_ID];\n"
+                   "    meMaterialOverride = o != 0u && id.x == meMaterial.p[ME_MATERIAL_ID].x ? o : 0u;\n}\n"
+                   "float4 meProperty(uint k)\n{\n"
+                   "    float4 own = meMaterialOverrides[max(meMaterialOverride, 1u) - 1u + k];\n"
+                   "    return meMaterialOverride != 0u ? own : meMaterial.p[k];\n}\n";
+        }
         for (const ShaderProperty& p : properties)
             if (p.type == ShaderPropertyType::Texture2D)
                 src << "[[vk::binding(" << p.slot << ", 1)]] Sampler2D meTexture" << p.slot << ";  // " << p.reference << "\n";
@@ -438,7 +504,9 @@ public:
                "    s.alphaClip = 0.5;\n"
             << fragmentBody << "    return s;\n}\n\n";
         src << (fullScreen ? "#include \"me_fullscreen_main.slang\"\n" : "#include \"me_graph_main.slang\"\n");
-        return src.str();
+        std::string out = src.str();
+        if (materialId >= 0) out = std::regex_replace(out, std::regex(R"(meMaterial\.p\[(\d+)\])"), "meProperty($1)");
+        return out;
     }
 };
 

@@ -1,4 +1,5 @@
 #include "SceneRendererInternal.h"
+#include "me/rendering/RenderComponents.h"
 
 namespace me::render {
 
@@ -639,6 +640,33 @@ void MaterialSystem::setMaterialValue(MaterialHandle handle, const std::string& 
     updateMaterial(handle, values);
 }
 
+bool MaterialSystem::appendValueBlock(MaterialHandle handle, const MaterialValues& values, std::vector<float>& out) const {
+    if (handle >= materials_.size() || !materials_[handle].alive || materials_[handle].block.empty()) return false;
+    const GpuMaterial& m = materials_[handle];
+    const CompiledShader* shader = m.shader < shaders_.size() ? shaders_[m.shader].meta.get() : nullptr;
+    if (!shader) return false;
+    bool overrides = false, changes = false;
+    for (const ShaderProperty& p : shader->properties) overrides |= p.reference == kMaterialIdReference;
+    if (!overrides) return false;  // a shader that does not read them (built-in, compiled by an older engine)
+    const size_t start = out.size();
+    out.resize(start + m.block.size() / sizeof(float));
+    std::memcpy(out.data() + start, m.block.data(), m.block.size());
+    for (int i = 0; i < MaterialValues::kSlots; ++i) {
+        const char* name = values.property(i);
+        if (!name[0]) continue;
+        for (const ShaderProperty& p : shader->properties) {
+            if (p.type == ShaderPropertyType::Texture2D || p.reference != name || p.offset + 16 > m.block.size()) continue;
+            std::array<float, 4> v;
+            std::memcpy(v.data(), values.value(i), sizeof(v));
+            v = shaderValue(p, v);
+            std::memcpy(out.data() + start + p.offset / sizeof(float), v.data(), sizeof(v));
+            changes = true;
+        }
+    }
+    if (!changes) out.resize(start);  // nothing of this material: draw it with its own block
+    return changes;
+}
+
 void MaterialSystem::destroyMaterial(MaterialHandle handle) {
     if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
     GpuMaterial& m = materials_[handle];
@@ -705,6 +733,12 @@ void MaterialSystem::prepareMaterial(GpuMaterial& m) {
     m.dirty = false;
     const CompiledShader& shader = *shaders_[m.shader].meta;
     buildMaterialBlock(shader, &m.values, m.block);
+    // shader graphs: the handle, which tells per-entity values (MaterialValues) of this material apart
+    for (const ShaderProperty& p : shader.properties)
+        if (p.reference == kMaterialIdReference && p.offset + 16 <= m.block.size()) {
+            const float id[4] = {static_cast<float>(&m - materials_.data() + 1), 0, 0, 0};
+            std::memcpy(m.block.data() + p.offset, id, sizeof(id));
+        }
     std::vector<AssetId> ids;
     materialTextures(shader, &m.values, ids);
 

@@ -995,12 +995,21 @@ void VulkanContext::record(VkCommandBuffer cmd, const rhi::CommandList& list) {
             case Op::DrawIndirect: {
                 if (skipGraphics_) break;
                 const auto c = rhi::readCmd<DrawIndirect>(d);
+                if (c.drawCount > 1 && !caps_.multiDrawIndirect) {  // one call per record (Caps::multiDrawIndirect)
+                    for (uint32_t i = 0; i < c.drawCount; ++i) vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, 1, c.stride);
+                    break;
+                }
                 vkCmdDrawIndirect(cmd, vk(c.buffer), c.offset, c.drawCount, c.stride);
                 break;
             }
             case Op::DrawIndexedIndirect: {
                 if (skipGraphics_) break;
                 const auto c = rhi::readCmd<DrawIndirect>(d);
+                if (c.drawCount > 1 && !caps_.multiDrawIndirect) {
+                    for (uint32_t i = 0; i < c.drawCount; ++i)
+                        vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset + uint64_t{i} * c.stride, 1, c.stride);
+                    break;
+                }
                 vkCmdDrawIndexedIndirect(cmd, vk(c.buffer), c.offset, c.drawCount, c.stride);
                 break;
             }

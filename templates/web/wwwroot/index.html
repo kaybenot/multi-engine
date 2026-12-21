@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{PRODUCT_NAME}}</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0f1012; overflow: hidden; }
+    #canvas { display: block; width: 100%; height: 100%; outline: none; }
+    #status { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+              color: #ccc; font: 16px system-ui, sans-serif; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <!-- the engine draws into #canvas (WebGPU) and takes keyboard, mouse and gamepads there (SDL) -->
+  <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+  <div id="status">Loading...</div>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

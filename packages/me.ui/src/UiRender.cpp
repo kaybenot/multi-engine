@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "me/render/AppWindow.h"
 
@@ -19,6 +20,7 @@
 #include "me/ui/UiLocalization.h"
 #include "me/ui/UiMask.h"
 #include "me/ui/UiMaskDraw.h"
+#include "me/ui/UiSplitScreen.h"
 #include "me/ui/UiTextDraw.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
@@ -736,7 +738,18 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
     const Components& components = resolvedComponents<Components>(w.registry());
     const ComponentId docId = components.document.id;
     const ComponentId transformId = components.transform.id;
-    const ImVec4 clip(view.x, view.y, view.x + view.width, view.y + view.height);
+    // Parts of the screen (split screen, UiSplitScreen.h): a document with a camera is in that camera's part;
+    // world-space documents without one are seen through the screen's camera, or with split screen only through
+    // every part.
+    struct Region {
+        float x, y, width, height;  // overlay coordinates
+        const render::SceneView* camera;
+    };
+    std::vector<UiScreenPart> parts(view.cameraCount);
+    for (size_t i = 0; i < view.cameraCount; ++i)
+        parts[i] = {view.cameras[i].camera, view.cameras[i].x, view.cameras[i].y, view.cameras[i].width, view.cameras[i].height};
+    std::vector<int> partsOfDoc;
+    std::vector<Region> regions;
     for (UiWorld::Doc& d : world.docs()) {
         d.drawn = false;
         if (!d.visible()) continue;
@@ -751,41 +764,54 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
             d.drawn = drawIntoTexture(d, *c, t ? &pose : nullptr, view, res);
             continue;
         }
-        if (d.flags & kUiWorldSpace) {
-            // at the entity: projected with the camera, sized by distance (or constant)
-            if (!view.camera) continue;
-            const auto* t = static_cast<const Transform*>(w.get(transformId, d.entity));
-            if (!t) continue;
-            Transform pose = *t;
-            if (view.client) view.client->sampleTransform(d.entity, pose);
-            const Vec3 at = pose.position + c->worldOffset;
-            if (c->maxDistance > 0.0f && distanceSq(at, view.camera->cameraPosition) > c->maxDistance * c->maxDistance) continue;
-            const render::Mat4 vp = view.camera->viewProj();
-            float sx, sy, depth;
-            if (!render::projectToScreen(vp, at, sx, sy, depth)) continue;
-            const float wClip = vp.m[0][3] * at.x + vp.m[1][3] * at.y + vp.m[2][3] * at.z + vp.m[3][3];
-            const Vec2 size = ui.document().scaler.reference;
-            float scale;
-            if (d.flags & kUiConstantSize) scale = ui.document().scaler.factor(view.width, view.height);
-            else scale = c->worldScale * std::fabs(view.camera->projection.m[1][1]) * view.height / (2.0f * std::max(wClip, 1e-3f));
-            if (scale * size.y < 1.0f) continue;  // too small to see
-            ui.setFixedSize(size, scale);
-            // the document's bottom center sits on the point
-            d.origin = {sx * view.width - size.x * 0.5f * scale, sy * view.height - size.y * scale};
-            d.scale = scale;
-        } else {
-            ui.setView(view.width, view.height);
-            d.origin = {0.0f, 0.0f};
-            d.scale = ui.scale();
+        regions.clear();
+        uiDocumentParts(c->camera, (d.flags & kUiWorldSpace) != 0, parts, partsOfDoc);
+        for (int i : partsOfDoc) {
+            if (i < 0) {
+                regions.push_back({view.x, view.y, view.width, view.height, view.camera});
+                continue;
+            }
+            const render::ViewOverlayCamera& part = view.cameras[i];
+            regions.push_back({view.x + part.x * view.width, view.y + part.y * view.height, part.width * view.width, part.height * view.height, part.view});
         }
-        d.drawnSize = ui.size();
-        DrawParams p;
-        p.draw = view.draw;
-        p.origin = ImVec2(view.x + d.origin.x, view.y + d.origin.y);
-        p.scale = d.scale;
-        p.clip = clip;
-        drawInstance(ui, p);
-        d.drawn = true;
+        for (const Region& r : regions) {
+            if (r.width < 1.0f || r.height < 1.0f) continue;
+            if (d.flags & kUiWorldSpace) {
+                // at the entity: projected with the camera, sized by distance (or constant)
+                if (!r.camera) continue;
+                const auto* t = static_cast<const Transform*>(w.get(transformId, d.entity));
+                if (!t) continue;
+                Transform pose = *t;
+                if (view.client) view.client->sampleTransform(d.entity, pose);
+                const Vec3 at = pose.position + c->worldOffset;
+                if (c->maxDistance > 0.0f && distanceSq(at, r.camera->cameraPosition) > c->maxDistance * c->maxDistance) continue;
+                const render::Mat4 vp = r.camera->viewProj();
+                float sx, sy, depth;
+                if (!render::projectToScreen(vp, at, sx, sy, depth)) continue;
+                const float wClip = vp.m[0][3] * at.x + vp.m[1][3] * at.y + vp.m[2][3] * at.z + vp.m[3][3];
+                const Vec2 size = ui.document().scaler.reference;
+                float scale;
+                if (d.flags & kUiConstantSize) scale = ui.document().scaler.factor(r.width, r.height);
+                else scale = c->worldScale * std::fabs(r.camera->projection.m[1][1]) * r.height / (2.0f * std::max(wClip, 1e-3f));
+                if (scale * size.y < 1.0f) continue;  // too small to see
+                ui.setFixedSize(size, scale);
+                // the document's bottom center sits on the point
+                d.origin = {r.x - view.x + sx * r.width - size.x * 0.5f * scale, r.y - view.y + sy * r.height - size.y * scale};
+                d.scale = scale;
+            } else {
+                ui.setView(r.width, r.height);
+                d.origin = {r.x - view.x, r.y - view.y};
+                d.scale = ui.scale();
+            }
+            d.drawnSize = ui.size();
+            DrawParams p;
+            p.draw = view.draw;
+            p.origin = ImVec2(view.x + d.origin.x, view.y + d.origin.y);
+            p.scale = d.scale;
+            p.clip = ImVec4(r.x, r.y, r.x + r.width, r.y + r.height);
+            drawInstance(ui, p);
+            d.drawn = true;  // (input goes to where it was drawn last)
+        }
     }
     // the debug HUD of game code (C# DebugHud) over the documents
     world.hud().draw(view.draw, view.x, view.y, view.width, view.height, 1.0f);

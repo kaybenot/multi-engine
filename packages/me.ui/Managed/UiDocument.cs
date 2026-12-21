@@ -28,6 +28,17 @@ public partial struct UiDocument : IComponent
     public Vector3 WorldOffset;
     /// <summary>World space: hidden farther than this from the camera (0 = always shown).</summary>
     public float MaxDistance;
+    /// <summary>
+    /// Split screen: the camera whose part of the screen the document is in (its viewport, <c>Camera.SetViewport</c>).
+    /// A screen-space document is laid out in that part as if it were the whole screen (each player's HUD); a world-space
+    /// one is seen through that camera only. None: the whole screen, and world-space documents show in every part.
+    /// </summary>
+    public EntityId Camera;
+    /// <summary>
+    /// The local player whose gamepad navigates the document (<see cref="Input.Player(int)"/>: gamepad slot
+    /// <c>Player</c>; player 0 also with the keyboard). -1 (the default): any gamepad and the keyboard.
+    /// </summary>
+    public int Player;
     /// <summary>A render texture (a <c>.rendertexture</c>) the document draws into instead of the screen: a
     /// monitor, a terminal or a sign in the world. The document gets the texture's size in pixels. Show the
     /// texture with a material on the entity's Plane mesh and the pointer reaches the document where it hits
@@ -45,7 +56,21 @@ public partial struct UiDocument : IComponent
         WorldScale = 0.01f;
         WorldOffset = new Vector3(0f, 2f, 0f);
         MaxDistance = 50f;
+        Camera = default;
+        Player = -1;
         TargetTexture = AssetRef.None;
+    }
+
+    /// <summary>
+    /// Puts the document in one local player's part of a split screen: laid out in <paramref name="camera"/>'s viewport and
+    /// navigated by that player's gamepad. <c>World.Get&lt;UiDocument&gt;(hud).ForPlayer(1, secondCamera);</c>
+    /// </summary>
+    /// <param name="player">The local player (0..3), as in <see cref="Input.Player(int)"/>.</param>
+    /// <param name="camera">The player's camera (its viewport is the player's part of the screen).</param>
+    public void ForPlayer(int player, EntityId camera)
+    {
+        Player = player;
+        Camera = camera;
     }
 }
 

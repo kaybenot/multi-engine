@@ -33,6 +33,7 @@ void ClientFrame::endUpdate(float dt) {
 
 bool ClientFrame::prepareGameView(const GameViewInput& input) {
     input_ = input;
+    ++frame_;
     collected_ = false;
     items_.clear();
     textureViews_.clear();
@@ -70,9 +71,20 @@ bool ClientFrame::prepareGameView(const GameViewInput& input) {
                 const Camera* camera = input.world->get<Camera>(e);
                 uint32_t width = 0, height = 0;
                 if (!camera || !config_.renderer->renderTextureSize(camera->targetTexture, width, height)) continue;  // no render texture
+                // (its target is kept also in the frames it does not draw: the history of its picture goes on)
+                const size_t target = cameraTarget(e);
+                CameraTarget& t = cameraTargets_[target];
+                const bool resized = t.width != width || t.height != height;
+                if (!cameraRenderDue(*camera, e, frame_, t.request, !t.drawn || resized)) continue;  // the texture keeps its picture
                 CameraView v;
                 v.texture = camera->targetTexture;
-                if (prepareCameraView(e, static_cast<float>(width) / static_cast<float>(height), lighting, v)) textureViews_.push_back(std::move(v));
+                if (!prepareCameraView(e, target, static_cast<float>(width) / static_cast<float>(height), lighting, v)) continue;
+                if (camera->renderInterval != 1) v.view.cut = true;  // its last picture is frames old: no history to blend
+                t.drawn = true;
+                t.request = camera->renderRequest;
+                t.width = width;
+                t.height = height;
+                textureViews_.push_back(std::move(v));
             }
         for (EntityId e : plan_.overlays) {
             const Camera* camera = input.world->get<Camera>(e);
@@ -81,7 +93,7 @@ bool ClientFrame::prepareGameView(const GameViewInput& input) {
             v.viewport = cameraViewport(*camera);
             // the part's own shape: the screen's aspect times the part's
             const float aspect = input.aspect * (v.viewport.height > 0.0f ? v.viewport.width / v.viewport.height : 1.0f);
-            if (prepareCameraView(e, aspect, lighting, v)) {
+            if (prepareCameraView(e, cameraTarget(e), aspect, lighting, v)) {
                 overlayViews_.push_back(std::move(v));
                 hasCamera_ = true;  // something draws on the screen
             }
@@ -96,11 +108,11 @@ bool ClientFrame::prepareGameView(const GameViewInput& input) {
     return hasCamera_;
 }
 
-bool ClientFrame::prepareCameraView(EntityId camera, float aspect, const SceneLighting& lighting, CameraView& out) {
+bool ClientFrame::prepareCameraView(EntityId camera, size_t target, float aspect, const SceneLighting& lighting, CameraView& out) {
     const ClientHost* client = input_.client && input_.interpolate ? input_.client : nullptr;
     if (!cameraView(*input_.world, camera, aspect, out.view, client)) return false;
     out.camera = camera;
-    out.target = cameraTarget(camera);
+    out.target = target;
     out.view.lighting = lighting;
     collectEnvironment(*input_.world, camera, out.view.cameraPosition, input_.rendering ? input_.rendering->defaultVolumeProfile : 0,
                        out.view.environment, client);
@@ -145,6 +157,13 @@ void ClientFrame::drawGameOverlays(ViewOverlay overlay) {
     overlay.client = input_.client;
     overlay.renderer = config_.renderer;
     overlay.camera = hasCamera_ ? &view_ : nullptr;
+    // the cameras on the screen and their parts (the game's UI per part of a split screen)
+    overlayCameras_.clear();
+    if (drawScreen_) overlayCameras_.push_back({plan_.screen, 0.0f, 0.0f, 1.0f, 1.0f, &view_});
+    for (const CameraView& v : overlayViews_)
+        overlayCameras_.push_back({v.camera, v.viewport.x, v.viewport.y, v.viewport.width, v.viewport.height, &v.view});
+    overlay.cameras = overlayCameras_.data();
+    overlay.cameraCount = overlayCameras_.size();
     overlay.editor = config_.editor;
     overlay.dt = input_.deltaTime;
     drawViewOverlays(*config_.packages, overlay);

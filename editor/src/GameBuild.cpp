@@ -191,6 +191,7 @@ int copyDatabaseDrivers(const fs::path& from, const fs::path& to, GamePlatform p
         case GamePlatform::Windows: rids = {"win-x64", "win-arm64"}; break;
         case GamePlatform::Linux: rids = {"linux-x64", "linux-arm64"}; break;
         case GamePlatform::MacOS: rids = {"osx-x64", "osx-arm64"}; break;
+        case GamePlatform::Web: return 0;  // no native SQLite in the browser
     }
     int count = 0;
     std::error_code ec;
@@ -305,6 +306,7 @@ const std::vector<PlatformInfo>& gamePlatforms() {
         {GamePlatform::Windows, "Windows", "Windows", ".exe"},
         {GamePlatform::Linux, "Linux", "Linux", ""},
         {GamePlatform::MacOS, "macOS", "macOS", ""},
+        {GamePlatform::Web, "Web", "Web", ""},
     };
     return list;
 }
@@ -343,6 +345,51 @@ std::string wslPath(const fs::path& path) {
     return p;
 }
 
+// A command line run with the emsdk's environment (EMSDK, EMSDK_NODE, emcc in PATH), as emsdk_env sets it.
+std::string withEmsdk(const fs::path& emsdk, const std::string& command) {
+#ifdef _WIN32
+    return "cmd.exe /d /s /c \"call " + quoted(emsdk / "emsdk_env.bat") + " >nul 2>nul && " + command + "\"";
+#else
+    return "bash -c '. " + quoted(emsdk / "emsdk_env.sh") + " >/dev/null 2>&1 && " + command + "'";
+#endif
+}
+
+// Web: Emscripten (emsdk, the version the engine's web build uses) and the .NET 10 SDK with the wasm-tools workload.
+ToolchainStatus checkWebToolchain() {
+    ToolchainStatus s;
+    s.checked = true;
+    const char* help =
+        "Web builds need emsdk with Emscripten 6.0.2 (emsdk install 6.0.2 && emsdk activate 6.0.2, then set EMSDK to the emsdk folder) "
+        "and the .NET 10 SDK with its WebAssembly tools (dotnet workload install wasm-tools). Then press Check again.";
+    std::error_code ec;
+    const char* emsdk = std::getenv("EMSDK");
+    if (!emsdk || !*emsdk || !fs::exists(pathFromUtf8(emsdk) / "upstream" / "emscripten" / "emcc.py", ec)) {
+        s.summary = "Emscripten not found (the EMSDK variable)";
+        s.help = help;
+        return s;
+    }
+    s.emsdk = pathFromUtf8(emsdk);
+    std::string emVersion;
+    if (std::ifstream file(s.emsdk / "upstream" / "emscripten" / "emscripten-version.txt"); file) std::getline(file, emVersion);
+    emVersion.erase(std::remove(emVersion.begin(), emVersion.end(), '"'), emVersion.end());
+    std::string out;
+    if (GitClient::exec("dotnet --version", out) != 0 || std::atoi(out.c_str()) < 10) {
+        s.summary = "Emscripten " + emVersion + "; the .NET 10 SDK not found";
+        s.help = help;
+        return s;
+    }
+    out.clear();
+    if (GitClient::exec("dotnet workload list", out) != 0 || out.find("wasm-tools") == std::string::npos) {
+        s.summary = "Emscripten " + emVersion + "; .NET without the wasm-tools workload";
+        s.help = help;
+        return s;
+    }
+    s.available = true;
+    s.summary = "Emscripten " + emVersion + ", .NET 10 (wasm-tools)";
+    if (emVersion.rfind("6.0.2", 0) != 0) s.summary += "; the engine is tested with Emscripten 6.0.2";
+    return s;
+}
+
 }  // namespace
 
 ToolchainStatus checkToolchain(GamePlatform platform) {
@@ -353,6 +400,7 @@ ToolchainStatus checkToolchain(GamePlatform platform) {
         s.summary = "This machine (the editor's own engine build)";
         return s;
     }
+    if (platform == GamePlatform::Web) return checkWebToolchain();
     if (platform == GamePlatform::MacOS) {
         s.summary = "Not supported yet";
         s.help = "macOS builds need a Mac with Xcode and MoltenVK (Vulkan on Metal). Build the engine on a Mac when this is supported.";
@@ -397,6 +445,10 @@ GameBuildOutput gameBuildPaths(const Project& project, const fs::path& outputDir
     const fs::path base = outputDir / info.folder;
     GameBuildOutput out;
     out.folder = base;
+    if (platform == GamePlatform::Web) {  // a site; the server of a multiplayer game is a Windows or Linux build
+        out.clientExe = base / project.name / "index.html";
+        return out;
+    }
     if (project.settings.player.hasDedicatedServer())
         out.serverExe = base / (project.name + "Server") / (project.name + "Server" + info.exeSuffix);
     out.clientExe = base / project.name / (project.name + info.exeSuffix);
@@ -501,6 +553,85 @@ bool buildRuntimesInWsl(const GameBuildInput& in, fs::path& binDir, const std::f
     return true;
 }
 
+// Web: the engine for the browser (build/web: MultiEngineWeb.o and the WGSL shaders), built with build.bat web /
+// ./build.sh web when it is not there yet (the first web build of an engine takes a while).
+bool buildEngineForWeb(const GameBuildInput& in, const std::function<void(const std::string&)>& log, std::string* error) {
+    std::error_code ec;
+    const fs::path bin = in.engineDir / "build" / "web" / "bin";
+    if (fs::exists(bin / "MultiEngineWeb.o", ec)) return true;
+#ifdef _WIN32
+    const fs::path script = in.engineDir / "build.bat";
+    const std::string command = "cd /d " + quoted(in.engineDir) + " && build.bat web";
+#else
+    const fs::path script = in.engineDir / "build.sh";
+    const std::string command = "cd " + quoted(in.engineDir) + " && ./build.sh web";
+#endif
+    if (!fs::exists(script, ec)) {
+        if (error) *error = "the engine for the browser is not built (" + pathToUtf8(bin / "MultiEngineWeb.o") + "), and this engine has no sources to build it";
+        return false;
+    }
+    log("build: the engine for the browser (" + pathToUtf8(script.filename()) + " web; once per engine version)");
+    const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
+        if (!line.empty()) log("[web] " + std::string(line));
+    });
+    if (rc != 0 || !fs::exists(bin / "MultiEngineWeb.o", ec)) {
+        if (error) *error = "the engine's web build failed (see the console)";
+        return false;
+    }
+    return true;
+}
+
+// Web: the game's client folder (gameDir) linked into a site: templates/web published with dotnet (the runtime, C#
+// and the engine in one WebAssembly module), its wwwroot copied to `site`.
+bool publishWebGame(const GameBuildInput& in, const fs::path& gameDir, const fs::path& site, const std::function<void(const std::string&)>& log,
+                    std::string* error) {
+    std::error_code ec;
+    const fs::path work = in.project.libraryDir() / "WebBuild";
+    const fs::path project = work / "project", publish = work / "publish";
+    const fs::path templ = in.engineDir / "templates" / "web";
+    if (!fs::exists(templ / "Game.Web.csproj", ec)) {
+        if (error) *error = "the web project template is missing (" + pathToUtf8(templ) + ")";
+        return false;
+    }
+    // the template over the last build's copy: obj/ stays, so an unchanged runtime is not linked again
+    fs::create_directories(project, ec);
+    fs::copy(templ, project, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        if (error) *error = "cannot copy " + pathToUtf8(templ) + ": " + ec.message();
+        return false;
+    }
+    fs::remove_all(publish, ec);
+    const std::string command = "dotnet publish " + quoted(project / "Game.Web.csproj") + " -c Release -nologo -o " + quoted(publish) +
+                                " -p:MeGame=" + quoted(gameDir) + " -p:MeEngineWeb=" + quoted(in.engineDir / "build" / "web" / "bin");
+    log("build: linking C# and the engine for the browser (dotnet publish, a few minutes the first time)");
+    const int rc = runCaptured(withEmsdk(in.toolchain.emsdk, command), [&](std::string_view line) {
+        if (line.find("error") != std::string_view::npos || line.find("warning") != std::string_view::npos) log("[web] " + std::string(line));
+    });
+    if (rc != 0 || !fs::exists(publish / "wwwroot" / "index.html", ec)) {
+        if (error) *error = "the web project did not build (dotnet publish " + std::to_string(rc) + ", see the console)";
+        return false;
+    }
+    fs::create_directories(site, ec);
+    fs::copy(publish / "wwwroot", site, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        if (error) *error = "cannot copy the site to " + pathToUtf8(site) + ": " + ec.message();
+        return false;
+    }
+    // the page's title
+    std::string html;
+    if (std::ifstream file(site / "index.html", std::ios::binary); file) html.assign(std::istreambuf_iterator<char>(file), {});
+    const std::string& product = in.project.settings.player.productName.empty() ? in.project.name : in.project.settings.player.productName;
+    std::string escaped;
+    for (char c : product) escaped += c == '<' ? std::string("&lt;") : c == '&' ? std::string("&amp;") : std::string(1, c);
+    for (size_t at; (at = html.find("{{PRODUCT_NAME}}")) != std::string::npos;) html.replace(at, 16, escaped);
+    std::ofstream(site / "index.html", std::ios::binary) << html;
+    uint64_t bytes = 0;
+    for (auto it = fs::recursive_directory_iterator(site, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->is_regular_file(ec)) bytes += it->file_size(ec);
+    log(std::format("build:   site: {:.1f} MB (serve the folder over HTTP; the page needs a browser with WebGPU)", static_cast<double>(bytes) / (1024.0 * 1024.0)));
+    return true;
+}
+
 }  // namespace
 
 bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::function<void(const std::string&)>& log,
@@ -509,13 +640,19 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     const PlatformInfo& platform = platformInfo(in.platform);
     const std::string kExe = platform.exeSuffix;
     out = gameBuildPaths(p, in.outputDir, in.platform);
+    // Web: a site; its client folder is assembled in the Library and linked with the engine at the end
+    const bool web = in.platform == GamePlatform::Web;
     // Player > Game type: a dedicated server folder, a local server in the client, or both.
-    const bool dedicated = p.settings.player.hasDedicatedServer();
+    const bool dedicated = p.settings.player.hasDedicatedServer() && !web;
     const bool localServer = p.settings.player.hasLocalServer();
     const fs::path serverDir = out.serverExe.parent_path();  // empty without a dedicated server
-    const fs::path clientDir = out.clientExe.parent_path();
+    const fs::path clientDir = web ? p.libraryDir() / "WebBuild" / "game" : out.clientExe.parent_path();
     const fs::path scripts = p.managedDir();
     std::error_code ec;
+    if (in.serverOnly && web) {
+        if (error) *error = "a web build has no server: build the dedicated server for Windows or Linux";
+        return false;
+    }
     if (in.serverOnly && !dedicated) {
         if (error) *error = "a singleplayer game has no dedicated server (Project Settings > Player > Game type)";
         return false;
@@ -536,7 +673,12 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             if (error) *error = platform.name + std::string(" builds are not available on this machine: ") + in.toolchain.summary;
             return false;
         }
-        if (!buildRuntimesInWsl(in, binDir, log, error)) return false;
+        if (web) {
+            if (!buildEngineForWeb(in, log, error)) return false;
+            binDir = in.engineDir / "build" / "web" / "bin";
+        } else if (!buildRuntimesInWsl(in, binDir, log, error)) {
+            return false;
+        }
     }
 #if defined(_WIN32) && defined(_DEBUG)
     // A Debug editor's own executables need Visual Studio's debug runtime (MSVCP140D.dll, ucrtbased.dll), which
@@ -561,7 +703,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
 #endif
     const fs::path serverBin = binDir / ("GameServer" + kExe);
     const fs::path clientBin = binDir / ("GameClient" + kExe);
-    if ((dedicated && !fs::exists(serverBin, ec)) || (!in.serverOnly && !fs::exists(clientBin, ec))) {
+    if (!web && ((dedicated && !fs::exists(serverBin, ec)) || (!in.serverOnly && !fs::exists(clientBin, ec)))) {
         if (error) *error = "GameServer/GameClient not found in " + pathToUtf8(binDir) + ": build the engine";
         return false;
     }
@@ -575,7 +717,16 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     std::vector<fs::path> dirs;
     if (dedicated) dirs.push_back(serverDir);
     if (!in.serverOnly) dirs.push_back(clientDir);
-    if (!dedicated) fs::remove_all(out.folder / (p.name + "Server"), ec);
+    if (!dedicated && !web) fs::remove_all(out.folder / (p.name + "Server"), ec);
+    if (web) {
+        dirs.push_back(out.clientExe.parent_path());  // the site
+        if (p.settings.player.hasDedicatedServer()) {
+            log("build: Web: the browser client of a multiplayer game; its server is a Windows or Linux build (players connect over WebSocket)");
+            if (!p.settings.get<NetworkSettings>().webSocket.enabled)
+                log("build: warning: the server does not listen for browsers: turn on Project Settings > Network > WebSocket (or start it "
+                    "with --websocket-port)");
+        }
+    }
     // client.json / server.json (the server to join, where to listen) may have been edited by hand: kept, and so is
     // the server's identity key (clients may have been given its public key)
     std::map<fs::path, std::string> kept;
@@ -623,7 +774,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         const bool runsServer = !client || localServer;
         log(std::string("build: ") + side.label + " -> " + pathToUtf8(side.dir));
         if (client && localServer) log("build:   with a local server: the server's code (Game.Server.dll) goes to the players");
-        if (!copyFile(side.bin, side.exe, error)) return false;
+        if (!web && !copyFile(side.bin, side.exe, error)) return false;
         if (in.platform == hostPlatform() && in.platform == GamePlatform::Windows) {  // the editor's own runtime fits only its platform
             if (!debugRuntime) {
                 const int crt = copyMsvcRuntime(side.dir);
@@ -642,14 +793,29 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             return false;
         }
         const uint32_t context = client ? (localServer ? kContextServer | kContextClient : kContextClient) : kContextServer;
-        if (!copyPackages(in, binDir, modules, context, side.dir, log, error)) return false;
+        if (web) {  // the native part is linked into the page: only the C# of the packages that run in a browser
+            int assemblies = 0;
+            for (const std::string& id : modules) {
+                const PackageManifest* m = PackageCatalog::instance().find(id);
+                if (!m || !(m->contexts & context) || !m->runsOn("web")) continue;
+                for (const std::string& name : m->managed) {
+                    const int n = copyAssembly(m->source == PackageSource::Project ? m->folder / "Plugins" / "Managed" : in.engineManagedDir, name, managed, error);
+                    if (n < 0) return false;
+                    assemblies += n > 0;
+                }
+            }
+            log("build:   " + std::to_string(assemblies) + " package C# assemblies (packages that run in a browser)");
+        } else if (!copyPackages(in, binDir, modules, context, side.dir, log, error)) {
+            return false;
+        }
         if (copyMatching(scripts, "Game.Shared.", managed, error) < 0) return false;
         if (copyMatching(scripts, side.scripts, managed, error) < 0) return false;
         if (client && localServer && copyMatching(scripts, "Game.Server.", managed, error) < 1) {
             if (error && error->empty()) *error = "Game.Server.dll not found in " + pathToUtf8(scripts);
             return false;
         }
-        if (database && runsServer) {  // clients of multiplayer games never get database drivers
+        if (database && runsServer && web) log("build:   warning: no database drivers in a browser (the local server's Db cannot open a database)");
+        if (database && runsServer && !web) {  // clients of multiplayer games never get database drivers
             int drivers = copyDatabaseDrivers(in.engineManagedDir / "Database", managed / "Database", in.platform, error);
             if (drivers < 0) return false;
             if (drivers == 0) {
@@ -704,7 +870,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         }
         if (!sideConfig.save(side.dir / "game.json", error)) return false;
         // the server address (client) and the listening port (server), for people to edit: see NetworkSettings.h
-        if (dedicated) {
+        if (p.settings.player.hasDedicatedServer()) {  // (a web client of a multiplayer game too: no server folder of its own)
             const fs::path file = side.dir / (client ? kClientConnectionFile : kServerListenFile);
             std::string text;
             if (auto it = kept.find(file); it != kept.end()) {
@@ -745,6 +911,10 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
     // last: the finished content of every side into packages (Player > Pack content)
     const auto packSides = [&] {
         if (!p.settings.player.packContent) return true;
+        if (web) {  // the page downloads the files one by one (game/files.json): packages are a later stage
+            log("build: Web: content is not packed (Player > Pack content applies to Windows and Linux builds)");
+            return true;
+        }
         for (const fs::path& dir : dirs) {
             log("build: packing the content of " + pathToUtf8(dir.filename()));
             if (!packGameContent(dir, p.settings.player.contentCompression, log, error)) return false;
@@ -767,16 +937,17 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         ++(ext == ".mesh" ? meshes : ext == ".tex" ? textures : materials);
     }
     // engine shaders: SPIR-V (Vulkan, both tiers), and WGSL when the game has the WebGPU backend (me.graphics.webgpu)
+    // (Web: only WGSL, from the engine's web build)
     const bool webgpu = std::find(modules.begin(), modules.end(), "me.graphics.webgpu") != modules.end();
     int shaders = 0;
-    for (const auto& entry : fs::directory_iterator(in.shaderDir, ec)) {
+    for (const auto& entry : fs::directory_iterator(web ? in.engineDir / "build" / "web" / "shaders" : in.shaderDir, ec)) {
         const fs::path ext = entry.path().extension();
-        if (ext != ".spv" && !(webgpu && ext == ".wgsl")) continue;
+        if (web ? ext != ".wgsl" : ext != ".spv" && !(webgpu && ext == ".wgsl")) continue;
         if (!copyFile(entry.path(), clientDir / "shaders" / entry.path().filename(), error)) return false;
         ++shaders;
     }
     if (shaders == 0) {
-        if (error) *error = "no compiled shaders in " + pathToUtf8(in.shaderDir);
+        if (error) *error = "no compiled shaders in " + pathToUtf8(web ? in.engineDir / "build" / "web" / "shaders" : in.shaderDir);
         return false;
     }
     log("build:   " + std::to_string(meshes) + " meshes, " + std::to_string(textures) + " textures, " + std::to_string(materials) +
@@ -791,6 +962,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyFile(spawned, clientDir / "Content" / "SpawnedPrefabs.txt", error)) return false;
         log("build:   prefabs spawned from code (ProjectSettings/SpawnedPrefabs.txt)");
     }
+    if (web) return packSides() && publishWebGame(in, clientDir, out.clientExe.parent_path(), log, error);
     return packSides();
 }
 
