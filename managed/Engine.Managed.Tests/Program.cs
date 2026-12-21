@@ -303,7 +303,12 @@ internal static partial class Program
         }
         Thread.Sleep(100);
         Check(ranOn is null, "nothing runs before the world's tick");
-        sync.Run(ex => throw ex);
+        // ticks until the delay has finished: a busy CI machine (macOS runners) can fire a 20 ms timer after 100 ms
+        for (int i = 0; i < 500 && ranOn is null; ++i)
+        {
+            sync.Run(ex => throw ex);
+            if (ranOn is null) Thread.Sleep(10);
+        }
         Equal(main, ranOn, "continued on the world's thread");
 
         bool ran = false;
