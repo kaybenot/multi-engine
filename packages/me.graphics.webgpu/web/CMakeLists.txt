@@ -12,10 +12,8 @@ target_include_directories(me_web_probe PRIVATE ../src ${PROJECT_SOURCE_DIR}/pac
 target_link_libraries(me_web_probe PRIVATE me_render me_graphics_webgpu me_graphics me_rendering me_imgui SDL3::SDL3)
 target_compile_definitions(me_web_probe PRIVATE IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
 add_dependencies(me_web_probe me_shaders)
-# ASYNCIFY: the backend waits for WebGPU futures (adapter, device, the frame two back, readbacks) with
-# wgpuInstanceWaitAny, which in a browser needs the stack to be unwound to the event loop.
-target_link_options(me_web_probe PRIVATE
-    -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 -sEXIT_RUNTIME=0
-    --preload-file ${ME_SHADER_OUTPUT_DIR}@/shaders)
+# No Asyncify: the backend never waits in a browser (frames are the browser's callbacks, its answers come between
+# them), as in a web game, where Asyncify would break the .NET runtime.
+target_link_options(me_web_probe PRIVATE -sEXIT_RUNTIME=0 --preload-file ${ME_SHADER_OUTPUT_DIR}@/shaders)
 set_target_properties(me_web_probe PROPERTIES SUFFIX ".html")
 me_warnings(me_web_probe)

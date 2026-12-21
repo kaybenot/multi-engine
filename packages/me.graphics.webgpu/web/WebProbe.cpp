@@ -20,6 +20,7 @@
 #include <imgui_impl_wgpu.h>
 
 #include "WebGpuDevice.h"
+#include "me/render/WebGpuBackend.h"
 #include "me/assets/Mesh.h"
 #include "me/core/Log.h"
 #include "me/render/SceneRenderer.h"
@@ -29,12 +30,6 @@ using namespace me::render;
 
 namespace {
 
-// The next frame: the browser's next animation frame (the canvas is shown when the frame's task ends), or
-// with ?bench in the address at once (setTimeout 0: frames as fast as the CPU and GPU go, also when the page
-// is not shown, where animation frames stop).
-EM_ASYNC_JS(void, waitNextFrame, (int bench), {
-    await new Promise((resolve) => bench ? setTimeout(resolve, 0) : requestAnimationFrame(resolve));
-});
 EM_JS(int, urlFlag, (const char* name), { return new URLSearchParams(location.search).has(UTF8ToString(name)) ? 1 : 0; });
 EM_JS(int, urlScene, (), { return new URLSearchParams(location.search).get("scene") === "many" ? 1 : 0; });
 // For tests and measurements from the page: window.meProbe.
@@ -149,6 +144,163 @@ struct Average {
     }
 };
 
+// Everything the frames use. Frames are callbacks of the browser (emscripten_set_main_loop): nothing in the
+// probe waits, the browser's answers (the device, readbacks) arrive between frames.
+struct Probe {
+    SDL_Window* window = nullptr;
+    webgpu::WebGpuDevice device;
+    SceneRenderer renderer;
+    std::vector<Scene> scenes;
+    int current = 0;
+    int frames = 0;
+    bool started = false;
+    Average frameMs, renderMs, translateMs, gpuMs;
+    uint64_t sceneTexture = 0;
+    rhi::TextureView shownView;
+    std::chrono::steady_clock::time_point last;
+    float time = 0;
+    bool cut = true;
+};
+
+// The device has come: the renderer, the UI and the scenes.
+bool start(Probe& p) {
+    ContextSettings context;
+    std::string error;
+    if (!p.device.init(p.window, context, &error)) {
+        std::printf("WebGPU: %s\n", error.c_str());
+        return false;
+    }
+    if (!p.renderer.init(p.device, "/shaders", &error)) {
+        std::printf("renderer: %s\n", error.c_str());
+        return false;
+    }
+    ShadowSettings shadows;
+    p.renderer.setShadowSettings(shadows);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    ImGui_ImplSDL3_InitForOther(p.window);
+    ImGui_ImplWGPU_InitInfo ui;
+    ui.Device = p.device.device();
+    ui.NumFramesInFlight = static_cast<int>(rhi::Device::kFramesInFlight);
+    ui.RenderTargetFormat = p.device.surfaceFormat();
+    ImGui_ImplWGPU_Init(&ui);
+
+    p.scenes.push_back(simpleScene());
+    p.scenes.push_back(manyScene(p.renderer));
+    p.current = urlScene();
+    const rhi::Caps& caps = p.device.caps();
+    std::printf("me_web_probe: %s on %s, tier %s\n", caps.apiVersion.c_str(), caps.adapterName.c_str(), rhi::tierName(caps.tier));
+    p.last = std::chrono::steady_clock::now();
+    return true;
+}
+
+void frame(void* user) {
+    Probe& p = *static_cast<Probe*>(user);
+    if (!p.started) {
+        // ?cpu: accept a software adapter (SwiftShader in a headless browser: tests without a graphics card)
+        std::string error;
+        const BrowserDeviceState state = prepareBrowserDevice(urlFlag("cpu") != 0, &error);
+        if (state == BrowserDeviceState::Pending) return;  // the browser answers between frames
+        if (state == BrowserDeviceState::Failed || !start(p)) {
+            if (!error.empty()) std::printf("WebGPU: %s\n", error.c_str());
+            emscripten_cancel_main_loop();
+            return;
+        }
+        p.started = true;
+    }
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        ImGui_ImplSDL3_ProcessEvent(&e);
+        if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) p.device.resized();
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const double dt = std::chrono::duration<double, std::milli>(now - p.last).count();
+    p.last = now;
+    p.frameMs.add(dt);
+    p.time += static_cast<float>(std::min(dt, 100.0) / 1000.0);
+
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(p.window, &w, &h);
+    Scene& s = p.scenes[static_cast<size_t>(p.current)];
+    s.view.cameraPosition = s.eye;
+    s.view.view = lookAt(s.eye, s.target, {0, 1, 0});
+    s.view.fovY = 1.0472f;
+    s.view.nearPlane = 0.1f;
+    s.view.farPlane = 2000.0f;
+    s.view.projection = perspective(s.view.fovY, static_cast<float>(std::max(w, 1)) / static_cast<float>(std::max(h, 1)), 0.1f, 2000.0f);
+    s.view.drawGrid = false;
+    s.view.time = p.time;
+    s.view.deltaTime = static_cast<float>(dt / 1000.0);
+    s.view.cut = p.cut;
+    p.cut = false;
+
+    ImGui_ImplWGPU_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    rhi::CommandList* cmd = nullptr;
+    uint32_t frameIndex = 0;
+    const rhi::Caps& caps = p.device.caps();
+    if (p.device.beginFrame(cmd, frameIndex)) {
+        p.renderer.ensureTarget(static_cast<uint32_t>(std::max(w, 1)), static_cast<uint32_t>(std::max(h, 1)));
+        const auto t0 = std::chrono::steady_clock::now();
+        p.renderer.render(*cmd, frameIndex, s.view, s.items);
+        p.renderMs.add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        double gpu = 0;
+        bool measured = false;
+        for (const RGPassInfo& pass : p.renderer.graph().passInfo())
+            if (!pass.culled && pass.gpuMs >= 0) {
+                gpu += pass.gpuMs;
+                measured = true;
+            }
+        if (measured) p.gpuMs.add(gpu);
+
+        // the scene, full window, as the game client shows it
+        const rhi::TextureView view = p.renderer.colorView();
+        if (view != p.shownView) {
+            p.sceneTexture = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(p.device.nativeView(view)));
+            p.shownView = view;
+        }
+        ImGui::SetNextWindowPos(ImVec2(0, 0));
+        ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::Begin("##scene", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus |
+                                             ImGuiWindowFlags_NoSavedSettings);
+        ImGui::Image(static_cast<ImTextureID>(p.sceneTexture), ImGui::GetIO().DisplaySize);
+        ImGui::End();
+        ImGui::PopStyleVar();
+
+        ImGui::SetNextWindowPos(ImVec2(10, 10));
+        ImGui::SetNextWindowBgAlpha(0.6f);
+        ImGui::Begin("Multi Engine - web probe", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::Text("%s, tier %s", caps.apiVersion.c_str(), rhi::tierName(caps.tier));
+        ImGui::Text("%s", caps.adapterName.c_str());
+        ImGui::Text("%d x %d, frame %.2f ms (%.0f FPS)", w, h, p.frameMs.value, p.frameMs.value > 0 ? 1000.0 / p.frameMs.value : 0.0);
+        ImGui::Text("CPU: render %.2f ms, translate %.2f ms", p.renderMs.value, p.translateMs.value);
+        if (p.gpuMs.value > 0) ImGui::Text("GPU: %.2f ms (timestamp queries)", p.gpuMs.value);
+        else ImGui::TextDisabled("GPU: no timestamp queries in this browser");
+        ImGui::Text("%u draw calls, %llu triangles", p.renderer.stats().drawCalls, static_cast<unsigned long long>(p.renderer.stats().triangles));
+        ImGui::Text("WebGPU errors: %u", p.device.errorCount());
+        for (int i = 0; i < static_cast<int>(p.scenes.size()); ++i) {
+            if (i) ImGui::SameLine();
+            if (ImGui::RadioButton(p.scenes[static_cast<size_t>(i)].name, p.current == i)) {
+                p.current = i;
+                p.cut = true;
+            }
+        }
+        ImGui::End();
+        ImGui::Render();
+        p.device.endFrame([](WGPURenderPassEncoder pass) { ImGui_ImplWGPU_RenderDrawData(ImGui::GetDrawData(), pass); });
+        p.translateMs.add(p.device.lastTranslateMs());
+    } else {
+        ImGui::Render();
+    }
+    if (++p.frames % 30 == 0)
+        publishStats(p.frames, p.frameMs.value, p.renderMs.value, p.translateMs.value, p.gpuMs.value, static_cast<int>(p.device.errorCount()), p.current);
+}
+
 }  // namespace
 
 int main() {
@@ -157,142 +309,15 @@ int main() {
         std::printf("SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-    SDL_Window* window = SDL_CreateWindow("Multi Engine - web probe", 1280, 720, SDL_WINDOW_RESIZABLE);
-    if (!window) {
+    auto* probe = new Probe();  // lives as long as the page
+    probe->window = SDL_CreateWindow("Multi Engine - web probe", 1280, 720, SDL_WINDOW_RESIZABLE);
+    if (!probe->window) {
         std::printf("SDL_CreateWindow: %s\n", SDL_GetError());
         return 1;
     }
-    webgpu::WebGpuDevice device;
-    ContextSettings context;
-    // ?cpu: accept a software adapter (SwiftShader in a headless browser: tests without a graphics card)
-    if (urlFlag("cpu")) context.webgpuAdapter = "cpu";
-    std::string error;
-    if (!device.init(window, context, &error)) {
-        std::printf("WebGPU: %s\n", error.c_str());
-        return 1;
-    }
-    SceneRenderer renderer;
-    if (!renderer.init(device, "/shaders", &error)) {
-        std::printf("renderer: %s\n", error.c_str());
-        return 1;
-    }
-    ShadowSettings shadows;
-    renderer.setShadowSettings(shadows);
-
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGui::GetIO().IniFilename = nullptr;
-    ImGui::StyleColorsDark();
-    ImGui_ImplSDL3_InitForOther(window);
-    ImGui_ImplWGPU_InitInfo ui;
-    ui.Device = device.device();
-    ui.NumFramesInFlight = static_cast<int>(rhi::Device::kFramesInFlight);
-    ui.RenderTargetFormat = device.surfaceFormat();
-    ImGui_ImplWGPU_Init(&ui);
-
-    std::vector<Scene> scenes;
-    scenes.push_back(simpleScene());
-    scenes.push_back(manyScene(renderer));
-    int current = urlScene();
-    const int bench = urlFlag("bench");
-    int frames = 0;
-    const rhi::Caps& caps = device.caps();
-    std::printf("me_web_probe: %s on %s, tier %s\n", caps.apiVersion.c_str(), caps.adapterName.c_str(), rhi::tierName(caps.tier));
-
-    Average frameMs, renderMs, translateMs, gpuMs;
-    uint64_t sceneTexture = 0;
-    rhi::TextureView shownView;
-    auto last = std::chrono::steady_clock::now();
-    float time = 0;
-    bool cut = true;
-    for (;;) {
-        SDL_Event e;
-        while (SDL_PollEvent(&e)) {
-            ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) device.resized();
-        }
-        const auto now = std::chrono::steady_clock::now();
-        const double dt = std::chrono::duration<double, std::milli>(now - last).count();
-        last = now;
-        frameMs.add(dt);
-        time += static_cast<float>(std::min(dt, 100.0) / 1000.0);
-
-        int w = 0, h = 0;
-        SDL_GetWindowSizeInPixels(window, &w, &h);
-        Scene& s = scenes[static_cast<size_t>(current)];
-        s.view.cameraPosition = s.eye;
-        s.view.view = lookAt(s.eye, s.target, {0, 1, 0});
-        s.view.fovY = 1.0472f;
-        s.view.nearPlane = 0.1f;
-        s.view.farPlane = 2000.0f;
-        s.view.projection = perspective(s.view.fovY, static_cast<float>(std::max(w, 1)) / static_cast<float>(std::max(h, 1)), 0.1f, 2000.0f);
-        s.view.drawGrid = false;
-        s.view.time = time;
-        s.view.deltaTime = static_cast<float>(dt / 1000.0);
-        s.view.cut = cut;
-        cut = false;
-
-        ImGui_ImplWGPU_NewFrame();
-        ImGui_ImplSDL3_NewFrame();
-        ImGui::NewFrame();
-        rhi::CommandList* cmd = nullptr;
-        uint32_t frameIndex = 0;
-        if (device.beginFrame(cmd, frameIndex)) {
-            renderer.ensureTarget(static_cast<uint32_t>(std::max(w, 1)), static_cast<uint32_t>(std::max(h, 1)));
-            const auto t0 = std::chrono::steady_clock::now();
-            renderer.render(*cmd, frameIndex, s.view, s.items);
-            renderMs.add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-            double gpu = 0;
-            bool measured = false;
-            for (const RGPassInfo& p : renderer.graph().passInfo())
-                if (!p.culled && p.gpuMs >= 0) {
-                    gpu += p.gpuMs;
-                    measured = true;
-                }
-            if (measured) gpuMs.add(gpu);
-
-            // the scene, full window, as the game client shows it
-            const rhi::TextureView view = renderer.colorView();
-            if (view != shownView) {
-                sceneTexture = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(device.nativeView(view)));
-                shownView = view;
-            }
-            ImGui::SetNextWindowPos(ImVec2(0, 0));
-            ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-            ImGui::Begin("##scene", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBringToFrontOnFocus |
-                                                 ImGuiWindowFlags_NoSavedSettings);
-            ImGui::Image(static_cast<ImTextureID>(sceneTexture), ImGui::GetIO().DisplaySize);
-            ImGui::End();
-            ImGui::PopStyleVar();
-
-            ImGui::SetNextWindowPos(ImVec2(10, 10));
-            ImGui::SetNextWindowBgAlpha(0.6f);
-            ImGui::Begin("Multi Engine - web probe", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
-            ImGui::Text("%s, tier %s", caps.apiVersion.c_str(), rhi::tierName(caps.tier));
-            ImGui::Text("%s", caps.adapterName.c_str());
-            ImGui::Text("%d x %d, frame %.2f ms (%.0f FPS)", w, h, frameMs.value, frameMs.value > 0 ? 1000.0 / frameMs.value : 0.0);
-            ImGui::Text("CPU: render %.2f ms, translate %.2f ms", renderMs.value, translateMs.value);
-            if (gpuMs.value > 0) ImGui::Text("GPU: %.2f ms (timestamp queries)", gpuMs.value);
-            else ImGui::TextDisabled("GPU: no timestamp queries in this browser");
-            ImGui::Text("%u draw calls, %llu triangles", renderer.stats().drawCalls, static_cast<unsigned long long>(renderer.stats().triangles));
-            ImGui::Text("WebGPU errors: %u", device.errorCount());
-            for (int i = 0; i < static_cast<int>(scenes.size()); ++i) {
-                if (i) ImGui::SameLine();
-                if (ImGui::RadioButton(scenes[static_cast<size_t>(i)].name, current == i)) {
-                    current = i;
-                    cut = true;
-                }
-            }
-            ImGui::End();
-            ImGui::Render();
-            device.endFrame([](WGPURenderPassEncoder pass) { ImGui_ImplWGPU_RenderDrawData(ImGui::GetDrawData(), pass); });
-            translateMs.add(device.lastTranslateMs());
-        } else {
-            ImGui::Render();
-        }
-        if (++frames % 30 == 0)
-            publishStats(frames, frameMs.value, renderMs.value, translateMs.value, gpuMs.value, static_cast<int>(device.errorCount()), current);
-        waitNextFrame(bench);
-    }
+    // frames: the browser's animation frames (the canvas is shown when a frame's task ends), or with ?bench in
+    // the address as fast as the CPU and GPU go (also when the page is not shown, where animation frames stop)
+    emscripten_set_main_loop_arg(frame, probe, 0, false);
+    if (urlFlag("bench")) emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 0);
+    return 0;
 }
