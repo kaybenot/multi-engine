@@ -1495,6 +1495,9 @@
     "Unpack": "Rozpakuj",
     "What this instance changed: revert it, or apply it to the prefab (every instance gets it)": "Co ta instancja zmieniła: przywróć to albo zastosuj w prefabie (dostanie to każda instancja)",
     "Write every override into the prefab file: all its instances get them": "Zapisz wszystkie nadpisania w pliku prefabu: dostaną je wszystkie jego instancje",
-    "{} override(s) could not be applied: the prefab file is older than the prefabs it nests (open and save it first).": "Nie udało się zastosować nadpisań: {} (plik prefabu jest starszy niż prefaby, które zagnieżdża: najpierw go otwórz i zapisz)."
+    "{} override(s) could not be applied: the prefab file is older than the prefabs it nests (open and save it first).": "Nie udało się zastosować nadpisań: {} (plik prefabu jest starszy niż prefaby, które zagnieżdża: najpierw go otwórz i zapisz).",
+    "Deferred": "Deferred",
+    "Lit opaque materials write their surface into a G-buffer and one full-screen pass lights it, with the same light clusters, shadows, sky and screen-space effects as Clustered Forward: the same look, each pixel lit once however many objects overlap. Transparent, unlit and custom-depth materials, terrains, water and particles stay forward; views with MSAA are lit forward. Needs the package Deferred Rendering.": "Nieprzezroczyste materiały oświetlane zapisują swoją powierzchnię do G-bufora, a jedno przejście pełnoekranowe ją oświetla, z tymi samymi klastrami świateł, cieniami, niebem i efektami w przestrzeni ekranu co Clustered Forward: ten sam wygląd, każdy piksel oświetlony raz, niezależnie od tego, ile obiektów się nakłada. Materiały przezroczyste, nieoświetlane i z własnym testem głębi, tereny, woda i cząsteczki zostają w forward; widoki z MSAA są oświetlane w forward. Wymaga pakietu Deferred Rendering.",
+    "The package Deferred Rendering is off: the scene is lit with Clustered Forward.": "Pakiet Deferred Rendering jest wyłączony: scena jest oświetlana przez Clustered Forward."
   }
 }
