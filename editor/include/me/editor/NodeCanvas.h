@@ -13,6 +13,12 @@
 //   keys    Space: node search. F: frame (the selection or everything). Delete / Backspace,
 //           Ctrl+C / X / V / D, Ctrl+A, Ctrl+S (Ctrl+Z / Y: the editor's undo service, see me/editor/Undo.h).
 //
+// Container nodes (VFX Graph contexts): a node with `rows` holds a stack of rows (blocks), each with
+// its own id, title, options and input pins (on the container's left edge), selected, dragged (by its
+// title: to another place in the stack or into another container the host accepts) and given a menu
+// on its own. "Flow" ports sit on the top (inputs) and bottom (outputs) edge and their links run top
+// to bottom; a flow input keeps all its links.
+//
 // Also here: the node search popup (NodeSearch), a JSON undo stack (JsonUndo) and clipboard
 // helpers, which every graph window needs the same way.
 #include <cstdint>
@@ -50,6 +56,10 @@ struct CanvasPort {
     bool visible = true;       // hidden inputs keep their index but take no row
     bool connected = false;    // filled pin
     float inlineWidth = 0.0f;  // graph units for a value widget after the name (unconnected inputs)
+    // A flow port: an input on the node's top edge, an output on its bottom edge (links run top to
+    // bottom). A flow input takes several links: dragging it starts a new link instead of picking one up.
+    bool flow = false;
+    bool arrow = false;  // drawn as an arrow instead of a circle (a row's output that starts a flow)
 };
 
 // One node as the host describes it each frame. Sizes are graph units (zoom 1).
@@ -66,6 +76,19 @@ struct CanvasNode {
     bool marked = false;      // a dot in the header (e.g. the previewed node)
     std::string description;  // tooltip of the header
     std::string error;        // red border + tooltip
+
+    // --- form layout and containers (VFX contexts); a node without them is drawn as above
+    float headerHeight = 0.0f;  // graph units; 0: the default
+    float titleScale = 1.0f;    // of the title's font
+    // > 0: a form of fixed width (minWidth): option and input labels in a column on the left, their
+    // widgets from `labelColumn` (graph units) to the right edge; input pins on the left edge.
+    float labelColumn = 0.0f;
+    // Rows stacked under the node's own options and inputs (blocks of a context), top to bottom. A row
+    // is described like a node (id unique among nodes and rows, title, header: the stripe on its left
+    // edge, options, ins, outs on the right of its title, description, error) and laid out like the form.
+    std::vector<CanvasNode> rows;
+    std::string addRowLabel;  // not empty: a button under the rows (NodeCanvasHost::addRowClicked)
+    bool disabled = false;    // a row drawn dimmed (switched off)
 };
 
 struct CanvasLink {
@@ -82,7 +105,14 @@ struct CanvasNodeLayout {
     std::vector<ImVec2> optionWidgets;     // where an option row's widget starts (left, center y)
     std::vector<float> optionWidths;       // its width on screen
     ImVec2 bodyMin, bodyMax;               // the free space under the ports
+    std::vector<float> inWidths;           // form layout: an input's value widget width on screen
+    ImVec2 addMin, addMax;                 // containers: the add-row button (where it would be when there is none)
 };
+
+// Where a row dragged to `y` lands in a container whose rows have their middles at `rowMiddles`
+// (top to bottom): its index in the list after the row is taken out of it (`movingFrom`: the row's
+// index in this list, -1 when it comes from another container).
+int canvasRowDropIndex(const std::vector<float>& rowMiddles, float y, int movingFrom);
 
 // What a graph window does for the canvas. Node ids are the host's; 0 is "no node".
 class NodeCanvasHost {
@@ -124,6 +154,25 @@ public:
     virtual void nodeMenu(const std::set<CanvasNodeId>& selection) { (void)selection; }  // extra items of the node menu
     virtual void canvasDrop(float x, float y) { (void)x, (void)y; }  // inside a drag & drop target over the canvas
     virtual void drawOverlay(ImVec2 min, ImVec2 max) { (void)min, (void)max; }  // over the canvas, in its child window
+
+    // --- containers (rows), the host's own things on the canvas. Rows' ids come in the selection,
+    // nodeClicked, nodeMenu, copyNodes, deleteNodes and disconnectNodes like nodes' ids.
+    virtual void addRowClicked(CanvasNodeId node) { (void)node; }
+    // May `row` be dropped into `container` (its own one included)?
+    virtual bool canDropRow(CanvasNodeId row, CanvasNodeId container) { (void)row, (void)container; return false; }
+    // A row was dragged to `index` of the container's rows (counted without the row itself).
+    virtual void dropRow(CanvasNodeId row, CanvasNodeId container, int index) { (void)row, (void)container, (void)index; }
+    // Behind the links and nodes (sticky notes, a hint on an empty graph), in the canvas's child window.
+    virtual void drawBackground(ImVec2 min, ImVec2 max, float zoom) { (void)min, (void)max, (void)zoom; }
+    // A click on empty space (no node, row, pin or link) at a graph position. True: the host took it
+    // (no box selection, no node search on a right click).
+    virtual bool backgroundClicked(float x, float y, ImGuiMouseButton button, bool doubleClick) {
+        (void)x, (void)y, (void)button, (void)doubleClick;
+        return false;
+    }
+    // Grows the graph-unit bounds that frame() fits when it frames everything (the host's own things).
+    virtual void extendBounds(float& minX, float& minY, float& maxX, float& maxY) { (void)minX, (void)minY, (void)maxX, (void)maxY; }
+    virtual float coveredRight() { return 0.0f; }  // screen pixels on the canvas's right edge an overlay covers (frame() avoids them)
 };
 
 class NodeCanvas {
@@ -146,9 +195,12 @@ public:
     ImVec2 toScreen(const CanvasView& view, float x, float y) const;
     ImVec2 canvasMin() const { return min_; }
     ImVec2 canvasMax() const { return max_; }
+    // false: widgets on the canvas never take keyboard navigation (Space would press the last clicked button).
+    void setKeyboardNav(bool on) { keyboardNav_ = on; }
+    bool draggingRow() const { return drag_ == Drag::Row; }
 
 private:
-    enum class Drag { None, Nodes, Link, Box, Pan };
+    enum class Drag { None, Nodes, Link, Box, Pan, Row };
     void layoutNodes(const CanvasView& view);
     CanvasPin pinAt(ImVec2 screen, float zoom) const;
     CanvasNodeId nodeAt(ImVec2 screen) const;
@@ -167,6 +219,23 @@ private:
     bool rightDragged_ = false;
     int hoveredLink_ = -1;
     int menuLink_ = -1;
+
+    // --- containers (rows), flow ports
+    int layoutForm(const CanvasNode& node, CanvasNodeLayout& l, float x, float y, float width, float labelColumn, const CanvasView& view);
+    void layoutContainer(const CanvasNode& node, CanvasNodeLayout& l, const CanvasView& view);
+    void drawContainer(NodeCanvasHost& host, const CanvasNode& node, const CanvasNodeLayout& l, float zoom);
+    void drawFormPins(const CanvasNode& node, const CanvasNodeLayout& l, float labelX, float zoom);
+    bool linkEnds(const CanvasLink& link, ImVec2& p0, ImVec2& d0, ImVec2& p3, ImVec2& d3) const;
+    CanvasNodeId rowAt(ImVec2 screen) const;
+    const CanvasNode* find(CanvasNodeId id) const;  // a node or a row (as described this frame)
+    // Where the dragged row would land: the container, its index there (canvasRowDropIndex) and the
+    // index among the rows as they are now (for the marker). False: nowhere.
+    bool rowDrop(ImVec2 screen, CanvasNodeId& container, int& index, int& before) const;
+    std::map<CanvasNodeId, const CanvasNode*> all_;  // nodes and rows (into nodes_)
+    std::map<CanvasNodeId, CanvasNodeId> rowParent_;  // row -> its container
+    NodeCanvasHost* host_ = nullptr;                   // of the last draw (frame() asks it)
+    CanvasNodeId dragRow_ = 0;
+    bool keyboardNav_ = true;
 };
 
 // The node search: a popup with a filter field and the matches (by name, category and keywords;

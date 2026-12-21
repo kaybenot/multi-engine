@@ -28,6 +28,7 @@
 #include "me/editor/EditorTask.h"
 #include "me/editor/Undo.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/NodeCanvas.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
 #include "me/core/ContentPackage.h"
@@ -942,6 +943,22 @@ static void testRoundingFromTheme() {
     CHECK(offenders == 0);
 }
 
+// Node canvas containers (VFX contexts): where a dragged row lands. The index is counted in the list without the row,
+// so moving a row down within its own container does not skip a place.
+static void testCanvasRowDrop() {
+    using me::editor::canvasRowDropIndex;
+    const std::vector<float> middles = {10.0f, 30.0f, 50.0f};  // three rows
+    CHECK(canvasRowDropIndex(middles, 0.0f, -1) == 0);          // from another container: above the first
+    CHECK(canvasRowDropIndex(middles, 20.0f, -1) == 1);
+    CHECK(canvasRowDropIndex(middles, 60.0f, -1) == 3);         // at the end
+    CHECK(canvasRowDropIndex({}, 5.0f, -1) == 0);               // an empty container
+    CHECK(canvasRowDropIndex(middles, 40.0f, 0) == 1);          // the first row moved below the second
+    CHECK(canvasRowDropIndex(middles, 60.0f, 0) == 2);          // ... to the end
+    CHECK(canvasRowDropIndex(middles, 0.0f, 2) == 0);           // the last row moved to the top
+    CHECK(canvasRowDropIndex(middles, 40.0f, 2) == 2);          // dropped where it is: stays
+    CHECK(canvasRowDropIndex(middles, 20.0f, 1) == 1);          // the same for a row in the middle
+}
+
 // Inspector > Add Component and the Component menu list the component types as a tree: "Game (C#)" with the game's
 // groups ([Component(Category = "Combat/Weapons")]), then the engine's groups; no category = "Other". A search
 // flattens the tree (name, type name or group path). The category is the editor's only: the schema hash ignores it.
@@ -1135,7 +1152,8 @@ int main() {
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
                           {"undo stacks", testUndoStacks},
-                          {"game build content packages", testGamePackaging}};
+                          {"game build content packages", testGamePackaging},
+                          {"node canvas: dropping a row into a container", testCanvasRowDrop}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

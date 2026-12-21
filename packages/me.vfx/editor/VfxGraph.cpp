@@ -118,8 +118,8 @@ float contextHeight(const VfxDocument& doc, NodeId context) {
     const Node* n = doc.graph.find(context);
     if (!n) return 0;
     float h = kContextHeader + static_cast<float>(bodyRows(doc.graph, *n)) * kRow;
-    if (auto it = doc.blocks.find(context); it != doc.blocks.end()) {
-        h += 4;
+    if (auto it = doc.blocks.find(context); it != doc.blocks.end() && !it->second.empty()) {
+        h += 4;  // (as the canvas lays a container's rows out: NodeCanvas, kRowsTop)
         for (NodeId b : it->second)
             if (const Node* block = doc.graph.find(b)) {
                 const int rows = bodyRows(doc.graph, *block);

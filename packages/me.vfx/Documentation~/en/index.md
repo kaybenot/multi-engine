@@ -33,7 +33,8 @@ An AI assistant creates an effect from a template with the MCP tool `vfx_create`
 - **Preview**: Play/Pause, Restart, Stop spawning (OnStop), speed, *Night* (no sun: emission and particle lights stand out), *Move* (the effect circles: world-space trails), bloom, sending events.
 - Curves and gradients (*Size over Life*, *Color over Life*, ...) are edited by clicking their preview.
 - **Arrange** lays the graph out again (a column per system); **Note** adds a comment (double-click edits it, drag moves it).
-- Keys: Ctrl+Z/Y, Ctrl+C/V/D, Delete, F (frame all / selection), middle or right drag pans, the wheel zooms.
+- The canvas works like the [Shader Graph](package:me.shadergraph)'s: drag from a pin to link (drop on empty space to pick a node that fits; dragging a linked input picks its link up, a Flow input keeps its links and starts a new one), drag on empty space to box-select contexts and operators, Alt+click a link to delete it. Click a block to select it on its own; right-click it for Enable / Disable, Move up / down and Insert block above.
+- Keys: Ctrl+Z/Y, Ctrl+C/X/V/D (blocks copied alone are pasted into the selected context), Ctrl+A, Delete, F (frame all / selection), Space (add a node), middle or right drag pans, the wheel zooms.
 
 ## Blocks
 

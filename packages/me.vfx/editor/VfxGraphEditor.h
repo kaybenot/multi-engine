@@ -3,9 +3,10 @@
 //
 //   left:   Blackboard (the effect's properties: exposed ones are set per VisualEffect and from
 //           C#) and the Inspector (the selected context / block / operator, or the effect)
-//   center: the canvas. Contexts are columns of blocks linked top to bottom by Flow (Spawn ->
+//   center: the canvas (me/editor/NodeCanvas.h, shared with the other graph windows). Contexts
+//           are container nodes whose rows are their blocks, linked top to bottom by Flow (Spawn ->
 //           Initialize -> Update -> Output); operators feed block and output values from the
-//           side. "+" under a context adds a block, Space / right-click adds a context or an
+//           side. "+ Add block" in a context adds a block, Space / right-click adds a context or an
 //           operator, dragging a block's title moves it (also into another context).
 //           Middle / right drag: pan, wheel: zoom, F: frame. Ctrl+C/V/D, Delete, Ctrl+Z/Y, Ctrl+S.
 //   corner: the preview, playing the effect compiled in the background as you edit.
@@ -23,6 +24,7 @@
 #include "VfxPreview.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/editor/AssetDocument.h"
+#include "me/editor/NodeCanvas.h"
 #include "me/editor/Undo.h"
 
 namespace me::editor {
@@ -36,10 +38,10 @@ using shadergraph::OptionDef;
 using shadergraph::PortDef;
 using shadergraph::Property;
 
-class VfxGraphEditor {
+class VfxGraphEditor : private editor::NodeCanvasHost {
 public:
     VfxGraphEditor(editor::EditorContext& context, AssetId asset);
-    ~VfxGraphEditor();
+    ~VfxGraphEditor() override;
 
     bool load(std::string* error);
     bool draw();  // false once closed
@@ -54,32 +56,13 @@ public:
     const std::string& title() const { return name_; }
 
 private:
-    struct PinRef {
-        NodeId node = shadergraph::kNoNode;
-        int port = -1;
-        bool output = false;
-        bool valid() const { return node != shadergraph::kNoNode && port >= 0; }
-    };
-    struct Pin {
-        ImVec2 pos{-1e9f, -1e9f};
-        ImVec2 dir{1, 0};  // where links leave / arrive (flow: down)
-        bool visible = false;
-    };
-    struct Layout {
-        ImVec2 min, max;  // screen rect (blocks: inside their context)
-        float header = 0;
-        std::vector<Pin> ins, outs;
-        std::vector<PortDef> inDefs, outDefs;
-        std::vector<PortType> inTypes, outTypes;
+    // What the canvas was told about a node this frame (its widgets are drawn from it).
+    struct NodeInfo {
         const NodeDef* def = nullptr;
-        ContextKind kind = ContextKind::None;
-        NodeId context = shadergraph::kNoNode;  // blocks
-        ImVec2 addMin, addMax;                  // contexts: the "+" (add block) button
-        float bodyY = 0;                        // graph units: the first option / input row
-        float rowX = 0, rowWidth = 0;           // graph units: where rows are drawn
-        int optionRows = 0;
-        std::vector<bool> inVisible;
-        bool operatorNode = false;
+        std::vector<PortDef> ins, outs;
+        std::vector<PortType> inTypes, outTypes;  // dynamic ports resolved (operators)
+        std::vector<const OptionDef*> options;    // the option rows, in the canvas's order
+        bool form = false;                        // a context or a block (labels in a column)
     };
 
     // --- actions
@@ -91,13 +74,42 @@ private:
     void redo();
     NodeId addNode(const std::string& type, ImVec2 graphPos);
     NodeId addBlock(NodeId context, const std::string& type, int at = -1);
-    void deleteSelection();
-    void copySelection();
-    void paste(ImVec2 graphPos);
-    void duplicateSelection();
     void frameNodes(bool selectedOnly);
-    bool connect(const PinRef& a, const PinRef& b, std::string* why);
     void choicesChanged(Node& node, const std::vector<PortDef>& before);
+    editor::CanvasView view() const { return {graph().viewX, graph().viewY, graph().zoom}; }
+    void setView(const editor::CanvasView& v) { graph().viewX = v.x, graph().viewY = v.y, graph().zoom = v.zoom; }
+    std::set<NodeId>& selection() { return canvas_.selection(); }
+
+    // --- the canvas (NodeCanvasHost): contexts are containers whose rows are their blocks
+    void canvasNodes(std::vector<editor::CanvasNode>& nodes) override;
+    void canvasLinks(std::vector<editor::CanvasLink>& links) override;
+    void drawNodeWidgets(const editor::CanvasNode& node, const editor::CanvasNodeLayout& layout, float zoom) override;
+    void moveNodes(const std::set<editor::CanvasNodeId>& nodes, float dx, float dy) override;
+    void bringToFront(editor::CanvasNodeId node) override;
+    bool connect(editor::CanvasPin output, editor::CanvasPin input) override;
+    editor::CanvasPin detachInput(editor::CanvasPin input) override;
+    void deleteLink(const editor::CanvasLink& link) override;
+    void disconnectNodes(const std::set<editor::CanvasNodeId>& nodes) override;
+    void deleteNodes(const std::set<editor::CanvasNodeId>& nodes) override;
+    void copyNodes(const std::set<editor::CanvasNodeId>& nodes) override;
+    std::set<editor::CanvasNodeId> paste(float x, float y) override;
+    void requestUndo() override { undo(); }
+    void requestRedo() override { redo(); }
+    void requestSave() override {}  // Ctrl+S is the document's, in the whole window (AssetDocument::handleShortcuts)
+    void openSearch(float x, float y, editor::CanvasPin pin) override { search_.open(x, y, pin); }
+    void nodeClicked(editor::CanvasNodeId node, bool doubleClick) override;
+    void nodeMenu(const std::set<editor::CanvasNodeId>& selection) override;
+    void canvasDrop(float x, float y) override;
+    void drawOverlay(ImVec2 min, ImVec2 max) override;
+    void addRowClicked(editor::CanvasNodeId node) override;
+    bool canDropRow(editor::CanvasNodeId row, editor::CanvasNodeId container) override;
+    void dropRow(editor::CanvasNodeId row, editor::CanvasNodeId container, int index) override;
+    void drawBackground(ImVec2 min, ImVec2 max, float zoom) override;
+    bool backgroundClicked(float x, float y, ImGuiMouseButton button, bool doubleClick) override;
+    void extendBounds(float& minX, float& minY, float& maxX, float& maxY) override;
+    float coveredRight() override { return showPreview_ ? previewWidth_ + 24.0f : 0.0f; }
+    void describeNode(const Node& node, editor::CanvasNode& n);
+    PortType pinType(editor::CanvasPin pin) const;
 
     // --- drawing
     void drawToolbar();
@@ -107,13 +119,7 @@ private:
     void drawNodeSettings(Node& node);
     void drawPropertySettings(Property& p);
     void drawCanvas();
-    void layoutNodes();
     void pushDownOverlaps();
-    int bodyRows(const Node& node, Layout& l) const;  // fills inVisible, optionRows
-    void placeRows(const Node& node, Layout& l, float x, float y, float width);
-    void drawContext(Node& node, Layout& l);
-    bool drawBody(Node& node, Layout& l);
-    void drawOperator(Node& node, Layout& l);
     bool drawOption(Node& node, const OptionDef& o, float width, bool full);
     bool drawInlineValue(Node& node, int input, const PortDef& port, PortType type, ImVec2 at, float width);
     bool curveWidget(const char* id, std::string& text, ImVec2 size);
@@ -127,15 +133,6 @@ private:
     std::string nodeTitle(const Node& node) const;
 
     // --- helpers
-    ImVec2 toScreen(float x, float y) const;
-    ImVec2 toGraph(ImVec2 s) const;
-    PinRef pinAt(ImVec2 s) const;
-    NodeId nodeAt(ImVec2 s) const;   // a context / operator (not a block)
-    NodeId blockAt(ImVec2 s) const;  // a block under the cursor
-    int linkAt(ImVec2 s) const;
-    bool linkPoints(const shadergraph::Link& link, ImVec2& p0, ImVec2& d0, ImVec2& p3, ImVec2& d3) const;
-    int dropIndex(NodeId context, float y) const;
-    NodeId dropContext(ImVec2 s, NodeId block) const;
     void requestCompile();
     void pollCompile();
     std::string errorOf(NodeId node) const;
@@ -159,24 +156,11 @@ private:
     // undo of the graph, the unsaved marker, Ctrl+S, the question before unsaved changes are lost
     editor::AssetDocument document_;
 
-    ImVec2 canvasMin_, canvasMax_;
-    std::map<NodeId, Layout> layout_;
-    std::set<NodeId> selection_;
+    editor::NodeCanvas canvas_;  // the selection (contexts, blocks, operators) is the canvas's
+    std::map<NodeId, NodeInfo> info_;
     std::string selectedProperty_;
-    enum class Drag { None, Nodes, Link, Box, Pan, Block, Note } drag_ = Drag::None;
-    PinRef dragPin_;
-    NodeId dragBlock_ = shadergraph::kNoNode;
-    ImVec2 dragStart_;
-    bool rightDragged_ = false;
-    int hoveredLink_ = -1;
-    int menuLink_ = -1;
-    // node search (contexts, operators, properties)
-    bool openSearch_ = false;
-    ImVec2 searchGraphPos_;
-    PinRef searchPin_;
-    std::string searchText_;
-    int searchIndex_ = 0;
-    // block menu ("+" under a context)
+    editor::NodeSearch search_;  // contexts, operators, properties, engine inputs
+    // block menu ("+ Add block" in a context)
     bool openBlockMenu_ = false;
     NodeId blockMenuContext_ = shadergraph::kNoNode;
     int blockMenuAt_ = -1;
@@ -202,18 +186,20 @@ private:
     int codeFile_ = 0;
     std::string eventName_ = "OnPlay";
     bool frameAfterLayout_ = true;  // frame the graph once laid out (on open, after Arrange)
-    // sticky notes
+    // sticky notes (drawn behind the canvas's nodes, handled here)
     int dragNote_ = -1;
     int editNote_ = -1;
     bool openNoteEditor_ = false;
+    bool openNoteMenu_ = false;
     std::string noteText_;
     void drawNotes();
+    void drawNotePopups();
+    int noteAt(float x, float y) const;  // graph units
     // Popups opened from the canvas (curves, gradients, asset lists) use the normal UI size, not the zoom.
     void pushNormalUi();
     void popNormalUi();
     float uiFontSize_ = 0.0f, uiFrameRounding_ = 0.0f;
     ImVec2 uiFramePadding_, uiInnerSpacing_;
-    int noteAt(ImVec2 s) const;
 };
 
 }  // namespace me::vfxgraph
