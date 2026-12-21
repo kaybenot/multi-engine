@@ -361,7 +361,7 @@ void NodeCanvas::drawNodeMarkers(const CanvasNode& node, const CanvasNodeLayout&
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (node.ring) {
         const float g = 4.0f * z;
-        dl->AddRect(ImVec2(l.min.x - g, l.min.y - g), ImVec2(l.max.x + g, l.max.y + g), node.ring, ui::rounding(ui::Shape::Node) * z + g, 0,
+        dl->AddRect(ImVec2(l.min.x - g, l.min.y - g), ImVec2(l.max.x + g, l.max.y + g), node.ring, ui::rounding(ui::Shape::Node) * z + g,
                     2.5f * std::max(z, 0.6f));
     }
     if (node.progress >= 0.0f) {
