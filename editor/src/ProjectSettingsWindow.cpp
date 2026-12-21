@@ -579,6 +579,23 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Most lights drawn at once in one view (the nearest win). Directional lights count too."));
+        {
+            const char* modes[] = {tr("Auto"), tr("CPU"), tr("GPU")};
+            int light = static_cast<int>(r.lightAssignment);
+            if (ImGui::Combo(tr("Light assignment"), &light, modes, 3)) {
+                r.lightAssignment = static_cast<GpuWork>(light);
+                changed = true;
+            }
+            help(tr("Where lights are sorted into clusters. Auto uses a compute shader when a view has many lights; "
+                    "the GPU keeps up to 256 lights per cluster."));
+            int culling = static_cast<int>(r.gpuCulling);
+            if (ImGui::Combo(tr("Culling"), &culling, modes, 3)) {
+                r.gpuCulling = static_cast<GpuWork>(culling);
+                changed = true;
+            }
+            help(tr("Where objects outside the camera and the shadow cascades are dropped. GPU culling draws with multi-draw "
+                    "indirect; Auto uses it for large scenes on GPUs that support it (not on WebGPU)."));
+        }
         changed |= drawShadowSettings(r.shadows);
         ImGui::Spacing();
         changed |= drawRendererFeatures(r.features);

@@ -821,6 +821,8 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     if (loadTask_ && !loadEditorLive_) return;  // a project is opening: only the progress screen is drawn
     scene_->setRenderPath(project_.settings.get<RenderingSettings>().renderPath);  // Project Settings > Rendering
     scene_->setMaxLights(project_.settings.get<RenderingSettings>().maxLights);
+    scene_->setLightAssignment(project_.settings.get<RenderingSettings>().lightAssignment);
+    scene_->setGpuCulling(project_.settings.get<RenderingSettings>().gpuCulling);
     scene_->setShadowSettings(project_.settings.get<RenderingSettings>().shadows);
     scene_->setFeatures(project_.settings.get<RenderingSettings>().features);  // Renderer Features
     {

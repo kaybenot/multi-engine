@@ -44,8 +44,18 @@ The project's and the player's settings are preferences: when that API cannot ru
 | GTAO (ambient occlusion), SSR (screen-space reflections) | as in the volume | off |
 | Water | as in the quality settings | low quality (≤ 1) |
 | Materials and Shader Graph, VFX Graph, terrain, TAA, MSAA, post-processing, depth of field, motion blur, UI, renderer features | full | full |
+| Light assignment and culling on the GPU (multi-draw indirect) | yes | yes (Vulkan); WebGPU culls on the CPU |
 
 The renderer applies these limits itself; `SceneRenderer::quality()` returns what it really draws. A game may hide options that are not there on Compat (`Graphics.Tier == GraphicsTier.Compat`).
+
+## Work on the GPU: lights and culling
+
+Two jobs of the renderer can run on the CPU or on the GPU (Project Settings → Rendering → **Light assignment** and **Culling**; Auto by default):
+
+- **Light assignment** sorts the lights of a view into the clusters of clustered forward lighting. On the GPU a compute shader does it, one thread per cluster, which pays off with many lights: Auto uses it from 128 lights in view. A cluster keeps up to 256 lights on the GPU.
+- **Culling** drops objects outside the camera and outside each sun shadow cascade. On the GPU a compute shader tests every object's bounding sphere and writes the visible ones and the draw arguments, and objects of one mesh and material are drawn with one multi-draw indirect call. Auto uses it from 256 objects, on devices with indirect draws that start at an instance (every Vulkan device the engine runs on; not WebGPU, which culls on the CPU). The tiles of local light shadows are still chosen on the CPU, where their caching lives.
+
+Both give the same picture as the CPU. The Profiler shows them as the passes "Light Clusters" and "GPU Culling"; the draw call count drops with GPU culling. The design and its limits: `docs/design/gpu-driven.md` in the engine's repository.
 
 ## Testing without other hardware
 

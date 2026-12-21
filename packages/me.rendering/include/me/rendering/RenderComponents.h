@@ -26,6 +26,29 @@ struct Model {
     uint32_t layers = 1;         // rendering layers (bit mask): renderer features draw chosen layers again
 };
 
+// An entity's own values for properties of its Model's material, without a material per entity:
+// team colors, a hit flash, a dissolve amount. Up to four properties, named by their reference
+// ("_BaseColor", as in the shader graph's blackboard); an empty name is an unused slot, a name the
+// material does not have is ignored. Values are written as in .mat files (colors in sRGB). Textures
+// cannot be changed this way. Entities with different values are still drawn together (instancing
+// and GPU culling keep working): each gets a copy of the material's values with these changed.
+// Only shader graph materials read them (the built-in Default Lit has no properties: use Model::tint).
+struct MaterialValues {
+    char property0[64] = {};
+    float value0[4] = {0, 0, 0, 0};
+    char property1[64] = {};
+    float value1[4] = {0, 0, 0, 0};
+    char property2[64] = {};
+    float value2[4] = {0, 0, 0, 0};
+    char property3[64] = {};
+    float value3[4] = {0, 0, 0, 0};
+
+    static constexpr int kSlots = 4;
+    const char* property(int i) const { return i == 0 ? property0 : i == 1 ? property1 : i == 2 ? property2 : property3; }
+    const float* value(int i) const { return i == 0 ? value0 : i == 1 ? value1 : i == 2 ? value2 : value3; }
+};
+static_assert(sizeof(MaterialValues) == 320);
+
 // Model::flags bits. Zero is the common case, so a new model casts shadows.
 enum ModelFlags : uint32_t {
     kModelNoShadowCasting = 1u << 0,  // not drawn into shadow maps (small props, effects, the sky)
@@ -183,6 +206,7 @@ struct LocalFogVolume {
 };
 
 inline constexpr const char* kModelName = "MultiEngine.Model";
+inline constexpr const char* kMaterialValuesName = "MultiEngine.MaterialValues";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
 inline constexpr const char* kAmbientLightName = "MultiEngine.AmbientLight";
 inline constexpr const char* kPointLightName = "MultiEngine.PointLight";

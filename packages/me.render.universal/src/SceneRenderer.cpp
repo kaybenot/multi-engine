@@ -346,13 +346,38 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- lights -> clusters (the render path)
     switch (renderPath_) {
         case RenderPath::ClusteredForward:
-        default: clusters_->build(view, scaledLights_, maxLights_); break;
+        default: clusters_->build(view, scaledLights_, maxLights_, gpuLightsWanted(view)); break;
     }
     ClusteredLights& cl = *clusters_;
     const bool clustered = cl.lights().size() > cl.globalCount();
+    // --- GPU-driven work (src/GpuDriven.cpp): the clusters' lights (when the GPU tests them), the camera's and the
+    // cascades' culling with indirect draws; where the device buffer cannot be had, both go back to the CPU
+    build_.gpuLights = cl.onGpu() && clustered;
+    build_.gpuCulling = gpuCullingWanted(opaqueCount);
+    if (build_.gpuCulling) planBatches(opaqueCount);
+    if ((build_.gpuLights || build_.gpuCulling) && !reserveGpuDriven(frameIndex, opaqueCount)) {
+        build_.gpuLights = build_.gpuCulling = false;
+    }
+    if (cl.onGpu() && !build_.gpuLights) clusters_->build(view, scaledLights_, maxLights_, false);
+    if (build_.gpuLights) {
+        // the pass's constants: the projection the clusters were cut with, the depth range, the lights
+        const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
+        const Mat4 invProj = inverse(view.projection);
+        float push[24] = {};
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r) push[c * 4 + r] = invProj.m[c][r];
+        push[16] = n;
+        push[17] = f;
+        std::memcpy(lightPush_, push, sizeof(push));
+        lightPush_[20] = static_cast<uint32_t>(cl.gpuBounds().size());
+        lightPush_[21] = ClusteredLights::kGpuMaxPerCluster;
+    }
+    lastLightsOnGpu_ = build_.gpuLights;
+    lastCulledOnGpu_ = build_.gpuCulling;
 
     // --- shadows: cascades and atlas tiles to render, their casters (patches the lights' shadow indices)
     planShadows(view, opaqueCount, cameraCut);
+    if (build_.gpuCulling) planCulling(view, viewProjNoJitter, opaqueCount);
     const ShadowPlanner& planner = *shadowPlanner_;
     const bool shadowMapsBound = shadowMaps_.cascades.image && shadowMaps_.atlas.image;
     build_.shadowMapsBound = shadowMapsBound;
@@ -438,6 +463,18 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         graph_.addPass("Skinning", RGPassType::Custom, [&](RGBuilder& b) -> RGExecute {
             b.sideEffects();  // writes vertex buffers the graph does not track
             return [this](RGContext& c) { recordSkinning(c.cmd); };
+        });
+    }
+    if (build_.gpuLights) {
+        graph_.addPass("Light Clusters", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            b.sideEffects();  // writes the clusters every lit pass reads through the frame set (not tracked by the graph)
+            return [this](RGContext& c) { recordLightClusters(c.cmd); };
+        });
+    }
+    if (build_.gpuCulling) {
+        graph_.addPass("GPU Culling", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+            b.sideEffects();  // writes the indirect draws and instances of the camera's and the cascades' passes
+            return [this](RGContext& c) { recordCulling(c.cmd); };
         });
     }
     for (ExtensionSlot& s : extensions_) {  // particles: once per frame, before anything draws them
@@ -952,10 +989,21 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- this call's data in the frame ring: frame (camera + one per shadow view), material
     // blocks, lights, clusters, indices, shadow views, instances (camera, then shadow casters)
     for (MaterialHandle m : build_.used) prepareMaterial(materials_[m]);  // may add textures: before writing uniforms
+    // Per-entity material values (MaterialValues): a copy of the material's block per item that has some, which
+    // its instance points to (SceneInstance::pad[0] = first float4 + 1). The first block stays zero: shaders read
+    // it, unused, for instances without values (me_graph_main.slang, generated meProperty).
+    valueData_.assign(kMaxMaterialBytes / sizeof(float), 0.0f);
+    for (DrawItem& item : sorted_) {
+        item.instance.pad[0] = 0.0f;
+        if (!item.values) continue;
+        const size_t first = valueData_.size() / 4;
+        if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
+    }
+    const size_t valueBytes = valueData_.size() * sizeof(float);
     const size_t frameBytes = alignUp(sizeof(FrameData), alignment_);
     const size_t blockStride = alignUp(kMaxMaterialBytes, alignment_);
     const size_t lightBytes = std::max<size_t>(cl.lights().size() * sizeof(GpuLight), sizeof(GpuLight));
-    const size_t clusterBytes = clustered ? cl.clusters().size() * sizeof(uint32_t) : 16;
+    const size_t clusterBytes = clustered && !build_.gpuLights ? cl.clusters().size() * sizeof(uint32_t) : 16;
     const size_t indexBytes = std::max<size_t>(cl.indices().size() * sizeof(uint32_t), 16);
     const size_t shadowViewBytes = std::max<size_t>(planner.views().size(), 1) * sizeof(ShadowViewGpu);
     const size_t instanceBytes = (sorted_.size() + shadowCasters_.size()) * sizeof(SceneInstance);
@@ -969,8 +1017,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
     const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
     const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
+    const size_t oValues = alignUp(oPrevInstances + prevInstanceBytes, alignment_);
+    const size_t oDriven = alignUp(oValues + valueBytes, alignment_);  // inputs of the GPU-driven passes
+    const size_t drivenBytes = gpuDrivenUploadBytes();
     size_t base = 0;
-    uint8_t* data = reserve(frameIndex, oPrevInstances + prevInstanceBytes, base);
+    uint8_t* data = reserve(frameIndex, oDriven + drivenBytes, base);
     rhi::ResourceSet frameSet = data ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     rhi::ResourceSet casterSet = frameSet && !shadowDraws_.empty() ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     if (!data || !frameSet || (!shadowDraws_.empty() && !casterSet)) return;
@@ -1196,7 +1247,20 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
         if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
-        ctx_->flush(ring.buffer.buffer, base, oPrevInstances + prevInstanceBytes);
+        std::memcpy(data + oValues, valueData_.data(), valueBytes);
+        build_.ringBuffer = ring.buffer.buffer;
+        build_.instanceOffset = base + oInstances;
+        if ((build_.gpuLights || build_.gpuCulling) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
+            // (no sets left: very unlikely) the lights stay unassigned and nothing is culled: drawn as on the CPU path
+            if (build_.gpuLights) {  // the camera then sees only the global lights (the clusters were never filled)
+                logWarn("light clusters: no resource set for the GPU pass this frame");
+                reinterpret_cast<FrameData*>(data)->clusterDepth[2] = static_cast<float>(cl.globalCount());
+            }
+            build_.lightSet = {};
+            build_.gpuCulling = false;
+            for (ShadowDraw& d : shadowDraws_) d.cullView = -1;
+        }
+        ctx_->flush(ring.buffer.buffer, base, oDriven + drivenBytes);
 
         // Two frame sets: the camera's samples the shadow maps, the shadow pass's binds the 1x1
         // placeholders instead (a map is never bound for sampling while it is a render target).
@@ -1204,12 +1268,15 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
             const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[22] = {
+            const rhi::ResourceWrite writes[23] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
-                rhi::bufferWrite(3, ResourceType::StorageBuffer, buffer, base + oClusters, clusterBytes),
-                rhi::bufferWrite(4, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
+                build_.gpuLights ? rhi::bufferWrite(3, ResourceType::StorageBuffer, build_.drivenBuffer, build_.clusterOffset, size_t{ClusteredLights::kClusters} * 8)
+                                 : rhi::bufferWrite(3, ResourceType::StorageBuffer, buffer, base + oClusters, clusterBytes),
+                build_.gpuLights ? rhi::bufferWrite(4, ResourceType::StorageBuffer, build_.drivenBuffer, build_.indexOffset,
+                                                    size_t{ClusteredLights::kClusters} * ClusteredLights::kGpuMaxPerCluster * 4)
+                                 : rhi::bufferWrite(4, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
                 rhi::bufferWrite(5, ResourceType::StorageBuffer, buffer, base + oShadowViews, shadowViewBytes),
                 rhi::textureWrite(6, ResourceType::SampledTexture, realShadowMaps ? shadowMaps_.cascades.view : shadowMaps_.dummyArray.view),
                 rhi::textureWrite(7, ResourceType::SampledTexture, realShadowMaps ? shadowMaps_.atlas.view : shadowMaps_.dummy.view),
@@ -1225,6 +1292,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
+                rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oValues, valueBytes),  // per-entity material values
                 // lights of extensions (placeholders without them: the shaders do not read them then)
                 extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
                                        : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1346,6 +1414,7 @@ void SceneRenderer::shutdown() {
         destroyBufferLater(r.skinned);
         for (rhi::ResourceSetPool pool : r.skinPools) device.destroySetPool(pool);
     }
+    destroyGpuDriven();
     for (GpuMesh& m : meshes_) {
         destroyBufferLater(m.vertices);
         destroyBufferLater(m.indices);
