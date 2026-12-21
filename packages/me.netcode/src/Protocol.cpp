@@ -165,4 +165,219 @@ void copyFields(const ComponentDesc& desc, uint8_t* dst, const uint8_t* src, uin
     }
 }
 
+// ---------------------------------------------------------------- delta compression
+
+namespace {
+bool quantizedFloat(const FieldDesc& f) { return f.quantBits > 0 && f.quantBits < 64 && f.size == (f.kind == FieldKind::Vec3 ? 12u : 4u); }
+
+// How many bits the longest difference of a lane can need (zigzag), and how many bits that length takes.
+int maxDeltaBits(const FieldDesc& f) {
+    if (f.kind == FieldKind::Int || f.kind == FieldKind::UInt) return std::min<int>(64, static_cast<int>(f.size) * 8 + 1);
+    return std::min(64, f.quantBits + 1);
+}
+int bitWidth(uint64_t v) {
+    int n = 0;
+    while (v) {
+        ++n;
+        v >>= 1;
+    }
+    return n;
+}
+int lengthBits(const FieldDesc& f) { return bitWidth(static_cast<uint64_t>(maxDeltaBits(f))); }
+
+uint64_t zigzag(int64_t d) { return (static_cast<uint64_t>(d) << 1) ^ static_cast<uint64_t>(d >> 63); }
+int64_t unzigzag(uint64_t z) { return static_cast<int64_t>((z >> 1) ^ (~(z & 1) + 1)); }
+
+// The difference current - base of one lane. Angles wrap: the shorter way round.
+int64_t laneDelta(const FieldDesc& f, int64_t current, int64_t base) {
+    if (f.kind != FieldKind::Int && f.kind != FieldKind::UInt && (f.flags & kFieldAngle)) {
+        const uint64_t period = uint64_t{1} << f.quantBits;
+        uint64_t d = (static_cast<uint64_t>(current) - static_cast<uint64_t>(base)) & (period - 1);
+        return d >= period / 2 ? static_cast<int64_t>(d) - static_cast<int64_t>(period) : static_cast<int64_t>(d);
+    }
+    return static_cast<int64_t>(static_cast<uint64_t>(current) - static_cast<uint64_t>(base));
+}
+int64_t laneApply(const FieldDesc& f, int64_t base, int64_t delta) {
+    const uint64_t sum = static_cast<uint64_t>(base) + static_cast<uint64_t>(delta);
+    if (f.kind == FieldKind::Int || f.kind == FieldKind::UInt) return static_cast<int64_t>(sum);
+    const uint64_t maxQ = (uint64_t{1} << f.quantBits) - 1;
+    if (f.flags & kFieldAngle) return static_cast<int64_t>(sum & maxQ);
+    return std::clamp<int64_t>(static_cast<int64_t>(sum), 0, static_cast<int64_t>(maxQ));
+}
+
+// The lanes into the field's bytes (what readFields would have stored for them).
+void setFieldLanes(const FieldDesc& f, uint8_t* p, const int64_t* lanes) {
+    switch (f.kind) {
+        case FieldKind::Int:
+        case FieldKind::UInt: storeInt(p, f.size, static_cast<uint64_t>(lanes[0])); break;
+        case FieldKind::Float:
+        case FieldKind::Vec3: {
+            const int n = f.kind == FieldKind::Vec3 ? 3 : 1;
+            for (int i = 0; i < n; ++i) {
+                const float v = BitWriter::dequantize(static_cast<uint64_t>(lanes[i]), f.quantMin, f.quantMax, f.quantBits);
+                std::memcpy(p + i * 4, &v, 4);
+            }
+            break;
+        }
+        default: break;
+    }
+}
+
+// A field's full encoding (as writeFields), read as lanes.
+void readFullLanes(BitReader& r, const FieldDesc& f, int64_t* lanes) {
+    switch (f.kind) {
+        case FieldKind::Int: lanes[0] = r.readVarInt(); break;
+        case FieldKind::UInt: lanes[0] = static_cast<int64_t>(r.readVarUInt()); break;
+        default:
+            for (int i = 0; i < deltaLanes(f); ++i) lanes[i] = static_cast<int64_t>(r.readBits(f.quantBits));
+            break;
+    }
+}
+
+// Bits of the field's full encoding.
+size_t fullBits(const FieldDesc& f, const int64_t* lanes) {
+    auto varint = [](uint64_t v) {
+        size_t bytes = 1;
+        while (v >>= 7) ++bytes;
+        return bytes * 8;
+    };
+    switch (f.kind) {
+        case FieldKind::Int: return varint(zigzag(lanes[0]));
+        case FieldKind::UInt: return varint(static_cast<uint64_t>(lanes[0]));
+        default: return static_cast<size_t>(deltaLanes(f)) * static_cast<size_t>(f.quantBits);
+    }
+}
+}  // namespace
+
+int deltaLanes(const FieldDesc& f) {
+    switch (f.kind) {
+        case FieldKind::Int:
+        case FieldKind::UInt: return f.size == 1 || f.size == 2 || f.size == 4 || f.size == 8 ? 1 : 0;
+        case FieldKind::Float: return quantizedFloat(f) ? 1 : 0;
+        case FieldKind::Vec3: return quantizedFloat(f) ? 3 : 0;
+        default: return 0;
+    }
+}
+
+int deltaLaneCount(const ComponentDesc& desc) {
+    int n = 0;
+    for (const FieldDesc& f : desc.fields) n += deltaLanes(f);
+    return n;
+}
+
+void fieldLanes(const FieldDesc& f, const uint8_t* p, int64_t* lanes) {
+    switch (f.kind) {
+        case FieldKind::Int: lanes[0] = loadSigned(p, f.size); break;
+        case FieldKind::UInt: lanes[0] = static_cast<int64_t>(loadUnsigned(p, f.size)); break;
+        case FieldKind::Float:
+        case FieldKind::Vec3:
+            for (int i = 0; i < deltaLanes(f); ++i) {
+                float v;
+                std::memcpy(&v, p + i * 4, 4);
+                if (f.flags & kFieldAngle) v = BitWriter::wrapToRange(v, f.quantMin, f.quantMax);
+                lanes[i] = static_cast<int64_t>(BitWriter::quantize(v, f.quantMin, f.quantMax, f.quantBits));
+            }
+            break;
+        default: break;
+    }
+}
+
+uint32_t writeSnapshotFields(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, uint64_t mask, const DeltaBaseline& baseline) {
+    uint32_t deltas = 0;
+    for (size_t i = 0; i < desc.fields.size(); ++i) {
+        const uint64_t bit = uint64_t{1} << i;
+        if (!(mask & bit)) continue;
+        const FieldDesc& f = desc.fields[i];
+        const int n = deltaLanes(f);
+        if (n == 0) {
+            writeFields(w, desc, data, bit);
+            continue;
+        }
+        const Tick base = baseline.acked && baseline.fieldTicks ? baseline.fieldTicks[i] : 0;
+        const Tick age = baseline.now - base;
+        if (base != 0 && age >= 1 && age < kDeltaWindow) {
+            int64_t current[3], acked[3];
+            uint64_t z[3];
+            fieldLanes(f, data + f.offset, current);
+            fieldLanes(f, baseline.acked + f.offset, acked);
+            int length = 0;
+            for (int l = 0; l < n; ++l) {
+                z[l] = zigzag(laneDelta(f, current[l], acked[l]));
+                length = std::max(length, bitWidth(z[l]));
+            }
+            const size_t deltaBits = kDeltaAgeBits + static_cast<size_t>(lengthBits(f)) + static_cast<size_t>(n) * static_cast<size_t>(length);
+            if (length <= maxDeltaBits(f) && deltaBits < fullBits(f, current)) {
+                w.writeBool(true);
+                w.writeBits(age, kDeltaAgeBits);
+                w.writeBits(static_cast<uint64_t>(length), lengthBits(f));
+                for (int l = 0; l < n; ++l) w.writeBits(z[l], length);
+                ++deltas;
+                continue;
+            }
+        }
+        w.writeBool(false);
+        writeFields(w, desc, data, bit);
+    }
+    return deltas;
+}
+
+bool readSnapshotFields(BitReader& r, const ComponentDesc& desc, uint8_t* data, uint64_t mask, Tick tick, DeltaHistory* history, bool record,
+                        uint64_t* missing) {
+    const int laneCount = history ? deltaLaneCount(desc) : 0;
+    DeltaHistory::Entry* entry = nullptr;
+    if (history && record && laneCount > 0) {
+        if (history->lanes.size() != static_cast<size_t>(laneCount) * kDeltaWindow) history->lanes.assign(static_cast<size_t>(laneCount) * kDeltaWindow, 0);
+        entry = &history->entries[tick % kDeltaWindow];
+        if (entry->tick != tick) *entry = DeltaHistory::Entry{tick, 0};
+        history->newest = std::max(history->newest, tick);
+    }
+    int laneOffset = 0;
+    for (size_t i = 0; i < desc.fields.size(); ++i) {
+        const uint64_t bit = uint64_t{1} << i;
+        const FieldDesc& f = desc.fields[i];
+        const int n = deltaLanes(f);
+        const int offset = laneOffset;
+        laneOffset += n;
+        if (!(mask & bit)) continue;
+        if (n == 0) {
+            if (!readFields(r, desc, data, bit)) return false;
+            continue;
+        }
+        int64_t lanes[3] = {0, 0, 0};
+        bool known = true;
+        if (r.readBool()) {
+            const Tick age = static_cast<Tick>(r.readBits(kDeltaAgeBits));
+            const int length = static_cast<int>(r.readBits(lengthBits(f)));
+            if (!r.ok() || age == 0 || length > maxDeltaBits(f)) {
+                r.fail();
+                return false;
+            }
+            int64_t deltas[3];
+            for (int l = 0; l < n; ++l) deltas[l] = unzigzag(r.readBits(length));
+            if (!r.ok()) return false;
+            const Tick base = tick - age;
+            const DeltaHistory::Entry* from = history ? &history->entries[base % kDeltaWindow] : nullptr;
+            known = from && from->tick == base && (from->mask & bit) && laneCount > 0 &&
+                    history->lanes.size() == static_cast<size_t>(laneCount) * kDeltaWindow;
+            if (known) {
+                const int64_t* old = history->lanes.data() + static_cast<size_t>(base % kDeltaWindow) * laneCount + offset;
+                for (int l = 0; l < n; ++l) lanes[l] = laneApply(f, old[l], deltas[l]);
+            }
+        } else {
+            readFullLanes(r, f, lanes);
+            if (!r.ok()) return false;
+        }
+        if (!known) {
+            if (missing) *missing |= bit;
+            continue;
+        }
+        setFieldLanes(f, data + f.offset, lanes);
+        if (entry) {
+            std::memcpy(history->lanes.data() + static_cast<size_t>(tick % kDeltaWindow) * laneCount + offset, lanes, sizeof(int64_t) * n);
+            entry->mask |= bit;
+        }
+    }
+    return r.ok();
+}
+
 }  // namespace me::proto

@@ -383,6 +383,7 @@ void ClientHost::update(float dt) {
     if (!serverPaused_) serverTickEstimate_ += static_cast<double>(dt) * tickRate_;
     if (latestTick_ > serverTickEstimate_) serverTickEstimate_ = latestTick_;
     renderTick_ = serverTickEstimate_ - settings_.interpolationDelay * tickRate_;
+    updateRates(dt);
     updateViews(dt);  // groups, elastic stops (nothing to do without them)
 
     if (streamer_) {  // the map's cells around the camera, before game code looks at the world
@@ -766,6 +767,8 @@ void ClientHost::changeMap(BitReader& r) {
     }
     pending_.clear();
     baseline_.clear();
+    deltas_.clear();
+    rates_.clear();
     history_.clear();
     ackNewest_ = 0;
     ackBits_ = 0;
@@ -825,11 +828,17 @@ bool ClientHost::applySnapshot(BitReader& r) {
         uint64_t mask;
     };
     std::vector<Changed> changed;
-    std::vector<EntityId> moved;
+    std::vector<std::pair<EntityId, uint32_t>> moved;  // entity, its send interval
+    bool unconfirmed = false;  // a difference to a value this client does not have (it then does not acknowledge)
 
     while (r.ok()) {
         EntityId e = static_cast<EntityId>(r.readVarUInt());
         if (!r.ok() || e == kInvalidEntity) break;
+        const uint32_t interval = static_cast<uint32_t>(r.readBits(proto::kSendIntervalBits)) + 1;
+        if (apply) {
+            if (interval > 1) rates_[e].interval = interval;
+            else if (auto rate = rates_.find(e); rate != rates_.end()) rate->second.interval = 1;
+        }
         uint64_t count = r.readVarUInt();
         if (count > components_.count()) {
             r.fail();
@@ -846,15 +855,22 @@ bool ClientHost::applySnapshot(BitReader& r) {
 
             auto* live = static_cast<uint8_t*>(world_.get(id, e));
             auto base = baseline_.find(key(e, id));
+            // numeric fields may be differences to what an earlier snapshot brought (proto::DeltaHistory); an applied
+            // snapshot is acknowledged, so its values are recorded whether they reach the component or not
+            proto::DeltaHistory* history = proto::deltaLaneCount(desc) > 0 ? &deltas_[key(e, id)] : nullptr;
+            uint64_t missing = 0;
             if (apply && live && base != baseline_.end() && tick > base->second) {
-                if (!proto::readFields(r, desc, live, mask)) break;
-                changed.push_back({e, id, mask});
-                if (id == transformId_) moved.push_back(e);
+                if (!proto::readSnapshotFields(r, desc, live, mask, tick, history, true, &missing)) break;
+                if (missing) unconfirmed = true;
+                changed.push_back({e, id, mask & ~missing});
+                if (id == transformId_) moved.emplace_back(e, interval);
                 continue;
             }
             scratch_.assign(desc.size, 0);
-            if (!proto::readFields(r, desc, scratch_.data(), mask)) break;
-            if (apply && !live) {
+            if (!proto::readSnapshotFields(r, desc, scratch_.data(), mask, tick, history, apply, &missing)) break;
+            if (apply && missing) unconfirmed = true;
+            mask &= ~missing;
+            if (apply && !live && mask) {
                 // The reliable Spawn/AddComponent has not arrived yet (channels are independent).
                 // Keep the data; it is applied when the component appears.
                 PendingComp& p = pending_[key(e, id)];
@@ -872,22 +888,33 @@ bool ClientHost::applySnapshot(BitReader& r) {
         ++stats_.snapshotsDiscarded;
         return true;
     }
-
-    // Acknowledge: newest applied tick + bitfield of the 32 ticks before it.
-    if (ackNewest_ == 0 || tick - ackNewest_ > 32) {
-        ackBits_ = 0;
+    if (unconfirmed) {
+        // Should not happen (the server only names values this client acknowledged), but if it does: what could be read
+        // is applied, and the tick is not acknowledged, so the server keeps to older values (or sends them in full).
+        ++stats_.snapshotsUnconfirmed;
     } else {
-        uint32_t shift = tick - ackNewest_;
-        ackBits_ = (shift < 32 ? (ackBits_ << shift) : 0) | (1u << (shift - 1));
+        // Acknowledge: newest applied tick + bitfield of the 32 ticks before it.
+        if (ackNewest_ == 0 || tick - ackNewest_ > 32) {
+            ackBits_ = 0;
+        } else {
+            uint32_t shift = tick - ackNewest_;
+            ackBits_ = (shift < 32 ? (ackBits_ << shift) : 0) | (1u << (shift - 1));
+        }
+        ackNewest_ = tick;
+        ackDirty_ = true;
     }
-    ackNewest_ = tick;
     latestTick_ = std::max(latestTick_, tick);
-    ackDirty_ = true;
     mapReady_ = true;
     ++stats_.snapshotsApplied;
     lastSnapshotAt_ = time_;
+    // what the server can no longer name (kDeltaWindow): the values of entities that have not changed for a while
+    if ((tick & 63) == 0)
+        for (auto it = deltas_.begin(); it != deltas_.end();) {
+            if (tick - it->second.newest >= proto::kDeltaWindow) it = deltas_.erase(it);
+            else ++it;
+        }
 
-    for (EntityId e : moved) recordTransform(e, tick);
+    for (auto [e, interval] : moved) recordTransform(e, tick, interval);
     if (listener_)
         for (const Changed& c : changed)
             if (world_.alive(c.e)) listener_->onComponentChanged(c.e, c.c, c.mask);
@@ -896,7 +923,7 @@ bool ClientHost::applySnapshot(BitReader& r) {
 
 // ---------------------------------------------------------------- interpolation
 
-void ClientHost::recordTransform(EntityId e, Tick tick) {
+void ClientHost::recordTransform(EntityId e, Tick tick, uint32_t interval) {
     const auto* t = static_cast<const Transform*>(world_.get(transformId_, e));
     if (!t) return;
     auto& h = history_[e];
@@ -907,7 +934,9 @@ void ClientHost::recordTransform(EntityId e, Tick tick) {
         }
         // The server only sends changes. After a pause, hold the old position until the
         // tick right before the new one, otherwise the entity would slowly slide.
-        if (h.back().tick + 1 < tick) h.push_back({tick - 1, h.back().transform});
+        // An entity sent every Nth tick moved all along: interpolated from its last sample if that was N ticks ago.
+        if (h.back().tick + std::max<uint32_t>(interval, 1) < tick || (interval <= 1 && h.back().tick + 1 < tick))
+            h.push_back({tick - 1, h.back().transform});
     }
     h.push_back({tick, *t});
     const double keepFrom = std::min(renderTick_, viewTick(e));  // a group may show it behind the interpolation time
@@ -1027,6 +1056,8 @@ bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
 
 void ClientHost::forgetEntity(EntityId e) {
     history_.erase(e);
+    rates_.erase(e);
+    // deltas_ stay: a snapshot after a re-spawn may have come before the reliable Despawn / Spawn (they age out)
     drivenTransform_.erase(e);
     for (ComponentId c = 0; c < components_.count(); ++c) {
         baseline_.erase(key(e, c));
@@ -1035,6 +1066,19 @@ void ClientHost::forgetEntity(EntityId e) {
 }
 
 
+
+void ClientHost::updateRates(float dt) {
+    // eases in a few tenths of a second: an entity coming closer is not seen jumping ahead
+    const float k = std::min(1.0f, dt * 3.0f);
+    for (auto it = rates_.begin(); it != rates_.end();) {
+        EntityRate& rate = it->second;
+        const float target = static_cast<float>(rate.interval - 1);
+        rate.lag += (target - rate.lag) * k;
+        if (std::abs(target - rate.lag) < 0.01f) rate.lag = target;
+        if (rate.interval <= 1 && rate.lag == 0.0f) it = rates_.erase(it);
+        else ++it;
+    }
+}
 
 // ---------------------------------------------------------------- network time and the input stream
 

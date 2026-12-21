@@ -68,6 +68,20 @@ struct ServerSettings {
     // moves the same step the client predicted. Never longer than the player's maximum input age.
     bool commandsWaitForInputs = true;
     GroupSettings groups;  // high-fidelity groups, their history and view tiers
+    // Many entities in view (docs/design/crowd-replication.md). Only for players with a snapshot budget: the player of
+    // a local game (no limit, the network is in memory) gets every change every tick, in full.
+    struct Crowd {
+        // Numeric fields (Int, UInt, quantized Float / Vec3) go as differences to the value the client confirmed.
+        bool deltaCompression = true;
+        // Entities farther than this from the player are sent less often: the interval grows with the distance up to
+        // farSendInterval ticks at the view distance (1: every tick everywhere; at most kMaxSendInterval). Entities in a
+        // high-fidelity group, with a HistoryShape (lag compensation) or of the player itself are always sent every tick.
+        float fullRateDistance = 40.0f;
+        uint32_t farSendInterval = 3;
+        // Priorities of component types (by name) over ComponentDesc::netPriority: when the budget runs out, entities
+        // whose changed components have a higher priority go first.
+        std::vector<std::pair<std::string, float>> priorities;
+    } crowd;
     // Limits against a client that floods or fuzzes the server (docs/design/network-security.md). They do not apply to
     // trusted connections (ServerHost::setTrustedConnections: the player of a local game).
     struct ClientLimits {
@@ -425,6 +439,8 @@ public:
         uint64_t unreliableBytes = 0;
         uint64_t snapshotsSent = 0;
         uint64_t snapshotsTruncated = 0;  // budget ran out; the rest goes next tick
+        uint64_t deltaFields = 0;         // numeric fields sent as differences (crowd delta compression)
+        uint64_t updatesDeferred = 0;     // entity updates held back by the distance-based send interval
         float tickMs = 0.0f;         // how long the last tick took
         float tickMsAverage = 0.0f;  // smoothed over about a second
         // high-fidelity groups (0 without NetFidelity entities)
@@ -441,11 +457,13 @@ private:
         std::vector<uint8_t> acked;         // unreliable fields: what the client confirmed
         Tick ackedTick = 0;
         std::vector<uint8_t> reliableSent;  // reliable fields: what we already sent (delivery is guaranteed)
+        std::vector<Tick> fieldTicks;       // per field: the snapshot tick whose value `acked` holds (0: none; delta baselines)
     };
     struct EntityView {
         Tick spawnTick = 0;
         bool isOwner = false;
         uint32_t starvation = 0;  // ticks with pending changes that did not fit into the budget
+        Tick lastSent = 0;        // the last snapshot it was in (distance-based send interval)
         std::unordered_map<ComponentId, CompShadow> comps;
     };
     struct SentEntry {
@@ -532,6 +550,7 @@ private:
     void writeComponentFull(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, bool isOwner);
     void queueRpc(Member& m, RpcId id, std::span<const uint8_t> payload, bool reliable);
     Member* member(ClientId id);
+    uint32_t sendInterval(EntityId e, float distSq) const;  // ServerSettings::crowd
     uint64_t replicatedMask(const ComponentDesc& desc, bool isOwner) const;
 
     IInstanceHost& host_;
@@ -568,6 +587,7 @@ private:
     ComponentId staticId_ = kInvalidComponent;
     ComponentId relevanceId_ = kInvalidComponent;
     ComponentId alwaysRelevantId_ = kInvalidComponent;
+    std::vector<float> priorities_;  // by component id: ComponentDesc::netPriority or ServerSettings::crowd.priorities
     std::vector<ComponentId> globalComponents_;  // ComponentDesc::alwaysRelevant (lights of the whole world, ...)
     ComponentId characterId_ = kInvalidComponent;
 
