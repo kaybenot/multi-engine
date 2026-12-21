@@ -38,6 +38,19 @@ else()
     target_compile_definitions(me_enet PRIVATE HAS_SOCKLEN_T=1)
 endif()
 
+# --- Monocypher: encryption of connections (package me.net.enet: X25519, EdDSA, XChaCha20-Poly1305, BLAKE2b) -------
+# One C file, CC0 / BSD-2-Clause. Static and position independent: compiled into me.net.enet only.
+FetchContent_Declare(monocypher
+    URL https://github.com/LoupVaillant/Monocypher/archive/refs/tags/4.0.3.tar.gz
+    SOURCE_SUBDIR __no_cmake__)
+FetchContent_MakeAvailable(monocypher)
+add_library(me_monocypher STATIC ${monocypher_SOURCE_DIR}/src/monocypher.c)
+target_include_directories(me_monocypher SYSTEM PUBLIC ${monocypher_SOURCE_DIR}/src)
+set_target_properties(me_monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+    target_link_libraries(me_monocypher PUBLIC bcrypt)  # BCryptGenRandom (me/net/SecureChannel.h: secureRandom)
+endif()
+
 # --- Jolt Physics: rigid bodies, collisions, character controller (server and client) -------
 # Only the CPU physics library: no GPU compute, debug renderer, profiler or object streams.
 # CROSS_PLATFORM_DETERMINISTIC: the same inputs give the same results on every machine, which

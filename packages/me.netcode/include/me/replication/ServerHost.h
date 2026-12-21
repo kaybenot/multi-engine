@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "me/net/BitStream.h"
+#include "me/net/RateLimit.h"
 #include "me/maps/Maps.h"
 #include "me/net/Transport.h"
 #include "me/replication/MapInstance.h"
@@ -138,6 +139,18 @@ public:
     uint32_t snapshotBudget(ClientId client, uint32_t fallback) const override;
     // The transport connection of a player (0: none), e.g. to tell an in-memory player from one over ENet.
     ConnectionId connectionOfClient(ClientId client) const;
+    // Connections ServerSettings::limits do not apply to (a local game: its own player in memory, not friends over
+    // ENet). Without it every connection is limited. Set before clients connect.
+    using TrustedConnection = std::function<bool(ConnectionId connection)>;
+    void setTrustedConnections(TrustedConnection trusted) { trusted_ = std::move(trusted); }
+    // What the limits did to a player so far (tests, admin tools).
+    struct AbuseStats {
+        uint32_t malformed = 0;      // malformed messages, unknown message types and RPCs
+        uint32_t rpcsDropped = 0;    // over ServerSettings::limits.rpcsPerSecond
+        uint32_t messagesDropped = 0;  // over ServerSettings::limits.bytesPerSecond
+        float strikes = 0.0f;        // points now (they fade)
+    };
+    bool abuseStats(ClientId client, AbuseStats& out) const;
 
     // Pause: no ticks (instances, global game code, physics, the tick counter) until resumed. Clients
     // are told (SimulationState): they keep drawing, their interpolation and prediction stop too.
@@ -210,6 +223,11 @@ private:
         bool restoring = false;  // going to its place in a loaded saved game (restores_)
         float statsInterval = 0;  // sendServerStats: seconds between two, 0 = none
         double statsNext = 0;
+        bool trusted = false;     // ServerSettings::limits do not apply (setTrustedConnections)
+        TokenBucket rpcBudget, byteBudget;
+        StrikeCounter strikes;
+        AbuseStats abuse;
+        bool warned = false;      // a dropped RPC or message was logged once
     };
     // performance statistics (me/core/Performance.h) after each tick; the chosen clients get them too
     void reportPerformance(double tickMs);
@@ -232,7 +250,12 @@ private:
     std::vector<std::vector<std::function<void()>>> deferred_;  // per ticking instance
     uint32_t tickThreads_ = 1;
     void handleEvent(NetEvent& ev);
-    void handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data);
+    // Null, or what was wrong with the message (malformed, an unknown type or RPC): a strike (limits).
+    const char* handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data);
+    // Adds strike points; at ServerSettings::limits.maxStrikes the client is removed. True: it was.
+    bool strike(Connection& c, float points, const char* why);
+    TrustedConnection trusted_;
+    static double limitClock();  // seconds (steady clock) for the limits' budgets
     void handleHello(Connection& c, BitReader& r);
     void welcome(Connection& c, AuthDecision decision);  // the handshake succeeded: Welcome, then the start map
     void applyAuthDecisions();                           // the verdicts completeAuth queued

@@ -524,6 +524,11 @@ void ServerHost::handleEvent(NetEvent& ev) {
             c.id = nextClientId_++;
             c.connection = ev.connection;
             c.since = tick_;
+            c.trusted = trusted_ && trusted_(ev.connection);
+            c.rpcBudget.reset(settings_.limits.rpcsPerSecond, settings_.limits.rpcBurst);
+            c.byteBudget.reset(settings_.limits.bytesPerSecond, settings_.limits.bytesBurst);
+            c.strikes.limit = settings_.limits.maxStrikes;
+            c.strikes.decay = settings_.limits.strikeDecay;
             clientConnections_[c.id] = ev.connection;
             connections_.emplace(ev.connection, std::move(c));
             break;
@@ -531,7 +536,31 @@ void ServerHost::handleEvent(NetEvent& ev) {
         case NetEvent::Type::Disconnected: dropClient(ev.connection); break;
         case NetEvent::Type::Message: {
             auto it = connections_.find(ev.connection);
-            if (it != connections_.end()) handleMessage(it->second, ev.channel, ev.data);
+            if (it == connections_.end() || it->second.rejected) break;
+            Connection& c = it->second;
+            const ClientId id = c.id;
+            if (!c.trusted) {
+                // Before Welcome a client sends a Hello and little else: nothing bigger than a credential.
+                if (!c.welcomed && ev.data.size() > proto::kMaxCredentialBytes + 4096) {
+                    reject(id, reject::kProtocol, "an oversized message before the handshake");
+                    break;
+                }
+                if (!c.byteBudget.take(static_cast<double>(ev.data.size()), limitClock())) {
+                    ++c.abuse.messagesDropped;
+                    if (!c.warned) logWarn("client {} sends more than {:.0f} bytes a second: messages dropped", id, settings_.limits.bytesPerSecond);
+                    c.warned = true;
+                    strike(c, ev.channel == Channel::Reliable ? 2.0f : 0.5f, "over its bandwidth limit");
+                    break;
+                }
+            }
+            const char* problem = handleMessage(c, ev.channel, ev.data);
+            if (problem) {
+                if (Connection* still = connectionOf(id); still && !still->rejected) {
+                    ++still->abuse.malformed;
+                    logWarn("client {}: {}", id, problem);
+                    strike(*still, 5.0f, problem);
+                }
+            }
             break;
         }
     }
@@ -696,98 +725,110 @@ void ServerHost::welcome(Connection& c, AuthDecision decision) {
     if (connectionOf(joined)) transferTo(joined, target->id());  // the client loads the map, then the player joins (Ready)
 }
 
-void ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data) {
+const char* ServerHost::handleMessage(Connection& c, Channel ch, std::span<const uint8_t> data) {
     BitReader r(data);
+    constexpr const char* kMalformed = "malformed message";
     // Unreliable messages start with the map epoch: what the client sent for an older map is dropped.
-    if (ch == Channel::Unreliable &&
-        (static_cast<Msg>(r.readU8()) != Msg::Epoch || static_cast<uint32_t>(r.readVarUInt()) != c.epoch || !r.ok()))
-        return;
-    while (r.ok()) {
+    if (ch == Channel::Unreliable) {
+        if (static_cast<Msg>(r.readU8()) != Msg::Epoch) return kMalformed;
+        const uint32_t epoch = static_cast<uint32_t>(r.readVarUInt());
+        if (!r.ok()) return kMalformed;
+        if (epoch != c.epoch) return nullptr;
+    }
+    while (true) {
         auto type = static_cast<Msg>(r.readU8());
-        if (!r.ok() || type == Msg::End) return;
+        if (!r.ok()) return kMalformed;  // every message ends with End
+        if (type == Msg::End) return nullptr;
 
-        if (c.rejected) return;  // on its way out
-        if (!c.welcomed && type != Msg::Hello) return;  // nothing is accepted before the handshake
+        if (c.rejected) return nullptr;  // on its way out
+        switch (type) {
+            case Msg::Hello: case Msg::Ack: case Msg::RpcToServer: case Msg::Input: case Msg::Ready: case Msg::PauseRequest:
+            case Msg::TimeRequest: case Msg::InputStream: case Msg::ExtensionToServer: break;
+            default: return "an unexpected message type";
+        }
+        if (!c.welcomed && type != Msg::Hello) return nullptr;  // nothing is accepted before the handshake
         if (type == Msg::Ready) {
             const uint32_t epoch = static_cast<uint32_t>(r.readVarUInt());
-            if (!r.ok()) return;
+            if (!r.ok()) return kMalformed;
             if (epoch == c.epoch && c.inTransit) {
                 arrive(c);
-                return;  // game code may have kicked or moved the player
+                return nullptr;  // game code may have kicked or moved the player
             }
             continue;
         }
         // Between instances (loading a map): RPCs meant for the old map are dropped, unreliable data too.
         MapInstance* in = type == Msg::Hello || c.inTransit ? nullptr : instance(c.instance);
-        if (!in && type != Msg::Hello && type != Msg::RpcToServer && type != Msg::PauseRequest) return;
+        if (!in && type != Msg::Hello && type != Msg::RpcToServer && type != Msg::PauseRequest) return nullptr;
 
         switch (type) {
             case Msg::Hello: {
-                if (c.welcomed) return;
+                if (c.welcomed) return "Hello after the handshake";
                 handleHello(c, r);
-                return;  // the rest of the message (if any) was sent before the client was taken
+                return nullptr;  // the rest of the message (if any) was sent before the client was taken
             }
             case Msg::Ack: {
                 Tick newest = r.readU32();
                 uint32_t bits = r.readU32();
-                if (!r.ok()) return;
+                if (!r.ok()) return kMalformed;
                 in->handleAck(c.id, newest, bits);
                 break;
             }
             case Msg::Input: {
                 in->handleInput(c.id, r);
-                if (!r.ok()) return;
+                if (!r.ok()) return kMalformed;
                 break;
             }
             case Msg::TimeRequest: {
                 in->handleTimeRequest(c.id, r);
-                if (!r.ok()) return;
+                if (!r.ok()) return kMalformed;
                 break;
             }
             case Msg::InputStream: {
                 in->handleInputStream(c.id, r);
-                if (!r.ok()) return;
+                if (!r.ok()) return kMalformed;
                 break;
             }
             case Msg::ExtensionToServer: {
                 const ClientId from = c.id;
                 in->handleExtension(from, r);
-                if (!r.ok() || !connectionOf(from)) return;  // a handler may have kicked the player
+                if (!connectionOf(from)) return nullptr;  // a handler may have kicked the player
+                if (!r.ok()) return kMalformed;
                 break;
             }
             case Msg::RpcToServer: {
                 RpcId id = r.readU32();
                 auto payload = r.readBlob(64 * 1024);
-                if (!r.ok()) return;
+                if (!r.ok()) return kMalformed;
                 const RpcDesc* desc = rpcs_.find(id);
-                if (!desc || desc->direction != RpcDirection::ToServer) {
-                    logWarn("client {} sent unknown/invalid rpc {:#x}", c.id, id);
-                    return;
-                }
+                if (!desc || desc->direction != RpcDirection::ToServer) return "an unknown RPC, or one not meant for the server";
                 const ClientId from = c.id;
+                if (!c.trusted && !c.rpcBudget.take(1.0, limitClock())) {
+                    ++c.abuse.rpcsDropped;
+                    if (!c.warned) logWarn("client {} calls more than {:.0f} RPCs a second: RPCs dropped", from, settings_.limits.rpcsPerSecond);
+                    c.warned = true;
+                    if (strike(c, 1.0f, "too many RPCs")) return nullptr;
+                    continue;
+                }
                 if (process_) {
                     process_->onRpc(from, id, payload);  // global game code (chat, parties) hears every RPC
-                    if (!connectionOf(from)) return;      // ...and may have kicked the player
+                    if (!connectionOf(from)) return nullptr;  // ...and may have kicked the player
                     in = c.inTransit ? nullptr : instance(c.instance);  // ...or moved it
                 }
                 if (!in) break;
                 in->handleRpc(from, id, payload);
                 // The handler may have kicked this client, which invalidates `c`.
-                if (!connectionOf(from)) return;
+                if (!connectionOf(from)) return nullptr;
                 break;
             }
             case Msg::PauseRequest: {
                 const bool pause = r.readU8() != 0;
-                if (!r.ok()) return;
+                if (!r.ok()) return kMalformed;
                 const ClientId from = c.id;
                 handlePauseRequest(c, pause);
-                if (!connectionOf(from)) return;  // game code may have kicked the player
+                if (!connectionOf(from)) return nullptr;  // game code may have kicked the player
                 break;
             }
-            default:
-                logWarn("client {} sent unexpected message type {} on {} channel", c.id, static_cast<int>(type),
-                        ch == Channel::Reliable ? "reliable" : "unreliable");
-                return;
+            default: return "an unexpected message type";
         }
     }
 }
@@ -854,6 +895,31 @@ std::vector<ClientId> ServerHost::clients() const {
 }
 
 void ServerHost::kick(ClientId client, std::string_view reason) { reject(client, reject::kKicked, reason); }
+
+// ---------------------------------------------------------------- limits (docs/design/network-security.md)
+
+double ServerHost::limitClock() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool ServerHost::strike(Connection& c, float points, const char* why) {
+    if (c.trusted || c.rejected) return false;
+    const bool limit = c.strikes.add(points, limitClock());
+    c.abuse.strikes = static_cast<float>(c.strikes.points);
+    if (!limit) return false;
+    reject(c.id, reject::kProtocol, std::format("too many invalid or excessive messages (last: {})", why));
+    return true;
+}
+
+bool ServerHost::abuseStats(ClientId client, AbuseStats& out) const {
+    auto it = clientConnections_.find(client);
+    if (it == clientConnections_.end()) return false;
+    auto c = connections_.find(it->second);
+    if (c == connections_.end()) return false;
+    out = c->second.abuse;
+    out.strikes = static_cast<float>(std::max(0.0, c->second.strikes.points - (limitClock() - c->second.strikes.updated) * c->second.strikes.decay));
+    return true;
+}
 
 void ServerHost::reject(ClientId client, std::string_view code, std::string_view reason, std::string_view details) {
     if (auto* later = deferred()) {

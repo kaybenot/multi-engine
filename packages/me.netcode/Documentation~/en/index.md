@@ -174,6 +174,34 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
 | a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 
+## Security
+
+The server protects itself from clients that flood or fuzz it (Project Settings → Network → **Security**):
+
+- **RPCs:** at most 60 a second per player (120 at once); more are dropped.
+- **Upload:** at most 256 KB a second per player; more is dropped.
+- **Strikes:** a malformed message, an unknown message type or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2. Points fade at 1 a second; at 20 the player is removed with the Reject code `protocol` (`RejectCodes.Protocol` in [me.auth](package:me.auth)).
+- **Connections:** at most 16 from one IP address; before the handshake a message may be at most 20 KB.
+
+The player of a local game has no limits; friends who join it over the network (co-op with a host) do. Play mode in the editor is limited like a dedicated server, so a game that calls too many RPCs shows a warning in the log there first. Raise the limits for a game that really needs more (an RPC per frame from every player), or send such data in the input stream instead.
+
+### Lag compensation for hitscan weapons
+
+A player sees other entities a little in the past (the interpolation delay plus the way the snapshots took). Without help, a shot aimed perfectly on its screen misses on the server, where the target has already moved on. [History.Raycast](api:History.Raycast) asks what the shot hit **as the shooter saw the world**: every entity with a [HistoryShape](api:HistoryShape) (a capsule; entities with one are always recorded, about a second back) is rewound to the time the shooter's client showed it, and walls (the physics world as it is now) stop the shot.
+
+```csharp
+// client: the shot with the times it saw
+Net.Send(new Fire { Origin = eye, Direction = aim, ShotTime = NetTime.Now, ViewTime = NetView.ViewTimeOf(target) });
+
+// server
+if (History.Raycast(from, msg.ShotTime, msg.ViewTime, msg.Origin, msg.Direction, 80f, out var hit, ignore: shooterEntity) && !hit.World)
+    Damage(hit.Entity, 25);
+```
+
+The server does not take the client's word for it: the shot's time is clamped to the player's input age, and the rewind to what the player's measured lag allows and to **Max rewind** (Security, 250 ms by default). A player with a worse connection has to lead its targets beyond that. Members of high-fidelity groups are rewound by the delay the shooter's client reported for their group. Ignore the shooter's own entity (`ignore`), or its capsule stops the shot at the muzzle.
+
+Connections over the network are **encrypted** (Security → Encrypt connections, on by default): a key exchange when a player connects, then every packet encrypted and signed, so nobody on the way can read chat or RPCs or slip packets into a game. How clients make sure they talk to your server (its key in `client.json`) is on the [UDP transport](package:me.net.enet) page. The in-memory network of play mode and local games is never encrypted. Design and what comes next: [network security](https://github.com/kaybenot/multi-engine/blob/main/docs/design/network-security.md).
+
 ## In C++: hooking into server and client worlds
 
 A native package hears about every map instance (a server world) and client world created in its process by also deriving from `me::NetcodeHooks` (`onServerCreated` is for the server process as a whole) - that is how [Physics](package:me.physics) gives each world its simulation:

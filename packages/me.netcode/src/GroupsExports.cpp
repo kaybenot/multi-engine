@@ -19,6 +19,14 @@ struct NativeHistoryState {
     uint32_t pad;
 };
 static_assert(sizeof(NativeHistoryState) == 48, "mirrored in C# (HistoryState)");
+struct NativePastHit {
+    uint32_t entity;
+    float point[3];
+    float distance;
+    int32_t world;
+    int64_t time;
+};
+static_assert(sizeof(NativePastHit) == 32, "mirrored in C# (PastHit)");
 }  // namespace
 
 // The group of an entity (0: none). Server: the server's groups; client: the groups as this client shows them.
@@ -112,6 +120,36 @@ extern "C" ME_EXPORT int32_t meNetHistorySweep(void* host, const float* from3, c
                                                                       axis ? HistoryAxis::Owner : HistoryAxis::Server, hit, u, ignore);
     if (entity) *entity = hit;
     if (t) *t = u;
+    return found ? 1 : 0;
+}
+
+// Server: lag compensation: what a hitscan shot hit as the shooter saw the world (MapInstance::raycastPast). 1 = a hit.
+extern "C" ME_EXPORT int32_t meNetHistoryRaycast(void* host, uint32_t shooter, int64_t shotTime, int64_t viewTime, const float* origin3,
+                                                 const float* direction3, float maxDistance, float radius, uint32_t ignore,
+                                                 uint32_t worldLayers, NativePastHit* out) {
+    if (!host || !origin3 || !direction3) return 0;
+    PastRay ray;
+    ray.shooter = shooter;
+    ray.shotTime = shotTime;
+    ray.viewTime = viewTime;
+    ray.origin = {origin3[0], origin3[1], origin3[2]};
+    ray.direction = {direction3[0], direction3[1], direction3[2]};
+    ray.maxDistance = maxDistance;
+    ray.radius = radius;
+    ray.ignore = ignore;
+    ray.worldLayers = worldLayers;
+    PastHit hit;
+    const bool found = static_cast<MapInstance*>(host)->raycastPast(ray, hit);
+    if (out) {
+        std::memset(out, 0, sizeof(*out));
+        out->entity = hit.entity;
+        out->point[0] = hit.point.x;
+        out->point[1] = hit.point.y;
+        out->point[2] = hit.point.z;
+        out->distance = hit.distance;
+        out->world = hit.world ? 1 : 0;
+        out->time = hit.time;
+    }
     return found ? 1 : 0;
 }
 

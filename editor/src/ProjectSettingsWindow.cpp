@@ -391,6 +391,29 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Connections still in the handshake at once; more are refused (server full). Protects against floods of connections that never sign in."));
+        ImGui::SeparatorText(tr("Security"));
+        changed |= ui::sliderFloat(tr("RPCs per second"), &n.security.rpcsPerSecond, 0.0f, 500.0f, "%.0f", 0.0f, 100000.0f, 1.0f);
+        help(tr("How many RPCs a player may call a second (0: no limit). More are dropped, and each one dropped is a strike."));
+        changed |= ui::sliderFloat(tr("RPCs at once"), &n.security.rpcBurst, 1.0f, 1000.0f, "%.0f", 1.0f, 100000.0f, 1.0f);
+        help(tr("How many RPCs may come at once before the rate applies."));
+        changed |= ui::sliderFloat(tr("Upload per player"), &n.security.kilobytesPerSecond, 0.0f, 2048.0f, "%.0f KB/s", 0.0f, 1000000.0f, 1.0f);
+        help(tr("What a player may send a second (0: no limit). More is dropped, and each message dropped is a strike."));
+        changed |= ui::sliderFloat(tr("Strikes before a kick"), &n.security.maxStrikes, 0.0f, 100.0f, "%.0f", 0.0f, 100000.0f, 1.0f);
+        help(tr("A malformed message or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2; points fade at 1 a second. "
+                "At this many the player is removed (Reject code protocol). 0: never. The player of a local game has no limits."));
+        int perAddress = static_cast<int>(n.security.maxConnectionsPerAddress);
+        if (ui::sliderInt(tr("Connections per IP address"), &perAddress, 0, 64, perAddress == 0 ? tr("no limit") : "%d", 0, 4095)) {
+            n.security.maxConnectionsPerAddress = static_cast<uint32_t>(perAddress);
+            changed = true;
+        }
+        help(tr("Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address."));
+        changed |= ui::sliderFloat(tr("Max rewind"), &n.security.maxRewindMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 2000.0f, 1.0f);
+        help(tr("Lag compensation (History.Raycast): a hitscan shot sees targets where the shooter's screen showed them, but never further "
+                "back than this. A player with a higher ping must lead its targets."));
+        changed |= ImGui::Checkbox(tr("Encrypt connections"), &n.security.encryption);
+        help(tr("Every connection starts with a key exchange and every packet is encrypted and signed. The dedicated server keeps its key in "
+                "server.key and writes the public half to server.pub: put it in client.json (\"serverKey\") so clients refuse any other server. "
+                "Off: plain UDP (debugging with a packet sniffer); server and clients must agree."));
         }  // networked
         ImGui::SeparatorText(tr("Local game"));
         ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "
@@ -400,6 +423,9 @@ void EditorApp::drawProjectSettings() {
             n.local.tickRate = static_cast<uint32_t>(localTick);
             changed = true;
         }
+        changed |= ImGui::Checkbox(tr("Forward the port on the router"), &n.local.mapPort);
+        help(tr("Co-op with a host (Session.OpenToNetwork): ask the player's router to forward the port (NAT-PMP, UPnP) while the game is open, "
+                "so friends on the internet can join. The log shows the address to give them, or why it did not work."));
         changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 20.0f, 0.1f);
         help(tr("How far behind the server the client shows other entities, in ticks. 1.5 ticks at 60 Hz = 25 ms."));
         ImGui::TextDisabled("%s", trf("= {:.0f} ms", 1000.0f * n.local.interpolationTicks / static_cast<float>(std::max(1u, n.local.tickRate))).c_str());

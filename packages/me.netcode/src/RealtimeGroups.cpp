@@ -48,6 +48,12 @@ void MapInstance::updateGroups() {
     const Tick linger = static_cast<Tick>(std::ceil(std::max(0.0f, settings_.groups.lingerSeconds) * static_cast<float>(settings_.tickRate)));
     for (const NetGroup& g : groups_->groups())
         for (EntityId e : g.members) historyUntil_[e] = tick_ + linger;
+    // an entity with a shape for the past is always recorded (hitscan lag compensation: raycastPast), in a group or not
+    if (historyShapeId_ != kInvalidComponent)
+        for (EntityId e : world_.entitiesWith(historyShapeId_)) {
+            Tick& until = historyUntil_[e];
+            until = std::max(until, tick_);
+        }
     const NetTime now = netNow();  // the time of the state this tick produced
     for (auto it = historyUntil_.begin(); it != historyUntil_.end();) {
         const EntityId e = it->first;

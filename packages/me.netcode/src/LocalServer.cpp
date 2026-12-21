@@ -66,6 +66,8 @@ bool LocalServer::start() {
     joined_ = std::make_unique<JoinedTransport>(network_->server());
     server_ = std::make_unique<ServerHost>(serverTransport(), components_, rpcs_, settings_.server);
     server_->setLocal(settings_.local);
+    // The player of this game is in memory: no limits; friends over ENet get the server's limits.
+    server_->setTrustedConnections([](ConnectionId connection) { return !JoinedTransport::isRemote(connection); });
     // In memory no limit (server.snapshotBudgetBytes, usually 0); over the network the network's budget.
     server_->setConnectionBudget([remote = settings_.remoteSnapshotBudgetBytes](ConnectionId connection, uint32_t fallback) {
         return JoinedTransport::isRemote(connection) ? remote : fallback;

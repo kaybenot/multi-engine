@@ -5,7 +5,7 @@ The full tour of Multi Engine: building it, game projects, the editor, rendering
 Multi Engine is a client-server engine for multiplayer games (all the way to MMOs) and single-player games. The server is authoritative, the core is C++, and you write gameplay in C# on both sides. A single-player game is a client that runs the server inside its own process, so the game code is the same. This repository is only the engine and the editor. Every game is a separate project in its own folder and its own Git repository.
 
 - **Play mode in the editor (F5)**: a server and N clients in one process, with an in-memory network that simulates lag and packet loss.
-- **Multiplayer build**: a separate dedicated server (no window) and a separate client with a window, connected over UDP (ENet).
+- **Multiplayer build**: a separate dedicated server (no window) and a separate client with a window, connected over encrypted UDP (ENet), with per-player limits against floods and malformed packets.
 - **Single-player build**: a client alone with a local server (in-memory network), a start menu, pause and saved games in slots (see [Single-player games](#single-player-games)).
 
 ```
@@ -561,7 +561,7 @@ A single-player game is a client that runs the server in its own process (**the 
 | **Pause** | `Simulation.Paused` and `Simulation.TimeScale` (server), `Session.RequestPause(bool)` and `Net.ServerPaused` (client). While paused the server does not tick, and the client's interpolation stops with it. |
 | **Saved games** | `SaveGames.SaveAsync(slot)` / `LoadAsync` / `List` / `Latest` / `Delete`: all map instances, the global world, characters and player owners, simulation time. `[Transient]` skips momentary state. Files `Saves/<slot>.mesave` next to Prefs, saved atomically with a `.bak`. |
 | **Local network** | Network → Local game: 60 Hz, 1.5 ticks of interpolation, no snapshot budget. Prediction stays. A player without `me.auth` has the account `local`. |
-| **Host co-op** | `Session.OpenToNetwork(port)` opens a local game to friends: the local server gets a second transport (ENet, UDP) next to the in-memory network, and friends join with `Session.Connect`. Needs game type `both`; `Session.CloseToNetwork()` disconnects them. No NAT traversal: the port must be reachable (LAN, port forwarding, VPN). |
+| **Host co-op** | `Session.OpenToNetwork(port)` opens a local game to friends: the local server gets a second transport (ENet, UDP) next to the in-memory network, and friends join with `Session.Connect`. Needs game type `both`; `Session.CloseToNetwork()` disconnects them. The host asks its router to forward the port (NAT-PMP, UPnP); without that (UPnP off, carrier-grade NAT) the port must be forwarded by hand or reached through a VPN. |
 | **Build** | `singleplayer`: only the client folder, with `Game.Server.dll` and the server parts of packages. `both`: such a client + a dedicated server. The build window warns that server code goes to players. |
 
 More: the manual page [Single- and multiplayer games](manual/en/09-single-and-multiplayer.md), the tutorial [Single-player game](tutorials/en/07-singleplayer.md), the design: [design/singleplayer.md](design/singleplayer.md).
@@ -649,7 +649,7 @@ The engine is a small **core** (`core/`, the `me.core` library: the world and co
 | Package | Where | What it gives | C# |
 |---|---|---|---|
 | `me.netcode` | server, client, editor | replication with AOI, RPC, prediction, in-memory network, play session; network time, an input stream with exact times, prediction of your own components, high-fidelity groups with history and view levels, elastic hit-stop, input limits and validators, player telemetry | (in the C# core: `Net`, `[Sync]`, `[ServerRpc]`, `NetTime`, `Inputs`, `NetGroups`, `History`, `NetTelemetry`) |
-| `me.net.enet` | server, client | UDP transport (ENet) for builds | |
+| `me.net.enet` | server, client | UDP transport (ENet) for builds, encrypted (X25519, XChaCha20-Poly1305, a server key clients can check) | |
 | `me.scripting.dotnet` | everywhere | .NET hosting, the ABI with C# (`NativeApi.h`), package assemblies | |
 | `me.physics` | everywhere | Jolt: `Collider`, `RigidBody`, `CharacterController`, `Joint` (hinges, sliders, ropes, welds), zones (`TriggerEntered` / `TriggerExited`), collision layers, queries (raycast, sphere cast, overlap), movement prediction; editor tools | `MultiEngine.Physics` |
 | `me.rendering` | everywhere | appearance data: `Model`, lights, mesh and material formats, Settings → Rendering (the server too, without a GPU) | `MultiEngine.Rendering` |
