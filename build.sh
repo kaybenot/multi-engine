@@ -11,6 +11,9 @@
 #    ./build.sh server              only the dedicated server and the rendezvous service (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
 #    ./build.sh clean               remove build/linux-* and bin/
+#    ./build.sh web [test]          the engine for the browser (Emscripten 6.0.2, emsdk_env first): build/web/bin with
+#                                   MultiEngineWeb.o (what a game's web build links, docs/design/web-builds.md) and
+#                                   me_web_probe.html; "web test" also builds the engine tests and runs them in Node.js
 #
 #  Output: build/linux-<config>/bin. The Windows editor uses "./build.sh release runtime"
 #  (or "server") through WSL to make Linux game builds.
@@ -37,12 +40,14 @@ GRAPHICS=ON
 TESTS=ON
 EDITOR_ARGS=()
 FORCE=0
+WEB=0
 while [ $# -gt 0 ]; do
     case "$1" in
         release|Release) CONFIG=Release ;;
         debug|Debug) CONFIG=Debug ;;
         test) ACTION=test ;;
         clean) ACTION=clean ;;
+        web) WEB=1 ;;
         force) FORCE=1 ;;
         runtime) TARGETS=(GameServer GameClient); TESTS=OFF ;;
         server) TARGETS=(GameServer MultiEngineRendezvous); GRAPHICS=OFF; TESTS=OFF ;;
@@ -58,6 +63,22 @@ if [ -z "$CONFIG" ]; then
 fi
 LOWER=$(echo "$CONFIG" | tr '[:upper:]' '[:lower:]')
 BUILDDIR="build/linux-$LOWER"
+
+# The browser: its own build folder (Emscripten), no editor, no server, no C# (the game's web project links C#)
+if [ "$WEB" = 1 ]; then
+    command -v emcmake >/dev/null 2>&1 || { echo "ERROR: Emscripten not found: install emsdk 6.0.2 and run 'source <emsdk>/emsdk_env.sh' first."; exit 1; }
+    WEBTESTS=OFF
+    [ "$ACTION" = test ] && WEBTESTS=ON
+    echo "=== C++ for the browser (Emscripten, Release, tests $WEBTESTS) ==="
+    emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DME_BUILD_TESTS=$WEBTESTS ${ME_CMAKE_ARGS:-}
+    if [ "$WEBTESTS" = ON ]; then cmake --build build/web; else cmake --build build/web --target MultiEngineWeb me_web_probe; fi
+    echo "Done: build/web/bin (MultiEngineWeb.o for game builds, me_web_probe.html: serve the folder over http)"
+    if [ "$WEBTESTS" = ON ]; then
+        echo "=== Tests (Node.js) ==="
+        ctest --test-dir build/web --output-on-failure
+    fi
+    exit 0
+fi
 
 if [ "$ACTION" = clean ]; then
     rm -rf build/linux-* bin

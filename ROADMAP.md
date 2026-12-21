@@ -19,6 +19,7 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 
 Changes after the engine review:
 
+- **Games in a browser.** Build Settings → Web makes a site: the engine, the game's C# (.NET 10's WebAssembly runtime) and the renderer in one WebAssembly module with the browser's WebGPU. Singleplayer runs in the page; multiplayer games join their dedicated server over WebSocket (`me.net.websocket`, encrypted like UDP). Open: smaller downloads, per-map content, threads, audio in the browser ([design/web-builds.md](docs/design/web-builds.md)).
 - **Angles and rotations over the network.** `Transform.Rotation` is a quaternion (sent together with the position as 32-bit "smallest three", interpolated by slerp from the same moment as the position); `Yaw` / `Pitch` / `Roll` / `Forward` / `LookAt` work as before. `[Angle]` fields wrap into their range instead of clamping. Old scenes and prefabs (versions 1–2) are converted on load. A character faces where it walks.
 - **Translations in domains.** Every package translates its texts with its own file, so it never changes the editor's texts (e.g. "Edit" in a graph and the Edit menu).
 - **A renderer without hard dependencies.** Terrain, water and effects are renderer extensions (`RendererExtension`); each of these packages can be disabled.

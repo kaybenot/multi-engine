@@ -1,0 +1,19 @@
+<Project>
+  <!-- The web smoke test's game (tests/web/run-smoke.sh): built against this engine checkout. -->
+  <PropertyGroup>
+    <MultiEngineDir>$([MSBuild]::NormalizeDirectory($(MSBuildThisFileDirectory), '..', '..', '..', '..'))</MultiEngineDir>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <OutputPath>$(MSBuildThisFileDirectory)..\Library\Managed\</OutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\Library\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Engine.Managed"><HintPath>$(MultiEngineDir)bin\managed\Engine.Managed.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="MultiEngine.Rendering"><HintPath>$(MultiEngineDir)bin\managed\MultiEngine.Rendering.dll</HintPath><Private>false</Private></Reference>
+    <Analyzer Include="$(MultiEngineDir)bin\generators\Engine.Generators.dll" />
+  </ItemGroup>
+</Project>

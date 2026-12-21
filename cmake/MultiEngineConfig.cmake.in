@@ -29,7 +29,9 @@ if(NOT ME_LIB_DIR)
     set(ME_LIB_DIR ${CMAKE_BINARY_DIR}/lib)
 endif()
 if(MSVC)
-    add_compile_options(/utf-8 /Zc:__cplusplus /permissive- /wd4251 /wd4275)
+    # /FS: a package's sources compile in parallel into one program database (/Zi, the Debug default); without it two
+    # compilers can collide on the .pdb (C1041), which CI hit with sccache as the launcher
+    add_compile_options(/utf-8 /Zc:__cplusplus /permissive- /wd4251 /wd4275 /FS)
 endif()
 
 function(me_sdk_import name file kind includes deps defs)

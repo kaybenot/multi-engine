@@ -27,9 +27,38 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
+#include <type_traits>
 
 namespace me {
+
+// Whether this build can start threads. The web build has none (no SharedArrayBuffer, so pages need no COOP / COEP
+// headers; docs/design/web-builds.md): the pool runs a job where it is handed in, and code that would start a
+// thread of its own does its work in place or later on the main loop.
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+inline constexpr bool kThreads = false;
+#else
+inline constexpr bool kThreads = true;
+#endif
+
+// Blocking work (a file, a request) away from the calling thread: std::async. Without threads it runs at once and
+// the future is ready when this returns, so code that polls it (wait_for(0) == ready) works the same.
+template <class F>
+std::future<std::invoke_result_t<F>> runAsync(F&& fn) {
+    if constexpr (kThreads) {
+        return std::async(std::launch::async, std::forward<F>(fn));
+    } else {
+        std::promise<std::invoke_result_t<F>> done;
+        if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+            fn();
+            done.set_value();
+        } else {
+            done.set_value(fn());
+        }
+        return done.get_future();
+    }
+}
 
 class JobSystem {
 public:

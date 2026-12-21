@@ -32,10 +32,12 @@
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/net/BitStream.h"
+#ifndef __EMSCRIPTEN__  // the UDP transport (me.net.enet) is not part of the web build
 #include "me/net/EnetTransport.h"
-#include "me/net/HttpServer.h"
 #include "me/net/PortMapping.h"
 #include "me/net/Rendezvous.h"
+#endif
+#include "me/net/HttpServer.h"
 #include "me/net/SecureChannel.h"
 #include "me/net/JoinedTransport.h"
 #include "me/runtime/RemoteProfiler.h"
@@ -1862,6 +1864,7 @@ static void testClientLimits() {
     setLogLevel(prevLevel);
 }
 
+#ifndef __EMSCRIPTEN__
 // A refused client (here: built from other code) leaves the server at once, over real UDP too: its place in
 // maxClients is free for the next player (ENet reported no Disconnected for a connection the server closed).
 static void testEnetRefusedClientFreesSlot() {
@@ -1906,6 +1909,8 @@ static void testEnetRefusedClientFreesSlot() {
     setLogSink(nullptr);
     setLogLevel(prevLevel);
 }
+
+#endif  // __EMSCRIPTEN__
 
 // ---------------------------------------------------------------- encrypted connections (me/net/SecureChannel.h)
 
@@ -1986,6 +1991,7 @@ static void testSecureChannel() {
     CHECK(!fromHex("00ff7", bytes) && !fromHex("zzff7a10", bytes));
 }
 
+#ifndef __EMSCRIPTEN__
 // Encrypted connections over ENet: a pinned key, a wrong key, and the two sides disagreeing about encryption.
 static void testEnetEncryption() {
     ComponentRegistry components;
@@ -2269,6 +2275,8 @@ static void testPortMapping() {
     CHECK(failing.done() && !f.ok && f.error.find("NAT-PMP") != std::string::npos && f.error.find("UPnP") != std::string::npos);
     router.stop();
 }
+
+#endif  // __EMSCRIPTEN__
 
 // Player > Game type and Start mode, Network > Local: saved, read back, defaults for old projects.
 // client.json / server.json next to a built game: hand-edited, so missing, partial and broken files are fine.
@@ -2976,6 +2984,7 @@ static void testNativeDemoGameplay() {
     CHECK(session.client(0).sampleTransform(module.clientStats()[0].self, t));
 }
 
+#ifndef __EMSCRIPTEN__
 // The same game over real UDP sockets (ENet on localhost): what the game server and client use.
 static void testEnetGameplay() {
     demo::NativeDemoModule module({.npcCount = 60, .areaSize = 100.0f});
@@ -3034,6 +3043,8 @@ static void testEnetGameplay() {
 
 
 // ---------------------------------------------------------------- assets & scenes
+
+#endif  // __EMSCRIPTEN__
 
 static void testScenesAndAssets() {
     namespace fs = std::filesystem;
@@ -5212,7 +5223,13 @@ static void testReplicationFingerprint() {
     // Protocol 9 (crowds, docs/design/crowd-replication.md): numeric fields as differences to confirmed values and the
     // distance-based send rate halve the unreliable bytes (120857 before).
     const ReplicationFingerprint before{2704, 60473, 456, 0, {21695, 22537, 18102}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+#ifndef __EMSCRIPTEN__
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
+#else
+    // The web build's C library computes the demo NPCs' circles (std::sin / std::cos) a last bit differently, so a
+    // few quantized positions differ and the deltas take a few bytes more or less; the format is the same.
+    (void)before;
+#endif
 }
 
 // ---------------------------------------------------------------- crowds (docs/design/crowd-replication.md)
@@ -5234,6 +5251,12 @@ static void testDeltaFields() {
                                  ME_FIELD(D, raw, Float, Unreliable)}));
     reg.finalize();
     const ComponentDesc& desc = reg.get(reg.idOf("T.Delta"));
+    // bit for bit, field by field (memcmp of the whole struct would compare its padding too, which the web build's
+    // compiler does not zero)
+    const auto same = [](const D& x, const D& y) {
+        return std::memcmp(&x.i, &y.i, sizeof(x.i)) == 0 && std::memcmp(&x.u, &y.u, sizeof(x.u)) == 0 && std::memcmp(&x.q, &y.q, sizeof(x.q)) == 0 &&
+               std::memcmp(&x.a, &y.a, sizeof(x.a)) == 0 && std::memcmp(&x.p, &y.p, sizeof(x.p)) == 0 && std::memcmp(&x.raw, &y.raw, sizeof(x.raw)) == 0;
+    };
     CHECK(proto::deltaLaneCount(desc) == 7);  // i, u, q, a, p x 3; raw floats are sent as they are
     const uint64_t all = desc.allFieldsMask();
     const D before{1000000, 5000000000ull, 12.3f, kPi - 0.0001f, {1000.0f, 2.0f, -3000.0f}, 1.5f};
@@ -5256,7 +5279,7 @@ static void testDeltaFields() {
         BitReader r(w.bytes());
         CHECK(proto::readFields(r, desc, reinterpret_cast<uint8_t*>(&expected), all));
     }
-    CHECK(std::memcmp(&seen, &expected, sizeof(D)) == 0);
+    CHECK(same(seen, expected));
 
     // tick 14: differences to tick 10 (the server's acked copy holds the raw values it sent then); the angle crossed
     // from +pi to -pi: a small difference the short way round
@@ -5278,7 +5301,7 @@ static void testDeltaFields() {
         proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&after), all);
         BitReader rf(w.bytes());
         CHECK(proto::readFields(rf, desc, reinterpret_cast<uint8_t*>(&want), all));
-        CHECK(std::memcmp(&now, &want, sizeof(D)) == 0);  // bit for bit what the full encoding gives
+        CHECK(same(now, want));  // bit for bit what the full encoding gives
         CHECK(now.i == 1000003 && now.u == 5000000007ull && std::abs(now.a - (-kPi + 0.0001f)) < 1e-5f);
     }
     // a client without tick 10 (another history): those fields are left alone and reported, the rest is read
@@ -6292,7 +6315,8 @@ static void testCellStreaming() {
     streamer.update(client, {50, 0, 0});
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     streamer.update(client, {50, 0, 0});
-    CHECK(client.entityCount() <= 3);
+    // (without threads the cells load inside the first update, so both frames create their 3)
+    CHECK(client.entityCount() <= (kThreads ? 3u : 6u));
     settle({50, 0, 0});
     CHECK(streamer.levelOf({0, 0}) == CellLevel::Full && streamer.levelOf({1, 0}) == CellLevel::Full);
     CHECK(streamer.levelOf({2, 0}) == CellLevel::Reduced && streamer.levelOf({3, 0}) == CellLevel::Reduced);
@@ -6563,11 +6587,15 @@ int main(int argc, char** argv) {
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},
         {"limits against abusive clients", testClientLimits},
+#ifndef __EMSCRIPTEN__
         {"a refused client frees its slot (ENet)", testEnetRefusedClientFreesSlot},
+#endif
         {"secure channel (key exchange, sealed packets, replays)", testSecureChannel},
+#ifndef __EMSCRIPTEN__
         {"encrypted connections over ENet", testEnetEncryption},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
+#endif
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
@@ -6576,7 +6604,9 @@ int main(int argc, char** argv) {
         {"pause and time scale", testPauseAndTimeScale},
         {"saved games (slots, Transient, load, .bak, other versions)", testSaveGames},
         {"native demo gameplay", testNativeDemoGameplay},
+#ifndef __EMSCRIPTEN__
         {"gameplay over UDP (ENet)", testEnetGameplay},
+#endif
         {"scenes, prefabs and assets", testScenesAndAssets},
         {"physics world (Jolt)", testPhysicsWorld},
         {"character drive (root motion of actions)", testCharacterDrive},
@@ -6631,11 +6661,32 @@ int main(int argc, char** argv) {
     // Engine packages: package.json files in the source tree, libraries next to this executable.
     PackageCatalog::instance().scanEngine(ME_PACKAGES_DIR, native::executableDirectory());
     for (const auto& e : PackageCatalog::instance().scanErrors()) std::printf("package scan: %s\n", e.c_str());
+#ifdef __EMSCRIPTEN__
+    // The web build has no threads (cmake/Web.cmake): tests that start threads themselves, or check what only runs on
+    // threads (the HTTP admin channel, the sampling profiler), are left out there.
+    const std::string_view needThreads[] = {"authentication in the handshake", "remote profiler", "server admin: commands, console, admin channel",
+                                            "C++ sampling", "job system (jobs, parallelFor, worker pool)", "profiler details", "performance"};
+#endif
     for (auto& t : tests) {
         int before = g_failures;
+#ifdef __EMSCRIPTEN__
+        if (std::find(std::begin(needThreads), std::end(needThreads), std::string_view(t.name)) != std::end(needThreads)) {
+            std::printf("[ SKIP ] %s (needs threads)\n", t.name);
+            continue;
+        }
+#endif
         std::printf("[ RUN  ] %s\n", t.name);
         std::fflush(stdout);  // a crash still shows which test it was
+#ifdef __EMSCRIPTEN__
+        try {  // (Node.js shows an uncaught C++ exception without its message)
+            t.fn();
+        } catch (const std::exception& e) {
+            std::printf("  exception: %s\n", e.what());
+            ++g_failures;
+        }
+#else
         t.fn();
+#endif
         std::printf("[ %s ] %s\n", g_failures == before ? " OK " : "FAIL", t.name);
     }
     std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

@@ -1,0 +1,15 @@
+# Slang shader compiler (prebuilt) for the machine that builds: compiles the engine's shaders (me_add_shaders) for the
+# desktop and for the web build (CMAKE_HOST_*: in the web build the target is Emscripten, the compiler runs here).
+set(ME_SLANG_VERSION 2026.21)
+if(CMAKE_HOST_WIN32)
+    set(_slang_pkg slang-${ME_SLANG_VERSION}-windows-x86_64.zip)
+    set(_slangc_name slangc.exe)
+elseif(CMAKE_HOST_APPLE)
+    set(_slang_pkg slang-${ME_SLANG_VERSION}-macos-aarch64.zip)
+    set(_slangc_name slangc)
+else()
+    set(_slang_pkg slang-${ME_SLANG_VERSION}-linux-x86_64.tar.gz)
+    set(_slangc_name slangc)
+endif()
+me_fetch_sources(slang https://github.com/shader-slang/slang/releases/download/v${ME_SLANG_VERSION}/${_slang_pkg})
+set(ME_SLANGC ${slang_SOURCE_DIR}/bin/${_slangc_name} CACHE FILEPATH "Slang compiler" FORCE)

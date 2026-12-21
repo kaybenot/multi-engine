@@ -66,7 +66,8 @@ limited, the kicked player's place is free) and "a refused client frees its slot
 
 ## 4. Stage 2: encrypted connections (implemented)
 
-- **Where:** `me.net.enet`, around ENet's packets (`me/net/SecureChannel.h`; it knows nothing about ENet and is tested on
+- **Where:** around the transport's packets (`me/net/SecureChannel.h`, in `me.netcode` since the WebSocket transport of
+  [web builds](web-builds.md) uses it too; it knows nothing about ENet and is tested on
   its own). After ENet connects, the client sends a ClientHello (`0xE1`, its ephemeral X25519 key, 32 random bytes); the
   server answers with a ServerHello (`0xE2`, its ephemeral key, random bytes, its identity key and an EdDSA signature over
   both hellos). Both derive two keys (one per direction) with BLAKE2b keyed by the X25519 secret over both hellos. Every
@@ -84,7 +85,7 @@ limited, the kicked player's place is free) and "a refused client frees its slot
   with addresses. The game build keeps `server.key`/`server.pub` when it rebuilds the server folder. Host co-op uses a new
   key every time.
 - **Library:** Monocypher 4.0.3 (one C file, CC0 / BSD-2-Clause), fetched like the other dependencies, compiled into
-  me.net.enet only. Random numbers: `BCryptGenRandom` (Windows), `getrandom` (Linux), `arc4random_buf` (macOS).
+  me.netcode (first me.net.enet). Random numbers: `BCryptGenRandom` (Windows), `getrandom` (Linux), `arc4random_buf` (macOS).
 - **Settings:** Network → Security → Encrypt connections (on by default; old projects get it too, since server and client
   read the same project). A mismatch is refused with a reason the client shows (`ClientHost::closeReason`): ENet's disconnect
   data carries a code, the client transport turns it into text in the `Disconnected` event (`NetEvent::data`). The

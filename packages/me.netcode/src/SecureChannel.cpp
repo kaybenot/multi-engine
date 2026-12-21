@@ -1,5 +1,6 @@
 #include "me/net/SecureChannel.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -11,6 +12,8 @@
 #define NOMINMAX
 #include <windows.h>
 #include <bcrypt.h>
+#elif defined(__EMSCRIPTEN__)
+#include <unistd.h>  // getentropy: the browser's crypto.getRandomValues (Node.js: crypto.randomFillSync)
 #elif defined(__linux__)
 #include <sys/random.h>
 #include <unistd.h>
@@ -75,6 +78,10 @@ bool secureRandom(std::span<uint8_t> out) {
     if (out.empty()) return true;
 #if defined(_WIN32)
     return BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(out.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__EMSCRIPTEN__)
+    for (size_t done = 0; done < out.size(); done += 256)  // getentropy gives at most 256 bytes a call
+        if (getentropy(out.data() + done, std::min<size_t>(256, out.size() - done)) != 0) return false;
+    return true;
 #elif defined(__linux__)
     size_t done = 0;
     while (done < out.size()) {

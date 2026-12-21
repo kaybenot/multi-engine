@@ -1,6 +1,6 @@
 // Dedicated game server (headless). Runs from a game build made by the editor:
 //
-//   <Game>Server.exe [--port 7777] [--bind 127.0.0.1] [--map Dungeon | --scene Assets/Scenes/X.scene]
+//   <Game>Server.exe [--port 7777] [--bind 127.0.0.1] [--websocket-port 7778] [--map Dungeon | --scene Assets/Scenes/X.scene]
 //                    [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--db "<connection string>"] [--db-provider postgres]
 //                    [--auth-providers steam,ticket] [--allow-dev] [--allow-guest]
 //
@@ -23,6 +23,9 @@
 // --benchmark keeps the performance statistics of every tick (tick time, tick rate, entities, players,
 // memory) for SECONDS, writes them to FILE.csv (and each statistic's average and percentiles to
 // FILE.summary.csv) and stops the server.
+//
+// --websocket-port N: browsers (Web builds) connect over WebSocket on this TCP port (package me.net.websocket; also on
+// with Project Settings > Network > WebSocket; 0: off). They are in the same game as the players over UDP.
 //
 // --map: the map players start in (default: Project Settings > Maps); --scene: run one scene as a map.
 //
@@ -63,6 +66,8 @@
 #include "me/runtime/RemoteProfiler.h"
 #include "me/core/Profiler.h"
 #include "me/net/EnetTransport.h"
+#include "me/net/JoinedTransport.h"
+#include "me/net/WebSocketTransport.h"
 #include "me/replication/ServerAdmin.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/CrashReport.h"
@@ -134,6 +139,8 @@ int main(int argc, char** argv) {
         net.maxConnectionsPerAddress = network.security.maxConnectionsPerAddress;
         net.encrypt = network.security.encryption;
     }
+    // browsers (package me.net.websocket): Project Settings > Network > WebSocket, then --websocket-port
+    int webSocketPort = config.settings.get<NetworkSettings>().webSocket.enabled ? config.settings.get<NetworkSettings>().webSocket.port : 0;
     std::filesystem::path serverKeyFile = game.directory() / kServerKeyFile;
     std::string sceneOverride, mapOverride;
     AdminChannel::Settings admin;
@@ -146,6 +153,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (std::strcmp(argv[i], "--port") == 0 && i + 1 < argc) net.port = static_cast<uint16_t>(std::atoi(argv[++i]));
+        else if (std::strcmp(argv[i], "--websocket-port") == 0 && i + 1 < argc) webSocketPort = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--bind") == 0 && i + 1 < argc) net.bindAddress = argv[++i];
         else if (std::strcmp(argv[i], "--scene") == 0 && i + 1 < argc) sceneOverride = argv[++i];
         else if (std::strcmp(argv[i], "--map") == 0 && i + 1 < argc) mapOverride = argv[++i];
@@ -160,7 +168,7 @@ int main(int argc, char** argv) {
             profileSeconds = 0;
             if (i + 1 < argc && argv[i + 1][0] != '-') profileSeconds = std::atof(argv[++i]);
         } else {
-            std::printf("usage: %s [--port N] [--bind ADDRESS] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--remote-profiler [PORT]] [--verbose]\n"
+            std::printf("usage: %s [--port N] [--bind ADDRESS] [--websocket-port N] [--map NAME | --scene Assets/Scenes/X.scene] [--profile [seconds]] [--benchmark SECONDS FILE.csv] [--remote-profiler [PORT]] [--verbose]\n"
                         "          [--admin-port N] [--admin-bind ADDRESS] [--admin-token-file FILE] [--server-key FILE]\n"
                         "          [--db \"<connection string>\"] [--db-provider sqlite|postgres|mysql] [--user-data FOLDER]\n"
                         "          [--auth-providers LIST] [--allow-dev] [--allow-guest]\n", argv[0]);
@@ -190,6 +198,26 @@ int main(int argc, char** argv) {
         logError("{}", error);
         return 1;
     }
+    // Browsers beside UDP: one server transport made of both (the WebSocket connections' ids get JoinedTransport's bit)
+    std::unique_ptr<JoinedTransport> joined;
+    if (webSocketPort > 0 && webSocketPort < 65536) {
+        const NetworkSettings& network = config.settings.get<NetworkSettings>();
+        WebSocketServerSettings ws;
+        ws.port = static_cast<uint16_t>(webSocketPort);
+        ws.bindAddress = net.bindAddress;
+        ws.maxClients = net.maxClients;
+        ws.maxConnectionsPerAddress = net.maxConnectionsPerAddress;
+        ws.allowedOrigins = network.webSocket.allowedOrigins;
+        ws.encrypt = net.encrypt;
+        ws.identitySeed = net.identitySeed;  // the same identity: a client's pinned key fits both
+        auto webSocket = listenWebSocket(ws, &error);
+        if (!webSocket) {
+            logError("{}", error);
+            return 1;
+        }
+        joined = std::make_unique<JoinedTransport>(*transport);
+        joined->attach(std::move(webSocket));
+    }
 
     // the editor's Profiler > Remote (Project Settings > Player > Remote profiler, or --remote-profiler)
     RemoteProfiler remoteProfiler;
@@ -208,7 +236,7 @@ int main(int argc, char** argv) {
         }
     }
     ServerSettings settings = serverSettings(config.settings);
-    ServerHost server(*transport, game.components(), game.rpcs(), settings);
+    ServerHost server(joined ? static_cast<ITransport&>(*joined) : *transport, game.components(), game.rpcs(), settings);
     notifyServerCreated(&game.packages(), server);
 
     // The maps (Project Settings > Maps); --scene runs one scene as a map of its own, --map picks the default.

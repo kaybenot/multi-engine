@@ -17,7 +17,8 @@ Multi Engine is a client-server engine for multiplayer games (all the way to MMO
 │   .Rendering.Universal / .Database / .Audio / .UI          │
 ├──────────── packages (packages/, .dll libraries) ──────────┤
 │ me.netcode: replication, AOI, RPC, prediction, play mode   │
-│ me.net.enet (UDP) · me.scripting.dotnet (.NET, NativeApi)  │
+│ me.net.enet (UDP) · me.net.websocket (browsers) ·          │
+│ me.scripting.dotnet (.NET, NativeApi)                      │
 │ me.physics (Jolt) · me.rendering (data) · me.graphics      │
 │ (Vulkan, render graph) · me.render.universal (forward+,    │
 │ renderer features) · me.audio (+ Steam Audio) ·            │
@@ -89,6 +90,7 @@ The recipient unpacks the .zip and runs `MultiEngine.bat`, which checks for the 
 | Windows | yes | yes (MSVC) |
 | Linux | the code is portable, `build.sh` builds everything on Linux | from the editor on Windows through **WSL**: Build Settings → Linux shows whether there is a distribution with `cmake`, `c++` and `ninja`, and what to install. The "dedicated server only" option needs no windowing libraries, which is exactly what a Linux server usually needs. |
 | macOS | no | not yet: it needs a Mac with Xcode and MoltenVK. The platform is listed but marked as unsupported. |
+| Web (browser) | no | Build Settings → Web: a static site (`Builds/Web/<Game>/index.html`) with the engine, the game's C# (.NET's WebAssembly runtime) and the renderer in one WebAssembly module, drawing with the browser's WebGPU. Needs emsdk (Emscripten 6.0.2, the `EMSDK` variable) and the .NET 10 SDK with `dotnet workload install wasm-tools`; the editor builds the engine for the browser the first time (`build.bat web`). Singleplayer runs entirely in the page; a multiplayer game's browsers join its Windows or Linux server over WebSocket ([me.net.websocket](../packages/me.net.websocket/Documentation~/en/index.md)). Limits and design: [design/web-builds.md](design/web-builds.md). |
 
 A Linux build compiles the engine in WSL (`./build.sh release server|runtime`) and assembles the folders `Builds/Linux/<Game>Server` and `Builds/Linux/<Game>`. C# is portable, so the game scripts are the same. The server needs the .NET 8 runtime.
 
@@ -276,7 +278,7 @@ A new language: Edit → Preferences... → "Add or complete a translation", ent
 The renderer lives in `packages/me.graphics` (RHI, Vulkan backend, render graph) and `packages/me.render.universal` (the render pipeline).
 
 - **Vulkan without the SDK, two tiers.** volk loads the driver at run time. The Full tier (Vulkan 1.3, or 1.2 with KHR extensions) uses dynamic rendering and synchronization2; the Compat tier (Vulkan 1.1+) draws the same scenes through render passes and classic barriers done in the backend, with simplified expensive effects ([design/rhi.md](design/rhi.md)). The renderer writes to the RHI layer, not to Vulkan.
-- **What games need.** Game client: a GPU with Vulkan 1.1+ (Full: 1.3, or 1.2 with KHR extensions). With the `me.graphics.webgpu` package, also Windows without Vulkan: WebGPU through Dawn on Direct3D 12 or Direct3D 11 (feature level 11), Compat tier; the client switches to it by itself when Vulkan does not work, and says why (`client.log`, F3). Choosing, settings and testing: the manual page [Supported hardware and graphics tiers](manual/en/10-graphics-hardware.md). Browser and mobile: a renderer experiment in the browser and the plan in [design/rhi.md](design/rhi.md) §13.
+- **What games need.** Game client: a GPU with Vulkan 1.1+ (Full: 1.3, or 1.2 with KHR extensions). With the `me.graphics.webgpu` package, also Windows without Vulkan: WebGPU through Dawn on Direct3D 12 or Direct3D 11 (feature level 11), Compat tier; the client switches to it by itself when Vulkan does not work, and says why (`client.log`, F3). Choosing, settings and testing: the manual page [Supported hardware and graphics tiers](manual/en/10-graphics-hardware.md). Browser: games run in browsers with WebGPU (Build Settings → Web, [design/web-builds.md](design/web-builds.md)). Mobile: the plan in [design/rhi.md](design/rhi.md) §13.
 - **Frames in flight.** Several frames are recorded in parallel with GPU work. Resources are destroyed through `defer()` only when the GPU is certainly done with them.
 - **Shaders in Slang** (`packages/me.render.universal/shaders`). They compile to SPIR-V at build time, and later the same source can generate code for Metal and D3D12.
 - **Shader warm-up and a persistent pipeline cache.** The driver compiles a pipeline (shader + formats + state) for the player's GPU on first use, which on a new GPU or after a driver update causes hitches. The engine creates pipelines ahead of time (on first launch, under a map's loading screen or in the background, on several threads) and keeps the result (`VkPipelineCache`) on the player's disk, so the next start only loads it. Project Settings → Rendering → Shader Warmup, C# `ShaderWarmup`, design and measurements: [design/pipeline-cache.md](design/pipeline-cache.md).
@@ -651,6 +653,7 @@ The engine is a small **core** (`core/`, the `me.core` library: the world and co
 |---|---|---|---|
 | `me.netcode` | server, client, editor | replication with AOI, RPC, prediction, in-memory network, play session; network time, an input stream with exact times, prediction of your own components, high-fidelity groups with history and view levels, elastic hit-stop, input limits and validators, player telemetry | (in the C# core: `Net`, `[Sync]`, `[ServerRpc]`, `NetTime`, `Inputs`, `NetGroups`, `History`, `NetTelemetry`) |
 | `me.net.enet` | server, client | UDP transport (ENet) for builds, encrypted (X25519, XChaCha20-Poly1305, a server key clients can check) | |
+| `me.net.websocket` | server, client | WebSocket transport: Web builds join dedicated servers, which listen for browsers beside UDP (same encryption) | |
 | `me.scripting.dotnet` | everywhere | .NET hosting, the ABI with C# (`NativeApi.h`), package assemblies | |
 | `me.physics` | everywhere | Jolt: `Collider`, `RigidBody`, `CharacterController`, `Joint` (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, pulleys), zones (`TriggerEntered` / `TriggerExited`), collision layers, queries (raycast, sphere cast, overlap), movement prediction; editor tools | `MultiEngine.Physics` |
 | `me.rendering` | everywhere | appearance data: `Model`, lights, mesh and material formats, Settings → Rendering (the server too, without a GPU) | `MultiEngine.Rendering` |

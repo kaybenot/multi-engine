@@ -414,6 +414,36 @@ void EditorApp::drawProjectSettings() {
         help(tr("Every connection starts with a key exchange and every packet is encrypted and signed. The dedicated server keeps its key in "
                 "server.key and writes the public half to server.pub: put it in client.json (\"serverKey\") so clients refuse any other server. "
                 "Off: plain UDP (debugging with a packet sniffer); server and clients must agree."));
+        ImGui::SeparatorText(tr("WebSocket (browsers)"));
+        changed |= ImGui::Checkbox(tr("Listen for browsers"), &n.webSocket.enabled);
+        help(tr("The dedicated server also takes WebSocket connections on a TCP port: players of the game's Web build join over it, in "
+                "the same game as everyone over UDP (package me.net.websocket). A page served over https needs wss://: put a TLS proxy "
+                "in front of the port. Also --websocket-port on the server's command line."));
+        if (n.webSocket.enabled) {
+            int wsPort = n.webSocket.port;
+            if (ImGui::InputInt(tr("WebSocket port"), &wsPort)) {
+                n.webSocket.port = static_cast<uint16_t>(std::clamp(wsPort, 1, 65535));
+                changed = true;
+            }
+            std::string origins;
+            for (const std::string& o : n.webSocket.allowedOrigins) origins += (origins.empty() ? "" : ", ") + o;
+            if (inputText(tr("Allowed pages"), origins)) {
+                n.webSocket.allowedOrigins.clear();
+                size_t at = 0;
+                while (at <= origins.size()) {
+                    size_t comma = origins.find(',', at);
+                    if (comma == std::string::npos) comma = origins.size();
+                    std::string o = origins.substr(at, comma - at);
+                    o.erase(0, o.find_first_not_of(" \t"));
+                    o.erase(o.find_last_not_of(" \t") + 1);
+                    if (!o.empty()) n.webSocket.allowedOrigins.push_back(o);
+                    at = comma + 1;
+                }
+                changed = true;
+            }
+            help(tr("Where the game's page may be served from, comma separated (https://game.example.com): a browser on another site cannot "
+                    "connect. Empty: any page. Clients outside a browser are not affected."));
+        }
         ImGui::SeparatorText(tr("Crowds"));
         changed |= ImGui::Checkbox(tr("Send differences"), &n.crowd.deltaCompression);
         help(tr("Numbers (integers, positions and other quantized values) go as the difference to the value the player's client confirmed, "
