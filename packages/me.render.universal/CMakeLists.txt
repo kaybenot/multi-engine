@@ -31,13 +31,14 @@ me_add_package(
         src/ScreenEffects.cpp
         src/ScreenSpaceGI.cpp
         src/RendererExtension.cpp
+        src/LightingPath.cpp
         src/TexturePreview.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too).
 # Packages drawing through renderer extensions compile their own (me_add_package_rendering).
 me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
-    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment
+    scene:gridVS:vertex scene:gridPS:fragment default:vsMain:vertex default:psMain:fragment default:psGBuffer:fragment
     defaultclip:vsMain:vertex defaultclip:psMain:fragment defaultclip:psShadow:fragment
     defaultemissive:vsMain:vertex defaultemissive:psMain:fragment
     error:vsMain:vertex error:psMain:fragment ghost:vsMain:vertex ghost:psMain:fragment

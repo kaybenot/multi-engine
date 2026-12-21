@@ -84,7 +84,12 @@ rhi::Pipeline PipelineCache::createPipeline(const PipelineDesc& desc) {
     }
     const bool hasColor = desc.color != rhi::Format::Undefined;
     const rhi::Format colorFormat = desc.color;
-    if (hasColor) {
+    std::array<rhi::BlendState, 8> targetBlends{};  // several targets (a G-buffer): written, not blended
+    if (!desc.colors.empty() && desc.colors.size() <= targetBlends.size()) {
+        for (rhi::BlendState& b : targetBlends) b.writeMask = desc.writeColor ? rhi::kColorAll : 0;
+        p.colorFormats = desc.colors;
+        p.blend = std::span<const rhi::BlendState>(targetBlends.data(), desc.colors.size());
+    } else if (hasColor) {
         p.colorFormats = std::span<const rhi::Format>(&colorFormat, 1);
         p.blend = std::span<const rhi::BlendState>(&blendState, 1);
     }
@@ -296,6 +301,44 @@ rhi::Pipeline PipelineCache::prepassPipelineFor(ShaderHandle handle, uint32_t sa
     s.prepassFailed[slot] = !s.prepassPipeline[slot];
     if (s.prepassPipeline[slot]) recordRecipe(s, PipelineRecipe::Kind::Prepass, ScreenEffects::kNormalFormat, kDepthFormat, -1, 1, -1, 1u << slot);
     return s.prepassPipeline[slot];
+}
+
+rhi::Pipeline PipelineCache::gbufferPipelineFor(ShaderHandle handle, std::span<const rhi::Format> colors, bool background) {
+    if (handle >= shaders_.size() || !shaders_[handle].alive || colors.empty()) return {};
+    GpuShader& s = shaders_[handle];
+    const bool same = s.gbufferFormats.size() == colors.size() && std::equal(colors.begin(), colors.end(), s.gbufferFormats.begin());
+    if (same && (s.gbufferPipeline || s.gbufferFailed)) return s.gbufferPipeline;
+    rhi::Device& device = *ctx_;
+    if (s.gbufferPipeline) {  // other targets than before (another lighting path)
+        rhi::Pipeline old = s.gbufferPipeline;
+        device.destroyPipeline(old);
+        s.gbufferPipeline = {};
+    }
+    s.gbufferFormats.assign(colors.begin(), colors.end());
+    s.gbufferFailed = true;
+    const CompiledShader& meta = *s.meta;
+    if (!gbufferEligible(meta)) return {};
+    rhi::ShaderModule vs = createModule(device, meta.vertexSpirv, meta.name + " (vertex)");
+    rhi::ShaderModule ps = createModule(device, meta.gbufferSpirv, meta.name + " (G-buffer)");
+    if (vs && ps) {
+        PipelineDesc d;
+        d.name = meta.name + " (G-buffer)";
+        d.asset = s.asset;
+        d.vs = vs;
+        d.ps = ps;
+        d.vsEntry = s.vsEntry;
+        d.psEntry = "psGBuffer";
+        d.state = meta.state;
+        d.colors = colors;
+        d.depth = kDepthFormat;
+        if (background) d.mode = rhi::PipelineMode::Background;
+        s.gbufferPipeline = createPipeline(d);
+    }
+    device.destroyShader(vs);
+    device.destroyShader(ps);
+    s.gbufferFailed = !s.gbufferPipeline;
+    if (s.gbufferFailed) logWarn("shader '{}': no G-buffer pipeline (it is lit forward)", meta.name);
+    return s.gbufferPipeline;
 }
 
 void SceneRenderer::drawPrepass(RGContext& c, size_t begin, size_t end) {

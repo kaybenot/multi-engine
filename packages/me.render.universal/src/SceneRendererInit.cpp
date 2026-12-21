@@ -188,6 +188,11 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     defaultShader->state.cull = CullMode::Off;  // imported models are not guaranteed to be closed / consistently wound
     defaultShader->vertexSpirv = defaultVS_;
     defaultShader->fragmentSpirv = defaultPS_;
+    {
+        // its G-buffer stage (lighting paths, LightingPath.h): optional, without it the default material is lit forward
+        std::string gbufferError;
+        defaultShader->gbufferSpirv = readSpirv(dir + "default.psGBuffer" + spv, &gbufferError);
+    }
     GpuShader shader;
     shader.meta = defaultShader;
     shader.pipeline = createShaderPipeline(*defaultShader, error);

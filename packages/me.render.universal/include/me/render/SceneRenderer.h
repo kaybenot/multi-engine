@@ -37,10 +37,12 @@
 // "psShadow" fragment entry. Renderers that never get shadow settings (thumbnails, previews)
 // have no shadows.
 //
-// Render path (how lights reach pixels) is chosen with setRenderPath(); today there is one:
+// Render path (how lights reach pixels) is chosen with setRenderPath(). The renderer's own is
 // clustered forward (ClusteredForward.h) - the view frustum is split into a 3D grid of clusters,
 // every frame each light is assigned to the clusters its range touches, and a pixel only loops
-// over the lights of its own cluster. Other paths (plain forward, deferred) would plug in here.
+// over the lights of its own cluster. Other paths come from packages as lighting paths
+// (LightingPath.h; Deferred: package me.render.deferred): they take over the lit opaque materials
+// and read the same clusters and shadow maps; everything else stays clustered forward.
 //
 // Skinned meshes (.mesh files with skin weights): a DrawItem that carries a bone palette (from
 // me::skinPoseSource(), package me.animation) is deformed once per frame by a compute pass
@@ -69,6 +71,7 @@
 // renderer's materials use pipelineLayout() and its descriptor sets:
 //   set 2, binding 0  Blit Source (full-screen passes: what they read, sampler linear clamp)
 //   set 2, binding 1  Scene Depth (the camera depth, sampler point clamp)
+#include "me/render/LightingPath.h"
 #include "me/render/VisibilitySystem.h"
 #include "me/render/SceneTypes.h"
 
@@ -105,9 +108,14 @@ public:
     // What a Model shows when its mesh could not be loaded (a cube drawn with the error material) and the error
     // material itself (error.slang: a magenta checker, unlit): what materialFor() gives for 0 and for broken assets.
 
-    // How lights are applied (Project Settings > Rendering). Only clustered forward exists today.
+    // How lights are applied (Project Settings > Rendering). Paths other than clustered forward need a package
+    // that registers them (LightingPath.h); without it the renderer stays clustered forward.
     void setRenderPath(RenderPath path) { renderPath_ = path; }
     RenderPath renderPath() const { return renderPath_; }
+    /// The path that lights the scene now: renderPath(), or ClusteredForward when no lighting path implements it here.
+    RenderPath activeRenderPath() const { return lightingPath_ ? renderPath_ : RenderPath::ClusteredForward; }
+    /// Opaque items the lighting path drew in the last render() (0: every item was lit forward).
+    size_t lightingPathItems() const { return lightingPathItems_; }
     // At most this many lights per view (the nearest win); directional lights count too.
     void setMaxLights(uint32_t count) { maxLights_ = count; }
     // Shadows (Project Settings > Rendering > Shadows). Cheap to call every frame: shadow maps
@@ -304,6 +312,7 @@ private:
         rhi::Buffer ringBuffer = {};
         uint64_t instanceOffset = 0;
         size_t opaqueCount = 0;
+        size_t gbufferCount = 0;       // the first opaque items: drawn by the lighting path (LightingPath.h)
         bool shadowMapsBound = false;
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
         rhi::ResourceSet skinFrameSet = {};  // palettes + output
@@ -345,6 +354,15 @@ private:
     void runFeatures(InjectionPoint point);
     void destroyFeatures();
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
+    // Lighting paths (LightingPath.h): the one of renderPath_ (created again when it or the registry changes),
+    // and the draws of its items with their G-buffer stage (the first build_.gbufferCount opaque items).
+    void syncLightingPath();
+    void shutdownLightingPath();
+    void drawGBuffer(RGContext& c);
+    std::unique_ptr<LightingPath> lightingPath_;
+    uint64_t lightingPathVersion_ = 0;  // of the registry it was made for
+    RenderPath lightingPathFor_ = RenderPath::ClusteredForward;
+    size_t lightingPathItems_ = 0;
     void drawPrepass(RGContext& c, size_t begin, size_t end);
     // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
     bool sameDraw(size_t a, size_t b) const;

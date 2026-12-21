@@ -293,6 +293,94 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     }
 }
 
+// ================================================================================== lighting paths
+
+void SceneRenderer::syncLightingPath() {
+    const LightingPathRegistry& registry = LightingPathRegistry::instance();
+    if (lightingPathVersion_ == registry.version() && lightingPathFor_ == renderPath_) return;
+    lightingPathVersion_ = registry.version();
+    lightingPathFor_ = renderPath_;
+    shutdownLightingPath();  // the path or a package changed: made again
+    if (!ctx_ || renderPath_ == RenderPath::ClusteredForward) return;
+    const LightingPathType* type = registry.forPath(renderPath_, ctx_->caps().tier);
+    if (!type) {
+        logWarn("render path '{}' is unavailable (its package is not loaded, or this device's tier is too low): lit with clustered forward",
+                renderPathName(renderPath_));
+        return;
+    }
+    std::unique_ptr<LightingPath> path = type->create();
+    LightingPathInit init;
+    init.device = ctx_;
+    init.frameSetLayout = frameSetLayout_;
+    init.shaderDirectory = shaderDirectory_;
+    std::string error;
+    if (!path || !path->init(*this, init, &error)) {
+        if (path) path->shutdown();
+        logWarn("{} cannot light this view ({}): lit with clustered forward", type->id, error);
+        return;
+    }
+    lightingPath_ = std::move(path);
+}
+
+void SceneRenderer::shutdownLightingPath() {
+    if (!lightingPath_) return;
+    if (ctx_) ctx_->waitIdle();
+    lightingPath_->shutdown();
+    lightingPath_.reset();
+}
+
+void SceneRenderer::drawGBuffer(RGContext& c) {
+    const size_t end = std::min(build_.gbufferCount, build_.opaqueCount);
+    if (end == 0 || !lightingPath_) return;
+    rhi::CommandList& cmd = c.cmd;
+    const std::span<const rhi::Format> formats(c.colorFormats, c.colorCount);
+    const rhi::Buffer instanceBuffer = build_.ringBuffer;
+    const uint64_t instanceOffset = build_.instanceOffset;
+    rhi::Pipeline boundPipeline = {};
+    MaterialHandle boundMaterial = UINT32_MAX;
+    cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
+    size_t first = 0;
+    while (first < end) {
+        size_t last = first;
+        if (skinnedItem(first)) ++last;
+        else
+            while (last < end && sameDraw(first, last)) ++last;
+        const MaterialHandle mat = sorted_[first].material;
+        const MeshHandle h = sorted_[first].mesh < meshes_.size() && meshes_[sorted_[first].mesh].indexCount ? sorted_[first].mesh : 0;
+        const GpuMesh& mesh = meshes_[h];
+        const uint32_t count = static_cast<uint32_t>(last - first);
+        const DrawItem& head = sorted_[first];
+        const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
+        const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
+        const rhi::Pipeline pipeline =
+            materials_[mat].textures ? gbufferPipelineFor(materials_[mat].shader, formats, backgroundFor(mat)) : rhi::Pipeline{};
+        // SkipUntilReady: not drawn while its pipeline compiles, like the forward pass
+        if (pipeline && (!skipsMissing(mat) || rhi::pipelineReady(pipeline))) {
+            if (pipeline != boundPipeline) {
+                cmd.bindPipeline(rhi::BindPoint::Graphics, pipeline);
+                boundPipeline = pipeline;
+                boundMaterial = UINT32_MAX;
+            }
+            if (mat != boundMaterial) {
+                const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), static_cast<uint32_t>(materialOffsets_[mat])};
+                rhi::ResourceSet sets[2] = {build_.frameSet, materials_[mat].textures};
+                cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
+                boundMaterial = mat;
+            }
+            bindMeshVertices(cmd, first, mesh);
+            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+            if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
+            cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+            stats_.instances += count;
+            stats_.triangles += uint64_t{indexCount / 3} * count;
+        }
+        ++stats_.drawCalls;
+        first = last;
+    }
+}
+
+// ================================================================================== renderer extensions
+
 void SceneRenderer::syncExtensions() {
     const RendererExtensionRegistry& registry = RendererExtensionRegistry::instance();
     if (extensionsVersion_ == registry.version()) return;
