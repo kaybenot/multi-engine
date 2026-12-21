@@ -4,7 +4,7 @@
 #   cmake --install build/<Config> --prefix <folder>        (build.bat sdk -> build\<Config>\sdk)
 #
 #   <folder>/
-#     bin/                    editor, GameServer, GameClient, me.core + package libraries, imgui, SDL3,
+#     bin/                    editor, GameServer, GameClient, MultiEngineRendezvous, me.core + package libraries, imgui, SDL3,
 #                             shaders/ (SPIR-V), managed/ (C#), tools/, docs/
 #     lib/                    import libraries (Windows) and the static Vulkan loader (volk)
 #     core/include/           core headers
@@ -108,7 +108,7 @@ if(TARGET me_editor)
     install(DIRECTORY editor/include/ DESTINATION editor/include)
     install(DIRECTORY editor/locales/ DESTINATION editor/locales)
 endif()
-foreach(exe GameServer GameClient)
+foreach(exe GameServer GameClient MultiEngineRendezvous)
     if(TARGET ${exe})
         install(TARGETS ${exe} RUNTIME DESTINATION bin)
     endif()

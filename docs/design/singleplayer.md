@@ -187,8 +187,8 @@ Questions 1, 2 and 6 are answered by stage 8 (section 9).
 2. ~~**Game type.**~~ Done: Player > Host co-op for `singleplayer` games (9.2).
 3. **`Net.IsLocal` while open** stays `true`: any player's pause request is granted and "local only" cheats are available to friends too. Maybe `Net.IsRemotePlayer(client)` or `Net.IsOpenToNetwork` for server code is needed.
 4. **Connection limit** (64) and a 60 Hz tick over the network: no measurements, rough values.
-5. **NAT.** The host asks its router to forward the port (NAT-PMP, UPnP; `docs/design/network-security.md`, stage 4). No hole
-   punching and no relay server yet: behind carrier-grade NAT or with UPnP off, friends need port forwarding or a VPN.
+5. **NAT.** The host asks its router to forward the port (NAT-PMP, UPnP), and with a rendezvous service friends join with a
+   code: hole punching, or the service's relay (`docs/design/network-security.md`, sections 6.1 and 6.2).
 6. ~~A separate thread for the local server and a server tick right after the player's commands.~~ Done (9.3, 9.4).
 
 ## 9. Stage 8: host co-op, stage 2

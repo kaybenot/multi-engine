@@ -444,6 +444,15 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Forward the port on the router"), &n.local.mapPort);
         help(tr("Co-op with a host (Session.OpenToNetwork): ask the player's router to forward the port (NAT-PMP, UPnP) while the game is open, "
                 "so friends on the internet can join. The log shows the address to give them, or why it did not work."));
+        changed |= inputText(tr("Rendezvous service"), n.local.rendezvous);
+        help(tr("Co-op with a host over the internet: host[:port] of the game's rendezvous service (MultiEngineRendezvous, run it on a server "
+                "with a public address). The host gets a code (Session.JoinCode), friends join with Session.Connect(\"code:<code>\"): both "
+                "routers are punched through, no port forwarding needed. Empty: friends need the host's address."));
+        if (!n.local.rendezvous.empty()) {
+            changed |= ImGui::Checkbox(tr("Relay when there is no direct path"), &n.local.relay);
+            help(tr("Friends whose router (or the host's) does not let a direct connection through (symmetric or carrier-grade NAT) play "
+                    "through the rendezvous service, which forwards the game's packets. They stay encrypted; the service's bandwidth is used."));
+        }
         changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 20.0f, 0.1f);
         help(tr("How far behind the server the client shows other entities, in ticks. 1.5 ticks at 60 Hz = 25 ms."));
         ImGui::TextDisabled("%s", trf("= {:.0f} ms", 1000.0f * n.local.interpolationTicks / static_cast<float>(std::max(1u, n.local.tickRate))).c_str());

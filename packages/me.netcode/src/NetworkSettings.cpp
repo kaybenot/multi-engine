@@ -64,7 +64,9 @@ json NetworkSettings::write() const {
               {"interpolationTicks", local.interpolationTicks},
               {"snapshotBudgetBytes", local.snapshotBudgetBytes},
               {"mapPort", local.mapPort},
-              {"serverLoop", localServerLoopName(local.serverLoop)}}}};
+              {"serverLoop", localServerLoopName(local.serverLoop)},
+              {"rendezvous", local.rendezvous},
+              {"relay", local.relay}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -119,6 +121,8 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "mapPort", local.mapPort);
         if (auto loop = it->find("serverLoop"); loop != it->end() && loop->is_string())
             localServerLoopFromName(loop->get<std::string>(), local.serverLoop);  // an unknown name keeps the default
+        jsonRead(*it, "rendezvous", local.rendezvous);
+        jsonRead(*it, "relay", local.relay);
     }
     local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
     local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);

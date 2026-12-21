@@ -315,6 +315,14 @@ const abi::NativeApi& nativeApi() {
             const ISessionControl* session = sessionControl();
             return session && session->openToNetworkActive(*static_cast<ClientHost*>(c)) ? 1 : 0;
         };
+        a.sessionNetworkReach = [](void* c, int32_t what, char* buffer, uint32_t capacity) -> uint32_t {
+            const ISessionControl* session = sessionControl();
+            TransportReach reach;
+            if (!session || !session->networkReach(*static_cast<ClientHost*>(c), reach)) return 0;
+            const std::string& text = what == 0 ? reach.publicAddress : what == 1 ? reach.joinCode : std::string();
+            if (buffer && capacity) std::snprintf(buffer, capacity, "%s", text.c_str());
+            return static_cast<uint32_t>(text.size());
+        };
         a.processIsLocal = [](void* p) -> int32_t { return p && static_cast<IInstanceHost*>(p)->isLocal() ? 1 : 0; };
         a.processPaused = [](void* p) -> int32_t { return static_cast<IInstanceHost*>(p)->paused() ? 1 : 0; };
         a.processSetPaused = [](void* p, int32_t paused) { static_cast<IInstanceHost*>(p)->setPaused(paused != 0); };

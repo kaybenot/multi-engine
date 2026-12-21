@@ -90,9 +90,25 @@ if (Input.WasPressed(Key.O) && Session.IsLocal)
 - Without package me.auth the host has the account `local` and friends are guests with **stable accounts**: a game that allows host co-op keeps a random guest id for the player (`guest-id.txt` next to their Prefs; `--user-data` gives a second copy on one PC its own) and sends it when joining a friend's game. The friend's account is `guest:<hash of the id>`, the same every time, so a server keyed by [Account.AccountId](api:Account.AccountId) knows them again after a reconnect, and a saved game the host loads later gives them their character back ([OnPlayerArrived](api:ServerSystem.OnPlayerArrived)). A second connection with the same id while the first is in the game is refused. Nothing proves an id belongs to that friend, as with the `guest` provider of me.auth. A client too old to send an id gets `guest-<n>`, new for every connection. With me.auth authentication decides as usual.
 - Players in memory have no snapshot limit; friends get the `snapshotBudgetBytes` limit of the Network section. The server keeps its local tick rate (60 Hz by default), and the friends' clients interpolate as over the network.
 - `Net.IsLocal` stays `true`, so a pause asked by any player is granted (unless `GlobalSystem.OnPauseRequested` decides otherwise). Cheats and other things allowed "only locally" are then available to friends too.
-- The port must be reachable by friends. On a LAN it is; for friends on the internet the game asks the host's router to forward the port (NAT-PMP, then UPnP; Project Settings → Network → Local game → **Forward the port on the router**, on by default) and the log says the address to give them (`port mapping (UPnP): friends can join at 198.51.100.4:7777`) or why it failed. Routers with both turned off, and carrier-grade NAT (some mobile and fiber providers), still need port forwarding by hand or a VPN.
-- Friends' connections are encrypted, with a new host key every time (friends cannot verify the host, see [UDP transport](package:me.net.enet)).
+- The port must be reachable by friends. On a LAN it is; for friends on the internet the game asks the host's router to forward the port (NAT-PMP, then UPnP; Project Settings → Network → Local game → **Forward the port on the router**, on by default). [Session.PublicAddress](api:Session.PublicAddress) then holds the address to give them (`198.51.100.4:7777`), and the log says it too, or why it failed. Routers with both turned off and carrier-grade NAT (some mobile and fiber providers) need a join code (below), port forwarding by hand or a VPN.
+- Friends' connections are encrypted, with a new host key every time (see [UDP transport](package:me.net.enet)). Friends who join with a code check the host's key, which they get from the rendezvous service.
 - In the editor's play mode `OpenToNetwork` returns `false`: test clients join the play server anyway.
+
+### Joining with a code (over the internet)
+
+With a **rendezvous service** (Project Settings → Network → Local game → Rendezvous service: `host[:port]` of the program `MultiEngineRendezvous`, which you run on a server with a public address), a game opened to the network gets a short code, and friends join with it, without any port forwarding:
+
+```csharp
+// the host: show the code once the service has answered (a second or two after OpenToNetwork)
+if (Session.IsOpenToNetwork && Session.JoinCode is string code) inviteLabel.Text = $"Code: {code}";
+
+// a friend: type it in
+Session.ConnectWithCode(codeField.Text);   // the same as Session.Connect("code:K7QM2X")
+```
+
+- The service tells the host and the friend each other's public address, and both send packets to each other at once, which opens a path through both routers (UDP hole punching). That works for most home routers.
+- When it does not (symmetric NAT, carrier-grade NAT on both sides), the friend plays through the service's **relay** (Relay when there is no direct path, on by default): the service forwards the game's packets. They stay encrypted end to end; the relay costs the service's bandwidth (at most 512 KiB/s per friend by default).
+- The service keeps nothing on disk and needs no game files, so one can serve all of a studio's games. Running it, its options and its limits: [UDP transport](package:me.net.enet).
 
 ## Pause and time scale
 

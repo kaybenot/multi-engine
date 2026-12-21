@@ -133,7 +133,8 @@ public static unsafe class Session
 
     /// <summary>Connects to a game server over the network (a game with a dedicated server: multiplayer or both), or to a friend's game (<see cref="OpenToNetwork"/>; also singleplayer with Host co-op).</summary>
     /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing), optionally followed by
-    /// "#" and the server's public key in hex (its server.pub): the client then refuses any other server.</param>
+    /// "#" and the server's public key in hex (its server.pub): the client then refuses any other server. "code:K7QM2X":
+    /// a friend's game by its <see cref="JoinCode"/> (<see cref="ConnectWithCode"/>).</param>
     /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game without Host co-op.</returns>
     /// <example>
     /// <code>
@@ -177,9 +178,12 @@ public static unsafe class Session
     /// <see cref="Connect"/>). The friends' players stay until <see cref="CloseToNetwork"/> or the host
     /// leaves the game (they are disconnected then). <see cref="ServerNet.IsLocal"/> stays true, so a pause
     /// asked by any player is granted unless <see cref="GlobalSystem.OnPauseRequested"/> decides otherwise.</para>
-    /// <para>The port must be reachable by friends: a LAN, the router forwarding it (the engine asks for that with
-    /// NAT-PMP or UPnP, Project Settings &gt; Network &gt; Local game), port forwarding by hand or a VPN; there is no
-    /// hole punching or relay yet. In the editor's play mode it returns false: test clients join the play server anyway.</para>
+    /// <para>Friends on the same network join with the host's address. Over the internet the router must let them
+    /// in: the engine asks it to forward the port (Project Settings &gt; Network &gt; Local game, NAT-PMP or UPnP;
+    /// <see cref="PublicAddress"/> shows the result), and with a rendezvous service set there the game gets a
+    /// <see cref="JoinCode"/> that friends join with (<see cref="ConnectWithCode"/>): both routers are punched through,
+    /// or the service relays the game when they cannot be. In the editor's play mode it returns false: test clients
+    /// join the play server anyway.</para>
     /// </remarks>
     /// <param name="port">The UDP port; 0: Project Settings &gt; Network &gt; port.</param>
     /// <returns>True when the game is open (or already was); false with a warning in the log (not a local
@@ -204,6 +208,49 @@ public static unsafe class Session
 
     /// <summary>True while this client's local game takes players over the network (<see cref="OpenToNetwork"/>).</summary>
     public static bool IsOpenToNetwork => Native.Api->SessionOpenToNetworkActive(Client()) != 0;
+
+    /// <summary>
+    /// Host co-op: the address the internet sees the game opened to friends at ("203.0.113.5:7777"), from the router
+    /// (port forwarding asked for by the engine) or from the rendezvous service. Null while it is not known: the game is
+    /// not open, or the answer has not come yet (it takes up to a few seconds after <see cref="OpenToNetwork"/>).
+    /// </summary>
+    /// <remarks>Behind a router that the engine could not ask to forward the port, friends may not reach this address
+    /// directly: give them the <see cref="JoinCode"/> instead.</remarks>
+    public static string? PublicAddress => Reach(0);
+
+    /// <summary>
+    /// Host co-op over the internet: the code friends join this game with (<see cref="ConnectWithCode"/>), e.g.
+    /// "K7QM2X". Only with Project Settings &gt; Network &gt; Local game &gt; Rendezvous service set; null while the game
+    /// is not open or the service has not answered yet.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// if (Session.IsOpenToNetwork &amp;&amp; Session.JoinCode is string code) inviteLabel.Text = $"Code: {code}";
+    /// </code>
+    /// </example>
+    public static string? JoinCode => Reach(1);
+
+    /// <summary>
+    /// Joins a friend's game by its <see cref="JoinCode"/> through the rendezvous service of Project Settings &gt;
+    /// Network &gt; Local game: a direct path through both routers when they allow one, else through the service's
+    /// relay. The same as <c>Connect("code:" + code)</c>; when it fails, the reason is in the log and the client tries again
+    /// like after any lost connection (<see cref="Leave"/> stops it).
+    /// </summary>
+    /// <param name="code">The host's code; case, spaces and dashes do not matter.</param>
+    /// <returns>True when the request was taken (as <see cref="Connect"/>).</returns>
+    /// <example>
+    /// <code>
+    /// Session.ConnectWithCode(codeField.Text);
+    /// </code>
+    /// </example>
+    public static bool ConnectWithCode(string code) => Connect("code:" + code);
+
+    static string? Reach(int what)
+    {
+        byte* buffer = stackalloc byte[128];
+        uint length = Native.Api->SessionNetworkReach(Client(), what, buffer, 128);
+        return length == 0 ? null : Marshal.PtrToStringUTF8((IntPtr)buffer);
+    }
 
     /// <summary>
     /// Asks the server to pause (or resume) the game. In a local game the server agrees by itself; on a

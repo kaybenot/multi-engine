@@ -92,6 +92,11 @@ public:
         auto guard = lock();
         return joined_ && joined_->attached();
     }
+    // How friends on the internet reach the game opened to them (TransportReach). False: not open or not known.
+    bool networkReach(TransportReach& out) const {
+        auto guard = lock();
+        return joined_ && joined_->reach(out);
+    }
     // Players connected over the network now (handshake included).
     size_t remoteConnections() const {
         auto guard = lock();
