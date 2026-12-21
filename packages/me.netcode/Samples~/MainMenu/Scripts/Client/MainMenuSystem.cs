@@ -55,7 +55,7 @@ public sealed class MainMenuSystem : ClientSystem
         if (Input.WasPressed(Key.Q)) Session.Leave();  // a new client comes, offline: its OnStart shows the menu again
         else if (Input.WasPressed(Key.P)) Session.RequestPause(!Net.ServerPaused);
         else if (Input.WasPressed(Key.K) && Session.IsLocal) Net.Send(new SaveGameRequest(Slot));
-        else if (Input.WasPressed(Key.O) && Session.IsLocal)
+        else if (Input.WasPressed(Key.O) && Session.IsLocal && Session.CanOpenToNetwork)
         {
             if (Session.IsOpenToNetwork)
             {

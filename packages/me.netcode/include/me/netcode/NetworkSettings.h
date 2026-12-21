@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,17 @@ namespace me {
 struct ProjectSettings;
 struct ServerSettings;
 struct ClientSettings;
+
+// How the server of a local game runs next to its client (Network > Local game > Server loop;
+// docs/design/singleplayer.md, section 9).
+enum class LocalServerLoop : uint8_t {
+    Frame,          // on the client's thread, before the client in every frame (deterministic, simple to debug)
+    Thread,         // on its own thread at its tick rate: a slow frame of the client does not slow the server
+    AfterCommands,  // on the client's thread, right after the client sent this frame's commands; the client then
+                    // takes the new state and draws it without an interpolation buffer (action games)
+};
+const char* localServerLoopName(LocalServerLoop loop);
+bool localServerLoopFromName(std::string_view name, LocalServerLoop& out);
 
 struct NetworkSettings {
     static constexpr const char* kSection = "Network";
@@ -74,6 +86,7 @@ struct NetworkSettings {
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
         uint32_t snapshotBudgetBytes = 0;   // 0: no limit
         bool mapPort = true;                // host co-op: ask the router to forward the port (NAT-PMP, UPnP)
+        LocalServerLoop serverLoop = LocalServerLoop::Frame;  // JSON "serverLoop": "frame" | "thread" | "afterCommands"
         // Host co-op over the internet (me/net/Rendezvous.h): "host[:port]" of the game's rendezvous service
         // (MultiEngineRendezvous). The host gets a code, friends join with Session.Connect("code:<code>"). Empty: none.
         std::string rendezvous;
@@ -105,7 +118,8 @@ struct PredictionSettings {
 
 // Runtime settings of a server / client host derived from the project's sections.
 // local: a local game (Network > Local: tick rate, interpolation, no snapshot budget); the rest
-// (interest radius, sleeping cells, prediction) is the same as over the network.
+// (interest radius, sleeping cells, prediction) is the same as over the network. With the server loop
+// AfterCommands the local client has no interpolation delay (it draws the newest tick).
 ServerSettings serverSettings(const ProjectSettings& settings, bool local = false);
 ClientSettings clientSettings(const ProjectSettings& settings, bool local = false);
 

@@ -501,6 +501,12 @@ ClientRun runClient(int argc, char** argv) {
     setup.packages = &game.packages();
     setup.maps = game.maps();
     setup.gameType = project.player.gameType;
+    setup.hostCoop = project.player.hostCoop;
+    setup.serverLoop = project.get<NetworkSettings>().local.serverLoop;
+    if (project.player.allowsHostCoop()) {  // known again in friends' games: the id lives next to the player's prefs
+        const std::filesystem::path prefs = playerPrefsFile(game, userData);
+        setup.guestId = loadOrCreateGuestId(prefs.empty() ? prefs : prefs.parent_path() / "guest-id.txt");
+    }
     setup.localServer = serverSettings(project, true);
     setup.localClient = clientSettings(project, true);
     setup.remoteClient = clientSettings(project);

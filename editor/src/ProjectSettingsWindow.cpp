@@ -245,6 +245,11 @@ void EditorApp::drawProjectSettings() {
             }
             help(tr("Play mode (F5) only. As the game: like Start mode. E.g. the game opens its main menu (Start mode: Menu) while "
                     "F5 puts every test client into the game at once (Auto)."));
+            if (s.player.gameType == GameType::Singleplayer) {
+                changed |= ImGui::Checkbox(tr("Host co-op"), &s.player.hostCoop);
+                help(tr("The player may open their local game to friends (Session.OpenToNetwork), and friends join it with Session.Connect. "
+                        "The build stays the client alone; the game's server code is in it anyway. A game of type Both always may."));
+            }
         }
         ImGui::SeparatorText(tr("Window"));
         changed |= ImGui::DragInt(tr("Width"), &s.player.windowWidth, 4.0f, 320, 16384);
@@ -293,7 +298,7 @@ void EditorApp::drawProjectSettings() {
         NetworkSettings n = s.get<NetworkSettings>();
         // Singleplayer: no network between players, so the port, the player limit, the snapshot budget, the
         // interpolation over the network and the handshake do not apply (Local game below does).
-        const bool networked = s.player.gameType != GameType::Singleplayer;
+        const bool networked = s.player.connectsOverNetwork();  // singleplayer with host co-op: friends come over the network
         ImGui::TextWrapped("%s", tr("The authoritative server and replication. Used in play mode and by game builds."));
         if (!networked)
             ui::hint(tr("Singleplayer game (Player > Game type): settings of the network between players are hidden; the local server uses Local game below."));
@@ -499,6 +504,19 @@ void EditorApp::drawProjectSettings() {
         if (ui::sliderInt(tr("Local tick rate"), &localTick, 5, 128, "%d Hz", 1, 240)) {
             n.local.tickRate = static_cast<uint32_t>(localTick);
             changed = true;
+        }
+        {
+            const char* loops[] = {tr("In the frame"), tr("Own thread"), tr("Right after the player's commands")};
+            int loop = static_cast<int>(n.local.serverLoop);
+            if (ImGui::Combo(tr("Server loop"), &loop, loops, 3)) {
+                n.local.serverLoop = static_cast<LocalServerLoop>(loop);
+                changed = true;
+            }
+            help(tr("In the frame: the server ticks on the game's thread before the client, simple and deterministic. Own thread: the "
+                    "server ticks at its rate on a thread of its own, so a slow frame does not slow the game's simulation (client and "
+                    "server code run at the same time: shared static data in Scripts/Shared must be thread-safe). Right after the "
+                    "player's commands: the server ticks after the client sent its input and the frame shows the result at once, with "
+                    "no interpolation (action games; the local interpolation below is not used). Play mode ticks in the frame with Own thread."));
         }
         changed |= ImGui::Checkbox(tr("Forward the port on the router"), &n.local.mapPort);
         help(tr("Co-op with a host (Session.OpenToNetwork): ask the player's router to forward the port (NAT-PMP, UPnP) while the game is open, "
