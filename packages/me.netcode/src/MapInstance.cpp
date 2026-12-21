@@ -8,6 +8,8 @@
 #include <mutex>
 #include <unordered_map>
 
+#include <nlohmann/json.hpp>
+
 #include "me/core/Log.h"
 #include "me/maps/Maps.h"
 #include "me/core/Profiler.h"
@@ -82,6 +84,8 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     std::lock_guard lock(g_worldMapsMutex);
     worldMaps()[&world_] = map_;
 }
+
+uint64_t IInstanceHost::requestSave(std::string /*slot*/, nlohmann::json /*header*/) { return 0; }
 
 MapInstance::~MapInstance() {
     listener_.reset();  // gameplay goes first: it may still look at the world / physics

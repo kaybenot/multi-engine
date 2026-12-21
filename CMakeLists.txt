@@ -31,6 +31,17 @@ option(ME_BUILD_TESTS "Build engine tests" ON)
 option(ME_BUILD_GRAPHICS "Build the Vulkan renderer, the editor and the game client (downloads SDL3, Vulkan headers, volk, VMA, Dear ImGui, assimp, Slang)" ON)
 option(ME_WITH_DOTNET "Build the C# scripting package (needs the .NET 8+ runtime at run time, nothing at build time)" ON)
 option(ME_WITH_WEBGPU "Build package me.graphics.webgpu: the WebGPU backend through Dawn (downloads the prebuilt Dawn release, Windows)" ON)
+# Precompiled headers (cmake/Precompiled.h: the standard library and nlohmann/json) for the engine's own targets. On by
+# default for local MSVC builds, where parsing those headers is a large part of compiling a file. Off by default with
+# GCC and Clang, where they did not pay off (docs/design/build-speed.md: the same build time with and without them),
+# and with a compiler cache as the launcher (CI): sccache can't cache MSVC's precompiled headers, and a build without
+# them checks that every file names the includes it needs.
+if(MSVC AND NOT (DEFINED ENV{CMAKE_CXX_COMPILER_LAUNCHER} OR CMAKE_CXX_COMPILER_LAUNCHER))
+    set(_me_pch_default ON)
+else()
+    set(_me_pch_default OFF)
+endif()
+option(ME_PRECOMPILED_HEADERS "Precompile the standard library and nlohmann/json headers (cmake/Precompiled.h) for the engine's targets" ${_me_pch_default})
 
 # Everything runnable (executables and every shared library) lands in build/<Config>/bin,
 # import libraries in build/<Config>/lib.
@@ -66,6 +77,22 @@ function(me_warnings target)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter -Wno-missing-field-initializers)
     endif()
+    me_precompiled_headers(${target})
+endfunction()
+
+# The precompiled header for one of the engine's targets (every target that calls me_warnings). Each target compiles
+# its own with its own flags: one shared header would not fit targets with other flags, such as me.physics with Jolt's
+# CPU options. C++ sources only: C files (miniaudio) compile without it. A source file that must not have it:
+# SKIP_PRECOMPILE_HEADERS ON.
+function(me_precompiled_headers target)
+    if(NOT ME_PRECOMPILED_HEADERS)
+        return()
+    endif()
+    get_target_property(_type ${target} TYPE)
+    if(_type STREQUAL "INTERFACE_LIBRARY")
+        return()
+    endif()
+    target_precompile_headers(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/cmake/Precompiled.h>")
 endfunction()
 
 include(cmake/DependenciesCore.cmake)

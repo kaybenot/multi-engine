@@ -21,6 +21,11 @@
 #         libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
 #  The editor and C# need the .NET 8+ SDK (dotnet).
 #  Extra CMake options: ME_CMAKE_ARGS="-DSOME_OPTION=ON" ./build.sh
+#
+#  Steps whose inputs did not change are skipped: the C# build and the documentation site when no file under their
+#  folders is newer than their stamp (bin/.stamps), the CMake configuration when the build folder was configured with
+#  the same options (cmake --build configures again by itself when a CMakeLists.txt changes).
+#    ./build.sh force               runs every step anyway (also: ./build.sh release force, ...)
 # ===========================================================================
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -31,12 +36,14 @@ TARGETS=()
 GRAPHICS=ON
 TESTS=ON
 EDITOR_ARGS=()
+FORCE=0
 while [ $# -gt 0 ]; do
     case "$1" in
         release|Release) CONFIG=Release ;;
         debug|Debug) CONFIG=Debug ;;
         test) ACTION=test ;;
         clean) ACTION=clean ;;
+        force) FORCE=1 ;;
         runtime) TARGETS=(GameServer GameClient); TESTS=OFF ;;
         server) TARGETS=(GameServer); GRAPHICS=OFF; TESTS=OFF ;;
         editor) ACTION=editor; shift; EDITOR_ARGS=("$@"); break ;;
@@ -58,6 +65,24 @@ if [ "$ACTION" = clean ]; then
     exit 0
 fi
 
+# changed <stamp> <tag> <outputs> -- <inputs...>: true when the step must run - no stamp, another tag in it (Debug
+# after Release), a missing output (';'-separated), or a file under the inputs newer than the stamp (bin/ and obj/
+# folders skipped). The counterpart of scripts/changed.ps1.
+changed() {
+    local stamp="$1" tag="$2" outputs="$3"
+    shift 4
+    [ "$FORCE" = 1 ] && return 0
+    [ -f "$stamp" ] || return 0
+    [ "$(cat "$stamp")" = "$tag" ] || return 0
+    local o
+    IFS=';' read -ra outs <<< "$outputs"
+    for o in "${outs[@]}"; do [ -e "$o" ] || return 0; done
+    local existing=()
+    for o in "$@"; do [ -e "$o" ] && existing+=("$o"); done
+    [ ${#existing[@]} -eq 0 ] && return 1
+    [ -n "$(find "${existing[@]}" \( -name bin -o -name obj \) -prune -o -newer "$stamp" -print -quit)" ]
+}
+
 need() { command -v "$1" >/dev/null 2>&1 || { echo "ERROR: $1 not found. $2"; exit 1; }; }
 need cmake "Install CMake 3.20 or newer."
 need ninja "Install ninja (ninja-build)."
@@ -66,9 +91,24 @@ need ninja "Install ninja (ninja-build)."
 if [ ${#TARGETS[@]} -eq 0 ]; then
     if command -v dotnet >/dev/null 2>&1; then
         echo "=== C# (dotnet build, $CONFIG) ==="
-        dotnet build managed/MultiEngine.sln -c "$CONFIG" -nologo -v:minimal
-        # documentation site (bin/docs) from the /// comments of Engine.Managed + docs/manual
-        dotnet bin/tools/Engine.Tools.dll docs || echo "WARNING: the documentation (bin/docs) could not be generated."
+        mkdir -p bin/.stamps
+        CS_INPUTS=(managed packages/*/Managed packages/Directory.Build.props)
+        if changed bin/.stamps/managed "$CONFIG" "bin/managed/Engine.Managed.dll;bin/tools/Engine.Tools.dll" -- "${CS_INPUTS[@]}"; then
+            # the stamp gets the time before the build: a file saved while it runs is seen by the next build
+            echo "$CONFIG" > bin/.stamps/managed.new
+            dotnet build managed/MultiEngine.sln -c "$CONFIG" -nologo -v:minimal
+            mv bin/.stamps/managed.new bin/.stamps/managed
+        else
+            echo "C# is up to date (bin/.stamps/managed), skipped."
+        fi
+        # documentation site (bin/docs) from the /// comments of Engine.Managed + docs/manual and the packages' manuals
+        if changed bin/.stamps/docs docs "bin/docs/index.html" -- "${CS_INPUTS[@]}" docs packages/*/Documentation~ packages/*/package.json README.md; then
+            echo docs > bin/.stamps/docs.new
+            if dotnet bin/tools/Engine.Tools.dll docs; then mv bin/.stamps/docs.new bin/.stamps/docs
+            else echo "WARNING: the documentation (bin/docs) could not be generated."; fi
+        else
+            echo "Documentation is up to date (bin/.stamps/docs), skipped."
+        fi
     else
         echo "WARNING: dotnet not found - C# assemblies not built (the editor needs them)."
     fi
@@ -76,7 +116,13 @@ fi
 
 echo "=== C++ (CMake, $CONFIG, graphics $GRAPHICS) ==="
 # shellcheck disable=SC2086
-cmake -S . -B "$BUILDDIR" -G Ninja -DCMAKE_BUILD_TYPE="$CONFIG" -DME_BUILD_GRAPHICS="$GRAPHICS" -DME_BUILD_TESTS="$TESTS" ${ME_CMAKE_ARGS:-}
+# Configured already with the same options: cmake --build configures again by itself when a CMakeLists.txt changed.
+CONFIGURE_ARGS="-G Ninja -DCMAKE_BUILD_TYPE=$CONFIG -DME_BUILD_GRAPHICS=$GRAPHICS -DME_BUILD_TESTS=$TESTS ${ME_CMAKE_ARGS:-}"
+if [ "$FORCE" = 1 ] || [ ! -f "$BUILDDIR/CMakeCache.txt" ] || [ "$(cat "$BUILDDIR/.configure-args" 2>/dev/null)" != "$CONFIGURE_ARGS" ]; then
+    # shellcheck disable=SC2086
+    cmake -S . -B "$BUILDDIR" $CONFIGURE_ARGS
+    echo "$CONFIGURE_ARGS" > "$BUILDDIR/.configure-args"
+fi
 if [ ${#TARGETS[@]} -gt 0 ]; then
     cmake --build "$BUILDDIR" --target "${TARGETS[@]}"
 else

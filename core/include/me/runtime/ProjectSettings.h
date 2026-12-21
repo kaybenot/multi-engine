@@ -27,9 +27,12 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+// Only the declarations: most files that include this one never touch a section's JSON. The special members and
+// section() are defined in ProjectSettings.cpp; set<T>() needs <nlohmann/json.hpp> where it is used.
+#include <nlohmann/json_fwd.hpp>
 
 #include "me/core/Types.h"
 
@@ -100,16 +103,11 @@ struct ProjectSettings {
     // Every other section, as JSON (name -> content). Packages read theirs with get<T>().
     std::map<std::string, nlohmann::json> sections;
 
-    ProjectSettings() = default;
+    ProjectSettings();
+    ~ProjectSettings();
     // Copies never share parsed sections (each keeps its own, see get()).
-    ProjectSettings(const ProjectSettings& o) : player(o.player), packages(o.packages), sections(o.sections) {}
-    ProjectSettings& operator=(const ProjectSettings& o) {
-        player = o.player;
-        packages = o.packages;
-        sections = o.sections;
-        markAllChanged();
-        return *this;
-    }
+    ProjectSettings(const ProjectSettings& o);
+    ProjectSettings& operator=(const ProjectSettings& o);
 
     // Loads every section found in `folder` (missing files keep the defaults).
     bool load(const std::filesystem::path& folder, std::string* error = nullptr);
@@ -120,10 +118,7 @@ struct ProjectSettings {
 
     // A section as JSON (created empty on first use). Changing it through this reference is
     // seen by get<T>() too.
-    nlohmann::json& section(const std::string& name) {
-        markChanged(name);
-        return sections[name];
-    }
+    nlohmann::json& section(const std::string& name);
     const nlohmann::json* findSection(const std::string& name) const;
 
     // A package's typed section (see the top of this file). Parsed on first use and again after
