@@ -1,6 +1,6 @@
 // Shader graph tests: every node of the library is generated into a graph (fragment and vertex
 // stage) and compiled with slangc, plus property types, settings, previews, custom functions and
-// node libraries. Usage: shadergraph_tests <slangc> <shader lib dir> <work dir> [--each]
+// node libraries, subgraphs. Usage: shadergraph_tests <slangc> <shader lib dir> <work dir> [--each]
 //   --each   compile every node in its own graph (slower; shows exactly which node fails)
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +14,7 @@
 #include "CustomNodes.h"
 #include "Graph.h"
 #include "NodeLibrary.h"
+#include "Subgraph.h"
 
 using namespace me;
 using namespace me::shadergraph;
@@ -277,6 +278,124 @@ int main(int argc, char** argv) {
         NodeId a = g.add("math.add", 0, 0), b = g.add("math.add", 0, 0);
         check(g.connect(a, 0, b, 0), "a -> b");
         check(!g.connect(b, 0, a, 0), "b -> a refused (loop)");
+    }
+
+    // --- subgraphs: inputs, outputs, textures, nesting, live constants, errors
+    {
+        auto addProperty = [](Graph& g, const std::string& name, ShaderPropertyType type, std::array<float, 4> value) {
+            Property p;
+            p.id = g.newPropertyId();
+            p.name = name;
+            p.reference = g.uniqueReference(referenceFromName(name));
+            p.type = type;
+            p.value = value;
+            g.properties.push_back(p);
+            const NodeId n = g.add("property", 0, 0);
+            g.find(n)->texts["Property"] = p.id;
+            return n;
+        };
+        // A: Out = sample(Tex).rgb * Tint.rgb * Scale; Mask = Scale
+        Graph a = makeDefaultSubgraph();
+        a.properties.clear();
+        a.nodes.clear();
+        a.links.clear();
+        a.outputs = {{"Out", PortType::Vec3}, {"Mask", PortType::Float}};
+        const NodeId aOut = a.add("master.subgraph", 300, 0);
+        const NodeId tint = addProperty(a, "Tint", ShaderPropertyType::Color, {1, 0.5f, 0.25f, 1});
+        const NodeId scale = addProperty(a, "Scale", ShaderPropertyType::Float, {2, 0, 0, 0});
+        const NodeId tex = addProperty(a, "Tex", ShaderPropertyType::Texture2D, {0, 0, 0, 0});
+        const NodeId sample = a.add("texture.sample", 0, 0), mul1 = a.add("math.multiply", 0, 0), mul2 = a.add("math.multiply", 0, 0);
+        check(a.connect(tex, 0, sample, 0), "subgraph: texture input -> sample");
+        check(a.connect(sample, 0, mul1, 0) && a.connect(tint, 0, mul1, 1), "subgraph: sample x tint");
+        check(a.connect(mul1, 0, mul2, 0) && a.connect(scale, 0, mul2, 1), "subgraph: x scale");
+        check(a.connect(mul2, 0, aOut, 0) && a.connect(scale, 0, aOut, 1), "subgraph: outputs connect");
+        // save and load: the outputs and the flag survive
+        {
+            Graph back;
+            check(fromJson(toJson(a), back) && back.subgraph && back.outputs.size() == 2 && back.outputs[1].type == PortType::Float &&
+                      back.subgraphOutput() && !back.master(false) && back.links.size() == a.links.size(),
+                  "subgraph: JSON round trip");
+        }
+        check(generateAndCompile(a, "subgraph_alone"), "subgraph compiles alone (preview of its first output)");
+        const uint64_t idA = 0x5ab0000000000001ull, idB = 0x5ab0000000000002ull, idSelf = 0x5ab0000000000003ull;
+        SubgraphLibrary::instance().set(idA, "Tinted Texture", a);
+
+        // B uses A: Out = A(Scale = Amount).Out
+        Graph b = makeDefaultSubgraph();
+        b.properties.clear();
+        b.nodes.clear();
+        b.links.clear();
+        const NodeId bOut = b.add("master.subgraph", 300, 0);
+        const NodeId amount = addProperty(b, "Amount", ShaderPropertyType::Float, {0.5f, 0, 0, 0});
+        const NodeId innerA = b.add(subgraphNodeType(idA), 0, 0);
+        check(b.connect(amount, 0, innerA, 1), "nested: property -> subgraph input");
+        check(b.connect(innerA, 0, bOut, 0), "nested: subgraph output -> Output");
+        SubgraphLibrary::instance().set(idB, "Nested", b);
+
+        lib.setProjectNodes(SubgraphLibrary::instance().nodeDefs());  // what scanSubgraphs gives the editor
+        {
+            const NodeDef* def = lib.find(subgraphNodeType(idA));
+            Node n;
+            n.type = subgraphNodeType(idA);
+            std::vector<PortDef> ins, outs;
+            lib.portsOf(n, ins, outs);
+            check(def && def->name == "Tinted Texture" && def->category == "Subgraphs", "subgraph node type in the library");
+            check(ins.size() == 3 && ins[0].color && ins[1].type == PortType::Float && ins[2].type == PortType::Texture2D && outs.size() == 2,
+                  "subgraph node ports = properties + outputs");
+        }
+
+        Graph g = makeDefaultGraph(MaterialModel::Lit);
+        const NodeId nb = g.add(subgraphNodeType(idB), 0, 0);
+        const NodeId na = g.add(subgraphNodeType(idA), 0, 200);
+        g.find(na)->values[0] = {0.2f, 0.8f, 0.2f, 1};  // Tint typed on the node
+        const NodeId texProp = addProperty(g, "Albedo", ShaderPropertyType::Texture2D, {0, 0, 0, 0});
+        check(g.connect(texProp, 0, na, 2), "parent texture property -> subgraph texture input");
+        const NodeId add = g.add("math.add", 0, 0);
+        check(g.connect(nb, 0, add, 0) && g.connect(na, 0, add, 1), "subgraph outputs -> Add");
+        check(g.connect(add, 0, g.master(false), 0) && g.connect(na, 1, g.master(false), 2), "-> Base Color, Metallic");
+        check(subgraphsUsed(g).size() == 2, "subgraphsUsed finds nested subgraphs");
+
+        const FlatGraph flat = flattenSubgraphs(g);
+        check(!hasSubgraphs(flat.graph) && flat.errors.empty(), "flattening removes every subgraph node");
+        check(flat.outputs.count({na, 1}) == 1 && flat.inputs.size() == 3 + 1, "flattening maps the top-level inputs and outputs");
+        check(generateAndCompile(g, "subgraph_parent"), "graph with nested subgraphs compiles");
+        check(generateAndCompile(g, "subgraph_preview", na), "preview of a subgraph node compiles");
+        {
+            CodeGenOptions o;
+            o.name = "subgraph_live";
+            o.liveConstants = true;
+            const CodeGenResult r = generate(g, o);
+            bool tintLive = false, albedo = false;
+            for (const ShaderProperty& p : r.shader.properties) {
+                tintLive |= p.reference == liveReference(na, 0);
+                albedo |= p.reference == "_Albedo";
+            }
+            check(r.ok() && tintLive && albedo, "a value typed on a subgraph node is a live constant of that node");
+            std::array<float, 4> v{};
+            check(liveConstantValue(g, na, 0, v) && v[1] > 0.5f && v[1] < 0.7f, "its live value is the linear color");
+            bool mapped = true;
+            for (const auto& [line, node] : r.nodeLines) mapped &= g.find(node) != nullptr;
+            check(mapped, "code of copied nodes is attributed to nodes of the graph");
+            check(compile("subgraph_live", r.source), "live subgraph graph compiles");
+        }
+        // a subgraph inside itself, a missing one
+        {
+            Graph self = makeDefaultSubgraph();
+            self.add(subgraphNodeType(idSelf), 0, 0);
+            SubgraphLibrary::instance().set(idSelf, "Self", self);
+            Graph p = makeDefaultGraph(MaterialModel::Lit);
+            const NodeId s1 = p.add(subgraphNodeType(idSelf), 0, 0);
+            const NodeId missing = p.add(subgraphNodeType(0x5ab00000000000ffull), 0, 0);
+            CodeGenOptions o;
+            o.name = "subgraph_errors";
+            const CodeGenResult r = generate(p, o);
+            bool selfError = false, missingError = false;
+            for (const CodeGenError& e : r.errors) {
+                selfError |= e.node == s1 && e.message.find("uses itself") != std::string::npos;
+                missingError |= e.node == missing && e.message.find("missing") != std::string::npos;
+            }
+            check(selfError && missingError, "a subgraph inside itself and a missing subgraph are errors on their nodes");
+        }
     }
 
     std::cout << nodes << " nodes, " << (g_failures ? std::to_string(g_failures) + " FAILED" : std::string("all passed")) << "\n";

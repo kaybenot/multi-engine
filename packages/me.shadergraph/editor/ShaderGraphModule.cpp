@@ -1,6 +1,7 @@
 // Shader Graph module (editor part): node-based shaders, materials and texture import.
 //
 //   .shadergraph  edited in the Shader Graph window, compiled to Library/Imported/<id>.shader
+//   .shadersubgraph  nodes reused in other graphs as one node (Subgraph.h)
 //   .mat          a shader graph + property values, edited in the inspector
 //   .png/.jpg/... imported to Library/Imported/<id>.tex (settings in the inspector)
 //   .slang        node libraries: functions marked "// @node" become nodes (CustomNodes.h)
@@ -156,6 +157,7 @@ public:
             if (ImGui::MenuItem(tr("Lit Shader Graph"))) createGraph(folder, MaterialModel::Lit);
             if (ImGui::MenuItem(tr("Unlit Shader Graph"))) createGraph(folder, MaterialModel::Unlit);
             if (ImGui::MenuItem(tr("Full Screen Shader Graph"))) createGraph(folder, MaterialModel::FullScreen);
+            if (ImGui::MenuItem(tr("Shader Subgraph"))) createSubgraph(folder);
             if (ImGui::MenuItem(tr("Slang Node Library (custom nodes)"))) createNodeLibrary(folder);
             ImGui::EndMenu();
         }
@@ -230,6 +232,18 @@ private:
         const fs::path file = uniqueFile(folder, base, ".shadergraph");
         std::string error;
         if (!saveGraph(file, makeDefaultGraph(model), &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+        if (const AssetInfo* info = context_->assets().findByPath(file)) openGraph(info->id);
+    }
+
+    void createSubgraph(const fs::path& folder) {
+        const fs::path file = uniqueFile(folder, "New Shader Subgraph", ".shadersubgraph");
+        std::string error;
+        if (!saveGraph(file, makeDefaultSubgraph(), &error)) {
             logError("{}", error);
             return;
         }

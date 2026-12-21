@@ -35,7 +35,8 @@ struct CustomParam {
 std::vector<CustomParam> parseParameters(const std::string& list);
 PortType parseType(const std::string& type, bool* ok = nullptr);
 
-// The @node functions of the project's .slang files (see above).
+// The @node functions of the project's .slang files (see above), then the project's subgraphs
+// (Subgraph.h: loads them into the SubgraphLibrary).
 std::vector<NodeDef> scanNodeLibraries(const AssetDatabase& assets, std::vector<std::string>* problems = nullptr);
 // The same for one file's text (tests); `path` is what the generated code #includes.
 std::vector<NodeDef> parseNodeLibrary(const std::string& text, const std::string& path, const std::string& idPrefix,
