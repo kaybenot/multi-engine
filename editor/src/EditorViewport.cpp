@@ -296,13 +296,46 @@ bool EditorApp::drawGizmo() {
     return ImGuizmo::IsOver() || ImGuizmo::IsUsing();
 }
 
+// The editor's tools in the Scene view's palette (ScenePalette.cpp): the transform gizmo's three operations. The one
+// used last is the palette's default (Esc / Q go back to it).
+void EditorApp::registerTransformTools() {
+    struct Op {
+        const char* id;
+        const char* label;
+        const char* tip;
+        const char* key;
+        ImGuiKey imguiKey;
+        ui::Icon icon;
+    };
+    static const Op kOps[] = {
+        {"editor.move", TR_NOOP("Move"), TR_NOOP("Select entities and move them with the gizmo"), "W", ImGuiKey_W, ui::Icon::Move},
+        {"editor.rotate", TR_NOOP("Rotate"), TR_NOOP("Select entities and rotate them with the gizmo"), "E", ImGuiKey_E, ui::Icon::Rotate},
+        {"editor.scale", TR_NOOP("Scale"), TR_NOOP("Select entities and scale them with the gizmo"), "R", ImGuiKey_R, ui::Icon::Scale},
+    };
+    palette_.setOwner("editor");
+    for (int i = 0; i < 3; ++i) {
+        const Op& op = kOps[i];
+        PaletteTool t;
+        t.id = op.id;
+        t.group = "Transform";
+        t.label = op.label;
+        t.tooltip = op.tip;
+        t.shortcut = op.key;
+        t.key = op.imguiKey;
+        t.icon = op.icon;
+        t.activate = [this, i, id = std::string(op.id)] {
+            gizmoOperation_ = i;
+            palette_.setDefault(id);
+        };
+        palette_.add(std::move(t));
+    }
+    palette_.setDefault(kOps[0].id);
+    palette_.activateDefault();
+}
+
 void EditorApp::drawViewportToolbar() {
     if (!ui::beginToolbar("##sceneToolbar")) return;
     using ui::Icon;
-    if (ui::toolbarToggle("move", Icon::Move, nullptr, gizmoOperation_ == 0, tr("Move (W)"))) gizmoOperation_ = 0;
-    if (ui::toolbarToggle("rotate", Icon::Rotate, nullptr, gizmoOperation_ == 1, tr("Rotate (E)"))) gizmoOperation_ = 1;
-    if (ui::toolbarToggle("scale", Icon::Scale, nullptr, gizmoOperation_ == 2, tr("Scale (R)"))) gizmoOperation_ = 2;
-    ui::toolbarSeparator();
     if (ui::toolbarToggle("space", gizmoLocal_ ? Icon::Local : Icon::World, gizmoLocal_ ? tr("Local") : tr("World"), false,
                           tr("Move and rotate along the world's axes or the entity's own axes")))
         gizmoLocal_ = !gizmoLocal_;
@@ -660,7 +693,11 @@ void EditorApp::drawViewport() {
         }
     }
 
-    // --- packages' interactive tools (modeling, painting): may take the mouse and keys
+    // --- the tool palette (left side) and the active tool's options (top right): over the scene image
+    palette_.update();
+    const float paletteWidth = palette_.draw(viewportOrigin_, viewportSize_);
+
+    // --- the active palette tool, then every package's handles (modeling, painting): may take the mouse and keys
     SceneToolInput tool;
     {
         const float aspect = viewportSize_.y > 0 ? viewportSize_.x / viewportSize_.y : 1.0f;
@@ -687,11 +724,13 @@ void EditorApp::drawViewport() {
         tool.snapMove = snapMove_;
         tool.snapAngle = snapAngle_;
         tool.snapScale = snapScale_;
+        tool.paletteWidth = paletteWidth;
+        palette_.runScene(tool);
         forEachPackage("sceneTool", [&](EditorPackage& m) { m.sceneTool(tool); });
     }
 
-    // --- gizmo, then the toolbar on top of it
-    const bool overGizmo = tool.captureMouse || tool.hideGizmo ? false : drawGizmo();
+    // --- gizmo (only with a transform tool: other tools own the mouse), then the toolbar on top of it
+    const bool overGizmo = tool.captureMouse || tool.hideGizmo || !palette_.editorToolActive() ? false : drawGizmo();
     if (ImGuizmo::IsUsing() && !gizmoWasUsing_) selection_.showEntities();
     gizmoWasUsing_ = ImGuizmo::IsUsing();
     const bool overUi = ImGui::IsAnyItemHovered();
@@ -742,14 +781,10 @@ void EditorApp::drawViewport() {
         }
     }
 
-    // --- keys (view hovered or focused)
+    // --- keys (view hovered or focused): the palette's (tool keys, Esc / Q: the default tool), then the view's
+    if (viewportActive_ && !flying_ && !io.WantTextInput) palette_.keys(tool);
     if (viewportActive_ && !flying_ && !io.WantTextInput && !tool.captureKeyboard) {
         if (ImGui::IsKeyPressed(ImGuiKey_F)) focusRequested_ = true;
-        if (!io.KeyCtrl) {
-            if (ImGui::IsKeyPressed(ImGuiKey_W, false)) gizmoOperation_ = 0;
-            if (ImGui::IsKeyPressed(ImGuiKey_E, false)) gizmoOperation_ = 1;
-            if (ImGui::IsKeyPressed(ImGuiKey_R, false)) gizmoOperation_ = 2;
-        }
         if (!play_.running() && selection_.hasEntity()) {
             if (ImGui::IsKeyPressed(ImGuiKey_Delete)) deleteSelection();
             else if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelection();

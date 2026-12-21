@@ -173,6 +173,15 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
     options_ = options;
     // Tools for AI assistants (served by the MCP package): the editor's own, packages add theirs.
     tools_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
+    palette_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
+    palette_.setFaulted([this](const std::string& owner) {
+        for (ActivePackage& m : editorPackages_)
+            if (m.id == owner && !m.faulted) {
+                m.faulted = true;
+                logError("{}", trf("Package {} was switched off after an error in {}. It comes back when the project is opened again.", m.id, tr("Scene tool")));
+            }
+    });
+    registerTransformTools();
     setupUndo();
     registerBuiltinTools();
     registerAgentTools();

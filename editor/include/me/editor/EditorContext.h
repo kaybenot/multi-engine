@@ -26,6 +26,7 @@ namespace me::editor {
 
 class ToolRegistry;
 class UndoService;
+class ScenePalette;
 
 class EditorContext {
 public:
@@ -126,6 +127,9 @@ public:
     // Shows client `index` (0-based) in the Game view from the next frame; false when there is no such client.
     virtual bool showClientInGameView(int /*index*/) { return false; }
     virtual void focusWindow(const std::string& id) = 0;
+    // ---- the Scene view's tool palette (me/editor/SceneTools.h): which tool is active, switching tools.
+    // Null in hosts without a Scene view.
+    virtual ScenePalette* scenePalette() { return nullptr; }
 };
 
 }  // namespace me::editor
