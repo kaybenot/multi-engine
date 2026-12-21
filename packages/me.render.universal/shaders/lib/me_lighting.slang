@@ -5,8 +5,9 @@
 // Render path: clustered forward. The view frustum is split into a grid of clusters (tiles on
 // screen x exponential depth slices); every frame the renderer assigns lights to the clusters
 // they touch (CPU, ClusteredForward.cpp), and a pixel only loops over the lights of its cluster.
-// Particle lights of visual effects (VFX Graph: Output Particle Light) are binned into the same
-// grid on the GPU every view (packages/me.vfx/render/Vfx.cpp) and read here too, so they light everything.
+// Renderer extensions may add lights they compute on the GPU (the particle lights of package me.vfx:
+// VFX Graph's Output Particle Light): they bin them into the same grid every view, and they are read
+// here too ("extension lights"), so they light everything.
 #pragma once
 #include "me_core.slang"
 #include "me_shadows.slang"
@@ -45,21 +46,27 @@ struct MELight
 [[vk::binding(3, 0)]] StructuredBuffer<uint2> meClusters;    // x = first index into meLightIndices, y = count
 [[vk::binding(4, 0)]] StructuredBuffer<uint> meLightIndices;
 
-// particle lights (visual effects): per cluster a count and up to meFrame.vfx.y light indices
-[[vk::binding(18, 0)]] StructuredBuffer<MELight> meVfxLights;
-[[vk::binding(19, 0)]] StructuredBuffer<uint> meVfxLightBins;
-static const uint ME_VFX_BIN_STRIDE = 32;
+// Extension lights: lights a renderer extension computes on the GPU and bins into the cluster grid itself
+// (RendererExtension::lights, me/render/RendererExtension.h; today the particle lights of package me.vfx).
+// Per cluster binStride uints: a count, then up to meFrame.extensionLights.y light indices.
+[[vk::binding(18, 0)]] StructuredBuffer<MELight> meExtensionLights;
+[[vk::binding(19, 0)]] StructuredBuffer<uint> meExtensionLightBins;
 
 uint meGlobalLightCount() { return uint(meFrame.clusterGrid.w); }
-bool meParticleLights() { return meFrame.vfx.x > 0.5; }
-// Particle light i of a cluster (its intensity pre-exposed like every other light's).
-MELight meParticleLight(uint cluster, uint i)
+bool meHasExtensionLights() { return meFrame.extensionLights.x > 0.5; }
+uint meExtensionLightBinStride() { return uint(meFrame.extensionLights.y) + 1; }
+// Extension light i of a cluster (its intensity pre-exposed like every other light's).
+MELight meExtensionLight(uint cluster, uint i)
 {
-    MELight l = meVfxLights[meVfxLightBins[cluster * ME_VFX_BIN_STRIDE + 1 + i]];
+    MELight l = meExtensionLights[meExtensionLightBins[cluster * meExtensionLightBinStride() + 1 + i]];
     l.colorType.rgb *= meFrame.exposure.x;
     return l;
 }
-uint meParticleLightCount(uint cluster) { return min(meVfxLightBins[cluster * ME_VFX_BIN_STRIDE], ME_VFX_BIN_STRIDE - 1); }
+uint meExtensionLightCount(uint cluster)
+{
+    uint stride = meExtensionLightBinStride();
+    return min(meExtensionLightBins[cluster * stride], stride - 1);
+}
 uint meLightCount() { return uint(meFrame.clusterDepth.z); }
 
 // The cluster a world position falls in (both stages: works from the position alone).
@@ -434,18 +441,18 @@ float3 meAdditionalLights(MEBrdf b, float3 positionWS)
     uint globals = meGlobalLightCount();
     for (uint i = 0; i < globals; ++i)
         sum += meShadeLight(b, meLights[i], positionWS);
-    bool particles = meParticleLights();
-    if (meLightCount() > globals || particles)
+    bool extensions = meHasExtensionLights();
+    if (meLightCount() > globals || extensions)
     {
         uint index = meClusterIndex(positionWS);
         uint2 cluster = meLightCount() > globals ? meClusters[index] : uint2(0, 0);
         for (uint i = 0; i < cluster.y; ++i)
             sum += meShadeLight(b, meLights[meLightIndices[cluster.x + i]], positionWS);
-        if (particles)
+        if (extensions)
         {
-            uint n = meParticleLightCount(index);
+            uint n = meExtensionLightCount(index);
             for (uint i = 0; i < n; ++i)
-                sum += meShadeLight(b, meParticleLight(index, i), positionWS);
+                sum += meShadeLight(b, meExtensionLight(index, i), positionWS);
         }
     }
     return sum;
@@ -485,13 +492,13 @@ void meAdditionalLightsDiffuse(float3 positionWS, float3 normalWS, out float3 li
             radiance += s.radiance;
         }
     }
-    if (meParticleLights())
+    if (meHasExtensionLights())
     {
         uint index = meClusterIndex(positionWS);
-        uint n = meParticleLightCount(index);
+        uint n = meExtensionLightCount(index);
         for (uint i = 0; i < n; ++i)
         {
-            MELightSample s = meSampleLight(b, meParticleLight(index, i), positionWS);
+            MELightSample s = meSampleLight(b, meExtensionLight(index, i), positionWS);
             lit += s.radiance * saturate(dot(b.n, s.l));
             radiance += s.radiance;
         }

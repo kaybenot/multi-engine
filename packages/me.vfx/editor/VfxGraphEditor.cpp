@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 
 #include "VfxEditorUi.h"
 #include "me/core/Log.h"
@@ -98,7 +97,7 @@ void VfxGraphEditor::restoreSnapshot(const json& doc) {
     const float vx = graph().viewX, vy = graph().viewY, zoom = graph().zoom;
     fromJson(doc, doc_);
     graph().viewX = vx, graph().viewY = vy, graph().zoom = zoom;
-    selection_.clear();
+    selection().clear();
     ++revision_;
     requestCompile();
 }
@@ -111,7 +110,7 @@ void VfxGraphEditor::redo() { document_.redo(); }
 
 NodeId VfxGraphEditor::addNode(const std::string& type, ImVec2 graphPos) {
     const NodeId id = doc_.addNode(type, graphPos.x, graphPos.y);
-    selection_ = {id};
+    selection() = {id};
     inspectorTab_ = InspectorTab::Node;
     changed();
     return id;
@@ -119,27 +118,10 @@ NodeId VfxGraphEditor::addNode(const std::string& type, ImVec2 graphPos) {
 
 NodeId VfxGraphEditor::addBlock(NodeId context, const std::string& type, int at) {
     const NodeId id = doc_.addBlock(context, type, at);
-    selection_ = {id};
+    selection() = {id};
     inspectorTab_ = InspectorTab::Node;
     changed();
     return id;
-}
-
-void VfxGraphEditor::deleteSelection() {
-    bool any = false;
-    for (NodeId id : selection_)
-        if (graph().find(id)) {
-            doc_.remove(id);
-            any = true;
-        }
-    selection_.clear();
-    if (any) changed();
-}
-
-bool VfxGraphEditor::connect(const PinRef& a, const PinRef& b, std::string* why) {
-    const PinRef& out = a.output ? a : b;
-    const PinRef& in = a.output ? b : a;
-    return doc_.connect(out.node, out.port, in.node, in.port, why);
 }
 
 // Ports may depend on a choice (Set Attribute: the attribute's type): values and links of
@@ -168,10 +150,10 @@ void VfxGraphEditor::choicesChanged(Node& node, const std::vector<PortDef>& befo
                         graph().links.end());
 }
 
-void VfxGraphEditor::copySelection() {
+void VfxGraphEditor::copyNodes(const std::set<editor::CanvasNodeId>& nodes) {
     VfxDocument temp;
     std::set<NodeId> taken;
-    for (NodeId id : selection_) {
+    for (NodeId id : nodes) {
         const Node* n = graph().find(id);
         if (!n) continue;
         taken.insert(id);
@@ -186,22 +168,23 @@ void VfxGraphEditor::copySelection() {
     if (temp.graph.nodes.empty()) return;
     json j = toJson(temp);
     j["graph"].erase("properties");
-    ImGui::SetClipboardText((std::string(kClipboardTag) + j.dump()).c_str());
+    editor::copyGraphClipboard(kClipboardTag, j);
 }
 
-void VfxGraphEditor::paste(ImVec2 graphPos) {
-    const char* text = ImGui::GetClipboardText();
-    if (!text || std::strncmp(text, kClipboardTag, std::strlen(kClipboardTag)) != 0) return;
-    json j = json::parse(text + std::strlen(kClipboardTag), nullptr, false);
-    if (j.is_discarded() || !j.contains("graph")) return;
+// Pastes at a graph position; blocks copied without their context go into the selected context
+// (or the context of the selected block). Returns what to select.
+std::set<editor::CanvasNodeId> VfxGraphEditor::paste(float x, float y) {
+    const ImVec2 graphPos(x, y);
+    json j;
+    if (!editor::readGraphClipboard(kClipboardTag, j) || !j.contains("graph")) return {};
     j["graph"]["properties"] = shadergraph::toJson(graph())["properties"];  // property nodes keep pointing at this effect's properties
     VfxDocument pasted;
-    if (!fromJson(j, pasted)) return;
+    if (!fromJson(j, pasted)) return {};
     // blocks copied without their context go into the selected context
     std::set<NodeId> inContext;
     for (const auto& [c, list] : pasted.blocks) inContext.insert(list.begin(), list.end());
     NodeId target = kNoNode;
-    for (NodeId id : selection_) {
+    for (NodeId id : selection()) {
         if (doc_.blocks.count(id) || isOutput(contextKind(graph().find(id) ? graph().find(id)->type : ""))) target = id;
         else if (const NodeId c = doc_.contextOf(id)) target = c;
     }
@@ -212,7 +195,7 @@ void VfxGraphEditor::paste(ImVec2 graphPos) {
             minY = std::min(minY, n.y);
         }
     std::map<NodeId, NodeId> remap;
-    selection_.clear();
+    std::set<editor::CanvasNodeId> added;
     const Node* targetNode = target ? graph().find(target) : nullptr;
     const ContextKind targetKind = targetNode ? contextKind(targetNode->type) : ContextKind::None;
     for (const Node& n : pasted.graph.nodes) {
@@ -226,9 +209,9 @@ void VfxGraphEditor::paste(ImVec2 graphPos) {
         graph().nodes.push_back(std::move(copy));
         if (orphanBlock) {
             doc_.blocks[target].push_back(remap[n.id]);
-            selection_.insert(remap[n.id]);
+            added.insert(remap[n.id]);
         } else if (!isBlock(n.type)) {
-            selection_.insert(remap[n.id]);
+            added.insert(remap[n.id]);
         }
     }
     for (const auto& [c, list] : pasted.blocks) {
@@ -240,51 +223,13 @@ void VfxGraphEditor::paste(ImVec2 graphPos) {
     for (const Link& l : pasted.graph.links)
         if (remap.count(l.fromNode) && remap.count(l.toNode)) graph().links.push_back({remap[l.fromNode], l.fromPort, remap[l.toNode], l.toPort});
     if (!remap.empty()) changed();
-}
-
-void VfxGraphEditor::duplicateSelection() {
-    copySelection();
-    float x = 1e9f, y = 1e9f;
-    for (NodeId id : selection_)
-        if (const Node* n = graph().find(id); n && !isBlock(n->type)) {
-            x = std::min(x, n->x);
-            y = std::min(y, n->y);
-        }
-    if (x < 1e8f) paste(ImVec2(x + 40, y + 40));
-    else paste(ImVec2(0, 0));  // blocks: into their context
+    return added;
 }
 
 void VfxGraphEditor::frameNodes(bool selectedOnly) {
-    float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
-    for (const Node& n : graph().nodes) {
-        if (isBlock(n.type)) continue;
-        if (selectedOnly && !selection_.count(n.id)) continue;
-        auto it = layout_.find(n.id);
-        const float w = it != layout_.end() ? (it->second.max.x - it->second.min.x) / graph().zoom : 300.0f;
-        const float h = it != layout_.end() ? (it->second.max.y - it->second.min.y) / graph().zoom : 200.0f;
-        minX = std::min(minX, n.x);
-        minY = std::min(minY, n.y);
-        maxX = std::max(maxX, n.x + w);
-        maxY = std::max(maxY, n.y + h);
-    }
-    if (!selectedOnly)
-        for (const shadergraph::Note& n : graph().notes) {
-            minX = std::min(minX, n.x);
-            minY = std::min(minY, n.y);
-            maxX = std::max(maxX, n.x + n.w);
-            maxY = std::max(maxY, n.y + n.h);
-        }
-    if (minX > maxX) {
-        if (selectedOnly) frameNodes(false);
-        return;
-    }
-    // the preview covers the right of the canvas: frame into what is left
-    const float covered = showPreview_ ? std::min(previewWidth_ + 24.0f, (canvasMax_.x - canvasMin_.x) * 0.5f) : 0.0f;
-    const ImVec2 size(canvasMax_.x - canvasMin_.x - covered, canvasMax_.y - canvasMin_.y);
-    const float margin = 60.0f;
-    graph().zoom = std::clamp(std::min((size.x - margin) / std::max(maxX - minX, 1.0f), (size.y - margin) / std::max(maxY - minY, 1.0f)), 0.2f, 1.25f);
-    graph().viewX = (minX + maxX) * 0.5f - size.x * 0.5f / graph().zoom;
-    graph().viewY = (minY + maxY) * 0.5f - size.y * 0.5f / graph().zoom;
+    editor::CanvasView v = view();
+    canvas_.frame(v, selectedOnly);  // (notes count when it frames everything; the preview's corner is left free)
+    setView(v);
 }
 
 // ==================================================================================== compile
@@ -362,7 +307,7 @@ bool VfxGraphEditor::draw() {
     drawBlockMenu();
     drawCodeWindow();
     document_.drawGuard();
-    if (document_.undoStack().pending() && !ImGui::IsAnyItemActive() && drag_ == Drag::None) commitUndo();
+    if (document_.undoStack().pending() && !ImGui::IsAnyItemActive() && !canvas_.interacting() && dragNote_ < 0) commitUndo();
     return open_;
 }
 
@@ -389,7 +334,7 @@ void VfxGraphEditor::drawToolbar() {
         uint32_t id = 1;
         for (const shadergraph::Note& o : graph().notes) id = std::max(id, o.id + 1);
         n.id = id;
-        const ImVec2 at = toGraph(ImVec2(canvasMin_.x + 60, canvasMin_.y + 60));
+        const ImVec2 at = canvas_.toGraph(view(), ImVec2(canvas_.canvasMin().x + 60, canvas_.canvasMin().y + 60));
         n.x = at.x;
         n.y = at.y;
         n.text = tr("Double-click to edit.");
@@ -425,12 +370,12 @@ void VfxGraphEditor::drawToolbar() {
         if (ImGui::IsItemClicked() && !nodeErrors_.empty()) {
             const NodeId id = nodeErrors_.begin()->first;
             const NodeId context = doc_.contextOf(id);
-            selection_ = {id};
+            selection() = {id};
             inspectorTab_ = InspectorTab::Node;
             if (context) {
-                selection_.insert(context);
+                selection().insert(context);
                 frameNodes(true);
-                selection_ = {id};
+                selection() = {id};
             } else {
                 frameNodes(true);
             }
@@ -552,7 +497,7 @@ void VfxGraphEditor::drawInspector() {
     switch (inspectorTab_) {
         case InspectorTab::Effect: drawEffectSettings(); break;
         case InspectorTab::Node: {
-            Node* node = selection_.size() == 1 ? graph().find(*selection_.begin()) : nullptr;
+            Node* node = selection().size() == 1 ? graph().find(*selection().begin()) : nullptr;
             if (node) drawNodeSettings(*node);
             else ImGui::TextDisabled("%s", tr("Select one context, block or operator."));
             break;

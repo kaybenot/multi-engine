@@ -109,57 +109,90 @@ void label(ImDrawList* draw, ImVec2 at, const char* text, ImU32 border = ui::acc
 
 // ============================================================================ entry
 
+// Every frame for every package (EditorPackage::sceneTool): the keys that pick a tool, the panels over the view. The
+// tools themselves run as tools of the Scene view's palette (registerPaletteTools: objectTool, editTool).
 void ModelerEditor::sceneTool(SceneToolInput& view) {
     if (view.playing) {
         if (editing()) endEdit();
         return;
     }
-    keys(view);
-    if (editing()) sceneEdit(view);
-    else sceneObject(view);
+    if (!editing()) objectKeys(view);
     drawViewportPanels(view);
 }
 
-// ============================================================================ keys
-
-void ModelerEditor::keys(SceneToolInput& view) {
+void ModelerEditor::objectTool(SceneToolInput& view) {
+    if (view.playing || editing()) return;
     ImGuiIO& io = ImGui::GetIO();
-    if (editing()) view.captureKeyboard = true;
-    if (!(view.hovered || view.focused) || io.WantTextInput) return;
-    auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
-    if (!editing()) {
-        if (io.KeyCtrl || io.KeyAlt) return;
-        if (pressed(ImGuiKey_Escape)) {
-            if (draw_.stage) draw_ = {};
-            else tool_ = Tool::Select;
-        }
-        if (pressed(ImGuiKey_B)) tool_ = Tool::Box, draw_ = {};
-        if (pressed(ImGuiKey_C)) tool_ = Tool::Cylinder, draw_ = {};
-        if (pressed(ImGuiKey_T)) tool_ = Tool::Stairs, draw_ = {};
-        if (pressed(ImGuiKey_N)) tool_ = Tool::Polygon, draw_ = {};
-        if (pressed(ImGuiKey_U)) tool_ = Tool::Measure, draw_ = {};
-        if (pressed(ImGuiKey_G)) tool_ = Tool::Paint, draw_ = {};
-        if (pressed(ImGuiKey_Tab)) {
-            const EntityId e = context_->selectedEntity();
-            if (meshOf(e)) beginEdit(e, ElementMode::Face);
-            else if (const AssetId model = modelOf(e); model && context_->assets().find(model)) openConvert(model, e);
+    if ((view.hovered || view.focused) && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt) {
+        auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+        // Esc while drawing drops the shape (the tool stays); without one the palette goes back to moving entities
+        if (pressed(ImGuiKey_Escape) && draw_.stage) {
+            draw_ = {};
+            view.escapeHandled = true;
         }
         if (draw_.stage == 3 && pressed(ImGuiKey_Backspace) && !draw_.outline.empty()) draw_.outline.pop_back();
         if ((pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter)) && isShapeTool(tool_)) {
             if (draw_.stage == 3 && draw_.outline.size() >= 3) draw_.stage = 2, draw_.height = 0;
             else if (draw_.stage >= 1) finishDraw();
         }
+    }
+    sceneObject(view);
+}
+
+void ModelerEditor::editTool(SceneToolInput& view) {
+    if (view.playing || !editing()) return;
+    editKeys(view);
+    if (editing()) sceneEdit(view);
+}
+
+// ============================================================================ keys
+
+// Object mode: keys that pick a tool (the palette follows, syncPalette) and Tab (edit the selected object).
+void ModelerEditor::objectKeys(SceneToolInput& view) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (!(view.hovered || view.focused) || io.WantTextInput || view.captureKeyboard) return;
+    if (io.KeyCtrl || io.KeyAlt) return;
+    auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+    const Tool before = tool_;
+    if (pressed(ImGuiKey_B)) tool_ = Tool::Box;
+    if (pressed(ImGuiKey_C)) tool_ = Tool::Cylinder;
+    if (pressed(ImGuiKey_T)) tool_ = Tool::Stairs;
+    if (pressed(ImGuiKey_N)) tool_ = Tool::Polygon;
+    if (pressed(ImGuiKey_U)) tool_ = Tool::Measure;
+    if (pressed(ImGuiKey_G)) tool_ = Tool::Paint;
+    if (tool_ != before) {
+        draw_ = {};
+        if (isShapeTool(tool_)) lastShape_ = tool_;
+        syncPalette();
+    }
+    if (pressed(ImGuiKey_Tab)) {
+        const EntityId e = context_->selectedEntity();
+        if (meshOf(e)) beginEdit(e, ElementMode::Face);
+        else if (const AssetId model = modelOf(e); model && context_->assets().find(model)) openConvert(model, e);
+        syncPalette();
+    }
+}
+
+// Edit mode: the scene view's keys are the modeler's.
+void ModelerEditor::editKeys(SceneToolInput& view) {
+    ImGuiIO& io = ImGui::GetIO();
+    view.captureKeyboard = true;
+    if (!(view.hovered || view.focused) || io.WantTextInput) return;
+    auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+    if (modal_.op != ModalOp::None) {  // handled by the modal operation (Esc cancels it)
+        if (pressed(ImGuiKey_Escape)) view.escapeHandled = true;
         return;
     }
-    // edit mode: the scene view's keys are ours
-    if (modal_.op != ModalOp::None) return;  // handled by the modal operation
     if (pressed(ImGuiKey_Tab)) {
         endEdit();
+        tool_ = Tool::Select;
+        syncPalette();
         return;
     }
+    // Esc: first the sub-tool, then the selection; with neither the palette ends editing (back to moving entities)
     if (pressed(ImGuiKey_Escape)) {
-        if (tool_ != Tool::Select) tool_ = Tool::Select, knife_ = {};
-        else sel_.clear();
+        if (tool_ != Tool::Select) tool_ = Tool::Select, knife_ = {}, view.escapeHandled = true;
+        else if (!sel_.empty()) sel_.clear(), view.escapeHandled = true;
     }
     if (io.KeyCtrl) {
         if (pressed(ImGuiKey_A)) opSelectAll();

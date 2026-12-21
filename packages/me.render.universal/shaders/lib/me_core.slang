@@ -56,8 +56,8 @@ struct MEFrame
     // screen-space effects (me_lighting.slang)
     float4 ao;           // x = 1 ambient occlusion (binding 16), y = how much it also darkens direct light
     float4 ssr;          // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = history exposure ratio, w = its last mip
-    // visual effects (me_lighting.slang)
-    float4 vfx;          // x = 1 particle lights in the cluster bins (bindings 18, 19), y = lights per cluster
+    // lights of renderer extensions, e.g. particle lights (me_lighting.slang)
+    float4 extensionLights; // x = 1 lights of renderer extensions in the cluster bins (bindings 18, 19), y = lights per cluster
     // camera-relative rendering: positions here (positionWS, cameraPos, lights, ...) are relative to a
     // render origin near the camera; the world position is position + origin (meAbsoluteWorld)
     float4 origin;       // xyz = the render origin in the world

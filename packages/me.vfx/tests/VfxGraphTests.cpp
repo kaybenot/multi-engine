@@ -1,7 +1,7 @@
 // VFX Graph tests: every template, every block in every context it may be in and every VFX
 // operator go through code generation and slangc (all entry points of every generated file),
 // plus documents (JSON round trip, several Flow links into one input) and curves / gradients.
-// Usage: vfx_graph_tests <slangc> <shader lib dir> <work dir>
+// Usage: vfx_graph_tests <slangc> <shader lib dir> <work dir> <VFX shader lib dir>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -24,7 +24,7 @@ using shadergraph::PortDef;
 
 namespace {
 
-std::string g_slangc, g_lib;
+std::string g_slangc, g_lib, g_vfxLib;
 fs::path g_work;
 int g_failures = 0, g_compiled = 0;
 
@@ -51,7 +51,8 @@ bool compileFile(const std::string& name, const GeneratedFile& file, std::vector
         std::ofstream out(src);
         out << file.source;
     }
-    std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + (webgpu ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1" : " -target spirv") + " -fvk-use-entrypoint-name";
+    std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_vfxLib) + " -I " + quote(g_lib) +
+                      (webgpu ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1" : " -target spirv") + " -fvk-use-entrypoint-name";
     if (compat && !webgpu) cmd += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
     for (const std::string& e : file.entries) {
         const size_t colon = e.find(':');
@@ -142,13 +143,14 @@ NodeId contextOfKind(const VfxDocument& doc, ContextKind kind) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4) {
-        std::cerr << "usage: vfx_graph_tests <slangc> <shader lib dir> <work dir>\n";
+    if (argc < 5) {
+        std::cerr << "usage: vfx_graph_tests <slangc> <shader lib dir> <work dir> <VFX shader lib dir>\n";
         return 2;
     }
     g_slangc = argv[1];
     g_lib = argv[2];
     g_work = argv[3];
+    g_vfxLib = argv[4];  // me_vfx*.slang (package me.vfx's shaders/lib), on top of the renderer's library
     std::error_code ec;
     fs::create_directories(g_work / "effects", ec);
     registerVfxNodes(NodeLibrary::instance());

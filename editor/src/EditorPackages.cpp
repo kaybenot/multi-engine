@@ -54,6 +54,7 @@ void EditorApp::forEachPackage(const char* what, const std::function<void(Editor
         const char* zone = profiling::sink() ? profiling::intern(m.id + ": " + what) : what;
         if (!guard(what, [&] { fn(*m.module); }, zone)) {
             m.faulted = true;
+            palette_.removeOwner(m.id, false);  // no more calls into it
             logError("{}", trf("Package {} was switched off after an error in {}. It comes back when the project is opened again.", m.id, what));
         }
     }
@@ -103,6 +104,10 @@ void EditorApp::loadEditorPackage(const std::string& id) {
     tools_.setOwner(id);
     if (!guard("Package tools", [&] { active.module->registerTools(tools_); })) tools_.removeOwner(id);
     tools_.setOwner("editor");
+    // its tools in the Scene view's palette (removed with it too)
+    palette_.setOwner(id);
+    if (!guard("Package scene tools", [&] { active.module->registerPaletteTools(palette_); })) palette_.removeOwner(id, false);
+    palette_.setOwner("editor");
     editorPackages_.push_back(std::move(active));
 }
 
@@ -113,6 +118,7 @@ void EditorApp::endLoadPackages() {
 void EditorApp::unloadPackages() {
     for (auto it = editorPackages_.rbegin(); it != editorPackages_.rend(); ++it) {
         tools_.removeOwner(it->id);  // before detach: no call may run into a detached package
+        palette_.removeOwner(it->id, !it->faulted);
         if (it->module) guard("Module", [&] { it->module->detach(); });
     }
     editorPackages_.clear();

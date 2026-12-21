@@ -106,7 +106,19 @@ The Project window has a folder tree (the `Scripts` areas say where they run), a
 
 ## Scene and Game views
 
-Their tools are toolbars at the top of the view: transform tool (W/E/R), world or local axes, snapping (with its steps in the menu next to it), **Gizmos** (what is drawn over the scene), the Scene camera (speed, field of view, reset), and on the right which world is shown. A toolbar that does not fit scrolls with the mouse wheel. C# `[ToolbarItem("Scene")]` adds buttons here.
+Their tools are toolbars at the top of the view: world or local axes, snapping (with its steps in the menu next to it), **Gizmos** (what is drawn over the scene), the Scene camera (speed, field of view, reset), and on the right which world is shown. A toolbar that does not fit scrolls with the mouse wheel. C# `[ToolbarItem("Scene")]` adds buttons here.
+
+**The tool palette.** Everything you do with the mouse in the Scene view is a tool of the palette, the strip on the left side of the view. Exactly one tool is active, so tools never fight over a click:
+
+| Group | Tools | Keys |
+|---|---|---|
+| **Transform** | Move, Rotate, Scale: select entities and change them with the gizmo | W, E, R |
+| **Terrain** (package Terrain) | Sculpt, Paint, Holes (when the scene has a terrain), Points (when a road or a river is selected) | `[` `]` brush size |
+| **Modeler** (package Modeler) | Draw shape, Cut opening, Measure, Paint, Edit mesh | B, C, T, N (shapes), U, G, Tab |
+
+**Esc** or **Q** returns to the transform tool used last (Esc first cancels what the tool is doing, e.g. a shape half drawn), and so does a second click on the active tool. A tool that cannot be used now is greyed out (its tooltip says why), and a group with no usable tool shrinks to one button. The entity gizmo is only there with a transform tool: the other tools own the mouse.
+
+The active tool's **options** (the brush, the layer to paint, the shape to draw) are in a panel at the top right of the Scene view; a click on its title folds it away. They are next to where you work and stay the same whichever entity is selected, so the Inspector keeps showing the selected entity's components.
 
 Only what has a rendering component is drawn (`Model`; terrain and water are drawn by their packages). An entity without one (empty, a sound, an effect, a volume, game logic only) is nothing for the renderer, in the Scene view and in the Game view alike; in the Scene view it has a small icon at its position (a speaker for `AudioEmitter`, a script for the game's C# data, a generic one otherwise), selected with a click like lights and cameras. Icons of entities hidden in the Hierarchy are not drawn; **Gizmos → Show entity icons** (and Preferences) turns them off. `ServerOnly` entities without a model (spawners, start points) stay a purple block with their name (**Gizmos → Show server-only markers**).
 
@@ -334,7 +346,7 @@ Game builds carry every section to the server and the client. The client's copy 
 
 ### C++ packages
 
-A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
+A package's editor library (`EditorPackage`, see Packages) has the same possibilities in C++: menus, windows, inspector widgets (`customizeField`, `drawComponentExtras`), scene drawing, tools of the Scene view's palette (`registerPaletteTools`, `me/editor/SceneTools.h`: an id, a group, an icon, when it is available, activate / deactivate, the per-frame scene call and its options panel) and asset importers. `me/editor/EditorUi.h` has the editor's building blocks (icons, toolbars, property grid, section headers, help boxes, themes), so a package's windows look like the editor's.
 
 **Undo.** `me/editor/Undo.h`: the editor's undo service (`EditorContext::undo()`) handles Ctrl+Z / Ctrl+Y for every window, so a package never checks those keys itself. A window binds an undo stack while it draws (between `ImGui::Begin` and `ImGui::End`, before its widgets); edits of any widget in it (ImGui's, `ui::`'s) are noticed by themselves and become one step when the interaction ends. The simplest stack only captures and restores the window's data:
 

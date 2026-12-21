@@ -1,6 +1,6 @@
-// Modeler UI: the Modeler window (docked next to the Inspector), the strip of modes in the scene
-// view's toolbar, and the panels drawn over the scene view (tools, the selection's operations,
-// the last operation's values, hints).
+// Modeler UI: the Modeler window (docked next to the Inspector), the modeler's tools in the Scene view's palette with
+// their options, and the panels drawn over the scene view (the selection's operations, the last operation's values,
+// hints).
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -146,23 +146,175 @@ const char* modeName(ElementMode m) {
 
 }  // namespace
 
-// ============================================================================ scene toolbar
+// ============================================================================ the palette
 
-void ModelerEditor::drawSceneToolbar() {
-    if (context_->playSession()) return;
-    ui::toolbarSeparator();
-    const ElementMode modes[] = {ElementMode::Object, ElementMode::Vertex, ElementMode::Edge, ElementMode::Face};
-    const char* tips[] = {TR_NOOP("Object: draw shapes, move objects (Tab: edit the selected graybox object)"), TR_NOOP("Vertex (1): pick and move points"),
-                          TR_NOOP("Edge (2): pick edges; Alt+click: an edge loop"), TR_NOOP("Face (3): pick faces; Shift+drag the gizmo to extrude")};
-    const ui::Icon icons[] = {ui::Icon::Model, ui::Icon::None, ui::Icon::None, ui::Icon::None};
-    const bool canEdit = editing() || meshOf(context_->selectedEntity()) || modelOf(context_->selectedEntity());
-    for (int i = 0; i < 4; ++i) {
-        const bool active = mode_ == modes[i];
-        ImGui::BeginDisabled(i > 0 && !canEdit);
-        const std::string id = std::string("modelerMode") + std::to_string(i);
-        if (ui::toolbarToggle(id.c_str(), icons[i], tr(modeName(modes[i])), active, tr(tips[i])) && !active) setMode(modes[i]);
-        ImGui::EndDisabled();
+namespace {
+constexpr const char* kShapeToolId = "me.modeler.shape";
+constexpr const char* kCutToolId = "me.modeler.cut";
+constexpr const char* kMeasureToolId = "me.modeler.measure";
+constexpr const char* kPaintToolId = "me.modeler.paint";
+constexpr const char* kEditToolId = "me.modeler.edit";
+bool isModelerTool(const std::string& id) { return id.rfind("me.modeler.", 0) == 0; }
+}  // namespace
+
+void ModelerEditor::registerPaletteTools(ScenePalette& palette) {
+    auto notPlaying = [this] { return !context_->playSession(); };
+    // shapes: one tool, the shape picked in its options (B, C, T, N pick one directly)
+    PaletteTool shape;
+    shape.id = kShapeToolId;
+    shape.group = TR_NOOP("Modeler");
+    shape.label = TR_NOOP("Draw shape");
+    shape.tooltip = TR_NOOP("Draw graybox shapes in the scene: the shape is picked in the tool's options (B box, C cylinder, T stairs, N floor plan).");
+    shape.shortcut = "B";
+    shape.drawIcon = [this](ImDrawList* d, ImVec2 c, float size, ImU32 color) {
+        const ToolInfo* info = infoOf(isShape(tool_) ? tool_ : lastShape_);
+        drawModelerIcon(d, info ? info->icon : ModelerIcon::Box, c, size, color);
+    };
+    shape.available = notPlaying;
+    shape.activate = [this] {
+        if (editing()) endEdit();
+        if (!isShape(tool_)) tool_ = lastShape_, draw_ = {};
+    };
+    shape.deactivate = [this] {
+        if (!editing() && isShape(tool_)) tool_ = Tool::Select, draw_ = {};
+    };
+    shape.scene = [this](SceneToolInput& view) { objectTool(view); };
+    shape.options = [this] { drawShapeOptions(); };
+    palette.add(std::move(shape));
+
+    // cut, measure, paint: one tool each
+    struct Simple {
+        const char* id;
+        Tool tool;
+        const char* key;
+    };
+    static const Simple kSimple[] = {{kCutToolId, Tool::Cut, nullptr}, {kMeasureToolId, Tool::Measure, "U"}, {kPaintToolId, Tool::Paint, "G"}};
+    for (const Simple& sm : kSimple) {
+        const ToolInfo* info = infoOf(sm.tool);
+        PaletteTool t;
+        t.id = sm.id;
+        t.group = TR_NOOP("Modeler");
+        t.label = info->name;
+        t.tooltip = info->hint;
+        if (sm.key) t.shortcut = sm.key;
+        t.drawIcon = [icon = info->icon](ImDrawList* d, ImVec2 c, float size, ImU32 color) { drawModelerIcon(d, icon, c, size, color); };
+        t.available = notPlaying;
+        t.activate = [this, tool = sm.tool] {
+            if (editing()) endEdit();
+            if (tool_ != tool) tool_ = tool, draw_ = {};
+        };
+        t.deactivate = [this, tool = sm.tool] {
+            if (!editing() && tool_ == tool) tool_ = Tool::Select, draw_ = {};
+        };
+        t.scene = [this](SceneToolInput& view) { objectTool(view); };
+        if (sm.tool == Tool::Paint) t.options = [this] { drawPalette(); };
+        if (sm.tool == Tool::Measure) t.options = [this] {
+            ui::hint(tr(infoOf(Tool::Measure)->hint));
+            if (!draw_.measure.empty() && ui::button(tr("Clear"))) draw_.measure.clear();
+        };
+        palette.add(std::move(t));
     }
+
+    // editing points, edges and faces of the selected graybox object
+    PaletteTool edit;
+    edit.id = kEditToolId;
+    edit.group = TR_NOOP("Modeler");
+    edit.label = TR_NOOP("Edit mesh");
+    edit.tooltip = TR_NOOP("Edit the points, edges and faces of the selected graybox object (1, 2, 3: vertex, edge, face). An imported model is converted first.");
+    edit.shortcut = "Tab";
+    edit.drawIcon = [](ImDrawList* d, ImVec2 c, float size, ImU32 color) { drawModelerIcon(d, ModelerIcon::Face, c, size, color); };
+    edit.available = [this] {
+        if (context_->playSession()) return false;
+        const EntityId e = context_->selectedEntity();
+        return editing() || meshOf(e) != 0 || modelOf(e) != 0;
+    };
+    edit.unavailableHint = TR_NOOP("Select a graybox object or a model.");
+    edit.activate = [this] {
+        if (editing()) return;
+        tool_ = Tool::Select;
+        draw_ = {};
+        const EntityId e = context_->selectedEntity();
+        if (meshOf(e)) beginEdit(e, ElementMode::Face);
+        else if (const AssetId model = modelOf(e); model && context_->assets().find(model)) openConvert(model, e);
+        if (!editing()) context_->scenePalette()->activateDefault();  // a model to convert first: the dialog asks
+    };
+    edit.deactivate = [this] {
+        if (editing()) endEdit();
+        tool_ = Tool::Select;
+        knife_ = {};
+    };
+    edit.scene = [this](SceneToolInput& view) { editTool(view); };
+    edit.options = [this] { drawEditOptions(); };
+    palette.add(std::move(edit));
+}
+
+void ModelerEditor::syncPalette() {
+    ScenePalette* palette = context_->scenePalette();
+    if (!palette) return;
+    const char* wanted = editing()              ? kEditToolId
+                         : isShape(tool_)       ? kShapeToolId
+                         : tool_ == Tool::Cut   ? kCutToolId
+                         : tool_ == Tool::Measure ? kMeasureToolId
+                         : tool_ == Tool::Paint ? kPaintToolId
+                                                : nullptr;
+    if (isShape(tool_)) lastShape_ = tool_;
+    const std::string& active = palette->active();
+    if (wanted) {
+        if (active != wanted && !palette->activate(wanted)) {  // not available (play mode): the modeler gives up the tool
+            if (editing()) endEdit();
+            tool_ = Tool::Select;
+            draw_ = {};
+        }
+    } else if (isModelerTool(active)) {
+        palette->activateDefault();
+    }
+}
+
+// The Draw shape tool's options: which shape, its settings.
+void ModelerEditor::drawShapeOptions() {
+    const float b = ImGui::GetFrameHeight() * 1.45f;
+    const int perRow = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().x / (b + ImGui::GetStyle().ItemSpacing.x)));
+    int n = 0;
+    for (const ToolInfo& t : objectTools()) {
+        if (!isShape(t.tool)) continue;
+        if (n++ % perRow) ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(t.tool));
+        if (iconButton("##shape", t.icon, tipFor(t).c_str(), tool_ == t.tool, b)) tool_ = lastShape_ = t.tool, draw_ = {};
+        ImGui::PopID();
+    }
+    const Tool shapeTool = isShape(tool_) ? tool_ : lastShape_;
+    if (const ToolInfo* info = infoOf(shapeTool)) {
+        ImGui::TextUnformatted(tr(info->name));
+        ui::hint(tr(info->hint));
+    }
+    ImGui::TextDisabled("%s", tr("Shape settings (and the size of a single click):"));
+    drawShapeParams(shapeDefaults(kindOfTool(shapeTool)), false);
+}
+
+// The Edit mesh tool's options: the kind of element, the tools of edit mode.
+void ModelerEditor::drawEditOptions() {
+    const ElementMode modes[] = {ElementMode::Vertex, ElementMode::Edge, ElementMode::Face};
+    const ModelerIcon icons[] = {ModelerIcon::Vertex, ModelerIcon::Edge, ModelerIcon::Face};
+    const char* keys[] = {"1", "2", "3"};
+    const float w = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 2) / 3.0f;
+    for (int i = 0; i < 3; ++i) {
+        if (i) ImGui::SameLine();
+        const std::string tip = std::string(tr(modeName(modes[i]))) + "  (" + keys[i] + ")";
+        if (iconTextButton(tr(modeName(modes[i])), icons[i], tip.c_str(), mode_ == modes[i], w) && mode_ != modes[i]) setMode(modes[i]);
+    }
+    const float b = ImGui::GetFrameHeight() * 1.45f;
+    for (size_t i = 0; i < editTools().size(); ++i) {
+        const ToolInfo& t = editTools()[i];
+        if (i) ImGui::SameLine();
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::BeginDisabled(t.tool == Tool::LoopCut && mode_ == ElementMode::Vertex);
+        if (iconButton("##editTool", t.icon, tipFor(t).c_str(), tool_ == t.tool, b)) tool_ = t.tool, knife_ = {};
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+    if (const ToolInfo* info = infoOf(tool_)) ui::hint(tr(info->hint));
+    if (tool_ == Tool::Paint) drawPalette();
+    ui::hint(tr("Tab or Esc (nothing selected): back to the objects. The operations are in the Modeler window and over the view."));
 }
 
 // ============================================================================ panels over the scene view
@@ -191,38 +343,11 @@ std::string ModelerEditor::hintText() const {
 
 void ModelerEditor::drawViewportPanels(const SceneToolInput& view) {
     const float fs = ImGui::GetFontSize();
-    const float button = std::floor(fs * 1.9f);
-    // ---- the tools, down the left side
-    if (beginPanel("##modelerTools", ImVec2(view.origin.x + 8, view.origin.y + 8))) {
-        const auto& tools = editing() ? editTools() : objectTools();
-        // one column while it fits the view's height, more columns in a small view
-        const float step = button + 3.0f;
-        const int fit = std::max(1, static_cast<int>((view.size.y - 24.0f) / step));
-        const int cols = static_cast<int>((tools.size() + 2 + static_cast<size_t>(fit) - 1) / static_cast<size_t>(fit));
-        for (size_t i = 0; i < tools.size(); ++i) {
-            const ToolInfo& t = tools[i];
-            if (cols == 1 && (i == 1 || (!editing() && t.tool == Tool::Cut))) {
-                ImGui::Dummy(ImVec2(button, 1));
-                ImGui::GetWindowDrawList()->AddLine(ImVec2(ImGui::GetItemRectMin().x + 4, ImGui::GetItemRectMin().y),
-                                                    ImVec2(ImGui::GetItemRectMax().x - 4, ImGui::GetItemRectMin().y), ImGui::GetColorU32(ImGuiCol_Separator));
-            }
-            if (cols > 1 && i % static_cast<size_t>(cols)) ImGui::SameLine();
-            ImGui::PushID(static_cast<int>(i));
-            if (iconButton("##tool", t.icon, tipFor(t).c_str(), tool_ == t.tool, button)) {
-                tool_ = t.tool;
-                draw_ = {};
-                knife_ = {};
-            }
-            ImGui::PopID();
-        }
-    }
-    endPanel("##modelerTools");
-
     // ---- edit mode: what is selected, and what can be done with it
     if (editing() && modal_.op == ModalOp::None) {
         PolyMesh* m = editMesh();
-        const float shelf = g_panelSizes.count("##modelerTools") ? g_panelSizes["##modelerTools"].x : button + 10;
-        if (m && beginPanel("##modelerSelection", ImVec2(view.origin.x + shelf + 16, view.origin.y + 8))) {
+        // right of the Scene view's tool palette
+        if (m && beginPanel("##modelerSelection", ImVec2(view.origin.x + view.paletteWidth + 8, view.origin.y + 8))) {
             std::string text;
             if (mode_ == ElementMode::Face) text = trf("{} of {} faces", sel_.faces.size(), m->faces.size());
             else if (mode_ == ElementMode::Edge) text = trf("{} edges", sel_.edges.size());
@@ -295,7 +420,7 @@ void ModelerEditor::drawViewportPanels(const SceneToolInput& view) {
 
     // ---- the last operation: its values can still change
     if (editing() && last_.kind != LastOp::None && last_.mesh == editAsset_ && modal_.op == ModalOp::None && !gizmoActive_) {
-        if (beginPanel("##modelerLast", ImVec2(view.origin.x + 8, view.origin.y + view.size.y - 8), ImVec2(0, 1))) {
+        if (beginPanel("##modelerLast", ImVec2(view.origin.x + view.paletteWidth + 8, view.origin.y + view.size.y - 8), ImVec2(0, 1))) {
             const char* names[] = {"", TR_NOOP("Extrude"), TR_NOOP("Extrude edges"), TR_NOOP("Inset"), TR_NOOP("Bevel"), TR_NOOP("Loop cut"),
                                    TR_NOOP("Subdivide"), TR_NOOP("Mirror"), TR_NOOP("Shape")};
             ImGui::TextDisabled("%s", tr("Last operation"));
@@ -478,23 +603,8 @@ void ModelerEditor::drawPalette() {
 
 void ModelerEditor::drawObjectPanel() {
     const EntityId selected = context_->selectedEntity();
-    // ---- tool
-    if (ui::sectionHeader(tr("Tool"), ui::Icon::Tool, infoOf(tool_) ? tr(infoOf(tool_)->name) : nullptr, true, 0, false).open) {
-        const auto& tools = objectTools();
-        const float b = ImGui::GetFrameHeight() * 1.45f;
-        const int perRow = std::max(1, static_cast<int>(ImGui::GetContentRegionAvail().x / (b + ImGui::GetStyle().ItemSpacing.x)));
-        for (size_t i = 0; i < tools.size(); ++i) {
-            if (i % static_cast<size_t>(perRow)) ImGui::SameLine();
-            ImGui::PushID(static_cast<int>(i));
-            if (iconButton("##t", tools[i].icon, tipFor(tools[i]).c_str(), tool_ == tools[i].tool, b)) tool_ = tools[i].tool, draw_ = {};
-            ImGui::PopID();
-        }
-        if (const ToolInfo* info = infoOf(tool_)) ui::hint(tr(info->hint));
-        if (isShape(tool_)) {
-            ImGui::TextDisabled("%s", tr("Shape settings (and the size of a single click):"));
-            drawShapeParams(shapeDefaults(kindOfTool(tool_)), false);
-        }
-    }
+    // ---- tools: in the Scene view's palette (registerPaletteTools), their options at the view's top right
+    ui::hint(tr("Draw shapes, cut openings, measure and paint with the Modeler tools of the palette on the left of the Scene view."));
     // ---- the selected objects
     const std::vector<EntityId> chosen = context_->selectedEntities();
     std::vector<EntityId> graybox;

@@ -5,7 +5,7 @@
 //
 //   ModelerEditor.cpp   documents (.polymesh files, compiling, undo), menus, inspector, importer
 //   ModelerScene.cpp    the scene view: drawing shapes, picking, the gizmo, overlays, shortcuts
-//   ModelerPanels.cpp   the Modeler window and the panels over the scene view
+//   ModelerPanels.cpp   the Modeler window, the tools of the Scene view's palette and the panels over the scene view
 //   ModelerTools.cpp    tools for AI assistants (MCP)
 #include <chrono>
 #include <filesystem>
@@ -25,6 +25,7 @@
 #include "PolyOps.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/SceneTools.h"
 #include "me/world/Builtins.h"
 
 namespace me::editor {
@@ -91,8 +92,8 @@ public:
     void drawFileContextMenu(const AssetInfo& asset) override;
     bool drawComponentExtras(World& world, EntityId entity, const ComponentDesc& component) override;
     void drawSceneOverlay(const SceneOverlay& view) override;
-    void drawSceneToolbar() override;
     void sceneTool(SceneToolInput& view) override;
+    void registerPaletteTools(ScenePalette& palette) override;
     bool importsFile(const fs::path& file) const override;
     std::vector<AssetId> importAssets(AssetDatabase& assets, bool force) override;
     bool importsOnWorker() const override { return true; }
@@ -212,6 +213,11 @@ public:
     void drawConvertDialog();
     void drawPalette();
     void drawViewportPanels(const SceneToolInput& view);
+    // the palette (ModelerPanels.cpp): the modeler's tools there follow tool_ / editing() (syncPalette after a change
+    // made outside the palette: keys, the Modeler window, tools for AI assistants)
+    void syncPalette();
+    void drawShapeOptions();
+    void drawEditOptions();
     std::string hintText() const;
 
     // ---- scene view (ModelerScene.cpp)
@@ -227,10 +233,14 @@ public:
     void drawPreview(const SceneToolInput& view, const PolyMesh& mesh, const Mat4& matrix, ImU32 color);
     bool shapeFromDraw(PolyMesh& mesh, Vec3& position, float& yaw) const;
     void finishDraw();
-    void keys(SceneToolInput& view);
+    void objectTool(SceneToolInput& view);  // the palette's object-mode tools (shapes, cut, measure, paint)
+    void editTool(SceneToolInput& view);    // the palette's Edit mesh tool
+    void objectKeys(SceneToolInput& view);
+    void editKeys(SceneToolInput& view);
 
     // tool + mode state
     Tool tool_ = Tool::Select;
+    Tool lastShape_ = Tool::Box;  // the Draw shape tool's shape
     ElementMode mode_ = ElementMode::Object;
     EntityId editEntity_ = kInvalidEntity;
     AssetId editAsset_ = 0;

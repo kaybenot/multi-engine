@@ -99,12 +99,14 @@ Parameters live in the [AnimationParameters](api:AnimationParameters) component 
 
 An animator controller (`.animator`, Project → Create → Animation → Animator Controller) is a state machine of animations: states play a clip or a blend tree, and transitions move between them when conditions on parameters hold. Double-clicking it opens the **Animator** window (also Window → Animator):
 
-- **States** play a model's clip or a blend tree (the *Motion* field; a file can be dropped from the Project panel), with a speed and looping. The orange state is the default one. Right-click the background: new state; a state: *Make transition*, *Set as default state*, *Delete state*. The middle mouse button pans.
-- **Transitions** (arrows) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip), a fade time and a *blend*: inertialized (the default) or cross-fade (see [transitions](#transitions)). **Any State** gives transitions from every state (a jump, a hit reaction).
+- **States** play a model's clip or a blend tree (the *Motion* field; a file can be dropped from the Project panel), with a speed and looping. The orange state is the default one. Right-click the background (or Space): new state, paste; a state: *Make transition* (then click the target state), *Set as default state*, copy, duplicate, *Delete*.
+- **Transitions** (arrows; drag from the dot on a state's right border to another state to make one; click one to select it, Alt+click or Delete removes it) have conditions on parameters (`Speed > 0.1`, `Grounded true`, `Jump trigger`), an optional *exit time* (normalized time of the state, e.g. 0.95 = nearly the end of the clip), a fade time and a *blend*: inertialized (the default) or cross-fade (see [transitions](#transitions)). **Any State** gives transitions from every state (a jump, a hit reaction).
 - **Parameters**: `float`, `bool` and `trigger`. A trigger is a counter: [Animation.SetTrigger](api:Animation.SetTrigger) increments it and a transition uses one increment up. They all live in [AnimationParameters](api:AnimationParameters) (eight per entity), together with the parameters of the states' blend trees.
 - **Events** of a state ("Hit" at 40 % of an attack): with *server* checked it is a gameplay event emitted in the server's world (damage, logic), unchecked a cosmetic one emitted in every client's world (footsteps, particles).
 
-While playing, the window shows the selected entity's state (green, with a progress bar) and the transition in progress.
+The graph works like the other graph windows (Shader Graph, Terrain Graph): the mouse wheel zooms, the middle or right button (or Alt+left) drags the view, dragging on the background selects several states (Ctrl / Shift adds), and the selected states move together. **F** frames the selection (or everything), **Delete** removes the selected states and transitions, Ctrl+C / V / D copies, pastes and duplicates states with the transitions between them, Ctrl+Z / Ctrl+Y undo, Ctrl+S saves. Each layer keeps its own view while the window is open; it is not saved in the file.
+
+While playing, the window shows the selected entity's state (green, with a ring and a progress bar) and the state it is fading to (a fainter ring).
 
 ```csharp
 // Scripts/Server/HeroAnimationSystem.cs

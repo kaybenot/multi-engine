@@ -35,6 +35,7 @@
 #include "SceneService.h"
 #include "SelectionService.h"
 #include "Thumbnails.h"
+#include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
 #include "UiRecorder.h"
 #include "code/CodeEditor.h"
@@ -283,6 +284,7 @@ public:
     std::string packageRequest(const std::string& package, const std::string& json) override;
     void buildScripts() override { startScriptBuild(); }
     ToolRegistry& tools() override { return tools_; }
+    ScenePalette* scenePalette() override { return &palette_; }
     UndoService& undo() override { return undoService(); }
 
 private:
@@ -600,6 +602,7 @@ private:
     void drawAssetPicture(const AssetInfo* info, ImVec2 min, ImVec2 max, float rounding);
     void drawViewport();
     void drawViewportToolbar();
+    void registerTransformTools();  // Move, Rotate, Scale: the first group of the Scene view's palette
     // C# [ToolbarItem("Scene" | "Game" | "Hierarchy" | "Project")] methods (ManagedEditor.cpp)
     void drawManagedToolbarItems(const char* toolbar);
     bool drawGizmo();
@@ -848,6 +851,7 @@ private:
 
     // tools (before the packages: destroyed after them)
     EditorToolRegistry tools_;
+    EditorScenePalette palette_;  // the Scene view's tools (ScenePalette.cpp, EditorViewport.cpp)
 
     // packages
     PackageSet packages_;
@@ -1049,7 +1053,7 @@ private:
     std::vector<render::DrawItem> drawItems_;
     std::vector<DrawRef> drawn_;
     bool flying_ = false;
-    int gizmoOperation_ = 0;  // 0 move, 1 rotate, 2 scale
+    int gizmoOperation_ = 0;  // 0 move, 1 rotate, 2 scale (the palette's transform tool last used)
     bool gizmoLocal_ = false;
     bool snap_ = false;
     float snapMove_ = 1.0f, snapAngle_ = 15.0f, snapScale_ = 0.1f;

@@ -36,6 +36,7 @@ struct ProjectSettings;
 namespace me::editor {
 
 class EditorContext;
+class ScenePalette;
 
 // Menus packages can add items to (the main menu bar), plus the scene view's Gizmos menu.
 // Windows are not added to Menu::Window by hand: a package lists them in EditorPackage::windows().
@@ -88,10 +89,11 @@ struct SceneOverlay {
     }
 };
 
-// The scene view handed to a package's scene tool (EditorPackage::sceneTool()) every frame, after
-// the overlays and before the editor's own gizmo and click-to-select. A tool that takes over the
-// mouse (drawing a shape, picking faces) sets the `capture...` flags: the editor then leaves the
-// clicks, its gizmo and its keys alone for this frame. Rays and points are in world space.
+// The scene view handed to the active palette tool (PaletteTool::scene, me/editor/SceneTools.h) and to
+// every package's EditorPackage::sceneTool() every frame, after the overlays and before the editor's own
+// gizmo and click-to-select. A tool that takes over the mouse (drawing a shape, picking faces) sets the
+// `capture...` flags: the editor then leaves the clicks, its gizmo and its keys alone for this frame.
+// Rays and points are in world space.
 struct SceneToolInput {
     ImDrawList* draw = nullptr;
     render::Mat4 view, projection, viewProj;
@@ -132,6 +134,11 @@ struct SceneToolInput {
         draw->AddLine(ImVec2(origin.x + ax * size.x, origin.y + ay * size.y), ImVec2(origin.x + bx * size.x, origin.y + by * size.y), color,
                       thickness);
     }
+
+    // ---- the tool palette (me/editor/SceneTools.h)
+    std::string activeTool;      // id of the palette's active tool ("editor.move", "me.terrain.sculpt", ...)
+    float paletteWidth = 0.0f;   // the palette's strip on the left of the view: panels a tool draws start right of it
+    bool escapeHandled = false;  // set by the tool: Esc cancelled something of its own (a shape being drawn); the tool stays active
 };
 
 // How the inspector shows one field of a component (customizeField()).
@@ -200,8 +207,9 @@ public:
     virtual void drawSceneOverlay(const SceneOverlay& /*view*/) {}
     // Items in the scene view's toolbar (after the editor's own; ui::toolbar* functions).
     virtual void drawSceneToolbar() {}
-    // An interactive tool in the scene view (modeling, painting, placing): every frame while the
-    // Scene view is shown, see SceneToolInput.
+    // Every frame while the Scene view is shown, for every package (see SceneToolInput): handles that are
+    // not a tool of the palette (a NavLink's ends, bones). Tools the user picks (painting, drawing, placing) are
+    // palette tools (registerPaletteTools), which get the view only while active.
     virtual void sceneTool(SceneToolInput& /*view*/) {}
     // Rendering into the package's own offscreen targets (previews), once per frame before the
     // scene view is rendered. Inside the frame's command buffer.
@@ -255,6 +263,11 @@ public:
         int files = 0;        // add what the package copied (the build reports the total)
     };
     virtual bool buildContent(BuildContent& /*build*/, std::string* /*error*/) { return true; }
+
+    // ---- the Scene view's tool palette (me/editor/SceneTools.h): the package's interactive scene tools
+    // (brushes, drawing shapes, editing points). Called once after attach(); the tools are removed when the
+    // package is switched off.
+    virtual void registerPaletteTools(ScenePalette& /*palette*/) {}
 
 protected:
     EditorContext* context_ = nullptr;

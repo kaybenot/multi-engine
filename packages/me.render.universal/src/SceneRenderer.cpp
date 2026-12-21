@@ -1075,9 +1075,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     rhi::ResourceSet frameSet = data ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     rhi::ResourceSet casterSet = frameSet && !shadowDraws_.empty() ? allocateFrameSet(frameIndex) : rhi::ResourceSet{};
     if (!data || !frameSet || (!shadowDraws_.empty() && !casterSet)) return;
-    ExtensionLights particleLights;  // lights the extensions' effects emit (bindings 18, 19)
+    ExtensionLights extensionLights;  // lights the extensions' effects emit (bindings 18, 19)
     for (const ExtensionSlot& s : extensions_)
-        if (s.extension->lights(particleLights)) break;
+        if (s.extension->lights(extensionLights)) break;
     {
         FrameData fd{};
         const Mat4 viewProj = projection * view.view;  // jittered with temporal anti-aliasing
@@ -1140,9 +1140,9 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             fd.ao[0] = 1.0f;
             fd.ao[1] = std::clamp(env.ambientOcclusion.directLightingStrength, 0.0f, 1.0f);
         }
-        if (particleLights.binned) {
-            fd.vfx[0] = 1.0f;
-            fd.vfx[1] = static_cast<float>(particleLights.binStride - 1);
+        if (extensionLights.binned && extensionLights.binStride > 1) {
+            fd.extensionLights[0] = 1.0f;
+            fd.extensionLights[1] = static_cast<float>(extensionLights.binStride - 1);
         }
         if (effects_ && effects_->contactShadowTexture()) fd.screenShadows[0] = 1.0f;
         if (ssgi_ && ssgi_->lightTexture()) {
@@ -1343,11 +1343,11 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
                 rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oValues, valueBytes),  // per-entity material values
-                // particle lights (placeholders without visual effects: the shaders do not read them then)
-                particleLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, particleLights.lights)
-                                      : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
-                particleLights.bins ? rhi::bufferWrite(19, ResourceType::StorageBuffer, particleLights.bins)
-                                    : rhi::bufferWrite(19, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
+                // lights of extensions (placeholders without them: the shaders do not read them then)
+                extensionLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, extensionLights.lights)
+                                       : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
+                extensionLights.bins ? rhi::bufferWrite(19, ResourceType::StorageBuffer, extensionLights.bins)
+                                     : rhi::bufferWrite(19, ResourceType::StorageBuffer, buffer, base + oIndices, indexBytes),
             };
             ctx_->updateSet(set, writes);
         };

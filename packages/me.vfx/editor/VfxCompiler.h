@@ -19,9 +19,10 @@
 
 namespace me::vfxgraph {
 
-// slangc and the engine's shader library (set up by the build).
+// slangc and the shader libraries a compiled effect includes, in include order (set up by the build):
+// the VFX library of this package (shaders/lib: me_vfx*.slang), then the renderer's (me_core, me_lighting...).
 std::filesystem::path vfxSlangcPath();
-std::filesystem::path vfxShaderLibraryDir();
+std::vector<std::filesystem::path> vfxShaderLibraryDirs();
 
 struct VfxCompileResult {
     bool ok = false;
@@ -37,7 +38,7 @@ VfxCompileResult compileEffect(const VfxDocument& doc, const shadergraph::CodeGe
 
 // Compiles one .vfx asset into Library/Imported/<id>.vfxc.
 bool importEffect(AssetDatabase& assets, const AssetInfo& info, std::vector<shadergraph::CodeGenError>* errors = nullptr);
-// Effects whose .vfxc is missing or older than the .vfx or the engine's shader library (or
+// Effects whose .vfxc is missing or older than the .vfx or either shader library (or
 // all with force). Returns the ids that changed.
 std::vector<AssetId> importOutdatedEffects(AssetDatabase& assets, bool force);
 

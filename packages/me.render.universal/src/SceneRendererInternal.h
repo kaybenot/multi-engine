@@ -89,7 +89,7 @@ struct FrameData {
     float clouds[8];        // cloudShadow, cloudShadow2 (me_lighting.slang; Clouds::frameData)
     float ao[4];            // x = 1 ambient occlusion (binding 16), y = how much it darkens direct light
     float ssr[4];           // x = 1 screen-space reflections (bindings 17, 24), y = min smoothness, z = color history exposure ratio, w = its last mip
-    float vfx[4];           // x = 1 particle lights binned (bindings 18, 19), y = lights per cluster
+    float extensionLights[4]; // x = 1 lights of renderer extensions binned (bindings 18, 19), y = lights per cluster
     float origin[4];        // xyz = the render origin: world = render space + origin (camera-relative rendering)
     float screenShadows[4]; // x = 1 contact shadows of the main light (binding 20)
     float reserved0[4];     // always 0 (where shaders compiled with the removed probe GI read their "GI on" flag)

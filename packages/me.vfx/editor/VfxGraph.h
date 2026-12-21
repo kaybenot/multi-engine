@@ -30,7 +30,8 @@ struct VfxDocument {
 };
 
 // ---- canvas layout (graph units; the window multiplies them by its zoom). Shared by the window
-// and arrange(), so arranged contexts never overlap.
+// and arrange(), so arranged contexts never overlap. The editor's NodeCanvas lays container nodes
+// out with the same inset, gap and add-row numbers (editor/src/NodeCanvas.cpp): keep them equal.
 namespace layout {
 constexpr float kHeader = 24.0f;        // operator title
 constexpr float kContextHeader = 36.0f;
