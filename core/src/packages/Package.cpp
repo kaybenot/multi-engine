@@ -117,6 +117,7 @@ bool PackageManifest::fromJson(const json& j, PackageManifest& out, std::string*
     out.description = j.value("description", "");
     out.category = j.value("category", "Other");
     out.author = j.value("author", "");
+    out.license = j.value("license", "");
     out.url = j.value("url", "");
     out.required = j.value("required", false);
     out.enabledByDefault = out.required || j.value("enabledByDefault", true);
@@ -181,6 +182,7 @@ json PackageManifest::toJson() const {
            {"description", description},
            {"category", category},
            {"author", author},
+           {"license", license},
            {"url", url},
            {"dependencies", deps},
            {"contexts", contextsJson},

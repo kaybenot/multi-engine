@@ -99,6 +99,7 @@ void GameSession::leave() { request_ = Request::Leave; }
 bool GameSession::openToNetwork(ClientHost&, uint16_t port, std::string* error) { return openToNetwork(port, error); }
 void GameSession::closeToNetwork(ClientHost&) { closeToNetwork(); }
 bool GameSession::openToNetworkActive(const ClientHost&) const { return openToNetworkActive(); }
+bool GameSession::networkReach(const ClientHost&, TransportReach& out) const { return networkReach(out); }
 
 bool GameSession::openToNetwork(uint16_t port, std::string* error) {
     // GUESS (first version): friends join with Session.Connect, which a singleplayer game does not have,

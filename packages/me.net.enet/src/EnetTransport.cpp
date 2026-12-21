@@ -9,8 +9,12 @@
 
 #include <enet/enet.h>
 
+#include "Sockets.h"
+
 #include "me/core/Log.h"
+#include "me/net/Rendezvous.h"
 #include "me/net/SecureChannel.h"
+#include "me/netcode/NetworkSettings.h"
 
 namespace me {
 
@@ -86,11 +90,229 @@ std::string closeReason(enet_uint32 code) {
     }
 }
 
+// ---------------------------------------------------------------- the rendezvous protocol on the game's socket
+
+namespace rv = rendezvous;
+
+// Packets of the rendezvous protocol arrive on the ENet socket (the router's mapping the service saw must be the
+// game's). ENet hands every datagram to its intercept callback first; the callback has no user pointer, so the
+// object that services the host sets itself here for the time of enet_host_service.
+class RawHandler {
+public:
+    virtual ~RawHandler() = default;
+    virtual void onRaw(const rv::Endpoint& from, std::span<const uint8_t> packet) = 0;
+};
+thread_local RawHandler* t_raw = nullptr;
+
+int ENET_CALLBACK interceptRaw(ENetHost* host, ENetEvent*) {
+    const std::span<const uint8_t> packet(host->receivedData, host->receivedDataLength);
+    if (!rv::isProtocolPacket(packet)) return 0;  // ENet's
+    if (t_raw) t_raw->onRaw({ENET_NET_TO_HOST_32(host->receivedAddress.host), host->receivedAddress.port}, packet);
+    return 1;
+}
+
+struct RawScope {
+    RawHandler* previous;
+    explicit RawScope(RawHandler* handler) : previous(t_raw) { t_raw = handler; }
+    ~RawScope() { t_raw = previous; }
+};
+
+ENetAddress enetAddress(const rv::Endpoint& e) {
+    ENetAddress a{};
+    a.host = ENET_HOST_TO_NET_32(e.ip);
+    a.port = e.port;
+    return a;
+}
+
+void sendRaw(ENetHost* host, const rv::Endpoint& to, const rv::Message& m) {
+    const std::vector<uint8_t> bytes = rv::encode(m);
+    const ENetAddress address = enetAddress(to);
+    ENetBuffer buffer;
+    buffer.data = const_cast<uint8_t*>(bytes.data());
+    buffer.dataLength = bytes.size();
+    enet_socket_send(host->socket, &address, &buffer, 1);
+}
+
+// "host[:port]" of a rendezvous service. False: the name is unknown.
+bool resolveService(const std::string& text, rv::Endpoint& out, std::string* error) {
+    std::string name = text;
+    uint16_t port = rv::kDefaultPort;
+    parseHostPort(text, name, port);
+    ENetAddress a{};
+    if (name.empty() || enet_address_set_host(&a, name.c_str()) != 0) {
+        if (error) *error = "unknown rendezvous service " + text;
+        return false;
+    }
+    out = {ENET_NET_TO_HOST_32(a.host), port};
+    return true;
+}
+
+// This machine's address on the way to the service, with the game's port: what a friend on the same network uses.
+rv::Endpoint localEndpoint(ENetHost* host, const rv::Endpoint& service) {
+    ENetAddress bound{};
+    if (enet_socket_get_address(host->socket, &bound) != 0) return {};
+    sockaddr_in to{};
+    to.sin_family = AF_INET;
+    to.sin_addr.s_addr = htonl(service.ip);
+    to.sin_port = htons(service.port);
+    const std::string text = sockets::localAddressToward(to);
+    in_addr local{};
+    if (text.empty() || inet_pton(AF_INET, text.c_str(), &local) != 1) return {};
+    return {ntohl(local.s_addr), bound.port};
+}
+
+// The host's side: keeps the game registered (which also keeps the router's mapping open), punches toward every
+// guest the service introduces and binds the relay ports it offers.
+class RendezvousHost final : public RawHandler {
+public:
+    bool start(ENetHost* host, const std::string& service, bool relay, const PublicKey* identity, std::string* error) {
+        host_ = host;
+        if (!resolveService(service, service_, error)) return false;
+        serviceText_ = service;
+        relay_ = relay;
+        if (identity) identity_ = *identity;
+        local_ = localEndpoint(host, service_);
+        started_ = clockSeconds();
+        return true;
+    }
+
+    ~RendezvousHost() override {
+        if (!host_ || code_.empty()) return;
+        rv::Message bye;
+        bye.type = rv::Type::Unregister;
+        bye.code = code_;
+        bye.token = token_;
+        sendRaw(host_, service_, bye);  // or the code stays taken until the service's timeout
+    }
+
+    void update() {
+        const double now = clockSeconds();
+        if (now >= nextRegister_) {
+            rv::Message m;
+            m.type = rv::Type::Register;
+            m.code = code_;
+            m.token = token_;
+            m.localAddress = local_;
+            m.identity = identity_;
+            m.flags = relay_ ? rv::kFlagRelay : 0;
+            sendRaw(host_, service_, m);
+            nextRegister_ = now + (code_.empty() ? 1.0 : 10.0);  // registered: a refresh well inside the service's timeout
+        }
+        if (code_.empty() && !warned_ && now - started_ > 5.0) {
+            warned_ = true;
+            logWarn("rendezvous: no answer from {} yet (friends cannot join with a code until it answers)", serviceText_);
+        }
+        for (Punch& p : punches_) {
+            if (now > p.until || now < p.next) continue;
+            p.next = now + 0.1;
+            rv::Message m;
+            m.type = rv::Type::Punch;
+            m.nonce = p.nonce;
+            for (const rv::Endpoint& to : p.targets)
+                if (to.valid()) sendRaw(host_, to, m);
+        }
+        std::erase_if(punches_, [&](const Punch& p) { return now > p.until + 10.0; });  // PunchAcks a little longer
+        for (Bind& b : binds_) {
+            if (b.bound || now > b.until || now < b.next) continue;
+            b.next = now + 0.25;
+            rv::Message m;
+            m.type = rv::Type::RelayBind;
+            m.token = b.token;
+            m.flags = rv::kFlagHost;
+            sendRaw(host_, {service_.ip, b.port}, m);
+        }
+        std::erase_if(binds_, [&](const Bind& b) { return !b.bound && now > b.until; });
+    }
+
+    void onRaw(const rv::Endpoint& from, std::span<const uint8_t> packet) override {
+        rv::Message m;
+        if (!rv::decode(packet, m)) return;
+        const double now = clockSeconds();
+        const bool fromService = from == service_;
+        switch (m.type) {
+            case rv::Type::Registered:
+                if (!fromService) return;
+                if (code_ != m.code || public_ != m.publicAddress)
+                    logInfo("rendezvous: friends can join with the code {} (this game is {} on the internet{})", m.code, rv::toString(m.publicAddress),
+                            m.flags & rv::kFlagRelay ? ", relay available" : "");
+                code_ = m.code;
+                token_ = m.token;
+                public_ = m.publicAddress;
+                break;
+            case rv::Type::Introduce:
+                if (!fromService) return;
+                for (const Punch& p : punches_)
+                    if (p.nonce == m.nonce) return;  // the guest asked again
+                punches_.push_back({m.nonce, {m.publicAddress, m.localAddress == m.publicAddress ? rv::Endpoint{} : m.localAddress}, now + 3.0, now});
+                break;
+            case rv::Type::Punch:
+                for (const Punch& p : punches_)
+                    if (p.nonce == m.nonce) {
+                        rv::Message ack;
+                        ack.type = rv::Type::PunchAck;
+                        ack.nonce = m.nonce;
+                        sendRaw(host_, from, ack);
+                        return;
+                    }
+                break;
+            case rv::Type::RelayOffer:
+                if (!fromService || !relay_) return;
+                for (const Bind& b : binds_)
+                    if (b.token == m.token) return;
+                binds_.push_back({m.token, m.relayPort, now + 5.0, now, false});
+                break;
+            case rv::Type::RelayBound:
+                if (from.ip != service_.ip) return;
+                for (Bind& b : binds_)
+                    if (b.token == m.token && b.port == from.port) b.bound = true;
+                break;
+            case rv::Type::Error:
+                if (!fromService) return;
+                if (m.error == rv::Error::BadToken) {  // the service gave the code to another game: start over
+                    code_.clear();
+                    token_ = {};
+                }
+                logWarn("rendezvous: {}", rv::errorText(m.error));
+                break;
+            default: break;
+        }
+    }
+
+    const std::string& code() const { return code_; }
+    rv::Endpoint publicAddress() const { return public_; }
+
+private:
+    struct Punch {
+        uint64_t nonce = 0;
+        std::array<rv::Endpoint, 2> targets;
+        double until = 0.0, next = 0.0;
+    };
+    struct Bind {
+        rv::Token token{};
+        uint16_t port = 0;
+        double until = 0.0, next = 0.0;
+        bool bound = false;
+    };
+
+    ENetHost* host_ = nullptr;
+    rv::Endpoint service_, local_, public_;
+    std::string serviceText_;
+    bool relay_ = true;
+    std::array<uint8_t, 32> identity_{};
+    std::string code_;
+    rv::Token token_{};
+    double nextRegister_ = 0.0, started_ = 0.0;
+    bool warned_ = false;
+    std::vector<Punch> punches_;
+    std::vector<Bind> binds_;
+};
+
 // ---------------------------------------------------------------- server
 
 class EnetServer final : public ITransport {
 public:
     ~EnetServer() override {
+        rendezvous_.reset();  // the service forgets the code (before the socket closes)
         if (host_) {
             for (auto& [id, peer] : peers_) enet_peer_disconnect_now(peer.peer, 0);
             enet_host_flush(host_);
@@ -125,6 +347,18 @@ public:
         host_->maximumPacketSize = std::max<size_t>(settings.maxMessageBytes, 1024);
         host_->maximumWaitingData = std::max<size_t>(settings.maxWaitingBytes, host_->maximumPacketSize);
         if (settings.maxConnectionsPerAddress > 0) host_->duplicatePeers = settings.maxConnectionsPerAddress;
+        if (!settings.rendezvous.empty()) {
+            rendezvous_ = std::make_unique<RendezvousHost>();
+            if (!rendezvous_->start(host_, settings.rendezvous, settings.relay, encrypt_ ? &identity_.publicKey : nullptr, error)) return false;
+            host_->intercept = interceptRaw;
+        }
+        return true;
+    }
+
+    bool reach(TransportReach& out) const override {
+        if (!rendezvous_) return false;
+        out.joinCode = rendezvous_->code();
+        if (rendezvous_->publicAddress().valid()) out.publicAddress = rv::toString(rendezvous_->publicAddress());
         return true;
     }
 
@@ -137,6 +371,8 @@ public:
     }
 
     void update() override {
+        if (rendezvous_) rendezvous_->update();
+        RawScope scope(rendezvous_.get());
         ENetEvent ev;
         while (enet_host_service(host_, &ev, 0) > 0) {
             switch (ev.type) {
@@ -287,6 +523,7 @@ private:
     }
 
     ENetHost* host_ = nullptr;
+    std::unique_ptr<RendezvousHost> rendezvous_;
     bool encrypt_ = true;
     IdentityKey identity_;
     ConnectionId nextId_ = 1;
@@ -296,7 +533,7 @@ private:
 
 // ---------------------------------------------------------------- client
 
-class EnetClient final : public ITransport {
+class EnetClient final : public ITransport, private RawHandler {
 public:
     ~EnetClient() override {
         if (host_) {
@@ -335,16 +572,48 @@ public:
         return true;
     }
 
+    // Joins by a code through a rendezvous service: the connection starts once a path to the host is found (update).
+    bool openJoin(const EnetJoinSettings& join, const EnetClientSettings& settings, std::string* error) {
+        encrypt_ = settings.encrypt;
+        if (settings.serverKey) {
+            pinned_ = *settings.serverKey;
+            hasPinned_ = true;
+        }
+        join_ = join;
+        code_ = rv::normalizeCode(join.code);
+        if (code_.empty()) {
+            if (error) *error = "\"" + join.code + "\" is not a game code (" + std::to_string(rv::kCodeLength) + " letters and digits)";
+            return false;
+        }
+        host_ = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        if (!host_) {
+            if (error) *error = "cannot create UDP socket";
+            return false;
+        }
+        if (!resolveService(join.rendezvous, service_, error)) return false;
+        host_->intercept = interceptRaw;
+        local_ = localEndpoint(host_, service_);
+        if (!secureRandom(std::span(reinterpret_cast<uint8_t*>(&nonce_), sizeof(nonce_)))) {
+            if (error) *error = "no secure random numbers";
+            return false;
+        }
+        stage(Stage::Asking);
+        return true;
+    }
+
     void send(ConnectionId, Channel channel, std::span<const uint8_t> data) override {
         if (!peer_ || !connected_) return;
         sendOn(peer_, secure_.get(), channel, data);
     }
 
     void update() override {
+        if (stage_ != Stage::None) joinStep();
+        RawScope scope(this);
         ENetEvent ev;
         while (host_ && enet_host_service(host_, &ev, 0) > 0) {
             switch (ev.type) {
                 case ENET_EVENT_TYPE_CONNECT:
+                    stage_ = Stage::None;
                     if (!encrypt_) {
                         connected();
                         break;
@@ -361,6 +630,14 @@ public:
                     enet_packet_destroy(ev.packet);
                     break;
                 case ENET_EVENT_TYPE_DISCONNECT: {  // also: connection attempt failed / timed out
+                    if (stage_ == Stage::Connecting && ev.data == 0 && !viaRelay_ && relayOffered_ && join_.relay) {
+                        // the punched path let the handshake through in neither direction after all: the relay
+                        logInfo("join {}: no answer on the direct path, trying the relay", code_);
+                        peer_ = nullptr;
+                        stage(Stage::RelayAsking);
+                        break;
+                    }
+                    stage_ = Stage::None;
                     std::string reason = closeReason(ev.data);
                     if (!reason.empty()) logError("disconnected: {}", reason);
                     lost(std::move(reason));
@@ -397,6 +674,142 @@ public:
     }
 
 private:
+    enum class Stage : uint8_t { None, Asking, Punching, RelayAsking, RelayBinding, Connecting };
+
+    void stage(Stage next) {
+        stage_ = next;
+        stageStarted_ = clockSeconds();
+        nextSend_ = 0.0;
+    }
+
+    void sendToService(rv::Type type) {
+        rv::Message m;
+        m.type = type;
+        m.code = code_;
+        m.nonce = nonce_;
+        m.localAddress = local_;
+        sendRaw(host_, service_, m);
+    }
+
+    void connectTo(const rv::Endpoint& to, bool relay) {
+        viaRelay_ = relay;
+        const ENetAddress address = enetAddress(to);
+        peer_ = enet_host_connect(host_, &address, kChannelCount, 0);
+        if (!peer_) {
+            joinFailed("cannot connect to " + rv::toString(to));
+            return;
+        }
+        configurePeer(peer_);
+        logInfo("join {}: connecting to {}{}", code_, rv::toString(to), relay ? " through the relay" : "");
+        stage(Stage::Connecting);
+    }
+
+    void joinFailed(const std::string& reason) {
+        stage_ = Stage::None;
+        logError("join {}: {}", code_, reason);
+        lost(reason);
+    }
+
+    // Retries of the current stage (UDP: any packet may be lost) and its deadline.
+    void joinStep() {
+        const double now = clockSeconds();
+        const double spent = now - stageStarted_;
+        const bool resend = now >= nextSend_;
+        switch (stage_) {
+            case Stage::Asking:
+                if (spent > 5.0) return joinFailed("no answer from the rendezvous service " + join_.rendezvous);
+                if (resend) {
+                    sendToService(rv::Type::Join);
+                    nextSend_ = now + 0.5;
+                }
+                break;
+            case Stage::Punching:
+                if (spent > join_.punchSeconds) {
+                    if (relayOffered_ && join_.relay) {
+                        logInfo("join {}: no direct path to the host (a strict router on one side), trying the relay", code_);
+                        return stage(Stage::RelayAsking);
+                    }
+                    return joinFailed("cannot reach the host: a router on the way does not let a direct connection through, and no relay is available");
+                }
+                if (resend) {
+                    rv::Message m;
+                    m.type = rv::Type::Punch;
+                    m.nonce = nonce_;
+                    for (const rv::Endpoint& to : candidates_)
+                        if (to.valid()) sendRaw(host_, to, m);
+                    nextSend_ = now + 0.1;
+                }
+                break;
+            case Stage::RelayAsking:
+                if (spent > 4.0) return joinFailed("the rendezvous service did not open a relay");
+                if (resend) {
+                    sendToService(rv::Type::RelayRequest);
+                    nextSend_ = now + 0.5;
+                }
+                break;
+            case Stage::RelayBinding:
+                if (spent > 4.0) return joinFailed("no answer from the relay port " + std::to_string(relayPort_) + " (a firewall in front of the service?)");
+                if (resend) {
+                    rv::Message m;
+                    m.type = rv::Type::RelayBind;
+                    m.token = relayToken_;
+                    sendRaw(host_, {service_.ip, relayPort_}, m);
+                    nextSend_ = now + 0.25;
+                }
+                break;
+            default: break;
+        }
+    }
+
+    void onRaw(const rv::Endpoint& from, std::span<const uint8_t> packet) override {
+        rv::Message m;
+        if (!rv::decode(packet, m)) return;
+        const bool fromService = from == service_;
+        switch (m.type) {
+            case rv::Type::JoinInfo:
+                if (!fromService || m.nonce != nonce_ || stage_ != Stage::Asking) return;
+                relayOffered_ = (m.flags & rv::kFlagRelay) != 0;
+                if (!hasPinned_ && std::any_of(m.identity.begin(), m.identity.end(), [](uint8_t b) { return b != 0; })) {
+                    pinned_ = m.identity;  // the host's key as the service saw it: the connection checks it
+                    hasPinned_ = true;
+                }
+                candidates_ = {m.publicAddress, m.localAddress == m.publicAddress ? rv::Endpoint{} : m.localAddress};
+                logInfo("join {}: the host is {} on the internet", code_, rv::toString(m.publicAddress));
+                if (join_.punch) stage(Stage::Punching);
+                else if (relayOffered_ && join_.relay) stage(Stage::RelayAsking);
+                else joinFailed("the rendezvous service has no relay for this game");
+                break;
+            case rv::Type::Punch:  // the host's punch got through: answer, so the host knows the way back works too
+                if (m.nonce != nonce_ || stage_ != Stage::Punching) return;
+                {
+                    rv::Message ack;
+                    ack.type = rv::Type::PunchAck;
+                    ack.nonce = nonce_;
+                    sendRaw(host_, from, ack);
+                }
+                break;
+            case rv::Type::PunchAck:  // both directions work on this path
+                if (m.nonce != nonce_ || stage_ != Stage::Punching) return;
+                connectTo(from, false);
+                break;
+            case rv::Type::RelayOffer:
+                if (!fromService || m.nonce != nonce_ || stage_ != Stage::RelayAsking) return;
+                relayPort_ = m.relayPort;
+                relayToken_ = m.token;
+                stage(Stage::RelayBinding);
+                break;
+            case rv::Type::RelayBound:
+                if (from.ip != service_.ip || from.port != relayPort_ || m.token != relayToken_ || stage_ != Stage::RelayBinding) return;
+                connectTo(from, true);
+                break;
+            case rv::Type::Error:
+                if (!fromService || m.nonce != nonce_ || stage_ == Stage::None || stage_ == Stage::Connecting) return;
+                joinFailed(rv::errorText(m.error));
+                break;
+            default: break;
+        }
+    }
+
     void connected() {
         connected_ = true;
         NetEvent out;
@@ -450,6 +863,17 @@ private:
     ENetHost* host_ = nullptr;
     ENetPeer* peer_ = nullptr;
     bool connected_ = false;
+    // joining by a code (openJoin)
+    EnetJoinSettings join_;
+    std::string code_;
+    rv::Endpoint service_, local_;
+    uint64_t nonce_ = 0;
+    Stage stage_ = Stage::None;
+    double stageStarted_ = 0.0, nextSend_ = 0.0;
+    std::array<rv::Endpoint, 2> candidates_;
+    bool relayOffered_ = false, viaRelay_ = false;
+    uint16_t relayPort_ = 0;
+    rv::Token relayToken_{};
     bool encrypt_ = true;
     bool hasPinned_ = false;
     PublicKey pinned_{};
@@ -484,6 +908,14 @@ public:
     }
     void flush() override { inner_->flush(); }
     bool stats(ConnectionId c, TransportStats& out) const override { return inner_->stats(c, out); }
+    bool reach(TransportReach& out) const override {
+        const bool inner = inner_->reach(out);
+        if (!mapping_->done()) return inner;
+        const PortMappingResult r = mapping_->result();
+        if (!r.ok || r.externalAddress.empty()) return inner;
+        out.publicAddress = r.externalAddress + ":" + std::to_string(r.externalPort);  // forwarded: friends connect to it directly
+        return true;
+    }
 
 private:
     std::unique_ptr<ITransport> inner_;
@@ -511,6 +943,16 @@ std::unique_ptr<ITransport> listenEnet(const EnetServerSettings& settings, std::
         else identity->fill(0);
     }
     return server;
+}
+
+std::unique_ptr<ITransport> joinEnet(const EnetJoinSettings& join, const EnetClientSettings& settings, std::string* error) {
+    if (!acquireEnet()) {
+        if (error) *error = "enet_initialize failed";
+        return nullptr;
+    }
+    auto client = std::make_unique<EnetClient>();
+    if (!client->openJoin(join, settings, error)) return nullptr;
+    return client;
 }
 
 std::unique_ptr<ITransport> connectEnet(const std::string& host, uint16_t port, std::string* error) {

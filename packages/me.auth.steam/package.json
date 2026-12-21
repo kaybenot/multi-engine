@@ -6,6 +6,7 @@
   "category": "Networking",
   "description": "Sign-in with Steam accounts (provider \"steam\" of me.auth): the client gets a ticket from the running Steam client (GetAuthTicketForWebApi), the game server checks it with the Steam Web API (AuthenticateUserTicket) and gets the SteamID, the owner of the license (family sharing) and VAC / publisher bans. The Steamworks SDK is not part of the engine: point the package at your copy of the SDK (or of steam_api64.dll); without it the package builds and says clearly what is missing.",
   "author": "Multi Engine",
+  "license": "MIT",
   "url": "https://partner.steamgames.com/doc/features/auth",
   "dependencies": {
     "me.auth": "^0.4.0"

@@ -83,6 +83,7 @@ struct PackageManifest {
     std::string description;
     std::string category;     // "Rendering", "Networking", "Simulation", "Tools", ...
     std::string author;
+    std::string license;      // SPDX identifier, e.g. "MIT" ("" = not stated)
     std::string url;          // documentation / source repository
     std::vector<PackageDependency> dependencies;
     uint32_t contexts = 0;    // PackageContext bits

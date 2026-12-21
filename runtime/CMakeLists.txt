@@ -1,5 +1,10 @@
 # The game executables. The editor copies them (and the libraries of the game's packages) into
 # game builds.
+
+if(NOT ME_PLATFORM_WEB)
+    add_subdirectory(rendezvous)  # MultiEngineRendezvous: the rendezvous and relay service for host co-op (no game code)
+endif()
+
 if(NOT ME_WITH_DOTNET)
     return()  # games are written in C#: no runtime without the scripting package
 endif()

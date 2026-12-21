@@ -39,6 +39,27 @@ in `client.json` next to the game, or `Session.Connect("play.example.com:7777#3f
 
 A local game opened to friends (co-op with a host) encrypts too, with a new key every time, so friends cannot verify the host.
 
+## Co-op over the internet: the rendezvous service
+
+A player who opens a local game to friends ([co-op with a host](single-and-multiplayer.md#co-op-with-a-host)) gets a join code when the project names a rendezvous service (Project Settings → Network → Local game → Rendezvous service). The service introduces the host to each friend who joins with the code, so both can punch a path through their routers, and relays the game for friends when no direct path works. It is the program `MultiEngineRendezvous` (in the engine's `bin/`, built with the server: `build.sh server`), one small process for all of a studio's games:
+
+```text
+MultiEngineRendezvous --port 7790 --relay-ports 40000-40999
+```
+
+| Option | Meaning |
+|---|---|
+| `--port 7790` | the UDP port games talk to (the default; the setting's `host` without a port means 7790) |
+| `--bind ADDRESS` | listen only on this address (default: all) |
+| `--relay-ports FIRST-LAST` | one port of this range per relayed friend (default: any free port); open them in the firewall too |
+| `--no-relay` | introductions only: friends whose routers block a direct path cannot join |
+| `--max-games N`, `--max-relays N` | limits (4096 and 256) |
+| `--relay-kbps N` | bandwidth of each direction of one relay, KiB/s (512); more is dropped |
+
+Run it on a machine with a public IPv4 address and open UDP 7790 (and the relay ports). It keeps nothing on disk. Relayed packets stay encrypted end to end: the service sees only their size. Limits against abuse: 8 games per public address, 16 relays per game, 10 requests a second per address (wrong codes cost more, so codes cannot be guessed quickly). How it works: the design note `docs/design/network-security.md`, section 6.2.
+
+In C++: `EnetServerSettings::rendezvous` / `relay` for the host, `joinEnet(EnetJoinSettings{rendezvous, code}, settings)` for a guest, `rendezvous::Server` (`me/net/Rendezvous.h`) for the service itself.
+
 ## In C++: another transport
 
 The transport is an interface, `me::ITransport` (`me/net/Transport.h`, package me.netcode): `send` on a channel (reliable or unreliable), `poll` events (connected, data, disconnected), `disconnect`. A package can implement it (WebSockets, Steam networking, a relay) and replace ENet without touching the rest of the netcode; the in-memory `LoopbackNetwork` (`me/net/LoopbackTransport.h`) is the smallest example.

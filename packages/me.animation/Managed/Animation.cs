@@ -45,6 +45,19 @@ public static unsafe class Animation
     [DllImport("me.animation", EntryPoint = "meAnimationLayerIndex")]
     private static extern int NativeLayerIndex(ulong controller, byte* name);
 
+    [DllImport("me.animation", EntryPoint = "meAnimationRaycastBones")]
+    private static extern int NativeRaycastBones(void* host, int isServer, uint entity, long time, float* origin, float* direction, float maxDistance,
+                                                 float radius, float* out8);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationOverlapBones")]
+    private static extern int NativeOverlapBones(void* host, int isServer, uint entity, long time, float* center, float radius, float* out8);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationHitCapsules")]
+    private static extern int NativeHitCapsules(void* host, int isServer, uint entity, long time, float* out8, int capacity);
+
+    [DllImport("me.animation", EntryPoint = "meAnimationBoneName")]
+    private static extern int NativeBoneName(void* host, int isServer, uint entity, int bone, byte* buffer, int capacity);
+
     /// <summary>Plays a clip on an entity's skinned model (adds an <see cref="AnimationPlayer"/> if needed).
     /// Playing the clip that is already playing restarts it.</summary>
     /// <param name="entity">An entity with a <c>Model</c> whose mesh has a skeleton.</param>
@@ -292,8 +305,9 @@ public static unsafe class Animation
         player.Flags = paused ? player.Flags | AnimationPlayer.FlagPaused : player.Flags & ~AnimationPlayer.FlagPaused;
     }
 
-    /// <summary>Where a bone of a posed model is in the world, as this client shows it this frame (the
-    /// bind pose when no clip plays). Clients only: the server does not pose models (false there).</summary>
+    /// <summary>Where a bone of a posed model is in the world: on a client as it shows it this frame (the bind pose
+    /// when no clip plays); on the server posed on demand from what plays now (the base layer, override layers and an
+    /// action's clip; no IK or foot placement, which only clients show).</summary>
     /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
     /// <param name="bone">The bone's name in the model (e.g. "mixamorig:RightHand").</param>
     /// <param name="position">The bone's origin, world space.</param>
@@ -303,13 +317,13 @@ public static unsafe class Animation
     {
         position = default;
         rotation = Quaternion.Identity;
-        if (!CurrentWorld.Exists || CurrentWorld.IsServer) return false;
+        if (!CurrentWorld.Exists) return false;
         int n = Encoding.UTF8.GetByteCount(bone);
         byte* name = stackalloc byte[n + 1];
         Encoding.UTF8.GetBytes(bone, new Span<byte>(name, n));
         name[n] = 0;
         float* r = stackalloc float[7];
-        if (NativeBone((void*)CurrentWorld.NativeHost, 0, entity.Value, name, r) == 0) return false;
+        if (NativeBone((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, entity.Value, name, r) == 0) return false;
         position = new Vector3(r[0], r[1], r[2]);
         rotation = new Quaternion(r[3], r[4], r[5], r[6]);
         return true;
@@ -422,4 +436,132 @@ public static unsafe class Animation
         float* v = stackalloc float[3];
         return NativeClipVelocity(model.Id, name, v) != 0 ? new Vector3(v[0], v[1], v[2]) : Vector3.Zero;
     }
+    /// <summary>
+    /// The nearest bone of an entity's skinned model that a ray (or, with <paramref name="radius"/>, a sphere moving
+    /// along it) hits: a head shot, a hand. Every bone that moves vertices has a capsule made from the model, no setup
+    /// needed. The server poses the bones only now, on demand, with what plays at <paramref name="time"/>: pass a
+    /// lag-compensated hit's <see cref="PastHit.Time"/> and the clips are wound back to what the shooter saw (the
+    /// entity's place comes from its history). A client tests the pose it shows (cosmetic hits, aiming help).
+    /// </summary>
+    /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
+    /// <param name="origin">Where the ray starts, world space.</param>
+    /// <param name="direction">Its direction (need not be normalized).</param>
+    /// <param name="maxDistance">Range (meters).</param>
+    /// <param name="hit">The bone hit and where.</param>
+    /// <param name="time">Network time to pose at (server; 0: now).</param>
+    /// <param name="radius">More than 0: a thick ray.</param>
+    /// <returns>False: no bone within range (a shot between the legs).</returns>
+    /// <example>
+    /// <code>
+    /// // server: the coarse lag-compensated hit first, then the bones as the shooter saw them
+    /// if (History.Raycast(player, msg.ShotTime, msg.ViewTime, msg.Origin, msg.Direction, 80f, out var past, ignore: shooter) &amp;&amp; !past.World
+    ///     &amp;&amp; Animation.RaycastBones(past.Entity, msg.Origin, msg.Direction, 80f, out var bone, time: past.Time))
+    ///     Damage(past.Entity, bone.Name.EndsWith("Head") ? 100 : 25);
+    /// </code>
+    /// </example>
+    public static bool RaycastBones(EntityId entity, Vector3 origin, Vector3 direction, float maxDistance, out BoneHit hit, long time = 0, float radius = 0f)
+    {
+        hit = default;
+        if (!CurrentWorld.Exists) return false;
+        float* r = stackalloc float[8];
+        int server = CurrentWorld.IsServer ? 1 : 0;
+        if (NativeRaycastBones((void*)CurrentWorld.NativeHost, server, entity.Value, time, (float*)&origin, (float*)&direction, maxDistance, radius, r) == 0)
+            return false;
+        hit = MakeHit(entity, server, r);
+        return true;
+    }
+
+    /// <summary>The bone of an entity nearest to a sphere's center among those the sphere touches (a blade's tip, a
+    /// punch): posed like <see cref="RaycastBones"/>.</summary>
+    /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
+    /// <param name="center">The sphere's center, world space.</param>
+    /// <param name="radius">Its radius (meters).</param>
+    /// <param name="hit">The bone touched; <see cref="BoneHit.Distance"/> is from the center to the capsule (0: inside).</param>
+    /// <param name="time">Network time to pose at (server; 0: now).</param>
+    /// <returns>False: it touches no bone.</returns>
+    public static bool OverlapBones(EntityId entity, Vector3 center, float radius, out BoneHit hit, long time = 0)
+    {
+        hit = default;
+        if (!CurrentWorld.Exists) return false;
+        float* r = stackalloc float[8];
+        int server = CurrentWorld.IsServer ? 1 : 0;
+        if (NativeOverlapBones((void*)CurrentWorld.NativeHost, server, entity.Value, time, (float*)&center, radius, r) == 0) return false;
+        hit = MakeHit(entity, server, r);
+        return true;
+    }
+
+    /// <summary>An entity's hit capsules in world space, posed like <see cref="RaycastBones"/> (for tests of your own, or to
+    /// draw them).</summary>
+    /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
+    /// <param name="capsules">Filled with up to its length of capsules.</param>
+    /// <param name="time">Network time to pose at (server; 0: now).</param>
+    /// <returns>How many capsules the entity has (may be more than were written; -1: no skinned model).</returns>
+    public static int GetHitCapsules(EntityId entity, Span<HitCapsule> capsules, long time = 0)
+    {
+        if (!CurrentWorld.Exists) return -1;
+        fixed (HitCapsule* c = capsules)
+            return NativeHitCapsules((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, entity.Value, time, (float*)c, capsules.Length);
+    }
+
+    /// <summary>The name of a bone of an entity's model by its index (<see cref="BoneHit.Bone"/>, <see cref="HitCapsule.Bone"/>).</summary>
+    /// <param name="entity">An entity with a skinned <c>Model</c>.</param>
+    /// <param name="bone">The bone's index in the skeleton.</param>
+    /// <returns>The name, or null when there is no such bone.</returns>
+    public static string? BoneName(EntityId entity, int bone)
+    {
+        if (!CurrentWorld.Exists) return null;
+        return BoneNameOf(entity, CurrentWorld.IsServer ? 1 : 0, bone);
+    }
+
+    static string? BoneNameOf(EntityId entity, int server, int bone)
+    {
+        byte* buffer = stackalloc byte[256];
+        int n = NativeBoneName((void*)CurrentWorld.NativeHost, server, entity.Value, bone, buffer, 256);
+        return n < 0 ? null : Encoding.UTF8.GetString(buffer, Math.Min(n, 255));
+    }
+
+    static BoneHit MakeHit(EntityId entity, int server, float* r)
+    {
+        int bone = (int)r[7];
+        return new BoneHit
+        {
+            Bone = bone,
+            Name = BoneNameOf(entity, server, bone) ?? "",
+            Point = new Vector3(r[0], r[1], r[2]),
+            Normal = new Vector3(r[3], r[4], r[5]),
+            Distance = r[6],
+        };
+    }
+}
+
+/// <summary>Where a ray or a sphere touched a bone's hit capsule (<see cref="Animation.RaycastBones"/>,
+/// <see cref="Animation.OverlapBones"/>).</summary>
+public struct BoneHit
+{
+    /// <summary>The bone's index in the model's skeleton.</summary>
+    public int Bone;
+    /// <summary>The bone's name ("mixamorig:Head").</summary>
+    public string Name;
+    /// <summary>Where on the capsule's surface, world space.</summary>
+    public Vector3 Point;
+    /// <summary>The surface's direction there.</summary>
+    public Vector3 Normal;
+    /// <summary>From the ray's origin (an overlap: from the sphere's center to the surface, 0 inside).</summary>
+    public float Distance;
+}
+
+/// <summary>A hit capsule of a bone in world space (<see cref="Animation.GetHitCapsules"/>): the segment
+/// <see cref="A"/> - <see cref="B"/> made thick by <see cref="Radius"/>.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct HitCapsule
+{
+    /// <summary>One end of the segment.</summary>
+    public Vector3 A;
+    /// <summary>The other end.</summary>
+    public Vector3 B;
+    /// <summary>Thickness (meters).</summary>
+    public float Radius;
+    private float _bone;
+    /// <summary>The bone's index in the model's skeleton (<see cref="Animation.BoneName"/>).</summary>
+    public int Bone => (int)_bone;
 }

@@ -35,6 +35,7 @@
 #ifndef __EMSCRIPTEN__  // the UDP transport (me.net.enet) is not part of the web build
 #include "me/net/EnetTransport.h"
 #include "me/net/PortMapping.h"
+#include "me/net/Rendezvous.h"
 #endif
 #include "me/net/HttpServer.h"
 #include "me/net/SecureChannel.h"
@@ -2038,6 +2039,148 @@ static void testEnetEncryption() {
 
 // ---------------------------------------------------------------- port mapping for host co-op (me/net/PortMapping.h)
 
+// Host co-op over the internet (docs/design/network-security.md, section 6): a host registers with a rendezvous service and
+// gets a code; one guest joins by the code over a punched direct path, another through the service's relay. On one
+// machine every path is direct, so the relay is forced (punch = false); the packets still go through the relay port.
+static void testRendezvous() {
+    namespace rv = me::rendezvous;
+    // The protocol
+    rv::Message m;
+    m.type = rv::Type::JoinInfo;
+    m.code = "K7QM2X";
+    m.nonce = 0x0102030405060708ull;
+    m.publicAddress = {0xCB007105, 7777};
+    m.localAddress = {0xC0A80102, 7777};
+    m.identity[0] = 9;
+    m.relayPort = 40001;
+    m.flags = rv::kFlagRelay;
+    const std::vector<uint8_t> bytes = rv::encode(m);
+    rv::Message back;
+    CHECK(bytes.size() == rv::kMessageSize && rv::decode(bytes, back));
+    CHECK(back.type == m.type && back.code == m.code && back.nonce == m.nonce && back.publicAddress == m.publicAddress &&
+          back.localAddress == m.localAddress && back.identity == m.identity && back.relayPort == 40001 && back.flags == rv::kFlagRelay);
+    CHECK(rv::toString(m.publicAddress) == "203.0.113.5:7777");
+    std::vector<uint8_t> other = bytes;
+    other[4] = rv::kVersion + 1;
+    CHECK(!rv::decode(other, back));  // another version
+    CHECK(!rv::decode(std::span(bytes).first(40), back));
+    CHECK(rv::normalizeCode("k7qm-2x") == "K7QM2X" && rv::normalizeCode("K7QM2") == "" && rv::normalizeCode("K7QM2O") == "");
+
+    rv::Server service;
+    std::string error;
+    rv::ServerOptions options;
+    options.port = 0;
+    options.bindAddress = "127.0.0.1";
+    CHECK(service.start(options, &error));
+    if (!service.port()) {
+        std::printf("  %s\n", error.c_str());
+        return;
+    }
+    const std::string serviceAddress = "127.0.0.1:" + std::to_string(service.port());
+
+    EnetServerSettings net{.port = 47396, .maxClients = 8, .bindAddress = "127.0.0.1"};
+    net.rendezvous = serviceAddress;
+    PublicKey hostKey{};
+    auto host = listenEnet(net, &error, &hostKey);
+    CHECK(host != nullptr);
+    if (!host) {
+        std::printf("  %s\n", error.c_str());
+        return;
+    }
+    struct Side {
+        std::unique_ptr<ITransport> transport;
+        bool connected = false, closed = false;
+        std::string reason;
+        std::vector<std::string> received;
+    };
+    std::vector<ConnectionId> guests;
+    std::vector<std::string> hostReceived;
+    auto pump = [&](std::vector<Side*> sides, auto done) {
+        for (int i = 0; i < 600 && !done(); ++i) {
+            service.update();
+            host->update();
+            NetEvent ev;
+            while (host->poll(ev)) {
+                if (ev.type == NetEvent::Type::Connected) guests.push_back(ev.connection);
+                if (ev.type == NetEvent::Type::Message) {
+                    hostReceived.emplace_back(ev.data.begin(), ev.data.end());
+                    host->send(ev.connection, Channel::Reliable, ev.data);  // echo
+                }
+            }
+            host->flush();
+            for (Side* side : sides) {
+                side->transport->update();
+                while (side->transport->poll(ev)) {
+                    if (ev.type == NetEvent::Type::Connected) side->connected = true;
+                    if (ev.type == NetEvent::Type::Disconnected) {
+                        side->closed = true;
+                        side->reason.assign(ev.data.begin(), ev.data.end());
+                    }
+                    if (ev.type == NetEvent::Type::Message) side->received.emplace_back(ev.data.begin(), ev.data.end());
+                }
+                side->transport->flush();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+
+    // The host registers and gets a code.
+    TransportReach reach;
+    pump({}, [&] { return host->reach(reach) && !reach.joinCode.empty(); });
+    CHECK(reach.joinCode.size() == rv::kCodeLength && reach.publicAddress == "127.0.0.1:47396");
+    CHECK(service.stats().games == 1);
+
+    // A guest joins by the code over a direct path (the host's key comes from the service and is checked).
+    EnetJoinSettings join{.rendezvous = serviceAddress, .code = reach.joinCode};
+    Side direct{joinEnet(join, EnetClientSettings{}, &error)};
+    CHECK(direct.transport != nullptr);
+    if (!direct.transport) return;
+    pump({&direct}, [&] { return direct.connected || direct.closed; });
+    CHECK(direct.connected);
+    const std::string hello = "hello host";
+    direct.transport->send(1, Channel::Reliable, std::span(reinterpret_cast<const uint8_t*>(hello.data()), hello.size()));
+    pump({&direct}, [&] { return !direct.received.empty(); });
+    CHECK(direct.received.size() == 1 && direct.received[0] == hello);
+    CHECK(service.stats().relayedPackets == 0);
+
+    // Another one through the relay.
+    join.punch = false;
+    Side relayed{joinEnet(join, EnetClientSettings{}, &error)};
+    CHECK(relayed.transport != nullptr);
+    if (!relayed.transport) return;
+    pump({&direct, &relayed}, [&] { return relayed.connected || relayed.closed; });
+    CHECK(relayed.connected && service.stats().relays == 1);
+    const std::string relayedHello = "through the relay";
+    relayed.transport->send(1, Channel::Reliable, std::span(reinterpret_cast<const uint8_t*>(relayedHello.data()), relayedHello.size()));
+    pump({&direct, &relayed}, [&] { return !relayed.received.empty(); });
+    CHECK(relayed.received.size() == 1 && relayed.received[0] == relayedHello);
+    CHECK(guests.size() == 2 && service.stats().relayedPackets > 0);
+    std::printf("  code %s, relay: %llu packets, %llu bytes\n", reach.joinCode.c_str(), static_cast<unsigned long long>(service.stats().relayedPackets),
+                static_cast<unsigned long long>(service.stats().relayedBytes));
+
+    // A wrong code, and a key that is not the host's.
+    Side wrong{joinEnet({.rendezvous = serviceAddress, .code = reach.joinCode == "AAAAAA" ? "BBBBBB" : "AAAAAA"}, EnetClientSettings{}, &error)};
+    pump({&wrong}, [&] { return wrong.connected || wrong.closed; });
+    CHECK(!wrong.connected && wrong.reason.find("no game") != std::string::npos);
+    EnetClientSettings pinned;
+    pinned.serverKey = PublicKey{};
+    pinned.serverKey->fill(7);
+    Side impostor{joinEnet({.rendezvous = serviceAddress, .code = reach.joinCode}, pinned, &error)};
+    pump({&impostor}, [&] { return impostor.connected || impostor.closed; });
+    CHECK(!impostor.connected && impostor.closed);
+    CHECK(joinEnet({.rendezvous = serviceAddress, .code = "no!"}, EnetClientSettings{}, &error) == nullptr && error.find("not a game code") != std::string::npos);
+
+    // The host closes the game: the service forgets the code and its relays.
+    direct.transport.reset();
+    relayed.transport.reset();
+    host.reset();
+    for (int i = 0; i < 20 && service.stats().games; ++i) {
+        service.wait(10);
+        service.update();
+    }
+    CHECK(service.stats().games == 0 && service.stats().relays == 0);
+}
+
 static void testPortMapping() {
     // NAT-PMP packets
     const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
@@ -2332,6 +2475,11 @@ static void testHostCoop() {
         void disconnect(ConnectionId c) override { to.disconnect(c); }
         void update() override { to.update(); }
         void flush() override { to.flush(); }
+        bool reach(TransportReach& out) const override {  // as if a rendezvous service had answered
+            out.publicAddress = "203.0.113.5:7777";
+            out.joinCode = "K7QM2X";
+            return true;
+        }
     };
     auto friends = std::make_unique<LoopbackNetwork>(7);
     int listens = 0;
@@ -2379,6 +2527,8 @@ static void testHostCoop() {
     CHECK(session.openToNetwork(*host, 0, &error));  // C#: Session.OpenToNetwork()
     CHECK(session.openToNetworkActive() && listens == 1 && askedPort == 0);
     CHECK(session.openToNetwork(0, &error) && listens == 1);  // already open: nothing new
+    TransportReach reach;
+    CHECK(session.networkReach(*host, reach) && reach.joinCode == "K7QM2X" && reach.publicAddress == "203.0.113.5:7777");  // Session.JoinCode
 
     guest = std::make_unique<ClientHost>(friends->connect(), components, rpcs, clientSettings(project));
     for (int i = 0; i < 180; ++i) frame();
@@ -2399,7 +2549,7 @@ static void testHostCoop() {
 
     // Closed to the network: the guest is dropped, the host plays on.
     session.closeToNetwork(*host);
-    CHECK(!session.openToNetworkActive());
+    CHECK(!session.openToNetworkActive() && !session.networkReach(*host, reach));
     for (int i = 0; i < 30; ++i) frame();
     CHECK(server.clients().size() == 1 && host->connected());
     CHECK(guest->closed() || !guest->connected());
@@ -4152,6 +4302,16 @@ static void testRemoteProfiler() {
 // A future package's metric (stage 10): registered by it alone, it is in the performance statistics and
 // in a profiler recording as a counter of its own module, with nothing changed in either (a Chart binds to it
 // by name: ui_tests "charts", a metric registered after the document loaded).
+static void testPackageManifestLicense() {
+    PackageManifest m;
+    CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.licensed"}, {"license", "MIT"}}, m));
+    CHECK(m.license == "MIT");
+    PackageManifest back;
+    CHECK(PackageManifest::fromJson(m.toJson(), back) && back.license == "MIT");
+    PackageManifest none;
+    CHECK(PackageManifest::fromJson(nlohmann::json{{"id", "com.example.unlicensed"}}, none) && none.license.empty());
+}
+
 static void testFuturePackageMetric() {
     auto& recorder = profiler::Recorder::instance();
     recorder.start("Test", 100);
@@ -5952,6 +6112,7 @@ int main(int argc, char** argv) {
 #ifndef __EMSCRIPTEN__
         {"encrypted connections over ENet", testEnetEncryption},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
+        {"rendezvous, hole punching and relay for host co-op", testRendezvous},
 #endif
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
@@ -5978,6 +6139,7 @@ int main(int argc, char** argv) {
         {"performance", testPerformance},
         {"C++ sampling", testSampling},
         {"remote profiler", testRemoteProfiler},
+        {"package manifest license", testPackageManifestLicense},
         {"a future package's metric", testFuturePackageMetric},
         {"event bus", testEventBus},
         {"events in server / client hosts", testEventsInHosts},
