@@ -40,6 +40,7 @@ add_library(me_editor SHARED
     src/EventsWindow.cpp
     src/PrefsPanel.cpp
     src/EditorViewport.cpp
+    src/ScenePalette.cpp
     src/GameView.cpp
     src/InputActionsWindow.cpp
     src/ContentBrowser.cpp
