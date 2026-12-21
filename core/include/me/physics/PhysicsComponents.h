@@ -64,6 +64,58 @@ struct CharacterController {
     uint32_t layer = 0;  // collision layer 0..31, like Collider.layer
 };
 
+// A joint (constraint) connects the body of its entity (Collider + RigidBody) to another body, or to the
+// world: a door on a hinge, a drawer on a slider, a lamp on a chain, a crate welded to a cart. Simulated on
+// the server only (clients see the results through Transform). One joint per entity; a chain is one joint
+// per link, each pointing to the previous link.
+//
+// The joint is made the first time both bodies exist, from where they stand then: that pose is angle /
+// position 0 for limits and motors. Frames are given in this entity's space (anchor, axis), scaled by
+// Transform.scale like Collider.center.
+// (C#: JointType. Not called that here: me::anim::JointType is a bone limit of package me.animation.)
+enum class JointKind : uint32_t {
+    Fixed = 0,     // welded: no relative movement (breakable joints, compound objects)
+    Hinge = 1,     // turns around `axis` through `anchor` (doors, wheels, levers)
+    Slider = 2,    // moves along `axis`, no turning (drawers, elevators, pistons)
+    Point = 3,     // ball and socket at `anchor`: turns freely (ragdoll shoulders, hanging lamps)
+    Distance = 4,  // keeps `anchor` and `connectedAnchor` apart (ropes, chains, springs)
+};
+enum class JointMotor : uint32_t {
+    Off = 0,
+    Velocity = 1,  // Hinge: rad/s, Slider: m/s
+    Position = 2,  // Hinge: rad, Slider: m (from the start pose; within the limits)
+};
+
+struct Joint {
+    uint32_t type = 1;                  // JointKind
+    EntityId connected = kInvalidEntity;  // the other body; kInvalidEntity = the world (fixed in place)
+    Vec3 anchor;                        // where it joins, in this entity's space
+    Vec3 axis{0.0f, 1.0f, 0.0f};        // Hinge: turning axis, Slider: sliding direction (this entity's space)
+    Vec3 connectedAnchor;               // Distance: the point on the connected body (its space; world space without one)
+    uint32_t limits = 0;                // 1 = limitMin .. limitMax apply
+    float limitMin = 0.0f;              // Hinge: rad (-pi .. 0), Slider: m (<= 0), Distance: m
+    float limitMax = 0.0f;              // Hinge: rad (0 .. pi), Slider: m (>= 0), Distance: m
+    float spring = 0.0f;                // Hz: 0 = hard limits; > 0 = the limits (Distance: the length) are a spring
+    float damping = 0.5f;               // of the spring: 0 = keeps bouncing, 1 = no overshoot
+    uint32_t motor = 0;                 // JointMotor (Hinge, Slider)
+    float motorTarget = 0.0f;           // velocity or position, see JointMotor
+    float motorStrength = 1000.0f;      // max torque (N·m, Hinge) / force (N, Slider); 0 = the motor does nothing
+    float friction = 0.0f;              // torque (N·m) / force (N) that resists movement while the motor is off
+    float breakForce = 0.0f;            // N: the joint breaks above it; 0 = never
+    float breakTorque = 0.0f;           // N·m: the same for turning (Fixed, Hinge, Slider); 0 = never
+    uint32_t collideConnected = 0;      // 1 = the two bodies still collide with each other
+    uint32_t broken = 0;                // 1 = broke (written by the server); set back to 0 to join again where they are
+    float position = 0.0f;              // written by the server: Hinge angle (rad), Slider position (m), Distance length (m)
+};
+
+// A joint broke (Joint.breakForce / breakTorque exceeded), on the server's EventBus after the physics step.
+struct JointBroken {
+    EntityId entity = kInvalidEntity;     // the entity with the Joint
+    EntityId connected = kInvalidEntity;  // what it was joined to (kInvalidEntity = the world)
+};
+inline constexpr const char* kJointName = "MultiEngine.Joint";
+inline constexpr const char* kJointBrokenName = "MultiEngine.JointBroken";
+
 // Events of zones (Collider.trigger = 1) on the EventBus of the world whose physics found them: the
 // server's MapInstance (gameplay) and every client (cosmetics: only what that client sees, its own
 // character predicted). Emitted after each physics step, per zone in entity order: exits first, then

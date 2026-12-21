@@ -319,12 +319,21 @@ bool writeJson(const fs::path& path, const json& data, std::string* error) {
     return static_cast<bool>(out);
 }
 
-void remapAttachments(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored) {
-    const ComponentId id = world.registry().idOf(kAttachmentName);
-    if (id == kInvalidComponent) return;
-    for (EntityId e : created)
-        if (auto* a = static_cast<Attachment*>(world.get(id, e)))
-            if (auto it = fromStored.find(a->parent); it != fromStored.end()) a->parent = it->second;
+void remapEntityReferences(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored) {
+    const ComponentRegistry& registry = world.registry();
+    for (ComponentId c = 0; c < registry.count(); ++c) {
+        const ComponentDesc& desc = registry.get(c);
+        for (const FieldDesc& f : desc.fields) {
+            if (!(f.flags & kFieldEntity) || f.size != sizeof(EntityId)) continue;
+            for (EntityId e : created) {
+                auto* data = static_cast<uint8_t*>(world.get(c, e));
+                if (!data) continue;
+                EntityId stored;
+                std::memcpy(&stored, data + f.offset, sizeof(EntityId));
+                if (auto it = fromStored.find(stored); it != fromStored.end()) std::memcpy(data + f.offset, &it->second, sizeof(EntityId));
+            }
+        }
+    }
 }
 
 json saveEntityTree(const World& world, EntityId root, std::vector<EntityId>* parts) {
@@ -352,7 +361,7 @@ std::vector<EntityId> loadPrefabEntities(World& world, const json& prefab, std::
     } else {
         one(prefab);  // a single saved entity
     }
-    remapAttachments(world, created, fromStored);
+    remapEntityReferences(world, created, fromStored);
     return created;
 }
 

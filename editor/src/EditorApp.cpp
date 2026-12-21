@@ -132,6 +132,9 @@ EditorApp::EditorApp() {
         .saved =
             [this] {
                 if (!edit_.editingCells()) assets_.ensure(edit_.file());  // cells are the map's data, not an asset
+                // a prefab edited in the Scene view: its instances in other scenes and prefabs follow
+                if (edit_.editingPrefab())
+                    if (const AssetInfo* info = assets_.findByPath(edit_.file())) prefabsChanged({info->id});
                 invalidateMaps();
                 mapsPage_.indexOf.clear();  // the cell map reads the new index
                 forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::SceneSaved); });
@@ -148,6 +151,7 @@ EditorApp::EditorApp() {
                 }
             },
     });
+    edit_.setPrefabSource(prefabs_.source());  // prefab instances follow their prefabs (PrefabEditing.cpp)
 }
 EditorApp::~EditorApp() = default;
 
@@ -399,6 +403,7 @@ void EditorApp::closeProject() {
     prefabWorld_.reset();
     prefabFile_.clear();
     edit_.clear();
+    prefabs_.forgetAll();  // the next project's prefabs have other ids
     // the next project's undo starts empty; what waits in this one's trash goes to the recycle bin
     if (projectOpen_) emptyProjectTrash();
     if (filesUndo_) filesUndo_->clear();
@@ -480,11 +485,13 @@ void EditorApp::ensureSavedIgnored() {
 void EditorApp::rebuildTypes() {
     savePrefabIfChanged();
     prefabWorld_.reset();
+    prefabs_.forgetAll();  // prefabs are read with every field of the known components: the components changed
 #ifdef ME_WITH_DOTNET
     edit_.rebuildTypes(managedModule_.get(), &packages_);
 #else
     edit_.rebuildTypes(nullptr, &packages_);
 #endif
+    prefabs_.forgetAll();  // (read again with the new components' fields)
     selection_.dropDead(edit_.world());
     if (!prefabFile_.empty()) loadPrefabForEditing(prefabFile_);
 }
@@ -654,22 +661,34 @@ void EditorApp::selectAsset(const fs::path& path) {
 bool EditorApp::createPrefabFromEntity(EntityId e, const fs::path& folder) {
     World& world = edit_.world();
     if (!world.alive(e)) return false;
-    json data = edit_.saveEntity(e);
-    data.erase("editor");  // the scene's folders etc. are not part of the prefab
-    // A prefab is placed by whoever instantiates it: reset position and heading.
-    if (data["components"].contains(kTransformName)) {
-        data["components"][kTransformName]["position"] = json::array({0, 0, 0});
-        data["components"][kTransformName]["rotation"] = json::array({0, 0, 0, 1});
+    // the entity and what hangs on it (Attachment, also further down); the stored ids only link the parts
+    // (scene::loadPrefabEntities gives them new ones)
+    std::vector<EntityId> order{e};
+    for (size_t i = 0; i < order.size(); ++i)
+        for (EntityId deeper : attachedTo(world, order[i]))
+            if (std::find(order.begin(), order.end(), deeper) == order.end()) order.push_back(deeper);
+    const json all = edit_.save();  // (with up-to-date lists of the prefab instances among them)
+    std::unordered_map<EntityId, const json*> saved;
+    for (const json& entity : all["entities"]) saved[entity.value("id", kInvalidEntity)] = &entity;
+    json entities = json::array();
+    for (EntityId id : order) {
+        auto it = saved.find(id);
+        if (it == saved.end()) continue;
+        json data = *it->second;
+        // the scene's folders etc. are not part of the prefab; instances of other prefabs inside it stay linked
+        // (nested prefabs) when their whole instance comes along
+        json link = data.contains("editor") && data["editor"].is_object() && data["editor"].contains("prefab") ? data["editor"]["prefab"] : json();
+        data.erase("editor");
+        if (const auto l = link.is_object() ? scene::prefabLinkFromJson(link) : std::nullopt;
+            l && l->linked() && std::find(order.begin(), order.end(), l->instance) != order.end())
+            data["editor"] = json{{"prefab", link}};
+        entities.push_back(std::move(data));
     }
-    // what hangs on it (Attachment, also further down) goes into the prefab too; the stored ids
-    // only link the parts (scene::loadPrefabEntities gives them new ones)
-    json entities = json::array({data});
-    std::vector<EntityId> parts = attachedTo(world, e);
-    for (size_t i = 0; i < parts.size(); ++i) {
-        for (EntityId deeper : attachedTo(world, parts[i])) parts.push_back(deeper);
-        json part = edit_.saveEntity(parts[i]);
-        part.erase("editor");
-        entities.push_back(std::move(part));
+    if (entities.empty()) return false;
+    // A prefab is placed by whoever instantiates it: reset position and heading.
+    if (entities[0]["components"].contains(kTransformName)) {
+        entities[0]["components"][kTransformName]["position"] = json::array({0, 0, 0});
+        entities[0]["components"][kTransformName]["rotation"] = json::array({0, 0, 0, 1});
     }
     std::string name = "Entity";
     if (const Name* n = world.get<Name>(e); n && n->text[0]) name = n->text;
@@ -681,6 +700,20 @@ bool EditorApp::createPrefabFromEntity(EntityId e, const fs::path& folder) {
     }
     refreshAssets();
     logInfo("{}", trf("Prefab created: {}", pathToUtf8(file.lexically_relative(project_.root))));
+    // the entities become an instance of the new prefab (their old links live on inside it)
+    if (const AssetInfo* created = assets_.findByPath(file)) {
+        for (EntityId id : order) {
+            if (!world.alive(id)) continue;
+            EntityMeta meta = edit_.meta(id);
+            scene::PrefabLink link;
+            link.asset = created->id;
+            link.source = id;
+            link.instance = e;
+            meta.setPrefabLink(link);
+            edit_.setMeta(id, meta);
+        }
+        edit_.markChanged(tr("Create Prefab"));
+    }
     return true;
 }
 
@@ -714,30 +747,44 @@ EntityId EditorApp::placeAsset(AssetId asset, Vec3 position) {
         e = edit_.createEntity(pathToUtf8(info->path.stem()).c_str());
         edit_.world().add<Model>(e)->mesh = asset;
     } else if (info->type == AssetType::Prefab) {
-        json data;
-        std::string error;
-        if (!scene::readJson(info->path, data, &error)) {
-            logError("{}", error);
+        // into a prefab edited in the Scene view: a nested prefab, unless it would contain itself
+        if (edit_.editingPrefab())
+            if (const AssetInfo* self = assets_.findByPath(edit_.file()); self && prefabs_.nests(asset, self->id)) {
+                logError("{}", trf("{} cannot be placed into {}: a prefab cannot contain itself.", pathToUtf8(info->path.filename()), pathToUtf8(edit_.file().filename())));
+                return kInvalidEntity;
+            }
+        const json* resolved = prefabs_.get(asset);  // nested prefabs up to date, every entity with its stored id
+        if (!resolved) {
+            logError("{}", prefabs_.lastError());
             return kInvalidEntity;
         }
-        // the root, then its parts (Attachment); stored ids only link them
-        const json one = json::array({data});
-        const json& list = data.contains("entities") && data["entities"].is_array() && !data["entities"].empty() ? data["entities"] : one;
+        // the root, then its parts (Attachment); stored ids only link them. Every entity stays linked to the prefab.
         std::vector<EntityId> created;
+        std::vector<EntityId> sources;
         std::unordered_map<EntityId, EntityId> fromStored;
-        for (const json& entity : list) {
+        for (const json& stored : (*resolved)["entities"]) {
+            json entity = stored;
+            entity.erase("editor");  // the prefab's own folders and links are not this scene's
             const EntityId x = edit_.instantiate(entity);
             if (x == kInvalidEntity) continue;
-            if (entity.contains("id") && entity["id"].is_number_unsigned()) fromStored[entity["id"].get<EntityId>()] = x;
+            const EntityId source = stored.value("id", kInvalidEntity);
+            fromStored[source] = x;
             created.push_back(x);
+            sources.push_back(source);
             if (x != created.front()) putInCurrentFolder(x);
         }
-        scene::remapAttachments(edit_.world(), created, fromStored);
+        scene::remapEntityReferences(edit_.world(), created, fromStored);
         if (created.empty()) return kInvalidEntity;
         e = created.front();
-        EntityMeta meta = edit_.meta(e);
-        meta.prefab = asset;  // the Hierarchy can group instances by prefab
-        edit_.setMeta(e, meta);
+        for (size_t i = 0; i < created.size(); ++i) {
+            EntityMeta meta = edit_.meta(created[i]);
+            scene::PrefabLink link;
+            link.asset = asset;
+            link.source = sources[i];
+            link.instance = e;
+            meta.setPrefabLink(link);
+            edit_.setMeta(created[i], meta);
+        }
         if (!edit_.world().get<Name>(e)) std::strncpy(edit_.world().add<Name>(e)->text, pathToUtf8(info->path.stem()).c_str(), sizeof(Name::text) - 1);
     } else if (info->type == AssetType::Scene) {
         fs::path file = info->path;
@@ -1057,6 +1104,7 @@ void EditorApp::loadPrefabForEditing(const fs::path& file) {
     prefabWorld_ = std::make_unique<World>(edit_.registry());
     prefabEntity_ = kInvalidEntity;
     prefabMissing_ = json::object();
+    prefabData_ = json();
     prefabFile_ = file;
     prefabChanged_ = false;
     json data;
@@ -1065,7 +1113,10 @@ void EditorApp::loadPrefabForEditing(const fs::path& file) {
         logError("{}", error);
         return;
     }
-    json entity = data.contains("entities") && data["entities"].is_array() && !data["entities"].empty() ? data["entities"][0] : data;
+    if (!data.contains("entities") || !data["entities"].is_array()) data = json{{"version", scene::kVersion}, {"entities", json::array({data})}};
+    if (data["entities"].empty()) return;
+    prefabData_ = data;
+    json entity = data["entities"][0];  // the root: its parts and nested prefabs are edited in the Scene view (Open)
     if (entity.contains("components") && entity["components"].is_object()) {
         for (const auto& [name, fields] : entity["components"].items())
             if (!edit_.registry().find(name)) prefabMissing_[name] = fields;
@@ -1075,13 +1126,23 @@ void EditorApp::loadPrefabForEditing(const fs::path& file) {
 }
 
 void EditorApp::savePrefabIfChanged() {
-    if (!prefabChanged_ || !prefabWorld_ || prefabEntity_ == kInvalidEntity || prefabFile_.empty()) return;
+    if (!prefabChanged_ || !prefabWorld_ || prefabEntity_ == kInvalidEntity || prefabFile_.empty() || !prefabData_.is_object()) return;
     prefabChanged_ = false;
     json entity = scene::saveEntity(*prefabWorld_, prefabEntity_);
     for (const auto& [name, fields] : prefabMissing_.items()) entity["components"][name] = fields;
+    // only the root's components change: its id, links and the other entities stay as they were
+    json data = prefabData_;
+    data["entities"][0]["components"] = entity["components"];
+    data["version"] = scene::kVersion;
+    // the root may itself be an instance of a nested prefab: what it overrides there
+    scene::updatePrefabOverrides(data, prefabs_.source());
     std::string error;
-    if (!scene::writeJson(prefabFile_, json{{"version", scene::kVersion}, {"entities", json::array({entity})}}, &error))
+    if (!scene::writeJson(prefabFile_, data, &error)) {
         logError("{}", error);
+        return;
+    }
+    prefabData_ = std::move(data);
+    if (const AssetInfo* info = assets_.findByPath(prefabFile_)) prefabsChanged({info->id});  // every instance follows
 }
 
 // ============================================================================ play mode
@@ -1256,6 +1317,7 @@ void EditorApp::update(float dt) {
     }
     forEachPackage("update", [dt](EditorPackage& m) { m.update(dt); });
     scenes_.autosave(dt);
+    checkPrefabFiles(dt);
 
     // game build + processes started from the editor
     if (const auto built = build_.game.job.takeResult()) onGameBuildFinished(*built);

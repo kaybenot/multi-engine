@@ -108,6 +108,14 @@ enum class CameraProjection : uint32_t { Perspective = 0, Orthographic = 1 };
 // their own and game code moves it (follow the player, orbit, cutscenes). With several cameras
 // the one with the highest priority draws; ties go to the oldest entity. Without any camera the
 // client shows "No camera".
+//
+// Where a camera draws (docs/design/render-targets.md):
+// - targetTexture: a render texture (.rendertexture asset). The camera draws into it every frame, before the
+//   screen, and materials and UI images that use the texture show the picture (mirrors, monitors, minimaps).
+//   Such a camera never draws on the screen and is never the active camera.
+// - viewport: the part of the screen (0..1 of its width and height, from the top-left corner). The screen shows
+//   the highest-priority camera whose viewport is the whole screen, and over it every camera with a smaller
+//   viewport, lower priority first: split screen (two cameras with half the screen each), picture in picture.
 struct Camera {
     uint32_t projection = 0;          // CameraProjection
     float fieldOfView = 60.0f;        // degrees, vertical (perspective)
@@ -119,7 +127,21 @@ struct Camera {
     uint32_t volumeLayers = 0xFFFFFFFFu;  // which Volume layers affect this camera (bit mask)
     uint32_t volumeTrigger = 0;       // entity whose position picks local volumes (0 = the camera;
                                       // games set the local player so zones follow the character)
+    float viewportX = 0.0f;           // where on the screen it draws: 0..1 of the screen from the left ...
+    float viewportY = 0.0f;           // ... from the top ...
+    float viewportWidth = 1.0f;       // ... and how much of its width ...
+    float viewportHeight = 1.0f;      // ... and height (1, 1: the whole screen)
+    uint64_t targetTexture = 0;       // AssetId of a .rendertexture it draws into instead of the screen (0: the screen)
 };
+
+// The part of the screen a camera draws (its viewport clamped into the screen): x, y, width, height in 0..1.
+struct CameraViewport {
+    float x = 0.0f, y = 0.0f, width = 1.0f, height = 1.0f;
+    bool operator==(const CameraViewport&) const = default;
+};
+CameraViewport cameraViewport(const Camera& camera);
+// True when the camera draws the whole screen (viewport 0, 0, 1, 1 within a tenth of a pixel of 4K).
+bool cameraFillsScreen(const Camera& camera);
 
 enum class VolumeShape : uint32_t { Global = 0, Box = 1, Sphere = 2 };
 

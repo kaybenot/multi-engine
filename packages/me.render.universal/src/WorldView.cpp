@@ -332,13 +332,57 @@ EntityId findActiveCamera(const World& world) {
     int32_t bestPriority = 0;
     for (EntityId e : world.entitiesWith(cameraId)) {
         if (!world.has(transformId, e)) continue;
-        const int32_t priority = static_cast<const Camera*>(world.get(cameraId, e))->priority;
+        const auto* camera = static_cast<const Camera*>(world.get(cameraId, e));
+        if (camera->targetTexture != 0) continue;  // draws into a texture, not on the screen
+        const int32_t priority = camera->priority;
         if (best == kInvalidEntity || priority > bestPriority || (priority == bestPriority && e < best)) {
             best = e;
             bestPriority = priority;
         }
     }
     return best;
+}
+
+void planCameras(const World& world, CameraPlan& out) {
+    out.textures.clear();
+    out.overlays.clear();
+    out.screen = kInvalidEntity;
+    const ComponentId cameraId = viewComponents(world).camera.id;
+    const ComponentId transformId = viewComponents(world).transform.id;
+    if (cameraId == kInvalidComponent || transformId == kInvalidComponent) return;
+    auto priority = [&](EntityId e) { return static_cast<const Camera*>(world.get(cameraId, e))->priority; };
+    // lower priority first; ties: the newer entity first, so that the oldest one is drawn last (wins) as with the
+    // screen's camera
+    auto drawnBefore = [&](EntityId a, EntityId b) { return priority(a) != priority(b) ? priority(a) < priority(b) : a > b; };
+    int32_t screenPriority = 0;
+    for (EntityId e : world.entitiesWith(cameraId)) {
+        if (!world.has(transformId, e)) continue;
+        const auto* camera = static_cast<const Camera*>(world.get(cameraId, e));
+        if (camera->targetTexture != 0) {
+            out.textures.push_back(e);
+        } else if (cameraFillsScreen(*camera)) {
+            if (out.screen == kInvalidEntity || camera->priority > screenPriority || (camera->priority == screenPriority && e < out.screen)) {
+                out.screen = e;
+                screenPriority = camera->priority;
+            }
+        } else if (const CameraViewport v = cameraViewport(*camera); v.width > 0.0f && v.height > 0.0f) {
+            out.overlays.push_back(e);
+        }
+    }
+    std::sort(out.textures.begin(), out.textures.end(), drawnBefore);
+    std::sort(out.overlays.begin(), out.overlays.end(), drawnBefore);
+}
+
+PixelRect viewportPixels(const CameraViewport& v, uint32_t width, uint32_t height) {
+    if (v.width <= 0.0f || v.height <= 0.0f || width == 0 || height == 0) return {};
+    // the edges are rounded (not the sizes): viewports that touch on the screen touch in pixels too
+    auto edge = [](float f, uint32_t size) { return static_cast<uint32_t>(std::clamp(std::lround(f * static_cast<float>(size)), 0L, static_cast<long>(size))); };
+    PixelRect r;
+    r.x = std::min(edge(v.x, width), width - 1);
+    r.y = std::min(edge(v.y, height), height - 1);
+    r.width = std::max(edge(v.x + v.width, width), r.x + 1) - r.x;
+    r.height = std::max(edge(v.y + v.height, height), r.y + 1) - r.y;
+    return r;
 }
 
 SceneView cameraView(const Transform& t, const Camera& c, float aspect) {

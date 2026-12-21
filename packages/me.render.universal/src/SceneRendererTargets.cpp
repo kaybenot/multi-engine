@@ -160,8 +160,10 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
     destroyImageLater(t.depth);
     t.width = width;
     t.height = height;
-    // TRANSFER_SRC: the image may be copied (thumbnails atlas, tests reading pixels back)
-    if (!createImage(t.color, "View Color", kColorFormat, rhi::texture_usage::ColorAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc,
+    // TRANSFER_SRC: the image may be copied (thumbnails atlas, tests reading pixels back, render textures, a camera's
+    // part of the screen); TRANSFER_DST: other cameras' pictures are copied into it (split screen), or it is cleared
+    if (!createImage(t.color, "View Color", kColorFormat,
+                     rhi::texture_usage::ColorAttachment | rhi::texture_usage::Sampled | rhi::texture_usage::TransferSrc | rhi::texture_usage::TransferDst,
                      rhi::aspect::Color, t.width, t.height) ||
         // SAMPLED: renderer features read the depth (Scene Depth in full-screen passes)
         !createImage(t.depth, "View Depth", kDepthFormat, rhi::texture_usage::DepthStencilAttachment | rhi::texture_usage::Sampled, rhi::aspect::Depth,
@@ -177,6 +179,84 @@ bool SceneRenderer::ensureTarget(uint32_t width, uint32_t height) {
                                     rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
     });
     return true;
+}
+
+// ================================================================================== pictures of several cameras
+
+namespace {
+
+// A picture render() left readable (SHADER_READ_ONLY, written by the graph's last pass) <-> a transfer.
+// What sampled it before (the UI, a material) only needs to finish: no memory to make visible.
+constexpr rhi::Stages kPictureStages = rhi::stage::FragmentShader | rhi::stage::VertexShader | rhi::stage::ComputeShader | rhi::stage::ColorAttachmentOutput;
+
+void toTransfer(rhi::CommandList& cmd, rhi::Texture image, rhi::Layout to) {
+    rhi::imageBarrier(cmd, image, rhi::aspect::Color, rhi::Layout::ShaderReadOnly, to, kPictureStages, 0, rhi::stage::AllTransfer,
+                      to == rhi::Layout::TransferSrc ? rhi::access::TransferRead : rhi::access::TransferWrite);
+}
+
+void toReadable(rhi::CommandList& cmd, rhi::Texture image, rhi::Layout from) {
+    rhi::imageBarrier(cmd, image, rhi::aspect::Color, from, rhi::Layout::ShaderReadOnly, rhi::stage::AllTransfer,
+                      from == rhi::Layout::TransferDst ? rhi::access::TransferWrite : rhi::access::None,
+                      rhi::stage::VertexShader | rhi::stage::FragmentShader, rhi::access::ShaderSampledRead);
+}
+
+}  // namespace
+
+bool SceneRenderer::copyToRenderTexture(rhi::CommandList& cmd, uint64_t assetId) {
+    uint32_t width = 0, height = 0;
+    if (!ctx_ || !renderTextureSize(assetId, width, height)) return false;
+    TextureHandle handle = textureFor(assetId);
+    if (handle < 4 || handle >= textures_.size()) return false;
+    if (textures_[handle].width != width || textures_[handle].height != height || !textures_[handle].image.image) {
+        // the asset's size changed: a new image in the same slot, and every texture set that pointed at the old one
+        // is written again (materials; extensions such as terrain keep their own)
+        handle = createRenderTexture(assetId, width, height, handle);
+        if (handle < 4) {
+            texturesByAsset_.erase(assetId);
+            return false;
+        }
+        for (GpuMaterial& m : materials_)
+            if (m.alive) m.dirty = true;
+        for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(assetId);
+    }
+    const Target& from = targets_[current_];
+    const GpuTexture& to = textures_[handle];
+    if (!from.color.image) return false;
+    rhi::TextureCopy region;
+    region.src.width = region.dst.width = std::min(from.width, to.width);
+    region.src.height = region.dst.height = std::min(from.height, to.height);
+    toTransfer(cmd, from.color.image, rhi::Layout::TransferSrc);
+    toTransfer(cmd, to.image.image, rhi::Layout::TransferDst);
+    // RGBA8 -> RGBA8 sRGB: the same bytes (the picture is sRGB-encoded already), sampled as sRGB
+    cmd.copyTexture(from.color.image, rhi::Layout::TransferSrc, to.image.image, rhi::Layout::TransferDst, std::span<const rhi::TextureCopy>(&region, 1));
+    toReadable(cmd, to.image.image, rhi::Layout::TransferDst);
+    toReadable(cmd, from.color.image, rhi::Layout::TransferSrc);
+    return true;
+}
+
+void SceneRenderer::copyToTarget(rhi::CommandList& cmd, TargetHandle target, uint32_t x, uint32_t y) {
+    if (!ctx_ || target >= targets_.size() || !targets_[target].used || target == current_) return;
+    const Target& from = targets_[current_];
+    const Target& to = targets_[target];
+    if (!from.color.image || !to.color.image || x >= to.width || y >= to.height) return;
+    rhi::TextureCopy region;
+    region.dst.x = static_cast<int32_t>(x);
+    region.dst.y = static_cast<int32_t>(y);
+    region.src.width = region.dst.width = std::min(from.width, to.width - x);
+    region.src.height = region.dst.height = std::min(from.height, to.height - y);
+    toTransfer(cmd, from.color.image, rhi::Layout::TransferSrc);
+    toTransfer(cmd, to.color.image, rhi::Layout::TransferDst);
+    cmd.copyTexture(from.color.image, rhi::Layout::TransferSrc, to.color.image, rhi::Layout::TransferDst, std::span<const rhi::TextureCopy>(&region, 1));
+    toReadable(cmd, to.color.image, rhi::Layout::TransferDst);
+    toReadable(cmd, from.color.image, rhi::Layout::TransferSrc);
+}
+
+void SceneRenderer::clearPicture(rhi::CommandList& cmd, const float color[4]) {
+    const Target& t = targets_[current_];
+    if (!ctx_ || !t.color.image) return;
+    toTransfer(cmd, t.color.image, rhi::Layout::TransferDst);
+    cmd.clearColor(t.color.image, rhi::Layout::TransferDst, color);
+    toReadable(cmd, t.color.image, rhi::Layout::TransferDst);
 }
 
 void SceneRenderer::beginRingFrame(uint32_t frameIndex) {

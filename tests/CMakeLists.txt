@@ -36,6 +36,12 @@ add_dependencies(engine_tests me_packages)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)
 
+# Prefab instances and nested prefabs (docs/design/nested-prefabs.md): the core only.
+add_executable(prefab_tests prefab_tests.cpp)
+target_link_libraries(prefab_tests PRIVATE me_core)
+me_warnings(prefab_tests)
+add_test(NAME prefab_tests COMMAND prefab_tests)
+
 # Fast networked interactions (docs/design/realtime-interactions.md): scenario tests with a simulated network
 # per client, and the benchmark (run it in Release).
 add_executable(realtime_tests realtime/RealtimeTests.cpp)

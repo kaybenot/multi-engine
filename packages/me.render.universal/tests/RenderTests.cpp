@@ -27,6 +27,7 @@
 #include "WaterRenderer.h"
 #include "WaterRendering.h"
 #include "VfxRendering.h"
+#include "me/assets/AssetDatabase.h"
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/netcode/NetComponents.h"
@@ -35,7 +36,9 @@
 #include "me/render/WebGpuBackend.h"
 #endif
 #include "me/render/WorldView.h"
+#include "me/render/ClientFrame.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/rendering/RenderingAssets.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/world/Builtins.h"
 #include "me/testing/Check.h"
@@ -429,6 +432,79 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 }
 
 #include "ssgi_test.inl"
+
+// Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
+// and the editor's Game view do): each picture lands where it belongs. The cameras look at nothing, so each shows
+// its own clear color (exposure and tonemapping keep which channel is the strongest).
+void testCameraTargets(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("camera targets\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    constexpr uint64_t kMonitor = 0x7e57'0001;
+    scene.defineRenderTexture(kMonitor, 64, 32);
+    auto camera = [&](uint32_t clearColor, float x, float width, uint64_t texture) {
+        const EntityId e = world.create();
+        world.add<Transform>(e)->position = {0, 1000, 0};  // far above everything, looking at the sky's place
+        Camera* c = world.add<Camera>(e);
+        c->clearColor = clearColor;
+        c->viewportX = x;
+        c->viewportWidth = width;
+        c->targetTexture = texture;
+        return e;
+    };
+    // RGBA8 packed as 0xAABBGGRR
+    camera(0xFF0000FFu, 0.0f, 0.5f, 0);        // left half: red
+    camera(0xFFFF0000u, 0.5f, 0.5f, 0);        // right half: blue
+    camera(0xFF00FF00u, 0.0f, 1.0f, kMonitor);  // a render texture: green
+    const uint32_t W = 320, H = 180;
+    const SceneRenderer::TargetHandle output = scene.createTarget();
+    scene.setTarget(output);
+    scene.ensureTarget(W, H);
+    ClientFrame frame;
+    frame.configure({&scene, nullptr, "render_tests", false});
+    auto dominant = [](std::array<float, 3> c) { return c[0] > c[1] && c[0] > c[2] ? 0 : c[1] > c[2] ? 1 : 2; };
+    Image screen;
+    for (int f = 0; f < 3; ++f) {  // a few frames: the cameras' own targets go on from frame to frame
+        frame.begin();
+        ClientFrame::GameViewInput in;
+        in.world = &world;
+        in.aspect = static_cast<float>(W) / static_cast<float>(H);
+        CHECK(frame.prepareGameView(in));
+        app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
+        CHECK(scene.target() == output);  // the caller's target again
+        screen = readback(app.device(), scene.colorImage(), W, H);
+    }
+    screen.writePpm(outPrefix + "_split_screen.ppm");
+    const std::array<float, 3> left = screen.color(W / 4, H / 2), right = screen.color(W * 3 / 4, H / 2);
+    std::printf("  split screen: left %.2f %.2f %.2f, right %.2f %.2f %.2f\n", left[0], left[1], left[2], right[0], right[1], right[2]);
+    CHECK(dominant(left) == 0 && dominant(right) == 2);
+    CHECK(frame.cameraPlan().textures.size() == 1 && frame.cameraPlan().overlays.size() == 2);
+    const rhi::Texture monitor = scene.textureImage(kMonitor);
+    CHECK(static_cast<bool>(monitor));
+    if (monitor) {
+        const Image picture = readback(app.device(), monitor, 64, 32);
+        picture.writePpm(outPrefix + "_render_texture.ppm");
+        const std::array<float, 3> c = picture.color(32, 16);
+        std::printf("  render texture: %.2f %.2f %.2f\n", c[0], c[1], c[2]);
+        CHECK(dominant(c) == 1);
+    }
+    // the cameras go: their targets with them, the screen is black
+    for (EntityId e : std::vector<EntityId>(world.entitiesWith(reg.idOf(kCameraName)))) world.destroy(e);
+    ClientFrame::GameViewInput in;
+    in.world = &world;
+    in.aspect = static_cast<float>(W) / static_cast<float>(H);
+    CHECK(!frame.prepareGameView(in));
+    app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
+    const std::array<float, 3> black = readback(app.device(), scene.colorImage(), W, H).color(W / 4, H / 2);
+    CHECK(black[0] < 0.05f && black[1] < 0.05f && black[2] < 0.05f);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(output);
+}
 
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
@@ -1511,6 +1587,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         CHECK(g_vulkanErrors == errorsBefore);
     }
 
+    testCameraTargets(app, scene, outPrefix);
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
 
@@ -1674,6 +1751,97 @@ void testCameras() {
     cam.clearColor = 0xFF0080FF;
     v = cameraView(t, cam, 1.0f);
     CHECK(std::abs(v.clearColor[0] - 1.0f) < 1e-6f && std::abs(v.clearColor[1] - 128.0f / 255.0f) < 1e-6f && v.clearColor[2] == 0.0f);
+}
+
+// Where cameras draw (docs/design/render-targets.md): render textures before the screen, the full-screen camera
+// with the highest priority, cameras with a smaller viewport over it; viewports in pixels; .rendertexture files.
+void testCameraPlan() {
+    std::printf("camera plan\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    CameraPlan plan;
+    planCameras(world, plan);
+    CHECK(plan.empty() && !plan.showsScreen());
+
+    const EntityId main = world.create(), monitor = world.create(), mirror = world.create();
+    world.add<Transform>(main);
+    world.add<Camera>(main);
+    // a security camera with a high priority draws into its texture: it never takes the screen
+    world.add<Transform>(monitor);
+    Camera* m = world.add<Camera>(monitor);
+    m->priority = 50;
+    m->targetTexture = 0x1234;
+    world.add<Transform>(mirror);
+    Camera* r = world.add<Camera>(mirror);
+    r->priority = -5;
+    r->targetTexture = 0x5678;
+    CHECK(findActiveCamera(world) == main);
+    planCameras(world, plan);
+    CHECK(plan.screen == main && plan.overlays.empty());
+    CHECK(plan.textures.size() == 2 && plan.textures[0] == mirror && plan.textures[1] == monitor);  // lower priority first
+
+    // split screen: two halves and no full-screen camera; the screen starts black, the halves are drawn over it
+    world.get<Camera>(main)->viewportWidth = 0.5f;
+    const EntityId second = world.create();
+    world.add<Transform>(second);
+    Camera* s = world.add<Camera>(second);
+    s->viewportX = 0.5f;
+    s->viewportWidth = 0.5f;
+    s->priority = 1;
+    planCameras(world, plan);
+    CHECK(plan.screen == kInvalidEntity && plan.showsScreen());
+    CHECK(plan.overlays.size() == 2 && plan.overlays[0] == main && plan.overlays[1] == second);
+    CHECK(findActiveCamera(world) == second);  // the active one (audio, streaming, the game's UI): the highest priority
+    // picture in picture: a full-screen camera under a small one, whatever their priorities
+    world.get<Camera>(main)->viewportWidth = 1.0f;
+    world.get<Camera>(main)->priority = 10;
+    Camera* pip = world.get<Camera>(second);
+    pip->viewportX = 0.7f;
+    pip->viewportY = 0.05f;
+    pip->viewportWidth = 0.25f;
+    pip->viewportHeight = 0.25f;
+    planCameras(world, plan);
+    CHECK(plan.screen == main && plan.overlays.size() == 1 && plan.overlays[0] == second);
+    // an empty viewport draws nothing; a camera without a Transform neither
+    pip->viewportWidth = 0.0f;
+    const EntityId loose = world.create();
+    world.add<Camera>(loose)->viewportWidth = 0.5f;
+    planCameras(world, plan);
+    CHECK(plan.screen == main && plan.overlays.empty());
+
+    // viewports are clamped into the screen; edges are rounded, so halves touch without a gap or an overlap
+    Camera c;
+    c.viewportX = -0.5f;
+    c.viewportY = 0.75f;
+    c.viewportWidth = 2.0f;
+    c.viewportHeight = 0.5f;
+    CHECK((cameraViewport(c) == CameraViewport{0.0f, 0.75f, 1.0f, 0.25f}));
+    CHECK(!cameraFillsScreen(c) && cameraFillsScreen(Camera{}));
+    const PixelRect left = viewportPixels({0.0f, 0.0f, 0.5f, 1.0f}, 1921, 1080), right = viewportPixels({0.5f, 0.0f, 0.5f, 1.0f}, 1921, 1080);
+    CHECK(left.x == 0 && left.x + left.width == right.x && right.x + right.width == 1921 && left.height == 1080);
+    const PixelRect quarter = viewportPixels({0.5f, 0.5f, 0.5f, 0.5f}, 1920, 1080);
+    CHECK((quarter == PixelRect{960, 540, 960, 540}));
+    CHECK(viewportPixels({0.999f, 0.0f, 0.001f, 1.0f}, 100, 100).width == 1);  // never less than a pixel
+    CHECK(viewportPixels({0.0f, 0.0f, 0.0f, 1.0f}, 100, 100).width == 0);
+
+    // .rendertexture: the size, clamped; what is not JSON is refused
+    RenderTextureAsset rt;
+    CHECK(parseRenderTexture(R"({"version": 1, "width": 300, "height": 20000})", rt) && rt.width == 300 && rt.height == RenderTextureAsset::kMaxSize);
+    CHECK(parseRenderTexture(renderTextureJson({256, 128}), rt) && rt.width == 256 && rt.height == 128);
+    CHECK(parseRenderTexture("{}", rt) && rt.width == RenderTextureAsset{}.width);
+    std::string error;
+    CHECK(!parseRenderTexture("[1, 2]", rt, &error) && !error.empty());
+    CHECK(AssetDatabase::typeFromExtension("Assets/Mirror.rendertexture") == AssetType::RenderTexture);
+    // a render texture that is no asset (tests, tools); every other id is none
+    SceneRenderer renderer;
+    uint32_t w = 0, h = 0;
+    CHECK(!renderer.renderTextureSize(0x1234, w, h));
+    renderer.defineRenderTexture(0x1234, 640, 0);
+    CHECK(renderer.renderTextureSize(0x1234, w, h) && w == 640 && h == 1);
 }
 
 // Volume profiles: parsing, blending by weight, discrete values, box / sphere falloff, priorities.
@@ -1841,6 +2009,7 @@ int main(int argc, char** argv) {
     testCache();
     testCulling();
     testCameras();
+    testCameraPlan();
     testVolumes();
     testSunTransmittance();
     testShaderVariants();

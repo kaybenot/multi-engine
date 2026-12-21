@@ -67,15 +67,17 @@ bool writeJson(const std::filesystem::path& path, const nlohmann::json& data, st
 
 // A prefab is a small scene: its first entity is the root, the others usually hang on it with
 // Attachment (a weapon, wheels, the parts of a building). Their stored ids ("id") only link them:
-// loading gives them new ids and points every Attachment::parent inside the prefab to the new one.
+// loading gives them new ids and points every entity field inside the prefab (Attachment::parent, Joint::connected)
+// to the new one.
 // Returns the created entities, the root first.
 std::vector<EntityId> loadPrefabEntities(World& world, const nlohmann::json& prefab, std::vector<std::string>* warnings = nullptr);
 // An entity with everything attached to it (Attachment, at any depth) as a prefab: the root first, then its
 // parts, with their ids, so loadPrefabEntities() rebuilds the whole thing in another world (a player's character
 // with its weapon going to another map). `parts` (optional) gets the attached entities, without the root.
 nlohmann::json saveEntityTree(const World& world, EntityId root, std::vector<EntityId>* parts = nullptr);
-// Points Attachment::parent of `created` from stored ids to the entities created for them.
-void remapAttachments(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored);
+// Points the entity fields (kFieldEntity: Attachment::parent, Joint::connected, ...) of `created` from stored ids to
+// the entities created for them. Ids of entities that were not stored with them stay as they are.
+void remapEntityReferences(World& world, const std::vector<EntityId>& created, const std::unordered_map<EntityId, EntityId>& fromStored);
 
 // Prefab instantiation with a small cache (reloads a prefab when its file changes).
 // Used by the server at run time (e.g. a C# spawner calling World.Instantiate).
