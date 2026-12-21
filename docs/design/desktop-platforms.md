@@ -88,3 +88,20 @@ on Apple Silicon). What that means:
 
 - Found on the way: the installed `bin/slang/slangc` of the Linux release could not start, because its libraries
   (`../lib`) were not installed; they now go to `bin/lib`.
+- The first Linux and macOS CI runs found portability bugs that Windows never showed:
+  - a MIDI reader computed a track's end before reading its length (C++ leaves the order of evaluation open; MSVC
+    and GCC differ);
+  - `float` `std::from_chars` exists in Apple's libc++ only from macOS 26 (`std::strtof` now), and libc++ has no
+    `clock_cast` / `zoned_time` (file times are formatted by hand);
+  - `pthread_t` is a pointer on macOS (`pthread_threadid_np` for the profiler's thread ids), and Clang's function
+    names (`(anonymous namespace)::foo`) broke the profiler's zone name parser;
+  - assimp's bundled zlib defines `fdopen` away, which the macOS SDK rejects: macOS uses the system zlib.
+- Floating point: Clang contracts `a * b + c` into a fused multiply-add by default, which on ARM64 changed
+  simulation results (a server on Windows and a predicting client on a Mac must compute the same). The engine, and
+  packages built against the SDK, compile with `-ffp-contract=off` with GCC and Clang.
+- The standard random distributions are implementation-defined: libc++ gives other numbers than libstdc++ and MSVC.
+  The test demo maps `mt19937`'s output itself, so the replication fingerprint is the same on every platform. Game
+  code that must agree between platforms should do the same.
+- .NET 8 allocates in one query the zero-allocation test checks; .NET 10 (used through `RollForward`) does not, so
+  CI installs both.
+- Known: the pipeline cache GPU test fails one check on Mesa's lavapipe (software Vulkan); CI does not run GPU tests.
