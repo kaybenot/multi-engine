@@ -687,7 +687,7 @@ Every package has its own documentation page with a usage example (`packages/<id
 // packages/<id>/package.json (the same in a project's Packages/<id>/)
 {
   "id": "me.physics", "displayName": "Physics (Jolt)", "version": "0.4.0", "engine": "0.4.0",
-  "category": "Simulation", "description": "...",
+  "category": "Simulation", "description": "...", "author": "...", "license": "MIT",   // SPDX identifier
   "dependencies": { "me.netcode": "^0.4.0" },   // ranges: ^ ~ >= = *
   "contexts": ["server", "client", "editor"],
   "native": ["runtime", "editor"],              // me.physics.dll, me.physics.editor.dll
@@ -724,7 +724,7 @@ When loading, the engine checks the package's ABI version (`kPackageAbiVersion`)
 
 ```jsonc
 { "packages": [
-  { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...",
+  { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...", "license": "MIT",
     "description": "...", "git": "https://github.com/example/inventory.git", "tag": "v1.0.0" }
 ] }
 ```

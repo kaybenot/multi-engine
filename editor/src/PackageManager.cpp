@@ -410,6 +410,7 @@ void EditorApp::drawPackageManager() {
             field(tr("Version"), m.version);
             field(tr("Engine"), m.engine.empty() ? std::string() : ">= " + m.engine);
             field(tr("Author"), m.author);
+            field(tr("License"), m.license);
             field(tr("Link"), m.url);
             if (project)
                 for (const ProjectPackage& p : packages)
@@ -518,6 +519,7 @@ void EditorApp::drawPackageManager() {
                 field(tr("Id"), id);
                 field(tr("Version"), r.value("version", ""));
                 field(tr("Author"), r.value("author", ""));
+                field(tr("License"), r.value("license", ""));
                 field(tr("Source"), r.value("git", ""));
                 const bool installed = catalog.find(id) != nullptr;
                 ImGui::BeginDisabled(installed || git_.busy() || r.value("git", "").empty());

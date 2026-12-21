@@ -6,6 +6,7 @@
   "category": "Gameplay",
   "description": "Projectiles on known paths for fast networked gameplay: a ballistic projectile is sent once when it starts (origin, velocity, gravity, drag, seed, time, owner, type) and every machine computes it as a function of time, with no traffic while it flies. Changes of course (a deflection, a capture) add a segment from a time; late clients catch the new path up smoothly. The static world is hit on every machine, entities on the server as interaction requests judged as the target saw the projectile. The shooter sees its shot at once (predicted, back-dated on the server to its input). Thousands in dense arrays.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
     "me.netcode": "^0.4.1",
     "me.interactions": "^0.1.0"

@@ -6,6 +6,7 @@
   "category": "Audio",
   "description": "Instruments for the me.audio package: a subtractive synthesizer (two band-limited oscillators, sub, noise, unison, a resonant filter with its envelope, an LFO, glide, mono or poly) and a sampler (sounds of the project over keys and velocities, round robin, crossfaded loops, a drum kit with choke groups; SFZ and SoundFont 2 import). Instrument tracks of audio events play their note patterns with them; the Audio Designer edits the notes in a piano roll and a step sequencer.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
     "me.audio": "^0.5.0"
   },
