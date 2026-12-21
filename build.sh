@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ===========================================================================
-#  Multi Engine - build on Linux (the counterpart of build.bat; no IDE needed)
+#  Multi Engine - build on Linux and macOS (the counterpart of build.bat; no IDE needed)
 #
 #    ./build.sh                     engine + editor + tests (Release)
 #    ./build.sh debug               the same in Debug (a several times slower editor: to debug the engine)
@@ -10,15 +10,18 @@
 #    ./build.sh runtime             only the game executables (GameServer + GameClient)
 #    ./build.sh server              only the dedicated server (no graphics libraries needed)
 #    ./build.sh editor [args]       build and start the editor
-#    ./build.sh clean               remove build/linux-* and bin/
+#    ./build.sh clean               remove build/linux-* (build/macos-*) and bin/
 #
-#  Output: build/linux-<config>/bin. The Windows editor uses "./build.sh release runtime"
-#  (or "server") through WSL to make Linux game builds.
+#  Output: build/linux-<config>/bin (build/macos-<config>/bin on a Mac). The Windows editor uses
+#  "./build.sh release runtime" (or "server") through WSL to make Linux game builds.
 #
 #  Needs: CMake 3.20+, a C++20 compiler (g++ 13+ / clang 17+), ninja; for the client and the
 #  editor also the X11/Wayland development packages, e.g. on Ubuntu:
 #    sudo apt install build-essential cmake ninja-build libx11-dev libxext-dev libxrandr-dev \
 #         libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
+#  macOS (Apple Silicon, macOS 14+): the Xcode command line tools (xcode-select --install) and
+#    brew install cmake ninja
+#  Vulkan comes from MoltenVK, which the build downloads and puts next to the executables.
 #  The editor and C# need the .NET 8+ SDK (dotnet).
 #  Extra CMake options: ME_CMAKE_ARGS="-DSOME_OPTION=ON" ./build.sh
 #
@@ -57,10 +60,11 @@ if [ -z "$CONFIG" ]; then
     if [ "$ACTION" = test ]; then CONFIG=Debug; else CONFIG=Release; fi
 fi
 LOWER=$(echo "$CONFIG" | tr '[:upper:]' '[:lower:]')
-BUILDDIR="build/linux-$LOWER"
+if [ "$(uname -s)" = Darwin ]; then OS=macos; else OS=linux; fi
+BUILDDIR="build/$OS-$LOWER"
 
 if [ "$ACTION" = clean ]; then
-    rm -rf build/linux-* bin
+    rm -rf "build/$OS-"* bin
     echo "Cleaned."
     exit 0
 fi

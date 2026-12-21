@@ -144,6 +144,9 @@ public:
 
     // ---- Vulkan-only: native handles (the backend, AppWindow, places marked Vulkan-only)
     VkInstance instance() const { return instance_; }
+    /// vkGetInstanceProcAddr of the Vulkan library the context was made with (a PFN_vkGetInstanceProcAddr), or null:
+    /// other libraries load their Vulkan functions through it (bindVulkan).
+    void* instanceProcAddr() const { return getInstanceProcAddr_; }
     VkPhysicalDevice physicalDevice() const { return gpu_; }
     VkDevice device() const { return device_; }
     VkQueue queue() const { return queue_; }
@@ -223,6 +226,7 @@ private:
     SDL_Window* window_ = nullptr;
     ContextSettings settings_;
     VkInstance instance_ = VK_NULL_HANDLE;
+    void* getInstanceProcAddr_ = nullptr;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
     VkSurfaceKHR surface_ = VK_NULL_HANDLE;
     VkPhysicalDevice gpu_ = VK_NULL_HANDLE;
@@ -334,7 +338,9 @@ __attribute__((visibility("hidden")))
 #endif
 inline void bindVulkan(const VulkanContext& context) {
     if (vkCmdDraw && vkGetDeviceQueue) return;
-    if (volkInitialize() != VK_SUCCESS) return;
+    // the library the context was made with (SDL's: MoltenVK on macOS), else the system's loader
+    if (context.instanceProcAddr()) volkInitializeCustom(reinterpret_cast<PFN_vkGetInstanceProcAddr>(context.instanceProcAddr()));
+    else if (volkInitialize() != VK_SUCCESS) return;
     volkLoadInstanceOnly(context.instance());
     volkLoadDevice(context.device());
     aliasVulkanFunctions();

@@ -235,7 +235,11 @@ int copyLibrary(const fs::path& dir, const std::string& base, GamePlatform platf
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         const std::string name = pathToUtf8(entry.path().filename());
-        const bool match = name == file || (platform == GamePlatform::Linux && name.rfind(file + ".", 0) == 0);
+        // versioned names next to the plain one: libSDL3.so.0 (Linux), libSDL3.0.dylib (macOS)
+        const std::string macBase = "lib" + base + ".";
+        const bool match = name == file || (platform == GamePlatform::Linux && name.rfind(file + ".", 0) == 0) ||
+                           (platform == GamePlatform::MacOS && name.rfind(macBase, 0) == 0 && name.ends_with(".dylib") &&
+                            name.find_first_not_of("0123456789.", macBase.size()) == name.size() - 5);
         if (!match || entry.is_directory()) continue;
         if (entry.is_symlink()) {
             fs::create_directories(to, ec);
@@ -280,6 +284,11 @@ bool copyPackages(const GameBuildInput& in, const fs::path& binDir, const std::v
             const int n = copyLibrary(binDir, lib, in.platform, to, error);
             if (n < 0) return false;
             if (n == 0) log("build:   warning: " + libraryFile(lib, in.platform) + " (needed by " + id + ") not found in " + pathToUtf8(binDir));
+        }
+        // Vulkan on macOS: MoltenVK next to the game (players need no Vulkan SDK)
+        if (id == "me.graphics" && in.platform == GamePlatform::MacOS && copyLibrary(binDir, "MoltenVK", in.platform, to, error) < 1) {
+            if (error && error->empty()) *error = "libMoltenVK.dylib (Vulkan on macOS) is not in " + pathToUtf8(binDir);
+            return false;
         }
         for (const std::string& name : m->managed) {
             fs::path from = in.engineManagedDir / (name + ".dll");
@@ -354,8 +363,8 @@ ToolchainStatus checkToolchain(GamePlatform platform) {
         return s;
     }
     if (platform == GamePlatform::MacOS) {
-        s.summary = "Not supported yet";
-        s.help = "macOS builds need a Mac with Xcode and MoltenVK (Vulkan on Metal). Build the engine on a Mac when this is supported.";
+        s.summary = "Only on a Mac";
+        s.help = "macOS games are built by the editor running on a Mac (Apple's tools do not run on other systems).";
         return s;
     }
     if (platform == GamePlatform::Linux && hostPlatform() == GamePlatform::Windows) {

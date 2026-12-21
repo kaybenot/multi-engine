@@ -30,14 +30,21 @@
 
 # Shared library defaults: everything exported (see core/include/me/core/Export.h), output next
 # to the executables, found there at run time on Linux too.
+if(NOT ME_RPATH)  # set by the engine's CMakeLists.txt; the SDK includes this file without it
+    if(APPLE)
+        set(ME_RPATH "@loader_path")
+    else()
+        set(ME_RPATH "$ORIGIN")
+    endif()
+endif()
 function(me_shared_library target)
     set_target_properties(${target} PROPERTIES
         WINDOWS_EXPORT_ALL_SYMBOLS ON
         RUNTIME_OUTPUT_DIRECTORY ${ME_BIN_DIR}
         LIBRARY_OUTPUT_DIRECTORY ${ME_BIN_DIR}
         ARCHIVE_OUTPUT_DIRECTORY ${ME_LIB_DIR}
-        BUILD_RPATH "$ORIGIN"
-        INSTALL_RPATH "$ORIGIN")
+        BUILD_RPATH "${ME_RPATH}"
+        INSTALL_RPATH "${ME_RPATH}")
     foreach(config Debug Release RelWithDebInfo MinSizeRel)
         string(TOUPPER ${config} upper)
         set_target_properties(${target} PROPERTIES

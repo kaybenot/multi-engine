@@ -27,6 +27,24 @@ if(WIN32)
     target_compile_definitions(me_volk PRIVATE VK_USE_PLATFORM_WIN32_KHR)
 endif()
 
+# --- MoltenVK: Vulkan on macOS (over Metal). Prebuilt, next to the executables (libMoltenVK.dylib), which
+# me.graphics loads directly (no Vulkan loader needed; a Vulkan SDK's loader is used instead with ME_VULKAN_LIBRARY).
+if(APPLE)
+    set(ME_MOLTENVK_VERSION 1.4.1)
+    FetchContent_Declare(moltenvk
+        URL https://github.com/KhronosGroup/MoltenVK/releases/download/v${ME_MOLTENVK_VERSION}/MoltenVK-macos.tar
+        SOURCE_SUBDIR __no_cmake__)
+    FetchContent_MakeAvailable(moltenvk)
+    set(_mvk_dylib ${moltenvk_SOURCE_DIR}/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib)
+    if(NOT EXISTS ${_mvk_dylib})
+        file(GLOB_RECURSE _mvk_dylib ${moltenvk_SOURCE_DIR}/*/libMoltenVK.dylib)
+        list(GET _mvk_dylib 0 _mvk_dylib)
+    endif()
+    file(MAKE_DIRECTORY ${ME_BIN_DIR})
+    configure_file(${_mvk_dylib} ${ME_BIN_DIR}/libMoltenVK.dylib COPYONLY)
+    install(FILES ${_mvk_dylib} DESTINATION bin)
+endif()
+
 # --- Vulkan Memory Allocator (header-only; implemented in me.graphics) ------------------
 me_fetch_sources(vma https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/archive/refs/tags/v3.5.0.tar.gz)
 

@@ -167,7 +167,12 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     window_ = window;
     settings_ = settings;
 
-    if (volkInitialize() != VK_SUCCESS) {
+    // The Vulkan library SDL loaded for the window (on macOS MoltenVK next to the executable, see
+    // AppWindow::init): volk takes its entry point, so the surface and the instance come from one library.
+    getInstanceProcAddr_ = reinterpret_cast<void*>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+    const VkResult loaded = getInstanceProcAddr_ ? (volkInitializeCustom(reinterpret_cast<PFN_vkGetInstanceProcAddr>(getInstanceProcAddr_)), VK_SUCCESS)
+                                                 : volkInitialize();
+    if (loaded != VK_SUCCESS) {
         if (error) *error = "Vulkan is not installed on this computer (no Vulkan driver). " + std::string(kRequirement);
         return false;
     }
@@ -198,6 +203,15 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         debugUtils_ = true;
     }
+    // MoltenVK (macOS) is a "portability" implementation: through a Vulkan loader it is listed only when
+    // the instance asks for it, and devices must enable VK_KHR_portability_subset (below).
+    bool portability = false;
+    if (hasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        portability = true;
+    }
+    if (hasInstanceExtension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) && volkGetInstanceVersion() < VK_API_VERSION_1_1)
+        extensions.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
     if (settings_.validation) {
         if (hasLayer("VK_LAYER_KHRONOS_validation")) {
             layers.push_back("VK_LAYER_KHRONOS_validation");
@@ -222,6 +236,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
 
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
+    if (portability) ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     ici.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     ici.ppEnabledExtensionNames = extensions.data();
     ici.enabledLayerCount = static_cast<uint32_t>(layers.size());
@@ -352,6 +367,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
                 deviceFault_ = true;
             }
         }
+        // a portability implementation (MoltenVK) must have it enabled when it lists it
+        if (has("VK_KHR_portability_subset")) deviceExtensions.push_back("VK_KHR_portability_subset");
         if (has(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
             deviceExtensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
             calibratedTimestamps_ = true;

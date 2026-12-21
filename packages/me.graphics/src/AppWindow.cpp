@@ -163,6 +163,20 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
         return false;
     }
     sdl_ = true;
+#ifdef __APPLE__
+    // Vulkan on macOS is MoltenVK, shipped next to the executable (no Vulkan SDK needed). ME_VULKAN_LIBRARY names
+    // another one (e.g. a Vulkan SDK's libvulkan.1.dylib, for the validation layers); SDL loads it for the window and
+    // VulkanContext takes its functions from SDL.
+    if (!SDL_GetHint(SDL_HINT_VULKAN_LIBRARY)) {
+        std::string library;
+        if (const char* chosen = SDL_getenv("ME_VULKAN_LIBRARY"); chosen && *chosen) library = chosen;
+        else if (const char* base = SDL_GetBasePath()) {
+            std::error_code ec;
+            if (std::filesystem::exists(std::filesystem::path(base) / "libMoltenVK.dylib", ec)) library = std::string(base) + "libMoltenVK.dylib";
+        }
+        if (!library.empty()) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, library.c_str());
+    }
+#endif
 
     // --- the API (docs/design/rhi.md §7): the one asked for first, then (backendFallback) the other.
     // Each attempt gets a new hidden window: Vulkan needs SDL_WINDOW_VULKAN, which cannot be created
