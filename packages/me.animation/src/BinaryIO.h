@@ -18,6 +18,7 @@ public:
         data_.insert(data_.end(), b, b + n);
     }
     void u8(uint8_t v) { raw(&v, 1); }
+    void u16(uint16_t v) { raw(&v, 2); }
     void u32(uint32_t v) { raw(&v, 4); }
     void i32(int32_t v) { raw(&v, 4); }
     void u64(uint64_t v) { raw(&v, 8); }
@@ -90,6 +91,7 @@ public:
         return v;
     }
     uint8_t u8() { return get<uint8_t>(); }
+    uint16_t u16() { return get<uint16_t>(); }
     uint32_t u32() { return get<uint32_t>(); }
     bool u32(uint32_t& v) {
         v = u32();

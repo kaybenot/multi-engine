@@ -629,11 +629,12 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         if (!copyContent(p.root, side.dir / "Content", files, error, runsServer || clientNavMesh)) return false;
         // what packages own of the content (me.audio: the Audio/ folder of the client, sounds compressed)
         if (in.packageContent && !in.packageContent(side.dir / "Content", client, runsServer, files, error)) return false;
-        // animation clips: the server reads their metadata (lengths) too, clients the keys;
-        // collision meshes (Mesh colliders) and terrain height fields (.hcol): both simulate them
+        // animation clips: the server reads their metadata (lengths) too, clients the keys; skeletons: clients pose
+        // models, the server poses bones on demand (hit capsules); collision meshes (Mesh colliders) and terrain
+        // height fields (.hcol): both simulate them
         for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
             const fs::path ext = entry.path().extension();
-            if (ext != ".anim" && ext != ".col" && ext != ".hcol" && ext != ".action") continue;  // .action: package me.actions
+            if (ext != ".anim" && ext != ".skel" && ext != ".col" && ext != ".hcol" && ext != ".action") continue;  // .action: package me.actions
             if (!copyFile(entry.path(), side.dir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++files;
         }
@@ -715,15 +716,11 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
         return true;
     };
     if (in.serverOnly) return packSides();
-    // Client only: converted meshes (+ skeletons), textures, compiled shader graphs and visual effects (.vfxc,
-    // package me.vfx), and the engine's shaders.
+    // Client only: converted meshes, textures, compiled shader graphs and visual effects (.vfxc, package me.vfx), and
+    // the engine's shaders.
     int meshes = 0, textures = 0, materials = 0, effects = 0;
     for (const auto& entry : fs::directory_iterator(p.libraryDir() / "Imported", ec)) {
         const fs::path ext = entry.path().extension();
-        if (ext == ".skel") {
-            if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
-            continue;
-        }
         if (ext == ".vfxc") {
             if (!copyFile(entry.path(), clientDir / "Content" / "Library" / "Imported" / entry.path().filename(), error)) return false;
             ++effects;
