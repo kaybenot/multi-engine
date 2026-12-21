@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Simulation",
-  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody and CharacterController components, zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody, CharacterController and Joint (hinges, sliders, ropes, welds) components, zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
   "author": "Multi Engine",
   "url": "https://github.com/jrouwe/JoltPhysics",
   "dependencies": {
@@ -37,6 +37,11 @@
       "displayName": "Zones and Queries",
       "description": "A launch pad zone (Collider.TriggerBox + TriggerEntered / TriggerExited) throws crates up; a blast pushes every crate nearby (Physics.OverlapSphere) and a sphere cast finds the crate under the drop point. The crates are on the Item collision layer of the project template (Project Settings > Physics; add it if your project has no such layer). Press Play after importing.",
       "path": "Samples~/ZonesAndQueries"
+    },
+    {
+      "displayName": "Joints",
+      "description": "A door on a hinge driven by a motor, a drawer on a slider that stops at its limit, a chain of ball-and-socket links and a shelf welded to a post that breaks off when a heavy ball lands on it (JointBroken). Press Play after importing.",
+      "path": "Samples~/Joints"
     }
   ]
 }

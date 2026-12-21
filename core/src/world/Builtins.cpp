@@ -16,7 +16,7 @@ void registerBuiltins(ComponentRegistry& registry) {
                             });
     registry.add<Name>(kNameName, {ME_FIELD(Name, text, String, None)});
     registry.add<Attachment>(kAttachmentName, {
-                                                  ME_FIELD(Attachment, parent, UInt, Reliable),
+                                                  ME_FIELD_ENTITY(Attachment, parent, Reliable),
                                                   ME_FIELD(Attachment, localPosition, Vec3, Reliable),
                                                   ME_FIELD(Attachment, localRotation, Quat, Reliable),
                                                   ME_FIELD(Attachment, bone, String, Reliable),

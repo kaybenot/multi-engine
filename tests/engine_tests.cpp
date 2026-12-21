@@ -2679,6 +2679,185 @@ static void testPhysicsWorld() {
     CHECK(physics.bodyCount() == 2);
 }
 
+// Joints (Joint: Jolt constraints): a hinged door with limits and a motor, a slider, a pendulum on a distance
+// joint, welds that break (JointBroken), joined bodies that do not collide, a body made again keeps its joint,
+// clients simulate none, and prefabs point Joint.connected to the entities they create.
+static void testPhysicsJoints() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 30;
+    const float pi = 3.14159265f;
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    std::vector<JointBroken> broken;
+    auto tick = [&] {
+        physics.sync(world, dt);
+        physics.step(world, dt);
+        world.events().endFrame();
+    };
+    auto joined = [&](EntityId e, Joint joint) {
+        *world.add<Joint>(e) = joint;
+        return world.get<Joint>(e);
+    };
+    // where a point given in an entity's space (scaled) is now
+    auto worldPoint = [&](EntityId e, Vec3 local) {
+        const Transform* t = world.get<Transform>(e);
+        return t->position + rotate(normalize(t->rotation), local);
+    };
+    auto near = [](Vec3 a, Vec3 b, float eps) { return std::sqrt(distanceSq(a, b)) < eps; };
+
+    addBox(world, {0, -1, 0}, {100, 1, 100}, BodyMotion::Static, false);
+
+    // ---- a door (1 m wide, 2 m tall) hinged to the world at its left edge, opening up to 90 degrees one way
+    const EntityId door = addBox(world, {0, 0.5f, 0}, {1, 2, 0.1f}, BodyMotion::Dynamic, true);
+    Joint hinge;
+    hinge.type = static_cast<uint32_t>(JointKind::Hinge);
+    hinge.anchor = {-0.5f, 1, 0};
+    hinge.axis = {0, 1, 0};
+    hinge.limits = 1;
+    hinge.limitMin = -pi / 2;
+    hinge.limitMax = 0;
+    hinge.motor = static_cast<uint32_t>(JointMotor::Velocity);
+    hinge.motorTarget = -2.0f;  // rad/s: opens
+    joined(door, hinge);
+    tick();
+    CHECK(physics.jointCount() == 1);
+    const Vec3 pivot = worldPoint(door, {-0.5f, 1, 0});
+    for (int i = 0; i < 60; ++i) tick();
+    {
+        const Joint* j = world.get<Joint>(door);
+        CHECK(j->position < -1.4f && j->position > -pi / 2 - 0.05f);  // stopped by the limit
+        CHECK(near(worldPoint(door, {-0.5f, 1, 0}), pivot, 0.02f));     // turned around the hinge, did not fall
+    }
+    // a position motor takes it to an angle; changing the target in the component is enough
+    world.get<Joint>(door)->motor = static_cast<uint32_t>(JointMotor::Position);
+    world.get<Joint>(door)->motorTarget = -0.5f;
+    for (int i = 0; i < 90; ++i) tick();
+    CHECK(std::abs(world.get<Joint>(door)->position + 0.5f) < 0.05f);
+
+    // the door's collider is edited: the body is made again and joined where it first was, same zero angle
+    world.get<Collider>(door)->size = {1, 2, 0.12f};
+    for (int i = 0; i < 30; ++i) tick();
+    CHECK(physics.jointCount() == 1);
+    CHECK(std::abs(world.get<Joint>(door)->position + 0.5f) < 0.05f);
+    CHECK(near(worldPoint(door, {-0.5f, 1, 0}), pivot, 0.02f));
+
+    // ---- a drawer on a slider along +X, 0..2 m, driven at 1 m/s: it does not fall and stops at the limit
+    const EntityId drawer = addBox(world, {10, 1, 0}, {0.5f, 0.3f, 0.5f}, BodyMotion::Dynamic, true);
+    Joint slide;
+    slide.type = static_cast<uint32_t>(JointKind::Slider);
+    slide.axis = {1, 0, 0};
+    slide.limits = 1;
+    slide.limitMin = 0;
+    slide.limitMax = 2;
+    slide.motor = static_cast<uint32_t>(JointMotor::Velocity);
+    slide.motorTarget = 1.0f;
+    joined(drawer, slide);
+    for (int i = 0; i < 120; ++i) tick();
+    {
+        const Transform* t = world.get<Transform>(drawer);
+        CHECK(std::abs(t->position.x - 12) < 0.05f && std::abs(t->position.y - 1) < 0.02f && std::abs(t->position.z) < 0.02f);
+        CHECK(std::abs(world.get<Joint>(drawer)->position - 2) < 0.05f);
+    }
+
+    // ---- a pendulum: a ball on a 3 m rope from a point in the world swings down and keeps its length
+    const EntityId ball = world.create();
+    world.add<Transform>(ball)->position = {23, 10, 0};
+    *world.add<Collider>(ball) = Collider{};
+    world.get<Collider>(ball)->shape = static_cast<uint32_t>(ColliderShape::Sphere);
+    world.get<Collider>(ball)->radius = 0.25f;
+    world.get<Collider>(ball)->center = {};
+    *world.add<RigidBody>(ball) = RigidBody{};
+    Joint rope;
+    rope.type = static_cast<uint32_t>(JointKind::Distance);
+    rope.connectedAnchor = {20, 10, 0};  // world space: no connected body
+    joined(ball, rope);
+    float lowest = 10.0f;
+    for (int i = 0; i < 40; ++i) {
+        tick();
+        const Vec3 p = world.get<Transform>(ball)->position;
+        lowest = std::min(lowest, p.y);
+        CHECK(std::abs(std::sqrt(distanceSq(p, {20, 10, 0})) - 3.0f) < 0.05f);
+    }
+    CHECK(lowest < 7.5f);  // it swung down (the bottom is at y = 7)
+    CHECK(std::abs(world.get<Joint>(ball)->position - 3.0f) < 0.05f);
+
+    // ---- welds: a 10 kg crate (98 N of weight) welded to the world holds with 500 N, breaks with 50 N
+    world.events().subscribe<JointBroken>([&broken](const JointBroken& e) { broken.push_back(e); }, "test");
+    auto weldedCrate = [&](Vec3 at, float breakForce) {
+        const EntityId e = addBox(world, at, {1, 1, 1}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(e)->mass = 10;
+        Joint weld;
+        weld.type = static_cast<uint32_t>(JointKind::Fixed);
+        weld.breakForce = breakForce;
+        joined(e, weld);
+        return e;
+    };
+    const EntityId strong = weldedCrate({30, 3, 0}, 500);
+    const EntityId weak = weldedCrate({33, 3, 0}, 50);
+    for (int i = 0; i < 30; ++i) tick();
+    CHECK(std::abs(world.get<Transform>(strong)->position.y - 3) < 0.02f && !world.get<Joint>(strong)->broken);
+    CHECK(world.get<Joint>(weak)->broken == 1 && world.get<Transform>(weak)->position.y < 2.5f);  // fell once it broke
+    CHECK(broken.size() == 1 && broken[0].entity == weak && broken[0].connected == kInvalidEntity);
+    // joined again by game code: from where it lies now
+    world.get<Joint>(weak)->broken = 0;
+    world.get<Joint>(weak)->breakForce = 0;
+    const float restY = world.get<Transform>(weak)->position.y;
+    for (int i = 0; i < 10; ++i) tick();
+    CHECK(!world.get<Joint>(weak)->broken && std::abs(world.get<Transform>(weak)->position.y - restY) < 0.02f);
+
+    // ---- two weightless boxes in the same place, joined at a point: they do not push each other apart...
+    auto overlapping = [&](float x, bool collide) {
+        const EntityId a = addBox(world, {x, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+        const EntityId b = addBox(world, {x + 0.2f, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(a)->gravityScale = world.get<RigidBody>(b)->gravityScale = 0;
+        Joint ball;
+        ball.type = static_cast<uint32_t>(JointKind::Point);
+        ball.connected = b;
+        ball.anchor = {0.1f, 0.5f, 0};
+        ball.collideConnected = collide ? 1u : 0u;
+        joined(a, ball);
+        return std::pair{a, b};
+    };
+    const auto [calmA, calmB] = overlapping(40, false);
+    const auto [pushA, pushB] = overlapping(45, true);  // ...unless told to collide
+    for (int i = 0; i < 20; ++i) tick();
+    CHECK(near(world.get<Transform>(calmA)->position, {40, 5, 0}, 0.01f) && near(world.get<Transform>(calmB)->position, {40.2f, 5, 0}, 0.01f));
+    CHECK(!near(world.get<Transform>(pushA)->position, {45, 5, 0}, 0.05f));
+    const size_t joints = physics.jointCount();
+    CHECK(joints == 7);  // door, drawer, rope, both welds, both point joints
+
+    // the connected body goes away: the joint waits, nothing crashes; removing the component removes it
+    world.destroy(calmB);
+    tick();
+    CHECK(physics.jointCount() == joints - 1);
+    world.remove(reg.idOf(kJointName), door);
+    tick();
+    CHECK(physics.jointCount() == joints - 2);
+
+    // ---- clients simulate no joints
+    World clientWorld(reg);
+    JoltPhysicsWorld client(PhysicsWorld::Role::Client);
+    const EntityId proxy = addBox(clientWorld, {0, 0.5f, 0}, {1, 2, 0.1f}, BodyMotion::Dynamic, true);
+    *clientWorld.add<Joint>(proxy) = hinge;
+    client.sync(clientWorld, dt);
+    CHECK(client.jointCount() == 0);
+
+    // ---- a prefab of two parts: Joint.connected points to the part created with it
+    World source(reg);
+    const EntityId frame = addBox(source, {0, 0, 0}, {1, 1, 1}, BodyMotion::Static, false);
+    const EntityId leaf = addBox(source, {1, 0, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    *source.add<Joint>(leaf) = Joint{};
+    source.get<Joint>(leaf)->connected = frame;
+    const nlohmann::json prefab{{"entities", nlohmann::json::array({scene::saveEntity(source, leaf, true), scene::saveEntity(source, frame, true)})}};
+    World target(reg);
+    for (int i = 0; i < 5; ++i) target.create();  // other ids than in the source
+    const std::vector<EntityId> created = scene::loadPrefabEntities(target, prefab);
+    CHECK(created.size() == 2 && created[0] != leaf && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->connected == created[1]);
+}
+
 // Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
 // an impulse rises v^2 / 2g (also with another gravity scale), a wall stops a dash, NoJump keeps it on the ground.
 static void testCharacterDrive() {
@@ -5323,6 +5502,7 @@ int main(int argc, char** argv) {
         {"physics zones (triggers)", testPhysicsTriggers},
         {"physics collision layers", testPhysicsLayers},
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
+        {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
