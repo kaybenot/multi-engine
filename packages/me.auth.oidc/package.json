@@ -6,6 +6,7 @@
   "category": "Networking",
   "description": "Sign-in with any OpenID Connect or JWT service (provider \"oidc\" of me.auth): Supabase, Firebase, Auth0, Keycloak, Amazon Cognito, Epic Online Services Connect, Google, Apple, ... with ready presets. The server checks tokens against the service's keys (discovery, JWKS with caching and key rotation). The client signs in in the system browser (authorization code + PKCE), with a device code, with an email and a password (Supabase, Firebase), or takes a token the game got from a service's SDK.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
     "me.auth": "^0.4.0"
   },

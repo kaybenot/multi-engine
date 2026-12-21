@@ -6,6 +6,7 @@
   "category": "Data",
   "description": "Saves game data between server sessions (accounts, characters, inventories, world state) as plain C# classes: Db.Save(record), await Db.LoadAsync<T>(key), Db.Query<T>().Where(...) - no SQL needed. SQLite by default (a file in the project, nothing to install); PostgreSQL and MySQL / MariaDB for live servers. Writes in the background in batches, never blocking a tick. The editor gets Window > Database to browse and edit the data and run SQL. Servers that never use Db load nothing.",
   "author": "Multi Engine",
+  "license": "MIT",
   "url": "https://www.sqlite.org",
   "dependencies": {
     "me.scripting.dotnet": "^0.4.0"
