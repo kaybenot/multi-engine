@@ -36,6 +36,7 @@ me_add_package(
         src/UiSystem.cpp
         src/UiRender.cpp
         src/UiChartDraw.cpp
+        src/UiTextDraw.cpp
         src/UiDebugHud.cpp
         src/UiExports.cpp
         src/UiPackage.cpp
