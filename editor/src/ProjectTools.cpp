@@ -6,6 +6,8 @@
 #include <random>
 #include <sstream>
 
+#include <nlohmann/json.hpp>
+
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/maps/Maps.h"

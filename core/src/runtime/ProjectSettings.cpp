@@ -126,6 +126,24 @@ const Section* knownSection(std::string_view name) {
 
 }  // namespace
 
+ProjectSettings::ProjectSettings() = default;
+ProjectSettings::~ProjectSettings() = default;
+
+ProjectSettings::ProjectSettings(const ProjectSettings& o) : player(o.player), packages(o.packages), sections(o.sections) {}
+
+ProjectSettings& ProjectSettings::operator=(const ProjectSettings& o) {
+    player = o.player;
+    packages = o.packages;
+    sections = o.sections;
+    markAllChanged();
+    return *this;
+}
+
+json& ProjectSettings::section(const std::string& name) {
+    markChanged(name);
+    return sections[name];
+}
+
 bool ProjectSettings::load(const fs::path& folder, std::string* error) {
     markAllChanged();
     std::error_code ec;

@@ -71,6 +71,8 @@ build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat pac
 
 CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests: `build.bat test` on Windows and `./build.sh release server` on Linux.
 
+Faster local builds ([build speed](docs/design/build-speed.md)): `build.bat` and `build.sh` skip the C# build, the documentation site and the CMake configuration when their inputs did not change (`force` runs every step). Local MSVC builds use a precompiled header (`cmake/Precompiled.h`: the standard library and nlohmann/json) for every engine target that calls `me_warnings`; it is off with GCC and Clang and with a compiler cache as the launcher (CI), and `-DME_PRECOMPILED_HEADERS=ON/OFF` overrides that. Keep the engine's own headers out of it, and still name every include a file needs: builds without it must compile. Headers that only pass JSON around include `<nlohmann/json_fwd.hpp>`; a file that reads or builds JSON includes `<nlohmann/json.hpp>` itself.
+
 The editor can rebuild itself (Tools → Rebuild Editor from Source, or the MCP tool `engine_rebuild`), so an agent working through the editor's MCP server does not need anyone to close it.
 
 ## Conventions

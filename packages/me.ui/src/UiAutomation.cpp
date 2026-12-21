@@ -7,6 +7,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include <nlohmann/json.hpp>
+
 #include "me/core/Input.h"
 #include "me/replication/ClientAutomation.h"
 #include "me/replication/ClientHost.h"

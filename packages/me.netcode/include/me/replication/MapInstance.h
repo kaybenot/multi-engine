@@ -10,7 +10,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
@@ -185,7 +185,7 @@ public:
     virtual void setTimeScale(float /*scale*/) {}
     // Saved games (me/runtime/SaveGames.h, C# SaveGames.SaveAsync / LoadAsync): a request carried out between
     // ticks; 0 = refused. requestStatus: 0 pending, 1 done, -1 failed (error set).
-    virtual uint64_t requestSave(std::string /*slot*/, nlohmann::json /*header*/) { return 0; }
+    virtual uint64_t requestSave(std::string slot, nlohmann::json header);  // MapInstance.cpp: 0
     virtual uint64_t requestLoad(std::string /*slot*/) { return 0; }
     virtual int requestStatus(uint64_t /*token*/, std::string* /*error*/) { return -1; }
 

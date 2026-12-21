@@ -9,6 +9,7 @@
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
+#include "me/maps/CellStreamer.h"
 #include "me/replication/Protocol.h"
 #include "me/replication/ServerHost.h"  // combinedSchemaHash
 

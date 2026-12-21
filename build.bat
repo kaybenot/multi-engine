@@ -22,6 +22,11 @@ rem  their libraries without the engine's sources (scripts\build-package.bat).
 rem
 rem  Every build also generates the API documentation: bin\docs\index.html
 rem
+rem  Steps whose inputs did not change are skipped: the C# build and the documentation site when no file under their
+rem  folders is newer than their stamp (bin\.stamps), the CMake configuration when build\<Config> is already configured
+rem  (cmake --build configures again by itself when a CMakeLists.txt changes).
+rem    build.bat force            runs every step anyway (also: build.bat release force, build.bat force test, ...)
+rem
 rem  Games (projects) are not part of the engine: the editor builds their scripts and game builds.
 rem
 rem  Needs: .NET 8+ SDK, CMake 3.20+, the MSVC compiler (Visual Studio 2026, or the free "Build Tools for
@@ -32,6 +37,7 @@ cd /d "%~dp0"
 
 set "CONFIG="
 set "ACTION=build"
+set "FORCE=0"
 set "EDITORARGS="
 :args
 if "%~1"=="" goto args_done
@@ -40,6 +46,7 @@ if /i "%~1"=="debug"   ( set "CONFIG=Debug"   & shift & goto args )
 if /i "%~1"=="test"    ( set "ACTION=test"    & shift & goto args )
 if /i "%~1"=="clean"   ( set "ACTION=clean"   & shift & goto args )
 if /i "%~1"=="web"     ( set "ACTION=web"     & shift & goto args )
+if /i "%~1"=="force"   ( set "FORCE=1"        & shift & goto args )
 if /i "%~1"=="editor"  ( set "ACTION=editor"  & shift & goto collect_editor )
 echo Unknown argument: %~1
 exit /b 2
@@ -68,9 +75,27 @@ rem ---------------------------------------------------------------- C#
 echo.
 echo === [1/3] Engine C# (dotnet build, %CONFIG%) ===
 where dotnet >nul 2>nul || ( echo ERROR: dotnet not found in PATH. Install the .NET 8 SDK. & exit /b 1 )
-dotnet build managed\MultiEngine.sln -c %CONFIG% -nologo -v:minimal || ( echo ERROR: compiling the engine's C# failed. & exit /b 1 )
-rem Documentation site (bin\docs) from the /// comments of Engine.Managed + docs\manual. Not fatal.
-dotnet bin\tools\Engine.Tools.dll docs || echo WARNING: could not generate the documentation ^(bin\docs^).
+if not exist bin\.stamps mkdir bin\.stamps
+rem What the C# build reads (bin\ and obj\ folders are skipped) and what it must have produced.
+set "CS_INPUTS=managed;packages\*\Managed;packages\Directory.Build.props"
+set "CS_OUTPUTS=bin\managed\Engine.Managed.dll;bin\tools\Engine.Tools.dll"
+call :changed bin\.stamps\managed %CONFIG% "%CS_INPUTS%" "%CS_OUTPUTS%"
+if %errorlevel% equ 3 (
+    echo C# is up to date ^(bin\.stamps\managed^), skipped.
+) else (
+    rem The stamp gets the time before the build: a file saved while it runs is seen by the next build.
+    >bin\.stamps\managed.new echo %CONFIG%
+    dotnet build managed\MultiEngine.sln -c %CONFIG% -nologo -v:minimal || ( echo ERROR: compiling the engine's C# failed. & exit /b 1 )
+    move /y bin\.stamps\managed.new bin\.stamps\managed >nul
+)
+rem Documentation site (bin\docs) from the /// comments of Engine.Managed + docs\manual and the packages' manuals. Not fatal.
+call :changed bin\.stamps\docs docs "%CS_INPUTS%;docs;packages\*\Documentation~;packages\*\package.json;README.md" "bin\docs\index.html"
+if %errorlevel% equ 3 (
+    echo Documentation is up to date ^(bin\.stamps\docs^), skipped.
+) else (
+    >bin\.stamps\docs.new echo docs
+    dotnet bin\tools\Engine.Tools.dll docs && move /y bin\.stamps\docs.new bin\.stamps\docs >nul || echo WARNING: could not generate the documentation ^(bin\docs^).
+)
 
 rem ---------------------------------------------------------------- MSVC
 :msvc
@@ -103,11 +128,14 @@ set "BUILDDIR=build\%CONFIG%"
 set "GEN="
 where ninja >nul 2>nul && set "GEN=-G Ninja"
 cmake --version | findstr /b "cmake"
+rem Configured already: cmake --build runs the configuration again when a CMakeLists.txt or .cmake file changed.
+if exist "%BUILDDIR%\CMakeCache.txt" if "%FORCE%"=="0" goto configured
 cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% >nul || (
     echo Configuration failed - cleaning %BUILDDIR% and trying again with the full log:
     rmdir /s /q "%BUILDDIR%" 2>nul
     cmake -S . -B "%BUILDDIR%" %GEN% -DCMAKE_BUILD_TYPE=%CONFIG% || ( echo ERROR: CMake configuration. & exit /b 1 )
 )
+:configured
 cmake --build "%BUILDDIR%" --config %CONFIG% || ( echo ERROR: compiling C++. & exit /b 1 )
 
 rem With Ninja binaries land in build\<Config>\bin, with the VS generator in build\<Config>\bin\<Config>.
@@ -216,3 +244,12 @@ cmake --build build\web || exit /b 1
 echo.
 echo Done: build\web\me_web_probe.html  (serve this folder over http, e.g. py -m http.server -d build\web, and open it in a browser with WebGPU)
 exit /b 0
+
+rem ---------------------------------------------------------------- helpers
+rem call :changed <stamp> <tag> "<inputs>" "<outputs>": errorlevel 3 when the step can be skipped, anything else when it must run
+rem (scripts\changed.ps1). Always 0 with "force" or when PowerShell is missing.
+:changed
+if "%FORCE%"=="1" exit /b 0
+where powershell >nul 2>nul || exit /b 0
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\changed.ps1" -Stamp "%~1" -Tag "%~2" -Inputs "%~3" -Outputs "%~4"
+exit /b %errorlevel%
