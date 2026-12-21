@@ -6,8 +6,9 @@
   "category": "Animation",
   "description": "Character animation in the editor: a workspace with a 3D viewport where you pose a rigged skinned model by dragging its limbs (IK within configurable joint limits, full-body pulls, pins, symmetry) or turning bones, a body picker and a bone outliner, an inspector with the joint limits edited live, rigs made from templates (humanoid, quadruped, chains) and assigned to models, a timeline that keys the poses into .clip files, ease presets, blocking and breakdowns, a curve editor, quaternion (slerp) rotation tracks, a pose library, onion skin and motion trails, foot roll and look-at controls, props with parent switches, IK channels, follows links with entry variants, exit poses and a Sequence view that plays a chain of clips with the game's transitions, root motion (in place, back, the speed from the feet), the animation_studio MCP tool and the AnimationStudio C# editor API. Editor only: games play the clips through me.animation.",
   "author": "Multi Engine",
+  "license": "MIT",
   "dependencies": {
-    "me.animation": "^0.10.0"
+    "me.animation": "^0.11.0"
   },
   "editorDependencies": {
     "me.graphics": "^0.4.0",

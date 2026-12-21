@@ -613,7 +613,7 @@ From C#: `Animation.Play(entity, "Run", fade, speed, loop)`, `Animation.Play(ent
 
 **Animation Studio** (package `me.animation.studio`, [documentation](../packages/me.animation.studio/Documentation~/en/index.md)) is the main place to animate characters: drag a bone in the viewport and the limb follows with IK within the joint limits of the model's **rig** (`.rig`: hinge and ball joints with swing cones and twist ranges, IK chains, controls; baked into the `.skel`, so run-time IK keeps to the same limits), with full-body reach, pins, symmetry and keying into `.clip` files. Imported takes are converted into Studio clips by default. Clips chain: follows links, exit poses and entry variants give exact hand-overs (inertialized transitions everywhere else), and the Sequence view plays a whole combo as the game will. Root motion is made in place or put back in one click. AI assistants and editor C# get the same operations (`animation_studio`, `AnimationStudio`). Tutorial: [Animate a character in the Studio](tutorials/en/15-animate-in-studio.md). Design and stages: [design/animation-studio.md](design/animation-studio.md).
 
-Run-time IK is the `AnimationIk` component (two-bone, FABRIK, CCD and aim goals within the rig's joint limits; see the package documentation). Next: automatic foot placement on the ground with raycasts, hit capsules on bones computed by the server on demand, pose update LOD and clip compression.
+Run-time IK is the `AnimationIk` component (two-bone, FABRIK, CCD and aim goals within the rig's joint limits; see the package documentation). `FootPlacement` puts the feet on stairs and slopes (rays down under each foot, hips lowered, legs bent with IK; clients only). **Hit capsules** on every bone come from the skeleton: the server poses bones only when game code asks (`Animation.RaycastBones`, `OverlapBones`), at the present or wound back to a lag-compensated hit's time. Far from every camera, models get new bones every 2nd to 8th frame (pose update LOD), and clips are stored compressed (`.anim` v6: quantized keys and key reduction within 0.03° / 0.2 mm). Design: [design/animation-stage3.md](design/animation-stage3.md).
 
 ## Audio
 
@@ -687,7 +687,7 @@ Every package has its own documentation page with a usage example (`packages/<id
 // packages/<id>/package.json (the same in a project's Packages/<id>/)
 {
   "id": "me.physics", "displayName": "Physics (Jolt)", "version": "0.4.0", "engine": "0.4.0",
-  "category": "Simulation", "description": "...",
+  "category": "Simulation", "description": "...", "author": "...", "license": "MIT",   // SPDX identifier
   "dependencies": { "me.netcode": "^0.4.0" },   // ranges: ^ ~ >= = *
   "contexts": ["server", "client", "editor"],
   "native": ["runtime", "editor"],              // me.physics.dll, me.physics.editor.dll
@@ -724,7 +724,7 @@ When loading, the engine checks the package's ABI version (`kPackageAbiVersion`)
 
 ```jsonc
 { "packages": [
-  { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...",
+  { "id": "com.example.inventory", "name": "Inventory", "version": "1.0.0", "author": "...", "license": "MIT",
     "description": "...", "git": "https://github.com/example/inventory.git", "tag": "v1.0.0" }
 ] }
 ```

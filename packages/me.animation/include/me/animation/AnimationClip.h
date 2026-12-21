@@ -151,9 +151,31 @@ enum class ClipLoad : uint8_t {
 };
 
 // 2: rootVelocity. 3: events, markers, property tracks, channels a clip leaves alone. 4: the clip's region. 5: entry
-// variants (older versions are still read; importers redo them).
-inline constexpr uint32_t kClipFileVersion = 5;
-bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error = nullptr);
+// variants. 6: compressed bone keys (older versions are still read; importers redo them).
+inline constexpr uint32_t kClipFileVersion = 6;
+
+// How writeClips stores bone keys (docs/design/animation-stage3.md, clip compression). Compressed: rotations as 48-bit
+// "smallest three", translations and scales as 16 bits an axis within the channel's range, and only the frames that
+// linear interpolation between the kept ones does not reproduce within the tolerances (measured on the bone's own
+// transform). readClips rebuilds one key per frame, so sampling and every tool see the same clip as before.
+struct ClipCompression {
+    bool enabled = true;
+    float rotation = 0.0005f;     // radians a key may turn away from the original (0.03 degrees)
+    float translation = 0.0002f;  // meters (0.2 mm)
+    float scale = 0.0005f;        // of the scale's value
+    static ClipCompression off() {
+        ClipCompression c;
+        c.enabled = false;
+        return c;
+    }
+};
+// What compression did to one clip set (writeClips): the bone keys' bytes as raw floats and as written.
+struct ClipCompressionStats {
+    size_t rawBytes = 0, writtenBytes = 0;
+    size_t frames = 0, keptKeys = 0;  // animated channel frames, and the keys kept of them
+};
+bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error = nullptr,
+                const ClipCompression& compression = {}, ClipCompressionStats* stats = nullptr);
 // Format version of an .anim file (0 if it is not one): importers redo older files.
 uint32_t clipFileVersion(const std::filesystem::path& path);
 bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoad load, std::string* error = nullptr);
