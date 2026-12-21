@@ -70,7 +70,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[15] = {15, rhi::ResourceType::SampledTexture, 1, stages, {}};  // cloud shadows
         b[16] = {16, rhi::ResourceType::SampledTexture, 1, stages, {}};  // ambient occlusion
         b[17] = {17, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections
-        b[18] = {18, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // particle lights (visual effects)
+        b[18] = {18, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // lights of extensions (particle lights)
         b[19] = {19, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // their cluster bins
         b[20] = {20, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space shadows of the main light (contact)
         b[21] = {21, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space GI: luminance harmonics

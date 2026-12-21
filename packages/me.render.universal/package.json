@@ -4,7 +4,7 @@
   "version": "0.4.1",
   "engine": "0.4.0",
   "category": "Rendering",
-  "description": "The engine's default render pipeline: clustered forward lighting (thousands of lights), cascaded shadow maps for the sun and an atlas for local lights (PCF / PCSS, caching), materials and shader graphs, instanced drawing, transparent objects sorted back to front, GPU particles of visual effects (me.vfx) with particle lights in the clusters.",
+  "description": "The engine's default render pipeline: clustered forward lighting (thousands of lights), cascaded shadow maps for the sun and an atlas for local lights (PCF / PCSS, caching), materials and shader graphs, instanced drawing, transparent objects sorted back to front, renderer extensions for other packages (terrain, water, the GPU particles of me.vfx) with their own GPU-computed lights in the clusters.",
   "author": "Multi Engine",
   "dependencies": {
     "me.graphics": "^0.4.0",

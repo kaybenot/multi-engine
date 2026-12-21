@@ -30,7 +30,7 @@
 //   readTransparent()          what its draws in the transparent pass sample
 //   transparentDraws()         its draws in the transparent pass; the renderer orders them with the
 //   drawTransparent()          scene's transparent items (queue, then far to near) and calls back
-//   lights()                   lights its effects emit, for every lit material (frame set bindings 18, 19)
+//   lights()                   lights its effects emit, for every lit material ("extension lights": frame set bindings 18, 19)
 //   particlePipelineLayout()   the pipeline layout of shaders whose vertices are particles
 //   effects()                  the one that plays SceneLighting::effects answers the renderer's effect API
 // and when something changes: invalidateAsset(), dropTarget().
@@ -117,14 +117,16 @@ struct ExtensionTransparentDraw {
     int32_t queue = 0;       // the render queue of its shader (ShaderRenderState::queue)
 };
 
-/// Lights the effects of an extension emit (particle lights), read by every lit material through the frame
-/// set (me_lighting.slang): the lights and, per cluster of the light grid, which of them reach it. The
-/// buffers are bound in every frame set of the renderer; `binned` says whether this view's bins are filled.
+/// "Extension lights": lights an extension computes on the GPU (the particle lights of me.vfx), read by every
+/// lit material through the frame set (me_lighting.slang: meExtensionLight*): the lights and, per cluster of
+/// the light grid (the clusters of ExtensionFrame), which of them reach it. The extension fills both buffers
+/// itself (its own binning kernel); the renderer only binds them in every frame set and tells the shaders the
+/// stride (meFrame.extensionLights). `binned` says whether this view's bins are filled.
 struct ExtensionLights {
-    rhi::Buffer lights = {};  // binding 18
+    rhi::Buffer lights = {};  // binding 18: MELight (shaders/lib/me_lighting.slang), 6 float4 each
     rhi::Buffer bins = {};    // binding 19: per cluster a count, then binStride - 1 light indices
-    uint32_t binStride = 0;   // uints per cluster
-    bool binned = false;      // this view has such lights (FrameData::vfx)
+    uint32_t binStride = 0;   // uints per cluster (at least 2)
+    bool binned = false;      // this view has such lights (FrameData::extensionLights)
 };
 
 /// What the renderer's effect API (SceneRenderer::effectStats, effectError, prewarmEffect; the error mesh

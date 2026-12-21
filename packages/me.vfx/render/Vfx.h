@@ -38,7 +38,7 @@ namespace me::render {
 
 class Vfx {
 public:
-    static constexpr uint32_t kBinStride = 32;      // uints per cluster: count + 31 light indices (me_lighting.slang)
+    static constexpr uint32_t kBinStride = 32;      // uints per cluster: count + 31 light indices (VFX_BIN_STRIDE in shaders/vfx.slang; ExtensionLights)
     static constexpr uint32_t kMaxLights = 4096;    // particle lights per frame
 
     struct Stats {

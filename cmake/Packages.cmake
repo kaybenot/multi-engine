@@ -247,7 +247,9 @@ endfunction()
 # renderer loads them by name: "terrain.vsTerrain"): <file>.<entry>.spv for the Full tier and
 # <file>.<entry>.compat.spv for the Compat tier (SPIR-V 1.3, ME_TIER_COMPAT=1), <file>.<entry>.wgsl for
 # WebGPU (with ME_WITH_WEBGPU), with the engine's shader library on the include
-# path. Entries: file:entry:stage (file = <source_dir>/<file>.slang). Creates the target <name>.
+# path, and before it <source_dir>/lib when it exists: a package's own shader library (me.vfx: me_vfx*.slang),
+# which may include the engine's but not the other way round. Entries: file:entry:stage
+# (file = <source_dir>/<file>.slang). Creates the target <name>.
 #   me_add_shaders(me_terrain_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders terrain:vsTerrain:vertex ...)
 # Slang warnings the engine's shaders trigger by design: 39001 (explicit binding overlap: in WGSL a combined
 # sampler becomes a texture and a sampler, and me.graphics.webgpu maps both back to the one RHI slot) and 15205
@@ -255,20 +257,28 @@ endfunction()
 set(ME_SLANG_WARNINGS -warnings-disable 39001,15205)
 # One slangc call. With Ninja or Makefiles slangc writes the files a shader includes into a depfile, so editing one
 # file of the shader library recompiles only the shaders that include it; other generators fall back to every
-# library file.
-function(_me_slangc out src comment)
+# library file. `package_lib`: the package's own shader library folder ("" for none).
+function(_me_slangc out src comment package_lib)
     if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
         set(_deps DEPFILE ${out}.d)
         set(_depfile_args -depfile ${out}.d)
     else()
         file(GLOB _shader_lib CONFIGURE_DEPENDS ${ME_SHADER_LIB_DIR}/*.slang)
+        if(package_lib)
+            file(GLOB _package_shader_lib CONFIGURE_DEPENDS ${package_lib}/*.slang)
+            list(APPEND _shader_lib ${_package_shader_lib})
+        endif()
         set(_deps DEPENDS ${_shader_lib})
         set(_depfile_args)
+    endif()
+    set(_includes)
+    if(package_lib)
+        set(_includes -I ${package_lib})
     endif()
     add_custom_command(
         OUTPUT ${out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${ME_SHADER_OUTPUT_DIR}
-        COMMAND ${ME_SLANGC} ${src} -I ${ME_SHADER_LIB_DIR} ${ARGN} -fvk-use-entrypoint-name ${ME_SLANG_WARNINGS} ${_depfile_args} -o ${out}
+        COMMAND ${ME_SLANGC} ${src} ${_includes} -I ${ME_SHADER_LIB_DIR} ${ARGN} -fvk-use-entrypoint-name ${ME_SLANG_WARNINGS} ${_depfile_args} -o ${out}
         DEPENDS ${src}
         ${_deps}
         COMMENT "${comment}"
@@ -277,6 +287,10 @@ endfunction()
 
 function(me_add_shaders name source_dir)
     set(_spv_outputs)
+    set(_lib "")
+    if(IS_DIRECTORY ${source_dir}/lib AND NOT "${source_dir}/lib" STREQUAL "${ME_SHADER_LIB_DIR}")
+        set(_lib ${source_dir}/lib)
+    endif()
     foreach(entry IN LISTS ARGN)
         string(REPLACE ":" ";" _parts ${entry})
         list(GET _parts 0 _file)
@@ -284,18 +298,18 @@ function(me_add_shaders name source_dir)
         list(GET _parts 2 _stage)
         set(_src ${source_dir}/${_file}.slang)
         set(_out ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.spv)
-        _me_slangc(${_out} ${_src} "slangc ${_file}.slang (${_entry})"
+        _me_slangc(${_out} ${_src} "slangc ${_file}.slang (${_entry})" "${_lib}"
             -target spirv -entry ${_entry} -stage ${_stage})
         list(APPEND _spv_outputs ${_out})
         # the Compat tier (docs/design/rhi.md): SPIR-V 1.3 (Vulkan 1.1) with ME_TIER_COMPAT defined
         set(_compat ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.compat.spv)
-        _me_slangc(${_compat} ${_src} "slangc ${_file}.slang (${_entry}, Compat)"
+        _me_slangc(${_compat} ${_src} "slangc ${_file}.slang (${_entry}, Compat)" "${_lib}"
             -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1 -entry ${_entry} -stage ${_stage})
         list(APPEND _spv_outputs ${_compat})
         # WebGPU (me.graphics.webgpu): WGSL, Compat tier, ME_BACKEND_WEBGPU=1
         if(ME_WITH_WEBGPU)
             set(_wgsl ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.wgsl)
-            _me_slangc(${_wgsl} ${_src} "slangc ${_file}.slang (${_entry}, WGSL)"
+            _me_slangc(${_wgsl} ${_src} "slangc ${_file}.slang (${_entry}, WGSL)" "${_lib}"
                 -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -entry ${_entry} -stage ${_stage})
             list(APPEND _spv_outputs ${_wgsl})
         endif()

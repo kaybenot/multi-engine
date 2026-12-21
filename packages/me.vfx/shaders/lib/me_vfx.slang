@@ -3,6 +3,17 @@
 // extension (packages/me.vfx/render/Vfx.cpp): the particle buffers, the push constants, random
 // numbers, noise, shapes and transforms the graph's blocks and operators use.
 //
+// Where this contract lives: in package me.vfx, next to the C++ side it must match (Vfx.cpp: Push,
+// the counters, the buffer bindings). Everything here is particle code, and the three parties that use it
+// are the package's own: its kernels (shaders/vfx.slang), the effects the VFX Graph compiles (they include
+// me_vfx_sim.slang / me_vfx_output.slang, which include this) and the extension's C++. The dependency only
+// runs one way: this library includes the renderer's (me_core, me_lighting, me_fog in packages/
+// me.render.universal/shaders/lib), the renderer's library includes nothing of it. What the renderer knows
+// of particles is generic: "extension lights" (me_lighting.slang: frame set bindings 18 and 19,
+// meFrame.extensionLights), filled here by csLightBin, and the pipeline layout of particle vertex sources,
+// which the extension gives it. Compiling: both folders are on slangc's include path (me_add_shaders adds a
+// package's shaders/lib; the VFX Graph compiler passes both).
+//
 // Buffers of one particle system (set 3; the compiled effect's own kernels and outputs):
 //   binding 0   counters of the effect instance: kVfxCounters uints per system (see below)
 //   binding 1   particles: VFX_STRIDE float4 per particle; float4 0 = position + age,

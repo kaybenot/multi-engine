@@ -9,12 +9,14 @@ Effects are part of the clustered forward renderer ([Universal Render Pipeline](
 | When in the frame | What |
 |---|---|
 | once per frame (compute, before the views) | **simulation**: spawn (the count comes from the CPU), Initialize, Update, GPU events between systems, killing and compacting the alive list |
-| per view, with the light clusters | **particle lights** (Output Particle Light) go into the same light buffer as Point Lights and are binned into the clusters: they light everything, water and other particles included |
+| per view, with the light clusters | **particle lights** (Output Particle Light) are binned on the GPU into the same light clusters as Point Lights: they light everything, water and other particles included |
 | shadows (main light cascades) | opaque / Alpha Clip mesh outputs with *Cast Shadows* |
 | with the opaque geometry | Opaque / Alpha Clip outputs (debris as meshes) write depth like any object |
 | with the transparent objects | Additive / Alpha / Premultiplied outputs and trails (Output Particle Strip), sorted with the transparent objects (by bounds center) and optionally back to front inside a system (GPU bitonic sort); soft particles and Scene Color read a copy of the scene depth / color |
 
 Collisions with the scene depth (rain, sparks) use last frame's depth, so the simulation never waits for drawing.
+
+All of it is this package's renderer extension: the simulation and drawing (`render/`), the kernels around every particle system (`shaders/vfx.slang`) and the VFX shader library that the kernels and every compiled effect include (`shaders/lib/me_vfx.slang`, `me_vfx_sim.slang`, `me_vfx_output.slang`), built on the renderer's own library (`me_core`, `me_lighting`, `me_fog`). The renderer only offers generic hooks: lights an extension computes on the GPU ("extension lights", read by every lit material), a pipeline layout for particle vertex sources, and its transparent sorting.
 
 ## A first effect
 

@@ -142,7 +142,7 @@
     "Simple Loop": "Prosta pętla",
     "Simulation speed: 0.5 = slow motion, 2 = twice as fast.": "Prędkość symulacji: 0.5 = zwolnione tempo, 2 = dwa razy szybciej.",
     "Size": "Rozmiar",
-    "Slang; the engine's VFX library is packages/me.render.universal/shaders/lib/me_vfx*.slang.": "Slang; biblioteka VFX silnika to packages/me.render.universal/shaders/lib/me_vfx*.slang.",
+    "Slang; the VFX library is packages/me.vfx/shaders/lib/me_vfx*.slang.": "Slang; biblioteka VFX to packages/me.vfx/shaders/lib/me_vfx*.slang.",
     "Slider": "Suwak",
     "Smaller preview": "Mniejszy podgląd",
     "Smoke": "Dym",

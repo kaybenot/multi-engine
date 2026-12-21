@@ -21,7 +21,7 @@
 //   set 0, binding 7  local light shadow atlas (depth texture)
 //   set 0, binding 8  comparison sampler (hardware PCF), binding 9: point sampler (PCSS search)
 //   set 0, binding 10-17  sky, fog, clouds, screen-space effects (me_lighting.slang, me_fog.slang)
-//   set 0, binding 18/19  particle lights of visual effects and their cluster bins (ExtensionLights)
+//   set 0, binding 18/19  lights of renderer extensions (particle lights) and their cluster bins (ExtensionLights)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance +
 //                     the bind pose (binding 2: position, normal; the same buffer as binding 0

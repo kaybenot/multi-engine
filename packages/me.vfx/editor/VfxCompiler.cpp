@@ -29,14 +29,18 @@ fs::path vfxSlangcPath() {
 #endif
 }
 
-fs::path vfxShaderLibraryDir() {
+std::vector<fs::path> vfxShaderLibraryDirs() {
+    // An installed engine carries every package's shader sources (packages/<id>/shaders, cmake/Sdk.cmake).
     if (const fs::path installed = editor::installedEngineDir(); !installed.empty())
-        return installed / "packages" / "me.render.universal" / "shaders" / "lib";
-#ifdef ME_SHADER_LIB_DIR
-    return editor::pathFromUtf8(ME_SHADER_LIB_DIR);
-#else
-    return {};
+        return {installed / "packages" / "me.vfx" / "shaders" / "lib", installed / "packages" / "me.render.universal" / "shaders" / "lib"};
+    std::vector<fs::path> dirs;
+#ifdef ME_VFX_SHADER_LIB_DIR
+    dirs.push_back(editor::pathFromUtf8(ME_VFX_SHADER_LIB_DIR));
 #endif
+#ifdef ME_SHADER_LIB_DIR
+    dirs.push_back(editor::pathFromUtf8(ME_SHADER_LIB_DIR));
+#endif
+    return dirs;
 }
 
 namespace {
@@ -112,8 +116,9 @@ FileResult compileFile(const GeneratedFile& file, const fs::path& workDir, const
     }
     std::error_code ec;
     fs::remove(spv, ec);
-    std::string command = editor::quoted(vfxSlangcPath()) + " " + editor::quoted(source) + " -I " +
-                          editor::quoted(vfxShaderLibraryDir()) + (variant == 2 ? " -target wgsl" : " -target spirv") + " -fvk-use-entrypoint-name";
+    std::string command = editor::quoted(vfxSlangcPath()) + " " + editor::quoted(source);
+    for (const fs::path& dir : vfxShaderLibraryDirs()) command += " -I " + editor::quoted(dir);
+    command += std::string(variant == 2 ? " -target wgsl" : " -target spirv") + " -fvk-use-entrypoint-name";
     if (variant == 1) command += " -profile spirv_1_3 -D ME_TIER_COMPAT=1";
     if (variant == 2) command += " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1";
     for (const std::string& entry : file.entries) {
@@ -219,8 +224,9 @@ std::vector<AssetId> importOutdatedEffects(AssetDatabase& assets, bool force) {
     std::vector<AssetId> changed;
     fs::file_time_type library{};
     std::error_code libError;
-    for (const auto& entry : fs::directory_iterator(vfxShaderLibraryDir(), libError))
-        if (entry.path().extension() == ".slang") library = std::max(library, entry.last_write_time(libError));
+    for (const fs::path& dir : vfxShaderLibraryDirs())
+        for (const auto& entry : fs::directory_iterator(dir, libError))
+            if (entry.path().extension() == ".slang") library = std::max(library, entry.last_write_time(libError));
     for (const AssetInfo* info : assets.all()) {
         if (info->type != AssetType::VisualEffect) continue;
         const fs::path target = assets.importedPath(info->id, ".vfxc");

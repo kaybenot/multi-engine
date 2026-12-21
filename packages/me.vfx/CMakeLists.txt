@@ -2,7 +2,10 @@
 # component (every process: the server replicates it) and what C# asks of effects at run time.
 # render/ is the renderer extension "me.vfx" (builds with graphics only): it simulates and draws
 # the particles on the GPU inside the Universal Render Pipeline's frame (render/Vfx.cpp), through
-# the hooks of me/render/RendererExtension.h; the renderer itself has no particle code. The editor
+# the hooks of me/render/RendererExtension.h; the renderer itself has no particle code. Its shaders
+# are here too: the kernels around every particle system (shaders/vfx.slang) and the VFX shader
+# library (shaders/lib/me_vfx*.slang) that the kernels and every compiled effect include; it builds
+# on the renderer's library (ME_SHADER_LIB_DIR), never the other way round. The editor
 # library is the VFX Graph window: graphs, their blocks and operators, compilation to Slang.
 # The compiled effect format and the CPU half of spawning are in package me.rendering
 # (me/rendering/VfxEffect.h): a format of a rendering asset, like a mesh or a material.
@@ -20,7 +23,15 @@ me_add_package(
         editor/VfxEditorModule.cpp
     EDITOR_LINK me_vfx_graph_core
     EDITOR_FACTORY createVfxEditor)
-me_add_package_rendering(TARGET me_vfx DEFINE ME_VFX_RENDERING SOURCES render/VfxExtension.cpp render/Vfx.cpp)
+me_add_package_rendering(
+    TARGET me_vfx
+    DEFINE ME_VFX_RENDERING
+    SOURCES render/VfxExtension.cpp render/Vfx.cpp
+    SHADERS vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
+            vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute)
+# the VFX shader library: the VFX Graph's compiler (and its test) put it on slangc's include path
+# next to the renderer's library
+set(ME_VFX_SHADER_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/shaders/lib)
 
 if(ME_BUILD_TESTS)
     add_executable(vfx_tests tests/VfxTests.cpp)
@@ -45,6 +56,7 @@ me_warnings(me_vfx_graph_core)
 target_compile_definitions(me_vfx_editor PRIVATE
     ME_SLANGC="${ME_SLANGC}"
     ME_SHADER_LIB_DIR="${ME_SHADER_LIB_DIR}"
+    ME_VFX_SHADER_LIB_DIR="${ME_VFX_SHADER_LIB_DIR}"
     ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
 
 if(ME_BUILD_TESTS)
@@ -52,5 +64,5 @@ if(ME_BUILD_TESTS)
     add_executable(vfx_graph_tests tests/VfxGraphTests.cpp)
     target_link_libraries(vfx_graph_tests PRIVATE me_vfx_graph_core)
     me_warnings(vfx_graph_tests)
-    add_test(NAME vfx_graph_tests COMMAND vfx_graph_tests ${ME_SLANGC} ${ME_SHADER_LIB_DIR} ${CMAKE_BINARY_DIR}/vfx_graph_tests)
+    add_test(NAME vfx_graph_tests COMMAND vfx_graph_tests ${ME_SLANGC} ${ME_SHADER_LIB_DIR} ${CMAKE_BINARY_DIR}/vfx_graph_tests ${ME_VFX_SHADER_LIB_DIR})
 endif()

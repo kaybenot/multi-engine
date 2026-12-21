@@ -445,7 +445,7 @@ void VfxGraphEditor::drawCodeWindow() {
             ImGui::SameLine();
             if (me::editor::ui::button(tr("Copy"))) ImGui::SetClipboardText(source.c_str());
             ImGui::SameLine();
-            editor::ui::hint(tr("Slang; the engine's VFX library is packages/me.render.universal/shaders/lib/me_vfx*.slang."));
+            editor::ui::hint(tr("Slang; the VFX library is packages/me.vfx/shaders/lib/me_vfx*.slang."));
             ImGui::PushFont(ImGui::GetIO().Fonts->Fonts.Size > 1 ? ImGui::GetIO().Fonts->Fonts[1] : nullptr, 0.0f);
             std::string text = source;
             ImGui::InputTextMultiline("##code", text.data(), text.size() + 1, ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
