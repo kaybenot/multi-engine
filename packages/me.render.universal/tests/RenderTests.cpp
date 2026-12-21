@@ -1843,8 +1843,20 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testCameraTargets(app, scene, outPrefix);
-    testGpuDriven(app, scene, outPrefix);
-    testMaterialValues(app, scene, outPrefix);
+    {
+        // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above
+        // (light and shadow caches) would disturb
+        SceneRenderer fresh;
+        if (fresh.init(app.device(), ws.shaderDirectory, &error)) {
+            testGpuDriven(app, fresh, outPrefix);
+            testMaterialValues(app, fresh, outPrefix);
+            app.device().waitIdle();
+            fresh.shutdown();
+        } else {
+            std::printf("  second renderer: %s\n", error.c_str());
+            CHECK(false);
+        }
+    }
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
 
