@@ -2195,6 +2195,30 @@ static void testGameTypeSettings() {
     CHECK(std::abs(localClient.interpolationDelay - 0.025f) < 1e-4f);
     CHECK(serverSettings(d).tickRate == 20 && serverSettings(d).snapshotBudgetBytes == 1200);
     CHECK(std::abs(clientSettings(d).interpolationDelay - 0.1f) < 1e-4f);
+
+    // host co-op in a singleplayer game (Player > Host co-op), the local server's loop (Network > Local game)
+    CHECK(!d.player.hostCoop && !d.player.allowsHostCoop() && d.player.connectsOverNetwork());
+    CHECK(d.get<NetworkSettings>().local.serverLoop == LocalServerLoop::Frame);
+    ProjectSettings coop;
+    coop.player.gameType = GameType::Singleplayer;
+    CHECK(!coop.player.allowsHostCoop() && !coop.player.connectsOverNetwork());
+    coop.player.hostCoop = true;
+    NetworkSettings loop;
+    loop.local.serverLoop = LocalServerLoop::AfterCommands;
+    coop.set(loop);
+    ProjectSettings coopRead;
+    coopRead.fromJson(coop.toJson());
+    CHECK(coopRead.player.hostCoop && coopRead.player.allowsHostCoop() && coopRead.player.connectsOverNetwork());
+    CHECK(coop.toJson()["Network"]["local"]["serverLoop"] == "afterCommands");
+    CHECK(coopRead.get<NetworkSettings>().local.serverLoop == LocalServerLoop::AfterCommands);
+    // right after the commands: the player draws the newest tick (no interpolation); over the network nothing changes
+    CHECK(clientSettings(coopRead, true).interpolationDelay == 0.0f && serverSettings(coopRead, true).lagCompensation.interpolationDelay == 0.0f);
+    CHECK(std::abs(clientSettings(coopRead).interpolationDelay - 0.1f) < 1e-4f);
+    NetworkSettings unknown;
+    unknown.read(nlohmann::json{{"local", {{"serverLoop", "fibers"}}}});
+    CHECK(unknown.local.serverLoop == LocalServerLoop::Frame);
+    unknown.read(nlohmann::json{{"local", {{"serverLoop", "thread"}}}});
+    CHECK(unknown.local.serverLoop == LocalServerLoop::Thread);
 }
 
 // A game client with a local server (gameType singleplayer): GameSession runs a LocalServer in this
@@ -2376,7 +2400,8 @@ static void testHostCoop() {
     for (int i = 0; i < 180; ++i) frame();
     CHECK(guest->connected());
     if (!guest->connected()) return;
-    CHECK(guest->account().accountId.starts_with("guest-") && guest->account().provider == "guest");
+    // a client without a guest id (no guestCredentials): a new account for this connection only
+    CHECK(guest->account().accountId == "guest-" + std::to_string(guest->id()) && guest->account().provider == "guest");
     CHECK(host->account().accountId == "local");
     CHECK(server.clients().size() == 2 && session.localServer()->remoteConnections() == 1);
     CHECK(JoinedTransport::isRemote(server.connectionOfClient(guest->id())));
@@ -2396,11 +2421,41 @@ static void testHostCoop() {
     CHECK(server.clients().size() == 1 && host->connected());
     CHECK(guest->closed() || !guest->connected());
 
-    // Open again, a guest joins, the host leaves the game: the server goes, the guest with it.
+    // Open again. A friend whose client keeps a guest id (the game client: guest-id.txt next to the prefs) gets
+    // the same account every time they join, so a saved game or a rejoin finds their character again.
     CHECK(session.openToNetwork(0, &error) && listens == 2);
-    guest = std::make_unique<ClientHost>(friends->connect(), components, rpcs, clientSettings(project));
+    const std::string friendId = "0123456789abcdef0123456789abcdef";
+    auto guestWithId = [&](const std::string& id) {
+        auto client = std::make_unique<ClientHost>(friends->connect(), components, rpcs, clientSettings(project));
+        client->setCredentialSource(guestCredentials(id));
+        return client;
+    };
+    CHECK(guestCredentials("short") == nullptr && !validGuestId("0123456789abcdef!") && validGuestId(friendId));
+    const PlayerAccount friendAccount = guestPlayerAccount(0, friendId);  // a hash of the id, never the id itself
+    CHECK(friendAccount.accountId.starts_with("guest:") && friendAccount.accountId.size() == 26);
+    CHECK(friendAccount.accountId.find(friendId.substr(0, 8)) == std::string::npos);
+    CHECK(guestPlayerAccount(5, friendId).accountId == friendAccount.accountId && guestPlayerAccount(5).accountId == "guest-5");
+    guest = guestWithId(friendId);
     for (int i = 0; i < 180; ++i) frame();
-    CHECK(guest->connected());
+    CHECK(guest->connected() && guest->account().accountId == guestPlayerAccount(0, friendId).accountId);
+    const ClientId firstId = guest->id();
+    // the same id from a second window at once: refused as a second login
+    std::unique_ptr<ClientHost> twin = guestWithId(friendId);
+    for (int i = 0; i < 120; ++i) {
+        frame();
+        twin->update(dt);
+    }
+    CHECK(!twin->connected() && twin->closed() && guest->connected());
+    twin.reset();
+    // leaves and comes back: a new connection, the same account
+    guest.reset();
+    for (int i = 0; i < 30; ++i) frame();
+    guest = guestWithId(friendId);
+    for (int i = 0; i < 180; ++i) frame();
+    CHECK(guest->connected() && guest->id() != firstId && guest->account().accountId == guestPlayerAccount(0, friendId).accountId);
+    CHECK(server.clients().size() == 2);
+
+    // The host leaves the game: the server goes, the guest with it.
     session.leave();
     for (int i = 0; i < 30; ++i) frame();
     CHECK(session.localServer() == nullptr && session.mode() == SessionMode::None);
@@ -2416,12 +2471,184 @@ static void testHostCoop() {
     solo.localServer = serverSettings(project, true);
     solo.localClient = clientSettings(project, true);
     solo.listenRemote = [&](uint16_t, std::string*) -> std::unique_ptr<ITransport> { return std::make_unique<Forward>(friends->server()); };
+    solo.connectRemote = [](const std::string&, std::string*) -> std::unique_ptr<ITransport> { return nullptr; };
+    GameSession::Setup soloCoop = solo;
     GameSession single(std::move(solo));
+    CHECK(!single.canConnect() && !single.canOpenToNetwork());
     single.begin(StartMode::Auto, {});
     for (int i = 0; i < 30; ++i) single.update(dt);
     CHECK(single.mode() == SessionMode::Local);
-    CHECK(!single.openToNetwork(0, &error) && error.find("both") != std::string::npos);
+    CHECK(!single.openToNetwork(0, &error) && error.find("Host co-op") != std::string::npos);
     single.end();
+
+    // ...unless Player > Host co-op is on: friends may join it, and its players may join friends (Session.Connect).
+    soloCoop.hostCoop = true;
+    soloCoop.guestId = friendId;
+    GameSession singleCoop(std::move(soloCoop));
+    CHECK(singleCoop.canConnect() && singleCoop.canOpenToNetwork() && singleCoop.canStartLocal());
+    singleCoop.begin(StartMode::Auto, {});
+    for (int i = 0; i < 30; ++i) singleCoop.update(dt);
+    CHECK(singleCoop.mode() == SessionMode::Local && singleCoop.client()->connected());
+    CHECK(singleCoop.client()->account().accountId == "local");  // the host in memory: its guest id is not used there
+    CHECK(singleCoop.openToNetwork(0, &error) && singleCoop.openToNetworkActive());
+    CHECK(singleCoop.connect("friend.example:7777", &error));
+    singleCoop.end();
+    session.end();
+
+    // The guest id a game client keeps: created once, then read back.
+    const std::filesystem::path idFile = std::filesystem::temp_directory_path() / "me_engine_tests" / "guest-id.txt";
+    std::filesystem::remove(idFile);
+    const std::string created = loadOrCreateGuestId(idFile);
+    CHECK(validGuestId(created) && std::filesystem::exists(idFile));
+    CHECK(loadOrCreateGuestId(idFile) == created);
+    CHECK(loadOrCreateGuestId({}) != created);  // no folder: a new one for this run
+    std::filesystem::remove(idFile);
+}
+
+// The local server's loop (Network > Local game > Server loop). AfterCommands: in one frame the client sends its
+// commands, the server ticks them and the client draws the result; Frame: the answer comes a frame later.
+// Thread: the server ticks on a thread of its own while the client (and a friend over the network) play.
+static void testLocalServerLoops() {
+    const float dt = 1.0f / 60.0f;
+    auto makeSetup = [](demo::NativeDemoModule& module, ComponentRegistry& components, RpcRegistry& rpcs, LocalServerLoop loop) {
+        ProjectSettings project;
+        project.player.gameType = GameType::Singleplayer;
+        NetworkSettings network;
+        network.local.serverLoop = loop;
+        project.set(network);
+        GameSession::Setup setup;
+        setup.module = &module;
+        setup.components = &components;
+        setup.rpcs = &rpcs;
+        setup.gameType = GameType::Singleplayer;
+        setup.hostCoop = true;
+        setup.serverLoop = loop;
+        setup.localServer = serverSettings(project, true);
+        setup.localClient = clientSettings(project, true);
+        setup.remoteClient = clientSettings(project);
+        return setup;
+    };
+    // The demo's bot sends an ability (an RPC) every second; the server answers with the damage dealt. Frames in
+    // which an ability went out and its damage came back in the same frame, and the abilities sent.
+    auto sameFrameAnswers = [&](LocalServerLoop loop, double& renderLag) {
+        demo::NativeDemoModule module({.npcCount = 200, .areaSize = 60.0f});
+        ComponentRegistry components;
+        RpcRegistry rpcs;
+        registerBuiltins(components);
+        CHECK(module.registerTypes(components, rpcs));
+        components.finalize();
+        GameSession session(makeSetup(module, components, rpcs, loop));
+        session.begin(StartMode::Auto, {});
+        int same = 0, answered = 0;
+        renderLag = 0.0;
+        for (int i = 0; i < 60 * 6; ++i) {
+            const demo::ClientStats before = module.clientStats().empty() ? demo::ClientStats{} : module.clientStats()[0];
+            session.update(dt);
+            if (module.clientStats().empty()) continue;
+            const demo::ClientStats& after = module.clientStats()[0];
+            if (after.abilitiesSent > before.abilitiesSent && after.damageEvents > before.damageEvents) ++same;
+            answered += after.damageEvents > before.damageEvents ? 1 : 0;
+            if (ClientHost* client = session.client(); client && client->connected())
+                renderLag = std::max(renderLag, static_cast<double>(client->latestServerTick()) - client->renderTick());
+        }
+        CHECK(session.client() && session.client()->connected());
+        std::printf("  server loop %s: %d answers, %d in the frame of the request, render lag up to %.2f ticks\n", localServerLoopName(loop),
+                    answered, same, renderLag);
+        CHECK(answered > 0);
+        session.end();
+        return same;
+    };
+    double frameLag = 0.0, afterLag = 0.0;
+    CHECK(sameFrameAnswers(LocalServerLoop::Frame, frameLag) == 0);  // the server ticks before the client: a frame later
+    CHECK(sameFrameAnswers(LocalServerLoop::AfterCommands, afterLag) > 0);
+    CHECK(frameLag > 0.25 && afterLag == 0.0);  // AfterCommands draws the newest tick, Frame interpolates behind it
+
+    {  // play mode of such a game ticks after the commands too
+        demo::NativeDemoModule module({.npcCount = 200, .areaSize = 60.0f});
+        ProjectSettings project;
+        project.player.gameType = GameType::Singleplayer;
+        NetworkSettings network;
+        network.local.serverLoop = LocalServerLoop::AfterCommands;
+        project.set(network);
+        PlaySettings ps;
+        ps.clientCount = 1;
+        ps.gameType = GameType::Singleplayer;
+        ps.localAccount = true;
+        ps.server = serverSettings(project, true);
+        ps.client = clientSettings(project, true);
+        ps.ticksAfterCommands = true;
+        PlaySession play(module, ps);
+        CHECK(play.start());
+        int same = 0;
+        for (int i = 0; i < 60 * 4; ++i) {
+            const demo::ClientStats before = module.clientStats().empty() ? demo::ClientStats{} : module.clientStats()[0];
+            play.update(dt);
+            if (module.clientStats().empty()) continue;
+            const demo::ClientStats& after = module.clientStats()[0];
+            if (after.abilitiesSent > before.abilitiesSent && after.damageEvents > before.damageEvents) ++same;
+        }
+        CHECK(play.client(0).connected() && same > 0);
+    }
+
+    // Thread: the server ticks by the clock, not by update(); the session's calls take its lock.
+    demo::NativeDemoModule module({.npcCount = 40, .areaSize = 120.0f});
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    CHECK(module.registerTypes(components, rpcs));
+    components.finalize();
+    struct Forward final : ITransport {
+        ITransport& to;
+        explicit Forward(ITransport& t) : to(t) {}
+        void send(ConnectionId c, Channel ch, std::span<const uint8_t> d) override { to.send(c, ch, d); }
+        bool poll(NetEvent& out) override { return to.poll(out); }
+        void disconnect(ConnectionId c) override { to.disconnect(c); }
+    };
+    LoopbackNetwork friends(3);  // used by this thread (the friend) and the server's thread (its transport)
+    GameSession::Setup setup = makeSetup(module, components, rpcs, LocalServerLoop::Thread);
+    setup.listenRemote = [&](uint16_t, std::string*) -> std::unique_ptr<ITransport> { return std::make_unique<Forward>(friends.server()); };
+    GameSession session(std::move(setup));
+    session.begin(StartMode::Auto, {});
+    CHECK(session.localServer() && session.localServer()->threaded());
+    std::unique_ptr<ClientHost> guest;
+    std::string error;
+    const auto start = std::chrono::steady_clock::now();
+    auto last = start;
+    double friendTime = 0.0;
+    uint64_t ticksBeforeOpen = 0;
+    while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2500)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        const auto now = std::chrono::steady_clock::now();
+        const float frameDt = std::chrono::duration<float>(now - last).count();
+        last = now;
+        friendTime += frameDt;
+        friends.setTime(friendTime);
+        session.update(frameDt);
+        if (guest) guest->update(frameDt);
+        if (!guest && session.client() && session.client()->connected() && now - start > std::chrono::milliseconds(500)) {
+            ticksBeforeOpen = session.localServer()->ticks();
+            CHECK(session.openToNetwork(0, &error));
+            guest = std::make_unique<ClientHost>(friends.connect(), components, rpcs, clientSettings(ProjectSettings{}));
+            guest->setCredentialSource(guestCredentials("thread-test-guest-0001"));
+        }
+    }
+    LocalServer* local = session.localServer();
+    CHECK(local && local->threaded() && session.client()->connected());
+    CHECK(local->update(dt) == 0);  // its own thread ticks it
+    const uint64_t ticks = local->ticks();
+    std::printf("  server loop thread: %llu ticks in 2.5 s (60 Hz)\n", static_cast<unsigned long long>(ticks));
+    CHECK(ticks > 100 && ticks < 200 && ticksBeforeOpen > 0);
+    CHECK(guest && guest->connected() && guest->account().accountId == guestPlayerAccount(0, "thread-test-guest-0001").accountId);
+    CHECK(local->remoteConnections() == 1);
+    {
+        auto guard = local->lock();
+        CHECK(local->server().clients().size() == 2);
+    }
+    session.closeToNetwork();
+    session.leave();
+    session.update(dt);
+    CHECK(session.localServer() == nullptr && session.mode() == SessionMode::None);
+    guest.reset();
     session.end();
 }
 
@@ -5935,6 +6162,7 @@ int main(int argc, char** argv) {
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
         {"local game: host co-op (a second transport, guests)", testHostCoop},
+        {"local game: server loops (frame, after commands, own thread)", testLocalServerLoops},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},
         {"pause and time scale", testPauseAndTimeScale},
         {"saved games (slots, Transient, load, .bak, other versions)", testSaveGames},

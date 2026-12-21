@@ -82,7 +82,8 @@ bool GameSession::startLocal(const LocalGame& game, std::string* error) {
 
 bool GameSession::connect(const std::string& address, std::string* error) {
     if (!canConnect()) {
-        if (error) *error = "this game does not play over the network (Project Settings > Player > Game type: singleplayer)";
+        if (error)
+            *error = "this game does not play over the network (Project Settings > Player > Game type: singleplayer without Host co-op)";
         return false;
     }
     if (address.empty()) {
@@ -101,10 +102,10 @@ void GameSession::closeToNetwork(ClientHost&) { closeToNetwork(); }
 bool GameSession::openToNetworkActive(const ClientHost&) const { return openToNetworkActive(); }
 
 bool GameSession::openToNetwork(uint16_t port, std::string* error) {
-    // GUESS (first version): friends join with Session.Connect, which a singleplayer game does not have,
-    // so host co-op needs gameType both.
-    if (setup_.gameType != GameType::Both) {
-        if (error) *error = "friends join with Session.Connect: host co-op needs Project Settings > Player > Game type: both";
+    // Friends join with Session.Connect: a singleplayer game has it only with Player > Host co-op.
+    if (setup_.gameType == GameType::Multiplayer || (setup_.gameType == GameType::Singleplayer && !setup_.hostCoop)) {
+        if (error)
+            *error = "host co-op is off: Project Settings > Player > Game type both, or singleplayer with Host co-op";
         return false;
     }
     if (!setup_.listenRemote) {
@@ -192,11 +193,13 @@ bool GameSession::startLocalServer(std::string* error) {
             if (server.instances().empty()) server.createInstance(start ? start->name : std::string("Main"));
         }
     }
+    if (setup_.serverLoop == LocalServerLoop::Thread) local_->startThread();  // the saved game is in: it may tick now
     return true;
 }
 
 void GameSession::saveLocalGame() {
     if (mode_ != SessionMode::Local || !local_ || !local_->running() || game_.save.empty()) return;
+    auto guard = local_->lock();  // its thread (LocalServerLoop::Thread) waits while the state is taken
     ServerHost& server = local_->server();
     std::string error;
     if (writeSaveGame(game_.save, server.saveHeader(game_.save, nlohmann::json::object()), server.captureState(), &error))
@@ -228,7 +231,10 @@ void GameSession::createClient() {
     // Before the game code starts: the start map's camera is there in OnStart (also behind a menu).
     const MapDefinition* start = !game_.map.empty() && mode_ == SessionMode::Local ? setup_.maps.find(game_.map) : setup_.maps.defaultMap();
     if (start) client_->preloadMap(start->name);
-    client_->setCredentialSource(gatedCredentials([this] { return mode_ != SessionMode::None; }, setup_.module->createCredentialSource(*client_, 0)));
+    // Without package me.auth a game with host co-op sends this player's guest id: a friend's game knows them again.
+    std::unique_ptr<ICredentialSource> credentials = setup_.module->createCredentialSource(*client_, 0);
+    if (!credentials && !setup_.guestId.empty() && canOpenToNetwork()) credentials = guestCredentials(setup_.guestId);
+    client_->setCredentialSource(gatedCredentials([this] { return mode_ != SessionMode::None; }, std::move(credentials)));
     client_->setListener(setup_.module->createClientListener(*client_, 0));
 }
 
@@ -246,9 +252,12 @@ void GameSession::update(float dt) {
         retryAt_ = -1.0;
         createClient();
     }
-    if (local_) local_->update(dt);  // the server first: the client sees this frame's ticks
+    const bool afterCommands = setup_.serverLoop == LocalServerLoop::AfterCommands && local_ && client_;
+    if (local_ && !afterCommands) local_->update(dt);  // the server first: the client sees this frame's ticks (no-op on its thread)
     if (client_) {
         client_->update(dt);
+        // AfterCommands: the commands this update sent are ticked at once, and the frame shows their result
+        if (afterCommands && local_->update(dt) > 0 && !client_->closed()) client_->receive();
         if (client_->closed() && request_ == Request::None) {
             // Kicked, refused, or the server went away: a new client (offline first) a bit later.
             // A refused sign-in does not loop: me.auth keeps the new client offline (its login screen).

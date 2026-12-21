@@ -86,8 +86,15 @@ public static unsafe class Session
     /// <summary>The game can run the server itself (Player &gt; Game type singleplayer or both).</summary>
     public static bool CanStartLocal => (Native.Api->SessionCaps() & 1) != 0;
 
-    /// <summary>The game can play on a server over the network (Player &gt; Game type multiplayer or both).</summary>
+    /// <summary>The game can play on a server over the network (Player &gt; Game type multiplayer or both, or singleplayer with Host co-op: a friend's game).</summary>
     public static bool CanConnect => (Native.Api->SessionCaps() & 2) != 0;
+
+    /// <summary>
+    /// The player may open their local game to friends (<see cref="OpenToNetwork"/>): Player &gt; Game type both, or
+    /// singleplayer with Host co-op. For a menu that shows the button only when it can work. In the editor's play mode it
+    /// says what the built game would, while <see cref="OpenToNetwork"/> itself returns false there.
+    /// </summary>
+    public static bool CanOpenToNetwork => (Native.Api->SessionCaps() & 4) != 0;
 
     /// <summary>
     /// True for the test clients of the editor's play mode, false in a built game. For a menu that a built game shows
@@ -124,10 +131,10 @@ public static unsafe class Session
         return false;
     }
 
-    /// <summary>Connects to a game server over the network (a game with a dedicated server: multiplayer or both).</summary>
+    /// <summary>Connects to a game server over the network (a game with a dedicated server: multiplayer or both), or to a friend's game (<see cref="OpenToNetwork"/>; also singleplayer with Host co-op).</summary>
     /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing), optionally followed by
     /// "#" and the server's public key in hex (its server.pub): the client then refuses any other server.</param>
-    /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game.</returns>
+    /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game without Host co-op.</returns>
     /// <example>
     /// <code>
     /// Session.Connect("play.example.com:7777");
@@ -158,20 +165,25 @@ public static unsafe class Session
     /// <summary>
     /// Host co-op: opens this player's local game to friends. The local server listens on a UDP port and
     /// friends join it with <see cref="Connect"/> ("host:port") like any server; the game's code does not
-    /// change. Players who come over the network are guests without package me.auth (accounts
-    /// <c>guest-&lt;n&gt;</c>), the host keeps the account <c>local</c>.
+    /// change. Without package me.auth players who come over the network are guests, the host keeps the account
+    /// <c>local</c>. A friend's game client keeps a random guest id (<c>guest-id.txt</c> next to its prefs) and sends
+    /// it when it joins, so the friend has the same account (<c>guest:&lt;hash of the id&gt;</c>) every time: after
+    /// joining again (game code keyed by <see cref="MultiEngine.Account.AccountId"/>), and in a saved game the host
+    /// loads later (<see cref="ServerSystem.OnPlayerArrived"/>). The same id twice at once is refused.
     /// </summary>
     /// <remarks>
-    /// <para>Needs a local game (<see cref="SessionMode.Local"/>) and Player &gt; Game type <c>both</c> (friends
-    /// need <see cref="Connect"/>). The friends' players stay until <see cref="CloseToNetwork"/> or the host
+    /// <para>Needs a local game (<see cref="SessionMode.Local"/>) and Player &gt; Game type <c>both</c>, or
+    /// <c>singleplayer</c> with Player &gt; Host co-op (<see cref="CanOpenToNetwork"/>; friends join with
+    /// <see cref="Connect"/>). The friends' players stay until <see cref="CloseToNetwork"/> or the host
     /// leaves the game (they are disconnected then). <see cref="ServerNet.IsLocal"/> stays true, so a pause
     /// asked by any player is granted unless <see cref="GlobalSystem.OnPauseRequested"/> decides otherwise.</para>
-    /// <para>The port must be reachable by friends (a LAN, port forwarding or a VPN): the engine does not do
-    /// NAT traversal. In the editor's play mode it returns false: test clients join the play server anyway.</para>
+    /// <para>The port must be reachable by friends: a LAN, the router forwarding it (the engine asks for that with
+    /// NAT-PMP or UPnP, Project Settings &gt; Network &gt; Local game), port forwarding by hand or a VPN; there is no
+    /// hole punching or relay yet. In the editor's play mode it returns false: test clients join the play server anyway.</para>
     /// </remarks>
     /// <param name="port">The UDP port; 0: Project Settings &gt; Network &gt; port.</param>
     /// <returns>True when the game is open (or already was); false with a warning in the log (not a local
-    /// game, wrong game type, the port is taken).</returns>
+    /// game, host co-op is off, the port is taken).</returns>
     /// <example>
     /// <code>
     /// if (Input.WasPressed(Key.O) &amp;&amp; Session.IsLocal)

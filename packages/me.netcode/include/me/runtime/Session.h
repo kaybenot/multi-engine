@@ -35,14 +35,16 @@ public:
     virtual ~ISessionControl() = default;
     virtual SessionMode mode(const ClientHost& client) const = 0;
     virtual bool canStartLocal() const = 0;  // the game has a local server (gameType singleplayer / both)
-    virtual bool canConnect() const = 0;     // the game can play over the network (multiplayer / both)
+    virtual bool canConnect() const = 0;     // the game can play over the network (multiplayer / both, host co-op)
+    // The game may open a local game to friends (gameType both, or singleplayer with Player > Host co-op).
+    virtual bool canOpenToNetwork() const { return false; }
     virtual bool startLocal(ClientHost& client, const LocalGame& game, std::string* error) = 0;
     virtual bool connect(ClientHost& client, const std::string& address, std::string* error) = 0;
     virtual void leave(ClientHost& client) = 0;
     // Host co-op: the local game this client runs takes players over the network too (port 0: the
     // project's Network port) until closeToNetwork or the game ends. Carried out at once (the answer
-    // says whether the port could be opened). Only a game client in a local game of a game with
-    // gameType both (friends join with connect); play mode already runs several clients.
+    // says whether the port could be opened). Only a game client in a local game of a game that allows it
+    // (canOpenToNetwork); play mode already runs several clients.
     virtual bool openToNetwork(ClientHost& client, uint16_t port, std::string* error) {
         (void)client;
         (void)port;

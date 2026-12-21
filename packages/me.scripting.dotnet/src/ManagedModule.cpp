@@ -281,7 +281,7 @@ const abi::NativeApi& nativeApi() {
         };
         a.sessionCaps = []() -> int32_t {
             const ISessionControl* session = sessionControl();
-            return session ? (session->canStartLocal() ? 1 : 0) | (session->canConnect() ? 2 : 0) : 0;
+            return session ? (session->canStartLocal() ? 1 : 0) | (session->canConnect() ? 2 : 0) | (session->canOpenToNetwork() ? 4 : 0) : 0;
         };
         a.sessionStartLocal = [](void* c, const char* map, const char* save, char* error, uint32_t capacity) -> int32_t {
             std::string why = "no game session in this process";
