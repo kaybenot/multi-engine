@@ -1,0 +1,159 @@
+# Network security: limits, encryption, lag compensation, NAT traversal
+
+Status: **implemented**: limits against abusive clients and the ENet slot fix (stage 1), encrypted connections (2), lag compensation for hitscan (3), router port mapping for host co-op (4, first part). Hole punching and a relay are open (section 6).
+Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Project Settings → Network, `runtime/server`,
+`runtime/client`.
+
+## 1. Starting state (checked in the code, v0.5.0)
+
+| Area | How it was | Problem |
+|---|---|---|
+| Handshake | Hello within `helloTimeout`, credential verified within `authTimeout`, at most `maxPendingConnections` connections in the handshake, a credential at most 16 KiB | good; nothing after the handshake |
+| RPCs | `RpcRegistry` checks the id and the direction; a payload up to 64 KiB | no rate limit: one client can make the server run a handler thousands of times a second |
+| Malformed messages | `BitReader` stops at the first bad read, the rest of the message is ignored, a warning is logged | no consequence: a client can send garbage forever and fill the log |
+| Input stream | its own rate limits and validators (`docs/design/realtime-interactions.md`, stage 8) | only for the input stream |
+| Bytes | none | a client can make the server read and parse as much as its uplink carries |
+| ENet | `enet_host_create` defaults: 32 MB per message, 32 MB of unread data per peer, every slot from one address | one peer can make the server allocate 32 MB per message and take every slot |
+| Refused clients | `ServerHost::reject` calls `transport.disconnect` and waits for a `Disconnected` event to clean up | ENet reports none for a connection the server closed itself: a refused or kicked client kept its `Connection` forever and counted toward `maxClients`. `JoinedTransport` (host co-op) had a workaround; the dedicated server had none |
+| Encryption | none: ENet sends plain UDP | anyone on the path reads chat, RPCs and the credential in Hello (short-lived and one-time, see `me.auth`, but readable) and can inject packets into an existing connection |
+| Lag compensation | `StateHistory`: capsules in the past (`History.Overlap`, `History.Sweep`) on two time axes, `NetView.ViewTimeOf` for the time a player saw; `me.interactions` and `me.projectiles` judge hits with them | only entities in high-fidelity groups are recorded; no hitscan helper that picks the time per target and stops at walls |
+| NAT | host co-op (`Session.OpenToNetwork`) listens on a UDP port | friends need a LAN, port forwarding or a VPN |
+
+## 2. Decisions
+
+1. **Limits live in `ServerHost`, not in the transport.** The server knows what a message is (an RPC, an input, a malformed
+   record), so it can count each kind; the transport only knows bytes. The transport adds what only it can do (ENet's message
+   size, waiting data, connections per address).
+2. **Over the limit is dropped, a pattern of abuse is a kick.** A single dropped RPC must not end a player's game (a lag spike
+   can deliver a burst), so every offence adds *strike points* that fade with time; at `maxStrikes` the player is removed with
+   the Reject code `protocol`. Points: malformed message, unknown message type or RPC 5; a dropped RPC 1; a dropped reliable
+   message 2, unreliable 0.5. They fade at 1 point a second. 20 points: four malformed messages in a few seconds, or a
+   sustained flood. A corrupted packet now and then never adds up.
+3. **The player of a local game is trusted.** `ServerHost::setTrustedConnections`: `LocalServer` trusts its in-memory player,
+   not friends over ENet. Play mode in the editor is limited like a dedicated server, so developers see a game that calls too
+   many RPCs before players do (a warning in the log, once per player).
+4. **Every server-closed connection gets a `Disconnected` event**, from every transport (the in-memory network already did).
+   `ServerHost` keeps one cleanup path.
+5. **Encryption in the transport, not in `ServerHost`** (stage 2): the server and the client see plaintext messages; a
+   connection appears to the server only once the key exchange is done.
+
+## 3. Stage 1: limits against abusive clients (implemented)
+
+`ServerSettings::limits` (Project Settings → Network → **Security**, `Network.json` `"security"`):
+
+| Setting | Default | What |
+|---|---|---|
+| `rpcsPerSecond`, `rpcBurst` | 60, 120 | RPCs to the server per player (token bucket); more are dropped |
+| `bytesPerSecond`, `bytesBurst` | 256 KiB/s, 1 MiB (project: `kilobytesPerSecond`; the burst is four seconds' worth, at least 64 KiB) | everything a connection sends; more is dropped |
+| `maxStrikes`, `strikeDecay` | 20, 1/s | strike points before the kick (0: never) |
+| `maxConnectionsPerAddress` (`EnetServerSettings`) | 16 | ENet's `duplicatePeers`: players behind one router share an address |
+| `maxMessageBytes`, `maxWaitingBytes` (`EnetServerSettings`) | 512 KiB, 4 MiB | ENet's `maximumPacketSize` and `maximumWaitingData` (defaults 32 MB each) |
+
+Also:
+
+- Before Welcome a message may be at most a credential plus 4 KiB; a bigger one is refused at once.
+- An unreliable message without its Epoch record, a message without End, a truncated record, an unknown message type and an
+  unknown RPC (or one meant for clients) are malformed.
+- `ServerHost::abuseStats(client)`: malformed messages, dropped RPCs and messages, current strike points.
+- The dedicated server sizes ENet's peers as `maxClients + maxPendingConnections` (at most 4095); before, ENet took 512
+  peers whatever the project's maximum.
+- ENet's server transport now reports `Disconnected` for a connection the server closed; `JoinedTransport` skips the
+  second report.
+
+Tests (`tests/engine_tests.cpp`): "limits against abusive clients" (an RPC flood is dropped and kicked while a calm player
+keeps playing, malformed messages from a raw connection, an oversized pre-handshake message, a trusted connection is not
+limited, the kicked player's place is free) and "a refused client frees its slot (ENet)" (fails without the transport fix).
+
+## 4. Stage 2: encrypted connections (implemented)
+
+- **Where:** `me.net.enet`, around ENet's packets (`me/net/SecureChannel.h`; it knows nothing about ENet and is tested on
+  its own). After ENet connects, the client sends a ClientHello (`0xE1`, its ephemeral X25519 key, 32 random bytes); the
+  server answers with a ServerHello (`0xE2`, its ephemeral key, random bytes, its identity key and an EdDSA signature over
+  both hellos). Both derive two keys (one per direction) with BLAKE2b keyed by the X25519 secret over both hellos. Every
+  packet after that is `0xE3`, a 64-bit counter and a Poly1305 tag (25 bytes), sealed with XChaCha20-Poly1305; the nonce is
+  the counter and the channel, the channel is also authenticated. The reliable channel must deliver counters in order;
+  the unreliable one has a 256-packet replay window. First bytes `0xE1..0xE3` never start an engine message (message types
+  are below `0x40`), so a mismatch is detected from the first packet.
+- **`ServerHost` is unchanged:** the transport reports `Connected` only after the key exchange (a connection that has not
+  finished it in 5 s is dropped), and only plaintext messages reach the server.
+- **Server identity:** the dedicated server keeps the seed of its EdDSA key in `server.key` (created on the first start,
+  readable by its user only where the system allows; `--server-key FILE`), writes the public key to `server.pub` and logs it.
+  A client given the key (`client.json` `"serverKey"`, `--connect host:port#KEY`, `Session.Connect("host:port#KEY")`)
+  refuses any server that cannot sign with it. Without a key the connection is encrypted but not verified (logged). Trust on
+  first use was not done: a game client has nowhere sensible to keep keys per server, and a matchmaker can hand out keys
+  with addresses. The game build keeps `server.key`/`server.pub` when it rebuilds the server folder. Host co-op uses a new
+  key every time.
+- **Library:** Monocypher 4.0.3 (one C file, CC0 / BSD-2-Clause), fetched like the other dependencies, compiled into
+  me.net.enet only. Random numbers: `BCryptGenRandom` (Windows), `getrandom` (Linux), `arc4random_buf` (macOS).
+- **Settings:** Network → Security → Encrypt connections (on by default; old projects get it too, since server and client
+  read the same project). A mismatch is refused with a reason the client shows (`ClientHost::closeReason`): ENet's disconnect
+  data carries a code, the client transport turns it into text in the `Disconnected` event (`NetEvent::data`). The
+  in-memory network never encrypts.
+- **Not covered:** ENet's own headers (acknowledgements, pings, disconnects) are not authenticated, so an attacker on the
+  path can still end a connection (as with any UDP game); it cannot read or inject game data.
+
+Tests: "secure channel (key exchange, sealed packets, replays)" (pinned and unpinned handshakes, a wrong key, a changed
+ServerHello, another version, tampered, replayed, skipped, reordered and too old packets) and "encrypted connections over
+ENet" (verified, unverified, a wrong key, plaintext to an encrypting server, encryption to a plain server, both off). The
+existing "gameplay over UDP (ENet)" test now runs encrypted.
+
+## 5. Stage 3: lag compensation for hitscan (implemented)
+
+What existed covered melee and projectiles in high-fidelity groups (`me.interactions`, `me.projectiles`: judged on the
+history, as the player saw it). Added for shooters:
+
+- **Recording without groups:** every entity with a `HistoryShape` is recorded each tick, in a group or not (before, only
+  group members and a second after they left). A game without `HistoryShape` and `NetFidelity` still pays nothing.
+- **`MapInstance::raycastPast(PastRay, PastHit&)`** (C#: `History.Raycast`): every entity with history is rewound to the
+  time the shooter showed it (`pastTimeFor`): a group member by the delay the shooter reported for its group
+  (`viewOffset`, clamped to its tier already); any other by the shot's `viewTime`, which the client takes from
+  `NetView.ViewTimeOf` (its interpolation time) and sends with the shot. The server clamps: the shot's time to
+  `[now - maxInputAge, now]`, the rewind to `min(maxRewindMs, the Engaged view offset its lag allows + the interpolation
+  delay)`. Ray against each capsule at its time (analytic ray-capsule; a thick shot adds its radius).
+- **Walls:** the physics world as it is now (`PhysicsWorld::raycast` on the instance; no new hook was needed, the interface
+  is in the core) stops the shot; bodies of entities with history are passed through, their past capsule counts instead.
+  `worldLayers` picks the layers (0: nothing stops it).
+- **Setting:** Network → Security → Max rewind (250 ms). `ServerSettings::lagCompensation.interpolationDelay` comes from the
+  project's interpolation delay (local games: their own).
+
+Not done: the Interaction Debugger does not draw past shots yet; a game that wants it can add a history event
+(`History.AddEvent`).
+
+Test (`tests/realtime`, "testHitscanLagCompensation"): a client with a 100 ms ping shoots at a target moving 10 m/s where
+its screen showed it (2.5 m behind the target's place on the server when the shot arrives): hit, rewound to the
+client's view time; the same ray at the target's current place misses; a view time claimed a second back is clamped to
+250 ms; a wall added in between stops the shot (and `worldLayers = 0` passes it); a shot from the future is moved to now.
+
+## 6. Stage 4: NAT traversal for host co-op
+
+### 6.1 Port mapping (implemented)
+
+- `me/net/PortMapping.h` (me.net.enet): on a worker thread, NAT-PMP (RFC 6886, to the default gateway on UDP 5351; PCP
+  routers answer it too) and, if that fails, UPnP IGD (SSDP search, the device description, `WANIPConnection:2/1` or
+  `WANPPPConnection:1`, SOAP `AddPortMapping` and `GetExternalIPAddress`). The mapping lives two hours, is renewed at half
+  its life and removed (`DeletePortMapping`, or a NAT-PMP request with lifetime 0) when the object is destroyed.
+- `withPortMapping(transport, options)` wraps the server transport of host co-op (`runtime/client` `listenRemote`); the
+  mapping goes when the game closes to the network. The result is logged: the external address and port to give friends,
+  or both methods' reasons.
+- Setting: Network → Local game → Forward the port on the router (`Network.json` `local.mapPort`, on by default).
+- The default gateway comes from `GetIpForwardTable` (Windows) and `/proc/net/route` (Linux); on macOS only UPnP is tried.
+- Test: "port mapping (NAT-PMP, UPnP) for host co-op": packet and XML parsing, then the whole UPnP exchange against a
+  pretend router (the engine's `HttpServer`) after NAT-PMP gets no answer, the removal on destruction, and the error text
+  when neither works.
+
+### 6.2 Open
+
+1. **The address in the game.** The external address is only in the log; `Session` needs a property (a new entry in the
+   native API) so a game can show "your friends can join at ...".
+2. **Hole punching** for routers without NAT-PMP / UPnP: both sides learn their public address from a STUN server and
+   exchange it through a rendezvous (an endpoint of `templates/services/AccountService`, or a platform lobby), then send to
+   each other at once. ENet's socket can send the punching packets (`enet_socket_send` on the host's socket) before the
+   guest connects.
+3. **A relay** (TURN-like) for symmetric and carrier-grade NAT; games on Steam get it from a Steam Networking transport.
+
+## 7. Progress
+
+- Stage 1: done.
+- Stage 2: done.
+- Stage 3: done.
+- Stage 4: port mapping done; hole punching, a relay and the address in the C# API open (6.2).

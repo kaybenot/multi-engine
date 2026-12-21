@@ -68,6 +68,45 @@ struct ServerSettings {
     // moves the same step the client predicted. Never longer than the player's maximum input age.
     bool commandsWaitForInputs = true;
     GroupSettings groups;  // high-fidelity groups, their history and view tiers
+    // Limits against a client that floods or fuzzes the server (docs/design/network-security.md). They do not apply to
+    // trusted connections (ServerHost::setTrustedConnections: the player of a local game).
+    struct ClientLimits {
+        float rpcsPerSecond = 60.0f;  // RPCs to the server per second per player (0: no limit); more are dropped
+        float rpcBurst = 120.0f;      // ...and at once
+        float bytesPerSecond = 256.0f * 1024.0f;  // what one connection may send a second (0: no limit); more is dropped
+        float bytesBurst = 1024.0f * 1024.0f;     // ...and at once
+        // Strikes: a malformed message, an unknown message type or RPC 5 points, a dropped RPC 1, a dropped reliable
+        // message 2, a dropped unreliable one 0.5. They fade at strikeDecay a second; at maxStrikes the player is
+        // removed (Reject code "protocol"). 0: never.
+        float maxStrikes = 20.0f;
+        float strikeDecay = 1.0f;
+    } limits;
+    // Lag compensation of hitscan shots (MapInstance::raycastPast; docs/design/network-security.md, stage 3).
+    struct LagCompensation {
+        float maxRewindMs = 250.0f;       // a shot never sees the world further back than this (a very high ping shoots late)
+        float interpolationDelay = 0.1f;  // s: how far behind the server clients show entities outside groups
+    } lagCompensation;
+};
+
+// A hitscan shot as the shooter saw it (MapInstance::raycastPast).
+struct PastRay {
+    ClientId shooter = kNoClient;
+    NetTime shotTime = 0;     // the shooter's network time when it fired (an input's time); clamped to plausible
+    NetTime viewTime = 0;     // the time the shooter's client showed entities outside groups at (C#: NetView.ViewTimeOf);
+                              // clamped to what the shooter's lag allows. 0: the server's estimate
+    Vec3 origin;
+    Vec3 direction;           // need not be normalized
+    float maxDistance = 100.0f;
+    float radius = 0.0f;      // > 0: a thick ray (a sphere swept along it)
+    EntityId ignore = kInvalidEntity;  // the shooter's own entity
+    uint32_t worldLayers = ~0u;        // physics layers that stop the shot (walls); 0: nothing stops it
+};
+struct PastHit {
+    EntityId entity = kInvalidEntity;  // an entity with history (its capsule then), or what the world ray hit
+    Vec3 point;
+    float distance = 0.0f;
+    bool world = false;                // the shot stopped at the physics world (a wall), not at an entity's capsule
+    NetTime time = 0;                  // the time the hit entity was rewound to (world: the shot's time)
 };
 
 // Gameplay hooks of one map instance. The C++ demo implements this directly; the C# bridge
@@ -334,6 +373,14 @@ public:
     NetTime maxViewOffset(ClientId client, ViewTier tier) const;
     // The owner's time of a player's last movement command the server processed (kNoNetTime: none).
     NetTime commandTime(ClientId client) const;
+    // Lag compensation: what a hitscan shot hit as the shooter saw the world. Every entity with history (its HistoryShape)
+    // is rewound to the time the shooter showed it at: a group member by the delay the shooter reported for its group, any
+    // other one by the shot's viewTime, both clamped to what the shooter's measured lag allows and to
+    // ServerSettings::lagCompensation.maxRewindMs. The physics world (now) stops the shot; bodies of entities with history
+    // are passed through (their past capsule counts instead). False: nothing within maxDistance.
+    bool raycastPast(const PastRay& ray, PastHit& out) const;
+    // The time a shooter's view is rewound to for an entity (see raycastPast).
+    NetTime pastTimeFor(const PastRay& ray, EntityId target) const;
 
     // --- packages' own messages (Msg::Extension): a record of a package (id: fnv1a32 of its id), queued with the
     // player's RPCs (after the replication of this tick: an entity spawned in it is known when the record arrives).

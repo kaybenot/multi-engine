@@ -125,7 +125,8 @@ public static unsafe class Session
     }
 
     /// <summary>Connects to a game server over the network (a game with a dedicated server: multiplayer or both).</summary>
-    /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing).</param>
+    /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing), optionally followed by
+    /// "#" and the server's public key in hex (its server.pub): the client then refuses any other server.</param>
     /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game.</returns>
     /// <example>
     /// <code>

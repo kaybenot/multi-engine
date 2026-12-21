@@ -97,7 +97,9 @@ Each stage is a separate commit ("Network interactions, stage N: …"). Status: 
 13. **The server computes groups only for entities with the `NetFidelity` component** (interaction reach; a marker, no mechanics).
     An entity without it never joins a group and has no history or cost. A game without `NetFidelity` pays nothing:
     the group system does not tick, nothing goes over the network.
-14. **Shapes in the history are simple** (a capsule from the `HistoryShape` component: radius, height, offset).
+14. **Shapes in the history are simple** (a capsule from the `HistoryShape` component: radius, height, offset). Since the
+    network security work (stage 3 of `network-security.md`), an entity with a `HistoryShape` is always recorded, in a group
+    or not, for hitscan lag compensation (`History.Raycast`).
     Queries in the past are computed with capsule/sphere/segment math, without physics. Bone hitboxes at runtime: out of
     scope (baked action volumes replace them).
 15. **A projectile's course change at the client: a time delay instead of a jump.** A deflected projectile moves to the new

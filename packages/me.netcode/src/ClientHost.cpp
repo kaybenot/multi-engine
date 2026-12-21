@@ -377,7 +377,8 @@ void ClientHost::update(float dt) {
                     break;
                 }
                 case NetEvent::Type::Disconnected:
-                    if (!closed_) close("", "connection closed");
+                    // the transport may say why (an encryption mismatch, a wrong server key)
+                    if (!closed_) close("", ev.data.empty() ? std::string("connection closed") : std::string(ev.data.begin(), ev.data.end()));
                     break;
                 case NetEvent::Type::Message: {
                     static const perf::MetricId messages = perf::metric("Network: messages received", perf::Unit::Count, perf::Kind::PerFrame, "Network");

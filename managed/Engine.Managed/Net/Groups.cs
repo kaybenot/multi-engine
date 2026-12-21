@@ -69,6 +69,25 @@ public struct HistoryState
     public int Exact;
 }
 
+/// <summary>What a lag-compensated shot hit (<see cref="History.Raycast"/>).</summary>
+[StructLayout(LayoutKind.Sequential, Size = 32)]
+public struct PastHit
+{
+    private uint _entity;
+    /// <summary>Where the shot hit.</summary>
+    public Vector3 Point;
+    /// <summary>How far from the origin.</summary>
+    public float Distance;
+    private int _world;
+    /// <summary>The network time the hit entity was rewound to (a wall: the shot's time).</summary>
+    public long Time;
+
+    /// <summary>The entity hit: one with history (its capsule as the shooter saw it), or the body of the wall.</summary>
+    public EntityId Entity => new EntityId(_entity);
+    /// <summary>The shot stopped at the physics world (a wall), not at an entity's past capsule.</summary>
+    public bool World => _world != 0;
+}
+
 /// <summary>
 /// High-fidelity groups (server): which entities are grouped, and keeping two of them together for a while
 /// (a target lock, an interaction being judged).
@@ -170,10 +189,11 @@ public static unsafe class NetView
 }
 
 /// <summary>
-/// The history of entities in high-fidelity groups (server): where they were at a moment in the past, on the server's
-/// axis (what others saw) or the owner's (what the player saw of its own entity), and simple shapes in the past
-/// (<see cref="HistoryShape"/>). About a second is kept (Project Settings &gt; Network); recording starts when an entity
-/// enters a group and stops a while after it left.
+/// The history of entities in high-fidelity groups and of every entity with a <see cref="HistoryShape"/> (server): where
+/// they were at a moment in the past, on the server's axis (what others saw) or the owner's (what the player saw of its
+/// own entity), and simple shapes in the past. About a second is kept (Project Settings &gt; Network); recording starts
+/// when an entity enters a group (or gets a HistoryShape) and stops a while after it left.
+/// <see cref="Raycast"/> is lag compensation for hitscan weapons.
 /// </summary>
 /// <example>
 /// <code>
@@ -189,6 +209,9 @@ public static unsafe class History
     private static extern uint NativeOverlap(nint host, float* a, float* b, float radius, long time, int axis, uint ignore, uint* outEntities, uint max);
     [DllImport("me.netcode", EntryPoint = "meNetHistorySweep")]
     private static extern int NativeSweep(nint host, float* from, float* to, float radius, long time, int axis, uint ignore, uint* entity, float* t);
+    [DllImport("me.netcode", EntryPoint = "meNetHistoryRaycast")]
+    private static extern int NativeRaycast(nint host, uint shooter, long shotTime, long viewTime, float* origin, float* direction, float maxDistance,
+                                            float radius, uint ignore, uint worldLayers, PastHit* hit);
     [DllImport("me.netcode", EntryPoint = "meNetHistoryEvent")]
     private static extern void NativeEvent(nint host, uint entity, long time, uint kind, ulong data);
 
@@ -241,6 +264,42 @@ public static unsafe class History
         hit = new EntityId(e);
         fraction = t;
         return found;
+    }
+
+    /// <summary>
+    /// Lag compensation for a hitscan shot: what it hit as the shooter saw the world. Every entity with a
+    /// <see cref="HistoryShape"/> is where the shooter's client showed it when it fired (a group member: by the delay the
+    /// shooter reported for its group; any other: at <paramref name="viewTime"/>), limited by the shooter's measured lag and
+    /// by Project Settings &gt; Network &gt; Security &gt; Max rewind. Walls (the physics world as it is now) stop the shot.
+    /// </summary>
+    /// <param name="shooter">The player who fired.</param>
+    /// <param name="shotTime">The player's network time when it fired (an input's time, or what its client sent).</param>
+    /// <param name="viewTime">What its client sent: <see cref="NetView.ViewTimeOf(EntityId)"/> of a remote entity when it fired
+    /// (0: the server's estimate).</param>
+    /// <param name="origin">Where the shot starts.</param>
+    /// <param name="direction">Its direction.</param>
+    /// <param name="maxDistance">Range (meters).</param>
+    /// <param name="hit">What it hit.</param>
+    /// <param name="ignore">An entity to leave out (the shooter's own).</param>
+    /// <param name="radius">More than 0: a thick shot (a sphere moving along the ray).</param>
+    /// <param name="worldLayers">Physics layers that stop the shot (0: none).</param>
+    /// <returns>False: nothing within range.</returns>
+    /// <example>
+    /// <code>
+    /// // client: the shot with its times
+    /// Net.Send(new Fire { Origin = eye, Direction = aim, ShotTime = NetTime.Now, ViewTime = NetView.ViewTimeOf(anyRemoteEntity) });
+    /// // server
+    /// if (History.Raycast(player, msg.ShotTime, msg.ViewTime, msg.Origin, msg.Direction, 80f, out var hit, ignore: shooterEntity) &amp;&amp; !hit.World)
+    ///     Damage(hit.Entity, 25);
+    /// </code>
+    /// </example>
+    public static bool Raycast(Player shooter, long shotTime, long viewTime, Vector3 origin, Vector3 direction, float maxDistance, out PastHit hit,
+                               EntityId ignore = default, float radius = 0f, uint worldLayers = uint.MaxValue)
+    {
+        hit = default;
+        fixed (PastHit* h = &hit)
+            return NativeRaycast(Host, shooter.Id, shotTime, viewTime, (float*)&origin, (float*)&direction, maxDistance, radius, ignore.Value,
+                                 worldLayers, h) != 0;
     }
 
     /// <summary>Adds an event to the entity's timeline (game code: "staggered at"), shown by the Interaction Debugger.</summary>

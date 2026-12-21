@@ -178,6 +178,6 @@ Put it in `editor.providers` / `build.providers` and its settings in `providers.
 
 ## Security
 
-- Credentials travel over the game's connection (ENet), which is **not encrypted**. They are short-lived and checked once (tickets of the account service: 5 minutes and a one-time id; session tickets: one use; Steam tickets: one session), bound to the game (`gameId`), and refresh tokens and passwords never go to the game server. Encrypting the game's connection is planned.
+- Credentials travel over the game's connection (ENet), which is **encrypted** (Project Settings → Network → Security; a client that has the server's key in `client.json` also checks it talks to the right server, see [UDP transport](package:me.net.enet)). They are also short-lived and checked once (tickets of the account service: 5 minutes and a one-time id; session tickets: one use; Steam tickets: one session), bound to the game (`gameId`), and refresh tokens and passwords never go to the game server.
 - The server limits connections that have not signed in yet (Network → max pending connections) and how long they may take (hello / auth timeout); a credential has at most 16 KiB.
 - `dev` and `guest` are refused by game servers unless allowed; the server's log says so when they are allowed.

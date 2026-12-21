@@ -33,6 +33,9 @@
 #include "me/core/Performance.h"
 #include "me/net/BitStream.h"
 #include "me/net/EnetTransport.h"
+#include "me/net/HttpServer.h"
+#include "me/net/PortMapping.h"
+#include "me/net/SecureChannel.h"
 #include "me/net/JoinedTransport.h"
 #include "me/runtime/RemoteProfiler.h"
 #include "me/maps/CellStreamer.h"
@@ -1686,6 +1689,442 @@ static void testHandshakeWithoutAuthentication() {
                        components, rpcs);
     failing.update(0.05f);
     CHECK(failing.closed() && failing.closeReason() == "no route");
+}
+
+// ---------------------------------------------------------------- limits against abusive clients (ServerSettings::limits)
+
+namespace limitstest {
+struct RpcCounter final : IServerListener {
+    int* count;
+    explicit RpcCounter(int* c) : count(c) {}
+    void onRpc(ClientId, RpcId, std::span<const uint8_t>) override { ++*count; }
+};
+// Steps the server and the clients until `done` (at most `frames`).
+template <typename Done>
+void run(LoopbackNetwork& net, double& t, ServerHost& server, std::initializer_list<ClientHost*> clients, int frames, Done done) {
+    for (int i = 0; i < frames && !done(); ++i) {
+        t += 0.02;
+        net.setTime(t);
+        server.tick();
+        for (ClientHost* c : clients) c->update(0.02f);
+    }
+}
+std::vector<uint8_t> helloBytes(uint64_t schemaHash) {
+    BitWriter w;
+    proto::writeMsg(w, proto::Msg::Hello);
+    w.writeU32(proto::kVersion);
+    w.writeBits(schemaHash, 64);
+    w.writeString("");
+    w.writeBlob({});
+    proto::writeMsg(w, proto::Msg::End);
+    return {w.bytes().begin(), w.bytes().end()};
+}
+}  // namespace limitstest
+
+// RPC floods are dropped and end in a kick; malformed messages are strikes; a trusted connection (the player of a
+// local game) is never limited; the slot of a removed client is free again at once.
+static void testClientLimits() {
+    using namespace limitstest;
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.finalize();
+    CHECK(rpcs.add("Fire", RpcDirection::ToServer));
+    const RpcId fire = fnv1a32("Fire");
+    const uint8_t payload[4] = {1, 2, 3, 4};
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+
+    ServerSettings settings;
+    settings.limits.rpcsPerSecond = 1.0f;  // a burst of 5, then about one a second
+    settings.limits.rpcBurst = 5.0f;
+    settings.maxClients = 2;
+    {
+        LoopbackNetwork net;
+        ServerHost server(net.server(), components, rpcs, settings);
+        int handled = 0;
+        MapInstance& main = server.createInstance("Main");
+        main.setListener(std::make_unique<RpcCounter>(&handled));
+        main.start();
+        double t = 0;
+        ClientHost flooder(net.connect(), components, rpcs);
+        ClientHost calm(net.connect(), components, rpcs);
+        run(net, t, server, {&flooder, &calm}, 50, [&] { return flooder.connected() && calm.connected() && server.clients().size() == 2; });
+        CHECK(flooder.connected() && calm.connected());
+        // 4 RPCs: within the burst.
+        for (int i = 0; i < 4; ++i) calm.sendRpc(fire, payload);
+        // 30 at once: 5 are taken, the rest are dropped, 1 strike each: removed at the 20th drop.
+        for (int i = 0; i < 30; ++i) flooder.sendRpc(fire, payload);
+        ServerHost::AbuseStats before;
+        run(net, t, server, {&flooder, &calm}, 50, [&] { return flooder.closed(); });
+        CHECK(flooder.closed());
+        CHECK(flooder.rejectCode() == reject::kProtocol);
+        CHECK(handled == 4 + 5);
+        CHECK(server.clients().size() == 1);
+        CHECK(server.abuseStats(server.clients()[0], before) && before.rpcsDropped == 0 && before.malformed == 0);
+        CHECK(calm.connected());
+
+        // The flooder's place is free again: a new player gets in although maxClients is 2.
+        ClientHost next(net.connect(), components, rpcs);
+        run(net, t, server, {&calm, &next}, 50, [&] { return next.connected(); });
+        CHECK(next.connected());
+        CHECK(server.clients().size() == 2);
+    }
+    {
+        // Malformed messages from a raw connection: 5 points each (fading at 1 a second), removed at 20.
+        LoopbackNetwork net;
+        ServerHost server(net.server(), components, rpcs, settings);
+        server.createInstance("Main").start();
+        auto raw = net.connect();
+        double t = 0;
+        auto pump = [&](int frames) {
+            for (int i = 0; i < frames; ++i) {
+                t += 0.02;
+                net.setTime(t);
+                server.tick();
+                raw->update();
+            }
+        };
+        bool welcomed = false, rejected = false, disconnected = false;
+        auto readAll = [&] {
+            NetEvent ev;
+            while (raw->poll(ev)) {
+                if (ev.type == NetEvent::Type::Disconnected) disconnected = true;
+                if (ev.type != NetEvent::Type::Message || ev.data.empty()) continue;
+                if (ev.data[0] == static_cast<uint8_t>(proto::Msg::Welcome)) welcomed = true;
+                if (ev.data[0] == static_cast<uint8_t>(proto::Msg::Reject)) {
+                    BitReader r(ev.data);
+                    r.readU8();
+                    rejected = r.readString() == reject::kProtocol;
+                }
+            }
+        };
+        pump(2);
+        readAll();
+        const std::vector<uint8_t> hello = helloBytes(combinedSchemaHash(components, rpcs));
+        raw->send(1, Channel::Reliable, hello);
+        pump(5);
+        readAll();
+        CHECK(welcomed && server.clients().size() == 1);
+        const ClientId id = server.clients().empty() ? kNoClient : server.clients()[0];
+        const uint8_t garbage[3] = {0xEE, 0x01, 0x02};                       // an unknown message type
+        const uint8_t truncated[2] = {static_cast<uint8_t>(proto::Msg::RpcToServer), 0x01};  // an RPC cut short
+        raw->send(1, Channel::Reliable, garbage);
+        raw->send(1, Channel::Reliable, truncated);
+        raw->send(1, Channel::Unreliable, garbage);                              // no Epoch record
+        pump(3);
+        readAll();
+        ServerHost::AbuseStats stats;
+        CHECK(server.abuseStats(id, stats) && stats.malformed == 3 && stats.strikes > 10.0f);
+        CHECK(!rejected && server.clients().size() == 1);
+        raw->send(1, Channel::Reliable, garbage);
+        raw->send(1, Channel::Reliable, garbage);
+        pump(5);
+        readAll();
+        CHECK(rejected && disconnected);
+        CHECK(server.clients().empty());
+        CHECK(server.pendingConnections() == 0);
+
+        // Before the handshake nothing bigger than a credential is taken.
+        auto big = net.connect();
+        pump(2);
+        std::vector<uint8_t> huge(proto::kMaxCredentialBytes + 8192, 0);
+        huge[0] = static_cast<uint8_t>(proto::Msg::Hello);
+        big->send(1, Channel::Reliable, huge);
+        pump(5);
+        big->update();
+        NetEvent ev;
+        bool bigRejected = false;
+        while (big->poll(ev))
+            if (ev.type == NetEvent::Type::Disconnected) bigRejected = true;
+        CHECK(bigRejected);
+        CHECK(server.pendingConnections() == 0);
+    }
+    {
+        // A trusted connection is not limited (a local game's own player).
+        LoopbackNetwork net;
+        ServerHost server(net.server(), components, rpcs, settings);
+        server.setTrustedConnections([](ConnectionId) { return true; });
+        int handled = 0;
+        MapInstance& main = server.createInstance("Main");
+        main.setListener(std::make_unique<RpcCounter>(&handled));
+        main.start();
+        double t = 0;
+        ClientHost player(net.connect(), components, rpcs);
+        run(net, t, server, {&player}, 50, [&] { return player.connected(); });
+        for (int i = 0; i < 30; ++i) player.sendRpc(fire, payload);
+        run(net, t, server, {&player}, 10, [&] { return handled == 30; });
+        CHECK(handled == 30);
+        CHECK(player.connected());
+    }
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
+// A refused client (here: built from other code) leaves the server at once, over real UDP too: its place in
+// maxClients is free for the next player (ENet reported no Disconnected for a connection the server closed).
+static void testEnetRefusedClientFreesSlot() {
+    TestState s1, s2;
+    TestModule good(s1), bad(s2, /*alteredSchema*/ true);
+    ComponentRegistry cGood, cBad;
+    RpcRegistry rGood, rBad;
+    registerBuiltins(cGood);
+    registerBuiltins(cBad);
+    good.registerTypes(cGood, rGood);
+    bad.registerTypes(cBad, rBad);
+    cGood.finalize();
+    cBad.finalize();
+
+    std::string error;
+    EnetServerSettings net{.port = 47393, .maxClients = 8, .bindAddress = "127.0.0.1"};
+    auto serverTransport = listenEnet(net, &error);
+    CHECK(serverTransport != nullptr);
+    if (!serverTransport) return;
+    ServerSettings settings;
+    settings.maxClients = 1;
+    ServerHost server(*serverTransport, cGood, rGood, settings);
+    server.createInstance("Main").start();
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+    auto step = [&](std::initializer_list<ClientHost*> clients, int frames, auto done) {
+        for (int i = 0; i < frames && !done(); ++i) {
+            server.tick();
+            for (ClientHost* c : clients) c->update(0.01f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    ClientHost wrong(connectEnet("127.0.0.1", net.port, &error), cBad, rBad);
+    step({&wrong}, 300, [&] { return wrong.closed(); });
+    CHECK(wrong.rejectCode() == reject::kSchema);
+    step({}, 5, [] { return false; });
+    CHECK(server.pendingConnections() == 0);
+    ClientHost right(connectEnet("127.0.0.1", net.port, &error), cGood, rGood);
+    step({&right}, 300, [&] { return right.connected() || right.closed(); });
+    CHECK(right.connected());
+    CHECK(right.rejectCode().empty());
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
+// ---------------------------------------------------------------- encrypted connections (me/net/SecureChannel.h)
+
+static void testSecureChannel() {
+    IdentityKey identity;
+    CHECK(IdentityKey::generate(identity));
+    IdentityKey other;
+    CHECK(IdentityKey::generate(other));
+    CHECK(IdentityKey::fromSeed(identity.seed).publicKey == identity.publicKey);  // the seed is the key
+
+    // A handshake with the right pinned key, then packets both ways.
+    SecureChannel client, server;
+    const std::vector<uint8_t> hello = client.clientHello();
+    CHECK(hello.size() == SecureChannel::kClientHelloSize && hello[0] == SecureChannel::kClientHello);
+    const std::vector<uint8_t> answer = server.acceptClientHello(hello, identity);
+    CHECK(answer.size() == SecureChannel::kServerHelloSize);
+    CHECK(server.ready() && !client.ready());
+    CHECK(client.acceptServerHello(answer, &identity.publicKey) == SecureChannel::Verified::Yes);
+    CHECK(client.ready() && client.serverIdentity() == identity.publicKey);
+
+    const std::vector<uint8_t> text = {'h', 'e', 'l', 'l', 'o'};
+    std::vector<uint8_t> plain;
+    std::vector<uint8_t> p1 = client.seal(0, text), p2 = client.seal(0, text);
+    CHECK(p1.size() == text.size() + SecureChannel::kOverhead && p1 != p2);  // the same text never looks the same
+    CHECK(std::search(p1.begin(), p1.end(), text.begin(), text.end()) == p1.end());
+    CHECK(server.open(0, true, p1, plain) && plain == text);
+    CHECK(!server.open(0, true, p1, plain));                 // a replay
+    CHECK(server.open(0, true, p2, plain) && plain == text);
+    client.seal(0, text);  // packet 3: lost
+    const std::vector<uint8_t> p4 = client.seal(0, text);
+    CHECK(!server.open(0, true, p4, plain));                 // a reliable channel must not skip one
+    std::vector<uint8_t> back = server.seal(0, text);
+    CHECK(!server.open(0, true, back, plain));               // the server's own packets are not the client's
+    CHECK(client.open(0, true, back, plain) && plain == text);
+    std::vector<uint8_t> forged = server.seal(0, text);
+    forged.back() ^= 1;
+    CHECK(!client.open(0, true, forged, plain));             // a changed byte
+    std::vector<uint8_t> otherChannel = server.seal(1, text);
+    CHECK(!client.open(0, false, otherChannel, plain));      // a packet of channel 1 is no packet of channel 0
+
+    // Unreliable: lost and reordered packets are fine, replays and very old ones are not.
+    std::vector<std::vector<uint8_t>> u;
+    for (int i = 0; i < 300; ++i) u.push_back(client.seal(1, text));
+    CHECK(server.open(1, false, u[10], plain));
+    CHECK(server.open(1, false, u[5], plain));               // late but within the window
+    CHECK(!server.open(1, false, u[5], plain));              // a replay
+    CHECK(server.open(1, false, u[299], plain));
+    CHECK(!server.open(1, false, u[20], plain));             // older than 256 packets
+    CHECK(server.open(1, false, u[200], plain));
+
+    // Another server's key, a broken signature, another version.
+    {
+        SecureChannel c, s2;
+        const std::vector<uint8_t> h = c.clientHello();
+        const std::vector<uint8_t> a = s2.acceptClientHello(h, other);
+        std::string error;
+        CHECK(c.acceptServerHello(a, &identity.publicKey, &error) == SecureChannel::Verified::Failed && !error.empty());
+        CHECK(!c.ready());
+    }
+    {
+        SecureChannel c, s2;
+        const std::vector<uint8_t> h = c.clientHello();
+        std::vector<uint8_t> a = s2.acceptClientHello(h, identity);
+        a[3] ^= 1;  // the server's ephemeral key changed on the way
+        CHECK(c.acceptServerHello(a, nullptr) == SecureChannel::Verified::Failed);
+    }
+    {
+        SecureChannel c, s2;
+        const std::vector<uint8_t> h = c.clientHello();
+        CHECK(c.acceptServerHello(s2.acceptClientHello(h, identity), nullptr) == SecureChannel::Verified::NotChecked && c.ready());
+        std::vector<uint8_t> old = h;
+        old[1] = 0;
+        SecureChannel s3;
+        CHECK(s3.acceptClientHello(old, identity).empty());
+    }
+    std::array<uint8_t, 4> bytes{};
+    CHECK(fromHex("00ff7A10", bytes) && bytes[1] == 0xFF && bytes[2] == 0x7A && toHex(bytes) == "00ff7a10");
+    CHECK(!fromHex("00ff7", bytes) && !fromHex("zzff7a10", bytes));
+}
+
+// Encrypted connections over ENet: a pinned key, a wrong key, and the two sides disagreeing about encryption.
+static void testEnetEncryption() {
+    ComponentRegistry components;
+    RpcRegistry rpcs;
+    registerBuiltins(components);
+    components.finalize();
+    IdentityKey identity, other;
+    CHECK(IdentityKey::generate(identity) && IdentityKey::generate(other));
+    auto prevLevel = logLevel();
+    setLogSink([](LogLevel, std::string_view) {});
+    auto play = [&](bool serverEncrypts, EnetClientSettings clientSettings, std::string* reason) {
+        std::string error;
+        EnetServerSettings net{.port = 47395, .maxClients = 4, .bindAddress = "127.0.0.1"};
+        net.encrypt = serverEncrypts;
+        net.identitySeed = identity.seed;
+        PublicKey announced{};
+        auto transport = listenEnet(net, &error, &announced);
+        if (!transport) return false;
+        if (serverEncrypts) CHECK(announced == identity.publicKey);
+        ServerHost server(*transport, components, rpcs);
+        server.createInstance("Main").start();
+        ClientHost client(connectEnet("127.0.0.1", net.port, clientSettings, &error), components, rpcs);
+        for (int i = 0; i < 300 && !client.connected() && !client.closed(); ++i) {
+            server.tick();
+            client.update(0.01f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (reason) *reason = client.closeReason();
+        const bool ok = client.connected() && server.clients().size() == 1;
+        return ok;
+    };
+    std::string reason;
+    CHECK(play(true, {.encrypt = true, .serverKey = identity.publicKey}, &reason));  // verified
+    CHECK(play(true, {}, &reason));                                                  // encrypted, not verified
+    CHECK(!play(true, {.encrypt = true, .serverKey = other.publicKey}, &reason));   // someone else's server
+    CHECK(reason.find("key") != std::string::npos);
+    CHECK(!play(true, {.encrypt = false}, &reason));                                 // plaintext to an encrypting server
+    CHECK(reason.find("encrypted") != std::string::npos);
+    CHECK(!play(false, {}, &reason));                                                // wants encryption, the server has none
+    CHECK(reason.find("encrypt") != std::string::npos);
+    CHECK(play(false, {.encrypt = false}, &reason));                                 // both off
+    setLogSink(nullptr);
+    setLogLevel(prevLevel);
+}
+
+// ---------------------------------------------------------------- port mapping for host co-op (me/net/PortMapping.h)
+
+static void testPortMapping() {
+    // NAT-PMP packets
+    const std::vector<uint8_t> request = PortMapping::natPmpMapRequest(7777, 7777, 7200);
+    CHECK(request.size() == 12 && request[1] == 1 && request[4] == 0x1E && request[5] == 0x61);
+    const uint8_t mapped[16] = {0, 129, 0, 0, 0, 0, 0, 5, 0x1E, 0x61, 0x1E, 0x62, 0, 0, 0x1C, 0x20};
+    uint16_t external = 0;
+    uint32_t lifetime = 0;
+    std::string error;
+    CHECK(PortMapping::parseNatPmpMap(mapped, sizeof(mapped), external, lifetime, &error) && external == 7778 && lifetime == 7200);
+    uint8_t refused[16];
+    std::memcpy(refused, mapped, 16);
+    refused[3] = 2;
+    CHECK(!PortMapping::parseNatPmpMap(refused, sizeof(refused), external, lifetime, &error) && error.find("not authorized") != std::string::npos);
+    const uint8_t address[12] = {0, 128, 0, 0, 0, 0, 0, 5, 203, 0, 113, 7};
+    std::string text;
+    CHECK(PortMapping::parseNatPmpAddress(address, sizeof(address), text) && text == "203.0.113.7");
+    // SSDP and the device description
+    CHECK(PortMapping::ssdpLocation("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nLocation: http://192.168.1.1:5000/rootDesc.xml \r\n\r\n") ==
+          "http://192.168.1.1:5000/rootDesc.xml");
+    CHECK(PortMapping::ssdpLocation("HTTP/1.1 200 OK\r\n\r\n").empty());
+    const std::string description = R"(<?xml version="1.0"?><root><device><serviceList>
+        <service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/l3f</controlURL></service>
+        <service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                 <controlURL>ctl/IPConn</controlURL></service></serviceList></device></root>)";
+    std::string control, service;
+    CHECK(PortMapping::findWanService(description, "http://192.168.1.1:5000/rootDesc.xml", control, service));
+    CHECK(control == "http://192.168.1.1:5000/ctl/IPConn" && service == "urn:schemas-upnp-org:service:WANIPConnection:1");
+    CHECK(PortMapping::xmlValue("<s:Body><u:R><NewExternalIPAddress> 198.51.100.4 </NewExternalIPAddress></u:R></s:Body>", "NewExternalIPAddress") ==
+          "198.51.100.4");
+
+    // The whole UPnP exchange with a pretend router; NAT-PMP first gets no answer (nothing listens there).
+    std::mutex m;
+    std::vector<std::string> actions;
+    std::string addBody;
+    HttpServer router;
+    const bool started = router.start(0, [&](const HttpRequest& req, HttpConnection& conn) {
+        HttpResponse r;
+        r.contentType = "text/xml";
+        if (req.method == "GET" && req.path == "/desc.xml") {
+            r.body = R"(<root><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                       <controlURL>/ctl</controlURL></service></serviceList></device></root>)";
+        } else if (req.method == "POST" && req.path == "/ctl") {
+            std::string action = req.header("soapaction");
+            action = action.substr(action.find('#') + 1);
+            action.erase(std::remove(action.begin(), action.end(), '"'), action.end());
+            std::lock_guard lock(m);
+            actions.push_back(action);
+            if (action == "AddPortMapping") addBody = req.body;
+            r.body = action == "GetExternalIPAddress"
+                         ? "<s:Envelope><s:Body><u:GetExternalIPAddressResponse><NewExternalIPAddress>198.51.100.4</NewExternalIPAddress>"
+                           "</u:GetExternalIPAddressResponse></s:Body></s:Envelope>"
+                         : "<s:Envelope><s:Body/></s:Envelope>";
+        } else {
+            r.status = 404;
+        }
+        conn.respond(r);
+    }, &error);
+    CHECK(started);
+    if (!started) return;
+    {
+        PortMappingOptions options;
+        options.port = 47397;
+        options.gateway = "127.0.0.1";
+        options.natPmpPort = 47398;  // nobody answers
+        options.timeoutMs = 600;
+        options.upnpLocation = "http://127.0.0.1:" + std::to_string(router.port()) + "/desc.xml";
+        options.description = "Test <game>";
+        PortMapping mapping(options);
+        for (int i = 0; i < 300 && !mapping.done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(mapping.done());
+        const PortMappingResult r = mapping.result();
+        CHECK(r.ok && r.method == "UPnP" && r.externalAddress == "198.51.100.4" && r.externalPort == 47397);
+        std::lock_guard lock(m);
+        CHECK(addBody.find("<NewProtocol>UDP</NewProtocol>") != std::string::npos);
+        CHECK(addBody.find("<NewInternalClient>127.0.0.1</NewInternalClient>") != std::string::npos);
+        CHECK(addBody.find("Test &lt;game&gt;") != std::string::npos);
+    }  // destroyed: the mapping is removed
+    {
+        std::lock_guard lock(m);
+        CHECK(actions.size() == 3 && actions[0] == "AddPortMapping" && actions[1] == "GetExternalIPAddress" && actions[2] == "DeletePortMapping");
+    }
+    // Nothing answers at all: a reason for the log.
+    PortMappingOptions none;
+    none.port = 47399;
+    none.gateway = "127.0.0.1";
+    none.natPmpPort = 47398;
+    none.timeoutMs = 300;
+    none.upnpLocation = "http://127.0.0.1:" + std::to_string(router.port()) + "/missing.xml";
+    PortMapping failing(none);
+    for (int i = 0; i < 300 && !failing.done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const PortMappingResult f = failing.result();
+    CHECK(failing.done() && !f.ok && f.error.find("NAT-PMP") != std::string::npos && f.error.find("UPnP") != std::string::npos);
+    router.stop();
 }
 
 // Player > Game type and Start mode, Network > Local: saved, read back, defaults for old projects.
@@ -5487,6 +5926,11 @@ int main(int argc, char** argv) {
         {"schema mismatch rejected", testSchemaMismatchIsRejected},
         {"authentication in the handshake", testAuthenticationHandshake},
         {"handshake without authentication", testHandshakeWithoutAuthentication},
+        {"limits against abusive clients", testClientLimits},
+        {"a refused client frees its slot (ENet)", testEnetRefusedClientFreesSlot},
+        {"secure channel (key exchange, sealed packets, replays)", testSecureChannel},
+        {"encrypted connections over ENet", testEnetEncryption},
+        {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},

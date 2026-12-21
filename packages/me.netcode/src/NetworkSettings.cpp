@@ -35,7 +35,19 @@ json NetworkSettings::write() const {
               {"inputRatePerSecond", realtime.inputRatePerSecond},
               {"inputRateBurst", realtime.inputRateBurst},
               {"commandsWaitForInputs", realtime.commandsWaitForInputs}}},
-            {"local", {{"tickRate", local.tickRate}, {"interpolationTicks", local.interpolationTicks}, {"snapshotBudgetBytes", local.snapshotBudgetBytes}}}};
+            {"security",
+             {{"rpcsPerSecond", security.rpcsPerSecond},
+              {"rpcBurst", security.rpcBurst},
+              {"kilobytesPerSecond", security.kilobytesPerSecond},
+              {"maxStrikes", security.maxStrikes},
+              {"maxConnectionsPerAddress", security.maxConnectionsPerAddress},
+              {"encryption", security.encryption},
+              {"maxRewindMs", security.maxRewindMs}}},
+            {"local",
+             {{"tickRate", local.tickRate},
+              {"interpolationTicks", local.interpolationTicks},
+              {"snapshotBudgetBytes", local.snapshotBudgetBytes},
+              {"mapPort", local.mapPort}}}};
 }
 
 void NetworkSettings::read(const json& j) {
@@ -68,10 +80,26 @@ void NetworkSettings::read(const json& j) {
     realtime.inputFutureMs = std::clamp(realtime.inputFutureMs, 0.0f, 1000.0f);
     realtime.inputRatePerSecond = std::clamp(realtime.inputRatePerSecond, 0.0f, 10000.0f);
     realtime.inputRateBurst = std::clamp(realtime.inputRateBurst, 1.0f, 1000.0f);
+    if (auto it = j.find("security"); it != j.end() && it->is_object()) {
+        jsonRead(*it, "rpcsPerSecond", security.rpcsPerSecond);
+        jsonRead(*it, "rpcBurst", security.rpcBurst);
+        jsonRead(*it, "kilobytesPerSecond", security.kilobytesPerSecond);
+        jsonRead(*it, "maxStrikes", security.maxStrikes);
+        jsonRead(*it, "maxConnectionsPerAddress", security.maxConnectionsPerAddress);
+        jsonRead(*it, "encryption", security.encryption);
+        jsonRead(*it, "maxRewindMs", security.maxRewindMs);
+    }
+    security.maxRewindMs = std::clamp(security.maxRewindMs, 0.0f, 2000.0f);
+    security.rpcsPerSecond = std::clamp(security.rpcsPerSecond, 0.0f, 100000.0f);
+    security.rpcBurst = std::clamp(security.rpcBurst, 1.0f, 100000.0f);
+    security.kilobytesPerSecond = std::clamp(security.kilobytesPerSecond, 0.0f, 1000000.0f);
+    security.maxStrikes = std::clamp(security.maxStrikes, 0.0f, 100000.0f);
+    security.maxConnectionsPerAddress = std::min<uint32_t>(security.maxConnectionsPerAddress, 4095);
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
         jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
+        jsonRead(*it, "mapPort", local.mapPort);
     }
     local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
     local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);
@@ -130,6 +158,14 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.inputRatePerSecond = network.realtime.inputRatePerSecond;
     s.inputRateBurst = network.realtime.inputRateBurst;
     s.commandsWaitForInputs = network.realtime.commandsWaitForInputs;
+    s.limits.rpcsPerSecond = network.security.rpcsPerSecond;
+    s.limits.rpcBurst = network.security.rpcBurst;
+    s.limits.bytesPerSecond = network.security.kilobytesPerSecond * 1024.0f;
+    s.limits.bytesBurst = std::max(64.0f * 1024.0f, s.limits.bytesPerSecond * 4.0f);  // a few seconds' worth
+    s.limits.maxStrikes = network.security.maxStrikes;
+    s.lagCompensation.interpolationDelay =
+        local ? network.local.interpolationTicks / static_cast<float>(network.local.tickRate) : network.interpolationDelay;
+    s.lagCompensation.maxRewindMs = network.security.maxRewindMs;
     return s;
 }
 
@@ -160,6 +196,14 @@ void parseHostPort(const std::string& text, std::string& host, uint16_t& port) {
     if (p > 0 && p < 65536) port = static_cast<uint16_t>(p);
 }
 
+std::string takeServerKey(std::string& address) {
+    const auto hash = address.find('#');
+    if (hash == std::string::npos) return {};
+    std::string key = address.substr(hash + 1);
+    address.resize(hash);
+    return key;
+}
+
 namespace {
 bool readObject(const std::filesystem::path& file, json& out, std::string* error) {
     std::error_code ec;
@@ -178,7 +222,12 @@ bool readClientConnectionFile(const std::filesystem::path& file, ClientConnectio
     json j;
     if (!readObject(file, j, error)) return false;
     ClientConnectionFile c = inOut;
-    if (j.contains("server") && j["server"].is_string()) parseHostPort(j["server"].get<std::string>(), c.host, c.port);
+    if (j.contains("server") && j["server"].is_string()) {
+        std::string address = j["server"].get<std::string>();
+        if (std::string key = takeServerKey(address); !key.empty()) c.serverKey = key;
+        parseHostPort(address, c.host, c.port);
+    }
+    if (j.contains("serverKey") && j["serverKey"].is_string()) c.serverKey = j["serverKey"].get<std::string>();
     inOut = c;
     return true;
 }
@@ -197,7 +246,11 @@ bool readServerListenFile(const std::filesystem::path& file, ServerListenFile& i
     return true;
 }
 
-json clientConnectionJson(const ClientConnectionFile& c) { return {{"server", c.host + ":" + std::to_string(c.port)}}; }
+json clientConnectionJson(const ClientConnectionFile& c) {
+    json j{{"server", c.host + ":" + std::to_string(c.port)}};
+    if (!c.serverKey.empty()) j["serverKey"] = c.serverKey;
+    return j;
+}
 
 json serverListenJson(const ServerListenFile& s) { return {{"port", s.port}, {"bind", s.bind.empty() ? std::string("0.0.0.0") : s.bind}}; }
 
