@@ -79,6 +79,17 @@ void registerAnimationComponents(ComponentRegistry& registry) {
     aim.push_back(transient(ME_FIELD(AnimationAim, pitch, Float, None)));  // written every frame by me.actions: never saved
     aim.push_back(transient(ME_FIELD(AnimationAim, yaw, Float, None)));
     registry.add<AnimationAim>(kAnimationAimName, std::move(aim));
+    registry.add<FootPlacement>(kFootPlacementName, {
+                                                        ME_FIELD(FootPlacement, weight, Float, Reliable),
+                                                        ME_FIELD(FootPlacement, leftFoot, UInt, Reliable),
+                                                        ME_FIELD(FootPlacement, rightFoot, UInt, Reliable),
+                                                        ME_FIELD(FootPlacement, stepUp, Float, Reliable),
+                                                        ME_FIELD(FootPlacement, stepDown, Float, Reliable),
+                                                        ME_FIELD(FootPlacement, speed, Float, Reliable),
+                                                        ME_FIELD(FootPlacement, maxSlope, Float, Reliable),
+                                                        ME_FIELD(FootPlacement, layers, UInt, Reliable),
+                                                        ME_FIELD(FootPlacement, flags, UInt, Reliable),
+                                                    });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAnimationPlayerName, "Animation");
     registry.setCategory(kAnimationParametersName, "Animation");
@@ -87,6 +98,7 @@ void registerAnimationComponents(ComponentRegistry& registry) {
     registry.setCategory(kAnimationTargetName, "Animation");
     registry.setCategory(kAnimationIkName, "Animation");
     registry.setCategory(kAnimationAimName, "Animation");
+    registry.setCategory(kFootPlacementName, "Animation");
 }
 
 }  // namespace me

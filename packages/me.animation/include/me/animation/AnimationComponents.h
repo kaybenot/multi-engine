@@ -183,6 +183,27 @@ struct AnimationAim {
 // The rotation bone `i` of an aim turns by (the same on the server's volumes and the client's pose).
 inline Quat aimBoneRotation(float pitch, float yaw, float weight) { return slerp(Quat{}, quatFromYawPitchRoll(yaw, pitch), weight); }
 
+// Automatic foot placement (me/animation/FootPlacement.h): each client casts a ray down under each foot of the skinned
+// Model and bends the legs so the feet stand on what it hits (stairs, slopes, rocks), lowering the hips for the lower
+// foot and turning the feet to the slope. Solved on the pose a client shows, after the animator, an action's clip and
+// aim and before AnimationIk; the server never poses bones, so gameplay does not see it. Needs two-bone legs (the
+// humanoid profile's feet, or the bones named here) and package me.physics. C#: MultiEngine.FootPlacement.
+enum FootPlacementFlags : uint32_t {
+    kFootPlacementAlign = 1u << 0,  // turn the feet to the ground's slope
+};
+struct FootPlacement {
+    float weight = 1.0f;     // 0..1: how much of the placed pose (0: off; changes are reached at `speed`)
+    uint32_t leftFoot = 0;   // nameHash of the left ankle bone (0: the humanoid profile's LeftFoot)
+    uint32_t rightFoot = 0;  // (0: the profile's RightFoot)
+    float stepUp = 0.45f;    // meters above the character's ground a ray starts: the highest a foot goes up
+    float stepDown = 0.45f;  // meters below it a ray reaches: the deepest a foot (and the hips) go down
+    float speed = 14.0f;     // how quickly feet follow the ground (1 / seconds)
+    float maxSlope = 40.0f;  // degrees a foot tilts at most
+    uint32_t layers = 0xFFFFFFFFu;  // physics layers that count as ground
+    uint32_t flags = kFootPlacementAlign;
+};
+static_assert(sizeof(FootPlacement) == 36, "C# MultiEngine.FootPlacement has this layout");
+
 inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
 inline constexpr const char* kAnimationEventName = "MultiEngine.AnimationEvent";
 inline constexpr const char* kAnimationPlayerName = "MultiEngine.AnimationPlayer";
@@ -191,6 +212,7 @@ inline constexpr const char* kAnimatorLayersName = "MultiEngine.AnimatorLayers";
 inline constexpr const char* kAnimationTargetName = "MultiEngine.AnimationTarget";
 inline constexpr const char* kAnimationIkName = "MultiEngine.AnimationIk";
 inline constexpr const char* kAnimationAimName = "MultiEngine.AnimationAim";
+inline constexpr const char* kFootPlacementName = "MultiEngine.FootPlacement";
 
 void registerAnimationComponents(ComponentRegistry& registry);
 
