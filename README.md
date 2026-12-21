@@ -65,3 +65,7 @@ More in [Building](docs/engine-guide.md#building).
 ## Contributing
 
 Working on the engine itself, by hand or with an AI agent? Read [AGENTS.md](AGENTS.md): the repository layout, how to build and test, and the conventions the code and docs follow.
+
+## License
+
+Multi Engine is released under the [MIT License](LICENSE). Games you make with it are yours: they can be closed source and sold, as long as the engine's copyright notice and those of the [third-party libraries](THIRD_PARTY_NOTICES.md) it uses ship with them.
