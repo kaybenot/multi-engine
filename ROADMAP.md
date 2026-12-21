@@ -12,7 +12,7 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 8. **Security.** Per-player RPC and upload limits with strikes and a kick, and encrypted connections with a server key, are in. Lag compensation for hitscan (`History.Raycast`) and router port mapping for host co-op (NAT-PMP, UPnP) are in too. Next: UDP hole punching through a rendezvous service, a relay, and the host's public address in the C# API (see [design/network-security.md](docs/design/network-security.md)).
 9. **Crowd optimisations.** Deltas of numeric values against acknowledged ones, priorities per component type, send rate depending on distance.
 10. **Packages.** A public package registry (one page with a list), signing package libraries, further render pipelines as separate packages (e.g. deferred).
-11. **Audio, stage 3.** Convolution reverb and effect chains on event tracks are in. Next: acoustic geometry from model meshes (today boxes), baked probes and Steam Audio pathing, convolution reverb with an ambisonic mix in Steam Audio, nested events, per-map sound banks in game builds.
+11. **Audio, stage 3.** In: acoustic geometry from model meshes, baked probes (reverb) and Steam Audio pathing, convolution reverb in ambisonics, nested events, per-map sound banks in game builds (see [design/audio-stage3.md](docs/design/audio-stage3.md)). Next: reflections per sound, baked data streamed with a map's cells.
 12. **UI, stage 3.** Stage 2 is in (animations, virtualised lists, multi-line text fields, rich text, localisation by keys: see [design/game-ui-stage2.md](docs/design/game-ui-stage2.md)). Next: UI rendered to textures in the world (in-game screens), arbitrarily shaped masks, a timeline for animations in the UI Builder.
 
 ## Recently changed

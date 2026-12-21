@@ -226,6 +226,13 @@ public:
     void unload(AssetId event);
     // True when every sound of the event is decoded (a streaming event: always).
     bool loaded(AssetId event);
+    // Sound banks of a game build (me/audio/SoundBanks.h: a map's events and sounds, Audio/Banks.json): preloads every
+    // event of the bank. Counted: as many unloadBank() let go of it. False when there is no such bank (the editor
+    // has none: it decodes at the first play). AudioSystem loads the bank of the map a client is in.
+    bool loadBank(std::string_view name);
+    void unloadBank(std::string_view name);
+    bool bankLoaded(std::string_view name);  // loaded, and every sound of it decoded
+    std::vector<std::string> loadedBanks() const;
 
     // Plays an audio event. 0 when it cannot (no such event, the cooldown, a one-shot nobody would hear:
     // out of range or less audible than everything that fills the voice budget).
@@ -333,6 +340,11 @@ public:
     // world heard.
     void setGeometry(Owner world, const std::vector<AcousticBox>& boxes);
     void setGeometry(Owner world, const std::vector<AcousticBox>& boxes, const std::vector<AcousticMesh>& meshes);
+    // The baked probes of a world (AudioSystem: the files of its AcousticProbes; Spatializer::setProbes). Empty: none.
+    void setProbes(Owner world, std::vector<std::shared_ptr<const std::vector<uint8_t>>> probes);
+    // Bakes probes with the active spatializer (Spatializer::bake; the editor's Bake of AcousticProbes). Any thread,
+    // long: it does not hold the engine.
+    bool bakeAcoustics(const AcousticBakeInput& input, AcousticBakeResult& out, const std::function<bool(float)>& progress, std::string* error = nullptr);
     // Forgets a world: its sounds stop at once, and its listener, geometry, playlists and cooldowns go.
     void removeWorld(Owner owner);
     // Only this world's sounds are heard (the editor: the client in the Game view). Null: all.

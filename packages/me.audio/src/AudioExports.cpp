@@ -163,6 +163,12 @@ extern "C" ME_EXPORT float meAudioSnapshotIntensity(const char* name) { return n
 extern "C" ME_EXPORT void meAudioPreload(uint64_t event) { AudioEngine::instance().preload(event); }
 extern "C" ME_EXPORT void meAudioUnload(uint64_t event) { AudioEngine::instance().unload(event); }
 extern "C" ME_EXPORT int32_t meAudioIsLoaded(uint64_t event) { return AudioEngine::instance().loaded(event) ? 1 : 0; }
+// Sound banks (me/audio/SoundBanks.h): a map's events, preloaded (C#: Audio.LoadBank).
+extern "C" ME_EXPORT int32_t meAudioLoadBank(const char* name) { return name && AudioEngine::instance().loadBank(name) ? 1 : 0; }
+extern "C" ME_EXPORT void meAudioUnloadBank(const char* name) {
+    if (name) AudioEngine::instance().unloadBank(name);
+}
+extern "C" ME_EXPORT int32_t meAudioIsBankLoaded(const char* name) { return name && AudioEngine::instance().bankLoaded(name) ? 1 : 0; }
 extern "C" ME_EXPORT void meAudioPause(uint64_t id, int32_t paused) { AudioEngine::instance().pause(id, paused != 0); }
 extern "C" ME_EXPORT int32_t meAudioIsPaused(uint64_t id) { return AudioEngine::instance().paused(id) ? 1 : 0; }
 extern "C" ME_EXPORT void meAudioSeek(uint64_t id, float seconds) { AudioEngine::instance().seek(id, seconds); }
