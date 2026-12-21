@@ -127,10 +127,13 @@ if [ "$FORCE" = 1 ] || [ ! -f "$BUILDDIR/CMakeCache.txt" ] || [ "$(cat "$BUILDDI
     cmake -S . -B "$BUILDDIR" $CONFIGURE_ARGS
     echo "$CONFIGURE_ARGS" > "$BUILDDIR/.configure-args"
 fi
+# ME_BUILD_KEEP_GOING=1: compile everything that can be compiled after an error, so one run shows every error (CI)
+BUILD_ARGS=()
+if [ "${ME_BUILD_KEEP_GOING:-}" = 1 ]; then BUILD_ARGS=(-- -k 0); fi
 if [ ${#TARGETS[@]} -gt 0 ]; then
-    cmake --build "$BUILDDIR" --target "${TARGETS[@]}"
+    cmake --build "$BUILDDIR" --target "${TARGETS[@]}" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
 else
-    cmake --build "$BUILDDIR"
+    cmake --build "$BUILDDIR" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
 fi
 # The SDK: what package authors (and the editor, for project packages with C++) build against.
 if [ ${#TARGETS[@]} -eq 0 ]; then
@@ -197,5 +200,5 @@ if [ "$ACTION" = test ]; then
     dotnet bin/tests/TutorialSnippets/TutorialSnippets.dll "$PWD"
 fi
 if [ "$ACTION" = editor ]; then
-    "$BUILDDIR/bin/editor" "${EDITOR_ARGS[@]}" &
+    "$BUILDDIR/bin/editor" ${EDITOR_ARGS[@]+"${EDITOR_ARGS[@]}"} &
 fi

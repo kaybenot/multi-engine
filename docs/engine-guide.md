@@ -54,17 +54,20 @@ The editor can rebuild itself: **Tools → Rebuild Editor from Source** closes i
 
 The first build downloads and compiles the dependencies (SDL3, Vulkan, volk, VMA, Dear ImGui, ImGuizmo, assimp, Slang, ENet, Jolt Physics). It takes a few minutes; later builds are incremental.
 
-### Linux
+### Linux and macOS
 
-`build.sh` is the counterpart of `build.bat` (gcc 13+ or clang 17+, CMake, Ninja or make, .NET 8 SDK; for the client and the editor also the X11/Wayland headers SDL3 needs):
+`build.sh` is the counterpart of `build.bat` on Linux and macOS (Linux: gcc 13+ or clang 17+, CMake, Ninja, .NET 8 SDK, and for the client and the editor the X11/Wayland headers SDL3 needs; macOS on Apple Silicon, macOS 14+: the Xcode command line tools, `brew install cmake ninja`, .NET 8 SDK). Output goes to `build/linux-<config>/bin` or `build/macos-<config>/bin`.
 
 ```sh
-./build.sh                 # Debug: everything
+./build.sh                 # Release: the engine, the editor, the tests
+./build.sh editor          # builds and starts the editor (optionally --project ~/Games/MyGame)
 ./build.sh release server  # only the dedicated server (no window, no Vulkan): what a Linux server needs
 ./build.sh release runtime # server + game client
-./build.sh test
+./build.sh test            # the tests (Debug), the same set as build.bat test
 ME_CMAKE_ARGS="-DCMAKE_CXX_COMPILER=clang++" ./build.sh
 ```
+
+On macOS Vulkan comes from MoltenVK (Vulkan over Metal), which the build downloads and puts next to the executables: neither you nor your players install a Vulkan SDK. `ME_VULKAN_LIBRARY=<path>` uses another Vulkan library, e.g. the Vulkan SDK's `libvulkan.1.dylib` for its validation layers. macOS is experimental: CI builds and tests it, but the team has not run it on a Mac yet (see [design/desktop-platforms.md](design/desktop-platforms.md)).
 
 From the editor on Windows, a Linux game build goes through WSL (see [Platforms](#platforms)).
 
@@ -87,8 +90,8 @@ The recipient unpacks the .zip and runs `MultiEngine.bat`, which checks for the 
 | Platform | Editor | Game build |
 |---|---|---|
 | Windows | yes | yes (MSVC) |
-| Linux | the code is portable, `build.sh` builds everything on Linux | from the editor on Windows through **WSL**: Build Settings → Linux shows whether there is a distribution with `cmake`, `c++` and `ninja`, and what to install. The "dedicated server only" option needs no windowing libraries, which is exactly what a Linux server usually needs. |
-| macOS | no | not yet: it needs a Mac with Xcode and MoltenVK. The platform is listed but marked as unsupported. |
+| Linux | yes (`build.sh`, release archives; CI runs every test, the editor's self-tests on Xvfb) | from the Linux editor, or from the editor on Windows through **WSL**: Build Settings → Linux shows whether there is a distribution with `cmake`, `c++` and `ninja`, and what to install. The "dedicated server only" option needs no windowing libraries, which is exactly what a Linux server usually needs. |
+| macOS (Apple Silicon) | experimental (`build.sh`, release archives, CI builds and tests it) | from the editor on a Mac (the game gets MoltenVK next to it). Builds are not signed with an Apple Developer ID yet: players open the game with right-click > Open. |
 
 A Linux build compiles the engine in WSL (`./build.sh release server|runtime`) and assembles the folders `Builds/Linux/<Game>Server` and `Builds/Linux/<Game>`. C# is portable, so the game scripts are the same. The server needs the .NET 8 runtime.
 

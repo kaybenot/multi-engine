@@ -35,7 +35,7 @@ A value can be anything JSON can hold: numbers, strings, enums, `Vector3`, lists
 
 | Who | Where |
 |---|---|
-| a client from a game build | the user's folder: `%APPDATA%\Company\Game\prefs.json` (Windows), `~/.config/Company/Game/prefs.json` (Linux). Company and game name come from Project Settings → Player. |
+| a client from a game build | the user's folder: `%APPDATA%\Company\Game\prefs.json` (Windows), `~/.config/Company/Game/prefs.json` (Linux and macOS: .NET's `ApplicationData` there). Company and game name come from Project Settings → Player. |
 | a "portable" client | Project Settings → Player → **Prefs in the game folder**: `Saved/prefs.json` next to the game |
 | any | `--user-data <folder>` on the command line, e.g. several clients on one computer |
 | a dedicated server | `Saved/prefs.json` next to the server |
