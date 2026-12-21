@@ -408,6 +408,7 @@
     "Star": "Gwiazda",
     "Triangle": "Trójkąt",
     "Target Texture": "Tekstura docelowa",
-    "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a material on this entity's Plane and the mouse reaches the document where it points at the plane": "Rysuje dokument do tej tekstury renderowania zamiast na ekran (ekrany w grze): pokaż teksturę materiałem na płaszczyźnie (Plane) tej encji, a mysz trafi w dokument tam, gdzie wskazuje płaszczyznę"
+    "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a material on this entity's Plane and the mouse reaches the document where it points at the plane": "Rysuje dokument do tej tekstury renderowania zamiast na ekran (ekrany w grze): pokaż teksturę materiałem na płaszczyźnie (Plane) tej encji, a mysz trafi w dokument tam, gdzie wskazuje płaszczyznę",
+    "Remove point": "Usuń punkt"
   }
 }

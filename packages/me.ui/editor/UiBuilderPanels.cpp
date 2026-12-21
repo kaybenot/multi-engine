@@ -786,7 +786,7 @@ struct BuilderPanels {
                 c = true;
             }
             ImGui::SameLine(0, 4);
-            const bool remove = ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0));
+            const bool remove = editor::ui::iconButton("##remove", editor::ui::Icon::Close, tr("Remove point"));
             ImGui::PopID();
             if (remove) {
                 m.points.erase(m.points.begin() + static_cast<ptrdiff_t>(k));
