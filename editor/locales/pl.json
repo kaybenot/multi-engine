@@ -683,7 +683,6 @@
     "Mouse": "Mysz",
     "move": "przesuń",
     "Move": "Przesunięcie",
-    "Move (W)": "Przesuń (W)",
     "Move and rotate along the world's axes or the entity's own axes": "Przesuwaj i obracaj wzdłuż osi świata albo osi samej encji",
     "Move the {} misplaced files": "Przenieś pliki w złych miejscach ({})",
     "Move to Folder": "Przenieś do folderu",
@@ -978,7 +977,6 @@
     "Right-click: snap steps": "Prawy przycisk: kroki przyciągania",
     "rotate": "obrót",
     "Rotate": "Obrót",
-    "Rotate (E)": "Obróć (E)",
     "Run on this PC": "Uruchom na tym komputerze",
     "Run once in a terminal (any folder), then /mcp in Claude Code shows the editor's tools:": "Uruchom raz w terminalu (w dowolnym folderze), potem /mcp w Claude Code pokaże narzędzia edytora:",
     "Run server": "Uruchom serwer",
@@ -999,7 +997,6 @@
     "Saved {}": "Zapisano {}",
     "Scale": "Skala",
     "scale": "skala",
-    "Scale (R)": "Skaluj (R)",
     "Scanning assets": "Skanowanie assetów",
     "Scene": "Scena",
     "Scene camera": "Kamera sceny",
@@ -1495,6 +1492,15 @@
     "Unpack": "Rozpakuj",
     "What this instance changed: revert it, or apply it to the prefab (every instance gets it)": "Co ta instancja zmieniła: przywróć to albo zastosuj w prefabie (dostanie to każda instancja)",
     "Write every override into the prefab file: all its instances get them": "Zapisz wszystkie nadpisania w pliku prefabu: dostaną je wszystkie jego instancje",
-    "{} override(s) could not be applied: the prefab file is older than the prefabs it nests (open and save it first).": "Nie udało się zastosować nadpisań: {} (plik prefabu jest starszy niż prefaby, które zagnieżdża: najpierw go otwórz i zapisz)."
+    "{} override(s) could not be applied: the prefab file is older than the prefabs it nests (open and save it first).": "Nie udało się zastosować nadpisań: {} (plik prefabu jest starszy niż prefaby, które zagnieżdża: najpierw go otwórz i zapisz).",
+    "Transform": "Przekształcanie",
+    "Select entities and move them with the gizmo": "Zaznaczaj encje i przesuwaj je uchwytem",
+    "Select entities and rotate them with the gizmo": "Zaznaczaj encje i obracaj je uchwytem",
+    "Select entities and scale them with the gizmo": "Zaznaczaj encje i skaluj je uchwytem",
+    "Hide the tool's options": "Ukryj opcje narzędzia",
+    "Show the tool's options": "Pokaż opcje narzędzia",
+    "Scene tool": "Narzędzie sceny",
+    "Scene tool options": "Opcje narzędzia sceny",
+    "Package scene tools": "Narzędzia sceny pakietu"
   }
 }

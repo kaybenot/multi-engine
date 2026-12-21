@@ -377,6 +377,16 @@ void TerrainEditor::watchVolumes() {
 }
 
 void TerrainEditor::update(float /*dt*/) {
+    // what the palette's tools need (asked every frame: cheap flags)
+    terrainExists_ = splineSelected_ = false;
+    if (!context_->playSession()) {
+        World& world = context_->editWorld();
+        for (const TerrainInstance& ti : terrainsIn(world))
+            if (!ti.data->runtimeOnly()) terrainExists_ = true;
+        if (const TerrainVolume* v = volumeComponent(world, context_->selectedEntity()))
+            splineSelected_ = v->shape == static_cast<uint32_t>(TerrainShape::Road) || v->shape == static_cast<uint32_t>(TerrainShape::River);
+    }
+    syncPalette();
     if (context_->playSession()) return;
     watchVolumes();
     composePendingMaterials();

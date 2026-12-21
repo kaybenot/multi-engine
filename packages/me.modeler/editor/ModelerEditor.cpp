@@ -164,6 +164,7 @@ void ModelerEditor::update(float) {
         World& world = context_->editWorld();
         if (context_->playSession() || !world.alive(editEntity_) || meshOf(editEntity_) != editAsset_) endEdit();
     }
+    syncPalette();  // the palette shows the tool the modeler is in (changed by keys, windows, AI tools)
 }
 
 void ModelerEditor::onEvent(EditorEvent event) {

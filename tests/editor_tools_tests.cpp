@@ -23,6 +23,7 @@
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
 #include "ProjectTools.h"
+#include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
 #include "mcp/McpServer.h"
 #include "me/editor/EditorTask.h"
@@ -1114,6 +1115,76 @@ static void testGamePackaging() {
     fs::remove_all(side.parent_path(), ec);
 }
 
+// The Scene view's tool palette (ScenePalette.cpp): one active tool, the default, availability, a tool's own
+// switch waiting for its callback, a package's tools removed with it (and a failing one switched off).
+static void testScenePalette() {
+    EditorScenePalette palette;
+    palette.setGuard([](const char*, const std::function<void()>& fn) {
+        try {
+            fn();
+            return true;
+        } catch (...) {
+            return false;
+        }
+    });
+    std::vector<std::string> faulted;
+    palette.setFaulted([&](const std::string& owner) { faulted.push_back(owner); });
+    std::string log;
+    auto tool = [&](const char* id, const char* group) {
+        PaletteTool t;
+        t.id = id;
+        t.group = group;
+        t.activate = [&log, id = std::string(id)] { log += "+" + id; };
+        t.deactivate = [&log, id = std::string(id)] { log += "-" + id; };
+        return t;
+    };
+    palette.add(tool("move", "Transform"));
+    palette.add(tool("rotate", "Transform"));
+    palette.setDefault("move");
+    palette.activateDefault();
+    CHECK(palette.active() == "move");
+
+    bool terrain = false;
+    palette.setOwner("pkg");
+    PaletteTool sculpt = tool("pkg.sculpt", "Terrain");
+    sculpt.available = [&] { return terrain; };
+    palette.add(sculpt);
+    PaletteTool hop = tool("pkg.hop", "Terrain");
+    hop.activate = [&] { palette.activate("rotate"); };  // a switch from inside a callback: after it returned
+    palette.add(hop);
+    palette.setOwner("editor");
+
+    log.clear();
+    CHECK(!palette.activate("pkg.sculpt"));  // not available
+    CHECK(palette.active() == "move" && log.empty());
+    terrain = true;
+    CHECK(palette.activate("pkg.sculpt"));
+    CHECK(palette.active() == "pkg.sculpt" && log == "-move+pkg.sculpt");
+    CHECK(palette.activate("pkg.sculpt") && log == "-move+pkg.sculpt");  // already active: nothing
+    terrain = false;
+    palette.update();  // no longer available: back to the default
+    CHECK(palette.active() == "move" && log == "-move+pkg.sculpt-pkg.sculpt+move");
+
+    CHECK(palette.activate("pkg.hop"));
+    CHECK(palette.active() == "rotate");
+
+    terrain = true;
+    palette.activate("pkg.sculpt");
+    palette.removeOwner("pkg");  // the package is switched off: its active tool is told, the default comes back
+    CHECK(palette.active() == "move");
+    CHECK(!palette.activate("pkg.sculpt"));
+
+    PaletteTool broken = tool("bad.tool", "Bad");
+    broken.activate = [] { throw std::runtime_error("broken"); };
+    palette.setOwner("bad");
+    palette.add(broken);
+    palette.setOwner("editor");
+    palette.activate("bad.tool");
+    CHECK(faulted.size() == 1 && faulted[0] == "bad");
+    CHECK(palette.active() == "move");
+    CHECK(!palette.activate("bad.tool"));
+}
+
 int main() {
     struct Test {
         const char* name;
@@ -1135,7 +1206,8 @@ int main() {
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
                           {"undo stacks", testUndoStacks},
-                          {"game build content packages", testGamePackaging}};
+                          {"game build content packages", testGamePackaging},
+                          {"scene tool palette", testScenePalette}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();

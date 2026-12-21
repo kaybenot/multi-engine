@@ -80,10 +80,6 @@
     "Click an edge: a new loop across the ring of faces it crosses.": "Kliknij krawędź: nowa pętla w poprzek pierścienia ścian, przez który przechodzi.",
     "Click faces to give them the palette's color.": "Klikaj ściany, żeby nadać im kolor z palety.",
     "Object": "Obiekt",
-    "Object: draw shapes, move objects (Tab: edit the selected graybox object)": "Obiekt: rysowanie kształtów, przesuwanie obiektów (Tab: edycja zaznaczonej bryły)",
-    "Vertex (1): pick and move points": "Wierzchołek (1): zaznaczanie i przesuwanie punktów",
-    "Edge (2): pick edges; Alt+click: an edge loop": "Krawędź (2): zaznaczanie krawędzi; Alt+klik: pętla krawędzi",
-    "Face (3): pick faces; Shift+drag the gizmo to extrude": "Ściana (3): zaznaczanie ścian; Shift+przeciągnięcie gizma wyciąga",
     "Click an edge: a loop across its ring of faces": "Kliknij krawędź: pętla w poprzek jej pierścienia ścian",
     "Click faces to paint them": "Klikaj ściany, żeby je pomalować",
     "Drag or click the opposite corner (Ctrl: no snapping)": "Przeciągnij albo kliknij przeciwległy narożnik (Ctrl: bez przyciągania)",
@@ -292,6 +288,13 @@
     "Draw Door": "Rysuj ścianę z otworem",
     "Draw Pipe": "Rysuj rurę",
     "Draw Shape": "Rysuj kształt",
-    "Draw Torus": "Rysuj torus"
+    "Draw Torus": "Rysuj torus",
+    "Draw graybox shapes in the scene: the shape is picked in the tool's options (B box, C cylinder, T stairs, N floor plan).": "Rysuj bryły graybox w scenie: kształt wybierasz w opcjach narzędzia (B prostopadłościan, C walec, T schody, N rzut).",
+    "Edit mesh": "Edytuj siatkę",
+    "Edit the points, edges and faces of the selected graybox object (1, 2, 3: vertex, edge, face). An imported model is converted first.": "Edytuj punkty, krawędzie i ściany zaznaczonego obiektu graybox (1, 2, 3: wierzchołek, krawędź, ściana). Zaimportowany model najpierw jest konwertowany.",
+    "Select a graybox object or a model.": "Zaznacz obiekt graybox albo model.",
+    "Clear": "Wyczyść",
+    "Tab or Esc (nothing selected): back to the objects. The operations are in the Modeler window and over the view.": "Tab albo Esc (nic nie zaznaczone): powrót do obiektów. Operacje są w oknie Modeler i nad widokiem.",
+    "Draw shapes, cut openings, measure and paint with the Modeler tools of the palette on the left of the Scene view.": "Rysuj bryły, wycinaj otwory, mierz i maluj narzędziami Modelera z palety po lewej stronie widoku sceny."
   }
 }

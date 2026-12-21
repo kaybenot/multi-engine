@@ -125,20 +125,104 @@ void TerrainEditor::drawSceneOverlay(const SceneOverlay& view) {
 
 // ============================================================================ the tool
 
-void TerrainEditor::sceneTool(SceneToolInput& view) {
-    const auto now = std::chrono::steady_clock::now();
-    const float dt = std::clamp(std::chrono::duration<float>(now - lastFrame_).count(), 0.0f, 0.1f);
-    lastFrame_ = now;
-    if (view.playing || !view.world) {
-        if (stroking_) endStroke();
-        rampDragging_ = false;
-        dragPoint_ = -1;
-        return;
+// ---- the palette
+
+void TerrainEditor::registerPaletteTools(ScenePalette& palette) {
+    struct Brush {
+        const char* id;
+        TerrainMode mode;
+        const char* label;
+        const char* tip;
+        ui::Icon icon;
+    };
+    static const Brush kBrushes[] = {
+        {kSculptToolId, TerrainMode::Sculpt, TR_NOOP("Sculpt"), TR_NOOP("Shape the ground with brushes, a ramp or a stamp ([ and ]: brush size)"), ui::Icon::Tool},
+        {kPaintToolId, TerrainMode::Paint, TR_NOOP("Paint"), TR_NOOP("Paint layers over the material's rules (Shift: removes them)"), ui::Icon::Palette},
+        {kHolesToolId, TerrainMode::Holes, TR_NOOP("Holes"), TR_NOOP("Cut holes for cave entrances (Shift: fill)"), ui::Icon::Minus},
+    };
+    for (const Brush& b : kBrushes) {
+        PaletteTool t;
+        t.id = b.id;
+        t.group = TR_NOOP("Terrain");
+        t.label = b.label;
+        t.tooltip = b.tip;
+        t.icon = b.icon;
+        t.available = [this] { return terrainExists_ && !context_->playSession(); };
+        t.unavailableHint = TR_NOOP("Create a terrain first (Entity > Terrain).");
+        t.activate = [this, mode = b.mode] {
+            if (mode_ != mode) endBrush();
+            mode_ = mode;
+        };
+        t.deactivate = [this, mode = b.mode] {
+            if (mode_ != mode) return;
+            endBrush();
+            mode_ = TerrainMode::None;
+        };
+        t.scene = [this](SceneToolInput& view) { sceneBrush(view); };
+        t.options = [this, mode = b.mode] { drawToolOptions(mode); };
+        palette.add(std::move(t));
     }
+    PaletteTool points;
+    points.id = kSplineToolId;
+    points.group = TR_NOOP("Terrain");
+    points.label = TR_NOOP("Points");
+    points.tooltip = TR_NOOP("Edit the points of the selected road or river: drag them, Ctrl+click the ground to add one at the end, Alt+click one to remove it");
+    points.icon = ui::Icon::Link;
+    points.available = [this] { return splineSelected_ && !context_->playSession(); };
+    points.unavailableHint = TR_NOOP("Select a road or a river (a Terrain Volume).");
+    points.activate = [this] { splineActive_ = true; };
+    points.deactivate = [this] {
+        endSpline();
+        splineActive_ = false;
+    };
+    points.scene = [this](SceneToolInput& view) { sceneSpline(view); };
+    palette.add(std::move(points));
+}
+
+void TerrainEditor::syncPalette() {
+    ScenePalette* palette = context_->scenePalette();
+    if (!palette) return;
+    const char* wanted = mode_ == TerrainMode::Sculpt ? kSculptToolId : mode_ == TerrainMode::Paint ? kPaintToolId
+                       : mode_ == TerrainMode::Holes  ? kHolesToolId
+                                                      : nullptr;
+    const std::string& active = palette->active();
+    if (wanted) {
+        if (active != wanted && !palette->activate(wanted)) mode_ = TerrainMode::None;  // not available (no terrain yet)
+    } else if (active == kSculptToolId || active == kPaintToolId || active == kHolesToolId) {
+        palette->activateDefault();
+    }
+}
+
+EntityId TerrainEditor::toolTerrain(const World& world) const {
+    if (const EntityId selected = terrainOf(world, context_->selectedEntity()); selected != kInvalidEntity) return selected;
+    EntityId first = kInvalidEntity;
+    for (const TerrainInstance& ti : terrainsIn(world)) {
+        if (ti.data->runtimeOnly()) continue;
+        if (first == kInvalidEntity) first = static_cast<EntityId>(ti.entity);
+        const float x = brushPoint_.x - ti.origin.x, z = brushPoint_.z - ti.origin.z;
+        if (brushOnTerrain_ && x >= 0.0f && z >= 0.0f && x <= ti.data->size() && z <= ti.data->size()) return static_cast<EntityId>(ti.entity);
+    }
+    return first;
+}
+
+void TerrainEditor::endBrush() {
+    if (stroking_) endStroke();
+    rampDragging_ = false;
+}
+
+void TerrainEditor::endSpline() {
+    if (dragPoint_ < 0) return;
+    dragPoint_ = -1;
+    context_->holdUndoStep(false);
+    context_->markSceneChanged();
+}
+
+// ---- the points of a selected road / river (the Points tool)
+
+void TerrainEditor::sceneSpline(SceneToolInput& view) {
+    if (view.playing || !view.world) return endSpline();
     World& world = *view.world;
     ImGuiIO& io = ImGui::GetIO();
-
-    // ---- the points of a selected road / river
     if (TerrainVolume* v = volumeComponent(world, view.selected)) {
         const Transform* t = transformOf(world, view.selected);
         const auto shape = static_cast<TerrainShape>(v->shape);
@@ -207,25 +291,29 @@ void TerrainEditor::sceneTool(SceneToolInput& view) {
                     context_->markSceneChanged();
                 }
             }
-            if (dragPoint_ >= 0 || hovered >= 0 || hoveredMid >= 0 || io.KeyCtrl) return;
+            return;
         }
-    } else if (dragPoint_ >= 0) {
-        dragPoint_ = -1;
-        context_->holdUndoStep(false);
     }
+    endSpline();
+}
 
-    // ---- brushes on a selected terrain
-    const bool brushing = terrainOf(world, view.selected) != kInvalidEntity &&
-                          (mode_ == TerrainMode::Sculpt || mode_ == TerrainMode::Paint || mode_ == TerrainMode::Holes);
-    if (!brushing) {
-        if (stroking_) endStroke();
-        rampDragging_ = false;
-        return;
-    }
+// ---- brushes (the Sculpt, Paint and Holes tools): on every terrain under the brush
+
+void TerrainEditor::sceneBrush(SceneToolInput& view) {
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - lastFrame_).count(), 0.0f, 0.1f);
+    lastFrame_ = now;
+    if (view.playing || !view.world || mode_ == TerrainMode::None) return endBrush();
+    World& world = *view.world;
+    ImGuiIO& io = ImGui::GetIO();
     if ((view.hovered || view.focused) && !io.WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_LeftBracket)) brush_.size = std::max(0.5f, brush_.size / 1.15f);
         if (ImGui::IsKeyPressed(ImGuiKey_RightBracket)) brush_.size = std::min(4000.0f, brush_.size * 1.15f);
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) mode_ = TerrainMode::None;
+        // Esc during a ramp drag drops the ramp (the tool stays); otherwise the palette goes back to moving entities
+        if (rampDragging_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            rampDragging_ = false;
+            view.escapeHandled = true;
+        }
     }
     float hitT = 0.0f;
     uint32_t hitE = 0;
