@@ -158,7 +158,7 @@ Change the language in Edit → Preferences... → Language (language names are 
 
 | Menu | Contents |
 |---|---|
-| **File** | Scenes (new, open, save, save as, set as start scene), projects (new, open, clone, recent, close → hub), Build Settings (Ctrl+Shift+B), Build and Run (Ctrl+B / F7), Exit |
+| **File** | Scenes (new, open, save, save as, set as start scene), projects (new, open, clone, recent, close), Build Settings (Ctrl+Shift+B), Build and Run (Ctrl+B / F7), Exit |
 | **Edit** | Undo/Redo, Duplicate, Delete, Frame Selected, Rename, Play/Pause/Step, **Project Settings...**, **Preferences...** (of the editor) |
 | **Assets** | Create (folder, scene, prefab, C# scripts), Show in Explorer, Open, Delete, Import New Asset, Refresh (Ctrl+R, together with compiling scripts), Reimport All, Open C# Project |
 | **Entity** | Create Empty (Ctrl+Shift+N), 3D Object, Light (sun, ambient, point, spot, area), Camera, server marker, Move to View (Ctrl+Alt+F), Create Prefab from Entity |
@@ -174,7 +174,7 @@ Packages add their own items to these menus (e.g. Gizmos → "Show all collision
 
 **Modeler (graybox).** The `me.modeler` package adds a **Modeler** group to the scene view's tool palette (draw shape, cut opening, measure, paint, edit mesh with Vertex / Edge / Face) and a **Modeler** window next to the Inspector. You lay out a level from shapes drawn straight in the scene (box, cylinder, stairs, ramp, arch, wall with an opening, an extruded free-form outline) with snapping to the grid and to corners, and then edit them: extrude (Shift+drag the gizmo), inset, bevel, loop cut, knife, bridge, merge, boolean subtraction, mirror, painting with graybox colours. Every shape has a `Mesh` collider, so you can walk on it in play mode right away. The modeler turns an imported model (FBX, glTF, ...) into an editable copy: it welds split vertices and joins triangles into quads. Everything is undone with Ctrl+Z, and shapes can be exported to OBJ and refined in Blender. Details are on the package's page in the documentation.
 
-**Project hub.** The editor starts with a list of projects: open one, create a new one from a template, add an existing folder or clone a repository from git. File → Close Project (hub) goes back to the hub. The hub's settings can open the last project straight away.
+**Multi Engine Hub.** Projects and engine versions are managed by [Multi Engine Hub](https://github.com/kaybenot/multi-engine-hub), a separate application: it lists your projects, installs engine versions from GitHub Releases, creates projects (with `editor --create-project`), clones them from git, deletes them, and opens every project with the engine version it was made for. The editor started on its own (e.g. a source build, `build.bat editor`) shows a small start screen: open or create a project, the recent ones, and a link to the hub. File → Close Project goes back to it. Preferences can open the last project straight away.
 
 **Edit mode.** A scene is a list of entities with components. There are no object classes with their own logic: an enemy that respawns is an entity with the `ServerOnly` + `Spawner` components (prefab, how many at once, how often), and the behaviour comes from C# systems that read such entities.
 
@@ -241,7 +241,7 @@ The server speaks standard LSP, so it can be connected to other editors (`dotnet
 
 On every build, `build.bat` generates the documentation site in `bin/docs`, made of:
 
-- **tutorials** (`docs/tutorials/en/*.md`): a first multiplayer game step by step, from an empty project to a build, for people who see the engine for the first time (Help → Tutorials, or the **Tutorials** button in the hub); the pages have "previous / next" links;
+- **tutorials** (`docs/tutorials/en/*.md`): a first multiplayer game step by step, from an empty project to a build, for people who see the engine for the first time (Help → Tutorials); the pages have "previous / next" links;
 - the core **manual** (`docs/manual/en/*.md`): C# scripting, the code editor, saving data, packages, and this engine guide;
 - **a page for every package** (`packages/<id>/Documentation~/en/*.md`): what it is for, a **usage example**, and, added automatically from `package.json` and the code, what it requires, what requires it, where it runs, which libraries it has, samples to import (`Samples~`), its C# API and C++ headers;
 - the **C# API** from the `///` comments in `Engine.Managed` and the package assemblies (a missing comment on a public type or member is a compile error), grouped into the core and packages;
@@ -745,7 +745,7 @@ When loading, the engine checks the package's ABI version (`kPackageAbiVersion`)
 
 ## AI assistants (MCP)
 
-The editor has a built-in **MCP** (Model Context Protocol) server at `http://127.0.0.1:47100/mcp`, for this computer only. An AI assistant (Claude Code, Claude Desktop, Cursor, VS Code) connected to the editor uses its tools. It can browse and change the scene and components (every change is an undo step), write C# scripts and compile them with a list of errors, start play mode, play as the player (`play_input`, an `inputs` sequence in `play_run`) and inspect the server's world, take screenshots of the Scene and Game windows, build the game and read the documentation and the C# API. The server runs from the moment the editor starts, also in the hub.
+The editor has a built-in **MCP** (Model Context Protocol) server at `http://127.0.0.1:47100/mcp`, for this computer only. An AI assistant (Claude Code, Claude Desktop, Cursor, VS Code) connected to the editor uses its tools. It can browse and change the scene and components (every change is an undo step), write C# scripts and compile them with a list of errors, start play mode, play as the player (`play_input`, an `inputs` sequence in `play_run`) and inspect the server's world, take screenshots of the Scene and Game windows, build the game and read the documentation and the C# API. The server runs from the moment the editor starts, also with no project open.
 
 ```text
 claude mcp add --transport http multi-engine http://127.0.0.1:47100/mcp     (Claude Code)

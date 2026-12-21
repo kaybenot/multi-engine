@@ -398,7 +398,7 @@ void EditorApp::pumpProjectLoad() {
         if (then) then(true);
         return;
     }
-    // failed or cancelled: back to the hub (failed: the screen shows why until it is dismissed)
+    // failed or cancelled: back to the start screen (failed: the screen shows why until it is dismissed)
     const bool cancelled = loadTask_->cancelled();
     if (!cancelled) logError("{}", trf("Cannot open project: {}", loadTask_->error()));
     closeProject();
@@ -443,7 +443,7 @@ void EditorApp::drawLoadingScreen() {
             ImGui::PopTextWrapPos();
             ImGui::Spacing();
             line();
-            if (ui::button(tr("Back to the Hub"), ui::Icon::None, nullptr, false, width * 0.4f)) {
+            if (ui::button(tr("Back"), ui::Icon::None, nullptr, false, width * 0.4f)) {
                 loadTask_.reset();
                 ImGui::CloseCurrentPopup();
             }

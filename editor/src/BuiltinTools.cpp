@@ -158,7 +158,7 @@ bool generatedFolder(const std::string& name) {
 
 void EditorApp::requireProject() const {
     if (!projectOpen_)
-        throw ToolError("No project is open (the editor shows the project hub). Open one with project_open (project_list_recent lists the known ones).");
+        throw ToolError("No project is open (the editor shows its start screen). Open one with project_open (project_list_recent lists the known ones).");
 }
 
 void EditorApp::requireEditMode() const {

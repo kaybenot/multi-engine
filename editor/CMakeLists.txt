@@ -47,7 +47,7 @@ add_library(me_editor SHARED
     src/BuildAndRun.cpp
     src/GameBuild.cpp
     src/Git.cpp
-    src/Hub.cpp
+    src/StartScreen.cpp
     src/Menus.cpp
     src/PackageManager.cpp
     src/PackageBuild.cpp

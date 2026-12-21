@@ -4,12 +4,12 @@ You create a project, get to know the editor's windows and build a simple level:
 
 ## A new project
 
-1. Start the editor. It opens the **project hub** (the list of your games).
-2. Click **New project...**, type the name `FirstGame` and pick a folder (**Browse...**). A project is an ordinary folder, best next to the engine, not inside it.
+1. Start [Multi Engine Hub](https://github.com/kaybenot/multi-engine-hub) (the list of your games and engine versions) and install an engine version on its **Engines** page if you have none.
+2. On the **Projects** page click **New project...**, type the name `FirstGame` and pick a folder (**Browse...**). A project is an ordinary folder of its own, never inside the engine.
 3. Leave **Create a git repository** checked: the game has its own repository, separate from the engine.
-4. **Create**. The editor makes the project from the template and opens it.
+4. **Create**. The engine's editor makes the project from its template and opens it.
 
-Under the name field you see the **C# namespace** (`FirstGame`). The scripts of the next parts use it.
+The project's **C# namespace** is its name (`FirstGame`). The scripts of the next parts use it.
 
 ## The editor's windows
 

@@ -240,10 +240,10 @@ bool EditorApp::init(render::AppWindow& window, const EditorOptions& options) {
         .filesSaved = [this] { if (settings_.autoBuildScripts) build_.scripts.stamp = {}; },  // build on the next poll
     });
 
-    // AI assistants (MCP): available from the start, also in the hub (they can open a project)
+    // AI assistants (MCP): available from the start, also with no project open (they can open one)
     startMcpServer();
 
-    // A project from the command line, the last one (if set in preferences), or the hub.
+    // A project from the command line, the last one (if set in preferences), or the start screen.
     if (!options_.selfTest.empty() && !prepareUndoSelfTest()) {
         exitCode_ = 1;
         quit_ = true;
@@ -1320,7 +1320,7 @@ void EditorApp::update(float dt) {
         refreshAiFiles();
     }
     if (projectOpen_ && !play_.running()) updateAttachments(edit_.world());  // attached entities follow their parents while editing
-    git_.update();  // hub: clone / init results
+    git_.update();  // no project: clone / init results
     codeEditor_.setLanguage(language());
     codeEditor_.update(dt);
 
@@ -1427,7 +1427,7 @@ void EditorApp::drawUi() {
         forEachPackage("drawWindows", [](EditorPackage& m) { m.drawWindows(); });
         guard("C# windows", [this] { drawManagedWindows(); });  // EditorWindow subclasses (Scripts/Editor)
     } else {
-        guard("Hub", [this] { drawHub(); });
+        guard("Start screen", [this] { drawStartScreen(); });
     }
     if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
     if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { drawMcpWindow(); });

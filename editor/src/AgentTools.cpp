@@ -142,7 +142,7 @@ json EditorApp::editorState(const UiRecording& rec) {
     out["window"] = windowStatus();
     if (loadTask_ || !projectOpen_) {
         out["project"] = nullptr;
-        if (!projectOpen_ && !loadTask_) out["hint"] = "The project hub is shown: open a project with project_open (or create one with project_create).";
+        if (!projectOpen_ && !loadTask_) out["hint"] = "No project is open (the start screen): open a project with project_open (or create one with project_create).";
     }
     if (projectOpen_) {
         out["project"] = {{"name", project_.name}, {"folder", pathToUtf8(project_.root)}};

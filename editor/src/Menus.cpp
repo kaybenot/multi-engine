@@ -49,7 +49,7 @@ bool keyChord(ImGuiKeyChord chord) { return ImGui::IsKeyChordPressed(chord); }
 void EditorApp::drawMainMenu() {
     if (!ImGui::BeginMainMenuBar()) return;
     if (!projectOpen_) {
-        drawHubMenu();
+        drawStartMenu();
         ImGui::EndMainMenuBar();
         return;
     }
@@ -81,7 +81,7 @@ void EditorApp::drawMainMenu() {
             }
             ImGui::EndMenu();
         }
-        if (ImGui::MenuItem(tr("Close Project (Hub)"))) runOrAskToSaveAll([this] { closeProject(); });
+        if (ImGui::MenuItem(tr("Close Project"))) runOrAskToSaveAll([this] { closeProject(); });
         ImGui::Separator();
         const bool idle = !build_.game.job.running();
         if (ImGui::MenuItem(tr("Build Settings..."), "Ctrl+Shift+B")) focusWindow("BuildSettings");
@@ -190,7 +190,7 @@ void EditorApp::drawMainMenu() {
     ImGui::EndMainMenuBar();
 }
 
-void EditorApp::drawHubMenu() {
+void EditorApp::drawStartMenu() {  // no project open
     if (ImGui::BeginMenu(tr("File"))) {
         if (ImGui::MenuItem(tr("New Project..."))) openModal(Modal::NewProject);
         if (ImGui::MenuItem(tr("Open Project..."))) showOpenDialog(DialogKind::OpenProject);
