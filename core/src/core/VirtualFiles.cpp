@@ -40,6 +40,7 @@ struct Mount {
     std::unique_ptr<ContentPackage> package;
     std::string root;      // absoluteKey of the mount folder
     std::string rootPath;  // the same as written (upper / lower case kept), when it has the same length
+    std::string alias;     // absoluteKey of the folder as given, when links or short names (RUNNER~1) resolved differently
     std::unordered_map<std::string, std::vector<Child>> dirs;  // folder key relative to root ("" = root) -> children
 
     // The key relative to root; false when `key` is not under it.
@@ -57,6 +58,18 @@ struct Mount {
 
 std::shared_mutex g_mutex;
 std::vector<std::unique_ptr<Mount>> g_mounts;  // mount order; lookups go from the back
+
+// The key of a path asked for: a path through a mount's folder as given (not resolved) is moved to its resolved root.
+std::string lookupKey(const fs::path& path) {
+    std::string key = absoluteKey(path);
+    for (const auto& m : g_mounts) {
+        const std::string& a = m->alias;
+        if (a.empty() || key.size() < a.size() || key.compare(0, a.size(), a) != 0) continue;
+        if (key.size() > a.size() && key[a.size()] != '/') continue;
+        return m->root + key.substr(a.size());
+    }
+    return key;
+}
 
 class PackedFileHandle final : public File {
 public:
@@ -105,7 +118,7 @@ struct Found {
 Found findPacked(const fs::path& path) {
     Found found;
     if (g_mounts.empty()) return found;
-    const std::string key = absoluteKey(path);
+    const std::string key = lookupKey(path);
     std::string rel;
     for (auto it = g_mounts.rbegin(); it != g_mounts.rend(); ++it) {
         const Mount& m = **it;
@@ -170,12 +183,14 @@ bool mount(const fs::path& package, const fs::path& folder, std::string* error) 
         at = fs::absolute(package, ec).parent_path();
         if (!pkg->mountFolder().empty()) at /= fs::path(std::u8string(reinterpret_cast<const char8_t*>(pkg->mountFolder().data()), pkg->mountFolder().size()));
     }
+    const std::string given = absoluteKey(at);
     {
         std::error_code ec;  // the folder need not exist; links on the way resolved like AssetDatabase does
         const fs::path canonical = fs::weakly_canonical(at, ec);
         if (!ec) at = canonical;
     }
     m->root = absoluteKey(at);
+    if (given != m->root) m->alias = given;
     m->rootPath = utf8(at.lexically_normal());
     while (!m->rootPath.empty() && m->rootPath.back() == '/') m->rootPath.pop_back();
     m->dirs[""];
@@ -309,7 +324,7 @@ std::vector<Entry> list(const fs::path& folder) {
     {
         std::shared_lock lock(g_mutex);
         if (!g_mounts.empty()) {
-            const std::string key = absoluteKey(folder);
+            const std::string key = lookupKey(folder);
             std::string rel;
             for (const auto& m : g_mounts) {  // later mounts replace earlier entries of the same name
                 // a mount below this folder shows as a folder ("Audio" in Content/ for Content/Audio)
