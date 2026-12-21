@@ -30,6 +30,8 @@ if(NOT ME_LIB_DIR)
 endif()
 if(MSVC)
     add_compile_options(/utf-8 /Zc:__cplusplus /permissive- /wd4251 /wd4275)
+else()
+    add_compile_options(-ffp-contract=off)  # the engine's floating point rules: the same results on every platform
 endif()
 
 function(me_sdk_import name file kind includes deps defs)

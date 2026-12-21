@@ -24,6 +24,12 @@ if(NOT "${_me_header_version}" STREQUAL "${PROJECT_VERSION}")
     message(FATAL_ERROR "EngineVersion.h says ${_me_header_version}, CMakeLists.txt says ${PROJECT_VERSION}: keep them equal")
 endif()
 
+# The same floating point results on every platform (the server and a predicting client may run on different ones):
+# no fused multiply-add from separate * and +. Clang contracts by default, on ARM64 (macOS) that changes results.
+if(NOT MSVC)
+    add_compile_options(-ffp-contract=off)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
