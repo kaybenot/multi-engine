@@ -32,6 +32,7 @@
 // PackageSet::each<NetcodeHooks>(). A package's own API is simply its public headers.
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -41,6 +42,7 @@
 
 #include "me/core/Export.h"
 #include "me/core/Version.h"
+#include "me/packages/PackageSigning.h"
 
 namespace me {
 
@@ -153,6 +155,12 @@ std::filesystem::path executableDirectory();
 void* symbol(void* library, const char* name);
 }  // namespace native
 
+// Which project packages may load native code (ProjectSettings::packages, see PackageSigning.h).
+struct PackageTrust {
+    bool requireSigned = false;                // unsigned project packages load no native libraries
+    std::map<std::string, std::string> keys;   // package id -> the only key it may be signed with
+};
+
 // Every package this process knows about (found on disk or listed by a game build), and the
 // native libraries loaded from them.
 class PackageCatalog {
@@ -183,6 +191,16 @@ public:
     // takes effect only after a restart.
     bool isLoaded(const PackageManifest& m) const;
 
+    // Signatures of project packages are checked before their native libraries load: an invalid
+    // signature always stops them, a missing one when the trust says so.
+    void setTrust(PackageTrust trust);
+    const PackageTrust& trust() const { return trust_; }
+    // The signature check of a project package (cached until the next scanProject or setTrust;
+    // Unsigned for engine packages and game builds).
+    const PackageSignatureCheck& signature(const PackageManifest& m);
+    // Forgets cached signature checks (after a package's files changed).
+    void forgetSignatures() { signatures_.clear(); }
+
 private:
     struct Library {
         std::string file;  // full path
@@ -196,6 +214,8 @@ private:
     std::vector<std::filesystem::path> binaryDirs_;  // per package (parallel to packages_)
     std::vector<std::string> scanErrors_;
     std::vector<std::pair<std::string, Library>> libraries_;  // by library base name
+    PackageTrust trust_;
+    std::map<std::string, PackageSignatureCheck> signatures_;  // by package id
 };
 
 // Which packages a project uses: required ones, the ones it switched on, the ones on by default

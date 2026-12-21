@@ -339,6 +339,7 @@ void PackageCatalog::scanEngine(const fs::path& packagesDir, const fs::path& bin
 }
 
 void PackageCatalog::scanProject(const fs::path& projectDir) {
+    signatures_.clear();
     // Forget the previous project's packages (an overridden engine package comes back on the
     // next scanEngine; libraries already loaded stay loaded).
     for (size_t i = packages_.size(); i-- > 0;)
@@ -390,9 +391,38 @@ fs::path PackageCatalog::findLibrary(const PackageManifest& m, const std::string
     return candidates.empty() ? fs::path(file) : candidates.front();
 }
 
+void PackageCatalog::setTrust(PackageTrust trust) {
+    trust_ = std::move(trust);
+    signatures_.clear();
+}
+
+const PackageSignatureCheck& PackageCatalog::signature(const PackageManifest& m) {
+    static const PackageSignatureCheck none;
+    if (m.source != PackageSource::Project || m.folder.empty()) return none;
+    auto it = signatures_.find(m.id);
+    if (it == signatures_.end()) {
+        auto key = trust_.keys.find(m.id);
+        it = signatures_.emplace(m.id, verifyPackageSignature(m.folder, key == trust_.keys.end() ? std::string_view() : key->second)).first;
+    }
+    return it->second;
+}
+
 void* PackageCatalog::loadLibrary(const PackageManifest& m, const std::string& base, std::string* error) {
     for (auto& [name, lib] : libraries_)
         if (name == base) return lib.handle;
+    if (m.source == PackageSource::Project) {
+        const PackageSignatureCheck& check = signature(m);
+        if (check.status == PackageSignatureStatus::Invalid) {
+            if (error) *error = "not loaded, the package's signature is invalid: " + check.error;
+            return nullptr;
+        }
+        if (check.status == PackageSignatureStatus::Unsigned && (trust_.requireSigned || trust_.keys.count(m.id))) {
+            if (error)
+                *error = trust_.keys.count(m.id) ? "not loaded: the package is not signed, but it was installed signed (" + trust_.keys.at(m.id) + ")"
+                                                 : "not loaded: the project allows only signed packages (Project Settings > Packages)";
+            return nullptr;
+        }
+    }
     const fs::path file = findLibrary(m, base);
     std::error_code ec;
     if (!fs::exists(file, ec)) {
@@ -541,6 +571,11 @@ void PackageSet::clear() {
 void PackageSet::load(const ProjectSettings& settings, uint32_t context, std::vector<std::string>* warnings) {
     clear();
     PackageCatalog& catalog = PackageCatalog::instance();
+    PackageTrust trust;
+    trust.requireSigned = settings.packages.requireSigned;
+    for (const PackageRef& ref : settings.packages.installed)
+        if (!ref.publicKey.empty()) trust.keys[ref.id] = ref.publicKey;
+    if (trust.requireSigned != catalog.trust().requireSigned || trust.keys != catalog.trust().keys) catalog.setTrust(std::move(trust));
     if (warnings)
         for (const std::string& e : catalog.scanErrors()) warnings->push_back(e);
     enabled_ = resolveEnabledPackages(catalog, settings, warnings);

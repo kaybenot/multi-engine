@@ -146,13 +146,15 @@ if [ "$ACTION" = test ]; then
     # content packages (.mepak) and the virtual file system of game builds
     "$BUILDDIR/bin/content_package_tests"
     "$BUILDDIR/bin/prefab_tests"
+    # the package registry and signed packages
+    "$BUILDDIR/bin/package_registry_tests"
     # accounts with .NET: package me.auth's C# behind the netcode
     if [ -x "$BUILDDIR/bin/managed_auth_tests" ]; then "$BUILDDIR/bin/managed_auth_tests"; fi
     # the editor's tool registry and MCP server (only where the editor is built)
     if [ -x "$BUILDDIR/bin/editor_tools_tests" ]; then "$BUILDDIR/bin/editor_tools_tests"; fi
     # shader warm-up and the pipeline cache (docs/design/pipeline-cache.md): ME_TEST_SKIP_GPU=1 keeps the GPU part out
     if [ -x "$BUILDDIR/bin/pipeline_cache_tests" ]; then "$BUILDDIR/bin/pipeline_cache_tests"; fi
-    for t in animation_tests audio_tests steamaudio_tests ui_tests chart_tests water_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests; do
+    for t in animation_tests audio_tests steamaudio_tests ui_tests chart_tests water_tests deferred_tests terrain_tests terrain_graph_tests modeler_tests navigation_tests; do
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     if [ -f bin/tests/Engine.Managed.Tests.dll ]; then

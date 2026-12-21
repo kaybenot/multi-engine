@@ -10,6 +10,7 @@ add_library(me_core SHARED
     src/core/SerialJobs.cpp
     src/core/ContentPackage.cpp
     src/core/VirtualFiles.cpp
+    src/core/Sha256.cpp
     src/world/ComponentRegistry.cpp
     src/world/World.cpp
     src/world/EventBus.cpp
@@ -18,6 +19,8 @@ add_library(me_core SHARED
     src/runtime/ProjectSettings.cpp
     src/runtime/WorldHost.cpp
     src/packages/Package.cpp
+    src/packages/PackageRegistry.cpp
+    src/packages/PackageSigning.cpp
     src/assets/AssetDatabase.cpp
     src/assets/AssetManager.cpp
     src/assets/Scene.cpp
@@ -27,5 +30,5 @@ add_library(MultiEngine::core ALIAS me_core)
 set_target_properties(me_core PROPERTIES OUTPUT_NAME me.core)
 me_shared_library(me_core)
 target_include_directories(me_core PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
-target_link_libraries(me_core PUBLIC nlohmann_json::nlohmann_json PRIVATE me_zstd ${CMAKE_DL_LIBS})
+target_link_libraries(me_core PUBLIC nlohmann_json::nlohmann_json PRIVATE me_zstd me_monocypher ${CMAKE_DL_LIBS})
 me_warnings(me_core)

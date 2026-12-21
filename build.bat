@@ -159,6 +159,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\content_package_tests.exe" || exit /b 1
     rem prefab instances and nested prefabs
     "%BIN%\prefab_tests.exe" || exit /b 1
+    rem the package registry and signed packages
+    "%BIN%\package_registry_tests.exe" || exit /b 1
     rem accounts with .NET: package me.auth's C# behind the netcode (play mode, dev accounts, bans)
     "%BIN%\managed_auth_tests.exe" || exit /b 1
     rem the editor's tool registry and MCP server (AI assistants)
@@ -203,6 +205,8 @@ if /i "%ACTION%"=="test" (
     "%BIN%\chart_tests.exe" || exit /b 1
     rem water: the wave spectrum, determinism, height queries (the server's simulation)
     "%BIN%\water_tests.exe" || exit /b 1
+    rem the deferred render path: settings, lighting paths, G-buffer packing ^(no GPU needed^)
+    "%BIN%\deferred_tests.exe" || exit /b 1
     rem terrain: data and files, queries, the material's rules, volumes (embankment slopes), brushes
     "%BIN%\terrain_tests.exe" || exit /b 1
     rem terrain graphs: every node, determinism (any number of threads), no seams between neighbors, the cache
