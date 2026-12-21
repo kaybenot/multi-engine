@@ -53,13 +53,21 @@ float BitWriter::wrapToRange(float v, float min, float max) {
     return static_cast<float>(min + t);
 }
 
-void BitWriter::writeQuantized(float v, float min, float max, int bits) {
+uint64_t BitWriter::quantize(float v, float min, float max, int bits) {
     const uint64_t maxQ = (bits >= 64) ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     float t = (max > min) ? (v - min) / (max - min) : 0.0f;
     if (!(t >= 0.0f)) t = 0.0f;  // also catches NaN
     if (t > 1.0f) t = 1.0f;
-    writeBits(static_cast<uint64_t>(std::llround(static_cast<double>(t) * static_cast<double>(maxQ))), bits);
+    return static_cast<uint64_t>(std::llround(static_cast<double>(t) * static_cast<double>(maxQ)));
 }
+
+float BitWriter::dequantize(uint64_t q, float min, float max, int bits) {
+    const uint64_t maxQ = (bits >= 64) ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
+    double t = maxQ ? static_cast<double>(q) / static_cast<double>(maxQ) : 0.0;
+    return static_cast<float>(min + (max - min) * t);
+}
+
+void BitWriter::writeQuantized(float v, float min, float max, int bits) { writeBits(quantize(v, min, max, bits), bits); }
 
 void BitWriter::writeBytes(const void* data, size_t size) {
     const auto* p = static_cast<const uint8_t*>(data);
@@ -146,12 +154,7 @@ double BitReader::readDouble() {
     return d;
 }
 
-float BitReader::readQuantized(float min, float max, int bits) {
-    const uint64_t maxQ = (bits >= 64) ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
-    uint64_t q = readBits(bits);
-    double t = maxQ ? static_cast<double>(q) / static_cast<double>(maxQ) : 0.0;
-    return static_cast<float>(min + (max - min) * t);
-}
+float BitReader::readQuantized(float min, float max, int bits) { return BitWriter::dequantize(readBits(bits), min, max, bits); }
 
 bool BitReader::readBytes(void* out, size_t size) {
     auto* p = static_cast<uint8_t*>(out);
