@@ -8,25 +8,7 @@
 #include <fstream>
 #include <sstream>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
-using SocketHandle = SOCKET;
-constexpr SocketHandle kNoSocket = INVALID_SOCKET;
-#else
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
-using SocketHandle = int;
-constexpr SocketHandle kNoSocket = -1;
-#endif
+#include "Sockets.h"
 
 #include "me/core/Log.h"
 
@@ -37,76 +19,7 @@ namespace {
 std::mutex g_wakeMutex;
 std::condition_variable g_wake;  // removeMapping / the destructor wake the renewal wait
 
-struct Socket {
-    SocketHandle s = kNoSocket;
-    Socket() = default;
-    explicit Socket(SocketHandle h) : s(h) {}
-    ~Socket() {
-        if (s == kNoSocket) return;
-#if defined(_WIN32)
-        closesocket(s);
-#else
-        ::close(s);
-#endif
-    }
-    Socket(const Socket&) = delete;
-    Socket& operator=(const Socket&) = delete;
-    bool ok() const { return s != kNoSocket; }
-};
-
-struct NetInit {  // Winsock is reference counted: one more for the worker's lifetime
-#if defined(_WIN32)
-    bool ok = false;
-    NetInit() {
-        WSADATA data;
-        ok = WSAStartup(MAKEWORD(2, 2), &data) == 0;
-    }
-    ~NetInit() {
-        if (ok) WSACleanup();
-    }
-#endif
-};
-
-// Waits until the socket can be read, at most `ms`. False on timeout or error.
-bool waitReadable(SocketHandle s, int ms) {
-#if defined(_WIN32)
-    WSAPOLLFD p{s, POLLRDNORM, 0};
-    return WSAPoll(&p, 1, ms) > 0;
-#else
-    pollfd p{s, POLLIN, 0};
-    return ::poll(&p, 1, ms) > 0;
-#endif
-}
-
-bool waitWritable(SocketHandle s, int ms) {
-#if defined(_WIN32)
-    WSAPOLLFD p{s, POLLWRNORM, 0};
-    return WSAPoll(&p, 1, ms) > 0 && !(p.revents & (POLLERR | POLLHUP));
-#else
-    pollfd p{s, POLLOUT, 0};
-    return ::poll(&p, 1, ms) > 0 && !(p.revents & (POLLERR | POLLHUP));
-#endif
-}
-
-bool resolveIPv4(const std::string& host, uint16_t port, sockaddr_in& out) {
-    std::memset(&out, 0, sizeof(out));
-    out.sin_family = AF_INET;
-    out.sin_port = htons(port);
-    if (inet_pton(AF_INET, host.c_str(), &out.sin_addr) == 1) return true;
-    addrinfo hints{};
-    hints.ai_family = AF_INET;
-    addrinfo* found = nullptr;
-    if (getaddrinfo(host.c_str(), nullptr, &hints, &found) != 0 || !found) return false;
-    out.sin_addr = reinterpret_cast<sockaddr_in*>(found->ai_addr)->sin_addr;
-    freeaddrinfo(found);
-    return true;
-}
-
-std::string ipv4Text(const in_addr& a) {
-    char text[INET_ADDRSTRLEN] = {};
-    inet_ntop(AF_INET, &a, text, sizeof(text));
-    return text;
-}
+using namespace sockets;
 
 // Sends a datagram and waits for an answer from the same host, resending with a doubling wait (NAT-PMP: 250 ms, ...).
 std::vector<uint8_t> udpExchange(const sockaddr_in& to, const std::vector<uint8_t>& request, int totalMs) {
@@ -131,16 +44,6 @@ std::vector<uint8_t> udpExchange(const sockaddr_in& to, const std::vector<uint8_
         wait *= 2;
     }
     return {};
-}
-
-// This machine's address on the way to `to` (the internal client UPnP needs).
-std::string localAddressToward(const sockaddr_in& to) {
-    Socket s(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
-    if (!s.ok() || ::connect(s.s, reinterpret_cast<const sockaddr*>(&to), sizeof(to)) != 0) return {};
-    sockaddr_in local{};
-    socklen_t size = sizeof(local);
-    if (::getsockname(s.s, reinterpret_cast<sockaddr*>(&local), &size) != 0) return {};
-    return ipv4Text(local.sin_addr);
 }
 
 struct Url {
