@@ -276,6 +276,7 @@ void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const Ca
 void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     nodes_.clear();
     links_.clear();
+    all_.clear();  // (points into nodes_)
     host_ = &host;
     host.canvasNodes(nodes_);
     host.canvasLinks(links_);
