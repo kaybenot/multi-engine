@@ -5068,6 +5068,11 @@ static void testDeltaFields() {
         Vec3 p;
         float raw;
     };
+    // Member by member, bit for bit: memcmp would also compare the padding after i, which is not initialized
+    auto same = [](const D& x, const D& y) {
+        return x.i == y.i && x.u == y.u && std::memcmp(&x.q, &y.q, 4) == 0 && std::memcmp(&x.a, &y.a, 4) == 0 &&
+               std::memcmp(&x.p, &y.p, sizeof(Vec3)) == 0 && std::memcmp(&x.raw, &y.raw, 4) == 0;
+    };
     ComponentRegistry reg;
     CHECK(reg.add<D>("T.Delta", {ME_FIELD(D, i, Int, Unreliable), ME_FIELD(D, u, UInt, Unreliable), ME_FIELD_Q(D, q, Float, Unreliable, 16, -100.0f, 100.0f),
                                  ME_FIELD_ANGLE(D, a, Float, Unreliable, 24), ME_FIELD_Q(D, p, Vec3, Unreliable, 24, -kWorldExtent, kWorldExtent),
@@ -5096,7 +5101,7 @@ static void testDeltaFields() {
         BitReader r(w.bytes());
         CHECK(proto::readFields(r, desc, reinterpret_cast<uint8_t*>(&expected), all));
     }
-    CHECK(std::memcmp(&seen, &expected, sizeof(D)) == 0);
+    CHECK(same(seen, expected));
 
     // tick 14: differences to tick 10 (the server's acked copy holds the raw values it sent then); the angle crossed
     // from +pi to -pi: a small difference the short way round
@@ -5118,7 +5123,7 @@ static void testDeltaFields() {
         proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&after), all);
         BitReader rf(w.bytes());
         CHECK(proto::readFields(rf, desc, reinterpret_cast<uint8_t*>(&want), all));
-        CHECK(std::memcmp(&now, &want, sizeof(D)) == 0);  // bit for bit what the full encoding gives
+        CHECK(same(now, want));  // bit for bit what the full encoding gives
         CHECK(now.i == 1000003 && now.u == 5000000007ull && std::abs(now.a - (-kPi + 0.0001f)) < 1e-5f);
     }
     // a client without tick 10 (another history): those fields are left alone and reported, the rest is read
