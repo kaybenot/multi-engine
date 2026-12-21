@@ -8,8 +8,12 @@
 //   input.endFrame();
 //
 // Keys are SDL scancodes (physical positions), mouse buttons and gamepad buttons are bits (see
-// Input.h). The gamepad is the one used last; sticks and triggers are read every frame.
+// Input.h). Every connected gamepad gets a slot of InputState::gamepads (the lowest free one, kept while it stays
+// connected: slot i is local player i's gamepad); the single gamepad fields are all of them together. Sticks and
+// triggers are read every frame. Fingers on a touch screen go into InputState::touches (SDL also turns the first
+// finger into the mouse, so UI and mouse bindings work with touch; touchpads are not touch screens).
 #include <cstdint>
+#include <vector>
 
 #include "me/core/Input.h"
 
@@ -31,8 +35,17 @@ public:
     // (the owner decides what has focus: the whole window, or a view inside the editor).
     void handleEvent(const SDL_Event& e, InputState& s);
     // Once per frame: the cursor relative to the view (window pixels, e.g. ImGui coordinates
-    // times the framebuffer scale), the view's size and the gamepad's sticks and triggers.
+    // times the framebuffer scale), the view's size, the gamepads' sticks and triggers, and the touches in the
+    // view's units.
     void update(InputState& s, float cursorX, float cursorY, float viewWidth, float viewHeight);
+    // Where the view is in the window, as parts of the window's size (touch events come in those): the game client's
+    // view is the whole window (the default), the editor's Game view a part of it.
+    void setTouchArea(float x, float y, float width, float height) {
+        touchArea_[0] = x;
+        touchArea_[1] = y;
+        touchArea_[2] = width;
+        touchArea_[3] = height;
+    }
     // Follows InputState::cursorMode (set by game code) while the view has focus; without focus the
     // cursor is free. Locked: the cursor is hidden and held, so mouse movement only turns the camera;
     // when the lock ends it comes back in the middle of the view. Confined: it cannot leave the view.
@@ -49,8 +62,26 @@ public:
     static const char* pressedControl(const SDL_Event& e);
 
 private:
-    SDL_Gamepad* gamepad_ = nullptr;
-    uint32_t gamepadId_ = 0;
+    struct Pad {
+        SDL_Gamepad* pad = nullptr;
+        uint32_t id = 0;
+    };
+    struct Finger {
+        uint64_t finger = 0;      // SDL_FingerID
+        uint32_t id = 0;          // InputState::Touch::id
+        uint32_t phase = 0;       // InputTouchPhase bits since the last update()
+        float x = 0.0f, y = 0.0f; // parts of the window
+        float dx = 0.0f, dy = 0.0f;
+        float pressure = 1.0f;
+    };
+    void openGamepad(uint32_t id, InputState& s);
+    void closeGamepad(int slot, InputState& s);
+    Finger* finger(uint64_t finger);
+
+    Pad pads_[InputState::kMaxGamepads];
+    std::vector<Finger> fingers_;
+    uint32_t nextTouchId_ = 1;
+    float touchArea_[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     int cursorMode_ = kCursorFree;      // what applyCursor set last
     int confined_[4] = {0, 0, 0, 0};    // the rectangle the cursor is confined to (x, y, w, h); w = 0: none
     bool textInput_ = false;

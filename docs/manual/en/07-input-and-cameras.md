@@ -90,7 +90,45 @@ The changes are kept in the client's `Prefs` (key `input.bindings`), so they sur
 
 ### Devices directly
 
-For what is not an action: `Input.MousePosition` (pixels from the view's top-left corner, e.g. for pointing), `Input.ViewSize`, `Input.IsDown(Key.F3)` (developer shortcuts), `Input.IsDown(GamepadButton.Start)`, `Input.GamepadConnected`. Without window focus everything reads as zero.
+For what is not an action: `Input.MousePosition` (pixels from the view's top-left corner, e.g. for pointing), `Input.ViewSize`, `Input.IsDown(Key.F3)` (developer shortcuts), `Input.IsDown(GamepadButton.Start)`, `Input.GamepadConnected`, `Input.Gamepad(i)` (one gamepad: buttons, sticks, triggers, `Type` for button prompts) and `Input.Touches`. Without window focus everything reads as zero.
+
+### Several gamepads: local players
+
+Every connected gamepad gets a **slot** (0..3): the lowest free one when it connects, kept until it disconnects (a fifth one waits for a free slot). `Input` itself reads every device at once, so any gamepad plays a one-player game. For several players at one screen (split screen), `Input.Player(i)` is local player `i`'s own input: the same actions, read only from that player's devices.
+
+| | reads |
+|---|---|
+| `Input` | every device: the keyboard, mouse, touch screen and all gamepads together |
+| `Input.Player(0)` | gamepad slot 0, the keyboard, mouse and touch screen |
+| `Input.Player(1)`..`(3)` | its gamepad slot only |
+
+```csharp
+// Scripts/Client/CoopInputSystem.cs: each local player moves with their own gamepad
+public sealed class CoopInputSystem : ClientSystem
+{
+    public override void OnTick(float dt)
+    {
+        for (int p = 0; p < 2; p++)
+        {
+            var input = Input.Player(p);
+            Vector2 move = input.Action("Move").Vector;
+            if (input.Action("Jump").Triggered) Jump(p);
+            Move(p, move, dt);
+        }
+    }
+}
+```
+
+Each player's actions keep their own state (holds, taps) and their own enabled maps. `GamepadSlot` changes which gamepad a player reads ("press Start to join": `if (Input.Gamepad(2).WasPressed(GamepadButton.Start)) Input.Player(1).GamepadSlot = 2;`), `KeyboardAndMouse` gives the keyboard and mouse to another player. A player's input starts reading in the frame after the first `Input.Player(i)` call. Simulated input (the editor's tools for AI assistants) plays player 0. All local players share one client and one network connection: what each player's character does goes to the server through the game's own RPCs or input stream.
+
+### Touch screens
+
+`Input.Touches` lists the fingers on a touch screen in the order they touched it: `Id` (the same while the finger stays down), `Phase` (`Began`, `Moved`, `Stationary`, `Ended` for one frame after it left), `Position` and `Delta` in pixels like the mouse, and `Pressure`. The first finger is the **primary touch**, which bindings read as `Touch/Press` (a button: tap, hold and multi-tap work), `Touch/Position` and `Touch/Delta` (+Y up, like `Mouse/Delta`). The primary touch also moves and clicks the mouse, so the game's UI and mouse bindings work on a touch screen without changes. A laptop's touchpad is not a touch screen: it moves the mouse.
+
+```csharp
+foreach (var touch in Input.Touches)
+    if (touch.Phase == TouchPhase.Began) Ping(touch.Position);
+```
 
 ### The cursor
 
@@ -178,7 +216,15 @@ A camera can draw into a texture instead of the screen. **Create → Render Text
 - in a **material** (a texture slot of a `.mat` or a shader graph property): a monitor showing a security camera, a mirror, a portal;
 - in a **UI image** (UI Builder → Image): a minimap from an orthographic camera above the player.
 
-Such a camera draws every frame, before the screen, so the screen shows this frame's picture. A material that the same camera sees (a mirror that sees itself) shows the picture of the frame before. It never takes the screen: it is never `Camera.FindActive`, the audio listener or the centre of map streaming, whatever its priority. Each one costs a whole extra view (shadows, post-processing), so keep render textures small and their number low.
+Such a camera draws before the screen, so the screen shows this frame's picture. A material that the same camera sees (a mirror that sees itself) shows the picture of the frame before. It never takes the screen: it is never `Camera.FindActive`, the audio listener or the centre of map streaming, whatever its priority. Each one costs a whole extra view (shadows, post-processing), so keep render textures small and their number low.
+
+**How often it draws** is the camera's **Render Interval** (`RenderInterval`): 1 (the default) every frame, 3 every third frame (a security monitor at 20 fps costs a third), 0 only when game code calls `RequestRender()` (a minimap redrawn when something on it changed). The texture keeps its last picture in between. Cameras with the same interval take turns, so four monitors at interval 4 draw one a frame.
+
+```csharp
+ref var minimap = ref World.Get<Camera>(minimapCamera);
+minimap.RenderInterval = 0;     // only on request
+minimap.RequestRender();        // draws in the next frame
+```
 
 ```csharp
 // Scripts/Client/MinimapSystem.cs: an orthographic camera that follows the player from above
@@ -216,7 +262,9 @@ A camera's **viewport** is the part of the screen it draws (`SetViewport(x, y, w
 - **split screen**: one camera per local player, each with its part (`SetViewport(0, 0, 0.5f, 1)` and `SetViewport(0.5f, 0, 0.5f, 1)`); without a full-screen camera the rest of the screen is black;
 - **picture in picture**: a full-screen camera and a small one over it (a rear-view mirror, a camera following a rocket).
 
-Each camera keeps its own field of view and gets the aspect ratio of its part of the screen. `ScreenPointToRay` takes a point of the whole screen for every camera and goes through it as that camera shows it. The game's UI is drawn once over the whole screen: lay out each player's HUD in their part of it. Several gamepads on one client (one per local player) are not there yet: see the [roadmap](https://github.com/kaybenot/multi-engine/blob/main/ROADMAP.md).
+Each camera keeps its own field of view and gets the aspect ratio of its part of the screen. `ScreenPointToRay` takes a point of the whole screen for every camera and goes through it as that camera shows it.
+
+**Each player's input and UI.** `Input.Player(i)` reads local player `i`'s gamepad (see [several gamepads](#several-gamepads-local-players)). A UI document with a **camera** (`UiDocument.Camera`, *Screen Part Of* in the inspector) is laid out in that camera's part as if it were the whole screen, so one HUD document serves every player; its **player** (`UiDocument.Player`) gives its menu navigation to that player's gamepad (player 0 also with the keyboard). `Ui.ForPlayer(document, player, camera)` sets both. World-space documents without a camera (name plates) are seen through every player's camera. A document whose camera does not draw (a player who has not joined) is not shown.
 
 ```csharp
 // Scripts/Client/SplitScreenSystem.cs: two local players, left and right half
@@ -231,7 +279,15 @@ public sealed class SplitScreenSystem : ClientSystem
             var c = new Camera();
             c.SetViewport(i * 0.5f, 0, 0.5f, 1);
             World.Add(camera, c);
+            // the player's HUD in their half, navigated by their gamepad
+            Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.PassThrough), i, camera);
         }
+    }
+
+    public override void OnTick(float dt)
+    {
+        for (int i = 0; i < 2; i++)
+            Move(i, Input.Player(i).Action("Move").Vector, dt);
     }
 }
 ```

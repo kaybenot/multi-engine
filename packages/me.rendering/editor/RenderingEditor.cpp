@@ -202,6 +202,12 @@ public:
                 out.assetTypes = bit(AssetType::RenderTexture);
                 out.tooltip = "A render texture (.rendertexture) this camera draws into instead of the screen, every frame. Materials and UI images "
                               "that use the texture show the picture: mirrors, monitors, minimaps.";
+            } else if (f.name == "renderInterval") {
+                out.kind = toTexture ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;  // the screen is drawn every frame
+                out.tooltip = "How often the camera draws into its texture: 1 = every frame, 3 = every third frame (a monitor at 20 fps), "
+                              "0 = only when game code asks (Camera.RequestRender). The texture keeps its last picture in between.";
+            } else if (f.name == "renderRequest") {
+                out.kind = FieldWidget::Kind::Hidden;  // game code's (Camera.RequestRender)
             } else return false;
             return true;
         }
