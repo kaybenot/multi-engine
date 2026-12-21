@@ -208,6 +208,7 @@ public:
             float time = 0.0f;   // seconds since it started (the delay included)
             bool hide = false;   // the hide animation: the element hides when it ends
             bool done = false;   // ended and holds its last key
+            bool paused = false; // seek(): stays at `time` (the UI Builder's timeline)
         };
         std::vector<Animation> animations;
         bool hiding = false;    // a hide animation plays: still drawn, no longer takes input
@@ -336,6 +337,9 @@ public:
     // hides the element at once.
     void stop(int i, std::string_view name = {});
     bool isPlaying(int i, std::string_view name = {}) const;
+    // Shows an animation at one moment, `seconds` from its start (its delay included) and paused there: the UI Builder's
+    // timeline scrubs with it. Seeking it again moves it (with the animation's latest keys); stop() ends it.
+    void seek(int i, std::shared_ptr<const AnimationDesc> animation, float seconds);
     // An animation by name, as play() finds it (null if none).
     std::shared_ptr<const AnimationDesc> animation(std::string_view name) const;
     // Point p (document units) in element i's own units: undoes the translate and scale of i and its ancestors.

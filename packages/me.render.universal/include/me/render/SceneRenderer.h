@@ -74,6 +74,7 @@
 #include "me/render/LightingPath.h"
 #include "me/render/VisibilitySystem.h"
 #include "me/render/SceneTypes.h"
+#include "me/render/UiTexture.h"
 
 namespace me::render {
 
@@ -86,6 +87,7 @@ class Clouds;
 class TerrainRenderer;
 class ScreenEffects;
 class ScreenSpaceGI;
+class UiTexturePass;
 
 // The class is built in layers, each a class of its own that sees the ones below it:
 //   GpuResources (GpuResources.h)      the device's objects: buffers, images, meshes, textures, their loading
@@ -184,6 +186,14 @@ public:
     void copyToTarget(rhi::CommandList& cmd, TargetHandle target, uint32_t x, uint32_t y);
     /// Fills the current target's picture with a color (sRGB-encoded, 0..1): the screen where no camera draws.
     void clearPicture(rhi::CommandList& cmd, const float color[4]);
+
+    // ---- UI drawn into render textures (me/render/UiTexture.h; package me.ui: UiDocument::targetTexture)
+    /// Queues this frame's picture of a UI for its render texture (a later one for the same texture replaces it).
+    void queueUiTexture(UiTextureDraw draw);
+    /// Draws what was queued this frame into the render textures and empties the queue; the textures are readable
+    /// afterwards (SHADER_READ_ONLY). render::ClientFrame::renderGameView calls it before every camera, so a camera that
+    /// sees an in-game screen shows this frame's UI on it. Leaves the current target as it was.
+    void drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex);
 
     // Renderer features (Project Settings > Rendering > Renderer Features). Cheap to call every
     // frame: features are recreated only when the list (or a registered type) changes.
@@ -528,6 +538,14 @@ private:
     std::unique_ptr<ScreenEffects> effects_;
     std::unique_ptr<ScreenSpaceGI> ssgi_;  // src/ScreenSpaceGI.h (off unless a map turns it on)
     std::string shaderDirectory_;          // of init(): extensions load the renderer's kernels from it
+    // UI in render textures (drawUiTextures): the pass is made the first time one is drawn
+    std::unique_ptr<UiTexturePass> uiPass_;
+    bool uiPassFailed_ = false;
+    std::vector<UiTextureDraw> uiQueue_;
+    uint64_t uiQueueFrame_ = 0;  // rhi::Device::frameNumber() of the queued draws
+    // A picture (TransferSrc, kept so) into a render texture, from its top-left corner; the texture is made again when its
+    // asset's size changed. False: no render texture.
+    bool copyIntoRenderTexture(rhi::CommandList& cmd, uint64_t assetId, rhi::Texture picture, uint32_t width, uint32_t height);
     rhi::Sampler skySampler_ = {};  // linear, clamped, mipmapped (frame set binding 13)
     // shadows
     ShadowSettings shadowSettings_;

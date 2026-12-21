@@ -33,7 +33,8 @@ me_add_package(
         src/RendererExtension.cpp
         src/LightingPath.cpp
         src/TexturePreview.cpp
-        src/GpuDriven.cpp)
+        src/GpuDriven.cpp
+        src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
 # material (default.slang, built on the shader library in shaders/lib that shader graphs use too).
@@ -68,6 +69,7 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     # shader library they belong to: shaders/lib/me_vfx.slang, which every compiled effect includes)
     vfx:csReset:compute vfx:csBegin:compute vfx:csEventArgs:compute vfx:csFinalize:compute
     vfx:csSortKeys:compute vfx:csBitonicStep:compute vfx:csLightBin:compute
+    uitexture:vsUi:vertex uitexture:psUi:fragment
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)
 add_dependencies(me_render me_shaders)
 

@@ -1529,6 +1529,9 @@ void SceneRenderer::shutdown() {
     frameSetLayout_ = textureSetLayout_ = {};
     layout_ = {};
     for (FrameRing& r : rings_) r = FrameRing{};
+    uiPass_.reset();
+    uiPassFailed_ = false;
+    uiQueue_.clear();
     ctx_ = nullptr;
 }
 
