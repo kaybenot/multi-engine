@@ -23,6 +23,7 @@
 #include "me/ui/UiChart.h"
 #include "me/ui/UiExpression.h"
 #include "me/ui/UiModel.h"
+#include "me/ui/UiRichText.h"
 
 namespace me::ui {
 
@@ -49,7 +50,9 @@ public:
     virtual Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) = 0;
     // The lines the text breaks into at wrapWidth (views into `text`). Default: split at '\n'.
     virtual void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out);
-    virtual float lineHeight(AssetId font, float size) { return size * 1.2f; }
+    virtual float lineHeight(AssetId /*font*/, float size) { return size * 1.2f; }
+    // From a line's top to its baseline (rich text with several sizes lines them up on it).
+    virtual float ascent(AssetId /*font*/, float size) { return size * 0.8f; }
     // The pixel size of a texture asset (false: unknown / not loaded).
     virtual bool imageSize(AssetId /*image*/, Vec2& /*out*/) { return false; }
     virtual std::shared_ptr<const DocumentDesc> document(AssetId /*id*/) { return nullptr; }
@@ -66,8 +69,11 @@ struct ResolvedStyle {
     Color handleColor{0.88f, 0.9f, 0.93f, 1.0f};
     Color shadowColor;
     float borderWidth = 0.0f, radius = 0.0f, fontSize = 24.0f, opacity = 1.0f, shadowSize = 0.0f, transition = 0.0f;
+    float lineSpacing = 1.0f;
     Vec2 shadowOffset;
-    AssetId font = 0, image = 0;
+    Vec2 translate;            // drawn moved by (document units), around the layout
+    Vec2 scale{1.0f, 1.0f};    // drawn scaled around the element's center
+    AssetId font = 0, image = 0, boldFont = 0, italicFont = 0;
     ImageMode imageMode = ImageMode::Stretch;
     Edges slice;
     TextAlign textAlign = TextAlign::Left;
@@ -104,6 +110,8 @@ public:
     virtual void emit(UiInstance& /*ui*/, int /*node*/, const ActionDesc& /*action*/, ExpressionScope* /*extra*/) {}
     // A "close" action.
     virtual void close(UiInstance& /*ui*/) {}
+    // A rich text link (<link=id>) was clicked.
+    virtual void link(UiInstance& /*ui*/, int /*node*/, const std::string& /*link*/) {}
     // A click, change, submit (node >= 0) or cancel (node = the focused one or -1), after the element's own actions ran.
     virtual void signal(UiInstance& /*ui*/, SignalKind /*kind*/, int /*node*/) {}
     // The pointer came over / left an element, or a mouse button went down / up (see UiPointerEvent).
@@ -137,6 +145,7 @@ struct UiInputFrame {
     // keyboard (pressed or auto-repeated this frame) and typed text
     std::string_view typed;
     bool backspace = false, del = false, left = false, right = false, home = false, end = false;
+    bool lineUp = false, lineDown = false, pageUp = false, pageDown = false;  // arrow keys up / down, Page Up / Down (multi-line text fields)
     bool enter = false, escape = false, tab = false, shift = false, ctrl = false, alt = false;
     // text field shortcuts (Ctrl+A / C / X / V, not with Alt: AltGr is Ctrl+Alt)
     bool selectAll = false, copy = false, cut = false, paste = false;
@@ -176,18 +185,47 @@ public:
         bool checked = false;
         int caret = 0;          // InputField: byte offset
         int anchor = 0;         // InputField: the other end of the selection (none when == caret)
-        Vec2 scroll;            // ScrollView
+        float caretGoal = -1.0f;  // InputField: the x Up / Down keep to (-1: the caret's)
+        Vec2 scroll;            // ScrollView; InputField: how far its text is scrolled
         Vec2 contentSize;       // ScrollView: the size of its children
         int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
         std::shared_ptr<ChartData> chart;  // Chart: its series (bound ones refreshed by update())
+        // the text laid out (rich text, multi-line fields), kept while text, width and style stay the same
+        struct TextCache {
+            TextLayout layout;
+            std::string source;
+            float wrap = -1.0f, align = -1.0f;
+            uint64_t style = 0, tokens = 0;
+        };
+        std::shared_ptr<TextCache> textCache;
         Rect rect;              // layout result, document units
         ResolvedStyle target;   // where the style is going (state changes)
-        ResolvedStyle shown;    // what is drawn (blends toward target)
+        ResolvedStyle shown;    // the style blended toward target (transitions)
+        ResolvedStyle look;     // what is drawn: shown with the playing animations
+        // playing animations (in order: later ones apply over earlier ones)
+        struct Animation {
+            std::shared_ptr<const AnimationDesc> desc;
+            float time = 0.0f;   // seconds since it started (the delay included)
+            bool hide = false;   // the hide animation: the element hides when it ends
+            bool done = false;   // ended and holds its last key
+        };
+        std::vector<Animation> animations;
+        bool hiding = false;    // a hide animation plays: still drawn, no longer takes input
+        // ListView: the item template, the items game code gave and the rows that show them (only what is in view)
+        struct ListData {
+            std::shared_ptr<const ElementDesc> row;  // the template of a row
+            int count = 0;
+            std::vector<std::vector<std::pair<std::string, Value>>> items;  // item.X values by item
+            std::vector<int> rows;                   // row nodes, reused while scrolling
+        };
+        std::shared_ptr<ListData> list;
+        int listIndex = -1;     // a ListView's row: the item it shows now
         bool styled = false;
         uint32_t styleState = ~0u;
         uint64_t styleVersion = 0;
         // compiled bindings
         TextTemplate bindText;
+        TextTemplate keyText;   // the text is a localization key ("@menu.play"): resolved every frame like a binding
         Expression bindValue, bindVisible, bindEnabled, bindChecked;
         std::vector<std::pair<std::string, Expression>> classIf;
         bool hasBindings = false;
@@ -246,10 +284,14 @@ public:
     int hitTest(Vec2 p) const;
 
     // Changes from code (Ui.* in C#) and actions. Layout / style are updated as needed.
+    // A text that starts with '@' is a localization key (UiLocalization.h), except in a text field.
     void setText(int i, std::string text);
     void setValue(int i, float value, bool notify = false);
     void setChecked(int i, bool checked, bool notify = false);
+    // Hiding plays the element's hide animation first (when it has one); showing plays its show animation.
     void setVisible(int i, bool visible);
+    // Visible as code and bindings see it: false once it is told to hide, while its hide animation still plays.
+    bool wantsVisible(int i) const { return isAlive(i) && nodes_[static_cast<size_t>(i)].visible && !nodes_[static_cast<size_t>(i)].hiding; }
     void setEnabled(int i, bool enabled);
     void setImage(int i, AssetId image);
     // Layout from code: the offset from the anchor point and the fixed size (LayoutDesc::position / size), for
@@ -284,6 +326,32 @@ public:
     void destroy(int i);
     void clearChildren(int i);
 
+    // ---- animations (AnimationDesc)
+    // Plays an animation by name (the document's, its style sheets', or a built-in one) from its start; false if
+    // there is none. Playing one that already plays restarts it.
+    bool play(int i, std::string_view name);
+    // Plays an animation that is not in the document (tweens from code). Its name lets stop() find it.
+    void play(int i, std::shared_ptr<const AnimationDesc> animation);
+    // Stops an animation by name ("" = every one); the element looks as without it. A stopped hide animation
+    // hides the element at once.
+    void stop(int i, std::string_view name = {});
+    bool isPlaying(int i, std::string_view name = {}) const;
+    // An animation by name, as play() finds it (null if none).
+    std::shared_ptr<const AnimationDesc> animation(std::string_view name) const;
+    // Point p (document units) in element i's own units: undoes the translate and scale of i and its ancestors.
+    Vec2 toLocal(int i, Vec2 p) const;
+
+    // ---- lists (ListView)
+    // How many items a list has; the values of one item's fields (item.name in the row's bindings). Setting a field
+    // of an item past the count adds items.
+    void setListCount(int list, int count);
+    int listCount(int list) const;
+    void setListItem(int list, int item, const std::string& field, Value value);
+    // Scrolls the list so that an item is in view.
+    void scrollToItem(int list, int item);
+    // The item a row (or an element inside one) shows, and its list; -1 outside lists.
+    int itemOf(int i, int* list = nullptr) const;
+
     // ---- variables ($name in bindings)
     void setVar(const std::string& name, Value value);
     bool var(std::string_view name, Value& out) const;
@@ -308,6 +376,7 @@ public:
     public:
         Scope(const UiInstance& ui, int node, ExpressionScope* outer) : ui_(ui), node_(node), outer_(outer) {}
         bool lookup(std::string_view reference, Value& out) override;
+        bool escapesMarkup() const override { return node_ >= 0 && ui_.isRichText(node_); }
 
     private:
         const UiInstance& ui_;
@@ -317,6 +386,22 @@ public:
 
     // Text shown by an element (password dots, a dropdown's option).
     std::string displayText(int i) const;
+    // Whether an element's label is rich text, and its layout at a width (wrapWidth <= 0: no wrapping; alignWidth:
+    // the width lines are aligned in, 0 = the widest line). Kept until the text, the widths or the style change.
+    bool isRichText(int i) const;
+    const TextLayout& textLayout(int i, std::string_view text, float wrapWidth, float alignWidth);
+    // The layout of a label as it is drawn (Text, Button, Toggle) and the top left corner it is drawn at.
+    const TextLayout& labelLayout(int i, Vec2& origin);
+    // A text field's text as it is drawn (password dots, wrapped when multi-line) and the top left corner it is
+    // drawn at (scrolling included). Caret positions in it: shownOffset / textOffset convert (password dots).
+    const TextLayout& fieldLayout(int i, Vec2& origin);
+    uint32_t shownOffset(int i, int textByte) const;
+    int textOffset(int i, uint32_t shownByte) const;
+    // A rich text icon by name (document, then style sheets; 0 = none).
+    AssetId icon(std::string_view name) const;
+    // The link under the pointer (rich text): its element and index into the layout's links, or -1.
+    int hoveredLinkNode() const { return linkNode_; }
+    int hoveredLink() const { return link_; }
     // Value 0..1 of sliders and progress bars.
     float normalizedValue(int i) const;
     uint64_t version() const { return version_; }  // bumps on every change (editor previews)
@@ -362,6 +447,15 @@ private:
     void editText(Node& n, const UiInputFrame& in, UiInputResult& r);
     int targetOf(int node, const std::string& name) const;
     void touched() { ++version_; }
+    void assignText(int i, std::string text);
+    void hideNow(int i);
+    void bind(int i);           // evaluates element i's bindings
+    void layoutList(int i, const Rect& inner);
+    void releaseInside(int i);  // hover, press, focus and an open dropdown leave element i and what is in it
+    void animate(Node& n, float dt);
+    static Vec2 unTransform(const Node& n, Vec2 p);
+    std::unordered_map<std::string, std::shared_ptr<const AnimationDesc>> animations_;  // the document's and its sheets'
+
 
     std::shared_ptr<const DocumentDesc> doc_;
     std::vector<std::shared_ptr<const DocumentDesc>> templates_;  // kept alive (their descs are copied, styles referenced)
@@ -375,10 +469,12 @@ private:
     // style classes: name -> rules in increasing priority (sheets in order, then documents)
     std::unordered_map<std::string, std::vector<const StyleRule*>> classes_;
     std::vector<std::pair<std::string, Color>> tokens_;  // later wins
+    std::vector<std::pair<std::string, AssetId>> icons_;  // later wins
     std::vector<std::pair<std::string, Value>> vars_;
     std::vector<Reaction> reactions_;
     std::vector<std::string> problems_;
     uint64_t styleVersion_ = 1;
+    uint64_t localization_ = 0;  // Localization::version() the texts were resolved for
     uint64_t version_ = 1;
     bool preview_ = false;
     float scale_ = 1.0f;
@@ -394,6 +490,15 @@ private:
     int downNode_[3] = {-1, -1, -1};
     Vec2 pointer_;
     bool hasPointer_ = false;
+    int linkNode_ = -1, link_ = -1;          // the rich text link under the pointer
+    int linkDownNode_ = -1, linkDown_ = -1;  // where the left button went down on a link
+    int linkUnder(int node, Vec2 p);
+    void scrollToCaret(int i);
+    UiResources& measurer();  // resources_, or an estimate when there are none
+    int caretFromPointer(int i, Vec2 p);
+    float clickClock_ = 0.0f, lastClick_ = -1.0f;  // double clicks in text fields
+    Vec2 lastClickAt_;
+    int lastClickNode_ = -1;
     void pointerButton(int button, bool pressed, bool released, int over, const UiInputFrame& in);
     int scrollDrag_ = -1;    // a ScrollView whose scrollbar is dragged
     float scrollGrab_ = 0.0f;

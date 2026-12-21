@@ -20,7 +20,7 @@ They are JSON with keys in a fixed order and only what differs from the defaults
 
 ## Elements
 
-`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget), `Spacer` (empty room in rows and columns) and `Chart` (values over time, see *Charts*).
+`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line or *Multi-line*, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget), `Spacer` (empty room in rows and columns), `Chart` (values over time, see *Charts*) and `ListView` (a long list that makes rows only for what is in view, see *Long lists*).
 
 Every element has a **name**: code, actions and bindings (`#Volume.value`) find it by it. Keep names unique in a document (the UI Builder warns about repeats).
 
@@ -36,8 +36,11 @@ Keys in an `InputField`:
 | Ctrl + A | select all |
 | Ctrl + C / X / V | copy / cut / paste (the system clipboard; line breaks and tabs paste as spaces) |
 | Enter / Escape / Tab | submit / leave the field / next control |
+| ↑ / ↓, Page Up / Page Down | *Multi-line*: the line above / below (keeping the column), a page |
+| Enter, Ctrl + Enter | *Multi-line*: a new line, submit |
+| click, double-click, drag | place the caret (Shift: select to it), select a word, select |
 
-Typing or pasting replaces the selection, and `maxLength` counts it as free room. A password field is never copied or cut, and Ctrl + ← / → go to its start / end. AltGr (Ctrl + Alt, e.g. Polish ą, ę) types characters and is never a shortcut.
+Typing or pasting replaces the selection, and `maxLength` counts it as free room. A *Multi-line* field wraps its text, keeps pasted line breaks, Home / End go to the line's start / end (with Ctrl: the text's) and the mouse wheel scrolls it. A password field is never copied or cut, and Ctrl + ← / → go to its start / end. AltGr (Ctrl + Alt, e.g. Polish ą, ę) types characters and is never a shortcut.
 
 ## Layout and resizing
 
@@ -52,9 +55,61 @@ The quickest check is the UI Builder: drag the canvas frame's corner, or pick a 
 
 An element shows the first value found for every property, in this order: its **own** (inline) style, its **classes** (the later one wins; a document's classes win over the style sheets'), a class named like its **type** (`Button` styles every button), the type's built-in style.
 
-Properties: background, border color and width, corner radius, opacity (children inherit it), text color, font, size, horizontal and vertical alignment, wrapping, an image with its mode and 9-slice borders, image tint, fill color (sliders, bars, toggles), handle color, a shadow (color, size, offset) and a **transition** time (colors blend when the state changes).
+Properties: background, border color and width, corner radius, opacity (children inherit it), text color, font, size, horizontal and vertical alignment, wrapping, an image with its mode and 9-slice borders, image tint, fill color (sliders, bars, toggles), handle color, a shadow (color, size, offset), **translate** and **scale** (how the element is drawn moved and scaled around its center; its layout and its neighbours stay put), *line spacing*, *bold* and *italic* fonts for rich text, and a **transition** time (colors, opacity, translate and scale blend when the state changes).
 
 **States** layer on top: *hover*, *pressed*, *focused*, *disabled*, *selected* (a checked toggle, an open dropdown). A color can be a **token** (`$accent`): changing the token in the style sheet changes the theme of the whole game.
+
+## Rich text
+
+*Rich text* (Text, Button, Toggle) reads tags in the text:
+
+| Tag | What it does |
+|---|---|
+| `<b>`, `<i>`, `<u>`, `<s>` | bold, italic, underlined, struck through (the style's *Bold font* / *Italic font*; without them a faux bold and slant) |
+| `<color=#ff4040>`, `<color=$accent>` | a color or a token |
+| `<size=32>`, `<size=150%>` | a size in units or of the element's size; lines line up on the baseline |
+| `<icon=gold>` | an image from the document's or style sheet's *Icons* (gamepad buttons, currencies) sized to the text |
+| `<link=quest42>...</link>` | a clickable part: hovered it brightens, a click sends `UiLinkClicked` with `Link = "quest42"` |
+
+Close a tag with `</b>`, `</color>` ...; `<<` writes a `<`. Values bindings put into a rich text are escaped (a player named `<b>Bob` shows as written); for texts from code use `Ui.EscapeRichText`.
+
+## Localization
+
+Texts are translated by **keys**: a text that starts with `@` (`@menu.play`) is looked up in string tables, `Assets/Localization/<code>.json`:
+
+```json
+{ "code": "pl", "name": "Polski", "englishName": "Polish",
+  "strings": { "menu.play": "Graj", "hud.hp": "PŻ {Health.current}", "shop.price": "Cena: {$price}" } }
+```
+
+- Keys work in texts, dropdown options, placeholders, `setText` actions and `Ui.SetText` (`"@shop.title"`), and inside bindings: `"{@menu.play}: {$n}"`, `"{$won ? @end.win : @end.lose}"`. A translated string may hold bindings of its own (`{Health.current}`). `@@` writes a text that starts with `@`.
+- The language: the player's system language at the start (`pl-PL` uses `pl`, then the fallback), `Loc.Language = "de"` from code; a key missing in a language comes from `en` (or the first table), a key missing everywhere shows as the key. Every text follows when the language changes (at once) or a table file changes (within a second).
+- From C#: `Loc.Get("shop.price", ("price", 30))`, `Loc.Has`, `Loc.Languages` (for a language menu), `Loc.Version` (changes with the language).
+- The UI Builder's toolbar picks the language the canvas shows.
+
+## Animations
+
+An **animation** is a named set of keyframes of an element's look: *opacity* (multiplies), *translate* (added), *scale* (multiplies) and colors (*background*, *text color*, *tint*, *border*, *fill*, replacing the style's). It has a *duration*, *delay*, *easing* (linear, slow start / end, pull back, overshoot, bounce, spring), *repeat* (0 = forever), *alternate* (every other time backwards) and *hold* (keep the last key when it ends; otherwise the element looks as before). The style itself is never changed.
+
+- Documents and style sheets define them (Document → *Animations*, with a *Preview* on the selected element); a document's win over the style sheets', and these over the built-in ones: `fadeIn`, `fadeOut`, `popIn`, `popOut`, `slideInUp` / `Down` / `Left` / `Right`, `slideOutUp` / `Down` / `Left` / `Right`, `pulse`, `shake`, `blink`.
+- An element's **show animation** plays when it appears (and when its document opens); its **hide animation** plays before it hides: meanwhile it is drawn but takes no input and code sees it hidden. A document closed by a `close` action or `Ui.Hide` waits for its root's hide animation.
+- Actions `play` / `stop` (*Events*), and from C#: `Ui.Play(doc, element, "shake")`, `Ui.Stop`, `Ui.IsPlaying`, and `Ui.Tween` for one value from code (`Ui.Tween(doc, gold, UiTweenProperty.Scale, new(1.4f, 1.4f, 0, 0), new(1, 1, 0, 0), 0.3f, UiEasing.OutBack)`).
+
+What an animation moves or scales is hit-tested where it is drawn.
+
+## Long lists (ListView)
+
+A `ListView` shows any number of items while it makes rows only for what is in view (a screenful plus one): scrolling gives the same rows other items, so a list of 10 000 costs what one of 10 does. Its first child is the **row template** (or *Row document*: another `.meui`); every row is *Row height* high, *Gap* apart, and *Columns* > 1 makes a grid of slots (inventories).
+
+Game code gives the items; the row's bindings read them as `item.<field>`, plus `item.index` and `item.selected`:
+
+```csharp
+Ui.SetListCount(_shop, UiDocuments.Shop.Items, offers.Count);
+for (int i = 0; i < offers.Count; i++)
+    Ui.SetListItem(_shop, UiDocuments.Shop.Items, i, ("name", offers[i].Name), ("price", offers[i].Price));
+```
+
+A press on a row selects its item: the list's value is the index (`UiValueChanged`, `Ui.GetValue`, `-1` = none) and the row gets the *selected* state. A button in a row sends `UiClicked` with `Tag` = the item's index. `Ui.ScrollToItem` brings an item into view. Rows are reused, so keep a row's look in bindings (`classIf`, `item.X`), not in classes added from code.
 
 ## Connected to the game (ECS)
 
@@ -116,7 +171,7 @@ public sealed class HudSystem : ClientSystem
 }
 ```
 
-Also: `Ui.Close`, `Show` / `Hide` / `IsShown` (a whole document), `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (dropdowns), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(entity, document)` (a panel at an entity in the 3D world).
+Also: `Ui.Close`, `Show` / `Hide` / `IsShown` (a whole document), `Play` / `Stop` / `IsPlaying` / `Tween` (animations), `SetListCount` / `SetListItem` / `ScrollToItem` (ListView), `EscapeRichText`, `SetVisible`, `SetEnabled`, `SetValue` / `GetValue`, `SetChecked`, `AddClass` / `RemoveClass` / `ToggleClass` / `Flash`, `Focus`, `SetOptions` (dropdowns), `SetVar`, `Destroy`, `Children`, `GetRect`, `Ui.Attach(entity, document)` (a panel at an entity in the 3D world).
 
 ### The pointer: tooltips, drag and drop, context menus
 
@@ -201,10 +256,10 @@ It is always there in the editor. In a game build only with **Project Settings �
 
 ## UI Builder
 
-- **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document).
+- **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document), the language `@key` texts show in (when the project has string tables).
 - **Hierarchy**: add (the *Add* button or right-click), drag to reorder and reparent, right-click: duplicate (Ctrl+D), wrap in a group, move, copy / paste as JSON, delete (Delete).
 - **Canvas**: click selects, dragging moves (Ctrl: steps of 8, arrows: 1, Shift: 10), handles resize (margins when stretched), yellow triangles show the anchors; the wheel zooms, the middle button pans, the frame's corner changes the resolution.
-- **Inspector**: *Content*, *Layout* (anchor presets), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, classes, variables, navigation and cancel actions.
+- **Inspector**: *Content*, *Layout* (anchor presets), *Style* (state tabs; checked properties are the element's own, the others show the inherited value), *Bindings* (syntax errors shown), *Events*, *Reactions*, *Navigation*. The document's settings: scaling, style sheets, tokens, animations, rich text icons, classes, variables, navigation and cancel actions.
 - A `.meuss` opens in the same window: tokens and classes, previewed on sample controls.
 
 The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Modal*) and *Open in UI Builder*; Entity → UI creates a screen or a world-space plate.

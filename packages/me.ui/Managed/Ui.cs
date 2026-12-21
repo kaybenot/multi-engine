@@ -75,6 +75,17 @@ public static unsafe class Ui
     [DllImport(Lib, EntryPoint = "meUiClass")] private static extern int NativeClass(void* host, int isServer, uint doc, uint id, byte* cls, int op);
     [DllImport(Lib, EntryPoint = "meUiHasClass")] private static extern int NativeHasClass(void* host, int isServer, uint doc, uint id, byte* cls);
     [DllImport(Lib, EntryPoint = "meUiFlash")] private static extern void NativeFlash(void* host, int isServer, uint doc, uint id, byte* cls, float seconds);
+    [DllImport(Lib, EntryPoint = "meUiPlay")] private static extern int NativePlay(void* host, int isServer, uint doc, uint id, byte* name);
+    [DllImport(Lib, EntryPoint = "meUiStop")] private static extern void NativeStop(void* host, int isServer, uint doc, uint id, byte* name);
+    [DllImport(Lib, EntryPoint = "meUiIsPlaying")] private static extern int NativeIsPlaying(void* host, int isServer, uint doc, uint id, byte* name);
+    [DllImport(Lib, EntryPoint = "meUiTween")]
+    private static extern void NativeTween(void* host, int isServer, uint doc, uint id, byte* name, int property, float* from, float* to, float duration,
+                                           float delay, int easing, int repeat, int flags);
+    [DllImport(Lib, EntryPoint = "meUiListSetCount")] private static extern void NativeListSetCount(void* host, int isServer, uint doc, uint id, int count);
+    [DllImport(Lib, EntryPoint = "meUiListCount")] private static extern int NativeListCount(void* host, int isServer, uint doc, uint id);
+    [DllImport(Lib, EntryPoint = "meUiListSetItem")]
+    private static extern void NativeListSetItem(void* host, int isServer, uint doc, uint id, int item, byte* field, double number, byte* text);
+    [DllImport(Lib, EntryPoint = "meUiListScrollTo")] private static extern void NativeListScrollTo(void* host, int isServer, uint doc, uint id, int item);
     [DllImport(Lib, EntryPoint = "meUiFocus")] private static extern void NativeFocus(void* host, int isServer, uint doc, uint id);
     [DllImport(Lib, EntryPoint = "meUiSetImage")] private static extern void NativeSetImage(void* host, int isServer, uint doc, uint id, ulong image);
     [DllImport(Lib, EntryPoint = "meUiSetOptions")] private static extern void NativeSetOptions(void* host, int isServer, uint doc, uint id, byte** options, int count);
@@ -247,7 +258,10 @@ public static unsafe class Ui
     }
 
     /// <summary>Sets what a text, button, toggle label, progress bar label or text field shows. A binding of the element
-    /// (bind.text) overwrites it every frame.</summary>
+    /// (bind.text) overwrites it every frame. A text that starts with <c>@</c> is a localization key (<see cref="Loc"/>): it
+    /// shows the key's string and follows <see cref="Loc.Language"/> (<c>@@</c> shows a literal <c>@</c>; text fields take
+    /// any text as it is). In a rich text element tags work (<c>&lt;b&gt;</c>, <c>&lt;color=...&gt;</c>, <c>&lt;icon=...&gt;</c>): pass text
+    /// from players through <see cref="EscapeRichText"/>.</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The element.</param>
     /// <param name="text">The new text.</param>
@@ -274,8 +288,14 @@ public static unsafe class Ui
         return Encoding.UTF8.GetString(buffer, 0, length);
     }
 
-    /// <summary>Sets a slider's or progress bar's value (clamped to its min / max, snapped to its step) or a dropdown's
-    /// selected index.</summary>
+    /// <summary>Text from players (names, chat) for a rich text element: every <c>&lt;</c> doubled, so it cannot add tags.
+    /// Bindings escape what they insert by themselves.</summary>
+    /// <param name="text">Any text.</param>
+    /// <returns>The text with <c>&lt;</c> as <c>&lt;&lt;</c>.</returns>
+    public static string EscapeRichText(string text) => string.IsNullOrEmpty(text) ? "" : text.Replace("<", "<<");
+
+    /// <summary>Sets a slider's or progress bar's value (clamped to its min / max, snapped to its step), a dropdown's
+    /// selected index, or a ListView's selected item (-1: none).</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The element.</param>
     /// <param name="value">The new value.</param>
@@ -286,7 +306,7 @@ public static unsafe class Ui
         if (h != null) NativeSetValue(h, 0, document.Value, element.Value, value, notify ? 1 : 0);
     }
 
-    /// <summary>A slider's or progress bar's value, or a dropdown's selected index.</summary>
+    /// <summary>A slider's or progress bar's value, a dropdown's selected index, or a ListView's selected item.</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The element.</param>
     public static float GetValue(EntityId document, UiId element)
@@ -412,6 +432,73 @@ public static unsafe class Ui
         NativeFlash(h, 0, document.Value, element.Value, c.Pointer, seconds);
     }
 
+    /// <summary>Plays an animation on an element: one of the document's or its style sheets' (Animations in the UI
+    /// Builder), or a built-in one (<c>fadeIn</c>, <c>popIn</c>, <c>slideInUp</c>, <c>pulse</c>, <c>shake</c>, ...).
+    /// Playing one that already plays starts it again.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="animation">The animation's name.</param>
+    /// <returns>False if there is no animation of that name.</returns>
+    public static bool Play(EntityId document, UiId element, string animation)
+    {
+        var h = Host;
+        if (h == null) return false;
+        using var n = new Utf8(animation);
+        return NativePlay(h, 0, document.Value, element.Value, n.Pointer) != 0;
+    }
+
+    /// <summary>Stops an animation; the element looks as it did without it.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="animation">The animation's name (or the tween's); null stops every one.</param>
+    public static void Stop(EntityId document, UiId element, string? animation = null)
+    {
+        var h = Host;
+        if (h == null) return;
+        using var n = new Utf8(animation ?? "");
+        NativeStop(h, 0, document.Value, element.Value, n.Pointer);
+    }
+
+    /// <summary>Whether an animation still plays on an element (one that ended and holds its last key does not).</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="animation">The animation's name; null: any.</param>
+    /// <returns>True while it plays.</returns>
+    public static bool IsPlaying(EntityId document, UiId element, string? animation = null)
+    {
+        var h = Host;
+        if (h == null) return false;
+        using var n = new Utf8(animation ?? "");
+        return NativeIsPlaying(h, 0, document.Value, element.Value, n.Pointer) != 0;
+    }
+
+    /// <summary>Animates one value of an element from code, from one value to another: a number popping up, a bar
+    /// flashing red. The style is untouched: when the tween ends the element looks as before, unless
+    /// <paramref name="hold"/>.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="element">The element.</param>
+    /// <param name="property">What changes.</param>
+    /// <param name="from">The start: x for opacity, (x, y) for translate (document units) and scale, (r, g, b, a) for colors.</param>
+    /// <param name="to">The end, the same way.</param>
+    /// <param name="duration">Seconds.</param>
+    /// <param name="easing">How time runs through it.</param>
+    /// <param name="delay">Seconds before it starts.</param>
+    /// <param name="repeat">Times it plays; 0 = forever.</param>
+    /// <param name="alternate">Every other time backwards.</param>
+    /// <param name="hold">Keeps the end value when it ends.</param>
+    /// <param name="name">A name for <see cref="Stop"/>; a new tween replaces one of the same name.</param>
+    public static void Tween(EntityId document, UiId element, UiTweenProperty property, System.Numerics.Vector4 from, System.Numerics.Vector4 to, float duration,
+                             UiEasing easing = UiEasing.Out, float delay = 0, int repeat = 1, bool alternate = false, bool hold = false, string name = "tween")
+    {
+        var h = Host;
+        if (h == null) return;
+        using var n = new Utf8(name);
+        float* f = stackalloc float[4] { from.X, from.Y, from.Z, from.W };
+        float* t = stackalloc float[4] { to.X, to.Y, to.Z, to.W };
+        NativeTween(h, 0, document.Value, element.Value, n.Pointer, (int)property, f, t, duration, delay, (int)easing, repeat,
+                    (alternate ? 1 : 0) | (hold ? 2 : 0));
+    }
+
     /// <summary>Gives a control the focus (a text field starts taking the keyboard).</summary>
     /// <param name="document">The document's entity.</param>
     /// <param name="element">The control; <see cref="UiId.Root"/> takes the focus away.</param>
@@ -513,6 +600,74 @@ public static unsafe class Ui
     public static void SetVar(EntityId document, string name, bool value) => SetVar(document, name, value ? 1.0 : 0.0);
 
     // ------------------------------------------------------------------ lists
+
+    /// <summary>Sets how many items a ListView has. Only the rows in view exist, so a list of thousands costs what a
+    /// screenful does; give each item's values with <see cref="SetListItem"/>.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <param name="count">The number of items (fewer drops the items past it).</param>
+    public static void SetListCount(EntityId document, UiId list, int count)
+    {
+        var h = Host;
+        if (h != null) NativeListSetCount(h, 0, document.Value, list.Value, count);
+    }
+
+    /// <summary>How many items a ListView has.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <returns>The count (0 for other elements).</returns>
+    public static int GetListCount(EntityId document, UiId list)
+    {
+        var h = Host;
+        return h != null ? NativeListCount(h, 0, document.Value, list.Value) : 0;
+    }
+
+    /// <summary>Gives the values of one item of a ListView: its rows' bindings read them as <c>item.name</c>
+    /// (also <c>item.index</c> and <c>item.selected</c>). Numbers (and bools as 1 / 0) stay numbers, anything else
+    /// becomes its text. An index past the count adds items.</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <param name="index">The item, from 0.</param>
+    /// <param name="fields">Field names and values: <c>("name", "Sword"), ("count", 3)</c>.</param>
+    /// <example>
+    /// <code>
+    /// Ui.SetListCount(_menu, UiDocuments.Inventory.Items, items.Count);
+    /// for (int i = 0; i &lt; items.Count; i++)
+    ///     Ui.SetListItem(_menu, UiDocuments.Inventory.Items, i, ("name", items[i].Name), ("count", items[i].Count));
+    /// </code>
+    /// </example>
+    public static void SetListItem(EntityId document, UiId list, int index, params (string Name, object? Value)[] fields)
+    {
+        var h = Host;
+        if (h == null) return;
+        foreach (var (name, value) in fields)
+        {
+            using var n = new Utf8(name);
+            switch (value)
+            {
+                case bool b: NativeListSetItem(h, 0, document.Value, list.Value, index, n.Pointer, b ? 1 : 0, null); break;
+                case sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal:
+                    NativeListSetItem(h, 0, document.Value, list.Value, index, n.Pointer, Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture), null);
+                    break;
+                default:
+                {
+                    using var t = new Utf8(value?.ToString() ?? "");
+                    NativeListSetItem(h, 0, document.Value, list.Value, index, n.Pointer, 0, t.Pointer);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>Scrolls a ListView so that an item is in view (the least it has to).</summary>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="list">The ListView.</param>
+    /// <param name="index">The item.</param>
+    public static void ScrollToItem(EntityId document, UiId list, int index)
+    {
+        var h = Host;
+        if (h != null) NativeListScrollTo(h, 0, document.Value, list.Value, index);
+    }
 
     /// <summary>Adds a copy of another document's root (a template: a list row, a card, a slot) inside an element.</summary>
     /// <param name="document">The document's entity.</param>
@@ -666,4 +821,42 @@ public static unsafe class Ui
         element = new UiId(id);
         return true;
     }
+}
+
+/// <summary>How time runs through a UI animation (<see cref="Ui.Tween"/>).</summary>
+public enum UiEasing
+{
+    /// <summary>Evenly.</summary>
+    Linear,
+    /// <summary>Slow start.</summary>
+    In,
+    /// <summary>Slow end.</summary>
+    Out,
+    /// <summary>Slow start and end.</summary>
+    InOut,
+    /// <summary>Pulls back first.</summary>
+    InBack,
+    /// <summary>Overshoots, then settles (pop-ins).</summary>
+    OutBack,
+    /// <summary>Bounces at the end.</summary>
+    OutBounce,
+    /// <summary>Springs around the end.</summary>
+    OutElastic,
+}
+
+/// <summary>What <see cref="Ui.Tween"/> animates.</summary>
+public enum UiTweenProperty
+{
+    /// <summary>Multiplies the element's opacity (x).</summary>
+    Opacity,
+    /// <summary>Moves it as drawn (x, y in document units), not its layout.</summary>
+    Translate,
+    /// <summary>Scales it as drawn around its center (x, y; 1 = as laid out).</summary>
+    Scale,
+    /// <summary>Its background color (r, g, b, a).</summary>
+    Background,
+    /// <summary>Its text color.</summary>
+    Color,
+    /// <summary>The tint of its image.</summary>
+    Tint,
 }

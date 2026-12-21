@@ -16,6 +16,7 @@
 #include "me/core/Input.h"
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
+#include "me/ui/UiLocalization.h"
 #include "me/replication/ClientHost.h"
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
@@ -304,6 +305,43 @@ std::vector<std::string> UiAssets::warnings(AssetId id) const {
     return {};
 }
 
+// ============================================================================ localization
+
+void refreshLocalization(bool force) {
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point last{};
+    static const AssetDatabase* lastDb = nullptr;
+    static std::vector<std::pair<fs::path, fs::file_time_type>> stamps;
+    static bool chosen = false;
+    const AssetDatabase* db = activeAssets();
+    const Clock::time_point now = Clock::now();
+    if (!force && db == lastDb && now - last < std::chrono::seconds(1)) return;
+    last = now;
+    std::vector<std::pair<fs::path, fs::file_time_type>> files;
+    if (db)
+        for (const AssetInfo* a : db->list(AssetType::Text, "Assets/Localization")) {
+            if (a->path.extension() != ".json") continue;
+            std::error_code ec;
+            files.emplace_back(a->path, fs::last_write_time(a->path, ec));
+        }
+    if (!force && db == lastDb && files == stamps) return;
+    lastDb = db;
+    stamps = files;
+    std::vector<StringTable> tables;
+    for (const auto& [path, stamp] : files) {
+        StringTable t;
+        std::string error;
+        if (readStringTable(path, t, &error)) tables.push_back(std::move(t));
+        else logWarn("UI: {}", error);
+    }
+    Localization& loc = Localization::instance();
+    loc.setTables(std::move(tables));
+    if (!chosen && !loc.tables().empty()) {  // the player's language, unless the game already picked one
+        chosen = true;
+        if (loc.language().empty()) loc.setLanguage(Localization::systemLanguage());
+    }
+}
+
 // ============================================================================ WorldResources
 
 Vec2 WorldResources::measureText(AssetId font, float size, std::string_view text, float wrapWidth) {
@@ -334,6 +372,8 @@ void WorldResources::wrapLines(AssetId font, float size, std::string_view text, 
 }
 
 float WorldResources::lineHeight(AssetId font, float size) { return fonts ? fonts->lineHeight(font, size) : size * 1.2f; }
+
+float WorldResources::ascent(AssetId font, float size) { return fonts ? fonts->ascent(font, size) : size * 0.8f; }
 
 bool WorldResources::imageSize(AssetId image, Vec2& out) { return fonts && fonts->imageSize(image, out); }
 
@@ -394,11 +434,17 @@ public:
         bus.emit(static_cast<uint32_t>(type), data.data(), "UI");
     }
 
-    void close(UiInstance& /*ui*/) override {
+    void close(UiInstance& ui) override {
         World& w = world_.world();
         const ComponentId id = documentId(w);
         if (auto* c = static_cast<UiDocument*>(w.get(id, entity_))) c->flags |= kUiHidden;
-        if (UiWorld::Doc* doc = world_.find(entity_)) doc->flags |= kUiHidden;
+        if (UiWorld::Doc* doc = world_.find(entity_); doc && !(doc->flags & kUiHidden)) {
+            doc->flags |= kUiHidden;
+            ui.resetPointer();
+            ui.focus(-1);
+            ui.setVisible(ui.root(), false);  // the root's hide animation plays before it goes
+            doc->closing = ui.node(ui.root()).hiding;
+        }
     }
 
     void signal(UiInstance& /*ui*/, SignalKind kind, int node) override {
@@ -407,6 +453,10 @@ public:
 
     void pointer(UiInstance& /*ui*/, const UiPointerEvent& event) override {
         if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitPointer(*doc, event);
+    }
+
+    void link(UiInstance& /*ui*/, int node, const std::string& link) override {
+        if (UiWorld::Doc* doc = world_.find(entity_)) world_.emitLink(*doc, node, link);
     }
 
 private:
@@ -477,6 +527,7 @@ void UiWorld::load(Doc& doc, const UiDocument& component) {
 
 void UiWorld::sync() {
     UiAssets::instance().poll();
+    refreshLocalization();
     const ComponentId id = documentId(world_);
     for (Doc& d : docs_) d.seen = false;
     if (id != kInvalidComponent) {
@@ -497,10 +548,19 @@ void UiWorld::sync() {
             uint64_t stamp = 0;
             for (AssetId dep : doc->dependencies) stamp = stamp * 31 + UiAssets::instance().version(dep);
             if (doc->asset != c->document || stamp != doc->stamp) load(*doc, *c);
-            if (!wasHidden && (doc->flags & kUiHidden) && doc->ui) {
-                doc->ui->resetPointer();
-                doc->ui->focus(-1);
+            UiInstance* ui = doc->ui && doc->ui->loaded() ? doc->ui.get() : nullptr;
+            if (!wasHidden && (doc->flags & kUiHidden) && ui) {
+                ui->resetPointer();
+                ui->focus(-1);
+                ui->setVisible(ui->root(), false);  // plays the root's hide animation, if it has one
+                doc->closing = ui->node(ui->root()).hiding;
+            } else if (wasHidden && !(doc->flags & kUiHidden) && ui) {
+                doc->closing = false;
+                const UiInstance::Node& root = ui->node(ui->root());
+                if (!root.visible || root.hiding) ui->setVisible(ui->root(), true);  // plays its show animation
+                else if (!root.desc.showAnimation.empty()) ui->play(ui->root(), root.desc.showAnimation);
             }
+            if (doc->closing && (!ui || !ui->node(ui->root()).hiding)) doc->closing = false;
         }
     }
     docs_.erase(std::remove_if(docs_.begin(), docs_.end(), [](const Doc& d) { return !d.seen; }), docs_.end());
@@ -623,6 +683,20 @@ void UiWorld::emitSignal(Doc& doc, SignalKind kind, int node) {
 }
 
 // Pointer events of a document for game code (UiPointerEntered / Exited / Pressed / Released).
+void UiWorld::emitLink(Doc& doc, int node, const std::string& link) {
+    if (!interactive_ || !doc.ui || events_.linkClicked < 0 || !doc.ui->isAlive(node)) return;
+    UiInstance& ui = *doc.ui;
+    UiLinkClicked e;
+    e.asset = doc.asset;
+    e.tag = ui.tagOf(node);
+    e.document = doc.entity;
+    e.element = ui.idOf(node);
+    copyName(e.name, ui.node(node).desc.name);
+    copyName(e.link, link);
+    EventBus& bus = world_.events();
+    if (bus.type(static_cast<uint32_t>(events_.linkClicked)).layout.size == sizeof(e)) bus.emit(static_cast<uint32_t>(events_.linkClicked), &e, "UI");
+}
+
 void UiWorld::emitPointer(Doc& doc, const UiPointerEvent& event) {
     if (!interactive_ || !doc.ui) return;
     UiInstance& ui = *doc.ui;
@@ -747,7 +821,7 @@ void UiWorld::onEvent(int32_t type, const void* data) {
 namespace {
 // SDL scancodes of the keys the UI uses (me/core/Input.h: keys are SDL scancodes)
 constexpr int kKeyA = 4, kKeyC = 6, kKeyV = 25, kKeyX = 27, kKeyReturn = 40, kKeyEscape = 41, kKeyBackspace = 42, kKeyTab = 43,
-              kKeySpace = 44, kKeyHome = 74, kKeyDelete = 76, kKeyEnd = 77, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82,
+              kKeySpace = 44, kKeyHome = 74, kKeyPageUp = 75, kKeyDelete = 76, kKeyEnd = 77, kKeyPageDown = 78, kKeyRight = 79, kKeyLeft = 80, kKeyDown = 81, kKeyUp = 82,
               kKeyPadEnter = 88, kKeyLCtrl = 224, kKeyLShift = 225, kKeyLAlt = 226, kKeyRCtrl = 228, kKeyRShift = 229, kKeyRAlt = 230;
 }  // namespace
 
@@ -804,6 +878,10 @@ void UiWorld::processInput(InputState& in, float dt) {
         base.right = key(kKeyRight);
         base.home = key(kKeyHome);
         base.end = key(kKeyEnd);
+        base.lineUp = key(kKeyUp);
+        base.lineDown = key(kKeyDown);
+        base.pageUp = key(kKeyPageUp);
+        base.pageDown = key(kKeyPageDown);
         base.enter = in.pressed[kKeyReturn] || in.pressed[kKeyPadEnter];
         base.escape = in.pressed[kKeyEscape] != 0;
         base.tab = key(kKeyTab);
@@ -842,6 +920,7 @@ void UiWorld::processInput(InputState& in, float dt) {
         if (keyboard) {  // one text field types
             f.typed = {};
             f.backspace = f.del = f.left = f.right = f.home = f.end = f.enter = f.escape = f.tab = false;
+            f.lineUp = f.lineDown = f.pageUp = f.pageDown = false;
             f.selectAll = f.copy = f.cut = f.paste = false;
             f.clipboard = {};
         }
