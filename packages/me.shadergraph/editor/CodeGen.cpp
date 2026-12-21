@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 
@@ -442,6 +443,19 @@ public:
         }
         const std::string fragmentBody = stageBody() + "    // #node " + std::to_string(preview ? originOf(previewNode) : sm ? sm : fm) + " Fragment\n" + surface;
 
+        // --- per-entity values (MaterialValues component): the renderer writes the material's handle
+        // into a hidden property, which tells the values of the material apart from another material's
+        int materialId = -1;
+        if (!fullScreen) {
+            ShaderProperty sp;
+            sp.name = "Material id";
+            sp.reference = kMaterialIdReference;
+            sp.type = ShaderPropertyType::Vector4;
+            sp.exposed = false;
+            materialId = static_cast<int>(properties.size());
+            properties.push_back(std::move(sp));
+        }
+
         // --- properties: one float4 each; texture slots in order
         layoutProperties();
 
@@ -460,6 +474,22 @@ public:
         src << "#include \"me_nodes.slang\"\n\n";
         src << "struct MEMaterial\n{\n    float4 p[" << std::max<size_t>(1, properties.size()) << "];\n};\n";
         src << "[[vk::binding(1, 0)]] ConstantBuffer<MEMaterial> meMaterial;\n";
+        if (materialId >= 0) {
+            // Property reads go through meProperty(): an entity's own values (component MaterialValues) are a
+            // copy of the block in meMaterialOverrides, selected per instance by me_graph_main.slang.
+            src << "#define ME_MATERIAL_OVERRIDES 1\n#define ME_MATERIAL_ID " << materialId
+                << "u\n"
+                   "[[vk::binding(25, 0)]] StructuredBuffer<float4> meMaterialOverrides;\n"
+                   "static uint meMaterialOverride = 0u;  // first float4 of this instance's values + 1 (0: the material's)\n"
+                   "void meSelectMaterialOverride(float first)\n{\n"
+                   "    uint o = uint(first);\n"
+                   "    // only values made for this material (a renderer feature may draw the entity with another one)\n"
+                   "    float4 id = meMaterialOverrides[max(o, 1u) - 1u + ME_MATERIAL_ID];\n"
+                   "    meMaterialOverride = o != 0u && id.x == meMaterial.p[ME_MATERIAL_ID].x ? o : 0u;\n}\n"
+                   "float4 meProperty(uint k)\n{\n"
+                   "    float4 own = meMaterialOverrides[max(meMaterialOverride, 1u) - 1u + k];\n"
+                   "    return meMaterialOverride != 0u ? own : meMaterial.p[k];\n}\n";
+        }
         for (const ShaderProperty& p : properties)
             if (p.type == ShaderPropertyType::Texture2D)
                 src << "[[vk::binding(" << p.slot << ", 1)]] Sampler2D meTexture" << p.slot << ";  // " << p.reference << "\n";
@@ -474,7 +504,9 @@ public:
                "    s.alphaClip = 0.5;\n"
             << fragmentBody << "    return s;\n}\n\n";
         src << (fullScreen ? "#include \"me_fullscreen_main.slang\"\n" : "#include \"me_graph_main.slang\"\n");
-        return src.str();
+        std::string out = src.str();
+        if (materialId >= 0) out = std::regex_replace(out, std::regex(R"(meMaterial\.p\[(\d+)\])"), "meProperty($1)");
+        return out;
     }
 };
 

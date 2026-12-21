@@ -238,7 +238,9 @@ int main(int argc, char** argv) {
         g.find(normalTex)->choices["Type"] = 1;
         g.connect(normalTex, 5, g.master(false), 1);
         CodeGenResult r = generate(g, {"properties"});
-        check(r.ok() && r.shader.textureCount == 2 && r.shader.properties.size() == 9, "property layout (8 properties + 1 inline texture)");
+        check(r.ok() && r.shader.textureCount == 2 && r.shader.properties.size() == 10 &&
+                  r.shader.properties.back().reference == kMaterialIdReference,
+              "property layout (8 properties + 1 inline texture + the material id)");
         check(generateAndCompile(g, "properties"), "properties");
         for (int space = 0; space < 3; ++space) {
             g.settings.normalSpace = static_cast<NormalSpace>(space);

@@ -307,7 +307,7 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
         if (ring.pool == ring.pools.size()) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
-                {rhi::ResourceType::StorageBuffer, kSetsPerPool * 7},
+                {rhi::ResourceType::StorageBuffer, kSetsPerPool * 8},
                 {rhi::ResourceType::SampledTexture, kSetsPerPool * 12},
                 {rhi::ResourceType::Sampler, kSetsPerPool * 3},
             };

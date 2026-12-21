@@ -41,6 +41,8 @@
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/world/Builtins.h"
+#include "CodeGen.h"
+#include "Graph.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -624,6 +626,130 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     scene.destroyTarget(target);
 }
 
+// Per-entity material values (component MaterialValues): a shader graph made here (an unlit graph whose
+// Base Color is the property _Color, red), compiled with slangc; boxes of one mesh and material, some with
+// their own _Color. Drawn on the CPU path and with GPU culling: each box shows its own color, in one draw call.
+void testMaterialValues(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("material values\n");
+    using namespace me::shadergraph;
+    namespace fs = std::filesystem;
+    Graph g = makeDefaultGraph(MaterialModel::Unlit);
+    Property color;
+    color.id = g.newPropertyId();
+    color.name = "Color";
+    color.reference = "_Color";
+    color.type = ShaderPropertyType::Color;
+    color.value = {1, 0, 0, 1};
+    g.properties.push_back(color);
+    const NodeId pn = g.add("property", 0, 0);
+    g.find(pn)->texts["Property"] = color.id;
+    CHECK(g.connect(pn, 0, g.master(false), 0));
+    CodeGenOptions options;
+    options.name = "material_values";
+    const CodeGenResult gen = generate(g, options);
+    CHECK(gen.ok());
+    const rhi::Caps& caps = app.device().caps();
+    const fs::path dir = fs::temp_directory_path() / "me_render_tests";
+    fs::create_directories(dir);
+    const fs::path source = dir / "material_values.slang";
+    std::ofstream(source) << gen.source;
+    auto compile = [&](const char* entry, const char* stage) {
+        const fs::path out = dir / (std::string("material_values.") + entry + rhi::shaderFileSuffix(caps));
+        const char* target = caps.backend == rhi::Backend::WebGPU ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+                             : caps.tier == rhi::Tier::Compat     ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
+                                                                  : " -target spirv";
+        const std::string cmd = std::string("\"") + ME_TEST_SLANGC + "\" \"" + source.string() + "\" -I \"" + ME_TEST_SHADER_LIB + "\"" + target +
+                                " -fvk-use-entrypoint-name -entry " + entry + " -stage " + stage + " -o \"" + out.string() + "\"";
+        if (std::system(cmd.c_str()) != 0) return std::vector<uint32_t>{};
+        std::ifstream f(out, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        std::vector<uint32_t> w((bytes.size() + 3) / 4, 0u);
+        if (!bytes.empty()) std::memcpy(w.data(), bytes.data(), bytes.size());
+        return w;
+    };
+    CompiledShader shader = gen.shader;
+    shader.vertexSpirv = compile("vsMain", "vertex");
+    shader.fragmentSpirv = compile("psMain", "fragment");
+    shader.compatVertexSpirv = shader.wgslVertex = shader.vertexSpirv;
+    shader.compatFragmentSpirv = shader.wgslFragment = shader.fragmentSpirv;
+    CHECK(!shader.vertexSpirv.empty() && !shader.fragmentSpirv.empty());
+    std::string error;
+    const ShaderHandle sh = shader.vertexSpirv.empty() ? 0 : scene.createShader(shader, &error);
+    const MaterialHandle material = sh ? scene.createMaterial(sh, MaterialFile{}) : 0;
+    CHECK(material != 0);
+    if (!material) {
+        std::printf("  no material: %s\n", error.c_str());
+        return;
+    }
+
+    const uint32_t W = 320, H = 180;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 12, 0.01f};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    MaterialValues green, other, blue;
+    std::strcpy(green.property1, "_Color");  // any slot
+    green.value1[0] = 0.0f, green.value1[1] = 1.0f, green.value1[2] = 0.0f, green.value1[3] = 1.0f;
+    std::strcpy(other.property0, "_NotAProperty");
+    other.value0[2] = 1.0f;
+    std::strcpy(blue.property0, "_Color");
+    blue.value0[2] = 1.0f, blue.value0[3] = 1.0f;
+    const float xs[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
+    const MaterialValues* values[4] = {nullptr, &green, &other, &blue};
+    std::vector<DrawItem> items;
+    for (int i = 0; i < 4; ++i) {
+        DrawItem item = box({xs[i], 0, 0}, {1.2f, 1.2f, 1.2f}, 1, 1, 1);
+        item.material = material;
+        item.values = values[i];
+        items.push_back(item);
+    }
+    // where each box's center lands on the image
+    const Mat4 vp = view.projection * view.view;
+    auto pixel = [&](float x, int& px, int& py) {
+        const float cx = vp.m[0][0] * x + vp.m[1][0] * 1.2f + vp.m[3][0], cy = vp.m[0][1] * x + vp.m[1][1] * 1.2f + vp.m[3][1];
+        const float cw = vp.m[0][3] * x + vp.m[1][3] * 1.2f + vp.m[3][3];
+        px = static_cast<int>((cx / cw * 0.5f + 0.5f) * static_cast<float>(W));
+        py = static_cast<int>((cy / cw * 0.5f + 0.5f) * static_cast<float>(H));
+    };
+    for (GpuWork culling : {GpuWork::Off, GpuWork::On}) {
+        scene.setGpuCulling(culling);
+        Image img;
+        for (int f = 0; f < 3; ++f) {  // the material's pipeline and block are ready from the second frame
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            img = readback(app.device(), scene.colorImage(), W, H);
+        }
+        img.writePpm(outPrefix + (culling == GpuWork::On ? "_values_culled.ppm" : "_values.ppm"));
+        int dominant[4] = {};
+        for (int i = 0; i < 4; ++i) {
+            int px = 0, py = 0;
+            pixel(xs[i], px, py);
+            px = std::clamp(px, 0, static_cast<int>(W) - 1);
+            py = std::clamp(py, 0, static_cast<int>(H) - 1);
+            const uint8_t* c = &img.rgba[(static_cast<size_t>(py) * W + static_cast<size_t>(px)) * 4];
+            dominant[i] = c[0] > c[1] + 40 && c[0] > c[2] + 40 ? 0 : c[1] > c[0] + 40 && c[1] > c[2] + 40 ? 1 : c[2] > c[0] + 40 && c[2] > c[1] + 40 ? 2 : -1;
+            std::printf("  %s box %d at (%d, %d): %d %d %d\n", culling == GpuWork::On ? "GPU culling" : "CPU", i, px, py, c[0], c[1], c[2]);
+        }
+        CHECK(dominant[0] == 0);  // the material's own red
+        CHECK(dominant[1] == 1);  // its values: green
+        CHECK(dominant[2] == 0);  // a property the material does not have: unchanged
+        CHECK(dominant[3] == 2);  // blue
+        if (culling == GpuWork::Off || scene.lastCulledOnGpu()) CHECK(scene.stats().drawCalls <= 2);  // still instanced
+    }
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+    scene.destroyMaterial(material);
+    scene.destroyShader(sh);
+}
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -655,6 +781,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     scene.ensureTarget(W, H);
     if (g_drivenOnly) {
         testGpuDriven(app, scene, outPrefix);
+        testMaterialValues(app, scene, outPrefix);
         app.device().waitIdle();
         scene.shutdown();
         app.shutdown();
@@ -1717,6 +1844,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
 
     testCameraTargets(app, scene, outPrefix);
     testGpuDriven(app, scene, outPrefix);
+    testMaterialValues(app, scene, outPrefix);
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
 

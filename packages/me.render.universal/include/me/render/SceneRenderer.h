@@ -408,6 +408,7 @@ private:
     uint32_t cullViewCount_ = 0;
     int cascadeCullView_[8] = {};      // per cascade: its culling view (-1: not drawn / not culled on the GPU)
     uint32_t lightPush_[24] = {};      // the light pass's push constants (LightParams in lightclusters.slang)
+    std::vector<float> valueData_;     // this render()'s per-entity material values (MaterialValues), float4s
     bool reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount);  // the device regions of this render()
     void planBatches(size_t opaqueCount);
     // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).

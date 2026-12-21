@@ -989,6 +989,17 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     // --- this call's data in the frame ring: frame (camera + one per shadow view), material
     // blocks, lights, clusters, indices, shadow views, instances (camera, then shadow casters)
     for (MaterialHandle m : build_.used) prepareMaterial(materials_[m]);  // may add textures: before writing uniforms
+    // Per-entity material values (MaterialValues): a copy of the material's block per item that has some, which
+    // its instance points to (SceneInstance::pad[0] = first float4 + 1). The first block stays zero: shaders read
+    // it, unused, for instances without values (me_graph_main.slang, generated meProperty).
+    valueData_.assign(kMaxMaterialBytes / sizeof(float), 0.0f);
+    for (DrawItem& item : sorted_) {
+        item.instance.pad[0] = 0.0f;
+        if (!item.values) continue;
+        const size_t first = valueData_.size() / 4;
+        if (appendValueBlock(item.material, *item.values, valueData_)) item.instance.pad[0] = static_cast<float>(first + 1);
+    }
+    const size_t valueBytes = valueData_.size() * sizeof(float);
     const size_t frameBytes = alignUp(sizeof(FrameData), alignment_);
     const size_t blockStride = alignUp(kMaxMaterialBytes, alignment_);
     const size_t lightBytes = std::max<size_t>(cl.lights().size() * sizeof(GpuLight), sizeof(GpuLight));
@@ -1006,7 +1017,8 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     const size_t oPalettes = alignUp(oInstances + std::max<size_t>(instanceBytes, sizeof(SceneInstance)), alignment_);
     const size_t oPrevInstances = alignUp(oPalettes + std::max<size_t>(skinPaletteBytes_, 16), alignment_);
     const size_t prevInstanceBytes = std::max<size_t>(prevInstances.size(), 1) * sizeof(SceneInstance);
-    const size_t oDriven = alignUp(oPrevInstances + prevInstanceBytes, alignment_);  // inputs of the GPU-driven passes
+    const size_t oValues = alignUp(oPrevInstances + prevInstanceBytes, alignment_);
+    const size_t oDriven = alignUp(oValues + valueBytes, alignment_);  // inputs of the GPU-driven passes
     const size_t drivenBytes = gpuDrivenUploadBytes();
     size_t base = 0;
     uint8_t* data = reserve(frameIndex, oDriven + drivenBytes, base);
@@ -1235,6 +1247,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
             std::memcpy(data + oPalettes + size_t{job.paletteRow} * 16, item.bones, size_t{item.boneCount} * 12 * sizeof(float));
         }
         if (!prevInstances.empty()) std::memcpy(data + oPrevInstances, prevInstances.data(), prevInstances.size() * sizeof(SceneInstance));
+        std::memcpy(data + oValues, valueData_.data(), valueBytes);
         build_.ringBuffer = ring.buffer.buffer;
         build_.instanceOffset = base + oInstances;
         if ((build_.gpuLights || build_.gpuCulling) && !writeGpuDriven(frameIndex, data + oDriven, base + oDriven)) {
@@ -1255,7 +1268,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
         auto writeSet = [&](rhi::ResourceSet set, bool realShadowMaps) {
             using rhi::ResourceType;
             const Sky::Bindings sb = sky_->bindings(current_);
-            const rhi::ResourceWrite writes[22] = {
+            const rhi::ResourceWrite writes[23] = {
                 rhi::bufferWrite(0, ResourceType::UniformBufferDynamic, buffer, 0, sizeof(FrameData)),  // + dynamic offset: camera or shadow view
                 rhi::bufferWrite(1, ResourceType::UniformBufferDynamic, buffer, 0, kMaxMaterialBytes),  // + dynamic offset per material
                 rhi::bufferWrite(2, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),
@@ -1279,6 +1292,7 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
                 rhi::textureWrite(22, ResourceType::SampledTexture, ssgi_->chromaView(current_)),
                 rhi::textureWrite(23, ResourceType::SampledTexture, ssgi_->normalView(current_)),
                 rhi::textureWrite(24, ResourceType::SampledTexture, effects_->reflectionHistoryView(current_)),
+                rhi::bufferWrite(25, ResourceType::StorageBuffer, buffer, base + oValues, valueBytes),  // per-entity material values
                 // particle lights (placeholders without visual effects: the shaders do not read them then)
                 particleLights.lights ? rhi::bufferWrite(18, ResourceType::StorageBuffer, particleLights.lights)
                                       : rhi::bufferWrite(18, ResourceType::StorageBuffer, buffer, base + oLights, lightBytes),

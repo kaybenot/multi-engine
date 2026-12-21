@@ -3,6 +3,9 @@
   "name": "Polski",
   "englishName": "Polish",
   "strings": {
+    "The entity's Model needs a shader graph material (a .mat or .shadergraph) for its values to change.": "Model encji potrzebuje materiału z Shader Graph (.mat lub .shadergraph), żeby jego wartości mogły się zmieniać.",
+    "A property of the material whose value this entity changes.": "Właściwość materiału, której wartość ta encja zmienia.",
+    "Entities with different values are still drawn together. Textures cannot be changed here.": "Encje z różnymi wartościami nadal są rysowane razem. Tekstur nie można tu zmieniać.",
     "Shader Subgraph": "Podgraf shadera",
     "Add output": "Dodaj wyjście",
     "A subgraph is used in other graphs as one node (Subgraphs in the node menu). The blackboard properties are its inputs, the Output node collects its outputs. The preview shows the first output.": "Podgraf jest używany w innych grafach jako jeden węzeł (Subgraphs w menu węzłów). Właściwości z tablicy to jego wejścia, a węzeł Output zbiera jego wyjścia. Podgląd pokazuje pierwsze wyjście.",
