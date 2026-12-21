@@ -16,6 +16,8 @@
 //   "{$speed:1} m/s"                       1 decimal
 //   "{$time:t}"                            a duration as m:ss ("3:07")
 //   "{{literal braces}}"
+//   "{@menu.play}"                         a localized string (UiLocalization.h); a whole template "@menu.play"
+//                                          is the same, and "@@..." at the start is a literal '@'
 #include <memory>
 #include <string>
 #include <string_view>
@@ -54,6 +56,9 @@ public:
     virtual ~ExpressionScope() = default;
     // False when it does not exist (the expression then uses 0 / "").
     virtual bool lookup(std::string_view reference, Value& out) = 0;
+    // Templates escape '<' in what they insert (rich text elements: a player's name cannot add tags), except
+    // localized strings.
+    virtual bool escapesMarkup() const { return false; }
 };
 
 class Expression {
@@ -89,6 +94,8 @@ private:
     struct Part {
         std::string literal;
         Expression expression;
+        std::string key;        // a whole-text localization key ("@menu.play" -> "menu.play")
+        bool trusted = false;   // reads only localized strings: never escaped
         bool isExpression = false;
         int decimals = -1;
         bool percent = false;

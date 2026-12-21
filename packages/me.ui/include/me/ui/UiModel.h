@@ -78,6 +78,8 @@ enum class ElementType : uint8_t {
     Template,     // an instance of another document (`template`): reusable widgets
     Spacer,       // empty room in rows and columns (usually with grow)
     Chart,        // values over time: lines, areas, bars, stacked bars, a histogram, a sparkline (`chart`)
+    ListView,     // a long list that scrolls: rows made from its first child (or `template`) only for what is in view,
+                  // each showing one item that game code gives (item.X in bindings); `value` is the selected item
     Count
 };
 const char* elementTypeName(ElementType type);  // "Button"
@@ -141,7 +143,10 @@ struct StyleProps {
     std::optional<float> radius;
     std::optional<ColorValue> color;       // text, check marks, carets
     std::optional<AssetId> font;           // a .ttf / .otf asset (0 = the default font)
+    std::optional<AssetId> boldFont;       // rich text <b> (0 / none: the font drawn thicker)
+    std::optional<AssetId> italicFont;     // rich text <i> (0 / none: the font slanted)
     std::optional<float> fontSize;
+    std::optional<float> lineSpacing;      // times the font's line height (1 = as the font says)
     std::optional<TextAlign> textAlign;
     std::optional<VerticalAlign> verticalAlign;
     std::optional<bool> wrap;              // text wraps at the element's width
@@ -155,7 +160,9 @@ struct StyleProps {
     std::optional<ColorValue> shadowColor;
     std::optional<float> shadowSize;       // how far the soft shadow reaches
     std::optional<Vec2> shadowOffset;
-    std::optional<float> transition;       // seconds to blend colors when the state changes
+    std::optional<Vec2> translate;         // moves the element as drawn (document units), not its layout
+    std::optional<Vec2> scale;             // scales it as drawn around its pivot (1 = as laid out)
+    std::optional<float> transition;       // seconds to blend colors, opacity, translate and scale when the state changes
     bool operator==(const StyleProps&) const = default;
     bool empty() const { return *this == StyleProps{}; }
     // Copies every value `over` has into this one.
@@ -196,6 +203,8 @@ enum class ActionKind : uint8_t {
     SetVar,       // target: variable name, value: an expression
     Focus,        // target
     Close,        // hides the document (UiDocument flags: hidden)
+    Play,         // target, value: an animation's name
+    Stop,         // target, value: an animation's name ("" = every one)
     Count
 };
 const char* actionKindName(ActionKind kind);  // "emit"
@@ -298,13 +307,17 @@ struct ElementDesc {
     std::string text;         // Text, Button, Toggle (label), InputField (its text), Dropdown (shown with no option)
     std::string placeholder;  // InputField, shown while empty
     bool password = false;    // InputField: shown as dots
+    bool multiline = false;   // InputField: Enter starts a new line (Ctrl+Enter submits), lines wrap at the width
     int maxLength = 0;        // InputField: 0 = no limit (characters)
     float value = 0.0f;       // Slider, ProgressBar; Dropdown: the option's index
     float min = 0.0f, max = 1.0f;
     float step = 0.0f;        // Slider: 0 = continuous
     bool checked = false;     // Toggle
     std::vector<std::string> options;  // Dropdown
+    bool richText = false;    // Text, Button, Toggle: tags in the text (<b>, <color=...>, <icon=...>, UiRichText.h)
     bool scrollHorizontal = false, scrollVertical = true;  // ScrollView
+    float itemSize = 48.0f;   // ListView: the height of a row (document units); layout.gap is the space between rows
+    int columns = 1;          // ListView: items per row (a grid of slots)
     AssetId templateDocument = 0;     // Template: a .meui
     ChartDesc chart;                  // Chart
     bool visible = true;
@@ -314,12 +327,63 @@ struct ElementDesc {
     std::vector<ActionDesc> onClick, onChange, onSubmit;
     std::vector<ReactionDesc> reactions;
     std::string navUp, navDown, navLeft, navRight;  // focus moves (gamepad / arrows): element names, "" = nearest
+    // animations (by name) played when the element appears (also when its document opens) and before it hides:
+    // it stays until the hide animation ends
+    std::string showAnimation, hideAnimation;
     std::vector<ElementDesc> children;
 
     bool operator==(const ElementDesc&) const = default;
     // What a new element of `type` looks like in the editor (size, padding, sample text).
     static ElementDesc make(ElementType type, std::string name);
 };
+
+// ============================================================================ animations
+
+// How time runs through an animation (t 0..1 -> 0..1).
+enum class Easing : uint8_t {
+    Linear,
+    In,          // slow start (cubic)
+    Out,         // slow end
+    InOut,
+    InBack,      // pulls back first
+    OutBack,     // overshoots, then settles (pop-ins)
+    OutBounce,   // bounces at the end
+    OutElastic,  // springs around the end
+    Count
+};
+const char* easingName(Easing easing);  // "outBack"
+bool parseEasing(std::string_view name, Easing& out);
+float ease(Easing easing, float t);
+
+// Values at one moment of an animation; what a key does not set comes from the keys around it.
+struct AnimationKey {
+    float time = 0.0f;  // 0..1 of the duration
+    std::optional<float> opacity;    // multiplies the element's opacity
+    std::optional<Vec2> translate;   // added to the style's translate
+    std::optional<Vec2> scale;       // multiplies the style's scale
+    std::optional<ColorValue> background, color, tint, borderColor, fillColor;  // replace the style's
+    bool operator==(const AnimationKey&) const = default;
+};
+
+// A named animation of an element's look (keyframes): played by actions ("play"), as an element's show / hide
+// animation, or from code (Ui.Play). A document's animations win over its style sheets'; a few are built in
+// (builtinAnimation).
+struct AnimationDesc {
+    std::string name;
+    float duration = 0.3f;  // seconds
+    float delay = 0.0f;     // seconds before it starts (the first key shows meanwhile)
+    Easing easing = Easing::Out;
+    int repeat = 1;         // times it plays; 0 = forever
+    bool alternate = false; // every other time backwards (a pulse)
+    bool hold = false;      // keeps the last key when it ends (otherwise the element looks as before)
+    std::vector<AnimationKey> keys;  // by time
+    bool operator==(const AnimationDesc&) const = default;
+};
+// Built in, used when no document or style sheet has an animation of that name: fadeIn, fadeOut, popIn, popOut,
+// slideInUp, slideInDown, slideInLeft, slideInRight, slideOutUp, slideOutDown, slideOutLeft, slideOutRight, pulse,
+// shake, blink. Null for any other name.
+const AnimationDesc* builtinAnimation(std::string_view name);
+std::vector<std::string> builtinAnimationNames();
 
 // ============================================================================ documents
 
@@ -350,6 +414,8 @@ struct DocumentDesc {
     std::vector<AssetId> styleSheets;                        // .meuss, applied in order (later wins)
     std::vector<std::pair<std::string, Color>> tokens;       // "accent" -> color
     std::vector<StyleClass> classes;                         // the document's own classes (win over sheets)
+    std::vector<std::pair<std::string, AssetId>> icons;      // rich text <icon=name> -> a texture (win over sheets)
+    std::vector<AnimationDesc> animations;                   // by name (win over sheets and built-in ones)
     std::vector<std::pair<std::string, std::string>> variables;  // initial values of $variables
     bool navigation = false;   // gamepad / arrow keys move the focus between controls (menus)
     std::string firstFocus;    // the element focused first when navigation starts
@@ -367,6 +433,8 @@ struct StyleSheetDesc {
     int version = 1;
     std::vector<std::pair<std::string, Color>> tokens;
     std::vector<StyleClass> classes;
+    std::vector<std::pair<std::string, AssetId>> icons;  // rich text <icon=name>: gamepad buttons, currencies
+    std::vector<AnimationDesc> animations;
     bool operator==(const StyleSheetDesc&) const = default;
 };
 
@@ -376,6 +444,8 @@ nlohmann::ordered_json toJson(const DocumentDesc& doc);
 nlohmann::ordered_json toJson(const StyleSheetDesc& sheet);
 nlohmann::ordered_json toJson(const ElementDesc& element);
 nlohmann::ordered_json toJson(const StyleProps& style);
+nlohmann::ordered_json toJson(const AnimationDesc& animation);
+bool fromJson(const nlohmann::ordered_json& j, AnimationDesc& out, std::vector<std::string>* warnings = nullptr);
 // Unknown keys are ignored, bad values keep their defaults; `warnings` gets what was wrong.
 bool fromJson(const nlohmann::ordered_json& j, DocumentDesc& out, std::vector<std::string>* warnings = nullptr);
 bool fromJson(const nlohmann::ordered_json& j, StyleSheetDesc& out, std::vector<std::string>* warnings = nullptr);

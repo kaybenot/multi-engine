@@ -104,6 +104,17 @@ struct UiPointerReleased {
     uint8_t began = 0;
 };
 
+// A link in rich text (<link=id>...</link>) was clicked: quest log entries, chat names, glossary words.
+struct UiLinkClicked {
+    uint64_t asset = 0;
+    int64_t tag = 0;
+    uint32_t document = 0;
+    uint32_t element = 0;   // the text element
+    char name[64] = {};     // the element's name
+    char link[64] = {};     // the link's id
+};
+
+inline constexpr const char* kUiLinkClickedName = "MultiEngine.UiLinkClicked";
 inline constexpr const char* kUiPointerEnteredName = "MultiEngine.UiPointerEntered";
 inline constexpr const char* kUiPointerExitedName = "MultiEngine.UiPointerExited";
 inline constexpr const char* kUiPointerPressedName = "MultiEngine.UiPointerPressed";
@@ -120,6 +131,7 @@ void registerUiComponents(ComponentRegistry& registry);
 struct UiEventTypes {
     int32_t clicked = -1, changed = -1, submitted = -1, canceled = -1;
     int32_t pointerEntered = -1, pointerExited = -1, pointerPressed = -1, pointerReleased = -1;
+    int32_t linkClicked = -1;
 };
 UiEventTypes registerUiEvents(World& world);
 

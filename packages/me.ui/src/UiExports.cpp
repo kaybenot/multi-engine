@@ -9,6 +9,7 @@
 
 #include "me/core/Export.h"
 #include "me/replication/ClientHost.h"
+#include "me/ui/UiLocalization.h"
 #include "me/ui/UiSystem.h"
 
 using namespace me;
@@ -32,6 +33,16 @@ UiInstance* docOf(void* host, int32_t isServer, uint32_t doc) {
         ui = w->instance(doc);
     }
     return ui;
+}
+
+// Copies a text (zero terminated, cut to capacity) and returns its full length in bytes.
+int32_t copyOut(const std::string& t, char* buffer, int32_t capacity) {
+    if (buffer && capacity > 0) {
+        const size_t n = std::min(t.size(), static_cast<size_t>(capacity - 1));
+        std::memcpy(buffer, t.data(), n);
+        buffer[n] = 0;
+    }
+    return static_cast<int32_t>(t.size());
 }
 
 int nodeOf(UiInstance* ui, uint32_t id) {
@@ -123,7 +134,7 @@ extern "C" ME_EXPORT void meUiSetVisible(void* host, int32_t isServer, uint32_t 
 // 1 when the element and every ancestor are visible.
 extern "C" ME_EXPORT int32_t meUiIsVisible(void* host, int32_t isServer, uint32_t doc, uint32_t id) {
     ME_UI_NODE(host, isServer, doc, id);
-    return node >= 0 && ui->isShown(node) ? 1 : 0;
+    return node >= 0 && ui->isShown(node) && ui->wantsVisible(node) ? 1 : 0;
 }
 
 extern "C" ME_EXPORT void meUiSetEnabled(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t enabled) {
@@ -154,6 +165,57 @@ extern "C" ME_EXPORT int32_t meUiHasClass(void* host, int32_t isServer, uint32_t
 extern "C" ME_EXPORT void meUiFlash(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* cls, float seconds) {
     ME_UI_NODE(host, isServer, doc, id);
     if (node >= 0 && cls) ui->flash(node, cls, seconds);
+}
+
+// Plays an animation by name (the document's, its style sheets', or a built-in one). 0 if there is none.
+extern "C" ME_EXPORT int32_t meUiPlay(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name) {
+    ME_UI_NODE(host, isServer, doc, id);
+    return node >= 0 && name && ui->play(node, name) ? 1 : 0;
+}
+
+// name null or "": every animation.
+extern "C" ME_EXPORT void meUiStop(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->stop(node, name ? std::string_view(name) : std::string_view());
+}
+
+extern "C" ME_EXPORT int32_t meUiIsPlaying(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name) {
+    ME_UI_NODE(host, isServer, doc, id);
+    return node >= 0 && ui->isPlaying(node, name ? std::string_view(name) : std::string_view()) ? 1 : 0;
+}
+
+// One property from one value to another (C# UiTweenProperty: 0 opacity, 1 translate, 2 scale, 3 background, 4 color,
+// 5 tint). from / to: 4 floats (x y for vectors, r g b a for colors). Flags: 1 alternate, 2 hold.
+extern "C" ME_EXPORT void meUiTween(void* host, int32_t isServer, uint32_t doc, uint32_t id, const char* name, int32_t property, const float* from,
+                                    const float* to, float duration, float delay, int32_t easing, int32_t repeat, int32_t flags) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node < 0 || !from || !to) return;
+    auto a = std::make_shared<AnimationDesc>();
+    a->name = name ? name : "tween";
+    a->duration = std::max(0.0f, duration);
+    a->delay = std::max(0.0f, delay);
+    a->easing = easing >= 0 && easing < static_cast<int32_t>(Easing::Count) ? static_cast<Easing>(easing) : Easing::Out;
+    a->repeat = std::max(0, repeat);
+    a->alternate = (flags & 1) != 0;
+    a->hold = (flags & 2) != 0;
+    AnimationKey k0, k1;
+    k1.time = 1.0f;
+    auto set = [&](AnimationKey& k, const float* v) {
+        const Color c{v[0], v[1], v[2], v[3]};
+        switch (property) {
+            case 0: k.opacity = v[0]; break;
+            case 1: k.translate = Vec2{v[0], v[1]}; break;
+            case 2: k.scale = Vec2{v[0], v[1]}; break;
+            case 3: k.background = ColorValue{c, {}}; break;
+            case 4: k.color = ColorValue{c, {}}; break;
+            case 5: k.tint = ColorValue{c, {}}; break;
+            default: break;
+        }
+    };
+    set(k0, from);
+    set(k1, to);
+    a->keys = {k0, k1};
+    ui->play(node, std::move(a));
 }
 
 // id 0: takes the focus away.
@@ -190,6 +252,29 @@ extern "C" ME_EXPORT void meUiSetVar(void* host, int32_t isServer, uint32_t doc,
     UiInstance* ui = docOf(host, isServer, doc);
     if (!ui || !name) return;
     ui->setVar(name, text ? Value::str(text) : Value::num(number));
+}
+
+// ListView: how many items it has.
+extern "C" ME_EXPORT void meUiListSetCount(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t count) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->setListCount(node, count);
+}
+
+extern "C" ME_EXPORT int32_t meUiListCount(void* host, int32_t isServer, uint32_t doc, uint32_t id) {
+    ME_UI_NODE(host, isServer, doc, id);
+    return node >= 0 ? ui->listCount(node) : 0;
+}
+
+// ListView: one field of one item (item.<field> in the rows' bindings); text null: the number.
+extern "C" ME_EXPORT void meUiListSetItem(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t item, const char* field, double number,
+                                          const char* text) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0 && field) ui->setListItem(node, item, field, text ? Value::str(text) : Value::num(number));
+}
+
+extern "C" ME_EXPORT void meUiListScrollTo(void* host, int32_t isServer, uint32_t doc, uint32_t id, int32_t item) {
+    ME_UI_NODE(host, isServer, doc, id);
+    if (node >= 0) ui->scrollToItem(node, item);
 }
 
 // A copy of another document's root (a .meui used as a template: list items, cards) under `parent`.
@@ -373,3 +458,38 @@ extern "C" ME_EXPORT void meUiHudSettings(void* host, int32_t isServer, int32_t 
     if (corner >= 0 && corner <= 3) hud->setCorner(static_cast<DebugHud::Corner>(corner));
     if (visible >= 0) hud->setVisible(visible != 0);
 }
+
+// ---------------------------------------------------------------- localization (C# Loc; no world needed)
+
+// A key's string in the current language with {$name} values filled in; returns its full length in bytes.
+extern "C" ME_EXPORT int32_t meUiLocGet(const char* key, const char** names, const char** values, int32_t count, char* buffer, int32_t capacity) {
+    if (!key) return 0;
+    std::vector<std::pair<std::string, std::string>> v;
+    for (int32_t i = 0; i < count; ++i)
+        if (names && values && names[i]) v.emplace_back(names[i], values[i] ? values[i] : "");
+    return copyOut(formatLocalized(key, v), buffer, capacity);
+}
+
+extern "C" ME_EXPORT int32_t meUiLocHas(const char* key) { return key && Localization::instance().find(key) ? 1 : 0; }
+
+extern "C" ME_EXPORT void meUiLocSetLanguage(const char* code) {
+    refreshLocalization();  // the tables first, so the first choice is not replaced by the system's language
+    Localization::instance().setLanguage(code ? code : "");
+}
+
+extern "C" ME_EXPORT int32_t meUiLocLanguage(char* buffer, int32_t capacity) {
+    refreshLocalization();
+    Localization& loc = Localization::instance();
+    const int match = Localization::bestMatch(loc.tables(), loc.language());
+    return copyOut(match >= 0 ? loc.tables()[static_cast<size_t>(match)].code : loc.fallback(), buffer, capacity);
+}
+
+// The languages with a table: "code\tname\tenglish name\n" each.
+extern "C" ME_EXPORT int32_t meUiLocLanguages(char* buffer, int32_t capacity) {
+    refreshLocalization();
+    std::string out;
+    for (const StringTable& t : Localization::instance().tables()) out += t.code + "\t" + t.name + "\t" + t.englishName + "\n";
+    return copyOut(out, buffer, capacity);
+}
+
+extern "C" ME_EXPORT uint64_t meUiLocVersion() { return Localization::instance().version(); }

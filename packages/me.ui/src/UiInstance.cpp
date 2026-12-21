@@ -1,4 +1,5 @@
 #include "me/ui/UiInstance.h"
+#include "me/ui/UiLocalization.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
@@ -21,6 +22,8 @@ bool isInteractive(ElementType t) {
            t == ElementType::Dropdown;
 }
 
+bool scrolls(ElementType t) { return t == ElementType::ScrollView || t == ElementType::ListView; }
+
 bool hasLabel(ElementType t) {
     return t == ElementType::Text || t == ElementType::Button || t == ElementType::Toggle || t == ElementType::InputField ||
            t == ElementType::Dropdown || t == ElementType::ProgressBar;
@@ -38,6 +41,7 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.placeholder = e.placeholder;
     c.chart = e.chart;
     c.password = e.password;
+    c.multiline = e.multiline;
     c.maxLength = e.maxLength;
     c.value = e.value;
     c.min = e.min;
@@ -45,6 +49,7 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.step = e.step;
     c.checked = e.checked;
     c.options = e.options;
+    c.richText = e.richText;
     c.scrollHorizontal = e.scrollHorizontal;
     c.scrollVertical = e.scrollVertical;
     c.templateDocument = e.templateDocument;
@@ -60,6 +65,10 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.navDown = e.navDown;
     c.navLeft = e.navLeft;
     c.navRight = e.navRight;
+    c.itemSize = e.itemSize;
+    c.columns = e.columns;
+    c.showAnimation = e.showAnimation;
+    c.hideAnimation = e.hideAnimation;
     return c;
 }
 
@@ -117,6 +126,14 @@ int prevWord(const std::string& s, int i) {
     return i;
 }
 
+// Measuring when a document has no resources yet: half an em per character.
+class EstimateResources final : public UiResources {
+public:
+    Vec2 measureText(AssetId, float size, std::string_view text, float) override {
+        return {size * 0.5f * static_cast<float>(utf8Count(text)), size};
+    }
+};
+
 }  // namespace
 
 size_t utf8Count(std::string_view s) {
@@ -149,12 +166,15 @@ void UiInstance::load(std::shared_ptr<const DocumentDesc> doc, UiResources& reso
     nameCount_.clear();
     classes_.clear();
     tokens_.clear();
+    icons_.clear();
+    animations_.clear();
     vars_.clear();
     reactions_.clear();
     problems_.clear();
     templates_.clear();
     sheets_.clear();
     hovered_ = pressed_ = focused_ = dropdown_ = dropdownHover_ = scrollDrag_ = -1;
+    linkNode_ = link_ = linkDownNode_ = linkDown_ = -1;
     navigating_ = false;
     doc_ = std::move(doc);
     resources_ = &resources;
@@ -171,6 +191,14 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
     // sheets in order, then the document's own classes; templates' styles go below the host's
     std::vector<std::pair<std::string, const StyleRule*>> rules;
     std::vector<std::pair<std::string, Color>> tokens;
+    std::vector<std::pair<std::string, AssetId>> icons;
+    // animations: a later one wins, but a template's never replace the host's (non-owning: the descs live as long as
+    // the documents and sheets the instance keeps)
+    auto addAnimation = [&](const AnimationDesc& a) {
+        std::shared_ptr<const AnimationDesc> ptr(std::shared_ptr<const AnimationDesc>{}, &a);
+        if (front) animations_.emplace(a.name, std::move(ptr));
+        else animations_.insert_or_assign(a.name, std::move(ptr));
+    };
     for (AssetId id : doc.styleSheets) {
         auto sheet = resources_ ? resources_->styleSheet(id) : nullptr;
         if (!sheet) {
@@ -180,9 +208,13 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
         sheets_.push_back(sheet);
         for (const StyleClass& c : sheet->classes) rules.emplace_back(c.name, &c.rule);
         for (const auto& t : sheet->tokens) tokens.push_back(t);
+        for (const auto& t : sheet->icons) icons.push_back(t);
+        for (const AnimationDesc& a : sheet->animations) addAnimation(a);
     }
     for (const StyleClass& c : doc.classes) rules.emplace_back(c.name, &c.rule);
     for (const auto& t : doc.tokens) tokens.push_back(t);
+    for (const auto& t : doc.icons) icons.push_back(t);
+    for (const AnimationDesc& a : doc.animations) addAnimation(a);
     if (front) {
         std::unordered_map<std::string, std::vector<const StyleRule*>> added;
         for (const auto& [name, rule] : rules) added[name].push_back(rule);
@@ -191,9 +223,11 @@ void UiInstance::mergeStyles(const DocumentDesc& doc, bool front) {
             dst.insert(dst.begin(), list.begin(), list.end());
         }
         tokens_.insert(tokens_.begin(), tokens.begin(), tokens.end());
+        icons_.insert(icons_.begin(), icons.begin(), icons.end());
     } else {
         for (const auto& [name, rule] : rules) classes_[name].push_back(rule);
         tokens_.insert(tokens_.end(), tokens.begin(), tokens.end());
+        icons_.insert(icons_.end(), icons.begin(), icons.end());
     }
     ++styleVersion_;
 }
@@ -206,11 +240,15 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     n.classes = e.classes;
     n.visible = e.visible;
     n.enabled = e.interactable;
-    n.text = e.text;
+    std::string_view key;
+    n.text = e.type != ElementType::InputField && isLocalizationKey(e.text, &key) ? Localization::instance().get(key)
+             : e.type != ElementType::InputField && e.text.size() > 1 && e.text[0] == '@' && e.text[1] == '@' ? e.text.substr(1)
+                                                                                                               : e.text;
     n.value = e.value;
     n.checked = e.checked;
     n.caret = n.anchor = static_cast<int>(n.text.size());
     if (e.type == ElementType::Dropdown) n.value = std::clamp(std::round(n.value), 0.0f, std::max(0.0f, static_cast<float>(e.options.size()) - 1));
+    if (e.type == ElementType::ListView) n.value = -1.0f;  // no item selected
     if (e.type == ElementType::Chart) {
         n.chart = std::make_shared<ChartData>();
         n.chart->configure(e.chart);
@@ -225,6 +263,7 @@ int UiInstance::addNode(const ElementDesc& e, int parent) {
     }
     for (size_t r = 0; r < added.desc.reactions.size(); ++r) reactions_.push_back({index, r});
     if (parent >= 0) nodes_[static_cast<size_t>(parent)].children.push_back(index);
+    if (e.visible && !e.showAnimation.empty()) play(index, e.showAnimation);
     return index;
 }
 
@@ -246,6 +285,25 @@ int UiInstance::build(const ElementDesc& e, int parent, int depth) {
             build(tdoc->root, index, depth + 1);
         }
     }
+    if (e.type == ElementType::ListView) {  // rows come from the first child (or the template document) during layout
+        auto data = std::make_shared<Node::ListData>();
+        if (e.templateDocument) {
+            auto tdoc = resources_ ? resources_->document(e.templateDocument) : nullptr;
+            if (!tdoc || tdoc.get() == doc_.get()) {
+                problems_.push_back(e.name + ": row template document not found");
+            } else {
+                templates_.push_back(tdoc);
+                mergeStyles(*tdoc, true);
+                data->row = std::shared_ptr<const ElementDesc>(tdoc, &tdoc->root);
+            }
+        } else if (!e.children.empty()) {
+            data->row = std::make_shared<const ElementDesc>(e.children.front());
+        } else {
+            problems_.push_back(e.name + ": a list needs a row (its first child or a template document)");
+        }
+        nodes_[static_cast<size_t>(index)].list = std::move(data);
+        return index;
+    }
     for (const ElementDesc& c : e.children) build(c, index, depth + 1);
     return index;
 }
@@ -262,6 +320,10 @@ void UiInstance::compileBindings(Node& n) {
     if (!b.text.empty()) {
         if (!n.bindText.parse(b.text, &err)) problems_.push_back(who + " (bind.text): " + err);
         else n.hasBindings = true;
+    }
+    if (n.desc.type != ElementType::InputField && isLocalizationKey(n.desc.text)) {
+        n.keyText.parse(n.desc.text);
+        n.hasBindings = true;
     }
     expr(b.value, n.bindValue, "value");
     expr(b.visible, n.bindVisible, "visible");
@@ -363,7 +425,7 @@ std::string UiInstance::displayText(int i) const {
             return n.text;
         case ElementType::Dropdown: {
             const int k = static_cast<int>(std::lround(n.value));
-            if (k >= 0 && k < static_cast<int>(n.desc.options.size())) return n.desc.options[static_cast<size_t>(k)];
+            if (k >= 0 && k < static_cast<int>(n.desc.options.size())) return localize(n.desc.options[static_cast<size_t>(k)]);
             return n.text;
         }
         default: return n.text;
@@ -400,12 +462,13 @@ bool UiInstance::var(std::string_view name, Value& out) const {
 bool UiInstance::Scope::lookup(std::string_view ref, Value& out) {
     if (ref.empty()) return false;
     if (ref[0] == '$') return ui_.var(ref.substr(1), out);
+    if (ref[0] == '@' && ref.size() > 1) return lookupLocalized(ref.substr(1), *this, out);  // may hold bindings of its own
     auto prop = [&](int i, std::string_view p) {
         const Node& n = ui_.node(i);
         if (p == "value" || p == "index") out = Value::num(n.value);
         else if (p == "checked") out = Value::num(n.checked ? 1 : 0);
         else if (p == "text") out = Value::str(n.text);
-        else if (p == "visible") out = Value::num(ui_.isShown(i) ? 1 : 0);
+        else if (p == "visible") out = Value::num(ui_.isShown(i) && !ui_.node(i).hiding ? 1 : 0);
         else if (p == "enabled") out = Value::num(n.enabled ? 1 : 0);
         else if (p == "min") out = Value::num(n.desc.min);
         else if (p == "max") out = Value::num(n.desc.max);
@@ -426,6 +489,29 @@ bool UiInstance::Scope::lookup(std::string_view ref, Value& out) {
         return i >= 0 && prop(i, p);
     }
     if (ref.size() > 5 && ref.substr(0, 5) == "self." && node_ >= 0) return prop(node_, ref.substr(5));
+    if (ref.size() > 5 && ref.substr(0, 5) == "item." && node_ >= 0) {  // the list item a row shows
+        int list = -1;
+        const int item = ui_.itemOf(node_, &list);
+        if (item < 0) return outer_ && outer_->lookup(ref, out);
+        const std::string_view field = ref.substr(5);
+        if (field == "index") {
+            out = Value::num(item);
+            return true;
+        }
+        if (field == "selected") {
+            out = Value::num(static_cast<int>(ui_.node(list).value) == item ? 1 : 0);
+            return true;
+        }
+        const Node::ListData& data = *ui_.node(list).list;
+        if (static_cast<size_t>(item) < data.items.size())
+            for (const auto& [k, v] : data.items[static_cast<size_t>(item)])
+                if (k == field) {
+                    out = v;
+                    return true;
+                }
+        out = Value::str("");  // not given (yet): empty rather than a binding error
+        return true;
+    }
     return outer_ && outer_->lookup(ref, out);
 }
 
@@ -453,6 +539,148 @@ bool UiInstance::token(std::string_view name, Color& out) const {
     return false;
 }
 
+AssetId UiInstance::icon(std::string_view name) const {
+    for (auto it = icons_.rbegin(); it != icons_.rend(); ++it)
+        if (it->first == name) return it->second;
+    return 0;
+}
+
+bool UiInstance::isRichText(int i) const {
+    if (!isAlive(i)) return false;
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    const ElementType t = n.desc.type;
+    return n.desc.richText && (t == ElementType::Text || t == ElementType::Button || t == ElementType::Toggle);
+}
+
+const TextLayout& UiInstance::textLayout(int i, std::string_view text, float wrapWidth, float alignWidth) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.styled || n.styleVersion != styleVersion_) resolveStyle(n, 0.0f);
+    if (!n.textCache) n.textCache = std::make_shared<Node::TextCache>();
+    Node::TextCache& c = *n.textCache;
+    if (c.source == text && c.wrap == wrapWidth && c.align == alignWidth && c.style == styleVersion_ && c.tokens == styleVersion_ && c.layout.lines.size())
+        return c.layout;
+    const ResolvedStyle& s = n.target;
+    TextLayoutParams p;
+    p.font = s.font;
+    p.boldFont = s.boldFont;
+    p.italicFont = s.italicFont;
+    p.size = s.fontSize;
+    p.wrapWidth = wrapWidth;
+    p.alignWidth = alignWidth;
+    p.align = s.textAlign;
+    p.lineSpacing = s.lineSpacing;
+    p.rich = isRichText(i);
+    p.token = [this](std::string_view name, Color& out) { return token(name, out); };
+    p.icon = [this](std::string_view name) { return icon(name); };
+    layoutText(text, p, measurer(), c.layout);
+    c.source.assign(text);
+    c.wrap = wrapWidth;
+    c.align = alignWidth;
+    c.style = c.tokens = styleVersion_;
+    return c.layout;
+}
+
+const TextLayout& UiInstance::labelLayout(int i, Vec2& origin) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.styled || n.styleVersion != styleVersion_) resolveStyle(n, 0.0f);
+    const ResolvedStyle& s = n.target;
+    const Edges& pad = n.desc.layout.padding;
+    Rect r{n.rect.x + pad.left, n.rect.y + pad.top, std::max(0.0f, n.rect.w - pad.horizontal()), std::max(0.0f, n.rect.h - pad.vertical())};
+    bool wrap = s.wrap;
+    if (n.desc.type == ElementType::Toggle) {  // right of the box
+        const float box = s.fontSize * 1.1f + s.fontSize * 0.4f;
+        r.x += box;
+        r.w = std::max(0.0f, r.w - box);
+        wrap = false;
+    }
+    const TextLayout& l = textLayout(i, n.text, wrap ? r.w : 0.0f, r.w);
+    float y = r.y;
+    if (s.verticalAlign == VerticalAlign::Middle) y += (r.h - l.size.y) * 0.5f;
+    else if (s.verticalAlign == VerticalAlign::Bottom) y += r.h - l.size.y;
+    origin = {r.x, y};
+    return l;
+}
+
+UiResources& UiInstance::measurer() {
+    static EstimateResources fallback;
+    return resources_ ? *resources_ : static_cast<UiResources&>(fallback);
+}
+
+uint32_t UiInstance::shownOffset(int i, int byte) const {
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    byte = std::clamp(byte, 0, static_cast<int>(n.text.size()));
+    if (!n.desc.password) return static_cast<uint32_t>(byte);
+    return static_cast<uint32_t>(utf8Count(std::string_view(n.text).substr(0, static_cast<size_t>(byte))));  // one '*' per character
+}
+
+int UiInstance::textOffset(int i, uint32_t shown) const {
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.desc.password) return std::min(static_cast<int>(shown), static_cast<int>(n.text.size()));
+    int byte = 0;
+    for (uint32_t k = 0; k < shown && byte < static_cast<int>(n.text.size()); ++k) byte = nextCodepoint(n.text, byte);
+    return byte;
+}
+
+const TextLayout& UiInstance::fieldLayout(int i, Vec2& origin) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.styled || n.styleVersion != styleVersion_) resolveStyle(n, 0.0f);
+    const Edges& pad = n.desc.layout.padding;
+    const Rect c{n.rect.x + pad.left, n.rect.y + pad.top, std::max(0.0f, n.rect.w - pad.horizontal()), std::max(0.0f, n.rect.h - pad.vertical())};
+    const bool multi = n.desc.multiline && !n.desc.password;
+    const TextLayout& l = textLayout(i, displayText(i), multi ? std::max(1.0f, c.w) : 0.0f, multi ? c.w : 0.0f);
+    origin = {c.x - n.scroll.x, multi ? c.y - n.scroll.y : c.y + (c.h - l.size.y) * 0.5f};
+    return l;
+}
+
+void UiInstance::scrollToCaret(int i) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (n.desc.type != ElementType::InputField) return;
+    Vec2 origin;
+    const TextLayout& l = fieldLayout(i, origin);
+    const Edges& pad = n.desc.layout.padding;
+    const float w = std::max(0.0f, n.rect.w - pad.horizontal()), h = std::max(0.0f, n.rect.h - pad.vertical());
+    const uint32_t shown = shownOffset(i, n.caret);
+    const float x = l.caretX(shown, measurer());
+    if (x - n.scroll.x > w - 2.0f) n.scroll.x = x - w + 2.0f;
+    if (x < n.scroll.x) n.scroll.x = x;
+    n.scroll.x = std::clamp(n.scroll.x, 0.0f, std::max(0.0f, l.size.x - w + 2.0f));
+    if (n.desc.multiline && !n.desc.password && !l.lines.empty()) {
+        const TextLine& line = l.lines[static_cast<size_t>(l.lineOf(shown))];
+        if (line.y + line.height - n.scroll.y > h) n.scroll.y = line.y + line.height - h;
+        if (line.y < n.scroll.y) n.scroll.y = line.y;
+        n.scroll.y = std::clamp(n.scroll.y, 0.0f, std::max(0.0f, l.size.y - h));
+    } else {
+        n.scroll.y = 0.0f;
+    }
+    touched();
+}
+
+int UiInstance::caretFromPointer(int i, Vec2 p) {
+    p = toLocal(i, p);
+    Vec2 origin;
+    const TextLayout& l = fieldLayout(i, origin);
+    return textOffset(i, l.caretAt({p.x - origin.x, p.y - origin.y}, measurer()));
+}
+
+int UiInstance::linkUnder(int i, Vec2 p) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (!n.alive || !n.visible || n.hiding) return -1;
+    p = unTransform(n, p);
+    const bool clips = n.desc.layout.clip || scrolls(n.desc.type);
+    if (clips && !n.rect.contains(p)) return -1;
+    for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
+        const int found = linkUnder(*it, p);
+        if (found >= 0) return found;
+    }
+    if (!isRichText(i) || !n.rect.contains(p) || n.desc.ignorePointer || !n.textCache || n.textCache->layout.links.empty()) return -1;
+    Vec2 origin;
+    const TextLayout& l = labelLayout(i, origin);
+    const int k = l.linkAt({p.x - origin.x, p.y - origin.y});
+    if (k < 0) return -1;
+    link_ = k;  // (the caller compares and stores)
+    return i;
+}
+
 Color UiInstance::resolveColor(const ColorValue& c) const {
     if (c.token.empty()) return c.color;
     for (auto it = tokens_.rbegin(); it != tokens_.rend(); ++it)
@@ -466,6 +694,7 @@ void UiInstance::resolveStyle(Node& n, float dt) {
     if (!n.enabled) state |= kStateDisabled;
     if ((n.desc.type == ElementType::Toggle && n.checked) || (n.desc.type == ElementType::Dropdown && dropdown_ >= 0 && &nodes_[static_cast<size_t>(dropdown_)] == &n))
         state |= kStateSelected;
+    if (n.listIndex >= 0 && n.parent >= 0 && static_cast<int>(nodes_[static_cast<size_t>(n.parent)].value) == n.listIndex) state |= kStateSelected;
     if (state != n.styleState || n.styleVersion != styleVersion_) {
         const StyleProps p = cascade(n, state);
         ResolvedStyle t;
@@ -485,8 +714,13 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         t.opacity = std::clamp(p.opacity.value_or(1.0f), 0.0f, 1.0f);
         t.shadowSize = p.shadowSize.value_or(0.0f);
         t.shadowOffset = p.shadowOffset.value_or(Vec2{});
+        t.translate = p.translate.value_or(Vec2{});
+        t.scale = p.scale.value_or(Vec2{1.0f, 1.0f});
         t.transition = p.transition.value_or(0.0f);
         t.font = p.font.value_or(0);
+        t.boldFont = p.boldFont.value_or(0);
+        t.italicFont = p.italicFont.value_or(0);
+        t.lineSpacing = std::clamp(p.lineSpacing.value_or(1.0f), 0.1f, 10.0f);
         t.image = p.image.value_or(0);
         t.imageMode = p.imageMode.value_or(ImageMode::Stretch);
         t.slice = p.slice.value_or(Edges{});
@@ -494,7 +728,8 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         t.verticalAlign = p.verticalAlign.value_or(VerticalAlign::Middle);
         t.wrap = p.wrap.value_or(true);
         // what changes the size of the content needs a new layout
-        if (!n.styled || t.fontSize != n.target.fontSize || t.font != n.target.font || t.image != n.target.image || t.wrap != n.target.wrap)
+        if (!n.styled || t.fontSize != n.target.fontSize || t.font != n.target.font || t.image != n.target.image || t.wrap != n.target.wrap ||
+            t.lineSpacing != n.target.lineSpacing || t.boldFont != n.target.boldFont || t.italicFont != n.target.italicFont)
             layoutDirty_ = true;
         n.target = t;
         n.styleState = state;
@@ -502,6 +737,7 @@ void UiInstance::resolveStyle(Node& n, float dt) {
         touched();
     }
     if (!n.styled || dt <= 0.0f || n.target.transition <= 0.0f) {
+        if (!n.styled) n.look = n.target;  // drawn as styled before its first update (rows a list just made)
         if (!n.styled || n.target.transition <= 0.0f) n.shown = n.target;
         n.styled = true;
         return;
@@ -517,7 +753,9 @@ void UiInstance::resolveStyle(Node& n, float dt) {
     s.shadowColor = lerp(n.shown.shadowColor, n.target.shadowColor, k);
     s.opacity = n.shown.opacity + (n.target.opacity - n.shown.opacity) * k;
     s.borderWidth = n.shown.borderWidth + (n.target.borderWidth - n.shown.borderWidth) * k;
-    if (s.background != n.shown.background || s.opacity != n.shown.opacity) touched();
+    s.translate = {n.shown.translate.x + (n.target.translate.x - n.shown.translate.x) * k, n.shown.translate.y + (n.target.translate.y - n.shown.translate.y) * k};
+    s.scale = {n.shown.scale.x + (n.target.scale.x - n.shown.scale.x) * k, n.shown.scale.y + (n.target.scale.y - n.shown.scale.y) * k};
+    if (s.background != n.shown.background || s.opacity != n.shown.opacity || s.translate != n.shown.translate || s.scale != n.shown.scale) touched();
     n.shown = s;
 }
 
@@ -557,6 +795,337 @@ void UiInstance::flash(int i, const std::string& cls, float seconds) {
     addClass(i, cls);
 }
 
+void UiInstance::bind(int i) {
+    Scope scope(*this, i, game_);
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    if (const TextTemplate* source = !n.bindText.empty() ? &n.bindText : !n.keyText.empty() ? &n.keyText : nullptr) {
+        std::string t = source->evaluate(scope);
+        if (t != nodes_[static_cast<size_t>(i)].text) assignText(i, std::move(t));
+    }
+    Node& m = nodes_[static_cast<size_t>(i)];
+    if (!m.bindValue.empty()) {
+        const float v = static_cast<float>(m.bindValue.evaluate(scope).asNumber());
+        if (v != m.value && pressed_ != i) {  // a slider being dragged keeps the player's value
+            m.value = v;
+            touched();
+        }
+    }
+    if (!m.bindVisible.empty()) {
+        const bool v = m.bindVisible.evaluate(scope).truthy();
+        if (v != wantsVisible(i)) setVisible(i, v);
+    }
+    if (!m.bindEnabled.empty()) {
+        const bool v = m.bindEnabled.evaluate(scope).truthy();
+        if (v != m.enabled) setEnabled(i, v);
+    }
+    if (!m.bindChecked.empty()) {
+        const bool v = m.bindChecked.evaluate(scope).truthy();
+        if (v != m.checked) {
+            m.checked = v;
+            touched();
+        }
+    }
+    for (size_t c = 0; c < nodes_[static_cast<size_t>(i)].classIf.size(); ++c) {
+        const bool on = nodes_[static_cast<size_t>(i)].classIf[c].second.evaluate(scope).truthy();
+        const std::string cls = nodes_[static_cast<size_t>(i)].classIf[c].first;
+        if (on) addClass(i, cls);
+        else removeClass(i, cls);
+    }
+}
+
+// ============================================================================ lists
+
+int UiInstance::itemOf(int i, int* list) const {
+    for (; i >= 0; i = nodes_[static_cast<size_t>(i)].parent) {
+        const Node& n = nodes_[static_cast<size_t>(i)];
+        if (n.listIndex >= 0 && n.parent >= 0 && nodes_[static_cast<size_t>(n.parent)].list) {
+            if (list) *list = n.parent;
+            return n.listIndex;
+        }
+    }
+    return -1;
+}
+
+void UiInstance::setListCount(int list, int count) {
+    if (!isAlive(list) || !nodes_[static_cast<size_t>(list)].list) return;
+    Node::ListData& data = *nodes_[static_cast<size_t>(list)].list;
+    data.count = std::max(0, count);
+    if (data.items.size() > static_cast<size_t>(data.count)) data.items.resize(static_cast<size_t>(data.count));
+    for (int r : data.rows) nodes_[static_cast<size_t>(r)].listIndex = -1;  // rebound by the next layout
+    layoutDirty_ = true;
+    touched();
+}
+
+int UiInstance::listCount(int list) const {
+    return isAlive(list) && nodes_[static_cast<size_t>(list)].list ? nodes_[static_cast<size_t>(list)].list->count : 0;
+}
+
+void UiInstance::setListItem(int list, int item, const std::string& field, Value value) {
+    if (!isAlive(list) || !nodes_[static_cast<size_t>(list)].list || item < 0) return;
+    Node::ListData& data = *nodes_[static_cast<size_t>(list)].list;
+    if (item >= data.count) setListCount(list, item + 1);
+    if (data.items.size() <= static_cast<size_t>(item)) data.items.resize(static_cast<size_t>(item) + 1);
+    auto& fields = data.items[static_cast<size_t>(item)];
+    for (auto& [k, v] : fields)
+        if (k == field) {
+            v = std::move(value);
+            touched();
+            return;
+        }
+    fields.emplace_back(field, std::move(value));
+    touched();
+}
+
+void UiInstance::scrollToItem(int list, int item) {
+    if (!isAlive(list) || !nodes_[static_cast<size_t>(list)].list) return;
+    Node& n = nodes_[static_cast<size_t>(list)];
+    const float pitch = n.desc.itemSize + n.desc.layout.gap;
+    const float top = static_cast<float>(std::max(0, item) / std::max(1, n.desc.columns)) * pitch;
+    const float viewH = std::max(0.0f, n.rect.h - n.desc.layout.padding.vertical());
+    if (top < n.scroll.y) n.scroll.y = top;
+    else if (top + n.desc.itemSize > n.scroll.y + viewH) n.scroll.y = top + n.desc.itemSize - viewH;
+    layoutDirty_ = true;
+    touched();
+}
+
+void UiInstance::layoutList(int i, const Rect& inner) {
+    // only the rows in view exist: each shows the item at its place, and scrolling gives them other items
+    const ElementDesc& d = nodes_[static_cast<size_t>(i)].desc;
+    const auto data = nodes_[static_cast<size_t>(i)].list;
+    const int cols = std::max(1, d.columns);
+    const float itemH = std::max(1.0f, d.itemSize), gap = d.layout.gap, pitch = itemH + gap;
+    const int count = data->count == 0 && preview_ ? 8 : data->count;  // the editor shows a few rows of an empty list
+    const int lines = (count + cols - 1) / cols;
+    const float contentH = lines > 0 ? static_cast<float>(lines) * pitch - gap : 0.0f;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    n.contentSize = {inner.w, contentH + d.layout.padding.bottom};
+    n.scroll = {0.0f, std::clamp(n.scroll.y, 0.0f, std::max(0.0f, contentH - inner.h))};
+    const int first = static_cast<int>(n.scroll.y / pitch);
+    const int inView = (static_cast<int>(std::ceil(inner.h / pitch)) + 1) * cols;
+    const int needed = data->row ? std::clamp(count - first * cols, 0, inView) : 0;
+    const bool dirty = layoutDirty_;
+    while (static_cast<int>(data->rows.size()) < needed) {
+        const int row = instantiate(*data->row, i, data->row->name);
+        if (row < 0) break;
+        nodes_[static_cast<size_t>(row)].listIndex = -1;
+        data->rows.push_back(row);
+    }
+    layoutDirty_ = dirty;
+    const float colW = std::max(0.0f, (inner.w - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
+    const float scrollY = nodes_[static_cast<size_t>(i)].scroll.y;
+    for (size_t k = 0; k < data->rows.size(); ++k) {
+        const int row = data->rows[k];
+        if (!isAlive(row)) continue;
+        Node& r = nodes_[static_cast<size_t>(row)];
+        if (static_cast<int>(k) >= needed) {
+            r.visible = false;  // not in view: kept for later
+            continue;
+        }
+        r.visible = true;
+        const int item = first * cols + static_cast<int>(k);
+        if (r.listIndex != item) {  // shows another item now: its bindings at once, before it is measured
+            r.listIndex = item;
+            r.tag = item;
+            r.styleState = ~0u;
+            std::vector<int> stack{row};
+            while (!stack.empty()) {
+                const int c = stack.back();
+                stack.pop_back();
+                if (nodes_[static_cast<size_t>(c)].hasBindings) bind(c);
+                if (!nodes_[static_cast<size_t>(c)].styled) resolveStyle(nodes_[static_cast<size_t>(c)], 0.0f);  // a new row: drawn styled at once
+                const auto& children = nodes_[static_cast<size_t>(c)].children;
+                stack.insert(stack.end(), children.begin(), children.end());
+            }
+        }
+        const int line = item / cols, col = item % cols;
+        layoutNode(row, {inner.x + static_cast<float>(col) * (colW + gap), inner.y + static_cast<float>(line) * pitch - scrollY, colW, itemH});
+    }
+}
+
+// ============================================================================ animations
+
+namespace {
+
+// Where an animation is at `time` seconds: the eased 0..1 (may overshoot) and whether it has ended.
+float animationPhase(const AnimationDesc& a, float time, bool& ended) {
+    const float duration = std::max(a.duration, 1e-4f);
+    const float t = std::max(0.0f, time - a.delay);
+    const float total = a.repeat > 0 ? duration * static_cast<float>(a.repeat) : 0.0f;
+    ended = a.repeat > 0 && t >= total;
+    float phase;
+    int cycle;
+    if (ended) {
+        cycle = a.repeat - 1;
+        phase = 1.0f;
+    } else {
+        cycle = static_cast<int>(t / duration);
+        phase = t / duration - static_cast<float>(cycle);
+    }
+    if (a.alternate && (cycle & 1)) phase = 1.0f - phase;
+    return ease(a.easing, phase);
+}
+
+// The value of one property at `e` (0..1, may overshoot: then the outer keys extrapolate). False if no key has it.
+template <class T, class Get, class Mix>
+bool sampleKeys(const std::vector<AnimationKey>& keys, float e, Get get, Mix mix, T& out) {
+    const AnimationKey* first = nullptr;
+    const AnimationKey* prev = nullptr;
+    const AnimationKey* next = nullptr;
+    const AnimationKey* last = nullptr;
+    const AnimationKey* beforeLast = nullptr;
+    const AnimationKey* second = nullptr;
+    for (const AnimationKey& k : keys) {
+        if (!get(k)) continue;
+        if (!first) first = &k;
+        else if (!second) second = &k;
+        beforeLast = last;
+        last = &k;
+        if (k.time <= e) prev = &k;
+        else if (!next) next = &k;
+    }
+    if (!first) return false;
+    const AnimationKey* a = prev;
+    const AnimationKey* b = next;
+    if (!a && !b) return false;
+    if (!a) {  // before the first key: extrapolate its first segment backwards (undershoot)
+        if (!second || e >= 0.0f) {
+            out = *get(*first);
+            return true;
+        }
+        a = first;
+        b = second;
+    } else if (!b) {  // after the last key: extrapolate the last segment (overshoot)
+        if (!beforeLast || e <= 1.0f) {
+            out = *get(*last);
+            return true;
+        }
+        a = beforeLast;
+        b = last;
+    }
+    const float span = b->time - a->time;
+    const float u = span > 1e-6f ? (e - a->time) / span : 1.0f;
+    out = mix(*get(*a), *get(*b), u);
+    return true;
+}
+
+Vec2 mixVec(Vec2 a, Vec2 b, float u) { return {a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u}; }
+
+}  // namespace
+
+std::shared_ptr<const AnimationDesc> UiInstance::animation(std::string_view name) const {
+    if (name.empty()) return nullptr;
+    auto it = animations_.find(std::string(name));
+    if (it != animations_.end()) return it->second;
+    if (const AnimationDesc* b = builtinAnimation(name)) return std::shared_ptr<const AnimationDesc>(std::shared_ptr<const AnimationDesc>{}, b);
+    return nullptr;
+}
+
+bool UiInstance::play(int i, std::string_view name) {
+    auto anim = animation(name);
+    if (!anim || !isAlive(i)) return false;
+    play(i, std::move(anim));
+    return true;
+}
+
+void UiInstance::play(int i, std::shared_ptr<const AnimationDesc> animation) {
+    if (!isAlive(i) || !animation) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    std::erase_if(n.animations, [&](const Node::Animation& a) { return !a.hide && a.desc->name == animation->name; });
+    n.animations.push_back({std::move(animation), 0.0f, false, false});
+    touched();
+}
+
+void UiInstance::stop(int i, std::string_view name) {
+    if (!isAlive(i)) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    bool hide = false;
+    std::erase_if(n.animations, [&](const Node::Animation& a) {
+        const bool match = name.empty() || a.desc->name == name;
+        if (match && a.hide) hide = true;
+        return match;
+    });
+    touched();
+    if (hide) hideNow(i);
+}
+
+bool UiInstance::isPlaying(int i, std::string_view name) const {
+    if (!isAlive(i)) return false;
+    for (const Node::Animation& a : nodes_[static_cast<size_t>(i)].animations)
+        if (!a.done && (name.empty() || a.desc->name == name)) return true;
+    return false;
+}
+
+Vec2 UiInstance::unTransform(const Node& n, Vec2 p) {
+    const ResolvedStyle& s = n.look;
+    if (s.translate == Vec2{} && s.scale == Vec2{1.0f, 1.0f}) return p;
+    const Vec2 c = n.rect.center();
+    const float sx = std::fabs(s.scale.x) > 1e-4f ? s.scale.x : 1e-4f;
+    const float sy = std::fabs(s.scale.y) > 1e-4f ? s.scale.y : 1e-4f;
+    return {c.x + (p.x - c.x - s.translate.x) / sx, c.y + (p.y - c.y - s.translate.y) / sy};
+}
+
+Vec2 UiInstance::toLocal(int i, Vec2 p) const {
+    if (!isAlive(i)) return p;
+    int chain[64];
+    int count = 0;
+    for (int k = i; k >= 0 && count < 64; k = nodes_[static_cast<size_t>(k)].parent) chain[count++] = k;
+    while (count > 0) p = unTransform(nodes_[static_cast<size_t>(chain[--count])], p);  // the root's first
+    return p;
+}
+
+void UiInstance::animate(Node& n, float dt) {
+    n.look = n.shown;
+    if (n.animations.empty()) return;
+    bool hideEnded = false;
+    for (size_t k = 0; k < n.animations.size();) {
+        Node::Animation& run = n.animations[k];
+        if (!run.done) run.time += dt;
+        const AnimationDesc& a = *run.desc;
+        bool ended = false;
+        const float e = animationPhase(a, run.time, ended);
+        if (ended && !a.hold && !run.hide) {  // the element looks as before
+            n.animations.erase(n.animations.begin() + static_cast<ptrdiff_t>(k));
+            touched();
+            continue;
+        }
+        if (ended) {
+            run.done = true;
+            hideEnded |= run.hide;
+        }
+        float opacity;
+        if (sampleKeys(a.keys, e, [](const AnimationKey& key) { return key.opacity ? &*key.opacity : nullptr; },
+                       [](float x, float y, float u) { return x + (y - x) * u; }, opacity))
+            n.look.opacity *= std::clamp(opacity, 0.0f, 1.0f);
+        Vec2 v;
+        if (sampleKeys(a.keys, e, [](const AnimationKey& key) { return key.translate ? &*key.translate : nullptr; }, mixVec, v)) {
+            n.look.translate.x += v.x;
+            n.look.translate.y += v.y;
+        }
+        if (sampleKeys(a.keys, e, [](const AnimationKey& key) { return key.scale ? &*key.scale : nullptr; }, mixVec, v)) {
+            n.look.scale.x *= v.x;
+            n.look.scale.y *= v.y;
+        }
+        auto color = [&](std::optional<ColorValue> AnimationKey::* member, Color& out) {
+            std::optional<ColorValue> c;
+            auto get = [&](const AnimationKey& key) -> const std::optional<ColorValue>* { return (key.*member) ? &(key.*member) : nullptr; };
+            auto mix = [&](const std::optional<ColorValue>& x, const std::optional<ColorValue>& y, float u) {
+                Color m = lerp(resolveColor(*x), resolveColor(*y), u);
+                m = {std::clamp(m.r, 0.0f, 1.0f), std::clamp(m.g, 0.0f, 1.0f), std::clamp(m.b, 0.0f, 1.0f), std::clamp(m.a, 0.0f, 1.0f)};
+                return std::optional<ColorValue>(ColorValue{m, {}});
+            };
+            if (sampleKeys(a.keys, e, get, mix, c) && c) out = resolveColor(*c);
+        };
+        color(&AnimationKey::background, n.look.background);
+        color(&AnimationKey::color, n.look.color);
+        color(&AnimationKey::tint, n.look.tint);
+        color(&AnimationKey::borderColor, n.look.borderColor);
+        color(&AnimationKey::fillColor, n.look.fillColor);
+        ++k;
+    }
+    touched();
+    if (hideEnded) hideNow(static_cast<int>(&n - nodes_.data()));
+}
+
 // ============================================================================ frame
 
 void UiInstance::setView(float width, float height) {
@@ -584,6 +1153,11 @@ void UiInstance::update(float dt, ExpressionScope* game) {
     ExpressionScope* saved = game_;
     if (game) game_ = game;
     caretTime_ += dt;
+    if (localization_ != Localization::instance().version()) {  // another language: options and placeholders too
+        localization_ = Localization::instance().version();
+        layoutDirty_ = true;
+        touched();
+    }
     for (size_t idx = 0; idx < nodes_.size(); ++idx) {
         Node& n = nodes_[idx];
         if (!n.alive) continue;
@@ -611,42 +1185,7 @@ void UiInstance::update(float dt, ExpressionScope* game) {
                 }
             }
         }
-        if (!n.hasBindings) continue;
-        const int i = static_cast<int>(idx);
-        Scope scope(*this, i, game_);
-        if (!n.bindText.empty()) {
-            std::string t = n.bindText.evaluate(scope);
-            if (t != nodes_[idx].text) setText(i, std::move(t));
-        }
-        Node& m = nodes_[idx];
-        if (!m.bindValue.empty()) {
-            const float v = static_cast<float>(m.bindValue.evaluate(scope).asNumber());
-            if (v != m.value && pressed_ != i) {  // a slider being dragged keeps the player's value
-                m.value = v;
-                touched();
-            }
-        }
-        if (!m.bindVisible.empty()) {
-            const bool v = m.bindVisible.evaluate(scope).truthy();
-            if (v != m.visible) setVisible(i, v);
-        }
-        if (!m.bindEnabled.empty()) {
-            const bool v = m.bindEnabled.evaluate(scope).truthy();
-            if (v != m.enabled) setEnabled(i, v);
-        }
-        if (!m.bindChecked.empty()) {
-            const bool v = m.bindChecked.evaluate(scope).truthy();
-            if (v != m.checked) {
-                m.checked = v;
-                touched();
-            }
-        }
-        for (size_t c = 0; c < nodes_[idx].classIf.size(); ++c) {
-            const bool on = nodes_[idx].classIf[c].second.evaluate(scope).truthy();
-            const std::string cls = nodes_[idx].classIf[c].first;
-            if (on) addClass(i, cls);
-            else removeClass(i, cls);
-        }
+        if (n.hasBindings) bind(static_cast<int>(idx));
     }
     // styles of what is shown (hidden subtrees keep theirs until they appear)
     std::vector<int> stack{0};
@@ -656,6 +1195,8 @@ void UiInstance::update(float dt, ExpressionScope* game) {
         Node& n = nodes_[static_cast<size_t>(i)];
         if (!n.alive || !n.visible) continue;
         resolveStyle(n, dt);
+        animate(n, dt);
+        if (!n.alive || !n.visible) continue;  // a hide animation ended
         stack.insert(stack.end(), n.children.begin(), n.children.end());
     }
     if (dropdown_ >= 0 && !isShown(dropdown_)) setDropdown(-1);
@@ -683,16 +1224,22 @@ Vec2 UiInstance::measure(int i, float maxWidth) {
     const ElementType t = n.desc.type;
     if (hasLabel(t)) {
         std::string text = displayText(i);
-        if (t == ElementType::InputField && text.empty()) text = n.desc.placeholder;
+        if (t == ElementType::InputField && text.empty()) text = localize(n.desc.placeholder);
         float extra = 0.0f;
         if (t == ElementType::Toggle) extra = s.fontSize * 1.1f + s.fontSize * 0.4f;
         if (t == ElementType::Dropdown) extra = s.fontSize * 1.0f;
         const float lineH = resources_ ? resources_->lineHeight(s.font, s.fontSize) : s.fontSize * 1.2f;
         Vec2 ts{0.0f, lineH};
-        if (!text.empty()) {
+        if (t == ElementType::InputField && n.desc.multiline && !n.desc.password) {
+            ts = textLayout(i, text, innerMax > 0 ? std::max(1.0f, innerMax) : 0.0f, 0.0f).size;
+        } else if (isRichText(i)) {
+            const bool wrap = s.wrap && t != ElementType::Toggle;
+            ts = textLayout(i, text, wrap && innerMax > 0 ? std::max(1.0f, innerMax - extra) : 0.0f, 0.0f).size;
+        } else if (!text.empty()) {
             const float wrapW = s.wrap && innerMax > 0 ? std::max(1.0f, innerMax - extra) : 0.0f;
             ts = resources_ ? resources_->measureText(s.font, s.fontSize, text, wrapW)
                             : Vec2{s.fontSize * 0.5f * static_cast<float>(utf8Count(text)), lineH};
+            ts.y *= s.lineSpacing;
         }
         cw = ts.x + extra;
         ch = std::max(ts.y, lineH);
@@ -835,6 +1382,10 @@ void UiInstance::layoutNode(int i, const Rect& r) {
     const LayoutDesc& l = n.desc.layout;
     const Rect inner{r.x + l.padding.left, r.y + l.padding.top, std::max(0.0f, r.w - l.padding.horizontal()),
                      std::max(0.0f, r.h - l.padding.vertical())};
+    if (n.list) {
+        layoutList(i, inner);
+        return;
+    }
     const bool scrolls = n.desc.type == ElementType::ScrollView;
     for (int pass = 0; pass < 2; ++pass) {
         Rect content = inner;
@@ -1034,7 +1585,7 @@ void UiInstance::layoutWrap(int i, const Rect& inner) {
 bool UiInstance::scrollbar(int i, Rect& track, Rect& thumb) const {
     if (!isAlive(i)) return false;
     const Node& n = nodes_[static_cast<size_t>(i)];
-    if (n.desc.type != ElementType::ScrollView || !n.desc.scrollVertical) return false;
+    if (!scrolls(n.desc.type) || !n.desc.scrollVertical) return false;
     const float viewH = n.rect.h;
     const float contentH = n.contentSize.y + n.desc.layout.padding.top;
     if (contentH <= viewH + 0.5f || viewH <= 0.0f) return false;
@@ -1050,6 +1601,22 @@ bool UiInstance::scrollbar(int i, Rect& track, Rect& thumb) const {
 
 void UiInstance::setText(int i, std::string text) {
     if (!isAlive(i)) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (n.desc.type != ElementType::InputField) {
+        if (isLocalizationKey(text)) {
+            n.keyText.parse(text);
+            n.hasBindings = true;
+            Scope scope(*this, i, game_);
+            text = n.keyText.evaluate(scope);
+        } else {
+            n.keyText = TextTemplate{};
+            if (text.size() > 1 && text[0] == '@' && text[1] == '@') text.erase(0, 1);
+        }
+    }
+    assignText(i, std::move(text));
+}
+
+void UiInstance::assignText(int i, std::string text) {
     Node& n = nodes_[static_cast<size_t>(i)];
     if (n.text == text) return;
     n.text = std::move(text);
@@ -1089,11 +1656,41 @@ void UiInstance::setChecked(int i, bool checked, bool notify) {
 void UiInstance::setVisible(int i, bool visible) {
     if (!isAlive(i)) return;
     Node& n = nodes_[static_cast<size_t>(i)];
-    if (n.visible == visible) return;
-    n.visible = visible;
+    if (visible) {
+        if (n.visible && !n.hiding) return;
+        n.hiding = false;
+        std::erase_if(n.animations, [](const Node::Animation& a) { return a.hide; });
+        n.visible = true;
+        layoutDirty_ = true;
+        touched();
+        if (!n.desc.showAnimation.empty()) play(i, n.desc.showAnimation);
+        return;
+    }
+    if (!n.visible || n.hiding) return;
+    std::shared_ptr<const AnimationDesc> anim = n.desc.hideAnimation.empty() ? nullptr : animation(n.desc.hideAnimation);
+    if (anim && isShown(i)) {  // stays until the animation ends; input leaves it now
+        std::erase_if(n.animations, [&](const Node::Animation& a) { return a.desc->name == n.desc.showAnimation; });
+        n.animations.push_back({std::move(anim), 0.0f, true, false});
+        n.hiding = true;
+        touched();
+        releaseInside(i);
+    } else {
+        hideNow(i);
+    }
+}
+
+void UiInstance::hideNow(int i) {
+    Node& n = nodes_[static_cast<size_t>(i)];
+    n.hiding = false;
+    std::erase_if(n.animations, [](const Node::Animation& a) { return a.hide; });
+    n.visible = false;
     layoutDirty_ = true;
     touched();
-    if (!visible) {
+    releaseInside(i);
+}
+
+void UiInstance::releaseInside(int i) {
+    {
         auto inside = [&](int k) {
             for (; k >= 0; k = nodes_[static_cast<size_t>(k)].parent)
                 if (k == i) return true;
@@ -1205,6 +1802,8 @@ void UiInstance::destroy(int i) {
         if (pressed_ == k) pressed_ = -1;
         if (dropdown_ == k) dropdown_ = -1;
         if (scrollDrag_ == k) scrollDrag_ = -1;
+        if (linkNode_ == k) linkNode_ = link_ = -1;
+        if (linkDownNode_ == k) linkDownNode_ = linkDown_ = -1;
         stack.insert(stack.end(), n.children.begin(), n.children.end());
     }
     auto& siblings = nodes_[static_cast<size_t>(nodes_[static_cast<size_t>(i)].parent)].children;
@@ -1234,7 +1833,7 @@ void UiInstance::runActions(int node, const std::vector<ActionDesc>& actions, Ex
             case ActionKind::Show: setVisible(t, true); break;
             case ActionKind::Hide: setVisible(t, false); break;
             case ActionKind::Toggle:
-                if (isAlive(t)) setVisible(t, !nodes_[static_cast<size_t>(t)].visible);
+                if (isAlive(t)) setVisible(t, !wantsVisible(t));
                 break;
             case ActionKind::AddClass: addClass(t, a.value); break;
             case ActionKind::RemoveClass: removeClass(t, a.value); break;
@@ -1262,6 +1861,10 @@ void UiInstance::runActions(int node, const std::vector<ActionDesc>& actions, Ex
             case ActionKind::Close:
                 if (host_) host_->close(*this);
                 break;
+            case ActionKind::Play:
+                if (isAlive(t) && !play(t, a.value)) problems_.push_back("no animation \"" + a.value + "\"");
+                break;
+            case ActionKind::Stop: stop(t, a.value); break;
             case ActionKind::Count: break;
         }
     }
@@ -1308,17 +1911,18 @@ void UiInstance::cancel() {
 
 int UiInstance::hitNode(int i, Vec2 p) const {
     const Node& n = nodes_[static_cast<size_t>(i)];
-    if (!n.alive || !n.visible) return -1;
+    if (!n.alive || !n.visible || n.hiding) return -1;
+    p = unTransform(n, p);
     const bool inside = n.rect.contains(p);
-    const bool clips = n.desc.layout.clip || n.desc.type == ElementType::ScrollView;
+    const bool clips = n.desc.layout.clip || scrolls(n.desc.type);
     if (clips && !inside) return -1;
     for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         const int h = hitNode(*it, p);
         if (h >= 0) return h;
     }
     if (!inside || n.desc.ignorePointer) return -1;
-    const ResolvedStyle& s = n.shown;
-    const bool solid = isInteractive(n.desc.type) || n.desc.type == ElementType::ScrollView || s.background.a > 0.01f ||
+    const ResolvedStyle& s = n.look;
+    const bool solid = isInteractive(n.desc.type) || scrolls(n.desc.type) || s.background.a > 0.01f ||
                        (s.image != 0 && n.desc.type == ElementType::Image) || (s.borderWidth > 0.0f && s.borderColor.a > 0.01f);
     return solid ? i : -1;
 }
@@ -1335,14 +1939,17 @@ int UiInstance::interactiveAncestor(int i) const {
 
 int UiInstance::scrollAncestor(int i) const {
     for (; i >= 0; i = nodes_[static_cast<size_t>(i)].parent)
-        if (nodes_[static_cast<size_t>(i)].desc.type == ElementType::ScrollView) return i;
+        if (scrolls(nodes_[static_cast<size_t>(i)].desc.type)) return i;
     return -1;
 }
 
 bool UiInstance::focusable(int i) const {
     if (!isAlive(i)) return false;
     const Node& n = nodes_[static_cast<size_t>(i)];
-    return isInteractive(n.desc.type) && isShown(i) && enabledChain(i);
+    if (!isInteractive(n.desc.type) || !isShown(i) || !enabledChain(i)) return false;
+    for (int k = i; k >= 0; k = nodes_[static_cast<size_t>(k)].parent)
+        if (nodes_[static_cast<size_t>(k)].hiding) return false;
+    return true;
 }
 
 float UiInstance::dropdownItemHeight() const {
@@ -1411,6 +2018,7 @@ void UiInstance::pointerButton(int button, bool pressed, bool released, int over
 }
 
 void UiInstance::sliderFromPointer(int i, Vec2 p) {
+    p = toLocal(i, p);
     const Node& n = nodes_[static_cast<size_t>(i)];
     const float handle = n.rect.h * 0.5f;
     const float span = std::max(1.0f, n.rect.w - 2.0f * handle);
@@ -1469,12 +2077,14 @@ void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
         changed = true;
         return true;
     };
+    const bool multi = n.desc.multiline && !password;
     auto insertText = [&](std::string_view s) {
         std::string add;
         for (size_t k = 0; k < s.size(); ++k) {
             const char ch = s[k];
-            if (ch == '\r' && k + 1 < s.size() && s[k + 1] == '\n') continue;  // CR LF: one space
-            if (ch == '\n' || ch == '\r' || ch == '\t') add += ' ';
+            if (ch == '\r' && k + 1 < s.size() && s[k + 1] == '\n') continue;  // CR LF: one space (one line break)
+            if (ch == '\n' || ch == '\r') add += multi ? '\n' : ' ';
+            else if (ch == '\t') add += ' ';
             else if (static_cast<unsigned char>(ch) >= 0x20 && ch != 0x7F) add += ch;
         }
         if (n.desc.maxLength > 0) {  // whole characters only; the selection makes room
@@ -1535,10 +2145,40 @@ void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
         else if (a != c && !in.shift) moveCaret(selHi(), false);
         else moveCaret(nextCodepoint(t, c), in.shift);
     }
-    if (in.home) moveCaret(0, in.shift);
-    if (in.end) moveCaret(static_cast<int>(t.size()), in.shift);
+    const bool lines = multi && (in.home || in.end || in.lineUp || in.lineDown || in.pageUp || in.pageDown);
+    if (lines) {  // by lines: Home / End of the line (Ctrl: of the text), Up / Down keep the x they started at
+        Vec2 origin;
+        const TextLayout& l = fieldLayout(i, origin);
+        UiResources& res = measurer();
+        const uint32_t shown = shownOffset(i, c);
+        const int line = l.lineOf(shown);
+        const bool vertical = in.lineUp || in.lineDown || in.pageUp || in.pageDown;
+        if (!vertical) n.caretGoal = -1.0f;
+        else if (n.caretGoal < 0.0f) n.caretGoal = l.caretX(shown, res);
+        if (in.home) moveCaret(word ? 0 : textOffset(i, l.lines[static_cast<size_t>(line)].begin), in.shift);
+        if (in.end) moveCaret(word ? static_cast<int>(t.size()) : textOffset(i, l.caretOnLine(line, 1e30f, res)), in.shift);
+        if (vertical) {
+            const float viewH = std::max(1.0f, n.rect.h - n.desc.layout.padding.vertical());
+            const float lineH = std::max(1.0f, l.lines[static_cast<size_t>(line)].height);
+            const int page = std::max(1, static_cast<int>(viewH / lineH) - 1);
+            const int step = in.lineUp ? -1 : in.lineDown ? 1 : in.pageUp ? -page : page;
+            const int target = line + step;
+            if (target < 0) moveCaret(0, in.shift);
+            else if (target >= static_cast<int>(l.lines.size())) moveCaret(static_cast<int>(t.size()), in.shift);
+            else moveCaret(textOffset(i, l.caretOnLine(target, n.caretGoal, res)), in.shift);
+        }
+    } else {
+        if (in.home) moveCaret(0, in.shift);
+        if (in.end) moveCaret(static_cast<int>(t.size()), in.shift);
+    }
+    if (!lines || !(in.lineUp || in.lineDown || in.pageUp || in.pageDown)) {
+        if (in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || in.paste || in.cut) n.caretGoal = -1.0f;
+    }
+    const bool newline = multi && in.enter && !word;  // Enter: a new line; Ctrl+Enter submits
+    if (newline) insertText("\n");
     const bool shortcut = shortcuts && (in.selectAll || in.copy || in.cut || in.paste);
-    if (in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || shortcut) {
+    const bool acted = in.typed.size() || in.backspace || in.del || in.left || in.right || in.home || in.end || shortcut || lines || newline;
+    if (acted) {
         caretTime_ = 0.0f;
         touched();
     }
@@ -1546,7 +2186,8 @@ void UiInstance::editText(Node& n, const UiInputFrame& in, UiInputResult& r) {
         layoutDirty_ = true;
         change(i);
     }
-    if (in.enter && isAlive(i)) submit(i);
+    if (acted && isAlive(i)) scrollToCaret(i);  // (the wheel may have scrolled it away: that stays until the caret moves)
+    if (in.enter && !newline && isAlive(i)) submit(i);
     if (in.escape) focus(-1);
 }
 
@@ -1571,6 +2212,30 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             touched();
         }
     }
+    // rich text links: hover, and a click (press and release on the same link)
+    {
+        int link = -1, node = -1;
+        if (in.hasPointer && !overPopup && pressed_ < 0) {
+            link_ = -1;
+            node = linkUnder(0, in.pointer);
+            link = node >= 0 ? link_ : -1;
+        }
+        if (node != linkNode_ || link != link_) touched();
+        linkNode_ = node;
+        link_ = link;
+        if (node >= 0) r.pointerOver = true;
+        if (in.pressed && in.hasPointer) {
+            linkDownNode_ = node;
+            linkDown_ = link;
+        }
+        if (in.released) {
+            if (node >= 0 && node == linkDownNode_ && link == linkDown_ && host_ && nodes_[static_cast<size_t>(node)].textCache) {
+                const std::vector<std::string>& links = nodes_[static_cast<size_t>(node)].textCache->layout.links;
+                if (link >= 0 && static_cast<size_t>(link) < links.size()) host_->link(*this, node, std::string(links[static_cast<size_t>(link)]));
+            }
+            linkDownNode_ = linkDown_ = -1;
+        }
+    }
     // pointer events: what the pointer is over (any element that takes it; an open popup covers them) and the buttons
     {
         pointer_ = in.pointer;
@@ -1586,7 +2251,17 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
         pointerButton(1, (in.otherPressed & 2u) != 0 && in.hasPointer, (in.otherReleased & 2u) != 0, over, in);
         pointerButton(2, (in.otherPressed & 4u) != 0 && in.hasPointer, (in.otherReleased & 4u) != 0, over, in);
     }
-    if (in.hasPointer && (in.wheel.x != 0.0f || in.wheel.y != 0.0f) && hit >= 0 && !overPopup) {
+    clickClock_ += in.dt;
+    const bool wheel = in.hasPointer && (in.wheel.x != 0.0f || in.wheel.y != 0.0f) && hit >= 0 && !overPopup;
+    const int wheelField = wheel ? interactiveAncestor(hit) : -1;
+    if (wheelField >= 0 && nodes_[static_cast<size_t>(wheelField)].desc.type == ElementType::InputField && nodes_[static_cast<size_t>(wheelField)].desc.multiline) {
+        Node& f = nodes_[static_cast<size_t>(wheelField)];  // a multi-line text field scrolls its lines
+        Vec2 origin;
+        const TextLayout& l = fieldLayout(wheelField, origin);
+        const float viewH = std::max(0.0f, f.rect.h - f.desc.layout.padding.vertical());
+        f.scroll.y = std::clamp(f.scroll.y - in.wheel.y * kWheelStep, 0.0f, std::max(0.0f, l.size.y - viewH));
+        touched();
+    } else if (wheel) {
         const int sv = scrollAncestor(hit);
         if (sv >= 0) {
             Node& n = nodes_[static_cast<size_t>(sv)];
@@ -1597,6 +2272,11 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             layoutDirty_ = true;
             touched();
         }
+    }
+    if (in.pressed && in.hasPointer && hit >= 0 && !overPopup) {  // a press on a list's row selects its item
+        int list = -1;
+        const int item = itemOf(hit, &list);
+        if (item >= 0) setValue(list, static_cast<float>(item), true);
     }
     if (in.pressed && in.hasPointer) {
         navigating_ = false;
@@ -1625,6 +2305,27 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             if (t == ElementType::InputField || t == ElementType::Slider) focus(target);
             else if (focused_ >= 0 && nodes_[static_cast<size_t>(focused_)].desc.type == ElementType::InputField) focus(-1);
             if (t == ElementType::Slider) sliderFromPointer(target, in.pointer);
+            if (t == ElementType::InputField) {  // the caret where it was clicked (Shift: the selection grows); a double click selects a word
+                Node& f = nodes_[static_cast<size_t>(target)];
+                f.caret = caretFromPointer(target, in.pointer);
+                if (!in.shift) f.anchor = f.caret;
+                const bool twice = lastClickNode_ == target && clickClock_ - lastClick_ < 0.4f &&
+                                   std::fabs(in.pointer.x - lastClickAt_.x) < 6.0f && std::fabs(in.pointer.y - lastClickAt_.y) < 6.0f;
+                if (twice && !f.desc.password) {
+                    f.anchor = f.caret > 0 && charClass(f.text[static_cast<size_t>(f.caret - 1)]) == CharClass::Word ? prevWord(f.text, f.caret) : f.caret;
+                    int e = f.caret;
+                    while (e < static_cast<int>(f.text.size()) && charClass(f.text[static_cast<size_t>(e)]) == CharClass::Word) ++e;
+                    f.caret = e;
+                    lastClickNode_ = -1;
+                } else {
+                    lastClickNode_ = target;
+                    lastClick_ = clickClock_;
+                    lastClickAt_ = in.pointer;
+                }
+                f.caretGoal = -1.0f;
+                caretTime_ = 0.0f;
+                scrollToCaret(target);
+            }
             touched();
         } else if (focused_ >= 0) {
             focus(-1);  // a click on nothing takes the focus away (text fields stop typing)
@@ -1632,6 +2333,15 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
     }
     if (in.down && pressed_ >= 0 && isAlive(pressed_) && nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::Slider && in.hasPointer)
         sliderFromPointer(pressed_, in.pointer);
+    if (in.down && !in.pressed && pressed_ >= 0 && isAlive(pressed_) && pressed_ == focused_ && in.hasPointer &&
+        nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::InputField) {  // dragging selects
+        Node& f = nodes_[static_cast<size_t>(pressed_)];
+        const int c = caretFromPointer(pressed_, in.pointer);
+        if (c != f.caret) {
+            f.caret = c;
+            scrollToCaret(pressed_);
+        }
+    }
     if (in.down && scrollDrag_ >= 0 && isAlive(scrollDrag_) && in.hasPointer) {
         Rect track, thumb;
         if (scrollbar(scrollDrag_, track, thumb)) {

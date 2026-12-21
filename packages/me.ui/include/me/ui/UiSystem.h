@@ -54,6 +54,11 @@ public:
     static void unregisterLoaders();
 };
 
+// The project's string tables (Assets/Localization/<code>.json, UiLocalization.h) in Localization: read when a
+// project opens and again when a file changes (checked about once a second). The first time it picks the
+// system's language unless game code chose one.
+void refreshLocalization(bool force = false);
+
 // The UiResources of a world: documents from UiAssets (recording which ones a document used, so it
 // reloads when any of them changes), text and images from whoever draws (UiRender sets them).
 class WorldResources final : public UiResources {
@@ -61,6 +66,7 @@ public:
     Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) override;
     void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out) override;
     float lineHeight(AssetId font, float size) override;
+    float ascent(AssetId font, float size) override;
     bool imageSize(AssetId image, Vec2& out) override;
     std::shared_ptr<const DocumentDesc> document(AssetId id) override;
     std::shared_ptr<const StyleSheetDesc> styleSheet(AssetId id) override;
@@ -86,7 +92,8 @@ public:
         Vec2 origin;
         float scale = 1.0f;
         Vec2 drawnSize;                  // document units
-        bool visible() const { return (flags & kUiHidden) == 0 && ui && ui->loaded(); }
+        bool closing = false;            // hidden, but its root's hide animation still plays
+        bool visible() const { return ((flags & kUiHidden) == 0 || closing) && ui && ui->loaded(); }
     };
 
     // interactive: a client's world (input, events, reactions); false: a preview of an edited scene.
@@ -149,6 +156,7 @@ private:
     void onEvent(int32_t type, const void* data);
     void emitSignal(Doc& doc, SignalKind kind, int node);
     void emitPointer(Doc& doc, const UiPointerEvent& event);
+    void emitLink(Doc& doc, int node, const std::string& link);
 
     struct FieldRef {
         ComponentId component = kInvalidComponent;

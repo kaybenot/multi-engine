@@ -13,7 +13,7 @@ What is planned next, roughly in order. Larger items get a design note in [docs/
 9. **Crowd optimisations.** Deltas of numeric values against acknowledged ones, priorities per component type, send rate depending on distance.
 10. **Packages.** A public package registry (one page with a list), signing package libraries, further render pipelines as separate packages (e.g. deferred).
 11. **Audio, stage 3.** Acoustic geometry from model meshes, baked probes and Steam Audio pathing, convolution reverb, effects on event tracks (filters, reverb), nested instruments, banks in game builds.
-12. **UI, stage 2.** Animations (property keyframes, show and hide transitions), virtualised long lists, multi-line text and selection in text fields, the clipboard, text localisation by keys, rich text (colours and icons in text), UI rendered to textures in the world (in-game screens), arbitrarily shaped masks.
+12. **UI, stage 3.** Stage 2 is in (animations, virtualised lists, multi-line text fields, rich text, localisation by keys: see [design/game-ui-stage2.md](docs/design/game-ui-stage2.md)). Next: UI rendered to textures in the world (in-game screens), arbitrarily shaped masks, a timeline for animations in the UI Builder.
 
 ## Recently changed
 

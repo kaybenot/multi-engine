@@ -75,6 +75,35 @@ public partial struct UiValueChanged : IEvent
     public FixedString64 Name;
 }
 
+/// <summary>A link in a rich text element (<c>&lt;link=quest42&gt;the bridge&lt;/link&gt;</c>) was clicked: quest log entries,
+/// player names in chat, words with an explanation.</summary>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnLink(in UiLinkClicked e)
+/// {
+///     string link = e.Link;   // "quest42"
+///     if (link.StartsWith("quest")) OpenQuest(int.Parse(link[5..]));
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.UiLinkClicked")]
+public partial struct UiLinkClicked : IEvent
+{
+    /// <summary>The document's .meui.</summary>
+    public AssetRef Asset;
+    /// <summary><see cref="Ui.SetTag"/> of the element or its nearest ancestor.</summary>
+    public long Tag;
+    /// <summary>The entity with the <see cref="UiDocument"/>.</summary>
+    public EntityId Document;
+    /// <summary>The text element.</summary>
+    public UiId Element;
+    /// <summary>The element's name.</summary>
+    public FixedString64 Name;
+    /// <summary>The link's id: what follows <c>link=</c>.</summary>
+    public FixedString64 Link;
+}
+
 /// <summary>Enter was pressed in a text field (a chat line, a name).</summary>
 [Event("MultiEngine.UiSubmitted")]
 public partial struct UiSubmitted : IEvent

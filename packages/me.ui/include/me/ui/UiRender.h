@@ -28,6 +28,7 @@ public:
     Vec2 measureText(AssetId font, float size, std::string_view text, float wrapWidth) override;
     void wrapLines(AssetId font, float size, std::string_view text, float wrapWidth, std::vector<std::string_view>& out) override;
     float lineHeight(AssetId font, float size) override;
+    float ascent(AssetId font, float size) override;
     bool imageSize(AssetId image, Vec2& out) override;
 
     ImFont* font(AssetId id);

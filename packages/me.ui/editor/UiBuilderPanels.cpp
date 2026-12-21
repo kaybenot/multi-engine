@@ -228,8 +228,12 @@ const char* const kTextAlignNames[] = {TR_NOOP("Left"), TR_NOOP("Center"), TR_NO
 const char* const kVerticalNames[] = {TR_NOOP("Top"), TR_NOOP("Middle"), TR_NOOP("Bottom")};
 const char* const kActionNames[] = {TR_NOOP("Send event"),   TR_NOOP("Show"),         TR_NOOP("Hide"),     TR_NOOP("Show / hide"),
                                     TR_NOOP("Add class"),    TR_NOOP("Remove class"), TR_NOOP("Toggle class"), TR_NOOP("Flash class"),
-                                    TR_NOOP("Set text"),     TR_NOOP("Set variable"), TR_NOOP("Focus"),    TR_NOOP("Close document")};
+                                    TR_NOOP("Set text"),     TR_NOOP("Set variable"), TR_NOOP("Focus"),    TR_NOOP("Close document"),
+                                    TR_NOOP("Play animation"), TR_NOOP("Stop animation")};
 static_assert(std::size(kActionNames) == static_cast<size_t>(ActionKind::Count));
+const char* const kEasingNames[] = {TR_NOOP("Linear"),   TR_NOOP("Slow start"), TR_NOOP("Slow end"),    TR_NOOP("Slow start and end"),
+                                    TR_NOOP("Pull back"), TR_NOOP("Overshoot"),  TR_NOOP("Bounce"),      TR_NOOP("Spring")};
+static_assert(std::size(kEasingNames) == static_cast<size_t>(Easing::Count));
 const char* const kStateLabels[] = {TR_NOOP("Normal"), TR_NOOP("Hover"), TR_NOOP("Pressed"), TR_NOOP("Focused"), TR_NOOP("Disabled"), TR_NOOP("Selected")};
 
 }  // namespace
@@ -240,6 +244,7 @@ struct BuilderPanels {
     std::vector<std::string> tokens;  // color tokens
     std::vector<std::string> classes; // known classes
     std::vector<std::string> events;  // event types of the viewed play world
+    std::vector<std::string> animations;  // the document's, its style sheets' and the built-in ones
 
     explicit BuilderPanels(UiBuilder& builder) : b(builder) {
         if (b.mode_ == UiBuilder::Mode::Document) {
@@ -255,6 +260,17 @@ struct BuilderPanels {
             for (const auto& [k, c] : b.sheet_.tokens) tokens.push_back(k);
             for (const StyleClass& c : b.sheet_.classes) classes.push_back(c.name);
         }
+        if (b.mode_ == UiBuilder::Mode::Document) {
+            for (const AnimationDesc& a : b.doc_.animations) animations.push_back(a.name);
+            for (AssetId id : b.doc_.styleSheets)
+                if (auto sheet = UiAssets::instance().styleSheet(id))
+                    for (const AnimationDesc& a : sheet->animations) animations.push_back(a.name);
+        } else {
+            for (const AnimationDesc& a : b.sheet_.animations) animations.push_back(a.name);
+        }
+        for (const std::string& n : builtinAnimationNames()) animations.push_back(n);
+        std::sort(animations.begin(), animations.end());
+        animations.erase(std::unique(animations.begin(), animations.end()), animations.end());
         std::sort(tokens.begin(), tokens.end());
         tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
         std::sort(classes.begin(), classes.end());
@@ -477,7 +493,12 @@ struct BuilderPanels {
         c |= floatProp(tr("Opacity"), s.opacity, in.opacity, 0.01f, 0, 1, "%.2f");
         c |= colorProp(tr("Text color"), s.color, &in.color);
         c |= optionalProp<AssetId>(tr("Font"), s.font, in.font, [&](AssetId& id) { return uib::assetField(b.context_, "##font", id, AssetType::Font); });
+        c |= optionalProp<AssetId>(tr("Bold font"), s.boldFont, in.boldFont,
+                                   [&](AssetId& id) { return uib::assetField(b.context_, "##bold", id, AssetType::Font); });
+        c |= optionalProp<AssetId>(tr("Italic font"), s.italicFont, in.italicFont,
+                                   [&](AssetId& id) { return uib::assetField(b.context_, "##italic", id, AssetType::Font); });
         c |= floatProp(tr("Font size"), s.fontSize, in.fontSize, 0.2f, 1, 1000);
+        c |= floatProp(tr("Line spacing"), s.lineSpacing, in.lineSpacing, 0.01f, 0.1f, 10, "%.2f");
         c |= enumProp(tr("Text align"), s.textAlign, in.textAlign, kTextAlignNames, 3);
         c |= enumProp(tr("Vertical align"), s.verticalAlign, in.verticalAlign, kVerticalNames, 3);
         c |= optionalProp<bool>(tr("Wrap text"), s.wrap, in.wrap, [](bool& x) { return ImGui::Checkbox("##v", &x); });
@@ -497,6 +518,18 @@ struct BuilderPanels {
         c |= optionalProp<Vec2>(tr("Shadow offset"), s.shadowOffset, in.shadowOffset, [](Vec2& v) {
             float f[2] = {v.x, v.y};
             if (!ImGui::DragFloat2("##v", f, 0.2f, -200, 200, "%.1f")) return false;
+            v = {f[0], f[1]};
+            return true;
+        });
+        c |= optionalProp<Vec2>(tr("Translate"), s.translate, in.translate, [](Vec2& v) {
+            float f[2] = {v.x, v.y};
+            if (!ImGui::DragFloat2("##v", f, 0.5f, -10000, 10000, "%.1f")) return false;
+            v = {f[0], f[1]};
+            return true;
+        });
+        c |= optionalProp<Vec2>(tr("Scale"), s.scale, in.scale, [](Vec2& v) {
+            float f[2] = {v.x, v.y};
+            if (!ImGui::DragFloat2("##v", f, 0.01f, 0, 100, "%.2f")) return false;
             v = {f[0], f[1]};
             return true;
         });
@@ -627,6 +660,11 @@ struct BuilderPanels {
                     ImGui::SetNextItemWidth(-FLT_MIN);
                     c |= uib::inputText("##text", a.value, tr("Text with {bindings}"));
                     expressionStatus(a.value, true);
+                    break;
+                case ActionKind::Play:
+                case ActionKind::Stop:
+                    c |= nameCombo("target", a.target, names, tr("(this element)"));
+                    c |= nameCombo("animation", a.value, animations, a.kind == ActionKind::Stop ? tr("(every one)") : nullptr);
                     break;
                 case ActionKind::SetVar:
                     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -848,10 +886,13 @@ struct BuilderPanels {
                     editor::ui::propertyRow(tr("Placeholder"));
                     c |= uib::inputText("##ph", e->placeholder);
                     c |= checkbox(tr("Password"), e->password);
+                    c |= checkbox(tr("Multi-line"), e->multiline, tr("Enter starts a new line (Ctrl+Enter submits); the text wraps and scrolls"));
                     editor::ui::propertyRow(tr("Max length"), tr("Characters; 0 = no limit"));
                     ImGui::SetNextItemWidth(-FLT_MIN);
                     c |= ImGui::DragInt("##max", &e->maxLength, 0.2f, 0, 10000);
                 }
+                if (t == ElementType::Text || t == ElementType::Button || t == ElementType::Toggle)
+                    c |= checkbox(tr("Rich text"), e->richText, tr("Tags: <b>, <i>, <u>, <s>, <color=#f00>, <size=120%>, <icon=name>, <link=id>"));
                 if (t == ElementType::Slider || t == ElementType::ProgressBar) {
                     c |= dragFloat(tr("Value"), e->value, 0.01f, -1e6f, 1e6f, "%.2f");
                     c |= dragFloat(tr("Min"), e->min, 0.01f, -1e6f, 1e6f, "%.2f");
@@ -886,11 +927,23 @@ struct BuilderPanels {
                     c |= checkbox(tr("Scroll vertically"), e->scrollVertical);
                     c |= checkbox(tr("Scroll horizontally"), e->scrollHorizontal);
                 }
+                if (t == ElementType::ListView) {
+                    c |= dragFloat(tr("Row height"), e->itemSize, 0.5f, 1.0f, 4096.0f, "%.0f", tr("Every row is this high; Layout > Gap is the space between rows"));
+                    editor::ui::propertyRow(tr("Columns"), tr("Items side by side in a row (an inventory grid)"));
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    c |= ImGui::DragInt("##columns", &e->columns, 0.05f, 1, 64);
+                    editor::ui::propertyRow(tr("Row document"), tr("Rows made from another .meui; empty: from this list's first child. Bindings in a row read item.X"));
+                    c |= uib::assetField(b.context_, "##rowdoc", e->templateDocument, AssetType::UiDocument);
+                }
                 if (t == ElementType::Template) {
                     editor::ui::propertyRow(tr("Document"), tr("Another .meui whose root is shown here (a reusable widget)"));
                     c |= uib::assetField(b.context_, "##tpl", e->templateDocument, AssetType::UiDocument);
                 }
                 c |= checkbox(tr("Visible"), e->visible);
+                editor::ui::propertyRow(tr("Show animation"), tr("Plays when it appears (also when the document opens)"));
+                c |= nameCombo("show", e->showAnimation, animations, tr("(none)"));
+                editor::ui::propertyRow(tr("Hide animation"), tr("Plays before it hides; it stays until the animation ends"));
+                c |= nameCombo("hide", e->hideAnimation, animations, tr("(none)"));
                 c |= checkbox(tr("Interactable"), e->interactable, tr("Off: shown disabled, takes no clicks"));
                 c |= checkbox(tr("Ignore pointer"), e->ignorePointer, tr("Clicks go through to what is below it (and to the game)"));
                 editor::ui::endProperties();
@@ -996,6 +1049,130 @@ struct BuilderPanels {
             }
         }
         if (c) changed();
+    }
+
+    // ---------------------------------------------------------------- animations and icons
+    bool iconsEditor(std::vector<std::pair<std::string, AssetId>>& list) {
+        bool c = false;
+        for (size_t i = 0; i < list.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.35f);
+            c |= uib::inputText("##n", list[i].first, tr("name"));
+            ImGui::SameLine();
+            ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() - 4);
+            c |= uib::assetField(b.context_, "##tex", list[i].second, AssetType::Texture);
+            ImGui::PopItemWidth();
+            ImGui::SameLine(0, 4);
+            if (ui::button("x", ui::Icon::None, nullptr, false, ImGui::GetFrameHeight())) {
+                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+                c = true;
+                ImGui::PopID();
+                break;
+            }
+            ImGui::PopID();
+        }
+        if (ui::smallButton(tr("+ icon"))) {
+            list.emplace_back("icon" + std::to_string(list.size() + 1), AssetId{0});
+            c = true;
+        }
+        return c;
+    }
+
+    // One key of an animation: its time and the values it sets (unset ones come from the keys around it).
+    bool keyEditor(AnimationKey& k) {
+        bool c = false;
+        c |= dragFloat(tr("Time"), k.time, 0.01f, 0.0f, 1.0f, "%.2f", tr("0 = the start, 1 = the end"));
+        c |= optionalProp<float>(tr("Opacity"), k.opacity, 1.0f, [](float& v) { return ImGui::DragFloat("##v", &v, 0.01f, 0.0f, 1.0f, "%.2f"); });
+        c |= optionalProp<Vec2>(tr("Translate"), k.translate, Vec2{}, [](Vec2& v) {
+            float f[2] = {v.x, v.y};
+            if (!ImGui::DragFloat2("##v", f, 0.5f, -10000, 10000, "%.1f")) return false;
+            v = {f[0], f[1]};
+            return true;
+        });
+        c |= optionalProp<Vec2>(tr("Scale"), k.scale, Vec2{1.0f, 1.0f}, [](Vec2& v) {
+            float f[2] = {v.x, v.y};
+            if (!ImGui::DragFloat2("##v", f, 0.01f, 0, 100, "%.2f")) return false;
+            v = {f[0], f[1]};
+            return true;
+        });
+        const Color white{1, 1, 1, 1};
+        c |= colorProp(tr("Background"), k.background, &white);
+        c |= colorProp(tr("Text color"), k.color, &white);
+        c |= colorProp(tr("Image tint"), k.tint, &white);
+        c |= colorProp(tr("Border color"), k.borderColor, &white);
+        c |= colorProp(tr("Fill color"), k.fillColor, &white);
+        return c;
+    }
+
+    // Plays an animation on the selected element of the preview (the document root when nothing is selected).
+    void previewAnimation(const AnimationDesc& a) {
+        if (b.mode_ != UiBuilder::Mode::Document) return;
+        int node = b.nodeFor(b.selection_);
+        if (node < 0) node = b.preview_.root();
+        if (node >= 0) b.preview_.play(node, std::make_shared<AnimationDesc>(a));
+    }
+
+    bool animationsEditor(std::vector<AnimationDesc>& list) {
+        bool c = false;
+        for (size_t i = 0; i < list.size(); ++i) {
+            AnimationDesc& a = list[i];
+            ImGui::PushID(static_cast<int>(i));
+            const bool open = ImGui::TreeNodeEx("##anim", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", a.name.empty() ? tr("(unnamed)") : a.name.c_str());
+            ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() + ImGui::GetCursorPosX() - 4);
+            const bool remove = ui::smallButton("x");
+            if (open) {
+                if (editor::ui::beginProperties("##anim")) {
+                    editor::ui::propertyRow(tr("Name"));
+                    c |= uib::inputText("##name", a.name);
+                    c |= dragFloat(tr("Duration (s)"), a.duration, 0.01f, 0.01f, 60.0f, "%.2f");
+                    c |= dragFloat(tr("Delay (s)"), a.delay, 0.01f, 0.0f, 60.0f, "%.2f");
+                    c |= enumCombo(tr("Easing"), a.easing, kEasingNames, static_cast<int>(Easing::Count));
+                    editor::ui::propertyRow(tr("Repeat"), tr("Times it plays; 0 = forever"));
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    c |= ImGui::DragInt("##repeat", &a.repeat, 0.1f, 0, 1000);
+                    c |= checkbox(tr("Alternate"), a.alternate, tr("Every other time backwards (a pulse)"));
+                    c |= checkbox(tr("Hold the end"), a.hold, tr("Keeps the last key when it ends (otherwise the element looks as before)"));
+                    for (size_t k = 0; k < a.keys.size(); ++k) {
+                        ImGui::PushID(static_cast<int>(k));
+                        ImGui::Separator();
+                        c |= keyEditor(a.keys[k]);
+                        editor::ui::propertyRow("");
+                        if (ui::smallButton(tr("Remove key"))) {
+                            a.keys.erase(a.keys.begin() + static_cast<ptrdiff_t>(k));
+                            c = true;
+                            ImGui::PopID();
+                            break;
+                        }
+                        ImGui::PopID();
+                    }
+                    editor::ui::endProperties();
+                }
+                if (ui::smallButton(tr("+ key"))) {
+                    AnimationKey k;
+                    k.time = a.keys.empty() ? 0.0f : 1.0f;
+                    a.keys.push_back(k);
+                    c = true;
+                }
+                std::stable_sort(a.keys.begin(), a.keys.end(), [](const AnimationKey& x, const AnimationKey& y) { return x.time < y.time; });
+                if (ui::smallButton(tr("Preview"))) previewAnimation(a);
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", tr("on the selected element"));
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+            if (remove) {
+                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
+                c = true;
+                break;
+            }
+        }
+        if (ui::smallButton(tr("+ animation"))) {
+            AnimationDesc a = *builtinAnimation("fadeIn");
+            a.name = "animation" + std::to_string(list.size() + 1);
+            list.push_back(std::move(a));
+            c = true;
+        }
+        return c;
     }
 
     // ---------------------------------------------------------------- the document
@@ -1123,6 +1300,14 @@ struct BuilderPanels {
             editor::ui::hint(tr("Named colors ($accent) used by styles: change a theme in one place. They override the style sheets' tokens."));
             c |= tokensEditor(d.tokens);
         }
+        if (section(tr("Animations"), ui::Icon::Animation, !d.animations.empty())) {
+            editor::ui::hint(tr("Keyframe animations by name: played by actions, as show / hide animations, and by Ui.Play in C#. They override the style sheets' and the built-in ones."));
+            c |= animationsEditor(d.animations);
+        }
+        if (section(tr("Icons"), ui::Icon::Texture, !d.icons.empty())) {
+            editor::ui::hint(tr("Images rich text shows with <icon=name>: gamepad buttons, currencies."));
+            c |= iconsEditor(d.icons);
+        }
         if (section(tr("Classes"), ui::Icon::List)) {
             c |= classList(d.classes, b.docClass_);
             if (b.docClass_ >= 0 && b.docClass_ < static_cast<int>(d.classes.size())) c |= classEditor(d.classes[static_cast<size_t>(b.docClass_)]);
@@ -1162,6 +1347,8 @@ struct BuilderPanels {
         if (b.sheetClass_ < 0 || b.sheetClass_ >= static_cast<int>(b.sheet_.classes.size())) {
             editor::ui::hint(tr("Tokens are named colors ($accent) the classes and documents use. A document's own tokens override them."));
             c |= tokensEditor(b.sheet_.tokens);
+            if (section(tr("Animations"), ui::Icon::Animation, !b.sheet_.animations.empty())) c |= animationsEditor(b.sheet_.animations);
+            if (section(tr("Icons"), ui::Icon::Texture, !b.sheet_.icons.empty())) c |= iconsEditor(b.sheet_.icons);
         } else {
             c |= classEditor(b.sheet_.classes[static_cast<size_t>(b.sheetClass_)]);
         }
