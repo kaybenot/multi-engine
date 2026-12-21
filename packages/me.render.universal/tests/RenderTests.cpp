@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -41,6 +41,8 @@
 #include "me/rendering/RenderingAssets.h"
 #include "me/rendering/VfxEffect.h"
 #include "me/world/Builtins.h"
+#include "CodeGen.h"
+#include "Graph.h"
 #include "me/testing/Check.h"
 
 using namespace me;
@@ -363,6 +365,7 @@ void testCulling() {
 int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
+bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
 
 void countingSink(LogLevel level, std::string_view message) {
     if (level == LogLevel::Error && (message.find("[vulkan]") != std::string_view::npos || message.find("[webgpu]") != std::string_view::npos))
@@ -506,6 +509,247 @@ void testCameraTargets(AppWindow& app, SceneRenderer& scene, const std::string& 
     scene.destroyTarget(output);
 }
 
+// The GPU-driven paths (docs/design/gpu-culling.md) draw the same picture as the CPU ones: lights assigned to clusters
+// by a compute pass, and the camera and the shadow cascades culled on the GPU and drawn with (multi-)draw indirect.
+void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("gpu-driven: lights and culling\n");
+    const uint32_t W = 480, H = 270;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 9, 22};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 300.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    constexpr float kSun = 100000.0f, kLumens = 4.0f * 3.14159265f * 100000.0f;
+    view.lighting.sunIntensity = 0.4f * kSun;
+    view.lighting.ambientIntensity = 0.1f * kSun;
+    // 24 x 24 boxes on a ground, many of them behind the camera or outside the view; every other one drawn as the
+    // cube's two halves (two parts of one mesh: two batches that one multi-draw call covers)
+    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {80, 0.1f, 80}, 0.8f, 0.8f, 0.8f)};
+    for (int z = 0; z < 24; ++z)
+        for (int x = 0; x < 24; ++x) {
+            const Vec3 p{(static_cast<float>(x) - 11.5f) * 3.0f, 0.0f, (static_cast<float>(z) - 11.5f) * 3.0f};
+            const float h = 0.5f + static_cast<float>((x * 7 + z * 13) % 5) * 0.4f;
+            DrawItem item = box(p, {0.8f, h, 0.8f}, 0.3f + 0.03f * static_cast<float>(x % 20), 0.5f, 0.3f + 0.03f * static_cast<float>(z % 20));
+            if ((x + z) % 2 == 0) {
+                DrawItem half = item;
+                item.firstIndex = 0;
+                item.indexCount = 18;
+                half.firstIndex = 18;
+                half.indexCount = 18;
+                items.push_back(half);
+            }
+            items.push_back(item);
+        }
+    // 300 colored point lights over the boxes (the GPU assigns them from 128 lights in view on Auto)
+    for (int i = 0; i < 300; ++i) {
+        SceneLight l;
+        l.id = 100 + static_cast<uint64_t>(i);
+        l.type = LightType::Point;
+        const float a = static_cast<float>(i) * 2.399963f, r = 2.0f + 0.12f * static_cast<float>(i);
+        l.position = {r * std::cos(a), 0.6f + 0.01f * static_cast<float>(i % 50), r * std::sin(a) * 0.8f};
+        l.color[0] = 0.4f + 0.6f * static_cast<float>(i % 3 == 0);
+        l.color[1] = 0.4f + 0.6f * static_cast<float>(i % 3 == 1);
+        l.color[2] = 0.4f + 0.6f * static_cast<float>(i % 3 == 2);
+        l.intensity = 0.4f * kLumens;
+        l.range = 3.0f + static_cast<float>(i % 4);
+        view.lighting.lights.push_back(l);
+    }
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;  // (fitted cascades follow the depth of earlier frames: every frame the same here)
+    scene.setShadowSettings(shadows);
+    auto frame = [&](GpuWork lights, GpuWork culling) {
+        scene.setLightAssignment(lights);
+        scene.setGpuCulling(culling);
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    // the largest difference of a pixel's channel (0..255) and how many pixels differ by more than 2
+    auto compare = [&](const Image& a, const Image& b, int& maxDiff) {
+        maxDiff = 0;
+        uint32_t off = 0;
+        for (size_t i = 0; i + 3 < a.rgba.size() && i + 3 < b.rgba.size(); i += 4) {
+            int d = 0;
+            for (int c = 0; c < 3; ++c) d = std::max(d, std::abs(static_cast<int>(a.rgba[i + c]) - static_cast<int>(b.rgba[i + c])));
+            maxDiff = std::max(maxDiff, d);
+            if (d > 2) ++off;
+        }
+        return off;
+    };
+    frame(GpuWork::Off, GpuWork::Off);  // (the target's first frame)
+    const Image cpu = frame(GpuWork::Off, GpuWork::Off);
+    CHECK(!scene.lastLightsOnGpu() && !scene.lastCulledOnGpu());
+    int maxSame = 0;
+    const uint32_t offSame = compare(cpu, frame(GpuWork::Off, GpuWork::Off), maxSame);
+    CHECK(offSame == 0);  // the picture does not change from frame to frame
+    const uint32_t cpuDraws = scene.stats().drawCalls;
+    cpu.writePpm(outPrefix + "_driven_cpu.ppm");
+    const Image lights = frame(GpuWork::On, GpuWork::Off);
+    CHECK(scene.lastLightsOnGpu());
+    const Image autoLights = frame(GpuWork::Auto, GpuWork::Off);
+    CHECK(scene.lastLightsOnGpu());  // 300 lights: over kGpuLightsFrom
+    const bool canCull = app.device().caps().indirectFirstInstance;
+    const Image culled = frame(GpuWork::Off, GpuWork::On);
+    CHECK(scene.lastCulledOnGpu() == canCull);
+    const uint32_t culledDraws = scene.stats().drawCalls;
+    const Image both = frame(GpuWork::On, GpuWork::On);
+    both.writePpm(outPrefix + "_driven_gpu.ppm");
+    int maxLights = 0, maxCulled = 0, maxBoth = 0, maxAuto = 0;
+    const uint32_t offLights = compare(cpu, lights, maxLights), offCulled = compare(cpu, culled, maxCulled), offBoth = compare(cpu, both, maxBoth);
+    const uint32_t offAuto = compare(lights, autoLights, maxAuto);
+    std::printf("  CPU twice: %u pixels differ (max %d)\n", offSame, maxSame);
+    std::printf("  GPU lights: %u pixels differ (max %d / 255); GPU culling%s: %u (max %d), %u draw calls (CPU %u); both: %u (max %d)\n", offLights,
+                maxLights, canCull ? "" : " (unavailable on this device)", offCulled, maxCulled, culledDraws, cpuDraws, offBoth, maxBoth);
+    CHECK(offAuto == 0);
+    // the same picture (float rounding at the edges of clusters and of the sphere tests aside)
+    CHECK(offLights < W * H / 500);
+    CHECK(offCulled < W * H / 500);
+    CHECK(offBoth < W * H / 500);
+    // the lit picture is not empty (lights and boxes really drawn)
+    float mean = 0;
+    for (size_t i = 0; i < both.rgba.size(); i += 4) mean += both.rgba[i + 1] / 255.0f;
+    mean /= static_cast<float>(W * H);
+    std::printf("  mean green %.3f\n", mean);
+    CHECK(mean > 0.05f);
+    // multi-draw: the two halves of a box share a call, so culling never needs more calls than the CPU path
+    if (canCull) CHECK(culledDraws <= cpuDraws);
+    scene.setLightAssignment(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+}
+
+// Per-entity material values (component MaterialValues): a shader graph made here (an unlit graph whose
+// Base Color is the property _Color, red), compiled with slangc; boxes of one mesh and material, some with
+// their own _Color. Drawn on the CPU path and with GPU culling: each box shows its own color, in one draw call.
+void testMaterialValues(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("material values\n");
+    using namespace me::shadergraph;
+    namespace fs = std::filesystem;
+    Graph g = makeDefaultGraph(MaterialModel::Unlit);
+    Property color;
+    color.id = g.newPropertyId();
+    color.name = "Color";
+    color.reference = "_Color";
+    color.type = ShaderPropertyType::Color;
+    color.value = {1, 0, 0, 1};
+    g.properties.push_back(color);
+    const NodeId pn = g.add("property", 0, 0);
+    g.find(pn)->texts["Property"] = color.id;
+    CHECK(g.connect(pn, 0, g.master(false), 0));
+    CodeGenOptions options;
+    options.name = "material_values";
+    const CodeGenResult gen = generate(g, options);
+    CHECK(gen.ok());
+    const rhi::Caps& caps = app.device().caps();
+    const fs::path dir = fs::temp_directory_path() / "me_render_tests";
+    fs::create_directories(dir);
+    const fs::path source = dir / "material_values.slang";
+    std::ofstream(source) << gen.source;
+    auto compile = [&](const char* entry, const char* stage) {
+        const fs::path out = dir / (std::string("material_values.") + entry + rhi::shaderFileSuffix(caps));
+        const char* target = caps.backend == rhi::Backend::WebGPU ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+                             : caps.tier == rhi::Tier::Compat     ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
+                                                                  : " -target spirv";
+        const std::string cmd = std::string("\"") + ME_TEST_SLANGC + "\" \"" + source.string() + "\" -I \"" + ME_TEST_SHADER_LIB + "\"" + target +
+                                " -fvk-use-entrypoint-name -entry " + entry + " -stage " + stage + " -o \"" + out.string() + "\"";
+        if (std::system(cmd.c_str()) != 0) return std::vector<uint32_t>{};
+        std::ifstream f(out, std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        std::vector<uint32_t> w((bytes.size() + 3) / 4, 0u);
+        if (!bytes.empty()) std::memcpy(w.data(), bytes.data(), bytes.size());
+        return w;
+    };
+    CompiledShader shader = gen.shader;
+    shader.vertexSpirv = compile("vsMain", "vertex");
+    shader.fragmentSpirv = compile("psMain", "fragment");
+    shader.compatVertexSpirv = shader.wgslVertex = shader.vertexSpirv;
+    shader.compatFragmentSpirv = shader.wgslFragment = shader.fragmentSpirv;
+    CHECK(!shader.vertexSpirv.empty() && !shader.fragmentSpirv.empty());
+    std::string error;
+    const ShaderHandle sh = shader.vertexSpirv.empty() ? 0 : scene.createShader(shader, &error);
+    const MaterialHandle material = sh ? scene.createMaterial(sh, MaterialFile{}) : 0;
+    CHECK(material != 0);
+    if (!material) {
+        std::printf("  no material: %s\n", error.c_str());
+        return;
+    }
+
+    const uint32_t W = 320, H = 180;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 12, 0.01f};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 100.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    MaterialValues green, other, blue;
+    std::strcpy(green.property1, "_Color");  // any slot
+    green.value1[0] = 0.0f, green.value1[1] = 1.0f, green.value1[2] = 0.0f, green.value1[3] = 1.0f;
+    std::strcpy(other.property0, "_NotAProperty");
+    other.value0[2] = 1.0f;
+    std::strcpy(blue.property0, "_Color");
+    blue.value0[2] = 1.0f, blue.value0[3] = 1.0f;
+    const float xs[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
+    const MaterialValues* values[4] = {nullptr, &green, &other, &blue};
+    std::vector<DrawItem> items;
+    for (int i = 0; i < 4; ++i) {
+        DrawItem item = box({xs[i], 0, 0}, {1.2f, 1.2f, 1.2f}, 1, 1, 1);
+        item.material = material;
+        item.values = values[i];
+        items.push_back(item);
+    }
+    // where each box's center lands on the image
+    const Mat4 vp = view.projection * view.view;
+    auto pixel = [&](float x, int& px, int& py) {
+        const float cx = vp.m[0][0] * x + vp.m[1][0] * 1.2f + vp.m[3][0], cy = vp.m[0][1] * x + vp.m[1][1] * 1.2f + vp.m[3][1];
+        const float cw = vp.m[0][3] * x + vp.m[1][3] * 1.2f + vp.m[3][3];
+        px = static_cast<int>((cx / cw * 0.5f + 0.5f) * static_cast<float>(W));
+        py = static_cast<int>((cy / cw * 0.5f + 0.5f) * static_cast<float>(H));
+    };
+    for (GpuWork culling : {GpuWork::Off, GpuWork::On}) {
+        scene.setGpuCulling(culling);
+        Image img;
+        for (int f = 0; f < 3; ++f) {  // the material's pipeline and block are ready from the second frame
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+            img = readback(app.device(), scene.colorImage(), W, H);
+        }
+        img.writePpm(outPrefix + (culling == GpuWork::On ? "_values_culled.ppm" : "_values.ppm"));
+        int dominant[4] = {};
+        for (int i = 0; i < 4; ++i) {
+            int px = 0, py = 0;
+            pixel(xs[i], px, py);
+            px = std::clamp(px, 0, static_cast<int>(W) - 1);
+            py = std::clamp(py, 0, static_cast<int>(H) - 1);
+            const uint8_t* c = &img.rgba[(static_cast<size_t>(py) * W + static_cast<size_t>(px)) * 4];
+            dominant[i] = c[0] > c[1] + 40 && c[0] > c[2] + 40 ? 0 : c[1] > c[0] + 40 && c[1] > c[2] + 40 ? 1 : c[2] > c[0] + 40 && c[2] > c[1] + 40 ? 2 : -1;
+            std::printf("  %s box %d at (%d, %d): %d %d %d\n", culling == GpuWork::On ? "GPU culling" : "CPU", i, px, py, c[0], c[1], c[2]);
+        }
+        CHECK(dominant[0] == 0);  // the material's own red
+        CHECK(dominant[1] == 1);  // its values: green
+        CHECK(dominant[2] == 0);  // a property the material does not have: unchanged
+        CHECK(dominant[3] == 2);  // blue
+        if (culling == GpuWork::Off || scene.lastCulledOnGpu()) CHECK(scene.stats().drawCalls <= 2);  // still instanced
+    }
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+    scene.destroyMaterial(material);
+    scene.destroyShader(sh);
+}
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -535,6 +779,17 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
+    if (g_drivenOnly) {
+        testGpuDriven(app, scene, outPrefix);
+        testMaterialValues(app, scene, outPrefix);
+        app.device().waitIdle();
+        scene.shutdown();
+        app.shutdown();
+        std::printf("  vulkan validation errors: %d%s\n", g_vulkanErrors, validation ? "" : " (validation off)");
+        CHECK(g_vulkanErrors == 0);
+        setLogSink(nullptr);
+        return 0;
+    }
     if (g_ssgiOnly) {
         testScreenSpaceGI(app, scene, outPrefix, compat);
         testScreenSpaceGIStability(app, scene, outPrefix);
@@ -1588,6 +1843,20 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testCameraTargets(app, scene, outPrefix);
+    {
+        // on a renderer of their own: they compare pictures pixel by pixel, which state left by the tests above
+        // (light and shadow caches) would disturb
+        SceneRenderer fresh;
+        if (fresh.init(app.device(), ws.shaderDirectory, &error)) {
+            testGpuDriven(app, fresh, outPrefix);
+            testMaterialValues(app, fresh, outPrefix);
+            app.device().waitIdle();
+            fresh.shutdown();
+        } else {
+            std::printf("  second renderer: %s\n", error.c_str());
+            CHECK(false);
+        }
+    }
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
 
@@ -1828,6 +2097,25 @@ void testCameraPlan() {
     CHECK(viewportPixels({0.999f, 0.0f, 0.001f, 1.0f}, 100, 100).width == 1);  // never less than a pixel
     CHECK(viewportPixels({0.0f, 0.0f, 0.0f, 1.0f}, 100, 100).width == 0);
 
+    // how often a render texture camera draws: every frame, every Nth frame (cameras spread by entity), on request
+    Camera every;
+    CHECK(cameraRenderDue(every, 7, 1, 0, false) && cameraRenderDue(every, 7, 2, 0, false));
+    Camera third;
+    third.renderInterval = 3;
+    int drawn = 0, together = 0;
+    for (uint64_t frame = 0; frame < 30; ++frame) {
+        const bool a = cameraRenderDue(third, 10, frame, 0, false), b = cameraRenderDue(third, 11, frame, 0, false);
+        drawn += a ? 1 : 0;
+        together += a && b ? 1 : 0;
+    }
+    CHECK(drawn == 10 && together == 0);  // a third of the frames, and two such cameras take turns
+    CHECK(cameraRenderDue(third, 10, 1, 0, true));  // no picture yet: now
+    Camera manual;
+    manual.renderInterval = 0;
+    CHECK(!cameraRenderDue(manual, 3, 1, 0, false) && !cameraRenderDue(manual, 3, 2, 0, false));
+    manual.renderRequest = 1;  // Camera.RequestRender
+    CHECK(cameraRenderDue(manual, 3, 3, 0, false) && !cameraRenderDue(manual, 3, 4, 1, false));
+
     // .rendertexture: the size, clamped; what is not JSON is refused
     RenderTextureAsset rt;
     CHECK(parseRenderTexture(R"({"version": 1, "width": 300, "height": 20000})", rt) && rt.width == 300 && rt.height == RenderTextureAsset::kMaxSize);
@@ -1996,6 +2284,7 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--gpu") == 0 && i + 1 < argc) gpuOut = argv[++i];
         else if (std::strcmp(argv[i], "--validation") == 0) validation = true;
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
+        else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())
             std::printf("%s\n", flagError.c_str());

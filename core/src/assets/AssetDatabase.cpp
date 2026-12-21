@@ -52,7 +52,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp" || ext == ".hdr" || ext == ".dds")
         return AssetType::Texture;
     if (ext == ".scene") return AssetType::Scene;
-    if (ext == ".shadergraph") return AssetType::ShaderGraph;
+    if (ext == ".shadergraph" || ext == ".shadersubgraph") return AssetType::ShaderGraph;  // package me.shadergraph
     if (ext == ".mat") return AssetType::Material;
     // package me.animation: blend trees, animator controllers, clips, retarget profiles, pose libraries, rigs
     if (ext == ".blendtree" || ext == ".animator" || ext == ".clip" || ext == ".retarget" || ext == ".poselib" || ext == ".rig")

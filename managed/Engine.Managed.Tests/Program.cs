@@ -83,6 +83,8 @@ internal static partial class Program
         Test("query translation", () => Translation());
         Test("input: buttons, a press and release inside one frame", InputButtons);
         Test("input: hold, tap, multi tap", InputInteractions);
+        Test("input: local players (a gamepad each)", InputLocalPlayers);
+        Test("input: touch", InputTouch);
         Test("input: composites, dead zone, strongest binding, modifier", InputValues);
         Test("input: simulated actions (MCP play_input)", InputSimulated);
         Test("input: disabled maps, focus, unknown actions, rebinding", InputMapsAndRebinding);

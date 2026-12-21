@@ -1517,7 +1517,7 @@ void EditorApp::registerPlayTools() {
             "pointer, UI, screenshots). game_stop ends them.",
         .input = ToolSchema()
                      .boolean("run", "Start the server and clients afterwards (default false)")
-                     .choice("platform", "Target platform (default: as set in Build Settings)", {"Windows", "Linux", "macOS"})
+                     .choice("platform", "Target platform (default: as set in Build Settings)", {"Windows", "Linux", "macOS", "Web"})
                      .boolean("serverOnly", "Only the dedicated server")
                      .boolean("background", "run: without windows, for testing (default: as the editor runs)"),
         .timeoutSeconds = 1800,

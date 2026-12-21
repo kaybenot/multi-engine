@@ -5,6 +5,28 @@ target_include_directories(me_native_demo PUBLIC native_demo)
 target_link_libraries(me_native_demo PUBLIC me_core me_netcode)
 me_warnings(me_native_demo)
 
+if(ME_PLATFORM_WEB)
+    # The web build's tests run in Node.js (cmake/Web.cmake): what does not depend on a window or the desktop.
+    # The checks of the sources (dependencies, editor style) run in the desktop builds.
+    add_executable(engine_tests engine_tests.cpp)
+    target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler)
+    target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
+    foreach(t prefab_tests content_package_tests)
+        add_executable(${t} ${t}.cpp)
+        target_link_libraries(${t} PRIVATE me_core)
+    endforeach()
+    add_executable(realtime_tests realtime/RealtimeTests.cpp)
+    target_link_libraries(realtime_tests PRIVATE me_core me_netcode me_physics me_actions me_interactions me_projectiles)
+    target_compile_definitions(realtime_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
+    foreach(t engine_tests prefab_tests content_package_tests realtime_tests)
+        me_link_packages(${t})
+        me_web_node_executable(${t})
+        me_warnings(${t})
+        add_test(NAME ${t} COMMAND node ${ME_BIN_DIR}/${t}.js)
+    endforeach()
+    return()
+endif()
+
 # Package manifests against the code (dependency_tests.cpp): every header a package includes belongs to the core
 # or to a package its package.json names. It runs at every build, so a new undeclared dependency fails the build;
 # the violations known today are listed in dependency_exceptions.txt.
@@ -30,9 +52,10 @@ add_custom_target(me_check_editor_style ALL
 # Engine tests: the core, netcode, physics and the profiler as a dedicated server has them
 # (packages found in packages/ and loaded from the build's bin folder, like the editor does).
 add_executable(engine_tests engine_tests.cpp)
-target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler me_net_enet $<$<PLATFORM_ID:Windows>:dbghelp>)
+target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler $<TARGET_NAME_IF_EXISTS:me_net_enet>
+                                           $<$<PLATFORM_ID:Windows>:dbghelp>)
 target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
-add_dependencies(engine_tests me_packages)
+me_link_packages(engine_tests)
 me_warnings(engine_tests)
 add_test(NAME engine_tests COMMAND engine_tests)
 
@@ -59,7 +82,7 @@ add_test(NAME package_registry_tests COMMAND package_registry_tests)
 add_executable(realtime_tests realtime/RealtimeTests.cpp)
 target_link_libraries(realtime_tests PRIVATE me_core me_netcode me_physics me_actions me_interactions me_projectiles $<$<PLATFORM_ID:Windows>:dbghelp>)
 target_compile_definitions(realtime_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
-add_dependencies(realtime_tests me_packages)
+me_link_packages(realtime_tests)
 me_warnings(realtime_tests)
 add_test(NAME realtime_tests COMMAND realtime_tests)
 # The entity/component store's benchmark (run it in Release; numbers in docs/design/ecs.md).
@@ -70,7 +93,7 @@ me_warnings(ecs_bench)
 add_executable(realtime_bench realtime/RealtimeBench.cpp)
 target_link_libraries(realtime_bench PRIVATE me_core me_netcode me_actions me_interactions me_projectiles)
 target_compile_definitions(realtime_bench PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
-add_dependencies(realtime_bench me_packages)
+me_link_packages(realtime_bench)
 me_warnings(realtime_bench)
 
 # Accounts with .NET: package me.auth's C# behind the netcode (needs the engine's C#: bin/managed).

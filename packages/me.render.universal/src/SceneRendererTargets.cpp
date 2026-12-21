@@ -275,6 +275,9 @@ void SceneRenderer::beginRingFrame(uint32_t frameIndex) {
     for (rhi::ResourceSetPool pool : ring.skinPools) ctx_->resetSetPool(pool);
     ring.skinPool = 0;
     ring.skinnedUsed = 0;
+    for (rhi::ResourceSetPool pool : ring.drivenPools) ctx_->resetSetPool(pool);
+    ring.drivenPool = 0;
+    ring.drivenUsed = 0;
 }
 
 uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offset) {
@@ -287,7 +290,7 @@ uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offse
         while (capacity < bytes) capacity *= 2;
         destroyBufferLater(ring.buffer);
         if (!createBuffer(ring.buffer, "Frame ring", capacity,
-                          rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex, true)) {
+                          rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferSrc, true)) {
             logError("frame buffer allocation failed ({} bytes)", capacity);
             return nullptr;
         }
@@ -305,7 +308,7 @@ rhi::ResourceSet SceneRenderer::allocateFrameSet(uint32_t frameIndex) {
         if (ring.pool == ring.pools.size()) {
             const rhi::PoolSize sizes[4] = {
                 {rhi::ResourceType::UniformBufferDynamic, kSetsPerPool * 2},
-                {rhi::ResourceType::StorageBuffer, kSetsPerPool * 7},
+                {rhi::ResourceType::StorageBuffer, kSetsPerPool * 8},
                 {rhi::ResourceType::SampledTexture, kSetsPerPool * 12},
                 {rhi::ResourceType::Sampler, kSetsPerPool * 3},
             };

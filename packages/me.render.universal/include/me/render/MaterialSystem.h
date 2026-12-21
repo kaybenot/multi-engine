@@ -38,6 +38,10 @@ public:
     // asset cannot be loaded), and changing one property of it (colors as written in .mat files).
     MaterialHandle createMaterialFrom(uint64_t assetId);
     void setMaterialValue(MaterialHandle material, const std::string& reference, std::array<float, 4> value);
+    // Appends the material's block (float4s) with an entity's values (MaterialValues) changed. False (nothing
+    // appended) when its shader does not read per-entity values or none of them is a property of it.
+    // The material must have been prepared this frame (useMaterial).
+    bool appendValueBlock(MaterialHandle material, const MaterialValues& values, std::vector<float>& out) const;
 
     // A built-in full-screen effect as a material (FullScreenPass "effect"), and its shader (for
     // materials of one's own with other values).

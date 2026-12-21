@@ -77,6 +77,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
         b[22] = {22, rhi::ResourceType::SampledTexture, 1, stages, {}};  // chroma, visibility, depth
         b[23] = {23, rhi::ResourceType::SampledTexture, 1, stages, {}};  // normals, history length
         b[24] = {24, rhi::ResourceType::SampledTexture, 1, stages, {}};  // screen-space reflections: last frame's color with mips
+        b[25] = {25, rhi::ResourceType::StorageBuffer, 1, stages, {}};   // per-entity material values (MaterialValues)
         frameSetLayout_ = device.createSetLayout(b);
         if (!frameSetLayout_) {
             if (error) *error = "resource set layout (frame)";
@@ -124,6 +125,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     }
     if (!createSkinning(shaderDirectory)) logWarn("GPU skinning is unavailable: skinned meshes are drawn in their bind pose");
     if (!createMotionPipeline(shaderDirectory)) logWarn("object motion vectors are unavailable: moving objects may smear with TAA");
+    if (!createGpuDriven(shaderDirectory)) logWarn("GPU light assignment and culling are unavailable: both run on the CPU");
 
     // --- samplers [filter][wrap]
     for (int f = 0; f < 3; ++f)

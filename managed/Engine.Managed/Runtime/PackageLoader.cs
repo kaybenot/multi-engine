@@ -23,7 +23,12 @@ internal static class Packages
             var name = Path.GetFileNameWithoutExtension(path);
             if (!s_loaded.TryGetValue(name, out var assembly))
             {
-                try { assembly = engineContext.LoadFromAssemblyPath(Path.GetFullPath(path)); }
+                try
+                {
+                    // a browser: the package's assembly came with the page (the .NET bundle), by its name
+                    assembly = OperatingSystem.IsBrowser() ? engineContext.LoadFromAssemblyName(new AssemblyName(name))
+                                                           : engineContext.LoadFromAssemblyPath(Path.GetFullPath(path));
+                }
                 catch (Exception ex)
                 {
                     Log.Error($"package assembly {name}: {ex.Message}");

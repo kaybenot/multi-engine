@@ -138,6 +138,9 @@ struct CompiledShader {
 
 inline constexpr uint32_t kMaxMaterialTextures = 16;
 inline constexpr uint32_t kMaxMaterialBytes = 2048;  // 128 properties
+// Hidden property of shader graphs (not full-screen ones) that the renderer fills with the material's
+// handle: per-entity values (component MaterialValues) are used only by the material they were made for.
+inline constexpr const char* kMaterialIdReference = "_MEMaterialId";
 
 bool writeCompiledShader(const std::filesystem::path& path, const CompiledShader& shader, std::string* error = nullptr);
 bool readCompiledShader(const std::filesystem::path& path, CompiledShader& shader, std::string* error = nullptr);
@@ -176,6 +179,8 @@ bool writeMaterialFile(const std::filesystem::path& path, const MaterialFile& ma
 // converted from sRGB to linear here; texture texel sizes are left at zero (the renderer
 // writes them when it binds the textures).
 void buildMaterialBlock(const CompiledShader& shader, const MaterialFile* material, std::vector<uint8_t>& out);
+// A value as written in a .mat file -> as the shader reads it (colors to linear, booleans 0/1, integers rounded).
+std::array<float, 4> shaderValue(const ShaderProperty& property, std::array<float, 4> value);
 // The texture each slot uses (0 = the property's default texture).
 void materialTextures(const CompiledShader& shader, const MaterialFile* material, std::vector<AssetId>& outBySlot);
 

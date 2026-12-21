@@ -10,11 +10,11 @@ namespace MultiEngine.Runtime;
 /// </summary>
 internal sealed class GameAssemblySet
 {
-    public readonly GameLoadContext Context;
+    public readonly GameLoadContext? Context;  // null in a browser: the game's code is part of the .NET bundle
     public readonly List<Assembly> Assemblies = new();
     public readonly IReadOnlyList<Type> Types;
 
-    private GameAssemblySet(GameLoadContext context, IReadOnlyList<Type> types)
+    private GameAssemblySet(GameLoadContext? context, IReadOnlyList<Type> types)
     {
         Context = context;
         Types = types;
@@ -23,12 +23,20 @@ internal sealed class GameAssemblySet
     public static GameAssemblySet Load(string directory)
     {
         var engine = typeof(GameSystem).Assembly;
-        var context = new GameLoadContext(directory, engine);
+        // In a browser the game's assemblies came with the page (WebHost.Run names them): no files, no unloading.
+        var context = OperatingSystem.IsBrowser() ? null : new GameLoadContext(directory, engine);
         var assemblies = new List<Assembly> { engine };  // engine-level components (Transform) live here
         assemblies.AddRange(Packages.Enabled);           // then the enabled packages' (Model, Collider, ...)
-        if (Directory.Exists(directory))  // a new project has no built scripts yet
+        if (context is null)
+        {
+            foreach (var name in Interop.WebHost.GameAssemblies.OrderBy(n => n, StringComparer.Ordinal))
+                assemblies.Add(AssemblyLoadContext.Default.LoadFromAssemblyName(new AssemblyName(name)));
+        }
+        else if (Directory.Exists(directory))  // a new project has no built scripts yet
+        {
             foreach (var file in Directory.GetFiles(directory, "Game.*.dll").OrderBy(f => f, StringComparer.Ordinal))
                 assemblies.Add(context.GetOrLoad(file));
+        }
 
         var types = new List<Type>();
         foreach (var asm in assemblies)
@@ -49,7 +57,7 @@ internal sealed class GameAssemblySet
     public WeakReference Unload()
     {
         var weak = new WeakReference(Context);
-        Context.Unload();
+        Context?.Unload();
         return weak;
     }
 }

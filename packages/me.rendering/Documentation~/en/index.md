@@ -70,13 +70,26 @@ A model asset is usually set in the editor (drag a model into the scene, or pick
 
 Colors are packed sRGB `0xAABBGGRR` (red in the lowest byte), the format the GPU reads directly.
 
+## Per-entity material values
+
+A **MaterialValues** component changes up to four properties of the entity's material for that entity only, without a material per entity: team colors, a hit flash, a dissolve amount. In the Inspector pick the properties from the material's list and set their values. From code:
+
+```csharp
+var values = new MaterialValues();
+values.Set("_BaseColor", new Color32(255, 40, 40, 255)); // the property's reference, as in the graph's blackboard
+values.Set("_Dissolve", 0.3f);
+World.Add(enemy, values);
+```
+
+Values are written as in .mat files (colors in sRGB) and replicate like any component. Entities with different values are still drawn together: instancing and GPU culling keep working, because each entity's instance points to its own copy of the material's values. Only shader graph materials (a .mat or a .shadergraph) read them, and only numbers, vectors, colors and booleans: textures cannot be changed this way, and a property the material does not have is ignored. A renderer feature that draws the entity with another material uses that material's own values.
+
 ## Rendering layers
 
 `Model.Layers` is a bit mask (layer 0 = 1, layer 1 = 2, ...). It does not hide anything by itself: renderer features use it to pick objects, e.g. draw layer 1 again as an outline or through walls (Project Settings → Rendering → Renderer Features).
 
 ## Settings
 
-Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias), the list of **renderer features**, the **Graphics API** (what a game client tries first: Auto = Vulkan, and WebGPU with the package [Graphics (WebGPU)](package:me.graphics.webgpu) when Vulkan cannot run) and **Full tier** (off: game clients use the Compat tier on every computer, to see how the game looks on older graphics cards). They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
+Project Settings → **Rendering**: background color, field of view, render path, light limits, shadows (cascades, resolution, filtering: hardware PCF or PCSS soft shadows, local light atlas and caching, bias), the list of **renderer features**, **light assignment** and **culling** (Auto, CPU or GPU: on Auto, views with many lights sort them into clusters in a compute shader, and large scenes are culled on the GPU and drawn with multi-draw indirect where the device can; see [graphics hardware](graphics-hardware.md)), the **Graphics API** (what a game client tries first: Auto = Vulkan, and WebGPU with the package [Graphics (WebGPU)](package:me.graphics.webgpu) when Vulkan cannot run) and **Full tier** (off: game clients use the Compat tier on every computer, to see how the game looks on older graphics cards). They are stored here, in the data package, so that a dedicated server build carries the same settings file; only clients use them.
 
 ## The graphics device (C#)
 

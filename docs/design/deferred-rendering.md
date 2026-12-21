@@ -97,4 +97,5 @@ Precision (CPU mirror, `deferred_tests`): normals ≤ 0.1° error over the spher
 - A material whose G-buffer pipeline cannot be created is missing for one frame (the log says so); from the next frame on its shader is lit forward. Pipelines compiled in the background with *SkipUntilReady* are skipped until ready, as in the forward pass.
 - No per-material shading models (subsurface, clear coat, anisotropy): there are none in the forward path either; a shading model ID would take a channel of target 0 or 1.
 - The G-buffer is not shared with screen-space effects yet: the depth prepass still draws normals for GTAO / SSR / SSGI. Reusing target 1 there (and skipping the prepass's normals) is a later optimisation.
-- No tiled / compute light culling of its own: the path reads the clustered light lists the CPU builds for forward, which keeps the two paths identical.
+- No tiled / compute light culling of its own: the path reads the same clustered light lists as forward (built on the CPU or by the light assignment compute pass), which keeps the two paths identical.
+- GPU culling ([gpu-driven.md](gpu-driven.md)) covers only the whole opaque range: with the deferred path the G-buffer items and the forward rest are drawn from the CPU list (the depth prepass and shadows are still culled on the GPU). Culling the G-buffer range with its own indirect batches is a later step.

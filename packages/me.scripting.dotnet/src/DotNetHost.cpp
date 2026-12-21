@@ -6,15 +6,60 @@
 #include <format>
 #include <vector>
 
+#include <map>
+#include <utility>
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <dlfcn.h>
 #endif
 
 namespace me {
+
+namespace {
+// the entry points the browser's .NET runtime handed over (registerFunction)
+std::map<std::pair<std::string, std::string>, void*>& registeredFunctions() {
+    static std::map<std::pair<std::string, std::string>, void*> functions;
+    return functions;
+}
+}  // namespace
+
+void DotNetHost::registerFunction(const std::string& typeName, const std::string& method, void* function) {
+    registeredFunctions()[{typeName, method}] = function;
+}
+
+#ifdef __EMSCRIPTEN__
+// In a browser .NET is already running: it started the engine (WebHost.Run in Engine.Managed).
+DotNetHost::~DotNetHost() = default;
+
+bool DotNetHost::initialize(const std::filesystem::path&, std::string* error) {
+    if (registeredFunctions().empty()) {
+        if (error) *error = "no .NET runtime handed over its entry points (a web game starts from C#: WebHost.Run)";
+        return false;
+    }
+    loadAssemblyAndGetFunctionPointer_ = &registeredFunctions();  // (only "initialized")
+    return true;
+}
+
+void* DotNetHost::getFunction(const std::filesystem::path&, const std::string& typeName, const std::string& method, std::string* error) {
+    const auto it = registeredFunctions().find({typeName, method});
+    if (it != registeredFunctions().end()) return it->second;
+    if (error) *error = std::format("{}::{} was not handed over by the browser's .NET runtime", typeName, method);
+    return nullptr;
+}
+
+std::filesystem::path findHostFxr(std::string* error) {
+    if (error) *error = "a browser has no hostfxr";
+    return {};
+}
+
+std::filesystem::path bundledDotnetRoot() { return {}; }
+
+}  // namespace me
+#else
 
 // --- Minimal declarations from hostfxr.h / coreclr_delegates.h (stable public ABI), so the
 // --- engine builds without the .NET SDK installed.
@@ -235,3 +280,4 @@ void* DotNetHost::getFunction(const std::filesystem::path& assembly, const std::
 }
 
 }  // namespace me
+#endif  // __EMSCRIPTEN__

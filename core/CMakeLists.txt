@@ -1,7 +1,7 @@
 # The core (me_core, shared library): worlds and components (ECS), events, math, logging,
 # profiling hooks, assets and scenes, projects and settings, and the package system that
 # finds, loads and switches packages. Everything else is a package (packages/).
-add_library(me_core SHARED
+add_library(me_core ${ME_LIBRARY_TYPE}
     src/core/Log.cpp
     src/core/InputControls.cpp
     src/core/Profiler.cpp

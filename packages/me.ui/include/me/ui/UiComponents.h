@@ -13,6 +13,10 @@ class World;
 // Shows a UI document (.meui) on a client: a screen-space menu or HUD over the whole view, or a
 // world-space panel at the entity (name plates, health bars). Client-side like cameras: put it on
 // a ClientOnly entity (Entity > UI does), or create it from client code (Ui.Open in C#).
+//
+// Split screen: `camera` puts a document in that camera's part of the screen (a screen-space HUD is laid out in the
+// part, a world-space plate is seen through that camera), and `player` gives its menu navigation to that local
+// player's gamepad (InputState::gamepads; the keyboard navigates player 0's documents).
 struct UiDocument {
     uint64_t document = 0;  // AssetId of the .meui
     uint32_t flags = 0;     // UiDocumentFlags
@@ -21,6 +25,9 @@ struct UiDocument {
     float worldScale = 0.01f;   // world space: meters per document unit
     Vec3 worldOffset{0.0f, 2.0f, 0.0f};  // world space: from the entity's position
     float maxDistance = 50.0f;  // world space: hidden farther from the camera (0 = always)
+    uint32_t camera = 0;    // the camera entity whose part of the screen it is in (0 = the whole screen; world space:
+                            // the screen's camera, or with split screen every part)
+    int32_t player = -1;    // the local player whose gamepad navigates it (-1 = any gamepad and the keyboard)
 };
 
 enum UiDocumentFlags : uint32_t {

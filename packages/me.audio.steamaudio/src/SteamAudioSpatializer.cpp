@@ -273,6 +273,9 @@ struct Acoustics {
     std::atomic<float> reverbTimes[3]{0.0f, 0.0f, 0.0f};
     std::atomic<bool> reverbValid{false};
     std::atomic<bool> bakedReverb{false};  // the reverb comes from probes now
+    // the ambisonic order of the listener's response now: the project's, or lower where the probes were baked with less
+    // (a response holds no more channels than its probes: reading more read past them)
+    std::atomic<int> reverbOrder{1};
     std::atomic<bool> pathingActive{false};  // the listener is inside a volume baked with pathing
     std::atomic<int> probes{0};             // statistics: probes loaded
 
@@ -809,6 +812,11 @@ public:
                 shared.irradianceMinDistance = 1.0f;
                 // ---- the reverb
                 const ProbeSet* baked = a.listenerSource ? a.probeSetAt(l.position, false) : nullptr;
+                // the order of this response: a lower one is in use before the run (the audio thread reads fewer
+                // channels of the last response), a higher one after it (the response has them then)
+                const int order = a.convolution && baked ? std::clamp(baked->info.order, 1, a.order) : shared.order;
+                shared.order = order;
+                if (order < a.reverbOrder.load()) a.reverbOrder.store(order, std::memory_order_release);
                 if (a.listenerSource && (baked || a.hasGeometry.load())) {
                     iplSimulatorSetSharedInputs(a.simulator, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared);
                     IPLSimulationInputs in{};
@@ -819,6 +827,7 @@ public:
                     in.bakedDataIdentifier = reverbLayer();
                     iplSourceSetInputs(a.listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
                     iplSimulatorRunReflections(a.simulator);
+                    a.reverbOrder.store(order, std::memory_order_release);
                     IPLSimulationOutputs out{};
                     iplSourceGetOutputs(a.listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &out);
                     float longest = 0.0f;
@@ -1024,7 +1033,9 @@ public:
                 // the impulse response of the listener's room, in ambisonics, then decoded for where they look
                 IPLSimulationOutputs outs{};
                 iplSourceGetOutputs(a->listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &outs);
-                const int channels = ambisonicChannels(a->order);
+                const int order = std::clamp(a->reverbOrder.load(std::memory_order_acquire), 1, a->order);
+                const int channels = ambisonicChannels(order);
+                std::fill(s.ambi.begin(), s.ambi.end(), 0.0f);
                 float* ambi[16];
                 for (int c = 0; c < channels; ++c) ambi[c] = s.ambi.data() + static_cast<size_t>(c) * frame;
                 float* rin[1] = {s.in.data()};
@@ -1032,11 +1043,11 @@ public:
                 IPLAudioBuffer ambiBuf{channels, static_cast<IPLint32>(frame), ambi};
                 IPLReflectionEffectParams rp = outs.reflections;
                 rp.type = IPL_REFLECTIONEFFECTTYPE_CONVOLUTION;
-                rp.numChannels = std::min<IPLint32>(channels, std::max<IPLint32>(1, rp.numChannels));
+                rp.numChannels = channels;
                 rp.irSize = std::min<IPLint32>(s.irSize, std::max<IPLint32>(1, rp.irSize));
                 iplReflectionEffectApply(s.effect, &rp, &rinBuf, &ambiBuf, nullptr);
                 IPLAmbisonicsDecodeEffectParams dp{};
-                dp.order = a->order;
+                dp.order = order;
                 dp.hrtf = a->hrtf;
                 dp.orientation = a->audioListener();
                 dp.binaural = a->binauralReverb ? IPL_TRUE : IPL_FALSE;
@@ -1045,7 +1056,12 @@ public:
                 iplAmbisonicsDecodeEffectApply(s.decode, &dp, &ambiBuf, &stereoBuf);
                 // the simulated response is not normalized (its early part, from a source at the listener, is
                 // strong): brought down to about the level of the parametric reverb of the same room
-                for (float& x : s.stereo) x *= kConvolutionLevel;
+                bool finite = true;
+                for (float& x : s.stereo) {
+                    x *= kConvolutionLevel;
+                    finite = finite && std::isfinite(x);
+                }
+                if (!finite) std::fill(s.stereo.begin(), s.stereo.end(), 0.0f);  // never NaN into the mix
             } else if (active) {
                 IPLReflectionEffectParams rp{};
                 rp.type = IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
@@ -1152,7 +1168,7 @@ public:
         if (const int probes = a->probes.load(); probes > 0) s += ", " + std::to_string(probes) + " probes";
         const char* baked = a->bakedReverb.load() ? "baked " : "";
         if (a->reverbValid.load() && a->convolution) {
-            s += std::string(", ") + baked + "convolution reverb (order " + std::to_string(a->order) + ")";
+            s += std::string(", ") + baked + "convolution reverb (order " + std::to_string(a->reverbOrder.load()) + ")";
         } else if (a->reverbValid.load()) {
             char buf[80];
             std::snprintf(buf, sizeof(buf), ", %sreverb %.2f / %.2f / %.2f s", baked, a->reverbTimes[0].load(), a->reverbTimes[1].load(), a->reverbTimes[2].load());

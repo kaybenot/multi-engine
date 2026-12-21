@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "CustomNodes.h"
+#include "Subgraph.h"
 #include "me/core/Log.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/I18n.h"
@@ -607,7 +608,68 @@ void GraphEditor::drawInspector() {
     ImGui::EndChild();
 }
 
+void GraphEditor::drawSubgraphSettings() {
+    ImGui::SeparatorText(tr("Outputs"));
+    bool c = false;
+    int remove = -1, moveFrom = -1, moveBy = 0;
+    static const PortType types[] = {PortType::Float, PortType::Vec2, PortType::Vec3, PortType::Vec4, PortType::Bool, PortType::Texture2D};
+    for (size_t i = 0; i < graph_.outputs.size(); ++i) {
+        SubgraphOutput& o = graph_.outputs[i];
+        ImGui::PushID(static_cast<int>(i));
+        char name[64] = {};
+        std::strncpy(name, o.name.c_str(), sizeof(name) - 1);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.5f);
+        if (ImGui::InputText("##name", name, sizeof(name)) && name[0]) o.name = name, c = true;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 30);
+        if (ImGui::BeginCombo("##type", tr(typeLabel(o.type)))) {
+            for (PortType t : types)
+                if (ImGui::Selectable(tr(typeLabel(t)), t == o.type)) o.type = t, c = true;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (me::editor::ui::smallButton("...")) ImGui::OpenPopup("outputMenu");
+        if (ImGui::BeginPopup("outputMenu")) {
+            if (ImGui::MenuItem(tr("Move up"), nullptr, false, i > 0)) moveFrom = static_cast<int>(i), moveBy = -1;
+            if (ImGui::MenuItem(tr("Move down"), nullptr, false, i + 1 < graph_.outputs.size())) moveFrom = static_cast<int>(i), moveBy = 1;
+            if (ImGui::MenuItem(tr("Delete"))) remove = static_cast<int>(i);
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+    const NodeId output = graph_.subgraphOutput();
+    if (remove >= 0) {
+        // links into the Output node keep pointing at the same outputs
+        graph_.links.erase(std::remove_if(graph_.links.begin(), graph_.links.end(),
+                                          [&](const Link& l) { return l.toNode == output && l.toPort == remove; }),
+                           graph_.links.end());
+        for (Link& l : graph_.links)
+            if (l.toNode == output && l.toPort > remove) --l.toPort;
+        graph_.outputs.erase(graph_.outputs.begin() + remove);
+        c = true;
+    }
+    if (moveFrom >= 0) {
+        const int a = moveFrom, b = moveFrom + moveBy;
+        std::swap(graph_.outputs[static_cast<size_t>(a)], graph_.outputs[static_cast<size_t>(b)]);
+        for (Link& l : graph_.links)
+            if (l.toNode == output) l.toPort = l.toPort == a ? b : l.toPort == b ? a : l.toPort;
+        c = true;
+    }
+    if (me::editor::ui::button(tr("Add output"))) {
+        graph_.outputs.push_back({"Out " + std::to_string(graph_.outputs.size() + 1), PortType::Vec3});
+        c = true;
+    }
+    if (c) changed();
+    ImGui::Spacing();
+    ::me::editor::ui::hint(tr("A subgraph is used in other graphs as one node (Subgraphs in the node menu). The blackboard properties are its "
+                              "inputs, the Output node collects its outputs. The preview shows the first output."));
+}
+
 void GraphEditor::drawGraphSettings() {
+    if (graph_.subgraph) {
+        drawSubgraphSettings();
+        return;
+    }
     GraphSettings& s = graph_.settings;
     bool c = false;
     ImGui::PushItemWidth(-110);
@@ -1069,8 +1131,20 @@ void GraphEditor::disconnectNodes(const std::set<editor::CanvasNodeId>& nodes) {
     changed();
 }
 
+bool GraphEditor::usesSubgraph(uint64_t subgraph) const {
+    // would adding `subgraph` here put this subgraph inside itself?
+    if (!graph_.subgraph) return false;
+    const auto info = SubgraphLibrary::instance().find(subgraph);
+    if (!info) return false;
+    const std::vector<uint64_t> used = subgraphsUsed(info->graph);
+    return std::find(used.begin(), used.end(), static_cast<uint64_t>(asset_)) != used.end();
+}
+
 void GraphEditor::nodeClicked(editor::CanvasNodeId node, bool doubleClick) {
     inspectorTab_ = InspectorTab::Node;
+    if (doubleClick)
+        if (const Node* n = graph_.find(node))
+            if (const AssetInfo* sub = context_.assets().find(subgraphAsset(n->type))) context_.openFile(sub->path);
     if (doubleClick)
         if (const Node* n = graph_.find(node); n && n->type == "property") {
             selectedProperty_ = n->texts.count("Property") ? n->texts.at("Property") : std::string();
@@ -1126,6 +1200,7 @@ void GraphEditor::drawSearchPopup() {
     std::vector<editor::NodeSearchEntry> entries;
     for (const NodeDef& def : NodeLibrary::instance().all()) {
         if (def.hidden || def.id.rfind("vfx.", 0) == 0) continue;  // VFX Graph nodes (package me.vfx) are not shader nodes
+        if (const uint64_t sub = subgraphAsset(def.id); sub && (sub == asset_ || usesSubgraph(sub))) continue;  // no subgraph inside itself
         if (filterByPin) {
             Node sample;
             sample.type = def.id;

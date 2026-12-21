@@ -1,5 +1,6 @@
-# Package me.graphics.webgpu: the WebGPU backend of the RHI through Dawn (webgpu_dawn.dll, the C API)
-# and the Dear ImGui renderer for it. Built with ME_WITH_WEBGPU (cmake/Dependencies.cmake fetches Dawn).
+# Package me.graphics.webgpu: the WebGPU backend of the RHI through Dawn (webgpu_dawn.dll, the C API; in the web build
+# emdawnwebgpu on the browser's WebGPU) and the Dear ImGui renderer for it. Built with ME_WITH_WEBGPU (cmake/Dependencies.cmake
+# fetches Dawn, cmake/DependenciesWeb.cmake emdawnwebgpu).
 if(NOT ME_BUILD_GRAPHICS OR NOT ME_WITH_WEBGPU OR NOT TARGET me_dawn)
     return()
 endif()
@@ -17,6 +18,13 @@ me_add_package(
     RUNTIME_FACTORY createWebGpuPackage
     PRIVATE_LINK me_dawn me_imgui SDL3::SDL3)
 target_compile_definitions(me_graphics_webgpu PRIVATE IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
+if(ME_PLATFORM_WEB)
+    # the port's flags (webgpu.h, its JavaScript library) reach whatever links the package
+    target_link_libraries(me_graphics_webgpu PUBLIC me_dawn)
+    # the renderer's probe in the browser (web/): the full renderer, no C#, networking or game
+    add_subdirectory(web)
+    return()
+endif()
 if(WIN32)
     target_link_libraries(me_graphics_webgpu PRIVATE dxgi)
 endif()
