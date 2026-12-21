@@ -1,6 +1,7 @@
 #include "me/animation/AnimationClip.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -27,6 +28,225 @@ const T& key(const std::vector<T>& keys, uint32_t i) {
 }
 
 bool channelSizeOk(size_t n, uint32_t frames) { return n <= 1 || n == frames; }
+
+// ---- compressed bone keys (file version 6)
+enum ChannelEncoding : uint8_t { kRawKeys = 0, kReducedKeys = 1 };
+constexpr float kSmallest = 0.70710678f;  // the three smallest components of a unit quaternion lie in [-1/sqrt2, 1/sqrt2]
+constexpr uint32_t kRotationBits = 15;
+constexpr float kRotationSteps = static_cast<float>((1u << kRotationBits) - 1);
+constexpr size_t kMaxSegment = 512;  // frames between two kept keys at most (bounds the encoder's work)
+
+void varint(Writer& w, uint32_t v) {
+    while (v >= 0x80) {
+        w.u8(static_cast<uint8_t>(v | 0x80));
+        v >>= 7;
+    }
+    w.u8(static_cast<uint8_t>(v));
+}
+uint32_t varint(Reader& r) {
+    uint32_t v = 0;
+    for (int shift = 0; shift < 35 && r.ok(); shift += 7) {
+        const uint8_t b = r.u8();
+        v |= static_cast<uint32_t>(b & 0x7F) << shift;
+        if (!(b & 0x80)) break;
+    }
+    return v;
+}
+
+// "Smallest three": the index of the largest component (2 bits) and the other three in 15 bits each, the largest made
+// positive (q and -q are the same rotation).
+uint64_t packRotation(Quat q) {
+    q = normalize(q);
+    float c[4] = {q.x, q.y, q.z, q.w};
+    uint32_t largest = 0;
+    for (uint32_t i = 1; i < 4; ++i)
+        if (std::fabs(c[i]) > std::fabs(c[largest])) largest = i;
+    const float sign = c[largest] < 0.0f ? -1.0f : 1.0f;
+    uint64_t bits = largest;
+    int shift = 2;
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (i == largest) continue;
+        const float v = std::clamp(c[i] * sign, -kSmallest, kSmallest);
+        const auto n = static_cast<uint64_t>(std::lround((v + kSmallest) / (2.0f * kSmallest) * kRotationSteps));
+        bits |= n << shift;
+        shift += static_cast<int>(kRotationBits);
+    }
+    return bits;
+}
+Quat unpackRotation(uint64_t bits) {
+    const uint32_t largest = static_cast<uint32_t>(bits & 3u);
+    float c[4] = {};
+    float sum = 0.0f;
+    int shift = 2;
+    for (uint32_t i = 0; i < 4; ++i) {
+        if (i == largest) continue;
+        const auto n = static_cast<float>((bits >> shift) & ((1u << kRotationBits) - 1));
+        c[i] = n / kRotationSteps * 2.0f * kSmallest - kSmallest;
+        sum += c[i] * c[i];
+        shift += static_cast<int>(kRotationBits);
+    }
+    c[largest] = std::sqrt(std::max(0.0f, 1.0f - sum));
+    return normalize(Quat{c[0], c[1], c[2], c[3]});
+}
+
+// How far apart two keys of a channel are, in the unit of its tolerance.
+// (from the vector part of the difference: acos of a dot product near 1 is too coarse in floats for small angles)
+float rotationError(const Quat& a, const Quat& b) {
+    const Quat d = conjugate(normalize(a)) * normalize(b);
+    return 2.0f * std::asin(std::min(1.0f, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z)));
+}
+float vectorError(const Vec3& a, const Vec3& b) { return std::max({std::fabs(a.x - b.x), std::fabs(a.y - b.y), std::fabs(a.z - b.z)}); }
+Quat interpolate(const Quat& a, const Quat& b, float t) { return nlerp(a, b, t); }
+Vec3 interpolate(const Vec3& a, const Vec3& b, float t) { return lerp(a, b, t); }
+float errorOf(const Quat& a, const Quat& b) { return rotationError(a, b); }
+float errorOf(const Vec3& a, const Vec3& b) { return vectorError(a, b); }
+
+// The frames to keep of a channel whose keys came back as `decoded` (quantized): the first, the last, and in between
+// as few as linear interpolation between kept ones needs to stay within `tolerance` of `original` on every frame.
+template <class T>
+std::vector<uint32_t> keptFrames(const std::vector<T>& original, const std::vector<T>& decoded, float tolerance) {
+    const size_t n = original.size();
+    std::vector<uint32_t> keep{0};
+    size_t s = 0;
+    while (s + 1 < n) {
+        size_t best = s + 1;
+        for (size_t e = s + 2; e < n && e - s <= kMaxSegment; ++e) {
+            bool ok = true;
+            for (size_t k = s + 1; k < e && ok; ++k) {
+                const float t = static_cast<float>(k - s) / static_cast<float>(e - s);
+                ok = errorOf(interpolate(decoded[s], decoded[e], t), original[k]) <= tolerance;
+            }
+            if (!ok) break;
+            best = e;
+        }
+        keep.push_back(static_cast<uint32_t>(best));
+        s = best;
+    }
+    return keep;
+}
+
+// One key per frame again from the kept keys (linear between them, as sampleClip blends frames).
+template <class T>
+bool expandKeys(const std::vector<uint32_t>& frames, const std::vector<T>& keys, uint32_t frameCount, std::vector<T>& out) {
+    if (frames.size() != keys.size() || frames.size() < 2 || frames.front() != 0 || frames.back() + 1 != frameCount) return false;
+    out.resize(frameCount);
+    for (size_t i = 0; i + 1 < frames.size(); ++i) {
+        const uint32_t a = frames[i], b = frames[i + 1];
+        if (b <= a) return false;
+        for (uint32_t f = a; f < b; ++f) out[f] = interpolate(keys[i], keys[i + 1], static_cast<float>(f - a) / static_cast<float>(b - a));
+    }
+    out[frameCount - 1] = keys.back();
+    return true;
+}
+
+void writeFrames(Writer& w, const std::vector<uint32_t>& frames) {
+    w.u32(static_cast<uint32_t>(frames.size()));
+    for (size_t i = 1; i < frames.size(); ++i) varint(w, frames[i] - frames[i - 1]);
+}
+bool readFrames(Reader& r, uint32_t frameCount, std::vector<uint32_t>& frames) {
+    const uint32_t n = r.u32();
+    if (!r.ok() || n < 2 || n > frameCount) return false;
+    frames.resize(n);
+    frames[0] = 0;
+    for (uint32_t i = 1; i < n; ++i) frames[i] = frames[i - 1] + varint(r);
+    return r.ok();
+}
+
+// An animated rotation channel: reduced keys when the tolerance allows, else every frame as floats.
+void writeRotations(Writer& w, const std::vector<Quat>& keys, const ClipCompression& c, ClipCompressionStats& stats) {
+    stats.frames += keys.size();
+    stats.rawBytes += keys.size() * sizeof(Quat);
+    const size_t before = w.size();
+    if (!c.enabled) {
+        w.u8(kRawKeys);
+        for (Quat q : keys) w.quat(q);
+        stats.keptKeys += keys.size();
+    } else {
+        std::vector<uint64_t> packed(keys.size());
+        std::vector<Quat> decoded(keys.size());
+        for (size_t i = 0; i < keys.size(); ++i) decoded[i] = unpackRotation(packed[i] = packRotation(keys[i]));
+        const std::vector<uint32_t> frames = keptFrames(keys, decoded, c.rotation);
+        w.u8(kReducedKeys);
+        writeFrames(w, frames);
+        for (uint32_t f : frames) {
+            const uint64_t b = packed[f];
+            w.u16(static_cast<uint16_t>(b)), w.u16(static_cast<uint16_t>(b >> 16)), w.u16(static_cast<uint16_t>(b >> 32));
+        }
+        stats.keptKeys += frames.size();
+    }
+    stats.writtenBytes += w.size() - before;
+}
+
+// An animated translation or scale channel: 16 bits an axis within the channel's range (raw floats when that is
+// coarser than the tolerance: a very long range).
+void writeVectors(Writer& w, const std::vector<Vec3>& keys, bool enabled, float tolerance, ClipCompressionStats& stats) {
+    stats.frames += keys.size();
+    stats.rawBytes += keys.size() * sizeof(Vec3);
+    const size_t before = w.size();
+    Vec3 lo = keys[0], hi = keys[0];
+    for (const Vec3& v : keys) {
+        lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
+        hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
+    }
+    const Vec3 step{(hi.x - lo.x) / 65535.0f, (hi.y - lo.y) / 65535.0f, (hi.z - lo.z) / 65535.0f};
+    if (!enabled || std::max({step.x, step.y, step.z}) > tolerance) {  // rounding to a step costs half of it at most
+        w.u8(kRawKeys);
+        for (Vec3 v : keys) w.vec3(v);
+        stats.keptKeys += keys.size();
+        stats.writtenBytes += w.size() - before;
+        return;
+    }
+    auto quantize = [](float v, float lo, float step) { return step > 0.0f ? static_cast<uint16_t>(std::lround(std::clamp((v - lo) / step, 0.0f, 65535.0f))) : uint16_t{0}; };
+    std::vector<std::array<uint16_t, 3>> q(keys.size());
+    std::vector<Vec3> decoded(keys.size());
+    for (size_t i = 0; i < keys.size(); ++i) {
+        q[i] = {quantize(keys[i].x, lo.x, step.x), quantize(keys[i].y, lo.y, step.y), quantize(keys[i].z, lo.z, step.z)};
+        decoded[i] = {lo.x + q[i][0] * step.x, lo.y + q[i][1] * step.y, lo.z + q[i][2] * step.z};
+    }
+    const std::vector<uint32_t> frames = keptFrames(keys, decoded, tolerance);
+    w.u8(kReducedKeys);
+    writeFrames(w, frames);
+    w.vec3(lo);
+    w.vec3(step);
+    for (uint32_t f : frames) w.u16(q[f][0]), w.u16(q[f][1]), w.u16(q[f][2]);
+    stats.keptKeys += frames.size();
+    stats.writtenBytes += w.size() - before;
+}
+
+bool readRotations(Reader& r, uint32_t frameCount, std::vector<Quat>& out) {
+    const uint8_t encoding = r.u8();
+    if (encoding == kRawKeys) {
+        out.resize(frameCount);
+        r.raw(out.data(), out.size() * sizeof(Quat));
+        return r.ok();
+    }
+    std::vector<uint32_t> frames;
+    if (encoding != kReducedKeys || !readFrames(r, frameCount, frames)) return false;
+    std::vector<Quat> keys(frames.size());
+    for (Quat& q : keys) {
+        const uint64_t a = r.u16(), b = r.u16(), c = r.u16();
+        q = unpackRotation(a | (b << 16) | (c << 32));
+    }
+    return r.ok() && expandKeys(frames, keys, frameCount, out);
+}
+
+bool readVectors(Reader& r, uint32_t frameCount, std::vector<Vec3>& out) {
+    const uint8_t encoding = r.u8();
+    if (encoding == kRawKeys) {
+        out.resize(frameCount);
+        r.raw(out.data(), out.size() * sizeof(Vec3));
+        return r.ok();
+    }
+    std::vector<uint32_t> frames;
+    if (encoding != kReducedKeys || !readFrames(r, frameCount, frames)) return false;
+    const Vec3 lo = r.vec3(), step = r.vec3();
+    std::vector<Vec3> keys(frames.size());
+    for (Vec3& v : keys) {
+        const float x = r.u16(), y = r.u16(), z = r.u16();
+        v = {lo.x + x * step.x, lo.y + y * step.y, lo.z + z * step.z};
+    }
+    return r.ok() && expandKeys(frames, keys, frameCount, out);
+}
 }  // namespace
 
 const char* propertyTypeName(PropertyType t) { return kTypeNames[static_cast<size_t>(t)]; }
@@ -52,7 +272,9 @@ const AnimationClip* AnimationClipSet::find(std::string_view name) const {
     return nullptr;
 }
 
-bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error) {
+bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, std::string* error, const ClipCompression& compression,
+                ClipCompressionStats* statsOut) {
+    ClipCompressionStats stats;
     auto fail = [&](const AnimationClip& c, const std::string& what) {
         if (error) *error = "clip '" + c.name + "': " + what;
         return false;
@@ -149,11 +371,16 @@ bool writeClips(const std::filesystem::path& path, const AnimationClipSet& set, 
             w.str(t.bone);
             w.u8(static_cast<uint8_t>((at ? kAnimatedT : 0) | (ar ? kAnimatedR : 0) | (as ? kAnimatedS : 0) | (t.translations.empty() ? kAbsentT : 0) |
                                       (t.rotations.empty() ? kAbsentR : 0) | (t.scales.empty() ? kAbsentS : 0)));
-            for (Vec3 v : t.translations) w.vec3(v);
-            for (Quat q : t.rotations) w.quat(q);
-            for (Vec3 v : t.scales) w.vec3(v);
+            // a constant channel is its one key; an animated one is compressed (or raw floats, ClipCompression::off)
+            if (at) writeVectors(w, t.translations, compression.enabled, compression.translation, stats);
+            else for (Vec3 v : t.translations) w.vec3(v);
+            if (ar) writeRotations(w, t.rotations, compression, stats);
+            else for (Quat q : t.rotations) w.quat(q);
+            if (as) writeVectors(w, t.scales, compression.enabled, compression.scale, stats);
+            else for (Vec3 v : t.scales) w.vec3(v);
         }
     }
+    if (statsOut) *statsOut = stats;
     return w.save(path, error);
 }
 
@@ -288,6 +515,13 @@ bool readClips(const std::filesystem::path& path, AnimationClipSet& set, ClipLoa
             t.translations.resize((bits & kAbsentT) ? 0 : (bits & kAnimatedT) ? c.frameCount : 1);
             t.rotations.resize((bits & kAbsentR) ? 0 : (bits & kAnimatedR) ? c.frameCount : 1);
             t.scales.resize((bits & kAbsentS) ? 0 : (bits & kAnimatedS) ? c.frameCount : 1);
+            if (version >= 6) {  // animated channels say how they are stored
+                bool ok = (bits & kAnimatedT) ? readVectors(r, c.frameCount, t.translations) : (r.raw(t.translations.data(), t.translations.size() * sizeof(Vec3)), r.ok());
+                ok = ok && ((bits & kAnimatedR) ? readRotations(r, c.frameCount, t.rotations) : (r.raw(t.rotations.data(), t.rotations.size() * sizeof(Quat)), r.ok()));
+                ok = ok && ((bits & kAnimatedS) ? readVectors(r, c.frameCount, t.scales) : (r.raw(t.scales.data(), t.scales.size() * sizeof(Vec3)), r.ok()));
+                if (!ok) return r.fail("broken bone keys in .anim file: ", path, error);
+                continue;
+            }
             r.raw(t.translations.data(), t.translations.size() * sizeof(Vec3));
             r.raw(t.rotations.data(), t.rotations.size() * sizeof(Quat));
             r.raw(t.scales.data(), t.scales.size() * sizeof(Vec3));
