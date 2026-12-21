@@ -8,8 +8,8 @@
 //                         live previews, regenerating when a source is saved
 //   TerrainInspector.cpp  the Terrain component's inspector: tools, brush, layers (the material),
 //                         settings; the volumes' inspector; the material asset's inspector
-//   TerrainScene.cpp      the scene view: brushes, the ramp and the stamp, volume outlines and
-//                         spline handles, clicks on terrains (picking)
+//   TerrainScene.cpp      the scene view: the palette's tools (brushes, the ramp and the stamp, the
+//                         points of roads and rivers), volume outlines, clicks on terrains (picking)
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -25,6 +25,7 @@
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/SceneTools.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainGenerator.h"
 #include "me/terrain/TerrainHeightmap.h"
@@ -36,8 +37,14 @@ namespace me::editor {
 
 namespace fs = std::filesystem;
 inline constexpr const char* kTerrainPackageId = "me.terrain";
+// The terrain's tools in the Scene view's palette (me/editor/SceneTools.h).
+inline constexpr const char* kSculptToolId = "me.terrain.sculpt";
+inline constexpr const char* kPaintToolId = "me.terrain.paint";
+inline constexpr const char* kHolesToolId = "me.terrain.holes";
+inline constexpr const char* kSplineToolId = "me.terrain.points";
 
-// What the Terrain inspector's toolbar selects.
+// The brush tool that is active (a palette tool each; None: none of them). Settings is not a tool any more (the
+// inspector's Settings section); the value stays for code that names the modes.
 enum class TerrainMode : int { None = -1, Sculpt = 0, Paint = 1, Holes = 2, Settings = 3 };
 // Sculpt tools beyond the brushes of TerrainBrushes.h.
 enum class SculptExtra : int { None = 0, Ramp = 1, Stamp = 2 };
@@ -56,7 +63,7 @@ public:
     bool drawAssetInspector(const AssetInfo& asset) override;
     void drawCreateMenu(const fs::path& folder) override;
     void drawSceneOverlay(const SceneOverlay& view) override;
-    void sceneTool(SceneToolInput& view) override;
+    void registerPaletteTools(ScenePalette& palette) override;
     bool raycastScene(const World& world, Vec3 origin, Vec3 direction, float& distance, EntityId& entity) override;
     void registerTools(ToolRegistry& tools) override;
 
@@ -108,6 +115,17 @@ public:
     bool drawVolumeInspector(World& world, EntityId entity);
     bool drawLayers(uint64_t materialAsset, TerrainMaterial& material, bool editable);
     bool drawBrushSettings();
+    void drawToolOptions(TerrainMode mode);  // the options panel of a brush tool
+
+    // ---- the palette's tools (TerrainScene.cpp)
+    void sceneBrush(SceneToolInput& view);   // sculpt, paint, holes (mode_)
+    void sceneSpline(SceneToolInput& view);  // the points of the selected road / river
+    void endBrush();                         // a brush tool stops: the stroke ends, the ramp is dropped
+    void endSpline();
+    // The terrain the brush tools' options show (paint layers): the selected one, else the one under the brush, else the first.
+    EntityId toolTerrain(const World& world) const;
+    // mode_ changed without the palette (a new terrain starts sculpting, a scene opened): the palette follows.
+    void syncPalette();
     bool texturePicker(const char* id, uint64_t& texture);
 
     // ---- state
@@ -128,7 +146,10 @@ public:
     bool exportAutoRange_ = true;
     std::string status_;  // last message of the inspector (import, save, ...)
 
-    // scene tool
+    // scene tools
+    bool terrainExists_ = false;   // an editable terrain in the edit scene (the brush tools are available)
+    bool splineSelected_ = false;  // a road or a river is selected (the Points tool is available)
+    bool splineActive_ = false;    // the Points tool is active
     bool stroking_ = false;
     bool rampDragging_ = false;
     Vec3 rampStart_;

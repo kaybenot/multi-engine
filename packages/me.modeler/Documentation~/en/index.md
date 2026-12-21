@@ -16,20 +16,30 @@ A `.polymesh` file is a model (`AssetType::Model`) like any other: the `Model` c
 
 ## The Modeler window and the scene view
 
-The **Modeler** window (Window → Modeler) docks next to the Inspector the first time. Its top row has the modes, which the scene view's toolbar also has:
+The modeler's tools are in the **Modeler** group of the Scene view's tool palette (the strip on the left of the view, see the editor manual):
 
-| Mode | What it does | Key |
+| Tool | What it does | Key |
 |---|---|---|
-| **Object** | draw shapes, move objects with the editor's gizmo | Tab: leave editing |
+| **Draw shape** | draws the shape picked in its options (box, cylinder, stairs, ... below) | B, C, T, N pick a shape |
+| **Cut opening** | a hole through an object, dragged on one of its faces | |
+| **Measure** | distances between clicked points | U |
+| **Paint** | gives faces the palette's color | G |
+| **Edit mesh** | edits the selected graybox object's points, edges and faces | Tab |
+
+Esc (or Q) goes back to moving objects with the editor's gizmo; while a shape is being drawn, Esc first drops the shape. The active tool's options (the shape and its settings, the palette of colors) are at the top right of the Scene view.
+
+While **Edit mesh** is active, its options have the kind of element and the edit-mode tools (select, knife, loop cut, paint):
+
+| Element | What it does | Key |
+|---|---|---|
 | **Vertex** | pick and move points | 1 |
 | **Edge** | edges; Alt+click or double-click selects a loop, Ctrl+Alt+click a ring | 2 |
 | **Face** | faces; a double-click selects the whole piece, Alt+click a face loop | 3 |
 
-Tab on a selected graybox object starts editing its faces. On an imported model, Tab opens the dialog that makes an editable copy.
+Tab on a selected graybox object starts editing its faces, and Tab again leaves editing. Esc first leaves the knife or loop cut, then clears the selection, then leaves editing. On an imported model, Tab (or Edit mesh) opens the dialog that makes an editable copy. The **Modeler** window (Window → Modeler, docked next to the Inspector the first time) has the same modes in its top row and the sections for the selected objects.
 
 Over the scene view the modeler shows its panels:
 
-- the **tools** on the left (object mode: shapes, cut opening, measure, paint; edit mode: select, knife, loop cut, paint),
 - the **operations on the selection** at the top (they depend on the mode),
 - the **last operation** in the bottom-left corner. Its values (distance, width, number of cuts) can still change after it ran, and the whole thing is one undo step,
 - a **hint** about what to do next, at the bottom.
@@ -46,7 +56,7 @@ Over the scene view the modeler shows its panels:
 | Plane | drag a rectangle (a floor without thickness) | |
 | Draw shape | click the corners of a floor plan, close it on the first one (or Enter), set the height | N |
 
-- A single click instead of a drag makes the shape at the size set in the Modeler window (the *Tool* section).
+- A single click instead of a drag makes the shape at the size set in the Draw shape tool's options.
 - Shapes stand on the floor (y = 0) or on top of other shapes. The grid step and height step are in the *Grid and snapping* section. Ctrl does the opposite of the snap setting, and *Snap to corners* catches the corners of other shapes.
 - A new object gets the palette's color and a `Mesh` collider, so characters walk on it as it looks: up stairs, ramps and arches. The collider can be switched off in the *New objects* section.
 - A new object also gets the `Static` component: level geometry the server does not replicate (every process loads it from the scene). Leave it off a shape that has to move (a door, a platform with a Kinematic `RigidBody`): Inspector → remove `Static`.

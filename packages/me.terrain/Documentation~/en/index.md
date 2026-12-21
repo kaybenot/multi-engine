@@ -47,7 +47,7 @@ The default material (grass, dirt on slopes and in patches, rock on cliffs, snow
 
 ## Sculpting and painting
 
-The terrain's inspector: **Sculpt** (Raise, Lower, Smooth, Flatten, Set Height, Noise, Terrace, Erosion - hydraulic, Thermal - scree, Ramp - drag from the bottom to the top, Stamp - a shape in one click), **Paint** (a layer, target weight, slope and height filters), **Holes** (cave entrances: no ground, no collision), **Settings** (the generator, sculpting, size, resolution, heightmap import / export, neighbors). Shift inverts the brush, Ctrl+click takes the target height from the terrain, `[` and `]` resize it. Brush masks: soft, hard, square, noise, rocky, ring, streaks, dots or any texture. Every stroke is one undo step.
+The **Terrain** group of the Scene view's tool palette (the strip on the left of the view): **Sculpt** (Raise, Lower, Smooth, Flatten, Set Height, Noise, Terrace, Erosion - hydraulic, Thermal - scree, Ramp - drag from the bottom to the top, Stamp - a shape in one click), **Paint** (a layer, target weight, slope and height filters), **Holes** (cave entrances: no ground, no collision). They can be picked whenever the scene has a terrain and work on every terrain under the brush; their options (the brush, the layer) are at the top right of the Scene view, and Esc or Q goes back to moving entities. The terrain's inspector keeps **Settings** (the generator, sculpting, size, resolution, heightmap import / export, neighbors) and the material's layers. Shift inverts the brush, Ctrl+click takes the target height from the terrain, `[` and `]` resize it. Brush masks: soft, hard, square, noise, rocky, ring, streaks, dots or any texture. Every stroke is one undo step.
 
 ## Terrain Volumes
 
@@ -62,7 +62,7 @@ Entity → Terrain → Terrain Volume. A volume shapes the terrains under it **w
 | Hill, Mountain, Crater, Ridge, Valley | shapes `Size.y` high / deep; mountains with ridges and gullies from noise |
 | Terraces, Noise, Smooth | steps every `Step` meters, fractal bumps, smoothing |
 
-`Blend` is how the shape meets the ground (Auto: plateaus, ramps and roads cut and fill, rivers only dig, the rest adds), `Priority` the order (a road on a plateau: higher priority), `Paint Layer` the layer painted under the shape. Road and river points are dragged in the scene view (Ctrl+click adds a point, Alt+click removes one, a click on a segment's middle inserts one); the inspector shows the steepest grade. *Bake Into Terrain* melts a volume into the sculpted ground and removes it.
+`Blend` is how the shape meets the ground (Auto: plateaus, ramps and roads cut and fill, rivers only dig, the rest adds), `Priority` the order (a road on a plateau: higher priority), `Paint Layer` the layer painted under the shape. Road and river points are edited with the palette's **Points** tool (or **Edit Points** in the volume's inspector) while the road or river is selected: drag them in the scene view, Ctrl+click adds a point, Alt+click removes one, a click on a segment's middle inserts one; the inspector shows the steepest grade. *Bake Into Terrain* melts a volume into the sculpted ground and removes it.
 
 ## Game code
 
