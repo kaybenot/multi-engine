@@ -506,6 +506,45 @@ void testCameraTargets(AppWindow& app, SceneRenderer& scene, const std::string& 
     scene.destroyTarget(output);
 }
 
+// UI drawn into a render texture (UiDocument::targetTexture, docs/design/game-ui-stage3.md): triangles with a clip rect,
+// the white texture, a CPU image (an alpha-only atlas) and the clear color, then copied into the texture.
+void testUiTextures(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("ui in render textures\n");
+    constexpr uint64_t kPanel = 0x7e57'0002;
+    scene.defineRenderTexture(kPanel, 64, 32);
+    UiTextureDraw draw;
+    draw.renderTexture = kPanel;
+    draw.clear[0] = draw.clear[1] = draw.clear[2] = 0.0f;
+    draw.clear[3] = 1.0f;
+    auto quad = [&](float x0, float y0, float x1, float y1, uint32_t color) {
+        const uint32_t first = static_cast<uint32_t>(draw.vertices.size());
+        draw.vertices.push_back({x0, y0, 0, 0, color});
+        draw.vertices.push_back({x1, y0, 1, 0, color});
+        draw.vertices.push_back({x1, y1, 1, 1, color});
+        draw.vertices.push_back({x0, y1, 0, 1, color});
+        for (uint32_t i : {0u, 1u, 2u, 0u, 2u, 3u}) draw.indices.push_back(first + i);
+    };
+    // left: red over the whole texture, clipped to the left half; right: an alpha image tinted blue
+    quad(0, 0, 64, 32, 0xFF0000FFu);
+    draw.commands.push_back({0, 6, {0, 0, 32, 32}, {}, -1});
+    quad(32, 0, 64, 32, 0xFFFF0000u);
+    static const uint8_t alpha[16] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    draw.images.push_back({42, 4, 4, 1, alpha, true});
+    draw.commands.push_back({6, 6, {0, 0, 64, 32}, {}, 0});
+    scene.queueUiTexture(std::move(draw));
+    app.device().immediate([&](rhi::CommandList& cmd) { scene.drawUiTextures(cmd, 0); });
+    const rhi::Texture panel = scene.textureImage(kPanel);
+    CHECK(static_cast<bool>(panel));
+    if (!panel) return;
+    const Image picture = readback(app.device(), panel, 64, 32);
+    picture.writePpm(outPrefix + "_ui_texture.ppm");
+    const std::array<float, 3> left = picture.color(16, 16), right = picture.color(48, 16);
+    std::printf("  ui texture: left %.2f %.2f %.2f, right %.2f %.2f %.2f\n", left[0], left[1], left[2], right[0], right[1], right[2]);
+    CHECK(left[0] > 0.5f && left[1] < 0.1f && left[2] < 0.1f);
+    CHECK(right[2] > 0.5f && right[0] < 0.1f && right[1] < 0.1f);
+    app.device().waitIdle();
+}
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -1588,6 +1627,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testCameraTargets(app, scene, outPrefix);
+    testUiTextures(app, scene, outPrefix);
     testScreenSpaceGI(app, scene, outPrefix, compat);
     testScreenSpaceGIStability(app, scene, outPrefix);
 

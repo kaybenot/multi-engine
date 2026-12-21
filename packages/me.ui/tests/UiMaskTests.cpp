@@ -208,6 +208,7 @@ void testSurface() {
     UiSurface s;
     const me::Mat4 view = me::lookAt({0, 0, 5}, {0, 0, 0}, {0, 1, 0});
     const me::Mat4 proj = me::perspective(1.0f, 16.0f / 9.0f, 0.1f, 100.0f);
+    s.viewProj = proj * view;
     s.inverseViewProj = me::inverse(proj * view);
     s.viewWidth = 1600;
     s.viewHeight = 900;
@@ -225,6 +226,9 @@ void testSurface() {
     CHECK(surfacePoint(s, sx * 1600, sy * 900, p));
     CHECK(near(p.x, 96, 1.0f) && near(p.y, 108, 1.0f));
     CHECK(!surfacePoint(s, 5, 5, p));  // the view's corner misses it
+    float vx = 0, vy = 0;  // and a document point maps back to where it shows
+    CHECK(surfaceToView(s, {96, 108}, vx, vy));
+    CHECK(near(vx, sx * 1600, 0.5f) && near(vy, sy * 900, 0.5f));
     // from behind it takes no pointer
     UiSurface back = s;
     back.inverseViewProj = me::inverse(proj * me::lookAt({0, 0, -5}, {0, 0, 0}, {0, 1, 0}));

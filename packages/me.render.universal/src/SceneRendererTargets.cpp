@@ -202,9 +202,9 @@ void toReadable(rhi::CommandList& cmd, rhi::Texture image, rhi::Layout from) {
 
 }  // namespace
 
-bool SceneRenderer::copyToRenderTexture(rhi::CommandList& cmd, uint64_t assetId) {
+bool SceneRenderer::copyIntoRenderTexture(rhi::CommandList& cmd, uint64_t assetId, rhi::Texture picture, uint32_t pictureWidth, uint32_t pictureHeight) {
     uint32_t width = 0, height = 0;
-    if (!ctx_ || !renderTextureSize(assetId, width, height)) return false;
+    if (!ctx_ || !picture || !renderTextureSize(assetId, width, height)) return false;
     TextureHandle handle = textureFor(assetId);
     if (handle < 4 || handle >= textures_.size()) return false;
     if (textures_[handle].width != width || textures_[handle].height != height || !textures_[handle].image.image) {
@@ -219,19 +219,69 @@ bool SceneRenderer::copyToRenderTexture(rhi::CommandList& cmd, uint64_t assetId)
             if (m.alive) m.dirty = true;
         for (ExtensionSlot& s : extensions_) s.extension->invalidateTexture(assetId);
     }
-    const Target& from = targets_[current_];
     const GpuTexture& to = textures_[handle];
-    if (!from.color.image) return false;
     rhi::TextureCopy region;
-    region.src.width = region.dst.width = std::min(from.width, to.width);
-    region.src.height = region.dst.height = std::min(from.height, to.height);
-    toTransfer(cmd, from.color.image, rhi::Layout::TransferSrc);
+    region.src.width = region.dst.width = std::min(pictureWidth, to.width);
+    region.src.height = region.dst.height = std::min(pictureHeight, to.height);
     toTransfer(cmd, to.image.image, rhi::Layout::TransferDst);
     // RGBA8 -> RGBA8 sRGB: the same bytes (the picture is sRGB-encoded already), sampled as sRGB
-    cmd.copyTexture(from.color.image, rhi::Layout::TransferSrc, to.image.image, rhi::Layout::TransferDst, std::span<const rhi::TextureCopy>(&region, 1));
+    cmd.copyTexture(picture, rhi::Layout::TransferSrc, to.image.image, rhi::Layout::TransferDst, std::span<const rhi::TextureCopy>(&region, 1));
     toReadable(cmd, to.image.image, rhi::Layout::TransferDst);
-    toReadable(cmd, from.color.image, rhi::Layout::TransferSrc);
     return true;
+}
+
+bool SceneRenderer::copyToRenderTexture(rhi::CommandList& cmd, uint64_t assetId) {
+    if (!ctx_) return false;
+    const Target& from = targets_[current_];
+    if (!from.color.image) return false;
+    toTransfer(cmd, from.color.image, rhi::Layout::TransferSrc);
+    const bool copied = copyIntoRenderTexture(cmd, assetId, from.color.image, from.width, from.height);
+    toReadable(cmd, from.color.image, rhi::Layout::TransferSrc);
+    return copied;
+}
+
+void SceneRenderer::queueUiTexture(UiTextureDraw draw) {
+    if (!ctx_ || !draw.renderTexture) return;
+    const uint64_t frame = ctx_->frameNumber();
+    if (frame != uiQueueFrame_) {  // what an earlier frame queued and nobody drew is stale
+        uiQueue_.clear();
+        uiQueueFrame_ = frame;
+    }
+    for (UiTextureDraw& queued : uiQueue_)
+        if (queued.renderTexture == draw.renderTexture) {
+            queued = std::move(draw);
+            return;
+        }
+    uiQueue_.push_back(std::move(draw));
+}
+
+void SceneRenderer::drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex) {
+    if (!ctx_) return;
+    if (uiQueueFrame_ != ctx_->frameNumber()) uiQueue_.clear();
+    if (uiQueue_.empty()) {
+        if (uiPass_) uiPass_->endFrame();
+        return;
+    }
+    if (!uiPass_ && !uiPassFailed_) {
+        uiPass_ = std::make_unique<UiTexturePass>();
+        std::string error;
+        if (!uiPass_->init(*ctx_, shaderDirectory_, &error)) {
+            logError("UI in render textures: {}", error);
+            uiPass_.reset();
+            uiPassFailed_ = true;  // said once
+        }
+    }
+    if (uiPass_) {
+        rhi::ScopedLabel label(cmd, "UI in textures");
+        for (const UiTextureDraw& draw : uiQueue_) {
+            uint32_t width = 0, height = 0;
+            if (!renderTextureSize(draw.renderTexture, width, height)) continue;
+            if (const rhi::Texture picture = uiPass_->record(cmd, frameIndex, draw, width, height))
+                copyIntoRenderTexture(cmd, draw.renderTexture, picture, width, height);
+        }
+        uiPass_->endFrame();
+    }
+    uiQueue_.clear();
 }
 
 void SceneRenderer::copyToTarget(rhi::CommandList& cmd, TargetHandle target, uint32_t x, uint32_t y) {

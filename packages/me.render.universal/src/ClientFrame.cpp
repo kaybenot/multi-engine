@@ -189,6 +189,8 @@ void ClientFrame::renderGameView(rhi::CommandList& cmd, uint32_t frameIndex) {
     if (!sceneHeldByWarmup()) {
         const SceneRenderer::TargetHandle output = renderer.target();  // the caller's: where the screen's picture goes
         const std::string label = renderer.graph().label();
+        // game UI drawn into render textures (UiDocument.targetTexture), before the cameras that look at them
+        renderer.drawUiTextures(cmd, frameIndex);
         // render textures first: the screen (and cameras later in the list) show this frame's pictures
         for (const CameraView& v : textureViews_) {
             uint32_t width = 0, height = 0;

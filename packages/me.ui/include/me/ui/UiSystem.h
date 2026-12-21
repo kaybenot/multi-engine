@@ -26,6 +26,7 @@
 #include "me/ui/UiDebugHud.h"
 #include "me/ui/UiComponents.h"
 #include "me/ui/UiInstance.h"
+#include "me/ui/UiSurface.h"
 #include "me/world/EventBus.h"
 
 namespace me {
@@ -92,6 +93,7 @@ public:
         Vec2 origin;
         float scale = 1.0f;
         Vec2 drawnSize;                  // document units
+        UiSurface surface;               // drawn into a render texture: where the pointer reaches it (UiSurface.h)
         bool closing = false;            // hidden, but its root's hide animation still plays
         bool visible() const { return ((flags & kUiHidden) == 0 || closing) && ui && ui->loaded(); }
     };

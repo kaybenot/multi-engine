@@ -914,9 +914,15 @@ void UiWorld::processInput(InputState& in, float dt) {
         Doc& d = *it;
         if (!d.visible()) continue;
         UiInputFrame f = base;
-        const Vec2 local{(px - d.origin.x) / d.scale, (py - d.origin.y) / d.scale};
-        f.hasPointer = pointerFree && d.drawn && local.x >= 0 && local.y >= 0 && local.x < d.drawnSize.x && local.y < d.drawnSize.y;
-        f.pointer = local;
+        if (d.surface.valid) {  // in a render texture: where the pointer's ray hits the entity's plane
+            Vec2 local{-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
+            f.hasPointer = pointerFree && d.drawn && surfacePoint(d.surface, px, py, local);
+            f.pointer = local;
+        } else {
+            const Vec2 local{(px - d.origin.x) / d.scale, (py - d.origin.y) / d.scale};
+            f.hasPointer = pointerFree && d.drawn && local.x >= 0 && local.y >= 0 && local.x < d.drawnSize.x && local.y < d.drawnSize.y;
+            f.pointer = local;
+        }
         if (keyboard) {  // one text field types
             f.typed = {};
             f.backspace = f.del = f.left = f.right = f.home = f.end = f.enter = f.escape = f.tab = false;

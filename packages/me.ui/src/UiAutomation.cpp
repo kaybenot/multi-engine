@@ -30,6 +30,13 @@ UiWorld& uiOf(ClientHost* client) {
 // a point of a node in the pointer's units (pixels of the view)
 void pointOf(const UiWorld& world, const UiWorld::Doc& doc, int node, float fx, float fy, float& x, float& y) {
     const Rect r = doc.ui->node(node).rect;
+    if (doc.surface.valid) {  // in a render texture: where that point of the entity's plane shows
+        if (!surfaceToView(doc.surface, {r.x + r.w * fx, r.y + r.h * fy}, x, y))
+            throw std::runtime_error("the UI document's surface is behind the camera");
+        x *= world.inputScale();
+        y *= world.inputScale();
+        return;
+    }
     x = (doc.origin.x + (r.x + r.w * fx) * doc.scale) * world.inputScale();
     y = (doc.origin.y + (r.y + r.h * fy) * doc.scale) * world.inputScale();
 }

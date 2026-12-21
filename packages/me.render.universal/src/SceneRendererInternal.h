@@ -18,6 +18,7 @@
 #include "ScreenSpaceGI.h"
 #include "Sky.h"
 #include "Shadows.h"
+#include "UiTexturePass.h"
 
 #include <algorithm>
 #include <chrono>

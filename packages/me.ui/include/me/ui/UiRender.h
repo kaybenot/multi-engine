@@ -35,6 +35,8 @@ public:
     // An ImGui texture for a texture asset (null when it is not there).
     ImTextureID texture(AssetId id, Vec2* size = nullptr);
     void setRenderer(render::SceneRenderer* renderer) { renderer_ = renderer; }
+    // The texture view behind an ImTextureID that texture() gave (0: not one of them), for UI drawn into render textures.
+    uint64_t textureView(ImTextureID id) const;
 
 private:
     std::unordered_map<AssetId, ImFont*> fonts_;

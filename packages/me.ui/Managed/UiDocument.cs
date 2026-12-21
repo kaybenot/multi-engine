@@ -28,6 +28,12 @@ public partial struct UiDocument : IComponent
     public Vector3 WorldOffset;
     /// <summary>World space: hidden farther than this from the camera (0 = always shown).</summary>
     public float MaxDistance;
+    /// <summary>A render texture (a <c>.rendertexture</c>) the document draws into instead of the screen: a
+    /// monitor, a terminal or a sign in the world. The document gets the texture's size in pixels. Show the
+    /// texture with a material on the entity's Plane mesh and the pointer reaches the document where it hits
+    /// the plane. None = the screen (or the world, with <see cref="UiFlags.WorldSpace"/>).</summary>
+    [AssetType(AssetKind.RenderTexture)]
+    public AssetRef TargetTexture;
 
     /// <summary>Nothing to show yet, on the screen, bindings read this entity.</summary>
     public UiDocument()
@@ -39,6 +45,7 @@ public partial struct UiDocument : IComponent
         WorldScale = 0.01f;
         WorldOffset = new Vector3(0f, 2f, 0f);
         MaxDistance = 50f;
+        TargetTexture = AssetRef.None;
     }
 }
 

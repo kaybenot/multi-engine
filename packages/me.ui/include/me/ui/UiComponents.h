@@ -21,6 +21,10 @@ struct UiDocument {
     float worldScale = 0.01f;   // world space: meters per document unit
     Vec3 worldOffset{0.0f, 2.0f, 0.0f};  // world space: from the entity's position
     float maxDistance = 50.0f;  // world space: hidden farther from the camera (0 = always)
+    // AssetId of a .rendertexture the document draws into instead of the screen (0: the screen). The document gets
+    // the texture's size in pixels; a pointer reaches it where it hits the entity's Plane mesh (a monitor, a
+    // terminal): see docs/design/game-ui-stage3.md.
+    uint64_t targetTexture = 0;
 };
 
 enum UiDocumentFlags : uint32_t {

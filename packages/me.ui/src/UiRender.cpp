@@ -5,8 +5,11 @@
 #include <cfloat>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
 #include "me/render/AppWindow.h"
 
@@ -19,6 +22,7 @@
 #include "me/ui/UiTextDraw.h"
 #include "me/core/Math.h"
 #include "me/render/SceneRenderer.h"
+#include "me/render/UiTexture.h"
 #include "me/render/ViewOverlay.h"
 #include "me/replication/ClientHost.h"
 #include "me/ui/UiSystem.h"
@@ -141,6 +145,12 @@ ImTextureID ImGuiResources::texture(AssetId id, Vec2* size) {
         it = textures_.emplace(key, set).first;
     }
     return static_cast<ImTextureID>(it->second);
+}
+
+uint64_t ImGuiResources::textureView(ImTextureID id) const {
+    for (const auto& [view, set] : textures_)
+        if (static_cast<ImTextureID>(set) == id) return view;
+    return 0;
 }
 
 bool ImGuiResources::imageSize(AssetId image, Vec2& out) { return texture(image, &out) != ImTextureID{}; }
@@ -601,6 +611,112 @@ void drawInstance(UiInstance& ui, const DrawParams& params) {
     Painter(ui, params).run();
 }
 
+// ============================================================================ documents in render textures
+
+namespace {
+
+// ImGui's own textures (the font atlas) as the renderer's CPU images: uploaded again when ImGui baked glyphs into them.
+struct AtlasState {
+    int width = 0, height = 0;
+    ImTextureRect used{};
+};
+std::unordered_map<uint64_t, AtlasState>& atlasStates() {
+    static std::unordered_map<uint64_t, AtlasState> states;
+    return states;
+}
+
+// The triangles of `list` (drawn at the texture's pixels) as a renderer draw: 32-bit indices, each command's clip and
+// texture (a texture asset's view, or the font atlas's pixels).
+render::UiTextureDraw textureDraw(const ImDrawList& list, const ImGuiResources& res) {
+    static_assert(sizeof(ImDrawVert) == sizeof(render::UiVertex) && offsetof(ImDrawVert, uv) == offsetof(render::UiVertex, u) &&
+                  offsetof(ImDrawVert, col) == offsetof(render::UiVertex, color));
+    render::UiTextureDraw out;
+    out.vertices.resize(static_cast<size_t>(list.VtxBuffer.Size));
+    if (!out.vertices.empty()) std::memcpy(static_cast<void*>(out.vertices.data()), list.VtxBuffer.Data, out.vertices.size() * sizeof(ImDrawVert));
+    for (const ImDrawCmd& cmd : list.CmdBuffer) {
+        if (cmd.UserCallback || cmd.ElemCount == 0) continue;
+        if (cmd.ClipRect.z <= cmd.ClipRect.x || cmd.ClipRect.w <= cmd.ClipRect.y) continue;
+        render::UiDrawCommand c;
+        c.firstIndex = static_cast<uint32_t>(out.indices.size());
+        c.indexCount = cmd.ElemCount;
+        c.clip[0] = cmd.ClipRect.x;
+        c.clip[1] = cmd.ClipRect.y;
+        c.clip[2] = cmd.ClipRect.z;
+        c.clip[3] = cmd.ClipRect.w;
+        for (unsigned int i = 0; i < cmd.ElemCount; ++i) out.indices.push_back(cmd.VtxOffset + list.IdxBuffer[static_cast<int>(cmd.IdxOffset + i)]);
+        if (ImTextureData* t = cmd.TexRef._TexData) {
+            if (t->Pixels && t->Width > 0 && t->Height > 0) {
+                const uint64_t key = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(t)) << 8) ^ static_cast<uint64_t>(t->UniqueID);
+                int32_t index = -1;
+                for (size_t k = 0; k < out.images.size(); ++k)
+                    if (out.images[k].key == key) index = static_cast<int32_t>(k);
+                if (index < 0) {
+                    AtlasState& state = atlasStates()[key];
+                    render::UiImage image;
+                    image.key = key;
+                    image.width = static_cast<uint32_t>(t->Width);
+                    image.height = static_cast<uint32_t>(t->Height);
+                    image.bytesPerPixel = static_cast<uint32_t>(t->BytesPerPixel);
+                    image.pixels = t->Pixels;
+                    // new glyphs: ImGui marks the texture until its own renderer took them, and they grow the used rectangle
+                    image.changed = t->Status != ImTextureStatus_OK || state.width != t->Width || state.height != t->Height ||
+                                    std::memcmp(&state.used, &t->UsedRect, sizeof(ImTextureRect)) != 0;
+                    state.width = t->Width;
+                    state.height = t->Height;
+                    state.used = t->UsedRect;
+                    index = static_cast<int32_t>(out.images.size());
+                    out.images.push_back(image);
+                }
+                c.image = index;
+            }
+        } else if (cmd.TexRef._TexID != ImTextureID_Invalid) {
+            c.texture.value = res.textureView(cmd.TexRef._TexID);
+        }
+        out.commands.push_back(c);
+    }
+    return out;
+}
+
+// Draws a document into its render texture (UiDocument::targetTexture) and remembers where the pointer reaches it.
+bool drawIntoTexture(UiWorld::Doc& d, const UiDocument& c, const Transform* pose, const render::ViewOverlay& view, ImGuiResources& res) {
+    uint32_t width = 0, height = 0;
+    if (!view.renderer || !view.renderer->renderTextureSize(c.targetTexture, width, height)) return false;
+    UiInstance& ui = *d.ui;
+    const float w = static_cast<float>(width), h = static_cast<float>(height);
+    ui.setView(w, h);
+    d.origin = {0.0f, 0.0f};
+    d.scale = ui.scale();
+    d.drawnSize = ui.size();
+    static ImDrawList* list = nullptr;  // (one at a time: built, converted, queued)
+    if (!list) list = IM_NEW(ImDrawList)(view.draw->_Data);
+    const ImVec4 clip(0.0f, 0.0f, w, h);
+    beginMaskList(*list, *view.draw, clip);
+    DrawParams p;
+    p.draw = list;
+    p.origin = ImVec2(0.0f, 0.0f);
+    p.scale = d.scale;
+    p.clip = clip;
+    drawInstance(ui, p);
+    render::UiTextureDraw draw = textureDraw(*list, res);
+    draw.renderTexture = c.targetTexture;
+    draw.label = "UI " + std::to_string(d.entity);
+    view.renderer->queueUiTexture(std::move(draw));
+    // the pointer: on the entity's Plane, seen through the view's camera
+    d.surface = UiSurface{};
+    if (view.camera && pose) {
+        planeSurface(d.surface, pose->position, pose->rotation, pose->scale);
+        d.surface.viewProj = view.camera->viewProj();
+        d.surface.inverseViewProj = me::inverse(d.surface.viewProj);
+        d.surface.viewWidth = view.width;
+        d.surface.viewHeight = view.height;
+        d.surface.documentSize = d.drawnSize;
+        d.surface.valid = true;
+    }
+    return true;
+}
+
+}  // namespace
+
 void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
     ImGuiResources& res = ImGuiResources::instance();
     res.setRenderer(view.renderer);
@@ -627,6 +743,14 @@ void drawWorld(UiWorld& world, const render::ViewOverlay& view) {
         UiInstance& ui = *d.ui;
         const auto* c = static_cast<const UiDocument*>(w.get(docId, d.entity));
         if (!c) continue;
+        d.surface.valid = false;
+        if (c->targetTexture) {  // into a render texture that materials show, not over the view
+            const auto* t = static_cast<const Transform*>(w.get(transformId, d.entity));
+            Transform pose = t ? *t : Transform{};
+            if (t && view.client) view.client->sampleTransform(d.entity, pose);
+            d.drawn = drawIntoTexture(d, *c, t ? &pose : nullptr, view, res);
+            continue;
+        }
         if (d.flags & kUiWorldSpace) {
             // at the entity: projected with the camera, sized by distance (or constant)
             if (!view.camera) continue;
