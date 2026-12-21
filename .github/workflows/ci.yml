@@ -1,8 +1,9 @@
 # Every commit is built and tested.
 #   windows: build.bat test without the parts that need a GPU and a desktop (the editor's self-tests, the Frame
 #            Debugger coverage). The build itself checks package manifests against #include (tests/dependency_tests.cpp).
-#   linux:   ./build.sh test (the engine, the editor and the tests, Debug) without the GPU and desktop parts, and the
-#            dedicated server alone, without the graphics libraries (./build.sh release server: what a server machine builds).
+#   linux:   ./build.sh test (the engine, the editor and the tests, Debug) with the editor's self-tests on Xvfb and
+#            Mesa's CPU Vulkan driver, without the GPU tests; and the dedicated server alone, without the graphics
+#            libraries (./build.sh release server: what a server machine builds).
 #   macos:   ./build.sh test on Apple Silicon (Vulkan through MoltenVK), without the GPU and desktop parts.
 name: CI
 
@@ -91,7 +92,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      ME_TEST_SKIP_EDITOR: "1"
       ME_TEST_SKIP_GPU: "1"
       ME_BUILD_KEEP_GOING: "1"
       DOTNET_NOLOGO: "1"
@@ -113,7 +113,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build ccache build-essential libx11-dev libxext-dev libxrandr-dev \
-            libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev
+            libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl-dev \
+            xvfb mesa-vulkan-drivers
       - uses: actions/cache@v5
         with:
           path: build/linux-debug/_deps
@@ -123,8 +124,10 @@ jobs:
           path: .ccache
           key: ccache-linux-debug-${{ github.run_id }}
           restore-keys: ccache-linux-debug-
+      # the editor's self-tests (undo in every window, the background agent mode) run on a virtual screen with Mesa's
+      # CPU Vulkan driver (lavapipe): the editor really starts on Linux in every run
       - name: Build and test
-        run: bash ./build.sh test 2>&1 | tee build-test.log
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bash ./build.sh test 2>&1 | tee build-test.log
       - name: Compiler cache stats
         if: always()
         run: ccache --show-stats
