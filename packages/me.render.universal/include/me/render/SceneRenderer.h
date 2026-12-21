@@ -110,6 +110,18 @@ public:
     RenderPath renderPath() const { return renderPath_; }
     // At most this many lights per view (the nearest win); directional lights count too.
     void setMaxLights(uint32_t count) { maxLights_ = count; }
+    /// Lights -> clusters on the GPU (a compute pass) or the CPU (Project Settings > Rendering;
+    /// docs/design/gpu-culling.md). Auto: the GPU from kGpuLightsFrom lights in the view.
+    void setLightAssignment(GpuWork mode) { lightAssignment_ = mode; }
+    /// Culling of the camera and the shadow cascades on the GPU, drawn with (multi-)draw indirect (Project
+    /// Settings > Rendering). Auto: from kGpuCullingFrom opaque items. Only where the device has
+    /// rhi::Caps::indirectFirstInstance (Vulkan); the CPU path (no camera culling) otherwise.
+    void setGpuCulling(GpuWork mode) { gpuCulling_ = mode; }
+    static constexpr uint32_t kGpuLightsFrom = 128;
+    static constexpr uint32_t kGpuCullingFrom = 256;
+    /// What the last render() ran on the GPU (tests, statistics).
+    bool lastLightsOnGpu() const { return lastLightsOnGpu_; }
+    bool lastCulledOnGpu() const { return lastCulledOnGpu_; }
     // Shadows (Project Settings > Rendering > Shadows). Cheap to call every frame: shadow maps
     // are only recreated when a size or the precision changes. Until called: no shadows.
     // On the Compat tier the expensive parts are limited (tierLimits).
@@ -272,6 +284,10 @@ private:
         size_t inputPool = 0;
         Buffer skinned;                            // GPU skinning output (device local)
         size_t skinnedUsed = 0;
+        Buffer driven;                             // written by the GPU: light clusters, culled instances, indirect draws
+        size_t drivenUsed = 0;
+        std::vector<rhi::ResourceSetPool> drivenPools;  // the sets of the light and culling passes
+        size_t drivenPool = 0;
         std::vector<rhi::ResourceSetPool> skinPools;   // the skinning pass's set 0
         size_t skinPool = 0;
         bool timed = false;           // GPU timestamps taken by this frame's first render()
@@ -308,6 +324,14 @@ private:
         std::vector<MaterialHandle> used;  // materials whose blocks are uploaded this frame
         rhi::ResourceSet skinFrameSet = {};  // palettes + output
         rhi::Buffer skinnedBuffer = {};
+        // GPU-driven work of this render() (src/GpuDriven.cpp): lights -> clusters, culling
+        bool gpuLights = false, gpuCulling = false;
+        rhi::Buffer drivenBuffer = {};       // device local (FrameRing::driven)
+        uint64_t clusterOffset = 0, indexOffset = 0;  // the light clusters and their indices in it
+        uint64_t argsOffset = 0, culledOffset = 0;     // indirect draws (view x batch), culled instances (view x item)
+        uint64_t lightBoundsOffset = 0;      // in the ring: GpuLightBounds per light
+        uint64_t cullInputOffset = 0;        // in the ring: CullItems, CullViews, the indirect draws' initial values
+        rhi::ResourceSet lightSet = {}, cullSet = {};
     };
     // One skinned item of this render(): its palette rows in the frame ring, its output vertices.
     struct SkinJob {
@@ -346,6 +370,46 @@ private:
     void destroyFeatures();
     void drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass);
     void drawPrepass(RGContext& c, size_t begin, size_t end);
+    // ---- GPU-driven work (src/GpuDriven.cpp, docs/design/gpu-culling.md)
+    // One instanced draw of the opaque items (a run of sameDraw items): one indirect draw per culling view.
+    struct CullBatch {
+        uint32_t first = 0, count = 0;      // items of sorted_
+        uint32_t indexCount = 0, firstIndex = 0;
+        MeshHandle mesh = 0;                // what is drawn (the fallback cube for unloaded meshes)
+        MaterialHandle material = 0;
+        bool skinned = false;
+        bool casters = false;               // has an item that casts shadows
+    };
+    enum class CulledPass : uint8_t { Camera, Prepass, Shadow };
+    bool createGpuDriven(const std::string& shaderDirectory);
+    void destroyGpuDriven();
+    bool gpuLightsWanted(const SceneView& view) const;
+    bool gpuCullingWanted(size_t opaqueCount) const;
+    // The batches, bounds and views (camera + the cascades drawn this frame) of this render()'s culling.
+    void planCulling(const SceneView& view, const Mat4& viewProj, size_t opaqueCount);
+    // This render()'s inputs in the frame ring (at `data`, `base` its offset in the ring buffer) and its device regions.
+    size_t gpuDrivenUploadBytes() const;
+    bool writeGpuDriven(uint32_t frameIndex, uint8_t* data, size_t base);
+    void recordLightClusters(rhi::CommandList& cmd);
+    void recordCulling(rhi::CommandList& cmd);
+    // The batches as the GPU culled them for one view (0: the camera, then the cascades drawn this frame).
+    void drawCulled(rhi::CommandList& cmd, uint32_t view, CulledPass pass, rhi::Format colorFormat, rhi::Format depthFormat, uint32_t samples,
+                    rhi::ResourceSet set0, size_t frameOffset);
+    rhi::ResourceSet allocateDrivenSet(uint32_t frameIndex, rhi::ResourceSetLayout layout, uint32_t storageBuffers);
+    GpuWork lightAssignment_ = GpuWork::Auto;
+    GpuWork gpuCulling_ = GpuWork::Auto;
+    bool lastLightsOnGpu_ = false, lastCulledOnGpu_ = false;
+    rhi::ResourceSetLayout lightClusterLayout_ = {}, cullLayout_ = {};
+    rhi::PipelineLayout lightClusterPipelineLayout_ = {}, cullPipelineLayout_ = {};
+    rhi::Pipeline lightClusterPipeline_ = {}, cullPipeline_ = {};
+    std::vector<CullBatch> cullBatches_;
+    std::vector<uint8_t> cullItems_;   // CullItem per opaque item (shaders/culling.slang)
+    std::vector<uint8_t> cullViews_;   // CullView per view
+    uint32_t cullViewCount_ = 0;
+    int cascadeCullView_[8] = {};      // per cascade: its culling view (-1: not drawn / not culled on the GPU)
+    uint32_t lightPush_[24] = {};      // the light pass's push constants (LightParams in lightclusters.slang)
+    bool reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount);  // the device regions of this render()
+    void planBatches(size_t opaqueCount);
     // Two sorted items that one instanced draw can cover (same mesh part and material, not skinned).
     bool sameDraw(size_t a, size_t b) const;
     // GPU skinning: plans this render()'s jobs, records the compute pass, binds a draw's vertices.

@@ -124,6 +124,7 @@ bool SceneRenderer::init(rhi::Device& context, const std::string& shaderDirector
     }
     if (!createSkinning(shaderDirectory)) logWarn("GPU skinning is unavailable: skinned meshes are drawn in their bind pose");
     if (!createMotionPipeline(shaderDirectory)) logWarn("object motion vectors are unavailable: moving objects may smear with TAA");
+    if (!createGpuDriven(shaderDirectory)) logWarn("GPU light assignment and culling are unavailable: both run on the CPU");
 
     // --- samplers [filter][wrap]
     for (int f = 0; f < 3; ++f)

@@ -8,6 +8,7 @@
 //   SceneRendererTargets.cpp    render targets, shadow maps, per-frame resource sets, quality limits
 //   SceneRendererDraw.cpp       drawing ranges of items, motion vectors, GPU skinning, extensions, the grid
 //   SceneRendererShadows.cpp    planning and recording the shadow pass
+//   GpuDriven.cpp               lights -> clusters and culling on the GPU, indirect draws
 #include "me/render/SceneRenderer.h"
 
 #include "ClusteredForward.h"

@@ -274,6 +274,9 @@ void SceneRenderer::beginRingFrame(uint32_t frameIndex) {
     for (rhi::ResourceSetPool pool : ring.skinPools) ctx_->resetSetPool(pool);
     ring.skinPool = 0;
     ring.skinnedUsed = 0;
+    for (rhi::ResourceSetPool pool : ring.drivenPools) ctx_->resetSetPool(pool);
+    ring.drivenPool = 0;
+    ring.drivenUsed = 0;
 }
 
 uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offset) {
@@ -286,7 +289,7 @@ uint8_t* SceneRenderer::reserve(uint32_t frameIndex, size_t bytes, size_t& offse
         while (capacity < bytes) capacity *= 2;
         destroyBufferLater(ring.buffer);
         if (!createBuffer(ring.buffer, "Frame ring", capacity,
-                          rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex, true)) {
+                          rhi::buffer_usage::Uniform | rhi::buffer_usage::Storage | rhi::buffer_usage::Vertex | rhi::buffer_usage::TransferSrc, true)) {
             logError("frame buffer allocation failed ({} bytes)", capacity);
             return nullptr;
         }
