@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include <imgui_internal.h>  // ImRect, BeginDragDropTargetCustom
 
@@ -230,6 +231,158 @@ void NodeCanvas::frame(CanvasView& view, bool selectedOnly) const {
     view.y = (minY + maxY) * 0.5f - size.y * 0.5f / view.zoom;
 }
 
+// ==================================================================================== state machine edges
+
+namespace {
+// Where a ray from `p` (inside the rectangle) in direction `d` leaves it.
+ImVec2 rayExit(ImVec2 p, ImVec2 d, ImVec2 mn, ImVec2 mx) {
+    float t = 1e9f;
+    if (d.x > 1e-4f) t = std::min(t, (mx.x - p.x) / d.x);
+    if (d.x < -1e-4f) t = std::min(t, (mn.x - p.x) / d.x);
+    if (d.y > 1e-4f) t = std::min(t, (mx.y - p.y) / d.y);
+    if (d.y < -1e-4f) t = std::min(t, (mn.y - p.y) / d.y);
+    if (t < 0.0f || t > 1e8f) t = 0.0f;
+    return ImVec2(p.x + d.x * t, p.y + d.y * t);
+}
+
+float distanceToSegment(ImVec2 p, ImVec2 a, ImVec2 b) {
+    const float dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+    const float t = len2 > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0f, 1.0f) : 0.0f;
+    return std::sqrt(dist2(p, ImVec2(a.x + dx * t, a.y + dy * t)));
+}
+
+ImVec2 normalized(ImVec2 v) {
+    const float len = std::max(std::sqrt(v.x * v.x + v.y * v.y), 1e-4f);
+    return ImVec2(v.x / len, v.y / len);
+}
+
+// The control points of a loop over a node (from its top border back to it).
+void loopCurve(ImVec2 a, ImVec2 b, float zoom, ImVec2& c1, ImVec2& c2) {
+    c1 = ImVec2(a.x + 10 * zoom, a.y - 45 * zoom);
+    c2 = ImVec2(b.x - 10 * zoom, b.y - 45 * zoom);
+}
+
+void arrowHead(ImDrawList* dl, ImVec2 tip, ImVec2 dir, float size, ImU32 color) {
+    const ImVec2 base(tip.x - dir.x * size, tip.y - dir.y * size), n(-dir.y * size * 0.55f, dir.x * size * 0.55f);
+    dl->AddTriangleFilled(tip, ImVec2(base.x + n.x, base.y + n.y), ImVec2(base.x - n.x, base.y - n.y), color);
+}
+
+ImVec2 handlePos(const CanvasNodeLayout& l) { return ImVec2(l.max.x, (l.min.y + l.max.y) * 0.5f); }
+}  // namespace
+
+void NodeCanvas::layoutEdges(float z) {
+    edgeShapes_.assign(edges_.size(), {});
+    // how many edges go each way between two nodes, to put them side by side
+    std::map<std::pair<CanvasNodeId, CanvasNodeId>, int> count;
+    for (const CanvasEdge& e : edges_) ++count[{e.from, e.to}];
+    std::map<std::pair<CanvasNodeId, CanvasNodeId>, int> rank;
+    for (size_t i = 0; i < edges_.size(); ++i) {
+        const CanvasEdge& e = edges_[i];
+        auto la = layout_.find(e.from), lb = layout_.find(e.to);
+        if (la == layout_.end() || lb == layout_.end()) continue;
+        EdgeShape& shape = edgeShapes_[i];
+        shape.visible = true;
+        const CanvasNodeLayout &a = la->second, &b = lb->second;
+        const int k = rank[{e.from, e.to}]++;
+        if (e.from == e.to) {  // a loop over the top border, the next one a little wider
+            const float w = a.max.x - a.min.x, spread = std::min(0.15f + 0.08f * static_cast<float>(k), 0.45f);
+            shape.loop = true;
+            shape.a = ImVec2(a.max.x - w * spread, a.min.y);
+            shape.b = ImVec2(a.min.x + w * spread, a.min.y);
+            continue;
+        }
+        // to the left of the direction: edges back (on their own left) do not cover these
+        const float offset = ((count.count({e.to, e.from}) ? 7.0f : 0.0f) + 10.0f * static_cast<float>(k)) * z;
+        const ImVec2 ca((a.min.x + a.max.x) * 0.5f, (a.min.y + a.max.y) * 0.5f), cb((b.min.x + b.max.x) * 0.5f, (b.min.y + b.max.y) * 0.5f);
+        const ImVec2 d = normalized(ImVec2(cb.x - ca.x, cb.y - ca.y)), n(-d.y * offset, d.x * offset);
+        shape.a = rayExit(ImVec2(ca.x + n.x, ca.y + n.y), d, a.min, a.max);
+        shape.b = rayExit(ImVec2(cb.x + n.x, cb.y + n.y), ImVec2(-d.x, -d.y), b.min, b.max);
+    }
+}
+
+int NodeCanvas::edgeAt(ImVec2 s) const {
+    for (size_t i = 0; i < edgeShapes_.size(); ++i) {
+        const EdgeShape& e = edgeShapes_[i];
+        if (!e.visible) continue;
+        if (!e.loop) {
+            if (distanceToSegment(s, e.a, e.b) < 5.0f) return static_cast<int>(i);
+            continue;
+        }
+        ImVec2 c1, c2;
+        loopCurve(e.a, e.b, 1.0f, c1, c2);  // (the hit test needs no exact zoom)
+        for (int k = 0; k <= 16; ++k)
+            if (dist2(bezier(e.a, c1, c2, e.b, static_cast<float>(k) / 16.0f), s) < 36.0f) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+CanvasNodeId NodeCanvas::edgeHandleAt(ImVec2 s, float z) const {
+    const float r = std::max(8.0f, kPin * 2.0f * z);
+    for (auto it = nodes_.rbegin(); it != nodes_.rend(); ++it) {
+        if (!it->edgeHandle) continue;
+        auto l = layout_.find(it->id);
+        if (l != layout_.end() && dist2(handlePos(l->second), s) < r * r) return it->id;
+    }
+    return 0;
+}
+
+void NodeCanvas::drawEdges(float z, ImVec2 mouse) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float arrow = std::max(5.0f, 10.0f * z);
+    for (size_t i = 0; i < edges_.size(); ++i) {
+        const EdgeShape& e = edgeShapes_[i];
+        if (!e.visible) continue;
+        const bool selected = edgeSelection_.count(edges_[i].key) > 0, hot = static_cast<int>(i) == hoveredEdge_;
+        const ImU32 color = selected ? ui::color(ui::Role::Highlight) : hot ? ui::color(ui::Role::Text) : edges_[i].color ? edges_[i].color : ui::color(ui::Role::TextDim);
+        const float width = (selected ? 2.6f : hot ? 2.2f : 1.6f) * std::max(z, 0.6f);
+        if (e.loop) {
+            ImVec2 c1, c2;
+            loopCurve(e.a, e.b, z, c1, c2);
+            dl->AddBezierCubic(e.a, c1, c2, e.b, color, width);
+            arrowHead(dl, e.b, normalized(ImVec2(e.b.x - c2.x, e.b.y - c2.y)), arrow, color);
+            continue;
+        }
+        const ImVec2 d = normalized(ImVec2(e.b.x - e.a.x, e.b.y - e.a.y));
+        dl->AddLine(e.a, ImVec2(e.b.x - d.x * arrow * 0.8f, e.b.y - d.y * arrow * 0.8f), color, width);
+        arrowHead(dl, e.b, d, arrow, color);
+    }
+    // the edge being made: from its node to the mouse
+    if (auto l = layout_.find(edgeFrom_); edgeFrom_ && l != layout_.end()) {
+        const ImVec2 c((l->second.min.x + l->second.max.x) * 0.5f, (l->second.min.y + l->second.max.y) * 0.5f);
+        const ImVec2 d = normalized(ImVec2(mouse.x - c.x, mouse.y - c.y));
+        const ImVec2 a = rayExit(c, d, l->second.min, l->second.max);
+        const ImU32 color = ui::color(ui::Role::Highlight);
+        dl->AddLine(a, mouse, color, 2.0f * std::max(z, 0.6f));
+        arrowHead(dl, mouse, d, arrow, color);
+    }
+}
+
+void NodeCanvas::drawNodeMarkers(const CanvasNode& node, const CanvasNodeLayout& l, float z) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (node.ring) {
+        const float g = 4.0f * z;
+        dl->AddRect(ImVec2(l.min.x - g, l.min.y - g), ImVec2(l.max.x + g, l.max.y + g), node.ring, ui::rounding(ui::Shape::Node) * z + g, 0,
+                    2.5f * std::max(z, 0.6f));
+    }
+    if (node.progress >= 0.0f) {
+        const float f = std::min(node.progress, 1.0f);
+        dl->AddRectFilled(ImVec2(l.min.x + 4 * z, l.max.y - 5 * z), ImVec2(l.min.x + 4 * z + (l.max.x - l.min.x - 8 * z) * f, l.max.y - 2 * z),
+                          node.ring ? node.ring : ui::color(ui::Role::Accent));
+    }
+    if (node.edgeHandle) {
+        const ImVec2 p = handlePos(l);
+        const bool hot = drag_ == Drag::None && dist2(ImGui::GetIO().MousePos, p) < std::max(8.0f, kPin * 2.0f * z) * std::max(8.0f, kPin * 2.0f * z);
+        dl->AddCircleFilled(p, kPin * z, ui::color(ui::Role::NodeBack));
+        dl->AddCircle(p, kPin * z, hot ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::TextDim), 0, 1.5f * std::max(z, 0.6f));
+        if (hot) dl->AddCircleFilled(p, kPin * z * 0.5f, ui::color(ui::Role::Highlight));
+    }
+}
+
+void NodeCanvas::finishEdge(NodeCanvasHost& host, CanvasNodeId target) {
+    if (edgeFrom_ && target && target != edgeFrom_) host.connectNodes(edgeFrom_, target);
+    cancelEdge();
+}
+
 // ==================================================================================== drawing
 
 void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const CanvasNodeLayout& l, float z) {
@@ -246,6 +399,7 @@ void NodeCanvas::drawNode(NodeCanvasHost& host, const CanvasNode& node, const Ca
     if (node.marked) dl->AddCircleFilled(ImVec2(l.max.x - 10 * z, l.min.y + l.header * 0.5f), 4 * z, ui::color(ui::Role::OnFill));
     const ImU32 border = !node.error.empty() ? ui::color(ui::Role::Bad) : selected ? ui::color(ui::Role::Highlight) : ui::color(ui::Role::Outline);
     dl->AddRect(l.min, l.max, border, rounding, (selected || !node.error.empty() ? 2.0f : 1.0f) * std::max(z, 0.6f));
+    drawNodeMarkers(node, l, z);
     if (node.labelColumn > 0.0f) return drawContainer(host, node, l, z);
 
     for (size_t i = 0; i < node.options.size(); ++i) {
@@ -287,6 +441,13 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
         });
         it = exists ? std::next(it) : selection_.erase(it);
     }
+    edges_.clear();
+    host.canvasEdges(edges_);
+    for (auto it = edgeSelection_.begin(); it != edgeSelection_.end();) {
+        const bool exists = std::any_of(edges_.begin(), edges_.end(), [&](const CanvasEdge& e) { return e.key == *it; });
+        it = exists ? std::next(it) : edgeSelection_.erase(it);
+    }
+    if (edgeFrom_ && std::none_of(nodes_.begin(), nodes_.end(), [&](const CanvasNode& n) { return n.id == edgeFrom_; })) cancelEdge();
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoMove;
     if (!keyboardNav_) flags |= ImGuiWindowFlags_NoNav;
@@ -322,11 +483,14 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     layoutNodes(view);
     ImGui::PopFont();
     host.drawBackground(min_, max_, z);
+    layoutEdges(z);
 
     // links (behind the nodes)
     const ImVec2 mouse = io.MousePos;
     const bool canvasHovered = ImGui::IsWindowHovered() && mouse.x >= min_.x && mouse.y >= min_.y && mouse.x < max_.x && mouse.y < max_.y;
     hoveredLink_ = canvasHovered && drag_ == Drag::None ? linkAt(mouse, z) : -1;
+    hoveredEdge_ = canvasHovered && drag_ == Drag::None && !edges_.empty() && !nodeAt(mouse) ? edgeAt(mouse) : -1;
+    drawEdges(z, mouse);
     for (size_t i = 0; i < links_.size(); ++i) {
         const CanvasLink& link = links_[i];
         ImVec2 p0, d0, p3, d3, p1, p2;
@@ -394,6 +558,8 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
             }
         }
     }
+    if (hoveredEdge_ >= 0 && !overWidget && !edges_[static_cast<size_t>(hoveredEdge_)].description.empty())
+        ImGui::SetTooltip("%s", edges_[static_cast<size_t>(hoveredEdge_)].description.c_str());
 
     // ---- mouse
     if (canvasHovered && !overWidget) {
@@ -408,13 +574,19 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
             dragStart_ = mouse;
             const CanvasPin pin = pinAt(mouse, z);
             const CanvasPort* pinPort = pin.valid() ? port(pin) : nullptr;
-            if (pin.valid()) {
+            const CanvasNodeId edgeHandle = edgeHandleAt(mouse, z);
+            if (edgeClick_) {  // beginEdge: this click ends it
+                finishEdge(host, hoveredNode);
+            } else if (pin.valid()) {
                 drag_ = Drag::Link;
                 dragPin_ = pin;
                 if (!pin.output && !(pinPort && pinPort->flow)) {  // dragging a connected input picks its link up (a flow input keeps them)
                     const CanvasPin from = host.detachInput(pin);
                     if (from.valid()) dragPin_ = from;
                 }
+            } else if (edgeHandle) {
+                drag_ = Drag::Edge;
+                edgeFrom_ = edgeHandle;
             } else if (hoveredLink_ >= 0 && io.KeyAlt) {
                 host.deleteLink(links_[static_cast<size_t>(hoveredLink_)]);
             } else if (hoveredRow) {  // a row is selected on its own; its title drags it
@@ -422,6 +594,7 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
                     if (!selection_.erase(hoveredRow)) selection_.insert(hoveredRow);
                 } else {
                     selection_ = {hoveredRow};
+                    edgeSelection_.clear();
                 }
                 const CanvasNodeLayout& rl = layout_[hoveredRow];
                 if (mouse.y < rl.min.y + rl.header) {
@@ -429,17 +602,28 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
                     dragRow_ = hoveredRow;
                 }
                 host.nodeClicked(hoveredRow, ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
+            } else if (hoveredEdge_ >= 0) {
+                const uint32_t key = edges_[static_cast<size_t>(hoveredEdge_)].key;
+                if (io.KeyAlt) {
+                    host.deleteEdges({key});
+                } else if (io.KeyCtrl || io.KeyShift) {
+                    if (!edgeSelection_.erase(key)) edgeSelection_.insert(key);
+                } else {
+                    selection_.clear();
+                    edgeSelection_ = {key};
+                }
             } else if (hoveredNode) {
                 if (io.KeyCtrl || io.KeyShift) {
                     if (!selection_.erase(hoveredNode)) selection_.insert(hoveredNode);
                 } else if (!selection_.count(hoveredNode)) {
                     selection_ = {hoveredNode};
                 }
+                if (!io.KeyCtrl && !io.KeyShift) edgeSelection_.clear();
                 host.bringToFront(hoveredNode);
                 drag_ = Drag::Nodes;
                 host.nodeClicked(hoveredNode, ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
             } else if (const ImVec2 g = toGraph(view, mouse); !host.backgroundClicked(g.x, g.y, ImGuiMouseButton_Left, ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))) {
-                if (!io.KeyCtrl && !io.KeyShift) selection_.clear();
+                if (!io.KeyCtrl && !io.KeyShift) selection_.clear(), edgeSelection_.clear();
                 drag_ = io.KeyAlt ? Drag::Pan : Drag::Box;
             }
         }
@@ -466,6 +650,7 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
                 if (const CanvasNodeLayout& l = layout_[n.id]; l.max.x >= a.x && l.min.x <= b.x && l.max.y >= a.y && l.min.y <= b.y) selection_.insert(n.id);
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        if (drag_ == Drag::Edge) finishEdge(host, hoveredNode);
         if (drag_ == Drag::Link && dragPin_.valid()) {
             const CanvasPin target = pinAt(mouse, z);
             if (target.valid() && target.output != dragPin_.output) {
@@ -489,11 +674,18 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Middle) && drag_ == Drag::Pan) drag_ = Drag::None;
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-        if (!rightDragged_ && canvasHovered && !overWidget) {
+        if (!rightDragged_ && edgeFrom_) {  // right-click: no edge after all
+            cancelEdge();
+        } else if (!rightDragged_ && canvasHovered && !overWidget) {
             if (hoveredNode) {
                 const CanvasNodeId which = hoveredRow ? hoveredRow : hoveredNode;
                 if (!selection_.count(which)) selection_ = {which};
                 ImGui::OpenPopup("nodeMenu");
+            } else if (hoveredEdge_ >= 0) {
+                const uint32_t key = edges_[static_cast<size_t>(hoveredEdge_)].key;
+                if (!edgeSelection_.count(key)) selection_.clear(), edgeSelection_ = {key};
+                menuEdge_ = key;
+                ImGui::OpenPopup("edgeMenu");
             } else if (hoveredLink_ >= 0) {
                 menuLink_ = hoveredLink_;
                 ImGui::OpenPopup("linkMenu");
@@ -509,6 +701,14 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
         ImGui::EndPopup();
     } else {
         menuLink_ = -1;
+    }
+    if (ImGui::BeginPopup("edgeMenu")) {
+        const bool exists = std::any_of(edges_.begin(), edges_.end(), [&](const CanvasEdge& e) { return e.key == menuEdge_; });
+        if (exists) host.edgeMenu(static_cast<uint32_t>(menuEdge_));
+        if (ImGui::MenuItem(tr("Delete"), "Del") && exists) host.deleteEdges({static_cast<uint32_t>(menuEdge_)});
+        ImGui::EndPopup();
+    } else {
+        menuEdge_ = -1;
     }
     const ImVec2 at = canvasHovered ? toGraph(view, mouse) : center(view);
     auto duplicate = [&] {
@@ -544,7 +744,14 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
 
     // ---- keys
     if (focused && !io.WantTextInput) {
-        if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) host.deleteNodes(selection_);
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) {
+            if (!edgeSelection_.empty()) host.deleteEdges(std::exchange(edgeSelection_, {}));  // before the nodes: their removal renumbers edges
+            host.deleteNodes(selection_);
+        }
+        if (edgeFrom_ && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            cancelEdge();
+            if (drag_ == Drag::Edge) drag_ = Drag::None;
+        }
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) host.copyNodes(selection_);
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_X, false)) {
             host.copyNodes(selection_);
