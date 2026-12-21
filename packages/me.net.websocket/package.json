@@ -1,0 +1,16 @@
+{
+  "id": "me.net.websocket",
+  "displayName": "WebSocket transport",
+  "version": "0.5.0",
+  "engine": "0.5.0",
+  "category": "Networking",
+  "description": "Game connections over WebSocket: how a game in a browser (a Web build) plays on a dedicated server. The server listens for browsers beside UDP (Project Settings > Network > WebSocket).",
+  "author": "Multi Engine",
+  "license": "MIT",
+  "dependencies": {
+    "me.netcode": "^0.4.0"
+  },
+  "contexts": ["server", "client"],
+  "required": true,
+  "native": ["runtime"]
+}

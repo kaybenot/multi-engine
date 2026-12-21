@@ -413,6 +413,9 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     features.features.depthClamp = supported.depthClamp;
     // 64-bit integers in shaders: buffer device addresses (VFX Graph: sampling meshes' vertices)
     features.features.shaderInt64 = caps_.tier == rhi::Tier::Full ? supported.shaderInt64 : VK_FALSE;
+    // GPU culling (me.render.universal): indirect draws of instanced batches, several per call
+    features.features.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
+    features.features.multiDrawIndirect = supported.multiDrawIndirect;
 
     VkPhysicalDeviceFaultFeaturesEXT faultFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
     if (deviceFault_) {
@@ -472,6 +475,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     vkCreateFence(device_, &fci, nullptr, &immediateFence_);
 
     caps_.depthClamp = supported.depthClamp == VK_TRUE;
+    caps_.indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
+    caps_.multiDrawIndirect = supported.multiDrawIndirect == VK_TRUE;
     caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
     fillCaps(supported.shaderInt64 == VK_TRUE);
     caps_.debugMarkers = debugUtils_ && vkCmdBeginDebugUtilsLabelEXT && vkSetDebugUtilsObjectNameEXT;

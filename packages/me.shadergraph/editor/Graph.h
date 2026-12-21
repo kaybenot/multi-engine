@@ -31,6 +31,9 @@ inline PortType vectorOf(int n) { return static_cast<PortType>(n < 1 ? 1 : n > 4
 const char* typeName(PortType t);       // Slang type: float, float3, bool, float4x4, ...
 const char* typeLabel(PortType t);      // shown in the UI: Float, Vector 3, ...
 bool canConnect(PortType from, PortType to);
+// Saved name of a value type (subgraph outputs): float, vector2, vector3, vector4, bool, texture2d.
+const char* portTypeId(PortType t);
+PortType portTypeFromId(const std::string& id, PortType fallback);
 
 struct Link {
     NodeId fromNode = kNoNode;
@@ -87,6 +90,12 @@ struct GraphSettings {
     int queue = 0;
 };
 
+// An output of a subgraph: an input of its Output node, an output of the nodes that use it.
+struct SubgraphOutput {
+    std::string name;
+    PortType type = PortType::Vec3;
+};
+
 // A sticky note on the canvas.
 struct Note {
     uint32_t id = 0;
@@ -96,6 +105,11 @@ struct Note {
 
 struct Graph {
     GraphSettings settings;
+    // A subgraph (.shadersubgraph, see Subgraph.h): nodes reused in other graphs as one node. Its
+    // properties are the node's inputs; the Output node (instead of Vertex and Fragment) collects
+    // the outputs. The material settings above do not apply.
+    bool subgraph = false;
+    std::vector<SubgraphOutput> outputs;
     std::vector<Property> properties;
     std::vector<Node> nodes;
     std::vector<Link> links;
@@ -117,12 +131,15 @@ struct Graph {
     bool connect(NodeId from, int output, NodeId to, int input, std::string* why = nullptr);
     bool reaches(NodeId from, NodeId to) const;  // is `to` downstream of `from`?
     NodeId master(bool vertex) const;            // the Vertex / Fragment master node
+    NodeId subgraphOutput() const;               // the Output node of a subgraph
     std::string uniqueReference(const std::string& base) const;
     std::string newPropertyId() const;
 };
 
 // New graph: master nodes + nothing else (lit or unlit).
 Graph makeDefaultGraph(MaterialModel model);
+// New subgraph: an input (Float), an output (Vector 3) and the Output node.
+Graph makeDefaultSubgraph();
 
 nlohmann::json toJson(const Graph& graph);
 bool fromJson(const nlohmann::json& j, Graph& out, std::string* error = nullptr);

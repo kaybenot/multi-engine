@@ -15,6 +15,7 @@
 
 #include "me/core/Profiler.h"
 #include "me/core/Log.h"
+#include "me/render/WebGpuBackend.h"
 
 namespace me::webgpu {
 
@@ -197,11 +198,110 @@ bool renderable(WGPUTextureFormat f, bool rg11b10) {
     }
 }
 
-// Waits for a future with the instance (callbacks are WaitAnyOnly).
+#ifdef __EMSCRIPTEN__
+// A browser answers only once the page's task has ended: nothing waits, answers come to AllowSpontaneous
+// callbacks (WebGpuDevice::PendingMap). Asyncify would make waiting possible but breaks the .NET runtime.
+constexpr bool kCanWait = false;
+#else
+constexpr bool kCanWait = true;
+#endif
+
+// Waits for a future with the instance (callbacks are WaitAnyOnly). Never in a browser (kCanWait).
 void waitFor(WGPUInstance instance, WGPUFuture future) {
     WGPUFutureWaitInfo w{future, false};
     wgpuInstanceWaitAny(instance, 1, &w, UINT64_MAX);
 }
+
+// The optional features the renderer uses when the adapter has them (the device asks for these).
+constexpr WGPUFeatureName kOptionalFeatures[] = {WGPUFeatureName_TimestampQuery,         WGPUFeatureName_Float32Filterable,
+                                                 WGPUFeatureName_DepthClipControl,       WGPUFeatureName_RG11B10UfloatRenderable,
+                                                 WGPUFeatureName_TextureCompressionBC,   WGPUFeatureName_Depth32FloatStencil8};
+
+std::vector<WGPUFeatureName> optionalFeatures(WGPUAdapter adapter) {
+    std::vector<WGPUFeatureName> out;
+    for (WGPUFeatureName f : kOptionalFeatures)
+        if (wgpuAdapterHasFeature(adapter, f)) out.push_back(f);
+    return out;
+}
+
+#ifdef __EMSCRIPTEN__
+// The browser's adapter and device: asked for before the window exists (render::prepareBrowserDevice), since
+// their promises are answered only after the page's task ends; WebGpuDevice::init takes them.
+struct BrowserDevice {
+    render::BrowserDeviceState state = render::BrowserDeviceState::Pending;
+    bool started = false;
+    bool allowCpu = false;
+    std::string error;
+    WGPUInstance instance = nullptr;
+    WGPUAdapter adapter = nullptr;
+    WGPUDevice device = nullptr;
+    WebGpuDevice* owner = nullptr;  // the device that took it: uncaptured errors count there
+    std::vector<WGPUFeatureName> features;
+    WGPULimits limits = WGPU_LIMITS_INIT;
+};
+BrowserDevice& browserDevice() {
+    static BrowserDevice b;
+    return b;
+}
+
+void requestBrowserDevice() {
+    BrowserDevice& b = browserDevice();
+    WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+    ao.powerPreference = WGPUPowerPreference_HighPerformance;
+    WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+    acb.mode = WGPUCallbackMode_AllowSpontaneous;
+    acb.callback = [](WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void*, void*) {
+        BrowserDevice& b = browserDevice();
+        auto failed = [&](const std::string& why) {
+            b.error = why;
+            b.state = render::BrowserDeviceState::Failed;
+        };
+        if (status != WGPURequestAdapterStatus_Success || !adapter)
+            return failed("this browser gives no WebGPU adapter" + (text(message).empty() ? std::string() : " (" + text(message) + ")"));
+        WGPUAdapterInfo found = WGPU_ADAPTER_INFO_INIT;
+        wgpuAdapterGetInfo(adapter, &found);
+        const bool cpu = found.adapterType == WGPUAdapterType_CPU;
+        wgpuAdapterInfoFreeMembers(found);
+        if (cpu && !b.allowCpu) {
+            wgpuAdapterRelease(adapter);
+            return failed("the browser's WebGPU adapter draws on the processor (a game is not playable that way)");
+        }
+        b.adapter = adapter;
+        b.features = optionalFeatures(adapter);
+        wgpuAdapterGetLimits(adapter, &b.limits);
+        b.limits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
+        WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+        dd.label = sv("Multi Engine");
+        dd.requiredFeatureCount = b.features.size();
+        dd.requiredFeatures = b.features.data();
+        dd.requiredLimits = &b.limits;
+        dd.uncapturedErrorCallbackInfo.callback = [](WGPUDevice const*, WGPUErrorType type, WGPUStringView message, void*, void*) {
+            if (WebGpuDevice* owner = browserDevice().owner) owner->countError();
+            logError("[webgpu] {} error: {}",
+                     type == WGPUErrorType_Validation ? "validation" : type == WGPUErrorType_OutOfMemory ? "out-of-memory" : "internal", text(message));
+        };
+        dd.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+        dd.deviceLostCallbackInfo.callback = [](WGPUDevice const*, WGPUDeviceLostReason reason, WGPUStringView message, void*, void*) {
+            if (reason != WGPUDeviceLostReason_Destroyed && reason != WGPUDeviceLostReason_CallbackCancelled)
+                logError("[webgpu] device lost: {}", text(message));
+        };
+        WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
+        dcb.mode = WGPUCallbackMode_AllowSpontaneous;
+        dcb.callback = [](WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, void*, void*) {
+            BrowserDevice& b = browserDevice();
+            if (status != WGPURequestDeviceStatus_Success || !device) {
+                b.error = "the browser gives no WebGPU device (" + text(message) + ")";
+                b.state = render::BrowserDeviceState::Failed;
+                return;
+            }
+            b.device = device;
+            b.state = render::BrowserDeviceState::Ready;
+        };
+        wgpuAdapterRequestDevice(adapter, &dd, dcb);
+    };
+    wgpuInstanceRequestAdapter(b.instance, &ao, acb);
+}
+#endif
 
 }  // namespace
 
@@ -255,6 +355,14 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         return false;
     };
     // ---- instance
+#ifdef __EMSCRIPTEN__
+    BrowserDevice& prepared = browserDevice();
+    if (prepared.state != render::BrowserDeviceState::Ready || !prepared.device)
+        return fail(prepared.state == render::BrowserDeviceState::Failed ? prepared.error
+                                                                         : "the browser's WebGPU device is not ready (render::prepareBrowserDevice first)");
+    instance_ = prepared.instance;
+    wgpuInstanceAddRef(instance_);
+#else
     const WGPUInstanceFeatureName instanceFeatures[] = {WGPUInstanceFeatureName_TimedWaitAny};
     WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT;
     id.requiredFeatureCount = 1;
@@ -282,6 +390,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
 #endif
     instance_ = wgpuCreateInstance(&id);
     if (!instance_) return fail("wgpuCreateInstance failed");
+#endif
 
     // ---- surface: the window's HWND
 #ifdef _WIN32
@@ -308,8 +417,17 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     // D3D12, D3D11, Vulkan with a graphics card that gives a device. WARP (Direct3D on the CPU) only
     // when asked for: a game drawn by the processor is not playable, a clear message is better.
     const std::string& want = settings.webgpuAdapter;
-    const bool automatic = want.empty();
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
+#ifdef __EMSCRIPTEN__
+    // the browser's, asked for before the window (prepareBrowserDevice): references of our own
+    adapter_ = prepared.adapter;
+    device_ = prepared.device;
+    wgpuAdapterAddRef(adapter_);
+    wgpuDeviceAddRef(device_);
+    prepared.owner = this;
+    wgpuAdapterGetInfo(adapter_, &info);
+#else
+    const bool automatic = want.empty();
     std::vector<WGPUFeatureName> features;
     auto open = [&](const std::string& name, std::string* why) {
         WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
@@ -358,18 +476,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         wgpuAdapterGetLimits(ar.adapter, &adapterLimits);
 
         // the device: the optional features the renderer uses when they exist, the adapter's limits
-        features.clear();
-        auto optional = [&](WGPUFeatureName f) {
-            if (!wgpuAdapterHasFeature(ar.adapter, f)) return false;
-            features.push_back(f);
-            return true;
-        };
-        timestampQueries_ = optional(WGPUFeatureName_TimestampQuery);
-        float32Filterable_ = optional(WGPUFeatureName_Float32Filterable);
-        depthClip_ = optional(WGPUFeatureName_DepthClipControl);
-        rg11b10Renderable_ = optional(WGPUFeatureName_RG11B10UfloatRenderable);
-        optional(WGPUFeatureName_TextureCompressionBC);
-        optional(WGPUFeatureName_Depth32FloatStencil8);
+        features = optionalFeatures(ar.adapter);
         adapterLimits.maxImmediateSize = WGPU_LIMIT_U32_UNDEFINED;  // push constants are uniform blocks (WgslFixup.h)
         WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
 #ifndef __EMSCRIPTEN__  // (in a browser the browser compiles shaders itself)
@@ -434,11 +541,7 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
         return true;
     };
     std::string skipped;  // the native APIs tried before the one that worked
-#ifdef __EMSCRIPTEN__
-    const std::vector<std::string> candidates = {"browser"};  // one adapter: what the browser gives
-#else
     const std::vector<std::string> candidates = automatic ? std::vector<std::string>{"d3d12", "d3d11", "vulkan"} : std::vector<std::string>{want};
-#endif
     for (const std::string& name : candidates) {
         std::string why;
         if (open(name, &why)) break;
@@ -447,6 +550,11 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
     }
     if (!device_) return fail("no WebGPU device (" + skipped + ")");
     if (!skipped.empty()) caps_.adapterReason = "WebGPU skipped " + skipped;
+#endif
+    timestampQueries_ = wgpuDeviceHasFeature(device_, WGPUFeatureName_TimestampQuery);
+    float32Filterable_ = wgpuDeviceHasFeature(device_, WGPUFeatureName_Float32Filterable);
+    depthClip_ = wgpuDeviceHasFeature(device_, WGPUFeatureName_DepthClipControl);
+    rg11b10Renderable_ = wgpuDeviceHasFeature(device_, WGPUFeatureName_RG11B10UfloatRenderable);
     queue_ = wgpuDeviceGetQueue(device_);
     limits_ = WGPU_LIMITS_INIT;
     wgpuDeviceGetLimits(device_, &limits_);
@@ -517,6 +625,9 @@ bool WebGpuDevice::init(SDL_Window* window, const render::ContextSettings& setti
 }
 
 void WebGpuDevice::shutdown() {
+#ifdef __EMSCRIPTEN__
+    if (browserDevice().owner == this) browserDevice().owner = nullptr;
+#endif
     if (!device_) {
         if (surface_) wgpuSurfaceRelease(surface_);
         if (adapter_) wgpuAdapterRelease(adapter_);
@@ -527,6 +638,9 @@ void WebGpuDevice::shutdown() {
         return;
     }
     flushDeferred();
+    finishMaps();
+    for (PendingMap* m : pendingMaps_) m->abandoned = true;  // never answered: left to the browser's callback
+    pendingMaps_.clear();
 #ifndef __EMSCRIPTEN__
     closePipelineCache();  // the last write of Dawn's blobs
 #endif
@@ -614,6 +728,7 @@ void WebGpuDevice::destroyBufferImpl(rhi::Buffer buffer) {
     if (!b) return;
     memoryBytes_.fetch_sub(b->gpuSize, std::memory_order_relaxed);
     defer([this, b] {
+        abandonMaps(b);
         uploadBuffers_.erase(std::remove(uploadBuffers_.begin(), uploadBuffers_.end(), b), uploadBuffers_.end());
         readbackPending_.erase(std::remove(readbackPending_.begin(), readbackPending_.end(), b), readbackPending_.end());
         wgpuBufferDestroy(b->buffer);
@@ -883,7 +998,24 @@ rhi::ShaderModule WebGpuDevice::createShaderImpl(const rhi::ShaderCode& code, co
         }
     };
     cb.userdata1 = &info;
-    waitFor(instance_, wgpuShaderModuleGetCompilationInfo(s->module, cb));
+    if (!kCanWait) {
+        // a browser answers later: the errors are logged then (pipelines made with the module fail too)
+        cb.mode = WGPUCallbackMode_AllowSpontaneous;
+        cb.callback = [](WGPUCompilationInfoRequestStatus, WGPUCompilationInfo const* ci, void* u, void* d) {
+            std::unique_ptr<std::string> name(static_cast<std::string*>(u));
+            for (size_t i = 0; ci && i < ci->messageCount; ++i) {
+                const WGPUCompilationMessage& m = ci->messages[i];
+                if (m.type != WGPUCompilationMessageType_Error) continue;
+                static_cast<WebGpuDevice*>(d)->countError();
+                logError("[webgpu] shader {} ({}:{}): {}", *name, m.lineNum, m.linePos, text(m.message));
+            }
+        };
+        cb.userdata1 = new std::string(s->name);
+        cb.userdata2 = this;
+        wgpuShaderModuleGetCompilationInfo(s->module, cb);
+    } else {
+        waitFor(instance_, wgpuShaderModuleGetCompilationInfo(s->module, cb));
+    }
     if (info.failed) {
         wgpuShaderModuleRelease(s->module);
         delete s;
@@ -1470,7 +1602,21 @@ const PipelineRec::Variant* WebGpuDevice::variant(PipelineRec& p, const std::arr
         }
     };
     cb.userdata1 = &scope;
-    waitFor(instance_, wgpuDevicePopErrorScope(device_, cb));
+    if (!kCanWait) {
+        // a browser answers later: the error is logged then (the pipeline is invalid, its draws fail validation)
+        cb.mode = WGPUCallbackMode_AllowSpontaneous;
+        cb.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void* u, void* d) {
+            std::unique_ptr<std::string> name(static_cast<std::string*>(u));
+            if (type == WGPUErrorType_NoError) return;
+            static_cast<WebGpuDevice*>(d)->countError();
+            logError("[webgpu] pipeline {}: {}", *name, text(message));
+        };
+        cb.userdata1 = new std::string(p.name);
+        cb.userdata2 = this;
+        wgpuDevicePopErrorScope(device_, cb);
+    } else {
+        waitFor(instance_, wgpuDevicePopErrorScope(device_, cb));
+    }
     wgpuPipelineLayoutRelease(layout);
     if (scope.error) {
         ++errors_;
@@ -1605,6 +1751,7 @@ void WebGpuDevice::destroyQueryPool(rhi::QueryPool pool) {
     QueryPoolRec* q = rec<QueryPoolRec>(pool.value);
     if (!q) return;
     defer([this, q] {
+        abandonMaps(q);
         queryPools_.erase(std::remove(queryPools_.begin(), queryPools_.end(), q), queryPools_.end());
         wgpuQuerySetDestroy(q->set);
         wgpuQuerySetRelease(q->set);
@@ -1631,10 +1778,12 @@ void WebGpuDevice::defer(std::function<void()> fn) { frames_[frameIndex_].deleti
 
 void WebGpuDevice::waitIdle() {
     if (!queue_) return;
-    WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    cb.mode = WGPUCallbackMode_WaitAnyOnly;
-    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
-    waitFor(instance_, wgpuQueueOnSubmittedWorkDone(queue_, cb));
+    if (kCanWait) {  // (a browser: what follows needs no wait, WebGPU keeps what the GPU still uses alive)
+        WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_WaitAnyOnly;
+        cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
+        waitFor(instance_, wgpuQueueOnSubmittedWorkDone(queue_, cb));
+    }
     finishSubmit(submits_);
     for (FrameData& f : frames_) f.submitted = false;
 }
@@ -1710,12 +1859,17 @@ void WebGpuDevice::finishSubmit(uint64_t submit) {
             ++it;
             continue;
         }
-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_WaitAnyOnly;
-        cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void*, void*) {};
-        waitFor(instance_, wgpuBufferMapAsync(b->buffer, WGPUMapMode_Read, 0, b->gpuSize, cb));
-        if (const void* p = wgpuBufferGetConstMappedRange(b->buffer, 0, b->gpuSize)) std::memcpy(b->shadow, p, b->gpuSize);
-        wgpuBufferUnmap(b->buffer);
+        if (!kCanWait) {
+            b->mapping = true;
+            mapLater(b->buffer, b->gpuSize, b, &b->mapping, [b](const uint8_t* p) { std::memcpy(b->shadow, p, b->gpuSize); }, false);
+        } else {
+            WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+            cb.mode = WGPUCallbackMode_WaitAnyOnly;
+            cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void*, void*) {};
+            waitFor(instance_, wgpuBufferMapAsync(b->buffer, WGPUMapMode_Read, 0, b->gpuSize, cb));
+            if (const void* p = wgpuBufferGetConstMappedRange(b->buffer, 0, b->gpuSize)) std::memcpy(b->shadow, p, b->gpuSize);
+            wgpuBufferUnmap(b->buffer);
+        }
         b->pendingSubmit = 0;
         it = readbackPending_.erase(it);
     }
@@ -1725,36 +1879,93 @@ void WebGpuDevice::finishSubmit(uint64_t submit) {
             ++it;
             continue;
         }
-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_WaitAnyOnly;
-        cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void*, void*) {};
-        waitFor(instance_, wgpuBufferMapAsync(it->staging, WGPUMapMode_Read, 0, it->stagingSize, cb));
-        const auto* src = static_cast<const uint8_t*>(wgpuBufferGetConstMappedRange(it->staging, 0, it->stagingSize));
-        if (src && it->target->shadow)
-            for (uint32_t row = 0; row < it->rows; ++row) {
-                const uint64_t dst = it->targetOffset + uint64_t{row} * it->targetPitch;
-                if (dst + it->rowBytes <= it->target->gpuSize) std::memcpy(it->target->shadow + dst, src + uint64_t{row} * it->stagingPitch, it->rowBytes);
+        const Scatter s = *it;
+        auto spread = [s](const uint8_t* src) {
+            if (!src || !s.target->shadow) return;
+            for (uint32_t row = 0; row < s.rows; ++row) {
+                const uint64_t dst = s.targetOffset + uint64_t{row} * s.targetPitch;
+                if (dst + s.rowBytes <= s.target->gpuSize) std::memcpy(s.target->shadow + dst, src + uint64_t{row} * s.stagingPitch, s.rowBytes);
             }
-        wgpuBufferUnmap(it->staging);
-        wgpuBufferDestroy(it->staging);
-        wgpuBufferRelease(it->staging);
+        };
+        if (!kCanWait) {
+            mapLater(s.staging, s.stagingSize, s.target, nullptr, spread, true);
+        } else {
+            WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+            cb.mode = WGPUCallbackMode_WaitAnyOnly;
+            cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void*, void*) {};
+            waitFor(instance_, wgpuBufferMapAsync(s.staging, WGPUMapMode_Read, 0, s.stagingSize, cb));
+            spread(static_cast<const uint8_t*>(wgpuBufferGetConstMappedRange(s.staging, 0, s.stagingSize)));
+            wgpuBufferUnmap(s.staging);
+            wgpuBufferDestroy(s.staging);
+            wgpuBufferRelease(s.staging);
+        }
         it = scatters_.erase(it);
     }
     for (QueryPoolRec* q : queryPools_)
         for (QueryPoolRec::Readback& r : q->readbacks) {
             if (!r.pendingSubmit || r.pendingSubmit > submit) continue;
-            WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-            cb.mode = WGPUCallbackMode_WaitAnyOnly;
-            cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void*, void*) {};
             const uint64_t bytes = alignUp(uint64_t{q->count} * 8, 256);
-            waitFor(instance_, wgpuBufferMapAsync(r.buffer, WGPUMapMode_Read, 0, bytes, cb));
-            if (const auto* p = static_cast<const uint64_t*>(wgpuBufferGetConstMappedRange(r.buffer, 0, bytes)))
+            auto read = [q, written = r.written](const uint8_t* data) {
+                if (!data) return;
+                std::vector<uint64_t> values(q->count);
+                std::memcpy(values.data(), data, values.size() * 8);
                 for (uint32_t i = 0; i < q->count; ++i)
-                    if (r.written[i]) q->values[i] = p[i];
-            wgpuBufferUnmap(r.buffer);
+                    if (written[i]) q->values[i] = values[i];
+                q->ready = true;
+            };
+            if (!kCanWait) {
+                r.mapping = true;
+                mapLater(r.buffer, bytes, q, &r.mapping, read, false);
+            } else {
+                WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+                cb.mode = WGPUCallbackMode_WaitAnyOnly;
+                cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void*, void*) {};
+                waitFor(instance_, wgpuBufferMapAsync(r.buffer, WGPUMapMode_Read, 0, bytes, cb));
+                read(static_cast<const uint8_t*>(wgpuBufferGetConstMappedRange(r.buffer, 0, bytes)));
+                wgpuBufferUnmap(r.buffer);
+            }
             r.pendingSubmit = 0;
-            q->ready = true;
         }
+}
+
+void WebGpuDevice::mapLater(WGPUBuffer buffer, uint64_t bytes, const void* owner, bool* busy, std::function<void(const uint8_t*)> copy, bool owned) {
+    auto* m = new PendingMap{buffer, bytes, owner, busy, std::move(copy), owned};
+    if (!owned) wgpuBufferAddRef(buffer);  // (alive until the answer, whatever happens to its record)
+    pendingMaps_.push_back(m);
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void* u, void*) {
+        auto* m = static_cast<PendingMap*>(u);
+        m->answered = true;
+        m->ok = status == WGPUMapAsyncStatus_Success;
+    };
+    cb.userdata1 = m;
+    wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, bytes, cb);
+}
+
+void WebGpuDevice::finishMaps() {
+    for (auto it = pendingMaps_.begin(); it != pendingMaps_.end();) {
+        PendingMap* m = *it;
+        if (!m->answered) {
+            ++it;
+            continue;
+        }
+        if (m->ok) {
+            if (!m->abandoned)
+                if (const void* p = wgpuBufferGetConstMappedRange(m->buffer, 0, m->bytes)) m->copy(static_cast<const uint8_t*>(p));
+            wgpuBufferUnmap(m->buffer);
+        }
+        if (!m->abandoned && m->busy) *m->busy = false;
+        if (m->owned) wgpuBufferDestroy(m->buffer);
+        wgpuBufferRelease(m->buffer);
+        delete m;
+        it = pendingMaps_.erase(it);
+    }
+}
+
+void WebGpuDevice::abandonMaps(const void* owner) {
+    for (PendingMap* m : pendingMaps_)
+        if (m->owner == owner) m->abandoned = true;
 }
 
 void WebGpuDevice::immediate(const std::function<void(rhi::CommandList&)>& record) {
@@ -1767,10 +1978,12 @@ void WebGpuDevice::immediate(const std::function<void(rhi::CommandList&)>& recor
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, nullptr);
     wgpuCommandEncoderRelease(encoder);
     const uint64_t n = submit(commands);
-    WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    cb.mode = WGPUCallbackMode_WaitAnyOnly;
-    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
-    waitFor(instance_, wgpuQueueOnSubmittedWorkDone(queue_, cb));
+    if (kCanWait) {  // (a browser: readbacks are answered later, see finishMaps)
+        WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_WaitAnyOnly;
+        cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
+        waitFor(instance_, wgpuQueueOnSubmittedWorkDone(queue_, cb));
+    }
     finishSubmit(n);
 }
 
@@ -1795,13 +2008,16 @@ bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex)
     FrameData& f = frames_[frameIndex_];
     frameTimes_ = {};
     if (f.submitted) {
-        ME_PROFILE_WAIT("Wait for GPU");  // the frame that used this slot (kFramesInFlight ago)
-        const auto t0 = Clock::now();
-        waitSubmit(f.done);
-        frameTimes_.waitGpuMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        if (kCanWait) {  // (a browser paces frames itself: requestAnimationFrame)
+            ME_PROFILE_WAIT("Wait for GPU");  // the frame that used this slot (kFramesInFlight ago)
+            const auto t0 = Clock::now();
+            waitSubmit(f.done);
+            frameTimes_.waitGpuMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        }
         finishSubmit(f.submit);
         f.submitted = false;
     }
+    if (!kCanWait) finishMaps();  // the readbacks the browser has answered since the last frame
     while (!f.deletions.empty()) {
         std::vector<std::function<void()>> run;
         run.swap(f.deletions);
@@ -1895,10 +2111,12 @@ void WebGpuDevice::endFrame(const std::function<void(WGPURenderPassEncoder)>& ui
     submitTimes_[frameIndex_ % kFramesInFlight] = std::chrono::duration_cast<std::chrono::nanoseconds>(submitStart.time_since_epoch()).count();
     f.submit = submit(commands);
     frameTimes_.submitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submitStart).count();
-    WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
-    cb.mode = WGPUCallbackMode_WaitAnyOnly;
-    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
-    f.done = wgpuQueueOnSubmittedWorkDone(queue_, cb);
+    if (kCanWait) {
+        WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_WaitAnyOnly;
+        cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void*, void*) {};
+        f.done = wgpuQueueOnSubmittedWorkDone(queue_, cb);
+    }
     f.submitted = true;
 #ifndef __EMSCRIPTEN__
     {
@@ -1969,3 +2187,30 @@ WGPURenderPipeline WebGpuDevice::clearPipeline(WGPUTextureFormat format, uint32_
 }
 
 }  // namespace me::webgpu
+
+namespace me::render {
+
+BrowserDeviceState prepareBrowserDevice(bool allowCpu, std::string* error) {
+#ifdef __EMSCRIPTEN__
+    webgpu::BrowserDevice& b = webgpu::browserDevice();
+    if (!b.started) {
+        b.started = true;
+        b.allowCpu = allowCpu;
+        b.instance = wgpuCreateInstance(nullptr);
+        if (!b.instance) {
+            b.state = BrowserDeviceState::Failed;
+            b.error = "this browser has no WebGPU (navigator.gpu)";
+        } else {
+            webgpu::requestBrowserDevice();
+        }
+    }
+    if (b.state == BrowserDeviceState::Failed && error) *error = b.error;
+    return b.state;
+#else
+    (void)allowCpu;
+    (void)error;
+    return BrowserDeviceState::Ready;  // a native device is made by WebGpuDevice::init itself
+#endif
+}
+
+}  // namespace me::render

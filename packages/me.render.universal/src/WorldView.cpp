@@ -27,7 +27,7 @@ struct ViewComponents {
     explicit ViewComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), model(r, kModelName), serverOnly(r, kServerOnlyName), foliage(r, kFoliageName), camera(r, kCameraName),
           sun(r, kDirectionalLightName), ambient(r, kAmbientLightName), point(r, kPointLightName), spot(r, kSpotLightName), area(r, kAreaLightName),
-          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName) {}
+          localFog(r, kLocalFogVolumeName), volume(r, kVolumeName), materialValues(r, kMaterialValuesName) {}
     ComponentHandle<Transform> transform;
     ComponentHandle<Model> model;
     ComponentHandle<ServerOnly> serverOnly;
@@ -40,6 +40,7 @@ struct ViewComponents {
     ComponentHandle<AreaLight> area;
     ComponentHandle<LocalFogVolume> localFog;
     ComponentHandle<Volume> volume;
+    ComponentHandle<MaterialValues> materialValues;
 };
 const ViewComponents& viewComponents(const World& world) { return resolvedComponents<ViewComponents>(world.registry()); }
 
@@ -136,6 +137,7 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         if (client) client->sampleTransform(e, t);
         DrawItem item = makeDrawItem(renderer, t, model);
         item.entity = e;  // motion vectors: its transform last frame
+        if (c.materialValues.id != kInvalidComponent) item.values = static_cast<const MaterialValues*>(world.get(c.materialValues.id, e));
         reportModelProblems(world, e, *model, item, renderer);
         applySkinPose(world, e, item);
         appendModelItems(renderer, item, model, out);

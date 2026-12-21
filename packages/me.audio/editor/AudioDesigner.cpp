@@ -608,6 +608,11 @@ void AudioDesigner::togglePlay(EditorContext& context) {
 // ------------------------------------------------------------------------------------ window
 
 void AudioDesigner::draw(EditorContext& context) {
+    if (!openNested_.empty()) {  // "Open" of a nested event in the inspector
+        const fs::path file = std::move(openNested_);
+        openNested_.clear();
+        open(context, file);
+    }
     const float fs = ImGui::GetFontSize();
     freezeDir_ = context.project().libraryDir() / "AudioFreeze";
     // an event with a tempo counts in bars and beats
@@ -1650,6 +1655,8 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
                 for (const AudioClip& c : t.clips) uses += c.pattern == in.pattern ? 1 : 0;
             if (uses > 1) label += "  x" + std::to_string(uses);
         }
+        if (label.empty() && in.event)  // a nested event: its name behind an arrow
+            label = "> " + (context.assets().find(in.event) ? pathToUtf8(context.assets().find(in.event)->path.stem()) : std::string(tr("(event missing)")));
         if (label.empty() && !in.sounds.empty())
             if (const AssetInfo* s = context.assets().find(in.sounds.front().source)) label = pathToUtf8(s->path.stem());
         if (in.sounds.size() > 1) label += " (" + std::to_string(in.sounds.size()) + ")";
@@ -1839,10 +1846,12 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET"); p && p->DataSize == sizeof(AssetId)) {
             AssetId id;
             std::memcpy(&id, p->Data, sizeof(id));
-            if (const AssetInfo* info = context.assets().find(id); info && info->type == AssetType::Audio) {
+            const AssetInfo* info = context.assets().find(id);
+            if (info && (info->type == AssetType::Audio || (info->type == AssetType::AudioEvent && id != asset_))) {
                 AudioClip in;
                 in.start = static_cast<float>(view_.snap(mouseTime));
-                in.sounds.push_back({id, 1.0f});
+                if (info->type == AssetType::AudioEvent) in.event = id;  // a nested event
+                else in.sounds.push_back({id, 1.0f});
                 track.clips.push_back(in);
                 selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
                 changed = true;
@@ -2046,13 +2055,19 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
     if (in) {
         ImGui::SeparatorText(selection_.size() > 1 ? trf("Clip ({} selected)", selection_.size()).c_str() : tr("Clip"));
         ImGui::PushID("clip");
-        changed |= audioui::soundsList(context, *in, [](void* self, AssetId id) {
-            auto* d = static_cast<AudioDesigner*>(self);
-            d->stopPreview();
-            PlayParams p;
-            p.owner = d;
-            d->preview_ = AudioEngine::instance().playSound(id, p);
-        }, this);
+        changed |= audioui::nestedEventField(context, *in, asset_);
+        if (in->event) {
+            if (const AssetInfo* nested = context.assets().find(in->event); nested && ui::smallButton(tr("Open"), tr("Opens the nested event in the Audio Designer")))
+                openNested_ = nested->path;
+        } else {
+            changed |= audioui::soundsList(context, *in, [](void* self, AssetId id) {
+                auto* d = static_cast<AudioDesigner*>(self);
+                d->stopPreview();
+                PlayParams p;
+                p.owner = d;
+                d->preview_ = AudioEngine::instance().playSound(id, p);
+            }, this);
+        }
         changed |= audioui::instrumentSettings(context, event_, *in);
         ImGui::PopID();
     }
@@ -2154,6 +2169,10 @@ void AudioDesigner::drawClipEditor(EditorContext& context) {
     }
     if (!in->pattern.empty()) {
         ui::emptyState(tr("A note clip"), tr("It plays notes, not a sound: they are in the Notes tab."), ui::Icon::Audio);
+        return;
+    }
+    if (in->event) {
+        ui::emptyState(tr("A nested event"), tr("It plays another event: open it from the inspector to edit what it plays."), ui::Icon::Audio);
         return;
     }
     const float fs = ImGui::GetFontSize();
@@ -2887,7 +2906,15 @@ double AudioDesigner::frameTime(double t) const {
 }
 
 float AudioDesigner::contentLength(const AudioClip& in) const {
-    return in.sounds.empty() ? 0.0f : AudioEngine::instance().soundLength(in.sounds.front().source);
+    AudioEngine& engine = AudioEngine::instance();
+    if (in.event) {  // a nested event: its timeline (with its longest sound)
+        const auto nested = engine.event(in.event);
+        if (!nested) return 0.0f;
+        float longest = 0.0f;
+        for (AssetId sound : nested->allSounds()) longest = std::max(longest, engine.soundLength(sound));
+        return nested->timelineLength(longest);
+    }
+    return in.sounds.empty() ? 0.0f : engine.soundLength(in.sounds.front().source);
 }
 
 // Cuts a clip in two at `at` (on the frame grid): the first part keeps its fade in, the second its fade out, and

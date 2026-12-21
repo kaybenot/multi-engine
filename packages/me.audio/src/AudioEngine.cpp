@@ -37,6 +37,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <thread>
@@ -53,7 +54,9 @@
 #include "Stretch.h"
 #include "SoundCache.h"
 #include "me/audio/Plugin.h"
+#include "me/audio/SoundBanks.h"
 #include "me/audio/Spatializer.h"
+#include "me/core/JobSystem.h"  // kThreads
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
 
@@ -67,6 +70,7 @@ namespace {
 using Frame = int64_t;  // engine frames; negative: before the engine's time 0 (a seek far into a timeline)
 
 constexpr double kLookahead = 0.1;  // seconds of timeline scheduled ahead of the playhead
+constexpr int kMaxNesting = 8;      // events nested in events nested in ... (AudioClip::event)
 constexpr double kTick = 0.005;     // seconds between ticks of the control thread
 constexpr float kMaxCutoff = 20000.0f;
 constexpr float kRealBonus = 1.25f;  // what plays keeps its voice against a slightly louder newcomer
@@ -314,6 +318,17 @@ struct Instance {
     float fadeIn = -1.0f;              // PlayParams::fadeIn
     Frame stopFrame = 0;               // stopAt(): the stop's fade begins at this frame
     Frame stopFade = 0;
+    // nested events (AudioClip::event): the instance whose clip started this one, and the ones this one started
+    InstanceId parent = 0;
+    int depth = 0;
+    struct Child {
+        InstanceId id = 0;
+        int track = 0;
+        float gain = 1.0f;   // the clip's volume (randomized once)
+        float pitch = 1.0f;  // the clip's pitch (randomized once)
+    };
+    std::vector<Child> children;
+    bool childrenStopped = false;  // its stop was passed on to them
 };
 
 // The parameters the engine sets for positioned instances, in the order of Instance::builtin.
@@ -422,6 +437,10 @@ struct AudioEngine::Impl {
     std::unordered_map<Owner, Geometry> geometry;
     Owner appliedGeometryOwner = nullptr;
     uint64_t appliedGeometryHash = ~0ull;
+    // baked probes per world (AudioSystem: AcousticProbes), the spatializer gets the ones of the world heard
+    std::unordered_map<Owner, std::vector<std::shared_ptr<const std::vector<uint8_t>>>> probes;
+    Owner appliedProbesOwner = nullptr;
+    std::vector<const void*> appliedProbes{nullptr};  // (never a real list: the first update applies)
     std::unordered_map<std::string, Param> globals;
     std::map<std::string, ActiveSnapshot> snapshots;
     bool snapshotParams = false;  // a snapshot that moves effect parameters was active at the last tick
@@ -431,6 +450,22 @@ struct AudioEngine::Impl {
     std::unordered_map<AssetId, std::pair<FileStamp, float>> soundLengths;
     std::unordered_map<AssetId, FileStamp> soundStamps;  // hot reload
     std::unordered_map<AssetId, std::vector<AssetId>> preloaded;  // event -> the sounds it pinned
+    // sound banks (Audio/Banks.json of a game build, me/audio/SoundBanks.h): read at the first loadBank()
+    std::optional<SoundBanks> banks;
+    std::map<std::string, int, std::less<>> bankRefs;  // loaded banks, counted
+    std::unordered_map<AssetId, int> bankEvents;        // events the loaded banks preloaded, counted
+    const SoundBanks& soundBanks() {
+        if (!banks) {
+            banks.emplace();
+            nlohmann::json j;
+            vfs::IStream in(audioDir / kSoundBanksFile);
+            if (in) {
+                j = nlohmann::json::parse(in, nullptr, false);
+                if (!j.is_discarded()) *banks = SoundBanks::fromJson(j);
+            }
+        }
+        return *banks;
+    }
     Owner focus = nullptr;
     Spatializer* startedSpatializer = nullptr;  // the one start() succeeded with
     std::mt19937 rng{std::random_device{}()};
@@ -443,6 +478,15 @@ struct AudioEngine::Impl {
     double lastDeviceTry = 0.0;
     std::vector<float> scratch;
     int tickCount = 0;
+    AudioEngine* self = nullptr;
+    // nested events whose clips the playhead reached: started after the instances' loop (playing one adds an
+    // instance, which the loop over them must not see)
+    struct NestedStart {
+        InstanceId parent = 0;
+        int track = 0, clip = 0;
+        Frame frame = 0;
+    };
+    std::vector<NestedStart> nestedStarts;
 
     float random01() { return std::uniform_real_distribution<float>(0.0f, 1.0f)(rng); }
     Frame frames(double seconds) const { return static_cast<Frame>(std::llround(seconds * rate)); }
@@ -1556,12 +1600,17 @@ struct AudioEngine::Impl {
                     }
                     if (frame >= limit) continue;
                     done = k;
-                    if (track.mute || in.sounds.empty()) continue;
+                    if (track.mute || (in.sounds.empty() && !in.event)) continue;
                     if (!in.conditionParameter.empty()) {
                         const float v = paramValue(inst, in.conditionParameter);
                         if (v < in.conditionMin || v > in.conditionMax) continue;
                     }
                     if (in.probability < 1.0f && random01() >= in.probability) continue;
+                    if (in.event) {  // a nested event: an instance of its own, started after this pass
+                        nestedStarts.push_back({inst.id, static_cast<int>(t), static_cast<int>(i), frame});
+                        pending = true;  // it lives on until it has its child
+                        continue;
+                    }
                     startVoice(inst, static_cast<int>(t), static_cast<int>(i), k, frame, nowFrame);
                 }
             }
@@ -2051,7 +2100,8 @@ struct AudioEngine::Impl {
         if (inst.node)
             if (const std::string fault = inst.node->takeFault(); !fault.empty() && warnedFaulty.insert(fault).second)
                 logError("audio: the effect {} put out NaN or infinity: it is taken out of the chain (the sound goes past it)", fault);
-        if (inst.stopping) return inst.real && (nowFrame < inst.stopAt || ringing);
+        if (!inst.children.empty()) followChildren(inst, nowFrame);
+        if (inst.stopping) return (inst.real && (nowFrame < inst.stopAt || ringing)) || !inst.children.empty();
         for (auto& [name, p] : inst.params) p.step(dt);
         if (inst.music || inst.metronome || !inst.desc->transitions.empty()) tickMusic(inst, nowFrame, dt);
         inst.pending = schedule(inst, nowFrame);
@@ -2085,7 +2135,121 @@ struct AudioEngine::Impl {
         }
         std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
         applyInstance(inst);
-        return !inst.voices.empty() || inst.pending || ringing;
+        return !inst.voices.empty() || inst.pending || ringing || !inst.children.empty();
+    }
+
+    // ------------------------------------------------------------------ nested events
+    // The gain of a parent's track for what it nests: its volume, automation and layer (0 when muted).
+    float trackGain(const Instance& inst, int t) const {
+        const AudioTrack& track = inst.desc->tracks[static_cast<size_t>(t)];
+        if (track.mute) return 0.0f;
+        float db = track.volumeDb;
+        for (const AutomationCurve& c : track.automation)
+            if (c.target == AutomationTarget::Volume) db += c.evaluate(paramValue(inst, c.parameter));
+        float gain = dbToGain(db);
+        if (static_cast<size_t>(t) < inst.layerGain.size()) gain *= inst.layerGain[static_cast<size_t>(t)];
+        return gain;
+    }
+
+    // Children of an instance follow it: its position, its parameters of the same names, its volume and pitch, and
+    // its stop. Gone ones are forgotten.
+    void followChildren(Instance& inst, Frame nowFrame) {
+        std::erase_if(inst.children, [&](const Instance::Child& c) { return !instances.count(c.id); });
+        for (const Instance::Child& c : inst.children) {
+            Instance& child = *instances[c.id];
+            if (inst.positioned && child.positioned) {
+                child.position = inst.position;
+                child.forward = inst.forward;
+            }
+            for (auto& [name, p] : child.params)
+                if (auto it = inst.params.find(name); it != inst.params.end()) p.target = p.constrain(it->second.current);
+            child.userGain = (inst.muted ? 0.0f : inst.baseGain * inst.userGain) * trackGain(inst, c.track) * c.gain;
+            child.userPitch = std::max(0.01f, inst.basePitch * inst.userPitch * c.pitch);
+            if (inst.released && !child.released) self->release(c.id);
+            if (inst.stopping && !inst.childrenStopped && !child.stopping && !child.stopFrame) {  // with its parent's fade
+                child.stopFrame = std::max(nowFrame + 1, inst.stopFrame ? inst.stopFrame : nowFrame);
+                child.stopFade = inst.stopFrame ? inst.stopFade : frames(inst.desc->fadeOut);
+            }
+        }
+        if (inst.stopping) inst.childrenStopped = true;
+    }
+
+    // Starts the nested events the playhead reached (each a clip of a track of its parent).
+    void startNested() {
+        while (!nestedStarts.empty()) {
+            std::vector<NestedStart> starts;
+            starts.swap(nestedStarts);
+            for (const NestedStart& s : starts) startNested(s);
+        }
+    }
+
+    void startNested(const NestedStart& s) {
+        const auto pit = instances.find(s.parent);
+        if (pit == instances.end() || pit->second->stopping) return;
+        Instance& parent = *pit->second;
+        const AudioClip& clip = parent.desc->tracks[static_cast<size_t>(s.track)].clips[static_cast<size_t>(s.clip)];
+        // a loop of events nesting each other (or a very deep chain) plays nothing more
+        bool cycle = clip.event == parent.event || parent.depth >= kMaxNesting;
+        for (InstanceId up = parent.parent; up && !cycle;) {
+            const auto it = instances.find(up);
+            if (it == instances.end()) break;
+            cycle = it->second->event == clip.event;
+            up = it->second->parent;
+        }
+        if (cycle) {
+            if (warnedMissing.insert(clip.event).second)
+                logWarn("audio: event {} nests itself (or nests deeper than {} events): the nested event does not play",
+                        AssetDatabase::idToString(clip.event), kMaxNesting);
+            return;
+        }
+        std::shared_ptr<const AudioEventDesc> desc = event(clip.event);
+        if (!desc) {
+            if (warnedMissing.insert(clip.event).second)
+                logWarn("audio: event {} nests event {}, which is missing", AssetDatabase::idToString(parent.event), AssetDatabase::idToString(clip.event));
+            return;
+        }
+        if (desc->bus.empty() && !parent.desc->bus.empty()) {  // into the parent's bus unless it has its own
+            auto copy = std::make_shared<AudioEventDesc>(*desc);
+            copy->bus = parent.desc->bus;
+            desc = std::move(copy);
+        }
+        Instance::Child child;
+        child.track = s.track;
+        child.gain = dbToGain(clip.volumeDb - random01() * clip.volumeRandomDb);
+        child.pitch = semitonesToPitch(clip.pitchSemitones + (random01() * 2.0f - 1.0f) * clip.pitchRandomSemitones);
+        const Frame now = engineTime();
+        PlayParams p;
+        p.owner = parent.owner;
+        p.positioned = parent.positioned;
+        p.position = parent.position;
+        p.forward = parent.forward;
+        p.volume = (parent.muted ? 0.0f : parent.baseGain * parent.userGain) * trackGain(parent, s.track) * child.gain;
+        p.pitch = parent.basePitch * parent.userPitch * child.pitch;
+        p.startTime = clip.offset + static_cast<float>(std::max<Frame>(0, now - s.frame)) / static_cast<float>(rate);
+        if (s.frame > now) p.atFrame = s.frame;
+        if (clip.fadeIn > 0.0f) p.fadeIn = clip.fadeIn;
+        for (const auto& [name, value] : parent.params) p.parameters.emplace_back(name, value.current);
+        const InstanceId id = self->play(clip.event, std::move(desc), p);
+        const auto cit = instances.find(id);
+        if (!id || cit == instances.end()) return;
+        Instance& c = *cit->second;
+        c.parent = parent.id;
+        c.depth = parent.depth + 1;
+        child.id = id;
+        // the clip's length ends it (with the clip's fade-out)
+        if (clip.length > 0.0f) {
+            const Frame fade = frames(std::min(clip.fadeOut, clip.length));
+            c.stopFrame = std::max(now + 1, s.frame + frames(clip.length) - fade);
+            c.stopFade = fade;
+        }
+        parent.children.push_back(child);  // (instances are held by pointer: adding one moved nothing)
+    }
+
+    // Voices an instance takes of the budget: its clips playing (at least one), none for an event that only nests
+    // others now (they count for themselves).
+    static int voiceCost(const Instance& inst) {
+        if (inst.voices.empty() && !inst.children.empty()) return 0;
+        return std::max(1, static_cast<int>(inst.voices.size()));
     }
 
     // Who is mixed: the most audible instances within the voice budget; of the 3D ones, the most audible go
@@ -2103,14 +2267,14 @@ struct AudioEngine::Impl {
             rate_(*inst);
             if (inst->paused) continue;
             if (inst->stopping) {  // fading out: it keeps what it has
-                if (inst->real) ranks.push_back({inst.get(), 1e30f, std::max(1, static_cast<int>(inst->voices.size()))});
+                if (inst->real) ranks.push_back({inst.get(), 1e30f, voiceCost(*inst)});
                 continue;
             }
             if (inst->audibility < limit) {
                 if (inst->real) unrealize(*inst);
                 continue;
             }
-            ranks.push_back({inst.get(), inst->key * (inst->real ? kRealBonus : 1.0f), std::max(1, static_cast<int>(inst->voices.size()))});
+            ranks.push_back({inst.get(), inst->key * (inst->real ? kRealBonus : 1.0f), voiceCost(*inst)});
         }
         std::sort(ranks.begin(), ranks.end(), [](const Rank& a, const Rank& b) { return a.key != b.key ? a.key > b.key : a.inst->id < b.inst->id; });
         int used = 0;
@@ -2216,6 +2380,7 @@ struct AudioEngine::Impl {
             destroy(*it->second);
             instances.erase(it);
         }
+        startNested();
         selectVoices(nowFrame);
         for (auto& b : buses)
             if (b->strip)
@@ -2238,6 +2403,16 @@ struct AudioEngine::Impl {
                 sp->setGeometry(g != geometry.end() ? g->second.boxes : noBoxes, g != geometry.end() ? g->second.meshes : noMeshes);
                 appliedGeometryOwner = heard;
                 appliedGeometryHash = hash;
+            }
+            const auto pr = probes.find(heard);
+            std::vector<const void*> ids;
+            if (pr != probes.end())
+                for (const auto& data : pr->second) ids.push_back(data.get());
+            if (heard != appliedProbesOwner || ids != appliedProbes) {
+                static const std::vector<std::shared_ptr<const std::vector<uint8_t>>> none;
+                sp->setProbes(pr != probes.end() ? pr->second : none);
+                appliedProbesOwner = heard;
+                appliedProbes = std::move(ids);
             }
             const Listener listener = listenerOf(heard);
             sp->update(AcousticListener{listener.position, listener.forward, listener.up});
@@ -2271,6 +2446,16 @@ struct AudioEngine::Impl {
         if (it == preloaded.end()) return;
         for (AssetId sound : it->second) cache.unpin(sound);
         preloaded.erase(it);
+    }
+
+    // An event and the events it nests, and those they nest (each once).
+    std::vector<AssetId> eventTree(AssetId root) {
+        std::vector<AssetId> out{root};
+        for (size_t i = 0; i < out.size() && out.size() < 256; ++i)
+            if (const auto d = event(out[i]))
+                for (AssetId nested : d->nestedEvents())
+                    if (std::find(out.begin(), out.end(), nested) == out.end()) out.push_back(nested);
+        return out;
     }
 
     void preloadEvent(AssetId eventId, const AudioEventDesc& d) {
@@ -2317,7 +2502,7 @@ AudioEngine& AudioEngine::instance() {
     return *engine;
 }
 
-AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) {}
+AudioEngine::AudioEngine() : impl_(std::make_unique<Impl>()) { impl_->self = this; }
 AudioEngine::~AudioEngine() {
     if (impl_) shutdown();
 }
@@ -2351,7 +2536,8 @@ bool AudioEngine::start(const StartOptions& options, std::string* error) {
         else logWarn("audio: {}", readError);
     }
     m.noDevice = options.noDevice || m.offline;
-    m.threaded = !m.noDevice || options.controlThread;
+    // without threads (the web build) update() ticks once a frame, like a silent engine without the control thread
+    m.threaded = kThreads && (!m.noDevice || options.controlThread);
     m.enginePaused = false;
     std::string why;
     if (!m.openOutput(&why)) {
@@ -2466,25 +2652,79 @@ void AudioEngine::preload(AssetId eventId) {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
     if (!ensureRunning(*this)) return;
-    if (const auto desc = m.event(eventId)) m.preloadEvent(eventId, *desc);
+    for (AssetId id : m.eventTree(eventId))  // with the events it nests
+        if (const auto desc = m.event(id)) m.preloadEvent(id, *desc);
+}
+
+bool AudioEngine::loadBank(std::string_view name) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    if (!ensureRunning(*this)) return false;
+    const SoundBank* bank = m.soundBanks().find(name);
+    if (!bank) return false;
+    if (m.bankRefs[std::string(name)]++ > 0) return true;
+    for (AssetId id : bank->events) {
+        if (m.bankEvents[id]++ > 0) continue;
+        if (const auto desc = m.event(id)) m.preloadEvent(id, *desc);
+    }
+    logInfo("audio: sound bank {} loaded ({} events, {} sounds)", name, bank->events.size(), bank->sounds.size());
+    return true;
+}
+
+void AudioEngine::unloadBank(std::string_view name) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    const auto ref = m.bankRefs.find(name);
+    if (ref == m.bankRefs.end() || --ref->second > 0) return;
+    m.bankRefs.erase(ref);
+    if (const SoundBank* bank = m.banks ? m.banks->find(name) : nullptr) {
+        for (AssetId id : bank->events)
+            if (auto e = m.bankEvents.find(id); e != m.bankEvents.end() && --e->second <= 0) {
+                m.bankEvents.erase(e);
+                m.unpinEvent(id);
+            }
+    }
+    m.cache.trim();
+}
+
+bool AudioEngine::bankLoaded(std::string_view name) {
+    Impl& m = *impl_;
+    std::vector<AssetId> events;
+    {
+        std::lock_guard lock(m.mutex);
+        const SoundBank* bank = m.bankRefs.count(name) && m.banks ? m.banks->find(name) : nullptr;
+        if (!bank) return false;
+        events = bank->events;
+    }
+    for (AssetId id : events)
+        if (!loaded(id)) return false;
+    return true;
+}
+
+std::vector<std::string> AudioEngine::loadedBanks() const {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<std::string> out;
+    for (const auto& [name, count] : impl_->bankRefs) out.push_back(name);
+    return out;
 }
 
 void AudioEngine::unload(AssetId eventId) {
     std::lock_guard lock(impl_->mutex);
-    impl_->unpinEvent(eventId);
+    for (AssetId id : impl_->eventTree(eventId)) impl_->unpinEvent(id);
     impl_->cache.trim();
 }
 
 bool AudioEngine::loaded(AssetId eventId) {
     Impl& m = *impl_;
     std::lock_guard lock(m.mutex);
-    if (!m.running) return false;
-    const auto desc = m.event(eventId);
-    if (!desc) return false;
-    if (desc->stream) return true;
+    if (!m.running || !m.event(eventId)) return false;
     m.cache.ready();
-    for (AssetId sound : desc->allSounds())
-        if (!m.cache.loaded(sound) && !m.cache.failed(sound)) return false;
+    for (AssetId id : m.eventTree(eventId)) {  // with the events it nests
+        const auto desc = m.event(id);
+        if (!desc || desc->stream) continue;
+        for (AssetId sound : desc->allSounds())
+            if (!m.cache.loaded(sound) && !m.cache.failed(sound)) return false;
+    }
     return true;
 }
 
@@ -2513,7 +2753,8 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     std::lock_guard lock(m.mutex);
     if (!desc || !ensureRunning(*this)) return 0;
     const AudioEventDesc& d = *desc;
-    if (d.allSounds().empty() && std::none_of(d.tracks.begin(), d.tracks.end(), [](const AudioTrack& t) { return t.isInstrument(); })) return 0;
+    if (d.allSounds().empty() && d.nestedEvents().empty() && std::none_of(d.tracks.begin(), d.tracks.end(), [](const AudioTrack& t) { return t.isInstrument(); }))
+        return 0;
     const double t = m.clock();
     // cooldown and instance limits
     if (d.cooldown > 0.0f) {
@@ -2600,6 +2841,7 @@ InstanceId AudioEngine::play(AssetId eventId, std::shared_ptr<const AudioEventDe
     }
     const InstanceId id = inst->id;
     m.instances.emplace(id, std::move(inst));
+    m.startNested();  // nested events at its start
     return id;
 }
 
@@ -2611,8 +2853,11 @@ void AudioEngine::stop(InstanceId id, bool immediate) {
     Instance& inst = *it->second;
     const float fade = inst.desc ? inst.desc->fadeOut : 0.0f;
     if (immediate || fade <= 0.0f || !inst.real || inst.paused) {  // nothing of it is heard: no fade to wait for
+        std::vector<InstanceId> children;
+        for (const Instance::Child& c : inst.children) children.push_back(c.id);
         m.destroy(inst);
         m.instances.erase(it);
+        for (InstanceId child : children) stop(child, immediate);  // nested events go with it
         return;
     }
     if (!inst.stopping) {
@@ -2754,7 +2999,10 @@ void AudioEngine::release(InstanceId id) {
 void AudioEngine::pause(InstanceId id, bool paused) {
     std::lock_guard lock(impl_->mutex);
     auto it = impl_->instances.find(id);
-    if (it != impl_->instances.end()) it->second->userPaused = paused;
+    if (it == impl_->instances.end()) return;
+    it->second->userPaused = paused;
+    const std::vector<Instance::Child> children = it->second->children;
+    for (const Instance::Child& c : children) pause(c.id, paused);  // nested events with it
 }
 
 bool AudioEngine::paused(InstanceId id) const {
@@ -2820,6 +3068,7 @@ void AudioEngine::seek(InstanceId id, float seconds) {
         for (int& p : passes) p = -1;
     inst.pending = true;
     if (!inst.paused) inst.pending = m.schedule(inst, nowFrame);  // what the playhead is inside of starts, from the right place
+    m.startNested();
 }
 
 void AudioEngine::setParameter(InstanceId id, std::string_view name, float value, bool immediate) {
@@ -3183,6 +3432,7 @@ void AudioEngine::removeWorld(Owner owner) {
     stopOwner(owner, true);
     m.worlds.erase(owner);
     m.geometry.erase(owner);
+    m.probes.erase(owner);
     m.listeners.erase(owner);
     m.pausedOwners.erase(owner);
     std::erase_if(m.playlists, [&](const auto& entry) { return std::get<1>(entry.first) == owner; });
@@ -3320,6 +3570,21 @@ void AudioEngine::setGeometry(Owner world, const std::vector<AcousticBox>& boxes
     g.meshes = meshes;
 }
 
+void AudioEngine::setProbes(Owner world, std::vector<std::shared_ptr<const std::vector<uint8_t>>> probes) {
+    std::lock_guard lock(impl_->mutex);
+    if (probes.empty()) impl_->probes.erase(world);
+    else impl_->probes[world] = std::move(probes);
+}
+
+bool AudioEngine::bakeAcoustics(const AcousticBakeInput& input, AcousticBakeResult& out, const std::function<bool(float)>& progress, std::string* error) {
+    Spatializer* sp = spatializer();  // (not under the engine's lock: a bake takes long)
+    if (!sp) {
+        if (error) *error = "no spatializer bakes acoustics (enable the package me.audio.steamaudio)";
+        return false;
+    }
+    return sp->bake(input, out, progress, error);
+}
+
 std::shared_ptr<const AudioEventDesc> AudioEngine::event(AssetId id) {
     std::lock_guard lock(impl_->mutex);
     return impl_->event(id);
@@ -3358,6 +3623,7 @@ void AudioEngine::reloadProject() {
     std::lock_guard lock(m.mutex);
     AssetManager::instance().invalidateAll<AudioEventDesc>(true);  // what the editor saved is read at the next play
     m.warnedMissing.clear();
+    m.banks.reset();  // Banks.json is read again
     if (!m.running) return;
     if (!m.hotReload) {
         // sound files may have changed: what plays keeps its samples, the next play decodes again. With hot

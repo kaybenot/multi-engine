@@ -37,6 +37,24 @@ if(NOT ME_RPATH)  # set by the engine's CMakeLists.txt; the SDK includes this fi
         set(ME_RPATH "$ORIGIN")
     endif()
 endif()
+
+# Outside the engine's own build (find_package(MultiEngine): a project's package against the SDK) nothing has set the
+# platform or the library type yet: packages are shared libraries for the platform the SDK is used on.
+if(NOT ME_LIBRARY_TYPE)
+    set(ME_LIBRARY_TYPE SHARED)
+endif()
+if(NOT ME_PLATFORM)
+    if(EMSCRIPTEN)
+        set(ME_PLATFORM web)
+    elseif(WIN32)
+        set(ME_PLATFORM windows)
+    elseif(APPLE)
+        set(ME_PLATFORM macos)
+    else()
+        set(ME_PLATFORM linux)
+    endif()
+endif()
+
 function(me_shared_library target)
     set_target_properties(${target} PROPERTIES
         WINDOWS_EXPORT_ALL_SYMBOLS ON
@@ -90,6 +108,18 @@ function(me_read_package_json file prefix)
             endif()
         endif()
     endforeach()
+    set(platforms "")
+    string(JSON type ERROR_VARIABLE err TYPE "${manifest}" platforms)
+    if(NOT err AND type STREQUAL "ARRAY")
+        string(JSON n LENGTH "${manifest}" platforms)
+        if(n GREATER 0)
+            math(EXPR last "${n} - 1")
+            foreach(i RANGE ${last})
+                string(JSON v GET "${manifest}" platforms ${i})
+                list(APPEND platforms ${v})
+            endforeach()
+        endif()
+    endif()
     set(native "")
     string(JSON type ERROR_VARIABLE err TYPE "${manifest}" native)
     if(NOT err AND type STREQUAL "ARRAY")
@@ -107,6 +137,7 @@ function(me_read_package_json file prefix)
     set(${prefix}_OPTIONAL_DEPS "${optional}" PARENT_SCOPE)
     set(${prefix}_EDITOR_DEPS "${editor_deps}" PARENT_SCOPE)
     set(${prefix}_NATIVE "${native}" PARENT_SCOPE)
+    set(${prefix}_PLATFORMS "${platforms}" PARENT_SCOPE)
     set(${prefix}_MANIFEST "${manifest}" PARENT_SCOPE)
 endfunction()
 
@@ -126,6 +157,12 @@ function(me_add_package)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${manifest_file})
     me_read_package_json(${manifest_file} PKG)
     set(id ${PKG_ID})
+    # package.json "platforms" (windows, linux, macos, web; none listed: all): a package that does not run on the
+    # platform of this build is skipped (its dependents check TARGET MultiEngine::<id>).
+    if(PKG_PLATFORMS AND NOT ME_PLATFORM IN_LIST PKG_PLATFORMS)
+        message(STATUS "package ${id}: not built for ${ME_PLATFORM} (package.json platforms: ${PKG_PLATFORMS})")
+        return()
+    endif()
     if(P_TARGET AND NOT "runtime" IN_LIST PKG_NATIVE)
         message(FATAL_ERROR "${manifest_file}: the package builds a runtime library: add \"native\": [\"runtime\"]")
     endif()
@@ -148,17 +185,24 @@ function(me_add_package)
             set(decl "namespace me { std::unique_ptr<Package> ${P_RUNTIME_FACTORY}(); }\n")
             set(factory "&me::${P_RUNTIME_FACTORY}")
         endif()
+        # Shared libraries export one mePackageEntry each. Linked statically (ME_STATIC_PACKAGES, the web build) every
+        # package has its own name for it, and me_link_packages registers them all (me::native::registerStatic).
+        set(entry_name mePackageEntry)
+        if(ME_STATIC_PACKAGES)
+            string(MAKE_C_IDENTIFIER "mePackageEntry_${id}" entry_name)
+            set_property(GLOBAL APPEND PROPERTY ME_STATIC_PACKAGE_ENTRIES ${entry_name})
+        endif()
         me_write_generated(${gen}/PackageEntry.cpp
 "// Generated from package.json by me_add_package() - do not edit.
 #include \"me/core/EngineVersion.h\"
 #include \"me/packages/Package.h\"
 ${decl}
-extern \"C\" ME_EXPORT const me::PackageEntry* mePackageEntry() {
+extern \"C\" ME_EXPORT const me::PackageEntry* ${entry_name}() {
     static const me::PackageEntry entry{me::kPackageAbiVersion, \"${id}\", me::kEngineVersion, ${factory}};
     return &entry;
 }
 ")
-        add_library(${P_TARGET} SHARED ${P_SOURCES} ${gen}/PackageEntry.cpp)
+        add_library(${P_TARGET} ${ME_LIBRARY_TYPE} ${P_SOURCES} ${gen}/PackageEntry.cpp)
         add_library(MultiEngine::${id} ALIAS ${P_TARGET})
         set_target_properties(${P_TARGET} PROPERTIES OUTPUT_NAME ${id})
         me_shared_library(${P_TARGET})
@@ -192,7 +236,7 @@ extern \"C\" ME_EXPORT const me::PackageEntry* mePackageEntry() {
     endif()
 
     # ---- editor library
-    if(P_EDITOR_TARGET)
+    if(P_EDITOR_TARGET AND NOT ME_PLATFORM_WEB)
         if(NOT TARGET MultiEngine::editor)
             # No editor in this build (ME_BUILD_GRAPHICS off, an SDK without the editor).
             return()
@@ -245,7 +289,7 @@ extern \"C\" ME_EXPORT const me::editor::EditorPackageEntry* mePackageEditorEntr
             me_warnings(${P_EDITOR_TARGET})
         endif()
         set_property(GLOBAL APPEND PROPERTY ME_PACKAGE_TARGETS ${P_EDITOR_TARGET})
-    elseif("editor" IN_LIST PKG_NATIVE AND TARGET MultiEngine::editor)
+    elseif("editor" IN_LIST PKG_NATIVE AND TARGET MultiEngine::editor AND NOT ME_PLATFORM_WEB)
         message(FATAL_ERROR "${manifest_file}: \"native\" lists \"editor\" but me_add_package() has no EDITOR_TARGET")
     endif()
 endfunction()
@@ -290,6 +334,14 @@ function(me_add_shaders name source_dir)
         list(GET _parts 1 _entry)
         list(GET _parts 2 _stage)
         set(_src ${source_dir}/${_file}.slang)
+        if(ME_PLATFORM_WEB)
+            # the browser has WebGPU only: the WGSL variant alone
+            set(_wgsl ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.wgsl)
+            _me_slangc(${_wgsl} ${_src} "slangc ${_file}.slang (${_entry}, WGSL)"
+                -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -entry ${_entry} -stage ${_stage})
+            list(APPEND _spv_outputs ${_wgsl})
+            continue()
+        endif()
         set(_out ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.spv)
         _me_slangc(${_out} ${_src} "slangc ${_file}.slang (${_entry})"
             -target spirv -entry ${_entry} -stage ${_stage})
@@ -338,6 +390,15 @@ function(me_add_package_folders dir)
     foreach(child IN LISTS children)
         if(EXISTS ${dir}/${child}/package.json AND EXISTS ${dir}/${child}/CMakeLists.txt)
             me_read_package_json(${dir}/${child}/package.json M)
+            # not for this platform (package.json "platforms"), or editor only in the web build: not even configured
+            # (nothing of it is downloaded)
+            if(M_PLATFORMS AND NOT ME_PLATFORM IN_LIST M_PLATFORMS)
+                message(STATUS "package ${M_ID}: not built for ${ME_PLATFORM} (package.json platforms: ${M_PLATFORMS})")
+                continue()
+            endif()
+            if(ME_PLATFORM_WEB AND NOT "runtime" IN_LIST M_NATIVE)
+                continue()
+            endif()
             set(_deps_${M_ID} ${M_DEPS})
             set(_folder_${M_ID} ${child})
             list(APPEND pending ${M_ID})
@@ -368,4 +429,39 @@ function(me_add_package_folders dir)
         endif()
         set(pending ${still})
     endwhile()
+endfunction()
+
+# Packages linked into an executable. With shared libraries (desktop) nothing: packages are loaded at run time and
+# the executable only has to be built after them. Linked statically (ME_STATIC_PACKAGES, the web build) the executable
+# gets every package library and an object file that registers their entries before main() (me::native::registerStatic),
+# so PackageCatalog finds them without opening libraries.
+function(me_link_packages target)
+    if(NOT ME_STATIC_PACKAGES)
+        add_dependencies(${target} me_packages)
+        return()
+    endif()
+    if(NOT TARGET me_static_packages)
+        get_property(_targets GLOBAL PROPERTY ME_PACKAGE_TARGETS)
+        get_property(_entries GLOBAL PROPERTY ME_STATIC_PACKAGE_ENTRIES)
+        set(_decls "")
+        set(_calls "")
+        foreach(e IN LISTS _entries)
+            string(APPEND _decls "extern \"C\" const me::PackageEntry* ${e}();\n")
+            string(APPEND _calls "        me::native::registerStatic(&${e});\n")
+        endforeach()
+        me_write_generated(${CMAKE_BINARY_DIR}/generated/StaticPackages.cpp
+"// Generated by me_link_packages() (cmake/Packages.cmake) - do not edit.
+#include \"me/packages/Package.h\"
+${_decls}
+namespace {
+struct Register {
+    Register() {
+${_calls}    }
+} registerPackages;
+}  // namespace
+")
+        add_library(me_static_packages OBJECT ${CMAKE_BINARY_DIR}/generated/StaticPackages.cpp)
+        target_link_libraries(me_static_packages PUBLIC me_core ${_targets})
+    endif()
+    target_link_libraries(${target} PRIVATE me_static_packages)
 endfunction()

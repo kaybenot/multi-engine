@@ -26,6 +26,29 @@ struct Model {
     uint32_t layers = 1;         // rendering layers (bit mask): renderer features draw chosen layers again
 };
 
+// An entity's own values for properties of its Model's material, without a material per entity:
+// team colors, a hit flash, a dissolve amount. Up to four properties, named by their reference
+// ("_BaseColor", as in the shader graph's blackboard); an empty name is an unused slot, a name the
+// material does not have is ignored. Values are written as in .mat files (colors in sRGB). Textures
+// cannot be changed this way. Entities with different values are still drawn together (instancing
+// and GPU culling keep working): each gets a copy of the material's values with these changed.
+// Only shader graph materials read them (the built-in Default Lit has no properties: use Model::tint).
+struct MaterialValues {
+    char property0[64] = {};
+    float value0[4] = {0, 0, 0, 0};
+    char property1[64] = {};
+    float value1[4] = {0, 0, 0, 0};
+    char property2[64] = {};
+    float value2[4] = {0, 0, 0, 0};
+    char property3[64] = {};
+    float value3[4] = {0, 0, 0, 0};
+
+    static constexpr int kSlots = 4;
+    const char* property(int i) const { return i == 0 ? property0 : i == 1 ? property1 : i == 2 ? property2 : property3; }
+    const float* value(int i) const { return i == 0 ? value0 : i == 1 ? value1 : i == 2 ? value2 : value3; }
+};
+static_assert(sizeof(MaterialValues) == 320);
+
 // Model::flags bits. Zero is the common case, so a new model casts shadows.
 enum ModelFlags : uint32_t {
     kModelNoShadowCasting = 1u << 0,  // not drawn into shadow maps (small props, effects, the sky)
@@ -110,9 +133,11 @@ enum class CameraProjection : uint32_t { Perspective = 0, Orthographic = 1 };
 // client shows "No camera".
 //
 // Where a camera draws (docs/design/render-targets.md):
-// - targetTexture: a render texture (.rendertexture asset). The camera draws into it every frame, before the
-//   screen, and materials and UI images that use the texture show the picture (mirrors, monitors, minimaps).
-//   Such a camera never draws on the screen and is never the active camera.
+// - targetTexture: a render texture (.rendertexture asset). The camera draws into it before the screen, and
+//   materials and UI images that use the texture show the picture (mirrors, monitors, minimaps). Such a camera
+//   never draws on the screen and is never the active camera. renderInterval says how often it draws: every frame
+//   (1), every Nth frame (a security monitor at 10 fps), or only when game code asks (0, with renderRequest: a
+//   minimap redrawn when something on it changed); the texture keeps the last picture in between.
 // - viewport: the part of the screen (0..1 of its width and height, from the top-left corner). The screen shows
 //   the highest-priority camera whose viewport is the whole screen, and over it every camera with a smaller
 //   viewport, lower priority first: split screen (two cameras with half the screen each), picture in picture.
@@ -132,7 +157,14 @@ struct Camera {
     float viewportWidth = 1.0f;       // ... and how much of its width ...
     float viewportHeight = 1.0f;      // ... and height (1, 1: the whole screen)
     uint64_t targetTexture = 0;       // AssetId of a .rendertexture it draws into instead of the screen (0: the screen)
+    uint32_t renderInterval = 1;      // with a targetTexture: draws every Nth frame (1: every frame; 0: only when asked)
+    uint32_t renderRequest = 0;       // with a targetTexture: a change draws it in the next frame (C#: Camera.RequestRender)
 };
+
+// Whether a camera that draws into a render texture draws this frame (renderInterval, renderRequest): `frame` counts
+// the game view's frames, `seenRequest` is the renderRequest of its last picture, `fresh` = it has no picture yet.
+// Cameras with the same interval are spread over the frames by their entity id.
+bool cameraRenderDue(const Camera& camera, uint32_t entity, uint64_t frame, uint32_t seenRequest, bool fresh);
 
 // The part of the screen a camera draws (its viewport clamped into the screen): x, y, width, height in 0..1.
 struct CameraViewport {
@@ -174,6 +206,7 @@ struct LocalFogVolume {
 };
 
 inline constexpr const char* kModelName = "MultiEngine.Model";
+inline constexpr const char* kMaterialValuesName = "MultiEngine.MaterialValues";
 inline constexpr const char* kDirectionalLightName = "MultiEngine.DirectionalLight";
 inline constexpr const char* kAmbientLightName = "MultiEngine.AmbientLight";
 inline constexpr const char* kPointLightName = "MultiEngine.PointLight";

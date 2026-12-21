@@ -93,11 +93,14 @@ void ClusteredLights::buildClusterBounds(const SceneView& view) {
     }
 }
 
-void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights) {
+void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> lights, uint32_t maxLights, bool gpu) {
     lights_.clear();
     sources_.clear();
     indices_.clear();
-    clusters_.assign(kClusters * 2, 0);
+    gpuBounds_.clear();
+    gpu_ = gpu;
+    if (gpu) clusters_.clear();
+    else clusters_.assign(kClusters * 2, 0);
     globalCount_ = 0;
     const float n = std::max(view.nearPlane, 1e-4f), f = std::max(view.farPlane, n * 1.001f);
     const float logRatio = std::log(f / n);
@@ -132,7 +135,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
     }
     if (positional.empty()) return;
 
-    buildClusterBounds(view);
+    if (!gpu) buildClusterBounds(view);
     // Every hit (cluster, light) goes into one flat list while each cluster counts its own; the clusters' lists are
     // laid out from the counts afterwards. The loop over a light's clusters runs a few hundred thousand times a frame
     // with many lights: plain pointers and comparisons there (a vector per cluster and std::max over a list made it
@@ -187,6 +190,16 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
             y0 = tile(minY, kY);
             y1 = tile(maxY, kY);
         }
+        if (gpu) {  // the clusters are tested on the GPU (csLightClusters)
+            GpuLightBounds b{};
+            set4(b.sphere, c.x, c.y, c.z, r);
+            b.range[0] = x0 | x1 << 8;
+            b.range[1] = y0 | y1 << 8;
+            b.range[2] = z0 | z1 << 8;
+            b.range[3] = index;
+            gpuBounds_.push_back(b);
+            continue;
+        }
         // room for every cluster of the light's box
         const size_t cells = static_cast<size_t>(z1 - z0 + 1) * (y1 - y0 + 1) * (x1 - x0 + 1);
         if (hits_.size() < (hitCount + cells) * 2) hits_.resize(std::max((hitCount + cells) * 2, hits_.size() * 2));
@@ -214,6 +227,7 @@ void ClusteredLights::build(const SceneView& view, std::span<const SceneLight> l
             sources_.pop_back();
         }
     }
+    if (gpu) return;
     // each cluster's range of the flat list, then its lights in the order they were found (ascending indices)
     cursor_.resize(kClusters);
     uint32_t* cursor = cursor_.data();

@@ -11,6 +11,7 @@ add_library(me_shadergraph_core STATIC
     editor/NodeLibrary.cpp
     editor/CodeGen.cpp
     editor/CustomNodes.cpp
+    editor/Subgraph.cpp
     editor/NodesInput.cpp
     editor/NodesMath.cpp
     editor/NodesArtistic.cpp

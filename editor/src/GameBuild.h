@@ -15,6 +15,13 @@
 // executables (GameServer / GameClient) differ. They come from the editor's own build for the
 // platform the editor runs on, and from a separate engine build for other platforms (Linux on
 // Windows through WSL). macOS needs a Mac (and MoltenVK) and is not supported yet.
+//
+// Web (docs/design/web-builds.md): a site, not an executable. The client folder is assembled in
+// Library/WebBuild/game, then the .NET WebAssembly project of templates/web links it with the
+// engine for the browser (<engine>/build/web/bin/MultiEngineWeb.o, made by build.bat web) and C#:
+//   <project>/Builds/Web/<Game>/index.html (+ _framework/, game/)
+// A web game has no dedicated server of its own: a multiplayer game's server is a Windows or
+// Linux build, which browsers reach over WebSocket.
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -24,7 +31,7 @@
 
 namespace me::editor {
 
-enum class GamePlatform { Windows, Linux, MacOS };
+enum class GamePlatform { Windows, Linux, MacOS, Web };
 
 struct PlatformInfo {
     GamePlatform id;
@@ -44,6 +51,7 @@ struct ToolchainStatus {
     std::string summary;  // English, e.g. "WSL: Ubuntu (cmake, c++, ninja)"
     std::string help;     // what to install when it is not available
     std::string wslDistro;  // Linux on Windows: the distribution to build in
+    std::filesystem::path emsdk;  // Web: the emsdk folder (EMSDK)
 };
 ToolchainStatus checkToolchain(GamePlatform platform);
 
@@ -86,6 +94,9 @@ GameBuildOutput gameBuildPaths(const Project& project, const std::filesystem::pa
 //                                     file streams from the mapped package: music); events, mixer: zstd
 //   Content/       -> Content.mepak   everything else of the content
 //   shaders/       -> Shaders.mepak   the engine's compiled shaders (client)
+// Packages' build steps can split files off into packages of their own with Content/Packs.json (read and removed
+// here): {"packs": [{"file": "Audio.Forest.mepak", "mount": "Content/Audio", "files": ["Sources/wind.wav", ...]}]}
+// (files relative to the mount folder; me.audio puts the sounds only one map plays there, me/audio/SoundBanks.h).
 // level: zstd level (Player > Compression).
 bool packGameContent(const std::filesystem::path& sideDir, int level, const std::function<void(const std::string&)>& log, std::string* error);
 

@@ -73,6 +73,16 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                         ME_FIELD_ASSET(Model, material, Reliable, ME_ASSET_TYPE(Material) | ME_ASSET_TYPE(ShaderGraph)),
                                         ME_FIELD(Model, layers, UInt, Reliable),
                                     });
+    registry.add<MaterialValues>(kMaterialValuesName, {
+                                                          ME_FIELD(MaterialValues, property0, String, Reliable),
+                                                          ME_FIELD(MaterialValues, value0, Raw, Reliable),
+                                                          ME_FIELD(MaterialValues, property1, String, Reliable),
+                                                          ME_FIELD(MaterialValues, value1, Raw, Reliable),
+                                                          ME_FIELD(MaterialValues, property2, String, Reliable),
+                                                          ME_FIELD(MaterialValues, value2, Raw, Reliable),
+                                                          ME_FIELD(MaterialValues, property3, String, Reliable),
+                                                          ME_FIELD(MaterialValues, value3, Raw, Reliable),
+                                                      });
     // Many copies of one mesh without an entity each (Foliage.h): what clients draw.
     registry.add<Foliage>(kFoliageName, {
                                             ME_FIELD_ASSET(Foliage, instances, Reliable, ME_ASSET_TYPE(Foliage)),
@@ -136,6 +146,8 @@ void registerRenderComponents(ComponentRegistry& registry) {
                                           ME_FIELD(Camera, viewportWidth, Float, None),
                                           ME_FIELD(Camera, viewportHeight, Float, None),
                                           ME_FIELD_ASSET(Camera, targetTexture, None, ME_ASSET_TYPE(RenderTexture)),
+                                          ME_FIELD(Camera, renderInterval, UInt, None),
+                                          ME_FIELD(Camera, renderRequest, UInt, None),
                                       });
     // Replicated when the server owns them (weather); usually ClientOnly scene entities.
     registry.add<Volume>(kVolumeName, {
@@ -181,6 +193,12 @@ CameraViewport cameraViewport(const Camera& c) {
     v.width = std::clamp(finite(c.viewportWidth, 1.0f), 0.0f, 1.0f - v.x);
     v.height = std::clamp(finite(c.viewportHeight, 1.0f), 0.0f, 1.0f - v.y);
     return v;
+}
+
+bool cameraRenderDue(const Camera& c, uint32_t entity, uint64_t frame, uint32_t seenRequest, bool fresh) {
+    if (fresh || c.renderRequest != seenRequest) return true;
+    if (c.renderInterval <= 1) return c.renderInterval == 1;
+    return (frame + entity) % c.renderInterval == 0;
 }
 
 bool cameraFillsScreen(const Camera& c) {

@@ -35,8 +35,9 @@ public enum AcousticShape : uint
 {
     /// <summary>A box of <see cref="AcousticGeometry.Size"/> at the entity.</summary>
     Box = 0,
-    /// <summary>The triangles of a model's collision mesh (what a Mesh collider collides with), at the entity's
-    /// Transform: buildings, rocks, anything a box does not describe.</summary>
+    /// <summary>The triangles of a model at the entity's Transform: its collision mesh (what a Mesh collider collides
+    /// with) or, without one, its render mesh (skinned models, built-in shapes). Buildings, rocks, anything a box does
+    /// not describe.</summary>
     Mesh = 1,
     /// <summary>The entity's terrain (package me.terrain).</summary>
     Terrain = 2,
@@ -62,7 +63,7 @@ public partial struct AcousticGeometry : IComponent
     /// <summary>An <see cref="AcousticShape"/> as a number: a box (default), the collision mesh of a model, or the
     /// entity's terrain.</summary>
     [Sync(SyncMode.Reliable)] public uint Shape;
-    /// <summary><see cref="AcousticShape.Mesh"/>: the model whose collision mesh sound meets; none = the entity's own
+    /// <summary><see cref="AcousticShape.Mesh"/>: the model whose triangles sound meets; none = the entity's own
     /// <c>Model</c>.</summary>
     [AssetType(AssetKind.Model)]
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;

@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "Subgraph.h"
+
 namespace me::shadergraph {
 namespace fs = std::filesystem;
 
@@ -203,6 +205,7 @@ std::vector<NodeDef> scanNodeLibraries(const AssetDatabase& assets, std::vector<
         auto more = parseNodeLibrary(s, info->path.generic_string(), "custom." + AssetDatabase::idToString(info->id) + ".", problems);
         for (NodeDef& d : more) defs.push_back(std::move(d));
     }
+    for (NodeDef& d : scanSubgraphs(assets, problems)) defs.push_back(std::move(d));
     return defs;
 }
 

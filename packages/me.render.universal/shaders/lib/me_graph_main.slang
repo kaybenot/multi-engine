@@ -14,6 +14,10 @@
 // The vertex stage of a graph only says where a vertex is in object space (default: unchanged);
 // the object -> world -> clip transform is always done here, so a graph never has to build it.
 //
+// A graph's property reads (meProperty, defined by the generated code with ME_MATERIAL_OVERRIDES)
+// take an entity's own values when its instance carries some: SceneInstance::pad[0] (rollHighlight.z)
+// is the first float4 of them in meMaterialOverrides + 1 (component MaterialValues).
+//
 // Shadow maps are drawn with the same vsMain (meFrame then describes the light's view, see
 // meIsShadowPass), so vertex animation casts the right shadow. Alpha-clipped graphs are also
 // compiled with psShadow, which only clips: opaque ones need no fragment stage there.
@@ -42,6 +46,9 @@
 #endif
 #ifndef ME_NORMAL_SPACE
 #define ME_NORMAL_SPACE 0
+#endif
+#ifndef ME_MATERIAL_OVERRIDES
+#define ME_MATERIAL_OVERRIDES 0
 #endif
 
 struct MEVertexInput
@@ -103,6 +110,9 @@ float4 meScreenFromClip(float4 clip)
 MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint instanceId : SV_VulkanInstanceID)
 {
     MEInstance inst = meInstanceFrom(input.positionYaw, input.scalePitch, float4(meSRGBToLinear(input.tint.rgb), input.tint.a), input.rollHighlight);
+#if ME_MATERIAL_OVERRIDES
+    meSelectMaterialOverride(input.rollHighlight.z);  // the entity's own values (MaterialValues), if any
+#endif
 
     MEGraphInput g;
     g.instance = inst;
@@ -152,6 +162,9 @@ MEVaryings vsMain(MEVertexInput input, uint vertexId : SV_VulkanVertexID, uint i
 MEGraphInput meFragmentInput(MEVaryings v, bool frontFace, out float3 t, out float3 b)
 {
     MEInstance inst = meInstanceFrom(v.instPosYaw, v.instScalePitch, v.instTint, v.instRollHighlight);
+#if ME_MATERIAL_OVERRIDES
+    meSelectMaterialOverride(v.instRollHighlight.z);
+#endif
 
     MEGraphInput g;
     g.instance = inst;

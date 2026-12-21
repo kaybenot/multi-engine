@@ -3,16 +3,22 @@
 #include "me/core/Profiler.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/assets/Mesh.h"
 #include "me/audio/AudioComponents.h"
+#include "me/core/Log.h"
 #include "me/core/Math.h"
+#include "me/core/VirtualFiles.h"
 #include "me/physics/CollisionMesh.h"
 #include "me/physics/HeightFieldCollision.h"
 
 namespace me::audio {
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -104,6 +110,111 @@ AcousticBox acousticBoxOf(const AcousticGeometry& g, const Transform& t) {
     return box;
 }
 
+namespace {
+
+// readAcousticTriangles() by the files (a background job: no asset database there).
+bool readTriangles(AssetId model, const fs::path& colFile, const fs::path& meshFile, std::vector<Vec3>& vertices, std::vector<uint32_t>& indices,
+                   const char** from) {
+    vertices.clear();
+    indices.clear();
+    if (!model) return false;
+    if (CollisionMesh col; !isBuiltinAsset(model) && readCollisionMesh(colFile, col) && !col.indices.empty()) {
+        vertices = std::move(col.vertices);
+        indices = std::move(col.indices);
+        if (from) *from = "collision mesh";
+        return true;
+    }
+    MeshData mesh;
+    const bool builtin = builtinMesh(model, mesh);
+    if (!builtin && !readMesh(meshFile, mesh)) return false;
+    if (mesh.indices.empty()) return false;
+    // a skinned mesh in its bind pose: what sound meets of a character or a moving part is rarely more than that
+    vertices.reserve(mesh.vertices.size());
+    for (const MeshVertex& v : mesh.vertices) vertices.push_back({v.position[0], v.position[1], v.position[2]});
+    indices = std::move(mesh.indices);
+    if (from) *from = builtin ? "built-in mesh" : "model mesh";
+    return true;
+}
+
+bool meshOf(AssetId model, const fs::path& colFile, const fs::path& meshFile, const Transform& t, AcousticMesh& out, const char** from) {
+    std::vector<Vec3> local;
+    if (!readTriangles(model, colFile, meshFile, local, out.indices, from)) {
+        out.vertices.clear();
+        return false;
+    }
+    float r[3][3];
+    rotationMatrix(t.rotation, r);
+    out.vertices.clear();
+    out.vertices.reserve(local.size());
+    for (const Vec3& v : local) out.vertices.push_back(transformPoint(t, r, v));
+    return true;
+}
+
+}  // namespace
+
+bool readAcousticTriangles(const AssetDatabase& assets, AssetId model, std::vector<Vec3>& vertices, std::vector<uint32_t>& indices, const char** from) {
+    return readTriangles(model, assets.importedPath(model, ".col"), assets.importedPath(model, ".mesh"), vertices, indices, from);
+}
+
+bool acousticMeshOf(const AssetDatabase& assets, AssetId model, const Transform& t, AcousticMesh& out, const char** from) {
+    return meshOf(model, assets.importedPath(model, ".col"), assets.importedPath(model, ".mesh"), t, out, from);
+}
+
+AcousticProbeVolume acousticProbeVolumeOf(const AcousticProbes& p, const Transform& t) {
+    AcousticGeometry box;
+    box.size = p.size;
+    box.center = p.center;
+    const AcousticBox b = acousticBoxOf(box, t);
+    AcousticProbeVolume v;
+    v.center = b.center;
+    for (int i = 0; i < 3; ++i) v.axes[i] = b.axes[i];
+    v.spacing = p.spacing;
+    v.height = p.height;
+    return v;
+}
+
+int collectAcousticGeometry(const World& world, const AssetDatabase& assets, const std::function<bool(EntityId, Transform&)>& worldTransform,
+                            std::vector<AcousticBox>& boxes, std::vector<AcousticMesh>& meshes) {
+    const ComponentRegistry& registry = world.registry();
+    const ComponentId geometryId = registry.idOf(kAcousticGeometryName);
+    if (geometryId == kInvalidComponent) return 0;
+    const ComponentId modelId = registry.idOf("MultiEngine.Model"), terrainId = registry.idOf("MultiEngine.Terrain");
+    const FieldDesc* modelMesh = fieldOf(registry, modelId, "mesh");
+    const FieldDesc* terrainData = fieldOf(registry, terrainId, "data");
+    int missing = 0;
+    for (EntityId e : world.entitiesWith(geometryId)) {
+        const auto* g = static_cast<const AcousticGeometry*>(world.get(geometryId, e));
+        Transform t;
+        if (!g || !worldTransform(e, t)) continue;
+        const auto shape = static_cast<AcousticShape>(g->shape);
+        if (shape == AcousticShape::Box) {
+            boxes.push_back(acousticBoxOf(*g, t));
+            continue;
+        }
+        AcousticMesh mesh;
+        mesh.id = e;
+        mesh.revision = 1;
+        mesh.material = g->material;
+        if (shape == AcousticShape::Terrain) {
+            const uint64_t asset = readAssetField(world, terrainId, e, terrainData);
+            HeightFieldCollision hf;
+            if (asset && readHeightFieldCollision(assets.importedPath(asset, ".hcol"), hf) && hf.samples >= 2) heightFieldTriangles(hf, t, mesh);
+        } else {
+            const uint64_t asset = g->mesh ? g->mesh : readAssetField(world, modelId, e, modelMesh);
+            acousticMeshOf(assets, asset, t, mesh);
+        }
+        if (mesh.indices.empty()) ++missing;
+        else meshes.push_back(std::move(mesh));
+    }
+    return missing;
+}
+
+namespace {
+std::atomic<uint64_t> g_probeGeneration{1};
+}
+
+void acousticProbesChanged() { ++g_probeGeneration; }
+
 AudioSystem::AudioSystem(WorldHost& client) : client_(client), world_(client.hostWorld()) {
     AudioEngine::instance().addWorld(owner());
     const ComponentRegistry& registry = world_.registry();
@@ -112,6 +223,7 @@ AudioSystem::AudioSystem(WorldHost& client) : client_(client), world_(client.hos
     emitterId_ = registry.idOf(kAudioEmitterName);
     paramsId_ = registry.idOf(kAudioParametersName);
     geometryId_ = registry.idOf(kAcousticGeometryName);
+    probesId_ = registry.idOf(kAcousticProbesName);
     transformId_ = registry.idOf(kTransformName);
     modelId_ = registry.idOf("MultiEngine.Model");      // package me.rendering
     terrainId_ = registry.idOf("MultiEngine.Terrain");  // package me.terrain
@@ -178,7 +290,17 @@ InstanceId AudioSystem::music(const std::string& channel) const {
     return it != music_.end() && AudioEngine::instance().playing(it->second) ? it->second : 0;
 }
 
+void AudioSystem::updateBank() {
+    const std::string_view map = client_.hostMap();
+    if (map == bankMap_) return;
+    AudioEngine& engine = AudioEngine::instance();
+    if (bankLoaded_) engine.unloadBank(bankMap_);
+    bankMap_ = std::string(map);
+    bankLoaded_ = !bankMap_.empty() && engine.loadBank(bankMap_);
+}
+
 AudioSystem::~AudioSystem() {
+    if (bankLoaded_) AudioEngine::instance().unloadBank(bankMap_);
     AudioEngine::instance().removeWorld(owner());  // its sounds stop, and everything the engine kept for it goes
 }
 
@@ -319,13 +441,16 @@ void AudioSystem::updateEmitters(World& world) {
 }
 
 // Seconds of an event's timeline with its longest sound (remembered: the lengths come from the files).
-float AudioSystem::eventLength(AssetId event) {
+float AudioSystem::eventLength(AssetId event, int depth) {
     if (const auto it = eventLengths_.find(event); it != eventLengths_.end()) return it->second;
     AudioEngine& engine = AudioEngine::instance();
     float length = 0.0f;
+    eventLengths_[event] = 0.0f;  // (an event that nests itself)
     if (const auto desc = engine.event(event)) {
         float longest = 0.0f;
         for (AssetId sound : desc->allSounds()) longest = std::max(longest, engine.soundLength(sound));
+        if (depth < 8)  // a nested event's clip without a length lasts as long as that event
+            for (AssetId nested : desc->nestedEvents()) longest = std::max(longest, eventLength(nested, depth + 1));
         length = desc->timelineLength(longest) / std::max(0.05f, semitonesToPitch(desc->pitchSemitones));
     }
     eventLengths_[event] = length;
@@ -359,31 +484,41 @@ void AudioSystem::updateGeometry(World& world) {
             uint64_t revision = hashBytes(&asset, sizeof(asset), 1469598103934665603ull);
             revision = hashBytes(&t, sizeof(Transform), revision);
             revision = hashBytes(&g->shape, sizeof(g->shape), revision);
+            revision = hashBytes(&g->material, sizeof(g->material), revision);
             MeshSource& source = meshSources_[e];
             source.seen = geometryPass_;
-            source.mesh.material = g->material;
-            if (source.revision == revision) continue;
-            source.revision = revision;
-            source.mesh.id = e;
-            source.mesh.revision = revision;
-            source.mesh.vertices.clear();
-            source.mesh.indices.clear();
-            changed = true;
-            if (shape == AcousticShape::Terrain) {
-                HeightFieldCollision hf;
-                if (readHeightFieldCollision(assets->importedPath(asset, ".hcol"), hf) && hf.samples >= 2) heightFieldTriangles(hf, t, source.mesh);
-            } else {
-                CollisionMesh col;
-                if (readCollisionMesh(assets->importedPath(asset, ".col"), col)) {
-                    float r[3][3];
-                    rotationMatrix(t.rotation, r);
-                    source.mesh.vertices.reserve(col.vertices.size());
-                    for (const Vec3& v : col.vertices) source.mesh.vertices.push_back(transformPoint(t, r, v));
-                    source.mesh.indices = std::move(col.indices);
-                }
+            // a new asset, Transform or material: its triangles are read (and moved) on a background job
+            if (source.revision != revision && source.loadingRevision != revision) {
+                auto result = std::make_shared<AcousticMesh>();
+                result->id = e;
+                result->revision = revision;
+                result->material = g->material;
+                source.loading = result;
+                source.loadingRevision = revision;
+                const bool terrain = shape == AcousticShape::Terrain;
+                const fs::path hcol = terrain ? assets->importedPath(asset, ".hcol") : fs::path();
+                const fs::path col = assets->importedPath(asset, ".col"), mesh = assets->importedPath(asset, ".mesh");
+                source.job = JobSystem::instance().run(
+                    [result, terrain, hcol, col, mesh, asset, t] {
+                        if (terrain) {
+                            HeightFieldCollision hf;
+                            if (readHeightFieldCollision(hcol, hf) && hf.samples >= 2) heightFieldTriangles(hf, t, *result);
+                        } else {
+                            meshOf(asset, col, mesh, t, *result, nullptr);
+                        }
+                    },
+                    JobSystem::Priority::Background);
+            }
+            if (source.job.valid() && source.job.done()) {
+                source.mesh = std::move(*source.loading);
+                source.revision = source.loadingRevision;
+                source.loading.reset();
+                source.job = {};
+                changed = true;
             }
         }
     }
+    // (a job of an entity that went away finishes on its own: it holds what it writes)
     if (std::erase_if(meshSources_, [&](const auto& entry) { return entry.second.seen != geometryPass_; }) > 0) changed = true;
     if (changed) {
         meshes_.clear();
@@ -392,6 +527,39 @@ void AudioSystem::updateGeometry(World& world) {
         std::sort(meshes_.begin(), meshes_.end(), [](const AcousticMesh& x, const AcousticMesh& y) { return x.id < y.id; });
     }
     AudioEngine::instance().setGeometry(owner(), boxes_, meshes_);
+}
+
+// The baked files of the world's AcousticProbes to the engine (read when they first appear, or were baked again).
+void AudioSystem::updateProbes(World& world) {
+    std::vector<AssetId> ids;
+    if (probesId_ != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(probesId_))
+            if (const auto* p = static_cast<const AcousticProbes*>(world.get(probesId_, e)); p && p->data) ids.push_back(p->data);
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    const uint64_t generation = g_probeGeneration.load();
+    if (ids == probeIds_ && generation == probeGeneration_) return;
+    if (generation != probeGeneration_) probeFiles_.clear();
+    probeGeneration_ = generation;
+    probeIds_ = ids;
+    std::vector<std::shared_ptr<const std::vector<uint8_t>>> data;
+    const AssetDatabase* assets = activeAssets();
+    for (AssetId id : ids) {
+        auto& file = probeFiles_[id];
+        if (!file) {
+            const AssetInfo* info = assets ? assets->find(id) : nullptr;
+            auto bytes = std::make_shared<std::vector<uint8_t>>();
+            std::string error;
+            if (!info || !vfs::read(info->path, *bytes, &error)) {
+                logWarn("audio: the baked acoustics {} cannot be read{}{}", AssetDatabase::idToString(id), error.empty() ? "" : ": ", error);
+                continue;
+            }
+            file = std::move(bytes);
+        }
+        data.push_back(file);
+    }
+    std::erase_if(probeFiles_, [&](const auto& entry) { return !std::binary_search(ids.begin(), ids.end(), entry.first); });
+    AudioEngine::instance().setProbes(owner(), std::move(data));
 }
 
 void AudioSystem::update(World& world, float /*dt*/) {
@@ -421,6 +589,8 @@ void AudioSystem::update(World& world, float /*dt*/) {
     updateListener(world);
     updateEmitters(world);
     updateGeometry(world);
+    updateProbes(world);
+    updateBank();
     emitMusicEvents(world);
     for (auto it = attached_.begin(); it != attached_.end();) {
         Vec3 position, forward;

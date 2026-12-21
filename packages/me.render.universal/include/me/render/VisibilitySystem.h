@@ -27,12 +27,14 @@ protected:
         uint32_t x = 0, y = 0, size = 0;  // viewport (atlas tile, or the whole cascade)
         int layer = -1;           // cascade layer, -1 = atlas
         uint32_t view = 0;        // atlas: index into the planner's views
+        int cullView = -1;        // >= 0: the casters were culled on the GPU, drawn with this view's indirect draws
     };
     // The casters of every shadow view planned for this frame, from the first `opaqueCount` items of sorted_:
     // fills shadowCasters_ and shadowDraws_ (a cascade kept from an earlier frame is drawn again when something
     // big moved in it; an atlas tile whose casters did not change is kept). `stats`: what was drawn and kept.
+    // cascadesOnGpu: the cascades' casters are culled on the GPU (docs/design/gpu-culling.md): their draws get no list.
     void selectShadowCasters(const SceneView& view, const ShadowSettings& settings, uint32_t cascadeResolution, rhi::Format shadowFormat,
-                             size_t opaqueCount, RenderStats& stats);
+                             size_t opaqueCount, RenderStats& stats, bool cascadesOnGpu = false);
 
     static constexpr uint32_t kNotSkinned = UINT32_MAX;
     bool skinnedItem(size_t item) const { return item < skinnedOffset_.size() && skinnedOffset_[item] != kNotSkinned; }
