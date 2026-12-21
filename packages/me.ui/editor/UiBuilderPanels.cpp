@@ -1063,7 +1063,7 @@ struct BuilderPanels {
             c |= uib::assetField(b.context_, "##tex", list[i].second, AssetType::Texture);
             ImGui::PopItemWidth();
             ImGui::SameLine(0, 4);
-            if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0))) {
+            if (ui::button("x", ui::Icon::None, nullptr, false, ImGui::GetFrameHeight())) {
                 list.erase(list.begin() + static_cast<ptrdiff_t>(i));
                 c = true;
                 ImGui::PopID();
@@ -1119,7 +1119,7 @@ struct BuilderPanels {
             ImGui::PushID(static_cast<int>(i));
             const bool open = ImGui::TreeNodeEx("##anim", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", a.name.empty() ? tr("(unnamed)") : a.name.c_str());
             ImGui::SameLine(ImGui::GetContentRegionAvail().x - ImGui::GetFrameHeight() + ImGui::GetCursorPosX() - 4);
-            const bool remove = ImGui::SmallButton("x");
+            const bool remove = ui::smallButton("x");
             if (open) {
                 if (editor::ui::beginProperties("##anim")) {
                     editor::ui::propertyRow(tr("Name"));
