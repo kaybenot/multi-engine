@@ -1,0 +1,8 @@
+{
+  "code": "pl",
+  "name": "Polski",
+  "englishName": "Polish",
+  "strings": {
+    "A deferred lighting path for the Universal Render Pipeline: lit opaque materials write a G-buffer (albedo, normal, smoothness and metallic, emission) and one full-screen pass lights it with the same light clusters, shadow maps, sky and screen-space effects as clustered forward, so surfaces look the same. Transparent, unlit and custom-depth materials, terrains, water and particles stay forward. Choose it in Project Settings > Rendering > Render path; views with MSAA are lit forward.": "Ścieżka oświetlenia deferred dla Universal Render Pipeline: nieprzezroczyste materiały oświetlane zapisują G-bufor (albedo, normalna, gładkość i metaliczność, emisja), a jedno przejście pełnoekranowe oświetla go tymi samymi klastrami świateł, mapami cieni, niebem i efektami w przestrzeni ekranu co clustered forward, więc powierzchnie wyglądają tak samo. Materiały przezroczyste, nieoświetlane i z własnym testem głębi, tereny, woda i cząsteczki zostają w forward. Wybierz ją w Project Settings > Rendering > Render path; widoki z MSAA są oświetlane w forward."
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "me.render.deferred",
+  "displayName": "Deferred Rendering",
+  "version": "0.4.0",
+  "engine": "0.4.0",
+  "category": "Rendering",
+  "description": "A deferred lighting path for the Universal Render Pipeline: lit opaque materials write a G-buffer (albedo, normal, smoothness and metallic, emission) and one full-screen pass lights it with the same light clusters, shadow maps, sky and screen-space effects as clustered forward, so surfaces look the same. Transparent, unlit and custom-depth materials, terrains, water and particles stay forward. Choose it in Project Settings > Rendering > Render path; views with MSAA are lit forward.",
+  "author": "Multi Engine",
+  "dependencies": {
+    "me.graphics": "^0.4.0",
+    "me.rendering": "^0.4.0",
+    "me.render.universal": "^0.4.0"
+  },
+  "contexts": [
+    "client",
+    "editor"
+  ],
+  "enabledByDefault": false,
+  "native": [
+    "runtime"
+  ]
+}
