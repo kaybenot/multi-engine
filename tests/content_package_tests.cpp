@@ -117,9 +117,11 @@ void testDamage(const fs::path& root) {
         f.seekp(static_cast<std::streamoff>(sceneOffset + 41));
         f.put('\xA5');
     }
-    auto damaged = ContentPackage::open(root / "Damaged.mepak", &error);
-    CHECK(damaged != nullptr);  // the table of contents is fine
-    if (damaged) CHECK(!damaged->verify(&error) && error.find("Town.scene") != std::string::npos);
+    {
+        auto damaged = ContentPackage::open(root / "Damaged.mepak", &error);
+        CHECK(damaged != nullptr);  // the table of contents is fine
+        if (damaged) CHECK(!damaged->verify(&error) && error.find("Town.scene") != std::string::npos);
+    }  // closed: Windows cannot delete a mapped file
 
     // not a package, too short, cut off before its table of contents
     writeFile(root / "NotAPackage.mepak", std::string(100, 'x'));
@@ -130,7 +132,8 @@ void testDamage(const fs::path& root) {
     writeFile(root / "Cut.mepak", whole.substr(0, whole.size() - 10));
     CHECK(!ContentPackage::open(root / "Cut.mepak", &error) && error.find("damaged") != std::string::npos);
     CHECK(!ContentPackage::open(root / "Missing.mepak", &error));
-    for (const char* name : {"Damaged.mepak", "NotAPackage.mepak", "Short.mepak", "Cut.mepak"}) fs::remove(root / name);
+    std::error_code ec;
+    for (const char* name : {"Damaged.mepak", "NotAPackage.mepak", "Short.mepak", "Cut.mepak"}) CHECK(fs::remove(root / name, ec));
 
     // the same path twice (upper / lower case does not count): refused, and no file is left behind
     ContentPackageInput twice;
@@ -275,14 +278,22 @@ void testAssetDatabase(const fs::path& root) {
 
 int main() {
     const fs::path root = fs::temp_directory_path() / "me_content_package_tests";
-    fs::remove_all(root);
-    fs::create_directories(root);
-    testRoundTrip(root);
-    testDamage(root);
-    testMounting(root);
-    testAssetDatabase(root);
+    std::error_code start;
+    fs::remove_all(root, start);
+    fs::create_directories(root, start);
+    try {
+        testRoundTrip(root);
+        testDamage(root);
+        testMounting(root);
+        testAssetDatabase(root);
+    } catch (const std::exception& e) {  // a failure, not an abort (a dialog that waits on Windows)
+        CHECK(!"exception");
+        std::printf("  exception: %s\n", e.what());
+    }
     vfs::unmountAll();
     CHECK(vfs::mounted().empty());
-    fs::remove_all(root);
+    std::error_code ec;
+    fs::remove_all(root, ec);  // (an exception here would end in an abort dialog on Windows, not a failure)
+    CHECK(!ec);
     return me::testing::report("content_package_tests");
 }
