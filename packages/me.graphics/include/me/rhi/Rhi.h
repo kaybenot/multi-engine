@@ -631,6 +631,13 @@ struct Caps {
     std::string adapterReason;       // WebGPU: why this native API (the ones tried before it); empty when the first one worked
     bool depthClamp = false;
     bool shaderInt64 = false;
+    // Indirect draws (drawIndexedIndirect) may start at an instance other than 0 (firstInstance in the
+    // arguments): what GPU culling needs, its draws index the instances of their batch. Vulkan:
+    // drawIndirectFirstInstance; WebGPU: the "indirect-first-instance" feature (not requested: false).
+    bool indirectFirstInstance = false;
+    // One indirect call draws several argument records (drawCount > 1). Without it the backend
+    // records one call per record (same result, more calls). Vulkan: multiDrawIndirect.
+    bool multiDrawIndirect = false;
     bool bufferDeviceAddress = false;  // Full only
     bool timestamps = false;           // GPU timing of passes
     float timestampPeriodNs = 1.0f;

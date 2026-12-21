@@ -40,6 +40,19 @@ Create → **Full Screen Shader Graph**. The default graph connects *Blit Source
 
 Animated models ([Animation](package:me.animation)) are deformed before the graph runs, so *Position* and *Normal Vector* are the skinned pose, and the Vertex inputs can move them further. **Bind Pose Position** and **Bind Pose Normal** give the mesh before skinning (object or world space): a procedural or triplanar texture placed with them sticks to the skin instead of sliding over it while the model moves. For static meshes they equal Position / Normal Vector.
 
+## Subgraphs
+
+A **subgraph** is a group of nodes used in other graphs as one node: a noise mix, a triplanar sampler, a team-color tint. Create one with Project → Create → Shader → Shader Subgraph (a `.shadersubgraph` file) and open it in the Shader Graph window like any graph.
+
+- The **blackboard properties are the inputs** of the node that uses the subgraph. Their default values are the node's defaults; Texture 2D properties become texture inputs (connect a texture property or pick a texture on the node).
+- The **Output node collects the outputs**. Add, rename, reorder and type them in the Graph tab (Float, Vector 2/3/4, Boolean, Texture 2D).
+- Every subgraph of the project shows up in the node menu under **Subgraphs**. Double-click a subgraph node to open its subgraph.
+- Subgraphs can use other subgraphs. A subgraph cannot contain itself, directly or through another one: the menu leaves those out and the compiler reports it on the node.
+
+When a graph is compiled, the nodes of its subgraphs are copied into it, so a subgraph costs nothing at run time and every node works inside one (vertex-only and fragment-only rules included). An error inside a subgraph is shown on the subgraph node. Saving a subgraph recompiles every graph that uses it. A subgraph compiled on its own is an unlit preview of its first output.
+
+Inputs and outputs are matched by position: deleting or reordering properties or outputs of a subgraph changes which links of the graphs that use it go where.
+
 ## Custom nodes in Slang
 
 Two ways, no engine rebuild needed:

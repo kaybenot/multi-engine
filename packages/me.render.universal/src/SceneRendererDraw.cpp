@@ -245,6 +245,10 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     if (begin >= end) return;
     rhi::CommandList& cmd = c.cmd;
     const rhi::Format colorFormat = c.colorCount ? c.colorFormats[0] : rhi::Format::Undefined;
+    if (build_.gpuCulling && !transparentPass && begin == 0 && end == build_.opaqueCount) {  // culled on the GPU: indirect draws
+        drawCulled(cmd, 0, CulledPass::Camera, colorFormat, c.depthFormat, c.samples, build_.frameSet, build_.frameOffset);
+        return;
+    }
     const rhi::Buffer instanceBuffer = build_.ringBuffer;
     const uint64_t instanceOffset = build_.instanceOffset;
     rhi::Pipeline boundPipeline = {};

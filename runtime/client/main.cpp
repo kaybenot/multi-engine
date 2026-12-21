@@ -436,6 +436,8 @@ ClientRun runClient(int argc, char** argv) {
     renderer.setAssetLoader(render::defaultAssetLoader(game.assets()));
     renderer.setRenderPath(rendering.renderPath);
     renderer.setMaxLights(rendering.maxLights);
+    renderer.setLightAssignment(rendering.lightAssignment);
+    renderer.setGpuCulling(rendering.gpuCulling);
     renderer.setShadowSettings(rendering.shadows);
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     // pipelines compiled while the game is played: a warning in development builds, recorded on request

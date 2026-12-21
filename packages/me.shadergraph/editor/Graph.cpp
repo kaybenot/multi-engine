@@ -70,6 +70,24 @@ uint64_t hexToId(const std::string& s) {
 
 }  // namespace
 
+const char* portTypeId(PortType t) {
+    switch (t) {
+        case PortType::Float: return "float";
+        case PortType::Vec2: return "vector2";
+        case PortType::Vec3: return "vector3";
+        case PortType::Vec4: return "vector4";
+        case PortType::Bool: return "bool";
+        case PortType::Texture2D: return "texture2d";
+        default: return "float";
+    }
+}
+
+PortType portTypeFromId(const std::string& id, PortType fallback) {
+    for (PortType t : {PortType::Float, PortType::Vec2, PortType::Vec3, PortType::Vec4, PortType::Bool, PortType::Texture2D})
+        if (id == portTypeId(t)) return t;
+    return fallback;
+}
+
 const char* typeName(PortType t) {
     switch (t) {
         case PortType::Float: return "float";
@@ -211,6 +229,12 @@ NodeId Graph::master(bool vertex) const {
     return kNoNode;
 }
 
+NodeId Graph::subgraphOutput() const {
+    for (const Node& n : nodes)
+        if (n.type == "master.subgraph") return n.id;
+    return kNoNode;
+}
+
 std::string Graph::uniqueReference(const std::string& base) const {
     std::string ref = base.empty() ? std::string("_Property") : base;
     auto taken = [&](const std::string& r) {
@@ -241,6 +265,25 @@ std::string referenceFromName(const std::string& name) {
         }
     }
     return ref.size() > 1 ? ref : "_Property";
+}
+
+Graph makeDefaultSubgraph() {
+    Graph g;
+    g.subgraph = true;
+    g.outputs = {{"Out", PortType::Vec3}};
+    Property p;
+    p.id = g.newPropertyId();
+    p.name = "In";
+    p.reference = "_In";
+    p.type = ShaderPropertyType::Vector3;
+    g.properties.push_back(p);
+    const NodeId input = g.add("property", 0, 0);
+    g.find(input)->texts["Property"] = p.id;
+    const NodeId output = g.add("master.subgraph", 300, 0);
+    g.connect(input, 0, output, 0);
+    g.viewX = -60;
+    g.viewY = -120;
+    return g;
 }
 
 Graph makeDefaultGraph(MaterialModel model) {
@@ -287,6 +330,11 @@ json toJson(const Graph& g) {
         props.push_back(std::move(pj));
     }
     j["properties"] = std::move(props);
+    if (g.subgraph) {
+        json outs = json::array();
+        for (const SubgraphOutput& o : g.outputs) outs.push_back({{"name", o.name}, {"type", portTypeId(o.type)}});
+        j["subgraph"] = {{"outputs", std::move(outs)}};
+    }
     json nodes = json::array();
     for (const Node& n : g.nodes) {
         json nj = {{"id", n.id}, {"type", n.type}, {"pos", {n.x, n.y}}};
@@ -355,6 +403,16 @@ bool fromJson(const json& j, Graph& g, std::string* error) {
         if (p.reference.empty()) p.reference = g.uniqueReference(referenceFromName(p.name));
         g.properties.push_back(std::move(p));
     }
+    if (const auto sub = j.find("subgraph"); sub != j.end() && sub->is_object()) {
+        g.subgraph = true;
+        for (const json& oj : sub->value("outputs", json::array())) {
+            if (!oj.is_object()) continue;
+            SubgraphOutput o;
+            o.name = oj.value("name", "Out");
+            o.type = portTypeFromId(oj.value("type", ""), PortType::Vec3);
+            g.outputs.push_back(std::move(o));
+        }
+    }
     for (const json& nj : j.value("nodes", json::array())) {
         Node n;
         n.id = nj.value("id", 0u);
@@ -413,6 +471,10 @@ bool fromJson(const json& j, Graph& g, std::string* error) {
         g.viewX = view[0].get<float>();
         g.viewY = view[1].get<float>();
         g.zoom = std::clamp(view[2].get<float>(), 0.2f, 2.5f);
+    }
+    if (g.subgraph) {
+        if (!g.subgraphOutput()) g.add("master.subgraph", 300, 0);
+        return true;
     }
     // a graph always has both master nodes
     if (!g.master(true)) g.add("master.vertex", 300, -40);

@@ -1,6 +1,7 @@
 // Shader Graph module (editor part): node-based shaders, materials and texture import.
 //
 //   .shadergraph  edited in the Shader Graph window, compiled to Library/Imported/<id>.shader
+//   .shadersubgraph  nodes reused in other graphs as one node (Subgraph.h)
 //   .mat          a shader graph + property values, edited in the inspector
 //   .png/.jpg/... imported to Library/Imported/<id>.tex (settings in the inspector)
 //   .slang        node libraries: functions marked "// @node" become nodes (CustomNodes.h)
@@ -8,6 +9,8 @@
 // Materials are assigned in the Model component (field "material"), or by dragging a material
 // from the Project panel onto a model in the scene view.
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -30,6 +33,7 @@
 #include "me/editor/Platform.h"
 #include "me/render/SceneRenderer.h"
 #include "me/rendering/RenderComponents.h"
+#include "me/world/World.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -156,6 +160,7 @@ public:
             if (ImGui::MenuItem(tr("Lit Shader Graph"))) createGraph(folder, MaterialModel::Lit);
             if (ImGui::MenuItem(tr("Unlit Shader Graph"))) createGraph(folder, MaterialModel::Unlit);
             if (ImGui::MenuItem(tr("Full Screen Shader Graph"))) createGraph(folder, MaterialModel::FullScreen);
+            if (ImGui::MenuItem(tr("Shader Subgraph"))) createSubgraph(folder);
             if (ImGui::MenuItem(tr("Slang Node Library (custom nodes)"))) createNodeLibrary(folder);
             ImGui::EndMenu();
         }
@@ -192,6 +197,85 @@ public:
     }
 
     // ------------------------------------------------------------------ inspector
+    // MaterialValues: the fields are drawn below as a list of the material's properties
+    bool customizeField(const ComponentDesc& c, const FieldDesc&, const uint8_t*, FieldWidget& out) override {
+        if (c.name != kMaterialValuesName) return false;
+        out.kind = FieldWidget::Kind::Hidden;
+        return true;
+    }
+
+    bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
+        if (c.name != kMaterialValuesName) return false;
+        MaterialValues* values = world.get<MaterialValues>(e);
+        const Model* model = world.get<Model>(e);
+        if (!values) return false;
+        // the shader of the entity's material: a shader graph, or the graph of a .mat
+        AssetId shaderId = 0;
+        if (const AssetInfo* info = model ? context_->assets().find(model->material) : nullptr) {
+            if (info->type == AssetType::ShaderGraph) shaderId = info->id;
+            else if (info->type == AssetType::Material) {
+                MaterialFile m;
+                if (readMaterialFile(info->path, m)) shaderId = m.shader;
+            }
+        }
+        const CompiledShader* shader = shaderId ? shaderOf(shaderId) : nullptr;
+        if (!shader) {
+            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s",
+                               tr("The entity's Model needs a shader graph material (a .mat or .shadergraph) for its values to change."));
+            return false;
+        }
+        std::vector<const ShaderProperty*> props;
+        for (const ShaderProperty& p : shader->properties)
+            if (p.exposed && p.type != ShaderPropertyType::Texture2D) props.push_back(&p);
+        bool changed = false;
+        char* names[MaterialValues::kSlots] = {values->property0, values->property1, values->property2, values->property3};
+        float* vals[MaterialValues::kSlots] = {values->value0, values->value1, values->value2, values->value3};
+        for (int i = 0; i < MaterialValues::kSlots; ++i) {
+            ImGui::PushID(i);
+            const ShaderProperty* current = nullptr;
+            for (const ShaderProperty* p : props)
+                if (p->reference == names[i]) current = p;
+            const std::string label = current ? current->name : names[i][0] ? std::string(names[i]) + " (?)" : std::string(tr("(none)"));
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.45f);
+            if (ImGui::BeginCombo("##property", label.c_str())) {
+                if (ImGui::Selectable(tr("(none)"), !names[i][0])) {
+                    names[i][0] = 0;
+                    changed = true;
+                }
+                for (const ShaderProperty* p : props)
+                    if (ImGui::Selectable(p->name.c_str(), p == current)) {
+                        std::snprintf(names[i], 64, "%s", p->reference.c_str());
+                        std::memcpy(vals[i], p->value.data(), sizeof(float) * 4);  // starts from the material's default
+                        changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("%s", tr("A property of the material whose value this entity changes."));
+            if (current) {
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(-1);
+                switch (current->type) {
+                    case ShaderPropertyType::Color: changed |= ImGui::ColorEdit4("##value", vals[i], current->hdr ? ImGuiColorEditFlags_HDR : 0); break;
+                    case ShaderPropertyType::Bool: {
+                        bool b = vals[i][0] != 0.0f;
+                        if (ImGui::Checkbox("##value", &b)) vals[i][0] = b ? 1.0f : 0.0f, changed = true;
+                        break;
+                    }
+                    case ShaderPropertyType::Vector2: changed |= ImGui::DragFloat2("##value", vals[i], 0.01f); break;
+                    case ShaderPropertyType::Vector3: changed |= ImGui::DragFloat3("##value", vals[i], 0.01f); break;
+                    case ShaderPropertyType::Vector4: changed |= ImGui::DragFloat4("##value", vals[i], 0.01f); break;
+                    default:
+                        if (current->slider) changed |= ImGui::SliderFloat("##value", vals[i], current->rangeMin, current->rangeMax);
+                        else changed |= ImGui::DragFloat("##value", vals[i], 0.01f);
+                        break;
+                }
+            }
+            ImGui::PopID();
+        }
+        ui::hint(tr("Entities with different values are still drawn together. Textures cannot be changed here."));
+        return changed;
+    }
+
     bool drawAssetInspector(const AssetInfo& asset) override {
         switch (asset.type) {
             case AssetType::Material: drawMaterialInspector(asset); return true;
@@ -230,6 +314,18 @@ private:
         const fs::path file = uniqueFile(folder, base, ".shadergraph");
         std::string error;
         if (!saveGraph(file, makeDefaultGraph(model), &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        context_->selectFile(file);
+        if (const AssetInfo* info = context_->assets().findByPath(file)) openGraph(info->id);
+    }
+
+    void createSubgraph(const fs::path& folder) {
+        const fs::path file = uniqueFile(folder, "New Shader Subgraph", ".shadersubgraph");
+        std::string error;
+        if (!saveGraph(file, makeDefaultSubgraph(), &error)) {
             logError("{}", error);
             return;
         }
