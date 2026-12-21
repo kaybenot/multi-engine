@@ -4,6 +4,8 @@
 #include <cstring>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "me/core/Export.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"

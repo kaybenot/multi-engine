@@ -20,6 +20,8 @@
 #include <memory>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 #include "me/assets/AssetDatabase.h"
 #include "me/maps/Maps.h"
 #include "me/packages/Package.h"

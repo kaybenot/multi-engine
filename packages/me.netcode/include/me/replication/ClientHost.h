@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "me/core/Input.h"
-#include "me/maps/CellStreamer.h"
 #include "me/net/BitStream.h"
 #include "me/net/Transport.h"
 #include "me/netcode/GroupViews.h"
@@ -29,6 +28,7 @@
 
 namespace me {
 
+class CellStreamer;
 class MapRegistry;
 
 // The client went to another map instance (the event of the client's world; C#: MultiEngine.MapChanged).
