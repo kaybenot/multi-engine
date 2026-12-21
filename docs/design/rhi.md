@@ -268,13 +268,15 @@ The `render_bench` program (`packages/me.render.universal/tests/RenderBench.cpp`
 - **The player's choice read from `prefs.json` in C++.** The client computes the file location the same way as `PrefsLocation` in C# (`runtime/client/main.cpp`, `playerPrefsFile`), because the window is created before the scripts. Changing the Prefs location in C# needs the same change in the client. Proposal for later: one place (C++ passes the path to C# at startup).
 - **The login screen and the two-client test** (solved in stage 7): the test passed on a copy of MultiShowcase without me.auth (rhi-benchmark.md, stage 7). An automated test of this scenario on a project with a login would need a `dev` mode in the test build (`--allow-dev` on the server and a silent `dev` login on the client side, which does not exist today).
 - **Full: CPU of the vfx scene at the edge of the tolerance.** Recording a scene with hundreds of small particle simulation dispatches costs +2.5% to +4.2% of CPU versus the baseline (0.40 → 0.41–0.42 ms; the other scenes and the GPU within tolerance). Source: writing commands to the RHI list and translating it (stage 2) instead of direct Vulkan calls. Proposal: a batched RHI command for a series of one effect's simulation dispatches (one command with an array of arguments instead of separate Bind + Push + Dispatch), checked by a measurement with the card's clock locked.
-- **Browser: waiting for the GPU through Asyncify.** The WebGPU backend waits synchronously on WebGPU futures (§13.1); in the browser this only works with `-sASYNCIFY`. Proposal: `beginFrame` without waiting and readbacks completed by callbacks (described in §13.1), or JSPI.
+- ~~**Browser: waiting for the GPU through Asyncify.**~~ Done: in a browser the backend never waits (the device is prepared before the client starts, readbacks are answered later); see [web-builds.md](web-builds.md) §3.2.
 - **Browser: an emdawnwebgpu workaround for `timestampWrites`.** The query pool has one extra query, and a missing pass index goes to it (`completeTimestamps` in `WebGpuCommands.cpp`), because emdawnwebgpu passes "undefined" as a number. To be removed when emdawnwebgpu skips such a field.
 - **GTAO and WebGPU in the browser.** `csGTAO` samples a texture that the group layout marks as non-filterable with a filtering sampler from another pair; desktop Dawn has `float32-filterable`, and the browser rejected the pipeline in the probe. GTAO is off on Compat, so this has no effect today. If GTAO were to work on WebGPU, the shader should read depth through `ME_LOAD` (without a sampler). The likely cause is the same as in `csContactShadows` (the shared sampling function `meLoad`, §6), removed in `ME_LOAD`; not rechecked in the browser.
 
 ## 13. Platforms
 
 ### 13.1. The browser probe (stage 6)
+
+> Games now run in a browser (C#, the whole engine, WebSocket): [web-builds.md](web-builds.md). The probe below is how it started; it no longer uses Asyncify.
 
 `packages/me.graphics.webgpu/web` (build: `build.bat web`, needs emsdk and the `.wgsl` shaders from an earlier build). The C++ renderer built with Emscripten 7.0.0 with emdawnwebgpu from the same Dawn release as the desktop backend (`cmake/DependenciesWeb.cmake`). The probe contains: the core (13 files), `me.rendering`, the VFX effect format, the RHI (with `RhiDebug` object checking, the pipeline library and Frame Debugger frame capture, without its replays and without pipeline cache files) and the render graph, the whole `SceneRenderer` at the Compat tier and the WebGPU backend with no changes to the architecture. The file list in `web/CMakeLists.txt` is separate from the desktop build, so a new file that the renderer or the RHI uses has to be added there (`build.bat web` then ends with a linker error). There is no C#, networking, package system, `WorldView` or `AppWindow` window. The window and input come from Emscripten's SDL3 port, and the scene image goes through ImGui (`ImGui::Image`), as in the game client. The `simple` and `many` scenes from `render_bench`; `?bench` in the address draws frames without waiting for the display refresh, `?scene=many` picks the scene, and `window.meProbe` gives the times to the page.
 
@@ -305,6 +307,8 @@ RHI and Compat assumptions checked with the browser in mind:
 - **Size.** 1 MB of compressed wasm for the whole renderer; not a blocker.
 
 ### 13.2. What else a game in the browser needs
+
+> Done since: waiting, the C# client, networking (WebSocket), window and input: [web-builds.md](web-builds.md). Assets (per-map downloads, texture formats) and audio remain.
 
 | Part | What | Estimate |
 |---|---|---|

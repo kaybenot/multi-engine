@@ -17,11 +17,12 @@ packages/            engine packages (each: package.json, CMakeLists.txt, includ
                      Documentation~/en/, Samples~/, locales/, tests/)
   me.netcode/              BitStream, ITransport, ServerHost (process), MapInstance (a map's world), ClientHost (+ prediction), PlaySession, NetcodeHooks
   me.net.enet/             UDP transport (ENet)
+  me.net.websocket/        WebSocket transport: browsers (Web builds) on dedicated servers
   me.scripting.dotnet/     DotNetHost (hostfxr), ManagedModule, NativeApi.h (ABI with C#)
   me.physics/              Jolt Physics, physics editor tools, MultiEngine.Physics (C#)
   me.rendering/            Model, lights, Mesh, Material, RenderingSettings, MultiEngine.Rendering (C#)
   me.graphics/             RHI (me/rhi) + Vulkan backend, RenderGraph, AppWindow (SDL3 + ImGui), API choice at startup
-  me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP), web/: renderer in the browser (build.bat web)
+  me.graphics.webgpu/      WebGPU backend (Dawn: D3D12, D3D11, Vulkan, WARP; in a browser emdawnwebgpu), web/: the renderer probe
   me.render.universal/     SceneRenderer, clustered forward, shadows, renderer features, Slang shaders, MultiEngine.Rendering.Universal (C#)
   me.animation/            skeletons, clips, AnimationPlayer, blend trees, Animator, client-side poses, MultiEngine.Animation (C#)
   me.animation.studio/     Animation Studio: the workspace for posing (IK within joint limits), keying and rig editing (editor only)
@@ -52,8 +53,10 @@ managed/             C#: Engine.Managed (the core API for games: World, systems,
                      Engine.Generators (code generator and linter rules), Engine.Tools (language server,
                      documentation generator, lint, MCP stdio bridge), Engine.DatabaseDrivers, Engine.Managed.Tests
 docs/                engine-guide.md (the full tour), manual/en, tutorials/en, design/ (design notes and benchmarks)
-templates/           new-project and script templates, prompts for AI assistants (prompts/), services/AccountService
-tests/               engine tests (incl. a game over real UDP), sdk_project (a package built from the SDK), TutorialSnippets
+templates/           new-project and script templates, web/ (the .NET WebAssembly project of Web builds), prompts for AI
+                     assistants (prompts/), services/AccountService
+tests/               engine tests (incl. a game over real UDP), sdk_project (a package built from the SDK), TutorialSnippets,
+                     web/ (a C# game played in headless Chromium: run-smoke.sh)
 build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat packages a compiled engine
 ```
 
@@ -66,6 +69,7 @@ build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat pac
 | `build.bat test` | builds and runs all tests (Debug by default; `build.bat release test` for Release) |
 | `build.bat editor [--project <dir>]` | builds and starts the editor |
 | `./build.sh [release] [server\|runtime] [test]` | Linux; `server` builds only the dedicated server (no graphics libraries) |
+| `build.bat web [test]` / `./build.sh web [test]` | the engine for the browser (Emscripten 6.0.2: `EMSDK` / `emsdk_env`) in `build/web`: `MultiEngineWeb.o` for Web builds and the renderer probe; `test` runs the engine tests in Node.js. `tests/web/run-smoke.sh` then plays a C# game in headless Chromium ([web builds](docs/design/web-builds.md)) |
 
 `build.bat test` covers, among others: `engine_tests` (core and netcode, including replication under packet loss and prediction), `render_tests` (`--gpu` for the GPU tests), `shadergraph_tests`, `frame_capture_tests`, `editor_tools_tests`, `Engine.Managed.Tests` (C#, incl. the database), the SDK sample package, and `TutorialSnippets`, which compiles every complete C# file in `docs/tutorials/en` and in package samples as a game project. Set `ME_TEST_SKIP_GPU=1` / `ME_TEST_SKIP_EDITOR=1` on machines without a GPU or desktop (CI does).
 
