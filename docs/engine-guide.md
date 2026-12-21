@@ -613,7 +613,7 @@ From C#: `Animation.Play(entity, "Run", fade, speed, loop)`, `Animation.Play(ent
 
 **Animation Studio** (package `me.animation.studio`, [documentation](../packages/me.animation.studio/Documentation~/en/index.md)) is the main place to animate characters: drag a bone in the viewport and the limb follows with IK within the joint limits of the model's **rig** (`.rig`: hinge and ball joints with swing cones and twist ranges, IK chains, controls; baked into the `.skel`, so run-time IK keeps to the same limits), with full-body reach, pins, symmetry and keying into `.clip` files. Imported takes are converted into Studio clips by default. Clips chain: follows links, exit poses and entry variants give exact hand-overs (inertialized transitions everywhere else), and the Sequence view plays a whole combo as the game will. Root motion is made in place or put back in one click. AI assistants and editor C# get the same operations (`animation_studio`, `AnimationStudio`). Tutorial: [Animate a character in the Studio](tutorials/en/15-animate-in-studio.md). Design and stages: [design/animation-studio.md](design/animation-studio.md).
 
-Next: a run-time IK package (two-bone, look-at, FABRIK, fitting feet to the ground with raycasts; the solvers are already in `IkSolvers.h`), hit capsules on bones computed by the server on demand, pose update LOD and clip compression.
+Run-time IK is the `AnimationIk` component (two-bone, FABRIK, CCD and aim goals within the rig's joint limits; see the package documentation). Next: automatic foot placement on the ground with raycasts, hit capsules on bones computed by the server on demand, pose update LOD and clip compression.
 
 ## Audio
 
