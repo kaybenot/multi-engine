@@ -67,14 +67,36 @@ struct AcousticGeometry {
     uint32_t material = 0;
     Vec3 center{0.0f, 0.0f, 0.0f};  // the box's center in the entity's space, before scale: {0, h/2, 0} for a
                                     // wall or a door whose model stands on its origin (Modeler shapes, imported models)
-    // AcousticShape. Mesh: the triangles of a model's collision mesh (Library/Imported/<id>.col, what a Mesh
-    // collider collides with) at the entity's Transform: buildings, rocks, anything a box does not describe.
+    // AcousticShape. Mesh: the triangles of a model at the entity's Transform: its collision mesh (Library/Imported/
+    // <id>.col, what a Mesh collider collides with), else its render mesh (readAcousticTriangles()): buildings,
+    // rocks, anything a box does not describe.
     // Terrain: the entity's terrain (its height field, thinned to what sound needs).
     uint32_t shape = 0;
     uint64_t mesh = 0;  // Mesh: AssetId of the model (0 = the entity's Model)
 };
 
 enum class AcousticShape : uint32_t { Box = 0, Mesh = 1, Terrain = 2 };
+
+// A volume of baked acoustics: probes over the floors inside a box (the entity's Transform, moved by `center`, of
+// `size` meters times the scale), `spacing` meters apart and `height` above the floor. The editor bakes them from
+// the AcousticGeometry around (the inspector's Bake) into `data`, a .acoustics file in Audio/Acoustics/. Where the
+// listener is inside the volume, the room's reverb comes from the probes (no ray tracing at run time, and none of
+// the geometry has to be loaded) and, with pathing, sounds behind walls reach the listener around corners and
+// through doors. Needs a spatializer that bakes (Steam Audio). Static: bake again after the level changed.
+struct AcousticProbes {
+    Vec3 size{20.0f, 4.0f, 20.0f};
+    float spacing = 2.0f;           // meters between probes
+    Vec3 center{0.0f, 2.0f, 0.0f};  // the box's center in the entity's space, before scale
+    float height = 1.5f;            // probes this far above the floor (the listener's ears)
+    uint32_t flags = 3;             // AcousticProbeFlags
+    float pathRange = 100.0f;       // pathing: the longest path baked between two probes (meters)
+    uint64_t data = 0;              // AssetId of the baked .acoustics file (0: not baked yet)
+};
+
+enum AcousticProbeFlags : uint32_t {
+    kAcousticProbesReverb = 1u << 0,   // the room's reverb at every probe
+    kAcousticProbesPathing = 1u << 1,  // paths between the probes (sound around corners)
+};
 
 // The music clock of a playing event, emitted into the client world's EventBus every frame (C#: AudioBeat,
 // AudioBar, AudioMarker, AudioSectionChanged): which sound, where in its music, and when it is mixed (engine
@@ -96,6 +118,7 @@ inline constexpr const char* kAudioEmitterName = "MultiEngine.AudioEmitter";
 inline constexpr const char* kAudioListenerName = "MultiEngine.AudioListener";
 inline constexpr const char* kAudioParametersName = "MultiEngine.AudioParameters";
 inline constexpr const char* kAcousticGeometryName = "MultiEngine.AcousticGeometry";
+inline constexpr const char* kAcousticProbesName = "MultiEngine.AcousticProbes";
 
 void registerAudioComponents(ComponentRegistry& registry);
 
