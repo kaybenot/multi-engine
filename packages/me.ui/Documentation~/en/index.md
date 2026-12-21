@@ -254,6 +254,17 @@ It is always there in the editor. In a game build only with **Project Settings â
 
 *World space* draws the document above its entity (`worldOffset`, 2 m up by default): name plates, enemies' health bars, labels over NPCs. The size follows the distance (`worldScale`: meters per document unit) or stays the same (*Constant size*); beyond `maxDistance` it is hidden. Bindings read the components of that entity, so one `NamePlate.meui` with `{Name.text}` and `{Health.current}` serves every enemy.
 
+## Split screen
+
+With several local players at one screen, each player's camera has a part of it (`Camera.SetViewport`). A document with a **camera** (`UiDocument.Camera`, *Screen Part Of* in the inspector) is laid out in that camera's part as if the part were the whole screen (anchors, scaling), so one `Hud.meui` serves every player; a world-space document with a camera is seen through that camera only. Without a camera a screen-space document covers the whole screen (a shared pause menu), and world-space documents (name plates) are seen through every player's camera. A document whose camera does not draw this frame (a player who has not joined) is not shown.
+
+A document's **player** (`UiDocument.Player`, *Local Player*) gives its menu navigation to that local player's gamepad (gamepad slot `Player`, see `Input.Player(i)`; player 0 also navigates with the keyboard). -1, the default, takes every gamepad and the keyboard. Each player's menu moves on its own: player 2 pressing down does not move player 1's focus, and a press a menu used does not reach that player's game actions.
+
+```csharp
+// each player's HUD in their half of the screen, navigated by their gamepad
+Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer | UiFlags.PassThrough), player, playerCamera);
+```
+
 ## UI Builder
 
 - **Toolbar**: save (Ctrl+S; a saved file reloads everywhere at once, also in a running play mode), undo / redo (Ctrl+Z / Ctrl+Y), resolution (presets, custom), *Fit* / *100%*, **Try it** (the preview takes clicks, typing and the wheel like the game does, without events), element outlines, *Add to scene* (an entity with `UiDocument` and `ClientOnly`), *Document* (settings of the whole document), the language `@key` texts show in (when the project has string tables).

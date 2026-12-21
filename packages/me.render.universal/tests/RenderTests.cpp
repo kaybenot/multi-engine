@@ -1828,6 +1828,25 @@ void testCameraPlan() {
     CHECK(viewportPixels({0.999f, 0.0f, 0.001f, 1.0f}, 100, 100).width == 1);  // never less than a pixel
     CHECK(viewportPixels({0.0f, 0.0f, 0.0f, 1.0f}, 100, 100).width == 0);
 
+    // how often a render texture camera draws: every frame, every Nth frame (cameras spread by entity), on request
+    Camera every;
+    CHECK(cameraRenderDue(every, 7, 1, 0, false) && cameraRenderDue(every, 7, 2, 0, false));
+    Camera third;
+    third.renderInterval = 3;
+    int drawn = 0, together = 0;
+    for (uint64_t frame = 0; frame < 30; ++frame) {
+        const bool a = cameraRenderDue(third, 10, frame, 0, false), b = cameraRenderDue(third, 11, frame, 0, false);
+        drawn += a ? 1 : 0;
+        together += a && b ? 1 : 0;
+    }
+    CHECK(drawn == 10 && together == 0);  // a third of the frames, and two such cameras take turns
+    CHECK(cameraRenderDue(third, 10, 1, 0, true));  // no picture yet: now
+    Camera manual;
+    manual.renderInterval = 0;
+    CHECK(!cameraRenderDue(manual, 3, 1, 0, false) && !cameraRenderDue(manual, 3, 2, 0, false));
+    manual.renderRequest = 1;  // Camera.RequestRender
+    CHECK(cameraRenderDue(manual, 3, 3, 0, false) && !cameraRenderDue(manual, 3, 4, 1, false));
+
     // .rendertexture: the size, clamped; what is not JSON is refused
     RenderTextureAsset rt;
     CHECK(parseRenderTexture(R"({"version": 1, "width": 300, "height": 20000})", rt) && rt.width == 300 && rt.height == RenderTextureAsset::kMaxSize);

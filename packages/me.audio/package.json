@@ -4,11 +4,13 @@
   "version": "0.5.0",
   "engine": "0.4.0",
   "category": "Audio",
-  "description": "Sound and music for games, designed in the editor as a sound project inside the game project: the project's Audio/ folder holds the sounds (Audio/Sources), audio events (.audioevent: timelines of tracks and clips with trimming, fades and crossfades, effect chains on tracks and events, sends, modulation by parameters, LFOs, envelopes and followers, tempo, sections and quantized transitions, layers, instrument tracks with notes, 3D distance, voice limits), the mixer's buses, effects and snapshots, and acoustic geometry. The Audio Designer edits events (with a piano roll, a step sequencer, export with loudness, freezing); game builds bake what never changes into Ogg Vorbis. 27 effects and a plugin API for effects and instruments of your own (C++). C# plays events (Audio.PlayOneShot / Start, the generated AudioEvents class), drives parameters, transitions and stingers, and gets the music's beats and bars as events. Playback on miniaudio; 3D spatialization from me.audio.steamaudio (Steam Audio) or the built-in panner; a synthesizer and a sampler in me.audio.music.",
+  "description": "Sound and music for games, designed in the editor as a sound project inside the game project: the project's Audio/ folder holds the sounds (Audio/Sources), audio events (.audioevent: timelines of tracks and clips with trimming, fades and crossfades, effect chains on tracks and events, sends, modulation by parameters, LFOs, envelopes and followers, tempo, sections and quantized transitions, layers, instrument tracks with notes, 3D distance, voice limits, nested events), the mixer's buses, effects and snapshots, acoustic geometry and baked acoustic probes. The Audio Designer edits events (with a piano roll, a step sequencer, export with loudness, freezing); game builds bake what never changes into Ogg Vorbis and put each map's sounds in a bank of their own. 27 effects and a plugin API for effects and instruments of your own (C++). C# plays events (Audio.PlayOneShot / Start, the generated AudioEvents class), drives parameters, transitions and stingers, and gets the music's beats and bars as events. Playback on miniaudio; 3D spatialization from me.audio.steamaudio (Steam Audio) or the built-in panner; a synthesizer and a sampler in me.audio.music.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://miniaud.io",
-  "dependencies": {},
+  "dependencies": {
+    "me.rendering": "^0.4.0"
+  },
   "editorDependencies": {
     "me.netcode": "^0.4.2"
   },

@@ -1,8 +1,12 @@
 #pragma once
-// The keyboard, mouse and gamepad of one client, filled by whoever owns the window (the game
-// client, or the editor's Game view in play mode) and read by C# client systems through
+// The keyboard, mouse, gamepads and touch screen of one client, filled by whoever owns the window (the
+// game client, or the editor's Game view in play mode) and read by C# client systems through
 // ClientSystem.Input, which turns it into input actions (Project Settings > Input). Plain data:
-// mirrored in managed/Engine.Managed/Input/NativeInput.cs.
+// mirrored in managed/Engine.Managed/Input/Devices.cs (NativeInput).
+//
+// Gamepads: `gamepads` has a slot per connected gamepad (up to kMaxGamepads), kept while it stays connected, so slot i
+// is the gamepad of local player i in a split screen game (C#: Input.Player(i)). The single gamepad fields
+// (gamepadButtons, gamepadAxes, ...) are every connected gamepad together, for games with one player.
 #include <cstdint>
 #include <cstring>
 
@@ -53,6 +57,23 @@ enum InputGamepadAxis : uint32_t {
 enum InputSimulatedDevice : uint32_t {
     kSimulatedPointer = 1u << 0,   // mouseX / mouseY, mouse buttons and their edges, wheel
     kSimulatedKeyboard = 1u << 1,  // keys and their edges, text
+};
+
+// Values of InputState::Gamepad::type: the family of the gamepad, for button prompts (C#: GamepadType).
+enum InputGamepadType : int32_t {
+    kGamepadTypeUnknown = 0,
+    kGamepadTypeStandard,       // a generic gamepad with the Xbox layout
+    kGamepadTypeXbox,           // Xbox 360 / One / Series
+    kGamepadTypePlayStation,    // DualShock 3 / 4, DualSense
+    kGamepadTypeNintendo,       // Switch Pro controller and Joy-Cons (South is B)
+};
+
+// Bits of InputState::Touch::phase.
+enum InputTouchPhase : uint32_t {
+    kTouchDown = 1u << 0,     // the finger is on the screen
+    kTouchBegan = 1u << 1,    // it touched the screen this frame
+    kTouchEnded = 1u << 2,    // it left the screen this frame (or the system canceled it); gone next frame
+    kTouchMoved = 1u << 3,    // it moved this frame
 };
 
 // Values of InputState::cursorMode (C#: CursorMode).
@@ -113,6 +134,33 @@ struct InputState {
     // and count even when the view has no focus.
     uint32_t simulatedDevices;
 
+    // ---- several gamepads (local players of a split screen)
+    static constexpr int kMaxGamepads = 4;
+    struct Gamepad {
+        uint32_t buttons;                // InputGamepadButton bits: held
+        uint32_t pressed;                // went down this frame
+        uint32_t released;               // went up this frame
+        float axes[kGamepadAxisCount];   // sticks -1..1 (+ up, no dead zone), triggers 0..1
+        int32_t connected;               // 1 while a gamepad is in this slot
+        int32_t type;                    // InputGamepadType
+        uint32_t id;                     // the device's id while connected (SDL joystick instance id), 0 = none
+    };
+    Gamepad gamepads[kMaxGamepads];
+
+    // ---- touch screen
+    // Fingers on the screen, in the order they touched it (the first one is the primary touch). A touch that ended
+    // stays one more frame with kTouchEnded. Positions are in the same units as mouseX / mouseY.
+    static constexpr int kMaxTouches = 10;
+    struct Touch {
+        uint32_t id;                     // the same while the finger stays on the screen (never 0)
+        uint32_t phase;                  // InputTouchPhase bits
+        float x, y;                      // pixels from the view's top-left corner
+        float deltaX, deltaY;            // moved this frame
+        float pressure;                  // 0..1 (1 where the screen cannot tell)
+    };
+    Touch touches[kMaxTouches];
+    uint32_t touchCount;
+
     void clear() { std::memset(this, 0, sizeof(*this)); }
     // A mouse button went down or up (the window's events). Up always gives a release edge, also when the
     // game's UI hid the held button from the game meanwhile (me.ui clears it in mouseButtons while it has
@@ -137,6 +185,41 @@ struct InputState {
         text[0] = 0;
         textLength = 0;
         repeatedCount = 0;
+        for (Gamepad& g : gamepads) g.pressed = g.released = 0;
+        endTouchFrame();
+    }
+    // Touches: edges and movement back to zero, the ones that ended are dropped.
+    void endTouchFrame() {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < touchCount && i < kMaxTouches; ++i) {
+            if (touches[i].phase & kTouchEnded) continue;
+            Touch t = touches[i];
+            t.phase &= ~(kTouchBegan | kTouchMoved);
+            t.deltaX = t.deltaY = 0.0f;
+            touches[kept++] = t;
+        }
+        touchCount = kept;
+    }
+    // The single gamepad fields from the slots: every connected gamepad together (buttons of any of them, the axis
+    // pushed farthest). Edges add to what is already there.
+    void mergeGamepads() {
+        gamepadButtons = 0;
+        for (float& a : gamepadAxes) a = 0.0f;
+        gamepadConnected = 0;
+        for (const Gamepad& g : gamepads) {
+            if (!g.connected) continue;
+            gamepadConnected = 1;
+            gamepadButtons |= g.buttons;
+            gamepadPressed |= g.pressed;
+            gamepadReleased |= g.released;
+            for (uint32_t a = 0; a < kGamepadAxisCount; ++a)
+                if ((g.axes[a] < 0 ? -g.axes[a] : g.axes[a]) > (gamepadAxes[a] < 0 ? -gamepadAxes[a] : gamepadAxes[a])) gamepadAxes[a] = g.axes[a];
+        }
+    }
+    // Takes gamepad buttons away from the game (the UI used them): from the single fields and from every slot.
+    void takeGamepadPresses(uint32_t mask) {
+        gamepadPressed &= ~mask;
+        for (Gamepad& g : gamepads) g.pressed &= ~mask;
     }
     // Adds typed text (from the window's text input events); drops what does not fit.
     void addText(const char* utf8) {
@@ -165,8 +248,17 @@ struct InputState {
         gamepadReleased |= gamepadButtons;
         gamepadButtons = 0;
         for (float& a : gamepadAxes) a = 0.0f;
+        for (Gamepad& g : gamepads) {
+            g.released |= g.buttons;
+            g.buttons = 0;
+            for (float& a : g.axes) a = 0.0f;
+        }
+        for (uint32_t i = 0; i < touchCount && i < kMaxTouches; ++i)
+            if (!(touches[i].phase & kTouchEnded)) touches[i].phase = (touches[i].phase & ~kTouchDown) | kTouchEnded;
     }
 };
-static_assert(sizeof(InputState) == 2240, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
+static_assert(sizeof(InputState::Gamepad) == 48, "InputState::Gamepad is mirrored in C# (NativeGamepad)");
+static_assert(sizeof(InputState::Touch) == 28, "InputState::Touch is mirrored in C# (NativeTouch)");
+static_assert(sizeof(InputState) == 2240 + 4 * 48 + 10 * 28 + 4, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
 
 }  // namespace me

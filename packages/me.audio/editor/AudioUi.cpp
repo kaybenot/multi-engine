@@ -266,6 +266,35 @@ bool soundsList(EditorContext& context, AudioClip& in, void (*playSound)(void*, 
     return changed;
 }
 
+bool nestedEventField(EditorContext& context, AudioClip& clip, AssetId self) {
+    AssetDatabase& assets = context.assets();
+    bool changed = false;
+    const AssetInfo* info = clip.event ? assets.find(clip.event) : nullptr;
+    const std::string name = info ? pathToUtf8(info->path.stem()) : clip.event ? tr("(event missing)") : tr("(none: its sounds)");
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.75f);
+    if (ImGui::BeginCombo(tr("Nested event"), name.c_str())) {
+        if (ImGui::Selectable(tr("(none: its sounds)"), clip.event == 0)) clip.event = 0, changed = true;
+        for (const AssetInfo* a : assets.list(AssetType::AudioEvent))
+            if (a->id != self && ImGui::Selectable(a->relative.c_str(), a->id == clip.event)) clip.event = a->id, changed = true;
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", tr("The clip plays another event instead of sounds: it starts at the clip, ends with the clip's length (none: when that "
+                                   "event ends), moves with this event and gets its parameters, volume and pitch."));
+    if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("ME_ASSET"); p && p->DataSize == sizeof(AssetId)) {
+            AssetId id;
+            std::memcpy(&id, p->Data, sizeof(id));
+            if (const AssetInfo* dropped = assets.find(id); dropped && dropped->type == AssetType::AudioEvent && id != self) {
+                clip.event = id;
+                changed = true;
+            }
+        }
+        ImGui::EndDragDropTarget();
+    }
+    return changed;
+}
+
 namespace {
 
 // Knobs side by side, as many on a row as fit (each about four lines of text wide); call next() before each.

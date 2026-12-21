@@ -444,6 +444,53 @@ void EditorApp::drawProjectSettings() {
             help(tr("Where the game's page may be served from, comma separated (https://game.example.com): a browser on another site cannot "
                     "connect. Empty: any page. Clients outside a browser are not affected."));
         }
+        ImGui::SeparatorText(tr("Crowds"));
+        changed |= ImGui::Checkbox(tr("Send differences"), &n.crowd.deltaCompression);
+        help(tr("Numbers (integers, positions and other quantized values) go as the difference to the value the player's client confirmed, "
+                "when that is shorter. Helps most with many entities that move a little every tick."));
+        changed |= ui::sliderFloat(tr("Full rate distance"), &n.crowd.fullRateDistance, 0.0f, 500.0f, "%.0f m", 0.0f, 100000.0f, 1.0f);
+        help(tr("Entities closer than this to the player are sent every tick; farther ones less often (Far send interval)."));
+        int farInterval = static_cast<int>(n.crowd.farSendInterval);
+        if (ui::sliderInt(tr("Far send interval"), &farInterval, 1, 8, farInterval == 1 ? tr("every tick") : "%d", 1, 8)) {
+            n.crowd.farSendInterval = static_cast<uint32_t>(farInterval);
+            changed = true;
+        }
+        help(tr("At the view distance an entity is sent every Nth tick, in between it goes from every tick to that. Clients show such "
+                "entities a little further back, so they still move smoothly. Entities of high-fidelity groups, with a HistoryShape "
+                "(lag compensation) and the player's own are always sent every tick."));
+        ImGui::TextDisabled("%s", tr("Component priorities"));
+        help(tr("When a player's snapshot budget runs out, entities whose changed components have a higher priority go first (1: normal). "
+                "An entity that waited long enough comes anyway."));
+        for (size_t i = 0; i < n.crowd.priorities.size();) {
+            auto& [component, priority] = n.crowd.priorities[i];
+            ImGui::PushID(static_cast<int>(i));
+            const bool remove = ui::smallButton("x", tr("Remove"));
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.35f);
+            changed |= ui::sliderFloat("##priority", &priority, 0.1f, 10.0f, "%.2f", 0.01f, 100.0f, 0.01f);
+            ImGui::SameLine();
+            ImGui::TextUnformatted(component.c_str());
+            ImGui::PopID();
+            if (remove) {
+                n.crowd.priorities.erase(n.crowd.priorities.begin() + static_cast<std::ptrdiff_t>(i));
+                changed = true;
+            } else {
+                ++i;
+            }
+        }
+        if (ImGui::BeginCombo("##addPriority", tr("Add a component type..."))) {
+            const ComponentRegistry& components = registry();
+            for (size_t i = 0; i < components.count(); ++i) {
+                const ComponentDesc& desc = components.get(static_cast<ComponentId>(i));
+                if (!desc.replicated()) continue;
+                const bool listed = std::any_of(n.crowd.priorities.begin(), n.crowd.priorities.end(), [&](const auto& p) { return p.first == desc.name; });
+                if (!listed && ImGui::Selectable(desc.name.c_str())) {
+                    n.crowd.priorities.emplace_back(desc.name, 2.0f);
+                    changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
         }  // networked
         ImGui::SeparatorText(tr("Local game"));
         ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "

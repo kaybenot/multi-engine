@@ -992,7 +992,7 @@ static void testReplicationConverges() {
     ps.clientCount = 3;
     ps.network = {.latencyMs = 80, .jitterMs = 40, .lossPercent = 15};
     ps.server.interestRadius = 150;
-    ps.server.snapshotBudgetBytes = 600;  // small budget => exercises prioritization/starvation
+    ps.server.snapshotBudgetBytes = 300;  // small budget => exercises prioritization/starvation
     PlaySession session(module, ps);
     CHECK(session.start());
 
@@ -3458,6 +3458,166 @@ static void testPhysicsJoints() {
     CHECK(created.size() == 2 && created[0] != leaf && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->connected == created[1]);
 }
 
+// More joints: cone limits of a ragdoll limb (swing towards `normal` and across it), a six-degrees-of-freedom
+// joint with locked, limited and free axes, gears turning with their hinges (and going with them), a pulley,
+// and several joints on one body (Joint.body), also through a prefab.
+static void testPhysicsJointsMore() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 30;
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    auto tick = [&] {
+        physics.sync(world, dt);
+        physics.step(world, dt);
+        world.events().endFrame();
+    };
+    auto joined = [&](EntityId e, Joint joint) {
+        *world.add<Joint>(e) = joint;
+        return world.get<Joint>(e);
+    };
+    auto near = [](Vec3 a, Vec3 b, float eps) { return std::sqrt(distanceSq(a, b)) < eps; };
+    addBox(world, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+
+    // ---- a ragdoll limb (1 m bone) hanging from a shoulder in the world on a cone joint: the bone may swing
+    // 0.3 rad towards X (`normal`) and 1.0 rad towards Z; pushed hard each way, it stops at its limit
+    auto limb = [&](float x) {
+        const EntityId e = addBox(world, {x, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(e)->gravityScale = 0;
+        Joint cone;
+        cone.type = static_cast<uint32_t>(JointKind::Cone);
+        cone.anchor = {0, 1, 0};  // the top of the bone
+        cone.axis = {0, -1, 0};   // along the bone
+        cone.normal = {1, 0, 0};
+        cone.coneAngle = 0.3f;
+        cone.coneAngle2 = 1.0f;
+        joined(e, cone);
+        return e;
+    };
+    const EntityId towardsX = limb(0), towardsZ = limb(3);
+    tick();
+    physics.addImpulse(towardsX, {20, 0, 0});
+    physics.addImpulse(towardsZ, {0, 0, 20});
+    float swingX = 0, swingZ = 0;
+    auto swing = [&](EntityId e) {
+        const Vec3 bone = rotate(normalize(world.get<Transform>(e)->rotation), Vec3{0, -1, 0});
+        return std::acos(std::clamp(-bone.y, -1.0f, 1.0f));
+    };
+    for (int i = 0; i < 40; ++i) {
+        tick();
+        swingX = std::max(swingX, swing(towardsX));
+        swingZ = std::max(swingZ, swing(towardsZ));
+    }
+    CHECK(swingX > 0.25f && swingX < 0.36f);
+    CHECK(swingZ > 0.9f && swingZ < 1.07f);
+    CHECK(near(world.get<Transform>(towardsX)->position + rotate(normalize(world.get<Transform>(towardsX)->rotation), Vec3{0, 1, 0}), {0, 5, 0}, 0.03f));
+
+    // ---- six degrees of freedom: a crate may only drop 2 m along its Y axis (`normal`), nothing else
+    const EntityId crate = addBox(world, {10, 5, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    Joint six;
+    six.type = static_cast<uint32_t>(JointKind::SixDof);
+    six.axis = {1, 0, 0};
+    six.normal = {0, 1, 0};
+    six.linearMin = {0, -2, 0};
+    joined(crate, six);
+    physics.addImpulse(crate, {5, 0, 5});
+    for (int i = 0; i < 60; ++i) tick();
+    {
+        const Transform* t = world.get<Transform>(crate);
+        CHECK(near(t->position, {10, 3, 0}, 0.03f));
+        CHECK(std::abs(normalize(t->rotation).w) > 0.999f);
+    }
+    // freeing that axis lets it fall to the ground (the limits change in place)
+    world.get<Joint>(crate)->freeAxes = 1u << 1;
+    for (int i = 0; i < 60; ++i) tick();
+    CHECK(std::abs(world.get<Transform>(crate)->position.y) < 0.05f && std::abs(world.get<Transform>(crate)->position.x - 10) < 0.03f);
+
+    // ---- gears: two wheels on hinges (axles along Z), A driven at 1 rad/s; a gear on an entity of its own
+    // (body = A, a second joint on A) makes B turn twice as far the other way
+    auto wheel = [&](float x) {
+        const EntityId e = addBox(world, {x, 5, 0}, {1, 1, 0.2f}, BodyMotion::Dynamic, true);
+        Joint axle;
+        axle.type = static_cast<uint32_t>(JointKind::Hinge);
+        axle.anchor = {0, 0.5f, 0};
+        axle.axis = {0, 0, 1};
+        joined(e, axle);
+        return e;
+    };
+    const EntityId wheelA = wheel(20), wheelB = wheel(23);
+    world.get<Joint>(wheelA)->motor = static_cast<uint32_t>(JointMotor::Velocity);
+    world.get<Joint>(wheelA)->motorTarget = 1.0f;
+    const EntityId gearLink = world.create();
+    Joint gear;
+    gear.type = static_cast<uint32_t>(JointKind::Gear);
+    gear.body = wheelA;
+    gear.connected = wheelB;
+    gear.ratio = 2.0f;
+    joined(gearLink, gear);
+    const size_t before = physics.jointCount();
+    for (int i = 0; i < 15; ++i) tick();
+    CHECK(physics.jointCount() == before + 3);  // two axles and the gear
+    {
+        const float a = world.get<Joint>(wheelA)->position, b = world.get<Joint>(wheelB)->position;
+        CHECK(a > 0.3f && std::abs(b + 2.0f * a) < 0.05f);
+    }
+    // the gear needs both hinges: taking A's axle away takes the gear with it (and nothing crashes)
+    world.remove(reg.idOf(kJointName), wheelA);
+    tick();
+    CHECK(physics.jointCount() == before + 1);
+    *world.add<Joint>(wheelA) = world.get<Joint>(wheelB) ? *world.get<Joint>(wheelB) : Joint{};
+    for (int i = 0; i < 3; ++i) tick();
+    CHECK(physics.jointCount() == before + 3);  // the gear came back with the axle
+
+    // ---- a pulley: 10 kg and 20 kg on one rope over two fixed points; the heavier one goes down, the rope
+    // keeps its length (2.5 m + 2.5 m)
+    const EntityId light = addBox(world, {30, 5, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    const EntityId heavy = addBox(world, {34, 5, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    world.get<RigidBody>(light)->mass = 10;
+    world.get<RigidBody>(heavy)->mass = 20;
+    Joint rope;
+    rope.type = static_cast<uint32_t>(JointKind::Pulley);
+    rope.connected = heavy;
+    rope.anchor = {0, 0.5f, 0};
+    rope.connectedAnchor = {0, 0.5f, 0};
+    rope.pulleyPoint = {30, 8, 0};
+    rope.connectedPulleyPoint = {34, 8, 0};
+    joined(light, rope);
+    for (int i = 0; i < 20; ++i) tick();
+    {
+        const float up = world.get<Transform>(light)->position.y, down = world.get<Transform>(heavy)->position.y;
+        CHECK(up > 5.2f && down < 4.8f);
+        CHECK(std::abs((8 - (up + 0.5f)) + (8 - (down + 0.5f)) - 5.0f) < 0.05f);
+        CHECK(std::abs(world.get<Joint>(light)->position - 5.0f) < 0.05f);
+    }
+
+    // ---- several joints on one body: a plank hung from two ropes, one at each end, stays level
+    const EntityId plank = addBox(world, {40, 5, 0}, {2, 0.1f, 0.5f}, BodyMotion::Dynamic, true);
+    for (float side : {-1.0f, 1.0f}) {
+        Joint hang;
+        hang.type = static_cast<uint32_t>(JointKind::Distance);
+        hang.body = plank;
+        hang.anchor = {side, 0.1f, 0};
+        hang.connectedAnchor = {40 + side, 7, 0};
+        joined(world.create(), hang);
+    }
+    for (int i = 0; i < 30; ++i) tick();
+    CHECK(near(world.get<Transform>(plank)->position, {40, 5, 0}, 0.03f) && std::abs(normalize(world.get<Transform>(plank)->rotation).w) > 0.999f);
+
+    // ---- a prefab: Joint.body points to the part created with it
+    World source(reg);
+    const EntityId part = addBox(source, {0, 0, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    const EntityId holder = source.create();
+    *source.add<Joint>(holder) = Joint{};
+    source.get<Joint>(holder)->body = part;
+    const nlohmann::json prefab{{"entities", nlohmann::json::array({scene::saveEntity(source, holder, true), scene::saveEntity(source, part, true)})}};
+    World target(reg);
+    for (int i = 0; i < 5; ++i) target.create();
+    const std::vector<EntityId> created = scene::loadPrefabEntities(target, prefab);
+    CHECK(created.size() == 2 && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->body == created[1]);
+}
+
 // Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
 // an impulse rises v^2 / 2g (also with another gravity scale), a wall stops a dash, NoJump keeps it on the ground.
 static void testCharacterDrive() {
@@ -5060,7 +5220,9 @@ static void testReplicationFingerprint() {
     // have a credential), one frame later than before: 150 snapshots instead of 151.
     // Transform rotation as a quaternion: the demo's NPCs turn every tick, which now costs 32 bits
     // ("smallest three") instead of a 12-bit yaw; spawns are smaller (no reliable pitch / roll).
-    const ReplicationFingerprint before{2704, 120857, 456, 0, {36413, 49240, 36233}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 9 (crowds, docs/design/crowd-replication.md): numeric fields as differences to confirmed values and the
+    // distance-based send rate halve the unreliable bytes (120857 before).
+    const ReplicationFingerprint before{2704, 60473, 456, 0, {21695, 22537, 18102}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
 #ifndef __EMSCRIPTEN__
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 #else
@@ -5068,6 +5230,297 @@ static void testReplicationFingerprint() {
     // few quantized positions differ and the deltas take a few bytes more or less; the format is the same.
     (void)before;
 #endif
+}
+
+// ---------------------------------------------------------------- crowds (docs/design/crowd-replication.md)
+
+// Numeric fields as differences to a confirmed value: the same bits as the full encoding gives, fewer of them, angles the
+// short way round, and a difference to a value the client does not have is skipped without losing the stream.
+static void testDeltaFields() {
+    struct D {
+        int32_t i;
+        uint64_t u;
+        float q;
+        float a;
+        Vec3 p;
+        float raw;
+    };
+    ComponentRegistry reg;
+    CHECK(reg.add<D>("T.Delta", {ME_FIELD(D, i, Int, Unreliable), ME_FIELD(D, u, UInt, Unreliable), ME_FIELD_Q(D, q, Float, Unreliable, 16, -100.0f, 100.0f),
+                                 ME_FIELD_ANGLE(D, a, Float, Unreliable, 24), ME_FIELD_Q(D, p, Vec3, Unreliable, 24, -kWorldExtent, kWorldExtent),
+                                 ME_FIELD(D, raw, Float, Unreliable)}));
+    reg.finalize();
+    const ComponentDesc& desc = reg.get(reg.idOf("T.Delta"));
+    // bit for bit, field by field (memcmp of the whole struct would compare its padding too, which the web build's
+    // compiler does not zero)
+    const auto same = [](const D& x, const D& y) {
+        return std::memcmp(&x.i, &y.i, sizeof(x.i)) == 0 && std::memcmp(&x.u, &y.u, sizeof(x.u)) == 0 && std::memcmp(&x.q, &y.q, sizeof(x.q)) == 0 &&
+               std::memcmp(&x.a, &y.a, sizeof(x.a)) == 0 && std::memcmp(&x.p, &y.p, sizeof(x.p)) == 0 && std::memcmp(&x.raw, &y.raw, sizeof(x.raw)) == 0;
+    };
+    CHECK(proto::deltaLaneCount(desc) == 7);  // i, u, q, a, p x 3; raw floats are sent as they are
+    const uint64_t all = desc.allFieldsMask();
+    const D before{1000000, 5000000000ull, 12.3f, kPi - 0.0001f, {1000.0f, 2.0f, -3000.0f}, 1.5f};
+    const D after{1000003, 5000000007ull, 12.31f, -kPi + 0.0001f, {1000.25f, 2.0f, -3000.5f}, 2.5f};
+
+    // tick 10: in full, recorded by the client
+    proto::DeltaHistory history;
+    BitWriter full;
+    CHECK(proto::writeSnapshotFields(full, desc, reinterpret_cast<const uint8_t*>(&before), all, {}) == 0);
+    D seen{};
+    uint64_t missing = 0;
+    {
+        BitReader r(full.bytes());
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&seen), all, 10, &history, true, &missing) && missing == 0);
+    }
+    D expected{};  // what the old full encoding gives
+    {
+        BitWriter w;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&before), all);
+        BitReader r(w.bytes());
+        CHECK(proto::readFields(r, desc, reinterpret_cast<uint8_t*>(&expected), all));
+    }
+    CHECK(same(seen, expected));
+
+    // tick 14: differences to tick 10 (the server's acked copy holds the raw values it sent then); the angle crossed
+    // from +pi to -pi: a small difference the short way round
+    const Tick fieldTicks[6] = {10, 10, 10, 10, 10, 10};
+    BitWriter delta;
+    CHECK(proto::writeSnapshotFields(delta, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), fieldTicks, 14}) == 5);
+    delta.writeBits(0x2A, 6);  // whatever follows must still be read right
+    BitWriter afterFull;
+    proto::writeSnapshotFields(afterFull, desc, reinterpret_cast<const uint8_t*>(&after), all, {});
+    std::printf("  one component: %zu bits in full, %zu as differences\n", afterFull.bitCount(), delta.bitCount() - 6);
+    CHECK(delta.bitCount() - 6 < afterFull.bitCount() * 2 / 3);
+    {
+        BitReader r(delta.bytes());
+        D now = seen;
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&now), all, 14, &history, true, &missing) && missing == 0);
+        CHECK(r.readBits(6) == 0x2A);
+        D want{};
+        BitWriter w;
+        proto::writeFields(w, desc, reinterpret_cast<const uint8_t*>(&after), all);
+        BitReader rf(w.bytes());
+        CHECK(proto::readFields(rf, desc, reinterpret_cast<uint8_t*>(&want), all));
+        CHECK(same(now, want));  // bit for bit what the full encoding gives
+        CHECK(now.i == 1000003 && now.u == 5000000007ull && std::abs(now.a - (-kPi + 0.0001f)) < 1e-5f);
+    }
+    // a client without tick 10 (another history): those fields are left alone and reported, the rest is read
+    {
+        proto::DeltaHistory empty;
+        BitReader r(delta.bytes());
+        D now{};
+        missing = 0;
+        CHECK(proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&now), all, 14, &empty, true, &missing));
+        CHECK(missing == (all & ~(uint64_t{1} << 5)) && now.raw == 2.5f && now.i == 0);
+        CHECK(r.readBits(6) == 0x2A);
+    }
+    // a baseline older than the window: in full
+    const Tick old[6] = {1, 1, 1, 1, 1, 1};
+    BitWriter tooOld;
+    CHECK(proto::writeSnapshotFields(tooOld, desc, reinterpret_cast<const uint8_t*>(&after), all, {reinterpret_cast<const uint8_t*>(&before), old, 1 + proto::kDeltaWindow}) == 0);
+    // malformed: an age of 0
+    BitWriter bad;
+    bad.writeBool(true);
+    bad.writeBits(0, proto::kDeltaAgeBits);
+    bad.writeBits(0, 8);
+    BitReader r(bad.bytes());
+    D sink{};
+    CHECK(!proto::readSnapshotFields(r, desc, reinterpret_cast<uint8_t*>(&sink), 1, 20, &history, true, &missing));
+}
+
+namespace {
+struct CrowdHot {
+    int32_t count = 0;
+};
+struct CrowdCold {
+    int32_t count = 0;
+};
+// A crowd around a player who stands still: NPCs walking in circles at every distance up to the view distance.
+class CrowdModule final : public IGameModule {
+public:
+    const char* name() const override { return "crowd-test"; }
+    bool registerTypes(ComponentRegistry& c, RpcRegistry&) override {
+        c.add<CrowdHot>("T.CrowdHot", {ME_FIELD(CrowdHot, count, Int, Unreliable)});
+        c.add<CrowdCold>("T.CrowdCold", {ME_FIELD(CrowdCold, count, Int, Unreliable)});
+        return true;
+    }
+    class Server final : public IServerListener {
+    public:
+        Server(MapInstance& s, CrowdModule& m) : s_(s), m_(m) {}
+        void onStart() override {
+            World& w = s_.world();
+            std::mt19937 rng(7);
+            std::uniform_real_distribution<float> unit(0.0f, 1.0f);
+            for (int i = 0; i < m_.count; ++i) {
+                const EntityId e = w.create();
+                Npc npc{e, 5.0f + 105.0f * std::sqrt(unit(rng)), unit(rng) * 2 * kPi, 1.5f / (5.0f + 10.0f * unit(rng))};
+                npcs_.push_back(npc);
+                w.add<Transform>(e)->position = place(npc, 0.0f);
+                if (m_.counters) {
+                    if (i % 2) w.add<CrowdHot>(e);
+                    else w.add<CrowdCold>(e);
+                }
+            }
+        }
+        void onClientConnected(ClientId c) override {
+            const EntityId e = s_.world().create();
+            s_.world().add<Transform>(e);
+            s_.world().setOwner(e, c);
+            s_.setViewer(c, e);
+        }
+        void onTick(float dt) override {
+            if (!m_.moving) return;
+            time_ += dt;
+            World& w = s_.world();
+            for (const Npc& npc : npcs_) {
+                Transform* t = w.get<Transform>(npc.entity);
+                t->position = place(npc, time_);
+                t->rotation = quatFromYawPitchRoll(npc.phase + npc.speed * time_);
+                if (auto* hot = w.get<CrowdHot>(npc.entity)) ++hot->count;
+                if (auto* cold = w.get<CrowdCold>(npc.entity)) ++cold->count;
+            }
+        }
+
+    private:
+        struct Npc {
+            EntityId entity;
+            float radius, phase, speed;
+        };
+        static Vec3 place(const Npc& n, float t) {
+            const float a = n.phase + n.speed * t;
+            return {n.radius * std::cos(a), 0.0f, n.radius * std::sin(a)};
+        }
+        MapInstance& s_;
+        CrowdModule& m_;
+        std::vector<Npc> npcs_;
+        float time_ = 0.0f;
+    };
+    std::unique_ptr<IServerListener> createServerListener(MapInstance& s) override { return std::make_unique<Server>(s, *this); }
+    std::unique_ptr<IClientListener> createClientListener(ClientHost&, int) override { return std::make_unique<IClientListener>(); }
+    int count = 300;
+    bool counters = false;
+    bool moving = true;
+};
+
+struct CrowdRun {
+    uint64_t unreliableBytes = 0, deltaFields = 0, deferred = 0, truncated = 0;
+    size_t mismatches = 0, known = 0;
+    float stalledFrames = 0.0f;  // share of frames in which a far NPC stood still on the client while it walked
+    double hotLag = 0.0, coldLag = 0.0;  // ticks the counters are behind on the client, on average
+    float tickMs = 0.0f;                 // the server's tick while the crowd walked (smoothed)
+};
+
+CrowdRun runCrowd(bool deltas, uint32_t farInterval, uint32_t budget, bool counters, float hotPriority) {
+    CrowdModule module;
+    module.counters = counters;
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.network = {.latencyMs = 50};
+    ps.server.snapshotBudgetBytes = budget;
+    ps.server.crowd.deltaCompression = deltas;
+    ps.server.crowd.farSendInterval = farInterval;
+    if (hotPriority != 1.0f) ps.server.crowd.priorities = {{"T.CrowdHot", hotPriority}};
+    ps.seed = 5;
+    PlaySession session(module, ps);
+    CrowdRun run;
+    if (!session.start()) return run;
+    const float dt = 1.0f / 60.0f;
+    MapInstance& server = *session.server().defaultInstance();
+    World& sw = server.world();
+    ClientHost& client = session.client(0);
+    // a far NPC (about 100 m away) to watch on the client
+    EntityId far = kInvalidEntity;
+    for (EntityId e : sw.entitiesWith(sw.registry().idOf(kTransformName)))
+        if (const auto* t = sw.get<Transform>(e); t && std::sqrt(t->position.x * t->position.x + t->position.z * t->position.z) > 95.0f) {
+            far = e;
+            break;
+        }
+    Vec3 last{};
+    int frames = 0, stalled = 0;
+    uint64_t lagSamples = 0;
+    for (int i = 0; i < 60 * 8; ++i) {
+        session.update(dt);
+        Transform seen;
+        if (i > 60 * 3 && client.sampleTransform(far, seen)) {
+            ++frames;
+            if (distanceSq(seen.position, last) < 1e-8f) ++stalled;
+            last = seen.position;
+        }
+        if (counters && i > 60 * 3 && i % 10 == 0) {
+            for (EntityId e : sw.entitiesWith(sw.registry().idOf("T.CrowdHot")))
+                if (const auto* c = client.world().get<CrowdHot>(e)) run.hotLag += sw.get<CrowdHot>(e)->count - c->count, ++lagSamples;
+            for (EntityId e : sw.entitiesWith(sw.registry().idOf("T.CrowdCold")))
+                if (const auto* c = client.world().get<CrowdCold>(e)) run.coldLag += sw.get<CrowdCold>(e)->count - c->count;
+        }
+    }
+    if (lagSamples) run.hotLag /= static_cast<double>(lagSamples), run.coldLag /= static_cast<double>(lagSamples);
+    run.stalledFrames = frames ? static_cast<float>(stalled) / static_cast<float>(frames) : 1.0f;
+    run.tickMs = server.stats().tickMsAverage;
+    module.moving = false;
+    for (int i = 0; i < 60 * 3; ++i) session.update(dt);
+    const auto& stats = server.stats();
+    run.unreliableBytes = stats.unreliableBytes;
+    run.deltaFields = stats.deltaFields;
+    run.deferred = stats.updatesDeferred;
+    run.truncated = stats.snapshotsTruncated;
+    sw.forEachEntity([&](EntityId e) {
+        if (!server.knows(client.id(), e)) return;
+        ++run.known;
+        const auto* st = sw.get<Transform>(e);
+        const auto* ct = client.world().get<Transform>(e);
+        if (!st || !ct || std::sqrt(distanceSq(st->position, ct->position)) > 0.01f || angleBetween(st->rotation, ct->rotation) > 0.01f) ++run.mismatches;
+        if (const auto* h = sw.get<CrowdHot>(e)) {
+            const auto* c = client.world().get<CrowdHot>(e);
+            if (!c || c->count != h->count) ++run.mismatches;
+        }
+    });
+    return run;
+}
+}  // namespace
+
+// A crowd: fewer bytes with differences, fewer again with the distance-based send rate, the same state on the client in the
+// end, far entities still moving smoothly; and with a small budget, the component type with the higher priority goes first.
+static void testCrowdReplication() {
+    {  // Project Settings > Network > Crowds reach the server
+        NetworkSettings n;
+        n.crowd.deltaCompression = false;
+        n.crowd.farSendInterval = 5;
+        n.crowd.priorities = {{"T.CrowdHot", 3.0f}};
+        NetworkSettings back;
+        back.read(nlohmann::json::parse(n.write().dump()));
+        CHECK(!back.crowd.deltaCompression && back.crowd.farSendInterval == 5 && back.crowd.priorities.size() == 1 &&
+              back.crowd.priorities[0].first == "T.CrowdHot" && back.crowd.priorities[0].second == 3.0f);
+        back.read(nlohmann::json::parse(R"({"crowd": {"farSendInterval": 99, "priorities": {"X": -4}}})"));
+        CHECK(back.crowd.farSendInterval == 8 && back.crowd.priorities[0].second == 0.01f);
+        ProjectSettings ps;
+        ps.set(n);
+        const ServerSettings server = serverSettings(ps);
+        CHECK(!server.crowd.deltaCompression && server.crowd.farSendInterval == 5 && server.crowd.priorities.size() == 1);
+    }
+    const CrowdRun off = runCrowd(false, 1, 60000, false, 1.0f);
+    const CrowdRun deltas = runCrowd(true, 1, 60000, false, 1.0f);
+    const CrowdRun both = runCrowd(true, 3, 60000, false, 1.0f);
+    std::printf("  300 NPCs, 8 s at 20 Hz, unreliable bytes: %llu in full, %llu with differences (%llu fields), %llu with the send rate too (%llu updates deferred)\n",
+                (unsigned long long)off.unreliableBytes, (unsigned long long)deltas.unreliableBytes, (unsigned long long)deltas.deltaFields,
+                (unsigned long long)both.unreliableBytes, (unsigned long long)both.deferred);
+    std::printf("  a far NPC stood still in %.1f%% / %.1f%% / %.1f%% of the frames; server tick %.3f / %.3f / %.3f ms\n", off.stalledFrames * 100,
+                deltas.stalledFrames * 100, both.stalledFrames * 100, off.tickMs, deltas.tickMs, both.tickMs);
+    CHECK(off.known == 301 && deltas.known == 301 && both.known == 301);
+    CHECK(off.mismatches == 0 && deltas.mismatches == 0 && both.mismatches == 0);
+    CHECK(off.deltaFields == 0 && deltas.deltaFields > 0 && deltas.deferred == 0 && both.deferred > 0);
+    CHECK(deltas.unreliableBytes < off.unreliableBytes * 4 / 5);
+    CHECK(both.unreliableBytes < deltas.unreliableBytes * 4 / 5);
+    CHECK(both.stalledFrames < 0.05f);  // interpolated over the longer gaps, not held
+
+    // priorities: a budget too small for everything; T.CrowdHot entities come first
+    const CrowdRun even = runCrowd(true, 1, 1500, true, 1.0f);
+    const CrowdRun hot = runCrowd(true, 1, 1500, true, 4.0f);
+    std::printf("  budget 1500 B: counters behind by %.1f / %.1f ticks (equal priority), %.1f / %.1f (T.CrowdHot priority 4)\n", even.hotLag,
+                even.coldLag, hot.hotLag, hot.coldLag);
+    CHECK(even.truncated > 0 && hot.truncated > 0);
+    CHECK(hot.hotLag < hot.coldLag * 0.75);
+    CHECK(hot.hotLag < even.hotLag);
+    CHECK(hot.mismatches == 0);  // everything arrives once nothing changes
 }
 
 // ---------------------------------------------------------------- maps
@@ -5959,7 +6412,7 @@ static void testDisplayPrefs() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 2240);  // = NativeInput.Size in C# (Devices.cs)
+    CHECK(sizeof(InputState) == 2716);  // = NativeInput.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");
@@ -5982,6 +6435,35 @@ static void testInputControls() {
     CHECK(s.keys[26] == 0 && s.released[26] == 1 && s.mouseButtons == 0 && (s.mouseReleased & 1u) != 0);
     s.endFrame();
     CHECK(s.released[26] == 0 && s.mouseReleased == 0);
+    CHECK(findInputControl("Touch/Press") && findInputControl("Touch/Press")->device == InputDevice::Touch);
+    CHECK(std::string_view(inputDeviceName(InputDevice::Touch)) == "Touch");
+    // several gamepads: the single fields are all of them together
+    s.clear();
+    s.gamepads[0].connected = s.gamepads[2].connected = 1;
+    s.gamepads[0].buttons = s.gamepads[0].pressed = 1u << kGamepadSouth;
+    s.gamepads[2].buttons = s.gamepads[2].pressed = 1u << kGamepadEast;
+    s.gamepads[0].axes[kGamepadLeftX] = 0.3f;
+    s.gamepads[2].axes[kGamepadLeftX] = -0.8f;
+    s.mergeGamepads();
+    CHECK(s.gamepadConnected == 1 && s.gamepadButtons == ((1u << kGamepadSouth) | (1u << kGamepadEast)));
+    CHECK(s.gamepadPressed == s.gamepadButtons && s.gamepadAxes[kGamepadLeftX] == -0.8f);
+    s.takeGamepadPresses(1u << kGamepadSouth);  // the UI used it
+    CHECK((s.gamepadPressed & (1u << kGamepadSouth)) == 0 && s.gamepads[0].pressed == 0 && s.gamepads[2].pressed != 0);
+    s.releaseAll();
+    CHECK(s.gamepads[0].buttons == 0 && s.gamepads[0].released == (1u << kGamepadSouth) && s.gamepads[2].axes[kGamepadLeftX] == 0.0f);
+    s.endFrame();
+    CHECK(s.gamepads[0].released == 0 && s.gamepads[2].pressed == 0);
+    // touches: an ended one stays one frame, edges and movement last one frame
+    s.clear();
+    s.touchCount = 2;
+    s.touches[0] = {1, kTouchDown | kTouchBegan | kTouchMoved, 10.0f, 20.0f, 1.0f, 2.0f, 1.0f};
+    s.touches[1] = {2, kTouchEnded, 30.0f, 40.0f, 0.0f, 0.0f, 1.0f};
+    s.endFrame();
+    CHECK(s.touchCount == 1 && s.touches[0].id == 1 && s.touches[0].phase == kTouchDown && s.touches[0].deltaX == 0.0f);
+    s.releaseAll();  // focus lost: the finger is up this frame
+    CHECK(s.touches[0].phase == kTouchEnded);
+    s.endFrame();
+    CHECK(s.touchCount == 0);
     // simulated input (play_input): written into whatever InputState the client reads, held for
     // its time but always seen at least once, replaced by the same action, released
     {
@@ -6132,6 +6614,7 @@ int main(int argc, char** argv) {
         {"physics collision layers", testPhysicsLayers},
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
         {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
+        {"physics joints (cone, six degrees of freedom, gears, pulleys, several on one body)", testPhysicsJointsMore},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},
@@ -6145,6 +6628,8 @@ int main(int argc, char** argv) {
         {"events in server / client hosts", testEventsInHosts},
         {"scene layers (ClientOnly, Static, ServerOnly)", testSceneLayers},
         {"replication fingerprint (bytes on the wire)", testReplicationFingerprint},
+        {"delta fields (crowds)", testDeltaFields},
+        {"crowd replication", testCrowdReplication},
         {"map files and the map registry", testMapFiles},
         {"instancing policies", testInstancePolicies},
         {"moving players between maps", testMapTransfer},

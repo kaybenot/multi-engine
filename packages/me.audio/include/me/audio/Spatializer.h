@@ -11,11 +11,14 @@
 // Acoustics: the audio engine hands the spatializer the geometry sounds meet (AcousticGeometry boxes
 // of the world being heard) and the listener every frame; a spatializer that simulates sound
 // propagation (Steam Audio) muffles occluded sounds, lets some through walls (transmission) and adds
-// the room's reverb from it. Geometry is boxes (AcousticGeometry) and triangle meshes (the collision
-// meshes of models, terrain height fields).
+// the room's reverb from it. Geometry is boxes (AcousticGeometry) and triangle meshes (models, terrain height
+// fields). Probes baked in the editor (AcousticProbes) give reverb without ray tracing while the game runs and
+// paths for sound around corners (setProbes).
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json_fwd.hpp>
@@ -78,6 +81,55 @@ struct AcousticMaterial {
 uint32_t acousticMaterialCount();
 // The preset `index` (out of range: Generic).
 const AcousticMaterial& acousticMaterial(uint32_t index);
+// A preset guessed from a name (of a material, a texture, a model): "Concrete_Wall" -> Concrete, "oak_floor" -> Wood,
+// "window" -> Glass, ... Upper / lower case does not matter. 0 (Generic) when no word of it is known.
+uint32_t acousticMaterialFromName(std::string_view name);
+
+// ---- Baked acoustics: probes
+// Where probes are placed: a box (center and half-extent axes, like AcousticBox) in which probes stand `height` meters
+// above the floors found inside it, `spacing` meters apart (the geometry must have those floors).
+struct AcousticProbeVolume {
+    Vec3 center;
+    Vec3 axes[3] = {{10, 0, 0}, {0, 3, 0}, {0, 0, 10}};
+    float spacing = 2.0f;
+    float height = 1.5f;
+};
+
+// What a bake computes at every probe.
+struct AcousticBakeSettings {
+    bool reverb = true;    // the room's reverb where the listener is (no ray tracing while the game runs)
+    bool pathing = true;   // the paths sound takes between probes: around corners, through doors, along corridors
+    int rays = 8192;       // reverb: rays traced from each probe
+    int bounces = 16;      // reverb: reflections per ray
+    float duration = 1.0f; // reverb: seconds of impulse response kept (convolution reverb); the decay is estimated longer
+    int order = 1;         // ambisonic order of the baked responses and paths (1: 4 channels .. 3: 16)
+    float pathRange = 100.0f;    // pathing: longest path in meters
+    float visibilityRange = 50.0f;  // pathing: probes farther apart than this never see each other
+    int threads = 0;       // 0: all hardware threads but one
+};
+
+struct AcousticBakeInput {
+    std::vector<AcousticBox> boxes;
+    std::vector<AcousticMesh> meshes;
+    AcousticProbeVolume volume;
+    AcousticBakeSettings settings;
+};
+
+struct AcousticBakeResult {
+    std::vector<uint8_t> data;  // the spatializer's own format: what setProbes() takes back (an .acoustics file)
+    int probes = 0;
+    std::string summary;        // a line for the editor: "212 probes, reverb + pathing, 3.4 MB"
+};
+
+// A baked probe file's header, read without the spatializer (the editor shows it). False: not such a file.
+struct AcousticProbeInfo {
+    uint32_t version = 0;
+    bool reverb = false, pathing = false;
+    int order = 1;
+    int probes = 0;
+    AcousticProbeVolume volume;
+};
+bool readAcousticProbeInfo(const std::vector<uint8_t>& data, AcousticProbeInfo& out);
 
 // Unit vector from the listener to the source in the listener's space (x right, y up, -z ahead);
 // straight ahead when they are at the same place.
@@ -138,6 +190,18 @@ public:
     virtual bool processReverb(float* /*out*/, uint32_t /*frames*/) { return false; }
     // A line for the editor (Audio Mixer): what the acoustics do now, e.g. "12 boxes, reverb 1.4 s".
     virtual std::string status() const { return {}; }
+
+    // Bakes probes for a volume of the given geometry (any thread, without start(): it uses a context of its own; it
+    // takes seconds to minutes). `progress` gets 0..1 and returns false to cancel. False: not supported, cancelled or
+    // failed (`error` says why).
+    virtual bool bake(const AcousticBakeInput& /*input*/, AcousticBakeResult& /*out*/, const std::function<bool(float)>& /*progress*/, std::string* error) {
+        if (error) *error = "this spatializer does not bake acoustics";
+        return false;
+    }
+    // Main thread: the baked probes of the world being heard (what bake() made, one entry per volume; empty: none).
+    // Where the listener is inside a volume baked with reverb, the reverb comes from the probes (no ray tracing);
+    // with pathing, sounds reach the listener along the baked paths too (around corners, through doors).
+    virtual void setProbes(const std::vector<std::shared_ptr<const std::vector<uint8_t>>>& /*probes*/) {}
 };
 
 // The active spatializer (null: the built-in panner). Changing it while sounds play stops them all

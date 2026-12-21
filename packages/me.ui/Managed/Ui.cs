@@ -149,6 +149,25 @@ public static unsafe class Ui
         return e;
     }
 
+    /// <summary>
+    /// Split screen: puts a document in one local player's part of the screen (laid out in <paramref name="camera"/>'s
+    /// viewport, world-space panels seen through that camera) and gives its menu navigation to that player's gamepad.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// for (int p = 0; p &lt; 2; p++)
+    ///     Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.PassThrough), p, _cameras[p]);
+    /// </code>
+    /// </example>
+    /// <param name="document">The document's entity.</param>
+    /// <param name="player">The local player (0..3), as in <see cref="Input.Player(int)"/>; -1: any gamepad and the keyboard.</param>
+    /// <param name="camera">The player's camera; none: the whole screen.</param>
+    public static void ForPlayer(EntityId document, int player, EntityId camera)
+    {
+        if (Host == null || !CurrentWorld.World.Has<UiDocument>(document)) return;
+        CurrentWorld.World.Get<UiDocument>(document).ForPlayer(player, camera);
+    }
+
     /// <summary>A panel at an entity in the 3D world (name plates, health bars): a world-space document on that entity
     /// (which then reads its own components in bindings). The entity needs a Transform.</summary>
     /// <param name="entity">The entity it follows.</param>

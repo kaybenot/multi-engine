@@ -1,7 +1,8 @@
 # Cameras that draw into textures and parts of the screen
 
 Render textures (mirrors, monitors of security cameras, minimaps, portals) and split screen / picture in picture.
-Roadmap item 5 ("Cameras and input, stage 2"); the touch and multi-gamepad half of that item is separate work.
+Roadmap item 5 ("Cameras and input, stage 2"); the touch and multi-gamepad half of that item, the game's UI per part
+of the screen and render texture cameras on a schedule are in [local-players-and-touch.md](local-players-and-touch.md).
 
 ## 1. The problem (checked in the code)
 
@@ -124,12 +125,11 @@ camera goes, its world changes or the renderer changes. A camera that appeared t
 
 ## 5. Open questions
 
-- **Cost control.** Every render texture camera draws every frame with the game's quality (shadows, post-processing).
-  Candidates: an update interval per camera (every N frames, or only when asked from code), a cheaper quality level for
-  texture cameras, culling a camera whose texture no visible material or UI image uses.
-- **The game's UI per part of the screen.** Overlays (package me.ui) are drawn once over the whole screen for the active
-  camera. Split screen games lay out each player's HUD in their part themselves; per-viewport UI documents and input
-  routing need the multi-gamepad half of roadmap item 5.
+- **Cost control.** Done in part: `Camera::renderInterval` / `renderRequest` (every Nth frame, or only when asked; see
+  [local-players-and-touch.md](local-players-and-touch.md)). Still open: a cheaper quality level for texture cameras,
+  culling a camera whose texture no visible material or UI image uses.
+- **The game's UI per part of the screen.** Done: `UiDocument::camera` and `player` (see
+  [local-players-and-touch.md](local-players-and-touch.md)).
 - **Statistics.** `RenderStats` and the Frame Debugger show the last `render()` of the frame (the last part of the
   screen with split screen), not the sum of the views.
 - **Render textures in other formats** (HDR for reflections that go through the scene's lighting, depth for effects)
