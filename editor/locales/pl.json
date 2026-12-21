@@ -621,6 +621,7 @@
     "Limit the local snapshot size": "Ogranicz rozmiar snapshotu lokalnie",
     "Link": "Link",
     "Linux: copy the folder to the server, then chmod +x the executables (the .NET 8 runtime must be installed there).": "Linux: skopiuj folder na serwer, potem chmod +x na plikach wykonywalnych (musi tam być zainstalowany .NET 8).",
+    "Web: put the folder on a web server (or try it with: python -m http.server -d <folder>) and open index.html in a browser with WebGPU.": "Web: umieść folder na serwerze WWW (albo wypróbuj: python -m http.server -d <folder>) i otwórz index.html w przeglądarce z WebGPU.",
     "Listen": "Nasłuchuj",
     "Listening... press a key or button": "Nasłuchuję... naciśnij klawisz albo przycisk",
     "Ln {}, Col {}": "Wiersz {}, kol. {}",
