@@ -127,7 +127,7 @@ void InputCollector::handleEvent(const SDL_Event& e, InputState& s) {
             for (int i = 0; i < InputState::kMaxGamepads; ++i) {
                 if (!pads_[i].pad || pads_[i].id != e.gdevice.which) continue;
                 closeGamepad(i, s);
-                // one that is still plugged in without a slot (a fifth gamepad) takes it
+                // one that is still plugged in without a slot (all were taken) takes it
                 int count = 0;
                 if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
                     for (int k = 0; k < count && !pads_[i].pad; ++k)

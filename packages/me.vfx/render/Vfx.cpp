@@ -166,7 +166,7 @@ bool Vfx::init(SceneRenderer& renderer, const ExtensionInit& in, std::string* er
 
     // --- global buffers: particle lights, light count, cluster bins; a placeholder
     const rhi::BufferUsage storage = rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst | rhi::buffer_usage::TransferSrc;
-    if (!createBuffer(lights_, "VFX: lights", uint64_t{kMaxLights} * 96, storage, false) || !createBuffer(globals_, "VFX: globals", 256, storage, false) ||
+    if (!createBuffer(lights_, "VFX: lights", uint64_t{lightCapacity_} * kLightBytes, storage, false) || !createBuffer(globals_, "VFX: globals", 256, storage, false) ||
         !createBuffer(bins_, "VFX: bins", uint64_t{in.lightClusters} * kBinStride * 4, storage, false) || !createBuffer(dummy_, "VFX: dummy", 256, storage, false))
         return fail("vfx buffers");
     // --- placeholders of set 2: a black color, a far depth
@@ -179,7 +179,7 @@ bool Vfx::init(SceneRenderer& renderer, const ExtensionInit& in, std::string* er
         const rhi::Buffer globals = globals_.buffer, bins = bins_.buffer, dummy = dummy_.buffer;
         const rhi::Texture ci = c.image.image, di = d.image.image;
         ctx_->immediate([&](rhi::CommandList& cmd) {
-            const uint32_t init[2] = {0, kMaxLights};
+            const uint32_t init[2] = {0, lightCapacity_};
             cmd.updateBuffer(globals, 0, static_cast<uint32_t>(sizeof(init)), init);
             cmd.fillBuffer(bins, 0, UINT64_MAX, 0);
             cmd.fillBuffer(dummy, 0, UINT64_MAX, 0);
@@ -216,17 +216,60 @@ bool Vfx::init(SceneRenderer& renderer, const ExtensionInit& in, std::string* er
     if (!reset_ || !begin_ || !eventArgs_ || !finalize_ || !sortKeys_ || !bitonic_ || !lightBin_) return fail("vfx kernels missing (shaders/vfx.*.spv)");
 
     // the global set: no system, only the lights and their bins
-    globalSet_ = allocateSet(&globalSetPool_);
-    if (!globalSet_) return fail("vfx descriptor set");
-    {
-        rhi::ResourceWrite writes[kMaxSetBindings];
-        for (uint32_t i = 0; i < setBindings_; ++i) writes[i] = rhi::bufferWrite(i, rhi::ResourceType::StorageBuffer, dummy_.buffer);
-        writes[11].buffer = lights_.buffer;
-        writes[12].buffer = globals_.buffer;
-        writes[13].buffer = bins_.buffer;
-        device.updateSet(globalSet_, std::span<const rhi::ResourceWrite>(writes, setBindings_));
-    }
+    if (!createGlobalSet()) return fail("vfx descriptor set");
     return true;
+}
+
+bool Vfx::createGlobalSet() {
+    globalSet_ = allocateSet(&globalSetPool_);
+    if (!globalSet_) return false;
+    rhi::ResourceWrite writes[kMaxSetBindings];
+    for (uint32_t i = 0; i < setBindings_; ++i) writes[i] = rhi::bufferWrite(i, rhi::ResourceType::StorageBuffer, dummy_.buffer);
+    writes[11].buffer = lights_.buffer;
+    writes[12].buffer = globals_.buffer;
+    writes[13].buffer = bins_.buffer;
+    ctx_->updateSet(globalSet_, std::span<const rhi::ResourceWrite>(writes, setBindings_));
+    return true;
+}
+
+// The quality level asks for another number of particle lights: new buffers, and every effect plays from the start
+// (the sets of its systems name the old ones, which frames in flight may still read).
+void Vfx::setLightCapacity(uint32_t lights) {
+    // csLightBin runs 64 lights per group, and a dispatch has at most 65535 groups
+    const uint32_t capacity = std::clamp<uint32_t>(lights, 64, 65535u * 64u) / 64u * 64u;
+    if (capacity == lightCapacity_ || lights == refusedLights_) return;
+    const rhi::BufferUsage storage = rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst | rhi::buffer_usage::TransferSrc;
+    Buffer buffer, globals;
+    if (!createBuffer(buffer, "VFX: lights", uint64_t{capacity} * kLightBytes, storage, false) || !createBuffer(globals, "VFX: globals", 256, storage, false)) {
+        logError("visual effects: no memory for {} particle lights, {} are kept", capacity, lightCapacity_);
+        if (buffer.buffer) destroyBuffer(buffer);
+        refusedLights_ = lights;
+        return;
+    }
+    const rhi::Buffer target = globals.buffer;
+    ctx_->immediate([&](rhi::CommandList& cmd) {
+        const uint32_t init[2] = {0, capacity};
+        cmd.updateBuffer(target, 0, static_cast<uint32_t>(sizeof(init)), init);
+        memoryBarrier(cmd, rhi::stage::AllTransfer, rhi::access::TransferWrite, rhi::stage::AllCommands, rhi::access::MemoryRead | rhi::access::MemoryWrite);
+    });
+    for (auto& inst : instances_) {
+        destroyInstance(*inst);
+        inst->effect = nullptr;
+    }
+    for (auto& inst : parked_) destroyInstance(*inst);
+    parked_.clear();
+    destroyBuffer(lights_);
+    destroyBuffer(globals_);
+    lights_ = buffer;
+    globals_ = globals;
+    lightCapacity_ = capacity;
+    refusedLights_ = 0;
+    lightsFrame_ = UINT64_MAX;
+    std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = poolsRef_;
+    ctx_->defer([device = ctx_, pools, pool = globalSetPool_, set = globalSet_] {
+        if (pools && !pools->empty()) device->freeSet(pool, set);
+    });
+    if (!createGlobalSet()) logError("visual effects: no descriptor set for the particle lights");
 }
 
 void Vfx::shutdown() {
@@ -623,7 +666,7 @@ void Vfx::readStats(uint32_t frameIndex) {
             particles += alive;
             vfx::VfxRuntime::instance().report(e.id, alive, e.finishedSpawning && alive == 0);  // C#: Vfx.IsAlive, OnFinished
         }
-        stats_.lights = r.hasLights ? std::min(words[0], kMaxLights) : 0u;  // a frame without particle lights has none
+        stats_.lights = r.hasLights ? std::min(words[0], lightCapacity_) : 0u;  // a frame without particle lights has none
         stats_.particles = particles;
     }
     r.frame = frame;
@@ -656,6 +699,7 @@ void Vfx::begin(const ExtensionFrame& in) {
     const double now = steadySeconds();
     // the quality level's particle budget: over it, effects farther than kBudgetNear spawn fewer
     const QualityLevel& quality = renderer_->quality();
+    setLightCapacity(quality.vfxMaxLights);
     if (frame != budgetFrame_) {
         budgetFrame_ = frame;
         const float target = quality.vfxParticleBudget && stats_.particles > quality.vfxParticleBudget
@@ -1301,7 +1345,7 @@ void Vfx::viewCompute(rhi::CommandList& cmd) {
         cmd.bindPipeline(rhi::BindPoint::Compute, lightBin_);
         Push p{};
         cmd.pushConstants(layout_, rhi::shader_stage::Compute | rhi::shader_stage::Vertex | rhi::shader_stage::Fragment, 0, sizeof(p), &p);
-        cmd.dispatch(kMaxLights / 64, 1, 1);
+        cmd.dispatch(lightCapacity_ / 64, 1, 1);
     }
     if (!sorted_.empty()) {
         cmd.bindSets(rhi::BindPoint::Compute, layout_, 0, std::span<const rhi::ResourceSet>(&frameSet, 1), std::span<const uint32_t>(frameOffsets, 2));

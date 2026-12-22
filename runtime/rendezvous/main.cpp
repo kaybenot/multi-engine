@@ -1,7 +1,10 @@
 // The rendezvous and relay service for host co-op over the internet (docs/design/network-security.md, section 6):
 //
 //   MultiEngineRendezvous [--port 7790] [--bind ADDRESS] [--relay-ports 40000-40999] [--no-relay]
-//                         [--max-games 4096] [--max-relays 256] [--relay-kbps 512]
+//                         [--max-games 4096] [--max-games-per-address 8] [--max-relays 1024]
+//                         [--max-relays-per-game 32] [--relay-kbps 512] [--requests-per-second 10]
+//
+// A limit of 0 is no limit.
 //
 // A player who opens a local game to friends (Session.OpenToNetwork) with Project Settings > Network > Local game >
 // Rendezvous service set registers here and gets a code; friends join with Session.Connect("code:K7QM2X"). The
@@ -30,7 +33,9 @@ void onSignal(int) { g_stop = true; }
 void usage() {
     std::printf(
         "MultiEngineRendezvous [--port 7790] [--bind ADDRESS] [--relay-ports FIRST-LAST] [--no-relay]\n"
-        "                      [--max-games N] [--max-relays N] [--relay-kbps N]\n");
+        "                      [--max-games N] [--max-games-per-address N] [--max-relays N]\n"
+        "                      [--max-relays-per-game N] [--relay-kbps N] [--requests-per-second N]\n"
+        "A limit of 0 is no limit.\n");
 }
 
 bool number(const char* text, unsigned long max, unsigned long& out) {
@@ -73,12 +78,19 @@ int main(int argc, char** argv) {
             }
             options.relayPortFirst = static_cast<uint16_t>(first);
             options.relayPortLast = static_cast<uint16_t>(last);
-        } else if (arg == "--max-games" && number(value, 1000000, n)) {
+        } else if (arg == "--max-games" && number(value, UINT32_MAX, n)) {
             options.maxGames = static_cast<uint32_t>(n);
-        } else if (arg == "--max-relays" && number(value, 60000, n)) {
+        } else if (arg == "--max-relays" && number(value, UINT32_MAX, n)) {
             options.maxRelays = static_cast<uint32_t>(n);
-        } else if (arg == "--relay-kbps" && number(value, 1000000, n) && n > 0) {
+        } else if (arg == "--max-games-per-address" && number(value, UINT32_MAX, n)) {
+            options.maxGamesPerAddress = static_cast<uint32_t>(n);
+        } else if (arg == "--max-relays-per-game" && number(value, UINT32_MAX, n)) {
+            options.maxRelaysPerGame = static_cast<uint32_t>(n);
+        } else if (arg == "--relay-kbps" && number(value, UINT32_MAX / 1024, n)) {
             options.relayBytesPerSecond = static_cast<uint32_t>(n * 1024);
+        } else if (arg == "--requests-per-second" && number(value, 1000000, n)) {
+            options.requestsPerSecond = static_cast<float>(n);
+            options.requestBurst = static_cast<float>(n) * 2.0f;
         } else {
             usage();
             return 2;

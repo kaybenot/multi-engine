@@ -454,14 +454,14 @@ public:
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Samples mixed (and spatialized) at once. Smaller: less delay, more CPU. 512 at 48 kHz is about 11 ms."));
-        changed |= ui::sliderInt(tr("Max voices"), &settings_.maxVoices, 16, 512, "%d", 1, 4096);
+        changed |= ui::sliderInt(tr("Max voices"), &settings_.maxVoices, 16, 512, "%d", 1);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("Sounds mixed at once. When more want to play, the least audible ones become virtual: their time goes on, nothing is mixed, and they come back when there is room."));
-        changed |= ui::sliderInt(tr("Max 3D voices through the spatializer"), &settings_.maxSpatialVoices, 0, 128, "%d", 0, 1024);
+        changed |= ui::sliderInt(tr("Max 3D voices through the spatializer"), &settings_.maxSpatialVoices, 0, 128, "%d", 0);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How many 3D events get HRTF and occlusion (Steam Audio); the others are panned."));
         changed |= ui::sliderFloat(tr("Virtual below (dB)"), &settings_.virtualBelowDb, -90.0f, -30.0f, "%.0f", -120.0f, -20.0f);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A sound heard quieter than this is not mixed."));
-        changed |= ui::sliderInt(tr("Decoded sounds (MB)"), &settings_.cacheMb, 32, 1024, "%d", 8, 65536);
+        changed |= ui::sliderInt(tr("Decoded sounds (MB)"), &settings_.cacheMb, 32, 1024, "%d", 8);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Memory for decoded sounds; beyond it the ones played longest ago are dropped."));
         if (ImGui::BeginCombo(tr("Output device"), settings_.device.empty() ? tr("Default device") : settings_.device.c_str())) {
             if (ImGui::Selectable(tr("Default device"), settings_.device.empty())) settings_.device.clear(), changed = true;

@@ -279,7 +279,7 @@ NetTime ClientHost::viewTime(EntityId e) const {
 }
 
 void ClientHost::sendExtension(uint32_t extension, std::span<const uint8_t> data, bool reliable) {
-    if (!connected_ || data.size() > proto::kMaxExtensionBytes) return;
+    if (!connected_) return;
     BitWriter& w = reliable ? outReliable_ : outUnreliable_;
     proto::writeMsg(w, Msg::ExtensionToServer);
     w.writeU32(extension);

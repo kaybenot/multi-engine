@@ -38,7 +38,7 @@ The status of the stages is kept up to date in the [Progress](#progress) section
 3. **Terrain is replicated as AlwaysRelevant today.** The static layer (stage 1) fixes that: terrain
    marked `Static` is loaded locally on both sides and does not go over the network. New terrains
    created in the editor get `Static` automatically. Old scenes work as before.
-4. **Position quantization limits the world to ±16 km** (`kWorldExtent`). Camera-relative rendering
+4. **Position quantization limits the world to ±16 km** (`kWorldExtent`; since 2026-12 the default of Network > World size). Camera-relative rendering
    (stage 10) does not change the network format; larger maps would need cell-relative positions in the
    protocol, recorded as a path for later together with `JPH_DOUBLE_PRECISION`.
 5. **Client physics already creates bodies for all entities with a `Collider` in the client world**, including

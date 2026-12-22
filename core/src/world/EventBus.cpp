@@ -182,13 +182,14 @@ size_t EventBus::dispatch() {
     if (dispatching_ || queueHead_ >= queue_.size()) return 0;
     dispatching_ = true;
     size_t delivered = 0;
+    const size_t limit = pending() + kMaxEmittedPerDispatch;
     const bool timed = tracing_;
     while (queueHead_ < queue_.size()) {
-        if (delivered >= kMaxDispatchPerCall) {
+        if (delivered >= limit) {
             if (!loopWarned_) {
-                logWarn("events: more than {} events in one dispatch - do two subscribers emit each other's events? "
+                logWarn("events: subscribers emitted more than {} events in one dispatch - do two subscribers emit each other's events? "
                         "The rest is delivered later.",
-                        kMaxDispatchPerCall);
+                        kMaxEmittedPerDispatch);
                 loopWarned_ = true;
             }
             break;

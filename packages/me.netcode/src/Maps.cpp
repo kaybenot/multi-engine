@@ -88,8 +88,7 @@ bool MapDefinition::fromJson(const nlohmann::json& j, std::string* error) {
         jsonRead(*it, "persistent", persistent);
     }
     if (!std::isfinite(emptyLifetime)) emptyLifetime = 300.0f;
-    emptyLifetime = std::clamp(emptyLifetime, 0.0f, 7.0f * 24 * 3600);
-    maxPlayers = std::min<uint32_t>(maxPlayers, 1000000);
+    emptyLifetime = std::max(0.0f, emptyLifetime);
     spawnPoints.clear();
     if (auto it = j.find("spawnPoints"); it != j.end() && it->is_array())
         for (const auto& p : *it) {
@@ -105,7 +104,7 @@ bool MapDefinition::fromJson(const nlohmann::json& j, std::string* error) {
         jsonRead(*it, "cellSize", streaming.cellSize);
     }
     if (!std::isfinite(streaming.cellSize)) streaming.cellSize = 256.0f;
-    streaming.cellSize = std::clamp(streaming.cellSize, 16.0f, 4096.0f);
+    streaming.cellSize = std::max(1.0f, streaming.cellSize);
     return true;
 }
 

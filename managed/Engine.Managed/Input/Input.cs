@@ -128,7 +128,7 @@ public sealed unsafe class Input
 
     /// <summary>
     /// One gamepad by slot (0..<see cref="MaxPlayers"/> - 1), read directly. A gamepad gets the lowest free slot when it
-    /// connects and keeps it until it disconnects; a fifth one waits for a free slot.
+    /// connects and keeps it until it disconnects; with all of them taken one more waits for a free slot.
     /// </summary>
     /// <param name="slot">The slot, from 0.</param>
     public GamepadState Gamepad(int slot)

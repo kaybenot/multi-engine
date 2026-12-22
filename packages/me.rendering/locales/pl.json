@@ -281,7 +281,7 @@
     "Remove": "Usuń",
     "Name": "Nazwa",
     "Render scale": "Skala renderowania",
-    "Draw smaller and upscale (with TAA: temporal upscaling). 1 = native.": "Rysuje mniej i skaluje w górę (z TAA: temporal upscaling). 1 = natywnie.",
+    "Below 1: draw smaller and upscale (with TAA: temporal upscaling). 1 = native. Above 1: supersampling (2 = four times the pixels).": "Poniżej 1: rysuje mniej i skaluje w górę (z TAA: temporal upscaling). 1 = natywnie. Powyżej 1: supersampling (2 = cztery razy więcej pikseli).",
     "TAA sharpness": "Ostrość TAA",
     "Fog slices": "Warstwy mgły",
     "Depth slices of the froxel grid.": "Warstwy głębi siatki froxeli.",
@@ -332,7 +332,7 @@
     "Anti-aliasing": "Antyaliasing",
     "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.": "TAA jest najgładszy i zasila wolumetrykę oraz upscaling; SMAA / FXAA nigdy nie smużą; MSAA: ostre krawędzie geometrii bez historii (rendering forward), aliasing cieniowania zostaje.",
     "Effect particles": "Cząsteczki efektów",
-    "Visual effects spawn this share of their particles (fewer on weaker machines).": "Efekty wizualne tworzą taką część swoich cząsteczek (mniej na słabszych komputerach).",
+    "Visual effects spawn this share of their particles (fewer on weaker machines; above 1: more).": "Efekty wizualne tworzą taką część swoich cząsteczek (mniej na słabszych komputerach; powyżej 1: więcej).",
     "Effect distance": "Zasięg efektów",
     "Multiplies the effects' LOD Distance: how far away they still spawn all their particles.": "Mnoży LOD Distance efektów: jak daleko jeszcze tworzą wszystkie cząsteczki.",
     "Effect particle budget": "Budżet cząsteczek efektów",
@@ -343,6 +343,8 @@
     "From the base to the highest tops (800-3000 m usual; more = towering storm clouds).": "Od podstawy do najwyższych szczytów (zwykle 800-3000 m; więcej = wypiętrzone chmury burzowe).",
     "Bigger = smaller billows (0.5-2 usual).": "Większa = mniejsze kłęby (zwykle 0,5-2).",
     "Detail eaten away at the edges (ragged, wispy rims).": "Szczegóły wyjedzone na brzegach (postrzępione krawędzie).",
-    "Size of that detail: bigger = finer.": "Wielkość tych szczegółów: większa = drobniejsze."
+    "Size of that detail: bigger = finer.": "Wielkość tych szczegółów: większa = drobniejsze.",
+    "Particle lights": "Światła cząsteczek",
+    "The most lights particles emit in a frame (Output Particle Light).": "Najwięcej świateł emitowanych przez cząsteczki w klatce (Output Particle Light)."
   }
 }

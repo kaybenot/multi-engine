@@ -14,6 +14,7 @@ namespace me {
 struct ProjectSettings;
 struct ServerSettings;
 struct ClientSettings;
+struct PositionEncoding;
 
 // How the server of a local game runs next to its client (Network > Local game > Server loop;
 // docs/design/singleplayer.md, section 9).
@@ -26,11 +27,17 @@ enum class LocalServerLoop : uint8_t {
 const char* localServerLoopName(LocalServerLoop loop);
 bool localServerLoopFromName(std::string_view name, LocalServerLoop& out);
 
+// Every number here is a default a game may change to whatever it needs: reading them only keeps out values that make no
+// sense (a tick rate of 0, a negative distance). Nothing is capped because the engine guesses it would be too much.
 struct NetworkSettings {
     static constexpr const char* kSection = "Network";
     uint16_t port = 7777;
     uint32_t tickRate = 20;              // server simulation + send rate (Hz)
     float interestRadius = 120.0f;       // view distance: entities farther away are not sent
+    // Transform positions on the wire: +/- positionRange m around the origin (the size of the world: positions beyond it
+    // stop at its edge for clients), in steps of about positionPrecision m. Server and clients must agree (game.json).
+    float positionRange = 16384.0f;
+    float positionPrecision = 0.002f;
     uint32_t maxClients = 4096;
     uint32_t snapshotBudgetBytes = 1200; // unreliable bytes per client per tick
     float interpolationDelay = 0.1f;     // seconds clients stay behind the server (smoothness vs lag)
@@ -69,7 +76,8 @@ struct NetworkSettings {
         float rpcBurst = 120.0f;            // ...and at once
         float kilobytesPerSecond = 256.0f;  // what a player may send a second (0: no limit); more is dropped
         float maxStrikes = 20.0f;           // points for malformed or dropped messages before a kick (0: never)
-        uint32_t maxConnectionsPerAddress = 16;  // connections from one IP address at once (0: no limit)
+        uint32_t maxConnectionsPerAddress = 16;  // connections from one IP address at once (0: no limit); not for host co-op
+        uint32_t maxMessageKilobytes = 512;      // the biggest message a client may send; a bigger one is dropped
         bool encryption = true;             // encrypted connections (server and client must agree; off: plain UDP)
         float maxRewindMs = 250.0f;         // lag compensation: a shot never sees the world further back than this
     } security;
@@ -77,12 +85,13 @@ struct NetworkSettings {
     struct Crowd {
         bool deltaCompression = true;     // numeric fields as differences to the values the client confirmed
         float fullRateDistance = 40.0f;   // m: closer entities are sent every tick...
-        uint32_t farSendInterval = 3;     // ...farther ones less often, every Nth tick at the view distance (1: off, at most 8)
+        uint32_t farSendInterval = 3;     // ...farther ones less often, every Nth tick at the view distance (1: off)
         // component type -> priority when the snapshot budget runs out (1 = normal). JSON: {"Name": priority, ...}
         std::vector<std::pair<std::string, float>> priorities;
     } crowd;
     struct Local {
         uint32_t tickRate = 60;             // Hz
+        uint32_t maxFriends = 32;           // host co-op: friends in the game at once, besides the host (0: no limit)
         float interpolationTicks = 1.5f;    // how far clients stay behind, in server ticks (1.5 at 60 Hz = 25 ms)
         uint32_t snapshotBudgetBytes = 0;   // 0: no limit
         bool mapPort = true;                // host co-op: ask the router to forward the port (NAT-PMP, UPnP)
@@ -122,6 +131,8 @@ struct PredictionSettings {
 // AfterCommands the local client has no interpolation delay (it draws the newest tick).
 ServerSettings serverSettings(const ProjectSettings& settings, bool local = false);
 ClientSettings clientSettings(const ProjectSettings& settings, bool local = false);
+// Network > World size and Position precision, for registerBuiltins (the server and every client of a game alike).
+PositionEncoding positionEncoding(const ProjectSettings& settings);
 
 // Files next to a built game for players and server admins to edit by hand (the build writes them):
 //   client.json  {"server": "127.0.0.1:7777"}        the server the client joins (--connect wins)

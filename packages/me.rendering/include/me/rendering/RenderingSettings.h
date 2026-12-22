@@ -142,6 +142,7 @@ struct QualityLevel {
     // visual effects (package me.vfx)
     float vfxSpawnScale = 1.0f;          // 0.1..1: particles spawned (fewer on weaker machines)
     float vfxDistanceScale = 1.0f;       // multiplies effects' LOD Distance (how far they spawn fully)
+    uint32_t vfxMaxLights = 4096;           // most particle lights a frame (Output Particle Light)
     uint32_t vfxParticleBudget = 2u << 20;  // living particles before far effects spawn fewer (0: no limit)
 
     void read(const nlohmann::json& j);

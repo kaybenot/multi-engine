@@ -158,7 +158,9 @@ public:
     void forEachSubscriber(const std::function<void(const Subscriber&)>& fn) const;
     size_t subscriberCount(uint32_t type) const;
 
-    static constexpr size_t kMaxDispatchPerCall = 1u << 16;  // guards against A -> B -> A loops
+    // One dispatch() delivers every event that waited when it started, however many, and at most this many of those the
+    // subscribers emitted meanwhile (a guard against A -> B -> A loops); the rest comes with the next one.
+    static constexpr size_t kMaxEmittedPerDispatch = 1u << 16;
 
 private:
     struct Channel {

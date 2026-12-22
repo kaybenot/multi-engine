@@ -44,7 +44,8 @@ struct Attachment {
 inline constexpr const char* kTransformName = "MultiEngine.Transform";
 inline constexpr const char* kNameName = "MultiEngine.Name";
 inline constexpr const char* kAttachmentName = "MultiEngine.Attachment";
-inline constexpr int kMaxAttachmentDepth = 16;  // longer chains (and loops) are cut there
+// Loops (broken data: a parent attached to its own child) are cut here; a guard of the stack, far beyond any real chain.
+inline constexpr int kMaxAttachmentDepth = 1024;
 
 // Where an attachment puts its entity, given where the parent (or its bone) is.
 inline Transform attachedTransform(const Transform& parent, const Attachment& a, const Transform& own) {
@@ -60,11 +61,19 @@ inline void attachKeepingPlace(Attachment& a, const Transform& parent, const Tra
     a.localRotation = normalize(inv * child.rotation);
 }
 
-// World bounds used for position quantization: +/- 16 km, 24 bits per axis (~2 mm).
+// The default half size of the world for positions on the wire: +/- 16 km, 24 bits per axis (~2 mm).
 inline constexpr float kWorldExtent = 16384.0f;
+// How Transform::position is sent: within +/- range m of the origin, in steps of at most `precision` m (Project Settings
+// > Network > World size, Position precision). A smaller world or coarser steps cost fewer bits. Everyone who talks
+// to each other must use the same (it is part of the schema hash).
+struct PositionEncoding {
+    float range = kWorldExtent;
+    float precision = 0.002f;
+    int bits() const;  // per axis: 24 by default, at most 32
+};
 
 // Registers the core components (Transform, Name, Attachment). Packages add theirs.
-void registerBuiltins(ComponentRegistry& registry);
+void registerBuiltins(ComponentRegistry& registry, const PositionEncoding& positions = {});
 
 class World;
 // Writes the Transform of every attached entity from its parent's (parents first; bones are not

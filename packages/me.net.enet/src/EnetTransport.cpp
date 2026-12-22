@@ -337,7 +337,13 @@ public:
                 return false;
             }
         }
-        host_ = enet_host_create(&address, settings.maxClients, kChannelCount, 0, 0);
+        size_t peers = std::max<uint32_t>(1, settings.maxClients);
+        if (peers > ENET_PROTOCOL_MAXIMUM_PEER_ID) {  // a connection has a 12-bit number in ENet's packets
+            peers = ENET_PROTOCOL_MAXIMUM_PEER_ID;
+            if (settings.maxClients != UINT32_MAX)
+                logWarn("UDP port {}: {} connections asked for, one ENet port takes at most {}", settings.port, settings.maxClients, peers);
+        }
+        host_ = enet_host_create(&address, peers, kChannelCount, 0, 0);
         if (!host_) {
             if (error) *error = "cannot listen on UDP port " + std::to_string(settings.port) + " (already in use?)";
             return false;

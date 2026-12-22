@@ -69,7 +69,7 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
     gpu.submeshes = mesh.submeshes;
     if (skinned) {
-        gpu.skinSet = ctx_->allocateSet(skinMeshPool_, skinMeshLayout_);
+        gpu.skinSet = allocateSkinSet(gpu.skinPool);
         if (gpu.skinSet) {
             rhi::ResourceWrite writes[2]{};
             for (uint32_t i = 0; i < 2; ++i) {
@@ -88,6 +88,23 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     gpu.boundsMax = mesh.boundsMax;
     meshes_.push_back(gpu);
     return static_cast<MeshHandle>(meshes_.size() - 1);
+}
+
+rhi::ResourceSet GpuResources::allocateSkinSet(rhi::ResourceSetPool& pool) {
+    if (!skinMeshPools_) return {};
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        for (rhi::ResourceSetPool p : *skinMeshPools_)
+            if (const rhi::ResourceSet set = ctx_->allocateSet(p, skinMeshLayout_)) {
+                pool = p;
+                return set;
+            }
+        if (attempt > 0) break;
+        const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kSkinSetsPerPool * 2};
+        const rhi::ResourceSetPool added = ctx_->createSetPool(kSkinSetsPerPool, std::span<const rhi::PoolSize>(&size, 1), true);
+        if (!added) break;
+        skinMeshPools_->push_back(added);
+    }
+    return {};
 }
 
 MeshHandle GpuResources::addMesh(const MeshData& mesh) { return upload(mesh); }
@@ -253,11 +270,12 @@ void GpuResources::invalidateMesh(uint64_t assetId) {
         destroyBufferLater(m.indices);
         destroyBufferLater(m.skin);
         if (m.skinSet) {
-            std::shared_ptr<rhi::ResourceSetPool> pool = skinPoolRef_;
+            std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = skinMeshPools_;
+            const rhi::ResourceSetPool pool = m.skinPool;
             rhi::Device* device = ctx_;
             rhi::ResourceSet set = m.skinSet;
-            ctx_->defer([pool, device, set] {
-                if (pool && *pool) device->freeSet(*pool, set);
+            ctx_->defer([pools, pool, device, set] {
+                if (pools && !pools->empty()) device->freeSet(pool, set);  // (empty: shut down, the pools are gone)
             });
             m.skinSet = {};
         }

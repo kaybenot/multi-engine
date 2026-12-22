@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 26;
+inline constexpr uint32_t kApiVersion = 27;
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8

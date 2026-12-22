@@ -90,8 +90,8 @@ void NavigationSettings::read(const json& j) {
             jsonRead(a, "maxClimb", t.maxClimb);
             jsonRead(a, "maxSlope", t.maxSlope);
             jsonRead(a, "swim", t.swim);
-            t.radius = std::clamp(t.radius, 0.05f, 50.0f);
-            t.height = std::clamp(t.height, 0.1f, 100.0f);
+            t.radius = std::max(t.radius, 0.01f);
+            t.height = std::max(t.height, 0.02f);
             t.maxClimb = std::clamp(t.maxClimb, 0.0f, t.height);
             t.maxSlope = std::clamp(t.maxSlope, 0.0f, 1.55f);
             agentTypes.push_back(std::move(t));
@@ -105,7 +105,7 @@ void NavigationSettings::read(const json& j) {
             if (i >= 4) jsonRead(a, "name", list[i].name);  // built-in names stay
             jsonRead(a, "cost", list[i].cost);
             jsonRead(a, "color", list[i].color);
-            list[i].cost = std::clamp(list[i].cost, 0.01f, 10000.0f);
+            list[i].cost = std::max(list[i].cost, 0.01f);
         }
         areas = std::move(list);
     }
@@ -122,10 +122,10 @@ void NavigationSettings::read(const json& j) {
         jsonRead(*it, "detailSampleMaxError", b.detailSampleMaxError);
         jsonRead(*it, "physicsLayers", b.physicsLayers);
         jsonRead(*it, "autoBake", b.autoBake);
-        b.cellSize = std::clamp(b.cellSize, 0.05f, 2.0f);
-        b.cellHeight = std::clamp(b.cellHeight, 0.02f, 1.0f);
-        b.tileSize = std::clamp(b.tileSize, 4.0f, 256.0f);
-        b.maxSimplificationError = std::clamp(b.maxSimplificationError, 0.1f, 10.0f);
+        b.cellSize = std::max(b.cellSize, 0.01f);
+        b.cellHeight = std::max(b.cellHeight, 0.01f);
+        b.tileSize = std::clamp(b.tileSize, b.cellSize * 16.0f, b.cellSize * 8000.0f);  // Recast counts a tile's cells in 16 bits
+        b.maxSimplificationError = std::max(b.maxSimplificationError, 0.1f);
     }
     if (const auto it = j.find("runtime"); it != j.end() && it->is_object()) {
         NavRuntimeSettings& r = runtime;
@@ -137,10 +137,10 @@ void NavigationSettings::read(const json& j) {
         jsonRead(*it, "flowFieldRadius", r.flowFieldRadius);
         jsonRead(*it, "longPathDistance", r.longPathDistance);
         jsonRead(*it, "clientNavMesh", r.clientNavMesh);
-        r.nodesPerTick = std::clamp<uint32_t>(r.nodesPerTick, 64, 1u << 22);
-        r.querySlots = std::clamp<uint32_t>(r.querySlots, 1, 256);
-        r.maxSearchNodes = std::clamp<uint32_t>(r.maxSearchNodes, 128, 65535);
-        r.tileRebuildsPerTick = std::clamp<uint32_t>(r.tileRebuildsPerTick, 1, 64);
+        r.nodesPerTick = std::max<uint32_t>(r.nodesPerTick, 64);
+        r.querySlots = std::max<uint32_t>(r.querySlots, 1);
+        r.maxSearchNodes = std::clamp<uint32_t>(r.maxSearchNodes, 128, 65535);  // Detour numbers a search's nodes with 16 bits
+        r.tileRebuildsPerTick = std::max<uint32_t>(r.tileRebuildsPerTick, 1);
     }
 }
 

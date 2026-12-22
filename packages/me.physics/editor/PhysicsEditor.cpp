@@ -545,10 +545,10 @@ public:
         ImGui::TextWrapped("%s", tr("Used by the server and by client-side prediction. Changes apply the next time you press Play (and in new game builds)."));
         ImGui::Spacing();
         changed |= ImGui::DragFloat3(tr("Gravity (m/s²)"), &p.gravity.x, 0.05f, -10000.0f, 10000.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-        changed |= ImGui::DragFloat(tr("Simulation rate (Hz)"), &p.simulationRate, 1.0f, 10.0f, 1000.0f, "%.0f");
+        changed |= ImGui::DragFloat(tr("Simulation rate (Hz)"), &p.simulationRate, 1.0f, 1.0f, 100000.0f, "%.0f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Collision steps per second. Higher is more precise (fast objects) and costs more CPU."));
         int maxBodies = static_cast<int>(p.maxBodies);
-        if (ImGui::DragInt(tr("Max bodies (server)"), &maxBodies, 64.0f, 256, 1 << 22)) {
+        if (ImGui::DragInt(tr("Max bodies (server)"), &maxBodies, 64.0f, 256, 1 << 23)) {
             p.maxBodies = static_cast<uint32_t>(std::max(256, maxBodies));
             changed = true;
         }

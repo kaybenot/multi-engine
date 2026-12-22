@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <random>
 
@@ -262,13 +263,15 @@ int LocalServer::step(float dt) {
     const double interval = server_->tickInterval();
     accumulator_ += dt;
     int steps = 0;
-    while (accumulator_ >= interval && steps < 8) {  // cap catch-up after a hitch
+    // cap catch-up after a hitch: 8 ticks, at high tick rates 0.15 s of them (many ticks a frame are normal there)
+    const int most = std::max(8, static_cast<int>(std::ceil(0.15 / interval)));
+    while (accumulator_ >= interval && steps < most) {
         ME_PROFILE_SCOPE("Server tick");
         server_->tick();
         accumulator_ -= interval;
         ++steps;
     }
-    if (steps == 8) accumulator_ = 0.0;
+    if (steps == most) accumulator_ = 0.0;
     ticks_.fetch_add(static_cast<uint64_t>(steps), std::memory_order_relaxed);
     return steps;
 }

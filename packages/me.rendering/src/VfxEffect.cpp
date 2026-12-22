@@ -310,7 +310,7 @@ bool readCompiledEffect(const fs::path& path, CompiledEffect& effect, std::strin
             if (s.outputs.size() < kMaxOutputs) s.outputs.push_back(std::move(o));
         }
         if (s.initSpirv.empty() || s.updateSpirv.empty()) return fail("compiled effect without simulation kernels");
-        if (effect.systems.size() < kMaxSystems) effect.systems.push_back(std::move(s));
+        effect.systems.push_back(std::move(s));
     }
     return true;
 }

@@ -16,7 +16,7 @@ namespace me {
 
 struct EnetServerSettings {
     uint16_t port = 7777;
-    uint32_t maxClients = 512;
+    uint32_t maxClients = 512;  // connections at once (UINT32_MAX: as many as ENet takes, 4095)
     std::string bindAddress;  // empty = all interfaces; "127.0.0.1" = this machine only
     // Limits against a peer that floods the server (docs/design/network-security.md):
     uint32_t maxConnectionsPerAddress = 16;      // connections from one IP address at once (0: no limit)

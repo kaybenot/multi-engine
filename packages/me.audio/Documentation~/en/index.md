@@ -51,7 +51,7 @@ A clip can play **another event** instead of sounds: drag an event from the brow
 - it gets the outer event's **parameters** of the same name, and its volume and pitch (the event's, the track's and the clip's gain);
 - it ends with the clip's length (a clip without a length lets it play to its end), and with the outer event: a stop, a fade-out or a release reaches it too.
 
-A footstep event, for example, can nest a "cloth rustle" event used by other events too, or a vehicle event its engine, tyres and wind events, each with their own parameters. Nesting goes 8 levels deep at most, and an event that would nest itself (also through others) is refused with a warning. Preloading an event preloads what it nests. Baking leaves tracks with nested clips live.
+A footstep event, for example, can nest a "cloth rustle" event used by other events too, or a vehicle event its engine, tyres and wind events, each with their own parameters. Nesting goes as deep as you like; an event that would nest itself (also through others) is refused with a warning. Preloading an event preloads what it nests. Baking leaves tracks with nested clips live.
 
 ## Parameters
 

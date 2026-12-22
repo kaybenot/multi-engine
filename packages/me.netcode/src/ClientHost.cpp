@@ -614,7 +614,7 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
             case Msg::Groups: readGroups(r); break;
             case Msg::Extension: {
                 const uint32_t extension = r.readU32();
-                const std::span<const uint8_t> payload = r.readBlob(proto::kMaxExtensionBytes);
+                const std::span<const uint8_t> payload = r.readBlob(SIZE_MAX);
                 if (!r.ok()) break;
                 if (auto it = extensionHandlers_.find(extension); it != extensionHandlers_.end()) {
                     BitReader inner(payload);
@@ -630,7 +630,7 @@ void ClientHost::handleMessage(Channel channel, std::span<const uint8_t> data) {
             }
             case Msg::RpcToClient: {
                 RpcId id = r.readU32();
-                auto payload = r.readBlob();
+                auto payload = r.readBlob(SIZE_MAX);
                 if (!r.ok()) break;
                 const RpcDesc* desc = rpcs_.find(id);
                 if (!desc || desc->direction != RpcDirection::ToClient) {
@@ -834,7 +834,7 @@ bool ClientHost::applySnapshot(BitReader& r) {
     while (r.ok()) {
         EntityId e = static_cast<EntityId>(r.readVarUInt());
         if (!r.ok() || e == kInvalidEntity) break;
-        const uint32_t interval = static_cast<uint32_t>(r.readBits(proto::kSendIntervalBits)) + 1;
+        const uint32_t interval = proto::readSendInterval(r);
         if (apply) {
             if (interval > 1) rates_[e].interval = interval;
             else if (auto rate = rates_.find(e); rate != rates_.end()) rate->second.interval = 1;
@@ -941,7 +941,9 @@ void ClientHost::recordTransform(EntityId e, Tick tick, uint32_t interval) {
     h.push_back({tick, *t});
     const double keepFrom = std::min(renderTick_, viewTick(e));  // a group may show it behind the interpolation time
     while (h.size() > 2 && h[1].tick <= keepFrom) h.pop_front();
-    while (h.size() > 64) h.pop_front();
+    // (more than the interpolation needs: a clock that stands still must not collect samples forever)
+    const size_t most = std::max<size_t>(64, static_cast<size_t>((settings_.interpolationDelay + 2.0) * tickRate_));
+    while (h.size() > most) h.pop_front();
 }
 
 bool ClientHost::sampleTransform(EntityId e, Transform& out) const { return sampleTransform(e, out, 0); }

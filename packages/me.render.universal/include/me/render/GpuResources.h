@@ -125,6 +125,7 @@ protected:
         Buffer skin;                                // SkinVertex per vertex
         uint32_t boneCount = 0;
         rhi::ResourceSet skinSet = {};   // the skinning pass's set 1: vertices + skin
+        rhi::ResourceSetPool skinPool = {};  // where skinSet came from
     };
     struct GpuTexture {
         Image image;
@@ -157,8 +158,10 @@ protected:
     // GPU skinning: what uploading a skinned mesh needs (the pass itself is the renderer's)
     rhi::ResourceSetLayout skinMeshLayout_ = {};   // set 1: a mesh's vertices + skin
     rhi::Pipeline skinPipeline_ = {};                // null: skinning unavailable (bind poses)
-    rhi::ResourceSetPool skinMeshPool_ = {};
-    std::shared_ptr<rhi::ResourceSetPool> skinPoolRef_;
+    // one set per loaded skinned mesh; another pool is added when they are full
+    static constexpr uint32_t kSkinSetsPerPool = 256;
+    std::shared_ptr<std::vector<rhi::ResourceSetPool>> skinMeshPools_;  // (shared with the deferred frees of sets)
+    rhi::ResourceSet allocateSkinSet(rhi::ResourceSetPool& pool);
 };
 
 }  // namespace me::render

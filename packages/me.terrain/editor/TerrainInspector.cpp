@@ -520,7 +520,7 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
                 changed = true;
             }
             ui::propertyRow(tr("Resolution"), tr("Samples per side: the detail of the heights (cell = size / (resolution - 1))"));
-            static const uint32_t kRes[] = {129, 257, 513, 1025, 2049, 4097};
+            static const uint32_t kRes[] = {129, 257, 513, 1025, 2049, 4097, 8193};
             const std::string current = std::to_string(data->resolution()) + "  (" + std::to_string(data->cellSize()).substr(0, 4) + " m)";
             if (ImGui::BeginCombo("##res", current.c_str())) {
                 for (uint32_t r : kRes)
@@ -534,7 +534,7 @@ bool TerrainEditor::drawTerrainInspector(World& world, EntityId entity) {
                 ImGui::EndCombo();
             }
             ui::propertyRow(tr("Paint Resolution"), tr("Texels per side of the painted layers"));
-            static const uint32_t kPaint[] = {256, 512, 1024, 2048, 4096};
+            static const uint32_t kPaint[] = {256, 512, 1024, 2048, 4096, 8192};
             if (ImGui::BeginCombo("##paintRes", std::to_string(data->paintResolution()).c_str())) {
                 for (uint32_t r : kPaint)
                     if (ImGui::Selectable(std::to_string(r).c_str(), r == data->paintResolution()) && r != data->paintResolution()) {

@@ -30,13 +30,12 @@
 
 namespace me::vfx {
 
-inline constexpr uint32_t kMaxSystems = 16;          // particle systems per effect
-inline constexpr uint32_t kMaxOutputs = 8;           // outputs per system
+inline constexpr uint32_t kMaxOutputs = 8;           // outputs per system (the counters' layout in the shaders)
 inline constexpr uint32_t kMaxEventTargets = 4;      // systems one system can spawn into (GPU events)
 inline constexpr uint32_t kEventStride = 4;          // float4 per GPU event (position + age, velocity + lifetime, color, extra)
 inline constexpr uint32_t kCountersPerSystem = 64;   // uints of an instance's counter block per system (see me_vfx.slang)
-inline constexpr uint32_t kMaxCapacity = 1u << 22;   // particles per system
-inline constexpr uint32_t kMaxSortedCapacity = 65536;  // sorted outputs: systems up to this capacity
+inline constexpr uint32_t kMaxCapacity = 1u << 22;   // particles per system (65535 groups of 64: what every GPU can dispatch)
+inline constexpr uint32_t kMaxSortedCapacity = 1u << 21;  // sorted outputs: systems up to this capacity (a power of two)
 
 // A value of a spawn block: a constant, or one of the effect's exposed properties (overridable
 // per instance).
@@ -77,7 +76,7 @@ struct DirectEvent {
 
 // Strip: a ribbon through each particle's last positions (trails of projectiles, swords, comets).
 enum class OutputKind : uint8_t { Quad, Mesh, Light, Strip };
-constexpr uint32_t kMaxTrailPoints = 64;
+constexpr uint32_t kMaxTrailPoints = 4096;
 
 struct EffectOutput {
     OutputKind kind = OutputKind::Quad;

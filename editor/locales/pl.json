@@ -1224,7 +1224,7 @@
     "Unknown type '{}': its package is off or its C# class is missing (build the scripts).": "Nieznany typ '{}': jego pakiet jest wyłączony albo brakuje klasy C# (zbuduj skrypty).",
     "Unlock": "Odblokuj",
     "Unlock all": "Odblokuj wszystkie",
-    "Unreliable data per client per tick. About one network packet (1200) is safe on the internet.": "Dane niepewne na klienta na tick. Około jednego pakietu sieciowego (1200) jest bezpieczne w internecie.",
+    "Unreliable data per client per tick (0: no limit). About one network packet (1200) is safe on the internet.": "Dane niepewne na klienta na tick (0: bez limitu). Około jednego pakietu sieciowego (1200) jest bezpieczne w internecie.",
     "unreliable kB/s": "zawodne kB/s",
     "Unreliable: sent on change over the unreliable channel, resent until acknowledged": "Unreliable: wysyłane przy zmianie kanałem zawodnym, ponawiane do potwierdzenia",
     "Unsaved changes": "Niezapisane zmiany",
@@ -1573,6 +1573,14 @@
     "Back": "Wstecz",
     "Close Project": "Zamknij projekt",
     "Thumbnails in the Project window, previews.": "Miniatury w oknie Projekt, podglądy.",
-    "Version control": "Kontrola wersji"
+    "Version control": "Kontrola wersji",
+    "World size": "Rozmiar świata",
+    "Entities keep their positions up to this far from the world's origin on every axis; the network sends positions farther out as the edge. A bigger world costs a bit per axis every time it doubles.": "Encje zachowują pozycje do tej odległości od środka świata na każdej osi; dalsze pozycje sieć wysyła jako krawędź. Każde podwojenie świata kosztuje jeden bit na oś.",
+    "Position precision": "Dokładność pozycji",
+    "The step positions are rounded to when they are sent. Coarser: fewer bits for each moving entity.": "Krok, do którego zaokrąglane są wysyłane pozycje. Większy: mniej bitów na każdą poruszającą się encję.",
+    "Biggest message from a player": "Największa wiadomość od gracza",
+    "A bigger message is refused before the server keeps it in memory. An RPC with its arguments is one message.": "Większa wiadomość jest odrzucana, zanim serwer zachowa ją w pamięci. RPC z argumentami to jedna wiadomość.",
+    "Max friends": "Maks. znajomych",
+    "Co-op with a host (Session.OpenToNetwork): how many friends can play at once, next to the host. 0: no limit. How many a game really carries depends on what it does and on the host's computer and connection.": "Co-op z hostem (Session.OpenToNetwork): ilu znajomych może grać naraz, oprócz hosta. 0: bez limitu. Ilu gra naprawdę udźwignie, zależy od tego, co robi, oraz od komputera i łącza hosta."
   }
 }

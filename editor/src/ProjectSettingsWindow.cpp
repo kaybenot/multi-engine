@@ -117,7 +117,7 @@ bool drawShadowSettings(ShadowSettings& s) {
          "shadows of moving objects lag a frame or two."},
     };
     changed |= choiceCombo(tr("Cascade updates"), s.cascadeUpdate, updates);
-    changed |= ui::sliderFloat(tr("Sun direction step"), &s.sunDirectionStep, 0.0f, 2.0f, "%.2f°", 0.0f, 10.0f, 0.01f);
+    changed |= ui::sliderFloat(tr("Sun direction step"), &s.sunDirectionStep, 0.0f, 2.0f, "%.2f°", 0.0f, 180.0f, 0.01f);
     help(tr("0: shadows follow the sun every frame. Above 0: the shadows' sun moves in steps of this angle, so shadow edges stand still under "
             "a slowly turning sun (day cycle) and move together at each step."));
 
@@ -126,18 +126,18 @@ bool drawShadowSettings(ShadowSettings& s) {
     help(tr("Short rays marched through the depth buffer towards the sun: small, sharp shadows where objects touch the ground. Turns on the "
             "depth prepass. Steps per quality level (Quality > Contact shadow steps)."));
     ImGui::BeginDisabled(!s.contact.enabled);
-    changed |= ui::sliderFloat(tr("Ray length"), &s.contact.length, 0.05f, 2.0f, "%.2f m", 0.01f, 10.0f, 0.01f);
-    changed |= ui::sliderFloat(tr("Thickness"), &s.contact.thickness, 0.01f, 1.0f, "%.2f m", 0.005f, 5.0f, 0.01f);
+    changed |= ui::sliderFloat(tr("Ray length"), &s.contact.length, 0.05f, 2.0f, "%.2f m", 0.01f, 10000.0f, 0.01f);
+    changed |= ui::sliderFloat(tr("Thickness"), &s.contact.thickness, 0.01f, 1.0f, "%.2f m", 0.005f, 10000.0f, 0.01f);
     help(tr("How thick objects are assumed to be. Lower it if thin things (leaves, fences) cast long false shadows; raise it if contact "
             "shadows break up under thick objects."));
-    changed |= ui::sliderFloat(tr("Contact shadow distance"), &s.contact.distance, 5.0f, 200.0f, "%.0f m", 1.0f, 1000.0f, 1.0f);
+    changed |= ui::sliderFloat(tr("Contact shadow distance"), &s.contact.distance, 5.0f, 200.0f, "%.0f m", 1.0f, 1000000.0f, 1.0f);
     ImGui::EndDisabled();
 
     ImGui::SeparatorText(tr("Point, spot and area lights"));
     changed |= choiceCombo(tr("Atlas size"), s.atlasSize, sizes);
     help(tr("One shadow texture shared by all local lights. A spot light takes one tile, a point or area light six."));
     int maxLocal = static_cast<int>(s.maxLocalShadows);
-    if (ui::sliderInt(tr("Max shadowed lights"), &maxLocal, 0, 64, "%d", 0, 256)) {
+    if (ui::sliderInt(tr("Max shadowed lights"), &maxLocal, 0, 64, "%d", 0)) {
         s.maxLocalShadows = static_cast<uint32_t>(maxLocal);
         changed = true;
     }
@@ -146,7 +146,7 @@ bool drawShadowSettings(ShadowSettings& s) {
     help(tr("A light's shadow is redrawn only when something in its range moves or changes. Big win for many static lamps."));
 
     ImGui::SeparatorText(tr("Bias"));
-    changed |= ui::sliderFloat(tr("Depth bias"), &s.depthBias, 0.0f, 5.0f, "%.2f", 0.0f, 20.0f, 0.01f);
+    changed |= ui::sliderFloat(tr("Depth bias"), &s.depthBias, 0.0f, 5.0f, "%.2f", 0.0f, 10000.0f, 0.01f);
     help(tr("Pushes casters away from the light (in shadow-map texels). Raise it if lit surfaces show stripes (acne); too high detaches "
             "shadows from objects."));
     changed |= ui::sliderFloat(tr("Normal bias"), &s.normalBias, 0.0f, 5.0f, "%.2f", 0.0f, 20.0f, 0.01f);
@@ -309,28 +309,37 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         int tick = static_cast<int>(n.tickRate);
-        if (ui::sliderInt(tr("Tick rate"), &tick, 5, 128, "%d Hz", 1, 240)) {
+        if (ui::sliderInt(tr("Tick rate"), &tick, 5, 128, "%d Hz", 1, 10000)) {
             n.tickRate = static_cast<uint32_t>(tick);
             changed = true;
         }
         help(tr("Server simulation and send rate. Higher: smoother and more responsive, more CPU and bandwidth."));
         }  // networked
-        changed |= ui::sliderFloat(tr("View distance"), &n.interestRadius, 10.0f, 2000.0f, "%.0f m", 1.0f, 1000000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("View distance"), &n.interestRadius, 10.0f, 2000.0f, "%.0f m", 1.0f, FLT_MAX, 1.0f);
         help(tr("Clients receive entities closer than this to their player (interest management)."));
+        changed |= ui::sliderFloat(tr("World size"), &n.positionRange, 1024.0f, 131072.0f, "±%.0f m", 16.0f, FLT_MAX, 16.0f);
+        help(tr("Entities keep their positions up to this far from the world's origin on every axis; the network sends positions farther out "
+                "as the edge. A bigger world costs a bit per axis every time it doubles."));
+        float positionMm = n.positionPrecision * 1000.0f;
+        if (ui::sliderFloat(tr("Position precision"), &positionMm, 0.5f, 50.0f, "%.2f mm", 0.001f, 100000.0f, 0.01f)) {
+            n.positionPrecision = positionMm / 1000.0f;
+            changed = true;
+        }
+        help(tr("The step positions are rounded to when they are sent. Coarser: fewer bits for each moving entity."));
         if (networked) {
         int maxClients = static_cast<int>(n.maxClients);
-        if (ImGui::DragInt(tr("Max players"), &maxClients, 1.0f, 1, 100000)) {
+        if (ImGui::DragInt(tr("Max players"), &maxClients, 1.0f, 1, INT_MAX)) {
             n.maxClients = static_cast<uint32_t>(std::max(1, maxClients));
             changed = true;
         }
         int budget = static_cast<int>(n.snapshotBudgetBytes);
-        if (ImGui::DragInt(tr("Snapshot budget (bytes per tick)"), &budget, 10.0f, 200, 60000)) {
-            n.snapshotBudgetBytes = static_cast<uint32_t>(std::clamp(budget, 200, 60000));
+        if (ImGui::DragInt(tr("Snapshot budget (bytes per tick)"), &budget, 10.0f, 0, INT_MAX, budget == 0 ? tr("no limit") : "%d")) {
+            n.snapshotBudgetBytes = budget <= 0 ? 0u : static_cast<uint32_t>(std::max(budget, 200));
             changed = true;
         }
-        help(tr("Unreliable data per client per tick. About one network packet (1200) is safe on the internet."));
+        help(tr("Unreliable data per client per tick (0: no limit). About one network packet (1200) is safe on the internet."));
         float delayMs = n.interpolationDelay * 1000.0f;
-        if (ui::sliderFloat(tr("Interpolation delay"), &delayMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 1000.0f, 1.0f)) {
+        if (ui::sliderFloat(tr("Interpolation delay"), &delayMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 60000.0f, 1.0f)) {
             n.interpolationDelay = delayMs / 1000.0f;
             changed = true;
         }
@@ -341,11 +350,11 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Sleep cells without players"), &n.sleepCells);
         help(tr("Parts of the world without players are not simulated: NPC characters stand still, game code skips them (Simulation.ShouldTick) and catches up when a player comes (the CellWoke event)."));
         ImGui::BeginDisabled(!n.sleepCells);
-        changed |= ui::sliderFloat(tr("Simulation cell size"), &n.simulationCellSize, 32.0f, 1024.0f, "%.0f m", 8.0f, 4096.0f, 1.0f);
-        changed |= ui::sliderFloat(tr("Sleep delay"), &n.sleepDelay, 0.0f, 120.0f, "%.0f s", 0.0f, 3600.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Simulation cell size"), &n.simulationCellSize, 32.0f, 1024.0f, "%.0f m", 1.0f, FLT_MAX, 1.0f);
+        changed |= ui::sliderFloat(tr("Sleep delay"), &n.sleepDelay, 0.0f, 120.0f, "%.0f s", 0.0f, FLT_MAX, 1.0f);
         help(tr("How long a cell stays awake after the last player left it."));
         int farInterval = static_cast<int>(n.farTickInterval);
-        if (ui::sliderInt(tr("Far tick interval"), &farInterval, 1, 20, "%d", 1, 600)) {
+        if (ui::sliderInt(tr("Far tick interval"), &farInterval, 1, 20, "%d", 1)) {
             n.farTickInterval = static_cast<uint32_t>(farInterval);
             changed = true;
         }
@@ -353,13 +362,13 @@ void EditorApp::drawProjectSettings() {
         ImGui::EndDisabled();
         ImGui::SeparatorText(tr("Map instances"));
         int threads = static_cast<int>(n.instanceThreads);
-        if (ui::sliderInt(tr("Instance threads"), &threads, 0, 32, threads == 0 ? tr("auto (CPU cores)") : "%d", 0, 256)) {
+        if (ui::sliderInt(tr("Instance threads"), &threads, 0, 32, threads == 0 ? tr("auto (CPU cores)") : "%d", 0, 1024)) {
             n.instanceThreads = static_cast<uint32_t>(threads);
             changed = true;
         }
         help(tr("Map instances tick side by side, each on one thread at a time. What game code asks of the server (moving players, opening instances, kicks) happens after every instance ticked. 1: one after another."));
         int emptyInterval = static_cast<int>(n.emptyInstanceTickInterval);
-        if (ui::sliderInt(tr("Empty instance tick interval"), &emptyInterval, 1, 20, "%d", 1, 600)) {
+        if (ui::sliderInt(tr("Empty instance tick interval"), &emptyInterval, 1, 20, "%d", 1)) {
             n.emptyInstanceTickInterval = static_cast<uint32_t>(emptyInterval);
             changed = true;
         }
@@ -369,41 +378,47 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Always on"), &n.realtime.enabled);
         help(tr("Clients synchronize their clock with the server and send the input stream (input actions marked Network, with exact times) "
                 "from the start. Off: only when a package or game code uses them (NetTime, Inputs, actions, interactions)."));
-        changed |= ui::sliderFloat(tr("Input packets per second"), &n.realtime.inputSendRate, 30.0f, 240.0f, "%.0f", 10.0f, 500.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Input packets per second"), &n.realtime.inputSendRate, 30.0f, 240.0f, "%.0f", 1.0f, 10000.0f, 1.0f);
         help(tr("At most this many input stream packets a second (one per frame below that). Each repeats what the server has not confirmed."));
-        changed |= ui::sliderFloat(tr("Max input age"), &n.realtime.maxInputAgeMs, 100.0f, 1000.0f, "%.0f ms", 50.0f, 5000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Max input age"), &n.realtime.maxInputAgeMs, 100.0f, 1000.0f, "%.0f ms", 0.0f, 3600000.0f, 1.0f);
         help(tr("An input may be at most this much older than the server's time when it arrives (less for players with a steady connection: "
                 "their measured lag plus a margin). An older one is moved up: holding packets back gives no advantage."));
-        changed |= ui::sliderFloat(tr("Input future tolerance"), &n.realtime.inputFutureMs, 0.0f, 200.0f, "%.0f ms", 0.0f, 1000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Input future tolerance"), &n.realtime.inputFutureMs, 0.0f, 200.0f, "%.0f ms", 0.0f, 3600000.0f, 1.0f);
         help(tr("An input from later than the server's time by more than this (a client clock running fast) is moved back."));
-        changed |= ui::sliderFloat(tr("Input events per second"), &n.realtime.inputRatePerSecond, 0.0f, 240.0f, "%.0f", 0.0f, 10000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Input events per second"), &n.realtime.inputRatePerSecond, 0.0f, 240.0f, "%.0f", 0.0f, FLT_MAX, 1.0f);
         help(tr("The most events of one input channel a second (measured on their own times), more are not used and are counted in the "
                 "telemetry. 0: no limit. Game code can set a channel's own rate (Inputs.SetRate)."));
-        changed |= ui::sliderFloat(tr("Input events at once"), &n.realtime.inputRateBurst, 1.0f, 64.0f, "%.0f", 1.0f, 1000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Input events at once"), &n.realtime.inputRateBurst, 1.0f, 64.0f, "%.0f", 1.0f, FLT_MAX, 1.0f);
         help(tr("How many events of a channel may come at once before the rate applies."));
         changed |= ImGui::Checkbox(tr("Movement waits for inputs"), &n.realtime.commandsWaitForInputs);
         help(tr("The server moves a player's character by a movement command only once game code has seen every input up to the command's "
                 "time (at most one tick later). An action started from an input (a dash, a jump off an enemy) then drives the same steps "
                 "the player's client predicted: no correction."));
         ImGui::SeparatorText(tr("Handshake"));
-        changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Hello timeout"), &n.helloTimeout, 1.0f, 60.0f, "%.0f s", 0.1f, FLT_MAX, 1.0f);
         help(tr("A new connection that sends no Hello in this time is dropped."));
-        changed |= ui::sliderFloat(tr("Auth timeout"), &n.authTimeout, 1.0f, 60.0f, "%.0f s", 1.0f, 600.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Auth timeout"), &n.authTimeout, 1.0f, 60.0f, "%.0f s", 0.1f, FLT_MAX, 1.0f);
         help(tr("How long verifying a player's sign-in may take (package me.auth: Steam, a token service) before the player is refused."));
         int pending = static_cast<int>(n.maxPendingConnections);
-        if (ui::sliderInt(tr("Max pending connections"), &pending, 1, 1024, "%d", 1, 100000)) {
+        if (ui::sliderInt(tr("Max pending connections"), &pending, 1, 1024, "%d", 1)) {
             n.maxPendingConnections = static_cast<uint32_t>(pending);
             changed = true;
         }
         help(tr("Connections still in the handshake at once; more are refused (server full). Protects against floods of connections that never sign in."));
         ImGui::SeparatorText(tr("Security"));
-        changed |= ui::sliderFloat(tr("RPCs per second"), &n.security.rpcsPerSecond, 0.0f, 500.0f, "%.0f", 0.0f, 100000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("RPCs per second"), &n.security.rpcsPerSecond, 0.0f, 500.0f, "%.0f", 0.0f, FLT_MAX, 1.0f);
         help(tr("How many RPCs a player may call a second (0: no limit). More are dropped, and each one dropped is a strike."));
-        changed |= ui::sliderFloat(tr("RPCs at once"), &n.security.rpcBurst, 1.0f, 1000.0f, "%.0f", 1.0f, 100000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("RPCs at once"), &n.security.rpcBurst, 1.0f, 1000.0f, "%.0f", 1.0f, FLT_MAX, 1.0f);
         help(tr("How many RPCs may come at once before the rate applies."));
-        changed |= ui::sliderFloat(tr("Upload per player"), &n.security.kilobytesPerSecond, 0.0f, 2048.0f, "%.0f KB/s", 0.0f, 1000000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Upload per player"), &n.security.kilobytesPerSecond, 0.0f, 2048.0f, "%.0f KB/s", 0.0f, FLT_MAX, 1.0f);
         help(tr("What a player may send a second (0: no limit). More is dropped, and each message dropped is a strike."));
-        changed |= ui::sliderFloat(tr("Strikes before a kick"), &n.security.maxStrikes, 0.0f, 100.0f, "%.0f", 0.0f, 100000.0f, 1.0f);
+        int maxMessage = static_cast<int>(std::min<uint32_t>(n.security.maxMessageKilobytes, INT_MAX));
+        if (ui::sliderInt(tr("Biggest message from a player"), &maxMessage, 16, 4096, "%d KB", 1)) {
+            n.security.maxMessageKilobytes = static_cast<uint32_t>(maxMessage);
+            changed = true;
+        }
+        help(tr("A bigger message is refused before the server keeps it in memory. An RPC with its arguments is one message."));
+        changed |= ui::sliderFloat(tr("Strikes before a kick"), &n.security.maxStrikes, 0.0f, 100.0f, "%.0f", 0.0f, FLT_MAX, 1.0f);
         help(tr("A malformed message or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2; points fade at 1 a second. "
                 "At this many the player is removed (Reject code protocol). 0: never. The player of a local game has no limits."));
         int perAddress = static_cast<int>(n.security.maxConnectionsPerAddress);
@@ -412,7 +427,7 @@ void EditorApp::drawProjectSettings() {
             changed = true;
         }
         help(tr("Connections from one IP address at once. Players behind one router (a LAN party, a dormitory) share an address."));
-        changed |= ui::sliderFloat(tr("Max rewind"), &n.security.maxRewindMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 2000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Max rewind"), &n.security.maxRewindMs, 0.0f, 500.0f, "%.0f ms", 0.0f, 60000.0f, 1.0f);
         help(tr("Lag compensation (History.Raycast): a hitscan shot sees targets where the shooter's screen showed them, but never further "
                 "back than this. A player with a higher ping must lead its targets."));
         changed |= ImGui::Checkbox(tr("Encrypt connections"), &n.security.encryption);
@@ -453,10 +468,10 @@ void EditorApp::drawProjectSettings() {
         changed |= ImGui::Checkbox(tr("Send differences"), &n.crowd.deltaCompression);
         help(tr("Numbers (integers, positions and other quantized values) go as the difference to the value the player's client confirmed, "
                 "when that is shorter. Helps most with many entities that move a little every tick."));
-        changed |= ui::sliderFloat(tr("Full rate distance"), &n.crowd.fullRateDistance, 0.0f, 500.0f, "%.0f m", 0.0f, 100000.0f, 1.0f);
+        changed |= ui::sliderFloat(tr("Full rate distance"), &n.crowd.fullRateDistance, 0.0f, 500.0f, "%.0f m", 0.0f, FLT_MAX, 1.0f);
         help(tr("Entities closer than this to the player are sent every tick; farther ones less often (Far send interval)."));
         int farInterval = static_cast<int>(n.crowd.farSendInterval);
-        if (ui::sliderInt(tr("Far send interval"), &farInterval, 1, 8, farInterval == 1 ? tr("every tick") : "%d", 1, 8)) {
+        if (ui::sliderInt(tr("Far send interval"), &farInterval, 1, 8, farInterval == 1 ? tr("every tick") : "%d", 1)) {
             n.crowd.farSendInterval = static_cast<uint32_t>(farInterval);
             changed = true;
         }
@@ -472,7 +487,7 @@ void EditorApp::drawProjectSettings() {
             const bool remove = ui::smallButton("x", tr("Remove"));
             ImGui::SameLine();
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.35f);
-            changed |= ui::sliderFloat("##priority", &priority, 0.1f, 10.0f, "%.2f", 0.01f, 100.0f, 0.01f);
+            changed |= ui::sliderFloat("##priority", &priority, 0.1f, 10.0f, "%.2f", 0.01f, FLT_MAX, 0.01f);
             ImGui::SameLine();
             ImGui::TextUnformatted(component.c_str());
             ImGui::PopID();
@@ -501,10 +516,17 @@ void EditorApp::drawProjectSettings() {
         ImGui::TextWrapped("%s", tr("A local game (Player > Game type singleplayer or both): the client runs the server and the network is in memory, "
                                     "so there is no lag to hide and no bandwidth to save."));
         int localTick = static_cast<int>(n.local.tickRate);
-        if (ui::sliderInt(tr("Local tick rate"), &localTick, 5, 128, "%d Hz", 1, 240)) {
+        if (ui::sliderInt(tr("Local tick rate"), &localTick, 5, 128, "%d Hz", 1, 10000)) {
             n.local.tickRate = static_cast<uint32_t>(localTick);
             changed = true;
         }
+        int friends = static_cast<int>(std::min<uint32_t>(n.local.maxFriends, INT_MAX));
+        if (ui::sliderInt(tr("Max friends"), &friends, 0, 64, friends == 0 ? tr("no limit") : "%d", 0)) {
+            n.local.maxFriends = static_cast<uint32_t>(friends);
+            changed = true;
+        }
+        help(tr("Co-op with a host (Session.OpenToNetwork): how many friends can play at once, next to the host. 0: no limit. How many a game "
+                "really carries depends on what it does and on the host's computer and connection."));
         {
             const char* loops[] = {tr("In the frame"), tr("Own thread"), tr("Right after the player's commands")};
             int loop = static_cast<int>(n.local.serverLoop);
@@ -530,7 +552,7 @@ void EditorApp::drawProjectSettings() {
             help(tr("Friends whose router (or the host's) does not let a direct connection through (symmetric or carrier-grade NAT) play "
                     "through the rendezvous service, which forwards the game's packets. They stay encrypted; the service's bandwidth is used."));
         }
-        changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 20.0f, 0.1f);
+        changed |= ui::sliderFloat(tr("Local interpolation (ticks)"), &n.local.interpolationTicks, 0.0f, 4.0f, "%.1f", 0.0f, 10000.0f, 0.1f);
         help(tr("How far behind the server the client shows other entities, in ticks. 1.5 ticks at 60 Hz = 25 ms."));
         ImGui::TextDisabled("%s", trf("= {:.0f} ms", 1000.0f * n.local.interpolationTicks / static_cast<float>(std::max(1u, n.local.tickRate))).c_str());
         bool localBudget = n.local.snapshotBudgetBytes != 0;
@@ -600,7 +622,7 @@ void EditorApp::drawProjectSettings() {
         if (r.renderPath == RenderPath::Deferred && !packages_.enabled("me.render.deferred"))
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The package Deferred Rendering is off: the scene is lit with Clustered Forward."));
         int maxLights = static_cast<int>(r.maxLights);
-        if (ui::sliderInt(tr("Max lights"), &maxLights, 16, 8192, "%d", 1, 65536)) {
+        if (ui::sliderInt(tr("Max lights"), &maxLights, 16, 8192, "%d", 1)) {
             r.maxLights = static_cast<uint32_t>(maxLights);
             changed = true;
         }

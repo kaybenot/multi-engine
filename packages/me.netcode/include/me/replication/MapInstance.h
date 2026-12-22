@@ -74,7 +74,7 @@ struct ServerSettings {
         // Numeric fields (Int, UInt, quantized Float / Vec3) go as differences to the value the client confirmed.
         bool deltaCompression = true;
         // Entities farther than this from the player are sent less often: the interval grows with the distance up to
-        // farSendInterval ticks at the view distance (1: every tick everywhere; at most kMaxSendInterval). Entities in a
+        // farSendInterval ticks at the view distance (1: every tick everywhere). Entities in a
         // high-fidelity group, with a HistoryShape (lag compensation) or of the player itself are always sent every tick.
         float fullRateDistance = 40.0f;
         uint32_t farSendInterval = 3;
@@ -478,7 +478,6 @@ private:
         bool acked = false;
         std::vector<SentEntry> entries;
     };
-    static constexpr size_t kSnapshotHistory = 64;
 
     struct ServerPredicted {
         EntityId entity = kInvalidEntity;
@@ -490,7 +489,7 @@ private:
         ClientId id = kNoClient;
         EntityId viewer = kInvalidEntity;
         std::unordered_map<EntityId, EntityView> known;
-        std::array<SentSnapshot, kSnapshotHistory> history;
+        std::vector<SentSnapshot> history;  // a ring by tick: the last second (an acknowledgement takes a round trip)
         BitWriter reliableRpcs;    // queued during gameplay, flushed after replication
         BitWriter unreliableRpcs;
         // movement commands for the player's character (its viewer entity)
@@ -551,6 +550,7 @@ private:
     void writeComponentFull(BitWriter& w, const ComponentDesc& desc, const uint8_t* data, bool isOwner);
     void queueRpc(Member& m, RpcId id, std::span<const uint8_t> payload, bool reliable);
     Member* member(ClientId id);
+    void newMember(ClientId client);
     uint32_t sendInterval(EntityId e, float distSq) const;  // ServerSettings::crowd
     uint64_t replicatedMask(const ComponentDesc& desc, bool isOwner) const;
 

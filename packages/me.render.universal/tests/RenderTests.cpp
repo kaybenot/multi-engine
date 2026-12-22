@@ -1442,6 +1442,15 @@ int testGpu(const std::string& outPrefix, bool validation) {
         half.writePpm(outPrefix + "_aa_taa_half.ppm");
         std::printf("  render scale 0.5 + TAA: lit %.3f (full %.3f)\n", lum(half, lit), lum(aliased, lit));
         CHECK(std::abs(lum(half, lit) - lum(aliased, lit)) < 0.04f);
+        // ...and 2 without anti-aliasing: supersampling, four pixels behind each one shown
+        q.antiAliasing = AntiAliasing::None;
+        q.renderScale = 2.0f;
+        scene.setQuality(q);
+        frame({}, 1.0f);
+        const Image twice = frame({}, 1.0f);
+        twice.writePpm(outPrefix + "_aa_supersampled.ppm");
+        std::printf("  render scale 2: lit %.3f (full %.3f)\n", lum(twice, lit), lum(aliased, lit));
+        CHECK(std::abs(lum(twice, lit) - lum(aliased, lit)) < 0.04f);
         scene.setQuality(QualityLevel{});
         for (DrawItem& item : items) item.entity = 0;
     }
@@ -1847,12 +1856,19 @@ int testGpu(const std::string& outPrefix, bool validation) {
         view.lighting.fogVolumes = {box};
         const Image localFog = frame({}, 1.0f);
         localFog.writePpm(outPrefix + "_fog_local.ppm");
+        // the last of 200 volumes counts like the only one (the others are far away)
+        SceneFogVolume away = box;
+        away.position = {0, -5000, 0};
+        view.lighting.fogVolumes.assign(199, away);
+        view.lighting.fogVolumes.push_back(box);
+        const Image manyVolumes = frame({}, 1.0f);
         view.lighting.fogVolumes.clear();
         int bx, by;
         pixel(Vec3{-4, 0.5f, 6}, bx, by);
         auto greenness = [](std::array<float, 3> c) { return c[1] - 0.5f * (c[0] + c[2]); };
         std::printf("  local fog volume: greenness %.3f (without %.3f), outside %.3f (without %.3f)\n", greenness(localFog.color(bx, by)),
                     greenness(thinVol.color(bx, by)), greenness(localFog.color(nx, ny)), greenness(thinVol.color(nx, ny)));
+        CHECK(std::abs(greenness(manyVolumes.color(bx, by)) - greenness(localFog.color(bx, by))) < 0.01f);
         CHECK(greenness(localFog.color(bx, by)) > greenness(thinVol.color(bx, by)) + 0.1f);
         CHECK(std::abs(greenness(localFog.color(nx, ny)) - greenness(thinVol.color(nx, ny))) < 0.03f);
         view.environment = EnvironmentSettings{};
@@ -1999,6 +2015,31 @@ int testVfx(const std::string& dir, const std::string& outPrefix, bool validatio
         CHECK(g_vulkanErrors == errorsBefore);
         app.device().waitIdle();
         readback(app.device(), scene.colorImage(), W, H).writePpm(outPrefix + "_vfx_" + name + ".ppm");
+    }
+    // the number of particle lights is a quality setting, changed while an effect plays: fewer than it emits, then more
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (files[i].stem().string() != "Fireflies") continue;
+        for (const uint32_t limit : {64u, 8192u}) {
+            QualityLevel q;
+            q.vfxMaxLights = limit;
+            scene.setQuality(q);
+            SceneEffect fx;
+            fx.id = 5000;
+            fx.asset = i + 1;
+            fx.seed = 7;
+            view.lighting.effects = {fx};
+            uint32_t lights = 0;
+            for (int frame = 0; frame < 70; ++frame) {
+                app.pollEvents({});
+                app.beginUi();
+                app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { scene.render(cmd, frameIndex, view, items); });
+                if (frame >= 6) lights = std::max(lights, scene.effectStats().lights);
+                std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            }
+            std::printf("  at most %u particle lights: %u\n", limit, lights);
+            CHECK(lights > 0 && lights <= limit);
+        }
+        scene.setQuality(QualityLevel{});
     }
     view.lighting.effects.clear();
     app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });

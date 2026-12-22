@@ -232,6 +232,7 @@ struct Server::Impl {
     }
 
     bool allowRequest(const Endpoint& from, double cost, double now) {
+        if (options.requestsPerSecond <= 0.0f) return true;
         return requests[from.ip].take(cost, options.requestsPerSecond, options.requestBurst, now);
     }
 
@@ -260,7 +261,7 @@ struct Server::Impl {
             }
         }
         if (!game) {  // a new game, or one the service forgot (restarted): it keeps its code when it is still free
-            if (games.size() >= options.maxGames) {
+            if (options.maxGames && games.size() >= options.maxGames) {
                 replyError(from, Error::Full, 0);
                 return;
             }
@@ -345,7 +346,8 @@ struct Server::Impl {
             if (r->code == m.code && r->nonce == m.nonce && r->requester == from) relay = r.get();
         if (!relay) {
             const auto ofGame = std::count_if(relays.begin(), relays.end(), [&](const auto& r) { return r->code == m.code; });
-            if (relays.size() >= options.maxRelays || static_cast<uint32_t>(ofGame) >= options.maxRelaysPerGame) {
+            if ((options.maxRelays && relays.size() >= options.maxRelays) ||
+                (options.maxRelaysPerGame && static_cast<uint32_t>(ofGame) >= options.maxRelaysPerGame)) {
                 replyError(from, Error::Full, m.nonce);
                 return;
             }
@@ -424,7 +426,7 @@ struct Server::Impl {
         const Endpoint& to = fromHost ? r.guest : r.host;
         Bucket& bucket = fromHost ? r.toGuest : r.toHost;
         const double rate = options.relayBytesPerSecond;
-        if ((!fromHost && !fromGuest) || !to.valid() || !bucket.take(static_cast<double>(packet.size()), rate, rate, now)) {
+        if ((!fromHost && !fromGuest) || !to.valid() || (rate > 0.0 && !bucket.take(static_cast<double>(packet.size()), rate, rate, now))) {
             ++stats.droppedPackets;
             return;
         }

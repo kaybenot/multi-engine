@@ -2344,6 +2344,7 @@ static void testGameTypeSettings() {
     const ClientSettings localClient = clientSettings(d, true);
     CHECK(localServer.tickRate == 60 && localServer.snapshotBudgetBytes == 0);
     CHECK(std::abs(localClient.interpolationDelay - 0.025f) < 1e-4f);
+    CHECK(localServer.maxClients == 33);  // host co-op: the host and 32 friends
     CHECK(serverSettings(d).tickRate == 20 && serverSettings(d).snapshotBudgetBytes == 1200);
     CHECK(std::abs(clientSettings(d).interpolationDelay - 0.1f) < 1e-4f);
 
@@ -2370,6 +2371,73 @@ static void testGameTypeSettings() {
     CHECK(unknown.local.serverLoop == LocalServerLoop::Frame);
     unknown.read(nlohmann::json{{"local", {{"serverLoop", "thread"}}}});
     CHECK(unknown.local.serverLoop == LocalServerLoop::Thread);
+}
+
+// The engine's limits are defaults: a project sets any number of friends, tick rate, world size, message size...
+static void testLimitsAreSettings() {
+    NetworkSettings n;
+    CHECK(n.local.maxFriends == 32 && n.local.tickRate == 60);
+    n.read(nlohmann::json{{"tickRate", 1000},
+                          {"maxClients", 5000000},
+                          {"interestRadius", 5000000.0},
+                          {"snapshotBudgetBytes", 0},
+                          {"local", {{"maxFriends", 500}, {"tickRate", 480}}},
+                          {"security", {{"maxMessageKilobytes", 65536}, {"maxRewindMs", 5000}}}});
+    CHECK(n.tickRate == 1000 && n.maxClients == 5000000 && n.interestRadius == 5000000.0f && n.snapshotBudgetBytes == 0);
+    CHECK(n.local.maxFriends == 500 && n.local.tickRate == 480 && n.security.maxMessageKilobytes == 65536 && n.security.maxRewindMs == 5000.0f);
+    ProjectSettings s;
+    s.set(n);
+    ProjectSettings read;
+    read.fromJson(s.toJson());
+    CHECK(serverSettings(read, true).maxClients == 501 && serverSettings(read, true).tickRate == 480);
+    for (const uint32_t friends : {0u, UINT32_MAX}) {
+        n.local.maxFriends = friends;
+        s.set(n);
+        CHECK(serverSettings(s, true).maxClients == UINT32_MAX);
+    }
+
+    // positions: ±16 km in 2 mm steps by default, a bigger or finer world when the project asks for one
+    CHECK(PositionEncoding{}.bits() == 24);
+    NetworkSettings world;
+    world.positionRange = 1000000.0f;
+    world.positionPrecision = 0.01f;
+    s.set(world);
+    const PositionEncoding far = positionEncoding(s);
+    CHECK(far.range == 1000000.0f && far.bits() == 28);
+    ComponentRegistry components;
+    registerBuiltins(components, far);
+    components.finalize();
+    const ComponentDesc& transform = components.get(components.idOf(kTransformName));
+    Transform there, back;
+    there.position = {750000.0f, -120000.0f, 999999.0f};
+    std::vector<uint8_t> bytes;
+    {
+        BitWriter w;
+        proto::writeFields(w, transform, reinterpret_cast<const uint8_t*>(&there), ~0ull);
+        bytes.assign(w.bytes().begin(), w.bytes().end());
+    }
+    BitReader r(bytes);
+    CHECK(proto::readFields(r, transform, reinterpret_cast<uint8_t*>(&back)));
+    CHECK(std::sqrt(distanceSq(there.position, back.position)) < 0.2f);  // (floats have 6 cm steps out there)
+
+    // entities may be sent as rarely as the game likes
+    for (const uint32_t interval : {1u, 2u, 7u, 8u, 9u, 600u, 1000000u}) {
+        BitWriter w;
+        proto::writeSendInterval(w, interval);
+        const std::vector<uint8_t> packed(w.bytes().begin(), w.bytes().end());
+        BitReader reader(packed);
+        CHECK(proto::readSendInterval(reader) == interval);
+    }
+
+    // a server at 500 Hz: every tick happens, the client follows
+    demo::NativeDemoModule module({.npcCount = 5, .areaSize = 40.0f});
+    PlaySettings ps;
+    ps.clientCount = 1;
+    ps.server.tickRate = 500;
+    PlaySession session(module, ps);
+    CHECK(session.start());
+    for (int i = 0; i < 120; ++i) session.update(1.0f / 60.0f);
+    CHECK(session.server().defaultInstance()->tick() >= 950 && session.client(0).world().entityCount() > 0);
 }
 
 // A game client with a local server (gameType singleplayer): GameSession runs a LocalServer in this
@@ -4386,9 +4454,9 @@ static void testModulesAndSettings() {
     CHECK(c.get<NetworkSettings>().port == 7800 && c.findSection("MyModule"));
     c.fromJson(nlohmann::json{{"Network", {{"tickRate", 100000}, {"port", "oops"}}}});
     c.fromJson(nlohmann::json{{"Network", {{"interestRadius", 50}}}});
-    CHECK(c.get<NetworkSettings>().tickRate == 240 && c.get<NetworkSettings>().interestRadius == 50.0f);  // clamped; other keys kept
+    CHECK(c.get<NetworkSettings>().tickRate == 10000 && c.get<NetworkSettings>().interestRadius == 50.0f);  // clamped; other keys kept
     CHECK(c.get<NetworkSettings>().port == 7777);  // wrong type: the default
-    CHECK(serverSettings(c).tickRate == 240 && clientSettings(c).predictCharacter);
+    CHECK(serverSettings(c).tickRate == 10000 && clientSettings(c).predictCharacter);
     fs::remove_all(dir);
 }
 
@@ -4989,9 +5057,18 @@ static void testEventBus() {
     }, "forever");
     loop.emit(TestChain{0});
     setLogSink([](LogLevel, std::string_view) {});
-    CHECK(loop.dispatch() == EventBus::kMaxDispatchPerCall);
+    CHECK(loop.dispatch() == EventBus::kMaxEmittedPerDispatch + 1);
     setLogSink(nullptr);
-    CHECK(calls == EventBus::kMaxDispatchPerCall && loop.pending() == 1);
+    CHECK(calls == EventBus::kMaxEmittedPerDispatch + 1 && loop.pending() == 1);
+
+    // However many events a tick emitted, they are all delivered.
+    EventBus busy;
+    busy.registerType<TestDamage>("Test.Busy");
+    size_t delivered = 0;
+    busy.subscribe<TestDamage>([&](const TestDamage&) { ++delivered; }, "busy");
+    const size_t many = EventBus::kMaxEmittedPerDispatch * 2 + 5;
+    for (size_t i = 0; i < many; ++i) busy.emit(TestDamage{1, 1});
+    CHECK(busy.dispatch() == many && delivered == many && busy.pending() == 0);
 }
 
 // Hosts dispatch what gameplay emits during the tick and end the event frame.
@@ -5718,7 +5795,7 @@ static void testCrowdReplication() {
         CHECK(!back.crowd.deltaCompression && back.crowd.farSendInterval == 5 && back.crowd.priorities.size() == 1 &&
               back.crowd.priorities[0].first == "T.CrowdHot" && back.crowd.priorities[0].second == 3.0f);
         back.read(nlohmann::json::parse(R"({"crowd": {"farSendInterval": 99, "priorities": {"X": -4}}})"));
-        CHECK(back.crowd.farSendInterval == 8 && back.crowd.priorities[0].second == 0.01f);
+        CHECK(back.crowd.farSendInterval == 99 && back.crowd.priorities[0].second == 0.01f);
         ProjectSettings ps;
         ps.set(n);
         const ServerSettings server = serverSettings(ps);
@@ -6639,7 +6716,7 @@ static void testDisplayPrefs() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 2716);  // = NativeInput.Size in C# (Devices.cs)
+    CHECK(sizeof(InputState) == 3908);  // = NativeInput.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");
@@ -6826,6 +6903,7 @@ int main(int argc, char** argv) {
         {"game type and local network settings", testGameTypeSettings},
         {"client.json and server.json", testConnectionFiles},
         {"local game: client with a local server (GameSession)", testLocalServerGame},
+        {"network settings: every limit is a setting", testLimitsAreSettings},
         {"local game: host co-op (a second transport, guests)", testHostCoop},
         {"local game: server loops (frame, after commands, own thread)", testLocalServerLoops},
         {"play mode: Session (menu, StartLocal, Connect, Leave)", testPlayModeSession},

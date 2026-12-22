@@ -128,11 +128,9 @@ VfxCodeGenResult generateEffect(const VfxDocument& doc, const CodeGenOptions& op
         if (contextKind(n.type) == ContextKind::Initialize) inits.push_back(&n);
     std::stable_sort(inits.begin(), inits.end(), [](const Node* a, const Node* b) { return a->x != b->x ? a->x < b->x : a->y < b->y; });
     if (inits.empty()) err(kNoNode, "the graph has no Initialize Particle context (a particle system starts there)");
-    if (inits.size() > vfx::kMaxSystems) err(kNoNode, "too many particle systems (at most " + std::to_string(vfx::kMaxSystems) + ")");
     std::vector<SystemPlan> systems;
     std::map<NodeId, int> systemOfInit;
     for (const Node* n : inits) {
-        if (systems.size() >= vfx::kMaxSystems) break;
         SystemPlan s;
         s.init = n->id;
         systemOfInit[n->id] = static_cast<int>(systems.size());

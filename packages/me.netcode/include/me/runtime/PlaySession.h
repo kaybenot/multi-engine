@@ -13,6 +13,7 @@
 #include "me/runtime/LocalServer.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/runtime/Session.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 class PackageSet;
@@ -44,6 +45,7 @@ struct PlaySettings {
     NetConditions network;  // simulated lag / jitter / loss between server and clients
     ServerSettings server;
     ClientSettings client;
+    PositionEncoding positions;  // Network > World size
     uint64_t seed = 1;
     // Without package me.auth test clients play as the account "local", like the player of a local
     // game (gameType singleplayer / both). False: no accounts (a networked game without me.auth).
