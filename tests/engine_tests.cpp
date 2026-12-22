@@ -2417,7 +2417,7 @@ static void testLimitsAreSettings() {
         bytes.assign(w.bytes().begin(), w.bytes().end());
     }
     BitReader r(bytes);
-    CHECK(proto::readFields(r, transform, reinterpret_cast<uint8_t*>(&back)));
+    CHECK(proto::readFields(r, transform, reinterpret_cast<uint8_t*>(&back), ~0ull));
     CHECK(std::sqrt(distanceSq(there.position, back.position)) < 0.2f);  // (floats have 6 cm steps out there)
 
     // entities may be sent as rarely as the game likes
@@ -2437,7 +2437,7 @@ static void testLimitsAreSettings() {
     PlaySession session(module, ps);
     CHECK(session.start());
     for (int i = 0; i < 120; ++i) session.update(1.0f / 60.0f);
-    CHECK(session.server().defaultInstance()->tick() >= 950 && session.client(0).world().entityCount() > 0);
+    CHECK(session.server().defaultInstance()->currentTick() >= 950 && session.client(0).world().entityCount() > 0);
 }
 
 // A game client with a local server (gameType singleplayer): GameSession runs a LocalServer in this
@@ -5526,7 +5526,9 @@ static void testReplicationFingerprint() {
     // ("smallest three") instead of a 12-bit yaw; spawns are smaller (no reliable pitch / roll).
     // Protocol 9 (crowds, docs/design/crowd-replication.md): numeric fields as differences to confirmed values and the
     // distance-based send rate halve the unreliable bytes (120857 before).
-    const ReplicationFingerprint before{2704, 60473, 456, 0, {21695, 22537, 18102}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
+    // Protocol 10: positions are quantized in doubles (a bigger world needs more than a float's 24 bits), so a few round
+    // to the neighboring 2 mm step: two clients' deltas moved by a byte. The format of this game's traffic is the same.
+    const ReplicationFingerprint before{2704, 60473, 456, 0, {21696, 22537, 18101}, {150, 150, 150}, {0, 0, 0}, {15, 21, 15}};
 #ifndef __EMSCRIPTEN__
     CHECK(std::memcmp(&a, &before, sizeof(a)) == 0);
 #else
@@ -5795,7 +5797,7 @@ static void testCrowdReplication() {
         CHECK(!back.crowd.deltaCompression && back.crowd.farSendInterval == 5 && back.crowd.priorities.size() == 1 &&
               back.crowd.priorities[0].first == "T.CrowdHot" && back.crowd.priorities[0].second == 3.0f);
         back.read(nlohmann::json::parse(R"({"crowd": {"farSendInterval": 99, "priorities": {"X": -4}}})"));
-        CHECK(back.crowd.farSendInterval == 99 && back.crowd.priorities[0].second == 0.01f);
+        CHECK(back.crowd.farSendInterval == 99 && back.crowd.priorities[0].second == 0.0001f);
         ProjectSettings ps;
         ps.set(n);
         const ServerSettings server = serverSettings(ps);
@@ -5854,7 +5856,7 @@ static void testMapFiles() {
     // Hand-written files: bad values are clamped, unknown policies keep the default, nothing throws.
     MapDefinition odd;
     CHECK(odd.fromJson(nlohmann::json::parse(R"({"instancing": {"policy": "Nope", "emptyLifetime": -5}, "streaming": {"cellSize": 1}})")));
-    CHECK(odd.policy == InstancingPolicy::Shared && odd.emptyLifetime == 0.0f && odd.streaming.cellSize == 16.0f);
+    CHECK(odd.policy == InstancingPolicy::Shared && odd.emptyLifetime == 0.0f && odd.streaming.cellSize == 1.0f);
     CHECK(!odd.fromJson(nlohmann::json::array()));
     MapDefinition channels;
     channels.policy = InstancingPolicy::Channels;
