@@ -132,7 +132,8 @@ public static unsafe class Session
     }
 
     /// <summary>Connects to a game server over the network (a game with a dedicated server: multiplayer or both), or to a friend's game (<see cref="OpenToNetwork"/>; also singleplayer with Host co-op).</summary>
-    /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing), optionally followed by
+    /// <param name="address">"host" or "host:port" (the port of Project Settings &gt; Network when missing; an IPv6 address
+    /// with a port in brackets: "[2001:db8::5]:7777"), optionally followed by
     /// "#" and the server's public key in hex (its server.pub): the client then refuses any other server. "code:K7QM2X":
     /// a friend's game by its <see cref="JoinCode"/> (<see cref="ConnectWithCode"/>).</param>
     /// <returns>True when the request was taken; false (with a warning in the log) for a singleplayer game without Host co-op.</returns>

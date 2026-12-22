@@ -1,6 +1,6 @@
 # Network security: limits, encryption, lag compensation, NAT traversal
 
-Status: **implemented**: limits against abusive clients and the ENet slot fix (stage 1), encrypted connections (2), lag compensation for hitscan (3), router port mapping, UDP hole punching through a rendezvous service and a relay for host co-op (4). What is still open: section 6.3.
+Status: **implemented**: limits against abusive clients and the ENet slot fix (stage 1), encrypted connections (2), lag compensation for hitscan (3), router port mapping, UDP hole punching through a rendezvous service, a relay for host co-op and IPv6 (4). What is still open: section 6.5.
 Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Project Settings → Network, `runtime/server`,
 `runtime/client`, `runtime/rendezvous`.
 
@@ -46,7 +46,7 @@ Concerns: `me.netcode` (`ServerHost`, settings), `me.net.enet`, the editor's Pro
 | `rpcsPerSecond`, `rpcBurst` | 60, 120 | RPCs to the server per player (token bucket); more are dropped |
 | `bytesPerSecond`, `bytesBurst` | 256 KiB/s, 1 MiB (project: `kilobytesPerSecond`; the burst is four seconds' worth, at least 64 KiB) | everything a connection sends; more is dropped |
 | `maxStrikes`, `strikeDecay` | 20, 1/s | strike points before the kick (0: never) |
-| `maxConnectionsPerAddress` (`EnetServerSettings`) | 16 | ENet's `duplicatePeers`: players behind one router share an address |
+| `maxConnectionsPerAddress` (`EnetServerSettings`) | 16 | players behind one router share an address (IPv6: one /64 network) |
 | `maxMessageBytes`, `maxWaitingBytes` (`EnetServerSettings`) | 512 KiB, 4 MiB | ENet's `maximumPacketSize` and `maximumWaitingData` (defaults 32 MB each) |
 
 Also:
@@ -155,33 +155,36 @@ instead of a public STUN server plus a rendezvous endpoint in `templates/service
   more small program its developer already runs next to the dedicated server or the account service.
 - Platform lobbies (Steam) stay possible: a transport of their own, through `ITransport`.
 
-**Protocol** (`Rendezvous.h`): fixed 86-byte datagrams starting with `FF FF 'M' 'R'`, which an ENet packet never starts
-with (peer id 0xFFF with session bits and the compressed flag), so the protocol shares the game's socket with ENet: ENet's
-`intercept` callback takes them out before ENet parses anything. Every answer has the size of its request (no
-amplification).
+**Protocol** (`Rendezvous.h`, version 2; the service and the games must have the same version): fixed 164-byte datagrams
+starting with `FF FF 'M' 'R'`, which an ENet packet never starts with (peer id 0xFFF with session bits and the compressed
+flag), so the protocol shares the game's socket with ENet: ENet's `intercept` callback takes them out before ENet parses
+anything. Every answer has the size of its request (no amplification). Everything is sent to the service's IPv4 and its
+IPv6 address when its name has both (6.3).
 
 1. **Register.** A host opened to the network (`EnetServerSettings::rendezvous`) sends `Register` every 10 s (1 s until
-   the first answer). The service answers with a 6-character code (no 0/O, 1/I/L), a 16-byte token (only the holder can
-   refresh or close the code; the host keeps its code across a restart of the service) and the host's public address as
-   it saw it. The refresh also keeps the router's mapping open. `Unregister` when the game closes; 45 s without a
-   refresh forgets it.
-2. **Join.** A guest (`joinEnet`) sends `Join(code, nonce, local address)`. The service answers `JoinInfo` (the host's
-   public and LAN address, its public identity key, whether the relay is available) and sends `Introduce` (the guest's
-   public and LAN address) to the host.
-3. **Punch.** Both sides send `Punch(nonce)` to the other's addresses every 100 ms; each `Punch` with a known nonce is
-   answered with `PunchAck`. The guest connects ENet to the first address a `PunchAck` comes from (a path that works in
-   both directions; the LAN address wins on one network). 2.5 s without one: the relay.
+   the first answer) with a random 16-byte token it picked, its own addresses and the port its router forwards. The service
+   answers with a 6-character code (no 0/O, 1/I/L) and the host's public address as it saw it. The token is the game: a
+   repeated `Register` (a lost answer, the other IP version) gets the same code, only its holder can refresh or close the
+   code, and the host keeps its code across a restart of the service. The refresh also keeps the router's mapping open.
+   `Unregister` when the game closes; 45 s without a refresh forgets it.
+2. **Join.** A guest (`joinEnet`) sends `Join(code, nonce, its own addresses)`, every 0.5 s until it found a path (any of the
+   packets may be lost). The service answers `JoinInfo` (the host's addresses, its public identity key, whether the relay
+   is available) and sends `Introduce` (the guest's addresses) to the host.
+3. **Punch.** Both sides send `Punch(nonce)` to every address of the other every 100 ms; each `Punch` with a known nonce is
+   answered with `PunchAck`. The guest also punches toward an address it got a `Punch` from (a host behind a symmetric NAT
+   has another port on this path than the service saw). The guest connects ENet to the first address a `PunchAck` comes
+   from (a path that works in both directions; the LAN address wins on one network). 2.5 s without one: the relay.
 4. **Relay.** `RelayRequest(code, nonce)`: the service opens a UDP port for this guest and sends `RelayOffer(port, token)`
    to both. Both send `RelayBind(token, role)` to that port (from their game socket, so a symmetric NAT's new mapping is
    learned there); the relay answers `RelayBound` and from then on forwards every datagram from the host's bound address
    to the guest's and back. The guest connects ENet to `service:port`; the host sees the guest at that address. ENet and
-   the encryption run end to end through it, the relay only copies bytes. A direct ENet connection that times out before
-   the handshake also falls back to the relay.
+   the encryption run end to end through it, the relay only copies bytes. The two sides may use different IP versions. A
+   direct ENet connection that times out before the handshake also falls back to the relay.
 5. **The host's key.** `Register` carries the host's public identity key and `JoinInfo` passes it on; a guest without a
    key of its own pins it, so someone on the path between host and guest cannot pose as the host (the service has to be
    trusted for that, which it is anyway: it hands out the addresses).
 
-**Limits of the service:** 4096 games, 8 per public IP address; 256 relays, 16 per game; 512 KiB/s each direction of a
+**Limits of the service:** 4096 games, 8 per public IP address (IPv6: per /64); 256 relays, 16 per game; 512 KiB/s each direction of a
 relay (more is dropped); 10 requests a second per IP address (a wrong code costs 3, so guessing codes is slow: 31^6 ≈ 900
 million codes); a relay port closes after 30 s without traffic, every relay of a game closes with the game.
 
@@ -196,7 +199,7 @@ million codes); a relay port closes after 30 s without traffic, every relay of a
   `Session.JoinCode`, and `Session.ConnectWithCode(code)`.
 - `MultiEngineRendezvous [--port 7790] [--bind ADDRESS] [--relay-ports 40000-40999] [--no-relay] [--max-games N]
   [--max-relays N] [--relay-kbps N]`: built with the server (`build.sh server`), installed in the SDK's `bin/`.
-- ENet counts connections per IP address (`maxConnectionsPerAddress`, 16): every relayed guest of a host comes from the
+- The server transport counts connections per IP address (`maxConnectionsPerAddress`, 16): every relayed guest of a host comes from the
   service's address, so a host takes at most that many relayed friends (co-op hosts allow at most 64 players anyway).
 - Test: "rendezvous, hole punching and relay for host co-op" (`tests/engine_tests.cpp`): the protocol's encoding, a host
   that registers and gets its code, a guest that joins over a punched direct path (encrypted, the key from the service),
@@ -204,19 +207,70 @@ million codes); a relay port closes after 30 s without traffic, every relay of a
   pins another key (refused), and the code and relays gone when the host closes. The host co-op test checks
   `GameSession::networkReach`.
 
-### 6.3 Open
+### 6.3 IPv6 (implemented)
 
-1. **Real routers.** The test runs on one machine. Hole punching through two real NATs (and the relay behind carrier-grade
-   NAT) has to be tried with a friend over the internet: the logs on both sides say which path was taken.
-2. **IPv6.** ENet 1.3 is IPv4 only, and so is the protocol (an IPv6-only guest cannot join; most home connections are dual
-   stack).
-3. **Port prediction** for symmetric NAT on one side only (guessing the next port) is not attempted: those guests use the
+**Decision: [ENet6](https://github.com/SirLynix/enet6) instead of ENet.** ENet 1.3 stores an address in 32 bits. The
+approaches considered: patching ENet ourselves (about ten places in its core and both socket files, to maintain forever);
+keeping ENet and hiding IPv6 addresses behind 32-bit handles in our own socket file (a table an attacker can fill); and
+ENet6, a maintained fork (MIT) that keeps ENet's protocol on the wire. ENet6's limit of connections per address compares ports too and so limits nothing: the
+server transport counts them itself.
+
+- **One dual-stack socket** per host and client (IPv6 with `IPV6_V6ONLY` off; IPv4 peers appear as `::ffff:a.b.c.d`), so the
+  router's IPv4 mapping the service saw stays the game's. A machine without IPv6 gets an IPv4 socket. `--bind` /
+  `server.json` take an IPv4 or IPv6 address; empty, `0.0.0.0`, `::` and `*` mean every interface of both.
+- **Connecting to a name** with several addresses (A and AAAA) starts them a quarter of a second apart and keeps the first
+  that answers (the idea of RFC 8305), without addresses this machine has no route to. A broken IPv6 path costs 250 ms.
+- **Addresses in text:** `[2001:db8::5]:7777` or `2001:db8::5` (`parseHostPort`, `formatHostPort`): `--connect`, `client.json`,
+  `Session.Connect`.
+- **Rendezvous:** a host is known by its token, so its IPv4 and IPv6 registrations are one game with both addresses. Each
+  side also tells its own IPv6 address: IPv6 has no NAT, so that is its public address, and two players with IPv6 meet over
+  it even when the service has only IPv4. Punching still matters for IPv6, because home routers have a firewall that lets
+  only answers in. A guest with only IPv6 and a host with only IPv4 play through the relay (the service needs both).
+- **Limits per address** count an IPv6 /64 network as one address (`addressGroup`): a home gets at least that much, so
+  single addresses cost an attacker nothing. This holds for connections, games per address and request rates.
+- **Not covered:** port mapping is IPv4 only, so joining a host by its IPv6 *address* needs the port opened in the router's
+  IPv6 firewall by hand (the join code does not); link-local addresses (`fe80::`); the WebSocket server, the admin channel
+  and the remote profiler listen on IPv4.
+
+### 6.4 Tried through simulated routers
+
+`tests/nat/nat_lab.py` (Linux, root) builds a small internet from network namespaces for each scenario: the service, a
+router with NAT and a firewall before the host, another before the guest. It runs `MultiEngineRendezvous --test-host` and
+`--test-join` on both sides, which use the transport of a game, and compares the path with what those routers allow:
+
+| Host's router | Guest's router | Path |
+|---|---|---|
+| usual (port kept, only answers let in) | usual | direct |
+| symmetric NAT (another port per destination) | usual | relay |
+| usual | symmetric | relay |
+| symmetric | symmetric | relay |
+| port forwarded by hand | symmetric | direct |
+| symmetric, forwards the port on request (NAT-PMP) | usual | direct (found by this test: it took the relay) |
+| symmetric | full cone | direct (found by this test: it took the relay) |
+| the same router | the same router | direct, over the LAN |
+| symmetric, both players with IPv6 | symmetric | direct over IPv6, also with a service that has only IPv4 |
+| IPv4 and IPv6, or IPv6 only | IPv6 only | direct over IPv6 |
+| IPv4 only | IPv6 only | relay |
+| IPv6 that loses everything | usual | direct over IPv4 |
+| usual, 3 % loss in each router and direction | usual | direct |
+| usual, 0.7 s round trip | usual | direct |
+
+Fixed on the way: the two rows above; a guest never told its LAN address (its socket had no port yet when it asked); a lost
+answer to the first `Register` left a second game on the service (counted against the limit per address) until it timed
+out; a lost `Introduce` made the guest take the relay.
+
+### 6.5 Open
+
+1. **Real routers.** The simulated ones follow Linux's NAT; real ones have their own habits. To try it with a friend over the
+   internet, run the service on a public machine and `MultiEngineRendezvous --test-host` / `--test-join` on both sides (see
+   the package's documentation): no game is needed, and both sides print the path and its quality.
+2. **Port prediction** for symmetric NAT on one side only (guessing the next port) is not attempted: those guests use the
    relay.
-4. **Steam:** games on Steam would get punching and relays from Steam Networking (a transport of its own).
+3. **Steam:** games on Steam would get punching and relays from Steam Networking (a transport of its own).
 
 ## 7. Progress
 
 - Stage 1: done.
 - Stage 2: done.
 - Stage 3: done.
-- Stage 4: done: port mapping (6.1), hole punching, rendezvous, relay and the address in the C# API (6.2); open: 6.3.
+- Stage 4: done: port mapping (6.1), hole punching, rendezvous, relay and the address in the C# API (6.2), IPv6 (6.3), simulated routers (6.4); open: 6.5.

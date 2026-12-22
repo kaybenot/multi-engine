@@ -9,6 +9,12 @@
 // game's packets for a friend who cannot reach the host directly (the relay: one UDP port per friend, from
 // --relay-ports or any free port; open them in the firewall). The game's packets stay encrypted end to end.
 //
+// Trying it without a game (ConnectionTest.h), e.g. with a friend over the internet: one player runs --test-host and
+// gets a code, the other joins with it, and both see which path the connection took and how good it is:
+//
+//   MultiEngineRendezvous --test-host SERVICE[:PORT] [--port 7777] [--no-port-mapping]
+//   MultiEngineRendezvous --test-join SERVICE[:PORT] CODE [--seconds 10] [--relay-only]
+//
 // It keeps nothing on disk and needs no game files: one service can serve every game of a studio. Ctrl+C stops it.
 #include <atomic>
 #include <csignal>
@@ -20,6 +26,8 @@
 #include "me/core/Log.h"
 #include "me/net/Rendezvous.h"
 
+#include "ConnectionTest.h"
+
 using namespace me;
 
 namespace {
@@ -30,7 +38,9 @@ void onSignal(int) { g_stop = true; }
 void usage() {
     std::printf(
         "MultiEngineRendezvous [--port 7790] [--bind ADDRESS] [--relay-ports FIRST-LAST] [--no-relay]\n"
-        "                      [--max-games N] [--max-relays N] [--relay-kbps N]\n");
+        "                      [--max-games N] [--max-relays N] [--relay-kbps N]\n"
+        "MultiEngineRendezvous --test-host SERVICE[:PORT] [--port N] [--no-port-mapping]\n"
+        "MultiEngineRendezvous --test-join SERVICE[:PORT] CODE [--seconds N] [--relay-only]\n");
 }
 
 bool number(const char* text, unsigned long max, unsigned long& out) {
@@ -42,6 +52,30 @@ bool number(const char* text, unsigned long max, unsigned long& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && (std::string_view(argv[1]) == "--test-host" || std::string_view(argv[1]) == "--test-join")) {
+        const bool host = std::string_view(argv[1]) == "--test-host";
+        ConnectionTest test;
+        int at = 2;
+        if (at < argc) test.service = argv[at++];
+        if (!host && at < argc) test.code = argv[at++];
+        bool ok = !test.service.empty() && (host || !test.code.empty());
+        for (; ok && at < argc; ++at) {
+            const std::string_view arg = argv[at];
+            unsigned long n = 0;
+            if (host && arg == "--no-port-mapping") test.mapPort = false;
+            else if (!host && arg == "--relay-only") test.relayOnly = true;
+            else if (host && arg == "--port" && at + 1 < argc && number(argv[++at], 65535, n)) test.port = static_cast<uint16_t>(n);
+            else if (!host && arg == "--seconds" && at + 1 < argc && number(argv[++at], 86400, n)) test.seconds = static_cast<int>(n);
+            else ok = false;
+        }
+        if (!ok) {
+            usage();
+            return 2;
+        }
+        std::signal(SIGINT, onSignal);
+        std::signal(SIGTERM, onSignal);
+        return host ? runTestHost(test, g_stop) : runTestJoin(test, g_stop);
+    }
     rendezvous::ServerOptions options;
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];

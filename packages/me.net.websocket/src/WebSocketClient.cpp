@@ -23,7 +23,8 @@ namespace me {
 std::string webSocketUrl(const std::string& address, uint16_t webSocketPort, bool secure) {
     if (address.starts_with("ws://") || address.starts_with("wss://")) return address;
     std::string host = address;
-    if (const auto colon = host.rfind(':'); colon != std::string::npos && host.find(':') == colon) host.resize(colon);  // not IPv6
+    if (const auto close = host.find(']'); host.starts_with("[") && close != std::string::npos) host.resize(close + 1);  // [IPv6]:port
+    else if (const auto colon = host.rfind(':'); colon != std::string::npos && host.find(':') == colon) host.resize(colon);  // not IPv6
     if (host.find(':') != std::string::npos && !host.starts_with("[")) host = "[" + host + "]";
     return std::string(secure ? "wss://" : "ws://") + host + ":" + std::to_string(webSocketPort) + "/";
 }

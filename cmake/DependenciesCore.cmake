@@ -18,24 +18,28 @@ FetchContent_MakeAvailable(nlohmann_json)
 # --- zstd: compression of content packages (.mepak), shared with the web probe -----------
 include(${CMAKE_CURRENT_LIST_DIR}/DependenciesZstd.cmake)
 
-# --- ENet: UDP transport for the game server and client (reliable + unreliable channels) ----
-FetchContent_Declare(enet
-    URL https://github.com/lsalzman/enet/archive/refs/tags/v1.3.18.tar.gz
-    URL_HASH SHA256=28603c895f9ed24a846478180ee72c7376b39b4bb1287b73877e5eae7d96b0dd
+# --- ENet6: UDP transport for the game server and client (reliable + unreliable channels) ----
+# A maintained fork of ENet 1.3 (the same protocol on the wire) with IPv6: ENet itself is IPv4 only. The commit is
+# v6.1.4 plus a fix for peers that time out while they are being disconnected.
+FetchContent_Declare(enet6
+    URL https://github.com/SirLynix/enet6/archive/32db48da2a4d79e937027f925b4ecacd3c0d6b18.tar.gz
     SOURCE_SUBDIR __no_cmake__)
-FetchContent_MakeAvailable(enet)
+FetchContent_MakeAvailable(enet6)
+set(_enet ${enet6_SOURCE_DIR}/src)
 add_library(me_enet STATIC
-    ${enet_SOURCE_DIR}/callbacks.c ${enet_SOURCE_DIR}/compress.c ${enet_SOURCE_DIR}/host.c
-    ${enet_SOURCE_DIR}/list.c ${enet_SOURCE_DIR}/packet.c ${enet_SOURCE_DIR}/peer.c
-    ${enet_SOURCE_DIR}/protocol.c ${enet_SOURCE_DIR}/unix.c ${enet_SOURCE_DIR}/win32.c)
-target_include_directories(me_enet PUBLIC ${enet_SOURCE_DIR}/include)
+    ${_enet}/address.c ${_enet}/callbacks.c ${_enet}/compress.c ${_enet}/host.c ${_enet}/list.c ${_enet}/packet.c
+    ${_enet}/peer.c ${_enet}/protocol.c ${_enet}/unix.c ${_enet}/win32.c)
+target_include_directories(me_enet SYSTEM PUBLIC ${enet6_SOURCE_DIR}/include)
 if(WIN32)
     target_link_libraries(me_enet PUBLIC ws2_32 winmm)
     target_compile_definitions(me_enet PRIVATE _WINSOCK_DEPRECATED_NO_WARNINGS)
-    # ENet's win32.h defines _CRT_SECURE_NO_WARNINGS itself; C5287: its enum | enum flags (third-party code)
+    # C5287: its enum | enum flags (third-party code)
     target_compile_options(me_enet PRIVATE $<$<C_COMPILER_ID:MSVC>:/wd5287>)
 else()
-    target_compile_definitions(me_enet PRIVATE HAS_SOCKLEN_T=1)
+    target_compile_definitions(me_enet PRIVATE HAS_SOCKLEN_T=1 HAS_FCNTL=1 HAS_POLL=1 HAS_GETADDRINFO=1 HAS_GETNAMEINFO=1
+                                               HAS_INET_PTON=1 HAS_INET_NTOP=1 HAS_MSGHDR_FLAGS=1)
+    # its unix.c passes int* where POSIX has socklen_t* (the same size everywhere)
+    target_compile_options(me_enet PRIVATE -Wno-pointer-sign)
 endif()
 
 # --- Monocypher: encryption of connections (package me.net.enet: X25519, EdDSA, XChaCha20-Poly1305, BLAKE2b) -------

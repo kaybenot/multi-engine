@@ -59,7 +59,7 @@ docs/                engine-guide.md (the full tour), manual/en, tutorials/en, d
 templates/           new-project, package-repository and script templates, web/ (the .NET WebAssembly project of Web builds), prompts for AI
                      assistants (prompts/), services/AccountService
 tests/               engine tests (incl. a game over real UDP), sdk_project (a package built from the SDK), TutorialSnippets,
-                     web/ (a C# game played in headless Chromium: run-smoke.sh)
+                     web/ (a C# game played in headless Chromium: run-smoke.sh), nat/ (co-op through simulated routers: nat_lab.py)
 build.bat / build.sh building on Windows / Linux (+ SDK install); deploy.bat packages a compiled engine
 ```
 

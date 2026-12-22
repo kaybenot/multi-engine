@@ -1,9 +1,14 @@
 #pragma once
 // Plain sockets for the package's own UDP and TCP exchanges (port mapping, the rendezvous service): an owning handle,
-// Winsock start-up, waiting with poll, IPv4 names. Internal to me.net.enet.
+// Winsock start-up, waiting with poll, names and addresses of both IP versions. Internal to me.net.enet.
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <vector>
+
+#include "me/net/Rendezvous.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -115,5 +120,106 @@ inline std::string localAddressToward(const sockaddr_in& to) {
     if (::getsockname(s.s, reinterpret_cast<sockaddr*>(&local), &size) != 0) return {};
     return ipv4Text(local.sin_addr);
 }
+
+// ---------------------------------------------------------------- IPv4 and IPv6 (rendezvous::Endpoint)
+
+using rendezvous::Endpoint;
+
+struct SocketAddress {
+    sockaddr_storage storage{};
+    socklen_t size = sizeof(sockaddr_storage);
+    sockaddr* get() { return reinterpret_cast<sockaddr*>(&storage); }
+    const sockaddr* get() const { return reinterpret_cast<const sockaddr*>(&storage); }
+};
+
+inline Endpoint endpointOf(const SocketAddress& a) {
+    Endpoint e;
+    if (a.storage.ss_family == AF_INET) {
+        sockaddr_in in{};
+        std::memcpy(&in, &a.storage, sizeof(in));
+        return Endpoint::v4(ntohl(in.sin_addr.s_addr), ntohs(in.sin_port));
+    }
+    if (a.storage.ss_family == AF_INET6) {
+        sockaddr_in6 in{};
+        std::memcpy(&in, &a.storage, sizeof(in));
+        std::memcpy(e.ip.data(), &in.sin6_addr, 16);
+        e.port = ntohs(in.sin6_port);
+    }
+    return e;
+}
+
+// For a socket of the family: an IPv6 (dual-stack) socket sends to IPv4 as ::ffff:a.b.c.d. An IPv6 address on an IPv4
+// socket gives an address nothing can be sent to (size 0).
+inline SocketAddress socketAddress(const Endpoint& e, bool v6Socket) {
+    SocketAddress a;
+    if (v6Socket) {
+        sockaddr_in6 in{};
+        in.sin6_family = AF_INET6;
+        in.sin6_port = htons(e.port);
+        std::memcpy(&in.sin6_addr, e.ip.data(), 16);
+        std::memcpy(&a.storage, &in, sizeof(in));
+        a.size = sizeof(in);
+    } else if (e.isV4()) {
+        sockaddr_in in{};
+        in.sin_family = AF_INET;
+        in.sin_port = htons(e.port);
+        std::memcpy(&in.sin_addr, e.ip.data() + 12, 4);
+        std::memcpy(&a.storage, &in, sizeof(in));
+        a.size = sizeof(in);
+    } else {
+        a.size = 0;
+    }
+    return a;
+}
+
+inline bool isLinkLocal(const Endpoint& e) { return e.ip[0] == 0xFE && (e.ip[1] & 0xC0) == 0x80; }  // fe80::/10: needs an interface, not usable here
+
+// Every address of a host name (or the address itself), in the order the system prefers them (RFC 6724).
+inline std::vector<Endpoint> resolve(const std::string& host, uint16_t port) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    addrinfo* found = nullptr;
+    std::vector<Endpoint> out;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &found) != 0) return out;
+    for (const addrinfo* i = found; i; i = i->ai_next) {
+        if ((i->ai_family != AF_INET && i->ai_family != AF_INET6) || i->ai_addrlen > sizeof(sockaddr_storage)) continue;
+        SocketAddress a;
+        std::memcpy(&a.storage, i->ai_addr, i->ai_addrlen);
+        Endpoint e = endpointOf(a);
+        e.port = port;
+        if (!isLinkLocal(e) && std::find(out.begin(), out.end(), e) == out.end()) out.push_back(e);
+    }
+    freeaddrinfo(found);
+    return out;
+}
+
+// An address without a name lookup. False: not one.
+inline bool parseAddress(const std::string& text, Endpoint& out) {
+    in_addr v4{};
+    if (inet_pton(AF_INET, text.c_str(), &v4) == 1) {
+        out = Endpoint::v4(ntohl(v4.s_addr), out.port);
+        return true;
+    }
+    return inet_pton(AF_INET6, text.c_str(), out.ip.data()) == 1;
+}
+
+// "" / "*" / "0.0.0.0" / "::": every interface.
+inline bool isEveryInterface(const std::string& address) { return address.empty() || address == "*" || address == "0.0.0.0" || address == "::"; }
+
+// This machine's address on the way to `to`, with port 0. Not valid (all zeros): no route, so the system has no
+// connection of that IP version. Nothing is sent.
+inline Endpoint localAddressToward(const Endpoint& to) {
+    const bool v6 = !to.isV4();
+    Socket s(::socket(v6 ? AF_INET6 : AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+    const SocketAddress target = socketAddress(to, v6);
+    if (!s.ok() || ::connect(s.s, target.get(), target.size) != 0) return {};
+    SocketAddress local;
+    if (::getsockname(s.s, local.get(), &local.size) != 0) return {};
+    Endpoint e = endpointOf(local);
+    e.port = 0;
+    return isLinkLocal(e) ? Endpoint{} : e;
+}
+inline bool hasRoute(const Endpoint& to) { return localAddressToward(to) != Endpoint{}; }
 
 }  // namespace me::sockets
