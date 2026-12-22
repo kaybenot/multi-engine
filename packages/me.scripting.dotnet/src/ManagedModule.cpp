@@ -333,6 +333,7 @@ const abi::NativeApi& nativeApi() {
             return static_cast<uint32_t>(text.size());
         };
         a.processIsLocal = [](void* p) -> int32_t { return p && static_cast<IInstanceHost*>(p)->isLocal() ? 1 : 0; };
+        a.processIsHost = [](void* p, uint32_t client) -> int32_t { return p && static_cast<IInstanceHost*>(p)->isHost(client) ? 1 : 0; };
         a.processPaused = [](void* p) -> int32_t { return static_cast<IInstanceHost*>(p)->paused() ? 1 : 0; };
         a.processSetPaused = [](void* p, int32_t paused) { static_cast<IInstanceHost*>(p)->setPaused(paused != 0); };
         a.processTimeScale = [](void* p) -> float { return static_cast<IInstanceHost*>(p)->timeScale(); };

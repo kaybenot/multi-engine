@@ -2565,6 +2565,45 @@ static void testHostCoop() {
     CHECK(JoinedTransport::isRemote(server.connectionOfClient(guest->id())));
     CHECK(!JoinedTransport::isRemote(server.connectionOfClient(host->id())));
     CHECK(server.snapshotBudget(guest->id(), 0) == 200 && server.snapshotBudget(host->id(), 0) == 0);
+    // C#: Net.IsLocal is about the server, Net.IsHost about the player
+    CHECK(server.isLocal() && server.isHost(host->id()) && !server.isHost(guest->id()));
+    CHECK(!server.isHost(kNoClient) && !server.isHost(999));
+    // Session.RequestPause without an answer from the game's code: only the host pauses and resumes
+    guest->requestPause(true);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(!server.paused() && !guest->serverPaused());
+    host->requestPause(true);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused() && host->serverPaused() && guest->serverPaused());
+    guest->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused());
+    host->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(!server.paused() && !guest->serverPaused());
+    // GlobalSystem.OnPauseRequested: the game's own rule wins, for friends and against the host
+    struct PauseRule final : IProcessListener {
+        ServerHost& server;
+        int verdict = 1;
+        std::vector<std::pair<ClientId, bool>> left;  // who left, and whether they were still known as the host
+        explicit PauseRule(ServerHost& s) : server(s) {}
+        int onPauseRequest(ClientId, bool) override { return verdict; }
+        void onClientDisconnected(ClientId c) override { left.emplace_back(c, server.isHost(c)); }
+    };
+    auto rule = std::make_unique<PauseRule>(server);
+    PauseRule& game = *rule;
+    server.setProcessListener(std::move(rule));
+    guest->requestPause(true);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused());
+    game.verdict = 0;
+    host->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(server.paused());
+    game.verdict = -1;
+    host->requestPause(false);
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(!server.paused());
     size_t known = 0;
     instance.world().forEachEntity([&](EntityId e) { known += instance.knows(guest->id(), e) && guest->world().alive(e) ? 1 : 0; });
     std::printf("  host co-op: the guest knows %zu entities\n", known);
@@ -2578,6 +2617,7 @@ static void testHostCoop() {
     for (int i = 0; i < 30; ++i) frame();
     CHECK(server.clients().size() == 1 && host->connected());
     CHECK(guest->closed() || !guest->connected());
+    CHECK(game.left.size() == 1 && !game.left[0].second);
 
     // Open again. A friend whose client keeps a guest id (the game client: guest-id.txt next to the prefs) gets
     // the same account every time they join, so a saved game or a rejoin finds their character again.
@@ -2850,8 +2890,18 @@ static void testPlayModeSession() {
     CHECK(sessionControl()->connect(session.client(1), "203.0.113.5:7777", &error));
     for (int i = 0; i < 30; ++i) session.update(dt);
     CHECK(session.client(1).connected() && session.clientMode(1) == SessionMode::Remote);
-    CHECK(!session.server().isLocal());  // both: as the last request
+    CHECK(session.server().isLocal());  // it joined the local game of client 0, as a friend does (host co-op)
     CHECK(session.server().clients().size() == 2);
+    CHECK(session.server().isHost(session.client(0).id()) && !session.server().isHost(session.client(1).id()));
+    struct Leaving final : IProcessListener {
+        ServerHost& server;
+        int hostsLeft = 0;
+        explicit Leaving(ServerHost& s) : server(s) {}
+        void onClientDisconnected(ClientId c) override { hostsLeft += server.isHost(c) ? 1 : 0; }
+    };
+    auto listener = std::make_unique<Leaving>(session.server());
+    Leaving& leaving = *listener;
+    session.server().setProcessListener(std::move(listener));
 
     // Leave: that test client starts again offline, the play server keeps running
     sessionControl()->leave(session.client(0));
@@ -2860,6 +2910,8 @@ static void testPlayModeSession() {
     CHECK(session.clientCount() == 2);
     CHECK(session.client(0).phase() == ClientHost::Phase::Offline && session.clientMode(0) == SessionMode::None);
     CHECK(session.server().clients().size() == 1);
+    CHECK(leaving.hostsLeft == 1);  // still the host while game code heard it left (Net.IsHost in OnPlayerDisconnected)
+    CHECK(!session.server().isHost(session.client(1).id()));  // the friend does not inherit the game
     CHECK(session.client(1).connected());
     setSessionControl(nullptr);
 }

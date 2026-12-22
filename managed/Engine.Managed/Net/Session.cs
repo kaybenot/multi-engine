@@ -51,7 +51,8 @@ public readonly record struct LocalGame
 /// and its systems.</para>
 /// <para>The game's code does not change between a local and a networked game: server systems run on the
 /// local server, client systems on the client, messages and replication go through memory.
-/// Server code can tell them apart with <see cref="ServerNet.IsLocal"/>.</para>
+/// Server code can tell them apart with <see cref="ServerNet.IsLocal"/>, and the host from friends who joined with
+/// <see cref="ServerNet.IsHost"/>.</para>
 /// <para>Play mode in the editor stands in for the built game: Start mode <c>auto</c> puts test clients into
 /// the game at once (<see cref="SessionMode.Local"/> for singleplayer, <see cref="SessionMode.Remote"/>
 /// otherwise), <c>menu</c> leaves them offline. <see cref="Connect"/> joins the play server (the address is
@@ -176,8 +177,9 @@ public static unsafe class Session
     /// <para>Needs a local game (<see cref="SessionMode.Local"/>) and Player &gt; Game type <c>both</c>, or
     /// <c>singleplayer</c> with Player &gt; Host co-op (<see cref="CanOpenToNetwork"/>; friends join with
     /// <see cref="Connect"/>). The friends' players stay until <see cref="CloseToNetwork"/> or the host
-    /// leaves the game (they are disconnected then). <see cref="ServerNet.IsLocal"/> stays true, so a pause
-    /// asked by any player is granted unless <see cref="GlobalSystem.OnPauseRequested"/> decides otherwise.</para>
+    /// leaves the game (they are disconnected then). <see cref="ServerNet.IsLocal"/> stays true;
+    /// server code tells the host from friends with <see cref="ServerNet.IsHost"/>. Only the host may pause unless
+    /// <see cref="GlobalSystem.OnPauseRequested"/> decides otherwise.</para>
     /// <para>Friends on the same network join with the host's address. Over the internet the router must let them
     /// in: the engine asks it to forward the port (Project Settings &gt; Network &gt; Local game, NAT-PMP or UPnP;
     /// <see cref="PublicAddress"/> shows the result), and with a rendezvous service set there the game gets a
@@ -253,9 +255,10 @@ public static unsafe class Session
     }
 
     /// <summary>
-    /// Asks the server to pause (or resume) the game. In a local game the server agrees by itself; on a
-    /// dedicated server the game's code decides (<see cref="GlobalSystem.OnPauseRequested"/>; without an answer
-    /// it refuses: other players play on). <see cref="ClientNet.ServerPaused"/> shows the result.
+    /// Asks the server to pause (or resume) the game. The game's code decides
+    /// (<see cref="GlobalSystem.OnPauseRequested"/>); without an answer the server agrees for the host of a local game
+    /// and refuses everyone else (friends who joined it, players of a dedicated server): the others play on.
+    /// <see cref="ClientNet.ServerPaused"/> shows the result.
     /// </summary>
     /// <param name="paused">True: pause; false: resume.</param>
     /// <example>

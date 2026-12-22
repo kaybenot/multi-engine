@@ -183,6 +183,9 @@ public:
     virtual const PlayerAccount* accountOf(ClientId /*client*/) const { return nullptr; }
     // The server runs inside a game client: a local game (gameType singleplayer / both). C#: Net.IsLocal.
     virtual bool isLocal() const { return false; }
+    // The player at the computer the local game runs on, as opposed to friends who joined it over the network (host
+    // co-op). Always false on a dedicated server. C#: Net.IsHost. Thread-safe while the instances tick.
+    virtual bool isHost(ClientId /*client*/) const { return false; }
     // Unreliable bytes the player gets per tick (snapshots); `fallback` is the instance's own setting
     // (ServerSettings::snapshotBudgetBytes, 0: no limit). A local game opened to friends limits only the
     // players who come over the network. Thread-safe while the instances tick.

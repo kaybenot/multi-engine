@@ -76,6 +76,12 @@ bool PlaySession::start() {
     // Test clients may start somewhere else (Play Settings: a map / an instance per client).
     local_->server().setJoinPlacement([this](ClientId client, ConnectionId link) { return placeTestClient(client, link); });
 
+    // Every test client is in memory: the host is the one that started the local game.
+    local_->server().setHostConnection([this](ConnectionId link) {
+        auto it = clientOfLink_.find(link);
+        return it != clientOfLink_.end() && it->second == hostIndex_;
+    });
+
     for (int i = 0; i < settings_.clientCount; ++i) addClient();
     running_ = true;
     return true;
@@ -116,6 +122,7 @@ MapInstance* PlaySession::placeTestClient(ClientId client, ConnectionId link) {
 int PlaySession::addClient() {
     const int index = nextClientIndex_++;
     states_.push_back({index, initialMode()});
+    if (hostIndex_ < 0 && states_.back().mode == SessionMode::Local) hostIndex_ = index;
     clients_.push_back(makeClient(index));
     return static_cast<int>(clients_.size()) - 1;
 }
@@ -171,6 +178,7 @@ std::unique_ptr<ClientHost> PlaySession::makeClient(int index) {
 void PlaySession::removeClient(int index) {
     if (index < 0 || index >= clientCount()) return;
     notifyClientDestroyed(modules_, *clients_[index]);
+    if (states_[index].index == hostIndex_) hostIndex_ = -1;
     clients_.erase(clients_.begin() + index);  // destroying the endpoint disconnects it
     states_.erase(states_.begin() + index);
 }
@@ -215,6 +223,7 @@ bool PlaySession::startLocal(ClientHost& client, const LocalGame& game, std::str
         settings_.clientStartMaps[index] = game.map;
     }
     states_[at].mode = SessionMode::Local;
+    if (hostIndex_ < 0) hostIndex_ = states_[at].index;
     states_[at].save = game.save;
     if (!game.save.empty() && saveGameExists(game.save)) pendingLoad_ = game.save;  // between frames
     local_->server().setLocal(true);
@@ -236,7 +245,8 @@ bool PlaySession::connect(ClientHost& client, const std::string& address, std::s
         return false;
     }
     states_[at].mode = SessionMode::Remote;
-    if (settings_.gameType == GameType::Both) local_->server().setLocal(false);
+    // a local game is running: the client joins it, as a friend does (host co-op)
+    if (settings_.gameType == GameType::Both && hostIndex_ < 0) local_->server().setLocal(false);
     logInfo("play: client {} connects to {} (the play server stands in for it)", states_[at].index, address);
     return true;
 }
@@ -264,6 +274,7 @@ void PlaySession::restartLeaving() {
             notifyClientDestroyed(modules_, *clients_[at]);
             clients_[at].reset();  // disconnects; the server hears the player left
             states_[at].mode = SessionMode::None;
+            if (hostIndex_ == index) hostIndex_ = -1;
             clients_[at] = makeClient(index);
             logInfo("play: client {} left the game (offline again)", index);
             break;
@@ -280,6 +291,7 @@ void PlaySession::stop() {
     clients_.clear();
     states_.clear();
     leaving_.clear();
+    hostIndex_ = -1;
     local_.reset();
     running_ = false;
 }
