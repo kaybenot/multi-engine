@@ -18,8 +18,8 @@
 
 namespace me::audio {
 
-// blend (0..1), hrtf, airAbsorption, occlusion, reverb (toggles)
-constexpr int kSpatialParamCount = 5;
+// blend (0..1), hrtf, airAbsorption, occlusion, reverb (toggles), reflections (level)
+constexpr int kSpatialParamCount = 6;
 const ParamInfo* spatialParams();
 
 class SpatialVoiceEffect : public AudioEffect {

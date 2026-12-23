@@ -8,7 +8,8 @@
 //                  -> binaural effect (HRTF, headphones)      -> stereo
 //                     or panning effect (speakers, mono in)  -> stereo
 //   input (mono)   -> path effect (baked paths around corners, binaural or panned) -> + stereo
-//   input (mono)   -> the room's reverb, shared by every voice (below)
+//   input (mono)   -> the room's reverb, shared by every voice (below), or, for the few sounds that ask for it, a
+//                     convolution with their own reflections (SoundReflections.h)
 //
 // The reverb is one reflection effect for all voices (the listener's room has one reverb): each voice adds
 // its send, sample by sample, to a shared ring (SharedReverb), and the engine mixes the effect's output once
@@ -55,6 +56,9 @@
 #include "me/audio/Plugin.h"
 #include "me/audio/SpatialEffect.h"
 #include "me/audio/Spatializer.h"
+#include "SoundReflections.h"
+
+#include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
 #include "me/packages/Package.h"
@@ -197,14 +201,72 @@ bool insideVolume(const AcousticProbeVolume& v, Vec3 p) {
     return true;
 }
 
+// How far inside the volume `p` is from its nearest wall (meters, not counting floor and ceiling).
+float depthInVolume(const AcousticProbeVolume& v, Vec3 p) {
+    const Vec3 d = p - v.center;
+    float depth = 1e30f;
+    for (const int i : {0, 2}) {
+        const float half = std::sqrt(lengthSq(v.axes[i]));
+        depth = std::min(depth, half - std::fabs(dot(d, v.axes[i])) / std::max(half, 1e-4f));
+    }
+    return depth;
+}
+
 class SteamAudioVoice;
 
-// A loaded probe file: its header and its batch (in the simulator while the world is heard).
+using ProbeData = std::shared_ptr<const std::vector<uint8_t>>;
+
+// A loaded probe file (or a tile of one): its header and its batch (in the simulator while the world is heard).
 struct ProbeSet {
-    std::shared_ptr<const std::vector<uint8_t>> data;
+    ProbeData data;
     AcousticProbeInfo info;
     IPLProbeBatch batch = nullptr;
 };
+
+// A batch being read on a background job (it keeps the context it is made in; what nobody takes is released).
+struct LoadedProbes {
+    LoadedProbes(IPLContext c, ProbeData d) : context(iplContextRetain(c)) { set.data = std::move(d); }
+    ~LoadedProbes() {
+        if (set.batch) iplProbeBatchRelease(&set.batch);
+        iplContextRelease(&context);
+    }
+    LoadedProbes(const LoadedProbes&) = delete;
+    LoadedProbes& operator=(const LoadedProbes&) = delete;
+    void load();
+
+    IPLContext context;
+    ProbeSet set;
+    const char* error = nullptr;
+};
+struct LoadingProbes {
+    std::shared_ptr<LoadedProbes> result;
+    JobSystem::Handle job;
+};
+
+void LoadedProbes::load() {
+    const std::vector<uint8_t>* data = set.data.get();
+    if (!data || !readAcousticProbeInfo(*data, set.info) || set.info.version > kProbeFileVersion || data->size() < kProbeHeader + 8) {
+        error = "cannot be read";
+        return;
+    }
+    uint64_t size = 0;
+    std::memcpy(&size, data->data() + kProbeHeader, 8);
+    if (size == 0 || size > data->size() - kProbeHeader - 8) {
+        error = "is damaged";
+        return;
+    }
+    IPLSerializedObjectSettings so{};
+    so.data = const_cast<IPLbyte*>(reinterpret_cast<const IPLbyte*>(data->data() + kProbeHeader + 8));
+    so.size = static_cast<IPLsize>(size);
+    IPLSerializedObject object = nullptr;
+    if (iplSerializedObjectCreate(context, &so, &object) != IPL_STATUS_SUCCESS || iplProbeBatchLoad(context, object, &set.batch) != IPL_STATUS_SUCCESS) {
+        set.batch = nullptr;
+        error = "cannot be loaded";
+    } else {
+        iplProbeBatchCommit(set.batch);
+    }
+    if (object) iplSerializedObjectRelease(&object);
+}
 
 // What the reflection thread needs of a voice: its source and where the sound is (set by the main thread).
 struct VoiceSim {
@@ -212,6 +274,7 @@ struct VoiceSim {
     std::mutex mutex;
     Vec3 position, forward{0, 0, -1};
     std::atomic<bool> pathReady{false};  // its pathing outputs are for the batch in use
+    IPLProbeBatch pathBatch = nullptr;   // the batch its paths are found in (under Acoustics::simulation)
 };
 
 // The simulation side, shared by the package and its voices (main thread unless noted).
@@ -231,6 +294,8 @@ struct Acoustics {
     bool pathing = true;        // baked paths of probes, where there are some
     float pathingGain = 1.0f;
     bool binauralReverb = true; // the convolution reverb decoded with the HRTF (else panned to the speakers)
+    bool ownReflections = true; // sounds may have reflections of their own (SpatialParams::reflections)
+    SoundReflectionSettings reflections;
 
     IPLContext context = nullptr;
     IPLAudioSettings audio{};
@@ -256,20 +321,29 @@ struct Acoustics {
     bool pendingGeometry = false;
     std::vector<AcousticBox> geometry;
     std::vector<AcousticMesh> geometryMeshes;
+    // baked probes: the files (or tiles of them) wanted now, and those a background job is loading
     bool pendingProbes = false;
-    std::vector<std::shared_ptr<const std::vector<uint8_t>>> probeData;
+    std::vector<ProbeData> probeData;
+    std::vector<LoadingProbes> loading;
+    std::set<const void*> brokenProbes;  // could not be loaded: said once
     std::set<SteamAudioVoice*> voices;  // added to the simulator
     // guarded by `simulation`: what the reflection thread works with
     std::vector<std::shared_ptr<VoiceSim>> simVoices;
     std::vector<ProbeSet> probeSets;  // in the simulator
-    const ProbeSet* pathingSet = nullptr;  // the batch the voices' paths were last found in
 
     // the reflection thread and its results (read by voices on the audio thread)
     std::thread thread;
     std::mutex wake;
     std::condition_variable cv;
     bool quit = false;
-    AcousticListener listener;  // guarded by wake
+    bool soundWaits = false;      // guarded by wake: a sound got a reflection slot and has no response yet
+    bool mainWaits = false;       // guarded by wake: the main thread has structural changes and found the simulation busy
+    AcousticListener listener;    // guarded by wake
+
+    // reflections per sound: made when the first sound asks for them (main thread, under `simulation`)
+    std::unique_ptr<SoundReflections> sounds;
+    std::atomic<SoundReflections*> soundsReady{nullptr};  // the same, for the audio thread
+    bool soundsWanted = false, soundsFailed = false;      // main thread
     std::atomic<float> reverbTimes[3]{0.0f, 0.0f, 0.0f};
     std::atomic<bool> reverbValid{false};
     std::atomic<bool> bakedReverb{false};  // the reverb comes from probes now
@@ -294,11 +368,10 @@ struct Acoustics {
         IPLint32 irSize = 0;
         std::vector<float> send;      // a ring of mono samples
         uint64_t cursor = 0;          // where this block's sends begin
-        uint64_t taken = 0;           // sends before here went into the effect
+        uint64_t taken = 0;           // sends before here went into the effect (a multiple of the block size)
         std::vector<float> in, out;   // one block, mono
         std::vector<float> ambi;      // convolution: one block of each ambisonic channel
         std::vector<float> stereo;    // one block of each of the 2 output channels
-        uint32_t inFill = 0;
         std::vector<float> ready;     // the effect's output waiting to be mixed (a ring of stereo frames)
         size_t readyRead = 0, readyCount = 0;  // in frames
         uint64_t silentFrames = 0;    // since a send was last audible
@@ -310,11 +383,27 @@ struct Acoustics {
         std::lock_guard lock(listenerAudio);
         return listenerSpace;
     }
-    // The probe set (with `reverb` or `pathing`) whose volume has the point, or null. Under `simulation`.
+    // The probe set (with `reverb` or `pathing`) whose volume has the point, or null: the finest where several have it,
+    // and of tiles that overlap the one the point is deepest in. Under `simulation`.
     const ProbeSet* probeSetAt(Vec3 p, bool wantPathing) const {
+        const ProbeSet* best = nullptr;
+        float bestDepth = 0.0f;
+        for (const ProbeSet& set : probeSets) {
+            if (!(wantPathing ? set.info.pathing : set.info.reverb) || !insideVolume(set.info.volume, p)) continue;
+            const float depth = depthInVolume(set.info.volume, p);
+            const float finer = best ? best->info.volume.spacing - set.info.volume.spacing : 1.0f;
+            if (finer < -1e-3f || (finer <= 1e-3f && depth <= bestDepth)) continue;
+            best = &set;
+            bestDepth = depth;
+        }
+        return best;
+    }
+    // The ambisonic order every baked response around the point has (Steam Audio blends the probes of all of them).
+    int bakedOrderAt(Vec3 p) const {
+        int lowest = order;
         for (const ProbeSet& set : probeSets)
-            if (set.batch && (wantPathing ? set.info.pathing : set.info.reverb) && insideVolume(set.info.volume, p)) return &set;
-        return nullptr;
+            if (set.info.reverb && insideVolume(set.info.volume, p)) lowest = std::min(lowest, set.info.order);
+        return std::max(1, lowest);
     }
 };
 
@@ -358,6 +447,7 @@ public:
 
     ~SteamAudioVoice() override {
         if (Acoustics* a = acoustics_.get()) {  // main thread
+            if (a->sounds) a->sounds->release(reflections_);  // its echoes ring out
             std::erase(a->pendingAdd, this);
             if (a->voices.erase(this) && sim_) a->pendingRemove.push_back(sim_);  // removed when the simulator is idle
             else if (sim_ && sim_->source) iplSourceRelease(&sim_->source);
@@ -376,6 +466,7 @@ public:
 
     // Main thread: where the source is for the next direct simulation (and the pathing of the reflection thread).
     void update(const SpatialParams& p) override {
+        updateReflections(p);
         if (!sim_) return;
         const Acoustics& a = *acoustics_;
         {
@@ -397,6 +488,30 @@ public:
         iplSourceSetInputs(sim_->source, IPL_SIMULATIONFLAGS_DIRECT, &in);
     }
 
+    // Main thread: a slot for the sound's own reflections while it wants them (the loudest sounds get them).
+    void updateReflections(const SpatialParams& p) {
+        Acoustics* a = acoustics_.get();
+        if (!a || !a->ownReflections) return;
+        const float score = p.reflections * std::clamp(p.spatialBlend, 0.0f, 1.0f) * p.distanceGain * p.volume;
+        const bool has = reflections_.handle.load(std::memory_order_relaxed) != 0;
+        if (!(p.reflections > 0.0f) || !a->hasGeometry.load()) {
+            // (it keeps the slot until the audio thread has gone back to the room's reverb)
+            if (has && ownShare_.load(std::memory_order_acquire) <= 0.0f) a->sounds->release(reflections_);
+            return;
+        }
+        if (!a->sounds) {
+            a->soundsWanted = true;  // made in the package's update()
+        } else if (has) {
+            a->sounds->move(reflections_, score, p.source, p.sourceForward);
+        } else if (score > 1e-4f && a->sounds->give(reflections_, score, p.source, p.sourceForward)) {
+            {
+                std::lock_guard lock(a->wake);
+                a->soundWaits = true;
+            }
+            a->cv.notify_all();
+        }
+    }
+
     // Main thread, after a direct simulation: its results for the audio thread.
     void takeResults() {
         IPLSimulationOutputs out{};
@@ -409,27 +524,7 @@ public:
 
     void process(const SpatialParams& params, const float* in, float* out, uint32_t frames) override {
         const uint32_t frame = static_cast<uint32_t>(settings_.frameSize);
-        // the room's reverb takes the sound before the walls between it and the listener: mono, a little
-        // louder than the direct sound far away (reverb fills the room). Into the ring all voices share.
-        if (Acoustics* a = acoustics_.get(); a && a->shared.effect && params.reverb && params.spatialBlend > 0.0f &&
-                                             a->reverbValid.load(std::memory_order_acquire)) {
-            Acoustics::SharedReverb& s = a->shared;
-            const float send = std::sqrt(std::max(0.0f, params.distanceGain)) * a->reverbGain * std::clamp(params.spatialBlend, 0.0f, 1.0f);
-            const size_t size = s.send.size();
-            const uint32_t n = static_cast<uint32_t>(std::min<size_t>(frames, size / 2));
-            size_t at = static_cast<size_t>(s.cursor % size);
-            if (channels_ == 2) {
-                for (uint32_t i = 0; i < n; ++i) {
-                    s.send[at] += send * 0.5f * (in[i * 2] + in[i * 2 + 1]);
-                    if (++at == size) at = 0;
-                }
-            } else {
-                for (uint32_t i = 0; i < n; ++i) {
-                    s.send[at] += send * in[i];
-                    if (++at == size) at = 0;
-                }
-            }
-        }
+        sendToReverb(params, in, frames);
         uint32_t done = 0;
         while (done < frames) {
             // take input up to the end of the block
@@ -454,6 +549,52 @@ public:
 
 private:
     size_t ringFrames() const { return ring_.size() / 2; }
+
+    // The sound (mono, before the walls between it and the listener) into the room's reverb, a ring all voices share,
+    // or into the slot of its own reflections; from one to the other smoothly.
+    void sendToReverb(const SpatialParams& p, const float* in, uint32_t frames) {
+        Acoustics* a = acoustics_.get();
+        if (!a || a->shared.send.empty()) return;
+        Acoustics::SharedReverb& s = a->shared;
+        const float blend = std::clamp(p.spatialBlend, 0.0f, 1.0f);
+        SoundReflections* sounds = a->soundsReady.load(std::memory_order_acquire);
+        SoundReflections::Slot* slot = sounds ? sounds->sending(reflections_, s.cursor) : nullptr;
+        const bool own = slot && p.reflections > 0.0f && a->hasGeometry.load(std::memory_order_relaxed);
+        // a little louder than the direct sound far away (reverb fills the room)
+        const bool room = s.effect && p.reverb && blend > 0.0f && a->reverbValid.load(std::memory_order_acquire);
+        const float roomGain = room ? std::sqrt(std::max(0.0f, p.distanceGain)) * a->reverbGain * blend : 0.0f;
+        // the simulated response has the distance in it (1 / the length of each echo's way): what the event's own curve
+        // makes louder or quieter than that goes on top
+        const float distance = std::sqrt(lengthSq(p.source - p.listener));
+        const float ownGain = own ? p.reflections * a->reflections.gain * p.distanceGain * std::max(1.0f, distance) * blend : ownGain_;
+        float share = ownShare_.load(std::memory_order_relaxed);
+        if (!sent_) {  // the sound begins: where it belongs at once
+            sent_ = true;
+            share = own ? 1.0f : 0.0f;
+            ownGain_ = ownGain;
+        }
+        if (!room && !slot) {
+            ownShare_.store(own ? share : 0.0f, std::memory_order_release);
+            return;
+        }
+        const float target = own ? 1.0f : 0.0f;
+        const float step = 1.0f / (0.03f * static_cast<float>(settings_.samplingRate));
+        const float gainStep = (ownGain - ownGain_) / static_cast<float>(std::max(1u, frames));
+        const size_t size = s.send.size(), slotSize = slot ? slot->send.size() : 1;
+        const uint32_t n = static_cast<uint32_t>(std::min<size_t>(frames, size / 2));
+        size_t at = static_cast<size_t>(s.cursor % size), slotAt = static_cast<size_t>(s.cursor % slotSize);
+        for (uint32_t i = 0; i < n; ++i) {
+            const float v = channels_ == 2 ? 0.5f * (in[i * 2] + in[i * 2 + 1]) : in[i];
+            if (share != target) share = share < target ? std::min(target, share + step) : std::max(target, share - step);
+            ownGain_ += gainStep;
+            if (room) s.send[at] += roomGain * (1.0f - share) * v;
+            if (slot) slot->send[slotAt] += ownGain_ * share * v;
+            if (++at == size) at = 0;
+            if (++slotAt == slotSize) slotAt = 0;
+        }
+        ownGain_ = ownGain;
+        ownShare_.store(share, std::memory_order_release);
+    }
 
     void processBlock(const SpatialParams& p) {
         const uint32_t frame = static_cast<uint32_t>(settings_.frameSize);
@@ -563,6 +704,11 @@ private:
     std::atomic<float> occlusion_{1.0f};
     std::atomic<float> transmission_[3]{1.0f, 1.0f, 1.0f};
     std::atomic<bool> simulated_{false};
+    // the sound's own reflections: its slot, how much of the sound goes there (0: all into the room's reverb), its gain
+    SoundReflections::Client reflections_;
+    std::atomic<float> ownShare_{0.0f};
+    float ownGain_ = 0.0f;  // audio thread
+    bool sent_ = false;     // audio thread
     std::vector<float> in_[2], mono_, out_[2], path_[2];  // one block, deinterleaved
     uint32_t inFill_ = 0;
     std::vector<float> ring_;  // output waiting to be played, interleaved stereo
@@ -577,7 +723,7 @@ std::unique_ptr<SpatialVoice> steamAudioVoice(uint32_t channels) {
 }
 std::unique_ptr<AudioEffect> makeSteamAudioEffect() { return std::make_unique<SpatialVoiceEffect>(&steamAudioVoice); }
 const PluginInfo kSteamAudioInfo{"me.steamaudio", "Steam Audio", "Spatial", 1, PluginKind::Effect, kPluginSpatial, spatialParams(), kSpatialParamCount,
-                                 "Binaural 3D (HRTF), air absorption, occlusion through the scene's acoustic geometry, baked paths and the room's reverb."};
+                                 "Binaural 3D (HRTF), air absorption, occlusion through the scene's acoustic geometry, baked paths, the room's reverb or the sound's own reflections."};
 
 // A bake's progress callback: the share of the whole bake this stage is, and the context to cancel in.
 struct BakeProgress {
@@ -696,6 +842,17 @@ public:
             a->pathing = s.value("pathing", true);
             a->pathingGain = std::clamp(s.value("pathingGain", a->pathingGain), 0.0f, 4.0f);
             a->binauralReverb = s.value("binauralReverb", true);
+            SoundReflectionSettings& r = a->reflections;
+            a->ownReflections = s.value("reflections", true);
+            r.maxSounds = std::max(0, s.value("reflectionsMaxSounds", r.maxSounds));
+            r.rays = std::max(1, s.value("reflectionsRays", r.rays));
+            r.bounces = std::max(1, s.value("reflectionsBounces", r.bounces));
+            r.duration = std::max(0.05f, s.value("reflectionsDuration", r.duration));
+            r.order = std::clamp(s.value("reflectionsOrder", r.order), 1, 3);  // (3: as far as Steam Audio's decoder goes)
+            r.gain = std::max(0.0f, s.value("reflectionsGain", r.gain));
+            r.interval = std::max(0.0f, s.value("reflectionsInterval", r.interval));
+            r.threads = std::max(1, s.value("reflectionsThreads", r.threads));
+            a->ownReflections = a->ownReflections && r.maxSounds > 0;
         }
         // a convolution reverb's response costs memory and time per second of it: shorter than a parametric one
         if (a->convolution) a->reverbDuration = std::min(a->reverbDuration, 2.0f);
@@ -719,6 +876,13 @@ public:
         if (iplSimulatorCreate(context_, &ss, &a->simulator) != IPL_STATUS_SUCCESS) {
             logWarn("steam audio: the acoustic simulation cannot start: no occlusion or reverb");
             return;
+        }
+        if (a->reverb || a->ownReflections) {  // what processReverb() mixes through
+            Acoustics::SharedReverb& s = a->shared;
+            const size_t frame = static_cast<size_t>(settings_.frameSize);
+            s.send.assign(std::max<size_t>(frame * 16, 16384), 0.0f);
+            s.stereo.assign(frame * 2, 0.0f);
+            s.ready.assign(std::max<size_t>(frame * 16, 16384) * 2, 0.0f);
         }
         if (a->reverb) {
             IPLSourceSettings ls{};
@@ -744,12 +908,9 @@ public:
                 }
                 if (ok) {
                     const size_t frame = static_cast<size_t>(settings_.frameSize);
-                    s.send.assign(std::max<size_t>(frame * 16, 16384), 0.0f);
                     s.in.assign(frame, 0.0f);
                     s.out.assign(frame, 0.0f);
                     s.ambi.assign(frame * static_cast<size_t>(ambisonicChannels(a->order)), 0.0f);
-                    s.stereo.assign(frame * 2, 0.0f);
-                    s.ready.assign(std::max<size_t>(frame * 16, 16384) * 2, 0.0f);
                 } else {
                     s.effect = nullptr;
                     s.decode = nullptr;
@@ -759,7 +920,7 @@ public:
                 a->reverb = false;
             }
         }
-        if (a->reverb || a->pathing) a->thread = std::thread([raw = a.get()] { reflectionThread(*raw); });
+        if (a->reverb || a->pathing || a->ownReflections) a->thread = std::thread([raw = a.get()] { reflectionThread(*raw); });
         acoustics_ = std::move(a);
     }
 
@@ -779,7 +940,15 @@ public:
         }
         a->pendingRemove.clear();
         a->simVoices.clear();
-        clearProbeSets(*a);
+        a->soundsReady.store(nullptr);
+        a->sounds.reset();
+        for (ProbeSet& set : a->probeSets) {
+            iplSimulatorRemoveProbeBatch(a->simulator, set.batch);
+            iplProbeBatchRelease(&set.batch);
+        }
+        a->probeSets.clear();
+        for (const LoadingProbes& l : a->loading) JobSystem::instance().wait(l.job);  // (this library may be unloaded next)
+        a->loading.clear();
         if (a->shared.effect) iplReflectionEffectRelease(&a->shared.effect);  // the engine took its reverb node away before stop()
         if (a->shared.decode) iplAmbisonicsDecodeEffectRelease(&a->shared.decode);
         if (a->listenerSource) iplSourceRelease(&a->listenerSource);
@@ -795,87 +964,104 @@ public:
     // probes there, else traced in the geometry) and the paths of every sound through the probes around the
     // listener, a few times a second, on this thread.
     static void reflectionThread(Acoustics& a) {
+        using clock = std::chrono::steady_clock;
+        auto after = [](float seconds) { return clock::now() + std::chrono::microseconds(static_cast<int64_t>(seconds * 1e6f)); };
+        clock::time_point roomDue = after(a.reverbInterval), soundsDue = after(a.reflections.interval);
         std::unique_lock wakeLock(a.wake);
         while (!a.quit) {
-            a.cv.wait_for(wakeLock, std::chrono::milliseconds(static_cast<int>(a.reverbInterval * 1000.0f)));
+            // the main thread found the simulation busy: it goes first (it asks once a frame)
+            if (a.mainWaits) a.cv.wait_for(wakeLock, std::chrono::milliseconds(100), [&] { return a.quit || !a.mainWaits; });
+            a.cv.wait_until(wakeLock, a.soundsReady.load() ? std::min(roomDue, soundsDue) : roomDue, [&] { return a.quit || a.soundWaits; });
             if (a.quit) break;
             const AcousticListener l = a.listener;
+            const bool now = a.soundWaits;
+            a.soundWaits = false;
             wakeLock.unlock();
-            {
+            // the sounds' own reflections first: one that just started waits for its echoes
+            if (SoundReflections* sounds = a.soundsReady.load(); sounds && (now || clock::now() >= soundsDue)) {
                 std::lock_guard sim(a.simulation);
-                IPLSimulationSharedInputs shared{};
-                shared.listener = coordinates(l.position, l.forward, l.up);
-                shared.numRays = a.reverbRays;
-                shared.numBounces = a.reverbBounces;
-                shared.duration = a.reverbDuration;
-                shared.order = a.convolution ? a.order : 1;
-                shared.irradianceMinDistance = 1.0f;
-                // ---- the reverb
-                const ProbeSet* baked = a.listenerSource ? a.probeSetAt(l.position, false) : nullptr;
-                // the order of this response: a lower one is in use before the run (the audio thread reads fewer
-                // channels of the last response), a higher one after it (the response has them then)
-                const int order = a.convolution && baked ? std::clamp(baked->info.order, 1, a.order) : shared.order;
-                shared.order = order;
-                if (order < a.reverbOrder.load()) a.reverbOrder.store(order, std::memory_order_release);
-                if (a.listenerSource && (baked || a.hasGeometry.load())) {
-                    iplSimulatorSetSharedInputs(a.simulator, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared);
-                    IPLSimulationInputs in{};
-                    in.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
-                    in.source = shared.listener;
-                    in.reverbScale[0] = in.reverbScale[1] = in.reverbScale[2] = 1.0f;
-                    in.baked = baked ? IPL_TRUE : IPL_FALSE;
-                    in.bakedDataIdentifier = reverbLayer();
-                    iplSourceSetInputs(a.listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
-                    iplSimulatorRunReflections(a.simulator);
-                    a.reverbOrder.store(order, std::memory_order_release);
-                    IPLSimulationOutputs out{};
-                    iplSourceGetOutputs(a.listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &out);
-                    float longest = 0.0f;
-                    for (int b = 0; b < 3; ++b) {
-                        const float t = std::clamp(out.reflections.reverbTimes[b], 0.0f, 10.0f);
-                        a.reverbTimes[b].store(t, std::memory_order_relaxed);
-                        longest = std::max(longest, t);
-                    }
-                    // a convolution reverb has its response (reverb times are not estimated for it)
-                    a.reverbValid.store(a.convolution ? true : longest > 0.01f, std::memory_order_release);
-                    a.bakedReverb.store(baked != nullptr, std::memory_order_relaxed);
-                } else {
-                    a.reverbValid.store(false, std::memory_order_release);
-                    a.bakedReverb.store(false, std::memory_order_relaxed);
-                }
-                // ---- the paths: every sound, through the probes of the volume the listener is in
-                const ProbeSet* paths = a.pathing ? a.probeSetAt(l.position, true) : nullptr;
-                if (paths != a.pathingSet || paths) {
-                    for (const auto& v : a.simVoices) {
-                        IPLSimulationInputs in{};
-                        {
-                            std::lock_guard lock(v->mutex);
-                            in.source = coordinates(v->position, v->forward, {0, 1, 0});
-                        }
-                        in.flags = paths ? IPL_SIMULATIONFLAGS_PATHING : static_cast<IPLSimulationFlags>(0);
-                        in.distanceAttenuationModel.type = IPL_DISTANCEATTENUATIONTYPE_DEFAULT;
-                        in.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
-                        in.pathingProbes = paths ? paths->batch : nullptr;
-                        in.visRadius = 0.5f;
-                        in.visThreshold = 0.1f;
-                        in.visRange = paths ? paths->info.volume.spacing * 4.0f + 10.0f : 0.0f;
-                        in.pathingOrder = paths ? std::min(paths->info.order, a.order) : 1;
-                        in.enableValidation = IPL_FALSE;
-                        in.findAlternatePaths = IPL_FALSE;
-                        iplSourceSetInputs(v->source, IPL_SIMULATIONFLAGS_PATHING, &in);
-                        if (!paths) v->pathReady.store(false, std::memory_order_release);
-                    }
-                    a.pathingSet = paths;
-                }
-                if (paths && !a.simVoices.empty()) {
-                    iplSimulatorSetSharedInputs(a.simulator, IPL_SIMULATIONFLAGS_PATHING, &shared);
-                    iplSimulatorRunPathing(a.simulator);
-                    for (const auto& v : a.simVoices) v->pathReady.store(true, std::memory_order_release);
-                }
-                a.pathingActive.store(paths != nullptr, std::memory_order_release);
+                if (a.hasGeometry.load()) sounds->simulate(coordinates(l.position, l.forward, l.up));
+                soundsDue = after(std::max(0.005f, a.reflections.interval));
+            }
+            if (clock::now() >= roomDue) {
+                std::lock_guard sim(a.simulation);
+                simulateRoom(a, l);
+                roomDue = after(a.reverbInterval);
             }
             wakeLock.lock();
         }
+    }
+
+    static void simulateRoom(Acoustics& a, const AcousticListener& l) {
+        IPLSimulationSharedInputs shared{};
+        shared.listener = coordinates(l.position, l.forward, l.up);
+        shared.numRays = a.reverbRays;
+        shared.numBounces = a.reverbBounces;
+        shared.duration = a.reverbDuration;
+        shared.order = a.convolution ? a.order : 1;
+        shared.irradianceMinDistance = 1.0f;
+        // ---- the reverb
+        const ProbeSet* baked = a.listenerSource ? a.probeSetAt(l.position, false) : nullptr;
+        // the order of this response: a lower one is in use before the run (the audio thread reads fewer
+        // channels of the last response), a higher one after it (the response has them then)
+        const int order = a.convolution && baked ? a.bakedOrderAt(l.position) : shared.order;
+        shared.order = order;
+        if (order < a.reverbOrder.load()) a.reverbOrder.store(order, std::memory_order_release);
+        if (a.listenerSource && (baked || a.hasGeometry.load())) {
+            iplSimulatorSetSharedInputs(a.simulator, IPL_SIMULATIONFLAGS_REFLECTIONS, &shared);
+            IPLSimulationInputs in{};
+            in.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+            in.source = shared.listener;
+            in.reverbScale[0] = in.reverbScale[1] = in.reverbScale[2] = 1.0f;
+            in.baked = baked ? IPL_TRUE : IPL_FALSE;
+            in.bakedDataIdentifier = reverbLayer();
+            iplSourceSetInputs(a.listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &in);
+            iplSimulatorRunReflections(a.simulator);
+            a.reverbOrder.store(order, std::memory_order_release);
+            IPLSimulationOutputs out{};
+            iplSourceGetOutputs(a.listenerSource, IPL_SIMULATIONFLAGS_REFLECTIONS, &out);
+            float longest = 0.0f;
+            for (int b = 0; b < 3; ++b) {
+                const float t = std::clamp(out.reflections.reverbTimes[b], 0.0f, 10.0f);
+                a.reverbTimes[b].store(t, std::memory_order_relaxed);
+                longest = std::max(longest, t);
+            }
+            // a convolution reverb has its response (reverb times are not estimated for it)
+            a.reverbValid.store(a.convolution ? true : longest > 0.01f, std::memory_order_release);
+            a.bakedReverb.store(baked != nullptr, std::memory_order_relaxed);
+        } else {
+            a.reverbValid.store(false, std::memory_order_release);
+            a.bakedReverb.store(false, std::memory_order_relaxed);
+        }
+        // ---- the paths: every sound, through the probes of the volume the listener is in
+        const ProbeSet* paths = a.pathing ? a.probeSetAt(l.position, true) : nullptr;
+        for (const auto& v : a.simVoices) {
+            if (!paths && !v->pathBatch) continue;  // it has none and gets none
+            IPLSimulationInputs in{};
+            {
+                std::lock_guard lock(v->mutex);
+                in.source = coordinates(v->position, v->forward, {0, 1, 0});
+            }
+            in.flags = paths ? IPL_SIMULATIONFLAGS_PATHING : static_cast<IPLSimulationFlags>(0);
+            in.distanceAttenuationModel.type = IPL_DISTANCEATTENUATIONTYPE_DEFAULT;
+            in.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
+            in.pathingProbes = paths ? paths->batch : nullptr;
+            in.visRadius = 0.5f;
+            in.visThreshold = 0.1f;
+            in.visRange = paths ? paths->info.volume.spacing * 4.0f + 10.0f : 0.0f;
+            in.pathingOrder = paths ? std::min(paths->info.order, a.order) : 1;
+            in.enableValidation = IPL_FALSE;
+            in.findAlternatePaths = IPL_FALSE;
+            iplSourceSetInputs(v->source, IPL_SIMULATIONFLAGS_PATHING, &in);
+            v->pathBatch = in.pathingProbes;
+            if (!paths) v->pathReady.store(false, std::memory_order_release);
+        }
+        if (paths && !a.simVoices.empty()) {
+            iplSimulatorSetSharedInputs(a.simulator, IPL_SIMULATIONFLAGS_PATHING, &shared);
+            iplSimulatorRunPathing(a.simulator);
+            for (const auto& v : a.simVoices) v->pathReady.store(true, std::memory_order_release);
+        }
+        a.pathingActive.store(paths != nullptr, std::memory_order_release);
     }
 
     // The scene after a change of the geometry (the simulator must be idle): the boxes' mesh is made again, and
@@ -889,6 +1075,7 @@ public:
                 return;
             }
             iplSimulatorSetScene(a.simulator, a.scene);
+            if (a.sounds) a.sounds->setScene(a.scene);
         }
         // ---- boxes
         if (a.mesh) {
@@ -937,57 +1124,61 @@ public:
         }
     }
 
-    static void clearProbeSets(Acoustics& a) {
-        for (ProbeSet& set : a.probeSets)
-            if (set.batch) {
-                if (a.simulator) iplSimulatorRemoveProbeBatch(a.simulator, set.batch);
-                iplProbeBatchRelease(&set.batch);
-            }
-        a.probeSets.clear();
-        a.pathingSet = nullptr;
-        a.probes.store(0);
+    // Background jobs for the probe files wanted now that are neither in the simulator nor on their way.
+    static void loadProbes(Acoustics& a) {
+        std::erase_if(a.brokenProbes, [&](const void* p) { return std::none_of(a.probeData.begin(), a.probeData.end(), [&](const ProbeData& d) { return d.get() == p; }); });
+        for (const ProbeData& data : a.probeData) {
+            if (a.brokenProbes.count(data.get())) continue;
+            if (std::any_of(a.probeSets.begin(), a.probeSets.end(), [&](const ProbeSet& s) { return s.data == data; })) continue;
+            if (std::any_of(a.loading.begin(), a.loading.end(), [&](const LoadingProbes& l) { return l.result->set.data == data; })) continue;
+            auto result = std::make_shared<LoadedProbes>(a.context, data);
+            a.loading.push_back({result, JobSystem::instance().run([result] { result->load(); }, JobSystem::Priority::Background)});
+        }
+    }
+    static bool probesArrived(const Acoustics& a) {
+        return std::any_of(a.loading.begin(), a.loading.end(), [](const LoadingProbes& l) { return l.job.done(); });
     }
 
-    // The probe files of the world heard into the simulator (the simulator must be idle).
-    void applyProbes(Acoustics& a) {
-        // paths found in a batch that leaves must not be used: the voices forget them first
-        a.pathingActive.store(false);
-        for (const auto& v : a.simVoices) {
-            IPLSimulationInputs in{};
-            iplSourceSetInputs(v->source, IPL_SIMULATIONFLAGS_PATHING, &in);
-            v->pathReady.store(false);
+    // Probe files that are not wanted any more leave the simulator, loaded ones go in (the simulator must be idle).
+    // The others stay as they are: where the listener is, nothing is interrupted.
+    static void applyProbes(Acoustics& a) {
+        for (auto it = a.probeSets.begin(); it != a.probeSets.end();) {
+            if (std::find(a.probeData.begin(), a.probeData.end(), it->data) != a.probeData.end()) {
+                ++it;
+                continue;
+            }
+            // paths found in it must not be used: the voices forget them first
+            for (const auto& v : a.simVoices) {
+                if (v->pathBatch != it->batch) continue;
+                IPLSimulationInputs in{};
+                iplSourceSetInputs(v->source, IPL_SIMULATIONFLAGS_PATHING, &in);
+                v->pathBatch = nullptr;
+                v->pathReady.store(false);
+            }
+            iplSimulatorRemoveProbeBatch(a.simulator, it->batch);
+            iplProbeBatchRelease(&it->batch);
+            it = a.probeSets.erase(it);
         }
-        clearProbeSets(a);
+        for (auto it = a.loading.begin(); it != a.loading.end();) {
+            if (!it->job.done()) {
+                ++it;
+                continue;
+            }
+            LoadedProbes& loaded = *it->result;
+            if (std::find(a.probeData.begin(), a.probeData.end(), loaded.set.data) == a.probeData.end()) {
+                // the listener went elsewhere meanwhile
+            } else if (loaded.set.batch) {
+                iplSimulatorAddProbeBatch(a.simulator, loaded.set.batch);
+                a.probeSets.push_back(loaded.set);
+                loaded.set.batch = nullptr;  // ours now
+            } else {
+                logWarn("steam audio: a baked probe file {} (bake it again)", loaded.error ? loaded.error : "cannot be loaded");
+                a.brokenProbes.insert(loaded.set.data.get());
+            }
+            it = a.loading.erase(it);
+        }
         int probes = 0;
-        for (const auto& data : a.probeData) {
-            ProbeSet set;
-            set.data = data;
-            if (!data || !readAcousticProbeInfo(*data, set.info) || set.info.version > kProbeFileVersion || data->size() < kProbeHeader + 8) {
-                logWarn("steam audio: a baked probe file cannot be read (bake it again)");
-                continue;
-            }
-            uint64_t size = 0;
-            std::memcpy(&size, data->data() + kProbeHeader, 8);
-            if (size == 0 || size > data->size() - kProbeHeader - 8) {
-                logWarn("steam audio: a baked probe file is damaged (bake it again)");
-                continue;
-            }
-            IPLSerializedObjectSettings so{};
-            so.data = const_cast<IPLbyte*>(reinterpret_cast<const IPLbyte*>(data->data() + kProbeHeader + 8));
-            so.size = static_cast<IPLsize>(size);
-            IPLSerializedObject object = nullptr;
-            if (iplSerializedObjectCreate(a.context, &so, &object) != IPL_STATUS_SUCCESS) continue;
-            if (iplProbeBatchLoad(a.context, object, &set.batch) != IPL_STATUS_SUCCESS) set.batch = nullptr;
-            iplSerializedObjectRelease(&object);
-            if (!set.batch) {
-                logWarn("steam audio: a baked probe file cannot be loaded (bake it again)");
-                continue;
-            }
-            iplProbeBatchCommit(set.batch);
-            iplSimulatorAddProbeBatch(a.simulator, set.batch);
-            probes += iplProbeBatchGetNumProbes(set.batch);
-            a.probeSets.push_back(std::move(set));
-        }
+        for (const ProbeSet& set : a.probeSets) probes += iplProbeBatchGetNumProbes(set.batch);
         a.probes.store(probes);
     }
 
@@ -1010,23 +1201,26 @@ public:
     // effect; its output, a block of the frame size at a time, is handed out as it is asked for.
     bool processReverb(float* out, uint32_t frames) override {
         Acoustics* a = acoustics_.get();
-        if (!a || !a->shared.effect) return false;
+        if (!a || a->shared.send.empty()) return false;
         Acoustics::SharedReverb& s = a->shared;
+        SoundReflections* sounds = a->soundsReady.load(std::memory_order_acquire);
         const uint32_t frame = static_cast<uint32_t>(settings_.frameSize);
         const size_t sendSize = s.send.size(), readyFrames = s.ready.size() / 2;
         // sends written before the cursor are complete: into the effect, block by block
-        if (s.cursor - s.taken > sendSize) s.taken = s.cursor - sendSize;  // never read (a stall): dropped
-        while (s.taken < s.cursor) {
-            const size_t at = static_cast<size_t>(s.taken % sendSize);
-            const float v = s.send[at];
-            s.send[at] = 0.0f;
-            ++s.taken;
-            s.silentFrames = std::fabs(v) > 1e-5f ? 0 : s.silentFrames + 1;
-            s.in[s.inFill++] = v;
-            if (s.inFill < frame) continue;
-            s.inFill = 0;
+        if (s.cursor - s.taken > sendSize) {  // never read (a stall): dropped
+            std::fill(s.send.begin(), s.send.end(), 0.0f);
+            s.taken = s.cursor / frame * frame;
+        }
+        while (s.taken + frame <= s.cursor) {
+            const uint64_t blockStart = s.taken;
+            for (uint32_t i = 0; i < frame; ++i, ++s.taken) {
+                float& v = s.send[static_cast<size_t>(s.taken % sendSize)];
+                s.silentFrames = std::fabs(v) > 1e-5f ? 0 : s.silentFrames + 1;
+                if (s.effect) s.in[i] = v;
+                v = 0.0f;
+            }
             // a silent room is not computed: after its tail (the reverb's length) nothing more comes out
-            const bool active = s.silentFrames < static_cast<uint64_t>(s.irSize) + frame * 2;
+            bool active = s.effect && s.silentFrames < static_cast<uint64_t>(s.irSize) + frame * 2;
             float* left = s.stereo.data();
             float* right = s.stereo.data() + frame;
             if (active && a->convolution) {
@@ -1078,6 +1272,8 @@ public:
             } else {
                 std::fill(s.stereo.begin(), s.stereo.end(), 0.0f);
             }
+            // the sounds with reflections of their own
+            if (sounds && sounds->mixBlock(blockStart, a->audioListener(), left, right)) active = true;
             s.ringing = active;
             if (s.readyCount + frame > readyFrames) {  // nobody takes the output (cannot happen while the engine mixes)
                 s.readyRead = 0;
@@ -1110,8 +1306,13 @@ public:
     void update(const AcousticListener& listener) override {
         Acoustics* a = acoustics_.get();
         if (!a) return;
-        // structural changes when the reflection thread is not simulating (else next frame)
-        if ((a->pendingGeometry || a->pendingProbes || !a->pendingAdd.empty() || !a->pendingRemove.empty()) && a->simulation.try_lock()) {
+        if (a->pendingProbes) loadProbes(*a);
+        const bool probesChange = a->pendingProbes || probesArrived(*a);
+        const bool makeSounds = a->soundsWanted && !a->sounds && !a->soundsFailed;
+        // structural changes when the reflection thread is not simulating (else next frame: it lets us go first then)
+        const bool changes = a->pendingGeometry || probesChange || makeSounds || !a->pendingAdd.empty() || !a->pendingRemove.empty();
+        const bool applied = changes && a->simulation.try_lock();
+        if (applied) {
             if (a->pendingGeometry) applyGeometry(*a);
             for (auto& v : a->pendingRemove) {
                 std::erase(a->simVoices, v);
@@ -1123,8 +1324,14 @@ public:
                 a->voices.insert(v);
                 a->simVoices.push_back(v->sim());
             }
-            if (a->pendingProbes) applyProbes(*a);
-            else if (!a->pendingAdd.empty()) a->pathingSet = nullptr;  // new voices get their pathing inputs next time
+            if (probesChange) applyProbes(*a);
+            if (makeSounds) {
+                a->sounds = SoundReflections::create(a->context, a->hrtf, a->audio, a->reflections, a->binauralReverb);
+                a->soundsFailed = !a->sounds;
+                if (!a->sounds) logWarn("steam audio: the reflections of sounds cannot start: they get the room's reverb");
+                else if (a->scene) a->sounds->setScene(a->scene);
+                a->soundsReady.store(a->sounds.get(), std::memory_order_release);
+            }
             a->pendingRemove.clear();
             a->pendingAdd.clear();
             a->pendingGeometry = false;
@@ -1135,7 +1342,9 @@ public:
         {
             std::lock_guard lock(a->wake);
             a->listener = listener;
+            a->mainWaits = changes && !applied;
         }
+        if (applied) a->cv.notify_all();
         {
             std::lock_guard lock(a->listenerAudio);
             a->listenerSpace = coordinates(listener.position, listener.forward, listener.up);
@@ -1177,6 +1386,7 @@ public:
             s += ", no reverb here";
         }
         if (a->pathingActive.load()) s += ", pathing";
+        if (const int own = a->sounds ? a->sounds->inUse() : 0; own > 0) s += ", " + std::to_string(own) + (own == 1 ? " sound" : " sounds") + " with own reflections";
         return s;
     }
 
@@ -1255,6 +1465,7 @@ public:
         if (iplProbeArrayCreate(r.context, &r.array) != IPL_STATUS_SUCCESS) return fail("iplProbeArrayCreate failed");
         iplProbeArrayGenerateProbes(r.array, r.scene, &gp);
         const int probes = iplProbeArrayGetNumProbes(r.array);
+        result.empty = probes <= 0;
         if (probes <= 0) return fail("no probe could be placed: the volume has no floor (acoustic geometry) inside it");
         if (iplProbeBatchCreate(r.context, &r.batch) != IPL_STATUS_SUCCESS) return fail("iplProbeBatchCreate failed");
         iplProbeBatchAddProbeArray(r.batch, r.array);

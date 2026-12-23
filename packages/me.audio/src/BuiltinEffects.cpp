@@ -417,6 +417,7 @@ const ParamInfo kSpatialParams[] = {
     {"airAbsorption", "Air absorption", "", 0.0f, 1.0f, 1.0f, ParamScale::Linear, ParamType::Toggle, nullptr, 0, false},
     {"occlusion", "Occlusion", "", 0.0f, 1.0f, 1.0f, ParamScale::Linear, ParamType::Toggle, nullptr, 0, false},
     {"reverb", "Reverb from the geometry", "", 0.0f, 1.0f, 1.0f, ParamScale::Linear, ParamType::Toggle, nullptr, 0, false},
+    {"reflections", "Own reflections", "%", 0.0f, 4.0f, 0.0f, ParamScale::Linear, ParamType::Float, nullptr, 0, false},
 };
 }  // namespace
 

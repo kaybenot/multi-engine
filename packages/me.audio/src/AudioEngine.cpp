@@ -1680,6 +1680,8 @@ struct AudioEngine::Impl {
         p.airAbsorption = d.airAbsorption;
         p.occlusion = d.occlusion;
         p.reverb = d.reverb;
+        p.reflections = d.reflections;
+        p.volume = inst.silent() ? 0.0f : inst.baseGain * inst.userGain;
         // an explicit spatializer element's settings win over the event's 3D fields
         for (const EffectElement& e : d.chain) {
             const PluginFactory* f = findPlugin(e.plugin);
@@ -1689,6 +1691,7 @@ struct AudioEngine::Impl {
             p.airAbsorption = e.param("airAbsorption", p.airAbsorption ? 1.0f : 0.0f) > 0.5f;
             p.occlusion = e.param("occlusion", p.occlusion ? 1.0f : 0.0f) > 0.5f;
             p.reverb = e.param("reverb", p.reverb ? 1.0f : 0.0f) > 0.5f;
+            p.reflections = e.param("reflections", p.reflections);
         }
         if (updateVoice) inst.node->spatialEffect()->spatialUpdate(p);
         inst.node->setSpatial(p);

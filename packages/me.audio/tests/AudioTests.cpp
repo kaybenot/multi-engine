@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/audio/AcousticTiles.h"
 #include "me/audio/AudioEngine.h"
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
@@ -39,6 +40,7 @@
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
 #include "me/core/JobSystem.h"  // kThreads
+#include "me/core/VirtualFiles.h"
 #include "ModProgram.h"
 #include "me/testing/Check.h"
 
@@ -481,9 +483,14 @@ void testSnapshots(AssetId toneId, AssetId highId) {
 bool g_ringing = false;
 struct FakeVoice final : SpatialVoice {
     void process(const SpatialParams&, const float* in, float* out, uint32_t frames) override { std::copy(in, in + frames * 2, out); }
-    void update(const SpatialParams& p) override { lastReverb = p.reverb; }
+    void update(const SpatialParams& p) override {
+        lastReverb = p.reverb;
+        lastReflections = p.reflections;
+        lastVolume = p.volume;
+    }
     bool ringing() const override { return g_ringing; }
     static inline bool lastReverb = false;
+    static inline float lastReflections = 0.0f, lastVolume = 0.0f;
 };
 struct FakeSpatializer final : Spatializer {
     const char* name() const override { return "fake"; }
@@ -507,6 +514,10 @@ void testAcoustics(AssetId toneId) {
     AudioEventDesc e;
     e.reverb = false;
     CHECK(!AudioEventDesc::fromJson(e.toJson()).reverb && AudioEventDesc{}.reverb);
+    e.reflections = 1.5f;  // the sound's own echoes: off unless an event asks for them, any level
+    CHECK(near(AudioEventDesc::fromJson(e.toJson()).reflections, 1.5f) && AudioEventDesc{}.reflections == 0.0f);
+    e.reflections = -1.0f;
+    CHECK(AudioEventDesc::fromJson(e.toJson()).reflections == 0.0f);
 
     // the box of a component: its center moved by "center" in the entity's space (scaled, turned)
     {
@@ -642,6 +653,7 @@ void testAcoustics(AssetId toneId) {
     auto d = timelineEvent();
     d->spatial = true;
     d->reverb = false;
+    d->reflections = 0.75f;
     d->tracks[0].clips.push_back(instrument(toneId, 0.0f, 0.1f));
     PlayParams p;
     p.owner = &other;
@@ -649,6 +661,7 @@ void testAcoustics(AssetId toneId) {
     g_ringing = true;
     const InstanceId id = engine.play(0x8001, d, p);
     CHECK(id != 0 && engine.stats().voices3d == 1 && !FakeVoice::lastReverb);
+    CHECK(near(FakeVoice::lastReflections, 0.75f) && FakeVoice::lastVolume > 0.0f);
     run(0.3f);
     CHECK(engine.playing(id));
     g_ringing = false;
@@ -659,6 +672,7 @@ void testAcoustics(AssetId toneId) {
     setSpatializer(nullptr);
 }
 
+#include "AcousticTileTests.inl"
 #include "EngineTests.inl"
 #include "LegacyRender.inl"
 #include "ClipTests.inl"
@@ -879,6 +893,7 @@ void testEngine() {
     testVoicesAndMixer(root, toneId, shortId, highId, ev->id);
     testNested(assets, root, toneId, shortId);
     testSoundBanks(assets, root, toneId, shortId, highId);
+    testAcousticTiles(assets, root);  // (refreshes the assets: `ev` is no longer valid)
 
     engine.shutdown();
     CHECK(!engine.running());

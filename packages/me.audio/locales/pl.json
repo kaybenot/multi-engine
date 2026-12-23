@@ -1062,6 +1062,21 @@
     "Where Acoustic Probes were baked with pathing, sounds behind walls reach the listener around corners and through doors.": "Tam, gdzie sondy akustyczne wypalono ze ścieżkami, dźwięki zza ścian docierają do słuchacza zza rogu i przez drzwi.",
     "pathing": "ścieżki",
     "reverb": "pogłos",
-    "reverb + pathing": "pogłos + ścieżki"
+    "reverb + pathing": "pogłos + ścieżki",
+    "Own reflections": "Własne odbicia",
+    "The echoes of the place this sound is in, traced from where it is, instead of the reverb of the listener's room: a shot in a canyon, steps in the hall next door. 1 = as simulated, 0 = off. It costs CPU for each sound: the project settings say how many have it at once (Audio, Acoustics).": "Echa miejsca, w którym jest ten dźwięk, liczone od jego pozycji, zamiast pogłosu pomieszczenia słuchacza: strzał w kanionie, kroki w hali obok. 1 = jak w symulacji, 0 = wyłączone. Każdy taki dźwięk kosztuje CPU: ile może ich być naraz, mówią ustawienia projektu (Dźwięk, Akustyka).",
+    "Reflections per sound": "Odbicia per dźwięk",
+    "Events with Own reflections (their 3D settings) get the echoes of the place they are in, instead of the reverb of the listener's room.": "Zdarzenia z własnymi odbiciami (w ustawieniach 3D) dostają echa miejsca, w którym są, zamiast pogłosu pomieszczenia słuchacza.",
+    "Sounds at once": "Dźwięków naraz",
+    "The loudest ones that ask for it; the others play in the room's reverb. Each costs CPU and memory.": "Najgłośniejsze z tych, które tego chcą; pozostałe grają w pogłosie pomieszczenia. Każdy kosztuje CPU i pamięć.",
+    "Reflections level": "Poziom odbić",
+    "Longest echo (s)": "Najdłuższe echo (s)",
+    "Traced again after (s)": "Liczone ponownie co (s)",
+    "How often the echoes follow sounds that move. A sound that starts is traced at once.": "Jak często echa nadążają za ruchomymi dźwiękami. Dźwięk, który się zaczyna, jest liczony od razu.",
+    "Threads": "Wątki",
+    "A larger volume is baked in tiles of at most this many meters, which load around the listener: faster to bake, less memory. 0 = in one piece.": "Większa objętość jest wypalana w kaflach o boku co najwyżej tylu metrów, wczytywanych wokół słuchacza: szybsze wypalanie, mniej pamięci. 0 = w jednym kawałku.",
+    "How far a tile reaches into its neighbours (meters): sounds that far beyond its border are still heard around corners.": "Jak daleko kafel wchodzi w sąsiednie (metry): dźwięki tak daleko za jego granicą nadal słychać zza rogu.",
+    "Tiles nearer to the listener than this are in memory (meters): farther for fast vehicles. 0 = always all of them.": "Kafle bliżej słuchacza niż tyle są w pamięci (metry): dalej dla szybkich pojazdów. 0 = zawsze wszystkie.",
+    "In {} tiles, loaded around the listener": "W {} kaflach, wczytywanych wokół słuchacza"
   }
 }

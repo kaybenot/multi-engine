@@ -10,6 +10,7 @@
 #include <imgui.h>
 
 #include "EditorApp.h"
+#include "DotNetSdk.h"
 #include "mcp/McpServer.h"
 #include "EditorHelpers.h"
 #include "LogBuffer.h"
@@ -163,7 +164,15 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                 return Step::More;
             }
             endLoadPackages();
+            checkRevokedKeys();
             writeEngineProps();  // after the packages: their C# assemblies are referenced there
+            {
+                std::string from, error;  // a project from an engine with an older .NET (its scripts are built again)
+                if (updateScriptsFramework(project_.scriptsDir() / "Directory.Build.props", kDotNetSdkMajor, &from, &error))
+                    logInfo("{}", trf("Scripts/Directory.Build.props: the scripts are now built for .NET {} (was {}).", kDotNetSdkMajor, from));
+                else if (!error.empty())
+                    logError("{}", error);
+            }
             refreshAiFiles();    // Library/AI/api-overview.md for AI assistants (also after an engine update)
             {
                 // editor extensions in Scripts/Editor or a package's Scripts/Editor: Game.Editor builds them

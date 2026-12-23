@@ -49,7 +49,8 @@ texture cameras that do not draw every frame. The camera half (render textures, 
    cameras with the same interval over frames by entity id. A skipped camera keeps its render target (and the texture
    its picture); a camera that skipped frames draws with a cut (no TAA blend with a stale history). Considered: a time
    interval in seconds (rejected: frames are what the cost is counted in, and a frame interval never draws twice in
-   one frame); a cheaper quality level per camera (left for later).
+   one frame); a cheaper quality level per camera (left for later; done since, see
+   [render-targets.md](render-targets.md) §6).
 
 ## 3. Layout
 

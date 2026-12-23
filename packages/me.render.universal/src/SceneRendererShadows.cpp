@@ -47,8 +47,7 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
     }
     stats_.shadowLights = static_cast<uint32_t>(planner.lights().size());
     if (planner.cascades().empty() && planner.views().empty()) {
-        planner.resolveCache(false);  // forget tiles: nothing keeps them this frame
-        return;
+        return;  // (the atlas keeps its tiles: nothing is drawn over them)
     }
 
     selectShadowCasters(view, settings, shadowMaps_.cascadeResolution, shadowMaps_.format, opaqueCount, stats_, build_.gpuCulling);

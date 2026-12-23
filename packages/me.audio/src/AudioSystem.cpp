@@ -9,6 +9,7 @@
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/Mesh.h"
+#include "me/audio/AcousticTiles.h"
 #include "me/audio/AudioComponents.h"
 #include "me/core/Log.h"
 #include "me/core/Math.h"
@@ -529,36 +530,122 @@ void AudioSystem::updateGeometry(World& world) {
     AudioEngine::instance().setGeometry(owner(), boxes_, meshes_);
 }
 
-// The baked files of the world's AcousticProbes to the engine (read when they first appear, or were baked again).
+// A baked file of an AcousticProbes: its table of tiles, and the tiles near the listener.
+struct AudioSystem::ProbeFile {
+    struct Table {
+        AcousticProbeFile file;
+        std::string error;
+    };
+    struct Tile {
+        std::shared_ptr<const std::vector<uint8_t>> data;  // in memory: the engine has it
+        std::shared_ptr<std::vector<uint8_t>> loading;     // what the job writes (empty when it failed)
+        JobSystem::Handle job;
+        bool broken = false;
+    };
+    fs::path path;
+    float loadDistance = 0.0f;  // of the components that use it (0: everything)
+    uint64_t seen = 0;
+    std::shared_ptr<Table> table;
+    JobSystem::Handle tableJob;
+    std::vector<Tile> tiles;  // once the table is read
+    bool broken = false;
+};
+
+// The baked acoustics around the listener to the engine: of each AcousticProbes' file, the tiles nearer than its load
+// distance (a tile stays until the listener is a quarter farther away, so walking along a border loads nothing twice).
 void AudioSystem::updateProbes(World& world) {
-    std::vector<AssetId> ids;
-    if (probesId_ != kInvalidComponent)
-        for (EntityId e : world.entitiesWith(probesId_))
-            if (const auto* p = static_cast<const AcousticProbes*>(world.get(probesId_, e)); p && p->data) ids.push_back(p->data);
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    constexpr float kKeep = 1.25f;
     const uint64_t generation = g_probeGeneration.load();
-    if (ids == probeIds_ && generation == probeGeneration_) return;
-    if (generation != probeGeneration_) probeFiles_.clear();
-    probeGeneration_ = generation;
-    probeIds_ = ids;
-    std::vector<std::shared_ptr<const std::vector<uint8_t>>> data;
+    bool changed = false;
+    if (generation != probeGeneration_) {  // baked again
+        changed = !probeFiles_.empty();
+        probeFiles_.clear();  // (jobs still reading hold what they write)
+        probeGeneration_ = generation;
+    }
+    ++probePass_;
     const AssetDatabase* assets = activeAssets();
-    for (AssetId id : ids) {
-        auto& file = probeFiles_[id];
-        if (!file) {
-            const AssetInfo* info = assets ? assets->find(id) : nullptr;
-            auto bytes = std::make_shared<std::vector<uint8_t>>();
-            std::string error;
-            if (!info || !vfs::read(info->path, *bytes, &error)) {
-                logWarn("audio: the baked acoustics {} cannot be read{}{}", AssetDatabase::idToString(id), error.empty() ? "" : ": ", error);
+    if (probesId_ != kInvalidComponent)
+        for (EntityId e : world.entitiesWith(probesId_)) {
+            const auto* p = static_cast<const AcousticProbes*>(world.get(probesId_, e));
+            if (!p || !p->data) continue;
+            auto& file = probeFiles_[p->data];
+            if (!file) {
+                file = std::make_unique<ProbeFile>();
+                if (const AssetInfo* info = assets ? assets->find(p->data) : nullptr) {
+                    file->path = info->path;
+                    file->table = std::make_shared<ProbeFile::Table>();
+                    file->tableJob = JobSystem::instance().run(
+                        [table = file->table, path = file->path] {
+                            const std::unique_ptr<vfs::File> f = vfs::open(path, &table->error);
+                            if (f && !readAcousticProbeFile(*f, table->file) && table->error.empty()) table->error = "not a baked file of this version (bake it again)";
+                        },
+                        JobSystem::Priority::Background);
+                } else {
+                    file->broken = true;
+                    logWarn("audio: the baked acoustics {} are not in the project", AssetDatabase::idToString(p->data));
+                }
+            }
+            const float distance = std::max(0.0f, p->loadDistance);
+            if (file->seen != probePass_) file->loadDistance = distance;
+            else file->loadDistance = file->loadDistance == 0.0f || distance == 0.0f ? 0.0f : std::max(file->loadDistance, distance);
+            file->seen = probePass_;
+        }
+    if (std::erase_if(probeFiles_, [&](const auto& entry) { return entry.second->seen != probePass_; }) > 0) changed = true;
+
+    std::vector<std::pair<float, std::pair<ProbeFile*, size_t>>> wanted;  // tiles to read, by distance
+    for (auto& [id, file] : probeFiles_) {
+        if (file->broken || !file->table) continue;
+        if (file->tiles.empty()) {
+            if (!file->tableJob.done()) continue;
+            if (!file->table->error.empty()) {
+                logWarn("audio: the baked acoustics {} cannot be read: {}", AssetDatabase::idToString(id), file->table->error);
+                file->broken = true;
                 continue;
             }
-            file = std::move(bytes);
+            file->tiles.resize(file->table->file.tiles.size());
         }
-        data.push_back(file);
+        for (size_t i = 0; i < file->tiles.size(); ++i) {
+            ProbeFile::Tile& tile = file->tiles[i];
+            if (tile.broken) continue;
+            const float distance = file->loadDistance > 0.0f ? distanceToVolume(file->table->file.tiles[i].volume, listener_.position) : 0.0f;
+            const bool close = distance <= file->loadDistance * (tile.data || tile.loading ? kKeep : 1.0f);
+            if (!close) {
+                changed = changed || tile.data;
+                tile = {};
+            } else if (tile.loading && tile.job.done()) {
+                if (tile.loading->empty()) {
+                    logWarn("audio: a tile of the baked acoustics {} cannot be read", AssetDatabase::idToString(id));
+                    tile.broken = true;
+                } else {
+                    tile.data = std::move(tile.loading);
+                    changed = true;
+                }
+                tile.loading.reset();
+                tile.job = {};
+            } else if (!tile.data && !tile.loading) {
+                wanted.push_back({distance, {file.get(), i}});
+            }
+        }
     }
-    std::erase_if(probeFiles_, [&](const auto& entry) { return !std::binary_search(ids.begin(), ids.end(), entry.first); });
+    std::sort(wanted.begin(), wanted.end());
+    for (const auto& [distance, which] : wanted) {
+        ProbeFile::Tile& tile = which.first->tiles[which.second];
+        const AcousticTile& at = which.first->table->file.tiles[which.second];
+        tile.loading = std::make_shared<std::vector<uint8_t>>();
+        tile.job = JobSystem::instance().run(
+            [out = tile.loading, path = which.first->path, offset = at.offset, size = static_cast<size_t>(at.size)] {
+                const std::unique_ptr<vfs::File> f = vfs::open(path);
+                if (!f) return;
+                out->resize(size);
+                if (f->read(offset, out->data(), size) != size) out->clear();
+            },
+            JobSystem::Priority::Background);
+    }
+    if (!changed) return;
+    std::vector<std::shared_ptr<const std::vector<uint8_t>>> data;
+    for (const auto& [id, file] : probeFiles_)
+        for (const ProbeFile::Tile& tile : file->tiles)
+            if (tile.data) data.push_back(tile.data);
     AudioEngine::instance().setProbes(owner(), std::move(data));
 }
 

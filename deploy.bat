@@ -11,7 +11,7 @@ rem  It is the installed engine (cmake --install, see cmake\Sdk.cmake): the edit
 rem  GameClient, package libraries, C#, shaders, the shader compiler, templates, documentation
 rem  and the SDK for C++ packages. No sources. The editor detects that it runs from such a copy
 rem  (installedEngineDir() in editor\include\me\editor\Platform.h), so the folder can be
-rem  unpacked anywhere. The recipient needs only the .NET 8 SDK and a GPU with Vulkan 1.1+
+rem  unpacked anywhere. The recipient needs only the .NET 11 SDK and a GPU with Vulkan 1.1+
 rem  (details in scripts\deploy\FIRST-STEPS.txt, which goes into the package).
 rem ===========================================================================
 setlocal EnableDelayedExpansion

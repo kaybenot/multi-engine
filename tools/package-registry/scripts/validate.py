@@ -6,6 +6,8 @@ is downloaded, its SHA-256 compared, it is unpacked safely and its package.json 
   validate.py index.json                        rules only
   validate.py index.json --download [--base <old index.json>]
                                                 also the release files (only versions not in the old index)
+  ... --allow-key-changes                       the maintainer agreed to a new publicKey of a package, or to trust a
+                                                revoked key again (pull requests: the label "key-change")
 """
 import hashlib
 import io
@@ -23,7 +25,41 @@ import package_signature  # noqa: E402
 ID = re.compile(r"^[a-z0-9_-]+(\.[a-z0-9_-]+)*$")
 VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)([-+].*)?$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+DATE = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$")
 MAX_ARCHIVE = 512 * 1024 * 1024
+
+
+def is_key(key) -> bool:
+    return isinstance(key, str) and key.startswith("ed25519:") and len(key) == 72 and bool(HEX64.match(key[8:].lower()))
+
+
+def revoked_keys(index) -> set:
+    """the signing keys nobody may use any more, in lowercase"""
+    entries = index.get("revokedKeys", [])
+    return {e["key"].lower() for e in entries if isinstance(e, dict) and is_key(e.get("key"))} if isinstance(entries, list) else set()
+
+
+def revoked_rules(entries) -> list:
+    if not isinstance(entries, list):
+        return ['"revokedKeys" must be an array']
+    errors, seen = [], set()
+    for e in entries:
+        key = e.get("key") if isinstance(e, dict) else None
+        where = f"revoked key {key if isinstance(key, str) and key else '?'}"
+        if not is_key(key):
+            errors.append(f'{where}: "key" must be "ed25519:<64 hex digits>"')
+        elif key.lower() in seen:
+            errors.append(f"{where}: listed twice")
+        else:
+            seen.add(key.lower())
+        if not isinstance(e, dict):
+            continue
+        if not isinstance(e.get("date"), str) or not DATE.fullmatch(e["date"]):
+            errors.append(f'{where}: "date" must be the day it was revoked (YYYY-MM-DD)')
+        reason = e.get("reason")
+        if not isinstance(reason, str) or not reason or any(ord(c) < 0x20 for c in reason):
+            errors.append(f'{where}: "reason" must say in one line why it was revoked')
+    return errors
 
 
 def rules(index) -> list:
@@ -32,6 +68,8 @@ def rules(index) -> list:
         return ["the index is not a JSON object"]
     if index.get("schema") != 1:
         errors.append('"schema" must be 1')
+    if "revokedKeys" in index:
+        errors += revoked_rules(index["revokedKeys"])
     packages = index.get("packages")
     if not isinstance(packages, list):
         return errors + ['"packages" must be an array']
@@ -61,8 +99,7 @@ def rules(index) -> list:
         doc = p.get("documentation", "")
         if doc and (not isinstance(doc, str) or not doc.startswith("https://")):
             errors.append(f'{where}: "documentation" must be an https URL')
-        key = p.get("publicKey", "")
-        if not isinstance(key, str) or not key.startswith("ed25519:") or not HEX64.match(key[8:].lower()) or len(key) != 72:
+        if not is_key(p.get("publicKey")):
             errors.append(f'{where}: "publicKey" must be "ed25519:<64 hex digits>"')
         versions = p.get("versions")
         if not isinstance(versions, list) or not versions:
@@ -141,15 +178,26 @@ def check_release(package: dict, version: dict) -> list:
         return errors
 
 
-def changes(base: dict, index: dict) -> list:
-    """what a pull request may not change: published versions, and a package's key (only the maintainer, by hand)"""
+def changes(base: dict, index: dict, allow_key_changes: bool = False) -> list:
+    """what a pull request may not change: published versions, and a package's key or a revoked key (only with the
+    maintainer's agreement); and nothing new may be signed with a revoked key"""
     errors = []
+    revoked = revoked_keys(index)
+    if not allow_key_changes:
+        for key in sorted(revoked_keys(base) - revoked):
+            errors.append(f"revoked key {key}: trusted again - this needs the registry maintainer (see README)")
+    published = {(p.get("id"), v.get("version")) for p in base.get("packages", []) for v in p.get("versions", [])}
+    for p in index["packages"]:
+        if p["publicKey"].lower() in revoked:
+            for v in p["versions"]:
+                if (p["id"], v["version"]) not in published:
+                    errors.append(f"package {p['id']} {v['version']}: its publicKey is revoked - sign the version with a new key (see README)")
     new = {p["id"]: p for p in index["packages"]}
     for old in base.get("packages", []):
         p = new.get(old.get("id"))
         if p is None:
             continue  # a removed package: the maintainer's decision
-        if old.get("publicKey") != p.get("publicKey"):
+        if old.get("publicKey") != p.get("publicKey") and not allow_key_changes:
             errors.append(f"package {p['id']}: the publicKey changed - a new key needs the registry maintainer (see README)")
         versions = {v["version"]: v for v in p["versions"]}
         for v in old.get("versions", []):
@@ -176,7 +224,7 @@ def main(argv: list) -> int:
         if base_path.exists():
             base = json.loads(base_path.read_text(encoding="utf-8"))
     if not errors:
-        errors += changes(base, index)
+        errors += changes(base, index, "--allow-key-changes" in argv)
     if not errors and "--download" in argv:
         known = set()
         for p in base.get("packages", []):

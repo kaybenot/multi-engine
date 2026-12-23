@@ -10,6 +10,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "DotNetSdk.h"
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/PrefabInstances.h"
 #include "me/assets/Scene.h"
@@ -67,7 +68,7 @@ int copyAssembly(const fs::path& dir, const std::string& name, const fs::path& t
 
 // The .NET runtime the editor runs on, into <side>/dotnet (host/fxr/<v> and shared/Microsoft.NETCore.App/<v>,
 // with Microsoft's license files): a player needs no .NET installed (DotNetHost looks there first).
-// Returns the runtime version copied, empty when there is none to copy (the build still works where .NET 8+
+// Returns the runtime version copied, empty when there is none to copy (the build still works where .NET 11+
 // is installed). Unchanged files are not copied again.
 std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
 #if ME_WITH_DOTNET
@@ -76,7 +77,7 @@ std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
     if (fxr.empty()) return {};
     const fs::path root = fxr.parent_path().parent_path().parent_path().parent_path();
     if (fs::equivalent(root, to, ec)) return {};
-    // the newest Microsoft.NETCore.App of major 8 or newer (Engine.Managed asks for 8.0, rolling forward)
+    // the newest Microsoft.NETCore.App of major 11 or newer (Engine.Managed asks for 11.0, rolling forward)
     fs::path framework;
     std::vector<int> best;
     for (const auto& entry : fs::directory_iterator(root / "shared" / "Microsoft.NETCore.App", ec)) {
@@ -84,7 +85,7 @@ std::string copyDotnetRuntime(const fs::path& to, std::string* error) {
         std::vector<int> v;
         std::stringstream s(pathToUtf8(entry.path().filename()));
         for (std::string part; std::getline(s, part, '.');) v.push_back(std::atoi(part.c_str()));  // "10.0.1-rc.2" -> 10, 0, 1
-        if (v.empty() || v[0] < 8 || pathToUtf8(entry.path().filename()).find('-') != std::string::npos) continue;  // no previews
+        if (v.empty() || v[0] < kDotNetSdkMajor || pathToUtf8(entry.path().filename()).find('-') != std::string::npos) continue;  // no previews
         if (v > best) best = v, framework = entry.path();
     }
     if (framework.empty()) return {};
@@ -363,13 +364,13 @@ std::string withEmsdk(const fs::path& emsdk, const std::string& command) {
 #endif
 }
 
-// Web: Emscripten (emsdk, the version the engine's web build uses) and the .NET 10 SDK with the wasm-tools workload.
+// Web: Emscripten (emsdk, the version the engine's web build uses) and the .NET 11 SDK with the wasm-tools workload.
 ToolchainStatus checkWebToolchain() {
     ToolchainStatus s;
     s.checked = true;
     const char* help =
         "Web builds need emsdk with Emscripten 6.0.2 (emsdk install 6.0.2 && emsdk activate 6.0.2, then set EMSDK to the emsdk folder) "
-        "and the .NET 10 SDK with its WebAssembly tools (dotnet workload install wasm-tools). Then press Check again.";
+        "and the .NET 11 SDK with its WebAssembly tools (dotnet workload install wasm-tools). Then press Check again.";
     std::error_code ec;
     const char* emsdk = std::getenv("EMSDK");
     if (!emsdk || !*emsdk || !fs::exists(pathFromUtf8(emsdk) / "upstream" / "emscripten" / "emcc.py", ec)) {
@@ -382,8 +383,8 @@ ToolchainStatus checkWebToolchain() {
     if (std::ifstream file(s.emsdk / "upstream" / "emscripten" / "emscripten-version.txt"); file) std::getline(file, emVersion);
     emVersion.erase(std::remove(emVersion.begin(), emVersion.end(), '"'), emVersion.end());
     std::string out;
-    if (GitClient::exec("dotnet --version", out) != 0 || std::atoi(out.c_str()) < 10) {
-        s.summary = "Emscripten " + emVersion + "; the .NET 10 SDK not found";
+    if (GitClient::exec("dotnet --version", out) != 0 || std::atoi(out.c_str()) < kDotNetSdkMajor) {
+        s.summary = "Emscripten " + emVersion + "; the .NET 11 SDK not found";
         s.help = help;
         return s;
     }
@@ -394,7 +395,7 @@ ToolchainStatus checkWebToolchain() {
         return s;
     }
     s.available = true;
-    s.summary = "Emscripten " + emVersion + ", .NET 10 (wasm-tools)";
+    s.summary = "Emscripten " + emVersion + ", .NET 11 (wasm-tools)";
     if (emVersion.rfind("6.0.2", 0) != 0) s.summary += "; the engine is tested with Emscripten 6.0.2";
     return s;
 }
@@ -794,7 +795,7 @@ bool buildGame(const GameBuildInput& in, GameBuildOutput& out, const std::functi
             const std::string version = copyDotnetRuntime(side.dir, &runtimeError);
             if (!version.empty()) log("build:   .NET runtime " + version + " (dotnet/): players need no .NET installed");
             else log("build:   no .NET runtime to carry along" + (runtimeError.empty() ? std::string() : ": " + runtimeError) +
-                     " (players need .NET 8 or newer installed)");
+                     " (players need .NET 11 or newer installed)");
         }
         const fs::path managed = side.dir / "Managed";
         if (copyMatching(in.engineManagedDir, "Engine.Managed.", managed, error) < 1) {

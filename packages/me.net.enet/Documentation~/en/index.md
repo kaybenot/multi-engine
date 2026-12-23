@@ -22,7 +22,7 @@ MyGame.exe --connect 127.0.0.1:7777 --user-data Saved/Player2   (a second client
 | `--connect host:port#KEY` | client | also check the server's key (below) |
 | `--server-key FILE` | server | where the server keeps its key (default: `server.key` next to it) |
 
-Open the UDP port in the firewall of the server machine. A Linux server is built from the same window (platform Linux, through WSL; the .NET 8 runtime must be installed on the server).
+Open the UDP port in the firewall of the server machine. A Linux server is built from the same window (platform Linux, through WSL; the .NET 11 runtime must be installed on the server).
 
 ## IPv6
 
