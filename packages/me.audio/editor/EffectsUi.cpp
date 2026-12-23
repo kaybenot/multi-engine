@@ -342,6 +342,13 @@ std::string instrumentMenu() {
     return chosen;
 }
 
+std::string defaultInstrument() {
+    if (findPlugin("me.synth")) return "me.synth";
+    for (const PluginFactory& f : plugins())
+        if (f.info->kind == PluginKind::Instrument && !(f.info->flags & kPluginHidden)) return f.info->id;
+    return {};
+}
+
 bool instrumentDevice(EffectElement& e, const ChainContext& ctx) {
     bool changed = false;
     const PluginInfo* info = infoOf(e);

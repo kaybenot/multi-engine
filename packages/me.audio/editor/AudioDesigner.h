@@ -224,6 +224,10 @@ private:
     std::string notesPattern_;  // the pattern the Notes tab shows (its view is reset when it changes)
     void drawNotesPanel(EditorContext& context);
     void importMidi(EditorContext& context, const std::filesystem::path& file, bool newTracks);
+    void drawNoNoteClip(EditorContext& context, const std::function<void()>& midiMenu);
+    bool addInstrumentTrack(const std::string& plugin);
+    void addNoteClip(int track, float start);
+    float freeNoteClipStart(int track) const;
     std::string newPattern(float beats);
     void makeUnique(int track, int clip);
     void drawTransitionsPanel(EditorContext& context);
