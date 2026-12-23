@@ -30,11 +30,19 @@ namespace fs = std::filesystem;
 
 namespace {
 
-void writeTone(const fs::path& file) {
+// 2 s of a tone, or of noise. A room answers one frequency much louder or quieter than the next, and other than that a
+// moment later: echoes are measured with noise.
+void writeSound(const fs::path& file, bool noise) {
     const uint32_t rate = 48000, frames = rate * 2;
     std::vector<int16_t> samples(frames);
-    for (uint32_t i = 0; i < frames; ++i)
-        samples[i] = static_cast<int16_t>(std::sin(6.2831853f * 440.0f * static_cast<float>(i) / static_cast<float>(rate)) * 16000.0f);
+    uint32_t random = 1;
+    float low = 0.0f;
+    for (uint32_t i = 0; i < frames; ++i) {
+        random = random * 1664525u + 1013904223u;
+        low += 0.2f * (static_cast<float>(random >> 8) / 8388608.0f - 1.0f - low);  // (little above a few kHz)
+        const float tone = std::sin(6.2831853f * 440.0f * static_cast<float>(i) / static_cast<float>(rate));
+        samples[i] = static_cast<int16_t>((noise ? low : tone) * 16000.0f);
+    }
     std::ofstream out(file, std::ios::binary);
     auto u32 = [&](uint32_t v) { out.write(reinterpret_cast<const char*>(&v), 4); };
     auto u16 = [&](uint16_t v) { out.write(reinterpret_cast<const char*>(&v), 2); };
@@ -92,13 +100,17 @@ int main() {
     std::error_code ec;
     fs::remove_all(root, ec);
     ensureAudioProject(root / "Audio");
-    writeTone(root / "Audio" / "Sources" / "tone.wav");
+    writeSound(root / "Audio" / "Sources" / "tone.wav", false);
+    writeSound(root / "Audio" / "Sources" / "noise.wav", true);
     AssetDatabase assets;
     CHECK(assets.open(root));
     setActiveAssets(&assets);
     const AssetInfo* toneInfo = assets.findByPath(root / "Audio" / "Sources" / "tone.wav");
     CHECK(toneInfo != nullptr);
     const AssetId tone = toneInfo ? toneInfo->id : 0;  // AssetInfo pointers do not survive refresh()
+    const AssetInfo* noiseInfo = assets.findByPath(root / "Audio" / "Sources" / "noise.wav");
+    CHECK(noiseInfo != nullptr);
+    const AssetId noise = noiseInfo ? noiseInfo->id : 0;
     for (int hrtf = 1; tone && hrtf >= 0; --hrtf) {
         AudioEventDesc d;
         d.simpleInstrument().sounds = {{tone, 1.0f}};
@@ -257,7 +269,7 @@ int main() {
     }
 
     if (tone) testProbes(assets, root, tone);
-    if (tone) testReflections(root, tone);
+    if (noise) testReflections(root, noise);
 
     package.reset();
     CHECK(spatializer() == nullptr);

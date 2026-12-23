@@ -65,6 +65,7 @@ public:
         uint64_t taken = 0;       // sends before here went into the effect (a multiple of the block size)
         uint64_t silentFrames = 0;
         bool replaced = false;    // another sound took it: the old one's echoes fade out in the next block
+        std::vector<float> last;  // the last block heard, in ambisonics (what they fade out from)
     };
 
     static std::unique_ptr<SoundReflections> create(IPLContext context, IPLHRTF hrtf, IPLAudioSettings audio, const SoundReflectionSettings& settings,
@@ -109,6 +110,7 @@ public:
             rs.irSize = r->irSize_;
             rs.numChannels = r->channels_;
             slot->send.assign(ring, 0.0f);
+            slot->last.assign(frame * static_cast<size_t>(r->channels_), 0.0f);
             const bool ok = iplReflectionEffectCreate(context, &audio, &rs, &slot->effect) == IPL_STATUS_SUCCESS;
             if (ok) iplSourceAdd(slot->source, r->simulator_);
             r->slots_.push_back(std::move(slot));
@@ -242,7 +244,7 @@ public:
         const auto generation = static_cast<uint32_t>(handle);
         if (!s || s->generation.load(std::memory_order_acquire) != generation) return nullptr;
         if (s->playing != generation) {  // the first block of this sound
-            s->replaced = s->playing != 0;
+            s->replaced = s->replaced || s->playing != 0;
             s->playing = generation;
             std::fill(s->send.begin(), s->send.end(), 0.0f);
             const uint64_t frame = static_cast<uint64_t>(audio_.frameSize);
@@ -259,15 +261,20 @@ public:
         bool any = false;
         for (auto& slot : slots_) {
             Slot& s = *slot;
-            if (!s.playing) continue;
-            if (s.replaced) {  // what the last sound left behind goes in one block instead of being cut
+            if (s.playing && s.generation.load(std::memory_order_acquire) != s.playing) {  // given away, the new sound is yet to send
+                s.playing = 0;
+                s.replaced = true;
+            }
+            if (s.replaced) {
+                // What the last sound left behind goes in one block instead of being cut: its last block, played backwards
+                // (it goes on where it ended). Not a block of the effect: a response is handed to the effect once, and the
+                // new sound's may be there already; the effect would take it here and lose it in the reset.
                 s.replaced = false;
-                std::fill(in_.begin(), in_.end(), 0.0f);
-                apply(s);
-                add(1.0f, 0.0f);
+                fadeOut(s);
                 iplReflectionEffectReset(s.effect);
                 any = true;
             }
+            if (!s.playing) continue;
             const uint64_t size = s.send.size();
             const uint64_t end = start + frame;
             if (s.ready.load(std::memory_order_acquire) != s.playing) {  // its response is on its way
@@ -285,10 +292,14 @@ public:
                     v = 0.0f;
                 }
                 s.taken += frame;
-                if (s.silentFrames >= tail) continue;  // nothing rings in it any more
+                if (s.silentFrames >= tail) {  // nothing rings in it any more
+                    std::fill(s.last.begin(), s.last.end(), 0.0f);
+                    continue;
+                }
                 apply(s);
                 if (s.taken >= end) {
-                    add(1.0f, 1.0f);
+                    for (size_t i = 0; i < out_.size(); ++i) sum_[i] += out_[i];
+                    std::copy(out_.begin(), out_.end(), s.last.begin());
                     any = true;
                 }
             }
@@ -349,14 +360,13 @@ private:
         IPLAudioBuffer outBuf{channels_, audio_.frameSize, outPtr_.data()};
         iplReflectionEffectApply(s.effect, &rp, &inBuf, &outBuf, nullptr);
     }
-    // out_ into the sum, from one level to another over the block
-    void add(float from, float to) {
+    // The last block of a slot into the sum, backwards and down to silence.
+    void fadeOut(Slot& s) {
         const size_t frame = static_cast<size_t>(audio_.frameSize);
-        for (int c = 0; c < channels_; ++c) {
-            const float* src = outPtr_[static_cast<size_t>(c)];
-            float* dst = sumPtr_[static_cast<size_t>(c)];
-            for (size_t i = 0; i < frame; ++i) dst[i] += src[i] * (from + (to - from) * static_cast<float>(i) / static_cast<float>(frame));
-        }
+        for (size_t c = 0; c < static_cast<size_t>(channels_); ++c)
+            for (size_t i = 0; i < frame; ++i)
+                sum_[c * frame + i] += s.last[c * frame + frame - 1 - i] * (1.0f - static_cast<float>(i + 1) / static_cast<float>(frame));
+        std::fill(s.last.begin(), s.last.end(), 0.0f);
     }
 
     SoundReflectionSettings settings_;
