@@ -544,6 +544,7 @@ void UiWorld::sync() {
             doc->seen = true;
             const bool wasHidden = (doc->flags & kUiHidden) != 0;
             doc->flags = c->flags;
+            if (interactive_ && (doc->flags & kUiTouchOnly) && !touchUsed_) doc->flags |= kUiHidden;
             doc->order = c->order;
             doc->player = c->player;
             uint64_t stamp = 0;
@@ -826,19 +827,107 @@ constexpr int kKeyA = 4, kKeyC = 6, kKeyV = 25, kKeyX = 27, kKeyReturn = 40, kKe
               kKeyPadEnter = 88, kKeyLCtrl = 224, kKeyLShift = 225, kKeyLAlt = 226, kKeyRCtrl = 228, kKeyRShift = 229, kKeyRAlt = 230;
 }  // namespace
 
+bool UiWorld::toDocument(const Doc& doc, float px, float py, Vec2& local) {
+    if (doc.surface.valid) {  // in a render texture: where the pointer's ray hits a mesh that shows it
+        local = {-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
+        return surfacePoint(doc.surface, px, py, local);
+    }
+    local = {(px - doc.origin.x) / doc.scale, (py - doc.origin.y) / doc.scale};
+    return true;
+}
+
+bool UiWorld::inDocument(const Doc& doc, float px, float py, Vec2& local) {
+    return toDocument(doc, px, py, local) && doc.drawn &&
+           (doc.surface.valid || (local.x >= 0 && local.y >= 0 && local.x < doc.drawnSize.x && local.y < doc.drawnSize.y));
+}
+
+const UiWorld::Doc* UiWorld::frontSurface(float px, float py, Vec2& local) const {
+    const Doc* front = nullptr;
+    float nearest = 0.0f;
+    for (const Doc& d : docs_) {
+        Vec2 point;
+        float distance = 0.0f;
+        if (!d.visible() || !d.drawn || !surfacePoint(d.surface, px, py, point, &distance)) continue;
+        if (front && distance >= nearest) continue;
+        front = &d;
+        local = point;
+        nearest = distance;
+    }
+    return front;
+}
+
+// Fingers on a world's documents.
+class DocTouches final : public UiTouchTarget {
+public:
+    explicit DocTouches(UiWorld& world) : world_(world) {}
+
+    UiTouchOwner land(uint32_t finger, Vec2 p) override {
+        Vec2 local;
+        const UiWorld::Doc* front = world_.frontSurface(p.x / world_.inputScale_, p.y / world_.inputScale_, local);
+        for (auto it = world_.docs_.rbegin(); it != world_.docs_.rend(); ++it) {  // top first
+            UiWorld::Doc& d = *it;
+            if (!d.visible() || (d.surface.valid && &d != front)) continue;
+            if (UiWorld::inDocument(d, p.x / world_.inputScale_, p.y / world_.inputScale_, local)) {
+                if (const int control = d.ui->controlAt(local); control >= 0) {
+                    d.ui->holdControl(control, finger, local);
+                    world_.controlFingers_.emplace_back(finger, d.entity);
+                    return UiTouchOwner::Control;
+                }
+                if (d.ui->takesPointer(local)) return (d.flags & kUiPassThrough) ? UiTouchOwner::Game : UiTouchOwner::Pointer;
+            }
+            if (d.flags & kUiModal) break;
+        }
+        return UiTouchOwner::Game;
+    }
+    void move(uint32_t finger, Vec2 p) override {
+        Vec2 local;
+        UiWorld::Doc* d = documentOf(finger);
+        if (d && UiWorld::toDocument(*d, p.x / world_.inputScale_, p.y / world_.inputScale_, local)) d->ui->moveControl(finger, local);
+    }
+    void lift(uint32_t finger, Vec2 p, bool canceled) override {
+        if (UiWorld::Doc* d = documentOf(finger)) {
+            Vec2 local;
+            const bool on = UiWorld::inDocument(*d, p.x / world_.inputScale_, p.y / world_.inputScale_, local);
+            d->ui->releaseControl(finger, on ? local : Vec2{-1e6f, -1e6f}, canceled);
+        }
+        std::erase_if(world_.controlFingers_, [&](const auto& f) { return f.first == finger; });
+    }
+
+private:
+    UiWorld::Doc* documentOf(uint32_t finger) {
+        for (const auto& [id, document] : world_.controlFingers_)
+            if (id == finger) {
+                UiWorld::Doc* d = world_.find(document);
+                return d && d->ui && d->ui->loaded() ? d : nullptr;
+            }
+        return nullptr;
+    }
+    UiWorld& world_;
+};
+
 void UiWorld::processInput(InputState& in, float dt) {
     if (!interactive_) return;
+    touchUsed_ = in.lastDevice == kDeviceTouch;
+    in.onScreenCount = 0;
     sync();
     const bool focused = in.focused != 0;
     // a tool playing the mouse / keyboard (the editor's play_pointer, ui_interact) counts without focus
     const bool pointerIn = focused || (in.simulatedDevices & kSimulatedPointer) != 0;
     const bool keysIn = focused || (in.simulatedDevices & kSimulatedKeyboard) != 0;
-    const float px = in.mouseX / inputScale_, py = in.mouseY / inputScale_;
-    bool pointerFree = pointerIn && in.cursorMode != kCursorLocked && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
-    const bool pressed = (in.mousePressed & (1u << kMouseLeft)) != 0;
-    const bool released = (in.mouseReleased & (1u << kMouseLeft)) != 0;
-    if (!pointerIn) pointerHold_ = {};
-    const bool down = pointerHold_.down((in.mouseButtons & (1u << kMouseLeft)) != 0, pressed, released);
+    // Fingers: the controls that play actions take theirs, one of the others is the pointer. The mouse, which follows the
+    // first finger, is not asked then (a tool's simulated one is).
+    UiTouches::Pointer touch;
+    if (!(in.simulatedDevices & kSimulatedPointer)) {
+        DocTouches target(*this);
+        touch = touches_.update(in, target);
+    }
+    const float px = (touch.touching ? touch.position.x : in.mouseX) / inputScale_, py = (touch.touching ? touch.position.y : in.mouseY) / inputScale_;
+    // (a locked cursor hides the mouse; a finger still presses what it touches)
+    bool pointerFree = pointerIn && (touch.touching ? touch.present : in.cursorMode != kCursorLocked) && px >= 0 && py >= 0 && px < viewWidth_ && py < viewHeight_;
+    const bool pressed = touch.touching ? touch.pressed : (in.mousePressed & (1u << kMouseLeft)) != 0;
+    const bool released = touch.touching ? touch.released : (in.mouseReleased & (1u << kMouseLeft)) != 0;
+    if (!pointerIn || touch.touching) pointerHold_ = {};
+    const bool down = touch.touching ? touch.down : pointerHold_.down((in.mouseButtons & (1u << kMouseLeft)) != 0, pressed, released);
 
     // menu navigation: the keyboard and every gamepad, or one local player's gamepad (UiSplitScreen.h)
     navigation_.read(in, dt, keysIn);
@@ -887,32 +976,19 @@ void UiWorld::processInput(InputState& in, float dt) {
 
     bool overUi = false, captured = false, keyboard = false, wantsText = false, modal = false;
 
-    // documents in render textures: only the surface in front gets the pointer (whatever their order)
-    const Doc* front = nullptr;
     Vec2 frontPoint;
-    float nearest = 0.0f;
-    for (const Doc& d : docs_) {
-        Vec2 point;
-        float distance = 0.0f;
-        if (!pointerFree || !d.visible() || !d.drawn || !surfacePoint(d.surface, px, py, point, &distance)) continue;
-        if (front && distance >= nearest) continue;
-        front = &d;
-        frontPoint = point;
-        nearest = distance;
-    }
+    const Doc* front = pointerFree ? frontSurface(px, py, frontPoint) : nullptr;
 
     // top first: the last document is drawn on top
     for (auto it = docs_.rbegin(); it != docs_.rend(); ++it) {
         Doc& d = *it;
         if (!d.visible()) continue;
         UiInputFrame f = base;
-        if (d.surface.valid) {  // in a render texture: where the pointer's ray hits a mesh that shows it
-            f.hasPointer = pointerFree && front == &d;
+        if (d.surface.valid) {
+            f.hasPointer = front == &d;
             f.pointer = front == &d ? frontPoint : Vec2{-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
         } else {
-            const Vec2 local{(px - d.origin.x) / d.scale, (py - d.origin.y) / d.scale};
-            f.hasPointer = pointerFree && d.drawn && local.x >= 0 && local.y >= 0 && local.x < d.drawnSize.x && local.y < d.drawnSize.y;
-            f.pointer = local;
+            f.hasPointer = inDocument(d, px, py, f.pointer) && pointerFree;
         }
         if (keyboard) {  // one text field types
             f.typed = {};
@@ -932,6 +1008,13 @@ void UiWorld::processInput(InputState& in, float dt) {
         if (modal) f.navUp = f.navDown = f.navLeft = f.navRight = f.submit = f.cancel = false;
         if (modal) f.hasPointer = false;
         const UiInputResult r = d.ui->processInput(f);
+        // the actions its sticks and buttons play, for the game code of this frame
+        if (modal) d.ui->releaseControls();
+        d.ui->controlValues(controlValues_);
+        for (const UiInstance::ControlValue& v : controlValues_) {
+            const std::string& action = d.ui->node(v.node).desc.action;
+            in.holdOnScreen(inputActionHash(action.data(), action.size()), d.player, v.value.x, v.value.y);
+        }
         if (r.copied && ImGui::GetCurrentContext()) ImGui::SetClipboardText(r.copied->c_str());
         const bool passThrough = (d.flags & kUiPassThrough) != 0;
         if ((r.pointerOver || r.pointerCaptured) && f.hasPointer) {
@@ -944,19 +1027,24 @@ void UiWorld::processInput(InputState& in, float dt) {
         wantsText |= r.wantsText;
         // in use: its texture is drawn every frame, and a moment longer for the transitions back
         constexpr float kUsedSeconds = 0.5f;
-        if (!passThrough && (f.hasPointer || r.pointerCaptured || r.keyboardCaptured || r.wantsText || r.navigationUsed)) d.used = kUsedSeconds;
+        if (!passThrough && (f.hasPointer || r.pointerCaptured || r.keyboardCaptured || r.wantsText || r.navigationUsed || !controlValues_.empty())) d.used = kUsedSeconds;
         else d.used = std::max(d.used - dt, 0.0f);
         if (d.flags & kUiModal) modal = true;
     }
     pointerOverUi_ = overUi || captured;
 
     // what the UI used, the game does not see
-    if (overUi || captured) {
+    if (touch.touching) {
+        if (touch.ownsMouse) {  // (the fingers themselves: UiTouches)
+            in.mouseButtons = in.mousePressed = in.mouseReleased = 0;
+            in.mouseDeltaX = in.mouseDeltaY = 0.0f;
+        }
+    } else if (overUi || captured) {
         in.mousePressed = 0;
         in.mouseReleased = 0;
         in.wheel = in.wheelX = 0.0f;
     }
-    if (captured && (in.mouseButtons & (1u << kMouseLeft))) {
+    if (!touch.touching && captured && (in.mouseButtons & (1u << kMouseLeft))) {
         in.mouseButtons &= ~(1u << kMouseLeft);  // the game does not see a press the UI took...
         pointerHold_.hidden();                   // ...but the UI keeps it until the release
     }

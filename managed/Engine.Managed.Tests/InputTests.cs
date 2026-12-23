@@ -72,7 +72,15 @@ internal static partial class Program
                     *NativeInput.Touch(s, (int)kept++) = t;
                 }
                 s->TouchCount = kept;
+                s->OnScreenCount = 0;
             }
+        }
+
+        // a control of the game's UI holds an action in the next frame
+        public void OnScreen(string action, int player, float x, float y = 0)
+        {
+            fixed (NativeInput* s = &State)
+                *NativeInput.OnScreen(s, (int)s->OnScreenCount++) = new NativeOnScreenControl { Action = InputAction.Hash(action), Player = player, X = x, Y = y };
         }
 
         // a gamepad in a slot: its own fields, and the single fields as InputState::mergeGamepads makes them
@@ -464,5 +472,101 @@ internal static partial class Program
         rig.Frame();
         rig.Frame();
         Check(!tap.IsPressed && rig["Point"].Vector == Vector2.Zero, "no fingers: nothing");
+    }
+
+    private static unsafe void InputOnScreen()
+    {
+        Equal(NativeOnScreenControl.Size, sizeof(NativeOnScreenControl), "NativeOnScreenControl mirrors me::InputState::OnScreenControl");
+        Equal(0x71661da5u, InputAction.Hash("Player/Jump"), "the name's hash is me::inputActionHash");
+        var rig = new InputRig();
+        var one = rig.Input.Player(0);
+        var two = rig.Input.Player(1);
+
+        // a button on the screen plays its action, by the full name or the short one
+        rig.OnScreen("Player/Jump", -1, 1);
+        rig.Frame();
+        Check(rig["Player/Jump"].Triggered && rig["Player/Jump"].IsPressed, "an on-screen button presses the action");
+        Check(one.Action("Player/Jump").Triggered && !two.Action("Player/Jump").Triggered, "it is of whoever has the touch screen");
+        rig.Frame();
+        Check(rig["Player/Jump"].WasReleased, "let go: released");
+        rig.OnScreen("Jump", 1, 1);
+        rig.Frame();
+        Check(two.Action("Player/Jump").Triggered && !one.Action("Player/Jump").Triggered, "a player's own control plays that player");
+        rig.Frame();
+
+        // a stick; the keyboard still works, the stronger one wins
+        rig.OnScreen("Player/Move", -1, 0.3f, -0.4f);
+        rig.Frame();
+        Equal(new Vector2(0.3f, -0.4f), rig["Move"].Vector, "an on-screen stick");
+        rig.Key(Key.D, true);
+        rig.OnScreen("Player/Move", -1, 0.3f, -0.4f);
+        rig.Frame();
+        Equal(new Vector2(1, 0), rig["Move"].Vector, "a key pushes farther");
+        rig.Key(Key.D, false);
+        rig.Frame();
+        // two buttons of a d-pad: a diagonal of length 1
+        rig.OnScreen("Player/Move", -1, 1, 0);
+        rig.OnScreen("Player/Move", -1, 0, 1);
+        rig.Frame();
+        Check(Vector2.Distance(rig["Move"].Vector, Vector2.Normalize(new Vector2(1, 1))) < 1e-5f, "buttons of one action add up");
+        rig.Input.Map("Player")!.Enabled = false;
+        rig.OnScreen("Player/Jump", -1, 1);
+        rig.Frame();
+        Check(!rig["Player/Jump"].IsPressed, "a disabled map ignores them");
+    }
+
+    private static unsafe void InputRumble()
+    {
+        _ = new InputRig();  // the settings
+        var state = (NativeInput*)System.Runtime.InteropServices.NativeMemory.AllocZeroed((nuint)sizeof(NativeInput));
+        try
+        {
+            var input = new Input(state);
+            float Motor(int slot, int motor) => NativeInput.Gamepad(state, slot)->Rumble[motor];
+            void Used(InputDeviceKind device, int pad = 0)
+            {
+                state->LastDevice = (int)device;
+                state->LastGamepad = pad;
+            }
+
+            input.Rumble(1, 1);
+            Equal(0f, Motor(0, 0), "a player with the keyboard feels nothing");
+            Used(InputDeviceKind.Gamepad, 2);
+            input.Rumble(0.5f, 0.2f, 0.3f);
+            Check(Motor(2, 0) == 0.5f && Motor(2, 1) == 0.2f && Motor(0, 0) == 0, "the gamepad used last rumbles from this frame on");
+            input.Rumble(0.1f, 0.6f, 0.1f);
+            Check(Motor(2, 0) == 0.5f && Motor(2, 1) == 0.6f, "several at once: the strongest per motor");
+            input.UpdateRumble(0.2f);
+            Check(Motor(2, 0) == 0.5f && Motor(2, 1) == 0.2f, "the short one ended");
+            input.RumbleScale = 0.5f;
+            input.UpdateRumble(0);
+            Equal(0.25f, Motor(2, 0), "the options menu's scale applies to what runs");
+            input.RumbleScale = 1;
+            input.UpdateRumble(0.2f);
+            Equal(0f, Motor(2, 0), "it ends");
+
+            // a local player's own gamepad, whatever was used last
+            var second = input.Player(1);
+            second.Rumble(3, float.NaN);
+            Check(Motor(1, 0) == 1 && Motor(1, 1) == 0, "player 1's gamepad, values within 0..1");
+            second.GamepadSlot = -1;
+            second.Rumble(1, 1);  // no gamepad: nothing
+            input.StopRumble();
+            Equal(0f, Motor(1, 0), "the client's input stops everyone's");
+
+            // a gamepad by slot, its triggers, until it is stopped
+            input.Gamepad(3).RumbleTriggers(0.4f, 0.8f, float.PositiveInfinity);
+            input.UpdateRumble(1000);
+            Check(Motor(3, 2) == 0.4f && Motor(3, 3) == 0.8f && Motor(3, 0) == 0, "trigger motors, for as long as asked");
+            input.Gamepad(3).StopRumble();
+            Equal(0f, Motor(3, 3), "stopped");
+            input.Rumble(1, 1, 0);
+            input.Rumble(1, 1, float.NaN);
+            Equal(0f, Motor(2, 0), "no time: nothing");
+        }
+        finally
+        {
+            System.Runtime.InteropServices.NativeMemory.Free(state);
+        }
     }
 }

@@ -91,7 +91,7 @@ every mount). `AudioEngine::loadBank()` preloads a bank's events, counted per ba
 
 ## 6. Open
 
-- Reflections per sound (the reflection mixer), dynamic objects in baked scenes.
-- Probes placed by hand or along the navigation mesh; streamed baked data per cell of a streaming map.
+- Dynamic objects in baked scenes. (Reflections per sound and streamed baked data: [audio-stage4.md](audio-stage4.md).)
+- Probes placed by hand or along the navigation mesh.
 - Prefabs spawned from code (`SpawnedPrefabs.txt`) do not add to a map's bank yet.
 - Trying the editor's Bake, the inspector and *Acoustic Geometry from Models* by hand on Windows.

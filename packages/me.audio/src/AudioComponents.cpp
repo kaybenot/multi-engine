@@ -42,7 +42,12 @@ void registerAudioComponents(ComponentRegistry& registry) {
                                                           ME_FIELD(AcousticProbes, flags, UInt, Reliable),
                                                           ME_FIELD(AcousticProbes, pathRange, Float, Reliable),
                                                           ME_FIELD_ASSET(AcousticProbes, data, Reliable, 0),
+                                                          ME_FIELD(AcousticProbes, tileSize, Float, Reliable),
+                                                          ME_FIELD(AcousticProbes, tileOverlap, Float, Reliable),
+                                                          ME_FIELD(AcousticProbes, loadDistance, Float, Reliable),
                                                       });
+    // a volume reaches far beyond its center: clients know it wherever they are, streaming maps keep it out of cells
+    registry.setAlwaysRelevant(kAcousticProbesName);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAudioEmitterName, "Audio");
     registry.setCategory(kAudioListenerName, "Audio");

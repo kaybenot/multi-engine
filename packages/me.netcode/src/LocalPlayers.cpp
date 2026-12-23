@@ -92,24 +92,36 @@ ScreenPart LocalPlayers::view(int32_t number) const {
     return splitScreenPart(layout_, position, automatic);
 }
 
+// The slot a player's code sees gamepad `slot` of the window in, or -1 when it is not theirs.
+int32_t LocalPlayers::slotFor(const LocalPlayer& player, int32_t slot) const {
+    if (slot < 0 || slot >= InputState::kMaxGamepads) return -1;
+    if (player.gamepad == LocalPlayer::kEveryGamepad) return gamepadTaken(slot) ? -1 : slot;
+    if (player.gamepad != slot) return -1;
+    return player.number == 0 ? slot : 0;
+}
+
 void LocalPlayers::share(LocalPlayer& player) {
     const InputState& from = *devices_;
     InputState& to = player.input;
-    const int32_t cursorMode = to.cursorMode, textInput = to.textInput;
+    const int32_t cursorMode = to.cursorMode, textInput = to.textInput, lastDevice = to.lastDevice, lastGamepad = to.lastGamepad;
     to = from;
     to.cursorMode = cursorMode;  // the player's own wishes: endFrame puts them together
     to.textInput = textInput;
 
     // The player's gamepads. Others see one of theirs as slot 0: their code reads it as the only gamepad there is.
     for (InputState::Gamepad& g : to.gamepads) g = {};
-    if (player.gamepad == LocalPlayer::kEveryGamepad) {
-        for (int32_t slot = 0; slot < InputState::kMaxGamepads; ++slot)
-            if (!gamepadTaken(slot)) to.gamepads[slot] = from.gamepads[slot];
-    } else if (player.gamepad >= 0 && player.gamepad < InputState::kMaxGamepads) {
-        to.gamepads[player.number == 0 ? player.gamepad : 0] = from.gamepads[player.gamepad];
-    }
+    for (int32_t slot = 0; slot < InputState::kMaxGamepads; ++slot)
+        if (const int32_t own = slotFor(player, slot); own >= 0) to.gamepads[own] = from.gamepads[slot];
     to.gamepadPressed = to.gamepadReleased = 0;  // (mergeGamepads adds to them)
     to.mergeGamepads();
+    // What they used last: another player's gamepad does not count.
+    const int32_t slot = slotFor(player, from.lastGamepad);
+    if (from.lastDevice == kDeviceGamepad ? slot < 0 : !player.keyboardAndMouse) {
+        to.lastDevice = player.keyboardAndMouse ? lastDevice : kDeviceGamepad;
+        to.lastGamepad = lastGamepad;
+    } else {
+        to.lastGamepad = slot >= 0 ? slot : lastGamepad;
+    }
 
     if (!player.keyboardAndMouse) {
         std::fill(std::begin(to.keys), std::end(to.keys), uint8_t{0});
@@ -166,7 +178,12 @@ void LocalPlayers::endFrame() {
     int32_t textInput = 0;
     for (const auto& player : players_) {
         InputState& in = player->input;
-        if (!player->keyboardAndMouse || player->leaving) continue;
+        if (player->leaving) continue;
+        for (int32_t slot = 0; slot < InputState::kMaxGamepads; ++slot)  // their code rumbles their gamepads
+            if (const int32_t own = slotFor(*player, slot); own >= 0)
+                for (uint32_t m = 0; m < kRumbleMotorCount; ++m)
+                    devices_->gamepads[slot].rumble[m] = std::max(devices_->gamepads[slot].rumble[m], in.gamepads[own].rumble[m]);
+        if (!player->keyboardAndMouse) continue;
         if (!in.simulatedDevices) {  // held on the devices, but no longer in the player's state: their UI took it
             player->hiddenMouse_ |= devices_->mouseButtons & ~in.mouseButtons;
             for (int k = 0; k < InputState::kKeyCount; ++k)

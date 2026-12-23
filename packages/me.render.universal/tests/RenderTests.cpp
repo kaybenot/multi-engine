@@ -1,7 +1,7 @@
 // Renderer tests. Without arguments: what needs no GPU (shadow planning: cascades, atlas
 // packing, caching, culling). With --gpu: also renders a test scene with shadows in a hidden
 // window and checks the pixels (shadowed ground darker than lit ground, no acne, caching).
-//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --ui-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
+//   render_tests [--gpu <out-prefix>] [--ssgi-only | --driven-only | --deferred-only | --cameras-only | --ui-only] [--validation] [--vfx <dir of .vfxc files>] [--rhi=webgpu|webgpu-d3d11|...] [--tier=compat]
 // --gpu writes <out-prefix>_*.ppm so the images can be looked at. A bare prefix (no folder) and the
 // default "vfx" of --vfx go to render_tests_out next to the executable (inside build\), never into
 // the current directory.
@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -258,6 +259,25 @@ void testCascadeFit() {
     drawn = 0;
     for (const auto& cascade : stag.cascades()) drawn += cascade.render ? 1 : 0;
     CHECK(drawn == 4);
+    // a view without sun shadows in between (a camera that leaves them out) draws nothing into the maps: still staggered
+    stag.planCascades(view, s, sun);
+    stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+    stag.planCascades(view, s, Vec3{0, 0, 0});
+    CHECK(stag.cascades().empty());
+    stag.scheduleCascades(CascadeUpdate::Staggered, 1, {}, true);
+    stag.planCascades(view, s, sun);
+    stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+    drawn = 0;
+    for (const auto& cascade : stag.cascades()) drawn += cascade.render ? 1 : 0;
+    CHECK(drawn == 2);
+    // the same view without a sun for a while: its maps are old when the sun is back
+    stag.planCascades(view, s, Vec3{0, 0, 0});
+    stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+    stag.planCascades(view, s, sun);
+    stag.scheduleCascades(CascadeUpdate::Staggered, 0, {}, false);
+    drawn = 0;
+    for (const auto& cascade : stag.cascades()) drawn += cascade.render ? 1 : 0;
+    CHECK(drawn == 4);
     // another target (the editor's second view) or a cut: everything again
     stag.planCascades(view, s, sun);
     stag.scheduleCascades(CascadeUpdate::Staggered, 1, {}, false);
@@ -353,6 +373,8 @@ void testCache() {
     const uint64_t key = planner.views()[0].key;
     CHECK(frame(candidates, key) == 1);  // one tile's content changed
     CHECK(frame(candidates, key) == 0);
+    CHECK(frame({}, key) == 0);  // a view without local shadows in between draws over no tile: they are still there
+    CHECK(frame(candidates, key) == 0);
     // a light that had no tiles for a frame must be drawn again (its old tiles may be gone)
     const std::vector<ShadowPlanner::Candidate> fewer(candidates.begin(), candidates.begin() + 1);
     frame(fewer, key);
@@ -391,6 +413,7 @@ int g_vulkanErrors = 0;  // API errors: Vulkan validation, WebGPU
 ContextSettings g_graphics;  // --rhi=..., --tier=...
 bool g_ssgiOnly = false;      // --ssgi-only: of the GPU tests only screen-space GI (while working on it)
 bool g_drivenOnly = false;    // --driven-only: of the GPU tests only GPU light assignment and culling
+bool g_camerasOnly = false;   // --cameras-only: of the GPU tests only cameras' targets and quality
 bool g_deferredOnly = false;  // --deferred-only: of the GPU tests only deferred lighting against forward
 bool g_uiOnly = false;        // --ui-only: of the GPU tests only UI in render textures and soft masks
 
@@ -532,6 +555,134 @@ void testCameraTargets(AppWindow& app, SceneRenderer& scene, const std::string& 
     app.device().immediate([&](rhi::CommandList& cmd) { frame.renderGameView(cmd, 0); });
     const std::array<float, 3> black = readback(app.device(), scene.colorImage(), W, H).color(W / 4, H / 2);
     CHECK(black[0] < 0.05f && black[1] < 0.05f && black[2] < 0.05f);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(output);
+}
+
+// A render texture camera of a cheaper quality (Camera::effects, renderScale) next to a full one: which passes each runs,
+// that its picture still shows the scene, and that it leaves the screen camera's shadow maps and the renderer's quality
+// alone. Prints the GPU time of each picture.
+void testCameraEffects(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("camera quality\n");
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerNetComponents(reg);
+    registerRenderComponents(reg);
+    reg.finalize();
+    World world(reg);
+    constexpr uint64_t kMonitor = 0x7e57'0003;
+    const uint32_t W = 480, H = 270, S = 256;
+    scene.defineRenderTexture(kMonitor, S, S);
+    auto model = [&](Vec3 p, Vec3 scale) {
+        const EntityId e = world.create();
+        Transform* t = world.add<Transform>(e);
+        t->position = p;
+        t->scale = scale;
+        world.add<Model>(e)->mesh = static_cast<uint64_t>(BuiltinMesh::Cube);
+    };
+    model({0, -0.5f, 0}, {60, 1, 60});
+    for (int i = 0; i < 25; ++i) model({static_cast<float>(i % 5 - 2) * 4.0f, 1.5f, static_cast<float>(i / 5 - 2) * 4.0f}, {1, 3, 1});
+    const EntityId sun = world.create();
+    world.add<Transform>(sun)->rotation = quatFromYawPitchRoll(0.6f, -0.7f, 0.0f);
+    world.add<DirectionalLight>(sun);
+    const EntityId lamp = world.create();
+    world.add<Transform>(lamp)->position = {2, 5, 2};
+    world.add<PointLight>(lamp)->castShadows = 1;
+    auto camera = [&](uint64_t texture, const char* name) {
+        const EntityId e = world.create();
+        Transform* t = world.add<Transform>(e);
+        t->position = {0, 12, 18};
+        t->rotation = quatFromYawPitchRoll(0.0f, -0.6f, 0.0f);
+        world.add<Camera>(e)->targetTexture = texture;
+        std::snprintf(world.add<Name>(e)->text, sizeof(Name::text), "%s", name);
+        return e;
+    };
+    camera(0, "screen");
+    const EntityId monitor = camera(kMonitor, "monitor");
+    const SceneRenderer::TargetHandle output = scene.createTarget();
+    scene.setTarget(output);
+    scene.ensureTarget(W, H);
+    const QualityLevel qualityBefore = scene.quality();
+    const ShadowSettings shadowsBefore = scene.shadowSettings();
+    ShadowSettings shadows;
+    scene.setShadowSettings(shadows);
+
+    struct Drawn {
+        Image picture;
+        std::vector<std::string> passes;  // the monitor's
+        RenderStats screen;               // the screen's picture is the last one of a frame
+        float gpuMs = 0.0f;
+        bool has(const char* pass) const { return std::find(passes.begin(), passes.end(), pass) != passes.end(); }
+    };
+    auto draw = [&](AntiAliasing aa, uint32_t effects, float renderScale) {
+        QualityLevel q;
+        q.antiAliasing = aa;
+        scene.setQuality(q);
+        Camera* c = world.get<Camera>(monitor);
+        c->effects = effects;
+        c->renderScale = renderScale;
+        ClientFrame frame;
+        frame.configure({&scene, nullptr, "render_tests", false});
+        Drawn out;
+        constexpr int kFrames = 20;  // (the first 12 are cuts, ViewCuts: every cascade drawn)
+        for (int f = 0; f < kFrames; ++f) {
+            app.pollEvents({});
+            app.beginUi();
+            frame.begin();
+            ClientFrame::GameViewInput in;
+            in.world = &world;
+            in.aspect = static_cast<float>(W) / static_cast<float>(H);
+            in.time = f / 60.0;
+            in.deltaTime = 1.0f / 60.0f;
+            CHECK(frame.prepareGameView(in));
+            app.endFrame([&](rhi::CommandList& cmd, uint32_t frameIndex) { frame.renderGameView(cmd, frameIndex); });
+        }
+        CHECK(scene.quality().antiAliasing == aa && scene.quality().volumetricFog == q.volumetricFog && scene.quality().renderScale == q.renderScale);
+        out.screen = scene.stats();
+        for (const RGExecutionInfo& e : scene.graph().lastFrame()) {
+            if (e.label != "Camera monitor") continue;
+            out.gpuMs = e.gpuMs;
+            for (const RGPassInfo& p : e.passes)
+                if (!p.culled) out.passes.push_back(p.name);
+        }
+        app.device().waitIdle();
+        out.picture = readback(app.device(), scene.textureImage(kMonitor), S, S);
+        frame.dropGameView();
+        return out;
+    };
+    auto brightness = [](const Image& image) {
+        double sum = 0;
+        for (size_t i = 0; i + 3 < image.rgba.size(); i += 4) sum += image.rgba[i] + image.rgba[i + 1] + image.rgba[i + 2];
+        return image.rgba.empty() ? 0.0 : sum / static_cast<double>(image.rgba.size() / 4 * 3);
+    };
+    for (const AntiAliasing aa : {AntiAliasing::TAA, AntiAliasing::MSAA4}) {
+        const char* aaName = aa == AntiAliasing::TAA ? "taa" : "msaa";
+        const Drawn full = draw(aa, kCameraEffectsAll, 1.0f);
+        const Drawn medium = draw(aa, kCameraEffectsMedium, 1.0f);
+        const Drawn low = draw(aa, kCameraEffectsLow, 1.0f);
+        const Drawn half = draw(aa, kCameraEffectsLow, 0.5f);
+        for (const auto& [name, d] : {std::pair{"full", &full}, {"medium", &medium}, {"low", &low}, {"low, half scale", &half}}) {
+            std::printf("  %s %-15s %2zu passes, GPU %6.2f ms, brightness %5.1f; screen: cascades %u drawn %u kept, tiles %u drawn %u kept\n", aaName, name,
+                        d->passes.size(), d->gpuMs, brightness(d->picture), d->screen.shadowCascades, d->screen.shadowCascadesCached,
+                        d->screen.shadowViews, d->screen.shadowViewsCached);
+        }
+        full.picture.writePpm(outPrefix + "_camera_full_" + aaName + ".ppm");
+        medium.picture.writePpm(outPrefix + "_camera_medium_" + aaName + ".ppm");
+        low.picture.writePpm(outPrefix + "_camera_low_" + aaName + ".ppm");
+        half.picture.writePpm(outPrefix + "_camera_low_half_" + aaName + ".ppm");
+        CHECK(full.has("Shadows") && medium.has("Shadows") && !low.has("Shadows") && !half.has("Shadows"));
+        CHECK(low.passes.size() < medium.passes.size() && medium.passes.size() < full.passes.size());
+        CHECK(!low.has("Opaque (MSAA)") && low.has("Opaque") && full.has("Opaque (MSAA)") == (aa != AntiAliasing::TAA));
+        // the shadow maps are shared: a camera with sun shadows makes the screen draw all of its cascades again, one without does not
+        CHECK(full.screen.shadowCascadesCached == 0 && low.screen.shadowCascadesCached > 0);
+        CHECK(low.screen.shadowCascades > 0 && low.screen.shadowViews == 0 && low.screen.shadowViewsCached == 6);
+        // the same scene without its shadows: brighter, not black
+        CHECK(brightness(low.picture) > brightness(full.picture) && brightness(full.picture) > 5.0);
+        CHECK(std::abs(brightness(half.picture) - brightness(low.picture)) < 6.0);
+    }
+    scene.setQuality(qualityBefore);
+    scene.setShadowSettings(shadowsBefore);
     app.device().waitIdle();
     scene.setTarget(0);
     scene.destroyTarget(output);
@@ -1153,7 +1304,11 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
     const uint32_t W = 960, H = 540;
     scene.ensureTarget(W, H);
-    if (g_drivenOnly || g_deferredOnly || g_uiOnly) {
+    if (g_drivenOnly || g_deferredOnly || g_camerasOnly || g_uiOnly) {
+        if (g_camerasOnly) {
+            testCameraTargets(app, scene, outPrefix);
+            testCameraEffects(app, scene, outPrefix);
+        }
         if (g_uiOnly) {
             testUiTextures(app, scene, outPrefix);
             testUiLayers(app, scene, outPrefix);
@@ -2262,6 +2417,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
     }
 
     testCameraTargets(app, scene, outPrefix);
+    testCameraEffects(app, scene, outPrefix);
     testLocalPlayerViews(app, scene, outPrefix);
     testUiTextures(app, scene, outPrefix);
     testUiLayers(app, scene, outPrefix);
@@ -2471,6 +2627,74 @@ void testCameras() {
     CHECK(std::abs(v.clearColor[0] - 1.0f) < 1e-6f && std::abs(v.clearColor[1] - 128.0f / 255.0f) < 1e-6f && v.clearColor[2] == 0.0f);
 }
 
+// What a camera leaves out (Camera::effects, renderScale) of the game's quality level, and nothing more than the level has.
+void testCameraQuality() {
+    QualityLevel game;
+    game.contactShadowSteps = 12;
+    game.skyUpdateFrames = 7;
+    Camera camera;
+    camera.targetTexture = 1;
+    // the default: the game's level as it is
+    QualityLevel q = cameraQuality(game, camera);
+    CHECK(q.write() == game.write());
+    camera.effects = kCameraEffectsLow;
+    camera.renderScale = 0.5f;
+    game.renderScale = 0.8f;
+    q = cameraQuality(game, camera);
+    CHECK(!q.postProcessing && !q.volumetricFog && !q.ambientOcclusion && !q.screenSpaceReflections && !q.depthOfField && !q.motionBlur);
+    CHECK(q.ssgiQuality == 0 && q.cloudsQuality == 0 && q.contactShadowSteps == 0 && q.antiAliasing == AntiAliasing::FXAA);
+    CHECK(std::abs(q.renderScale - 0.4f) < 1e-6f);
+    // what all views share stays the level's
+    CHECK(q.waterQuality == game.waterQuality && q.vfxMaxLights == game.vfxMaxLights && q.vfxParticleBudget == game.vfxParticleBudget);
+    CHECK(q.skyUpdateFrames == 7 && q.lutSize == game.lutSize && q.fogTileSize == game.fogTileSize && q.fogSlices == game.fogSlices);
+    // a camera never turns on what the level has off
+    QualityLevel weak = game;
+    weak.volumetricFog = weak.postProcessing = weak.ambientOcclusion = false;
+    weak.antiAliasing = AntiAliasing::None;
+    weak.ssgiQuality = 0;
+    camera.effects = kCameraEffectsAll;
+    q = cameraQuality(weak, camera);
+    CHECK(!q.volumetricFog && !q.postProcessing && !q.ambientOcclusion && q.ssgiQuality == 0 && q.antiAliasing == AntiAliasing::None);
+    camera.effects = kCameraEffectsLow;
+    CHECK(cameraQuality(weak, camera).antiAliasing == AntiAliasing::None);
+    // MSAA gives way to FXAA too, SMAA (post-processing only) stays
+    game.antiAliasing = AntiAliasing::MSAA4;
+    CHECK(cameraQuality(game, camera).antiAliasing == AntiAliasing::FXAA);
+    game.antiAliasing = AntiAliasing::SMAA;
+    CHECK(cameraQuality(game, camera).antiAliasing == AntiAliasing::SMAA);
+    // a texture that skips frames has no history for TAA; MSAA needs none
+    camera.effects = kCameraEffectsAll;
+    camera.renderInterval = 3;
+    game.antiAliasing = AntiAliasing::TAA;
+    CHECK(cameraQuality(game, camera).antiAliasing == AntiAliasing::FXAA);
+    game.antiAliasing = AntiAliasing::MSAA4;
+    CHECK(cameraQuality(game, camera).antiAliasing == AntiAliasing::MSAA4);
+    camera.targetTexture = 0;  // the screen is drawn every frame, whatever the interval says
+    game.antiAliasing = AntiAliasing::TAA;
+    CHECK(cameraQuality(game, camera).antiAliasing == AntiAliasing::TAA);
+    // a broken scale counts as 1; above 1 is supersampling, not clamped here
+    for (const float scale : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+        camera.renderScale = scale;
+        CHECK(cameraQuality(game, camera).renderScale == game.renderScale);
+    }
+    camera.renderScale = 4.0f;
+    CHECK(std::abs(cameraQuality(game, camera).renderScale - 3.2f) < 1e-5f);
+
+    // shadows: the lights of that camera's view cast none
+    SceneLighting lighting;
+    lighting.lights.resize(2);
+    lighting.lights[0].castShadows = true;
+    applyCameraShadows(camera, lighting);
+    CHECK(lighting.sunCastShadows && lighting.lights[0].castShadows && !lighting.lights[1].castShadows);
+    camera.effects = kCameraSunShadows;
+    applyCameraShadows(camera, lighting);
+    CHECK(lighting.sunCastShadows && !lighting.lights[0].castShadows);
+    camera.effects = kCameraLocalShadows;
+    lighting.lights[0].castShadows = true;
+    applyCameraShadows(camera, lighting);
+    CHECK(!lighting.sunCastShadows && lighting.lights[0].castShadows);
+}
+
 // Where cameras draw (docs/design/render-targets.md): render textures before the screen, the full-screen camera
 // with the highest priority, cameras with a smaller viewport over it; viewports in pixels; .rendertexture files.
 void testCameraPlan() {
@@ -2564,6 +2788,8 @@ void testCameraPlan() {
     CHECK(!cameraRenderDue(manual, 3, 1, 0, false) && !cameraRenderDue(manual, 3, 2, 0, false));
     manual.renderRequest = 1;  // Camera.RequestRender
     CHECK(cameraRenderDue(manual, 3, 3, 0, false) && !cameraRenderDue(manual, 3, 4, 1, false));
+
+    testCameraQuality();
 
     // .rendertexture: the size, clamped; what is not JSON is refused
     RenderTextureAsset rt;
@@ -2735,6 +2961,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--ssgi-only") == 0) g_ssgiOnly = true;
         else if (std::strcmp(argv[i], "--driven-only") == 0) g_drivenOnly = true;
         else if (std::strcmp(argv[i], "--deferred-only") == 0) g_deferredOnly = true;
+        else if (std::strcmp(argv[i], "--cameras-only") == 0) g_camerasOnly = true;
         else if (std::strcmp(argv[i], "--ui-only") == 0) g_uiOnly = true;
         else if (std::strcmp(argv[i], "--vfx") == 0 && i + 1 < argc) vfxDir = argv[++i];
         else if (std::string flagError; parseGraphicsFlag(argv[i], g_graphics, &flagError) && !flagError.empty())

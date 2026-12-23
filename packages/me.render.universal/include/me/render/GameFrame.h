@@ -18,6 +18,14 @@
 
 namespace me::render {
 
+// The quality a camera draws with: the game's level without what the camera leaves out (Camera::effects), its render scale
+// times the camera's. An effect the level has off stays off. Only settings that belong to one view change: those of things all
+// views share (water, visual effects, the sky's update rate, shadow map sizes) stay the level's, so cameras of different
+// quality in one frame do not make each other's resources again.
+QualityLevel cameraQuality(const QualityLevel& game, const Camera& camera);
+// Shadows the camera leaves out: its lights cast none (the shadow maps stay as the other cameras left them).
+void applyCameraShadows(const Camera& camera, SceneLighting& lighting);
+
 struct GameViewParams {
     const World* world = nullptr;
     const ClientHost* client = nullptr;  // where interpolated transforms come from (null: the world as it is stored)

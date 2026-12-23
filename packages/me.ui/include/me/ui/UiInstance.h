@@ -188,6 +188,10 @@ public:
         float caretGoal = -1.0f;  // InputField: the x Up / Down keep to (-1: the caret's)
         Vec2 scroll;            // ScrollView; InputField: how far its text is scrolled
         Vec2 contentSize;       // ScrollView: the size of its children
+        Vec2 stick;             // Joystick: where it is pushed, -1..1 (+ right / up, the dead zone taken out)
+        Vec2 stickHandle;       // ...and the handle from the base's center, document units (+ down)
+        Vec2 stickCenter;       // ...and that center while it is held (Floating, Following)
+        bool stickHeld = false;
         int64_t tag = 0;        // set by game code (Ui.SetTag): UiClicked.tag
         std::shared_ptr<ChartData> chart;  // Chart: its series (bound ones refreshed by update())
         // the text laid out (rich text, multi-line fields), kept while text, width and style stay the same
@@ -263,6 +267,25 @@ public:
     UiInputResult processInput(const UiInputFrame& in);
     // Forgets hover / press (the pointer left the view, the document was hidden).
     void resetPointer();
+
+    // ---- controls that play input actions: a Joystick, a Button with an action. Fingers hold them (each its own, next
+    // to the pointer of processInput, which holds them too: the mouse). Points in document units.
+    int controlAt(Vec2 p) const;        // the one under a point, or -1
+    bool takesPointer(Vec2 p);          // something that keeps a press there from the game (an open dropdown, a link too)
+    void holdControl(int i, uint32_t finger, Vec2 p);
+    void moveControl(uint32_t finger, Vec2 p);
+    // Lifted: a button is clicked when the finger is still on it (canceled: not).
+    void releaseControl(uint32_t finger, Vec2 p, bool canceled = false);
+    void releaseControls();             // every finger, without clicks
+    struct ControlValue {
+        int node = -1;
+        Vec2 value;
+    };
+    // What the held controls play this frame, once a frame: a tap that began and ended within it is here too.
+    void controlValues(std::vector<ControlValue>& out);
+    // Joystick: its base's center (document units; where it rests while nobody holds it) and radius.
+    Vec2 joystickCenter(int i) const;
+    float joystickRadius(int i) const;
 
     // ---- elements
     size_t nodeCount() const { return nodes_.size(); }
@@ -448,6 +471,9 @@ private:
     void cancel();
     void setDropdown(int i);
     void sliderFromPointer(int i, Vec2 p);
+    bool playsAction(int i) const;
+    void stickFromPointer(int i, Vec2 p, bool start);
+    void letGo(int i);  // no finger and no pointer holds a control any more: its pressed look and stick go back
     void editText(Node& n, const UiInputFrame& in, UiInputResult& r);
     int targetOf(int node, const std::string& name) const;
     void touched() { ++version_; }
@@ -504,6 +530,14 @@ private:
     Vec2 lastClickAt_;
     int lastClickNode_ = -1;
     void pointerButton(int button, bool pressed, bool released, int over, const UiInputFrame& in);
+    struct Hold {
+        uint32_t finger = 0;
+        int node = -1;
+        bool fresh = true;    // controlValues did not see it yet
+        bool lifted = false;  // it went up before that: gone after the next controlValues
+    };
+    std::vector<Hold> holds_;
+    int tapped_ = -1;        // the control the pointer went down on this frame
     int scrollDrag_ = -1;    // a ScrollView whose scrollbar is dragged
     float scrollGrab_ = 0.0f;
     float caretTime_ = 0.0f;

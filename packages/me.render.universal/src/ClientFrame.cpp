@@ -24,6 +24,21 @@ struct ClientFrame::Other {
 
 namespace {
 bool drawn(const CameraViewport& part) { return part.width > 0.0f && part.height > 0.0f; }
+
+// The renderer's quality while one camera draws: the game's level without what the camera leaves out.
+class CameraQualityScope {
+public:
+    CameraQualityScope(SceneRenderer& renderer, const Camera& camera) : renderer_(renderer), game_(renderer.quality()) {
+        renderer_.setQuality(cameraQuality(game_, camera));
+    }
+    ~CameraQualityScope() { renderer_.setQuality(game_); }
+    CameraQualityScope(const CameraQualityScope&) = delete;
+    CameraQualityScope& operator=(const CameraQualityScope&) = delete;
+
+private:
+    SceneRenderer& renderer_;
+    const QualityLevel game_;
+};
 }  // namespace
 
 ClientFrame::ClientFrame() = default;
@@ -129,6 +144,7 @@ bool ClientFrame::prepareView() {
     // the screen's camera; with split screen only (no camera fills the screen) the active one's view is still made:
     // overlays and the game's UI are drawn for it, but the screen is the cameras' parts
     params.camera = plan_.screen;
+    view_.lighting.sunCastShadows = true;  // (a world without a sun keeps what was there: maybe the camera's choice, below)
     hasCamera_ = buildGameView(params, view_);
     drawScreen_ = hasCamera_ && plan_.screen != kInvalidEntity;
     // a new game or map: the picture starts over (exposure at once, no TAA history)
@@ -177,6 +193,13 @@ bool ClientFrame::prepareView() {
         for (CameraTarget& t : cameraTargets_) t.used = false;
         releaseUnusedTargets();
     }
+    // (after the other cameras took the lights: what this one leaves out is its own)
+    screenSettings_ = Camera{};
+    if (drawScreen_)
+        if (const Camera* camera = input.world->get<Camera>(plan_.screen)) {
+            screenSettings_ = *camera;
+            applyCameraShadows(*camera, view_.lighting);
+        }
     // the shader warm-up: steps within a time budget (docs/design/pipeline-cache.md)
     if (input.warmup) input.warmup->update(input.client, hasCamera_);
     return hasCamera_;
@@ -188,6 +211,10 @@ bool ClientFrame::prepareCameraView(EntityId camera, size_t target, float aspect
     out.camera = camera;
     out.target = target;
     out.view.lighting = lighting;
+    if (const Camera* settings = input_.world->get<Camera>(camera)) {
+        out.settings = *settings;
+        applyCameraShadows(*settings, out.view.lighting);
+    }
     collectEnvironment(*input_.world, camera, out.view.cameraPosition, input_.rendering ? input_.rendering->defaultVolumeProfile : 0,
                        out.view.environment, client);
     out.view.time = view_.time;
@@ -367,6 +394,7 @@ void ClientFrame::renderView(rhi::CommandList& cmd, uint32_t frameIndex) {
     renderer.setTarget(output);
     renderer.setLabel(label);
     if (drawScreen_ && input_.world) {
+        const CameraQualityScope quality(renderer, screenSettings_);
         render::renderGameView(renderer, cmd, frameIndex, view_, items_, warmupFrame);
     } else if (!overlayViews_.empty()) {  // split screen: the parts go onto black
         const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -402,6 +430,7 @@ void ClientFrame::renderCameraView(rhi::CommandList& cmd, uint32_t frameIndex, c
     // the Frame Debugger and the profiler name the picture after the camera
     const Name* name = input_.world ? input_.world->get<Name>(v.camera) : nullptr;
     renderer.setLabel(name && name->text[0] ? std::string("Camera ") + name->text : "Camera #" + std::to_string(v.camera));
+    const CameraQualityScope quality(renderer, v.settings);
     render::renderGameView(renderer, cmd, frameIndex, v.view, items_, warmupFrame);
 }
 

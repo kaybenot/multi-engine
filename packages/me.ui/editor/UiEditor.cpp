@@ -210,6 +210,7 @@ public:
             {kUiConstantSize, TR_NOOP("Constant size"), TR_NOOP("World space: the same size at every distance")},
             {kUiSourcePlayer, TR_NOOP("Bind to the local player"), TR_NOOP("Bindings read the entity this client owns (the HUD of the player)")},
             {kUiPassThrough, TR_NOOP("Mouse passes through"), TR_NOOP("Never takes the mouse from the game (HUDs that only show)")},
+            {kUiTouchOnly, TR_NOOP("Only for touch"), TR_NOOP("Shown while the player uses the touch screen (on-screen sticks and buttons)")},
             {kUiModal, TR_NOOP("Modal"), TR_NOOP("While shown the game gets no mouse, keyboard or gamepad (pause menus)")},
         };
         if (ui::beginProperties("##uiflags")) {
@@ -303,7 +304,7 @@ public:
                 "animations: {name: {duration, delay, easing: linear | in | out | inOut | inBack | outBack | outBounce | outElastic, repeat (0 = forever), "
                 "alternate, hold, keys: [{t: 0..1, opacity, translate: [x, y], scale: [x, y], background, color, tint, borderColor, fillColor}]}} "
                 "(built in: fadeIn, fadeOut, popIn, popOut, slideIn/OutUp | Down | Left | Right, pulse, shake, blink), root: element}. An element: {type: "
-                "Panel | Text | Image | Button | Toggle | Slider | ProgressBar | InputField | ScrollView | Dropdown | Template | Spacer | Chart | ListView, "
+                "Panel | Text | Image | Button | Toggle | Slider | ProgressBar | InputField | ScrollView | Dropdown | Template | Spacer | Chart | ListView | Joystick, "
                 "name (unique: code finds it), "
                 "classes: [..], layout: {anchorMin: [x, y], anchorMax, pivot, position, size: [w | 'auto', h | 'auto'], minSize, maxSize, aspect, "
                 "margin: [l, t, r, b], padding, container: none | row | column | grid | wrap, gap, align: start | center | end | stretch, justify: start | "
@@ -314,7 +315,8 @@ public:
                 "password, multiline, richText (tags <b> <i> <u> <s> <color=#f00|$token> <size=32|150%> <icon=name> <link=id>, '<<' = '<'), maxLength, value, "
                 "min, max, step, checked, options, scrollHorizontal, scrollVertical, template (asset id of a .meui; ListView: its row), itemSize, columns "
                 "(ListView: rows from its first child, bindings read item.X / item.index / item.selected, code fills items), visible, showAnimation, "
-                "hideAnimation, "
+                "hideAnimation, action (Joystick, Button: the input action it plays while held, 'Player/Jump'), actionValue: [x, y] (Button), "
+                "joystick: {mode: fixed | floating | following, size (0 = the element's shorter side), handleSize: 0..1, deadZone: 0..1}, "
                 "interactable, ignorePointer, mask: {shape: rounded | ellipse | polygon | image, points: [[x, y]...] (polygon, 0..1), feather: soft edge "
                 "width, image: texture id, imageMode, luminance, invert}, bind: {text: 'HP {Health.current} / {Health.max}', value: 'Health.current / Health.max', visible, enabled, "
                 "checked, classIf: {class: expression}}, on: {click | change | submit: [actions]}, react: [{event: 'Game.DamageTaken', where: {Entity: "

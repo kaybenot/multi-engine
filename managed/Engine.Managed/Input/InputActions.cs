@@ -218,6 +218,16 @@ public sealed class InputAction
 
     // "Map/Action" and "Action" in UTF-8: what simulated input (NativeInput.Simulated) names
     private byte[]? _keyUtf8, _nameUtf8;
+    // the same names as the game UI's on-screen controls give them (NativeOnScreenControl.Action)
+    private uint _keyHash, _nameHash;
+
+    // FNV-1a of the UTF-8 name: me::inputActionHash (core/include/me/core/Input.h)
+    internal static uint Hash(string name)
+    {
+        uint h = 2166136261;
+        foreach (byte b in System.Text.Encoding.UTF8.GetBytes(name)) h = (h ^ b) * 16777619;
+        return h;
+    }
 
     // devices = false: the view has no focus, only simulated input counts
     internal unsafe void Update(NativeInput* s, float dt, in InputControls.Shaping shaping, bool devices = true)
@@ -243,6 +253,19 @@ public sealed class InputAction
                 var v = new Vector2(slot.X, slot.Y);
                 if (v.LengthSquared() > best.LengthSquared()) best = v;
             }
+        }
+        if (s->OnScreenCount > 0)
+        {
+            if (_keyHash == 0) (_keyHash, _nameHash) = (Hash(Key), Hash(Name));
+            uint count = Math.Min(s->OnScreenCount, NativeInput.MaxOnScreen);
+            Vector2 sum = default;  // buttons of one action together: up and right of a d-pad made of buttons
+            for (int i = 0; i < count; i++)
+            {
+                var c = *NativeInput.OnScreen(s, i);
+                if (c.Action == _keyHash || c.Action == _nameHash) sum += new Vector2(c.X, c.Y);
+            }
+            if (sum.LengthSquared() > 1) sum = Vector2.Normalize(sum);
+            if (sum.LengthSquared() > best.LengthSquared()) best = sum;
         }
         Vector = Type == InputActionType.Vector2 ? best : new Vector2(best.X, 0);
         Value = Type == InputActionType.Vector2 ? best.Length() : best.X;

@@ -49,7 +49,8 @@ texture cameras that do not draw every frame. The camera half (render textures, 
    cameras with the same interval over frames by entity id. A skipped camera keeps its render target (and the texture
    its picture); a camera that skipped frames draws with a cut (no TAA blend with a stale history). Considered: a time
    interval in seconds (rejected: frames are what the cost is counted in, and a frame interval never draws twice in
-   one frame); a cheaper quality level per camera (left for later).
+   one frame); a cheaper quality level per camera (left for later; done since, see
+   [render-targets.md](render-targets.md) §6).
 
 ## 3. Layout
 
@@ -78,5 +79,24 @@ Game view maps touches through `InputCollector::setTouchArea`.
 - Mouse look on a touch screen: SDL's synthesized mouse moves the mouse delta with the primary touch, so a game that
   binds `Mouse/Delta` to looking also looks while a finger drags. Games that support touch bind `Touch/Delta` and can
   ignore mouse bindings while `Input.Touches` is not empty; an engine switch (`SDL_HINT_TOUCH_MOUSE_EVENTS`) may follow.
-- On-screen controls (a virtual stick and buttons as UI elements) for phone-style games.
-- Rumble and gamepad lights per slot.
+- ~~On-screen controls (a virtual stick and buttons as UI elements) for phone-style games.~~ Done: section 6.
+- ~~Rumble per slot.~~ Done: section 7. Gamepad lights are still open.
+
+## 6. Controls on the screen
+
+A `Joystick` element and a `Button` with an `action` (package me.ui) play an input action while a finger holds them.
+
+1. **They play actions, not a device.** Considered: a virtual gamepad (Unity's on-screen controls write to a control path such as `Gamepad/LeftStick`). Rejected: a game bound only to keys would need gamepad bindings first, a virtual gamepad would show gamepad prompts, navigate menus and take a slot from a real one. The document names the action (`Player/Move`), `UiWorld` writes the held ones into `InputState::onScreen` every frame and `InputAction` takes them like one more binding, so holds, taps, `Network` actions and disabled maps work.
+2. **Names travel as hashes** (`inputActionHash`, FNV-1a of `Map/Action` or `Action`), so their length has no limit. The list has room for every finger `InputState` holds plus the mouse: only controls in use are in it.
+3. **Whose finger is it** (`UiTouches`, UiTouch.h, tested without a world). Decided where the finger comes down and kept until it is lifted: a control's (any number at once), other UI's (one finger at a time is the documents' pointer), or the game's. The game's `Input.Touches` lists only its own fingers, so its primary touch is the first finger beside the UI: `Touch/Delta` looks around while the other thumb is on the stick. Before this the UI's fingers were in the list.
+4. **The pointer is no longer always the first finger.** SDL moves the mouse with the first finger only, so with a thumb on the stick no other button of the UI could be pressed. While fingers are on the screen the documents' pointer comes from the touches, and the mouse is hidden from the game when its finger is the UI's.
+5. **The mouse plays them too**, through the documents' usual pointer: for trying them in the editor and for the tools of AI assistants.
+6. **`UiFlags.TouchOnly`** hides a document unless the player used the touch screen last (`InputState::lastDevice`: keys, mouse buttons and the wheel, gamepad buttons and a stick pushed half way, a finger; mouse movement does not count). A browser on a phone starts with touch.
+7. **Players.** A control plays its document's `UiDocument::player`; -1 plays whoever has the touch screen.
+
+## 7. Rumble
+
+1. **The game says every frame how strong each motor runs** (`InputState::Gamepad::rumble`, cleared by `endFrame`), next to `cursorMode` the second thing that goes from the game to the window. Nothing has to be stopped: when a game ends, a client leaves or the scripts stop, nobody asks and the motors rest. `InputCollector::applyRumble` passes it to SDL when it changes and refreshes it, with a one-second limit, so a game that hangs does not rumble on. Considered: a call per rumble through the C# interface (rejected: every way a game can end would need to stop it).
+2. **C# keeps the running rumbles** (`Input.Rumble(low, high, seconds)`); each motor takes the strongest. One that covers an older one replaces it, so calling it every frame does not pile them up.
+3. **Which gamepad.** `Input.Player(i)`: the player's slot. `Input` itself: the gamepad used last, and none while the player uses another device, so a gamepad lying on the desk stays quiet. `Input.Gamepad(slot)`: that one.
+4. **Several clients on one screen** (`LocalPlayers`): each player's code rumbles the gamepad it sees; `LocalPlayers::endFrame` puts them on the window's slots.

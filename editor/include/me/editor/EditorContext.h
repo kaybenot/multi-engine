@@ -17,6 +17,7 @@ class World;
 class PlaySession;
 class ClientHost;
 class PackageSet;
+struct CellRegion;
 }  // namespace me
 namespace me::render {
 class SceneRenderer;
@@ -130,6 +131,9 @@ public:
     // ---- the Scene view's tool palette (me/editor/SceneTools.h): which tool is active, switching tools.
     // Null in hosts without a Scene view.
     virtual ScenePalette* scenePalette() { return nullptr; }
+    // A streaming map edited in part (me/maps/MapCells.h; sceneFile() is its cells folder): the cells in editWorld(), the
+    // others are only on disk. Null: the whole scene is there.
+    virtual const CellRegion* sceneRegion() const { return nullptr; }
 };
 
 }  // namespace me::editor
