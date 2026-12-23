@@ -50,6 +50,7 @@ ImU32 typeColor(ElementType t) {
         case ElementType::Button:
         case ElementType::Toggle:
         case ElementType::Slider:
+        case ElementType::Joystick:
         case ElementType::InputField:
         case ElementType::Dropdown: return ui::hueColor(ui::Hue::Sky);
         case ElementType::ProgressBar: return ui::hueColor(ui::Hue::Orange);
@@ -77,6 +78,7 @@ const char* typeLetter(ElementType t) {
         case ElementType::Spacer: return "_";
         case ElementType::Chart: return "~";
         case ElementType::ListView: return "L";
+        case ElementType::Joystick: return "O";
         default: return "?";
     }
 }
@@ -607,7 +609,7 @@ void UiBuilder::drawAddMenu(const std::vector<int>& parentPath) {
     static const ElementType kTypes[] = {ElementType::Panel,      ElementType::Text,       ElementType::Image,    ElementType::Button,
                                          ElementType::Toggle,     ElementType::Slider,     ElementType::ProgressBar, ElementType::InputField,
                                          ElementType::ScrollView, ElementType::Dropdown,   ElementType::Template, ElementType::Spacer,
-                                         ElementType::Chart,      ElementType::ListView};
+                                         ElementType::Chart,      ElementType::ListView,   ElementType::Joystick};
     for (ElementType t : kTypes) {
         ImGui::PushStyleColor(ImGuiCol_Text, typeColor(t));
         ImGui::TextUnformatted(typeLetter(t));

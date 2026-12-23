@@ -373,6 +373,7 @@ private:
             case ElementType::InputField: input(i, n, s, opacity); break;
             case ElementType::Dropdown: dropdown(i, n, s, opacity); break;
             case ElementType::Chart: chart(n, s, opacity); break;
+            case ElementType::Joystick: joystick(i, n, s, opacity); break;
             default:
                 box(r, s, opacity);
                 if (s.image && n.desc.type != ElementType::ScrollView && n.desc.type != ElementType::ListView) image(content(n), s, opacity);
@@ -482,6 +483,16 @@ private:
         p_.draw->AddCircleFilled(center, handle * 0.8f * p_.scale, toU32(s.handleColor, opacity), 24);
         if (s.borderWidth > 0.0f && s.borderColor.a > 0.0f)
             p_.draw->AddCircle(center, (handle * 0.8f + s.borderWidth) * p_.scale, toU32(s.borderColor, opacity), 24, s.borderWidth * p_.scale);
+    }
+
+    void joystick(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {
+        const Vec2 c = ui_.joystickCenter(i);
+        const float radius = ui_.joystickRadius(i), r = radius * p_.scale;
+        const ImVec2 center = pt(c.x, c.y);
+        if (s.background.a > 0.0f) p_.draw->AddCircleFilled(center, r, toU32(s.background, opacity), 48);
+        if (s.image) image({c.x - radius, c.y - radius, 2 * radius, 2 * radius}, s, opacity);
+        if (s.borderWidth > 0.0f && s.borderColor.a > 0.0f) p_.draw->AddCircle(center, r, toU32(s.borderColor, opacity), 48, s.borderWidth * p_.scale);
+        p_.draw->AddCircleFilled(pt(c.x + n.stickHandle.x, c.y + n.stickHandle.y), r * n.desc.joystick.handleSize, toU32(s.handleColor, opacity), 32);
     }
 
     void progress(int i, const UiInstance::Node& n, const ResolvedStyle& s, float opacity) {

@@ -92,4 +92,7 @@ public enum UiFlags : uint
     PassThrough = 1u << 4,
     /// <summary>While shown, the game gets no mouse, keyboard or gamepad (pause menus).</summary>
     Modal = 1u << 5,
+    /// <summary>Shown only while the player uses the touch screen (<see cref="Input.LastDevice"/>): on-screen sticks and
+    /// buttons, which a keyboard, mouse or gamepad player does not need to see.</summary>
+    TouchOnly = 1u << 6,
 }

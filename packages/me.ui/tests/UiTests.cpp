@@ -1029,6 +1029,7 @@ void runAnimationTests();  // UiAnimationTests.cpp
 void runListTests();       // UiListTests.cpp
 void runMaskTests();       // UiMaskTests.cpp
 void runSplitScreenTests();  // UiSplitScreenTests.cpp
+void runTouchTests();      // UiTouchTests.cpp
 
 int main() {
     testSampleDocuments();
@@ -1052,6 +1053,7 @@ int main() {
     runListTests();
     runMaskTests();
     runSplitScreenTests();
+    runTouchTests();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

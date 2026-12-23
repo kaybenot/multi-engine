@@ -86,6 +86,8 @@ internal static partial class Program
         Test("input: buttons, a press and release inside one frame", InputButtons);
         Test("input: hold, tap, multi tap", InputInteractions);
         Test("input: local players (a gamepad each)", InputLocalPlayers);
+        Test("input: controls on the screen", InputOnScreen);
+        Test("input: rumble", InputRumble);
         Test("input: touch", InputTouch);
         Test("input: composites, dead zone, strongest binding, modifier", InputValues);
         Test("input: simulated actions (MCP play_input)", InputSimulated);

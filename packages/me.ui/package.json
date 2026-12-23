@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "UI",
-  "description": "Game UI: menus, HUDs, inventories, name plates. A UI document (.meui) is a tree of elements (Panel, Text, Image, Button, Toggle, Slider, ProgressBar, InputField, ScrollView, Dropdown, Template, Spacer, Chart, ListView) placed by anchors on their parent or by containers (Row, Column, Grid, Wrap), scaled to the screen from a reference resolution, styled with classes and color tokens shared through style sheets (.meuss), with hover / pressed / focused / disabled / selected states and transitions, keyframe animations (show / hide animations, tweens from C#), rich text (bold, colors, icons, links), texts localized by keys (@menu.play) from string tables, multi-line text fields and virtualized lists (ListView) of any length. Values bind to components of an entity (\"HP {Health.current}\"), clicks and changes become events on the EventBus (UiClicked, UiValueChanged, UiSubmitted, UiCanceled) or emit any event of the game, reactions run actions when the game's events happen, and gamepad / keyboard navigation works in menus. Edited in the UI Builder (Window > UI > UI Builder) with live previews at any resolution; shown by the UiDocument component (screen or world space) and driven from C# with Ui.Open / Ui.SetText / Ui.Instantiate and the generated UiDocuments class. Charts (lines, areas, bars colored by thresholds, stacked bars, histograms, sparklines) bind to performance statistics and metrics by name or get values from C#; DebugHud draws text, values and graphs without a document.",
+  "description": "Game UI: menus, HUDs, inventories, name plates. A UI document (.meui) is a tree of elements (Panel, Text, Image, Button, Toggle, Slider, ProgressBar, InputField, ScrollView, Dropdown, Template, Spacer, Chart, ListView, Joystick) placed by anchors on their parent or by containers (Row, Column, Grid, Wrap), scaled to the screen from a reference resolution, styled with classes and color tokens shared through style sheets (.meuss), with hover / pressed / focused / disabled / selected states and transitions, keyframe animations (show / hide animations, tweens from C#), rich text (bold, colors, icons, links), texts localized by keys (@menu.play) from string tables, multi-line text fields and virtualized lists (ListView) of any length. Values bind to components of an entity (\"HP {Health.current}\"), clicks and changes become events on the EventBus (UiClicked, UiValueChanged, UiSubmitted, UiCanceled) or emit any event of the game, reactions run actions when the game's events happen, and gamepad / keyboard navigation works in menus. Edited in the UI Builder (Window > UI > UI Builder) with live previews at any resolution; shown by the UiDocument component (screen or world space) and driven from C# with Ui.Open / Ui.SetText / Ui.Instantiate and the generated UiDocuments class. Charts (lines, areas, bars colored by thresholds, stacked bars, histograms, sparklines) bind to performance statistics and metrics by name or get values from C#; DebugHud draws text, values and graphs without a document.",
   "author": "Multi Engine",
   "license": "MIT",
   "dependencies": {
@@ -33,6 +33,11 @@
       "displayName": "Performance Overlay",
       "description": "A performance overlay to copy and change: a key (input action Debug/PerformanceOverlay, else F2) cycles FPS only, compact lines and a full view with frame-time bars colored by thresholds, where the frame goes (CPU and waits stacked), ping, memory and the last spikes with their causes. Charts are bound to statistics in the document; the C# system switches levels and corners.",
       "path": "Samples~/PerformanceOverlay"
+    },
+    {
+      "displayName": "Touch Controls",
+      "description": "On-screen controls for a touch screen: a stick that appears under the left thumb and buttons for the right one, playing the project's input actions (Player/Move, Player/Jump, Player/Fire). Shown only while the player uses the touch screen.",
+      "path": "Samples~/TouchControls"
     }
   ]
 }

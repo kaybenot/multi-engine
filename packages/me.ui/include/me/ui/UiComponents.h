@@ -41,6 +41,7 @@ enum UiDocumentFlags : uint32_t {
     kUiSourcePlayer = 1u << 3,   // bindings read the local player's entity (the one this client owns)
     kUiPassThrough = 1u << 4,    // never takes the mouse from the game (HUDs that only show)
     kUiModal = 1u << 5,          // while shown, the game gets no mouse, keyboard or gamepad (pause menus)
+    kUiTouchOnly = 1u << 6,      // shown only while the player uses the touch screen (on-screen sticks and buttons)
 };
 
 // A button was clicked (or a toggle / dropdown activated with it).

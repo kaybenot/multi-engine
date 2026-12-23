@@ -20,7 +20,7 @@ They are JSON with keys in a fixed order and only what differs from the defaults
 
 ## Elements
 
-`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line or *Multi-line*, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget), `Spacer` (empty room in rows and columns), `Chart` (values over time, see *Charts*) and `ListView` (a long list that makes rows only for what is in view, see *Long lists*).
+`Panel` (a box: background, border, shadow, children), `Text`, `Image` (stretched, *Fit*, *Fill* or **9-slice**), `Button`, `Toggle`, `Slider`, `ProgressBar`, `InputField` (one line or *Multi-line*, password, length limit, Tab moves on), `ScrollView` (mouse wheel, scrollbar), `Dropdown`, `Template` (another document used as a widget), `Spacer` (empty room in rows and columns), `Chart` (values over time, see *Charts*), `ListView` (a long list that makes rows only for what is in view, see *Long lists*) and `Joystick` (a stick for a touch screen, see *Touch controls*).
 
 Every element has a **name**: code, actions and bindings (`#Volume.value`) find it by it. Keep names unique in a document (the UI Builder warns about repeats).
 
@@ -154,6 +154,17 @@ Plus **actions** set in the UI Builder (*Events*): *Send event* emits any event 
 **Reactions** (*Reactions*) go the other way: "when `Game.DamageTaken` comes with `Entity = $source`, flash class `hit`". The event's fields are `{event.Amount}` in actions.
 
 **Input.** The UI gets the input before game code: a click on a button never shoots in the game, typing in a text field does not walk the character, and a *Modal* document (a pause menu) takes all input from the game. `Ui.PointerOverUi` and `Ui.Typing` tell game code. In a document with **navigation** on, gamepad and arrow keys move the focus between controls (the nearest one that way, or the ones set in *Navigation*), Enter / South presses, Escape / East cancels; sliders take left / right, dropdowns up / down.
+
+## Touch controls
+
+A `Joystick`, and a `Button` with an **Input action**, play an action of the project (*Project Settings → Input*) while a finger holds them. Game code reads `Input.Action("Move").Vector` and `Input.Action("Jump").Triggered` as with a keyboard or gamepad and needs no changes; holds, taps and *Network* actions work too.
+
+- **Joystick**: *Input action* is a `Vector2` action (`Player/Move`). *Base* says where the stick is: **Fixed** (in the middle of the element), **Where the finger lands** (make the element a large area, such as the left half of the screen, and set a *Base size*), or **Follows the finger** (the base also moves along when the thumb goes past its edge). *Dead zone* is the part of the way that does nothing, *Handle size* a part of the base. Its style: *Background* and *Border* (or an *Image*) for the base, *Handle color* for the handle, *Pressed* for while it is held.
+- **Button**: *Input action* is held while the button is. For an `Axis` or `Vector2` action *Action value* is what it gets, so four buttons make a d-pad ((0, 1) is up); buttons of one action pressed together add up. *On click* still works.
+
+Any number of fingers hold controls at once, each its own. A finger stays with what it first touched: one on a control or other UI never reaches the game, and the others are the game's `Input.Touches`. The first of those is the primary touch, so a `Touch/Delta` binding on `Look` turns the camera with one thumb while the other is on the stick. Ordinary buttons work with any finger, not only the first. The mouse plays the controls as well, for trying them out.
+
+The *Only for touch* flag (`UiFlags.TouchOnly`) shows a document only while the player uses the touch screen (`Input.LastDevice`). In a split screen the document's **player** says whom its controls play. Open the document under the menus (a lower *Order*): a *Modal* menu above it takes the controls away too. The **Touch Controls** sample has a stick and two buttons ready to copy.
 
 ## Game code
 
@@ -290,7 +301,7 @@ Ui.ForPlayer(Ui.Open(UiDocuments.Hud.Asset, flags: UiFlags.SourcePlayer | UiFlag
 - **Animations** (Document → *Animations*): a timeline with one lane per animated property. Drag key diamonds in time, drag in the ruler to scrub, play / pause / stop on the selected element; *+ key* adds a key at the playhead with what the animation shows there, *+ property* adds a lane, double-click a lane adds a key, right-click a key duplicates or deletes it or removes one property from it. The selected key's values are edited under the timeline.
 - A `.meuss` opens in the same window: tokens and classes, previewed on sample controls.
 
-The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Modal*) and *Open in UI Builder*; *Target Texture* picks a render texture to draw into; Entity → UI creates a screen or a world-space plate.
+The `UiDocument` component in the inspector has its flags as checkboxes (*Not shown*, *World space*, *Constant size*, *Bind to the local player*, *Mouse passes through*, *Only for touch*, *Modal*) and *Open in UI Builder*; *Target Texture* picks a render texture to draw into; Entity → UI creates a screen or a world-space plate.
 
 ## AI assistants
 
@@ -300,8 +311,10 @@ MCP tools: `ui_document` (read / write a whole `.meui` / `.meuss`, with the form
 
 UI is drawn with Dear ImGui's draw lists over the scene image: rounded boxes, borders, soft shadows, images, and text in any font. ImGui 1.92+ bakes glyphs at the size needed, so text is sharp at every scale. The same path runs in the game client, the editor's Game view and the UI Builder, so the preview looks like the game.
 
-## Sample
+## Samples
 
 Package Manager → UI → Samples → **Main Menu and HUD**: a main menu with gamepad navigation and a settings panel (a toggle, a slider with a bound label, a dropdown, a text field), a HUD with a health bar bound to a component and a reaction to a damage event, a shared style sheet, and the C# system that opens them. After importing, build the scripts (Ctrl+R) and play (F5).
 
 **Performance Overlay**: an overlay to copy and change. A key (the input action `Debug/PerformanceOverlay`, players can rebind it; without it F2) cycles *off → FPS → compact → full*, Shift + the key moves it to the next corner. The full view has frame-time bars colored by thresholds, where the frame goes (CPU and the waits stacked), ping, memory and the last spikes with what caused them. The charts are bound to statistics in `PerformancePanel.meui`; `PerformanceOverlaySystem.cs` only switches levels and corners and writes the text lines. The tutorial *Your own performance overlay* builds a smaller one step by step.
+
+**Touch Controls**: a stick that appears under the left thumb, *Jump* and *Fire* buttons for the right one, playing `Player/Move`, `Player/Jump` and `Player/Fire`, shown only on a touch screen (see *Touch controls*). *Fire* also rumbles the gamepad of a player who uses one.

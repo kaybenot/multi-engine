@@ -413,6 +413,26 @@
     "Triangle": "Trójkąt",
     "Target Texture": "Tekstura docelowa",
     "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a material on this entity's Plane and the mouse reaches the document where it points at the plane": "Rysuje dokument do tej tekstury renderowania zamiast na ekran (ekrany w grze): pokaż teksturę materiałem na płaszczyźnie (Plane) tej encji, a mysz trafi w dokument tam, gdzie wskazuje płaszczyznę",
-    "Remove point": "Usuń punkt"
+    "Remove point": "Usuń punkt",
+    "Joystick": "Gałka",
+    "Where the finger lands": "Tam, gdzie dotknie palec",
+    "Follows the finger": "Podąża za palcem",
+    "Input action": "Akcja sterowania",
+    "The Vector2 action it plays (Project Settings > Input): Player/Move": "Akcja typu Vector2, którą steruje (Project Settings > Input): Player/Move",
+    "The action it holds while pressed (Project Settings > Input), by any finger: Player/Jump": "Akcja przytrzymywana, gdy przycisk jest wciśnięty dowolnym palcem (Project Settings > Input): Player/Jump",
+    "The project has no such action": "Projekt nie ma takiej akcji",
+    "Action value": "Wartość akcji",
+    "What the action gets while the button is held": "Co dostaje akcja, gdy przycisk jest wciśnięty",
+    "What the action gets while the button is held: right and up are +": "Co dostaje akcja, gdy przycisk jest wciśnięty: w prawo i w górę to +",
+    "Base": "Podstawa",
+    "Where the stick's base is while it is held. For the last two make the element large (the left half of the screen) and set a base size": "Gdzie jest podstawa gałki, gdy ktoś ją trzyma. Przy dwóch ostatnich zrób duży element (lewa połowa ekranu) i ustaw rozmiar podstawy",
+    "Base size": "Rozmiar podstawy",
+    "Its diameter; 0 = the element's shorter side": "Jej średnica; 0 = krótszy bok elementu",
+    "Handle size": "Rozmiar uchwytu",
+    "Its diameter as a part of the base's": "Jego średnica jako część średnicy podstawy",
+    "Dead zone": "Martwa strefa",
+    "The part of the way to the edge that does nothing": "Część drogi do krawędzi, która nic nie robi",
+    "Only for touch": "Tylko przy dotyku",
+    "Shown while the player uses the touch screen (on-screen sticks and buttons)": "Widoczny, gdy gracz używa ekranu dotykowego (gałki i przyciski na ekranie)"
   }
 }

@@ -239,6 +239,24 @@ static_assert(std::size(kEasingNames) == static_cast<size_t>(Easing::Count));
 const char* const kMaskNames[] = {TR_NOOP("None"), TR_NOOP("Rounded corners"), TR_NOOP("Ellipse"), TR_NOOP("Polygon")};
 static_assert(std::size(kMaskNames) == static_cast<size_t>(MaskShape::Count));
 
+const char* const kJoystickNames[] = {TR_NOOP("Fixed"), TR_NOOP("Where the finger lands"), TR_NOOP("Follows the finger")};
+static_assert(std::size(kJoystickNames) == static_cast<size_t>(JoystickMode::Count));
+
+// The project's input actions ("Player/Jump"), with their types ("button", "axis", "vector2").
+std::vector<std::pair<std::string, std::string>> inputActions(EditorContext& context) {
+    std::vector<std::pair<std::string, std::string>> out;
+    const nlohmann::json* input = context.projectSettings().findSection("Input");
+    if (!input || !input->is_object()) return out;
+    const auto maps = input->find("maps");
+    if (maps == input->end() || !maps->is_array()) return out;
+    for (const auto& map : *maps) {
+        if (!map.is_object() || !map.contains("actions") || !map["actions"].is_array()) continue;
+        for (const auto& action : map["actions"])
+            if (action.is_object()) out.emplace_back(map.value("name", "") + "/" + action.value("name", ""), action.value("type", "button"));
+    }
+    return out;
+}
+
 // Outlines to start a polygon mask from (0..1 of the element, from its top-left corner).
 std::vector<Vec2> regularPolygon(int corners, float innerRadius = 0.0f) {
     std::vector<Vec2> out;
@@ -748,6 +766,36 @@ struct BuilderPanels {
         return c;
     }
 
+    // A Joystick's or a Button's input action, and how the stick behaves.
+    bool actionEditor(ElementDesc& e) {
+        const bool stick = e.type == ElementType::Joystick;
+        std::vector<std::string> choices;
+        std::string type;
+        for (const auto& [name, kind] : inputActions(b.context_)) {
+            if (!stick || kind == "vector2") choices.push_back(name);
+            if (name == e.action || name.ends_with("/" + e.action)) type = type.empty() ? kind : type;
+        }
+        editor::ui::propertyRow(tr("Input action"), stick ? tr("The Vector2 action it plays (Project Settings > Input): Player/Move")
+                                                          : tr("The action it holds while pressed (Project Settings > Input), by any finger: Player/Jump"));
+        bool c = nameCombo("action", e.action, choices, tr("(none)"));
+        if (!e.action.empty() && type.empty()) {
+            editor::ui::propertyRow("");
+            ImGui::TextColored(editor::ui::colorVec(editor::ui::Role::Warn), "%s", tr("The project has no such action"));
+        }
+        if (!stick) {
+            if (type == "axis") c |= dragFloat(tr("Action value"), e.actionValue.x, 0.01f, -1.0f, 1.0f, "%.2f", tr("What the action gets while the button is held"));
+            if (type == "vector2")
+                c |= dragVec2(tr("Action value"), e.actionValue, 0.01f, "%.2f", tr("What the action gets while the button is held: right and up are +"), -1.0f, 1.0f);
+            return c;
+        }
+        c |= enumCombo(tr("Base"), e.joystick.mode, kJoystickNames, static_cast<int>(JoystickMode::Count),
+                       tr("Where the stick's base is while it is held. For the last two make the element large (the left half of the screen) and set a base size"));
+        c |= dragFloat(tr("Base size"), e.joystick.size, 1.0f, 0.0f, 1e6f, "%.0f", tr("Its diameter; 0 = the element's shorter side"));
+        c |= dragFloat(tr("Handle size"), e.joystick.handleSize, 0.005f, 0.0f, 10.0f, "%.2f", tr("Its diameter as a part of the base's"));
+        c |= dragFloat(tr("Dead zone"), e.joystick.deadZone, 0.005f, 0.0f, 0.99f, "%.2f", tr("The part of the way to the edge that does nothing"));
+        return c;
+    }
+
     // The mask (UiMask.h): a shape that cuts the element and its children; polygons as a list of points with presets.
     bool maskEditor(MaskDesc& m) {
         bool c = enumCombo(tr("Mask"), m.shape, kMaskNames, static_cast<int>(MaskShape::Count),
@@ -999,6 +1047,7 @@ struct BuilderPanels {
                         c = true;
                     }
                 }
+                if (t == ElementType::Joystick || t == ElementType::Button) c |= actionEditor(*e);
                 if (t == ElementType::Chart) c |= chartProps(e->chart);
                 if (t == ElementType::ScrollView) {
                     c |= checkbox(tr("Scroll vertically"), e->scrollVertical);

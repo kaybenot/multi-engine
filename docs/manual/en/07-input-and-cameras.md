@@ -123,12 +123,33 @@ Each player's actions keep their own state (holds, taps) and their own enabled m
 
 ### Touch screens
 
-`Input.Touches` lists the fingers on a touch screen in the order they touched it: `Id` (the same while the finger stays down), `Phase` (`Began`, `Moved`, `Stationary`, `Ended` for one frame after it left), `Position` and `Delta` in pixels like the mouse, and `Pressure`. The first finger is the **primary touch**, which bindings read as `Touch/Press` (a button: tap, hold and multi-tap work), `Touch/Position` and `Touch/Delta` (+Y up, like `Mouse/Delta`). The primary touch also moves and clicks the mouse, so the game's UI and mouse bindings work on a touch screen without changes. A laptop's touchpad is not a touch screen: it moves the mouse.
+`Input.Touches` lists the fingers on a touch screen in the order they touched it: `Id` (the same while the finger stays down), `Phase` (`Began`, `Moved`, `Stationary`, `Ended` for one frame after it left), `Position` and `Delta` in pixels like the mouse, and `Pressure`. The first finger is the **primary touch**, which bindings read as `Touch/Press` (a button: tap, hold and multi-tap work), `Touch/Position` and `Touch/Delta` (+Y up, like `Mouse/Delta`). The primary touch also moves and clicks the mouse, so the game's UI and mouse bindings work on a touch screen without changes. Fingers on the game's UI are not in the list: the first finger beside it is the primary touch. A laptop's touchpad is not a touch screen: it moves the mouse.
 
 ```csharp
 foreach (var touch in Input.Touches)
     if (touch.Phase == TouchPhase.Began) Ping(touch.Position);
 ```
+
+**Sticks and buttons on the screen** are elements of the game's UI: a `Joystick`, or a `Button` with an *Input action*, plays an action of the project, so game code stays the same ([Touch controls](package:me.ui)). To look around with the other thumb, bind `Touch/Delta` to `Look`.
+
+`Input.LastDevice` is what the player used last (keyboard and mouse, a gamepad, the touch screen), for button prompts; `Input.LastGamepad` is the slot of the gamepad used last.
+
+### Rumble
+
+`Input.Rumble(low, high, seconds)` shakes the player's gamepad: `low` is the heavy motor (a deep shake), `high` the light one (a fine buzz), both 0..1.
+
+```csharp
+if (hit) Input.Rumble(0.8f, 0.3f, 0.25f);
+if (driving) Input.Rumble(0.1f + 0.3f * speed, 0, 0.1f);   // every frame: a rumble that changes
+```
+
+| | rumbles |
+|---|---|
+| `Input.Rumble` | the gamepad used last; nothing while the player plays with the keyboard, mouse or touch screen |
+| `Input.Player(i).Rumble` | local player `i`'s gamepad |
+| `Input.Gamepad(slot).Rumble` | that gamepad |
+
+Rumbles run at the same time and each motor takes the strongest. `RumbleTriggers(left, right, seconds)` uses the motors in the triggers of Xbox gamepads (One and later); `HasRumble` and `HasTriggerRumble` of `Input.Gamepad(slot)` tell what a gamepad has. `float.PositiveInfinity` seconds runs until `StopRumble()`. `Input.RumbleScale` (1; 0 = off) is for the options menu: keep the player's choice in `Prefs`. The motors stop when the window loses focus and when the game ends.
 
 ### The cursor
 

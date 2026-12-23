@@ -3188,6 +3188,26 @@ static void testLocalPlayers() {
     CHECK(a.gamepads[0].connected && !a.gamepads[1].connected && b.gamepads[0].connected && b.gamepads[0].axes[0] == 0.75f);
     CHECK(a.keys[10] && a.mouseButtons == 1 && a.mouseX == 600.0f);
     CHECK(!b.keys[10] && !b.pressed[10] && b.mouseButtons == 0 && b.mouseX < 0.0f);
+    CHECK(a.lastDevice == kDeviceKeyboardMouse && b.lastDevice == kDeviceGamepad);
+
+    // each player's code rumbles their own gamepad: the second one's is slot 0 for them, slot 1 of the window
+    a.gamepads[0].rumble[kRumbleLow] = 0.5f;
+    a.gamepads[1].rumble[kRumbleLow] = 0.9f;  // not theirs
+    b.gamepads[0].rumble[kRumbleHigh] = 0.25f;
+    players.endFrame();
+    CHECK(devices.gamepads[0].rumble[kRumbleLow] == 0.5f && devices.gamepads[1].rumble[kRumbleLow] == 0.0f);
+    CHECK(devices.gamepads[1].rumble[kRumbleHigh] == 0.25f);
+    devices.endFrame();  // nobody asks again: they stop
+    CHECK(devices.gamepads[0].rumble[kRumbleLow] == 0.0f && devices.gamepads[1].rumble[kRumbleHigh] == 0.0f);
+    // the second player's gamepad is not what the first one plays with
+    devices.usedDevice(kDeviceGamepad, 1);
+    devices.keys[10] = devices.pressed[10] = 1;
+    devices.mouseButtons = devices.mousePressed = 1;
+    players.beginFrame();
+    CHECK(a.lastDevice == kDeviceKeyboardMouse && b.lastDevice == kDeviceGamepad && b.lastGamepad == 0);
+    devices.usedDevice(kDeviceGamepad, 0);
+    players.beginFrame();
+    CHECK(a.lastDevice == kDeviceGamepad && a.lastGamepad == 0);
 
     // the game's UI takes the held key and button: they stay gone until they go up, as with one player
     a.keys[10] = 0;
@@ -7372,7 +7392,7 @@ static void testDisplayPrefs() {
 
 // The control table the editor binds input actions to (the C# side has the same one).
 static void testInputControls() {
-    CHECK(sizeof(InputState) == 3908);  // = NativeInput.Size in C# (Devices.cs)
+    CHECK(sizeof(InputState) == 4768);  // = NativeInput.Size in C# (Devices.cs)
     const InputControlInfo* space = findInputControl("Keyboard/Space");
     CHECK(space && space->code == 44 && space->kind == InputControlKind::Button);
     CHECK(keyboardControl(26) && std::string_view(keyboardControl(26)->path) == "Keyboard/W");
@@ -7413,6 +7433,16 @@ static void testInputControls() {
     CHECK(s.gamepads[0].buttons == 0 && s.gamepads[0].released == (1u << kGamepadSouth) && s.gamepads[2].axes[kGamepadLeftX] == 0.0f);
     s.endFrame();
     CHECK(s.gamepads[0].released == 0 && s.gamepads[2].pressed == 0);
+    // what the game asks of the motors and what on-screen controls hold last one frame, the device used last stays
+    s.usedDevice(kDeviceGamepad, 2);
+    s.usedDevice(kDeviceTouch);
+    s.gamepads[2].rumble[kRumbleRightTrigger] = 1.0f;
+    s.holdOnScreen(inputActionHash("Player/Jump", 11), -1, 1.0f, 0.0f);
+    CHECK(s.onScreenCount == 1 && s.onScreen[0].action == 0x71661da5u);
+    s.endFrame();
+    CHECK(s.onScreenCount == 0 && s.gamepads[2].rumble[kRumbleRightTrigger] == 0.0f && s.lastDevice == kDeviceTouch && s.lastGamepad == 2);
+    for (int i = 0; i < InputState::kMaxOnScreen + 5; ++i) s.holdOnScreen(1, -1, 1.0f, 0.0f);
+    CHECK(s.onScreenCount == static_cast<uint32_t>(InputState::kMaxOnScreen));
     // touches: an ended one stays one frame, edges and movement last one frame
     s.clear();
     s.touchCount = 2;
