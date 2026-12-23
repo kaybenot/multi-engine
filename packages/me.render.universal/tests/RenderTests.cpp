@@ -1921,12 +1921,13 @@ int testGpu(const std::string& outPrefix, bool validation) {
             return sum;
         };
         const Image plain = frame({}, 1.0f);
-        // GTAO: the ground next to the tall box (in its shadow: ambient light only) gets darker
+        // GTAO: the ground next to the box on the right (in its shadow: ambient light only) gets darker. The side it
+        // touches is on screen there: next to the tall box in the middle nothing within the radius is.
         view.environment.ambientOcclusion.intensity = 1.5f;
         view.environment.ambientOcclusion.radius = 1.0f;
         const Image ao = frame({}, 1.0f);
         ao.writePpm(outPrefix + "_ao.ppm");
-        const Vec3 contactPoint{-0.62f, 0, -0.3f}, open{2, 0, 2.5f};
+        const Vec3 contactPoint{5.4f, 0, 4.7f}, open{2, 0, 2.5f};
         std::printf("  ambient occlusion: contact %.3f (without %.3f), open ground %.3f (without %.3f)\n", lum(ao, contactPoint), lum(plain, contactPoint),
                     lum(ao, open), lum(plain, open));
         if (compat) {  // no GTAO on the Compat tier: the same image
