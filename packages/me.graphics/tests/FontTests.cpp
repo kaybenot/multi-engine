@@ -66,6 +66,26 @@ int main() {
             check(font->IsGlyphInFont(static_cast<ImWchar>(code)), text);
         }
     }
+
+    // choosing other fonts (the editor's preferences): Fonts[0] and Fonts[1] change, a game's default font does not
+    using me::render::UiFont;
+    ImFont* const interfaceFont = atlas.Fonts[0];
+    ImFont* const monospace = atlas.Fonts[1];
+    std::ifstream in(root / "packages/me.graphics/fonts/DejaVuSansMono.ttf", std::ios::binary);
+    const std::string file{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    check(me::render::setUiFont(atlas, UiFont::Interface, file.data(), file.size(), 0, "Chosen"), "a font from memory");
+    ImFont* const chosen = atlas.Fonts[0];
+    check(atlas.Fonts.Size == 3 && chosen != interfaceFont && std::string(chosen->GetDebugName()).starts_with("Chosen"), "Fonts[0] is the chosen font");
+    check(atlas.Fonts[1] == monospace, "Fonts[1] stays monospace");
+    check(chosen->Sources.Size == 2, "the compiled-in font fills in missing characters");
+    check(me::render::defaultUiFont(atlas) == interfaceFont, "a game's default font stays");
+    me::render::setBundledUiFont(atlas, UiFont::Monospace);
+    check(atlas.Fonts.Size == 4 && atlas.Fonts[0] == chosen && atlas.Fonts[1] != monospace, "Fonts[1] is the bundled font");
+    check(me::render::setUiFont(atlas, UiFont::Interface, file.data(), file.size(), 0, "Again") && atlas.Fonts.Size == 4, "a replaced font is removed");
+    check(!me::render::setUiFont(atlas, UiFont::Interface, nullptr, 0, 0, "Nothing"), "no data");
+    me::render::resetUiFont(atlas, UiFont::Interface);
+    me::render::resetUiFont(atlas, UiFont::Monospace);
+    check(atlas.Fonts.Size == 2 && atlas.Fonts[0] == interfaceFont && atlas.Fonts[1] == monospace, "back to the default fonts");
     ImGui::DestroyContext();
     std::printf("font_tests: %zu characters of %d translations, %d failures\n", characters.size(), files, failures);
     return failures ? 1 : 0;

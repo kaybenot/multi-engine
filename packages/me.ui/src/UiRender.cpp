@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "me/render/AppWindow.h"
+#include "me/render/Fonts.h"
 
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
@@ -68,7 +69,7 @@ ImGuiResources& ImGuiResources::instance() {
 
 ImFont* ImGuiResources::font(AssetId id) {
     ImGuiIO& io = ImGui::GetIO();
-    ImFont* fallback = io.Fonts->Fonts.empty() ? nullptr : io.Fonts->Fonts[0];
+    ImFont* fallback = render::defaultUiFont(*io.Fonts);  // not Fonts[0]: the editor's user can choose another one
     if (!id) return fallback;
     if (auto it = fonts_.find(id); it != fonts_.end()) return it->second;
     if (failedFonts_.count(id)) return fallback;

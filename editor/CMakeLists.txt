@@ -36,6 +36,7 @@ add_library(me_editor SHARED
     src/PrefabEditing.cpp
     src/AssetPicker.cpp
     src/ThemeEditor.cpp
+    src/FontFiles.cpp
     src/ProjectLayout.cpp
     src/ManagedEditor.cpp
     src/EditorUi.cpp

@@ -26,6 +26,7 @@
 #include "EditorCamera.h"
 #include "EditorSettings.h"
 #include "EventsPanel.h"
+#include "FontFiles.h"
 #include "GameBuild.h"
 #include "HistoryPanel.h"
 #include "InputActionsPanel.h"
@@ -60,6 +61,7 @@
 #include "me/packages/PackageRegistry.h"
 #include "me/render/AppWindow.h"
 #include "me/render/ClientFrame.h"
+#include "me/render/Fonts.h"
 #include "me/render/GameWarmup.h"
 #include "me/render/InputCollector.h"
 #include "me/rendering/RenderingSettings.h"
@@ -368,8 +370,8 @@ private:
 
     enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk };
     enum class CreateKind { Folder, Scene, Prefab, Script };
-    enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
-    static constexpr int kDialogKinds = 5;
+    enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder, InterfaceFont, CodeFont };
+    static constexpr int kDialogKinds = 7;
     using GameLog = BuildService::GameLog;  // server / client started from the editor (BuildService.h)
     using RunningGame = BuildService::RunningGame;
     void registerBuiltClientTools();  // AgentTools.cpp
@@ -620,6 +622,12 @@ private:
     void drawAppearancePreferences();  // themes (ThemeEditor.cpp)
     std::filesystem::path themesFolder() const { return options_.userDir / "Themes"; }
     void applyThemeNamed(const std::string& name);
+    // fonts (ThemeEditor.cpp)
+    void applyFonts();  // loads the fonts of the settings when they changed; between ImGui frames
+    void drawFontRow(render::UiFont which, const char* label, const char* tooltip);
+    FontChoice& fontSetting(render::UiFont which) { return which == render::UiFont::Interface ? settings_.interfaceFont : settings_.codeFont; }
+    void chooseFont(render::UiFont which, FontChoice choice);
+    void chooseFontFile(render::UiFont which, const std::filesystem::path& file);
     void drawModals();
     void openModal(Modal modal) { requestedModal_ = modal; }
 
@@ -959,6 +967,11 @@ private:
     ui::Theme themeDraft_;        // being edited (applied live)
     bool themeEdited_ = false;    // the draft differs from the saved theme
     char themeName_[64] = {};
+    FontChoice appliedFonts_[2];       // what is loaded: interface, code (render::UiFont)
+    std::string fontProblem_[2];       // why the chosen font is not used, shown under its row
+    std::vector<FontFace> fontList_;   // installed on this computer
+    std::future<std::vector<FontFace>> fontScan_;
+    char fontFilter_[64] = {};
 
     // prefab inspector
     std::unique_ptr<World> prefabWorld_;

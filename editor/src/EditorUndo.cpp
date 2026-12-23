@@ -187,6 +187,8 @@ json EditorApp::preferencesState() {
     j["codeEditor"] = settings_.modules.is_object() ? settings_.modules.value("codeEditor", json()) : json();
     j["mcp"] = mcpSettings(settings_);
     j["theme"] = settings_.theme;
+    j["interfaceFont"] = settings_.interfaceFont.toJson();
+    j["codeFont"] = settings_.codeFont.toJson();
     j["themeDraft"] = ui::themeToJson(themeDraft_);
     j["themeEdited"] = themeEdited_;
     return j;
@@ -218,6 +220,8 @@ void EditorApp::restorePreferences(const json& j) {
         else applyMcpOptions();
     }
     settings_.theme = j.value("theme", settings_.theme);
+    settings_.interfaceFont = FontChoice::fromJson(j.value("interfaceFont", json()));  // applied by applyFonts()
+    settings_.codeFont = FontChoice::fromJson(j.value("codeFont", json()));
     if (j.contains("themeDraft")) ui::themeFromJson(j["themeDraft"], themeDraft_);
     themeEdited_ = j.value("themeEdited", false);
     ui::applyTheme(themeDraft_, dpiScale_);
