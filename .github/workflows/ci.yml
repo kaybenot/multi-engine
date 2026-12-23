@@ -228,6 +228,9 @@ jobs:
           restore-keys: ccache-linux-server-
       - name: Build the dedicated server
         run: bash ./build.sh release server
+      # joining a co-op host through NATs and firewalls made of network namespaces (half a minute)
+      - name: Host co-op through simulated routers
+        run: sudo python3 tests/nat/nat_lab.py build/linux-release/bin/MultiEngineRendezvous
       - name: Compiler cache stats
         if: always()
         run: ccache --show-stats

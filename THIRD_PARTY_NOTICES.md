@@ -24,7 +24,7 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.93.0 (docking) | MIT | editor UI, debug UI |
 | [ImGuizmo](https://github.com/CedricGuillemet/ImGuizmo) | commit 105e4fd | MIT | editor gizmos |
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | scenes, settings, every JSON file |
-| [ENet](https://github.com/lsalzman/enet) | 1.3.18 | MIT | UDP transport (`me.net.enet`) |
+| [ENet6](https://github.com/SirLynix/enet6), a fork of [ENet](https://github.com/lsalzman/enet) with IPv6 | 6.1.4 (commit 32db48d) | MIT | UDP transport (`me.net.enet`) |
 | [Monocypher](https://github.com/LoupVaillant/Monocypher) | 4.0.3 | BSD-2-Clause OR CC0-1.0 | connection encryption (`me.netcode`: SecureChannel, used by `me.net.enet` and `me.net.websocket`), signed packages (`me.core`, with its optional Ed25519) |
 | [zstd](https://github.com/facebook/zstd) | 1.5.7 | BSD-3-Clause (dual-licensed with GPL-2.0; used under BSD) | `.mepak` content packages (core) |
 | [Jolt Physics](https://github.com/jrouwe/JoltPhysics) | 5.6.0 | MIT | `me.physics` |

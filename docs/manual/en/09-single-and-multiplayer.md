@@ -117,9 +117,9 @@ if (Session.IsOpenToNetwork && Session.JoinCode is string code) inviteLabel.Text
 Session.ConnectWithCode(codeField.Text);   // the same as Session.Connect("code:K7QM2X")
 ```
 
-- The service tells the host and the friend each other's public address, and both send packets to each other at once, which opens a path through both routers (UDP hole punching). That works for most home routers.
-- When it does not (symmetric NAT, carrier-grade NAT on both sides), the friend plays through the service's **relay** (Relay when there is no direct path, on by default): the service forwards the game's packets. They stay encrypted end to end; the relay costs the service's bandwidth (at most 512 KiB/s per friend by default).
-- The service keeps nothing on disk and needs no game files, so one can serve all of a studio's games. Running it, its options and its limits: [UDP transport](package:me.net.enet).
+- The service tells the host and the friend each other's public address, and both send packets to each other at once, which opens a path through both routers (UDP hole punching). That works for most home routers. When both players have IPv6, they meet over it, whatever their routers do with IPv4.
+- When it does not (symmetric NAT, carrier-grade NAT on both sides, one player with only IPv4 and the other with only IPv6), the friend plays through the service's **relay** (Relay when there is no direct path, on by default): the service forwards the game's packets. They stay encrypted end to end; the relay costs the service's bandwidth (at most 512 KiB/s per friend by default).
+- The service keeps nothing on disk and needs no game files, so one can serve all of a studio's games. Running it, its options and its limits, and a connection test for two players without a game: [UDP transport](package:me.net.enet).
 
 ## Pause and time scale
 
