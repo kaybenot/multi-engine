@@ -17,9 +17,22 @@ public enum ColliderShape : uint
     Capsule = 2,
     /// <summary>
     /// The triangles of a model (<see cref="Collider.Mesh"/>, or the entity's Model): stairs, ramps,
-    /// level geometry. Exact for static colliders; dynamic bodies collide with its convex hull.
+    /// level geometry. Exact for static and kinematic bodies; dynamic ones collide with its convex hull.
     /// </summary>
     Mesh = 3,
+    /// <summary>An upright cylinder of <see cref="Collider.Radius"/> and <see cref="Collider.Height"/>: barrels, wheels, pillars, coins.</summary>
+    Cylinder = 4,
+    /// <summary>The convex hull of a model (<see cref="Collider.Mesh"/>, or the entity's Model): rocks, props. Cheaper than its triangles.</summary>
+    ConvexHull = 5,
+    /// <summary>A capsule with <see cref="Collider.Radius"/> at the bottom and <see cref="Collider.TopRadius"/> at the top: limbs, bottles.</summary>
+    TaperedCapsule = 6,
+    /// <summary>A cylinder with <see cref="Collider.Radius"/> at the bottom and <see cref="Collider.TopRadius"/> at the top (0 = a cone): buckets, traffic cones.</summary>
+    TaperedCylinder = 7,
+    /// <summary>
+    /// Flat ground, <see cref="Collider.Size"/> X by Z: everything below it is solid, so nothing falls through however fast it is.
+    /// For static bodies and zones (everything under a height); a body that moves gets a thin box instead.
+    /// </summary>
+    Plane = 8,
 }
 
 /// <summary>How a <see cref="RigidBody"/> moves.</summary>
@@ -36,21 +49,23 @@ public enum BodyMotion : uint
 /// <summary>
 /// Collision shape. Without a RigidBody the entity is static. Sizes are multiplied by
 /// Transform.Scale. Replicated: clients collide against the same shapes when they predict.
+/// A body made of several shapes (a car, a table) has more colliders on entities of their own that name it in
+/// <see cref="Body"/>: see <see cref="Physics.AddCollider"/>.
 /// </summary>
 [Component("MultiEngine.Collider")]
 public partial struct Collider : IComponent
 {
     /// <summary>The shape.</summary>
     [Sync(SyncMode.Reliable)] public ColliderShape Shape;
-    /// <summary>Box: full size along X, Y and Z, in meters (before Transform.Scale).</summary>
+    /// <summary>Box: full size along X, Y and Z, in meters (before Transform.Scale). Plane: X and Z, how far it reaches.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Size;
-    /// <summary>Sphere and capsule: radius in meters.</summary>
+    /// <summary>Every round shape: radius in meters (the tapered ones: at the bottom).</summary>
     [Sync(SyncMode.Reliable)] public float Radius;
-    /// <summary>Capsule: total height in meters, including both rounded ends.</summary>
+    /// <summary>Capsule, cylinder and the tapered ones: total height in meters, including rounded ends.</summary>
     [Sync(SyncMode.Reliable)] public float Height;
-    /// <summary>Offset of the shape's center from the entity's origin (the defaults put the shape on the ground). Not used by meshes.</summary>
+    /// <summary>Offset of the shape's center from the entity's origin (the defaults put the shape on the ground). Not used by Mesh and ConvexHull.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Center;
-    /// <summary>Mesh: the model whose triangles collide; none = the entity's Model.</summary>
+    /// <summary>Mesh, ConvexHull: the model that collides; none = the entity's Model.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
     /// <summary>
     /// 1 = a zone (trigger): nothing collides with it, and dynamic / kinematic bodies and characters
@@ -74,6 +89,20 @@ public partial struct Collider : IComponent
     /// zone finds it: the animated body that a limp arm lies against.
     /// </summary>
     [Sync(SyncMode.Reliable)] public uint Internal;
+    /// <summary>
+    /// The shape turned about its center: round shapes stand along Y, a wheel lies on its side (<see cref="Turned"/>).
+    /// Not used by Mesh and ConvexHull.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public Quaternion Rotation;
+    /// <summary>TaperedCapsule, TaperedCylinder: the radius at the top, in meters (0 = a cone).</summary>
+    [Sync(SyncMode.Reliable)] public float TopRadius;
+    /// <summary>
+    /// The entity whose body this shape belongs to: one more shape of that body. None (default) = its own body. Where it sits: at the
+    /// place its <see cref="Attachment"/> to the body gives it, else in the body's space (<see cref="Center"/>, <see cref="Rotation"/>).
+    /// The body's layer, mass, friction, <see cref="Trigger"/> and <see cref="Ignore"/> count, not the part's. Set it to none to break
+    /// the part off. See <see cref="OnBody"/>, <see cref="Physics.AddCollider"/>.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public EntityId Body;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -91,6 +120,9 @@ public partial struct Collider : IComponent
         Layer = 0;
         Ignore = default;
         Internal = 0;
+        Rotation = Quaternion.Identity;
+        TopRadius = 0.25f;
+        Body = default;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>
@@ -133,6 +165,60 @@ public partial struct Collider : IComponent
     /// <param name="height">Total height in meters, including the rounded ends.</param>
     public static Collider Capsule(float radius, float height) =>
         new() { Shape = ColliderShape.Capsule, Radius = radius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>An upright cylinder standing on the entity's origin (barrels, pillars); <see cref="Turned"/> lays it down (wheels).</summary>
+    /// <param name="radius">Radius in meters.</param>
+    /// <param name="height">Height in meters.</param>
+    /// <example>
+    /// <code>
+    /// World.Add(barrel, Collider.Cylinder(0.4f, 1f));
+    /// // a wheel that rolls forward: its axle along X
+    /// World.Add(wheel, Collider.Cylinder(0.35f, 0.2f).Turned(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2)) with { Center = Vector3.Zero });
+    /// </code>
+    /// </example>
+    public static Collider Cylinder(float radius, float height) =>
+        new() { Shape = ColliderShape.Cylinder, Radius = radius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>A cone standing on the entity's origin, its tip up.</summary>
+    /// <param name="radius">Radius at the bottom, in meters.</param>
+    /// <param name="height">Height in meters.</param>
+    public static Collider Cone(float radius, float height) => TaperedCylinder(radius, 0f, height);
+
+    /// <summary>A cylinder with another radius at the top, standing on the entity's origin (buckets, lampshades).</summary>
+    /// <param name="radius">Radius at the bottom, in meters.</param>
+    /// <param name="topRadius">Radius at the top, in meters (0 = a cone).</param>
+    /// <param name="height">Height in meters.</param>
+    public static Collider TaperedCylinder(float radius, float topRadius, float height) =>
+        new() { Shape = ColliderShape.TaperedCylinder, Radius = radius, TopRadius = topRadius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>A capsule with another radius at the top, standing on the entity's origin (limbs, bottles).</summary>
+    /// <param name="radius">Radius of the lower end, in meters.</param>
+    /// <param name="topRadius">Radius of the upper end, in meters.</param>
+    /// <param name="height">Total height in meters, including the rounded ends.</param>
+    public static Collider TaperedCapsule(float radius, float topRadius, float height) =>
+        new() { Shape = ColliderShape.TaperedCapsule, Radius = radius, TopRadius = topRadius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>The convex hull of a model: rocks and props that need no exact triangles, static or moving.</summary>
+    /// <param name="mesh">The model; none = the entity's own Model.</param>
+    public static Collider ConvexHull(AssetRef mesh = default) => new() { Shape = ColliderShape.ConvexHull, Mesh = mesh, Center = Vector3.Zero };
+
+    /// <summary>Flat ground through the entity's origin: solid below, so nothing falls through it (static bodies only).</summary>
+    /// <param name="size">How far it reaches along X and Z, in meters.</param>
+    /// <example>
+    /// <code>
+    /// World.Add(ground, Collider.Plane(2000f));
+    /// World.Add(abyss, Collider.Plane(2000f) with { Trigger = 1 });   // a zone: whatever fell below this height
+    /// </code>
+    /// </example>
+    public static Collider Plane(float size) => new() { Shape = ColliderShape.Plane, Size = new Vector3(size, 1f, size), Center = Vector3.Zero };
+
+    /// <summary>The same shape turned about its center (<see cref="Rotation"/>).</summary>
+    /// <param name="rotation">The turn, on top of the one it has.</param>
+    public readonly Collider Turned(Quaternion rotation) => this with { Rotation = Quaternion.Normalize(rotation * (Rotation == default ? Quaternion.Identity : Rotation)) };
+
+    /// <summary>The same shape as one more shape of another entity's body (<see cref="Body"/>).</summary>
+    /// <param name="body">The entity whose body it belongs to.</param>
+    public readonly Collider OnBody(EntityId body) => this with { Body = body };
 }
 
 /// <summary>Makes a Collider move: kinematic (driven by code) or dynamic (simulated on the server).</summary>
