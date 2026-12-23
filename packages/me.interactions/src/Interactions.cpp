@@ -197,7 +197,7 @@ uint64_t InteractionsServer::request(EntityId source, EntityId target, uint32_t 
     c.target = target;
     c.contact = contact;
     c.payload.size = static_cast<uint8_t>(std::min<size_t>(payload.size(), kPayloadBytes));
-    std::memcpy(c.payload.bytes.data(), payload.data(), c.payload.size);
+    if (c.payload.size) std::memcpy(c.payload.bytes.data(), payload.data(), c.payload.size);
     // the judge: the player whose view counts (an AI party has no view: the server's time)
     const EntityId judgeEntity = c.policy == JudgePolicy::TargetView ? target : c.policy == JudgePolicy::SourceView ? source : kInvalidEntity;
     c.judge = judgeEntity != kInvalidEntity ? world.owner(judgeEntity) : kNoClient;
