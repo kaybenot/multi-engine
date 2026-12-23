@@ -200,7 +200,8 @@ million codes); a relay port closes after 30 s without traffic, every relay of a
 - `MultiEngineRendezvous [--port 7790] [--bind ADDRESS] [--relay-ports 40000-40999] [--no-relay] [--max-games N]
   [--max-relays N] [--relay-kbps N]`: built with the server (`build.sh server`), installed in the SDK's `bin/`.
 - The server transport counts connections per IP address (`maxConnectionsPerAddress`, 16): every relayed guest of a host comes from the
-  service's address, so a host takes at most that many relayed friends (co-op hosts allow at most 64 players anyway).
+  service's address, so host co-op switches that limit off (Max friends is the limit there). The service relays at most 32 friends of
+  one game by default, as many as Max friends; it is an option of the service.
 - Test: "rendezvous, hole punching and relay for host co-op" (`tests/engine_tests.cpp`): the protocol's encoding, a host
   that registers and gets its code, a guest that joins over a punched direct path (encrypted, the key from the service),
   one that comes through the relay (`punch = false`: on one machine every path is direct), a wrong code, a guest that

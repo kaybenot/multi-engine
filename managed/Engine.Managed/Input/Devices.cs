@@ -311,8 +311,8 @@ internal unsafe struct NativeInput
 {
     public const int KeyCount = 512;
     public const int Size = 2240 + MaxGamepads * NativeGamepad.Size + MaxTouches * NativeTouch.Size + 4;  // sizeof(me::InputState)
-    public const int MaxGamepads = 4;
-    public const int MaxTouches = 10;
+    public const int MaxGamepads = 16;
+    public const int MaxTouches = 32;
     public const int SimulatedSlots = 8;
     public const int SimulatedNameSize = 56;
     public const int SimulatedSlotSize = SimulatedNameSize + 8;  // name, x, y
@@ -350,8 +350,11 @@ internal unsafe struct NativeInput
     // count even without focus.
     public uint SimulatedDevices;
     // Gamepads by slot (local players), and fingers on a touch screen.
-    public NativeGamepad Gamepad0, Gamepad1, Gamepad2, Gamepad3;
-    public NativeTouch Touch0, Touch1, Touch2, Touch3, Touch4, Touch5, Touch6, Touch7, Touch8, Touch9;
+    public NativeGamepad Gamepad0, Gamepad1, Gamepad2, Gamepad3, Gamepad4, Gamepad5, Gamepad6, Gamepad7,
+        Gamepad8, Gamepad9, Gamepad10, Gamepad11, Gamepad12, Gamepad13, Gamepad14, Gamepad15;
+    public NativeTouch Touch0, Touch1, Touch2, Touch3, Touch4, Touch5, Touch6, Touch7, Touch8, Touch9, Touch10, Touch11,
+        Touch12, Touch13, Touch14, Touch15, Touch16, Touch17, Touch18, Touch19, Touch20, Touch21,
+        Touch22, Touch23, Touch24, Touch25, Touch26, Touch27, Touch28, Touch29, Touch30, Touch31;
     public uint TouchCount;
 
     public static NativeGamepad* Gamepad(NativeInput* s, int slot) => (uint)slot < MaxGamepads ? &s->Gamepad0 + slot : null;

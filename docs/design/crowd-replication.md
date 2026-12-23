@@ -44,7 +44,7 @@ edge of the view distance, and a walking NPC sends three 24-bit axes every tick 
    Project Settings → Network → Crowds). Multiplying the wait keeps a low priority entity from starving: it comes once it waited
    long enough.
 6. **Send interval by distance, told to the client.** Beyond `fullRateDistance` (40 m) the interval grows linearly to
-   `farSendInterval` (3) ticks at the view distance (at most 8). Entities of the player, in high-fidelity groups or with a
+   `farSendInterval` (3) ticks at the view distance (any number; above 7 it takes a byte more per entity). Entities of the player, in high-fidelity groups or with a
    `HistoryShape` (lag compensation must see them where the shooter saw them) are always sent every tick. Every entity of a
    snapshot carries its interval (3 bits). The client
    - interpolates over a gap of up to the interval instead of holding the old position until the tick before the new one (the

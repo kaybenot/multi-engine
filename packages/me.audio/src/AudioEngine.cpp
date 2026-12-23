@@ -70,7 +70,6 @@ namespace {
 using Frame = int64_t;  // engine frames; negative: before the engine's time 0 (a seek far into a timeline)
 
 constexpr double kLookahead = 0.1;  // seconds of timeline scheduled ahead of the playhead
-constexpr int kMaxNesting = 8;      // events nested in events nested in ... (AudioClip::event)
 constexpr double kTick = 0.005;     // seconds between ticks of the control thread
 constexpr float kMaxCutoff = 20000.0f;
 constexpr float kRealBonus = 1.25f;  // what plays keeps its voice against a slightly louder newcomer
@@ -1287,7 +1286,7 @@ struct AudioEngine::Impl {
         setup.maxFrames = 512;
         size_t clips = 0;
         for (const AudioTrack& t : d.tracks) clips += t.clips.size();
-        setup.maxVoices = static_cast<uint32_t>(std::clamp<size_t>(clips * 2 + 4, 8, 256));
+        setup.maxVoices = static_cast<uint32_t>(std::max<size_t>(clips * 2 + 4, 8));
         setup.chain = makeEventChain(inst, setup.channels);
         inst.spatialized = inst.positioned && setup.chain && spatialPlugin(inst) != std::string("me.panner");
         setup.trackChains.resize(setup.tracks);
@@ -2188,8 +2187,8 @@ struct AudioEngine::Impl {
         if (pit == instances.end() || pit->second->stopping) return;
         Instance& parent = *pit->second;
         const AudioClip& clip = parent.desc->tracks[static_cast<size_t>(s.track)].clips[static_cast<size_t>(s.clip)];
-        // a loop of events nesting each other (or a very deep chain) plays nothing more
-        bool cycle = clip.event == parent.event || parent.depth >= kMaxNesting;
+        // a loop of events nesting each other plays nothing more (any other depth is fine)
+        bool cycle = clip.event == parent.event;
         for (InstanceId up = parent.parent; up && !cycle;) {
             const auto it = instances.find(up);
             if (it == instances.end()) break;
@@ -2198,8 +2197,7 @@ struct AudioEngine::Impl {
         }
         if (cycle) {
             if (warnedMissing.insert(clip.event).second)
-                logWarn("audio: event {} nests itself (or nests deeper than {} events): the nested event does not play",
-                        AssetDatabase::idToString(clip.event), kMaxNesting);
+                logWarn("audio: event {} nests itself: the nested event does not play", AssetDatabase::idToString(clip.event));
             return;
         }
         std::shared_ptr<const AudioEventDesc> desc = event(clip.event);

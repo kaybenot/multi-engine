@@ -808,7 +808,7 @@ const char* ServerHost::handleMessage(Connection& c, Channel ch, std::span<const
             }
             case Msg::RpcToServer: {
                 RpcId id = r.readU32();
-                auto payload = r.readBlob(64 * 1024);
+                auto payload = r.readBlob(SIZE_MAX);
                 if (!r.ok()) return kMalformed;
                 const RpcDesc* desc = rpcs_.find(id);
                 if (!desc || desc->direction != RpcDirection::ToServer) return "an unknown RPC, or one not meant for the server";

@@ -49,6 +49,8 @@ void readFloat32(BitReader& r, const FieldDesc& f, uint8_t* p) {
 // three, which all lie in [-1/sqrt2, 1/sqrt2] - and the sign is chosen so it is positive (q and -q
 // are the same rotation). 2 bits for its index + 3 x bits: 32 bits with the default 10.
 constexpr float kQuatRange = 0.70710678f;
+constexpr int kSendIntervalBits = 3;
+constexpr uint32_t kLongSendInterval = (1u << kSendIntervalBits) - 1;  // the value that says "a varint follows"
 int quatBits(const FieldDesc& f) { return f.quantBits ? f.quantBits : 10; }
 
 void writeQuat(BitWriter& w, const FieldDesc& f, const uint8_t* p) {
@@ -248,6 +250,18 @@ size_t fullBits(const FieldDesc& f, const int64_t* lanes) {
     }
 }
 }  // namespace
+
+void writeSendInterval(BitWriter& w, uint32_t interval) {
+    const uint32_t extra = std::max<uint32_t>(1, interval) - 1;
+    w.writeBits(std::min(extra, kLongSendInterval), kSendIntervalBits);
+    if (extra >= kLongSendInterval) w.writeVarUInt(extra - kLongSendInterval);
+}
+
+uint32_t readSendInterval(BitReader& r) {
+    uint64_t extra = r.readBits(kSendIntervalBits);
+    if (extra == kLongSendInterval) extra += r.readVarUInt();
+    return static_cast<uint32_t>(std::min<uint64_t>(extra, UINT32_MAX - 1)) + 1;
+}
 
 int deltaLanes(const FieldDesc& f) {
     switch (f.kind) {

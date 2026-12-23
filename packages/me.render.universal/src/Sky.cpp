@@ -434,7 +434,7 @@ bool Sky::record(const Inputs& in) {
     cubeState.finalLayout = rhi::Layout::ShaderReadOnly;
     cubeState.finalStages = rhi::stage::FragmentShader | rhi::stage::ComputeShader;
     const RGTexture cube = g.importTexture("Sky Cubemap", {kCubeSize, kCubeSize, kHdr, 6, kCubeMips}, cubeState);
-    const uint32_t frames = in.quality ? std::clamp<uint32_t>(in.quality->skyUpdateFrames, 1, 16) : 4;
+    const uint32_t frames = in.quality ? std::max<uint32_t>(in.quality->skyUpdateFrames, 1) : 4;
     uint32_t firstFace = t.nextFace, faceCount = std::max<uint32_t>(1, (6 + frames - 1) / frames);
     if (!t.cubeValid) firstFace = 0, faceCount = 6;
     faceCount = std::min(faceCount, 6 - firstFace);

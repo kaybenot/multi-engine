@@ -1176,6 +1176,7 @@ void EditorApp::startPlay() {
     const bool localGame = project_.settings.player.gameType == GameType::Singleplayer;
     play_.settings().server = serverSettings(project_.settings, localGame);
     play_.settings().client = clientSettings(project_.settings, localGame);
+    play_.settings().positions = positionEncoding(project_.settings);
     // A game with a local server: test clients play as its player "local" (without package me.auth).
     play_.settings().localAccount = project_.settings.player.hasLocalServer();
     // Session (C#): test clients start as the built game would (Player > Game type, Start mode)

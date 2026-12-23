@@ -103,7 +103,7 @@ public:
         return joined_ ? joined_->remoteConnections() : 0;
     }
 
-    // Advances the server clock by dt: fixed ticks (1 / tickRate), catching up at most 8 ticks after
+    // Advances the server clock by dt: fixed ticks (1 / tickRate), catching up at most 8 ticks (0.15 s at high tick rates) after
     // a hitch. Call it on the client's thread before the clients update (deterministic order). Does nothing
     // while the server has its own thread. Returns the number of ticks run.
     int update(float dt);

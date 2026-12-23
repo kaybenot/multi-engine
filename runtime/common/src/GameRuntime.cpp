@@ -8,6 +8,7 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/core/VirtualFiles.h"
+#include "me/netcode/NetworkSettings.h"
 #include "me/scripting/ManagedModule.h"
 #include "me/world/Builtins.h"
 
@@ -149,7 +150,7 @@ bool GameRuntime::load(const fs::path& gameDir, uint32_t context, std::string* e
     if (!module_) return false;
     module_->configure(context & kContextClient ? "client" : "server", gameDir, config_.name, config_.settings, packages_.enabledIds(),
                        managedArgs);
-    registerBuiltins(components_);
+    registerBuiltins(components_, positionEncoding(config_.settings));
     packages_.registerComponents(components_);
     if (!module_->registerTypes(components_, rpcs_)) {
         if (error) *error = "registering C# types failed";

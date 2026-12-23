@@ -55,16 +55,17 @@ float BitWriter::wrapToRange(float v, float min, float max) {
 
 uint64_t BitWriter::quantize(float v, float min, float max, int bits) {
     const uint64_t maxQ = (bits >= 64) ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
-    float t = (max > min) ? (v - min) / (max - min) : 0.0f;
-    if (!(t >= 0.0f)) t = 0.0f;  // also catches NaN
-    if (t > 1.0f) t = 1.0f;
-    return static_cast<uint64_t>(std::llround(static_cast<double>(t) * static_cast<double>(maxQ)));
+    // in doubles: a float has 24 bits, a field may ask for more (a big world, me::PositionEncoding)
+    double t = (max > min) ? (static_cast<double>(v) - min) / (static_cast<double>(max) - min) : 0.0;
+    if (!(t >= 0.0)) t = 0.0;  // also catches NaN
+    if (t > 1.0) t = 1.0;
+    return static_cast<uint64_t>(std::llround(t * static_cast<double>(maxQ)));
 }
 
 float BitWriter::dequantize(uint64_t q, float min, float max, int bits) {
     const uint64_t maxQ = (bits >= 64) ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     double t = maxQ ? static_cast<double>(q) / static_cast<double>(maxQ) : 0.0;
-    return static_cast<float>(min + (max - min) * t);
+    return static_cast<float>(min + (static_cast<double>(max) - min) * t);
 }
 
 void BitWriter::writeQuantized(float v, float min, float max, int bits) { writeBits(quantize(v, min, max, bits), bits); }

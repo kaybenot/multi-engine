@@ -129,27 +129,26 @@ void ShadowSettings::read(const json& j) {
     jsonRead(j, "cascadeUpdate", update);
     s.cascadeUpdate = update == "staggered" ? CascadeUpdate::Staggered : CascadeUpdate::EveryFrame;
     jsonRead(j, "sunDirectionStep", s.sunDirectionStep);
-    s.sunDirectionStep = std::clamp(s.sunDirectionStep, 0.0f, 10.0f);
+    s.sunDirectionStep = std::max(s.sunDirectionStep, 0.0f);
     if (auto c = j.find("contactShadows"); c != j.end() && c->is_object()) {
         jsonRead(*c, "enabled", s.contact.enabled);
         jsonRead(*c, "length", s.contact.length);
         jsonRead(*c, "thickness", s.contact.thickness);
         jsonRead(*c, "distance", s.contact.distance);
     }
-    s.contact.length = std::clamp(s.contact.length, 0.01f, 10.0f);
-    s.contact.thickness = std::clamp(s.contact.thickness, 0.005f, 5.0f);
-    s.contact.distance = std::clamp(s.contact.distance, 1.0f, 1000.0f);
+    s.contact.length = std::max(s.contact.length, 0.01f);
+    s.contact.thickness = std::max(s.contact.thickness, 0.005f);
+    s.contact.distance = std::max(s.contact.distance, 1.0f);
     s.pcfKernel = s.pcfKernel <= 1 ? 1 : s.pcfKernel <= 3 ? 3 : s.pcfKernel <= 5 ? 5 : 7;
-    s.cascadeCount = std::clamp<uint32_t>(s.cascadeCount, 1, 4);
-    s.cascadeResolution = powerOfTwoIn(s.cascadeResolution, 256, 8192);
-    s.distance = std::clamp(s.distance, 1.0f, 100000.0f);
+    s.cascadeCount = std::clamp<uint32_t>(s.cascadeCount, 1, 4);                   // the shaders' layout
+    s.cascadeResolution = powerOfTwoIn(s.cascadeResolution, 256, 16384);
+    s.distance = std::max(s.distance, 1.0f);
     s.cascadeSplit = std::clamp(s.cascadeSplit, 0.0f, 1.0f);
     s.fadeRange = std::clamp(s.fadeRange, 0.0f, 1.0f);
-    s.depthBias = std::clamp(s.depthBias, 0.0f, 20.0f);
-    s.normalBias = std::clamp(s.normalBias, 0.0f, 20.0f);
+    s.depthBias = std::max(s.depthBias, 0.0f);
+    s.normalBias = std::max(s.normalBias, 0.0f);
     s.sunAngle = std::clamp(s.sunAngle, 0.01f, 20.0f);
     s.atlasSize = powerOfTwoIn(s.atlasSize, 512, 16384);
-    s.maxLocalShadows = std::min<uint32_t>(s.maxLocalShadows, 256);
 }
 
 // ============================================================================ quality
@@ -191,7 +190,7 @@ ShadowSettings withShadowOverrides(const ShadowSettings& project) {
     if (o.contactShadows >= 0) s.contact.enabled = o.contactShadows != 0;
     if (o.cascadeUpdate >= 0) s.cascadeUpdate = o.cascadeUpdate == 1 ? CascadeUpdate::Staggered : CascadeUpdate::EveryFrame;
     if (o.fitToDepth >= 0) s.fitToDepth = o.fitToDepth != 0;
-    if (o.sunDirectionStep >= 0.0f) s.sunDirectionStep = std::min(o.sunDirectionStep, 10.0f);
+    if (o.sunDirectionStep >= 0.0f) s.sunDirectionStep = o.sunDirectionStep;
     return s;
 }
 
@@ -217,7 +216,8 @@ json QualityLevel::write() const {
             {"ssgiQuality", ssgiQuality},
             {"vfxSpawnScale", vfxSpawnScale},
             {"vfxDistanceScale", vfxDistanceScale},
-            {"vfxParticleBudget", vfxParticleBudget}};
+            {"vfxParticleBudget", vfxParticleBudget},
+            {"vfxMaxLights", vfxMaxLights}};
 }
 
 void QualityLevel::read(const json& j) {
@@ -243,22 +243,22 @@ void QualityLevel::read(const json& j) {
     jsonRead(j, "motionBlur", motionBlur);
     jsonRead(j, "skyUpdateFrames", skyUpdateFrames);
     jsonRead(j, "contactShadowSteps", contactShadowSteps);
-    contactShadowSteps = std::min<uint32_t>(contactShadowSteps, 32);
     jsonRead(j, "ssgiQuality", ssgiQuality);
     ssgiQuality = std::min<uint32_t>(ssgiQuality, 3);
     jsonRead(j, "vfxSpawnScale", vfxSpawnScale);
     jsonRead(j, "vfxDistanceScale", vfxDistanceScale);
     jsonRead(j, "vfxParticleBudget", vfxParticleBudget);
-    vfxSpawnScale = std::clamp(vfxSpawnScale, 0.1f, 1.0f);
-    vfxDistanceScale = std::clamp(vfxDistanceScale, 0.1f, 4.0f);
+    jsonRead(j, "vfxMaxLights", vfxMaxLights);
+    vfxSpawnScale = std::max(vfxSpawnScale, 0.0f);
+    vfxDistanceScale = std::max(vfxDistanceScale, 0.01f);
     lutSize = lutSize <= 16 ? 16 : lutSize <= 32 ? 32 : 64;
-    renderScale = std::clamp(renderScale, 0.5f, 1.0f);
+    renderScale = std::max(renderScale, 0.1f);  // above 1: supersampling
     taaSharpness = std::clamp(taaSharpness, 0.0f, 1.0f);
     fogTileSize = fogTileSize <= 8 ? 8 : 16;
-    fogSlices = std::clamp<uint32_t>(fogSlices, 32, 128);
+    fogSlices = std::clamp<uint32_t>(fogSlices, 16, 2048);  // the size of a 3D texture
     cloudsQuality = std::min<uint32_t>(cloudsQuality, 3);
     waterQuality = std::min<uint32_t>(waterQuality, 3);
-    skyUpdateFrames = std::clamp<uint32_t>(skyUpdateFrames, 1, 16);
+    skyUpdateFrames = std::max<uint32_t>(skyUpdateFrames, 1);
 }
 
 std::vector<QualityLevel> RenderingSettings::defaultQualityLevels() {
@@ -418,8 +418,7 @@ void ShaderWarmupSettings::read(const json& j) {
     jsonRead(j, "threads", threads);
     jsonRead(j, "cacheLimitMB", cacheLimitMB);
     jsonRead(j, "builtInScreen", builtInScreen);
-    threads = std::min<uint32_t>(threads, 64);
-    cacheLimitMB = std::clamp<uint32_t>(cacheLimitMB, 16, 4096);
+    cacheLimitMB = std::max<uint32_t>(cacheLimitMB, 16);
 }
 
 json RenderingSettings::write() const {
@@ -483,7 +482,7 @@ void RenderingSettings::read(const json& j) {
     if (j.is_object() && j.contains("shaderWarmup")) s.shaderWarmup.read(j["shaderWarmup"]);
     if (s.qualityLevels.empty()) s.qualityLevels = defaultQualityLevels();
     s.defaultQuality = std::min<uint32_t>(s.defaultQuality, static_cast<uint32_t>(s.qualityLevels.size() - 1));
-    s.maxLights = std::clamp<uint32_t>(s.maxLights, 1, 65536);
+    s.maxLights = std::max<uint32_t>(s.maxLights, 1);
     std::string path;
     jsonRead(j, "renderPath", path);
     if (!renderPathFromName(path, s.renderPath)) s.renderPath = RenderPath::ClusteredForward;  // unknown names fall back to it

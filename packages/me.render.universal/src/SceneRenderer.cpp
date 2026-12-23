@@ -188,7 +188,10 @@ void SceneRenderer::renderView(rhi::CommandList& cmd, uint32_t frameIndex, const
     if (!target.color.image) return;
     // render resolution (render scale) and the output's
     const uint32_t outWidth = target.width, outHeight = target.height;
-    const float renderScale = std::clamp(quality_.renderScale, 0.5f, 1.0f);
+    // (supersampling stops at the largest texture a GPU can be expected to have)
+    const float kMaxRenderSize = ctx_->caps().backend == rhi::Backend::WebGPU ? 8192.0f : 16384.0f;
+    const float renderScale =
+        std::clamp(quality_.renderScale, 0.1f, std::max(1.0f, kMaxRenderSize / static_cast<float>(std::max({outWidth, outHeight, 1u}))));
     const uint32_t width_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outWidth) * renderScale)));
     const uint32_t height_ = std::max(1u, static_cast<uint32_t>(std::lround(static_cast<float>(outHeight) * renderScale)));
     if (target.depthWidth != width_ || target.depthHeight != height_ || !target.depth.image) {
@@ -1473,14 +1476,15 @@ void SceneRenderer::shutdown() {
     }
     if (skinPipeline_) device.destroyPipeline(skinPipeline_);
     if (skinLayout_) device.destroyPipelineLayout(skinLayout_);
-    if (skinMeshPool_) device.destroySetPool(skinMeshPool_);
-    if (skinPoolRef_) *skinPoolRef_ = {};
-    skinPoolRef_.reset();
+    if (skinMeshPools_) {
+        for (rhi::ResourceSetPool pool : *skinMeshPools_) device.destroySetPool(pool);
+        skinMeshPools_->clear();
+    }
+    skinMeshPools_.reset();
     if (skinFrameLayout_) device.destroySetLayout(skinFrameLayout_);
     if (skinMeshLayout_) device.destroySetLayout(skinMeshLayout_);
     skinPipeline_ = {};
     skinLayout_ = {};
-    skinMeshPool_ = {};
     skinFrameLayout_ = skinMeshLayout_ = {};
     for (GpuTexture& t : textures_) destroyTexture(t);
     for (GpuShader& s : shaders_) {

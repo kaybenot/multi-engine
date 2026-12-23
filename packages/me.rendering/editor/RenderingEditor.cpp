@@ -16,6 +16,7 @@
 #include "me/editor/EditorPackage.h"
 #include "me/editor/EditorTools.h"
 #include "me/editor/EditorUi.h"
+#include "me/editor/Widgets.h"
 #include "me/editor/Colors.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Platform.h"
@@ -386,8 +387,8 @@ public:
                 combo("Anti-aliasing", aa, kAA, 7,
                       "TAA is the smoothest and feeds volumetrics and upscaling; SMAA / FXAA never ghost; MSAA: sharp geometry edges without history (forward rendering), shader aliasing stays.");
                 l.antiAliasing = static_cast<AntiAliasing>(aa);
-                ui::propertyRow(tr("Render scale"), tr("Draw smaller and upscale (with TAA: temporal upscaling). 1 = native."));
-                changed |= ImGui::SliderFloat("##scale", &l.renderScale, 0.5f, 1.0f, "%.2f");
+                ui::propertyRow(tr("Render scale"), tr("Below 1: draw smaller and upscale (with TAA: temporal upscaling). 1 = native. Above 1: supersampling (2 = four times the pixels)."));
+                changed |= ui::sliderFloat("##scale", &l.renderScale, 0.5f, 2.0f, "%.2f", 0.1f, 8.0f);
                 ui::propertyRow(tr("TAA sharpness"));
                 changed |= ImGui::SliderFloat("##sharp", &l.taaSharpness, 0.0f, 1.0f, "%.2f");
                 check("Volumetric fog", l.volumetricFog, "Fog lit by the sun and lights (god rays). Off: the analytic height fog only.");
@@ -397,7 +398,7 @@ public:
                 l.fogTileSize = tile == 0 ? 8 : 16;
                 ui::propertyRow(tr("Fog slices"), tr("Depth slices of the froxel grid."));
                 int slices = static_cast<int>(l.fogSlices);
-                if (ImGui::SliderInt("##slices", &slices, 32, 128)) {
+                if (ui::sliderInt("##slices", &slices, 32, 128, "%d", 16, 2048)) {
                     l.fogSlices = static_cast<uint32_t>(slices);
                     changed = true;
                 }
@@ -412,26 +413,32 @@ public:
                 check("Motion blur", l.motionBlur);
                 ui::propertyRow(tr("Sky update frames"), tr("The sky's ambient light and reflections are refreshed over this many frames."));
                 int frames = static_cast<int>(l.skyUpdateFrames);
-                if (ImGui::SliderInt("##skyFrames", &frames, 1, 16)) {
+                if (ui::sliderInt("##skyFrames", &frames, 1, 16, "%d", 1)) {
                     l.skyUpdateFrames = static_cast<uint32_t>(frames);
                     changed = true;
                 }
                 ui::propertyRow(tr("Contact shadow steps"),
                                 tr("Contact shadows (Project Settings > Rendering > Shadows): ray-march steps per pixel. 0: off on this level."));
                 int contactSteps = static_cast<int>(l.contactShadowSteps);
-                if (ImGui::SliderInt("##contactSteps", &contactSteps, 0, 32)) {
+                if (ui::sliderInt("##contactSteps", &contactSteps, 0, 32, "%d", 0)) {
                     l.contactShadowSteps = static_cast<uint32_t>(contactSteps);
                     changed = true;
                 }
-                ui::propertyRow(tr("Effect particles"), tr("Visual effects spawn this share of their particles (fewer on weaker machines)."));
-                if (ImGui::SliderFloat("##vfxSpawn", &l.vfxSpawnScale, 0.1f, 1.0f, "%.2f")) changed = true;
+                ui::propertyRow(tr("Effect particles"), tr("Visual effects spawn this share of their particles (fewer on weaker machines; above 1: more)."));
+                if (ui::sliderFloat("##vfxSpawn", &l.vfxSpawnScale, 0.1f, 1.0f, "%.2f", 0.0f)) changed = true;
                 ui::propertyRow(tr("Effect distance"), tr("Multiplies the effects' LOD Distance: how far away they still spawn all their particles."));
-                if (ImGui::SliderFloat("##vfxDistance", &l.vfxDistanceScale, 0.1f, 4.0f, "%.2f")) changed = true;
+                if (ui::sliderFloat("##vfxDistance", &l.vfxDistanceScale, 0.1f, 4.0f, "%.2f", 0.01f)) changed = true;
                 ui::propertyRow(tr("Effect particle budget"),
                                 tr("Living particles of all effects before the farthest ones spawn fewer (0: no limit)."));
                 int budget = static_cast<int>(std::min<uint32_t>(l.vfxParticleBudget, 1u << 30));
                 if (ImGui::DragInt("##vfxBudget", &budget, 10000.0f, 0, 1 << 26)) {
                     l.vfxParticleBudget = static_cast<uint32_t>(std::max(budget, 0));
+                    changed = true;
+                }
+                ui::propertyRow(tr("Particle lights"), tr("The most lights particles emit in a frame (Output Particle Light)."));
+                int vfxLights = static_cast<int>(l.vfxMaxLights);
+                if (ui::sliderInt("##vfxLights", &vfxLights, 256, 16384, "%d", 64, 1 << 22)) {
+                    l.vfxMaxLights = static_cast<uint32_t>(vfxLights);
                     changed = true;
                 }
                 ui::endProperties();

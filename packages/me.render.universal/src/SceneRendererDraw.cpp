@@ -125,12 +125,7 @@ bool SceneRenderer::createSkinning(const std::string& shaderDirectory) {
     const rhi::ResourceSetLayout sets[2] = {skinFrameLayout_, skinMeshLayout_};
     skinLayout_ = device.createPipelineLayout({sets, std::span<const rhi::PushConstantRange>(&range, 1)});
     if (!skinLayout_) return false;
-    // one set per skinned mesh asset that is loaded
-    constexpr uint32_t kMaxSkinnedMeshes = 4096;
-    const rhi::PoolSize size{rhi::ResourceType::StorageBuffer, kMaxSkinnedMeshes * 2};
-    skinMeshPool_ = device.createSetPool(kMaxSkinnedMeshes, std::span<const rhi::PoolSize>(&size, 1), true);
-    if (!skinMeshPool_) return false;
-    skinPoolRef_ = std::make_shared<rhi::ResourceSetPool>(skinMeshPool_);
+    skinMeshPools_ = std::make_shared<std::vector<rhi::ResourceSetPool>>();
     rhi::ShaderModule module = createModule(device, code, "skin.csSkin");
     if (!module) return false;
     skinPipeline_ = device.createComputePipeline({module, "csSkin", skinLayout_, "skinning"});

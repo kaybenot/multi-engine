@@ -25,7 +25,6 @@ class Fog {
 public:
     // The shader warm-up (inside rhi::AsyncPipelines, docs/design/pipeline-cache.md).
     void prewarm(rhi::Format color) { applyPipeline(color); }
-    static constexpr uint32_t kMaxVolumes = 64;
 
     // The placeholder volume is made even without post-processing (volumeView() always has
     // something to bind); the fog itself needs it (false: no fog).
@@ -88,7 +87,8 @@ private:
         uint64_t frame = UINT64_MAX;
         std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
-        PostProcess::Buffer volumes;  // FogVolumeGpu[kMaxVolumes], host visible
+        PostProcess::Buffer volumes;  // FogVolumeGpu[volumeCapacity], host visible
+        uint32_t volumeCapacity = 0;
     };
 
     bool createVolume(Volume3D& v, const char* name, uint32_t x, uint32_t y, uint32_t z, rhi::TextureUsage usage);

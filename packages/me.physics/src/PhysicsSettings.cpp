@@ -32,8 +32,8 @@ void PhysicsSettings::read(const json& j) {
     jsonRead(j, "simulationRate", simulationRate);
     jsonRead(j, "maxBodies", maxBodies);
     jsonRead(j, "characterPushStrength", characterPushStrength);
-    simulationRate = std::clamp(simulationRate, 10.0f, 1000.0f);
-    maxBodies = std::clamp<uint32_t>(maxBodies, 256, 1u << 22);
+    simulationRate = std::max(simulationRate, 1.0f);
+    maxBodies = std::clamp<uint32_t>(maxBodies, 256, 1u << 23);  // Jolt's body ids have 23 bits
     characterPushStrength = std::max(0.0f, characterPushStrength);
 
     if (!j.is_object()) return;

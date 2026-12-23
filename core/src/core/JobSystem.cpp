@@ -15,7 +15,7 @@ namespace me {
 
 namespace {
 
-constexpr unsigned kMaxWorkers = 128;
+constexpr unsigned kMaxWorkers = 1024;  // slots, not threads: more than any machine has cores
 constexpr unsigned kNotAWorker = ~0u;
 
 thread_local unsigned t_worker = kNotAWorker;  // index of this thread in the pool

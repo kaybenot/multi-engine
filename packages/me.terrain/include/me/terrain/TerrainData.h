@@ -1,6 +1,6 @@
 #pragma once
 // The data of one terrain (a .terrain file): a square heightmap of resolution x resolution
-// samples (2^k + 1, 129..4097) over size x size meters, with
+// samples (2^k + 1, 129..8193) over size x size meters, with
 //
 //   generated  heights from a generator (TerrainGenerator.h, e.g. a terrain graph) or an imported
 //              heightmap: the starting point, replaced as a whole when it is generated again
@@ -84,7 +84,7 @@ public:
     static constexpr uint32_t kPlanes = 4;      // RGBA8 paint planes (4 layers each)
     static constexpr uint32_t kLeafCells = 32;  // cells per side of a quadtree leaf
     static constexpr uint32_t kMinResolution = 129;
-    static constexpr uint32_t kMaxResolution = 4097;
+    static constexpr uint32_t kMaxResolution = 8193;  // GPUs take textures of up to 16384 texels a side
 
     // A flat terrain at `height` meters. resolution: rounded to 2^k + 1; paint resolution 0 =
     // resolution - 1.

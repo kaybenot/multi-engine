@@ -116,10 +116,11 @@ struct ServerOptions {
     bool relay = true;        // forward packets for guests who cannot reach a host directly
     // The relay's ports, one per guest (open them in the firewall); 0, 0: any free port.
     uint16_t relayPortFirst = 0, relayPortLast = 0;
+    // Limits against abuse, all up to whoever runs the service (MultiEngineRendezvous has an option for each). 0: none.
     uint32_t maxGames = 4096;
     uint32_t maxGamesPerAddress = 8;   // hosts behind one public IP address (IPv6: one /64 network)
-    uint32_t maxRelays = 256;
-    uint32_t maxRelaysPerGame = 16;
+    uint32_t maxRelays = 1024;
+    uint32_t maxRelaysPerGame = 32;    // friends of one host who need the relay
     uint32_t relayBytesPerSecond = 512 * 1024;  // each direction of one relay; more is dropped
     float requestsPerSecond = 10.0f;            // Join / RelayRequest from one IP address (a wrong code counts 3)
     float requestBurst = 20.0f;

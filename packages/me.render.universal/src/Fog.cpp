@@ -284,7 +284,7 @@ bool Fog::record(const Inputs& in) {
     // ---- the froxel grid
     const uint32_t tile = quality.fogTileSize <= 8 ? 8u : 16u;
     const uint32_t gx = (in.width + tile - 1) / tile, gy = (in.height + tile - 1) / tile;
-    const uint32_t slices = std::clamp<uint32_t>(quality.fogSlices, 16, 256);
+    const uint32_t slices = std::clamp<uint32_t>(quality.fogSlices, 16, 2048);
     if (t.gx != gx || t.gy != gy || t.slices != slices || !t.integrated.image) {
         destroyVolume(t.scatter[0]);
         destroyVolume(t.scatter[1]);
@@ -318,12 +318,15 @@ bool Fog::record(const Inputs& in) {
     // ---- local fog volumes
     uint32_t volumeCount = 0;
     if (in.volumes && !in.volumes->empty()) {
-        if (!fr.volumes.buffer &&
-            !post_->createBuffer(fr.volumes, "Fog: volumes", kMaxVolumes * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true))
-            return true;
+        if (fr.volumeCapacity < in.volumes->size()) {  // grows with the scene: any number of volumes
+            const size_t capacity = std::max<size_t>({64, in.volumes->size(), size_t{fr.volumeCapacity} * 2});
+            post_->destroyBuffer(fr.volumes);
+            fr.volumeCapacity = 0;
+            if (!post_->createBuffer(fr.volumes, "Fog: volumes", capacity * sizeof(FogVolumeGpu), rhi::buffer_usage::Storage, true)) return true;
+            fr.volumeCapacity = static_cast<uint32_t>(capacity);
+        }
         auto* out = static_cast<FogVolumeGpu*>(fr.volumes.mapped);
         for (const SceneFogVolume& v : *in.volumes) {
-            if (volumeCount >= kMaxVolumes) break;
             FogVolumeGpu gv{};
             const Vec3 axes[3] = {v.right, v.up, v.forward};
             for (int r = 0; r < 3; ++r) {

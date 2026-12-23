@@ -24,7 +24,7 @@ PlaySession::~PlaySession() { stop(); }
 bool PlaySession::start() {
     if (running_) return true;
     ME_PROFILE_SCOPE("Play: start");
-    registerBuiltins(components_);
+    registerBuiltins(components_, settings_.positions);
     if (modules_) modules_->registerComponents(components_);
     if (!module_.registerTypes(components_, rpcs_)) {
         logError("play: module '{}' failed to register its types", module_.name());

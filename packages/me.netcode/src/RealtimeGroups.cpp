@@ -197,7 +197,7 @@ NetTime MapInstance::judgeTime(ClientId client, uint32_t group, NetTime moment) 
 
 void MapInstance::sendExtension(ClientId client, uint32_t extension, std::span<const uint8_t> data, bool reliable) {
     Member* m = member(client);
-    if (!m || data.size() > proto::kMaxExtensionBytes) return;
+    if (!m) return;
     BitWriter& w = reliable ? m->reliableRpcs : m->unreliableRpcs;
     proto::writeMsg(w, Msg::Extension);
     w.writeU32(extension);
@@ -216,7 +216,7 @@ void MapInstance::setExtensionHandler(uint32_t extension, ExtensionHandler handl
 
 void MapInstance::handleExtension(ClientId client, BitReader& r) {
     const uint32_t extension = r.readU32();
-    const std::span<const uint8_t> data = r.readBlob(proto::kMaxExtensionBytes);
+    const std::span<const uint8_t> data = r.readBlob(SIZE_MAX);
     if (!r.ok()) return;
     auto it = extensionHandlers_.find(extension);
     if (it == extensionHandlers_.end()) return;  // a package this server does not have: skipped

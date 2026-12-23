@@ -8,9 +8,15 @@
 #include "me/replication/ClientHost.h"
 #include "me/replication/ServerHost.h"
 #include "me/runtime/ProjectSettings.h"
+#include "me/world/Builtins.h"
 
 namespace me {
 using nlohmann::json;
+
+namespace {
+// Not a judgement about games: network time counts microseconds, and a tick must be many of them.
+constexpr uint32_t kMaxTickRate = 10000;
+}  // namespace
 
 const char* localServerLoopName(LocalServerLoop loop) {
     switch (loop) {
@@ -34,6 +40,8 @@ json NetworkSettings::write() const {
     return {{"port", port},
             {"tickRate", tickRate},
             {"interestRadius", interestRadius},
+            {"positionRange", positionRange},
+            {"positionPrecision", positionPrecision},
             {"maxClients", maxClients},
             {"snapshotBudgetBytes", snapshotBudgetBytes},
             {"interpolationDelay", interpolationDelay},
@@ -60,6 +68,7 @@ json NetworkSettings::write() const {
               {"kilobytesPerSecond", security.kilobytesPerSecond},
               {"maxStrikes", security.maxStrikes},
               {"maxConnectionsPerAddress", security.maxConnectionsPerAddress},
+              {"maxMessageKilobytes", security.maxMessageKilobytes},
               {"encryption", security.encryption},
               {"maxRewindMs", security.maxRewindMs}}},
             {"crowd",
@@ -69,6 +78,7 @@ json NetworkSettings::write() const {
               {"priorities", priorities}}},
             {"local",
              {{"tickRate", local.tickRate},
+              {"maxFriends", local.maxFriends},
               {"interpolationTicks", local.interpolationTicks},
               {"snapshotBudgetBytes", local.snapshotBudgetBytes},
               {"mapPort", local.mapPort},
@@ -82,6 +92,8 @@ void NetworkSettings::read(const json& j) {
     jsonRead(j, "port", port);
     jsonRead(j, "tickRate", tickRate);
     jsonRead(j, "interestRadius", interestRadius);
+    jsonRead(j, "positionRange", positionRange);
+    jsonRead(j, "positionPrecision", positionPrecision);
     jsonRead(j, "maxClients", maxClients);
     jsonRead(j, "snapshotBudgetBytes", snapshotBudgetBytes);
     jsonRead(j, "interpolationDelay", interpolationDelay);
@@ -103,26 +115,27 @@ void NetworkSettings::read(const json& j) {
         jsonRead(*it, "inputRateBurst", realtime.inputRateBurst);
         jsonRead(*it, "commandsWaitForInputs", realtime.commandsWaitForInputs);
     }
-    realtime.inputSendRate = std::clamp(realtime.inputSendRate, 10.0f, 500.0f);
-    realtime.maxInputAgeMs = std::clamp(realtime.maxInputAgeMs, 50.0f, 5000.0f);
-    realtime.inputFutureMs = std::clamp(realtime.inputFutureMs, 0.0f, 1000.0f);
-    realtime.inputRatePerSecond = std::clamp(realtime.inputRatePerSecond, 0.0f, 10000.0f);
-    realtime.inputRateBurst = std::clamp(realtime.inputRateBurst, 1.0f, 1000.0f);
+    realtime.inputSendRate = std::max(1.0f, realtime.inputSendRate);
+    realtime.maxInputAgeMs = std::max(1.0f, realtime.maxInputAgeMs);
+    realtime.inputFutureMs = std::max(0.0f, realtime.inputFutureMs);
+    realtime.inputRatePerSecond = std::max(0.0f, realtime.inputRatePerSecond);
+    realtime.inputRateBurst = std::max(1.0f, realtime.inputRateBurst);
     if (auto it = j.find("security"); it != j.end() && it->is_object()) {
         jsonRead(*it, "rpcsPerSecond", security.rpcsPerSecond);
         jsonRead(*it, "rpcBurst", security.rpcBurst);
         jsonRead(*it, "kilobytesPerSecond", security.kilobytesPerSecond);
         jsonRead(*it, "maxStrikes", security.maxStrikes);
         jsonRead(*it, "maxConnectionsPerAddress", security.maxConnectionsPerAddress);
+        jsonRead(*it, "maxMessageKilobytes", security.maxMessageKilobytes);
         jsonRead(*it, "encryption", security.encryption);
         jsonRead(*it, "maxRewindMs", security.maxRewindMs);
     }
-    security.maxRewindMs = std::clamp(security.maxRewindMs, 0.0f, 2000.0f);
-    security.rpcsPerSecond = std::clamp(security.rpcsPerSecond, 0.0f, 100000.0f);
-    security.rpcBurst = std::clamp(security.rpcBurst, 1.0f, 100000.0f);
-    security.kilobytesPerSecond = std::clamp(security.kilobytesPerSecond, 0.0f, 1000000.0f);
-    security.maxStrikes = std::clamp(security.maxStrikes, 0.0f, 100000.0f);
-    security.maxConnectionsPerAddress = std::min<uint32_t>(security.maxConnectionsPerAddress, 4095);
+    security.maxRewindMs = std::max(0.0f, security.maxRewindMs);
+    security.rpcsPerSecond = std::max(0.0f, security.rpcsPerSecond);
+    security.rpcBurst = std::max(1.0f, security.rpcBurst);
+    security.kilobytesPerSecond = std::max(0.0f, security.kilobytesPerSecond);
+    security.maxStrikes = std::max(0.0f, security.maxStrikes);
+    security.maxMessageKilobytes = std::max<uint32_t>(1, security.maxMessageKilobytes);
     if (auto it = j.find("crowd"); it != j.end() && it->is_object()) {
         jsonRead(*it, "deltaCompression", crowd.deltaCompression);
         jsonRead(*it, "fullRateDistance", crowd.fullRateDistance);
@@ -133,11 +146,12 @@ void NetworkSettings::read(const json& j) {
                 if (e->is_number() && !e.key().empty()) crowd.priorities.emplace_back(e.key(), e->get<float>());
         }
     }
-    crowd.fullRateDistance = std::clamp(crowd.fullRateDistance, 0.0f, 100000.0f);
-    crowd.farSendInterval = std::clamp<uint32_t>(crowd.farSendInterval, 1, 8);
-    for (auto& [component, priority] : crowd.priorities) priority = std::isfinite(priority) ? std::clamp(priority, 0.01f, 100.0f) : 1.0f;
+    crowd.fullRateDistance = std::max(0.0f, crowd.fullRateDistance);
+    crowd.farSendInterval = std::max<uint32_t>(1, crowd.farSendInterval);
+    for (auto& [component, priority] : crowd.priorities) priority = std::isfinite(priority) ? std::max(priority, 0.0001f) : 1.0f;
     if (auto it = j.find("local"); it != j.end() && it->is_object()) {
         jsonRead(*it, "tickRate", local.tickRate);
+        jsonRead(*it, "maxFriends", local.maxFriends);
         jsonRead(*it, "interpolationTicks", local.interpolationTicks);
         jsonRead(*it, "snapshotBudgetBytes", local.snapshotBudgetBytes);
         jsonRead(*it, "mapPort", local.mapPort);
@@ -155,23 +169,24 @@ void NetworkSettings::read(const json& j) {
                 if (origin.is_string() && !origin.get<std::string>().empty()) webSocket.allowedOrigins.push_back(origin.get<std::string>());
     }
     if (webSocket.port == 0) webSocket.port = 7778;
-    local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, 240);
-    local.interpolationTicks = std::clamp(local.interpolationTicks, 0.0f, 20.0f);
-    if (local.snapshotBudgetBytes != 0) local.snapshotBudgetBytes = std::clamp<uint32_t>(local.snapshotBudgetBytes, 200, 1u << 24);
+    local.tickRate = std::clamp<uint32_t>(local.tickRate, 1, kMaxTickRate);
+    local.interpolationTicks = std::max(0.0f, local.interpolationTicks);
+    if (local.snapshotBudgetBytes != 0) local.snapshotBudgetBytes = std::max<uint32_t>(200, local.snapshotBudgetBytes);
     if (port == 0) port = 7777;
-    tickRate = std::clamp<uint32_t>(tickRate, 1, 240);
+    tickRate = std::clamp<uint32_t>(tickRate, 1, kMaxTickRate);
     interestRadius = std::max(1.0f, interestRadius);
+    positionRange = std::max(1.0f, positionRange);
+    positionPrecision = std::max(0.00001f, positionPrecision);
     maxClients = std::max<uint32_t>(1, maxClients);
-    snapshotBudgetBytes = std::clamp<uint32_t>(snapshotBudgetBytes, 200, 60000);
-    interpolationDelay = std::clamp(interpolationDelay, 0.0f, 1.0f);
-    simulationCellSize = std::clamp(simulationCellSize, 8.0f, 4096.0f);
-    sleepDelay = std::clamp(sleepDelay, 0.0f, 3600.0f);
-    farTickInterval = std::clamp<uint32_t>(farTickInterval, 1, 600);
-    instanceThreads = std::min<uint32_t>(instanceThreads, 256);
-    emptyInstanceTickInterval = std::clamp<uint32_t>(emptyInstanceTickInterval, 1, 600);
-    helloTimeout = std::clamp(helloTimeout, 1.0f, 600.0f);
-    authTimeout = std::clamp(authTimeout, 1.0f, 600.0f);
-    maxPendingConnections = std::clamp<uint32_t>(maxPendingConnections, 1, 100000);
+    if (snapshotBudgetBytes != 0) snapshotBudgetBytes = std::max<uint32_t>(200, snapshotBudgetBytes);
+    interpolationDelay = std::max(0.0f, interpolationDelay);
+    simulationCellSize = std::max(1.0f, simulationCellSize);
+    sleepDelay = std::max(0.0f, sleepDelay);
+    farTickInterval = std::max<uint32_t>(1, farTickInterval);
+    emptyInstanceTickInterval = std::max<uint32_t>(1, emptyInstanceTickInterval);
+    helloTimeout = std::max(1.0f, helloTimeout);
+    authTimeout = std::max(1.0f, authTimeout);
+    maxPendingConnections = std::max<uint32_t>(1, maxPendingConnections);
 }
 
 json PredictionSettings::write() const {
@@ -205,7 +220,8 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     ServerSettings s;
     s.tickRate = local ? network.local.tickRate : network.tickRate;
     s.interestRadius = network.interestRadius;
-    s.maxClients = network.maxClients;
+    // a local game: the player in memory and the friends of host co-op
+    s.maxClients = !local ? network.maxClients : network.local.maxFriends == 0 ? UINT32_MAX : std::max(network.local.maxFriends, network.local.maxFriends + 1);
     s.snapshotBudgetBytes = local ? network.local.snapshotBudgetBytes : network.snapshotBudgetBytes;
     s.simulation.sleep = network.sleepCells;
     s.simulation.cellSize = network.simulationCellSize;
@@ -233,6 +249,11 @@ ServerSettings serverSettings(const ProjectSettings& settings, bool local) {
     s.lagCompensation.interpolationDelay = local ? localInterpolationDelay(network) : network.interpolationDelay;
     s.lagCompensation.maxRewindMs = network.security.maxRewindMs;
     return s;
+}
+
+PositionEncoding positionEncoding(const ProjectSettings& settings) {
+    const NetworkSettings& network = settings.get<NetworkSettings>();
+    return {network.positionRange, network.positionPrecision};
 }
 
 ClientSettings clientSettings(const ProjectSettings& settings, bool local) {

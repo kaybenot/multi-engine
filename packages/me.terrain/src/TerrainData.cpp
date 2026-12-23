@@ -72,7 +72,7 @@ uint32_t TerrainData::validResolution(uint32_t wanted) {
 
 void TerrainData::create(uint32_t resolution, float size, float height, uint32_t paintResolution) {
     resolution_ = validResolution(resolution);
-    paintResolution_ = paintResolution ? std::clamp(paintResolution, 32u, 4096u) : resolution_ - 1;
+    paintResolution_ = paintResolution ? std::clamp(paintResolution, 32u, 8192u) : resolution_ - 1;
     size_ = std::max(size, 1.0f);
     leaves_ = (resolution_ - 1) / kLeafCells;
     const size_t n = size_t{resolution_} * resolution_;

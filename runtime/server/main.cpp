@@ -134,9 +134,10 @@ int main(int argc, char** argv) {
     net.bindAddress = listen.bind;
     {
         const NetworkSettings& network = config.settings.get<NetworkSettings>();
-        // ENet's peers: the players and the connections still in the handshake (ENet takes at most 4095)
-        net.maxClients = std::min<uint32_t>(4095, network.maxClients + network.maxPendingConnections);
+        // the players and the connections still in the handshake
+        net.maxClients = static_cast<uint32_t>(std::min<uint64_t>(uint64_t{network.maxClients} + network.maxPendingConnections, UINT32_MAX));
         net.maxConnectionsPerAddress = network.security.maxConnectionsPerAddress;
+        net.maxMessageBytes = size_t{network.security.maxMessageKilobytes} * 1024;
         net.encrypt = network.security.encryption;
     }
     // browsers (package me.net.websocket): Project Settings > Network > WebSocket, then --websocket-port
@@ -210,6 +211,7 @@ int main(int argc, char** argv) {
         ws.bindAddress = net.bindAddress;
         ws.maxClients = net.maxClients;
         ws.maxConnectionsPerAddress = net.maxConnectionsPerAddress;
+        ws.maxMessageBytes = net.maxMessageBytes;
         ws.allowedOrigins = network.webSocket.allowedOrigins;
         ws.encrypt = net.encrypt;
         ws.identitySeed = net.identitySeed;  // the same identity: a client's pinned key fits both
@@ -372,7 +374,7 @@ int main(int argc, char** argv) {
             profileSeconds = -1;
         }
         next += step;
-        if (next < now - step * 10) next = now;  // fell far behind (debugger, sleep): do not spin
+        if (next < now - std::max<std::chrono::steady_clock::duration>(step * 10, std::chrono::milliseconds(150))) next = now;  // fell far behind (debugger, sleep): do not spin
         std::this_thread::sleep_until(next);
     }
     saveProfile();

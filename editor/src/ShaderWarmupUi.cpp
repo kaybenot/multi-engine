@@ -104,13 +104,13 @@ bool EditorApp::drawShaderWarmup(ShaderWarmupSettings& w) {
         changed = true;
     }
     int threads = static_cast<int>(w.threads);
-    if (ui::sliderInt(tr("Compile threads"), &threads, 0, 16, threads == 0 ? tr("automatic") : "%d", 0, 64)) {
+    if (ui::sliderInt(tr("Compile threads"), &threads, 0, 16, threads == 0 ? tr("automatic") : "%d", 0, 1024)) {
         w.threads = static_cast<uint32_t>(threads);
         changed = true;
     }
     help(tr("Threads compiling pipelines in the background (0: the processor's threads less two, at most 8)."));
     int limit = static_cast<int>(w.cacheLimitMB);
-    if (ui::sliderInt(tr("Cache size limit (MB)"), &limit, 16, 1024, "%d", 16, 4096)) {
+    if (ui::sliderInt(tr("Cache size limit (MB)"), &limit, 16, 1024, "%d", 16)) {
         w.cacheLimitMB = static_cast<uint32_t>(limit);
         changed = true;
     }

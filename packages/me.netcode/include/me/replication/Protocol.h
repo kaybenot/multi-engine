@@ -17,7 +17,7 @@ namespace me::proto {
 // groups (Groups), the time of every movement command; 8: CharacterAck carries the time of the command and the memo of
 // what drives the character (me/netcode/MoveDrive.h: root motion of actions); 9: crowds (docs/design/crowd-replication.md):
 // numeric fields of a Snapshot as differences to values the client confirmed, the send interval of every entity in it
-inline constexpr uint32_t kVersion = 9;
+inline constexpr uint32_t kVersion = 10;
 
 inline constexpr size_t kMaxCredentialBytes = 16 * 1024;  // the credential of a Hello (a JWT, a Steam ticket)
 
@@ -71,8 +71,8 @@ enum class Msg : uint8_t {
     Extension = 33,        // either: a package's own record: u32 extension id, blob (ClientHost::setExtensionHandler)
 };
 
-// Extension ids of packages: fnv1a32 of the package id ("me.interactions"). Unknown ids are skipped.
-inline constexpr size_t kMaxExtensionBytes = 64 * 1024;
+// Extension ids of packages: fnv1a32 of the package id ("me.interactions"). Unknown ids are skipped. How long a record or
+// an RPC may be is up to the transport (Network > Security > Biggest message for what clients send).
 
 // One step of player movement (kCommandRate per second). Quantized the same way on both
 // sides, so the client predicts with exactly the values the server will use.
@@ -131,8 +131,9 @@ inline constexpr int kDeltaAgeBits = 5;  // ages 1 .. kDeltaWindow - 1
 // Every entity of a Snapshot carries the interval (in ticks) at which the server sends it to this client now, minus one
 // (ServerSettings::crowd): the client shows an entity sent less often that much further back, so it has two samples to
 // interpolate between.
-inline constexpr uint32_t kMaxSendInterval = 8;
-inline constexpr int kSendIntervalBits = 3;
+// 3 bits for intervals up to 7; longer ones follow as a varint.
+void writeSendInterval(BitWriter& w, uint32_t interval);
+uint32_t readSendInterval(BitReader& r);
 
 // Lanes of a field that can be sent as a difference: 1 (Int, UInt, quantized 4-byte Float), 3 (quantized Vec3), else 0.
 int deltaLanes(const FieldDesc& f);

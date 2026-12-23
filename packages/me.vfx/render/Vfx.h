@@ -39,7 +39,7 @@ namespace me::render {
 class Vfx {
 public:
     static constexpr uint32_t kBinStride = 32;      // uints per cluster: count + 31 light indices (VFX_BIN_STRIDE in shaders/vfx.slang; ExtensionLights)
-    static constexpr uint32_t kMaxLights = 4096;    // particle lights per frame
+    static constexpr uint32_t kLightBytes = 96;     // a particle light in the buffer
 
     struct Stats {
         uint32_t instances = 0;   // effects drawn by the last render()
@@ -250,7 +250,12 @@ private:
     std::shared_ptr<std::vector<rhi::ResourceSetPool>> poolsRef_;
     rhi::Pipeline reset_ = {}, begin_ = {}, eventArgs_ = {}, finalize_ = {};
     rhi::Pipeline sortKeys_ = {}, bitonic_ = {}, lightBin_ = {};
+    bool createGlobalSet();
+    void setLightCapacity(uint32_t lights);
+
     Buffer lights_, globals_, bins_, dummy_;
+    uint32_t lightCapacity_ = 4096;  // particle lights per frame (QualityLevel::vfxMaxLights, a multiple of 64)
+    uint32_t refusedLights_ = 0;     // a number of lights there was no memory for
     rhi::ResourceSet globalSet_ = {};
     rhi::ResourceSetPool globalSetPool_ = {};
     Image dummyColor_, dummyDepth_;

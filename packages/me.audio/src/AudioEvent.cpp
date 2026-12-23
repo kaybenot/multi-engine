@@ -1135,16 +1135,16 @@ AudioProjectSettings AudioProjectSettings::fromJson(const json& j) {
     jsonRead(j, "bakeInBuilds", s.bakeInBuilds);
     jsonRead(j, "bakeQuality", s.bakeQuality);
     s.bakeQuality = std::clamp(s.bakeQuality, -0.1f, 1.0f);
-    s.maxSpatialVoices = std::clamp(s.maxSpatialVoices, 0, 1024);
+    s.maxSpatialVoices = std::max(s.maxSpatialVoices, 0);
     s.virtualBelowDb = std::clamp(s.virtualBelowDb, -120.0f, -20.0f);
-    s.cacheMb = std::clamp(s.cacheMb, 8, 65536);
+    s.cacheMb = std::max(s.cacheMb, 8);
     s.globalParameters = parametersFromJson(arrayOf(j, "parameters"));
     if (j.is_object())
         if (auto it = j.find("spatializer"); it != j.end() && it->is_object()) s.spatializer = *it;
     if (!s.spatializer.is_object()) s.spatializer = json::object();
-    s.sampleRate = std::clamp<uint32_t>(s.sampleRate, 8000, 192000);
+    s.sampleRate = std::clamp<uint32_t>(s.sampleRate, 8000, 384000);
     s.frameSize = std::clamp<uint32_t>(s.frameSize, 64, 4096);
-    s.maxVoices = std::clamp(s.maxVoices, 1, 4096);
+    s.maxVoices = std::max(s.maxVoices, 1);
     return s;
 }
 

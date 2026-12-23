@@ -58,10 +58,12 @@ MultiEngineRendezvous --port 7790 --relay-ports 40000-40999
 | `--bind ADDRESS` | listen only on this IPv4 or IPv6 address (default: all, IPv4 and IPv6) |
 | `--relay-ports FIRST-LAST` | one port of this range per relayed friend (default: any free port); open them in the firewall too |
 | `--no-relay` | introductions only: friends whose routers block a direct path cannot join |
-| `--max-games N`, `--max-relays N` | limits (4096 and 256) |
+| `--max-games N`, `--max-relays N` | games and relayed friends at once (4096 and 1024; 0: no limit) |
+| `--max-games-per-address N`, `--max-relays-per-game N` | 8 and 32 (0: no limit) |
+| `--requests-per-second N` | requests of one address (10; 0: no limit) |
 | `--relay-kbps N` | bandwidth of each direction of one relay, KiB/s (512); more is dropped |
 
-Run it on a machine with a public IPv4 address, best with IPv6 too (name it with an A and an AAAA record), and open UDP 7790 (and the relay ports). With both, a friend who has only IPv6 can play with a host who has only IPv4, through the relay. The service and the games must come from engine versions with the same rendezvous protocol: update the service together with the game. It keeps nothing on disk. Relayed packets stay encrypted end to end: the service sees only their size. Limits against abuse: 8 games per public address (IPv6: per /64 network), 16 relays per game, 10 requests a second per address (wrong codes cost more, so codes cannot be guessed quickly). How it works: the design note `docs/design/network-security.md`, section 6.2.
+Run it on a machine with a public IPv4 address, best with IPv6 too (name it with an A and an AAAA record), and open UDP 7790 (and the relay ports). With both, a friend who has only IPv6 can play with a host who has only IPv4, through the relay. The service and the games must come from engine versions with the same rendezvous protocol: update the service together with the game. It keeps nothing on disk. Relayed packets stay encrypted end to end: the service sees only their size. Limits against abuse (options above): 8 games per public address (IPv6: per /64 network), 32 relays per game, 10 requests a second per address (wrong codes cost more, so codes cannot be guessed quickly). How it works: the design note `docs/design/network-security.md`, section 6.2.
 
 ### Trying a connection without a game
 

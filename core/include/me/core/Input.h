@@ -135,7 +135,7 @@ struct InputState {
     uint32_t simulatedDevices;
 
     // ---- several gamepads (local players of a split screen)
-    static constexpr int kMaxGamepads = 4;
+    static constexpr int kMaxGamepads = 16;
     struct Gamepad {
         uint32_t buttons;                // InputGamepadButton bits: held
         uint32_t pressed;                // went down this frame
@@ -150,7 +150,7 @@ struct InputState {
     // ---- touch screen
     // Fingers on the screen, in the order they touched it (the first one is the primary touch). A touch that ended
     // stays one more frame with kTouchEnded. Positions are in the same units as mouseX / mouseY.
-    static constexpr int kMaxTouches = 10;
+    static constexpr int kMaxTouches = 32;  // (phones report 10 at most, big table screens more)
     struct Touch {
         uint32_t id;                     // the same while the finger stays on the screen (never 0)
         uint32_t phase;                  // InputTouchPhase bits
@@ -259,6 +259,6 @@ struct InputState {
 };
 static_assert(sizeof(InputState::Gamepad) == 48, "InputState::Gamepad is mirrored in C# (NativeGamepad)");
 static_assert(sizeof(InputState::Touch) == 28, "InputState::Touch is mirrored in C# (NativeTouch)");
-static_assert(sizeof(InputState) == 2240 + 4 * 48 + 10 * 28 + 4, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
+static_assert(sizeof(InputState) == 2240 + 16 * 48 + 32 * 28 + 4, "InputState is mirrored in C# (NativeInput.cs): keep the layout");
 
 }  // namespace me

@@ -176,6 +176,15 @@ Project Settings → **Network**: UDP port, tick rate (20 Hz by default), view d
 | move the player's character with prediction | [ClientNet.SetMoveIntent](api:ClientNet.SetMoveIntent) + a CharacterController ([Physics](package:me.physics)) |
 | a smooth position of a remote entity between snapshots | [ClientNet.TryGetInterpolated](api:ClientNet.TryGetInterpolated) |
 
+## No built-in ceilings
+
+The settings start with values that fit most games and can be set to any number: players, friends in host co-op, tick rate, view distance, snapshot budget (0: no limit), how rarely far entities are sent, message size. Two of them are about the world itself (Project Settings → Network):
+
+- **World size:** positions are sent within ±16 km of the origin by default. A game with a bigger world sets a bigger one; each doubling costs one bit per axis.
+- **Position precision:** 2 mm by default.
+
+What stays fixed, and why, is listed in the design note `docs/design/limits.md`.
+
 ## Security
 
 The server protects itself from clients that flood or fuzz it (Project Settings → Network → **Security**):
@@ -184,6 +193,9 @@ The server protects itself from clients that flood or fuzz it (Project Settings 
 - **Upload:** at most 256 KB a second per player; more is dropped.
 - **Strikes:** a malformed message, an unknown message type or an unknown RPC is 5 points, a dropped RPC 1, a dropped message up to 2. Points fade at 1 a second; at 20 the player is removed with the Reject code `protocol` (`RejectCodes.Protocol` in [me.auth](package:me.auth)).
 - **Connections:** at most 16 from one IP address; before the handshake a message may be at most 20 KB.
+- **Messages:** at most 512 KB each (Biggest message from a player).
+
+These numbers are defaults, and each can be set to anything; 0 switches a rate, the strikes and the connections per address off.
 
 The player of a local game has no limits; friends who join it over the network (co-op with a host) do. Play mode in the editor is limited like a dedicated server, so a game that calls too many RPCs shows a warning in the log there first. Raise the limits for a game that really needs more (an RPC per frame from every player), or send such data in the input stream instead.
 

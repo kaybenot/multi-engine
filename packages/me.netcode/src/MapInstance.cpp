@@ -61,11 +61,13 @@ MapInstance::MapInstance(IInstanceHost& host, MapInstanceId id, std::string map,
     for (size_t i = 0; i < components.count(); ++i) priorities_[i] = components.get(static_cast<ComponentId>(i)).netPriority;
     for (const auto& [component, priority] : settings.crowd.priorities)
         if (const ComponentId id = components.idOf(component); id != kInvalidComponent)
-            priorities_[id] = std::isfinite(priority) ? std::clamp(priority, 0.01f, 100.0f) : 1.0f;
+            priorities_[id] = std::isfinite(priority) ? std::max(priority, 0.0001f) : 1.0f;
     predicted_.init(components);
     fidelityId_ = components.idOf(kNetFidelityName);
     historyShapeId_ = components.idOf(kHistoryShapeName);
-    history_.setCapacity(static_cast<uint32_t>(std::ceil(settings.tickRate * std::max(0.1f, settings.groups.historySeconds))) + 2);
+    // as far back as groups look and as lag compensation may rewind
+    const float historySeconds = std::max({0.1f, settings.groups.historySeconds, settings.lagCompensation.maxRewindMs / 1000.0f});
+    history_.setCapacity(static_cast<uint32_t>(std::ceil(static_cast<float>(settings.tickRate) * historySeconds)) + 2);
     logName_ = name();
     profileName_ = profiling::intern("[" + logName_ + "] tick");
     if (settings_.tickRate == 0) settings_.tickRate = 20;
@@ -195,10 +197,16 @@ MapInstance::Member* MapInstance::member(ClientId id) {
     return it == members_.end() ? nullptr : &it->second;
 }
 
+void MapInstance::newMember(ClientId client) {
+    Member& m = members_[client];
+    m.id = client;
+    m.history.resize(std::max<uint32_t>(64, settings_.tickRate));
+}
+
 void MapInstance::addMember(ClientId client) {
     const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (members_.count(client)) return;
-    members_[client].id = client;
+    newMember(client);
     if (listener_) listener_->onClientConnected(client);  // game code spawns the player's entity
     if (playerEnteredEvent_ >= 0 && members_.count(client)) {
         const auto event = PlayerEntered{client, viewerOf(client), false};
@@ -219,7 +227,7 @@ void MapInstance::removeMember(ClientId client) {
 void MapInstance::arrive(ClientId client, EntityId playerEntity) {
     const LogContext log(logName_.c_str());  // "[Map#2] ..."
     if (members_.count(client)) return;
-    members_[client].id = client;
+    newMember(client);
     if (playerEntity != kInvalidEntity) setViewer(client, playerEntity);
     if (listener_) listener_->onPlayerEntered(client, playerEntity);
     if (playerEnteredEvent_ >= 0 && members_.count(client)) {
@@ -514,7 +522,7 @@ void MapInstance::handleAck(ClientId client, Tick newest, uint32_t bits) {
 }
 
 void MapInstance::applyAck(Member& c, Tick tick) {
-    SentSnapshot& snap = c.history[tick % kSnapshotHistory];
+    SentSnapshot& snap = c.history[tick % c.history.size()];
     if (snap.tick != tick || snap.acked) return;
     snap.acked = true;
     for (const SentEntry& entry : snap.entries) {
@@ -594,7 +602,7 @@ void MapInstance::broadcastRpc(RpcId id, std::span<const uint8_t> payload, bool 
 
 uint32_t MapInstance::sendInterval(EntityId e, float distSq) const {
     const ServerSettings::Crowd& crowd = settings_.crowd;
-    const uint32_t far = std::clamp<uint32_t>(crowd.farSendInterval, 1, proto::kMaxSendInterval);
+    const uint32_t far = std::max<uint32_t>(1, crowd.farSendInterval);
     if (far <= 1) return 1;
     const float near = std::max(0.0f, crowd.fullRateDistance);
     if (distSq <= near * near) return 1;  // also the player's own entities and global ones (distance 0)
@@ -901,7 +909,7 @@ void MapInstance::replicate() {
         });
 
         BitWriter unreliable;
-        SentSnapshot& record = c.history[tick_ % kSnapshotHistory];
+        SentSnapshot& record = c.history[tick_ % c.history.size()];
         record = SentSnapshot{};
         record.tick = tick_;
         if (!candidates.empty()) {
@@ -919,7 +927,7 @@ void MapInstance::replicate() {
                 }
                 entityBits.clear();
                 entityBits.writeVarUInt(cand.entity);
-                entityBits.writeBits(cand.interval - 1, proto::kSendIntervalBits);
+                proto::writeSendInterval(entityBits, cand.interval);
                 entityBits.writeVarUInt(cand.comps.size());
                 uint32_t deltaFields = 0;
                 for (auto [id, mask] : cand.comps) {

@@ -94,13 +94,13 @@ For what is not an action: `Input.MousePosition` (pixels from the view's top-lef
 
 ### Several gamepads: local players
 
-Every connected gamepad gets a **slot** (0..3): the lowest free one when it connects, kept until it disconnects (a fifth one waits for a free slot). `Input` itself reads every device at once, so any gamepad plays a one-player game. For several players at one screen (split screen), `Input.Player(i)` is local player `i`'s own input: the same actions, read only from that player's devices.
+Every connected gamepad gets a **slot** (0..15): the lowest free one when it connects, kept until it disconnects. `Input` itself reads every device at once, so any gamepad plays a one-player game. For several players at one screen (split screen), `Input.Player(i)` is local player `i`'s own input: the same actions, read only from that player's devices.
 
 | | reads |
 |---|---|
 | `Input` | every device: the keyboard, mouse, touch screen and all gamepads together |
 | `Input.Player(0)` | gamepad slot 0, the keyboard, mouse and touch screen |
-| `Input.Player(1)`..`(3)` | its gamepad slot only |
+| `Input.Player(1)`..`(15)` | its gamepad slot only |
 
 ```csharp
 // Scripts/Client/CoopInputSystem.cs: each local player moves with their own gamepad

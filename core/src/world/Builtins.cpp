@@ -1,16 +1,23 @@
 #include "me/world/Builtins.h"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 
 #include "me/world/World.h"
 
 namespace me {
 
-void registerBuiltins(ComponentRegistry& registry) {
+int PositionEncoding::bits() const {
+    const double steps = 2.0 * static_cast<double>(range) / static_cast<double>(precision);
+    if (!(steps > 1.0)) return 1;
+    return static_cast<int>(std::clamp(std::ceil(std::log2(steps + 1.0)), 1.0, 32.0));
+}
+
+void registerBuiltins(ComponentRegistry& registry, const PositionEncoding& positions) {
     registry.add<Transform>(kTransformName,
                             {
-                                ME_FIELD_Q(Transform, position, Vec3, Unreliable, 24, -kWorldExtent, kWorldExtent),
+                                ME_FIELD_Q(Transform, position, Vec3, Unreliable, positions.bits(), -positions.range, positions.range),
                                 ME_FIELD(Transform, rotation, Quat, Unreliable),  // 32 bits
                                 ME_FIELD(Transform, scale, Vec3, Reliable),
                             });

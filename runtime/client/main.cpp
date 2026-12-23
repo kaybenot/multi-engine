@@ -559,12 +559,12 @@ ClientRun runClient(int argc, char** argv) {
     // Host co-op (Session.OpenToNetwork): friends reach this player's local game over UDP.
     const NetworkSettings& network = project.get<NetworkSettings>();
     setup.remoteSnapshotBudgetBytes = network.snapshotBudgetBytes;
-    setup.listenRemote = [defaultPort = network.port, maxClients = network.maxClients,
-                          perAddress = network.security.maxConnectionsPerAddress,
+    setup.listenRemote = [defaultPort = network.port, maxFriends = network.local.maxFriends, pending = network.maxPendingConnections,
+                          maxMessage = size_t{network.security.maxMessageKilobytes} * 1024,
                           encrypt = network.security.encryption, mapPort = network.local.mapPort, rendezvous = network.local.rendezvous,
                           relay = network.local.relay, product = project.player.productName](uint16_t port, std::string* err) {
 #ifdef __EMSCRIPTEN__
-        (void)defaultPort, (void)maxClients, (void)perAddress, (void)encrypt, (void)mapPort, (void)rendezvous, (void)relay, (void)product, (void)port;
+        (void)defaultPort, (void)maxFriends, (void)pending, (void)maxMessage, (void)encrypt, (void)mapPort, (void)rendezvous, (void)relay, (void)product, (void)port;
         if (err) *err = "a game in a browser cannot be opened to the network (a page cannot listen for connections)";
         return std::unique_ptr<ITransport>();
 #else
@@ -572,9 +572,13 @@ ClientRun runClient(int argc, char** argv) {
         listen.rendezvous = rendezvous;  // friends on the internet join with a code (Session.JoinCode)
         listen.relay = relay;
         listen.port = port ? port : defaultPort;
-        listen.maxConnectionsPerAddress = perAddress;
+        // Friends share an address (a LAN party behind one router, the rendezvous service's relay): Max friends is the limit.
+        listen.maxConnectionsPerAddress = 0;
+        listen.maxMessageBytes = maxMessage;
         listen.encrypt = encrypt;  // a new key every time: encrypted, friends cannot verify the host
-        listen.maxClients = std::min<uint32_t>(maxClients, 64);  // GUESS: a co-op host is a player's PC, not a server
+        // The local server counts the friends (serverSettings) and tells one too many that the game is full; the transport
+        // keeps room for them and for the connections still in the handshake.
+        listen.maxClients = maxFriends == 0 ? UINT32_MAX : static_cast<uint32_t>(std::min<uint64_t>(uint64_t{maxFriends} + pending, UINT32_MAX));
         auto transport = listenEnet(listen, err);
         if (!transport) return transport;
         logInfo("local game: listening for friends on UDP port {}", listen.port);

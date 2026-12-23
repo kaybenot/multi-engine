@@ -61,7 +61,7 @@ struct NavRuntimeSettings {
 
 struct NavigationSettings {
     static constexpr const char* kSection = "Navigation";
-    static constexpr uint32_t kMaxAgentTypes = 16;
+    static constexpr uint32_t kMaxAgentTypes = 32;  // bits of the agentTypes masks
     static constexpr uint32_t kMaxAreas = 32;
 
     std::vector<NavAgentType> agentTypes{NavAgentType{}};

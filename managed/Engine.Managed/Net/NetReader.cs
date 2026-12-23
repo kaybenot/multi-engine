@@ -87,18 +87,22 @@ public ref struct NetReader
     /// <summary>Three floats: X, Y, Z.</summary>
     public Vector3 ReadVector3() => new(ReadSingle(), ReadSingle(), ReadSingle());
 
-    /// <summary>A length prefix, rejected when larger than <paramref name="max"/> (protects against huge allocations from bad input).</summary>
-    /// <param name="max">The largest accepted length.</param>
-    public int ReadLength(int max = 65536)
+    /// <summary>
+    /// A length prefix. Rejected when larger than <paramref name="max"/>, and always when larger than the number of bytes
+    /// left (every element takes at least one): bad input cannot make the reader allocate more than the message holds.
+    /// </summary>
+    /// <param name="max">The largest accepted length (default: whatever the message holds).</param>
+    public int ReadLength(int max = int.MaxValue)
     {
         ulong length = ReadVarUInt();
+        max = Math.Min(max, Remaining);
         if (length > (ulong)max) throw new NetReadException($"length {length} exceeds limit {max}");
         return (int)length;
     }
 
     /// <summary>Text written by <see cref="NetWriter.WriteString"/>.</summary>
-    /// <param name="maxBytes">The longest accepted text in UTF-8 bytes.</param>
-    public string ReadString(int maxBytes = 65536) => Encoding.UTF8.GetString(Take(ReadLength(maxBytes)));
+    /// <param name="maxBytes">The longest accepted text in UTF-8 bytes (default: whatever the message holds).</param>
+    public string ReadString(int maxBytes = int.MaxValue) => Encoding.UTF8.GetString(Take(ReadLength(maxBytes)));
 
     /// <summary>Raw copy of an unmanaged struct written by <see cref="NetWriter.WriteUnmanaged{T}"/>.</summary>
     public T ReadUnmanaged<T>() where T : unmanaged =>
