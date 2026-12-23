@@ -16,6 +16,7 @@
 #include "me/assets/Material.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/Platform.h"
+#include "me/editor/StandardLit.h"
 #include "me/render/SceneRenderer.h"
 
 namespace me::editor {
@@ -187,12 +188,12 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
         .name = "material_create",
         .title = "Create material",
         .description =
-            "Creates a .mat material: a shader (a .shadergraph, or the engine's default lit shader) with property values "
+            "Creates a .mat material: a shader (a .shadergraph, or the engine's Standard Lit graph) with property values "
             "(colors / vectors as [r, g, b, a], sRGB for colors) and textures by property reference. Put it on an entity "
             "through the Model component's 'material' field (scene_update_entity).",
         .input = ToolSchema()
                      .string("path", "New file under Assets/, e.g. 'Assets/Materials/Red.mat'", true)
-                     .string("shader", "A .shadergraph path or asset id (default: the engine's lit shader)")
+                     .string("shader", "A .shadergraph path or asset id (default: Assets/Shaders/Standard Lit.shadergraph, the engine's lit shader, created when missing)")
                      .object("values", "Property reference -> [x, y, z, w], e.g. {\"_BaseColor\": [1, 0, 0, 1]}")
                      .object("textures", "Property reference -> texture path or asset id"),
         .handler =
@@ -202,7 +203,13 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                 std::error_code ec;
                 fs::create_directories(file.parent_path(), ec);
                 MaterialFile m;
-                if (args.has("shader")) m.shader = assetOf(ctx, args.string("shader"));
+                std::string error;
+                if (args.has("shader")) {
+                    m.shader = assetOf(ctx, args.string("shader"));
+                } else {
+                    if (!ensureStandardLit(ctx.assets(), &error)) throw ToolError(error);
+                    m.shader = kStandardLitId;
+                }
                 if (const json& values = args.get("values"); values.is_object())
                     for (const auto& [ref, v] : values.items()) {
                         std::array<float, 4> a{0, 0, 0, 1};
@@ -214,7 +221,6 @@ void registerShaderGraphTools(ToolRegistry& tools, EditorContext& ctx, std::func
                     }
                 if (const json& textures = args.get("textures"); textures.is_object())
                     for (const auto& [ref, v] : textures.items()) m.textures[ref] = assetOf(ctx, v.get<std::string>());
-                std::string error;
                 if (!writeMaterialFile(file, m, &error)) throw ToolError(error);
                 ctx.refreshAssets();
                 const AssetInfo* info = ctx.assets().findByPath(file);

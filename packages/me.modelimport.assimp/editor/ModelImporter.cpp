@@ -23,8 +23,8 @@
 #include "me/assets/Scene.h"
 #include "me/core/Log.h"
 #include "me/editor/Platform.h"
+#include "me/editor/StandardLit.h"
 #include "me/physics/CollisionMesh.h"
-#include "StandardLit.h"
 
 namespace me::editor {
 namespace fs = std::filesystem;
@@ -756,32 +756,12 @@ bool importModel(const fs::path& source, const ImportSettings& settings, ModelIm
 namespace {
 bool g_createdAssets = false;
 
-// Assets/Shaders/Standard Lit.shadergraph (kStandardLitId), created when missing.
-bool ensureStandardLit(AssetDatabase& assets, std::string* error) {
-    if (assets.find(kStandardLitId)) return true;
-    const fs::path path = assets.assetsDir() / "Shaders" / "Standard Lit.shadergraph";
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    if (!fs::exists(path, ec)) {
-        std::ofstream out(path, std::ios::binary);
-        out << standardLitGraph();
-        if (!out) {
-            if (error) *error = "cannot write " + pathToUtf8(path);
-            return false;
-        }
-    }
-    scene::writeJson(metaOf(path), nlohmann::json{{"guid", AssetDatabase::idToString(kStandardLitId)}, {"type", "shader graph"}});
-    assets.ensure(path);
-    g_createdAssets = true;
-    return true;
-}
-
 // The model's textures and materials as assets: "<model> Materials/" next to the model. Existing
 // files are kept (materials may have been edited); textures already under Assets/ are used where
 // they are.
 bool writeMaterials(AssetDatabase& assets, const fs::path& modelFile, ModelImport& model, std::string* error) {
     if (model.materials.empty() || model.mesh.submeshes.size() != model.materials.size()) return true;
-    if (!ensureStandardLit(assets, error)) return false;
+    if (!ensureStandardLit(assets, error, &g_createdAssets)) return false;
     const fs::path folder = modelFile.parent_path() / (pathToUtf8(modelFile.stem()) + " Materials");
     std::error_code ec;
     fs::create_directories(folder, ec);

@@ -71,6 +71,7 @@ add_library(me_editor SHARED
     src/Colors.cpp
     src/Timeline.cpp
     src/CurveEditor.cpp
+    src/StandardLit.cpp
     src/Controls.cpp
     src/AssetDocument.cpp
     src/code/CodeDocument.cpp
