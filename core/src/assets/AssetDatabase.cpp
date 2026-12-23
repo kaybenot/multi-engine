@@ -72,6 +72,7 @@ AssetType AssetDatabase::typeFromExtension(const fs::path& path) {
     if (ext == ".foliage") return AssetType::Foliage;  // package me.rendering
     if (ext == ".action") return AssetType::Action;    // package me.actions
     if (ext == ".rendertexture") return AssetType::RenderTexture;  // package me.rendering
+    if (ext == ".softbody") return AssetType::SoftBody;            // package me.softbody
     if (ext == ".txt" || ext == ".json" || ext == ".md" || ext == ".csv" || ext == ".xml") return AssetType::Text;
     return AssetType::Unknown;
 }
@@ -101,6 +102,7 @@ const char* AssetDatabase::typeName(AssetType type) {
         case AssetType::Foliage: return "foliage";
         case AssetType::Action: return "action";
         case AssetType::RenderTexture: return "render texture";
+        case AssetType::SoftBody: return "soft body";
         default: return "file";
     }
 }
