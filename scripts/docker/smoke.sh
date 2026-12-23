@@ -62,10 +62,12 @@ cat > "$WORK/SmokeGame/Scripts/Server/Directory.Build.targets" <<'XML'
   <Reference Include="MultiEngine.Database"><HintPath>$(MultiEngineDir)bin\managed\MultiEngine.Database.dll</HintPath><Private>false</Private></Reference>
 </ItemGroup></Project>
 XML
-DOTNET=$(docker run --rm "$IMAGE" sh -c "ls /usr/share/dotnet/shared/Microsoft.NETCore.App" | sort -V | tail -n 1 | cut -d. -f1,2)  # the .NET the engine is built for
+# The .NET the engine is built for, not the one this checkout has moved to. Written into the project: a restore ignores
+# -p:TargetFramework.
+DOTNET=$(docker run --rm "$IMAGE" sh -c "ls /usr/share/dotnet/shared/Microsoft.NETCore.App" | sort -V | tail -n 1 | cut -d. -f1,2)
+sed -i "s#<TargetFramework>.*</TargetFramework>#<TargetFramework>net$DOTNET</TargetFramework>#" "$WORK/SmokeGame/Scripts/Directory.Build.props"
 for side in Shared Server Client; do
-    dotnet build "$WORK/SmokeGame/Scripts/$side/Game.$side.csproj" -c Release -nologo -v:quiet \
-        -p:MultiEngineDir="$ENGINE/" -p:TargetFramework="net$DOTNET"
+    dotnet build "$WORK/SmokeGame/Scripts/$side/Game.$side.csproj" -c Release -nologo -v:quiet -p:MultiEngineDir="$ENGINE/"
 done
 make_game() {  # side, folder
     python3 "$REPO/tests/web/make_game.py" "$ENGINE" "$WORK/SmokeGame" none "$1" multiplayer "$2" "$ENGINE/bin"
