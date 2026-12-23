@@ -514,8 +514,9 @@ private:
     bool reserveGpuDriven(uint32_t frameIndex, size_t opaqueCount);  // the device regions of this render()
     void planBatches(size_t opaqueCount);
     // Which materials share draws (docs/design/draw-call-batching.md): of those with one batchKey() the first stands for all.
-    void planMaterialBatches();
+    void planMaterialBatches(std::span<const MaterialHandle> used);
     static constexpr MaterialHandle kUnplanned = UINT32_MAX;
+    std::vector<MaterialHandle> itemMaterials_;  // per item of this render(): its material, or the default for one it cannot use
     std::vector<MaterialHandle> batchMaterial_;  // per material of sorted_: the one that stands for its batch (itself: alone)
     bool batchMaterials_ = true;
     // What the draws of one pass bound last.
@@ -594,6 +595,10 @@ private:
     rhi::ResourceSet allocateFrameSet(uint32_t frameIndex);
 
     rhi::Pipeline gridPipeline_ = {};
+    struct LastTransform {
+        uint64_t key = 0;  // entity, mesh part
+        SceneInstance instance;
+    };
     struct Target {
         Image color;
         Image depth;
@@ -609,7 +614,7 @@ private:
         bool hasPrev = false;
         uint32_t frame = 0;                    // jitter sequence
         AntiAliasing prevAA = AntiAliasing::None;
-        std::unordered_map<uint64_t, SceneInstance> prevInstances;  // (entity, mesh part) -> transform
+        std::vector<LastTransform> lastTransforms;  // of the items with an entity, in the order they were drawn
         // how many items the frame that last used a frame slot found hidden, copied for the CPU (statistics)
         struct HiddenCount {
             rhi::Buffer buffer = {};
@@ -620,6 +625,16 @@ private:
         Vec3 origin;  // the render origin of the last frame (camera-relative rendering)
     };
     void destroyHiddenCounts(Target& target);
+    // Fills sorted_ in drawing order; the first transparent item.
+    std::vector<DrawItem>::iterator sortItems(std::span<const DrawItem> items, const Vec3& eye);
+    struct SortKey {
+        uint64_t words[3];
+    };
+    std::vector<SortKey> sortKeys_;       // per item
+    std::vector<uint32_t> sortOrder_;     // places of the items; kept, as the next frame's is nearly the same
+    // Fills movingItems_, and `previous` with where those were in the target's last frame.
+    void findMovingItems(Target& target, bool temporal, bool cameraCut, std::vector<SceneInstance>& previous);
+    std::vector<LastTransform> transforms_;
     // The render origin moves in steps of this size (m) on the XZ plane (see render()).
     static constexpr float kRenderOriginStep = 1000.0f;
     std::vector<DrawItem> rebased_;  // this frame's items in render space
