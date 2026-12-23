@@ -24,6 +24,7 @@ CI runs both in the `sanitizers` job on Linux for every pull request and every p
   instrumented. The normal Linux job runs the editor's self-tests.
 - **`managed_auth_tests` with ThreadSanitizer.** .NET's own threads and generated code are not instrumented. With
   AddressSanitizer it runs.
+- **`vfx_graph_tests`.** It spends 14 minutes in the shader compiler, a separate program without instrumentation.
 - **Windows and macOS code.** Sanitizers run on Linux only; platform code behind `_WIN32` and `__APPLE__` is not
   checked.
 

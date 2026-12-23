@@ -38,7 +38,8 @@ export ASAN_OPTIONS="detect_leaks=1:strict_string_checks=1:detect_stack_use_afte
 export LSAN_OPTIONS="suppressions=$SUPP/leaks.txt:print_suppressions=0"
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1$SYM"
 export TSAN_OPTIONS="suppressions=$SUPP/races.txt:second_deadlock_stack=1:history_size=4$SYM"
-SKIP=()
+# Its time (14 minutes) goes to the shader compiler it starts, a program of its own that is not instrumented
+SKIP=vfx_graph_tests
 # .NET's own threads and generated code are not instrumented: every lock in them would be missing from the reports
-if [ "$KIND" = thread ]; then SKIP=(-E managed_auth_tests); fi
-ctest --test-dir "$DIR" --output-on-failure --timeout 1800 ${SKIP[@]+"${SKIP[@]}"} "$@"
+if [ "$KIND" = thread ]; then SKIP="$SKIP|managed_auth_tests"; fi
+ctest --test-dir "$DIR" --output-on-failure --timeout 900 -E "$SKIP" "$@"
