@@ -80,7 +80,10 @@ void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t sampl
     if (!post_) return;
     for (const char* e : {"screenpyramid.csDepthPyramid0", "screenpyramid.csDepthPyramid1", "screenhistory.csColorHistory0", "screenhistory.csColorHistory1"})
         screenPipeline(e);
-    if (ctx_->caps().indirectFirstInstance) screenPipeline(samples > 1 ? "occlusion.csOcclusionPyramidMS" : "occlusion.csOcclusionPyramid");
+    if (ctx_->caps().indirectFirstInstance) {
+        screenPipeline("occlusion.csOcclusionPyramid");
+        if (samples > 1) screenPipeline("occlusion.csOcclusionPyramidMS");  // (the first mips only)
+    }
     for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
         post_->computePipeline(e);
     post_->graphicsPipeline("screenfx.psDepthOfField", color);
