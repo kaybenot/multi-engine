@@ -163,6 +163,7 @@ bool EditorApp::openProject(const fs::path& folder, std::function<void(bool ok)>
                 return Step::More;
             }
             endLoadPackages();
+            checkRevokedKeys();
             writeEngineProps();  // after the packages: their C# assemblies are referenced there
             refreshAiFiles();    // Library/AI/api-overview.md for AI assistants (also after an engine update)
             {

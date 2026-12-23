@@ -99,6 +99,39 @@ it loads one of its libraries:
 
 Engine packages and game builds are not checked: they come with the engine or are the game itself.
 
+### Revoked keys
+
+A leaked secret key lets someone else sign packages. The registry then lists the public key at the top level of its index:
+
+```jsonc
+"revokedKeys": [ { "key": "ed25519:<hex>", "date": "2026-12-23", "reason": "The secret key leaked." } ]
+```
+
+- **The key is revoked, not a package or a version**: one publisher signs many packages with one key, and whoever has the
+  key can sign any id. All signatures of the key count as untrusted, older ones too: a signature carries no time that could
+  be trusted, so "signed before the leak" cannot be checked.
+- The index stays schema 1: older editors and hubs ignore the list (and go on trusting the key).
+- `verifyPackageSignature` takes the list and answers `Revoked` before it looks at any file. Keys are compared as bytes, not
+  as text. `PackageCatalog::setRevokedKeys` applies it to project packages: no native library of theirs is loaded, not even
+  one that is in the process already.
+- C# of such a package still compiles with the game, as with an invalid signature: without it the project's own scripts
+  would stop compiling. The editor reports the package in the console and in the Package Manager.
+- **When the editor learns about it**: `<user folder>/revoked-keys.json` holds the last list of each registry and is used
+  before the packages of a project load, also offline. If the project has signed packages, the index is downloaded in the
+  background after the project opened; a key revoked meanwhile switches the package's native code off at once (packages
+  are loaded again) without a restart. Projects without signed packages cause no request.
+- **A new key**: normally an update signed with another key than the installed one is refused. When the installed key is
+  revoked, the registry's new `publicKey` is accepted: this is the way out for projects that have the package.
+- **The registry's check**: revoking is one added line and passes. A new version with a revoked key fails. A changed
+  `publicKey`, or a key taken off the list, needs the label `key-change`, which only people with write access can set; the
+  check then downloads and verifies the versions with the new key. Versions signed with the old key leave the list, as
+  they would not verify.
+- Built games are not checked, as before.
+
+Considered: a list of revoked `package@version` (does not cover what the thief signs next); a signed list with its own root
+key (one more secret to lose; the index is already the root of trust, over HTTPS with reviewed changes); keys that expire
+(every publisher would have to sign again regularly).
+
 ### Installing (editor)
 
 `editor/src/PackageManager.cpp`, in the background: download the archive (`curl`) into
@@ -136,8 +169,9 @@ editor, which knows the project.
 5. Create the registry repository and turn on GitHub Pages (needs the repository owner), then publish a first package (e.g. a sample
    moved out of the engine) to try the whole path.
 6. Later: per-package documentation inside the editor's docs site (today: the package's own `Documentation~` or its
-   link), revoking keys (a `revoked` list in the index), install from the hub straight into a project, download counts
+   link), install from the hub straight into a project, download counts
    (GitHub's release asset counters).
+7. Revoked keys: core, editor, `me-package verify --index`, the registry's check and page, the hub. Done.
 
 ## What changed during implementation
 
@@ -159,6 +193,12 @@ editor, which knows the project.
   - `packages_registry` and `packages_install` failed without their optional arguments;
   - on Linux and macOS, MSBuild's background processes inherited the port of the editor's MCP server and kept it
     after the editor was closed.
+
+- Trying revoked keys in the editor (a throwaway key, a registry on localhost, a package with C++) found that **an update from
+  the registry kept running the old C++ library**: the files of an archive keep the dates of their release, older than the
+  library built from the previous version, so nothing looked changed. After a leak that would have left the library compiled
+  from the thief's sources in use, under a valid new signature. Installing now deletes what was built from the previous
+  version. A library that is in memory when its key is revoked is not used again either, until the editor restarts.
 
 ## Open
 
