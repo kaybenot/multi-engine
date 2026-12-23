@@ -1,9 +1,10 @@
 #pragma once
 // Masks of any shape (package me.ui, ElementDesc::mask): an element with a mask shows itself and its children only
 // inside a shape - round avatars, a circular minimap, a hexagon, a star. The shape is an outline in document units;
-// drawing cuts the triangles that the element's subtree emitted against it (UiRender.cpp), so every element type, text
+// a sharp one cuts the triangles that the element's subtree emitted against it (UiRender.cpp), so every element type, text
 // and images included, is masked without a shader or a stencil buffer: the same on every graphics backend, over the
-// screen and in render textures. Hit tests use the exact shape (maskContains): a click outside it goes to what is below.
+// screen and in render textures. A soft edge or a picture as the mask needs pixels: the renderer draws such a subtree as
+// a layer (me/render/UiTexture.h). Hit tests use the exact shape (maskContains): a click outside it goes to what is below.
 //
 // No ImGui here: the outline and the cutting are plain geometry (tested by ui_tests).
 #include <cstdint>
@@ -20,7 +21,11 @@ namespace me::ui {
 // fewer than 3 points.
 void maskOutline(const MaskDesc& mask, const Rect& r, float radius, float pixelsPerUnit, std::vector<Vec2>& out);
 // Whether point p is inside the mask (the exact shape: no segments).
+// An image mask is the whole rect here (only the renderer knows its picture); a soft edge fades inwards from the shape.
 bool maskContains(const MaskDesc& mask, const Rect& r, float radius, Vec2 p);
+// The UV of a mask image at the top left (x, y) and the bottom right (x + w, y + h) corner of a rect of `size` it fills by
+// `mode`: outside 0..1 where the picture does not reach (Fit), a part of it where it is cut (Fill). `image`: its pixels.
+Rect maskImageUv(ImageMode mode, Vec2 size, Vec2 image);
 
 // Geometry the masks need, public for tests.
 float signedArea(std::span<const Vec2> polygon);  // shoelace formula: > 0 for clockwise as seen on screen (y down)

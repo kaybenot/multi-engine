@@ -190,7 +190,16 @@ public:
     // ---- UI drawn into render textures (me/render/UiTexture.h; package me.ui: UiDocument::targetTexture)
     /// Queues this frame's picture of a UI for its render texture (a later one for the same texture replaces it).
     void queueUiTexture(UiTextureDraw draw);
-    /// Draws what was queued this frame into the render textures and empties the queue; the textures are readable
+    /// Queues a masked part of a UI (soft edges, image masks) and says where its picture will be: draw that in its place.
+    /// `uiFrame`: the caller's UI frame (ImGui::GetFrameCount()); a new one drops what the last one queued. False: it cannot
+    /// be drawn (nothing in it, no shader).
+    bool queueUiLayer(UiLayerDraw draw, uint64_t uiFrame, UiLayer& out);
+    /// The view behind UiLayer::texture ({}: not a layer's), for a UI that shows a layer inside a render texture.
+    rhi::TextureView uiLayerView(uint64_t texture) const;
+    /// How many times drawUiTextures() drew the queue: a UI that is not queued every frame sees here whether its last
+    /// picture was drawn (a frame can be dropped while the window changes).
+    uint64_t uiTexturesDrawn() const { return uiTexturesDrawn_; }
+    /// Draws the layers and what was queued this frame into the render textures and empties the queue; the textures are readable
     /// afterwards (SHADER_READ_ONLY). render::ClientFrame::renderGameView calls it before every camera, so a camera that
     /// sees an in-game screen shows this frame's UI on it. Leaves the current target as it was.
     void drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex);
@@ -543,6 +552,8 @@ private:
     // UI in render textures (drawUiTextures): the pass is made the first time one is drawn
     std::unique_ptr<UiTexturePass> uiPass_;
     bool uiPassFailed_ = false;
+    UiTexturePass* uiPass();  // null: it cannot be made (said once)
+    uint64_t uiTexturesDrawn_ = 0;
     std::vector<UiTextureDraw> uiQueue_;
     uint64_t uiQueueFrame_ = 0;  // rhi::Device::frameNumber() of the queued draws
     // A picture (TransferSrc, kept so) into a render texture, from its top-left corner; the texture is made again when its

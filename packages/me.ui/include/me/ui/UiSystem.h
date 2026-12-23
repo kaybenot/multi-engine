@@ -96,6 +96,15 @@ public:
         float scale = 1.0f;
         Vec2 drawnSize;                  // document units
         UiSurface surface;               // drawn into a render texture: where the pointer reaches it (UiSurface.h)
+        struct TexturePicture {          // what its render texture shows (UiDocument::renderInterval)
+            AssetId texture = 0;         // 0: nothing of this document yet
+            Vec2 size;                   // the texture's pixels
+            uint64_t stamp = 0;          // the document's version
+            uint32_t request = 0;        // UiDocument::renderRequest
+            uint64_t passes = 0;         // SceneRenderer::uiTexturesDrawn() when it was queued
+            bool complete = false;       // every picture in it was loaded
+        } picture;
+        float used = 0.0f;               // seconds it still draws every frame: the pointer or the keyboard is on it
         bool closing = false;            // hidden, but its root's hide animation still plays
         bool visible() const { return ((flags & kUiHidden) == 0 || closing) && ui && ui->loaded(); }
     };
@@ -132,6 +141,7 @@ public:
         viewHeight_ = height;
         inputScale_ = inputScale > 0 ? inputScale : 1.0f;
     }
+    uint64_t nextFrame() { return ++frame_; }  // frames drawn (UiDocument::renderInterval counts them)
     float viewWidth() const { return viewWidth_; }
     float inputScale() const { return inputScale_; }
     float viewHeight() const { return viewHeight_; }
@@ -182,6 +192,7 @@ private:
     uint64_t referencesSchema_ = 0;
     std::vector<std::string> warned_;
     bool pointerOverUi_ = false;
+    uint64_t frame_ = 0;
     float viewWidth_ = 0.0f, viewHeight_ = 0.0f, inputScale_ = 1.0f;
     UiNavigation navigation_;  // menu navigation per local player (split screen)
     UiPointerHold pointerHold_;  // the left button while the UI keeps it from the game

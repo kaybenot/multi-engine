@@ -171,8 +171,15 @@ public:
         } else if (f.name == "targetTexture") {
             out.label = "Target Texture";
             out.tooltip = "Draws the document into this render texture instead of the screen (in-game screens): show the texture with a "
-                          "material on this entity's Plane and the mouse reaches the document where it points at the plane";
+                          "material on any mesh and the mouse reaches the document where it points at that mesh";
             out.assetTypes = 1u << static_cast<uint32_t>(AssetType::RenderTexture);
+        } else if (f.name == "renderInterval") {
+            out.kind = doc && doc->targetTexture ? FieldWidget::Kind::Default : FieldWidget::Kind::Hidden;
+            out.label = "Render Interval";
+            out.tooltip = "Draws into the texture every Nth frame: 1 = every frame, 0 = only when game code asks (UiDocument.RequestRender). "
+                          "While the pointer is on it, it draws every frame";
+        } else if (f.name == "renderRequest") {
+            out.kind = FieldWidget::Kind::Hidden;  // a counter of RequestRender()
         } else if (f.name == "camera") {
             out.label = "Screen Part Of";
             out.tooltip = "Split screen: the camera whose part of the screen this document is in (a player's HUD). None: the whole screen";
@@ -308,7 +315,8 @@ public:
                 "min, max, step, checked, options, scrollHorizontal, scrollVertical, template (asset id of a .meui; ListView: its row), itemSize, columns "
                 "(ListView: rows from its first child, bindings read item.X / item.index / item.selected, code fills items), visible, showAnimation, "
                 "hideAnimation, "
-                "interactable, ignorePointer, bind: {text: 'HP {Health.current} / {Health.max}', value: 'Health.current / Health.max', visible, enabled, "
+                "interactable, ignorePointer, mask: {shape: rounded | ellipse | polygon | image, points: [[x, y]...] (polygon, 0..1), feather: soft edge "
+                "width, image: texture id, imageMode, luminance, invert}, bind: {text: 'HP {Health.current} / {Health.max}', value: 'Health.current / Health.max', visible, enabled, "
                 "checked, classIf: {class: expression}}, on: {click | change | submit: [actions]}, react: [{event: 'Game.DamageTaken', where: {Entity: "
                 "'$source'}, do: [actions]}], nav: {up, down, left, right}, children: [...]}. Actions: {do: emit, event, args: {field: value | $value | "
                 "$tag | $document | $source | '=expression'}}, {do: show | hide | toggle | focus, target}, {do: addClass | removeClass | toggleClass | "
