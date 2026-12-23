@@ -98,3 +98,38 @@ Hair as cards or a mesh works with the skinned soft body of this note: paint the
 
 - Soft bodies do not collide with each other, nor with themselves.
 - Only particles collide, not the triangles between them: a thin pole can pass through a coarse cloth. `thickness` helps.
+- A rope or cloth does not pull what holds it.
+
+## What changed during implementation
+
+- **Going back to its shape is shape matching, not constraints.** The first version had a particle in the middle joined to the
+  whole surface. It never came to rest. Now each step pulls the particles towards the rest shape fitted to where they are
+  (Mueller et al., *Meshless Deformations Based on Shape Matching*), which is stable at any firmness. `wobble` takes the motion
+  out that is not the motion of a rigid body, so momentum stays.
+- **Jolt's dihedral bend constraints are not used.** With low compliance on a closed surface they add energy every step, and a
+  sphere of 1100 particles bursts. Bending is resisted by springs over the shared edge.
+- **Mass by surface area.** Equal masses per particle make the poles of a UV sphere as heavy as its equator.
+- **Iterations by pressure.** A light balloon under a high pressure explodes with a fixed number of iterations: the number needed is
+  worked out from the pressure, the area and the mass of a particle, and `iterations` is the least.
+- **A cloth starts with folds of a fraction of a millimeter.** A perfectly flat one that is held along an edge stands like a board.
+- **Drawing interpolates in the entity's space**, so held points stay on their holder at any frame rate.
+- **Offsets on the attached entity are in meters**, not multiplied by its scale, like the anchors of a joint.
+
+## What Jolt has and this does not use
+
+| | Why |
+|---|---|
+| Rods with bend and twist (Cosserat rods) | for plants and leaves with their own mesh skinned to them. A rope that is round needs no twist |
+| Dihedral bend, volume (tetrahedron) constraints | see above; volumes need a tetrahedral mesh, which nothing here makes. Pressure and shape matching do their work |
+| Strand hair | see above |
+
+## Cost
+
+`softbody_tests cost`, Release, a cloud machine with 4 cores, a step of 1/60 s:
+
+| | one | several |
+|---|---|---|
+| Flags of 21 x 16 points, in the wind (a client) | 0.27 ms | 32: 4.8 ms |
+| Ropes of the default length (a client), hanging still | below 0.01 ms | 32: 0.01 ms |
+| Jelly of 1100 points (the server) | 0.5 ms | 8: 2.6 ms |
+| Balloons of 1100 points at 300 Pa (the server) | 2.1 ms | 8: 8.5 ms |
