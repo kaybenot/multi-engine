@@ -15,7 +15,11 @@
 //         "versions": [ {
 //             "version": "1.2.0", "engine": "^0.5.0",   // engine versions it works with
 //             "url": "https://github.com/example/me-inventory/releases/download/v1.2.0/com.example.inventory-1.2.0.tar.gz",
-//             "sha256": "<hex>" } ] } ] }
+//             "sha256": "<hex>" } ] } ],
+//     "revokedKeys": [ { "key": "ed25519:<hex>", "date": "2026-12-23", "reason": "The secret key leaked." } ] }
+//
+// "revokedKeys" (optional) lists signing keys that are not trusted any more: packages signed with one are not installed,
+// and those installed already load no native libraries (RevokedPackageKey).
 //
 // Older indexes (engine 0.5) listed a git repository instead: {"id", "name", "version", "git", "tag"};
 // they are read as a package with one version installed by `git clone`.
@@ -24,6 +28,8 @@
 #include <vector>
 
 #include <nlohmann/json_fwd.hpp>
+
+#include "me/packages/PackageSigning.h"
 
 namespace me {
 
@@ -61,6 +67,7 @@ struct PackageRegistryIndex {
     int schema = 1;
     std::string name;
     std::vector<RegistryPackage> packages;
+    RevokedPackageKeys revokedKeys;
 
     // Reads an index; entries it cannot use are skipped and reported in `warnings`.
     static bool parse(const nlohmann::json& j, PackageRegistryIndex& out, std::string* error = nullptr,
@@ -69,7 +76,7 @@ struct PackageRegistryIndex {
 };
 
 // Problems that keep an index from being accepted (the registry's checks on pull requests use
-// the same rules): ids, duplicates, versions, https URLs, hashes and keys.
+// the same rules): ids, duplicates, versions, https URLs, hashes, keys and revoked keys.
 std::vector<std::string> validatePackageRegistry(const nlohmann::json& j);
 
 // A package id: lowercase letters, digits, '-', '_' and dots between parts ("com.example.inventory").

@@ -52,6 +52,23 @@ public:
     bool readOnly() const { return readOnly_; }
     void refresh();  // rescan after files were added/removed outside the editor
 
+    // refresh() in two parts, so that the slow one (reading the folders and the .meta files) can run on a worker:
+    // scan() only reads and touches no database; apply() replaces the index with what it found, writes the .meta
+    // files that are missing and removes those whose asset is gone. A scan is out of date once revision() changed
+    // after it started: apply() would undo what the database learned meanwhile, so scan again.
+    struct Scan {
+        struct Entry {
+            AssetInfo info;      // id 0: no .meta file yet, or a broken one
+            std::string pathKey; // of byPath_
+            std::filesystem::path file;  // as found in the folder (info.path is canonical)
+        };
+        std::vector<Entry> entries;  // a folder before what is in it
+        std::vector<std::filesystem::path> orphans;  // .meta files without their asset
+    };
+    static Scan scan(const std::filesystem::path& root, bool readOnly = false);
+    void apply(Scan scan);
+    uint64_t revision() const { return revision_; }  // grows with every change of the index
+
     const AssetInfo* find(AssetId id) const;
     const AssetInfo* findByPath(const std::filesystem::path& absolutePath) const;
     // Registers a file (creating its .meta if needed) and returns its id.
@@ -87,12 +104,13 @@ public:
     static AssetId newId();
 
 private:
-    void scanDirectory(const std::filesystem::path& dir);
-    AssetId readOrCreateMeta(const std::filesystem::path& file, AssetType type);
-    void index(AssetId id, AssetType type, const std::filesystem::path& path);
+    static void scanDirectory(const std::filesystem::path& root, const std::filesystem::path& dir, bool readOnly, Scan& out);
+    static Scan::Entry scanFile(const std::filesystem::path& root, const std::filesystem::path& file, AssetType type, bool readOnly);
+    AssetId add(Scan::Entry entry);  // gives it an id (and a .meta file) when it has none of its own
 
     std::filesystem::path root_;
     bool readOnly_ = false;
+    uint64_t revision_ = 0;
     std::unordered_map<AssetId, AssetInfo> byId_;
     std::unordered_map<std::string, AssetId> byPath_;  // generic absolute path string -> id
 };

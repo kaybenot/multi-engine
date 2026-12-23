@@ -401,7 +401,6 @@ internal sealed class DatabaseService : IDisposable
                     _recovery.RemoveAt(i);
                 }
         }
-        foreach (var tcs in done) tcs.TrySetResult();
         foreach (var file in files)
         {
             try
@@ -409,8 +408,10 @@ internal sealed class DatabaseService : IDisposable
                 File.Delete(file);
                 Log.Info($"database: writes left over from an earlier run are saved ({Path.GetFileName(file)} removed)");
             }
-            catch (IOException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
+        // last: whoever waited for the save finds the recovery files gone
+        foreach (var tcs in done) tcs.TrySetResult();
     }
 
     private void Reject(WriteOp op, string error)

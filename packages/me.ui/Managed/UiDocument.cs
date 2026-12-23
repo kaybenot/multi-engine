@@ -41,10 +41,19 @@ public partial struct UiDocument : IComponent
     public int Player;
     /// <summary>A render texture (a <c>.rendertexture</c>) the document draws into instead of the screen: a
     /// monitor, a terminal or a sign in the world. The document gets the texture's size in pixels. Show the
-    /// texture with a material on the entity's Plane mesh and the pointer reaches the document where it hits
-    /// the plane. None = the screen (or the world, with <see cref="UiFlags.WorldSpace"/>).</summary>
+    /// texture with a material on any mesh (a plane, a curved monitor, a character's tablet) and the pointer reaches
+    /// the document where it hits that mesh. None = the screen (or the world, with <see cref="UiFlags.WorldSpace"/>).</summary>
     [AssetType(AssetKind.RenderTexture)]
     public AssetRef TargetTexture;
+    /// <summary>
+    /// With a <see cref="TargetTexture"/>: how often the document draws into it. 1 (the default) = every frame, 4 = every
+    /// fourth frame, 0 = only when game code calls <see cref="RequestRender"/> (a sign that rarely changes). The texture
+    /// keeps its last picture in between; documents with the same interval take turns. While the pointer is on the
+    /// document, or a text field in it has the keyboard, it draws every frame, so hovering and typing stay smooth.
+    /// </summary>
+    public uint RenderInterval;
+    /// <summary>Counts <see cref="RequestRender"/> calls: every change draws the document's texture in the next frame.</summary>
+    public uint RenderRequest;
 
     /// <summary>Nothing to show yet, on the screen, bindings read this entity.</summary>
     public UiDocument()
@@ -59,7 +68,15 @@ public partial struct UiDocument : IComponent
         Camera = default;
         Player = -1;
         TargetTexture = AssetRef.None;
+        RenderInterval = 1;
+        RenderRequest = 0;
     }
+
+    /// <summary>
+    /// Draws the document into its <see cref="TargetTexture"/> in the next frame, whatever its <see cref="RenderInterval"/>:
+    /// <c>World.Get&lt;UiDocument&gt;(sign).RequestRender();</c>
+    /// </summary>
+    public void RequestRender() => RenderRequest++;
 
     /// <summary>
     /// Puts the document in one local player's part of a split screen: laid out in <paramref name="camera"/>'s viewport and

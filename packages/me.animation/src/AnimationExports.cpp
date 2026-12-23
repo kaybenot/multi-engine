@@ -235,6 +235,15 @@ extern "C" ME_EXPORT uint32_t meAnimationRagdollPart(void* server, uint32_t enti
     return r ? r->part(entity, bone) : kInvalidEntity;
 }
 
+// A limb on the animated character: starts it (or changes its strength); 1 = its bodies exist. Stop: bone 0 = every limb.
+extern "C" ME_EXPORT int32_t meAnimationRagdollLimbStart(void* server, uint32_t entity, uint32_t bone, float strength) {
+    RagdollSimulation* r = ragdollsOf(server);
+    return r && r->startLimb(entity, bone, strength) ? 1 : 0;
+}
+extern "C" ME_EXPORT void meAnimationRagdollLimbStop(void* server, uint32_t entity, uint32_t bone) {
+    if (RagdollSimulation* r = ragdollsOf(server)) r->stopLimb(entity, bone);
+}
+
 extern "C" ME_EXPORT int32_t meAnimationRagdollPush(void* server, uint32_t entity, uint32_t bone, const float* impulse3) {
     RagdollSimulation* r = ragdollsOf(server);
     return r && r->push(entity, bone, {impulse3[0], impulse3[1], impulse3[2]}) ? 1 : 0;

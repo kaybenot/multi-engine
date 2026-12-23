@@ -375,11 +375,41 @@ void EditorApp::requestQuit() {
 
 void EditorApp::onFocusGained() {
     // Files may have been added/changed outside the editor (Explorer, VS Code, git, ...).
-    if (projectOpen_ && !loadTask_) {
-        refreshAssets();
-        forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::FilesChanged); });
-        codeEditor_.onFilesChanged();
+    if (projectOpen_ && !loadTask_) projectScanWanted_ = true;
+}
+
+void EditorApp::pollProjectScan() {
+    if (!projectOpen_ || loadTask_) return;
+    // (not in the middle of a drag: taking the files over can cost a frame)
+    if (projectScan_.valid() && !ImGui::IsAnyMouseDown() && projectScan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        ProjectScan found;
+        try {
+            found = projectScan_.get();
+        } catch (const std::exception& e) {  // (a folder that went away while it was read)
+            logWarn("assets: looking for changed files failed: {}", e.what());
+            found.stamp = projectFilesStamp_;  // looked for again at the next return to the window
+        }
+        if (found.stamp != projectFilesStamp_) {
+            if (found.assetsRevision != assets_.revision()) {
+                projectScanWanted_ = true;  // the editor changed its assets meanwhile: that index is old
+            } else {
+                ME_PROFILE_SCOPE("Editor: files changed outside");
+                projectFilesStamp_ = found.stamp;
+                assets_.apply(std::move(found.assets));
+                assetsRescanned();
+                forEachPackage("onEvent", [](EditorPackage& m) { m.onEvent(EditorEvent::FilesChanged); });
+                codeEditor_.onFilesChanged();
+            }
+        }
     }
+    if (!projectScanWanted_ || projectScan_.valid()) return;
+    projectScanWanted_ = false;
+    // compiled graphs and effects depend on the packages' shader sources too (worked on while the editor is open)
+    std::vector<fs::path> shaders;
+    std::error_code ec;
+    for (const auto& package : fs::directory_iterator(options_.engineDir / "packages", ec)) shaders.push_back(package.path() / "shaders");
+    projectScan_ = std::async(std::launch::async, [root = assets_.root(), shaders = std::move(shaders), known = projectFilesStamp_,
+                                                   revision = assets_.revision()] { return scanProject(root, shaders, known, revision); });
 }
 
 const char* EditorApp::buildConfig() {
@@ -409,6 +439,10 @@ void EditorApp::closeProject() {
     managedWindowsRestored_ = false;
     if (layoutCheck_.valid()) layoutCheck_.wait();  // of this project: dropped
     layoutCheck_ = {};
+    if (projectScan_.valid()) projectScan_.wait();
+    projectScan_ = {};
+    projectScanWanted_ = false;
+    projectFilesStamp_ = 0;
     layoutIssues_.clear();
     codeEditor_.closeProject();
     stopPlay();
@@ -604,11 +638,15 @@ bool EditorApp::inAssets(const fs::path& path) const { return projectOpen_ && is
 bool EditorApp::inContent(const fs::path& path) const { return inAssets(path) || (projectOpen_ && isUnder(path, project_.audioDir())); }
 
 void EditorApp::refreshAssets() {
+    ME_PROFILE_SCOPE("Editor: refresh assets");
+    if (assets_.isOpen()) assets_.refresh();
+    assetsRescanned();
+}
+
+void EditorApp::assetsRescanned() {
     invalidateFolderListings();  // the Project window reads the folders again
     invalidateMaps();            // .map files may have been added, renamed or edited
     if (!assets_.isOpen()) return;
-    ME_PROFILE_SCOPE("Editor: refresh assets");
-    assets_.refresh();
     // importers (model import module, ...) convert what changed
     forEachPackage("importAssets", [this](EditorPackage& m) {
         for (AssetId id : m.importAssets(assets_, false)) assetChanged(id);
@@ -1318,12 +1356,14 @@ void EditorApp::update(float dt) {
     if (quitAfter_ > 0.0f && (quitAfter_ -= dt) <= 0.0f) quit_ = true;
     updateScreenshots();
     updateRegistryInstall();
+    updateRevokedKeys();
     updatePlayWatches();
     updateAgentActions();  // editor_ui_action: the next step (AgentInput.cpp)
     if (mcp_) mcp_->update();  // tells clients when the tool list changed
     if (const auto built = build_.scripts.job.takeResult()) onScriptBuildFinished(*built);
     if (const auto built = build_.packages.job.takeResult()) onPackageBuildFinished(*built);
     pollScriptChanges(dt);
+    pollProjectScan();
     if (aiFilesDirty_) {
         aiFilesDirty_ = false;
         refreshAiFiles();

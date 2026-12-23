@@ -312,7 +312,43 @@ Animation.StopRagdoll(enemy);
 - **The entity follows.** While `Balance` is 0, the entity's position follows its fallen body, so it is found, seen and gets up where it lies (`RagdollFlags.Follow`). After a fall, stop the ragdoll and play a get-up clip. Switch off your own movement of the character while it is down.
 - **The bodies are entities** with a `Collider`, a `RigidBody`, a `Joint` and a [RagdollPart](api:RagdollPart) that names its owner: a hit on one is a hit on `Owner`. `Animation.GetRagdollPart(enemy, "mixamorig:LeftHand")` gives the one of a bone, to change it or to join something to it (dragging a body by its hand). They pass through their own character. Hit capsules and `TryGetBone` follow them.
 - **Settings.** Add a [Ragdoll](api:Ragdoll) component to the prefab to change the defaults: mass, torque, stiffness, the limits of bones without a rig, the smallest bone that gets a body, the collision layer (one that does not collide with itself switches off collisions between limbs). `RagdollFlags.AllBones` gives a humanoid a body for every bone that is large enough. For strong motors keep `Inertia` and `Iterations`: they are what keeps them from shaking.
+- **Steps.** With `step: true` (`RagdollFlags.Step`) a humanoid that stands catches a push with its feet, and falls when it is too hard, when there is nothing to step on or when something is in the way. See below.
 - **Cost.** A person is 16 moving bodies, simulated by the server and sent to the clients that see them. Stop the ragdoll, or remove the entity, when it has lain long enough.
+
+### Catching a push with steps
+
+```csharp
+// shoved (server): takes a step or two, or falls
+Animation.StartRagdoll(guard, strength: 1f, balance: 1f, step: true);
+Animation.PushRagdoll(guard, "mixamorig:Spine2", shoveDirection * 90f);      // N·s
+
+// every tick after that
+var state = World.Get<Ragdoll>(guard).State;
+if (state == RagdollState.Stepping) return;                                 // do not move the character now: its feet do
+if (state == RagdollState.Held && now > shovedAt + 1f) Animation.StopRagdoll(guard);   // stands: animated again, where it is now
+```
+
+- The feet land where they stop the body, on the ground that is there (stairs, slopes, not over an edge). The entity goes along. What moves your character has to pause while `State` is `Stepping`.
+- `Fallen` means the steps were not enough. Its balance then counts as 0 and its motors keep `FallStrength` of their strength (0 falls limp). `StartRagdoll`, or `State` = `Held`, stands it up again.
+- `StepLength`, `StepTime` and `StepHeight` say how far, how fast and how high it steps. With the defaults a person catches a push of about 1.4 m/s; a shorter `StepTime` or a longer `StepLength` catches more.
+- It needs a humanoid with both legs. Others are held by `Balance` alone.
+
+### A single limb
+
+```csharp
+// shot in the arm (server): it hangs from the shoulder while the enemy runs on
+Animation.StartRagdollLimb(enemy, "mixamorig:LeftArm");
+Animation.PushRagdoll(enemy, bone.Name, shotDirection * 5f);
+
+// healed; without a name: every limb
+Animation.StopRagdollLimb(enemy, "mixamorig:LeftArm");
+```
+
+- The bone and all that hangs on it become bodies. The rest stays animated: your movement code, IK and foot placement go on. The limb hangs on the animated body and does not pass through it.
+- `strength` holds the animated pose with motors, as for a whole ragdoll: 0.2 is a weak arm, 1 one that only gives way when pushed. Call it again to change it.
+- A character has as many limbs as you start. When it becomes a ragdoll as a whole they keep their strength: `StartRagdoll(enemy, 1f, 1f)` with a limp arm stands with a broken arm.
+- Mass, friction and the other settings come from a [Ragdoll](api:Ragdoll) component on the character (it can stay switched off), else the defaults. A prefab can have a [RagdollLimb](api:RagdollLimb) from the start: a tail, a loose sleeve.
+- Only the limb's bodies are sent to the clients: 3 for an arm.
 
 ## Animations from files: correction layers and tools
 

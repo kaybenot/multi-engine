@@ -198,7 +198,7 @@ std::filesystem::path findHostFxr(std::string* error) {
         }
         if (!best.empty()) return fxrDir / best / libName;
     }
-    if (error) *error = "the .NET runtime was not found (install .NET 8 or newer, or set DOTNET_ROOT)";
+    if (error) *error = "the .NET runtime was not found (install .NET 11 or newer, or set DOTNET_ROOT)";
     return {};
 }
 
@@ -241,8 +241,8 @@ bool DotNetHost::initialize(const std::filesystem::path& runtimeConfig, std::str
         if (error) {
             *error = "hostfxr_initialize_for_runtime_config failed with " + hex(rc) + " for " + runtimeConfig.string();
             if (static_cast<uint32_t>(rc) == 0x80008096u)  // FrameworkMissingFailure
-                *error += ": no .NET 8 or newer in " + fxrPath.parent_path().parent_path().parent_path().parent_path().string() +
-                          " (install the .NET Desktop Runtime 8 or newer from https://dotnet.microsoft.com/download, "
+                *error += ": no .NET 11 or newer in " + fxrPath.parent_path().parent_path().parent_path().parent_path().string() +
+                          " (install the .NET Runtime 11 or newer from https://dotnet.microsoft.com/download, "
                           "or build the game again: builds carry their own runtime in dotnet/)";
         }
         return false;

@@ -1,12 +1,12 @@
 <Project>
   <!-- Shared settings for every C# project in managed/. -->
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- Run on whatever .NET >= 8 is installed. -->
+    <!-- Run on whatever .NET >= 11 is installed. -->
     <RollForward>LatestMajor</RollForward>
     <!-- All engine/game assemblies go into one folder that the C++ engine loads from: <repo>/bin/managed -->
     <OutputPath>$(MSBuildThisFileDirectory)..\bin\managed\</OutputPath>

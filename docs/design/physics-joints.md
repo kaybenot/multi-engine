@@ -60,4 +60,11 @@ doors, drawers, ropes and welds. This stage adds what ragdolls and simple machin
    syntax-checked in a container, not yet tried by hand).
 3. Motors on cone and six degrees of freedom joints (a target orientation and place, Jolt's swing-twist and per-axis
    motors), and a ragdoll made from a model's rig in one step: [ragdolls](ragdolls.md). Done.
-4. Next: rack and pinion (a gear on a slider: `RackAndPinionConstraint`).
+4. Rack and pinion (`JointKind::RackAndPinion`, Jolt's `RackAndPinionConstraint`): a gear between a hinge and a slider, synced and
+   dropped like a gear. `ratio` is the pinion's radius in meters. Either body may be the pinion, and each may be the body its
+   joint moves or the one it hangs on; the axes are turned so that the slider's `position` is `ratio` times the hinge's.
+   Done.
+
+   The tests for it found a mistake in Jolt 5.6: a gear left its ratio out of the impulse on the second body. Wheels of any
+   size exchanged the same torque, and with a negative ratio (a belt) they sped each other up without end.
+   `cmake/DependenciesCore.cmake` corrects the header when it configures, and stops with a message if a new Jolt changed it.

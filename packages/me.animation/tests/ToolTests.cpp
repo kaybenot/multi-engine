@@ -82,6 +82,7 @@ void testLayer() {
     CHECK(writeClips(db.importedPath(model, ".anim"), set));
     AnimationAssets::instance().clear();
     CHECK(importOutdatedClips(db).size() == 1);  // its base changed: compiled again
+    CHECK(importOutdatedClips(db).empty());      // nothing changed since
     CHECK(near(tipAngle(0.5f), 40.0f, 0.2f) && near(tipAngle(1.0f), 70.0f, 0.2f));
     // override with a weight and a range: half of 0 degrees after 0.5 s
     layer.tracks[0].mode = LayerMode::Override;

@@ -16,6 +16,7 @@ add_library(me_editor SHARED
     src/UndoSelfTest.cpp
     src/ComponentTree.cpp
     src/ProjectOpen.cpp
+    src/ProjectScan.cpp
     src/EditorTools.cpp
     src/ToolRegistryImpl.cpp
     src/BuiltinTools.cpp

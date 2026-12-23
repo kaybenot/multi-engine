@@ -1,6 +1,7 @@
 // The package registry and signed packages (docs/design/package-registry.md): SHA-256, Ed25519 keys, signing and
 // checking a package folder (the same bytes as the registry's Python check), the trust that stops native libraries
 // of badly signed packages, reading and validating a registry index, and the project settings that remember keys.
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -230,9 +231,65 @@ void testTrust(const fs::path& root) {
     CHECK(catalog.signature(*s).status == PackageSignatureStatus::Valid);  // cached
     catalog.forgetSignatures();
     CHECK(catalog.signature(*s).status == PackageSignatureStatus::Invalid);
+
+    // the registry revokes the key: no native code, although every file matches; the project's settings do not undo it
+    fs::remove(signedPkg / "Scripts" / "Late.cs");
+    std::string upper = packagePublicKeyText(key.publicKey);
+    for (size_t i = std::string("ed25519:").size(); i < upper.size(); ++i) upper[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(upper[i])));
+    catalog.setRevokedKeys(parseRevokedPackageKeys(json::array({{{"key", upper}, {"date", "2026-12-23"}, {"reason", "leaked"}}})));
+    CHECK(catalog.signature(*s).status == PackageSignatureStatus::Revoked);
+    settings.packages.requireSigned = true;
+    warnings.clear();
+    set.load(settings, kContextServer | kContextClient, &warnings);
+    error.clear();
+    CHECK(!catalog.loadRuntime(*s, &error) && contains(error, "not trusted any more") && contains(error, "2026-12-23: leaked"));
+    warned = false;
+    for (const std::string& w : warnings) warned |= contains(w, "com.example.signed") && contains(w, "revoked");
+    CHECK(warned);
+    catalog.setRevokedKeys({});
+    CHECK(catalog.signature(*s).status == PackageSignatureStatus::Valid);
     set.clear();
     catalog.setTrust({});
     catalog.scanProject(root / "nothing");
+}
+
+// Keys the registry revoked: found however they are written, refused before anything else is looked at.
+void testRevokedKeys(const fs::path& root) {
+    PackageSigningKey leaked, fresh;
+    CHECK(generatePackageSigningKey(leaked) && generatePackageSigningKey(fresh));
+    const std::string leakedText = packagePublicKeyText(leaked.publicKey), freshText = packagePublicKeyText(fresh.publicKey);
+    std::vector<std::string> warnings;
+    const RevokedPackageKeys revoked = parseRevokedPackageKeys(
+        json::array({{{"key", leakedText}, {"date", "2026-12-23"}, {"reason", "The secret key leaked."}}, {{"key", "ed25519:12"}}, 5}), &warnings);
+    CHECK(revoked.size() == 1 && warnings.size() == 2);
+    CHECK(parseRevokedPackageKeys(revokedPackageKeysJson(revoked)) == revoked);
+    CHECK(parseRevokedPackageKeys(json::object(), &warnings).empty() && warnings.size() == 3);
+    CHECK(findRevokedPackageKey(revoked, leakedText) && !findRevokedPackageKey(revoked, freshText));
+    CHECK(!findRevokedPackageKey(revoked, "") && !findRevokedPackageKey({}, leakedText));
+    CHECK(contains(revokedPackageKeyText(revoked[0]), "was revoked on 2026-12-23: The secret key leaked") && !revokedPackageKeyText(revoked[0]).ends_with("."));
+
+    const fs::path folder = root / "com.example.leaked";
+    writeFile(folder / "package.json", R"({"id": "com.example.leaked", "version": "1.0.0"})");
+    CHECK(packageSignatureKey(folder).empty());
+    CHECK(verifyPackageSignature(folder, {}, revoked).status == PackageSignatureStatus::Unsigned);
+    CHECK(signPackage(folder, leaked));
+    CHECK(packageSignatureKey(folder) == leakedText);
+    CHECK(verifyPackageSignature(folder, leakedText).status == PackageSignatureStatus::Valid);
+    PackageSignatureCheck check = verifyPackageSignature(folder, leakedText, revoked);
+    CHECK(check.status == PackageSignatureStatus::Revoked && check.publicKey == leakedText && contains(check.error, "leaked"));
+    // the same key in capitals is the same key
+    {
+        std::ifstream in(folder / kPackageSignatureFile);
+        json j = json::parse(in, nullptr, false);
+        in.close();
+        std::string hex = leakedText.substr(8);
+        for (char& c : hex) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        j["key"] = "ed25519:" + hex;
+        writeFile(folder / kPackageSignatureFile, j.dump());
+        CHECK(verifyPackageSignature(folder, {}, revoked).status == PackageSignatureStatus::Revoked);
+    }
+    CHECK(signPackage(folder, fresh));  // the owner signs again with a new key
+    CHECK(verifyPackageSignature(folder, freshText, revoked).status == PackageSignatureStatus::Valid);
 }
 
 void testRegistry() {
@@ -323,6 +380,27 @@ void testRegistry() {
         j["packages"].push_back(good["packages"][0]);
         CHECK(has(validatePackageRegistry(j), "listed twice"));
     }
+    CHECK(reg.revokedKeys.empty());  // an index without the list
+    {
+        json j = good;
+        j["revokedKeys"] = json::array({{{"key", good["packages"][0]["publicKey"]}, {"date", "2026-12-23"}, {"reason", "The secret key leaked."}}});
+        CHECK(validatePackageRegistry(j).empty());  // a package may stay listed with a revoked key: it is not installed
+        PackageRegistryIndex withRevoked;
+        CHECK(PackageRegistryIndex::parse(j, withRevoked) && withRevoked.revokedKeys.size() == 1 && withRevoked.packages.size() == 1);
+        CHECK(findRevokedPackageKey(withRevoked.revokedKeys, withRevoked.packages[0].publicKey) != nullptr);
+        auto broken = [&](const std::function<void(json&)>& change) {
+            json b = j;
+            change(b["revokedKeys"]);
+            return validatePackageRegistry(b);
+        };
+        CHECK(has(broken([](json& r) { r = json::object(); }), "must be an array"));
+        CHECK(has(broken([](json& r) { r[0]["key"] = "ed25519:12"; }), "64 hex digits"));
+        CHECK(has(broken([](json& r) { r[0]["date"] = "23.12.2026"; }), "YYYY-MM-DD"));
+        CHECK(has(broken([](json& r) { r[0]["date"] = "2026-13-01"; }), "YYYY-MM-DD"));
+        CHECK(has(broken([](json& r) { r[0].erase("reason"); }), "reason"));
+        CHECK(has(broken([](json& r) { r[0]["reason"] = "two\nlines"; }), "reason"));
+        CHECK(has(broken([](json& r) { r.push_back(r[0]); }), "listed twice"));
+    }
     CHECK(has(validatePackageRegistry(json::parse(R"({"schema": 2, "packages": []})")), "schema"));
 }
 
@@ -359,6 +437,7 @@ int main() {
         testSameAsPython(root);
         testSignAndVerify(root);
         testTrust(root);
+        testRevokedKeys(root);
         testRegistry();
         testSettings(root);
     } catch (const std::exception& e) {  // a failure, not an abort (a dialog that waits on Windows)

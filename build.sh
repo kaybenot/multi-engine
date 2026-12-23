@@ -25,7 +25,7 @@
 #  macOS (Apple Silicon, macOS 14+): the Xcode command line tools (xcode-select --install) and
 #    brew install cmake ninja
 #  Vulkan comes from MoltenVK, which the build downloads and puts next to the executables.
-#  The editor and C# need the .NET 8+ SDK (dotnet).
+#  The editor and C# need the .NET 11+ SDK (dotnet).
 #  Extra CMake options: ME_CMAKE_ARGS="-DSOME_OPTION=ON" ./build.sh
 #
 #  Steps whose inputs did not change are skipped: the C# build and the documentation site when no file under their

@@ -71,7 +71,9 @@ std::vector<std::string> EditorApp::beginLoadPackages() {
     unloadPackages();
     packageWarnings_.clear();
     PackageCatalog::instance().scanProject(project_.root);
+    useRevokedKeys();
     packages_.load(project_.settings, kContextServer | kContextClient, &packageWarnings_);
+    warnRevokedPackages();
     return packages_.enabledIds();
 }
 

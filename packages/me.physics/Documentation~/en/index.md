@@ -106,6 +106,7 @@ A [Joint](api:Joint) connects the body of its entity (a `Collider` with a `Rigid
 | `Cone` | turn around `Anchor` with `Axis` inside a cone, twisting within limits | ragdoll shoulders, hips, necks, spines |
 | `SixDof` | move along and turn around each axis of its frame: locked, limited or free | knees that also slide, suspension, anything in between |
 | `Gear` | turn together with another hinged body | gears, belts, linked levers |
+| `RackAndPinion` | slide while another body turns (or the other way round) | steering, sliding gates, jacks, lifts |
 | `Pulley` | hang on a rope over two fixed points, against the other body | lifts, counterweights, block and tackle |
 
 ```csharp
@@ -168,9 +169,9 @@ World.Add(crate, Joint.SixDof(anchor: Vector3.Zero, axis: Vector3.UnitX, normal:
 - `MotorFrequency` is measured on the two joined bodies. A joint that carries more (a spine with the chest and arms on it) needs a higher one.
 - Long chains of strong motors can shake. Give the joints more solver passes (`Iterations` = 20) and thin bodies a `RigidBody.MinInertia`.
 - `WithReference` gives the pose at which the angles are 0, when the bodies do not start in it.
-- `Collider.Ignore` names an entity that a collider passes through, and queries that ignore that entity skip the collider too: the limbs of a character, its shield.
+- `Collider.Ignore` names an entity that a collider passes through, and queries that ignore that entity skip the collider too: the limbs of a character, its shield. With `Collider.Internal` = 1 it is there only for the other colliders that ignore the same entity, and no query or zone finds it: the animated body that a limp arm hangs on.
 
-### Gears and pulleys
+### Gears, racks and pulleys
 
 ```csharp
 // two wheels on axles (hinges to a frame); the gear sits on an entity of its own: a second joint on the big wheel
@@ -178,12 +179,18 @@ World.Add(bigWheel, Joint.Hinge(Vector3.Zero, Vector3.UnitZ, connected: frame).W
 World.Add(smallWheel, Joint.Hinge(Vector3.Zero, Vector3.UnitZ, connected: frame));
 World.Add(World.Create(), Joint.Gear(bigWheel, smallWheel, ratio: 3f));   // the small one turns 3x as fast, the other way
 
+// a hand wheel that slides a gate open: 0.2 m per radian, about 1.26 m per turn
+World.Add(wheel, Joint.Hinge(Vector3.Zero, Vector3.UnitZ));
+World.Add(gate, Joint.Slider(Vector3.Zero, Vector3.UnitX).WithLimits(0f, 3f));
+World.Add(World.Create(), Joint.RackAndPinion(wheel, gate, radius: 0.2f));
+
 // a lift and its counterweight on one rope over two pulleys in the ceiling
 World.Add(cabin, Joint.Pulley(anchor: new Vector3(0, 2, 0), pulley: new Vector3(0, 20, 0),
     connectedAnchor: new Vector3(0, 0.5f, 0), connectedPulley: new Vector3(3, 20, 0), connected: counterweight));
 ```
 
 - **Gear.** `Body` and `Connected` must each have a `Hinge` of their own (to the world or to a frame); the gear turns with those hinges and waits until both exist. The connected body turns `-Ratio` times as far (meshing gears turn opposite ways; a negative ratio turns them the same way, like a belt). Gears pass through each other, so their colliders may overlap where the teeth would mesh.
+- **Rack and pinion.** One of `Body` and `Connected` has a `Hinge` (the pinion), the other a `Slider` (the rack); which is which does not matter. The slider's `Position` is `Ratio` times the hinge's, so `Ratio` is the pinion's radius, and a negative one reverses it. It works both ways: a motor on the hinge moves the rack, a push on the rack turns the pinion, and a limit of the slider stops both. `BreakForce` is the force on the teeth, `BreakTorque` the torque on the pinion. Like a gear it waits until both joints exist.
 - **Pulley.** The rope runs from `Anchor` up to `PulleyPoint`, across to `ConnectedPulleyPoint` and down to `ConnectedAnchor` (both pulley points in world space). Its length, `|anchor - pulley| + Ratio * |connected anchor - connected pulley|`, stays at most what it was at the start: the rope can go slack but not stretch. `Ratio` 2 makes a block and tackle (the connected side moves half as far, with twice the force); `Limits` set the shortest and longest rope. `Position` is the rope's length.
 
 In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.

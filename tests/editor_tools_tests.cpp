@@ -23,6 +23,7 @@
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
+#include "ProjectScan.h"
 #include "ProjectTools.h"
 #include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
@@ -719,6 +720,58 @@ static void testProjectLastChange() {
     write(root / "Library" / "Engine.props", base + std::chrono::hours(30));  // the editor's: not a change
     write(root / "Saved" / "prefs.json", base + std::chrono::hours(31));     // the game's: neither
     CHECK(projectLastChange(root / "Game.meproject") == base + std::chrono::hours(9));
+    fs::remove_all(root, ec);
+}
+
+// The window got focus back: files changed outside the editor are noticed (added, edited, removed, moved, their .meta),
+// what the engine or the game writes is not, and without a change nothing more is read.
+static void testProjectScan() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_editor_tests_project_scan";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    for (const char* dir : {"game/Assets/Library", "game/Scripts/Shared/obj", "game/Library", "game/Saved", "game/Builds", "game/.git", "shaders/lib"})
+        fs::create_directories(root / dir, ec);
+    const fs::path game = root / "game";
+    auto write = [](const fs::path& file, const char* text) { std::ofstream(file, std::ios::binary) << text; };
+    write(game / "Assets" / "a.txt", "one");
+    write(game / "Scripts" / "Shared" / "Hero.cs", "class Hero {}");
+    write(root / "shaders" / "lib" / "light.slang", "x");
+    uint64_t known = 0;
+    // whether the files differ from the last look
+    auto changed = [&] {
+        const ProjectScan scan = scanProject(game, {root / "shaders", root / "missing"}, known, 7);
+        CHECK(scan.assetsRevision == 7 && scan.stamp != 0);
+        const bool different = scan.stamp != known;
+        CHECK(scan.assets.entries.empty() == !different);  // the asset index is read only after a change
+        known = scan.stamp;
+        return different;
+    };
+    CHECK(changed());   // the first look
+    CHECK(!changed());
+    write(game / "Library" / "x.mesh", "x");
+    write(game / "Saved" / "save.json", "x");
+    write(game / "Builds" / "Game.exe", "x");
+    write(game / ".git" / "index", "x");
+    write(game / "Scripts" / "Shared" / "obj" / "Hero.g.cs", "x");
+    CHECK(!changed());  // the engine's, the game's and the tools' own files
+    write(game / "Assets" / "Library" / "b.txt", "x");  // (a folder of the game's that is only called so)
+    CHECK(changed());
+    write(game / "Assets" / "a.txt", "longer");
+    CHECK(changed());
+    fs::last_write_time(game / "Assets" / "a.txt", fs::file_time_type::clock::now() - std::chrono::hours(3), ec);  // same size
+    CHECK(changed());
+    write(game / "Assets" / "a.txt.meta", "{}");  // import settings
+    CHECK(changed());
+    fs::rename(game / "Assets" / "a.txt", game / "Assets" / "c.txt", ec);
+    CHECK(changed());
+    fs::remove(game / "Assets" / "c.txt", ec);
+    CHECK(changed());
+    write(game / "Scripts" / "Shared" / "Hero.cs", "class Hero { int hp; }");
+    CHECK(changed());
+    write(root / "shaders" / "lib" / "light.slang", "xy");
+    CHECK(changed());
+    CHECK(!changed());
     fs::remove_all(root, ec);
 }
 
@@ -1421,6 +1474,29 @@ void testStandardLit() {
     fs::remove_all(root, ec);
 }
 
+// A project from an older engine: only the target framework of its scripts changes
+void testScriptsFramework() {
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / "me_scripts_framework.props";
+    const auto write = [&](const std::string& text) { std::ofstream(file, std::ios::binary) << text; };
+    const auto read = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    std::string from;
+    write("<Project>\r\n  <TargetFramework>net8.0</TargetFramework> <!-- net8.0 -->\r\n</Project>\r\n");
+    CHECK(updateScriptsFramework(file, 11, &from) && from == "net8.0");
+    CHECK(read() == "<Project>\r\n  <TargetFramework>net11.0</TargetFramework> <!-- net8.0 -->\r\n</Project>\r\n");
+    CHECK(!updateScriptsFramework(file, 11));  // done already
+    for (const char* text : {"<TargetFramework>net12.0</TargetFramework>", "<TargetFramework>$(MyTarget)</TargetFramework>", "<Project />"}) {
+        write(text);
+        CHECK(!updateScriptsFramework(file, 11) && read() == text);
+    }
+    std::error_code ec;
+    fs::remove(file, ec);
+    CHECK(!updateScriptsFramework(file, 11));
+}
+
 // `dotnet --list-sdks`: the newest SDK decides, errors of dotnet are no SDK
 void testDotNetSdks() {
     DotNetSdks none;
@@ -1435,8 +1511,8 @@ void testDotNetSdks() {
     CHECK(dotNetSdkProblem(old).find("7.0.120") != std::string::npos);
 
     DotNetSdks enough = old;
-    for (const char* line : {"9.0.100 [/usr/share/dotnet/sdk]", "9.0.321 [/usr/share/dotnet/sdk]", "10.0.100-rc.1 [/usr/share/dotnet/sdk]"}) addSdkLine(enough, line);
-    CHECK(enough.newest == "10.0.100-rc.1" && enough.enough());
+    for (const char* line : {"9.0.100 [/usr/share/dotnet/sdk]", "9.0.321 [/usr/share/dotnet/sdk]", "11.0.100-rc.1 [/usr/share/dotnet/sdk]"}) addSdkLine(enough, line);
+    CHECK(enough.newest == "11.0.100-rc.1" && enough.enough());
 }
 
 int main() {
@@ -1456,6 +1532,7 @@ int main() {
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
                           {"project last change (hub)", testProjectLastChange},
+                          {"files changed outside the editor", testProjectScan},
                           {"editor tasks, opening a project without a window", testEditorTask},
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
@@ -1466,7 +1543,8 @@ int main() {
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
                           {"curve view: selecting, moving keys, tangents", testCurveView},
                           {"Standard Lit graph of a project", testStandardLit},
-                          {".NET SDKs on this computer", testDotNetSdks}};
+                          {".NET SDKs on this computer", testDotNetSdks},
+                          {"scripts of a project from an older engine", testScriptsFramework}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();
