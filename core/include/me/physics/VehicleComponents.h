@@ -18,7 +18,11 @@
 
 namespace me {
 
-enum class VehicleKind : uint32_t { Wheeled = 0 };
+enum class VehicleKind : uint32_t {
+    Wheeled = 0,
+    Motorcycle = 1,  // leans into bends and is held upright while its wheels are on the ground
+    Tracked = 2,     // a tank, an excavator: the wheels on each side turn together and it steers by their difference
+};
 
 struct Vehicle {
     uint32_t type = 0;            // VehicleKind
@@ -65,6 +69,16 @@ struct Vehicle {
     float downforce = 0.0f;       // N per (m/s)², pressing it to its own underside
     float drag = 0.4f;            // N per (m/s)² of air
     float maxTilt = 0.0f;         // radians it may lean from upright (0 = may roll over)
+    // ---- motorcycle
+    uint32_t balance = 1;         // 0: nothing holds it up, it falls over (no rider, a crash)
+    float maxLean = 0.785f;       // radians in a bend; it steers no further than that lean carries
+    float leanFrequency = 3.0f;   // Hz: how quickly it leans, whatever it weighs
+    float leanDamping = 1.0f;     // 0 = sways, 1 = without overshooting
+    // ---- tracks
+    float trackInertia = 10.0f;   // kg·m² of a track with its wheels, at its driving wheel
+    float trackDamping = 0.5f;    // how much a track slows down by itself
+    float trackTurn = 0.6f;       // speed of the inner track at full lock, as a share of the outer one's
+    float pivotSpeed = 2.0f;      // m/s of the tracks when it turns on the spot (steering without gas); 0 = it cannot
 };
 
 struct VehicleWheel {
@@ -109,6 +123,23 @@ struct VehicleState {
     int32_t gear = 0;        // -1 reverse, 0 neutral, 1..
     float speed = 0.0f;      // m/s forwards, on each side for itself (not replicated)
 };
+
+// Sensible values for a kind to start from (a road car, a 240 kg motorcycle, a tracked vehicle of 4 t).
+inline Vehicle vehicleOf(VehicleKind kind) {
+    Vehicle v;
+    v.type = static_cast<uint32_t>(kind);
+    if (kind == VehicleKind::Motorcycle) {
+        v.maxTorque = 150.0f, v.maxRpm = 10000.0f, v.peakRpm = 7000.0f, v.engineInertia = 0.1f;
+        v.gears = 6, v.firstGear = 2.27f, v.topGear = 0.88f, v.reverseGear = 4.0f, v.finalDrive = 4.8f;
+        v.shiftUpRpm = 8000.0f, v.shiftDownRpm = 3000.0f, v.shiftTime = 0.2f, v.shiftDelay = 0.3f, v.clutchStrength = 2.0f;
+        v.steerHalfSpeed = 0.0f, v.drag = 0.3f;  // (maxLean limits the steering)
+    } else if (kind == VehicleKind::Tracked) {
+        v.maxTorque = 500.0f, v.minRpm = 500.0f, v.maxRpm = 4000.0f, v.peakRpm = 2600.0f;
+        v.gears = 4, v.firstGear = 4.0f, v.topGear = 1.0f, v.reverseGear = 4.0f, v.finalDrive = 6.0f;
+        v.shiftUpRpm = 3500.0f, v.shiftDownRpm = 1000.0f, v.drag = 2.0f, v.steerTime = 0.3f;
+    }
+    return v;
+}
 
 inline constexpr const char* kVehicleName = "MultiEngine.Vehicle";
 inline constexpr const char* kVehicleWheelName = "MultiEngine.VehicleWheel";
