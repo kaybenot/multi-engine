@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "TerrainRenderer.h"
+#include "DeferredLighting.h"
 #include "TerrainRendering.h"
 #include "VfxRendering.h"
 #include "WaterRenderer.h"
@@ -931,6 +932,7 @@ int main(int argc, char** argv) {
     registerTerrainRendering();
     registerWaterRendering();
     registerVfxRendering();
+    deferred::registerDeferredLighting();
 #ifdef ME_WEBGPU_BACKEND
     registerWebGpuBackend();
 #endif
@@ -983,6 +985,13 @@ int main(int argc, char** argv) {
             everything(s);
             runScene(app, renderer, s, "");
         }
+        // the deferred lighting path (package me.render.deferred): the G-buffer and its lighting pass
+        renderer.setRenderPath(RenderPath::Deferred);
+        for (const Scene& s : scenes) {
+            runScene(app, renderer, s, " (deferred)");
+            CHECK(renderer.lightingPathItems() > 0);
+        }
+        renderer.setRenderPath(RenderPath::ClusteredForward);
         // MSAA instead of TAA (its own resolve passes)
         Scene msaa = simpleScene();
         everything(msaa);

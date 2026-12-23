@@ -1,6 +1,6 @@
 # Deferred rendering (a second render path, as a package)
 
-Status: **stages 1–4 done (the hook, the G-buffer stages, the package, docs and CPU tests); stage 5 (GPU verification and measurements) open**. Affects: `me.render.universal` (the lighting path hook, G-buffer pipelines, the shader library), `me.rendering` (the `RenderPath::Deferred` setting, the G-buffer stages of compiled shaders), `me.shadergraph` (compiling `psGBuffer`), the editor (Project Settings → Rendering → Render path), the new package `me.render.deferred`. Roadmap item 10: "further render pipelines as separate packages (e.g. deferred)".
+Status: **done**, measured on an RTX 3070 ([deferred-rendering-benchmark.md](deferred-rendering-benchmark.md)). Affects: `me.render.universal` (the lighting path hook, G-buffer pipelines, the shader library), `me.rendering` (the `RenderPath::Deferred` setting, the G-buffer stages of compiled shaders), `me.shadergraph` (compiling `psGBuffer`), the editor (Project Settings → Rendering → Render path), the new package `me.render.deferred`. Roadmap item 10: "further render pipelines as separate packages (e.g. deferred)".
 
 ## 1. Decision
 
@@ -80,7 +80,7 @@ Precision (CPU mirror, `deferred_tests`): normals ≤ 0.1° error over the spher
 2. **G-buffer stages**: `me_gbuffer.slang`, `psGBuffer` + `meLitSurface` in `me_graph_main.slang`, `CompiledShader::gbufferSpirv` + file section, shader graph compiler, `default.psGBuffer`, `shadergraph_tests` compiling `psGBuffer` of every lit graph on every target. ✔
 3. **Package**: lighting pass, registration, setting `RenderPath::Deferred`, Project Settings entry with a warning when the package is off. ✔
 4. **Docs and CPU tests**: package page, this note, engine guide, `deferred_tests` (setting, registry and fallback, eligibility, file format, packing). ✔
-5. **GPU verification and measurements** (open): a `render_tests --gpu` case that renders one scene with both paths and compares the images (they should differ only by G-buffer quantization), frame capture coverage of the new passes, `render_bench` scenes with high overdraw and many lights in both paths → `deferred-rendering-benchmark.md`.
+5. **GPU verification and measurements**: `render_tests --gpu` renders one scene with both paths in seven setups and compares the images (`deferred_test.inl`), `frame_capture_tests` and `pipeline_cache_tests` cover the new passes, `render_bench --render-path deferred` and the scene `layers` (high overdraw, many lights) → [deferred-rendering-benchmark.md](deferred-rendering-benchmark.md). ✔
 
 ## 5. What changed during implementation
 
@@ -89,13 +89,13 @@ Precision (CPU mirror, `deferred_tests`): normals ≤ 0.1° error over the spher
 - The octahedral encoding already existed in `me_screen.slang` (0..1 range, used by SSGI); the G-buffer reuses it instead of a second copy.
 - The deferred items are drawn **before** the forward opaque items (a partition, not interleaved). Opaque queues therefore order items only within each group; materials that depend on an order relative to others usually also change the depth state, which makes them forward anyway.
 - MSAA views go forward entirely rather than using a multisampled G-buffer with per-sample lighting: simpler, and TAA is the engine's default anti-aliasing.
+- The G-buffer pass first drew the whole CPU list even when the GPU had culled the scene. The culled draws are batches in the order of the opaque list, so a pass can draw the batches of a part of it: the G-buffer pass draws those of its items, the forward opaque pass the rest (stage 5).
 
 ## 6. Known limitations and open issues
 
-- Not run on a GPU yet (stage 5): the C++ was syntax-checked and the shaders compiled for SPIR-V (Full), SPIR-V 1.3 (Compat) and WGSL, but no frame has been rendered with the path.
+- Measured on one card only (NVIDIA RTX 3070): no AMD, Intel or mobile GPU yet.
 - Base colors above 1 (HDR albedo) are clamped in the G-buffer.
 - A material whose G-buffer pipeline cannot be created is missing for one frame (the log says so); from the next frame on its shader is lit forward. Pipelines compiled in the background with *SkipUntilReady* are skipped until ready, as in the forward pass.
 - No per-material shading models (subsurface, clear coat, anisotropy): there are none in the forward path either; a shading model ID would take a channel of target 0 or 1.
 - The G-buffer is not shared with screen-space effects yet: the depth prepass still draws normals for GTAO / SSR / SSGI. Reusing target 1 there (and skipping the prepass's normals) is a later optimisation.
 - No tiled / compute light culling of its own: the path reads the same clustered light lists as forward (built on the CPU or by the light assignment compute pass), which keeps the two paths identical.
-- GPU culling ([gpu-driven.md](gpu-driven.md)) covers only the whole opaque range: with the deferred path the G-buffer items and the forward rest are drawn from the CPU list (the depth prepass and shadows are still culled on the GPU). Culling the G-buffer range with its own indirect batches is a later step.
