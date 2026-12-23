@@ -200,7 +200,9 @@ lamps of which 16 have shadows at a time, people walking under some of them.
 - Where little is hidden it costs a nearly fixed 0.03 to 0.05 ms (10th percentile, off and on: outdoor 2.985 and 3.035, crowd
   2.335 and 2.365, interior 1.264 and 1.303), and larger scenes gain (forest 1.510 and 1.427, many 5.236 and 5.074). Nothing between
   300 and 6000 objects was measured, so the 1024 of Auto is an estimate.
-- The GPU tests pass on this card too. With MSAA one pixel differs in one frame (12 / 255).
+- The GPU tests pass on this card too, with 0 pixels different in 10 of 10 runs since the order is the CPU's (section 2).
+- The stable order costs 0.02 ms of the GPU frame in the forest (1.845 to 1.861) and 0.05 ms in the city (5.928 to 5.975), medians of 8 runs. The
+  culling passes take about 0.01 to 0.02 ms of it; the city's shadow pass is 0.07 ms slower for a reason not found yet.
 
 "Shadow triangles" in the statistics are the submitted ones: higher with tiles on the GPU, as the CPU does not know what was culled.
 
