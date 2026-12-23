@@ -36,6 +36,8 @@ struct PortMappingOptions {
     bool natPmp = true;
     bool upnp = true;
     std::optional<std::string> upnpLocation;  // UPnP: the device description URL (default: found by SSDP)
+    std::string ssdpAddress = "239.255.255.250";  // where the UPnP search goes: this group on every interface
+    uint16_t ssdpPort = 1900;
     int timeoutMs = 2500;                     // per method
 };
 
@@ -67,6 +69,8 @@ private:
     void run();
     bool tryNatPmp(PortMappingResult& out);
     bool tryUpnp(PortMappingResult& out);
+    std::vector<std::string> findRouters();
+    bool mapThrough(const std::string& location, PortMappingResult& out);
     void removeMapping();
 
     PortMappingOptions options_;

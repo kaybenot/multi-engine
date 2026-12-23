@@ -138,6 +138,10 @@ client's view time; the same ray at the target's current place misses; a view ti
   or both methods' reasons.
 - Setting: Network → Local game → Forward the port on the router (`Network.json` `local.mapPort`, on by default).
 - The default gateway comes from `GetIpForwardTable` (Windows) and `/proc/net/route` (Linux); on macOS only UPnP is tried.
+- The SSDP search goes out on every network interface, each from its own socket. Left to itself the system sends multicast
+  to one of them: on a PC with Radmin VPN that was the VPN, and the router was never asked. Other devices answer the search
+  too (a second router used as an access point): the default gateway's answer is tried first, the others follow for at most
+  a second after the first answer.
 - Test: "port mapping (NAT-PMP, UPnP) for host co-op": packet and XML parsing, then the whole UPnP exchange against a
   pretend router (the engine's `HttpServer`) after NAT-PMP gets no answer, the removal on destruction, and the error text
   when neither works.
@@ -247,6 +251,7 @@ router with NAT and a firewall before the host, another before the guest. It run
 | symmetric | symmetric | relay |
 | port forwarded by hand | symmetric | direct |
 | symmetric, forwards the port on request (NAT-PMP) | usual | direct (found by this test: it took the relay) |
+| symmetric, forwards the port on request (UPnP); the host has a VPN, another device answers the search first | usual | direct |
 | symmetric | full cone | direct (found by this test: it took the relay) |
 | the same router | the same router | direct, over the LAN |
 | symmetric, both players with IPv6 | symmetric | direct over IPv6, also with a service that has only IPv4 |
@@ -260,9 +265,17 @@ Fixed on the way: the two rows above; a guest never told its LAN address (its so
 answer to the first `Register` left a second game on the service (counted against the limit per address) until it timed
 out; a lost `Introduce` made the guest take the relay.
 
+**ENet's packet throttle is off** (`sendEverything` in `EnetTransport.cpp`). ENet drops unreliable packets on purpose while
+round trips are longer than usual. Round trips of a game vary with the frames of both programs, so on a connection that lost
+nothing it dropped up to 20 % of them (in a test with uneven frames, 145 of 678 one way). Snapshots have a budget per client
+and tick already. Test: "unreliable messages are all sent (ENet)".
+
 ### 6.5 Open
 
-1. **Real routers.** The simulated ones follow Linux's NAT; real ones have their own habits. To try it with a friend over the
+1. **Real routers.** One home network was tried from the inside (Windows 11, a router with NAT-PMP and UPnP off, Radmin VPN):
+   its NAT keeps the port for every destination, so hole punching should work there; it does not send packets for its own
+   public address back in (no hairpin), so players behind it need the LAN address, which the service passes on. It also
+   showed the two problems of the search in 6.1 and ENet's packet throttle (below). Still to try: two networks. The simulated ones follow Linux's NAT; real ones have their own habits. To try it with a friend over the
    internet, run the service on a public machine and `MultiEngineRendezvous --test-host` / `--test-join` on both sides (see
    the package's documentation): no game is needed, and both sides print the path and its quality.
 2. **Port prediction** for symmetric NAT on one side only (guessing the next port) is not attempted: those guests use the

@@ -11,6 +11,19 @@
 #include "me/core/Log.h"
 #include "me/net/EnetTransport.h"
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
+
 namespace me {
 
 namespace {
@@ -21,6 +34,20 @@ constexpr size_t kMessageBytes = 200;
 constexpr double kConnectSeconds = 30.0;
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// Waits kStep. An ordinary sleep on Windows takes up to 16 ms, on both ends, which would end up in the round trip shown.
+void pause() {
+#if defined(_WIN32)
+    static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(kStep).count() / 100;  // relative, in 100 ns
+    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+        WaitForSingleObject(timer, INFINITE);
+        return;
+    }
+#endif
+    std::this_thread::sleep_for(kStep);
+}
 
 }  // namespace
 
@@ -57,7 +84,7 @@ int runTestHost(const ConnectionTest& test, const std::atomic<bool>& stop) {
         }
         transport->flush();
         std::fflush(stdout);
-        std::this_thread::sleep_for(kStep);
+        pause();
     }
     return 0;
 }
@@ -101,7 +128,7 @@ int runTestJoin(const ConnectionTest& test, const std::atomic<bool>& stop) {
             }
         }
         transport->flush();
-        std::this_thread::sleep_for(kStep);
+        pause();
     }
     if (connected == 0.0) {
         std::printf("\nRESULT: no connection\n");

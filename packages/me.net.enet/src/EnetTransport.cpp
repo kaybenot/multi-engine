@@ -81,6 +81,14 @@ void configurePeer(ENetPeer* peer) {
     enet_peer_timeout(peer, 0, 3000, 8000);
 }
 
+// ENet drops unreliable packets on purpose while round trips are longer than usual. They vary with the frames of both
+// programs, so on a healthy connection that lost up to a fifth of them. Snapshots have a budget of their own:
+// everything handed over is sent. Only for a connected peer: the handshake compares these values on both sides.
+void sendEverything(ENetPeer* peer) {
+    peer->packetThrottleDeceleration = 0;
+    peer->packetThrottle = ENET_PEER_PACKET_THROTTLE_SCALE;
+}
+
 std::string closeReason(enet_uint32 code) {
     switch (code) {
         case kCloseEncryptionRequired: return "the server accepts only encrypted connections (Project Settings > Network > Security)";
@@ -483,6 +491,7 @@ public:
                     ConnectionId id = nextId_++;
                     ev.peer->data = reinterpret_cast<void*>(static_cast<uintptr_t>(id));
                     configurePeer(ev.peer);
+                    sendEverything(ev.peer);
                     Peer& p = peers_[id];
                     p.peer = ev.peer;
                     p.since = clockSeconds();
@@ -738,6 +747,7 @@ public:
             switch (ev.type) {
                 case ENET_EVENT_TYPE_CONNECT:
                     stage_ = Stage::None;
+                    sendEverything(ev.peer);
                     if (!attempts_.empty()) {  // the first address that answered; the others are given up
                         peer_ = ev.peer;
                         for (ENetPeer* other : attempts_)

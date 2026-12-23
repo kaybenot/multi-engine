@@ -26,6 +26,8 @@ import time
 #   fullcone   forwards everything that comes to the player's machine
 #   forwarded  the host's port 7777 forwarded by hand
 #   natpmp     symmetric, but forwards a port when the game asks for it (NAT-PMP)
+#   upnp       the same with UPnP. The host also has a VPN that multicast goes to by default, and another device in its
+#              network answers the search first, with an address nobody can reach
 # loss: percent of packets each router drops, in each direction. delay: ms each router adds to what it sends.
 # v6: which sides have IPv6, "s" (service), "h" (host), "g" (guest). v4: the same for IPv4 (default all).
 SCENARIOS = {
@@ -35,6 +37,7 @@ SCENARIOS = {
     "symmetric-symmetric": dict(host="symmetric", guest="symmetric", expect="relay4"),
     "forwarded-symmetric": dict(host="forwarded", guest="symmetric", expect="direct4"),
     "natpmp-cone": dict(host="natpmp", guest="cone", expect="direct4"),
+    "upnp-cone": dict(host="upnp", guest="cone", expect="direct4"),
     "symmetric-fullcone": dict(host="symmetric", guest="fullcone", expect="direct4"),
     "same-lan": dict(host="symmetric", guest=None, expect="direct4"),
     "dual-stack": dict(host="symmetric", guest="symmetric", v6="shg", expect="direct6"),
@@ -75,6 +78,32 @@ while True:
         port, external, life = struct.unpack(">HHI", d[4:12])
         if life: subprocess.run(["nft", "add", "rule", "ip", "nat", "pre", "iifname", "wan", "udp", "dport", str(external), "dnat", "to", f"{a[0]}:{port}"], check=True)
         s.sendto(struct.pack(">BBHIHHI", 0, 129, 0, 1, port, external, life), a)
+'''
+
+UPNP = r'''
+import http.server, re, socket, socketserver, struct, subprocess, threading, time
+class Router(http.server.BaseHTTPRequestHandler):
+    def answer(self, body):
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body.encode())
+    def do_GET(self):
+        self.answer("<root><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/ctl</controlURL></service></root>")
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        value = lambda name: re.search(f"<{name}>(.*?)</{name}>", body)[1]
+        if "AddPortMapping" in self.headers["SOAPAction"]:
+            subprocess.run(["nft", "add", "rule", "ip", "nat", "pre", "iifname", "wan", "udp", "dport", value("NewExternalPort"),
+                            "dnat", "to", value("NewInternalClient") + ":" + value("NewInternalPort")], check=True)
+        self.answer("<r><NewExternalIPAddress>203.0.113.1</NewExternalIPAddress></r>")
+threading.Thread(target=socketserver.TCPServer(("192.168.1.1", 5000), Router).serve_forever, daemon=True).start()
+def bound(ip, port=0):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((ip, port)); return s
+search, router, other = bound("", 1900), bound("192.168.1.1"), bound("192.168.1.9")
+search.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, struct.pack("4s4s", socket.inet_aton("239.255.255.250"), socket.inet_aton("192.168.1.1")))
+while True:
+    d, a = search.recvfrom(2048)
+    other.sendto(b"HTTP/1.1 200 OK\r\nLOCATION: http://192.168.0.1:1900/gatedesc.xml\r\n\r\n", a)
+    time.sleep(0.3)
+    router.sendto(b"HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.1:5000/desc.xml\r\n\r\n", a)
 '''
 
 
@@ -151,7 +180,7 @@ class Lab:
         self.run(node, "nft add table ip nat")
         self.run(node, "nft 'add chain ip nat pre { type nat hook prerouting priority -100; }'")
         self.run(node, "nft 'add chain ip nat post { type nat hook postrouting priority 100; }'")
-        random = " random,fully-random" if kind in ("symmetric", "natpmp") else ""
+        random = " random,fully-random" if kind in ("symmetric", "natpmp", "upnp") else ""
         self.run(node, f"nft 'add rule ip nat post oifname wan masquerade{random}'")
         if kind == "forwarded":
             self.run(node, f"nft 'add rule ip nat pre iifname wan udp dport 7777 dnat to 192.168.{number}.2:7777'")
@@ -159,6 +188,13 @@ class Lab:
             self.run(node, f"nft 'add rule ip nat pre iifname wan meta l4proto udp dnat to 192.168.{number}.2'")
         if kind == "natpmp":
             self.start(node, sys.executable, "-c", NATPMP)
+        if kind == "upnp":
+            self.run(node, "ip addr add 192.168.1.9/24 dev lan")
+            self.start(node, sys.executable, "-c", UPNP)
+            self.run("host", "ip link add vpn type bridge")
+            self.run("host", "ip addr add 10.99.0.2/24 dev vpn")
+            self.run("host", "ip link set vpn up")
+            self.run("host", "ip route add 224.0.0.0/4 dev vpn")
         if self.spec["loss"]:
             self.run(node, "nft add table inet loss")
             self.run(node, "nft 'add chain inet loss f { type filter hook forward priority -20; policy accept; }'")
@@ -196,7 +232,7 @@ class Lab:
     def play(self):
         self.start("svc", self.program, "--port", "7790")
         time.sleep(0.2)
-        mapping = [] if self.spec["host"] == "natpmp" else ["--no-port-mapping"]
+        mapping = [] if self.spec["host"] in ("natpmp", "upnp") else ["--no-port-mapping"]
         self.start("host", self.program, "--test-host", "rendezvous.test", *mapping)
         code = None
         for _ in range(100):
@@ -205,7 +241,7 @@ class Lab:
             time.sleep(0.1)
         if not code:
             return "no code"
-        time.sleep(3.0 if mapping == [] else 1.5)  # both IP versions registered, the port mapped
+        time.sleep({"natpmp": 3.0, "upnp": 6.0}.get(self.spec["host"], 1.5))  # both IP versions registered, the port mapped
         if len(set(re.findall(r"CODE: (\w+)", self.text("host")))) != 1:
             return "several codes"
         try:
