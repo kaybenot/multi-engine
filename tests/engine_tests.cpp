@@ -5280,8 +5280,16 @@ static void testModulesAndSettings() {
     warnings.clear();
     enabled = resolveEnabledPackages(catalog, settings, &warnings);
     CHECK(!has(enabled, "me.physics"));
+    CHECK(!has(enabled, "me.softbody"));  // needs it, and is only on by default
     CHECK(has(enabled, "me.net.enet"));
     CHECK(warnings.size() == 1);  // the missing module
+    {
+        ProjectSettings both = settings;  // the project wants it: what it needs stays
+        both.packages.enabled["me.softbody"] = true;
+        warnings.clear();
+        const auto kept = resolveEnabledPackages(catalog, both, &warnings);
+        CHECK(has(kept, "me.softbody") && has(kept, "me.physics") && warnings.size() == 2);
+    }
     {
         // terrains, water and visual effects are extensions of the renderer, not part of it: a
         // project can turn them off (the required renderer stays)

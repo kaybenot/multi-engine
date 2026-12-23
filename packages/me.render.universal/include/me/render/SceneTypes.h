@@ -58,6 +58,11 @@ struct DrawItem {
     const float* bones = nullptr;
     uint32_t boneCount = 0;
     Vec3 boundsMin, boundsMax;
+    // A mesh whose vertices are somewhere else this frame (cloth and other soft bodies: me/rendering/DeformedMesh.h): all of
+    // them, as many and in the same order as it is stored with, in model space; must stay valid until render()
+    // returns. boundsMin / boundsMax are theirs. Null: as stored. With them `bones` is ignored.
+    const MeshVertex* vertices = nullptr;
+    uint32_t vertexCount = 0;
     // Part of the mesh to draw (SubMesh): indexCount 0 = every index.
     uint32_t firstIndex = 0;
     uint32_t indexCount = 0;

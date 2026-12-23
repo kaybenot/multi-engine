@@ -32,6 +32,7 @@ enum class AssetType : uint8_t {
     Foliage,       // .foliage: instances of one mesh drawn without entities (grass, trees; package me.rendering)
     Action,        // .action: a timed action (ranges, events, root motion, volumes; package me.actions)
     RenderTexture, // .rendertexture: a texture a camera draws into (mirrors, monitors, minimaps; package me.rendering)
+    SoftBody,      // .softbody: which points of a model are held and how far others may move (package me.softbody)
 };
 
 struct AssetInfo {

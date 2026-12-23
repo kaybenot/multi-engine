@@ -132,14 +132,17 @@ void collectDrawItems(const World& world, SceneRenderer& renderer, const ClientH
         // Only models are drawn. Everything else with a Transform (sounds, effects, lights, cameras, colliders, spawners,
         // game data) has nothing to show in the game; the editor's Scene view marks those itself.
         const Model* model = modelId != kInvalidComponent ? static_cast<const Model*>(world.get(modelId, e)) : nullptr;
-        if (!model || model->mesh == 0) continue;  // no mesh: nothing to draw
+        if (!model) continue;
+        DeformedModel deformed;
+        model = deformedModel(world, e, model, deformed);
+        if (model->mesh == 0) continue;  // no mesh: nothing to draw
         Transform t = *static_cast<const Transform*>(world.get(transformId, e));
         if (client) client->sampleTransform(e, t);
         DrawItem item = makeDrawItem(renderer, t, model);
         item.entity = e;  // motion vectors: its transform last frame
         if (c.materialValues.id != kInvalidComponent) item.values = static_cast<const MaterialValues*>(world.get(c.materialValues.id, e));
         reportModelProblems(world, e, *model, item, renderer);
-        applySkinPose(world, e, item);
+        applyDeformedOrPose(world, e, deformed, item);
         appendModelItems(renderer, item, model, out);
     }
 }
