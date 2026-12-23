@@ -25,7 +25,10 @@
 #include "EditScene.h"
 #include "EditorCamera.h"
 #include "EditorSettings.h"
+#include "EventsPanel.h"
 #include "GameBuild.h"
+#include "InputActionsPanel.h"
+#include "InstancesPanel.h"
 #include "NetworkPanel.h"
 #include "PanelContext.h"
 #include "PrefsPanel.h"
@@ -486,13 +489,6 @@ private:
     // The worlds to look at (server instances, clients): the items of the Hierarchy's and Scene view's menu.
     void drawPlayWorldItems();
     void drawMapsWindow();       // Window > Server > Maps
-    void drawInstancesWindow();  // Window > Server > Instances
-    // Draws a server's status (ServerAdmin.h); `local`: the play mode server (View buttons). The
-    // command of a clicked button, or null.
-    nlohmann::json drawServerStatus(const nlohmann::json& status, bool local);
-    // A command for a server (ServerAdmin.h): the play mode server, else the dedicated server the
-    // Instances window is connected to; {"ok": false, "error"} when there is neither.
-    nlohmann::json runServerCommand(const nlohmann::json& command);
     void registerServerTools();  // list_instances, transfer_player, create_instance, close_instance
     void drawClientStartMaps();  // Play Settings: where each test client starts
 
@@ -608,10 +604,6 @@ private:
     // Game view (GameView.cpp): what the player sees through the active camera entity of a
     // client (play mode) or of the edited scene (edit mode). In play mode it has the input.
     void drawGameView();
-    // Input actions (InputActionsWindow.cpp): Window > General > Input Actions
-    void drawInputActionsWindow();
-    bool controlPicker(const char* id, nlohmann::json& owner, const char* key, const std::string& actionType, bool compositePart,
-                       bool modifierPart);
     void drawContentBrowser();
     void drawFolderTree(const std::filesystem::path& folder, const char* label);
     void drawContentGrid();
@@ -620,9 +612,6 @@ private:
     void drawCreateMenuItems(const std::filesystem::path& folder);
     void drawItemContextMenu(const std::filesystem::path& path);
     bool acceptMoveDrop(const std::filesystem::path& targetFolder);
-    // Events window (EventsWindow.cpp)
-    void drawEventsWindow();
-    void updateEventTracing();  // tracing in play worlds while it records; "pause on emit"
     void drawPreferences();
     void drawAppearancePreferences();  // themes (ThemeEditor.cpp)
     std::filesystem::path themesFolder() const { return options_.userDir / "Themes"; }
@@ -904,20 +893,6 @@ private:
         bool dragging = false;
         CellCoord dragStart;
     } mapsPage_;
-    // Window > Server > Instances on a dedicated server: its admin channel (the token stays in memory)
-    struct DedicatedServer {
-        bool show = false;  // the window shows it instead of play mode
-        bool connected = false;
-        char host[128] = "127.0.0.1";
-        int port = 7780;
-        char token[128] = "";
-        nlohmann::json status;  // the last answer to "status"
-        std::string error;
-        std::future<nlohmann::json> request;  // on its way (one at a time)
-        bool requestIsStatus = false;
-        std::vector<nlohmann::json> queued;   // commands from the window, sent one by one
-        std::chrono::steady_clock::time_point nextPoll{};
-    } dedicated_;
     bool streamingOverlay_ = true;        // Game view: the cells of a streaming map (Play Settings)
     bool interpolate_ = true;
     InputState playInput_{};      // the Game view's keyboard / mouse / gamepad
@@ -952,15 +927,6 @@ private:
     static std::mutex playSpawnsMutex_;
     static std::vector<render::SpawnedPrefab> playSpawns_;
     ImGuiID sceneDockId_ = 0;  // the Game view opens as a tab next to the Scene view
-
-    // Input actions window
-    int inputMap_ = 0;
-    int inputAction_ = -1;
-    int inputBinding_ = -1;  // -1: the action itself is selected
-    bool inputSettingsDirty_ = false;
-    bool listening_ = false;    // "Listen": the next control pressed goes to the binding
-    std::string heardControl_;
-    char controlFilter_[64] = {};
 
     // Hierarchy and Scene view requests
     char hierarchyFilter_[64] = {};
@@ -1103,30 +1069,19 @@ private:
 
     float fps_ = 0;  // the status bar's frame rate (smoothed)
 
-    // events window
-    int eventsWorld_ = -1;  // play world index; -1 = the one in the scene view
-    bool eventsRecording_ = true;
-    bool eventsAutoScroll_ = true;
-    bool eventsScrollToSelection_ = false;
-    int eventsCapacity_ = 5000;
-    char eventsFilter_[96] = {};
-    uint32_t eventsSelectedType_ = 0;    // type hash (same in every world); 0 = all
-    uint64_t eventsSelectedRecord_ = 0;  // trace record id
-    std::unordered_set<uint32_t> eventsHidden_;  // type hashes left out of the log
-    std::unordered_set<uint32_t> eventsBreak_;   // type hashes that pause play mode when emitted
-    std::unordered_map<uint32_t, std::vector<uint8_t>> eventsDraft_;  // "Send" values per type
-    std::vector<uint64_t> eventsSeen_;  // per play world: newest trace id checked for "pause on emit"
-
     // ui
     bool layoutBuilt_ = false;
     bool forceLayout_ = false;
     bool showDemo_ = false;
 
     // ---- panels that are classes of their own (PanelContext.h): they get the services, not the editor
-    PanelContext panels_{selection_, scenes_, play_, build_, agent_, {}, {}, {}};
+    PanelContext panels_{selection_, scenes_, play_, build_, agent_, {}, {}, {}, {}, {}, {}};
     ConsolePanel console_{panels_};
     NetworkPanel network_{panels_};
     PrefsPanel prefs_{panels_};
+    EventsPanel events_{panels_};
+    InputActionsPanel inputActions_{panels_};
+    InstancesPanel instances_{panels_};
 };
 
 }  // namespace me::editor

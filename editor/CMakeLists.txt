@@ -38,12 +38,12 @@ add_library(me_editor SHARED
     src/ProjectLayout.cpp
     src/ManagedEditor.cpp
     src/EditorUi.cpp
-    src/EventsWindow.cpp
+    src/EventsPanel.cpp
     src/PrefsPanel.cpp
     src/EditorViewport.cpp
     src/ScenePalette.cpp
     src/GameView.cpp
-    src/InputActionsWindow.cpp
+    src/InputActionsPanel.cpp
     src/ContentBrowser.cpp
     src/BuildAndRun.cpp
     src/GameBuild.cpp
@@ -55,7 +55,8 @@ add_library(me_editor SHARED
     src/BuildTools.cpp
     src/ProjectSettingsWindow.cpp
     src/ProjectMaps.cpp
-    src/InstancesWindow.cpp
+    src/InstancesPanel.cpp
+    src/MapInstances.cpp
     src/RendererFeaturesUi.cpp
     src/ShaderWarmupUi.cpp
     src/EditScene.cpp

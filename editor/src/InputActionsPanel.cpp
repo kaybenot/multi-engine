@@ -17,11 +17,15 @@
 
 #include <imgui.h>
 
-#include "EditorApp.h"
+#include "InputActionsPanel.h"
+#include "PlayService.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/core/InputControls.h"
+#include "me/editor/I18n.h"
+#include "me/editor/Undo.h"
 #include "me/editor/Widgets.h"
+#include "me/runtime/ProjectSettings.h"
 
 namespace me::editor {
 
@@ -118,7 +122,7 @@ bool controlFits(const InputControlInfo& c, const std::string& actionType, bool 
 
 // The control of a binding (or composite part): a button that opens a list of fitting controls,
 // with a search field and "Listen" (press the key / button / move the stick to pick it).
-bool EditorApp::controlPicker(const char* id, json& owner, const char* key, const std::string& actionType, bool compositePart, bool modifierPart) {
+bool InputActionsPanel::controlPicker(const char* id, json& owner, const char* key, const std::string& actionType, bool compositePart, bool modifierPart) {
     bool changed = false;
     ImGui::PushID(id);
     const std::string current = text(owner, key);
@@ -128,28 +132,28 @@ bool EditorApp::controlPicker(const char* id, json& owner, const char* key, cons
         ImGui::OpenPopup("controls");
         controlFilter_[0] = 0;
         listening_ = false;
-        heardControl_.clear();
+        heard_.clear();
     }
     if (!current.empty() && !info) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Unknown control: it reads as zero."));
     ImGui::SetNextWindowSize(ImVec2(340, 420), ImGuiCond_Appearing);
     if (ImGui::BeginPopup("controls")) {
-        // Listen: the next control pressed in the editor (SDL events, see onSdlEvent)
+        // Listen: the next control pressed in the editor (EditorApp::onSdlEvent hands it to heard())
         const bool wasListening = listening_;
         if (wasListening) ImGui::PushStyleColor(ImGuiCol_Button, ui::color(ui::Role::Bad, 0.6f));
         if (ui::button(listening_ ? tr("Listening... press a key or button") : tr("Listen"), ui::Icon::None, nullptr, false, -1.0f)) {
             listening_ = !listening_;
-            heardControl_.clear();
+            heard_.clear();
         }
         if (wasListening) ImGui::PopStyleColor();
-        if (listening_ && !heardControl_.empty()) {
-            const InputControlInfo* heard = findInputControl(heardControl_);
+        if (listening_ && !heard_.empty()) {
+            const InputControlInfo* heard = findInputControl(heard_);
             if (heard && controlFits(*heard, actionType, compositePart, modifierPart)) {
-                owner[key] = heardControl_;
+                owner[key] = heard_;
                 changed = true;
                 listening_ = false;
                 ImGui::CloseCurrentPopup();
             }
-            heardControl_.clear();
+            heard_.clear();
         }
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -183,14 +187,15 @@ bool EditorApp::controlPicker(const char* id, json& owner, const char* key, cons
     return changed;
 }
 
-void EditorApp::drawInputActionsWindow() {
+void InputActionsPanel::draw() {
+    ProjectSettings& settings = context_.projectSettings();
     ImGui::SetNextWindowSize(ImVec2(980, 560), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin(windowTitle("Input Actions", "InputActions").c_str(), &windowOpen("InputActions"))) {
+    if (!ImGui::Begin(windowTitle("Input Actions", "InputActions").c_str(), &context_.windowOpen("InputActions"))) {
         ImGui::End();
         return;
     }
-    undoService().bind(*settingsUndo_);  // ProjectSettings/Input.json
-    json& section = project_.settings.sections["Input"];
+    undoService().bindShared("projectSettings");  // ProjectSettings/Input.json
+    json& section = settings.sections["Input"];
     if (!section.is_object()) section = json::object();
     json& maps = arrayAt(section, "maps");
     bool changed = false;
@@ -214,7 +219,7 @@ void EditorApp::drawInputActionsWindow() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How far a trigger or stick must go before a button action counts as pressed."));
     ImGui::Separator();
 
-    if (inputMap_ >= static_cast<int>(maps.size())) inputMap_ = static_cast<int>(maps.size()) - 1;
+    if (map_ >= static_cast<int>(maps.size())) map_ = static_cast<int>(maps.size()) - 1;
     const float columnHeight = ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing();
 
     // --- column 1: action maps
@@ -223,16 +228,16 @@ void EditorApp::drawInputActionsWindow() {
     ImGui::SameLine(ImGui::GetContentRegionAvail().x - 14);
     if (ui::smallButton("+##map")) {
         maps.push_back({{"name", uniqueName(maps, "New Map")}, {"actions", json::array()}});
-        inputMap_ = static_cast<int>(maps.size()) - 1;
-        inputAction_ = inputBinding_ = -1;
+        map_ = static_cast<int>(maps.size()) - 1;
+        action_ = binding_ = -1;
         changed = true;
     }
     int deleteMap = -1;
     for (int i = 0; i < static_cast<int>(maps.size()); ++i) {
         ImGui::PushID(i);
-        if (ImGui::Selectable(text(maps[i], "name", "?").c_str(), i == inputMap_)) {
-            inputMap_ = i;
-            inputAction_ = inputBinding_ = -1;
+        if (ImGui::Selectable(text(maps[i], "name", "?").c_str(), i == map_)) {
+            map_ = i;
+            action_ = binding_ = -1;
         }
         if (ImGui::BeginPopupContextItem("map")) {
             ImGui::SetNextItemWidth(160);
@@ -252,23 +257,23 @@ void EditorApp::drawInputActionsWindow() {
     ImGui::EndChild();
     if (deleteMap >= 0) {
         maps.erase(maps.begin() + deleteMap);
-        inputMap_ = std::min(inputMap_, static_cast<int>(maps.size()) - 1);
-        inputAction_ = inputBinding_ = -1;
+        map_ = std::min(map_, static_cast<int>(maps.size()) - 1);
+        action_ = binding_ = -1;
         changed = true;
     }
 
     // --- column 2: the map's actions with their bindings
     ImGui::SameLine();
     ImGui::BeginChild("actions", ImVec2(ImGui::GetContentRegionAvail().x * 0.48f, columnHeight), ImGuiChildFlags_Borders);
-    json* actionsPtr = inputMap_ >= 0 ? &arrayAt(maps[inputMap_], "actions") : nullptr;
+    json* actionsPtr = map_ >= 0 ? &arrayAt(maps[map_], "actions") : nullptr;
     ImGui::TextDisabled("%s", tr("Actions"));
     if (actionsPtr) {
         json& actions = *actionsPtr;
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 14);
         if (ui::smallButton("+##action")) {
             actions.push_back({{"name", uniqueName(actions, "New Action")}, {"type", "button"}, {"bindings", json::array({{{"path", ""}}})}});
-            inputAction_ = static_cast<int>(actions.size()) - 1;
-            inputBinding_ = -1;
+            action_ = static_cast<int>(actions.size()) - 1;
+            binding_ = -1;
             changed = true;
         }
         int deleteAction = -1;
@@ -276,13 +281,13 @@ void EditorApp::drawInputActionsWindow() {
             json& action = actions[a];
             ImGui::PushID(a);
             const std::string type = text(action, "type", "button");
-            const bool selectedAction = a == inputAction_ && inputBinding_ < 0;
+            const bool selectedAction = a == action_ && binding_ < 0;
             const ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth |
                                              (selectedAction ? ImGuiTreeNodeFlags_Selected : 0);
             const bool open = ImGui::TreeNodeEx("action", flags, "%s", text(action, "name", "?").c_str());
             if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
-                inputAction_ = a;
-                inputBinding_ = -1;
+                action_ = a;
+                binding_ = -1;
             }
             ImGui::SameLine(ImGui::GetContentRegionAvail().x - 50);
             ImGui::TextDisabled("%s", type == "vector2" ? "Vector2" : type == "axis" ? "Axis" : "Button");
@@ -318,11 +323,11 @@ void EditorApp::drawInputActionsWindow() {
                 int deleteBinding = -1;
                 for (int b = 0; b < static_cast<int>(bindings.size()); ++b) {
                     ImGui::PushID(b);
-                    const bool selected = a == inputAction_ && b == inputBinding_;
+                    const bool selected = a == action_ && b == binding_;
                     ImGui::Indent(8);
                     if (ImGui::Selectable(bindingLabel(bindings[b]).c_str(), selected)) {
-                        inputAction_ = a;
-                        inputBinding_ = b;
+                        action_ = a;
+                        binding_ = b;
                     }
                     ImGui::Unindent(8);
                     if (ImGui::BeginPopupContextItem("bindingMenu")) {
@@ -333,7 +338,7 @@ void EditorApp::drawInputActionsWindow() {
                 }
                 if (deleteBinding >= 0) {
                     bindings.erase(bindings.begin() + deleteBinding);
-                    if (inputAction_ == a) inputBinding_ = -1;
+                    if (action_ == a) binding_ = -1;
                     changed = true;
                 }
                 ImGui::TreePop();
@@ -344,21 +349,21 @@ void EditorApp::drawInputActionsWindow() {
         else ui::hint(tr("Right-click an action to add bindings and composites."));
         if (deleteAction >= 0) {
             actions.erase(actions.begin() + deleteAction);
-            inputAction_ = inputBinding_ = -1;
+            action_ = binding_ = -1;
             changed = true;
         }
-        if (inputAction_ >= static_cast<int>(actions.size())) inputAction_ = inputBinding_ = -1;
+        if (action_ >= static_cast<int>(actions.size())) action_ = binding_ = -1;
     }
     ImGui::EndChild();
 
     // --- column 3: properties of the selected action or binding
     ImGui::SameLine();
     ImGui::BeginChild("properties", ImVec2(0, columnHeight), ImGuiChildFlags_Borders);
-    if (actionsPtr && inputAction_ >= 0) {
-        json& action = (*actionsPtr)[inputAction_];
+    if (actionsPtr && action_ >= 0) {
+        json& action = (*actionsPtr)[action_];
         const std::string type = text(action, "type", "button");
         ImGui::PushItemWidth(-140);
-        if (inputBinding_ < 0) {
+        if (binding_ < 0) {
             ImGui::TextDisabled("%s", tr("Action"));
             changed |= inputString(tr("Name"), action, "name");
             static const char* types[] = {"button", "axis", "vector2"};
@@ -426,9 +431,9 @@ void EditorApp::drawInputActionsWindow() {
             ImGui::TextDisabled("%s", trf("C#: Input.Action(\"{}\")", text(action, "name")).c_str());
         } else {
             json& bindings = arrayAt(action, "bindings");
-            if (inputBinding_ >= static_cast<int>(bindings.size())) inputBinding_ = -1;
-            if (inputBinding_ >= 0) {
-                json& b = bindings[inputBinding_];
+            if (binding_ >= static_cast<int>(bindings.size())) binding_ = -1;
+            if (binding_ >= 0) {
+                json& b = bindings[binding_];
                 const std::string composite = text(b, "composite");
                 if (composite.empty()) {
                     ImGui::TextDisabled("%s", tr("Binding"));
@@ -461,8 +466,8 @@ void EditorApp::drawInputActionsWindow() {
                 }
                 ImGui::Spacing();
                 if (ui::button(tr("Delete binding"))) {
-                    bindings.erase(bindings.begin() + inputBinding_);
-                    inputBinding_ = -1;
+                    bindings.erase(bindings.begin() + binding_);
+                    binding_ = -1;
                     changed = true;
                 }
             }
@@ -474,18 +479,18 @@ void EditorApp::drawInputActionsWindow() {
     ImGui::EndChild();
 
     ImGui::TextDisabled("%s", trf("Saved in {}", "ProjectSettings/Input.json").c_str());
-    if (play_.running()) {
+    if (context_.play.running()) {
         ImGui::SameLine();
         ImGui::TextColored(ui::colorVec(ui::Role::Good), "%s", tr("Changes apply to the running game at once."));
     }
 
     if (changed) {
-        project_.settings.section("Input");  // marks it changed
-        inputSettingsDirty_ = true;
+        settings.section("Input");  // marks it changed
+        dirty_ = true;
     }
-    if (inputSettingsDirty_ && !ImGui::IsAnyItemActive()) {
-        inputSettingsDirty_ = false;
-        saveProjectSettings();
+    if (dirty_ && !ImGui::IsAnyItemActive()) {
+        dirty_ = false;
+        context_.saveProjectSettings();
     }
     ImGui::End();
 }

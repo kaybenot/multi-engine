@@ -54,9 +54,9 @@ World* EditorApp::gameWorld() {
 
 void EditorApp::onSdlEvent(const SDL_Event& event) {
     // "Listen" in the input actions window: the next control pressed anywhere in the editor
-    if (listening_) {
+    if (inputActions_.listening()) {
         const char* control = render::InputCollector::pressedControl(event);
-        if (control[0]) heardControl_ = control;
+        if (control[0]) inputActions_.heard(control);
     }
     if (!play_.running()) return;
     // The editor's window lost the keyboard (Alt+Tab, another application): the game lets go as well.
