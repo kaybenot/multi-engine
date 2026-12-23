@@ -11,6 +11,10 @@ public enum VehicleType : uint
 {
     /// <summary>Wheels on springs, steered by turning them: cars, trucks, carts. Any number of wheels.</summary>
     Wheeled = 0,
+    /// <summary>Two (or three) wheels in line: leans into bends, and is held upright while its wheels are on the ground.</summary>
+    Motorcycle = 1,
+    /// <summary>Tanks, excavators: the wheels on each side turn together, and it steers by running them at different speeds, on the spot too.</summary>
+    Tracked = 2,
 }
 
 /// <summary>
@@ -120,6 +124,23 @@ public partial struct Vehicle : IComponent
     /// <summary>Radians it may lean from upright; 0 = it may roll over.</summary>
     [Sync(SyncMode.Reliable)] public float MaxTilt;
 
+    /// <summary>Motorcycle: 1 = it is held upright. 0 = it falls over (no rider, a crash).</summary>
+    [Sync(SyncMode.Reliable)] public uint Balance;
+    /// <summary>Motorcycle: radians it leans in a bend at most; it steers no further than that lean carries.</summary>
+    [Sync(SyncMode.Reliable)] public float MaxLean;
+    /// <summary>Motorcycle: how quickly it leans, in Hz, whatever it weighs.</summary>
+    [Sync(SyncMode.Reliable)] public float LeanFrequency;
+    /// <summary>Motorcycle: 0 = it sways, 1 = it leans without overshooting.</summary>
+    [Sync(SyncMode.Reliable)] public float LeanDamping;
+    /// <summary>Tracked: kg·m² of a track with its wheels, at the wheel that drives it: how slowly it speeds up.</summary>
+    [Sync(SyncMode.Reliable)] public float TrackInertia;
+    /// <summary>Tracked: how much a track slows down by itself.</summary>
+    [Sync(SyncMode.Reliable)] public float TrackDamping;
+    /// <summary>Tracked: speed of the inner track at full lock, as a share of the outer one's (0 to 1). Less = tighter bends.</summary>
+    [Sync(SyncMode.Reliable)] public float TrackTurn;
+    /// <summary>Tracked: m/s of the tracks when it turns on the spot (steering without gas); 0 = it cannot.</summary>
+    [Sync(SyncMode.Reliable)] public float PivotSpeed;
+
     /// <summary>A mid-size car: 300 N·m, five automatic gears.</summary>
     public Vehicle()
     {
@@ -157,7 +178,34 @@ public partial struct Vehicle : IComponent
         Downforce = 0;
         Drag = 0.4f;
         MaxTilt = 0;
+        Balance = 1;
+        MaxLean = 0.785f;
+        LeanFrequency = 3;
+        LeanDamping = 1;
+        TrackInertia = 10;
+        TrackDamping = 0.5f;
+        TrackTurn = 0.6f;
+        PivotSpeed = 2;
     }
+
+    /// <summary>A motorcycle to start from: 150 N·m, six gears, for a body of about 240 kg.</summary>
+    public static Vehicle Motorcycle() => new()
+    {
+        Type = VehicleType.Motorcycle,
+        MaxTorque = 150, MaxRpm = 10000, PeakRpm = 7000, EngineInertia = 0.1f,
+        Gears = 6, FirstGear = 2.27f, TopGear = 0.88f, ReverseGear = 4, FinalDrive = 4.8f,
+        ShiftUpRpm = 8000, ShiftDownRpm = 3000, ShiftTime = 0.2f, ShiftDelay = 0.3f, ClutchStrength = 2,
+        SteerHalfSpeed = 0, Drag = 0.3f,
+    };
+
+    /// <summary>A tracked vehicle to start from: 500 N·m, four gears, for a body of about 4000 kg (much lighter than a real tank, so that what it runs into behaves).</summary>
+    public static Vehicle Tracked() => new()
+    {
+        Type = VehicleType.Tracked,
+        MaxTorque = 500, MinRpm = 500, MaxRpm = 4000, PeakRpm = 2600,
+        Gears = 4, FirstGear = 4, TopGear = 1, ReverseGear = 4, FinalDrive = 6,
+        ShiftUpRpm = 3500, ShiftDownRpm = 1000, Drag = 2, SteerTime = 0.3f,
+    };
 
     /// <summary>
     /// What the driver does now. On the client that owns the vehicle, or on the server for one without an owner; it stays

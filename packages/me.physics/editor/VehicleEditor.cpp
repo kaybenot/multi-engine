@@ -27,6 +27,7 @@ struct Hint {
     const char* text;
 };
 const Hint kVehicleHints[] = {
+    {"type", TR_NOOP("Wheels: cars and trucks. Motorcycle: leans into bends. Tracks: tanks, steer by the difference between the two sides.")},
     {"throttle", TR_NOOP("Gas, -1 .. 1: below 0 it brakes, then drives backwards. The client of the player who owns the vehicle sets the controls; without an owner, the server's code.")},
     {"steer", TR_NOOP("-1 (left) .. 1 (right).")},
     {"handbrake", TR_NOOP("0 .. 1, on the wheels with a hand brake torque.")},
@@ -58,6 +59,14 @@ const Hint kVehicleHints[] = {
     {"downforce", TR_NOOP("N per (m/s)²: presses the vehicle to the road the faster it goes.")},
     {"drag", TR_NOOP("N per (m/s)²: air resistance; with the engine's power it sets the top speed.")},
     {"maxTilt", TR_NOOP("How far it may lean from upright. 0: it may roll over.")},
+    {"balance", TR_NOOP("Held upright while its wheels are on the ground. Off: it falls over (no rider, a crash).")},
+    {"maxLean", TR_NOOP("In a bend; it steers no further than that lean carries.")},
+    {"leanFrequency", TR_NOOP("Hz: how quickly it leans, whatever it weighs.")},
+    {"leanDamping", TR_NOOP("0: sways, 1: leans without overshooting.")},
+    {"trackInertia", TR_NOOP("kg·m² of a track with its wheels: how slowly it speeds up.")},
+    {"trackDamping", TR_NOOP("How much a track slows down by itself.")},
+    {"trackTurn", TR_NOOP("Speed of the inner track at full lock, as a share of the outer one's. Less: tighter bends.")},
+    {"pivotSpeed", TR_NOOP("m/s of the tracks when it turns on the spot (steering without gas). 0: it cannot.")},
 };
 const Hint kWheelHints[] = {
     {"position", TR_NOOP("The wheel's center at rest, in the vehicle's space. An attached wheel rests where it is attached instead.")},
@@ -102,22 +111,37 @@ void sizeFromModel(EditorContext& context, World& world, EntityId e, VehicleWhee
     if (size.x > 0.01f) wheel.width = size.x;
 }
 
-VehicleWheel wheelAt(Vec3 position) {
+VehicleKind kindOf(const World& world, EntityId vehicle) {
+    const Vehicle* v = world.get<Vehicle>(vehicle);
+    return v ? static_cast<VehicleKind>(v->type) : VehicleKind::Wheeled;
+}
+
+VehicleWheel wheelAt(Vec3 position, VehicleKind kind) {
     VehicleWheel w;
+    if (kind == VehicleKind::Tracked) {
+        w.width = 0.4f, w.antiRoll = 0.0f;
+        return w;
+    }
+    if (kind == VehicleKind::Motorcycle) {
+        w.radius = 0.31f, w.width = 0.1f, w.springFrequency = 2.0f, w.antiRoll = 0.0f;
+        if (position.z < 0.0f) w.maxSteer = 0.52f, w.brakeTorque = 500.0f;
+        else w.drive = 1.0f, w.brakeTorque = 250.0f;
+        return w;
+    }
     if (position.z < 0.0f) w.maxSteer = 0.6f;  // in front
     else w.drive = 1.0f, w.handbrakeTorque = 4000.0f;
     return w;
 }
 
 // Makes wheels of what is attached to the vehicle and called a wheel; without any, adds four at the corners of its
-// collider. The front ones steer, the rear ones drive.
+// collider (a motorcycle: two in line, tracks: five on each side). The front ones steer, the rear ones drive.
 std::vector<EntityId> addWheels(EditorContext& context, World& world, EntityId vehicle) {
     std::vector<EntityId> wheels;
     for (EntityId e : attachedTo(world, vehicle)) {
         std::string name = labelOf(world, e);
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
         if (name.find("wheel") == std::string::npos || world.get<VehicleWheel>(e)) continue;
-        VehicleWheel w = wheelAt(world.get<Attachment>(e)->localPosition);
+        VehicleWheel w = wheelAt(world.get<Attachment>(e)->localPosition, kindOf(world, vehicle));
         sizeFromModel(context, world, e, w);
         *world.add<VehicleWheel>(e) = w;
         wheels.push_back(e);
@@ -128,17 +152,30 @@ std::vector<EntityId> addWheels(EditorContext& context, World& world, EntityId v
     const Transform at = t ? *t : Transform{};
     const Vec3 size = c && c->shape == static_cast<uint32_t>(ColliderShape::Box) ? c->size : Vec3{1.8f, 0.6f, 4.2f};
     const Vec3 center = c ? c->center : Vec3{0, 0.6f, 0};
-    const char* names[] = {"Wheel front left", "Wheel front right", "Wheel rear left", "Wheel rear right"};
-    for (int i = 0; i < 4; ++i) {
-        const Vec3 local{(center.x + (i % 2 ? 0.45f : -0.45f) * size.x) * at.scale.x, 0.35f, (center.z + (i < 2 ? -0.32f : 0.32f) * size.z) * at.scale.z};
+    struct Place {
+        std::string name;
+        float x, y, z;  // x, z: shares of the collider
+    };
+    std::vector<Place> places;
+    const VehicleKind kind = kindOf(world, vehicle);
+    if (kind == VehicleKind::Motorcycle) {
+        const float apart = std::max(0.45f, 0.7f / std::max(size.z, 0.1f));  // (wheels do not overlap)
+        places = {{"Wheel front", 0, 0.31f, -apart}, {"Wheel rear", 0, 0.31f, apart}};
+    } else if (kind == VehicleKind::Tracked) {
+        for (int i = 0; i < 10; ++i) places.push_back({(i % 2 ? "Wheel right " : "Wheel left ") + std::to_string(i / 2 + 1), i % 2 ? 0.5f : -0.5f, 0.35f, -0.4f + 0.2f * static_cast<float>(i / 2)});
+    } else {
+        places = {{"Wheel front left", -0.45f, 0.35f, -0.32f}, {"Wheel front right", 0.45f, 0.35f, -0.32f}, {"Wheel rear left", -0.45f, 0.35f, 0.32f}, {"Wheel rear right", 0.45f, 0.35f, 0.32f}};
+    }
+    for (const Place& p : places) {
+        const Vec3 local{(center.x + p.x * size.x) * at.scale.x, p.y, (center.z + p.z * size.z) * at.scale.z};
         const EntityId e = world.create();
         Attachment a;
         a.parent = vehicle;
         a.localPosition = local;
         *world.add<Transform>(e) = attachedTransform(at, a, Transform{});
         *world.add<Attachment>(e) = a;
-        std::snprintf(world.add<Name>(e)->text, sizeof(Name::text), "%s", names[i]);
-        *world.add<VehicleWheel>(e) = wheelAt(local);
+        std::snprintf(world.add<Name>(e)->text, sizeof(Name::text), "%s", p.name.c_str());
+        *world.add<VehicleWheel>(e) = wheelAt(local, kind);
         wheels.push_back(e);
     }
     return wheels;
@@ -155,20 +192,27 @@ bool customizeVehicleField(const ComponentDesc& c, const FieldDesc& f, const uin
     if (c.name == kVehicleName) {
         const Vehicle& v = *reinterpret_cast<const Vehicle*>(data);
         const bool manual = v.manualGears != 0, listed = v.gearRatios[0] != 0;
+        const bool tracked = v.type == static_cast<uint32_t>(VehicleKind::Tracked);
+        const bool bike = f.name == "balance" || f.name == "maxLean" || f.name == "leanFrequency" || f.name == "leanDamping";
+        const bool track = f.name == "trackInertia" || f.name == "trackDamping" || f.name == "trackTurn" || f.name == "pivotSpeed";
+        const bool wheeled = f.name == "wheelSlipRatio" || f.name == "axleSlipRatio" || f.name == "tractionControl" || f.name == "steerHalfSpeed";  // (nothing to do with tracks)
         const bool spaced = f.name == "gears" || f.name == "firstGear" || f.name == "topGear";
         const bool automatic = f.name == "autoReverse" || f.name == "shiftUpRpm" || f.name == "shiftDownRpm" || f.name == "shiftDelay" || f.name == "shiftTime" || f.name == "clutchTime";
-        if (((f.name == "clutch" || f.name == "gear") && !manual) || (automatic && manual) || (spaced && listed) || f.name == "type") {
+        if (((f.name == "clutch" || f.name == "gear") && !manual) || (automatic && manual) || (spaced && listed) || (bike && v.type != static_cast<uint32_t>(VehicleKind::Motorcycle)) || (track && !tracked) || (tracked && wheeled)) {
             out.kind = FieldWidget::Kind::Hidden;
             return true;
         }
+        if (f.name == "type") out.kind = FieldWidget::Kind::Enum, out.options = {TR_NOOP("Wheels"), TR_NOOP("Motorcycle"), TR_NOOP("Tracks")};
         if (f.name == "throttle") out.header = TR_NOOP("Controls");
         if (f.name == "engineOn") out.header = TR_NOOP("Engine");
         if (f.name == "manualGears") out.header = TR_NOOP("Gears");
-        if (f.name == "tractionControl") out.header = TR_NOOP("Handling");
-        if (f.name == "engineOn" || f.name == "manualGears" || f.name == "autoReverse") out.kind = FieldWidget::Kind::Checkbox;
-        if (f.name == "maxTilt") out.kind = FieldWidget::Kind::Degrees;
+        if (f.name == "balance") out.header = TR_NOOP("Leaning");
+        if (f.name == "trackInertia") out.header = TR_NOOP("Tracks");
+        if (f.name == (tracked ? "steerTime" : "tractionControl")) out.header = TR_NOOP("Handling");
+        if (f.name == "engineOn" || f.name == "manualGears" || f.name == "autoReverse" || f.name == "balance") out.kind = FieldWidget::Kind::Checkbox;
+        if (f.name == "maxTilt" || f.name == "maxLean") out.kind = FieldWidget::Kind::Degrees;
         if (f.name == "throttle" || f.name == "steer") out.kind = FieldWidget::Kind::Slider, out.min = -1.0f, out.max = 1.0f;
-        if (f.name == "brake" || f.name == "handbrake" || f.name == "clutch" || f.name == "tractionControl")
+        if (f.name == "brake" || f.name == "handbrake" || f.name == "clutch" || f.name == "tractionControl" || f.name == "trackTurn")
             out.kind = FieldWidget::Kind::Slider, out.min = 0.0f, out.max = 1.0f;
         hint(kVehicleHints);
         return true;
@@ -200,17 +244,25 @@ bool drawVehicleExtras(EditorContext& context, World& world, EntityId e, const C
     if (c.name == kVehicleName) {
         const RigidBody* body = world.get<RigidBody>(e);
         if (!world.get<Collider>(e) || !body || body->motion != static_cast<uint32_t>(BodyMotion::Dynamic)) warn(tr("Needs a Collider and a dynamic RigidBody."));
+        bool changed = false;
+        if (Vehicle* v = world.get<Vehicle>(e); v->type != static_cast<uint32_t>(VehicleKind::Wheeled)) {  // a car's values do not suit them
+            if (ui::button(tr("Usual values for this type"))) {
+                *v = vehicleOf(static_cast<VehicleKind>(v->type));
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Engine, gears and steering of a motorcycle of about 240 kg or a tracked vehicle of about 4000 kg, to start from. The values above are replaced."));
+        }
         int wheels = 0;
         for (EntityId w : world.entitiesWith(world.registry().idOf(kVehicleWheelName))) wheels += wheelOf(world, w, e);
         if (wheels) {
             ImGui::TextUnformatted(trf("{} wheels", wheels).c_str());
-            return false;
+            return changed;
         }
         warn(tr("It has no wheels yet."));
         const bool clicked = ui::button(tr("Add wheels"));
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", tr("Makes wheels of the attached entities whose name has \"wheel\" in it; without any, adds four at the corners. The front ones steer, the rear ones drive."));
-        return clicked && !addWheels(context, world, e).empty();
+            ImGui::SetTooltip("%s", tr("Makes wheels of the attached entities whose name has \"wheel\" in it; without any, adds new ones: four at the corners, two in line for a motorcycle, five on each side for tracks. The front ones steer, the rear ones drive."));
+        return (clicked && !addWheels(context, world, e).empty()) || changed;
     }
     VehicleWheel* wheel = world.get<VehicleWheel>(e);
     const Attachment* attached = world.get<Attachment>(e);
@@ -277,10 +329,10 @@ void registerVehicleTool(EditorContext& context, ToolRegistry& tools) {
         .description =
             "Makes an entity of the edited scene a vehicle that players drive (C#: World.SetOwner(car, player); the owner's client calls "
             "World.Get<Vehicle>(car).SetControls(...)): adds a Collider and a dynamic RigidBody when missing, a Vehicle, and wheels: the entities "
-            "given in `wheels` (they are attached to it), else those attached to it whose name has 'wheel' in it, else four new ones at the "
-            "corners of its box collider. Forward is -Z: wheels in front steer, those behind drive and have the hand brake. Tune the Vehicle and "
+            "given in `wheels` (they are attached to it), else those attached to it whose name has 'wheel' in it, else new ones: four at the "
+            "corners of its box collider, two in line for a motorcycle, five on each side for tracks. `type` also sets the engine and gears that suit it. Forward is -Z: wheels in front steer, those behind drive and have the hand brake. Tune the Vehicle and "
             "VehicleWheel fields (maxTorque, gears, springFrequency, grip, drive, maxSteer) with scene_update_entity. One undo step.",
-        .input = ToolSchema().integer("id", "Entity id of the vehicle's body", true).number("mass", "kg (default 1300, or what its RigidBody has)").integerArray("wheels", "Entity ids of the wheels' models"),
+        .input = ToolSchema().integer("id", "Entity id of the vehicle's body", true).choice("type", "What it runs on (default wheels, or what its Vehicle has)", {"wheels", "motorcycle", "tracks"}).number("mass", "kg (default 1300, a motorcycle 240, tracks 4000, or what its RigidBody has)").integerArray("wheels", "Entity ids of the wheels' models"),
         .handler =
             [&context](const ToolArgs& args, ToolCall&) {
                 if (context.playSession()) throw ToolError("Stop play mode first (play_stop).");
@@ -296,20 +348,24 @@ void registerVehicleTool(EditorContext& context, ToolRegistry& tools) {
                     }
                 if (!world.get<Transform>(e)) *world.add<Transform>(e) = Transform{};
                 nlohmann::json out{{"id", e}};
+                VehicleKind kind = kindOf(world, e);
+                if (args.has("type")) kind = args.string("type") == "motorcycle" ? VehicleKind::Motorcycle : args.string("type") == "tracks" ? VehicleKind::Tracked : VehicleKind::Wheeled;
+                const bool bike = kind == VehicleKind::Motorcycle, tracked = kind == VehicleKind::Tracked;
                 if (!world.get<Collider>(e)) {
                     Collider c;
-                    c.size = {1.8f, 0.6f, 4.2f};
-                    c.center = {0, 0.6f, 0};
+                    c.size = bike ? Vec3{0.4f, 0.6f, 0.8f} : tracked ? Vec3{2.4f, 0.8f, 5.0f} : Vec3{1.8f, 0.6f, 4.2f};
+                    c.center = {0, tracked ? 0.9f : 0.6f, 0};
                     *world.add<Collider>(e) = c;
-                    out["addedCollider"] = "a box of 1.8 x 0.6 x 4.2 m";
+                    out["addedCollider"] = {{"shape", "box"}, {"size", {c.size.x, c.size.y, c.size.z}}};
                 }
                 const bool fresh = !world.get<RigidBody>(e);
                 if (fresh) *world.add<RigidBody>(e) = RigidBody{};
                 RigidBody* body = world.get<RigidBody>(e);
                 body->motion = static_cast<uint32_t>(BodyMotion::Dynamic);
                 if (args.has("mass")) body->mass = static_cast<float>(std::max(1.0, args.number("mass")));
-                else if (fresh) body->mass = 1300.0f;
-                if (!world.get<Vehicle>(e)) *world.add<Vehicle>(e) = Vehicle{};
+                else if (fresh) body->mass = bike ? 240.0f : tracked ? 4000.0f : 1300.0f;
+                if (!world.get<Vehicle>(e)) *world.add<Vehicle>(e) = vehicleOf(kind);
+                else if (kindOf(world, e) != kind) *world.get<Vehicle>(e) = vehicleOf(kind);
                 for (EntityId w : given) {
                     const Transform &at = *world.get<Transform>(e), &wheel = *world.get<Transform>(w);
                     const Quat back = conjugate(normalize(at.rotation));
@@ -318,7 +374,7 @@ void registerVehicleTool(EditorContext& context, ToolRegistry& tools) {
                     a.localPosition = rotate(back, wheel.position - at.position);
                     a.localRotation = normalize(back * wheel.rotation);
                     *world.add<Attachment>(w) = a;
-                    VehicleWheel made = wheelAt(a.localPosition);
+                    VehicleWheel made = wheelAt(a.localPosition, kind);
                     sizeFromModel(context, world, w, made);
                     *world.add<VehicleWheel>(w) = made;
                 }

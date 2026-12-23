@@ -102,6 +102,9 @@ void writeVehicleState(BitWriter& w, const VehicleSnapshot& s) {
         for (float f : s.shifting) w.writeFloat(f);
     w.writeVarUInt(s.wheelSpeed.size());
     for (float f : s.wheelSpeed) w.writeFloat(f);
+    const bool leans = lengthSq(s.lean) > 0.0f;
+    w.writeBool(leans);
+    if (leans) writeVec(w, s.lean);
 }
 
 bool readVehicleState(BitReader& r, VehicleSnapshot& s) {
@@ -127,6 +130,7 @@ bool readVehicleState(BitReader& r, VehicleSnapshot& s) {
     if (!r.ok() || wheels * 32 > r.bitsRemaining()) return false;
     s.wheelSpeed.resize(static_cast<size_t>(wheels));
     for (float& f : s.wheelSpeed) f = r.readFloat();
+    s.lean = r.readBool() ? readVec(r) : Vec3{};
     return r.ok();
 }
 

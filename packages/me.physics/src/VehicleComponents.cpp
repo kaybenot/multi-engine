@@ -47,6 +47,14 @@ void registerVehicleComponents(ComponentRegistry& registry) {
                                             ME_FIELD(Vehicle, downforce, Float, Reliable),
                                             ME_FIELD(Vehicle, drag, Float, Reliable),
                                             ME_FIELD(Vehicle, maxTilt, Float, Reliable),
+                                            ME_FIELD(Vehicle, balance, UInt, Reliable),
+                                            ME_FIELD(Vehicle, maxLean, Float, Reliable),
+                                            ME_FIELD(Vehicle, leanFrequency, Float, Reliable),
+                                            ME_FIELD(Vehicle, leanDamping, Float, Reliable),
+                                            ME_FIELD(Vehicle, trackInertia, Float, Reliable),
+                                            ME_FIELD(Vehicle, trackDamping, Float, Reliable),
+                                            ME_FIELD(Vehicle, trackTurn, Float, Reliable),
+                                            ME_FIELD(Vehicle, pivotSpeed, Float, Reliable),
                                         });
     registry.add<VehicleWheel>(kVehicleWheelName, {
                                                       ME_FIELD_ENTITY(VehicleWheel, vehicle, Reliable),

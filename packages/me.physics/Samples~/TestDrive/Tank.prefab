@@ -1,0 +1,1602 @@
+{
+  "entities": [
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tank"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Collider": {
+          "shape": 0,
+          "size": [
+            2.4,
+            0.8,
+            5.0
+          ],
+          "center": [
+            0,
+            0.95,
+            0
+          ]
+        },
+        "MultiEngine.RigidBody": {
+          "motion": 2,
+          "mass": 4000,
+          "friction": 0.4
+        },
+        "MultiEngine.Vehicle": {
+          "type": 2,
+          "maxTorque": 500,
+          "minRpm": 500,
+          "maxRpm": 4000,
+          "peakRpm": 2600,
+          "gears": 4,
+          "firstGear": 4.0,
+          "topGear": 1.0,
+          "reverseGear": 4.0,
+          "finalDrive": 6.0,
+          "shiftUpRpm": 3500,
+          "shiftDownRpm": 1000,
+          "drag": 2.0,
+          "steerTime": 0.3
+        }
+      },
+      "id": 1
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Hull"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.9,
+            0.8,
+            4.8
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            0,
+            0.55,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4282804570
+        }
+      },
+      "id": 2
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Turret"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.5,
+            0.55,
+            1.9
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            0,
+            1.35,
+            0.3
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4282145355
+        }
+      },
+      "id": 3
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Barrel"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.16,
+            0.16,
+            2.8
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            0,
+            1.55,
+            -2.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4281484860
+        }
+      },
+      "id": 4
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Fender left"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            0.08,
+            5.0
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            -1.2,
+            0.85,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4282277712
+        }
+      },
+      "id": 5
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel left 1"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            -1.2,
+            0.35,
+            -2.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "drive": 1,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 6
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 6,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 7
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 6,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 8
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel left 2"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            -1.2,
+            0.35,
+            -1.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 9
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 9,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 10
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 9,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 11
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel left 3"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            -1.2,
+            0.35,
+            0.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 12
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 12,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 13
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 12,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 14
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel left 4"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            -1.2,
+            0.35,
+            1.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 15
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 15,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 16
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 15,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 17
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel left 5"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            -1.2,
+            0.35,
+            2.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 18
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 18,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 19
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 18,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 20
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Fender right"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            0.08,
+            5.0
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            1.2,
+            0.85,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4282277712
+        }
+      },
+      "id": 21
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel right 1"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            1.2,
+            0.35,
+            -2.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "drive": 1,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 22
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 22,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 23
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 22,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 24
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel right 2"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            1.2,
+            0.35,
+            -1.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 25
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 25,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 26
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 25,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 27
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel right 3"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            1.2,
+            0.35,
+            0.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 28
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 28,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 29
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 28,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 30
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel right 4"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            1.2,
+            0.35,
+            1.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 31
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 31,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 32
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 31,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 33
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Wheel right 5"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 1,
+          "localPosition": [
+            1.2,
+            0.35,
+            2.0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.VehicleWheel": {
+          "antiRoll": 0,
+          "radius": 0.35,
+          "width": 0.4
+        }
+      },
+      "id": 34
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Tire"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.4,
+            0.7
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 34,
+          "localPosition": [
+            0.2,
+            0,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0.7071067811865476,
+            0.7071067811865476
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4280689443,
+          "mesh": "4d45000000000003"
+        }
+      },
+      "id": 35
+    },
+    {
+      "components": {
+        "MultiEngine.Name": {
+          "text": "Spoke"
+        },
+        "MultiEngine.Transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.44,
+            0.5249999999999999,
+            0.1
+          ]
+        },
+        "MultiEngine.Attachment": {
+          "parent": 34,
+          "localPosition": [
+            0,
+            -0.26249999999999996,
+            0
+          ],
+          "localRotation": [
+            0,
+            0,
+            0,
+            1
+          ]
+        },
+        "MultiEngine.Model": {
+          "tint": 4291018430
+        }
+      },
+      "id": 36
+    }
+  ],
+  "version": 3
+}
