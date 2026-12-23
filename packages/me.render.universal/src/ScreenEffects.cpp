@@ -1,6 +1,7 @@
 #include "ScreenEffects.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -79,6 +80,10 @@ void ScreenEffects::prewarm(rhi::Format color, rhi::Format depth, uint32_t sampl
     if (!post_) return;
     for (const char* e : {"screenpyramid.csDepthPyramid0", "screenpyramid.csDepthPyramid1", "screenhistory.csColorHistory0", "screenhistory.csColorHistory1"})
         screenPipeline(e);
+    if (ctx_->caps().indirectFirstInstance) {
+        screenPipeline("occlusion.csOcclusionPyramid");
+        if (samples > 1) screenPipeline("occlusion.csOcclusionPyramidMS");  // (the first mips only)
+    }
     for (const char* e : {"screenfx.csGTAO", "screenfx.csAOBlur", "screenfx.csSSR", "shadowfx.csDepthRange", "shadowfx.csContactShadows"})
         post_->computePipeline(e);
     post_->graphicsPipeline("screenfx.psDepthOfField", color);
@@ -209,9 +214,9 @@ void ScreenEffects::screenDispatch(rhi::CommandList& cmd, rhi::Pipeline pipeline
 }
 
 bool ScreenEffects::ensure(MipImage& image, const char* name, uint32_t width, uint32_t height, rhi::Format format, rhi::TextureUsage usage,
-                           rhi::VisualizeHint visualize) {
+                           rhi::VisualizeHint visualize, uint32_t maxMips) {
     uint32_t mips = 1;
-    while (mips < kMaxMips && (std::max(width, height) >> mips) >= 1) ++mips;
+    while (mips < maxMips && (std::max(width, height) >> mips) >= 1) ++mips;
     if (image.image && image.width == width && image.height == height && image.format == format) return true;
     destroy(image);
     rhi::TextureDesc td;
@@ -250,7 +255,7 @@ void ScreenEffects::destroy(MipImage& image) {
     if (!image.image) return;
     const MipImage old = image;
     image = MipImage{};
-    for (uint32_t m = 0; m < kMaxMips; ++m)
+    for (uint32_t m = 0; m < kMaxMipViews; ++m)
         if (old.mips[m]) ctx_->destroyView(old.mips[m]);
     if (old.view) ctx_->destroyView(old.view);
     ctx_->destroyTexture(old.image);
@@ -342,6 +347,94 @@ RGTexture ScreenEffects::recordDepthPyramid(RenderGraph& g, uint32_t target, uin
     });
     framePyramid_ = pyramid;
     return pyramid;
+}
+
+// ================================================================================== the occlusion pyramid
+
+bool ScreenEffects::prepareOcclusionPyramid(uint32_t target, uint32_t width, uint32_t height) {
+    frameOcclusionPyramid_ = {};
+    if (!ready_ || !width || !height) return false;
+    TargetState& t = targets_[target];
+    // powers of two, so that a texel of every mip covers whole texels of the one before it
+    const uint32_t w = std::bit_ceil((width + 1) / 2), h = std::bit_ceil((height + 1) / 2);
+    if (!ensure(t.occlusion, "Occlusion Pyramid", w, h, rhi::Format::R32Float, rhi::texture_usage::Storage | rhi::texture_usage::Sampled, rhi::VisualizeHint::Depth,
+                kMaxMipViews)) {
+        destroy(t.occlusion);
+        return false;
+    }
+    if (t.occlusionWidth != width || t.occlusionHeight != height) t.occlusion.valid = false;
+    t.occlusionWidth = width;
+    t.occlusionHeight = height;
+    return true;
+}
+
+ScreenEffects::OcclusionPyramid ScreenEffects::occlusionPyramid(uint32_t target) const {
+    auto it = targets_.find(target);
+    if (it == targets_.end()) return {};
+    const TargetState& t = it->second;
+    return {t.occlusion.view, t.occlusionViewProj, t.occlusionWidth, t.occlusionHeight, t.occlusion.mipCount, t.occlusion.valid};
+}
+
+RGTexture ScreenEffects::occlusionPyramidTexture(RenderGraph& g, uint32_t target) {
+    if (!frameOcclusionPyramid_) frameOcclusionPyramid_ = import(g, "Occlusion Pyramid", targets_[target].occlusion, true);
+    return frameOcclusionPyramid_;
+}
+
+bool ScreenEffects::recordOcclusionPyramid(RenderGraph& g, uint32_t target, uint32_t frameIndex, RGTexture depth, const Mat4& viewProj) {
+    const RGTextureDesc d = g.desc(depth);
+    const bool ms = d.samples > 1;
+    const rhi::Pipeline first = screenPipeline(ms ? "occlusion.csOcclusionPyramidMS" : "occlusion.csOcclusionPyramid");
+    const rhi::Pipeline next = screenPipeline("occlusion.csOcclusionPyramid");
+    TargetState& t = targets_[target];
+    if (!first || !next || !t.occlusion.image || t.occlusionWidth != d.width || t.occlusionHeight != d.height) return false;
+    // four mips per dispatch; the source: the depth buffer, then the last mip written (its part over the screen)
+    struct Step {
+        rhi::Buffer buffer;
+        uint64_t offset = 0;
+        uint32_t width = 0, height = 0;
+    };
+    constexpr uint32_t kSteps = (kMaxMipViews + 3) / 4;
+    std::array<Step, kSteps> steps{};
+    uint32_t w = d.width, h = d.height;
+    for (uint32_t i = 0; i * 4 < t.occlusion.mipCount; ++i) {
+        float size[4];
+        set4(size, static_cast<float>(w), static_cast<float>(h), static_cast<float>(d.samples));
+        steps[i].width = w;
+        steps[i].height = h;
+        if (!uploadParams(frameIndex, size, sizeof(size), steps[i].buffer, steps[i].offset)) return false;
+        w = (w + 15) / 16;
+        h = (h + 15) / 16;
+    }
+    const RGTexture pyramid = occlusionPyramidTexture(g, target);
+    const MipImage img = t.occlusion;
+    ScreenEffects* self = this;
+    g.addPass("Occlusion Pyramid", RGPassType::Compute, [&](RGBuilder& b) -> RGExecute {
+        b.read(depth);
+        b.readWrite(pyramid, RGUsage::StorageReadWrite);
+        b.sideEffects();  // the next frame reads it too
+        return [=](RGContext& c) {
+            for (uint32_t i = 0; i * 4 < img.mipCount; ++i) {
+                if (i > 0)
+                    c.cmd.barrier(rhi::MemoryBarrier{rhi::stage::ComputeShader, rhi::access::ShaderStorageWrite, rhi::stage::ComputeShader,
+                                                     rhi::access::ShaderSampledRead | rhi::access::ShaderStorageRead});
+                ScreenBindings s;
+                s.uniform = steps[i].buffer;
+                s.uniformOffset = steps[i].offset;
+                s.uniformSize = 16;
+                if (i > 0) {
+                    s.textures[0] = img.mips[i * 4 - 1];
+                    s.layouts[0] = rhi::Layout::General;
+                } else {
+                    s.textures[ms ? 1 : 0] = c.view(depth);
+                }
+                for (uint32_t m = 0; m < 4; ++m) s.storage[m] = i * 4 + m < img.mipCount ? img.mips[i * 4 + m] : rhi::TextureView{};
+                self->screenDispatch(c.cmd, i > 0 ? next : first, self->screenSet(frameIndex, s), (steps[i].width + 15) / 16, (steps[i].height + 15) / 16);
+            }
+        };
+    });
+    t.occlusionViewProj = viewProj;
+    t.occlusion.valid = true;
+    return true;
 }
 
 RGTexture ScreenEffects::colorHistory(RenderGraph& g, uint32_t target) {
@@ -447,6 +540,7 @@ void ScreenEffects::destroyTarget(TargetState& t) {
     destroy(t.ssr);
     destroy(t.history);
     destroy(t.pyramid);
+    destroy(t.occlusion);
     destroy(t.contact);
     for (RangeSlot& r : t.range) {
         if (r.readback) ctx_->destroyBuffer(r.readback);

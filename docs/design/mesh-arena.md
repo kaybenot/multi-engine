@@ -50,7 +50,7 @@ This changed the package ABI (20).
 - The Frame Debugger cannot replay a pass captured before a page grew: the buffer is gone, as after a re-import. It says
   so; capture the frame again. A merged draw is listed as "N meshes" with all its entities.
 - While a page grows, the old and the new buffer exist together for a few frames.
-- Local light shadow tiles are drawn from the CPU list (see gpu-driven.md).
+- (Done) Local light shadow tiles are culled on the GPU too (see [gpu-driven.md](gpu-driven.md#6-shadows-of-local-lights)).
 
 ## Tests
 

@@ -80,6 +80,11 @@ struct LightingPathFrame {
     /// Draws the path's items with their G-buffer stage, inside a raster pass whose color targets are the
     /// path's gbufferFormats() in that order and whose depth is `depth` (depth test less-or-equal, depth write on).
     std::function<void(RGContext&)> drawGBuffer;
+    /// Occlusion culling (only set for paths with splitsGBuffer(), and when no prepass did it): drawGBuffer() drew what was
+    /// visible in the last frame. Call this once, right after recording that pass and before anything reads the G-buffer.
+    /// True: record a second G-buffer pass over the same targets (all loaded) that calls drawDisoccluded(); false: it is not needed.
+    std::function<bool()> recordOcclusion;
+    std::function<void(RGContext&)> drawDisoccluded;
     RenderStats* stats = nullptr;        ///< this render()'s counters (draw calls)
 };
 
@@ -98,6 +103,8 @@ public:
     /// shaders/lib/me_gbuffer.slang's three targets). The renderer makes every shader's G-buffer pipeline for them.
     virtual std::span<const rhi::Format> gbufferFormats() const = 0;
     virtual bool acceptsView(const LightingPathView& /*view*/) { return true; }
+    /// recordOpaque() follows LightingPathFrame::recordOcclusion. Otherwise views it lights have no occlusion culling.
+    virtual bool splitsGBuffer() const { return false; }
     virtual bool recordOpaque(const LightingPathFrame& frame) = 0;
     virtual void prewarm(const LightingPathPrewarm& /*p*/) {}
     virtual void dropTarget(uint32_t /*target*/) {}  ///< a render target is gone: what was kept for it

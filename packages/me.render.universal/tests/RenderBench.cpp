@@ -3,7 +3,7 @@
 //   render_bench [--scene simple|many|outdoor|vfx|meshes|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
 //                [--mesh-arena <MB>] (0: every mesh in buffers of its own)
-//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass]
+//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass]
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -92,13 +92,76 @@ Scene meshesScene(SceneRenderer& renderer) {
     return s;
 }
 
+// A city block by block, the camera in a street at eye height: houses hide most of it, and every house is full of
+// furniture (a mesh of its own per kind) that no one sees from outside; 40 street lamps and lit rooms with shadows, some
+// with people walking under them. What occlusion culling and the shadows of local lights on the GPU
+// (docs/design/gpu-driven.md) are for. Only by name (--scene city). Compare with --occlusion-culling off, --gpu-culling off.
+Scene cityScene(SceneRenderer& renderer) {
+    Scene s;
+    s.name = "city";
+    camera(s.view, {2, 1.7f, 4}, {3, 2.2f, -60}, 800.0f);
+    gameLook(s.view.environment);
+    s.view.environment.ambientOcclusion.intensity = 1.0f;
+    s.view.lighting.sunIntensity = 8000.0f;  // evening
+    Rng rng;
+    std::vector<MeshHandle> kinds;
+    for (int i = 0; i < 64; ++i) kinds.push_back(renderer.addMesh(makeSphereMesh(0.5f, 16 + i % 24, 8 + i % 12)));
+    s.items.push_back(box({0, -0.1f, 0}, {400, 0.1f, 400}, 0.4f, 0.4f, 0.42f));
+    uint32_t entity = 1;
+    auto put = [&](DrawItem it) {
+        it.entity = entity++;
+        s.items.push_back(it);
+    };
+    constexpr float kLumens = 4.0f * 3.14159265f * 100000.0f;
+    int lamps = 0;
+    for (int bz = 0; bz < 12; ++bz)
+        for (int bx = 0; bx < 12; ++bx) {
+            const float cx = (static_cast<float>(bx) - 6.0f) * 22.0f + 13.0f, cz = 10.0f - static_cast<float>(bz) * 22.0f;
+            const float height = rng.range(7, 22), r = rng.range(0.4f, 0.9f), g = rng.range(0.4f, 0.8f), b = rng.range(0.4f, 0.7f);
+            for (int side = 0; side < 4; ++side) {  // four walls and a roof
+                const bool alongX = side < 2;
+                const float o = side % 2 == 0 ? 7.0f : -7.0f;
+                put(box({cx + (alongX ? 0.0f : o), 0, cz + (alongX ? o : 0.0f)}, {alongX ? 14.3f : 0.3f, height, alongX ? 0.3f : 14.3f}, r, g, b));
+            }
+            put(box({cx, height, cz}, {14.6f, 0.3f, 14.6f}, 0.3f, 0.3f, 0.32f));
+            for (int i = 0; i < 160; ++i) {
+                const float size = rng.range(0.3f, 1.2f);
+                DrawItem it = box({cx + rng.range(-6, 6), rng.range(0.5f, height - 1), cz + rng.range(-6, 6)}, {size, size, size}, rng.next(), rng.next(), rng.next());
+                it.mesh = kinds[static_cast<size_t>(rng.next() * 63.0f)];
+                put(it);
+            }
+            for (int i = 0; i < 6; ++i)  // posts, bins and benches along the street
+                put(box({cx - 9.0f, 0, cz - 9.0f + 3.0f * static_cast<float>(i)}, {0.3f, rng.range(0.6f, 1.4f), 0.3f}, 0.2f, 0.3f, 0.25f));
+            if (bx >= 3 && bx <= 7 && bz < 8 && lamps < 40) {
+                SceneLight l;
+                l.id = static_cast<uint64_t>(++lamps);
+                l.type = LightType::Point;
+                l.position = {cx - 8.5f, 4.5f, cz};
+                l.intensity = 0.05f * kLumens;
+                l.range = 12.0f;
+                l.castShadows = true;
+                s.view.lighting.lights.push_back(l);
+            }
+        }
+    const size_t walkers = s.items.size();
+    for (int i = 0; i < 24; ++i) put(box({0, 0, 0}, {0.5f, 1.8f, 0.5f}, 0.8f, 0.4f, 0.3f));
+    s.animate = [walkers](Scene& scene, float t) {
+        for (int i = 0; i < 24; ++i) {
+            DrawItem& it = scene.items[walkers + static_cast<size_t>(i)];
+            it.instance.position[0] = 2.5f + 1.5f * std::sin(static_cast<float>(i) * 2.1f);
+            it.instance.position[2] = 6.0f - std::fmod(static_cast<float>(i) * 7.0f + t * 1.4f, 160.0f);
+        }
+    };
+    return s;
+}
+
 struct Result {
     std::string scene;
     std::vector<double> cpuMs;
     std::map<std::string, std::vector<float>> gpu;  // pass -> per measured frame
     std::vector<double> gpuFrame;                   // all passes of a frame
     std::vector<std::string> order;
-    uint32_t drawCalls = 0, instances = 0, passes = 0;
+    uint32_t drawCalls = 0, instances = 0, passes = 0, occluded = 0;
     uint64_t triangles = 0;
     // shadows, mean per measured frame: cascades and local light tiles drawn, tiles kept from earlier frames
     double cascades = 0, cascadesCached = 0, tilesDrawn = 0, tilesCached = 0, shadowDrawCalls = 0, shadowTriangles = 0;
@@ -238,6 +301,7 @@ Result run(AppWindow& app, SceneRenderer& renderer, Scene& s, int warmup, int fr
     const RenderStats& st = renderer.stats();
     r.drawCalls = st.drawCalls;
     r.instances = st.instances;
+    r.occluded = st.occluded;
     r.triangles = st.triangles;
     r.passes = renderer.graph().stats().passes - renderer.graph().stats().culled;
     if (!outDir.empty()) {
@@ -283,7 +347,7 @@ int main(int argc, char** argv) {
     // --render-path deferred: package me.render.deferred; --no-prepass: the effects that need the depth prepass off
     // (AO, SSR, contact shadows): what overdraw costs without it
     RenderPath renderPath = RenderPath::ClusteredForward;
-    GpuWork gpuCulling = GpuWork::Auto, lightAssignment = GpuWork::Auto;
+    GpuWork gpuCulling = GpuWork::Auto, occlusionCulling = GpuWork::Auto, lightAssignment = GpuWork::Auto;
     bool noPrepass = false;
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     float sunStep = 0.0f;
@@ -316,6 +380,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--no-prepass") == 0) noPrepass = true;
         else if (std::strcmp(argv[i], "--render-path") == 0 && i + 1 < argc) renderPath = std::strcmp(argv[++i], "deferred") == 0 ? RenderPath::Deferred : RenderPath::ClusteredForward;
         else if (std::strcmp(argv[i], "--gpu-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], gpuCulling)) ++i;
+        else if (std::strcmp(argv[i], "--occlusion-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], occlusionCulling)) ++i;
         else if (std::strcmp(argv[i], "--light-assignment") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], lightAssignment)) ++i;
         else if (std::strcmp(argv[i], "--crowd-static") == 0) crowdStatic = true;
         else if (std::strcmp(argv[i], "--no-shadow-cache") == 0) noShadowCache = true;
@@ -336,7 +401,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|meshes|city|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -392,6 +457,7 @@ int main(int argc, char** argv) {
     renderer.ensureTarget(W, H);
     renderer.setRenderPath(renderPath);
     renderer.setGpuCulling(gpuCulling);
+    renderer.setOcclusionCulling(occlusionCulling);
     renderer.setLightAssignment(lightAssignment);
     ShadowSettings shadows;
     renderer.setShadowSettings(shadows);
@@ -428,6 +494,7 @@ int main(int argc, char** argv) {
     if (want("forest", true)) scenes.push_back(forestScene(renderer, clipMaterial));
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
     if (which == "meshes") scenes.push_back(meshesScene(renderer));
+    if (which == "city") scenes.push_back(cityScene(renderer));
     if (which == "layers") scenes.push_back(layersScene());  // (by name only: the reference figures of "all" stay comparable)
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);
@@ -514,6 +581,7 @@ int main(int argc, char** argv) {
             sum.tilesCached = r.tilesCached;
             sum.shadowDrawCalls = r.shadowDrawCalls;
             sum.shadowTriangles = r.shadowTriangles;
+            if (r.occluded > 0) std::printf("%-8s        %u of %u instances hidden behind others\n", s.name.c_str(), r.occluded, r.instances);
         }
     md << "\n| scene | CPU record (ms) | GPU frame (ms) | CPU runs | GPU runs | passes | draw calls | instances | triangles | CPU p10 (ms) | GPU p10 (ms) |\n"
           "|---|---|---|---|---|---|---|---|---|---|---|\n";

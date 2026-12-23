@@ -638,6 +638,10 @@ struct Caps {
     // One indirect call draws several argument records (drawCount > 1). Without it the backend
     // records one call per record (same result, more calls). Vulkan: multiDrawIndirect.
     bool multiDrawIndirect = false;
+    // The GPU can say how many records of an indirect call are drawn (drawIndexedIndirectCount). Vulkan:
+    // drawIndirectCount of Vulkan 1.2; WebGPU: no.
+    bool drawIndirectCount = false;
+    uint32_t maxIndirectDraws = 1;     // the most records of one drawIndexedIndirectCount
     bool bufferDeviceAddress = false;  // Full only
     bool timestamps = false;           // GPU timing of passes
     float timestampPeriodNs = 1.0f;

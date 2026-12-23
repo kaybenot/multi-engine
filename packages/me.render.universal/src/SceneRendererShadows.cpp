@@ -50,7 +50,8 @@ void SceneRenderer::planShadows(const SceneView& view, size_t opaqueCount, bool 
         return;  // (the atlas keeps its tiles: nothing is drawn over them)
     }
 
-    selectShadowCasters(view, settings, shadowMaps_.cascadeResolution, shadowMaps_.format, opaqueCount, stats_, build_.gpuCulling);
+    selectShadowCasters(view, settings, shadowMaps_.cascadeResolution, shadowMaps_.format, opaqueCount, stats_, build_.gpuCulling,
+                        [&](uint32_t tiles) { return build_.gpuCulling && reserveTileCulling(build_.frameIndex, opaqueCount, tiles); });
 }
 
 // ================================================================================== visibility
@@ -59,7 +60,8 @@ VisibilitySystem::VisibilitySystem() : shadowPlanner_(std::make_unique<ShadowPla
 VisibilitySystem::~VisibilitySystem() = default;
 
 void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSettings& settings, uint32_t cascadeResolution, rhi::Format shadowFormat,
-                                           size_t opaqueCount, RenderStats& stats, bool cascadesOnGpu) {
+                                           size_t opaqueCount, RenderStats& stats, bool cascadesOnGpu,
+                                           const std::function<bool(uint32_t)>& tilesOnGpu) {
     ShadowPlanner& planner = *shadowPlanner_;
     // casters: opaque items that cast shadows, as bounding spheres (the same mesh fallback as drawing)
     // The bounds (and, below, the tests against the cascades) of an item depend on nothing but the item: scenes with
@@ -157,41 +159,38 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
         ++stats.shadowCascades;
     }
 
-    // atlas tiles: hash what each one shows; unchanged tiles are kept from earlier frames
+    // atlas tiles: one is kept from earlier frames when it is drawn the same way (its place, the light's matrix, the
+    // bias) and no caster that changed since the last frame is, or was, in it. So lights cost nothing per object of the
+    // scene, only per object that changes.
     std::vector<ShadowView>& views = shadowPlanner_->views();
-    localCasters_.clear();
-    std::vector<std::pair<uint32_t, uint32_t>> ranges(views.size());
-    for (size_t v = 0; v < views.size(); ++v) {
-        ShadowView& sv = views[v];
-        Hasher h;
-        h.value(sv.x);
-        h.value(sv.y);
-        h.value(sv.size);
-        h.bytes(&sv.viewProj, sizeof(Mat4));
-        h.value(settings.depthBias);
-        h.value(shadowFormat);
-        bool animated = false;
-        const uint32_t first = static_cast<uint32_t>(localCasters_.size());
-        for (size_t i = 0; i < opaqueCount; ++i) {
-            if (casterRadius_[i] < 0.0f) continue;
-            const Sphere s{casterCenter_[i], casterRadius_[i]};
-            const Vec3 d = s.center - sv.reach.center;
-            const float reach = sv.reach.radius + s.radius;
-            if (dot(d, d) > reach * reach || !sv.frustum.intersects(s, true)) continue;
-            localCasters_.push_back(static_cast<uint32_t>(i));
-            const DrawItem& item = sorted_[i];
-            const ShaderHandle shader = materials_[item.material].shader;
-            h.value(item.mesh);
-            h.value(item.material);
-            h.value(shader);
-            h.bytes(&item.instance, offsetof(SceneInstance, roll) + sizeof(float));  // all but the editor highlight
-            if (shaders_[shader].meta->state.vertexOffset || skinnedItem(i)) animated = true;
-        }
-        if (animated) h.value(ctx_->frameNumber());  // moving vertices: never trust the cached tile
-        sv.hash = h.h;
-        ranges[v] = {first, static_cast<uint32_t>(localCasters_.size()) - first};
+    if (views.empty()) {  // (lastCasterStates_ stays: the next tiles are compared with the frame that drew the last ones)
+        planner.resolveCache(settings.cacheLocalShadows);
+        return;
     }
+    findCasterChanges(opaqueCount);
+    auto touches = [](const ShadowView& sv, const Sphere& s) {
+        const Vec3 d = s.center - sv.reach.center;
+        const float reach = sv.reach.radius + s.radius;
+        return dot(d, d) <= reach * reach && sv.frustum.intersects(s, true);
+    };
+    JobSystem::instance().parallelFor(views.size(), std::max<size_t>(1, 32768 / (casterChanges_.size() + 1)), [&](size_t begin, size_t end, unsigned) {
+        for (size_t v = begin; v < end; ++v) {
+            ShadowView& sv = views[v];
+            Hasher h;
+            h.value(sv.x);
+            h.value(sv.y);
+            h.value(sv.size);
+            h.bytes(&sv.viewProj, sizeof(Mat4));
+            h.value(settings.depthBias);
+            h.value(shadowFormat);
+            sv.hash = h.h;
+            sv.changed = std::any_of(casterChanges_.begin(), casterChanges_.end(), [&](const CasterChange& c) { return touches(sv, {c.center, c.radius}); });
+        }
+    });
     planner.resolveCache(settings.cacheLocalShadows);
+    uint32_t drawnTiles = 0;
+    for (const ShadowView& sv : views) drawnTiles += sv.render ? 1u : 0u;
+    const bool onGpu = drawnTiles > 0 && tilesOnGpu && tilesOnGpu(drawnTiles);
     for (size_t v = 0; v < views.size(); ++v) {
         const ShadowView& sv = views[v];
         if (!sv.render) {
@@ -205,12 +204,74 @@ void VisibilitySystem::selectShadowCasters(const SceneView& view, const ShadowSe
         d.y = sv.y;
         d.size = sv.size;
         d.first = static_cast<uint32_t>(shadowCasters_.size());
-        shadowCasters_.insert(shadowCasters_.end(), localCasters_.begin() + ranges[v].first,
-                              localCasters_.begin() + ranges[v].first + ranges[v].second);
-        d.count = ranges[v].second;
+        if (onGpu) {
+            d.cullView = static_cast<int>(stats.shadowViews);  // (planCulling turns the tile into its culling view)
+        } else {
+            for (size_t i = 0; i < opaqueCount; ++i)
+                if (casterRadius_[i] >= 0.0f && touches(sv, {casterCenter_[i], casterRadius_[i]})) shadowCasters_.push_back(static_cast<uint32_t>(i));
+        }
+        d.count = static_cast<uint32_t>(shadowCasters_.size()) - d.first;
         shadowDraws_.push_back(d);
         ++stats.shadowViews;
     }
+}
+
+void VisibilitySystem::findCasterChanges(size_t opaqueCount) {
+    ME_PROFILE_SCOPE("Render: shadow caster changes");
+    casterChanges_.clear();
+    const uint64_t frame = ctx_->frameNumber();
+    casterStates_.resize(opaqueCount);
+    JobSystem::instance().parallelFor(opaqueCount, 2048, [&](size_t begin, size_t end, unsigned) {
+        for (size_t i = begin; i < end; ++i) {
+            CasterState& c = casterStates_[i];
+            c = {0, casterCenter_[i], casterRadius_[i]};
+            if (casterRadius_[i] < 0.0f) continue;
+            const DrawItem& item = sorted_[i];
+            const ShaderHandle shader = materials_[item.material].shader;
+            // 64 bits at a time (this runs over the whole scene every frame): all of the instance but the editor highlight
+            constexpr size_t kInstanceBytes = offsetof(SceneInstance, roll) + sizeof(float);
+            uint64_t words[(kInstanceBytes + 7) / 8 + 2] = {};
+            words[0] = uint64_t{item.mesh} << 32 | item.material;
+            words[1] = uint64_t{shader} << 32 | item.firstIndex;
+            std::memcpy(words + 2, &item.instance, kInstanceBytes);
+            uint64_t h = 0x9E3779B97F4A7C15ull;
+            for (const uint64_t w : words) {
+                h = (h ^ w) * 0xBF58476D1CE4E5B9ull;
+                h ^= h >> 31;
+            }
+            // moving vertices (wind, a pose): another picture every frame
+            if (shaders_[shader].meta->state.vertexOffset || skinnedItem(i)) h ^= (frame + 1) * 0x94D049BB133111EBull;
+            c.content = h | 1;  // (0: not a caster)
+        }
+    });
+    std::erase_if(casterStates_, [](const CasterState& c) { return c.radius < 0.0f; });
+    // What only one of the two frames has. The scene's order is stable, so most frames differ in a few places: the same
+    // start and end go first, then casters at the same place, and only the rest is compared as sets.
+    const std::vector<CasterState>& now = casterStates_;
+    const std::vector<CasterState>& last = lastCasterStates_;
+    size_t begin = 0, nowEnd = now.size(), lastEnd = last.size();
+    while (begin < nowEnd && begin < lastEnd && now[begin].content == last[begin].content) ++begin;
+    while (nowEnd > begin && lastEnd > begin && now[nowEnd - 1].content == last[lastEnd - 1].content) --nowEnd, --lastEnd;
+    std::vector<CasterState> came, went;
+    const bool aligned = nowEnd == lastEnd;
+    for (size_t i = begin; i < nowEnd; ++i)
+        if (!aligned || now[i].content != last[i].content) came.push_back(now[i]);
+    for (size_t i = begin; i < lastEnd; ++i)
+        if (!aligned || now[i].content != last[i].content) went.push_back(last[i]);
+    auto less = [](const CasterState& a, const CasterState& b) { return a.content < b.content; };
+    std::sort(came.begin(), came.end(), less);
+    std::sort(went.begin(), went.end(), less);
+    size_t a = 0, b = 0;
+    while (a < came.size() || b < went.size()) {
+        if (a < came.size() && b < went.size() && came[a].content == went[b].content) {
+            ++a, ++b;
+            continue;
+        }
+        const bool takeCame = b == went.size() || (a < came.size() && came[a].content < went[b].content);
+        const CasterState& c = takeCame ? came[a++] : went[b++];
+        casterChanges_.push_back({c.center, c.radius});
+    }
+    casterStates_.swap(lastCasterStates_);
 }
 
 // ================================================================================== shadow pass (recording)
@@ -311,30 +372,43 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
     }
 
     // --- local light atlas: only the tiles that changed; the rest keep what earlier frames drew
+    // (Those the GPU culls go in chunks that share the memory for the results: cull some, draw them, cull the next ones.)
     if (anyTile) {
-        rhi::RenderingInfo ri;
-        ri.width = ri.height = shadowMaps_.atlasSize;
-        ri.hasDepth = true;
-        ri.depth.view = shadowMaps_.atlas.view;
-        ri.depth.layout = rhi::Layout::DepthStencilAttachment;
-        ri.depth.load = rhi::LoadOp::Load;
-        ri.depth.store = rhi::StoreOp::Store;
-        ri.depthFormat = shadowMaps_.format;
+        std::vector<const ShadowDraw*> tiles;
+        for (const ShadowDraw& d : shadowDraws_)
+            if (d.layer < 0) tiles.push_back(&d);
+        const bool culled = tiles.front()->cullView >= 0;  // (all of them or none)
+        const size_t chunk = culled ? std::max(build_.tilesPerChunk, 1u) : tiles.size();
         cmd.beginLabel("Atlas tiles");
-        cmd.beginRendering(ri);
-        uint32_t tile = 0;
-        for (const ShadowDraw& d : shadowDraws_) {
-            if (d.layer >= 0) continue;
-            rhi::ScopedLabel label(cmd, "Atlas tile", tile++, 0u);
-            viewport(d.x, d.y, d.size);
-            rhi::ClearAttachment clear;
-            clear.aspect = rhi::aspect::Depth;
-            clear.depth = 1.0f;
-            const rhi::ClearRect rect{{static_cast<int32_t>(d.x), static_cast<int32_t>(d.y), d.size, d.size}, 0, 1};
-            cmd.clearAttachments(std::span<const rhi::ClearAttachment>(&clear, 1), std::span<const rhi::ClearRect>(&rect, 1));
-            drawCasters(d);
+        for (size_t first = 0; first < tiles.size(); first += chunk) {
+            const size_t end = std::min(first + chunk, tiles.size());
+            if (culled) recordTileCulling(cmd, static_cast<uint32_t>(first), static_cast<uint32_t>(end - first));
+            if (first > 0)  // the same atlas again
+                cmd.barrier(rhi::MemoryBarrier{rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests, rhi::access::DepthStencilAttachmentWrite,
+                                               rhi::stage::EarlyFragmentTests | rhi::stage::LateFragmentTests,
+                                               rhi::access::DepthStencilAttachmentRead | rhi::access::DepthStencilAttachmentWrite});
+            rhi::RenderingInfo ri;
+            ri.width = ri.height = shadowMaps_.atlasSize;
+            ri.hasDepth = true;
+            ri.depth.view = shadowMaps_.atlas.view;
+            ri.depth.layout = rhi::Layout::DepthStencilAttachment;
+            ri.depth.load = rhi::LoadOp::Load;
+            ri.depth.store = rhi::StoreOp::Store;
+            ri.depthFormat = shadowMaps_.format;
+            cmd.beginRendering(ri);
+            for (size_t t = first; t < end; ++t) {
+                const ShadowDraw& d = *tiles[t];
+                rhi::ScopedLabel label(cmd, "Atlas tile", static_cast<uint32_t>(t), 0u);
+                viewport(d.x, d.y, d.size);
+                rhi::ClearAttachment clear;
+                clear.aspect = rhi::aspect::Depth;
+                clear.depth = 1.0f;
+                const rhi::ClearRect rect{{static_cast<int32_t>(d.x), static_cast<int32_t>(d.y), d.size, d.size}, 0, 1};
+                cmd.clearAttachments(std::span<const rhi::ClearAttachment>(&clear, 1), std::span<const rhi::ClearRect>(&rect, 1));
+                drawCasters(d);
+            }
+            cmd.endRendering();
         }
-        cmd.endRendering();
         cmd.endLabel();
     }
 }

@@ -32,7 +32,8 @@ CaptureEventKind kindOf(rhi::cmd::Op op) {
         case Op::Draw:
         case Op::DrawIndexed:
         case Op::DrawIndirect:
-        case Op::DrawIndexedIndirect: return CaptureEventKind::Draw;
+        case Op::DrawIndexedIndirect:
+        case Op::DrawIndexedIndirectCount: return CaptureEventKind::Draw;
         case Op::Dispatch:
         case Op::DispatchIndirect: return CaptureEventKind::Dispatch;
         case Op::CopyBuffer:
@@ -591,6 +592,12 @@ void FrameCapture::collectReferences(const CapturePass& pass) {
             case Op::BindIndexBuffer: buffer(rhi::readCmd<rhi::cmd::BindIndexBuffer>(d).buffer); break;
             case Op::DrawIndirect:
             case Op::DrawIndexedIndirect: buffer(rhi::readCmd<rhi::cmd::DrawIndirect>(d).buffer); break;
+            case Op::DrawIndexedIndirectCount: {
+                const auto c = rhi::readCmd<rhi::cmd::DrawIndirectCount>(d);
+                buffer(c.buffer);
+                buffer(c.countBuffer);
+                break;
+            }
             case Op::DispatchIndirect: buffer(rhi::readCmd<rhi::cmd::DispatchIndirect>(d).buffer); break;
             case Op::BeginRendering: {
                 const auto ri = rhi::readCmd<rhi::RenderingInfo>(d);

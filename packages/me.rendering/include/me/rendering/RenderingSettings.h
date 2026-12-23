@@ -189,9 +189,12 @@ struct RenderingSettings {
     uint32_t maxLights = 4096;           // point / spot / area lights drawn per frame (nearest first)
     // Lights -> clusters on the GPU (compute; Auto: from 128 lights in view) or the CPU.
     GpuWork lightAssignment = GpuWork::Auto;
-    // Culling of the camera and the shadow cascades on the GPU, drawn with (multi-)draw indirect
+    // Culling of the camera, the shadow cascades and the local lights' shadows on the GPU, drawn with (multi-)draw indirect
     // (Auto: from 256 opaque objects, on devices with indirect first instance: Vulkan).
     GpuWork gpuCulling = GpuWork::Auto;
+    // Objects hidden behind others are not drawn (needs culling on the GPU; the picture is the same).
+    // Auto: from 1024 opaque objects; On: whenever the GPU culls.
+    GpuWork occlusionCulling = GpuWork::Auto;
     // Static meshes share vertex and index buffers, so that one multi-draw covers different meshes of a material:
     // how big such a buffer gets (MB, vertices and indices each) before another one is added. A mesh that is bigger
     // gets one of its size. 0: every mesh has buffers of its own.

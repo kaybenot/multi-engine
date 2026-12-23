@@ -65,6 +65,7 @@ const char* opName(rhi::cmd::Op op) {
         case Op::DrawIndexed: return "DrawIndexed";
         case Op::DrawIndirect: return "DrawIndirect";
         case Op::DrawIndexedIndirect: return "DrawIndexedIndirect";
+        case Op::DrawIndexedIndirectCount: return "DrawIndexedIndirectCount";
         case Op::Dispatch: return "Dispatch";
         case Op::DispatchIndirect: return "DispatchIndirect";
         case Op::SetViewport: return "SetViewport";
@@ -869,7 +870,8 @@ std::string FrameDebuggerView::eventText(const CapturePass& p, uint32_t event, c
             return trf("DrawIndexed {} indices x {} — {}", c.indexCount, c.instanceCount, who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
         }
         case Op::DrawIndirect:
-        case Op::DrawIndexedIndirect: return std::format("{} — {}", opName(e.op), who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
+        case Op::DrawIndexedIndirect:
+        case Op::DrawIndexedIndirectCount: return std::format("{} — {}", opName(e.op), who.empty() ? pipelineName(rhi::BindPoint::Graphics) : who);
         case Op::Dispatch: {
             const auto c = rhi::readCmd<rhi::cmd::Dispatch>(d);
             return trf("Dispatch {}x{}x{} — {}{}", c.x, c.y, c.z, pipelineName(rhi::BindPoint::Compute), who.empty() ? "" : " " + who);

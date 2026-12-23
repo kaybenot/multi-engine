@@ -93,6 +93,7 @@ public:
     // a G-buffer has one sample per pixel: views with MSAA are lit forward
     bool acceptsView(const LightingPathView& view) override { return view.samples <= 1; }
 
+    bool splitsGBuffer() const override { return true; }
     bool recordOpaque(const LightingPathFrame& f) override {
         if (!f.graph || !f.color || !f.depth || f.items == 0 || !f.frameSet || !f.frameOffset || !f.drawGBuffer) return false;
         RenderGraph& g = *f.graph;
@@ -109,6 +110,13 @@ public:
             b.setDepth(f.depth, f.depthLoad, 1.0f, true);
             return [drawGBuffer](RGContext& c) { drawGBuffer(c); };
         });
+        if (f.recordOcclusion && f.recordOcclusion()) {  // what the last frame hid and this one shows
+            g.addPass("G-Buffer (Disoccluded)", RGPassType::Raster, [&](RGBuilder& b) -> RGExecute {
+                for (uint32_t i = 0; i < 3; ++i) b.setColor(i, targets[i], RGLoad::Load);
+                b.setDepth(f.depth, RGLoad::Load, 1.0f, true);
+                return [draw = f.drawDisoccluded](RGContext& c) { draw(c); };
+            });
+        }
         const uint32_t frameIndex = f.frameIndex;
         const rhi::ResourceSet* frameSet = f.frameSet;
         const size_t* frameOffset = f.frameOffset;

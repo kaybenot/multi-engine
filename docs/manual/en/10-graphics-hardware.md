@@ -45,6 +45,7 @@ The project's and the player's settings are preferences: when that API cannot ru
 | Water | as in the quality settings | low quality (≤ 1) |
 | Materials and Shader Graph, VFX Graph, terrain, TAA, MSAA, post-processing, depth of field, motion blur, UI, renderer features | full | full |
 | Light assignment and culling on the GPU (multi-draw indirect) | yes | yes (Vulkan); WebGPU culls on the CPU |
+| Occlusion culling | yes | yes (Vulkan); not on WebGPU |
 
 The renderer applies these limits itself; `SceneRenderer::quality()` returns what it really draws. A game may hide options that are not there on Compat (`Graphics.Tier == GraphicsTier.Compat`).
 
@@ -53,11 +54,13 @@ The renderer applies these limits itself; `SceneRenderer::quality()` returns wha
 Two jobs of the renderer can run on the CPU or on the GPU (Project Settings → Rendering → **Light assignment** and **Culling**; Auto by default):
 
 - **Light assignment** sorts the lights of a view into the clusters of clustered forward lighting. On the GPU a compute shader does it, one thread per cluster, which pays off with many lights: Auto uses it from 128 lights in view. A cluster keeps up to 256 lights on the GPU.
-- **Culling** drops objects outside the camera and outside each sun shadow cascade. On the GPU a compute shader tests every object's bounding sphere and writes the visible ones and the draw arguments, and objects of one material are drawn with one multi-draw indirect call, whatever static meshes they have (see the mesh arena below). Auto uses it from 256 objects, on devices with indirect draws that start at an instance (every Vulkan device the engine runs on; not WebGPU, which culls on the CPU). The tiles of local light shadows are still chosen on the CPU, where their caching lives.
+- **Culling** drops objects outside the camera, outside each sun shadow cascade and outside the shadows of local lights. On the GPU a compute shader tests every object's bounding sphere and writes the visible ones and the draw arguments, and objects of one material are drawn with one multi-draw indirect call, whatever static meshes they have (see the mesh arena below). Auto uses it from 256 objects, on devices with indirect draws that start at an instance (every Vulkan device the engine runs on; not WebGPU, which culls on the CPU). The shadow of a local light is only drawn again when something in it moved, appeared or disappeared, so lamps in a quiet street cost almost nothing.
 
-**Mesh arena** (the setting below Culling): static meshes share vertex and index buffers, so one call can draw many different models of a material. The number is how big a shared buffer gets (128 MB by default, for vertices and indices each) before another one is added; with more buffers there are a few more draw calls, nothing else changes. A bigger mesh gets a buffer of its own size, and 0 gives every mesh its own buffers. To get the most out of it, let models share materials (`MaterialValues` keeps their colors different). Skinned meshes are drawn one by one. Not used on WebGPU.
+**Occlusion culling** (the setting below Culling): objects hidden behind others, such as the rooms behind a wall or the houses behind the first row, are not drawn. The picture stays the same: what comes into view is found in the same frame, so nothing appears late. There is nothing to bake and nothing to mark, every opaque object and the terrain hide what is behind them. It works where the GPU culls. Auto uses it from 1024 objects; **Off** can be faster in open scenes where little is hidden, **On** uses it for small scenes too. "Occluded instances" in the performance statistics says how many objects it left out. Objects whose material moves vertices (wind, waves) are always drawn.
 
-Both give the same picture as the CPU. The Profiler shows them as the passes "Light Clusters" and "GPU Culling"; the draw call count drops with GPU culling. The design and its limits: `docs/design/gpu-driven.md` in the engine's repository.
+**Mesh arena** (the setting below Occlusion culling): static meshes share vertex and index buffers, so one call can draw many different models of a material. The number is how big a shared buffer gets (128 MB by default, for vertices and indices each) before another one is added; with more buffers there are a few more draw calls, nothing else changes. A bigger mesh gets a buffer of its own size, and 0 gives every mesh its own buffers. To get the most out of it, let models share materials (`MaterialValues` keeps their colors different). Skinned meshes are drawn one by one. Not used on WebGPU.
+
+Both give the same picture as the CPU. The Profiler shows them as the passes "Light Clusters", "GPU Culling" and "Occlusion Culling"; the draw call count drops with GPU culling. The design and its limits: `docs/design/gpu-driven.md` in the engine's repository.
 
 ## Testing without other hardware
 

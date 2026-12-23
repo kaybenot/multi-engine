@@ -70,6 +70,7 @@ struct DeviceSupport {
     bool discrete = false;
     uint32_t queueFamily = 0;
     bool dynamicRendering = false, sync2 = false, bufferDeviceAddress = false;
+    bool drawIndirectCount = false;                    // Vulkan 1.2
     bool extDynamicRendering = false, extSync2 = false;  // from extensions (Vulkan 1.2)
     std::vector<std::string> missing;      // for the Compat tier (then the device cannot be used at all)
     std::vector<std::string> missingFull;  // for the Full tier
@@ -144,6 +145,7 @@ DeviceSupport probeDevice(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t m
     s.sync2 = core13 ? f13.synchronization2 == VK_TRUE : extSync2 && sync2.synchronization2 == VK_TRUE;
     s.extDynamicRendering = !core13 && s.dynamicRendering;
     s.extSync2 = !core13 && s.sync2;
+    s.drawIndirectCount = f12.drawIndirectCount == VK_TRUE;
     s.bufferDeviceAddress = f12.bufferDeviceAddress == VK_TRUE;
     if (!s.dynamicRendering) s.missingFull.push_back(core13 ? "dynamic rendering" : VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME);
     if (!s.sync2) s.missingFull.push_back(core13 ? "synchronization2" : VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
@@ -406,6 +408,8 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
         // Buffer device addresses (Full): VFX Graph's Position: Mesh reads a mesh's vertices through a pointer.
         // Descriptor indexing and timeline semaphores are not used by the renderer (docs/design/rhi.md).
         f12.bufferDeviceAddress = caps_.tier == rhi::Tier::Full ? VK_TRUE : VK_FALSE;
+        // GPU culling: how many of its draws are not empty is counted on the GPU
+        f12.drawIndirectCount = chosen.drawIndirectCount ? VK_TRUE : VK_FALSE;
     }
     // Optional core features: depth clamp keeps shadow casters behind a cascade's near plane.
     VkPhysicalDeviceFeatures supported{};
@@ -477,6 +481,7 @@ bool VulkanContext::init(SDL_Window* window, const ContextSettings& settings, st
     caps_.depthClamp = supported.depthClamp == VK_TRUE;
     caps_.indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
     caps_.multiDrawIndirect = supported.multiDrawIndirect == VK_TRUE;
+    caps_.drawIndirectCount = apiVersion_ >= VK_API_VERSION_1_2 && chosen.drawIndirectCount && caps_.multiDrawIndirect && vkCmdDrawIndexedIndirectCount;
     caps_.apiVersion = "Vulkan " + versionText(chosen.apiVersion);
     fillCaps(supported.shaderInt64 == VK_TRUE);
     caps_.debugMarkers = debugUtils_ && vkCmdBeginDebugUtilsLabelEXT && vkSetDebugUtilsObjectNameEXT;
