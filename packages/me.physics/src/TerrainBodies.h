@@ -83,6 +83,8 @@ public:
     // A query looks at this box, or sweeps `extent` around a line (all of it is loaded before this returns).
     void needBox(const JPH::AABox& box);
     void needSweep(JPH::Vec3 from, JPH::Vec3 to, JPH::Vec3 extent);
+    // Held by a query while it looks at the bodies: another thread's query adds a terrain only between them.
+    std::shared_lock<std::shared_mutex> reading() const { return streaming_ ? std::shared_lock(mutex_) : std::shared_lock<std::shared_mutex>(); }
     // The nearest hit of a sweep: `cast` looks (returns the fraction of the way to the nearest hit, > 1: none)
     // and is asked again only while a terrain that is not loaded could be hit before that.
     template <class Cast>
@@ -94,7 +96,10 @@ public:
         std::vector<std::pair<float, uint32_t>> missing = missingAlong(from, to, extent);
         size_t next = 0;
         for (;;) {
-            const float hit = cast();
+            const float hit = [&] {
+                const auto lock = reading();
+                return cast();
+            }();
             if (next == missing.size() || hit <= missing[next].first) return;
             load(missing[next++].second);
         }

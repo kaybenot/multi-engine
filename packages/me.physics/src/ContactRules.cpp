@@ -172,10 +172,12 @@ void ContactRules::setReporting(EntityId e, bool on) {
 
 void ContactRules::OnContactAdded(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) {
     applySurfaces(a, b, manifold, settings);
+    pairs_.OnContactAdded(a, b, manifold, settings);
     if (!reporting_.empty()) record(a, b, manifold, settings);
 }
 void ContactRules::OnContactPersisted(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) {
     applySurfaces(a, b, manifold, settings);
+    pairs_.OnContactPersisted(a, b, manifold, settings);
     if (!reporting_.empty()) record(a, b, manifold, settings);
 }
 

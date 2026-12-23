@@ -35,7 +35,7 @@ inline EntityId partOf(const JPH::Body& body, const JPH::SubShapeID& id) {
 
 class ContactRules final : public JPH::ContactListener, public JPH::CharacterContactListener {
 public:
-    // `pairs` is asked first whether two bodies collide at all.
+    // `pairs` is asked first whether two bodies collide at all, and last about how.
     ContactRules(JPH::PhysicsSystem& system, JPH::ContactListener& pairs) : system_(system), pairs_(pairs) {}
 
     // ---- between steps

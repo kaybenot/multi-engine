@@ -242,11 +242,16 @@ bool TerrainBodies::makeBody(Tile& t) {
 
 void TerrainBodies::load(uint32_t index) {
     Tile& t = *tiles_[index];
-    std::unique_lock lock(mutex_);
-    t.used = clock_;
-    if (!t.body.IsInvalid()) return;
+    t.used.store(clock_, std::memory_order_relaxed);
+    {
+        std::shared_lock lock(mutex_);
+        if (!t.body.IsInvalid()) return;
+    }
     ME_PROFILE_SCOPE("Physics: load terrain");
-    t.ref = AssetManager::instance().loadFresh<HeightFieldShapeAsset>(t.asset);
+    AssetRef<HeightFieldShapeAsset> shape = AssetManager::instance().loadFresh<HeightFieldShapeAsset>(t.asset);  // (other queries go on meanwhile)
+    std::unique_lock lock(mutex_);
+    if (!t.body.IsInvalid()) return;
+    t.ref = std::move(shape);
     makeBody(t);
 }
 

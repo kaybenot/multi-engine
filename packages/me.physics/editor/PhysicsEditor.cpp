@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ColliderEditor.h"
+#include "VehicleEditor.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
@@ -142,6 +143,8 @@ public:
             return customizeSurfaceField(f, out);
         } else if (c.name == kJointName) {
             return customizeJointField(f, *reinterpret_cast<const Joint*>(data), out);
+        } else if (customizeVehicleField(c, f, data, out)) {
+            return true;
         } else if (c.name == kCharacterControllerName) {
             if (f.name == "grounded") {
                 out.kind = FieldWidget::Kind::Checkbox;
@@ -552,6 +555,7 @@ public:
 
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kJointName) return drawJointExtras(world, e);
+        if (c.name == kVehicleName || c.name == kVehicleWheelName) return drawVehicleExtras(*context_, world, e, c);
         if (c.name == kSplineName) return splines_.drawInspector(world, e);
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
             if (shapesOfBody(world, e).empty()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
@@ -858,6 +862,7 @@ public:
         });
         registerColliderTool(tools);
         registerJointTool(tools);
+        registerVehicleTool(*context_, tools);
         splines_.registerTools(tools);
     }
 
@@ -1303,6 +1308,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         }
     };
 
+    drawVehicles(view, viewer, showAll());
     splines_.drawCurves(view, showAll());
     // joints: the selected entity's, and every joint while all colliders are shown
     if (const ComponentId jointId = reg.idOf(kJointName); jointId != kInvalidComponent) {

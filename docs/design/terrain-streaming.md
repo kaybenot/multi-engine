@@ -81,6 +81,10 @@ a body only while something needs it:
 - **Sleeping bodies** need nothing: the ground returns before the step in which they wake up. A body that another one wakes in
   the middle of a step falls for the rest of that step (a few millimeters).
 
+Queries of several threads: Jolt lets bodies be added while others look at them, but by reading and writing the same memory without
+a lock. A query holds a shared lock while it looks at the bodies, and the one that adds a terrain waits for them (the file is read
+before that).
+
 Terrains needed at once by many bodies (objects spawned all over the map in one step) are read on all cores.
 
 Over the limit, terrains not needed for 5 s go, the longest unused first; bodies sleeping on them are not woken. Game code sees no

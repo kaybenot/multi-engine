@@ -15,6 +15,8 @@ namespace me {
 
 // Collider, RigidBody, PhysicsSurface, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
+// Vehicle, VehicleWheel, VehicleState (called by the one above).
+void registerVehicleComponents(ComponentRegistry& registry);
 
 class JoltPhysicsWorld final : public PhysicsWorld {
 public:
@@ -50,8 +52,19 @@ public:
     void explode(Vec3 center, float radius, float impulse, float lift = 0.0f, EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) override;
     void setSleeping(EntityId e, bool sleeping) override;
     bool bodyState(EntityId e, BodyState& out) const override;
+    bool hasVehicle(EntityId e) const override;
+    int simulationSteps(float dt) const override;
+    void setVehicleControls(EntityId e, std::span<const VehicleControls> steps) override;
+    bool vehicleSnapshot(EntityId e, VehicleSnapshot& out) const override;
+    void setVehicleSnapshot(EntityId e, const VehicleSnapshot& state) override;
+    void predictVehicles(std::span<const EntityId> vehicles) override;
+    void beginVehicleSteps(World& world) override;
+    void stepVehicles(float dt) override;
+    void endVehicleSteps() override;
+    void showVehicles(World& world, float dt, const PoseSource& pose, float alpha) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;
+    size_t vehicleCount() const;  // vehicles that are simulated here
     size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
     // The curve of an entity's Spline in a world of this physics (kept until it changes); null: none. Any thread.
     std::shared_ptr<const SplineCurve> splineCurve(const World& world, EntityId spline);
