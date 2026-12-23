@@ -2,6 +2,7 @@
 //
 //   render_bench [--scene simple|many|outdoor|vfx|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
+//                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass]
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
 // --compare: after measuring, compares each scene's last frame with <folder>/<scene>.ppm (reference
@@ -32,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "DeferredLighting.h"
 #include "TerrainRenderer.h"
 #include "TerrainRendering.h"
 #include "VfxRendering.h"
@@ -258,6 +260,11 @@ int main(int argc, char** argv) {
     // --clip-leaves: the forest's leaf cards with an alpha-clipped material; --prepass-clip: alpha-clipped
     // shaders in the depth prepass (what screen-space GI turns on; docs/design/ssgi.md §2.2)
     bool clipLeaves = false, prepassClip = false;
+    // --render-path deferred: package me.render.deferred; --no-prepass: the effects that need the depth prepass off
+    // (AO, SSR, contact shadows): what overdraw costs without it
+    RenderPath renderPath = RenderPath::ClusteredForward;
+    GpuWork gpuCulling = GpuWork::Auto, lightAssignment = GpuWork::Auto;
+    bool noPrepass = false;
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
@@ -284,6 +291,10 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--shaders") == 0 && i + 1 < argc) shaderDir = argv[++i];
         else if (std::strcmp(argv[i], "--cascades") == 0 && i + 1 < argc) cascadeOverride = std::clamp(std::atoi(argv[++i]), 1, 4);
         else if (std::strcmp(argv[i], "--no-fit") == 0) noFit = true;
+        else if (std::strcmp(argv[i], "--no-prepass") == 0) noPrepass = true;
+        else if (std::strcmp(argv[i], "--render-path") == 0 && i + 1 < argc) renderPath = std::strcmp(argv[++i], "deferred") == 0 ? RenderPath::Deferred : RenderPath::ClusteredForward;
+        else if (std::strcmp(argv[i], "--gpu-culling") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], gpuCulling)) ++i;
+        else if (std::strcmp(argv[i], "--light-assignment") == 0 && i + 1 < argc && gpuWorkFromName(argv[i + 1], lightAssignment)) ++i;
         else if (std::strcmp(argv[i], "--crowd-static") == 0) crowdStatic = true;
         else if (std::strcmp(argv[i], "--no-shadow-cache") == 0) noShadowCache = true;
         else if (std::strcmp(argv[i], "--staggered") == 0) staggered = true;
@@ -303,7 +314,7 @@ int main(int argc, char** argv) {
         else if (std::string flagError; parseGraphicsFlag(argv[i], graphics, &flagError)) {
             if (!flagError.empty()) std::printf("%s\n", flagError.c_str());
         } else {
-            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
+            std::printf("usage: render_bench [--scene simple|many|outdoor|vfx|interior|forest|crowd|layers|base|new|all] [--frames N] [--warmup N] [--runs N] [--vfx <dir>] [--out <dir>] [--validation] [--render-path forward|deferred] [--gpu-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass] [--cascades N] [--moving-sun [seconds]] [--tier=auto|full|compat] [--rhi=vulkan|webgpu|webgpu-d3d11|...]\n");
             return 2;
         }
     }
@@ -315,6 +326,7 @@ int main(int argc, char** argv) {
     registerTerrainRendering();
     registerWaterRendering();
     registerVfxRendering();
+    deferred::registerDeferredLighting();
 #ifdef ME_WEBGPU_BACKEND
     registerWebGpuBackend();
 #endif
@@ -355,6 +367,9 @@ int main(int argc, char** argv) {
     };
     renderer.setAssetLoader(loader);
     renderer.ensureTarget(W, H);
+    renderer.setRenderPath(renderPath);
+    renderer.setGpuCulling(gpuCulling);
+    renderer.setLightAssignment(lightAssignment);
     ShadowSettings shadows;
     renderer.setShadowSettings(shadows);
 
@@ -389,6 +404,7 @@ int main(int argc, char** argv) {
     renderer.setPrepassAlphaClip(prepassClip);
     if (want("forest", true)) scenes.push_back(forestScene(renderer, clipMaterial));
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
+    if (which == "layers") scenes.push_back(layersScene());  // (by name only: the reference figures of "all" stay comparable)
     if (cascadeOverride > 0)
         for (Scene& s : scenes) s.shadows.cascadeCount = static_cast<uint32_t>(cascadeOverride);
     for (Scene& s : scenes) {
@@ -396,6 +412,11 @@ int main(int argc, char** argv) {
         if (staggered) s.shadows.cascadeUpdate = CascadeUpdate::Staggered;
         if (everyFrame) s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
         if (contact) s.shadows.contact.enabled = true;
+        if (noPrepass) {
+            s.view.environment.ambientOcclusion.intensity = 0.0f;
+            s.view.environment.ssr.enabled = 0;
+            s.shadows.contact.enabled = false;
+        }
         s.shadows.sunDirectionStep = sunStep;
         if (noShadowCache) s.shadows.cacheLocalShadows = false;
         if (ssgi >= 0) {
