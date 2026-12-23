@@ -12,12 +12,19 @@
 // same detail on screen whatever the camera) and Terrain::detail. The shadow cascades draw the
 // patches the camera chose that fall inside them.
 //
-// Data on the GPU per terrain: heights (R32F, read exactly in the vertex stage), the derived map
+// Far away a terrain is drawn from a coarser copy of its data (TerrainStore::lod: half the samples a side per
+// level): what is on the GPU depends on what is near, not on how large the world is. The copies have the same
+// heights where they have samples and are used only where the geometry's level of detail is at least as coarse,
+// so terrains meet without cracks whatever copy each one uses. Copies are read in the background and go to the
+// GPU in slices (TerrainSettings::uploadMegabytes per frame); until one is there the next best is drawn.
+//
+// Data on the GPU per terrain and copy: heights (R32F, read exactly in the vertex stage), the derived map
 // (normal, curvature, holes), the paint planes (a 4-layer array). Brush strokes only upload what
 // changed (TerrainData::changesSince), in a transfer pass at the start of the frame; whole maps
 // (a terrain seen the first time) are uploaded at once. Per material: the layers' textures
 // resampled into two texture arrays (albedo + height, normal + occlusion + smoothness), rebuilt
 // when its textures change; its rules go up as a uniform block every frame (cheap to tweak).
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -32,6 +39,7 @@
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainData.h"
 #include "me/terrain/TerrainMaterial.h"
+#include "me/terrain/TerrainStore.h"
 
 namespace me::render {
 
@@ -56,6 +64,7 @@ public:
         Vec3 camera;
         Mat4 viewProj;                                     // culling (without jitter)
         float lodScale = 1.0f;                             // view resolution / field of view
+        float farPlane = 1000.0f;
         const std::vector<ShadowCascade>* cascades = nullptr;  // main light cascades drawn this frame
     };
     // Uploads what changed, chooses the patches of the camera and the cascades. False: nothing to draw.
@@ -75,6 +84,10 @@ public:
     struct Stats {
         uint32_t terrains = 0, patches = 0, drawCalls = 0, shadowDrawCalls = 0;
         uint64_t triangles = 0, shadowTriangles = 0;
+        uint32_t waiting = 0;      // terrains drawn from another copy than they should (still loading)
+        uint32_t skipped = 0;      // terrains in view with nothing to draw yet
+        uint32_t copies = 0;       // on the GPU
+        uint64_t gpuBytes = 0;     // of their maps
     };
     const Stats& stats() const { return stats_; }
 
@@ -89,11 +102,19 @@ private:
         uint64_t size = 0;
     };
     struct GpuData {
-        std::shared_ptr<TerrainData> data;
+        std::shared_ptr<const TerrainData> data;
         uint64_t version = 0;  // TerrainData::version() uploaded
-        uint32_t resolution = 0, paintResolution = 0;
+        uint32_t resolution = 0, paintResolution = 0, planes = 0;
         Image heights, derived, paint;
+        bool written[3] = {};  // heights, derived, paint: the image has been copied into (its layout)
+        bool complete = false;  // everything is there: it can be drawn
+        uint32_t part = 0, row = 0;  // while it goes up in slices: heights, derived, the paint planes; rows done
         uint64_t lastUsed = 0;
+        uint64_t bytes() const { return uint64_t{resolution} * resolution * 8 + uint64_t{paintResolution} * paintResolution * 4 * planes; }
+    };
+    static constexpr uint32_t kMaxCopies = 8;  // TerrainData::lodCount(kMaxResolution) = 7
+    struct GpuTile {
+        std::unique_ptr<GpuData> copies[kMaxCopies];
     };
     struct GpuMaterial {
         uint64_t textureKey = 0;  // textures and their size the arrays were built from
@@ -120,16 +141,24 @@ private:
     };
     struct Upload {
         rhi::Texture image;
+        rhi::Buffer from;
         std::vector<rhi::BufferTextureCopy> copies;
         uint32_t layers = 1;
+        bool fresh = false;  // never written before (no layout yet)
     };
 
     bool createImage(Image& out, const char* name, rhi::Format format, uint32_t width, uint32_t height, uint32_t layers, uint32_t mips, bool array);
     void destroyImage(Image& image);
     bool createBuffer(Buffer& out, const char* name, uint64_t bytes, rhi::BufferUsage usage, bool hostVisible);
     void destroyBuffer(Buffer& b);
-    GpuData* dataFor(uint64_t asset, const std::shared_ptr<TerrainData>& data);
+    // The copy of a terrain to draw now (nullptr: none yet), asking for the one it should be.
+    GpuData* residentCopy(const SceneTerrain& t, const TerrainInfo& info, float distance, float lodScale);
+    // A copy on the GPU with this data; slices: over several frames (complete says when it can be drawn).
+    GpuData* copyFor(uint64_t asset, uint32_t level, const std::shared_ptr<const TerrainData>& data, bool slices);
+    bool createImages(GpuData& g);
+    void destroyImages(GpuData& g);
     bool upload(GpuData& g);
+    void uploadSlices(GpuData& g);
     GpuMaterial* materialFor(uint64_t asset, const TerrainMaterial& m);
     bool buildArrays(GpuMaterial& g, const TerrainMaterial& m);
     void select(const TerrainData& data, Vec3 origin, const float* ranges, uint32_t levels, const float planes[6][4], bool skipNear,
@@ -148,7 +177,7 @@ private:
     Buffer gridVertices_, gridIndices_;
     uint32_t quarterIndices_ = 0;  // indices of one quarter (the whole grid has four times as many)
     std::unordered_map<uint64_t, rhi::Pipeline> pipelines_;
-    std::unordered_map<uint64_t, std::unique_ptr<GpuData>> data_;
+    std::unordered_map<uint64_t, GpuTile> data_;
     std::unordered_map<uint64_t, std::unique_ptr<GpuMaterial>> materials_;
     Image whiteArray_;  // 1x1, 4 layers: paint planes / layer arrays of nothing
     uint64_t generation_ = 0;
@@ -156,8 +185,8 @@ private:
         uint64_t frame = UINT64_MAX;
         std::vector<rhi::ResourceSetPool> pools;
         size_t pool = 0;
-        Buffer instances, staging;
-        uint64_t instancesUsed = 0, stagingUsed = 0;  // several renders a frame (thumbnails) append
+        Buffer instances, staging, slices;
+        uint64_t instancesUsed = 0, stagingUsed = 0, slicesUsed = 0;  // several renders a frame (thumbnails) append
     } frames_[rhi::Device::kFramesInFlight];
     // this render
     std::vector<Draw> draws_;
@@ -165,6 +194,8 @@ private:
     std::vector<Upload> uploads_;
     uint32_t frameIndex_ = 0;
     uint64_t instanceBase_ = 0;  // where this render's instances start in the frame's buffer
+    TerrainSettings settings_;
+    std::chrono::steady_clock::time_point waitUntil_;  // how long this frame may still read files itself
     Vec3 frameCamera_;
     Stats stats_;
     bool ready_ = false;

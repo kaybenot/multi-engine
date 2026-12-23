@@ -23,7 +23,7 @@ static const uint TERRAIN_MAX_LAYERS = 16;
 struct TerrainParams
 {
     float4 origin;     // xyz = the terrain's corner (world), w = size (m)
-    float4 grid;       // x = samples per side, y = cell size (m), z = quads per patch side, w = paint resolution
+    float4 grid;       // x = samples per side, y = cell size (m), z = quads per patch side, w = paint planes (0: nothing painted)
     float4 camera;     // xyz = the camera that chose the levels (world), w = debug view (TerrainDebugView)
     float4 material0;  // x = height blend 0..1, y = triplanar slope (degrees), z = distance tiling 0..1, w = distance start (m)
     float4 material1;  // x = macro variation, y = 1 / macro scale, z = layer count, w = editor highlight 0..1
@@ -49,7 +49,7 @@ struct TerrainLayers
 [[vk::binding(0, 1)]] ConstantBuffer<TerrainParams> terrain;
 [[vk::binding(1, 1)]] Texture2D<float> heightMap;      // meters above the corner, one texel per sample
 [[vk::binding(2, 1)]] Sampler2D derivedMap;            // normal xz, curvature, hole (linear, clamp)
-[[vk::binding(3, 1)]] Sampler2DArray paintMap;         // painted weights: 4 planes of 4 layers (linear, clamp)
+[[vk::binding(3, 1)]] Sampler2DArray paintMap;         // painted weights: up to 4 planes of 4 layers (linear, clamp)
 [[vk::binding(4, 1)]] Sampler2DArray albedoArray;      // per layer: rgb albedo (sRGB), a = height (repeat, mips)
 [[vk::binding(5, 1)]] Sampler2DArray normalArray;      // per layer: rg = normal xy, b = occlusion, a = smoothness
 [[vk::binding(6, 1)]] ConstantBuffer<TerrainLayers> layers;
@@ -208,7 +208,7 @@ void terrainWeights(TerrainGeometry g, float2 local, float2 worldXZ, out float w
     float painted[TERRAIN_MAX_LAYERS];
     float sum = 0.0;
     float2 puv = local / terrain.origin.w;
-    uint planes = (count + 3u) / 4u;
+    uint planes = min((count + 3u) / 4u, uint(terrain.grid.w + 0.5));
     for (uint p = 0; p < 4u; ++p)
     {
         float4 v = p < planes ? paintMap.Sample(float3(puv, float(p))) : float4(0, 0, 0, 0);

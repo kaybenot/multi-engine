@@ -29,6 +29,7 @@ public:
         ti.camera = f.camera;
         ti.viewProj = f.viewProj;
         ti.lodScale = f.lodScale;
+        ti.farPlane = f.farPlane;
         ti.cascades = f.cascades;
         return terrain_.prepare(ti);
     }

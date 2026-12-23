@@ -46,9 +46,9 @@ extern "C" ME_EXPORT int32_t meTerrainWeights(void* host, int32_t isServer, cons
 extern "C" ME_EXPORT int32_t meTerrainLayerName(void* host, int32_t isServer, uint32_t entity, int32_t layer, char* buffer, int32_t capacity) {
     World* world = worldOf(host, isServer);
     if (!world || layer < 0 || capacity <= 0) return -1;
-    for (const TerrainInstance& t : terrainsIn(*world)) {
-        if (t.entity != entity) continue;
-        auto m = TerrainStore::instance().material(t.terrain.material);
+    const ComponentId terrainId = world->registry().idOf(kTerrainName);
+    if (const auto* t = terrainId != kInvalidComponent ? static_cast<const Terrain*>(world->get(terrainId, entity)) : nullptr) {
+        auto m = TerrainStore::instance().material(t->material);
         if (static_cast<size_t>(layer) >= m->layers.size()) return -1;
         const std::string& name = m->layers[static_cast<size_t>(layer)].name;
         const int32_t n = std::min<int32_t>(static_cast<int32_t>(name.size()), capacity - 1);
