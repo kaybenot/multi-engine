@@ -1774,6 +1774,7 @@ void AnimationWindow::sceneTool(SceneToolInput& view) {
 
 void AnimationWindow::boneTool(SceneToolInput& view) {
     if (!bonesInScene() || view.world != &context_.editWorld()) return;
+    context_.undo().bind(doc_.undoStack());  // Ctrl+Z in the Scene view takes back a posed bone, not a change of the scene
     const Skeleton* s = preview_.skeleton();
     const ImGuiIO& io = ImGui::GetIO();
     if ((view.hovered || view.focused) && !view.flying && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper) {
