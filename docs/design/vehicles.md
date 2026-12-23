@@ -1,7 +1,7 @@
 # Vehicles
 
 Cars and trucks that players drive over the network: suspension, engine, gears, differentials, anti-roll bars, hand brake,
-on Jolt's `VehicleConstraint` (ROADMAP item 3). Motorcycles and tracked vehicles are the second stage.
+on Jolt's `VehicleConstraint` (ROADMAP item 3); motorcycles and tracked vehicles too (`Vehicle.type`).
 
 ## Decision
 
@@ -91,12 +91,29 @@ axes on top of the pose, also when nothing plays. A parked car is not posed agai
 
 Anti-lock brakes were tried and removed: a locked wheel in Jolt keeps its sideways grip, so they only made braking longer.
 
+## Motorcycles and tracked vehicles
+
+They share everything: controls, engine and gears, suspension, network. A few numbers in the driver's state differ: a motorcycle adds the lean it
+is on its way to, a tracked vehicle has the speed of its two tracks instead of its wheels. In `vehicle_tests` (80 ms, 5 % loss) both
+drive, bend and stop without a correction.
+
+**Motorcycle.** Jolt leans it towards the sum of the forces on its tires. Those forces hold a lean that is there, so it came out of a bend and even
+stood still leaning for seconds, and thrown from one side to the other it lifted off and fell. Ours (`Bike` in Vehicles.cpp) goes the other way
+round: the steering asks for a bend, the bend for a lean, the lean moves there at a limited rate, and the wheel turns only as far as the
+lean it has now carries. The spring that turns the body is given in Hz, for the body's own inertia.
+Full gas throws a motorcycle over backwards and full brakes lift its rear wheel, so `tractionControl` also watches the front wheel and limits the brakes to
+70 % of what its geometry allows.
+
+**Tracks.** Steering without gas at a standstill runs the tracks against each other, up to `pivotSpeed`; Jolt leaves that to the game. Their grip sideways is
+lower than along the track: with equal grip it cannot turn on the spot.
+
+`vehicleOf(kind)` (`Vehicle.Motorcycle()` and `Vehicle.Tracked()` in C#) has values that suit each kind, after Jolt's samples.
+
 ## What of Jolt's vehicles is not there
 
 | | |
 |---|---|
-| `MotorcycleController`, `TrackedVehicleController` | the second stage |
-| Suspension and steering axes that are not upright, wheel camber and toe, a suspension force point | visible only in simulators; the Inspector would get 15 more numbers. Can be added to `VehicleWheel` when a game needs it |
+| Suspension and steering axes that are not upright (the rake of a motorcycle's fork), wheel camber and toe, a suspension force point | visible only in simulators; the Inspector would get 15 more numbers. Can be added to `VehicleWheel` when a game needs it |
 | Curves for torque and tire friction with any points | `peakRpm` with the shares at both ends, and `grip` / `sideGrip`, cover the shapes games use |
 | Ray and sphere wheels | one cast with a cylinder for all; on 40 cars it does not show |
 | Gravity override, wheel callbacks | nothing asked for them |

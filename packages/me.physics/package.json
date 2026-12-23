@@ -61,7 +61,7 @@
     },
     {
       "displayName": "Test Drive",
-      "description": "Cars to get into and drive (E, then W A S D and Space) over the network: suspension, ice, a ramp, crates to run into and a car the server drives. The car is a prefab whose engine, gears and wheels you tune in the Inspector. Press Play after importing, best with two clients.",
+      "description": "Cars, a motorcycle and a tank to get into and drive (E, then W A S D and Space) over the network: suspension, ice, a ramp, crates to run into and a car the server drives. They are prefabs whose engine, gears and wheels you tune in the Inspector. Press Play after importing, best with two clients.",
       "path": "Samples~/TestDrive"
     },
     {
