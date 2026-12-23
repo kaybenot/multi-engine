@@ -18,6 +18,20 @@ if(ME_PLATFORM_WEB)
     set(_vulkan_link "")
 endif()
 
+# The UI fonts compiled in (src/Fonts.cpp)
+set(_fonts "")
+foreach(_font DejaVuSans DejaVuSansMono)
+    set(_inc ${CMAKE_CURRENT_BINARY_DIR}/generated/${_font}.inc)
+    add_custom_command(
+        OUTPUT ${_inc}
+        COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/fonts/${_font}.ttf -DOUTPUT=${_inc} -DNAME=k${_font}
+                -P ${PROJECT_SOURCE_DIR}/cmake/EmbedFile.cmake
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fonts/${_font}.ttf ${PROJECT_SOURCE_DIR}/cmake/EmbedFile.cmake
+        COMMENT "Embedding ${_font}.ttf"
+        VERBATIM)
+    list(APPEND _fonts ${_inc})
+endforeach()
+
 me_add_package(
     TARGET me_graphics
     SOURCES
@@ -30,6 +44,8 @@ me_add_package(
         src/FrameCapture.cpp
         src/FrameCaptureReplay.cpp
         src/AppWindow.cpp
+        src/Fonts.cpp
+        ${_fonts}
         src/InputCollector.cpp
         src/RenderGraph.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
@@ -41,4 +57,13 @@ else()
     target_include_directories(me_graphics SYSTEM PUBLIC ${vma_SOURCE_DIR}/include)  # third-party: no warnings from it
     target_compile_definitions(me_graphics PRIVATE IMGUI_IMPL_VULKAN_USE_VOLK)
     add_library(MultiEngine::volk ALIAS me_volk)
+endif()
+target_include_directories(me_graphics PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
+if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
+    add_executable(font_tests tests/FontTests.cpp)
+    target_link_libraries(font_tests PRIVATE me_graphics)
+    target_compile_definitions(font_tests PRIVATE ME_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    me_warnings(font_tests)
+    add_test(NAME font_tests COMMAND font_tests)
 endif()

@@ -53,6 +53,11 @@ foreach(dep SDL3 vulkan_headers volk vma imgui imguizmo assimp slang dawn nlohma
     endif()
 endforeach()
 
+# Fonts compiled into me.graphics (in the repository, not downloaded)
+if(ME_BUILD_GRAPHICS)
+    install(FILES packages/me.graphics/fonts/LICENSE DESTINATION licenses/dejavu)
+endif()
+
 install(FILES docs/engine-guide.md DESTINATION docs)
 # The manual (the editor's MCP tools read it) and the scripts the editor builds project packages with.
 install(DIRECTORY docs/manual/ DESTINATION docs/manual)

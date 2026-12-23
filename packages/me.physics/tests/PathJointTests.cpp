@@ -494,7 +494,8 @@ void testNewShape() {
         }
         if (i == 60) {  // and one more shape (Collider.body)
             const EntityId part = s.world->create();
-            *s.world->add<Transform>(part) = s.at(cart);
+            const Transform place = s.at(cart);  // (a copy: adding a component moves the others)
+            *s.world->add<Transform>(part) = place;
             Collider c;
             c.size = {1, 1, 1};
             c.center = {0, 0, 1.5f};
