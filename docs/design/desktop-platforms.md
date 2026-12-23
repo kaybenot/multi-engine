@@ -49,6 +49,10 @@ or when the team gets a Mac (a used Mac mini, or a rented one such as AWS EC2 Ma
   Objective-C runtime's C functions: the editor has no Objective-C++ file) and to the freedesktop.org home trash on
   Linux (`~/.local/share/Trash`, with `.trashinfo` so file managers can restore it; `gio trash` for other drives).
   Before, Linux and macOS deleted permanently.
+- **UI fonts**: Segoe UI and Consolas on Windows, San Francisco and Menlo on macOS. Linux distributions keep their fonts
+  in different folders (or have none), so DejaVu Sans and DejaVu Sans Mono are compiled into `me.graphics`
+  (`me/render/Fonts.h`) and used wherever the system's fonts are missing. `font_tests` checks that they have every
+  character of the UI's translations: a language they do not cover needs another font.
 - **`build.sh` builds on macOS too** (`build/macos-<config>`); it needs the Xcode command line tools and
   `brew install cmake ninja`.
 - **The hub** (multi-engine-hub) is an application bundle on macOS, keeps its data in

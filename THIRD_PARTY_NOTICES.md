@@ -38,6 +38,12 @@ Keep this list in step with the pinned versions: a new dependency gets a row her
 | [TinySoundFont](https://github.com/schellingb/TinySoundFont) | commit a3621a1 | MIT | `me.audio.music` (SoundFont synthesis) |
 | [Steam Audio](https://github.com/ValveSoftware/steam-audio) | 4.8.1 | Apache-2.0 | `me.audio.steamaudio` (prebuilt library) |
 
+## Fonts
+
+| Font | Version | License | Used by |
+|---|---|---|---|
+| [DejaVu Sans, DejaVu Sans Mono](https://github.com/dejavu-fonts/dejavu-fonts) | 2.37 | Bitstream Vera and Arev licenses, changes in the public domain ([text](packages/me.graphics/fonts/LICENSE)) | compiled into `me.graphics`: the editor's UI and the default font of games without a system font |
+
 ## .NET libraries
 
 | Library | Version | License | Used by |

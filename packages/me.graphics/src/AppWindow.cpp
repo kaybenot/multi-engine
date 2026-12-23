@@ -18,6 +18,7 @@
 #endif
 #include "me/core/Log.h"
 #include "me/core/Performance.h"
+#include "me/render/Fonts.h"
 #include "me/rendering/RenderingSettings.h"
 
 namespace me::render {
@@ -128,23 +129,6 @@ void applyStyle(float scale) {
     c[ImGuiCol_FrameBg] = ImVec4(0.18f, 0.19f, 0.21f, 1.0f);
     style.ScaleAllSizes(scale);
     style.FontScaleDpi = scale;
-}
-
-void loadFont() {
-    ImGuiIO& io = ImGui::GetIO();
-    // Dear ImGui >= 1.92 rasterizes glyphs on demand, so Polish characters work out of the box.
-    auto load = [&](std::initializer_list<const char*> candidates) {
-        for (const char* path : candidates) {
-            std::error_code ec;
-            if (std::filesystem::exists(path, ec) && io.Fonts->AddFontFromFileTTF(path, 17.0f)) return true;
-        }
-        return false;
-    };
-    if (!load({"C:/Windows/Fonts/segoeui.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/SFNS.ttf"}))
-        io.Fonts->AddFontDefault();
-    // Fonts[1]: monospace (code, git history graph)
-    if (!load({"C:/Windows/Fonts/consola.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "/System/Library/Fonts/Menlo.ttc"}))
-        io.Fonts->AddFontDefault();
 }
 
 // The window whose UI backend uiAddTexture() / uiRemoveTexture() use.
@@ -304,7 +288,7 @@ bool AppWindow::init(const AppWindowSettings& settings, std::string* error) {
     // Windows at 150 %, where the density is 1).
     const float density = SDL_GetWindowPixelDensity(window_);
     applyStyle(SDL_GetWindowDisplayScale(window_) / (density > 0.0f ? density : 1.0f));
-    loadFont();
+    loadUiFonts(*io.Fonts);
 
 #ifndef ME_NO_VULKAN
     if (api == rhi::Backend::Vulkan) ImGui_ImplSDL3_InitForVulkan(window_);
