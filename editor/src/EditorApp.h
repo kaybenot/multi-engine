@@ -285,6 +285,7 @@ public:
     void buildScripts() override { startScriptBuild(); }
     ToolRegistry& tools() override { return tools_; }
     ScenePalette* scenePalette() override { return &palette_; }
+    const CellRegion* sceneRegion() const override { return edit_.cellRegion(); }
     UndoService& undo() override { return undoService(); }
 
 private:
