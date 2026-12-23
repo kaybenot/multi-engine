@@ -1947,6 +1947,22 @@ int testGpu(const std::string& outPrefix, bool validation) {
         std::printf("  frames with the UI: %d presented\n", presented);
         CHECK(presented > 0);
         CHECK(g_vulkanErrors == errorsBefore);
+
+        // released while the UI is built (a window with a preview closes): the frame being built still draws it, so it
+        // lives until the GPU is done with that frame
+        const int presentedBefore = presented;
+        bool released = false;
+        const int frames = static_cast<int>(rhi::Device::kFramesInFlight) + 1;
+        for (int f = 0; f < frames; ++f) {
+            app.pollEvents({});
+            app.beginUi();
+            if (f == 0) app.device().defer([&released] { released = true; });
+            app.endFrame([&](rhi::CommandList&, uint32_t) {
+                if (presented++ - presentedBefore < frames - 1) CHECK(!released);
+            });
+        }
+        if (presented - presentedBefore == frames) CHECK(released);
+        app.device().flushDeferred();  // (a window that presented fewer frames: before `released` goes away)
     }
 
     testCameraTargets(app, scene, outPrefix);

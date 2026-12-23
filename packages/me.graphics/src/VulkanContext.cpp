@@ -680,10 +680,14 @@ bool VulkanContext::beginFrame(Frame& out) {
         frameTimes_.waitGpuMs = ms(t0);
     }
     frameIndex_ = slot;
-    // Everything deferred while this slot was last used is now safe to destroy.
+    // Everything deferred before this slot's last frame was submitted is now safe to destroy.
     auto deletions = std::move(f.deletions);
     f.deletions.clear();
     for (auto& fn : deletions) fn();
+    // What was deferred since the last beginFrame() waits for this frame: its UI was built before it began and may
+    // draw a texture released meanwhile (a preview whose window was just closed).
+    f.deletions = std::move(pendingDeletions_);
+    pendingDeletions_.clear();
 
     if (offscreen_) {  // no swapchain image: the offscreen image, nothing to wait for
         frameTimes_.acquireMs = 0;
@@ -952,7 +956,7 @@ bool VulkanContext::readOffscreen(std::vector<uint8_t>& rgba, uint32_t& width, u
     return true;
 }
 
-void VulkanContext::defer(std::function<void()> fn) { frames_[frameIndex_].deletions.push_back(std::move(fn)); }
+void VulkanContext::defer(std::function<void()> fn) { pendingDeletions_.push_back(std::move(fn)); }
 
 void VulkanContext::immediate(const std::function<void(rhi::CommandList&)>& recordFn) {
     // a one-off list (a nested immediate() gets its own)
@@ -1099,8 +1103,13 @@ void VulkanContext::flushDeferred() {
     if (!device_) return;
     vkDeviceWaitIdle(device_);
     for (FrameData& f : frames_) {
-        auto deletions = std::move(f.deletions);  // a deletion may defer more work
+        auto deletions = std::move(f.deletions);
         f.deletions.clear();
+        for (auto& fn : deletions) fn();
+    }
+    while (!pendingDeletions_.empty()) {  // a deletion may defer more work
+        auto deletions = std::move(pendingDeletions_);
+        pendingDeletions_.clear();
         for (auto& fn : deletions) fn();
     }
 }
@@ -1113,12 +1122,7 @@ void VulkanContext::shutdown() {
         stopPipelineThreads();  // background compiles finish (they use the device and the cache)
         vkDeviceWaitIdle(device_);
         destroyOffscreenTarget();  // its image is freed with the deletions below
-        for (int pass = 0; pass < 2; ++pass)  // a deletion may defer more work
-            for (FrameData& f : frames_) {
-                auto deletions = std::move(f.deletions);
-                f.deletions.clear();
-                for (auto& fn : deletions) fn();
-            }
+        flushDeferred();
         for (FrameData& f : frames_) {
             vkDestroyCommandPool(device_, f.pool, nullptr);
             vkDestroyFence(device_, f.inFlight, nullptr);
