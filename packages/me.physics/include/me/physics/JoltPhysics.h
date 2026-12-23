@@ -12,6 +12,8 @@
 
 namespace me {
 
+class SoftBodies;
+
 // Collider, RigidBody, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
 
@@ -41,6 +43,8 @@ public:
     void addImpulse(EntityId e, Vec3 impulse) override;
     size_t bodyCount() const override;
     size_t characterCount() const override;
+    // Cloth, ropes, jelly (me/physics/SoftBodies.h), made at the first call: package me.softbody drives them.
+    SoftBodies& softBodies();
     size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
 
 private:

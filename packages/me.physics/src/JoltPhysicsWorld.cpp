@@ -1,4 +1,5 @@
 #include "me/physics/JoltPhysics.h"
+#include "SoftBodySimulation.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
@@ -166,7 +167,7 @@ public:
     IgnoreEntityFilter(EntityId e, const IgnoredEntities& ignored, bool both = false) : entity_(e), ignored_(ignored), both_(both) {}
     bool ShouldCollideLocked(const JPH::Body& body) const override {
         const auto other = static_cast<EntityId>(body.GetUserData());
-        if (other == entity_) return false;
+        if (other == entity_ || (both_ && body.IsSoftBody())) return false;  // (characters push soft bodies and walk through them)
         if (ignored_.empty()) return true;
         return !isInternal(ignored_, other) && !ignoresEntity(ignored_, other, entity_) && !(both_ && ignoresEntity(ignored_, entity_, other));
     }
@@ -586,6 +587,7 @@ struct JoltPhysicsWorld::Impl {
     std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
     bool jointPairsDirty = false;
     int32_t jointBrokenType = -1;
+    std::unique_ptr<SoftBodies> soft;         // made by the first softBodies() (after `system`: gone before it)
     size_t addedSinceOptimize = 0;
     // the world whose EventBus gets the zone events, and their types there
     World* eventWorld = nullptr;
@@ -602,6 +604,7 @@ struct JoltPhysicsWorld::Impl {
     }
 
     ~Impl() {
+        soft.reset();
         for (auto& [e, j] : joints)
             if (j.constraint) system.RemoveConstraint(j.constraint);
         joints.clear();
@@ -1378,6 +1381,26 @@ struct JoltPhysicsWorld::Impl {
         refreshJointPairs();
     }
 
+    SoftBodies& softBodies() {
+        if (soft) return *soft;
+        SoftBodyHost host;
+        host.server = role == Role::Server;
+        host.system = &system;
+        host.jobs = globals.jobs.get();
+        host.broadPhaseLayers = &globals.broadPhaseLayers;
+        host.objectVsBroadPhase = &globals.objectVsBroadPhase;
+        host.pairs = &pairs;
+        host.maxBodies = system.GetMaxBodies();
+        host.movingLayer = [](uint32_t layer) { return Layers::encode(layer, true); };
+        host.passThrough = [this](EntityId a, EntityId b) { return !jointContacts.ignored.empty() && passThrough(jointContacts.ignored, a, b); };
+        host.characters = [this](const SoftBodyHost::Character& add) {
+            for (const auto& [e, c] : characters)
+                add(e, *c.character->GetShape(), c.character->GetPosition(), c.character->GetRotation(), Layers::encode(c.layer, true));
+        };
+        soft = createSoftBodies(std::move(host));
+        return *soft;
+    }
+
     // ---- zones (triggers)
 
     void registerEvents(World& world) {
@@ -1479,6 +1502,8 @@ struct JoltPhysicsWorld::Impl {
 
 JoltPhysicsWorld::JoltPhysicsWorld(Role role, const PhysicsSettings& settings) : impl_(std::make_unique<Impl>(role, settings)) {}
 JoltPhysicsWorld::~JoltPhysicsWorld() = default;
+
+SoftBodies& JoltPhysicsWorld::softBodies() { return impl_->softBodies(); }
 
 PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
 size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size(); }
@@ -1864,6 +1889,7 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
 
 void JoltPhysicsWorld::addImpulse(EntityId e, Vec3 impulse) {
     auto it = impl_->bodies.find(e);
+    if (it == impl_->bodies.end() && impl_->soft) impl_->soft->addImpulse(e, impulse);
     if (it == impl_->bodies.end() || it->second.motion != JPH::EMotionType::Dynamic) return;
     impl_->bi().AddImpulse(it->second.id, toJ(impulse));
     impl_->bi().ActivateBody(it->second.id);

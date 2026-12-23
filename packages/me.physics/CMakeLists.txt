@@ -2,7 +2,7 @@
 # client prediction support; collider tools in the editor.
 me_add_package(
     TARGET me_physics
-    SOURCES src/JoltPhysicsWorld.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+    SOURCES src/JoltPhysicsWorld.cpp src/SoftBodySimulation.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
