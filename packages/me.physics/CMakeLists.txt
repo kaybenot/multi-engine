@@ -3,14 +3,16 @@
 me_add_package(
     TARGET me_physics
     SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+        src/SplineCurve.cpp src/PathJoint.cpp
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
-    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/ColliderEditor.cpp
+    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/ColliderEditor.cpp editor/SplineEditor.cpp
     EDITOR_FACTORY createPhysicsEditor)
 
 if(ME_BUILD_TESTS)
-    # Bodies, surfaces, contacts and queries in a physics world of their own (joints, characters, zones and layers: engine_tests)
+    # Bodies, surfaces, contacts and queries in a physics world of their own (joints, characters, zones and layers: engine_tests);
+    # joints on a path, on a server and its clients
     add_executable(physics_tests tests/PhysicsTests.cpp)
     target_link_libraries(physics_tests PRIVATE me_core me_physics)
     me_warnings(physics_tests)
@@ -18,5 +20,13 @@ if(ME_BUILD_TESTS)
         me_web_node_executable(physics_tests)  # (its add_test: tests/CMakeLists.txt)
     else()
         add_test(NAME physics_tests COMMAND physics_tests)
+    endif()
+    add_executable(path_joint_tests tests/PathJointTests.cpp)
+    target_link_libraries(path_joint_tests PRIVATE me_physics me_netcode me_core)
+    me_warnings(path_joint_tests)
+    if(ME_PLATFORM_WEB)
+        me_web_node_executable(path_joint_tests)
+    else()
+        add_test(NAME path_joint_tests COMMAND path_joint_tests)
     endif()
 endif()

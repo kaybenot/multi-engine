@@ -245,6 +245,7 @@ A [Joint](api:Joint) connects the body of its entity (a `Collider` with a `Rigid
 | `Gear` | turn together with another hinged body | gears, belts, linked levers |
 | `RackAndPinion` | slide while another body turns (or the other way round) | steering, sliding gates, jacks, lifts |
 | `Pulley` | hang on a rope over two fixed points, against the other body | lifts, counterweights, block and tackle |
+| `Path` | move along the curve of a `Spline` | mine carts, trains, lifts, cable cars, roller coasters |
 
 ```csharp
 // a door hinged at its left edge, opening up to 100 degrees, pushed open by a motor a player can push back
@@ -262,10 +263,12 @@ World.Add(crate, Joint.Fixed(connected: cart, breakForce: 2000f));
 
 - **Start pose.** The joint is made the first time both bodies exist, from where they stand then. That pose is angle 0 (hinge) and position 0 (slider), and a `Distance` joint keeps the length it had (unless `Limits` give a range). Place the bodies in the scene the way the joint should start. `Anchor` and `Axis` are in the entity's own space (scaled by `Transform.Scale`).
 - **Limits.** `WithLimits(min, max)`: radians for a hinge (`min` -π..0, `max` 0..π: a door opening one way has `max` = 0), meters for a slider (`min` ≤ 0 ≤ `max`), the shortest and longest length for a distance joint. `Spring` (Hz) and `Damping` make the limits soft; for a distance joint they make it a spring.
-- **Motor.** Cones and six-degrees-of-freedom joints hold a whole pose, see [below](#motors-that-hold-a-pose). Hinges and sliders: `WithVelocityMotor` keeps them turning (rad/s) or sliding (m/s), `WithPositionMotor` takes them to an angle or position and holds it there. `MotorStrength` is the motor's maximum torque (N·m) or force (N), 1000 by default: a weaker motor can be pushed back by players and crates. `Friction` makes a joint without a motor stiff. `MotorFrequency` (2 Hz) and `MotorDamping` say how stiffly a position motor goes to its target. Change `Motor`, `MotorTarget`, the limits or the spring at any time: the joint follows without being made again.
+- **Motor.** Cones and six-degrees-of-freedom joints hold a whole pose, see [below](#motors-that-hold-a-pose). Hinges and sliders: `WithVelocityMotor` keeps them turning (rad/s) or sliding (m/s), `WithPositionMotor` takes them to an angle or position and holds it there. `MotorStrength` is the motor's maximum torque (N·m) or force (N), 1000 by default: a weaker motor can be pushed back by players and crates. `Friction` makes a joint without a motor stiff. `MotorFrequency` (2 Hz) and `MotorDamping` say how stiffly a position motor goes to its target. `WithMotorSpeed` makes a position motor go there at a steady speed (a lift, a gate) and wait while something is in the way; 0, the default, is as fast as its strength allows. Change `Motor`, `MotorTarget`, the limits or the spring at any time: the joint follows without being made again.
 - **Breaking.** With `BreakForce` (N) or `BreakTorque` (N·m), a joint that has to hold more breaks: `Broken` becomes 1 and the server emits [JointBroken](api:JointBroken). Set `Broken` back to 0 to join the bodies again where they are then.
 - **Collisions.** Joined bodies pass through each other (a door and its frame, the links of a chain), unless `CollideConnected` = 1.
-- **Reading it.** The server writes `Position`: the hinge's angle, the slider's position or the distance's length. Read it to know whether a door is open.
+- **Reading it.** The server writes `Position`: the hinge's angle, the slider's position, the distance's length or the place along a path. Read it to know whether a door is open. It also writes `Force` (N) and `Torque` (N·m), what the joint holds now: compare them with `BreakForce` to let a bridge creak before it breaks, or weigh what hangs on a crane.
+- **Switching off.** `Disabled` = 1 lets go for a while (a clutch, a magnet, a cart lifted off its track). Back at 0 the bodies are joined again as they were at the start.
+- **Bridges and heavy chains.** Many joints in a row sag and stretch. `Iterations` gives the solver more passes for the forces, `PositionIterations` for pulling drifted bodies back together (a bridge of 16 planks sags a third less with 20). Joints with a higher `Priority` give way least when joints disagree.
 - **Several joints on one body.** An entity has one `Joint`; a chain is one joint per link, each connected to the link before. When a body needs more (a plank hung from two ropes, a wheel on an axle that also drives a gear), put each extra joint on an entity of its own (an empty child is handy) and set `Body` to the body it moves (`OnBody(plank)` in C#): `Anchor`, `Axis` and `Normal` are then in that body's space. A body made again (its collider edited during play) keeps its joints and their start pose.
 - **Prefabs.** `Connected` and `Body` pointing to another entity of the same prefab are pointed to the new entity when the prefab is placed or spawned.
 
@@ -330,7 +333,48 @@ World.Add(cabin, Joint.Pulley(anchor: new Vector3(0, 2, 0), pulley: new Vector3(
 - **Rack and pinion.** One of `Body` and `Connected` has a `Hinge` (the pinion), the other a `Slider` (the rack); which is which does not matter. The slider's `Position` is `Ratio` times the hinge's, so `Ratio` is the pinion's radius, and a negative one reverses it. It works both ways: a motor on the hinge moves the rack, a push on the rack turns the pinion, and a limit of the slider stops both. `BreakForce` is the force on the teeth, `BreakTorque` the torque on the pinion. Like a gear it waits until both joints exist.
 - **Pulley.** The rope runs from `Anchor` up to `PulleyPoint`, across to `ConnectedPulleyPoint` and down to `ConnectedAnchor` (both pulley points in world space). Its length, `|anchor - pulley| + Ratio * |connected anchor - connected pulley|`, stays at most what it was at the start: the rope can go slack but not stretch. `Ratio` 2 makes a block and tackle (the connected side moves half as far, with twice the force); `Limits` set the shortest and longest rope. `Position` is the rope's length.
 
-In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
+### On a path: carts, lifts, cable cars
+
+A `Path` joint keeps `Anchor` on the curve of a [Spline](api:Spline): a component on an entity of its own whose points are edited in the scene view.
+
+```csharp
+// a mine cart driven around a closed track, turned to look along it
+var track = Splines.Create([new(0, 1, 0), new(20, 1, 0), new(20, 3, 20), new(0, 1, 20)], closed: true);
+World.Add(cart, Joint.Path(track, anchor: new Vector3(0, -0.5f, 0))      // the wheels stay on the curve
+    .WithFrame(axis: -Vector3.UnitZ, normal: Vector3.UnitY)              // its front along the track, its top up
+    .WithVelocityMotor(6f, strength: 5000f));
+
+// a lift: straight up, 2 m/s, without turning
+var shaft = Splines.Create([new(5, 0, 5), new(5, 30, 5)]);
+World.Add(cabin, Joint.Path(shaft, turn: PathTurn.Keep).WithPositionMotor(0f, strength: 50000f).WithMotorSpeed(2f));
+World.Get<Joint>(cabin).MotorTarget = 12f;   // to the floor 12 m up
+```
+
+- **The body** starts at the place on the curve nearest to its anchor and is pulled onto it. `PathTurn` says how it turns on the way:
+
+| PathTurn | The body | For |
+|---|---|---|
+| `Follow` | turns with the curve | mine carts, trains, roller coasters |
+| `Keep` | does not turn at all | lifts, moving platforms |
+| `Free` | hangs or tumbles freely from its anchor | a zip line, a bead on a wire |
+| `Roll` | turns with the curve, swings sideways | a chair or a cabin under a cable |
+| `Pitch` | turns with the curve, swings forward and back | a cabin that stays level on a slope |
+| `Yaw` | turns freely around the curve's up | a turntable on rails |
+
+- **Which way it faces.** By default the body keeps the way it stands to the curve at the start. `WithFrame(axis, normal)` turns it instead: `axis` goes along the curve and `normal` up.
+- **Motor and limits** are in meters from the curve's first point, and `Position` says where the body is. `WithVelocityMotor` drives it at a speed (negative: back), `WithPositionMotor` takes it to a place, on a closed curve the shorter way round. Without a motor it rolls downhill; `Friction` slows it down. The ends of an open curve stop it, `WithLimits` keeps it on a stretch (a closed curve: also across its start, `WithLimits(-5, 5)`).
+- **Derailing.** With a `BreakForce` a cart that takes a bend too fast leaves the track: the rails push with about `mass * speed² / radius`.
+- **Moving tracks.** The curve stands where its entity is, or moves with the `Connected` body: rails on the deck of a ship are a `Spline` on the ship and `connected: ship`. Points and entity may change during play (`Splines.SetPoints`): what rides on the curve stays on it.
+- **The curve** goes through every point (a centripetal Catmull-Rom curve). `Closed` joins the last point to the first. Its up is as close to the entity's Y as the curve allows, and `Roll` banks it at a point. For loops set `CarryUp`: up is then carried along the curve and is upside down at the top. A loop that ends beside where it began may leave the curve leaning a little; the `Roll` of the points behind it straightens it.
+- **Any number of points.** One component holds 32; [Splines](api:Splines) and the editor put more on further entities linked by `Next`. A copy of such an entity made by hand shares them with the original. `Splines.Destroy` removes them all.
+- **Along the curve.** `Splines.Length`, `Splines.Place` (position and rotation some meters along) and `Splines.Closest` work on the server and on clients: put sleepers and pylons along a track, run a camera on a dolly, measure how far a cart is from the station.
+- **Network.** The joint runs on the server, and clients see the body move through its Transform like any other body, so a cart costs no more than a crate that rolls. The curve itself is sent once to a client that comes near its entity (about half a kilobyte per 32 points), and not at all when the entity is `Static`: then clients load it with the scene. Clients that draw something along a long track from far away need `AlwaysRelevant` on its entity.
+
+In the editor: Entity → Spline makes a curve. With it selected, the **Curve points** tool of the scene view's palette drags its points (Shift: up and down), the diamonds between them make new ones, Ctrl+click adds a point at the end and Alt+click removes one; the inspector lists the points with their position and roll. The inspector of a Path joint picks the curve, slides the body along it (*Place*) and turns it to look along it. The scene view shows the stretch between its limits and where a position motor takes it. AI assistants use the MCP tools `physics_set_spline` and `physics_add_joint`. The **Rides** sample has a mine cart, a lift and a cable car.
+
+### Joints in the editor
+
+Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
 
 ## Queries: ray, overlap, casts
 

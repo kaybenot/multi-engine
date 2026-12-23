@@ -195,6 +195,7 @@ if /i "%ACTION%"=="test" (
     "%BIN%\pipeline_cache_tests.exe" || ( echo ERROR: shader warm-up ^(pipeline_cache_tests^) & exit /b 1 )
     rem physics: bodies, surfaces, collision events, queries
     "%BIN%\physics_tests.exe" || exit /b 1
+    "%BIN%\path_joint_tests.exe" || exit /b 1
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
     rem audio: event files, the panner, the engine mixing real .wav files (no sound card needed), Steam Audio
