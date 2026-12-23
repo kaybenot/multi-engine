@@ -72,6 +72,23 @@ struct CharacterState {
     bool grounded = false;
 };
 
+// What pushes a body (PhysicsWorld::push).
+enum class BodyPush : uint32_t {
+    Force = 0,           // N, over the whole next step: engines, wind, magnets (push again every tick)
+    Torque = 1,          // N·m, over the whole next step
+    Impulse = 2,         // N·s, at once: hits, explosions, jumps
+    AngularImpulse = 3,  // N·m·s, at once
+};
+
+// A simulated body now (PhysicsWorld::bodyState).
+struct BodyState {
+    float mass = 0.0f;       // kg
+    Vec3 centerOfMass;       // world space
+    Vec3 velocity;           // m/s, of the center of mass
+    Vec3 angularVelocity;    // rad/s
+    bool sleeping = false;   // it came to rest and costs nothing until something touches it
+};
+
 class PhysicsWorld {
 public:
     enum class Role { Server, Client };
@@ -117,7 +134,35 @@ public:
     // hit.distance how far the sphere's center moved (0 = it started touching something).
     virtual bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                             uint32_t layerMask = ~0u) const = 0;
-    virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // dynamic bodies (server)
+    // Every collider a ray goes through, each entity once (where the ray enters it), nearest first. Writes up to `capacity`
+    // hits and returns how many it wrote.
+    virtual size_t raycastAll(Vec3 /*origin*/, Vec3 /*direction*/, float /*maxDistance*/, RaycastHit* /*out*/, size_t /*capacity*/,
+                              EntityId /*ignore*/ = kInvalidEntity, uint32_t /*layerMask*/ = ~0u) const {
+        return 0;
+    }
+    // A collider's shape (Collider: shape, sizes, center, mesh; as an entity at `position` would have it) moved along a ray: what it
+    // touches, each entity once, nearest first (capacity 1: only the first). Hits as in sphereCast. A mesh moves as its convex hull.
+    virtual size_t castCollider(const Collider& /*shape*/, Vec3 /*position*/, Quat /*rotation*/, Vec3 /*direction*/, float /*maxDistance*/,
+                                RaycastHit* /*out*/, size_t /*capacity*/, EntityId /*ignore*/ = kInvalidEntity, uint32_t /*layerMask*/ = ~0u) const {
+        return 0;
+    }
+    // Entities that overlap a collider's shape, as overlapSphere.
+    virtual size_t overlapCollider(const Collider& /*shape*/, Vec3 /*position*/, Quat /*rotation*/, EntityId* /*out*/, size_t /*capacity*/,
+                                   EntityId /*ignore*/ = kInvalidEntity, uint32_t /*layerMask*/ = ~0u) const {
+        return 0;
+    }
+    virtual void addImpulse(EntityId e, Vec3 impulse) = 0;  // push(e, Impulse, impulse)
+    // Server: pushes a dynamic body, at a point in world space (Force, Impulse; null: at its center of mass). Applied when the
+    // next step begins, so an entity made in the same tick can be pushed right away. Thread safe.
+    virtual void push(EntityId /*e*/, BodyPush /*kind*/, Vec3 /*value*/, const Vec3* /*point*/ = nullptr) {}
+    // Server: pushes every dynamic body within `radius` away from `center`: `impulse` (N·s) there, less with the distance and
+    // nothing at the edge. `lift` (0..1) turns the push upwards.
+    virtual void explode(Vec3 /*center*/, float /*radius*/, float /*impulse*/, float /*lift*/ = 0.0f, EntityId /*ignore*/ = kInvalidEntity,
+                         uint32_t /*layerMask*/ = ~0u) {}
+    // Server: puts a dynamic body to sleep where it is, or wakes it up, when the next step begins.
+    virtual void setSleeping(EntityId /*e*/, bool /*sleeping*/) {}
+    // Server: a dynamic body as the simulation has it. False: no such body (yet).
+    virtual bool bodyState(EntityId /*e*/, BodyState& /*out*/) const { return false; }
 
     virtual size_t bodyCount() const = 0;
     virtual size_t characterCount() const = 0;

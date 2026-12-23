@@ -29,9 +29,6 @@ public static unsafe class Physics
     private static extern int NativeRaycast(void* host, int isServer, float* origin, float* direction, float maxDistance, uint ignore, uint layerMask,
                                             float* hit, uint* entity);
 
-    [DllImport("me.physics", EntryPoint = "mePhysicsAddImpulse")]
-    private static extern void NativeAddImpulse(void* server, uint entity, float* impulse);
-
     /// <summary>First collider hit by a ray. <paramref name="ignore"/>: e.g. the character that shoots.</summary>
     /// <param name="origin">Start of the ray, in world space.</param>
     /// <param name="direction">Direction of the ray (normalized by the engine).</param>
@@ -192,14 +189,297 @@ public static unsafe class Physics
         return part;
     }
 
-    /// <summary>Server: pushes a dynamic rigid body (impulse in N·s, i.e. mass × velocity change).</summary>
+    [DllImport("me.physics", EntryPoint = "mePhysicsRaycastAll")]
+    private static extern int NativeRaycastAll(void* host, int isServer, float* origin, float* direction, float maxDistance, uint ignore, uint layerMask,
+                                               float* hits, uint* entities, int capacity);
+
+    [DllImport("me.physics", EntryPoint = "mePhysicsCastCollider")]
+    private static extern int NativeCastCollider(void* host, int isServer, void* collider, int colliderSize, float* position, float* rotation, float* direction,
+                                                 float maxDistance, uint ignore, uint layerMask, float* hits, uint* entities, int capacity);
+
+    [DllImport("me.physics", EntryPoint = "mePhysicsOverlapCollider")]
+    private static extern int NativeOverlapCollider(void* host, int isServer, void* collider, int colliderSize, float* position, float* rotation, uint ignore,
+                                                    uint layerMask, uint* results, int capacity);
+
+    [DllImport("me.physics", EntryPoint = "mePhysicsPush")]
+    private static extern void NativePush(void* server, uint entity, uint kind, float* value, float* point);
+
+    [DllImport("me.physics", EntryPoint = "mePhysicsExplode")]
+    private static extern void NativeExplode(void* server, float* center, float radius, float impulse, float lift, uint ignore, uint layerMask);
+
+    [DllImport("me.physics", EntryPoint = "mePhysicsSetSleeping")]
+    private static extern void NativeSetSleeping(void* server, uint entity, int sleeping);
+
+    [DllImport("me.physics", EntryPoint = "mePhysicsBodyState")]
+    private static extern int NativeBodyState(void* server, uint entity, float* state);
+
+    private const int HitFloats = 7;    // point, normal, distance
+    private const int StackHits = 32;   // queries with more room than this allocate
+
+    // The hits a query wrote (7 floats, whose body and whose collider each) as results.
+    private static int CollectHits(Span<RaycastHit> results, float* hits, uint* entities, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            float* h = hits + i * HitFloats;
+            results[i] = new RaycastHit(new EntityId(entities[2 * i]), new Vector3(h[0], h[1], h[2]), new Vector3(h[3], h[4], h[5]), h[6]) { Part = new EntityId(entities[2 * i + 1]) };
+        }
+        return count;
+    }
+
+    /// <summary>
+    /// Everything a ray goes through, nearest first: bullets that pierce, "what is between us". Each entity once, where the ray
+    /// enters it. <see cref="Raycast"/> is cheaper when only the first one matters.
+    /// </summary>
+    /// <param name="origin">Start of the ray, in world space.</param>
+    /// <param name="direction">Direction of the ray (normalized by the engine).</param>
+    /// <param name="maxDistance">How far to look, in meters.</param>
+    /// <param name="results">Where the hits go: the nearest ones when there are more than fit.</param>
+    /// <param name="ignore">An entity whose colliders the ray passes through.</param>
+    /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
+    /// <returns>How many hits were written into <paramref name="results"/>.</returns>
+    /// <example>
+    /// <code>
+    /// Span&lt;RaycastHit&gt; hits = stackalloc RaycastHit[8];
+    /// float damage = 60;
+    /// foreach (var hit in hits[..Physics.RaycastAll(muzzle, forward, 100f, hits, ignore: shooter)])
+    /// {
+    ///     if (!World.Has&lt;Health&gt;(hit.Entity)) break;     // a wall stops it
+    ///     World.Get&lt;Health&gt;(hit.Entity).Current -= (int)damage;
+    ///     damage *= 0.5f;                                 // weaker behind everyone it went through
+    /// }
+    /// </code>
+    /// </example>
+    public static int RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, Span<RaycastHit> results, EntityId ignore = default, LayerMask? layers = null)
+    {
+        if (results.IsEmpty) return 0;
+        float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        int room = results.Length;
+        Span<float> hits = room <= StackHits ? stackalloc float[StackHits * HitFloats] : new float[room * HitFloats];
+        Span<uint> entities = room <= StackHits ? stackalloc uint[StackHits * 2] : new uint[room * 2];
+        fixed (float* h = hits)
+        fixed (uint* e = entities)
+            return CollectHits(results, h, e, NativeRaycastAll((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value,
+                                                               (layers ?? LayerMask.All).Bits, h, e, room));
+    }
+
+    /// <summary>
+    /// A shape moved along a ray: the first collider it touches. Any <see cref="Collider"/> shape: a character's capsule ("is the way
+    /// free"), a box as wide as a door. The shape stands where an entity with this collider at <paramref name="position"/> would have it,
+    /// so <see cref="Collider.Capsule"/> and <see cref="Collider.Box"/> stand on that point. A mesh moves as its convex hull.
+    /// </summary>
+    /// <param name="shape">The shape; its trigger, layer and ignored entity do not matter here.</param>
+    /// <param name="position">Where it starts, in world space.</param>
+    /// <param name="rotation">Its rotation.</param>
+    /// <param name="direction">Direction to move (normalized by the engine).</param>
+    /// <param name="maxDistance">How far to move, in meters.</param>
+    /// <param name="hit">The hit, when the method returns true: as of a <see cref="SphereCast"/>.</param>
+    /// <param name="ignore">An entity whose colliders it passes through.</param>
+    /// <param name="layers">Only colliders on these layers (null = every layer). Zones are never hit.</param>
+    /// <returns>True if something was hit.</returns>
+    /// <example>
+    /// <code>
+    /// // can the boss charge 10 m ahead?
+    /// var t = World.Get&lt;Transform&gt;(boss);
+    /// bool free = !Physics.Cast(Collider.Capsule(1f, 3f), t.Position + new Vector3(0, 0.1f, 0), t.Rotation, t.Forward, 10f, out _, ignore: boss);
+    /// </code>
+    /// </example>
+    public static bool Cast(Collider shape, Vector3 position, Quaternion rotation, Vector3 direction, float maxDistance, out RaycastHit hit,
+                            EntityId ignore = default, LayerMask? layers = null)
+    {
+        hit = default;
+        return CastAll(shape, position, rotation, direction, maxDistance, new Span<RaycastHit>(ref hit), ignore, layers) > 0;
+    }
+
+    /// <summary>Like <see cref="Cast"/>, but everything the shape touches on its way: each entity once, nearest first. A sword swing, a car's path.</summary>
+    /// <param name="shape">The shape.</param>
+    /// <param name="position">Where it starts, in world space.</param>
+    /// <param name="rotation">Its rotation.</param>
+    /// <param name="direction">Direction to move (normalized by the engine).</param>
+    /// <param name="maxDistance">How far to move, in meters.</param>
+    /// <param name="results">Where the hits go: the nearest ones when there are more than fit.</param>
+    /// <param name="ignore">An entity whose colliders it passes through.</param>
+    /// <param name="layers">Only colliders on these layers (null = every layer).</param>
+    /// <returns>How many hits were written into <paramref name="results"/>.</returns>
+    public static int CastAll(Collider shape, Vector3 position, Quaternion rotation, Vector3 direction, float maxDistance, Span<RaycastHit> results,
+                              EntityId ignore = default, LayerMask? layers = null)
+    {
+        if (results.IsEmpty) return 0;
+        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* q = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
+        float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
+        int room = results.Length;
+        Span<float> hits = room <= StackHits ? stackalloc float[StackHits * HitFloats] : new float[room * HitFloats];
+        Span<uint> entities = room <= StackHits ? stackalloc uint[StackHits * 2] : new uint[room * 2];
+        fixed (float* h = hits)
+        fixed (uint* e = entities)
+            return CollectHits(results, h, e, NativeCastCollider((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, &shape, sizeof(Collider), p, q, d,
+                                                                 maxDistance, ignore.Value, (layers ?? LayerMask.All).Bits, h, e, room));
+    }
+
+    /// <summary>
+    /// Entities whose colliders overlap a shape, like <see cref="OverlapSphere"/> with any <see cref="Collider"/>: does a building fit here,
+    /// is there room to stand up. The shape stands where an entity at <paramref name="position"/> would have it (see <see cref="Cast"/>).
+    /// </summary>
+    /// <param name="shape">The shape.</param>
+    /// <param name="position">Where it is, in world space.</param>
+    /// <param name="rotation">Its rotation.</param>
+    /// <param name="results">Where the entities go.</param>
+    /// <param name="ignore">An entity left out.</param>
+    /// <param name="layers">Only colliders on these layers (null = every layer).</param>
+    /// <returns>How many entities were written into <paramref name="results"/>.</returns>
+    public static int Overlap(Collider shape, Vector3 position, Quaternion rotation, Span<EntityId> results, EntityId ignore = default, LayerMask? layers = null)
+    {
+        if (results.IsEmpty) return 0;
+        float* p = stackalloc float[3] { position.X, position.Y, position.Z };
+        float* q = stackalloc float[4] { rotation.X, rotation.Y, rotation.Z, rotation.W };
+        fixed (EntityId* r = results)
+            return NativeOverlapCollider((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, &shape, sizeof(Collider), p, q, ignore.Value,
+                                         (layers ?? LayerMask.All).Bits, (uint*)r, results.Length);
+    }
+
+    private enum PushKind : uint { Force = 0, Torque = 1, Impulse = 2, AngularImpulse = 3 }
+
+    private static void Push(EntityId entity, PushKind kind, Vector3 value, Vector3? at, string method)
+    {
+        RequireServer(method);
+        float* v = stackalloc float[3] { value.X, value.Y, value.Z };
+        var point = at.GetValueOrDefault();
+        float* p = stackalloc float[3] { point.X, point.Y, point.Z };
+        NativePush((void*)CurrentWorld.NativeHost, entity.Value, (uint)kind, v, at.HasValue ? p : null);
+    }
+
+    private static void RequireServer(string method)
+    {
+        if (!CurrentWorld.IsServer) throw new InvalidOperationException($"Physics.{method} works on the server (the client only shows what the server simulates).");
+    }
+
+    /// <summary>
+    /// Server: pushes a dynamic rigid body once, e.g. a hit or a jump (impulse in N·s, i.e. mass × velocity change). Like every push it acts when the next
+    /// physics step begins, so an entity created in the same tick can be pushed right away.
+    /// </summary>
     /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
     /// <param name="impulse">Impulse in world space.</param>
+    /// <param name="at">Where it hits, in world space: off the center of mass it spins the body too. Null = at the center of mass.</param>
     /// <exception cref="InvalidOperationException">Called on a client.</exception>
-    public static void AddImpulse(EntityId entity, Vector3 impulse)
+    public static void AddImpulse(EntityId entity, Vector3 impulse, Vector3? at = null) => Push(entity, PushKind.Impulse, impulse, at, nameof(AddImpulse));
+
+    /// <summary>Server: spins a dynamic rigid body once (N·m·s, i.e. moment of inertia × change of its angular velocity).</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <param name="impulse">The axis it turns around, in world space; its length is how much.</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static void AddAngularImpulse(EntityId entity, Vector3 impulse) => Push(entity, PushKind.AngularImpulse, impulse, null, nameof(AddAngularImpulse));
+
+    /// <summary>
+    /// Server: a force (N) on a dynamic rigid body during the next tick: engines, wind, magnets. Call it in every
+    /// <c>OnTick</c> for as long as the force acts; the result does not depend on the tick rate.
+    /// </summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <param name="force">Force in world space. An acceleration a needs a × <see cref="GetMass"/>.</param>
+    /// <param name="at">Where it pulls, in world space: off the center of mass it turns the body too. Null = at the center of mass.</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    /// <example>
+    /// <code>
+    /// // a rocket: its engine pushes along its own Y, from below the center
+    /// var t = World.Get&lt;Transform&gt;(rocket);
+    /// Physics.AddForce(rocket, Vector3.Transform(Vector3.UnitY, t.Rotation) * 5000f, at: t.Position);
+    /// </code>
+    /// </example>
+    public static void AddForce(EntityId entity, Vector3 force, Vector3? at = null) => Push(entity, PushKind.Force, force, at, nameof(AddForce));
+
+    /// <summary>Server: a torque (N·m) on a dynamic rigid body during the next tick; call it in every tick, like <see cref="AddForce"/>.</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <param name="torque">The axis it turns around, in world space; its length is how strongly.</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static void AddTorque(EntityId entity, Vector3 torque) => Push(entity, PushKind.Torque, torque, null, nameof(AddTorque));
+
+    /// <summary>
+    /// Server: pushes every dynamic rigid body within a radius away from a point. Walls do not shield (cast a ray to check), and characters
+    /// are not pushed: change their <see cref="CharacterController.Velocity"/>.
+    /// </summary>
+    /// <param name="center">Where it goes off, in world space.</param>
+    /// <param name="radius">How far it reaches, in meters.</param>
+    /// <param name="impulse">N·s on a body right at the center; less with the distance, nothing at the radius.</param>
+    /// <param name="lift">0 = straight away from the center, 1 = straight up: a little of it makes things fly nicely.</param>
+    /// <param name="ignore">An entity left out.</param>
+    /// <param name="layers">Only bodies on these layers (null = every layer).</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    /// <example>
+    /// <code>
+    /// Physics.Explode(World.Get&lt;Transform&gt;(grenade).Position, radius: 6f, impulse: 400f, lift: 0.3f);
+    /// </code>
+    /// </example>
+    public static void Explode(Vector3 center, float radius, float impulse, float lift = 0f, EntityId ignore = default, LayerMask? layers = null)
     {
-        if (!CurrentWorld.IsServer) throw new InvalidOperationException("Physics.AddImpulse works on the server (the client only shows what the server simulates).");
-        float* i = stackalloc float[3] { impulse.X, impulse.Y, impulse.Z };
-        NativeAddImpulse((void*)CurrentWorld.NativeHost, entity.Value, i);
+        RequireServer(nameof(Explode));
+        float* c = stackalloc float[3] { center.X, center.Y, center.Z };
+        NativeExplode((void*)CurrentWorld.NativeHost, c, radius, impulse, lift, ignore.Value, (layers ?? LayerMask.All).Bits);
+    }
+
+    /// <summary>Server: wakes up a dynamic body that fell asleep. Touching, pushing and changing it wakes it by itself.</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static void WakeUp(EntityId entity)
+    {
+        RequireServer(nameof(WakeUp));
+        NativeSetSleeping((void*)CurrentWorld.NativeHost, entity.Value, 0);
+    }
+
+    /// <summary>Server: puts a dynamic body to sleep where it is, even in the air, until something touches it: a stack that must stand when the map starts.</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static void Sleep(EntityId entity)
+    {
+        RequireServer(nameof(Sleep));
+        NativeSetSleeping((void*)CurrentWorld.NativeHost, entity.Value, 1);
+    }
+
+    private static bool State(EntityId entity, float* state, string method)
+    {
+        RequireServer(method);
+        return NativeBodyState((void*)CurrentWorld.NativeHost, entity.Value, state) != 0;
+    }
+
+    /// <summary>Server: true while a dynamic body sleeps (it came to rest and nothing touches it).</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <returns>False also when the entity has no dynamic body.</returns>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static bool IsSleeping(EntityId entity)
+    {
+        float* s = stackalloc float[11];
+        return State(entity, s, nameof(IsSleeping)) && s[10] != 0;
+    }
+
+    /// <summary>Server: the mass of a dynamic body in kg, also when <see cref="RigidBody.Mass"/> is 0 (from its volume).</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <returns>0 when the entity has no dynamic body (yet: a new entity gets it in the next physics step).</returns>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static float GetMass(EntityId entity)
+    {
+        float* s = stackalloc float[11];
+        return State(entity, s, nameof(GetMass)) ? s[0] : 0;
+    }
+
+    /// <summary>Server: the center of mass of a dynamic body, in world space.</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <returns>Zero when the entity has no dynamic body (yet).</returns>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static Vector3 GetCenterOfMass(EntityId entity)
+    {
+        float* s = stackalloc float[11];
+        return State(entity, s, nameof(GetCenterOfMass)) ? new Vector3(s[1], s[2], s[3]) : default;
+    }
+
+    /// <summary>Server: how fast a point of a dynamic body moves (its velocity and its spin together), in m/s.</summary>
+    /// <param name="entity">An entity with a dynamic <see cref="RigidBody"/>.</param>
+    /// <param name="point">The point, in world space.</param>
+    /// <returns>Zero when the entity has no dynamic body (yet).</returns>
+    /// <exception cref="InvalidOperationException">Called on a client.</exception>
+    public static Vector3 GetVelocityAt(EntityId entity, Vector3 point)
+    {
+        float* s = stackalloc float[11];
+        if (!State(entity, s, nameof(GetVelocityAt))) return default;
+        return new Vector3(s[4], s[5], s[6]) + Vector3.Cross(new Vector3(s[7], s[8], s[9]), point - new Vector3(s[1], s[2], s[3]));
     }
 }

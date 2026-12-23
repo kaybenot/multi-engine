@@ -9,6 +9,7 @@ Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](htt
 | Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
 | [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
 | Collider + RigidBody + [Joint](api:Joint) | hang on another body or on the world: a door on a hinge, a drawer on a slider, a rope, a weld, ragdoll limbs, gears, pulleys |
+| Collider + [PhysicsSurface](api:PhysicsSurface) | slippery, bouncy, a conveyor belt, or a platform open from below |
 | Collider with `Trigger` = 1 | a zone: nothing collides with it, and bodies and characters coming in and going out are events (portals, traps, checkpoints) |
 
 Clients also get a physics world, built from the colliders they can see: the player's own character is predicted against it, and client code can cast rays (aiming, ground checks).
@@ -59,6 +60,96 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 - Static colliders (no `RigidBody`, or `Static`) and kinematic ones collide exactly. Dynamic bodies collide with the mesh's convex hull, because Jolt does not simulate concave meshes.
 - `Transform.Scale` scales the mesh, and `Center` is not used.
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
+
+## Bodies
+
+A [RigidBody](api:RigidBody) works without any setup. These fields are for the bodies that need more:
+
+| Field | For |
+|---|---|
+| `Continuous` = 1 | small and fast things (bullets, balls): the body is swept along its path, so it cannot pass through a thin wall between two steps |
+| `LockAxes` | axes of the world it does not move along or turn around: `JointAxes.MoveZ \| JointAxes.TurnX \| JointAxes.TurnY` makes a side view |
+| `CenterOfMass` | a low one keeps a car or a boat upright. It is an offset from where the shape has it |
+| `InertiaScale` | how hard it is to turn, times what the shape gives |
+| `MaxSpeed`, `MaxAngularSpeed` | safety limits (500 m/s, 47 rad/s); 0 = none. Raise the second one for wheels and propellers |
+| `AllowSleep` | a resting body falls asleep and costs nothing; 0 keeps it simulated |
+| `Gyroscopic` = 1 | thrown hammers and spinning tops tumble as real ones do |
+| `SmoothContacts` = 1 | balls and pucks that must not hop on the edges inside a mesh floor |
+| `Iterations`, `PositionIterations` | more solver work for this body (high stacks, heavy things on light ones); 0 = the project's |
+
+All of them can be changed at any time. `Continuous` sweeps dynamic bodies; a kinematic one that game code moves far in one tick still jumps.
+
+### Pushing
+
+```csharp
+// Scripts/Server/RocketSystem.cs: an engine that pushes along the rocket's own Y, from its tail
+[Component]
+public partial struct Rocket : IComponent { public float Thrust; }
+
+public sealed class RocketSystem : ServerSystem
+{
+    public override void OnTick(float dt)
+    {
+        foreach (var rocket in World.Query<Rocket, RigidBody>())
+        {
+            var t = World.Get<Transform>(rocket);
+            Physics.AddForce(rocket, Vector3.Transform(Vector3.UnitY, t.Rotation) * World.Get<Rocket>(rocket).Thrust, at: t.Position);
+        }
+    }
+}
+```
+
+| Call | Unit | |
+|---|---|---|
+| [Physics.AddForce](api:Physics.AddForce), [AddTorque](api:Physics.AddTorque) | N, N·m | for the next tick: call it every tick while it acts |
+| [Physics.AddImpulse](api:Physics.AddImpulse), [AddAngularImpulse](api:Physics.AddAngularImpulse) | N·s, N·m·s | once: a hit, a jump |
+| [Physics.Explode](api:Physics.Explode) | N·s | pushes every dynamic body within a radius away, less with the distance |
+
+`at` is a point in the world: a push off the center of mass turns the body too. `Velocity` and `AngularVelocity` can be read and set directly. [GetMass](api:Physics.GetMass), [GetCenterOfMass](api:Physics.GetCenterOfMass) and [GetVelocityAt](api:Physics.GetVelocityAt) say what the body really has (`Mass` = 0 means "from the volume"); [WakeUp](api:Physics.WakeUp), [Sleep](api:Physics.Sleep) and [IsSleeping](api:Physics.IsSleeping) are there for the rare case in which the engine does not get sleeping right by itself. All of this is server code. Characters are not bodies: push them through `CharacterController.Velocity`.
+
+## Surfaces: ice, conveyor belts, one-way platforms
+
+[PhysicsSurface](api:PhysicsSurface) describes the surface of the entity's `Collider`, also of a static one without a `RigidBody`:
+
+```csharp
+World.Add(belt, new PhysicsSurface { Velocity = new Vector3(2, 0, 0) });     // carries things along its own X at 2 m/s
+World.Add(turntable, new PhysicsSurface { Spin = new Vector3(0, 1, 0) });    // 1 rad/s around its origin
+World.Add(ledge, new PhysicsSurface { OneWay = Vector3.UnitY });             // jump up through it, land on it
+World.Add(ice, new PhysicsSurface { Friction = 0.02f, FrictionCombine = SurfaceCombine.Minimum });
+```
+
+- **Friction and bounce.** Two surfaces that touch give one value: the square root of a × b for friction, the larger one for restitution. `FrictionCombine` and `RestitutionCombine` change that: `Minimum` for ice (slippery whatever lies on it), `Maximum` for rubber. When the two surfaces differ, the later mode in the list wins.
+- **Moving surfaces.** The entity stands still and only its surface moves: `Velocity` and `Spin` are in the entity's own space. Bodies are pulled along by friction, so a heavy belt with little friction slips. Characters are carried exactly.
+- **One-way platforms.** `OneWay` is the direction in which things pass through. From the other side they land on it, also fast ones, and what lies on it stays on it. To let a player drop down through a ledge, move the character 10 cm down into it, or give the ledge a layer that the character stops colliding with for a moment.
+- Clients get `Velocity`, `Spin` and `OneWay`, so the player's own character is predicted on belts and ledges.
+- A `Mesh` or box has one surface for all its sides.
+
+## Collision events
+
+With `ReportContacts` = 1 a body tells what it touches: [CollisionStarted](api:CollisionStarted) and [CollisionEnded](api:CollisionEnded) on the server's EventBus.
+
+```csharp
+// Scripts/Server/VaseSystem.cs: breaks when something hits it hard, or when it falls
+[Component]
+public partial struct Vase : IComponent { public float Strength; }
+
+public sealed class VaseSystem : ServerSystem
+{
+    [Handler]
+    void OnCollision(in CollisionStarted e)
+    {
+        if (World.Has<Vase>(e.Entity) && e.Impulse > World.Get<Vase>(e.Entity).Strength)   // N·s
+            World.Destroy(e.Entity);
+    }
+}
+```
+
+- One start and one end for a pair, however many points touch. Falling asleep on something does not end it.
+- `Point`, `Normal` (of the other's surface, towards the body), `Speed` (m/s along the normal) and `Impulse` (N·s, an estimate) say where and how hard. A light touch is reported too: compare `Speed` or `Impulse`.
+- `Entity` is always the body that reports. When both do, each gets its own event. A character that is touched is the `Other`; what a character walks into is not reported.
+- Only bodies that ask cost anything. Order: ends first, then starts, by entity (deterministic).
+- `Gone` = true: the other entity no longer exists.
+- For effects on clients, send your own networked event from the handler, so the server decides what everybody hears.
 
 ## Zones (triggers)
 
@@ -195,15 +286,18 @@ World.Add(cabin, Joint.Pulley(anchor: new Vector3(0, 2, 0), pulley: new Vector3(
 
 In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
 
-## Queries: ray, overlap, sphere cast
+## Queries: ray, overlap, casts
 
 All of them work on the world whose code is running (server: the real simulation; client: what it sees), take `ignore` (e.g. one's own character) and a layer mask (`null` = all), and skip zones.
 
 | Query | For |
 |---|---|
 | [Physics.Raycast](api:Physics.Raycast) | aiming, ground checks, line of sight |
+| [Physics.RaycastAll](api:Physics.RaycastAll) | everything on the ray, nearest first: bullets that pierce |
 | [Physics.SphereCast](api:Physics.SphereCast) | a sphere moved along a ray: a camera that does not go into walls, thick projectiles, sword hits |
 | [Physics.OverlapSphere](api:Physics.OverlapSphere) / [OverlapBox](api:Physics.OverlapBox) | "who is here": area attacks, explosions, the area in front of a character |
+| [Physics.Cast](api:Physics.Cast) / [CastAll](api:Physics.CastAll) | any [Collider](api:Collider) moved along a ray: is the way free for this capsule; everything a sword swings through |
+| [Physics.Overlap](api:Physics.Overlap) | any Collider standing somewhere: does this building fit, is there room to stand up |
 
 ```csharp
 // the boss's area attack: no allocation, results into a buffer on the stack, entities in order (deterministic)
@@ -217,6 +311,8 @@ if (Physics.SphereCast(head, 0.3f, back, distance, out var hit, ignore: player))
     distance = hit.Distance;   // how far the sphere's center got
 ```
 
+- `RaycastAll` and `CastAll` give each entity once. With more hits than room you get the nearest ones.
+- `Cast`, `CastAll` and `Overlap` take a `Collider` as you would put it on an entity, so `Collider.Capsule(...)` stands on `position`. A `Mesh` moves as its convex hull.
 - `OverlapSphere` / `OverlapBox` return how many entities were written into the buffer. If that equals its length, there may have been more.
 - Characters are found on the server (they have a body there). On a client, queries do not see its own predicted character.
 - A `SphereCast` that starts inside something returns a hit with `Distance = 0`.
@@ -244,15 +340,20 @@ if (Physics.Raycast(eye, forward, 30f, out var hit, ignore: self, layers: solid)
 
 Project Settings → **Physics**: gravity, simulation rate (collision steps per second, independent of the tick rate), the maximum number of bodies, how hard characters push dynamic bodies, and the collision layers (above).
 
+- **Surfaces.** The friction and restitution of colliders with neither a `RigidBody` nor a `PhysicsSurface`, and the impact speed below which nothing bounces.
+- **Sleeping.** How long and how slowly a body has to lie before it falls asleep. 0 s: bodies never sleep.
+- **Solver.** Speed and position iterations: more make high stacks and long chains firmer and cost CPU. *Max body pairs* and *Max contacts* follow the number of bodies when 0; raise them for a pile in which everything touches everything.
+
 ## Notes
 
 - A body's `Velocity` is written back every tick: read it for effects, set it to throw something.
 - `Transform.Scale` scales the collider too (a `Mesh` one as well).
-- `LockRotation` keeps a dynamic body upright (e.g. a pushed barrel that must not tip over).
+- `LockRotation` keeps a dynamic body upright (e.g. a pushed barrel that must not tip over). `LockAxes` locks any axes.
+- The Inspector shows the fields of dynamic bodies only for `Dynamic`, and the scene view draws a moved center of mass, the way a surface carries, and the open side of a one-way platform. The **Fast Bodies and Surfaces** sample shows all of it.
 - [Physics.Raycast](api:Physics.Raycast) on the server queries the real simulation; on a client, the colliders that client sees.
 
 ## In C++
 
-Joints are the `me::Joint` component (`me/physics/PhysicsComponents.h`); `JoltPhysicsWorld::jointCount()` says how many are simulated now. Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` returns the world's physics (or null with this package off), with raycasts, impulses and the character movement step used by prediction.
+Joints are the `me::Joint` component (`me/physics/PhysicsComponents.h`); `JoltPhysicsWorld::jointCount()` says how many are simulated now. Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` returns the world's physics (or null with this package off), with queries, pushes, the state of a body and the character movement step used by prediction.
 
 The step's `MoveIntent` may carry a `MoveDrive`: movement that replaces walking (`Horizontal`, a velocity in x/z plus `control` × the walking wish) or falling (`Vertical`: no gravity), an impulse (`Impulse`: the velocity is set or gets it added; half a step of gravity follows it, so a launch of v reaches exactly v²/2g), a gravity scale and `NoJump`. [Actions](package:me.actions) fills it from an action's root motion (`rootMotion.drive`), the same on the server and in the owner's prediction.

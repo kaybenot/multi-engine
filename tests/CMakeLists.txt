@@ -25,6 +25,7 @@ if(ME_PLATFORM_WEB)
         add_test(NAME ${t} COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/${t}.js)
     endforeach()
     add_test(NAME audio_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/audio_tests.js)  # package me.audio
+    add_test(NAME physics_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/physics_tests.js)  # package me.physics
     return()
 endif()
 
