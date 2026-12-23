@@ -374,12 +374,13 @@ private:
         bool lastPyramid = false;            // an earlier frame's pyramid is there for the first test
         Mat4 occluderViewProj;               // what this frame's depth is drawn with
         uint32_t cameraViews = 1;            // 1, or 2 with the late view
+        uint64_t visibleOffset = 0, placesOffset = 0;  // bit fields (shaders/lib/me_cullbits.slang): items (view x item), draws (view x batch)
         uint64_t asideOffset = 0;            // what the first test put aside: a count, then a flag per item
         rhi::ResourceSet cullLateSet = {};
         // Tiles of local lights culled on the GPU: chunks of tilesPerChunk of them share this region, one chunk after another
         uint32_t tiles = 0, tilesPerChunk = 0;
         rhi::Buffer tileBuffer = {};
-        uint64_t tileArgsOffset = 0, tileCompactOffset = 0, tileCountsOffset = 0, tileInstancesOffset = 0;
+        uint64_t tileArgsOffset = 0, tileCompactOffset = 0, tileCountsOffset = 0, tileInstancesOffset = 0, tileVisibleOffset = 0, tilePlacesOffset = 0;
         rhi::ResourceSet tileCullSet = {}, tileCompactSet = {};
     };
     // One skinned item of this render(): its palette rows in the frame ring, its output vertices.
@@ -477,6 +478,7 @@ private:
     // The region for the culling of `tiles` atlas tiles (false: no memory, they are culled on the CPU).
     bool reserveTileCulling(uint32_t frameIndex, size_t opaqueCount, uint32_t tiles);
     void planBuckets();
+    void emitInstances(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t views);
     void dropOcclusionTest();  // of the camera's view, before the culling's inputs are uploaded
     bool occlusionWanted(size_t opaqueCount) const;
     void compactDraws(rhi::CommandList& cmd, rhi::ResourceSet set, uint32_t views, uint32_t cameraViews);
@@ -495,14 +497,14 @@ private:
     rhi::ResourceSetLayout lightClusterLayout_ = {}, cullLayout_ = {};
     rhi::ResourceSetLayout compactLayout_ = {};
     rhi::PipelineLayout lightClusterPipelineLayout_ = {}, cullPipelineLayout_ = {}, compactPipelineLayout_ = {};
-    rhi::Pipeline lightClusterPipeline_ = {}, cullPipeline_ = {}, cullLatePipeline_ = {}, compactPipeline_ = {};
+    rhi::Pipeline lightClusterPipeline_ = {}, cullPipeline_ = {}, cullLatePipeline_ = {}, compactPipeline_ = {}, cullEmitPipeline_ = {}, compactMarkPipeline_ = {};
     std::vector<CullBatch> cullBatches_;
     std::vector<uint8_t> cullItems_;   // CullItem per opaque item (shaders/culling.slang)
     std::vector<uint8_t> cullViews_;   // CullView per view: the camera's, the cascades', then the atlas tiles'
     std::vector<CullViewBounds> cullViewBounds_;
     uint32_t cullViewCount_ = 0;       // without the tiles
     std::vector<CullBucket> cameraBuckets_, shadowBuckets_;
-    std::vector<uint32_t> batchBuckets_;  // per batch: camera bucket, its first draw, shadow bucket, its first draw (cullcompact.slang)
+    std::vector<uint32_t> batchBuckets_;  // per batch: camera bucket, its first draw, shadow bucket, its first draw, the batch's own (CompactBatch in cullcompact.slang)
     int cascadeCullView_[8] = {};      // per cascade: its culling view (-1: not drawn / not culled on the GPU)
     uint32_t lightPush_[24] = {};      // the light pass's push constants (LightParams in lightclusters.slang)
     std::vector<float> valueData_;     // this render()'s per-entity material values (MaterialValues), float4s

@@ -1014,6 +1014,10 @@ void testGpuDriven(AppWindow& app, SceneRenderer& scene, const std::string& outP
     const Image culled = frame(GpuWork::Off, GpuWork::On);
     CHECK(scene.lastCulledOnGpu() == canCull);
     const uint32_t culledDraws = scene.stats().drawCalls;
+    for (int i = 0; i < 5; ++i) {  // no pixel depends on which of the GPU's threads was first
+        int d = 0;
+        CHECK(differingPixels(culled, frame(GpuWork::Off, GpuWork::On), d) == 0);
+    }
     const Image both = frame(GpuWork::On, GpuWork::On);
     both.writePpm(outPrefix + "_driven_gpu.ppm");
     int maxLights = 0, maxCulled = 0, maxBoth = 0, maxAuto = 0;
@@ -1324,6 +1328,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
             testLocalLightShadows(app, scene, outPrefix);
+            testCullingOrder(app, scene, outPrefix);
         }
         if (g_deferredOnly) testDeferred(app, scene, outPrefix);
         app.device().waitIdle();
@@ -2439,6 +2444,7 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testDeferred(app, fresh, outPrefix);
             testOcclusionCulling(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);
+            testCullingOrder(app, fresh, outPrefix);
             app.device().waitIdle();
             fresh.shutdown();
         } else {

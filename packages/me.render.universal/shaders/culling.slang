@@ -1,13 +1,14 @@
 // Culling of the opaque instances on the GPU (docs/design/gpu-driven.md, src/GpuDriven.cpp): every item is tested
-// against every view (the camera, the shadow cascades and local light tiles drawn this frame); visible instances are
-// copied into their batch's part of the view's instance buffer and counted into the batch's indirect draw.
+// against every view (the camera, the shadow cascades and local light tiles drawn this frame); visible ones are
+// marked in the view's bit field and counted into their batch's indirect draw.
 //
 //   csCull      frustum tests of all views. The camera's view also tests the items against the occlusion pyramid
 //               (occlusion.slang) of the last frame, with the last frame's matrix: what it hides is put aside.
 //   csCullLate  the items put aside, against the pyramid of what this frame drew so far: the ones that are visible
 //               after all go into the late view (drawn right away) and into the camera's (for the passes after that).
 //               Nothing that would show is ever left out: the first test only decides what is drawn first.
-// The draws that kept an instance are then gathered by cullcompact.slang.
+// Then cullemit.slang copies the marked instances, and cullcompact.slang gathers the draws that kept one.
+#include "me_cullbits.slang"
 
 // One opaque draw item (SceneRenderer's sorted items, in order): its bounds in render space and the
 // batch (instanced draw) it belongs to.
@@ -43,20 +44,17 @@ struct CullParams
 [[vk::push_constant]] ConstantBuffer<CullParams> cullParams;
 [[vk::binding(0, 0)]] StructuredBuffer<CullItem> cullItems;
 [[vk::binding(1, 0)]] StructuredBuffer<CullView> cullViews;
-[[vk::binding(2, 0)]] StructuredBuffer<uint4> cullInstances;      // SceneInstance (64 bytes = 4 x uint4) per item
 [[vk::binding(3, 0)]] RWStructuredBuffer<Atomic<uint>> cullArgs;  // 5 uints per (view, batch): drawIndexedIndirect
-[[vk::binding(4, 0)]] RWStructuredBuffer<uint4> cullOutput;       // per view: itemCount instances
 [[vk::binding(5, 0)]] RWStructuredBuffer<Atomic<uint>> cullAside; // [0] items hidden in the end, [1 + item]: 1 = put aside
 [[vk::binding(6, 0)]] Texture2D<float> cullPyramid;               // the farthest depth per texel (occlusion.slang)
+[[vk::binding(7, 0)]] RWStructuredBuffer<Atomic<uint>> cullVisible; // per view: a bit per item (me_cullbits.slang)
 
-void appendInstance(uint view, uint item, CullItem it)
+void keep(uint view, uint item, CullItem it)
 {
-    const uint slot = cullArgs[(view * cullParams.batchCount + it.batch) * 5 + 1].add(1u);
-    const uint dst = (view * cullParams.itemCount + it.first + slot) * 4;
-    const uint src = item * 4;
-    [unroll]
-    for (uint k = 0; k < 4; ++k)
-        cullOutput[dst + k] = cullInstances[src + k];
+    cullArgs[(view * cullParams.batchCount + it.batch) * 5 + 1].add(1u);
+    const uint field = view * meBitFieldSize(cullParams.itemCount);
+    cullVisible[field + (item >> 5)].or(1u << (item & 31));
+    cullVisible[field + meBitWords(cullParams.itemCount) + (item >> 10)].add(1u);
 }
 
 // Whether the item's box lies behind the depth in the pyramid everywhere on the screen. The box's nearest depth
@@ -136,7 +134,7 @@ void csCull(uint3 id : SV_DispatchThreadID)
             return;
         }
     }
-    appendInstance(id.y, item, it);
+    keep(id.y, item, it);
 }
 
 // Views 0 (the camera) and 1 (the late view: its matrix and pyramid are this frame's).
@@ -153,6 +151,6 @@ void csCullLate(uint3 id : SV_DispatchThreadID)
         cullAside[0].add(1u);
         return;
     }
-    appendInstance(0, item, it);
-    appendInstance(1, item, it);
+    keep(0, item, it);
+    keep(1, item, it);
 }
