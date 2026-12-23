@@ -359,7 +359,7 @@ private:
     std::map<std::filesystem::path, std::unique_ptr<SnapshotUndo>> assetUndo_;
     std::map<std::string, std::unique_ptr<SnapshotUndo>> managedUndo_;  // C# windows by type name
 
-    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools };
+    enum class Modal { None, NewProject, CreateItem, Delete, SaveSceneAs, Unsaved, CloneProject, AddPackage, About, Recovery, BuildTools, DotNetSdk };
     enum class CreateKind { Folder, Scene, Prefab, Script };
     enum class DialogKind { OpenProject, ProjectLocation, ImportFiles, OpenScene, PackageFolder };
     static constexpr int kDialogKinds = 5;
@@ -1086,6 +1086,7 @@ private:
 
     // modals
     Modal requestedModal_ = Modal::None;
+    bool dotNetSdkShown_ = false;  // the dialog about a missing .NET SDK opens once, not at every automatic build
     CreateKind createKind_ = CreateKind::Folder;
     ScriptKind createScriptKind_ = ScriptKind::Component;
     std::filesystem::path createFolder_;

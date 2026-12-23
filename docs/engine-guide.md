@@ -82,7 +82,7 @@ deploy.bat nobuild         :: no build, packages what is already in build\Releas
 deploy.bat nozip           :: the folder alone, no .zip
 ```
 
-The package is the installed engine (`cmake --install`, see `cmake/Sdk.cmake`): the editor, GameServer and GameClient, package libraries, C#, shaders, the shader compiler (Slang), templates, documentation, the SDK for C++ packages and the MSVC runtime libraries. It has no sources. The editor recognises such a copy by itself (`cmake\MultiEngineConfig.cmake` next to `bin\editor.exe`) and takes everything from it, so the folder can be unpacked anywhere. In that case the menu has no "Rebuild Editor from Source", and Linux game builds do not work (they need the sources).
+The package is the installed engine (`cmake --install`, see `cmake/Sdk.cmake`): the editor, GameServer and GameClient, package libraries, C#, shaders, the shader compiler (Slang), templates, documentation, the SDK for C++ packages and the MSVC runtime libraries. It has no sources. The editor recognises such a copy by itself (`cmake\MultiEngineConfig.cmake` next to `bin\editor.exe`) and takes everything from it, so the folder can be unpacked anywhere. In that case the menu has no "Rebuild Editor from Source", and Linux game builds do not work (they need the sources; a Linux server still runs from the [Docker image](manual/en/16-server-in-docker.md)).
 
 The recipient unpacks the .zip and runs `MultiEngine.bat`, which checks for the .NET SDK and starts the editor. They need only the .NET 8+ SDK and a GPU with Vulkan 1.1 or newer (the editor draws with Vulkan; the Full tier: Vulkan 1.3, or 1.2 with KHR extensions). Requirements and first steps for them are in `FIRST-STEPS.txt` in the package (source: `scripts/deploy/`).
 
@@ -96,6 +96,8 @@ The recipient unpacks the .zip and runs `MultiEngine.bat`, which checks for the 
 | Web (browser) | no | Build Settings → Web: a static site (`Builds/Web/<Game>/index.html`) with the engine, the game's C# (.NET's WebAssembly runtime) and the renderer in one WebAssembly module, drawing with the browser's WebGPU. Needs emsdk (Emscripten 6.0.2, the `EMSDK` variable) and the .NET 10 SDK with `dotnet workload install wasm-tools`; the editor builds the engine for the browser the first time (`build.bat web`). Singleplayer runs entirely in the page; a multiplayer game's browsers join its Windows or Linux server over WebSocket ([me.net.websocket](../packages/me.net.websocket/Documentation~/en/index.md)). Limits and design: [design/web-builds.md](design/web-builds.md). |
 
 A Linux build compiles the engine in WSL (`./build.sh release server|runtime`) and assembles the folders `Builds/Linux/<Game>Server` and `Builds/Linux/<Game>`. C# is portable, so the game scripts are the same. The server needs the .NET 8 runtime.
+
+Without WSL: the Docker image `ghcr.io/kaybenot/multi-engine-server:<version>` runs the server folder of a Windows build on Linux, .NET included ([A game server in Docker](manual/en/16-server-in-docker.md)).
 
 ## Game projects
 

@@ -61,6 +61,7 @@ public:
         BuildJob job;
         std::atomic<int> errors{0};  // of the running / last build
         bool lastFailed = false;
+        std::atomic<bool> sdkMissing{false};  // the last build did not start: no .NET SDK that can build the scripts
         bool playAfter = false;      // Play was asked for while the build ran: play mode starts when it is done
         // watching the script files (a change starts a build when Preferences say so)
         float pollTimer = 0;

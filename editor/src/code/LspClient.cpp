@@ -77,6 +77,7 @@ bool LspClient::start(const std::string& program, const std::vector<std::string>
         return false;
     }
     stopping_ = false;
+    errorLines_.clear();
     state_ = State::Starting;
     readerDone_ = false;
     reader_ = std::thread([this] { readLoop(); });
@@ -147,6 +148,15 @@ bool LspClient::crashed() {
     if (!process_ || stopping_) return false;
     if (readerDone_ && state_ != State::Stopped) return true;
     return false;
+}
+
+std::string LspClient::errorOutput() const {
+    std::string out;
+    for (const std::string& line : errorLines_) {
+        if (!out.empty()) out += '\n';
+        out += line;
+    }
+    return out;
 }
 
 int LspClient::request(const std::string& method, Json params, Callback callback) {
@@ -257,7 +267,11 @@ void LspClient::errorLoop() {
         for (size_t nl; (nl = pending.find('\n')) != std::string::npos;) {
             std::string line = pending.substr(0, nl);
             if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (!line.empty()) logDebug("[C# server] {}", line);
+            if (!line.empty()) {
+                logDebug("[C# server] {}", line);
+                errorLines_.push_back(line);
+                if (errorLines_.size() > 30) errorLines_.pop_front();
+            }
             pending.erase(0, nl + 1);
         }
     }

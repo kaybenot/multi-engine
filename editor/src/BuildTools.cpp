@@ -18,6 +18,7 @@
 #include <imgui.h>
 
 #include "EditorApp.h"
+#include "DotNetSdk.h"
 #include "me/core/Log.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorUi.h"
@@ -115,9 +116,9 @@ void EditorApp::checkBuildEnvironment() {
     env.cmake = !cmake.empty();
     env.tools.push_back({"CMake", env.cmake ? cmake : "not found: install CMake 3.20 or newer (Visual Studio's C++ tools bring one)", env.cmake});
     env.tools.push_back({"Ninja", !ninja.empty() ? ninja : "not found: builds work without it, only slower", !ninja.empty(), false});
-    const std::string dotnet = firstLineOf("dotnet --version");
-    env.dotnet = !dotnet.empty();
-    env.tools.push_back({".NET SDK", env.dotnet ? dotnet : "not found: install the .NET 8 SDK (the engine's C# and the game's scripts)", env.dotnet});
+    const DotNetSdks sdks = findDotNetSdks();
+    env.dotnet = sdks.enough();
+    env.tools.push_back({".NET SDK", env.dotnet ? sdks.newest : dotNetSdkProblem(sdks) + " " + dotNetSdkUrl(), env.dotnet});
     const fs::path sdk = sdkCmakeDir();
     env.sdk = !sdk.empty();
     env.tools.push_back({"Engine SDK", env.sdk ? pathToUtf8(sdk.parent_path())
