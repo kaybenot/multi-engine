@@ -23,6 +23,7 @@
 //   set 0, binding 10-17  sky, fog, clouds, screen-space effects (me_lighting.slang, me_fog.slang)
 //   set 0, binding 18/19  lights of renderer extensions (particle lights) and their cluster bins (ExtensionLights)
 //   set 1, binding N  the material's texture in slot N (combined image sampler)
+//   set 0, binding 25 the values of all materials, then of entities with their own (SceneInstance::pad[0] points into them)
 //   vertex inputs     mesh vertex (position, normal, color, uv) + SceneInstance per instance +
 //                     the bind pose (binding 2: position, normal; the same buffer as binding 0
 //                     for static meshes, the stored vertices for skinned ones)

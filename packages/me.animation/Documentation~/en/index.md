@@ -429,7 +429,7 @@ The mesh is deformed before the shader runs, so graphs get the skinned positions
 ## Performance
 
 - On the client a character costs a few microseconds: two keys and one interpolation per bone, then the matrices. The model's bounds come from per-bone boxes, not from vertices.
-- Skinning is one dispatch per character and frame, however many passes draw it (shadow cascades, the atlas, features). Skinned characters are not instanced: each is a draw call of its own.
+- Skinning is one dispatch per model and frame for all its characters, however many passes draw them (shadow cascades, the atlas, features). Where the GPU culls (Auto: from 64 animated objects, not on WebGPU), characters whose materials share a shader are one draw call; elsewhere each part of a character is one.
 - An animated character always redraws the shadow tile of a local light it stands in.
 - Field clips: ≈ 0.09 µs per entity with four animated fields on a client (10,000 entities: 0.9 ms a frame), about the same on the server per tick. Animator layers: override ≈ 1 µs, additive ≈ 2 µs per character with 60 bones.
 - **Pose update LOD** (*Project Settings → Animation*): a skinned model farther than 25 / 50 / 100 m from the nearest camera gets new bones every 2nd / 4th / 8th frame (spread over the frames, so a crowd is not posed all at once). Its clips still run every frame and events still fire; a transition that starts poses it at once. 0 switches a step off.
