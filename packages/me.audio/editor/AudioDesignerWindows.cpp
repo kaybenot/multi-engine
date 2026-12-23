@@ -8,6 +8,7 @@
 #include "AudioUi.h"
 #include "EffectsUi.h"
 #include "ModulationUi.h"
+#include "me/audio/ChainGraph.h"
 #include "me/audio/Midi.h"
 #include "me/audio/SoundGraph.h"
 #include "me/core/Log.h"
@@ -556,7 +557,7 @@ void AudioDesigner::drawNotesWindow(EditorContext& context, PanelWindow& w, int 
     ImGui::SameLine();
     if (ui::button(tr("Knobs"), ui::Icon::Gear, tr("The instrument's own settings, next to the notes"), w.device)) w.device = !w.device;
     ImGui::SameLine();
-    if (ui::button(c.chain.empty() ? tr("Effects") : trf("Effects ({})", c.chain.size()).c_str(), ui::Icon::Link, tr("The effects of this clip alone, as a graph"))) openPanel(Panel::Clip, track, clip);
+    if (ui::button(chainEffects(c.chain) == 0 ? tr("Effects") : trf("Effects ({})", chainEffects(c.chain)).c_str(), ui::Icon::Link, tr("The effects of this clip alone, as a graph"))) openPanel(Panel::Clip, track, clip);
 
     // ---- the pattern: its name, who else plays it, MIDI
     ImGui::SameLine(0, fs);

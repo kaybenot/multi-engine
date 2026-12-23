@@ -4,6 +4,8 @@
 #include <cmath>
 #include <map>
 
+#include "me/audio/Plugin.h"
+
 namespace me::audio {
 
 namespace {
@@ -206,6 +208,13 @@ bool linkChain(std::vector<EffectElement>& chain, const std::string& from, const
 bool unlinkChain(std::vector<EffectElement>& chain, const std::string& from, const std::string& to) {
     const int b = indexOf(chain, to);
     return b >= 0 && std::erase_if(chain[static_cast<size_t>(b)].inputs, [&](const EffectLink& l) { return l.from == from; }) > 0;
+}
+
+size_t chainEffects(const std::vector<EffectElement>& chain) {
+    return static_cast<size_t>(std::count_if(chain.begin(), chain.end(), [](const EffectElement& e) {
+        const PluginFactory* f = findPlugin(e.plugin);
+        return !isChainEnd(e) && !(f && (f->info->flags & kPluginSpatial));
+    }));
 }
 
 void layoutChain(std::vector<EffectElement>& chain, float columnWidth, float rowHeight) {

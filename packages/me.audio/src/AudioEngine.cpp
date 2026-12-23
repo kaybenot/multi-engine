@@ -3859,6 +3859,12 @@ float AudioEngine::soundLength(AssetId sound) {
     const FileStamp stamp = AssetManager::instance().fileStamp(info->path);
     if (it != impl_->soundLengths.end() && it->second.first == stamp) return it->second.second;
     float seconds = 0.0f;
+    if (info->path.extension() == kSoundGraphExtension) {  // made, not decoded
+        SoundFileInfo made;
+        if (readSoundFileInfo(info->path, made) && made.sampleRate) seconds = static_cast<float>(static_cast<double>(made.frames) / made.sampleRate);
+        impl_->soundLengths[sound] = {stamp, seconds};
+        return seconds;
+    }
     ma_decoder decoder;
     ma_decoder_config dc = ma_decoder_config_init(ma_format_f32, 0, 0);
     const ma_result r = initDecoder(info->path, dc, decoder);

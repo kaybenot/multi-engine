@@ -90,10 +90,10 @@ std::vector<KeyPress> keyboard(const char* id, KeyboardView& view, ImVec2 size, 
         }
     auto draw = [&](const Rect& r, bool isBlack) {
         const bool down = view.held.count(r.key) || std::find(sounding.begin(), sounding.end(), r.key) != sounding.end();
-        const ImU32 fill = down ? ui::color(ui::Role::Accent) : isBlack ? ui::color(ui::Role::Canvas) : ui::color(ui::Role::Paper, r.key == under && hovered ? 0.85f : 1.0f);
+        const ImU32 fill = down ? ui::color(ui::Role::Accent) : isBlack ? ui::color(ui::Role::OnSignal) : ui::color(ui::Role::OnFill, r.key == under && hovered ? 0.85f : 1.0f);
         dl->AddRectFilled(r.a, ImVec2(r.b.x - 1.0f, r.b.y), fill, 3.0f, ImDrawFlags_RoundBottom);
-        dl->AddRect(r.a, ImVec2(r.b.x - 1.0f, r.b.y), ui::color(ui::Role::Outline), 3.0f, ImDrawFlags_RoundBottom);
-        const ImU32 ink = down || !isBlack ? ui::color(ui::Role::PictureText) : ui::color(ui::Role::TextDim);
+        dl->AddRect(r.a, ImVec2(r.b.x - 1.0f, r.b.y), ui::color(ui::Role::Outline), 3.0f, 1.0f, ImDrawFlags_RoundBottom);
+        const ImU32 ink = ui::color(down || isBlack ? ui::Role::OnFill : ui::Role::OnSignal, isBlack && !down ? 0.7f : 1.0f);  // a piano's keys, in every theme
         std::string label;
         if (view.computerKeys)
             for (const ComputerKey& k : kComputerKeys)

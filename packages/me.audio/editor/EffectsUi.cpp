@@ -480,8 +480,10 @@ bool effectControls(EffectElement& e, const PluginInfo& info, const ChainContext
             }
             inRow = 0;
         } else {
-            if (inRow > 0 && inRow < perRow) ImGui::SameLine();
-            if (inRow >= perRow) inRow = 0;
+            const float knobWidth = std::max(fs * 4.2f, ImGui::CalcTextSize(tr(p.name)).x);
+            if (inRow > 0 && inRow < perRow && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + knobWidth <= ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+                ImGui::SameLine();
+            else inRow = 0;
             if (ui::knob(tr(p.name), &value, specOfParam(p))) {
                 e.setParam(p.id, value);
                 changed = true;

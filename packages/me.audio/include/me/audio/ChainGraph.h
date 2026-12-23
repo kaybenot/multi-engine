@@ -61,6 +61,8 @@ bool linkChain(std::vector<EffectElement>& chain, const std::string& from, const
 bool unlinkChain(std::vector<EffectElement>& chain, const std::string& from, const std::string& to);
 // Whether a chain does nothing at all: only the ends, joined.
 bool chainPlain(const std::vector<EffectElement>& chain);
+// How many effects are in it (its ends and the spatializer are none).
+size_t chainEffects(const std::vector<EffectElement>& chain);
 // Places the elements left to right by how far they are from the input.
 void layoutChain(std::vector<EffectElement>& chain, float columnWidth = 230.0f, float rowHeight = 190.0f);
 

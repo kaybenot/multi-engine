@@ -13,6 +13,7 @@
 #include "ModulationUi.h"
 #include "NotesUi.h"
 #include "AudioBake.h"
+#include "me/audio/ChainGraph.h"
 #include "me/audio/Bake.h"
 #include "me/audio/Midi.h"
 #include "me/audio/Loudness.h"
@@ -1023,6 +1024,18 @@ void AudioDesigner::drawTransport(EditorContext& context) {
     }
     ui::toolbarText(trf("{}:{:06.3f}", minutes, t - minutes * 60.0).c_str(), false);
     ui::toolbarSeparator();
+    // the windows of the whole event
+    if (ui::toolbarButton("eventGraph", ui::Icon::Link, chainEffects(event_.chain) == 0 ? tr("Event effects") : trf("Event effects ({})", chainEffects(event_.chain)).c_str(),
+                          tr("The graph the whole event goes through: effects on all tracks together, its place in space, its bus. Double-click a clip for the graph of one sound.")))
+        openPanel(Panel::Event);
+    if (ui::toolbarButton("modulation", ui::Icon::Animation, event_.modulations.empty() ? tr("Modulation") : trf("Modulation ({})", event_.modulations.size()).c_str(),
+                          tr("Everything that moves by itself or follows a game parameter: LFOs, envelopes, curves")))
+        openPanel(Panel::Modulation);
+    if ((!event_.sections.empty() || !event_.markers.empty()) &&
+        ui::toolbarButton("transitions", ui::Icon::ChevronRight, event_.transitions.empty() ? tr("Transitions") : trf("Transitions ({})", event_.transitions.size()).c_str(),
+                          tr("How the music moves between its sections")))
+        openPanel(Panel::Transitions);
+    ui::toolbarSeparator();
     // tools
     if (ui::toolbarToggle("select", ui::Icon::Move, nullptr, tool_ == Tool::Select, tr("Select and move clips (V)"))) tool_ = Tool::Select;
     if (ui::toolbarToggle("knife", ui::Icon::Tool, nullptr, tool_ == Tool::Knife, tr("Knife: click a clip to cut it in two (K). S cuts at the playhead.")))
@@ -1110,18 +1123,6 @@ void AudioDesigner::drawTransport(EditorContext& context) {
         save(context);
     }
     if (event_.loopRegion && ui::toolbarButton("playLoop", ui::Icon::Play, nullptr, tr("Play the loop region"))) play(context, event_.loopStart);
-    ui::toolbarSeparator();
-    // the windows of the whole event
-    if (ui::toolbarButton("eventGraph", ui::Icon::Link, event_.chain.empty() ? tr("Event effects") : trf("Event effects ({})", event_.chain.size()).c_str(),
-                          tr("The graph the whole event goes through: effects on all tracks together, its place in space, its bus. Double-click a clip for the graph of one sound.")))
-        openPanel(Panel::Event);
-    if (ui::toolbarButton("modulation", ui::Icon::Animation, event_.modulations.empty() ? tr("Modulation") : trf("Modulation ({})", event_.modulations.size()).c_str(),
-                          tr("Everything that moves by itself or follows a game parameter: LFOs, envelopes, curves")))
-        openPanel(Panel::Modulation);
-    if ((!event_.sections.empty() || !event_.markers.empty()) &&
-        ui::toolbarButton("transitions", ui::Icon::ChevronRight, event_.transitions.empty() ? tr("Transitions") : trf("Transitions ({})", event_.transitions.size()).c_str(),
-                          tr("How the music moves between its sections")))
-        openPanel(Panel::Transitions);
     ui::toolbarSeparator();
     if (ui::toolbarDropdown("render", ui::Icon::File, tr("Export"), tr("Writes the sound of the event, a part of it or its tracks to files")))
         ImGui::OpenPopup("renderMenu");
@@ -2066,7 +2067,7 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The pattern repeats over the clip's length."));
         if (ui::button(tr("Edit the notes"), ui::Icon::Audio, tr("The piano roll and a keyboard to play (double-click the clip)"))) openPanel(Panel::Notes, track_, instrument_);
         ImGui::SameLine();
-        if (ui::button(in->chain.empty() ? tr("Effects") : trf("Effects ({})", in->chain.size()).c_str(), ui::Icon::Link, tr("The effects of this clip alone, as a graph"))) openPanel(Panel::Clip, track_, instrument_);
+        if (ui::button(chainEffects(in->chain) == 0 ? tr("Effects") : trf("Effects ({})", chainEffects(in->chain)).c_str(), ui::Icon::Link, tr("The effects of this clip alone, as a graph"))) openPanel(Panel::Clip, track_, instrument_);
         ImGui::PopID();
         in = nullptr;  // (not an audio clip)
     }
@@ -2078,7 +2079,7 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
             if (const AssetInfo* nested = context.assets().find(in->event); nested && ui::smallButton(tr("Open"), tr("Opens the nested event in the Audio Designer")))
                 openNested_ = nested->path;
         } else {
-            if (ui::button(in->chain.empty() ? tr("Edit and effects") : trf("Edit and effects ({})", in->chain.size()).c_str(), ui::Icon::Link,
+            if (ui::button(chainEffects(in->chain) == 0 ? tr("Edit and effects") : trf("Edit and effects ({})", chainEffects(in->chain)).c_str(), ui::Icon::Link,
                            tr("Trims the sound and puts effects on it alone, as a graph (double-click the clip)")))
                 openPanel(Panel::Clip, track_, instrument_);
             changed |= audioui::soundsList(context, *in, &AudioDesigner::playSoundAlone, this);
@@ -2113,7 +2114,7 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
             if (ui::button(tr("Instrument"), ui::Icon::Audio, tr("Its knobs, and a keyboard to play it"))) openPanel(Panel::Instrument, track_);
             ImGui::SameLine();
         }
-        if (ui::button(track.chain.empty() ? tr("Effects") : trf("Effects ({})", track.chain.size()).c_str(), ui::Icon::Link, tr("The effects of the whole track, as a graph"))) openPanel(Panel::Track, track_);
+        if (ui::button(chainEffects(track.chain) == 0 ? tr("Effects") : trf("Effects ({})", chainEffects(track.chain)).c_str(), ui::Icon::Link, tr("The effects of the whole track, as a graph"))) openPanel(Panel::Track, track_);
         // freezing
         if (!track.frozen) {
             if (ui::button(tr("Freeze"), ui::Icon::None, tr("The track plays from a render of it while you work on the rest: its instrument and effects cost nothing. Editing it plays it live until it is frozen again.")))

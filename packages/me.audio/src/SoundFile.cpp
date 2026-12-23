@@ -147,6 +147,8 @@ bool readSoundFileInfo(const fs::path& file, SoundFileInfo& out) {
         out.channels = static_cast<uint32_t>(desc.channels);
         out.sampleRate = 48000;  // (it is rendered at any rate)
         out.frames = static_cast<uint64_t>(std::llround(static_cast<double>(desc.length) * out.sampleRate));
+        if (out.frames == 0)  // it lasts until it is silent: only making it tells
+            if (const auto sound = decodeSoundFile(file, out.sampleRate)) out.frames = sound->frames;
         return true;
     }
     out.compressed = ext == ".mp3" || ext == ".ogg";

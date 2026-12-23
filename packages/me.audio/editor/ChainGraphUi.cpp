@@ -31,6 +31,9 @@ bool spatial(const EffectElement& e) {
     return info && (info->flags & kPluginSpatial);
 }
 
+// How far to the right the next node starts, in graph units.
+float columnOf(const EffectElement& e) { return spatial(e) ? 345.0f : 250.0f; }
+
 ui::Hue hueOf(const PluginInfo& info) {
     const std::string_view c = info.category ? info.category : "";
     if (info.kind == PluginKind::Instrument) return ui::Hue::Violet;
@@ -508,9 +511,9 @@ int ChainGraphView::addEffect(const std::string& plugin, float x, float y, Canva
         float px = 40.0f, py = 60.0f;
         for (const EffectElement& o : work_)
             for (const EffectLink& l : made.inputs)
-                if (o.id == l.from) px = std::max(px, o.x + 250.0f), py = o.y;
+                if (o.id == l.from) px = std::max(px, o.x + columnOf(o)), py = o.y;
         for (EffectElement& o : work_)
-            if (o.id != id && o.x >= px - 40.0f) o.x += 250.0f;
+            if (o.id != id && o.x >= px - 40.0f) o.x += columnOf(made);
         made.x = px, made.y = py;
     }
     changed_ = true;
@@ -689,7 +692,7 @@ bool ChainGraphView::draw(GraphScope& scope, bool focused) {
                 space->inputs = std::move(e.inputs);
                 e.inputs = {EffectLink{id}};
                 space->x = e.x, space->y = e.y;
-                e.x += 250.0f;
+                e.x += columnOf(*space);
             }
     }
     collect();
@@ -716,6 +719,10 @@ bool ChainGraphView::draw(GraphScope& scope, bool focused) {
     ImGui::SameLine();
     if (ui::button(tr("Arrange"), ui::Icon::Grid, tr("Places the nodes in columns from left to right"))) {
         layoutChain(work_, 250.0f);
+        for (const EffectElement& e : work_)  // the spatializer is wider than a column
+            if (spatial(e))
+                for (EffectElement& o : work_)
+                    if (o.x > e.x + 1.0f) o.x += columnOf(e) - 250.0f;
         for (const auto& [id, item] : items_)
             if (item.modulation >= 0) scope.event->modulations[static_cast<size_t>(item.modulation)].x = scope.event->modulations[static_cast<size_t>(item.modulation)].y = 0.0f;
         changed_ = true;

@@ -247,6 +247,26 @@ void testGraphs() {
         d.tracks[0].clips[0].chain[3].inputs[1].gainDb = -3.0f;
         CHECK(stemHash(d, {0}, {}) != h);
     }
+    // ---- how long a sound graph is: what it says, or until it is silent (a clip on the timeline is that long)
+    {
+        CHECK(chainEffects(split) == 2 && chainEffects({in}) == 0);
+        const fs::path src = p.root / "Audio" / "Sources";
+        SoundGraphDesc g = SoundGraphDesc::fromJson(nlohmann::json::parse(R"({"length": 0.75, "nodes": [
+            {"id": "tone", "type": "osc"}, {"id": "env", "type": "env", "params": {"attack": 0.001, "decay": 0.2}},
+            {"id": "level", "type": "multiply", "in": {"a": "tone", "b": "env"}}, {"id": "out", "type": "output", "in": {"in": "level"}}]})"));
+        CHECK(writeSoundGraph(src / "fixed.soundgraph", g));
+        g.length = 0.0f;
+        CHECK(writeSoundGraph(src / "open.soundgraph", g));
+        p.assets.refresh();
+        const AssetInfo* fixed = p.assets.findByPath(src / "fixed.soundgraph");
+        const AssetInfo* open = p.assets.findByPath(src / "open.soundgraph");
+        CHECK(fixed && open);
+        if (fixed && open) {
+            CHECK(std::fabs(engine.soundLength(fixed->id) - 0.75f) < 0.001f);
+            const float seconds = engine.soundLength(open->id);
+            CHECK(seconds > 0.1f && seconds < 2.0f);
+        }
+    }
     engine.shutdown();
     unregisterPlugin("test.gain");
     unregisterPlugin("test.level");
