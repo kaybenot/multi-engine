@@ -122,6 +122,9 @@ EditorApp::EditorApp() {
     panels_.project = [this]() -> const Project* { return projectOpen_ ? &project_ : nullptr; };
     panels_.windowOpen = [this](const std::string& id) -> bool& { return windowOpen(id); };
     panels_.openScript = [this](const fs::path& file, int line, int column) { openScript(file, line, column); };
+    panels_.projectSettings = [this]() -> ProjectSettings& { return project_.settings; };
+    panels_.saveProjectSettings = [this] { saveProjectSettings(); };
+    panels_.componentFields = [this](const ComponentDesc& desc, uint8_t* data, bool readOnly) { return drawComponentFields(desc, data, nullptr, readOnly, false); };
     // game code that throws in play mode stops play mode, not the editor (PlayService.h)
     play_.setGuard([this](const char* what, const std::function<void()>& fn) { return guard(what, fn); });
     // What the scene's file operations (SceneService.h) need from the editor around them.
@@ -1292,8 +1295,7 @@ void EditorApp::stopPlay() {
     applyGameCursor();  // the mouse is the editor's again
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
     gameInput_.applyRumble(playInput_);  // (cleared: the motors stop)
-    eventsSeen_.clear();
-    eventsSelectedRecord_ = 0;
+    events_.reset();
     play_.stop();
     // the pipelines the game made while it was played: the warm-up of builds replays them
     scene_->setRecipeRecorder({});
@@ -1394,7 +1396,7 @@ void EditorApp::update(float dt) {
         stopPlay();
         return;
     }
-    guard("Events", [this] { updateEventTracing(); });
+    guard("Events", [this] { events_.update(); });
     // what the game asked for (Input.CursorMode: mouse look, confined), while the Game view has the input
     applyGameCursor();
     // a text field of the game's UI has focus (package me.ui); the editor's own fields manage text input themselves
@@ -1456,7 +1458,6 @@ void EditorApp::drawUi() {
         panel("Inspector", true, "Inspector", &EditorApp::drawInspector);
         guard("Scene view", [this] { drawViewport(); });  // always there: the dock space's center
         panel("Game", true, "Game view", &EditorApp::drawGameView);
-        panel("InputActions", false, "Input actions", &EditorApp::drawInputActionsWindow);
         panel("Content", true, "Project", &EditorApp::drawContentBrowser);
         // panels that are classes of their own
         auto window = [this](const char* id, bool byDefault, const char* what, Panel& p) {
@@ -1465,13 +1466,14 @@ void EditorApp::drawUi() {
         window("Network", true, "Network", network_);
         window("Console", true, "Console", console_);
         window("Prefs", false, "Prefs", prefs_);
-        panel("Events", false, "Events", &EditorApp::drawEventsWindow);
+        window("Events", false, "Events", events_);
+        window("InputActions", false, "Input actions", inputActions_);
         panel("BuildSettings", false, "Build settings", &EditorApp::drawBuildSettings);
         panel("ProjectSettings", false, "Project settings", &EditorApp::drawProjectSettings);
         panel("PackageManager", false, "Package manager", &EditorApp::drawPackageManager);
         panel("ProjectLayout", false, "Project layout", &EditorApp::drawProjectLayoutWindow);
         panel("Maps", false, "Maps", &EditorApp::drawMapsWindow);
-        panel("Instances", false, "Instances", &EditorApp::drawInstancesWindow);
+        window("Instances", false, "Instances", instances_);
         if (bool& open = windowOpen("CodeEditor", false)) guard("Code editor", [this, &open] { codeEditor_.draw(&open); });
         forEachPackage("drawWindows", [](EditorPackage& m) { m.drawWindows(); });
         guard("C# windows", [this] { drawManagedWindows(); });  // EditorWindow subclasses (Scripts/Editor)
@@ -1480,7 +1482,7 @@ void EditorApp::drawUi() {
     }
     if (windowOpen("Preferences", false)) guard("Preferences", [this] { drawPreferences(); });
     if (windowOpen("AiAssistants", false)) guard("AI assistants", [this] { drawMcpWindow(); });
-    if (windowOpen("UndoHistory", false)) guard("History", [this] { drawUndoHistory(); });
+    if (windowOpen("UndoHistory", false)) guard("History", [this] { history_.draw(); });
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
     guard("Dialogs", [this] { drawModals(); });
     guard("Code editor", [this] { codeEditor_.drawModals(); });

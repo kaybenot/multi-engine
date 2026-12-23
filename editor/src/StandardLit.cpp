@@ -1,14 +1,19 @@
-#pragma once
-// The shader graph imported materials use (Assets/Shaders/Standard Lit.shadergraph, created in a
-// project the first time a model with textures is imported). Fixed id, so materials of every
-// project point at it the same way; editing it changes every imported material.
-#include <cstdint>
+#include "me/editor/StandardLit.h"
+
+#include <filesystem>
+#include <fstream>
+
+#include <nlohmann/json.hpp>
+
+#include "me/assets/AssetDatabase.h"
+#include "me/assets/Scene.h"
+#include "me/editor/Platform.h"
 
 namespace me::editor {
+namespace fs = std::filesystem;
 
-inline constexpr uint64_t kStandardLitId = 0x5a17d1a700000001ull;
-
-inline const char* standardLitGraph() {
+namespace {
+const char* standardLitGraph() {
     return R"json({
  "version": 1,
  "settings": {
@@ -405,6 +410,28 @@ inline const char* standardLitGraph() {
  ]
 }
 )json";
+}
+}  // namespace
+
+bool ensureStandardLit(AssetDatabase& assets, std::string* error, bool* created) {
+    if (assets.find(kStandardLitId)) return true;
+    const fs::path path = assets.assetsDir() / "Shaders" / "Standard Lit.shadergraph";
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    if (!fs::exists(path, ec)) {
+        std::ofstream out(path, std::ios::binary);
+        out << standardLitGraph();
+        if (!out) {
+            if (error) *error = "cannot write " + pathToUtf8(path);
+            return false;
+        }
+    }
+    fs::path meta = path;
+    meta += ".meta";
+    scene::writeJson(meta, nlohmann::json{{"guid", AssetDatabase::idToString(kStandardLitId)}, {"type", "shader graph"}});
+    assets.ensure(path);
+    if (created) *created = true;
+    return true;
 }
 
 }  // namespace me::editor

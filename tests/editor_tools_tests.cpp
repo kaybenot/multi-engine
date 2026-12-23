@@ -38,6 +38,7 @@
 #include "me/core/ContentPackage.h"
 #include "me/core/VirtualFiles.h"
 #include "me/editor/Platform.h"
+#include "me/editor/StandardLit.h"
 #include "me/editor/I18n.h"
 #include "me/testing/Check.h"
 
@@ -1446,6 +1447,33 @@ static void testScenePalette() {
     CHECK(!palette.activate("bad.tool"));
 }
 
+// Standard Lit: written once with its fixed id; an edited file stays as it is.
+void testStandardLit() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path root = fs::temp_directory_path() / "me_standard_lit_test";
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "Assets", ec);
+    std::string error;
+    {
+        me::AssetDatabase assets;
+        bool created = false;
+        CHECK(assets.open(root, &error) && !assets.find(kStandardLitId));
+        CHECK(ensureStandardLit(assets, &error, &created) && created);
+        created = false;
+        CHECK(ensureStandardLit(assets, &error, &created) && !created);
+    }
+    const fs::path file = root / "Assets/Shaders/Standard Lit.shadergraph";
+    CHECK(fs::file_size(file, ec) > 0);
+    std::ofstream(file, std::ios::binary) << "{}";
+    me::AssetDatabase assets;
+    CHECK(assets.open(root, &error) && ensureStandardLit(assets, &error));
+    const me::AssetInfo* info = assets.find(kStandardLitId);
+    CHECK(info && info->path.filename() == "Standard Lit.shadergraph" && fs::file_size(file, ec) == 2);
+    assets.close();
+    fs::remove_all(root, ec);
+}
+
 // A project from an older engine: only the target framework of its scripts changes
 void testScriptsFramework() {
     namespace fs = std::filesystem;
@@ -1514,6 +1542,7 @@ int main() {
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
                           {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
                           {"curve view: selecting, moving keys, tangents", testCurveView},
+                          {"Standard Lit graph of a project", testStandardLit},
                           {".NET SDKs on this computer", testDotNetSdks},
                           {"scripts of a project from an older engine", testScriptsFramework}};
     for (const Test& t : tests) {
