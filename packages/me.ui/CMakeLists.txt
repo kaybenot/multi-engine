@@ -13,6 +13,9 @@ if(ME_BUILD_TESTS)
     target_link_libraries(ui_tests PRIVATE me_ui_core_tests)
     target_compile_definitions(ui_tests PRIVATE ME_UI_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
     me_warnings(ui_tests)
+    if(ME_PLATFORM_WEB)
+        me_web_node_executable(ui_tests)  # in Node.js, with the real file system: it reads the packages' samples
+    endif()
     add_test(NAME ui_tests COMMAND ui_tests)
 endif()
 
