@@ -1,0 +1,100 @@
+# Soft bodies: cloth, ropes, jelly and balloons
+
+Flags, curtains, capes on a character, ropes, soft balls and balloons, on Jolt's soft bodies (XPBD: particles with
+edge, bend, volume, pressure and skinning constraints).
+
+## Decision
+
+1. **Clients simulate what is for looks; the server simulates only what gameplay touches.** `SoftBody.simulate` says
+   which, per object. The default is *Clients*: the server does nothing and sends nothing but the component.
+2. **A soft body on the server is replicated as one Transform.** Every client runs its own copy of the particles and
+   pulls it, as a whole, to the server's position and rotation. Vertices are never sent.
+3. **Simulated vertices reach the renderer as a replacement of the mesh's vertices for one frame**, copied into the
+   buffer GPU skinning already writes. Everything after that (camera, shadow maps, GPU culling, deferred, picking,
+   WebGPU) draws them like an animated character. No new pipeline, no new shader.
+4. **Strand hair is not added.** See the end.
+
+The simulation is in `me.physics` (`me/physics/SoftBodies.h`; Jolt is linked into that library and nothing outside it
+sees Jolt). Everything around it is a package of its own, `me.softbody`: the components, what drives the pins, the
+vertices for the renderer, C#, the editor's tools.
+
+## What is simulated where
+
+What sending vertices would cost: a flag of 25 x 17 particles is 425 positions; at 6 bytes each and 20 updates per second
+that is 51 kB/s for every client that sees it, about as much as a few hundred moving entities. A cape per player
+makes it worse with the square of the player count. And nobody's gameplay depends on a fold.
+
+| Approach | Why (not) |
+|---|---|
+| Server simulates, sends vertices | the cost above; pins on bones need poses the server does not compute |
+| Deterministic lockstep: both simulate the same steps | needs the same inputs at the same tick on both sides; clients show other entities in the past, and the character in the future |
+| **Clients simulate, server knows nothing** | the default: flags, curtains, capes, ropes between two things |
+| **Server simulates, sends the body's rigid part; clients simulate their own copy around it** | things that are pushed, hit by a ray, set off a zone or lie on a scale |
+
+**Clients.** The client's physics world only holds proxies of what it sees and never steps (prediction asks it about
+shapes). Soft bodies get a second, small Jolt world next to it. Before each step it mirrors the bodies near a soft body
+from the first one (the same shape objects, no copies of meshes or height fields), plus the player's own predicted
+character, which the first world must not contain. So nothing about prediction, queries or zones changes, every kind of
+collider works without a line for it here, and the second world does not exist until there is a soft body. Steps are fixed
+(60 Hz by default) and drawing interpolates between the last two.
+
+**The server.** The soft body is in the map's physics world: it pushes and is pushed by dynamic bodies, rays and overlaps find
+it, zones notice it. After a step its Transform is the best rigid fit of the particles to their rest shape (position
+and rotation), which replicates like any other. A client moves its copy towards that Transform with a velocity, and
+puts it there at once when it is too far away.
+
+**Characters** push soft bodies and are never stopped by them. A client's prediction would need the server's exact
+particles to stand on one, and a wrong guess there is a rubber-banding player.
+
+## Pins
+
+What a particle can be held by:
+
+- **the entity**: it keeps its place in the entity's space (a flag on its pole). An `Attachment` with a bone makes that a
+  bone of a character.
+- **another entity** (`attached`): the far end of a rope, the other edge of a hammock.
+- **the mesh's skin** (Jolt's skinned constraints): a cape or a skirt that is part of a skinned model. Every
+  particle has a distance it may move away from where the animation puts it: 0 holds it.
+
+Which ones: for cloth and ropes made by the component, edges and corners (`pins`). For a model, what was painted in the
+editor: a `.softbody` asset with points in the mesh's space and the distance each may move. Points and not vertex
+numbers, so that it survives an export of the model that orders its vertices differently.
+
+A rope does not carry anything: Jolt's constraints do not act on particles. A `Joint` of type Distance does the carrying, and the
+rope between the same two entities draws it.
+
+## Drawing
+
+`DrawItem::vertices`: this frame's vertices of the mesh, the same count and order as it is stored with, in model space. The
+renderer copies them through the frame's upload ring into the buffer that holds the skinning pass's output, and the item is from
+then on what a skinned item is.
+
+| Approach | Why (not) |
+|---|---|
+| A dynamic mesh per soft body (own buffers, rewritten each frame) | every pass that finds meshes by handle (GPU culling, the mesh arena, multi-draws) would need to know about buffers that change |
+| Particles in a texture or buffer, moved in every vertex shader | every material and every shadow pass needs a variant; shader graphs too |
+| A compute pass that expands particles to vertices | less to upload (24 instead of 36 bytes per vertex), and one more shader and per-mesh buffer. The upload of a flag is 15 kB |
+| **Whole vertices, copied into the skinned buffer (chosen)** | a buffer copy exists on every backend; all later passes are shared with skinning |
+
+A simulated particle is one position; a mesh has several vertices there (seams of UVs and normals). The package welds them once per mesh
+and writes positions and smooth normals to every vertex of a particle.
+
+Motion vectors follow the entity's Transform and not the vertices, as for skinned meshes.
+
+## Hair
+
+Jolt 5.6 has strand hair (`Jolt/Physics/Hair`). Not worth adding now:
+
+- it runs on Jolt's own compute layer (Direct3D 12, Vulkan or Metal devices, or a slow CPU version for tests). It would have to
+  share our RHI's device and has no WebGPU version;
+- its header calls it in development and lists what is missing: wind, level of detail, collision with anything but
+  convex hulls;
+- the simulation is the smaller half. The engine has no strand rendering (thin lines without aliasing, hair shading, self
+  shadowing) and no import of grooms.
+
+Hair as cards or a mesh works with the skinned soft body of this note: paint the roots at 0 and the tips free.
+
+## Limits that come from Jolt
+
+- Soft bodies do not collide with each other, nor with themselves.
+- Only particles collide, not the triangles between them: a thin pole can pass through a coarse cloth. `thickness` helps.
