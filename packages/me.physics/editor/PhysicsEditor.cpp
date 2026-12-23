@@ -31,6 +31,10 @@ namespace me::editor {
 namespace {
 
 constexpr const char* kModuleId = "me.physics";
+// In the order of ColliderShape.
+constexpr const char* kShapeLabels[] = {TR_NOOP("Box"),         TR_NOOP("Sphere"),          TR_NOOP("Capsule"),          TR_NOOP("Mesh"), TR_NOOP("Cylinder"),
+                                        TR_NOOP("Convex hull"), TR_NOOP("Tapered capsule"), TR_NOOP("Tapered cylinder"), TR_NOOP("Plane")};
+const char* shapeLabel(uint32_t shape) { return kShapeLabels[shape < std::size(kShapeLabels) ? shape : 0]; }
 
 class PhysicsEditor final : public EditorPackage {
 public:
@@ -51,8 +55,7 @@ public:
             const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
             if (f.name == "shape") {
                 out.kind = FieldWidget::Kind::Enum;
-                out.options = {TR_NOOP("Box"),         TR_NOOP("Sphere"),          TR_NOOP("Capsule"),          TR_NOOP("Mesh"), TR_NOOP("Cylinder"),
-                               TR_NOOP("Convex hull"), TR_NOOP("Tapered capsule"), TR_NOOP("Tapered cylinder"), TR_NOOP("Plane")};
+                out.options.assign(std::begin(kShapeLabels), std::end(kShapeLabels));
                 out.tooltip = TR_NOOP(
                     "Mesh: the model's own triangles (stairs, ramps, level geometry); a dynamic body collides with their convex hull.\n"
                     "Convex hull: the model without its hollows, cheaper than a mesh (rocks, props).\n"
@@ -589,7 +592,8 @@ public:
             ImGui::TextDisabled("%s", trf("Shapes of {}: {}", entityLabel(world, body), shapes.size()).c_str());
             for (EntityId other : shapes) {
                 ImGui::PushID(static_cast<int>(other));
-                if (ImGui::Selectable(entityLabel(world, other).c_str(), other == e) && other != e) select_ = other;
+                const std::string row = entityLabel(world, other) + " (" + tr(shapeLabel(world.get<Collider>(other)->shape)) + ")";
+                if (ImGui::Selectable(row.c_str(), other == e) && other != e) select_ = other;
                 ImGui::PopID();
             }
         }

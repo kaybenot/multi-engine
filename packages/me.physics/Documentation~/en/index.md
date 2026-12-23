@@ -92,7 +92,7 @@ In the editor press **Add collider** below the body's Collider or RigidBody: it 
 - **Navigation.** The navigation mesh sees the shapes of a body that is Static and does not move.
 - A character ([CharacterController](api:CharacterController)) always collides as its capsule; other shapes on it do nothing.
 
-AI assistants use the MCP tool `physics_add_collider`. The **Several Colliders** sample has a table that loses a leg, a tank with a turning turret, barrels and cones.
+AI assistants use the MCP tool `physics_add_collider`. The **Several Colliders** sample has a table that loses a leg, a tank with a turning turret, and barrels.
 
 ## Colliding as the model looks (Mesh)
 

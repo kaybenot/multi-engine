@@ -195,7 +195,11 @@ void ColliderTool::registerTool(ScenePalette& palette) {
     t.group = TR_NOOP("Physics");
     t.label = TR_NOOP("Edit collider");
     t.tooltip = TR_NOOP("Drag the dots of the selected collider to resize it (Shift: both sides at once), the gizmo to move or turn it. The model stays where it is.");
-    t.icon = ui::Icon::Scale;
+    t.drawIcon = [](ImDrawList* draw, ImVec2 center, float size, ImU32 color) {  // an outline with its dots
+        const float h = 0.36f * size, dot = std::max(1.5f, 0.11f * size);
+        draw->AddRect(ImVec2(center.x - h, center.y - h), ImVec2(center.x + h, center.y + h), color, 0.0f, std::max(1.0f, size / 16.0f));
+        for (const ImVec2 d : {ImVec2(-h, 0), ImVec2(h, 0), ImVec2(0, -h), ImVec2(0, h)}) draw->AddCircleFilled(ImVec2(center.x + d.x, center.y + d.y), dot, color);
+    };
     t.available = [this] {
         if (context_.playSession()) return false;
         const World& world = context_.editWorld();

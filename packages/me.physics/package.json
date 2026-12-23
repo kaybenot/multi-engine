@@ -56,7 +56,7 @@
     },
     {
       "displayName": "Several Colliders",
-      "description": "A table made of a top and four legs that loses a leg and tips over, a tank with a turning turret (a ray names the part it hits), barrels and cones that roll. Press Play after importing.",
+      "description": "A table made of a top and four legs that loses a leg and tips over, a tank with a turning turret (a ray names the part it hits), and barrels that roll. Press Play after importing.",
       "path": "Samples~/SeveralColliders"
     }
   ]
