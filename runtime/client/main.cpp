@@ -430,6 +430,7 @@ ClientRun runClient(int argc, char** argv) {
     renderer.setGpuCulling(rendering.gpuCulling);
     renderer.setOcclusionCulling(rendering.occlusionCulling);
     renderer.setMeshArena(rendering.meshArenaMB);
+    renderer.setMaterialBatching(rendering.materialBatching);
     renderer.setShadowSettings(rendering.shadows);
     renderer.setFeatures(rendering.features);  // Project Settings > Rendering > Renderer Features
     // pipelines compiled while the game is played: a warning in development builds, recorded on request

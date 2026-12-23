@@ -310,6 +310,7 @@
     "{} frames, {} zones": "klatek: {}, stref: {}",
     "{} resources; transient {} (aliasing saves {} in a normal frame)": "Zasoby: {}; tymczasowe: {} (aliasowanie oszczędza {} w zwykłej klatce)",
     "{} samples of {} threads every {:.2f} ms; time = samples x interval (per frame on average).": "{} próbek z {} wątków co {:.2f} ms; czas = próbki × odstęp (średnio na klatkę).",
+    "{} textures (table)": "tekstury: {} (tablica)",
     "{} {} on {} | frame {} | {} snapshots, {}": "{} {} na {} | klatka {} | migawki: {}, {}",
     "{}: callers and callees": "{}: wywołujący i wywoływani",
     "{}: {} passes, {} culled, GPU {:.2f} ms###rg{}": "{}: passy: {}, pominięte: {}, GPU {:.2f} ms###rg{}",

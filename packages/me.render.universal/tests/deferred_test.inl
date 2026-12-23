@@ -14,12 +14,13 @@ CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph&
     fs::create_directories(dir);
     const fs::path source = dir / (name + ".slang");
     std::ofstream(source) << gen.source;
-    auto compile = [&](const char* entry, const char* stage) {
-        const fs::path out = dir / (name + "." + entry + rhi::shaderFileSuffix(caps));
+    auto compile = [&](const char* entry, const char* stage, bool table = false) {
+        const fs::path out = dir / (name + "." + entry + (table ? ".table" : "") + rhi::shaderFileSuffix(caps));
         std::error_code ec;
         fs::remove(out, ec);  // never a file of an earlier run
         const char* target = caps.backend == rhi::Backend::WebGPU ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
                              : caps.tier == rhi::Tier::Compat     ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
+                             : table                              ? " -target spirv -D ME_TEXTURE_TABLE=1"
                                                                   : " -target spirv";
         std::string cmd = std::string("\"") + ME_TEST_SLANGC + "\" \"" + source.string() + "\" -I \"" + ME_TEST_SHADER_LIB + "\"" + target +
                           " -fvk-use-entrypoint-name -entry " + entry + " -stage " + stage + " -o \"" + out.string() + "\"";
@@ -42,6 +43,13 @@ CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph&
         CHECK(!shader.gbufferSpirv.empty());
     }
     CHECK(!shader.vertexSpirv.empty() && !shader.fragmentSpirv.empty());
+    if (shader.find(std::string(kTextureIndicesReference) + "0") && caps.resourceTables > 0) {  // the textures of all materials in one table
+        shader.tableVertexSpirv = compile("vsMain", "vertex", true);
+        shader.tableFragmentSpirv = compile("psMain", "fragment", true);
+        if (!shader.shadowSpirv.empty()) shader.tableShadowSpirv = compile("psShadow", "fragment", true);
+        if (!shader.gbufferSpirv.empty()) shader.tableGBufferSpirv = compile("psGBuffer", "fragment", true);
+        CHECK(!shader.tableVertexSpirv.empty() && !shader.tableFragmentSpirv.empty());
+    }
     shader.compatVertexSpirv = shader.wgslVertex = shader.vertexSpirv;
     shader.compatFragmentSpirv = shader.wgslFragment = shader.fragmentSpirv;
     shader.compatShadowSpirv = shader.wgslShadow = shader.shadowSpirv;

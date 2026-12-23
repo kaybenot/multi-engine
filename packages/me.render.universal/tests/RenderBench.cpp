@@ -352,6 +352,7 @@ int main(int argc, char** argv) {
     int ssgi = -1;  // --ssgi [1..3]: screen-space global illumination on in every scene at this quality (docs/design/ssgi.md)
     float sunStep = 0.0f;
     float sunCycle = 0.0f;       // --moving-sun [s]: also every scene with a moving sun (<name>_sun)
+    bool materialBatching = true;  // --material-batching off: a draw per material
     int meshArena = static_cast<int>(SceneRenderer::kMeshArenaMegabytes);  // --mesh-arena <MB>: 0 gives every mesh its own buffers
     bool validation = false, noImages = false;
     fs::path outDir, compareDir;
@@ -367,6 +368,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--debug-markers") == 0) graphics.debugMarkers = true;  // labels reach the driver (cost per pass)
         else if (std::strcmp(argv[i], "--frame-capture") == 0) graphics.frameCapture = true;   // every texture TransferSrc (editor device)
         else if (std::strcmp(argv[i], "--no-images") == 0) noImages = true;
+        else if (std::strcmp(argv[i], "--material-batching") == 0 && i + 1 < argc) materialBatching = std::strcmp(argv[++i], "off") != 0;
         else if (std::strcmp(argv[i], "--mesh-arena") == 0 && i + 1 < argc) meshArena = std::max(0, std::atoi(argv[++i]));
         // the profiler's costs (docs/design/profiler-benchmark.md): the always-on statistics as the game client
         // has them, a profiler recording (zones, counters, GPU track), C++ sampling during the recording
@@ -444,6 +446,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     renderer.setMeshArena(static_cast<uint32_t>(meshArena));
+    renderer.setMaterialBatching(materialBatching);
     std::vector<fs::path> effects;
     if (!vfxDir.empty())
         for (const auto& e : fs::directory_iterator(vfxDir, ec))
