@@ -26,6 +26,8 @@ Does every build compile everything again, and can local builds be faster withou
    `me_warnings()` adds it to every engine target (each target compiles its own copy with its own flags). Only headers
    that do not change while working on the engine go there, never the engine's own headers: editing one of them would
    recompile everything.
+   - Compiled with `/Yl-` on MSVC. Without it every object names a `__@@_PchSym_...` symbol, which CMake exports from the
+     engine's DLLs as `__`; `me.physics.dll` (with Jolt's precompiled header inside) and `me.editor.dll` then did not link.
    - Option `ME_PRECOMPILED_HEADERS`. Default: **on for local MSVC builds**, off for GCC and Clang (see the
      measurements), off with a compiler cache as the launcher (`CMAKE_CXX_COMPILER_LAUNCHER`, the CI jobs: sccache cannot
      cache MSVC's precompiled headers, and a build without them checks that every file names the includes it needs).

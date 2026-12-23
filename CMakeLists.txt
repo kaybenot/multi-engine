@@ -133,6 +133,10 @@ function(me_precompiled_headers target)
         return()
     endif()
     target_precompile_headers(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/cmake/Precompiled.h>")
+    # No __@@_PchSym_ symbol in the objects: CMake would export it from a DLL (WINDOWS_EXPORT_ALL_SYMBOLS) under the cut
+    # name "__", which does not link once a static library with a precompiled header of its own (Jolt, me_game_runtime)
+    # is part of the DLL.
+    target_compile_options(${target} PRIVATE "$<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/Yl->")
 endfunction()
 
 if(ME_PLATFORM_WEB)
