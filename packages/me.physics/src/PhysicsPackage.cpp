@@ -24,6 +24,9 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                               ME_FIELD(Collider, layer, UInt, Reliable),
                                               ME_FIELD_ENTITY(Collider, ignore, Reliable),
                                               ME_FIELD(Collider, internal, UInt, Reliable),
+                                              ME_FIELD_Q(Collider, rotation, Quat, Reliable, 16, 0.0f, 0.0f),
+                                              ME_FIELD(Collider, topRadius, Float, Reliable),
+                                              ME_FIELD_ENTITY(Collider, body, Reliable),
                                           });
     registry.add<RigidBody>(kRigidBodyName, {
                                                 ME_FIELD(RigidBody, motion, UInt, Reliable),
@@ -119,15 +122,33 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                         ME_FIELD(Joint, hasReference, UInt, None),
                                         ME_FIELD(Joint, reference, Quat, None),
                                         ME_FIELD(Joint, iterations, UInt, None),
+                                        ME_FIELD_ENTITY(Joint, spline, None),
+                                        ME_FIELD(Joint, pathTurn, UInt, None),
+                                        ME_FIELD(Joint, motorSpeed, Float, None),
+                                        ME_FIELD(Joint, disabled, UInt, None),
+                                        ME_FIELD(Joint, priority, UInt, None),
+                                        ME_FIELD(Joint, positionIterations, UInt, None),
+                                        ME_FIELD(Joint, force, Float, None),
+                                        ME_FIELD(Joint, torque, Float, None),
                                     });
+    // The curve goes to clients once (they draw rails along it, Splines.Place): what rides on it moves like any other body.
+    registry.add<Spline>(kSplineName, {
+                                          ME_FIELD(Spline, count, UInt, Reliable),
+                                          ME_FIELD(Spline, closed, UInt, Reliable),
+                                          ME_FIELD(Spline, carryUp, UInt, Reliable),
+                                          ME_FIELD_ENTITY(Spline, next, Reliable),
+                                          ME_FIELD(Spline, points, Raw, Reliable),
+                                      });
     // Static level geometry with a Collider is loaded by the server too (it collides with it).
     registry.setServerStatic(kColliderName);
+    registry.setServerStatic(kSplineName);
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kColliderName, "Physics");
     registry.setCategory(kRigidBodyName, "Physics");
     registry.setCategory(kPhysicsSurfaceName, "Physics");
     registry.setCategory(kCharacterControllerName, "Physics");
     registry.setCategory(kJointName, "Physics");
+    registry.setCategory(kSplineName, "Physics");
 }
 
 namespace {

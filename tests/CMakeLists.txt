@@ -8,7 +8,7 @@ me_warnings(me_native_demo)
 if(ME_PLATFORM_WEB)
     # The web build's tests run in Node.js (cmake/Web.cmake): what does not depend on a window or the desktop.
     # The checks of the sources (dependencies, editor style) run in the desktop builds.
-    add_executable(engine_tests engine_tests.cpp)
+    add_executable(engine_tests engine_tests.cpp collider_tests.cpp)
     target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler)
     target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")
     foreach(t prefab_tests content_package_tests)
@@ -26,6 +26,7 @@ if(ME_PLATFORM_WEB)
     endforeach()
     add_test(NAME audio_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/audio_tests.js)  # package me.audio
     add_test(NAME physics_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/physics_tests.js)  # package me.physics
+    add_test(NAME path_joint_tests COMMAND ${ME_WEB_NODE} ${ME_BIN_DIR}/path_joint_tests.js)
     return()
 endif()
 
@@ -53,7 +54,7 @@ add_custom_target(me_check_editor_style ALL
 
 # Engine tests: the core, netcode, physics and the profiler as a dedicated server has them
 # (packages found in packages/ and loaded from the build's bin folder, like the editor does).
-add_executable(engine_tests engine_tests.cpp)
+add_executable(engine_tests engine_tests.cpp collider_tests.cpp)
 target_link_libraries(engine_tests PRIVATE me_core me_netcode me_rendering me_native_demo me_physics me_profiler $<TARGET_NAME_IF_EXISTS:me_net_enet>
                                            $<$<PLATFORM_ID:Windows>:dbghelp>)
 target_compile_definitions(engine_tests PRIVATE ME_PACKAGES_DIR="${PROJECT_SOURCE_DIR}/packages")

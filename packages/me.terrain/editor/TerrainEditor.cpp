@@ -205,7 +205,7 @@ void TerrainEditor::onPlayStarted() {
     if (!saveAll(&error)) logError("terrain: {}", error);  // previews end there
     if (derived_) derived_->done.wait();
     stroking_ = rampDragging_ = false;
-    dragPoint_ = -1;
+    points_ = {};
 }
 
 bool TerrainEditor::saveAll(std::string* error) {

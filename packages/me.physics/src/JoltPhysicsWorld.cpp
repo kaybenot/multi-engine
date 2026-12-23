@@ -1,4 +1,5 @@
 #include "me/physics/JoltPhysics.h"
+#include "ColliderShapes.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
@@ -19,11 +20,6 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
-#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
-#include <Jolt/Physics/Collision/Shape/MeshShape.h>
-#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
-#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
@@ -56,15 +52,14 @@
 #include <unordered_set>
 #include <vector>
 
-#include "me/assets/AssetDatabase.h"
-#include "me/assets/AssetManager.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
-#include "me/physics/CollisionMesh.h"
+#include "me/physics/SplineCurve.h"
 #include "me/world/World.h"
 
 #include "BodySettings.h"
 #include "ContactRules.h"
+#include "PathJoint.h"
 #include "ShapeQueries.h"
 #include "TerrainBodies.h"
 
@@ -273,7 +268,6 @@ bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
     return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
 }
 
-float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
 
 // The components a physics world reads when it follows the game's world (me/world/ComponentRegistry.h:
 // resolved once per registry). Model and Terrain belong to packages physics does not link: by name.
@@ -281,211 +275,29 @@ struct PhysicsComponents {
     PhysicsComponents() = default;
     explicit PhysicsComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), collider(r, kColliderName), rigidBody(r, kRigidBodyName), character(r, kCharacterControllerName),
-          joint(r, kJointName), surface(r, kPhysicsSurfaceName), model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")) {}
+          joint(r, kJointName), surface(r, kPhysicsSurfaceName), parts(r), model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")), fixed(r.idOf("MultiEngine.Static")) {
+        if (model != kInvalidComponent)
+            for (const FieldDesc& f : r.get(model).fields)
+                if (f.name == "mesh" && f.kind == FieldKind::Asset && f.size == sizeof(uint64_t)) modelMesh = f.offset;
+    }
     ComponentHandle<Transform> transform;
     ComponentHandle<Collider> collider;
     ComponentHandle<RigidBody> rigidBody;
     ComponentHandle<CharacterController> character;
     ComponentHandle<Joint> joint{};
     ComponentHandle<PhysicsSurface> surface{};
-    ComponentId model = kInvalidComponent, terrain = kInvalidComponent;
+    ColliderComponents parts;
+    ComponentId model = kInvalidComponent, terrain = kInvalidComponent, fixed = kInvalidComponent;
+    uint32_t modelMesh = UINT32_MAX;  // where Model keeps its mesh
 };
-
-// Mesh colliders: the shapes made from a model's collision file (Library/Imported/<id>.col),
-// shared by every body using that model and every physics world of the process; made again when
-// the file changes (the model was edited or reimported). They are assets of the AssetManager
-// (me/assets/AssetManager.h): the triangle mesh and the convex hull of a file are two of them, each made
-// when a body first needs it.
-struct MeshShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-struct HullShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-
-// The triangles of a collision file (hull: their convex hull, for dynamic bodies).
-JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool hull, std::string* error) {
-    jolt();  // (a job thread may be the first to make a shape after a file changed)
-    CollisionMesh mesh;
-    if (!readCollisionMesh(file, mesh, error)) return nullptr;
-    if (mesh.indices.empty()) {
-        if (error) *error = file.filename().string() + " has no triangles";
-        return nullptr;
-    }
-    JPH::ShapeSettings::ShapeResult result;
-    if (hull) {
-        JPH::Array<JPH::Vec3> points;
-        points.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z));
-        result = JPH::ConvexHullShapeSettings(points).Create();
-    } else {
-        JPH::VertexList vertices;
-        vertices.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) vertices.push_back(JPH::Float3(v.x, v.y, v.z));
-        JPH::IndexedTriangleList triangles;
-        triangles.reserve(mesh.indices.size() / 3);
-        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-            const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-            if (a == b || b == c || a == c) continue;
-            triangles.push_back(JPH::IndexedTriangle(a, b, c));
-        }
-        if (triangles.empty()) {
-            if (error) *error = file.filename().string() + " has no triangles";
-            return nullptr;
-        }
-        result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
-    }
-    if (result.HasError()) {
-        if (error) *error = "mesh collider of " + file.filename().string() + ": " + result.GetError().c_str();
-        return nullptr;
-    }
-    return result.Get();
-}
-
-template <class T>
-size_t shapeBytes(const T& asset) {
-    return sizeof(T) + (asset.shape ? asset.shape->GetStats().mSizeBytes : 0);
-}
-
-AssetLoaderSet& shapeLoaders() {
-    static AssetLoaderSet set(
-        [](AssetManager& manager) {
-            AssetLoaderOptions options;
-            options.importedExtension = ".col";
-            options.optional = true;  // not imported yet: no shape (the body is made when the file appears)
-            options.label = "physics";
-            manager.registerLoader<MeshShapeAsset>(
-                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<MeshShapeAsset> {
-                    auto asset = std::make_shared<MeshShapeAsset>();
-                    asset->shape = buildMeshShape(file, false, error);
-                    return asset->shape ? asset : nullptr;
-                },
-                shapeBytes<MeshShapeAsset>, options);
-            manager.registerLoader<HullShapeAsset>(
-                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HullShapeAsset> {
-                    auto asset = std::make_shared<HullShapeAsset>();
-                    asset->shape = buildMeshShape(file, true, error);
-                    return asset->shape ? asset : nullptr;
-                },
-                shapeBytes<HullShapeAsset>, options);
-            physics::registerHeightFieldLoaders(manager, [] { jolt(); });
-        },
-        [](AssetManager& manager) {
-            manager.unregisterLoader<MeshShapeAsset>();
-            manager.unregisterLoader<HullShapeAsset>();
-            physics::unregisterHeightFieldLoaders(manager);
-        });
-    return set;
-}
-
-// The triangles of a model (hull: their convex hull, for dynamic bodies). Null when there is no
-// collision file (not imported yet, or no asset database in this process). While a project is worked on
-// the file is looked at whenever a shape is asked for (AssetManager::loadFresh); a built game looks once.
-JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
-    if (!asset) return nullptr;
-    shapeLoaders().ensure();
-    AssetManager& manager = AssetManager::instance();
-    if (hull) {
-        const auto loaded = manager.loadFresh<HullShapeAsset>(asset).get();
-        return loaded ? loaded->shape : nullptr;
-    }
-    const auto loaded = manager.loadFresh<MeshShapeAsset>(asset).get();
-    return loaded ? loaded->shape : nullptr;
-}
-
-// Shape of a Collider at a given scale; the shape's local origin is the entity origin.
-// `dynamic`: a mesh collider collides as its convex hull (Jolt simulates no concave meshes).
-JPH::RefConst<JPH::Shape> makeShape(const Collider& c, Vec3 scale, bool dynamic = false) {
-    const float minSize = 0.01f;
-    if (static_cast<ColliderShape>(c.shape) == ColliderShape::Mesh) {
-        JPH::RefConst<JPH::Shape> shape = meshShape(c.mesh, dynamic);
-        if (shape) {
-            auto safe = [](float s) { return std::abs(s) < 1e-4f ? 1e-4f : s; };
-            const Vec3 s{safe(scale.x), safe(scale.y), safe(scale.z)};
-            if (nearlyEqual(s, Vec3{1, 1, 1}, 1e-6f)) return shape;
-            auto scaled = JPH::ScaledShapeSettings(shape, JPH::Vec3(s.x, s.y, s.z)).Create();
-            if (!scaled.HasError()) return scaled.Get();
-            return shape;
-        }
-        // no collision file (yet): a 1 m box, like a missing mesh draws a cube
-        Collider box = c;
-        box.shape = static_cast<uint32_t>(ColliderShape::Box);
-        box.size = {1, 1, 1};
-        box.center = {0, 0.5f, 0};
-        return makeShape(box, scale);
-    }
-    JPH::ShapeSettings::ShapeResult inner;
-    switch (static_cast<ColliderShape>(c.shape)) {
-        case ColliderShape::Sphere: {
-            float r = std::max(minSize, c.radius * std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}));
-            inner = JPH::SphereShapeSettings(r).Create();
-            break;
-        }
-        case ColliderShape::Capsule: {
-            float r = std::max(minSize, c.radius * maxAbs(scale.x, scale.z));
-            float h = std::max(2.0f * r, c.height * std::abs(scale.y));
-            float halfCylinder = 0.5f * h - r;
-            if (halfCylinder < 1e-3f) inner = JPH::SphereShapeSettings(r).Create();
-            else inner = JPH::CapsuleShapeSettings(halfCylinder, r).Create();
-            break;
-        }
-        default: {
-            JPH::Vec3 half(std::max(minSize, 0.5f * std::abs(c.size.x * scale.x)), std::max(minSize, 0.5f * std::abs(c.size.y * scale.y)),
-                           std::max(minSize, 0.5f * std::abs(c.size.z * scale.z)));
-            float convex = std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin());
-            inner = JPH::BoxShapeSettings(half, convex).Create();
-            break;
-        }
-    }
-    if (inner.HasError()) {
-        logError("physics: bad collider: {}", inner.GetError().c_str());
-        inner = JPH::BoxShapeSettings(JPH::Vec3::sReplicate(0.5f)).Create();
-    }
-    Vec3 offset{c.center.x * scale.x, c.center.y * scale.y, c.center.z * scale.z};
-    if (nearlyEqual(offset, Vec3{}, 1e-6f)) return inner.Get();
-    auto shifted = JPH::RotatedTranslatedShapeSettings(toJ(offset), JPH::Quat::sIdentity(), inner.Get()).Create();
-    return shifted.HasError() ? inner.Get() : shifted.Get();
-}
-
-// Box, sphere and capsule colliders: one shape per size, shared by every body and every physics
-// world of the process (instances of a map have the same static colliders). Shapes are immutable.
-std::mutex g_primitiveShapesMutex;
-std::unordered_map<std::string, JPH::RefConst<JPH::Shape>> g_primitiveShapes;
-
-JPH::RefConst<JPH::Shape> sharedShape(const Collider& c, Vec3 scale, bool dynamic) {
-    if (static_cast<ColliderShape>(c.shape) == ColliderShape::Mesh) return makeShape(c, scale, dynamic);  // (cached by file)
-    const float key[] = {static_cast<float>(c.shape), c.size.x, c.size.y, c.size.z, c.radius, c.height,
-                         c.center.x, c.center.y, c.center.z, scale.x, scale.y, scale.z};
-    std::string bytes(reinterpret_cast<const char*>(key), sizeof(key));
-    std::lock_guard lock(g_primitiveShapesMutex);
-    if (auto it = g_primitiveShapes.find(bytes); it != g_primitiveShapes.end()) return it->second;
-    if (g_primitiveShapes.size() >= 4096) g_primitiveShapes.clear();  // many sizes (scaled at runtime): start over
-    JPH::RefConst<JPH::Shape> shape = makeShape(c, scale, dynamic);
-    g_primitiveShapes.emplace(std::move(bytes), shape);
-    return shape;
-}
-
-// Capsule standing on the entity origin (feet at y = 0).
-JPH::RefConst<JPH::Shape> makeCharacterShape(float radius, float height) {
-    radius = std::max(0.05f, radius);
-    height = std::max(2.0f * radius, height);
-    float halfCylinder = 0.5f * height - radius;
-    JPH::ShapeSettings::ShapeResult inner =
-        halfCylinder < 1e-3f ? JPH::SphereShapeSettings(radius).Create() : JPH::CapsuleShapeSettings(halfCylinder, radius).Create();
-    return JPH::RotatedTranslatedShapeSettings(JPH::Vec3(0, 0.5f * height, 0), JPH::Quat::sIdentity(), inner.Get()).Create().Get();
-}
 
 uint64_t hashBytes(const void* data, size_t size) {
     return fnv1a64(std::string_view(static_cast<const char*>(data), size));
 }
 
-uint64_t colliderKey(const Collider& c, Vec3 scale, uint32_t motion) {
-    uint64_t h = hashBytes(&c, offsetof(Collider, ignore));  // (who it ignores changes in place)
-    h = hashCombine(h, hashBytes(&scale, sizeof(scale)));
-    return hashCombine(h, motion);
-}
-
 }  // namespace
+
+void ensureJolt() { jolt(); }
 
 // ============================================================================ Impl
 
@@ -493,6 +305,9 @@ struct JoltPhysicsWorld::Impl {
     struct BodyRec {
         JPH::BodyID id;
         uint64_t key = 0;
+        // its shape: what it is made from and where its parts sit (Collider.body); changed in place, the body stays
+        uint64_t shapeKey = 0, placeKey = 0;
+        JPH::Ref<JPH::MutableCompoundShape> movable;  // once its parts moved
         JPH::EMotionType motion = JPH::EMotionType::Static;
         bool lockRotation = false;
         Vec3 position;  // what physics last wrote / was told, to notice changes made by game code
@@ -547,6 +362,16 @@ struct JoltPhysicsWorld::Impl {
         JPH::Ref<JPH::TwoBodyConstraint> gear1, gear2;
         bool ownRack = false;   // RackAndPinion: its own body is the rack (else the pinion)
         float gearSign = 1.0f;  // Gear: -1 when one of its axes was turned around (jointAxisIn), so that the ratio means the same
+        // Path: the curve it was made with, where on it the body is (meters) and how the body is turned there, as seen from
+        // the curve (PathTurn::Keep: from the connected body)
+        PathJoint path;
+        uint64_t pathLimits = 0;
+        float along = 0.0f;
+        Quat pathRotation;
+        // A position motor with a speed (Joint.motorSpeed): where it is on the way to its target
+        bool easing = false;
+        float eased = 0.0f, easedVelocity = 0.0f;
+        float motorLoad = 0.0f;  // the motor's force or torque in the last step
         bool collide = false;
         bool seen = false;
     };
@@ -564,8 +389,12 @@ struct JoltPhysicsWorld::Impl {
     std::unordered_map<EntityId, BodyRec> bodies;
     physics::TerrainBodies terrains{system, Layers::kStatic, uint64_t{settings.terrainCollisionMemory} << 20};
     std::unordered_map<EntityId, CharRec> characters;
+    std::unordered_map<EntityId, std::vector<ColliderPart>> parts;  // the shapes other entities add to a body (collectParts)
+    std::unordered_set<EntityId> partEntities;                      // colliders without a body of their own
+    std::vector<ColliderPart> shapes;                               // of the body being synced (kept: no allocation per body)
     std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
     std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
+    SplineCache splines;                      // what Path joints ride on, and the curves C# asks about
     bool jointPairsDirty = false;
     int32_t jointBrokenType = -1;
     size_t addedSinceOptimize = 0;
@@ -617,7 +446,55 @@ struct JoltPhysicsWorld::Impl {
         bi().DestroyBody(rec.id);
     }
 
+    // ---- the shapes of a body
+
+    // A collider as one shape of a body. One that collides as a model without naming it takes the entity's Model (package
+    // me.rendering: found by name, physics does not link the renderer).
+    ColliderPart partOf(const World& world, const PhysicsComponents& ids, EntityId e, const Collider& c, Vec3 scale, const ColliderPlace& place) const {
+        ColliderPart part{e, c, scale, place};
+        if (usesModel(c) && c.mesh == 0 && ids.modelMesh != UINT32_MAX)
+            if (const auto* model = static_cast<const uint8_t*>(world.get(ids.model, e))) std::memcpy(&part.collider.mesh, model + ids.modelMesh, sizeof(uint64_t));
+        return part;
+    }
+
+    // The colliders that add a shape to another entity's body (Collider.body, me/physics/ColliderParts.h), by body and in
+    // entity order: the same on the server and on clients, whatever order they came in.
+    void collectParts(const World& world, const PhysicsComponents& ids) {
+        parts.clear();
+        partEntities.clear();
+        const ColliderComponents& c = ids.parts;
+        world.forEachWith(ids.collider.id, [&](EntityId e, const void* data) {
+            const auto* collider = static_cast<const Collider*>(data);
+            if (collider->body == kInvalidEntity || collider->body == e || world.has(ids.character, e)) return;
+            const EntityId body = colliderBody(world, c, e);
+            // A part without its body collides with nothing until it comes. A client may not know a body the server has (it is
+            // in another cell of a streaming map, or fixed geometry with an id of its own there): the part stands where it is.
+            if (body == kInvalidEntity || !world.alive(body)) {
+                if (role == Role::Server && (ids.fixed == kInvalidComponent || !world.has(ids.fixed, e))) partEntities.insert(e);
+                return;
+            }
+            const Collider* own = world.get(c.collider, body);
+            if (collider->trigger && !(own && own->trigger)) return;  // a zone of its own
+            partEntities.insert(e);
+            if (world.has(ids.character, body)) return;  // a character is its own capsule
+            const Transform* t = world.get(c.transform, e);
+            parts[body].push_back(partOf(world, ids, e, *collider, t ? t->scale : Vec3{1.0f, 1.0f, 1.0f}, colliderPlace(world, c, e)));
+        });
+        for (auto& [body, list] : parts)
+            std::sort(list.begin(), list.end(), [](const ColliderPart& a, const ColliderPart& b) { return a.entity < b.entity; });
+    }
+
     // ---- bodies
+
+    static bool identity(const ColliderPlace& p) { return lengthSq(p.position) == 0.0f && p.rotation.w == 1.0f; }
+    static void shapeKeys(const std::vector<ColliderPart>& shapes, ShapeUse use, uint64_t& shape, uint64_t& place) {
+        shape = static_cast<uint64_t>(use);
+        place = 0;
+        for (const ColliderPart& p : shapes) {
+            shape = hashCombine(hashCombine(shape, colliderKey(p.collider, p.scale)), p.entity);
+            if (shapes.size() > 1 || !identity(p.place)) place = hashCombine(place, placeKey(p.place));
+        }
+    }
 
     // Wakes up the bodies that touch this one (server: clients simulate nothing).
     void wakeAround(JPH::BodyID id) {
@@ -632,7 +509,41 @@ struct JoltPhysicsWorld::Impl {
         bi().ActivateBodiesInAABox(box, MovingOnlyBroadPhase(), {});
     }
 
-    void syncBody(EntityId e, const Collider& collider, const Transform& t, RigidBody* rb, bool characterProxy,
+    // The shape of a living body follows its colliders: the body, its speed and its joints stay. Parts that only move (a
+    // turret on a tank) are moved in place, without shifting the body's center of mass.
+    void syncShape(BodyRec& rec, const std::vector<ColliderPart>& shapes, ShapeUse use, const RigidBody* rb, Vec3 scale) {
+        uint64_t shapeKey = 0, placeKey = 0;
+        shapeKeys(shapes, use, shapeKey, placeKey);
+        if (rec.shapeKey == shapeKey && rec.placeKey == placeKey) return;
+        const bool dynamic = rec.motion == JPH::EMotionType::Dynamic;
+        const JPH::EActivation wake = dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+        const bool onlyMoved = rec.shapeKey == shapeKey && shapes.size() > 1;
+        rec.shapeKey = shapeKey;
+        rec.placeKey = placeKey;
+        if (!dynamic) wakeAround(rec.id);  // (what lay on the old shape)
+        if (onlyMoved && rec.movable) {
+            const JPH::Vec3 center = bi().GetShape(rec.id)->GetCenterOfMass();  // (it stays where it was)
+            movePartsTo(*rec.movable, shapes);
+            bi().NotifyShapeChanged(rec.id, center, false, wake);
+            if (!dynamic) wakeAround(rec.id);
+            return;
+        }
+        rec.movable = onlyMoved ? movableCompoundShape(shapes, use) : nullptr;
+        JoltShape shape = rec.movable ? JoltShape(rec.movable.GetPtr()) : compoundShape(shapes, use);
+        if (dynamic && rb) shape = physics::withCenterOfMass(shape, *rb, scale);
+        dropJointsOf(rec.id);  // their frames count from the center of mass, which moves: made again from where they were first joined
+        bi().SetShape(rec.id, shape, false, wake);
+        bi().SetUserData(rec.id, physics::bodyUserData(static_cast<EntityId>(bi().GetUserData(rec.id)), shapes[0].entity));
+        if (dynamic && rb) {
+            JPH::BodyLockWrite lock(system.GetBodyLockInterface(), rec.id);
+            if (lock.Succeeded()) physics::applyMass(lock.GetBody(), *rb);
+        } else {
+            wakeAround(rec.id);
+        }
+    }
+
+    // `shapes`: every shape of the body (a character's proxy has its capsule instead).
+    void syncBody(EntityId e, const std::vector<ColliderPart>& shapes, uint32_t layer, const Transform& t, RigidBody* rb, bool characterProxy,
                   const CharacterController* cc, float dt, const PhysicsSurface* surface = nullptr) {
         JPH::EMotionType motion = JPH::EMotionType::Static;
         if (characterProxy) motion = JPH::EMotionType::Kinematic;
@@ -644,15 +555,22 @@ struct JoltPhysicsWorld::Impl {
         // Clients simulate nothing: whatever moves on the server is a kinematic proxy here.
         if (role == Role::Client && motion == JPH::EMotionType::Dynamic) motion = JPH::EMotionType::Kinematic;
 
+        // Clients collide with what the server simulates: the hull of a dynamic body's mesh.
+        const ShapeUse use = characterProxy || !rb || motion == JPH::EMotionType::Static            ? (characterProxy ? ShapeUse::Kinematic : ShapeUse::Fixed)
+                             : static_cast<BodyMotion>(rb->motion) == BodyMotion::Dynamic ? ShapeUse::Dynamic
+                                                                                          : ShapeUse::Kinematic;
         uint64_t key = characterProxy ? hashCombine(hashCombine(hashBytes(cc, 2 * sizeof(float)), cc->layer), 0xC4A2u)
-                                      : colliderKey(collider, t.scale, static_cast<uint32_t>(motion));
+                                      : hashCombine(layer, static_cast<uint64_t>(motion));
         const bool dynamic = motion == JPH::EMotionType::Dynamic;
-        if (dynamic && lengthSq(rb->centerOfMass) > 0.0f) key = hashCombine(key, hashBytes(&rb->centerOfMass, sizeof(Vec3)));
+        if (dynamic && lengthSq(rb->centerOfMass) > 0.0f) {
+            const Vec3 com{rb->centerOfMass.x * t.scale.x, rb->centerOfMass.y * t.scale.y, rb->centerOfMass.z * t.scale.z};
+            key = hashCombine(key, hashBytes(&com, sizeof(Vec3)));
+        }
         const physics::SurfaceValues values = physics::surfaceOf(rb, surface, settings);
         const uint64_t mass = dynamic ? physics::massKey(*rb) : 0, tuning = physics::tuningKey(rb, values);
         if (rb && role == Role::Server) contacts.setReporting(e, rb->reportContacts != 0);
         auto it = bodies.find(e);
-        if (it != bodies.end() && it->second.key != key) {  // shape / motion edited: rebuild
+        if (it != bodies.end() && it->second.key != key) {  // motion, layer, ... edited: rebuild
             if (rb && it->second.motion == JPH::EMotionType::Dynamic && !dynamic) rb->angularVelocity = {};  // (not to spin on when it is let go)
             removeBody(it->second);
             bodies.erase(it);
@@ -661,12 +579,11 @@ struct JoltPhysicsWorld::Impl {
 
         const JPH::Quat rotation = toJ(t.rotation);
         if (it == bodies.end()) {
-            JPH::RefConst<JPH::Shape> shape = characterProxy ? makeCharacterShape(cc->radius, cc->height)
-                                                             : sharedShape(collider, t.scale, motion == JPH::EMotionType::Dynamic);
+            JoltShape shape = characterProxy ? characterShape(cc->radius, cc->height) : compoundShape(shapes, use);
             if (dynamic) shape = physics::withCenterOfMass(shape, *rb, t.scale);
             JPH::BodyCreationSettings s(shape, toJR(t.position), rotation, motion,
-                                        Layers::encode(characterProxy ? cc->layer : collider.layer, motion != JPH::EMotionType::Static));
-            s.mUserData = e;
+                                        Layers::encode(characterProxy ? cc->layer : layer, motion != JPH::EMotionType::Static));
+            s.mUserData = physics::bodyUserData(e, characterProxy ? e : shapes[0].entity);
             // the mass comes from applyMass below; of what is not simulated it does not matter (a mesh has none)
             s.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
             s.mMassPropertiesOverride.mMass = 1.0f;
@@ -687,6 +604,7 @@ struct JoltPhysicsWorld::Impl {
             BodyRec rec;
             rec.id = body->GetID();
             rec.key = key;
+            if (!characterProxy) shapeKeys(shapes, use, rec.shapeKey, rec.placeKey);
             rec.motion = motion;
             rec.lockRotation = rb && rb->lockRotation;
             rec.position = t.position;
@@ -702,6 +620,7 @@ struct JoltPhysicsWorld::Impl {
 
         BodyRec& rec = it->second;
         rec.seen = true;
+        if (!characterProxy) syncShape(rec, shapes, use, rb, t.scale);
         if (rec.mass != mass || rec.tuning != tuning) {  // edited: it goes on with the new values
             if (rec.mass != mass) {
                 JPH::BodyLockWrite lock(system.GetBodyLockInterface(), rec.id);
@@ -791,11 +710,19 @@ struct JoltPhysicsWorld::Impl {
         if (!ids.surface) return;
         contacts.beginSurfaces();
         for (EntityId e : world.entitiesWith(ids.surface.id)) {
-            const auto* t = static_cast<const Transform*>(world.get(ids.transform.id, e));
+            const bool part = partEntities.count(e) != 0;  // a shape of another entity's body with a surface of its own
+            const EntityId body = part ? colliderBody(world, ids.parts, e) : e;
+            const auto* t = world.alive(body) ? static_cast<const Transform*>(world.get(ids.transform.id, body)) : nullptr;
             if (!t) continue;
             Transform shown = *t;
-            if (role == Role::Client && pose && *pose) (*pose)(e, shown);
-            contacts.setSurface(e, *static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)), shown.position, shown.rotation);
+            if (role == Role::Client && pose && *pose) (*pose)(body, shown);
+            if (part) {
+                const ColliderPlace place = colliderPlace(world, ids.parts, e);
+                const Quat turn = me::normalize(shown.rotation);
+                shown.position = shown.position + rotate(turn, place.position);
+                shown.rotation = turn * place.rotation;
+            }
+            contacts.setSurface(e, *static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)), shown.position, shown.rotation, part ? body : kInvalidEntity);
         }
         for (EntityId e : contacts.endSurfaces())
             if (const auto it = bodies.find(e); it != bodies.end()) {
@@ -820,7 +747,7 @@ struct JoltPhysicsWorld::Impl {
     }
 
     CharRec* createCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
-        auto shape = makeCharacterShape(cc.radius, cc.height);
+        auto shape = characterShape(cc.radius, cc.height);
         JPH::Ref<JPH::CharacterVirtualSettings> s = new JPH::CharacterVirtualSettings();
         s->mShape = shape;
         s->mMaxSlopeAngle = cc.maxSlope;
@@ -885,7 +812,7 @@ struct JoltPhysicsWorld::Impl {
         j.gear1 = j.gear2 = nullptr;
         jointPairsDirty = true;
     }
-    static JointKind kindOf(uint32_t type) { return static_cast<JointKind>(std::min<uint32_t>(type, static_cast<uint32_t>(JointKind::RackAndPinion))); }
+    static JointKind kindOf(uint32_t type) { return static_cast<JointKind>(std::min<uint32_t>(type, static_cast<uint32_t>(JointKind::Path))); }
     // Joints that couple two other joints: made after them, and gone with them.
     static bool couples(JointKind kind) { return kind == JointKind::Gear || kind == JointKind::RackAndPinion; }
 
@@ -914,16 +841,18 @@ struct JoltPhysicsWorld::Impl {
             h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
         h = hashCombine(h, hashBytes(&joint.ratio, sizeof(float)));
         if (joint.hasReference) h = hashCombine(h, hashBytes(&joint.reference, sizeof(Quat)));
+        h = hashCombine(hashCombine(h, joint.spline), joint.pathTurn);
         return hashCombine(h, joint.collideConnected);
     }
     static uint64_t tuningKey(const Joint& joint) {
         const float values[] = {joint.limitMin, joint.limitMax, joint.spring, joint.damping, joint.motorTarget, joint.motorStrength, joint.friction,
-                                joint.coneAngle, joint.coneAngle2, joint.motorTorque, joint.motorFrequency, joint.motorDamping};
+                                joint.coneAngle, joint.coneAngle2, joint.motorTorque, joint.motorFrequency, joint.motorDamping, joint.motorSpeed};
         uint64_t h = hashCombine(hashCombine(hashBytes(values, sizeof(values)), joint.limits), joint.motor);
         for (const Vec3* v : {&joint.linearMin, &joint.linearMax, &joint.angularMin, &joint.angularMax, &joint.motorAngularVelocity, &joint.motorPosition,
                               &joint.motorVelocity})
             h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
         h = hashCombine(h, hashBytes(&joint.motorRotation, sizeof(Quat)));
+        h = hashCombine(hashCombine(hashCombine(h, joint.disabled != 0), joint.priority), joint.positionIterations);
         return hashCombine(hashCombine(hashCombine(h, joint.freeAxes), joint.motorAxes), joint.iterations);
     }
 
@@ -966,6 +895,131 @@ struct JoltPhysicsWorld::Impl {
             j.length = std::sqrt(distanceSq(point, joint.pulleyPoint)) + pulleyRatio(joint) * std::sqrt(distanceSq(pointB, joint.connectedPulleyPoint));
         j.framed = true;
     }
+
+    // ---- on a path (PathJoint.h)
+
+    // The curve as it is now. True: another one than the constraint has, or in another place (it is made again there).
+    bool refreshPath(World& world, const Joint& joint, JointRec& j, const Transform* tb, const Transform& ts) {
+        std::shared_ptr<const SplineCurve> curve = splines.curve(world, joint.spline);
+        Vec3 position;  // of the spline as the connected body sees it: its own spline never moves
+        Quat rotation;
+        if (!tb) {
+            position = ts.position;
+            rotation = me::normalize(ts.rotation);
+        } else if (joint.connected != joint.spline) {
+            const Quat inv = conjugate(me::normalize(tb->rotation));
+            position = rotate(inv, ts.position - tb->position);
+            rotation = me::normalize(inv * me::normalize(ts.rotation));
+        }
+        const float limits[] = {joint.limitMin, joint.limitMax};
+        const uint64_t limited = joint.limits ? hashCombine(1, hashBytes(limits, sizeof(limits))) : 0;
+        // (a millimeter: two moving bodies that keep their places differ by rounding)
+        const bool moved = distanceSq(position, j.path.position) > 1e-6f || std::abs(dot(rotation, j.path.rotation)) < 1.0f - 1e-7f;
+        if (curve == j.path.curve && limited == j.pathLimits && !moved) return false;
+        if (curve != j.path.curve || moved) {
+            j.path.position = position;
+            j.path.rotation = rotation;
+        }
+        j.pathLimits = limited;
+        j.path.curve = std::move(curve);
+        if (j.path.curve) j.path.setLimits(joint.limits != 0, joint.limitMin, joint.limitMax);
+        return true;
+    }
+    // Where the body's anchor is, in the space of the curve.
+    static Vec3 onPath(const JointRec& j, const Transform& ta, const Transform* tb) {
+        Vec3 p = ta.position + rotate(me::normalize(ta.rotation), j.pointA);
+        if (tb) p = rotate(conjugate(me::normalize(tb->rotation)), p - tb->position);
+        return rotate(conjugate(j.path.rotation), p - j.path.position);
+    }
+    void framePath(JointRec& j, const Joint& joint, const Transform& ta, const Transform* tb) {
+        j.pointA = scaled(joint.anchor, ta.scale);
+        j.along = j.path.lo + j.path.fraction(j.path.curve->closest(onPath(j, ta, tb)));
+        const Quat curve = me::normalize(j.path.rotation * j.path.curve->at(j.along).rotation());  // seen from the connected body
+        const Quat own = tb ? me::normalize(conjugate(me::normalize(tb->rotation)) * me::normalize(ta.rotation)) : me::normalize(ta.rotation);
+        j.pathRotation = me::normalize(conjugate(curve) * own);
+        if (lengthSq(joint.normal) > 1e-12f) {  // `axis` along the curve and `normal` up, however it stands now
+            SplinePlace body;
+            body.tangent = lengthSq(joint.axis) > 1e-12f ? me::normalize(joint.axis) : Vec3{0, 0, -1};
+            const Vec3 across = joint.normal - body.tangent * dot(joint.normal, body.tangent);
+            body.up = lengthSq(across) > 1e-8f ? me::normalize(across) : perpendicular(body.tangent);
+            j.pathRotation = conjugate(body.rotation());
+        }
+        if (static_cast<PathTurn>(joint.pathTurn) == PathTurn::Keep) j.pathRotation = me::normalize(curve * j.pathRotation);
+        j.framed = true;
+    }
+    JPH::Ref<JPH::TwoBodyConstraint> makePath(JointRec& j, const Joint& joint, JPH::Body& a, JPH::Body& b, const Transform& ta, const Transform* tb) {
+        const auto turn = static_cast<PathTurn>(joint.pathTurn);
+        // near where it was: a curve edited or moved under the body, limits that left it outside
+        const Vec3 p = onPath(j, ta, tb);
+        const float length = j.path.curve->length();
+        float along = j.path.curve->closestFrom(p, j.along, j.path.curve->closed() ? -length : 0.0f, j.path.curve->closed() ? 2.0f * length : length);
+        if (distanceSq(j.path.curve->at(along).position, p) > 1.0f) along = j.path.curve->closest(p);
+        j.along = j.path.lo + j.path.fraction(along);
+        const Quat rotation = turn == PathTurn::Keep ? j.pathRotation : me::normalize(j.path.rotation * j.path.curve->at(j.along).rotation() * j.pathRotation);
+        return makePathConstraint(j.path, turn, b, a, j.pointA, j.along, rotation);
+    }
+
+    // A position motor with a speed: its target moves there at that speed, instead of the body being pulled there at once.
+    // While the motor cannot keep up (all of its strength is used), the target waits for it.
+    void easeMotor(JointRec& j, const Joint& joint, float dt) {
+        const bool eases = joint.motorSpeed > 0.0f && std::isfinite(joint.motorSpeed) && std::isfinite(joint.motorTarget) && !joint.disabled &&
+                           static_cast<JointMotor>(joint.motor) == JointMotor::Position &&
+                           (j.type == JointKind::Hinge || j.type == JointKind::Slider || j.type == JointKind::Path);
+        if (!eases) {
+            j.easing = false;
+            return;
+        }
+        float target = joint.motorTarget, now = 0.0f, around = 0.0f;  // around: what a full turn is
+        if (j.type == JointKind::Hinge) {
+            now = static_cast<const JPH::HingeConstraint&>(*j.constraint).GetCurrentAngle();
+            if (joint.limits) target = std::clamp(target, std::min(0.0f, joint.limitMin), std::max(0.0f, joint.limitMax));
+            else around = 2.0f * JPH::JPH_PI;
+        } else if (j.type == JointKind::Slider) {
+            now = static_cast<const JPH::SliderConstraint&>(*j.constraint).GetCurrentPosition();
+            if (joint.limits) target = std::clamp(target, std::min(0.0f, joint.limitMin), std::max(0.0f, joint.limitMax));
+        } else {
+            now = j.along;
+            target = j.path.lo + j.path.fraction(target);
+            if (j.path.loops) around = j.path.hi - j.path.lo;
+        }
+        if (!j.easing) {
+            j.easing = true;
+            j.eased = now;
+            j.motorLoad = 0.0f;
+        }
+        float left = target - j.eased;
+        if (around > 0.0f) left = std::remainder(left, around);  // the shorter way round
+        const float step = joint.motorSpeed * dt;
+        const bool stuck = j.motorLoad > 0.0f && j.motorLoad >= 0.99f * joint.motorStrength && (now - j.eased) * left < 0.0f;
+        const bool arrives = std::abs(left) <= step;
+        const float velocity = left == 0.0f || dt <= 0.0f ? 0.0f : arrives ? left / dt : std::copysign(joint.motorSpeed, left);
+        if (!stuck) j.eased = arrives ? target : j.eased + std::copysign(step, left);
+        const bool moving = velocity != 0.0f || j.easedVelocity != 0.0f;
+        j.easedVelocity = velocity;
+        // (every tick: tuning the constraint sets the target itself)
+        if (j.type == JointKind::Hinge) {
+            auto& c = static_cast<JPH::HingeConstraint&>(*j.constraint);
+            c.SetMotorState(JPH::EMotorState::PositionAndVelocity);
+            c.SetTargetAngularVelocity(velocity);
+            c.SetTargetAngle(j.eased);
+        } else if (j.type == JointKind::Slider) {
+            auto& c = static_cast<JPH::SliderConstraint&>(*j.constraint);
+            c.SetMotorState(JPH::EMotorState::PositionAndVelocity);
+            c.SetTargetVelocity(velocity);
+            c.SetTargetPosition(j.eased);
+        } else {
+            auto& c = static_cast<JPH::PathConstraint&>(*j.constraint);
+            c.SetPositionMotorState(JPH::EMotorState::PositionAndVelocity);
+            c.SetTargetVelocity(velocity);
+            c.SetTargetPathFraction(j.path.fraction(j.eased));
+        }
+        if (moving) wakeJoined(j);
+    }
+    void wakeJoined(const JointRec& j) {
+        for (const JPH::BodyID id : {j.a, j.b})
+            if (!id.IsInvalid() && bi().GetMotionType(id) == JPH::EMotionType::Dynamic) bi().ActivateBody(id);
+    }
+
     // Meters the rack moves per radian of the pinion (never 0: the pinion could not turn).
     static float rackRadius(const Joint& joint) {
         const float r = std::isfinite(joint.ratio) ? joint.ratio : 1.0f;
@@ -1097,6 +1151,11 @@ struct JoltPhysicsWorld::Impl {
                                                                                                : JPH::EMotorState::Off;
         const float target = finite(joint.motorTarget);
         j.constraint->SetNumVelocityStepsOverride(std::min(joint.iterations, 255u));  // (Jolt keeps 8 bits)
+        // (what turns a body along its path is this pass alone: with the usual 2 it is degrees behind in fast bends)
+        const uint32_t positionSteps = joint.positionIterations == 0 && j.type == JointKind::Path ? std::max(8u, settings.positionIterations) : joint.positionIterations;
+        j.constraint->SetNumPositionStepsOverride(std::min(positionSteps, 255u));
+        j.constraint->SetConstraintPriority(joint.priority);
+        j.constraint->SetEnabled(joint.disabled == 0);
         const float friction = std::max(0.0f, finite(joint.friction));
         // a position motor is a spring to its target: at least a very soft one (Jolt: no stiffness, no motor)
         const JPH::SpringSettings drive(JPH::ESpringMode::FrequencyAndDamping, std::max(1.0e-3f, finite(joint.motorFrequency, 2.0f)),
@@ -1215,11 +1274,21 @@ struct JoltPhysicsWorld::Impl {
                 c.SetTargetOrientationCS(targetRotation(c.GetConstraintToBody2Matrix().GetQuaternion()));
                 break;
             }
+            case JointKind::Path: {
+                auto& c = static_cast<JPH::PathConstraint&>(*j.constraint);
+                c.SetMaxFrictionForce(friction);
+                c.GetPositionMotorSettings().SetForceLimit(strength);
+                c.GetPositionMotorSettings().mSpringSettings = drive;
+                c.SetPositionMotorState(motorState);
+                if (motorState == JPH::EMotorState::Velocity) c.SetTargetVelocity(target);
+                if (motorState == JPH::EMotorState::Position) c.SetTargetPathFraction(j.path.fraction(target));
+                break;
+            }
             default: break;
         }
     }
 
-    void syncJoint(World& world, ComponentId transformId, EntityId e, const Joint& joint, JointRec& j) {
+    void syncJoint(World& world, ComponentId transformId, EntityId e, const Joint& joint, JointRec& j, float dt) {
         const EntityId own = joint.body != kInvalidEntity ? joint.body : e;  // the body it moves (several joints on one body)
         const JointKind kind = kindOf(joint.type);
         auto ia = bodies.find(own);
@@ -1245,6 +1314,14 @@ struct JoltPhysicsWorld::Impl {
         }
         const JPH::BodyID a = ia->second.id;
         if (j.constraint && (j.a != a || j.b != b)) dropConstraint(j);  // a body was made again
+        if (kind == JointKind::Path) {  // it waits for its curve
+            const auto* ts = static_cast<const Transform*>(world.get(transformId, joint.spline));
+            if (ts && refreshPath(world, joint, j, tb, *ts)) dropConstraint(j);
+            if (!ts || !j.path.curve) {
+                dropConstraint(j);
+                return;
+            }
+        }
         // a gear turns with a hinge on each body, a rack and pinion with a hinge on one and a slider on the other: it waits
         // for both, and is made again with them
         const JointRec* ownJoint = nullptr;
@@ -1284,7 +1361,8 @@ struct JoltPhysicsWorld::Impl {
                 j.normalB = perpendicular(j.axisB);
                 j.framed = false;
             } else if (!j.framed) {
-                frameJoint(j, joint, *ta, tb);
+                if (kind == JointKind::Path) framePath(j, joint, *ta, tb);
+                else frameJoint(j, joint, *ta, tb);
             }
             const JPH::BodyLockInterface& locks = system.GetBodyLockInterfaceNoLock();
             JPH::BodyLockWrite lockA(locks, a);
@@ -1296,7 +1374,8 @@ struct JoltPhysicsWorld::Impl {
                 if (!lockB->Succeeded()) return;
                 bodyB = &lockB->GetBody();
             }
-            j.constraint = makeConstraint(j, joint, lockA.GetBody(), *bodyB, *ta, tb);
+            j.constraint = kind == JointKind::Path ? makePath(j, joint, lockA.GetBody(), *bodyB, *ta, tb)
+                                                   : makeConstraint(j, joint, lockA.GetBody(), *bodyB, *ta, tb);
             if (!j.constraint) return;
             if (kind == JointKind::Gear) {  // gear 1 is the connected body's (Jolt's body 1), gear 2 this one's
                 j.gear1 = otherJoint->constraint;
@@ -1317,9 +1396,9 @@ struct JoltPhysicsWorld::Impl {
             tuneConstraint(j, joint);
             j.tuning = tuningKey(joint);
             // a motor or a new limit must wake the bodies up (a door told to open while it sleeps)
-            if (bi().GetMotionType(a) == JPH::EMotionType::Dynamic) bi().ActivateBody(a);
-            if (!toWorld && bi().GetMotionType(b) == JPH::EMotionType::Dynamic) bi().ActivateBody(b);
+            wakeJoined(j);
         }
+        easeMotor(j, joint, dt);
     }
 
     // The pairs of joined bodies that must not collide, after joints came or went.
@@ -1331,7 +1410,7 @@ struct JoltPhysicsWorld::Impl {
         jointPairsDirty = false;
     }
 
-    void syncJoints(World& world, ComponentId transformId, ComponentId jointId) {
+    void syncJoints(World& world, ComponentId transformId, ComponentId jointId, float dt) {
         for (auto& [e, j] : joints) j.seen = false;
         if (jointId != kInvalidComponent && role == Role::Server)  // clients simulate nothing: no joints there
             for (int pass = 0; pass < 2; ++pass)  // gears and racks after the joints they move with
@@ -1340,7 +1419,7 @@ struct JoltPhysicsWorld::Impl {
                     if (!joint || couples(kindOf(joint->type)) != (pass == 1)) continue;
                     JointRec& j = joints[e];
                     j.seen = true;
-                    syncJoint(world, transformId, e, *joint, j);
+                    syncJoint(world, transformId, e, *joint, j, dt);
                 }
         for (auto it = joints.begin(); it != joints.end();) {
             if (!it->second.seen) {
@@ -1375,6 +1454,7 @@ struct JoltPhysicsWorld::Impl {
                     const float limits = c.GetTotalLambdaRotationLimits();
                     torque = std::sqrt(c.GetTotalLambdaRotation().LengthSq() + limits * limits);
                     joint->position = c.GetCurrentAngle();
+                    j.motorLoad = std::abs(c.GetTotalLambdaMotor()) / stepDt;
                     break;
                 }
                 case JointKind::Slider: {
@@ -1383,6 +1463,20 @@ struct JoltPhysicsWorld::Impl {
                     force = std::sqrt(c.GetTotalLambdaPosition().LengthSq() + limits * limits);
                     torque = c.GetTotalLambdaRotation().Length();
                     joint->position = c.GetCurrentPosition();
+                    j.motorLoad = std::abs(c.GetTotalLambdaMotor()) / stepDt;
+                    break;
+                }
+                case JointKind::Path: {
+                    const auto& c = static_cast<const JPH::PathConstraint&>(*j.constraint);
+                    const JPH::Vector<2> across = c.GetTotalLambdaPosition();
+                    const float limits = c.GetTotalLambdaPositionLimits();
+                    force = std::sqrt(across.LengthSq() + limits * limits);
+                    const auto turn = static_cast<PathTurn>(joint->pathTurn);
+                    if (turn == PathTurn::Follow || turn == PathTurn::Keep) torque = c.GetTotalLambdaRotation().Length();
+                    else if (turn != PathTurn::Free) torque = c.GetTotalLambdaRotationHinge().Length();
+                    j.along = j.path.along(c);
+                    joint->position = j.path.curve->closed() ? j.along - std::floor(j.along / j.path.curve->length()) * j.path.curve->length() : j.along;
+                    j.motorLoad = std::abs(c.GetTotalLambdaMotor()) / stepDt;
                     break;
                 }
                 case JointKind::Point: {
@@ -1428,6 +1522,9 @@ struct JoltPhysicsWorld::Impl {
             }
             force /= stepDt;
             torque /= stepDt;
+            if (joint->disabled) force = torque = 0.0f;
+            joint->force = force;
+            joint->torque = torque;
             const bool overForce = joint->breakForce > 0.0f && force > joint->breakForce;
             const bool overTorque = joint->breakTorque > 0.0f && torque > joint->breakTorque;
             if (!overForce && !overTorque) continue;
@@ -1485,16 +1582,18 @@ struct JoltPhysicsWorld::Impl {
         rec.inside.clear();
     }
 
-    void syncTrigger(EntityId e, const Collider& collider, const Transform& t) {
-        const uint64_t key = colliderKey(collider, t.scale, 0xF00Du);
+    void syncTrigger(EntityId e, const std::vector<ColliderPart>& shapes, uint32_t layer, const Transform& t) {
+        uint64_t key = 0, places = 0;
+        shapeKeys(shapes, ShapeUse::Fixed, key, places);
+        key = hashCombine(key, places);
         TriggerRec& rec = triggers[e];
         if (!rec.shape || rec.key != key) {
-            rec.shape = sharedShape(collider, t.scale, false);
+            rec.shape = compoundShape(shapes, ShapeUse::Fixed);
             rec.key = key;
         }
         rec.position = t.position;
         rec.rotation = t.rotation;
-        rec.layer = collider.layer;
+        rec.layer = layer;
         rec.seen = true;
     }
 
@@ -1557,6 +1656,8 @@ JoltPhysicsWorld::~JoltPhysicsWorld() = default;
 PhysicsWorld::Role JoltPhysicsWorld::role() const { return impl_->role; }
 size_t JoltPhysicsWorld::bodyCount() const { return impl_->bodies.size() + impl_->terrains.loaded(); }
 size_t JoltPhysicsWorld::characterCount() const { return impl_->characters.size(); }
+std::shared_ptr<const SplineCurve> JoltPhysicsWorld::splineCurve(const World& world, EntityId spline) { return impl_->splines.curve(world, spline); }
+
 size_t JoltPhysicsWorld::jointCount() const {
     size_t n = 0;
     for (const auto& [e, j] : impl_->joints) n += j.constraint != nullptr;
@@ -1590,46 +1691,42 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
             } else {
                 Transform shown = *t;
                 if (pose && *pose) (*pose)(e, shown);
-                im.syncBody(e, Collider{}, shown, nullptr, true, cc, dt);
+                im.syncBody(e, {}, 0, shown, nullptr, true, cc, dt);
             }
         }
     }
 
-    // Mesh colliders without a mesh of their own collide with the entity's Model (package
-    // me.rendering: found by name, physics does not link the renderer).
-    const ComponentId modelId = ids.model;
-    uint32_t modelMeshOffset = UINT32_MAX;
-    if (modelId != kInvalidComponent)
-        for (const FieldDesc& f : reg.get(modelId).fields)
-            if (f.name == "mesh" && f.kind == FieldKind::Asset && f.size == sizeof(uint64_t)) modelMeshOffset = f.offset;
-
+    im.collectParts(world, ids);
     im.jointContacts.ignored.clear();
-    for (EntityId e : world.entitiesWith(colliderId)) {
-        if (const auto* c = static_cast<const Collider*>(world.get(colliderId, e)); c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
-        if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
+    // `own`: the entity's own Collider (null: a body made of parts only).
+    auto sync = [&](EntityId e, const Collider* own) {
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-        if (!t) continue;
-        const auto* collider = static_cast<const Collider*>(world.get(colliderId, e));
-        if (collider->trigger) {  // a zone: no body (nothing collides with it), only its shape where the entity is
-            Transform shown = *t;
+        if (!t) return;
+        im.shapes.clear();
+        if (own) im.shapes.push_back(im.partOf(world, ids, e, *own, t->scale, {}));
+        if (!im.parts.empty())
+            if (const auto it = im.parts.find(e); it != im.parts.end()) im.shapes.insert(im.shapes.end(), it->second.begin(), it->second.end());
+        if (im.shapes.empty()) return;
+        const uint32_t layer = im.shapes[0].collider.layer;
+        Transform shown = *t;
+        if (own && own->trigger) {  // a zone: no body (nothing collides with it), only its shape where the entity is
             if (im.role == Role::Client && pose && *pose) (*pose)(e, shown);  // zones may move (attached to something)
-            Collider resolved = *collider;
-            if (resolved.shape == static_cast<uint32_t>(ColliderShape::Mesh) && resolved.mesh == 0 && modelMeshOffset != UINT32_MAX)
-                if (const auto* model = static_cast<const uint8_t*>(world.get(modelId, e))) std::memcpy(&resolved.mesh, model + modelMeshOffset, sizeof(uint64_t));
-            im.syncTrigger(e, resolved, shown);
-            continue;
-        }
-        Collider resolved;
-        if (collider->shape == static_cast<uint32_t>(ColliderShape::Mesh) && collider->mesh == 0 && modelMeshOffset != UINT32_MAX) {
-            resolved = *collider;
-            if (const auto* model = static_cast<const uint8_t*>(world.get(modelId, e))) std::memcpy(&resolved.mesh, model + modelMeshOffset, sizeof(uint64_t));
-            collider = &resolved;
+            im.syncTrigger(e, im.shapes, layer, shown);
+            return;
         }
         auto* rb = rigidBodyId != kInvalidComponent ? static_cast<RigidBody*>(world.get(rigidBodyId, e)) : nullptr;
-        Transform shown = *t;
         if (im.role == Role::Client && rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static) && pose && *pose) (*pose)(e, shown);
-        im.syncBody(e, *collider, shown, rb, false, nullptr, dt, ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr);
+        im.syncBody(e, im.shapes, layer, shown, rb, false, nullptr, dt, ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr);
+    };
+    for (EntityId e : world.entitiesWith(colliderId)) {
+        const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
+        if (c->body != kInvalidEntity && im.partEntities.count(e)) continue;  // a shape of another entity's body
+        if (c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
+        if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
+        sync(e, c);
     }
+    for (const auto& [body, list] : im.parts)
+        if (!world.has(colliderId, body)) sync(body, nullptr);
 
     // Terrains (package me.terrain: found by name, physics does not link it): a height field each,
     // unless the entity has a Collider of its own.
@@ -1645,7 +1742,7 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
             if (f.name == "collision" && f.size == 4) collisionOffset = f.offset;
             if (f.name == "friction" && f.kind == FieldKind::Float && f.size == 4) frictionOffset = f.offset;
         }
-        shapeLoaders().ensure();
+        registerPhysicsAssetLoaders();
         if (dataOffset != UINT32_MAX)
             for (EntityId e : world.entitiesWith(terrainId)) {
                 if (world.has(colliderId, e)) continue;
@@ -1690,7 +1787,8 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
     im.syncSurfaces(world, ids, pose);
 
     // Joints last: both of their bodies are where the components say (made, moved or made again above).
-    im.syncJoints(world, transformId, ids.joint.id);
+    im.splines.dropMissing(world);
+    im.syncJoints(world, transformId, ids.joint.id, dt);
 
     if (im.addedSinceOptimize > 256) {  // many new bodies (scene load): rebuild the broadphase tree
         im.system.OptimizeBroadPhase();
@@ -1901,6 +1999,7 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     hit.point = fromJ(point);
     hit.normal = fromJ(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
     hit.distance = result.mFraction * maxDistance;
+    hit.part = physics::partOf(body, result.mSubShapeID2);
     return true;
 }
 
@@ -1976,6 +2075,7 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     hit.point = fromJ(r.mContactPointOn2);
     hit.normal = fromJ((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY()));
     hit.distance = r.mFraction * maxDistance;
+    hit.part = physics::partOf(lock.GetBody(), r.mSubShapeID2);
     return true;
 }
 
@@ -1991,7 +2091,7 @@ size_t JoltPhysicsWorld::raycastAll(Vec3 origin, Vec3 direction, float maxDistan
 
 size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
-    const JPH::RefConst<JPH::Shape> shape = sharedShape(collider, {1, 1, 1}, true);
+    const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     if (impl_->terrains.streaming() && direction.x * direction.x + direction.y * direction.y + direction.z * direction.z > 1e-12f && maxDistance > 0.0f) {
         const JPH::AABox box = shape->GetWorldSpaceBounds(start, JPH::Vec3::sReplicate(1.0f));
@@ -2003,7 +2103,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Q
 
 size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, Vec3 position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                          uint32_t layerMask) const {
-    const JPH::RefConst<JPH::Shape> shape = sharedShape(collider, {1, 1, 1}, true);
+    const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     return overlapShape(impl_->system, impl_->terrains, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);
 }
@@ -2067,8 +2167,5 @@ bool JoltPhysicsWorld::bodyState(EntityId e, BodyState& out) const {
     out.sleeping = !body.IsActive();
     return true;
 }
-
-void registerPhysicsAssetLoaders() { shapeLoaders().ensure(); }
-void unregisterPhysicsAssetLoaders() { shapeLoaders().remove(); }
 
 }  // namespace me

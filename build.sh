@@ -196,7 +196,7 @@ if [ "$ACTION" = test ]; then
     fi
     # shader warm-up and the pipeline cache (docs/design/pipeline-cache.md): ME_TEST_SKIP_GPU=1 keeps the GPU part out
     if [ -x "$BUILDDIR/bin/pipeline_cache_tests" ]; then "$BUILDDIR/bin/pipeline_cache_tests"; fi
-    for t in physics_tests animation_tests audio_tests; do
+    for t in physics_tests path_joint_tests animation_tests audio_tests; do
         if [ -x "$BUILDDIR/bin/$t" ]; then "$BUILDDIR/bin/$t"; fi
     done
     # an audio effect of a project package (me.audio's sample Custom Effect), built against the SDK and played through

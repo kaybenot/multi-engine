@@ -4,19 +4,19 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
-#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "ColliderEditor.h"
 #include "me/editor/EditorUi.h"
 #include "me/editor/Colors.h"
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
 #include "me/editor/I18n.h"
 #include "me/editor/Widgets.h"
-#include "me/physics/CollisionMesh.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/physics/PhysicsSettings.h"
 #include "me/render/SceneRenderer.h"
@@ -26,14 +26,33 @@
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
+#include "SplineEditor.h"
+
 namespace me::editor {
 
 namespace {
 
 constexpr const char* kModuleId = "me.physics";
+// In the order of ColliderShape.
+constexpr const char* kShapeLabels[] = {TR_NOOP("Box"),         TR_NOOP("Sphere"),          TR_NOOP("Capsule"),          TR_NOOP("Mesh"), TR_NOOP("Cylinder"),
+                                        TR_NOOP("Convex hull"), TR_NOOP("Tapered capsule"), TR_NOOP("Tapered cylinder"), TR_NOOP("Plane")};
+const char* shapeLabel(uint32_t shape) { return kShapeLabels[shape < std::size(kShapeLabels) ? shape : 0]; }
 
 class PhysicsEditor final : public EditorPackage {
 public:
+    void attach(EditorContext& context) override {
+        EditorPackage::attach(context);
+        splines_.attach(context);
+        outlines_.emplace(context);
+        tool_.emplace(context, [this](EntityId body) { addTo_ = body; });
+    }
+    void registerPaletteTools(ScenePalette& palette) override {
+        tool_->registerTool(palette);
+        splines_.registerPaletteTool(palette);
+    }
+    void sceneTool(SceneToolInput& view) override { splines_.sceneTool(view); }
+    void onPlayStarted() override { splines_.end(); }
+
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
         if (f.name == "layer" && (c.name == kColliderName || c.name == kCharacterControllerName)) {
             // the project's layer names (Project Settings > Physics)
@@ -47,18 +66,26 @@ public:
             out.tooltip = TR_NOOP("Collision layer (Project Settings > Physics > Collision layers): which other layers it collides with, and which queries find it.");
             return true;
         }
+        if (c.name == kSplineName) return splines_.customizeSplineField(f, out);
         if (c.name == kColliderName) {
             const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
             if (f.name == "shape") {
                 out.kind = FieldWidget::Kind::Enum;
-                out.options = {TR_NOOP("Box"), TR_NOOP("Sphere"), TR_NOOP("Capsule"), TR_NOOP("Mesh")};
-                out.tooltip = TR_NOOP("Mesh: the model's own triangles (stairs, ramps, level geometry). Exact for static colliders; dynamic bodies collide with its convex hull.");
+                out.options.assign(std::begin(kShapeLabels), std::end(kShapeLabels));
+                out.tooltip = TR_NOOP(
+                    "Mesh: the model's own triangles (stairs, ramps, level geometry); a dynamic body collides with their convex hull.\n"
+                    "Convex hull: the model without its hollows, cheaper than a mesh (rocks, props).\n"
+                    "Tapered: another radius at the top (0: a cone).\n"
+                    "Plane: flat ground, solid below, for bodies that never move and for zones.");
                 return true;
             }
             // only the sizes the chosen shape uses
-            const bool mesh = shape == ColliderShape::Mesh;
-            if ((f.name == "size" && shape != ColliderShape::Box) || (f.name == "radius" && (shape == ColliderShape::Box || mesh)) ||
-                (f.name == "height" && shape != ColliderShape::Capsule) || (f.name == "center" && mesh) || (f.name == "mesh" && !mesh)) {
+            const bool mesh = shape == ColliderShape::Mesh || shape == ColliderShape::ConvexHull;
+            const bool flat = shape == ColliderShape::Box || shape == ColliderShape::Plane;
+            const bool tapered = shape == ColliderShape::TaperedCapsule || shape == ColliderShape::TaperedCylinder;
+            const bool tall = tapered || shape == ColliderShape::Capsule || shape == ColliderShape::Cylinder;
+            if ((f.name == "size" && !flat) || (f.name == "radius" && (flat || mesh)) || (f.name == "topRadius" && !tapered) || (f.name == "height" && !tall) ||
+                (f.name == "center" && mesh) || (f.name == "rotation" && (mesh || shape == ColliderShape::Sphere)) || (f.name == "mesh" && !mesh)) {
                 out.kind = FieldWidget::Kind::Hidden;
                 return true;
             }
@@ -66,7 +93,19 @@ public:
                 out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
                 return true;
             }
-            if (f.name == "ignore") {
+            if (f.name == "size" && shape == ColliderShape::Plane) {
+                out.tooltip = TR_NOOP("How far the ground reaches along X and Z (the larger one both ways).");
+                return true;
+            }
+            if (f.name == "topRadius") {
+                out.tooltip = TR_NOOP("The radius at the top. 0: a cone.");
+                return true;
+            }
+            if (f.name == "rotation") {
+                out.tooltip = TR_NOOP("The shape turned about its center (a wheel: 90 degrees about Z). The Edit collider tool in the Scene view turns it too.");
+                return true;
+            }
+            if (f.name == "ignore" || f.name == "body") {
                 out.kind = FieldWidget::Kind::Hidden;  // drawn below the fields
                 return true;
             }
@@ -200,28 +239,31 @@ public:
         const bool hinge = type == JointKind::Hinge, slider = type == JointKind::Slider, distance = type == JointKind::Distance;
         const bool cone = type == JointKind::Cone, six = type == JointKind::SixDof, gear = type == JointKind::Gear, pulley = type == JointKind::Pulley;
         const bool rack = type == JointKind::RackAndPinion, couples = gear || rack;  // of two other joints
-        const bool limited = hinge || slider || distance || cone || pulley;
+        const bool path = type == JointKind::Path;
+        const bool limited = hinge || slider || distance || cone || pulley || path;
         const bool posed = cone || six;  // the motor turns it to a pose instead of an angle
-        const bool motorized = hinge || slider || posed;
+        const bool motorized = hinge || slider || path || posed;
         const bool driven = motorized && joint.motor != static_cast<uint32_t>(JointMotor::Off), holds = driven && joint.motor == static_cast<uint32_t>(JointMotor::Position);
         if (f.name == "type") {
             out.kind = FieldWidget::Kind::Enum;
             out.options = {TR_NOOP("Fixed"), TR_NOOP("Hinge"),  TR_NOOP("Slider"), TR_NOOP("Point"), TR_NOOP("Distance"),
-                           TR_NOOP("Cone"),  TR_NOOP("Six degrees of freedom"), TR_NOOP("Gear"), TR_NOOP("Pulley"), TR_NOOP("Rack and pinion")};
+                           TR_NOOP("Cone"),  TR_NOOP("Six degrees of freedom"), TR_NOOP("Gear"), TR_NOOP("Pulley"), TR_NOOP("Rack and pinion"),
+                           TR_NOOP("Path")};
             out.tooltip = TR_NOOP(
                 "Fixed: welded. Hinge: turns around the axis (doors, wheels). Slider: moves along the axis (drawers, lifts).\n"
                 "Point: a ball and socket (hanging lamps). Distance: keeps two points apart (ropes, chains, springs).\n"
                 "Cone: a ball and socket within a cone, with limited twist (ragdoll shoulders, hips, necks).\n"
                 "Six degrees of freedom: every move and turn locked, limited or free.\n"
                 "Gear: two hinged bodies turn together (gears, belts). Pulley: a rope over two fixed points (lifts, counterweights).\n"
-                "Rack and pinion: a hinged body turns and a sliding one moves together (steering, gates).");
+                "Rack and pinion: a hinged body turns and a sliding one moves together (steering, gates).\n"
+                "Path: stays on the curve of a Spline (mine carts, lifts, cable cars).");
             return true;
         }
-        if (f.name == "connected" || f.name == "body" || f.name == "freeAxes" || f.name == "motorAxes") {  // drawn below the fields
+        if (f.name == "connected" || f.name == "body" || f.name == "spline" || f.name == "freeAxes" || f.name == "motorAxes") {  // drawn below the fields
             out.kind = FieldWidget::Kind::Hidden;
             return true;
         }
-        if ((f.name == "anchor" && couples) || (f.name == "axis" && !(hinge || slider || cone || six)) || (f.name == "normal" && !(cone || six)) ||
+        if ((f.name == "anchor" && couples) || (f.name == "axis" && !(hinge || slider || cone || six || path)) || (f.name == "normal" && !(cone || six || path)) ||
             (f.name == "connectedAnchor" && !(distance || pulley)) || (f.name == "limits" && !limited) ||
             ((f.name == "limitMin" || f.name == "limitMax") && (!limited || !joint.limits)) ||
             ((f.name == "spring" || f.name == "damping") && !(hinge || slider || distance || six)) ||
@@ -230,8 +272,9 @@ public:
             (f.name == "motorRotation" && !(holds && posed)) || (f.name == "motorPosition" && !(holds && six)) ||
             (f.name == "motorAngularVelocity" && !(driven && posed)) || (f.name == "motorVelocity" && !(driven && six)) ||
             ((f.name == "motorFrequency" || f.name == "motorDamping") && !holds) || (f.name == "hasReference" && type == JointKind::Point) ||
-            ((f.name == "hasReference" || f.name == "reference") && (distance || couples || pulley)) || (f.name == "reference" && !joint.hasReference) ||
+            ((f.name == "hasReference" || f.name == "reference") && (distance || couples || pulley || path)) || (f.name == "reference" && !joint.hasReference) ||
             (f.name == "breakForce" && gear) || (f.name == "breakTorque" && (type == JointKind::Point || distance || pulley)) ||
+            (f.name == "pathTurn" && !path) || (f.name == "motorSpeed" && !(holds && !posed)) ||
             ((f.name == "coneAngle" || f.name == "coneAngle2") && !cone) || (f.name == "ratio" && !(couples || pulley)) ||
             ((f.name == "pulleyPoint" || f.name == "connectedPulleyPoint") && !pulley) ||
             ((f.name == "linearMin" || f.name == "linearMax" || f.name == "angularMin" || f.name == "angularMax") && !six)) {
@@ -239,18 +282,22 @@ public:
             return true;
         }
         if (f.name == "anchor") {
-            out.tooltip = pulley ? TR_NOOP("Where the rope is tied to the body, in the body's space.") : TR_NOOP("Where the bodies are joined, in the body's space.");
+            out.tooltip = pulley ? TR_NOOP("Where the rope is tied to the body, in the body's space.")
+                          : path ? TR_NOOP("The point of the body that stays on the curve (its wheels, the hook above a cabin), in the body's space.")
+                                 : TR_NOOP("Where the bodies are joined, in the body's space.");
             return true;
         }
         if (f.name == "axis") {
             out.tooltip = hinge    ? TR_NOOP("The axis it turns around, in the body's space.")
                           : cone   ? TR_NOOP("Along the bone (away from the pivot), in the body's space: it swings within the cone and twists around it.")
+                          : path   ? TR_NOOP("With a normal: the direction of the body that looks along the curve, in its space.")
                           : six    ? TR_NOOP("The joint's X axis, in the body's space.")
                                    : TR_NOOP("The direction it moves along, in the body's space.");
             return true;
         }
         if (f.name == "normal") {
-            out.tooltip = cone ? TR_NOOP("A direction across the axis: the first cone angle is towards it, the second across it. Zero: any.")
+            out.tooltip = path ? TR_NOOP("The body's up: when given, the body is turned so that its axis goes along the curve and this up. Zero: it stays as it stands to the curve now.")
+                        : cone ? TR_NOOP("A direction across the axis: the first cone angle is towards it, the second across it. Zero: any.")
                                : TR_NOOP("The joint's Y axis (made square to the axis). Zero: any.");
             return true;
         }
@@ -261,7 +308,8 @@ public:
         if (f.name == "limits" || f.name == "collideConnected" || f.name == "broken") {
             out.kind = FieldWidget::Kind::Checkbox;
             if (f.name == "limits")
-                out.tooltip = cone ? TR_NOOP("Limit how far it twists around the axis (free otherwise).")
+                out.tooltip = path ? TR_NOOP("Keep it on a stretch of the curve (the ends stop it anyway, unless the curve is closed).")
+                            : cone ? TR_NOOP("Limit how far it twists around the axis (free otherwise).")
                                    : TR_NOOP("Limit how far it turns or slides (Distance, Pulley: how short and long it gets), from where it starts.");
             if (f.name == "collideConnected") out.tooltip = TR_NOOP("The two joined bodies collide with each other (otherwise they pass through each other).");
             if (f.name == "broken") out.tooltip = TR_NOOP("Set when the joint broke during play. Untick to join the bodies again where they are.");
@@ -273,7 +321,8 @@ public:
             return true;
         }
         if (f.name == "limitMin" || f.name == "limitMax") {
-            out.tooltip = slider ? TR_NOOP("Meters from the start position (minimum <= 0 <= maximum).") : TR_NOOP("Length in meters.");
+            out.tooltip = path     ? TR_NOOP("Meters from the first point of the curve. On a closed one also across the start (-5 .. 5).")
+                          : slider ? TR_NOOP("Meters from the start position (minimum <= 0 <= maximum).") : TR_NOOP("Length in meters.");
             return true;
         }
         if (f.name == "coneAngle" || f.name == "coneAngle2") {
@@ -311,6 +360,7 @@ public:
             out.options = {TR_NOOP("Off"), TR_NOOP("Velocity"), TR_NOOP("Position")};
             out.tooltip = posed ? TR_NOOP("Velocity: keeps turning (rad/s) or moving (m/s). Position: turns and moves to a pose and holds it, like a muscle.")
                                 : TR_NOOP("Velocity: keeps turning (rad/s) or sliding (m/s). Position: goes to an angle (rad) or position (m) and holds it.");
+            if (path) out.tooltip = TR_NOOP("Velocity: keeps going along the curve (m/s, negative: back). Position: goes to a place on it (meters from the first point) and holds it.");
             return true;
         }
         if (f.name == "motorStrength") {
@@ -362,13 +412,45 @@ public:
             out.tooltip = TR_NOOP("How many times per step the solver works on this joint. 0: as on others. Long chains with strong motors need more (20) or they shake.");
             return true;
         }
+        if (f.name == "pathTurn") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("With the curve"), TR_NOOP("Freely"), TR_NOOP("Not at all"), TR_NOOP("With the curve, swings sideways"),
+                           TR_NOOP("Freely around the curve's up"), TR_NOOP("With the curve, swings forward and back")};
+            out.label = tr("Turns");
+            out.tooltip = TR_NOOP(
+                "How the body turns on the way. With the curve: carts, trains, roller coasters. Freely: something hanging from a zip line. Not at all: lifts, platforms.\n"
+                "Swings sideways: a chair under a cable. Swings forward and back: a cable car's cabin that stays level on a slope.");
+            return true;
+        }
+        if (f.name == "motorSpeed") {
+            out.tooltip = TR_NOOP("The motor goes to its target at most this fast (rad/s, m/s), and waits while something holds the body up. 0: as fast as its strength allows.");
+            return true;
+        }
+        if (f.name == "disabled") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.tooltip = TR_NOOP("The joint holds nothing for now; unticked, it joins the bodies again as they were at the start (a clutch, a magnet).");
+            return true;
+        }
+        if (f.name == "priority") {
+            out.tooltip = TR_NOOP("Joints with a higher priority give way least when joints disagree. 0: like every other.");
+            return true;
+        }
+        if (f.name == "positionIterations") {
+            out.tooltip = TR_NOOP("How many times per step the solver pulls drifted bodies together again. 0: as on others (at least 8 on a path). Long bridges sag less with more.");
+            return true;
+        }
+        if (f.name == "force" || f.name == "torque") {
+            out.readOnly = true;
+            out.tooltip = TR_NOOP("During play: how much the joint holds now, in N (force) and N·m (torque).");
+            return true;
+        }
         if (f.name == "breakForce" || f.name == "breakTorque") {
             out.tooltip = TR_NOOP("The joint breaks above this force (N) / torque (N·m), with a JointBroken event. 0: never.");
             return true;
         }
         if (f.name == "position") {
             out.readOnly = true;
-            out.tooltip = TR_NOOP("During play: the hinge's angle (rad), the slider's position or the distance's or pulley's length (m).");
+            out.tooltip = TR_NOOP("During play: the hinge's angle (rad), the slider's position, the distance's or pulley's length, or how far along its path the body is (m).");
             return true;
         }
         return false;
@@ -426,13 +508,14 @@ public:
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tr("The body the joint moves. Another entity's: one more joint on that body (anchor and axis are in its space)."));
         const EntityId body = ownBody ? e : joint->body;
-        if (world.alive(body) && (!world.get<Collider>(body) || !world.get<RigidBody>(body)))
+        if (world.alive(body) && (shapesOfBody(world, body).empty() || !world.get<RigidBody>(body)))
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider and a RigidBody (the body that is joined)."));
         const auto type = static_cast<JointKind>(joint->type);
         if (type == JointKind::Gear)
             ImGui::TextWrapped("%s", tr("Both bodies need a Hinge joint of their own: the gear turns with them."));
         if (type == JointKind::RackAndPinion)
             ImGui::TextWrapped("%s", tr("One body needs a Hinge joint of its own, the other a Slider: turning one moves the other."));
+        if (type == JointKind::Path) changed |= splines_.drawPathExtras(world, e, *joint);
         const bool toWorld = joint->connected == kInvalidEntity;
         const std::string current = toWorld ? std::string(tr("The world")) : world.alive(joint->connected) ? entityLabel(world, joint->connected)
                                                                                                              : trf("Entity {} (missing)", joint->connected);
@@ -441,8 +524,8 @@ public:
                 joint->connected = kInvalidEntity;
                 changed = true;
             }
-            for (EntityId other : world.entitiesWith(world.registry().idOf(kColliderName))) {
-                if (other == e || world.get<Collider>(other)->trigger) continue;
+            for (EntityId other : bodies(world)) {
+                if (const Collider* c = world.get<Collider>(other); other == e || (c && c->trigger)) continue;
                 ImGui::PushID(static_cast<int>(other));
                 if (ImGui::Selectable(entityLabel(world, other).c_str(), other == joint->connected)) {
                     joint->connected = other;
@@ -453,7 +536,7 @@ public:
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The body this one is joined to (it needs a Collider). The world: held in place."));
-        if (!toWorld && world.alive(joint->connected) && !world.get<Collider>(joint->connected))
+        if (!toWorld && world.alive(joint->connected) && shapesOfBody(world, joint->connected).empty())
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("The connected entity has no Collider: the joint waits for one."));
         if (type == JointKind::Gear && toWorld)
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("A gear needs a connected body."));
@@ -469,8 +552,10 @@ public:
 
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kJointName) return drawJointExtras(world, e);
+        if (c.name == kSplineName) return splines_.drawInspector(world, e);
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
-            ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
+            if (shapesOfBody(world, e).empty()) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
+            drawShapes(world, e, e);
             return false;
         }
         if (c.name == kRigidBodyName) {
@@ -485,14 +570,127 @@ public:
             return false;
         }
         if (c.name != kColliderName) return false;
-        const bool changed = drawIgnored(world, e);
+        bool changed = drawBody(world, e);
+        changed |= drawIgnored(world, e);
         return drawColliderSource(world, e) || changed;
+    }
+
+    // The entities that are a body, or can become one: with a RigidBody, or a Collider of their own.
+    static std::vector<EntityId> bodies(const World& world) {
+        std::set<EntityId> found;
+        for (EntityId e : world.entitiesWith(world.registry().idOf(kRigidBodyName))) found.insert(e);
+        for (EntityId e : world.entitiesWith(world.registry().idOf(kColliderName))) {
+            const EntityId body = world.get<Collider>(e)->body;
+            if (body == kInvalidEntity || body == e) found.insert(e);
+            else found.erase(e);
+        }
+        return {found.begin(), found.end()};
+    }
+
+    // Whose body the shape belongs to, the other shapes of that body, and what does not work with it.
+    bool drawBody(World& world, EntityId e) {
+        Collider* collider = world.get<Collider>(e);
+        if (!collider) return false;
+        bool changed = false;
+        const bool own = collider->body == kInvalidEntity || collider->body == e;
+        const std::string label = own ? std::string(tr("This entity")) : world.alive(collider->body) ? entityLabel(world, collider->body)
+                                                                                                    : trf("Entity {} (missing)", collider->body);
+        if (ImGui::BeginCombo(tr("Body"), label.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable(tr("This entity"), own) && !own) {
+                collider->body = kInvalidEntity;
+                changed = true;
+            }
+            std::vector<EntityId> offered = bodies(world);
+            // what it is attached to: a body may also have nothing but parts (a building)
+            if (const Attachment* a = world.get<Attachment>(e); a && world.alive(a->parent) && std::find(offered.begin(), offered.end(), a->parent) == offered.end())
+                offered.push_back(a->parent);
+            for (EntityId other : offered) {
+                if (other == e) continue;
+                ImGui::PushID(static_cast<int>(other));
+                if (ImGui::Selectable(entityLabel(world, other).c_str(), other == collider->body)) {
+                    collider->body = other;
+                    changed = true;
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("Whose body the shape belongs to. Another entity's: one more shape of that body, whose layer and mass count (friction too, unless this entity has a PhysicsSurface)."));
+        const auto warn = [](const char* text) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Warn));
+            ImGui::TextWrapped("%s", text);
+            ImGui::PopStyleColor();
+        };
+        const ColliderComponents ids(world.registry());
+        const EntityId body = colliderBody(world, ids, e);
+        if (body == kInvalidEntity) {
+            warn(tr("The bodies refer to one another in a circle: this shape collides with nothing."));
+            return changed;
+        }
+        if (!world.alive(body)) {
+            warn(tr("The body is missing: this shape collides with nothing."));
+            return changed;
+        }
+        if (body != e) {
+            ColliderPlace place;
+            if (world.get<Transform>(e) && !attachedPlace(world, ids, e, collider->body, place))
+                ImGui::TextWrapped("%s", tr("Not attached to the body: Center and Rotation place the shape in the body's space, this entity's Transform does not."));
+            if (world.get<RigidBody>(e)) warn(tr("A shape of another body: its own RigidBody does nothing."));
+            if (world.get<CharacterController>(body)) warn(tr("A character collides as its own capsule: other shapes on it do nothing."));
+        }
+        const RigidBody* rb = world.get<RigidBody>(body);
+        if (collider->shape == static_cast<uint32_t>(ColliderShape::Plane) && rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static))
+            warn(tr("A plane is for bodies that never move: this one gets a thin box."));
+        drawShapes(world, e, body);
+        return changed;
+    }
+
+    // The shapes of a body (click: selects one) and a button for one more.
+    void drawShapes(const World& world, EntityId e, EntityId body) {
+        const std::vector<EntityId> shapes = shapesOfBody(world, body);
+        if (shapes.size() > 1 || (!shapes.empty() && shapes[0] != body)) {
+            ImGui::TextDisabled("%s", trf("Shapes of {}: {}", entityLabel(world, body), shapes.size()).c_str());
+            for (EntityId other : shapes) {
+                ImGui::PushID(static_cast<int>(other));
+                const std::string row = entityLabel(world, other) + " (" + tr(shapeLabel(world.get<Collider>(other)->shape)) + ")";
+                if (ImGui::Selectable(row.c_str(), other == e) && other != e) select_ = other;
+                ImGui::PopID();
+            }
+        }
+        if (context_->playSession()) return;
+        if (ui::button(tr("Add collider"), ui::Icon::Plus, tr("One more shape on the same body: a new entity attached to it."))) addTo_ = body;
+    }
+
+    // What the inspector asked for while it was reading the components.
+    void update(float) override {
+        if (context_->playSession()) addTo_ = kInvalidEntity;
+        if (addTo_ != kInvalidEntity && context_->editWorld().alive(addTo_)) {
+            addCollider(addTo_, {});
+            if (ScenePalette* palette = context_->scenePalette()) palette->activate(kColliderToolId);
+        }
+        if (select_ != kInvalidEntity) context_->selectEntity(select_);
+        addTo_ = select_ = kInvalidEntity;
+    }
+
+    // One more shape for a body: an entity attached to it, without a Transform (nothing to send while the body moves).
+    EntityId addCollider(EntityId body, const Collider& shape) {
+        const EntityId e = context_->createEntity("Collider");
+        if (e == kInvalidEntity) return e;
+        World& world = context_->editWorld();
+        world.remove(world.registry().idOf(kTransformName), e);
+        world.add<Attachment>(e)->parent = body;
+        Collider* c = world.add<Collider>(e);
+        *c = shape;
+        c->body = body;
+        context_->markSceneChanged();
+        return e;
     }
 
     // The entity a collider passes through.
     bool drawIgnored(World& world, EntityId e) {
         Collider* collider = world.get<Collider>(e);
-        if (!collider || collider->trigger) return false;
+        if (!collider || collider->trigger || (collider->body != kInvalidEntity && collider->body != e)) return false;
         bool changed = false;
         const bool none = collider->ignore == kInvalidEntity;
         const std::string current = none ? std::string(tr("Nothing")) : world.alive(collider->ignore) ? entityLabel(world, collider->ignore)
@@ -507,9 +705,10 @@ public:
                 ImGui::PopID();
             };
             offer(kInvalidEntity, tr("Nothing"));
-            for (const char* name : {kCharacterControllerName, kColliderName})
-                for (EntityId other : world.entitiesWith(world.registry().idOf(name)))
-                    if (other != e && (name == kCharacterControllerName || !world.get<CharacterController>(other))) offer(other, entityLabel(world, other));
+            for (EntityId other : world.entitiesWith(world.registry().idOf(kCharacterControllerName)))
+                if (other != e) offer(other, entityLabel(world, other));
+            for (EntityId other : bodies(world))
+                if (other != e && !world.get<CharacterController>(other)) offer(other, entityLabel(world, other));
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
@@ -519,7 +718,7 @@ public:
 
     // Where a mesh collider's triangles come from; a button that fits other shapes to the model.
     bool drawColliderSource(World& world, EntityId e) {
-        if (const Collider* col = world.get<Collider>(e); col && col->shape == static_cast<uint32_t>(ColliderShape::Mesh)) {
+        if (const Collider* col = world.get<Collider>(e); col && usesModel(*col)) {
             const Model* model = world.get<Model>(e);
             const uint64_t asset = col->mesh ? col->mesh : model ? model->mesh : 0;
             std::error_code ec;
@@ -551,11 +750,32 @@ public:
         renderer.meshBounds(mesh, mn, mx);
         Vec3 size{mx.x - mn.x, mx.y - mn.y, mx.z - mn.z};
         col.center = {(mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f};
-        switch (static_cast<ColliderShape>(col.shape)) {
+        col.rotation = Quat{};
+        const auto shape = static_cast<ColliderShape>(col.shape);
+        switch (shape) {
             case ColliderShape::Sphere: col.radius = 0.5f * std::max({size.x, size.y, size.z}); break;
             case ColliderShape::Capsule:
+            case ColliderShape::Cylinder:
+            case ColliderShape::TaperedCapsule:
+            case ColliderShape::TaperedCylinder: {
+                // stands along Y, unless the model is round about another axis (a wheel, a log)
+                const auto round = [](float a, float b) { return std::abs(a - b) < 0.05f * std::max(a, b); };
+                if (!round(size.x, size.z) && round(size.y, size.z)) {
+                    col.rotation = axisAngle({0, 0, 1}, 1.5707963f);
+                    std::swap(size.x, size.y);
+                } else if (!round(size.x, size.z) && round(size.x, size.y)) {
+                    col.rotation = axisAngle({1, 0, 0}, 1.5707963f);
+                    std::swap(size.z, size.y);
+                }
+                const float taper = col.radius > 0.0f ? col.topRadius / col.radius : 1.0f;
                 col.radius = 0.5f * std::max(size.x, size.z);
-                col.height = std::max(size.y, 2.0f * col.radius);
+                col.topRadius = taper * col.radius;
+                col.height = shape == ColliderShape::Capsule || shape == ColliderShape::TaperedCapsule ? std::max(size.y, 2.0f * std::max(col.radius, col.topRadius)) : size.y;
+                break;
+            }
+            case ColliderShape::Plane:  // the ground is its top
+                col.center.y = mx.y;
+                col.size = {size.x, 1.0f, size.z};
                 break;
             default: col.size = size; break;
         }
@@ -568,14 +788,14 @@ public:
             .name = "physics_make_physical",
             .title = "Add physics to an entity",
             .description =
-                "Gives an entity of the edited scene a Collider (box, sphere or capsule, sized from its model unless told "
-                "otherwise) and optionally a RigidBody: 'static' (walls, ground: never moves), 'kinematic' (moved by game code), "
+                "Gives an entity of the edited scene a Collider (box, sphere, capsule, cylinder, tapered_capsule, tapered_cylinder, plane: "
+                "sized from its model unless told otherwise; mesh, convex_hull: the model itself) and optionally a RigidBody: 'static' (walls, ground: never moves), 'kinematic' (moved by game code), "
                 "'dynamic' (falls and collides, simulated on the server); trigger = true makes it a zone (TriggerEntered / TriggerExited events). "
                 "One undo step. For finer control set the Collider / "
-                "RigidBody fields with scene_update_entity.",
+                "RigidBody fields with scene_update_entity. A body of several shapes: physics_add_collider.",
             .input = ToolSchema()
                          .integer("id", "Entity id", true)
-                         .choice("shape", "Collider shape (default box)", {"box", "sphere", "capsule"})
+                         .choice("shape", "Collider shape (default box)", shapeNames())
                          .choice("body", "Rigid body (default: none, which collides like static)", {"none", "static", "kinematic", "dynamic"})
                          .number("mass", "kg for dynamic bodies (default: from the volume)")
                          .boolean("continuous", "Dynamic bodies: continuous collision detection, for small fast things that must not fly through walls (default false)")
@@ -600,11 +820,11 @@ public:
                         if (layer == PhysicsSettings::kMaxLayers) throw ToolError("No collision layer named '" + want + "' (Project Settings > Physics).");
                     }
                     Collider* col = world.add<Collider>(e);
-                    col->shape = static_cast<uint32_t>(shape == "sphere" ? ColliderShape::Sphere : shape == "capsule" ? ColliderShape::Capsule : ColliderShape::Box);
+                    col->shape = shapeNamed(shape);
                     col->trigger = args.boolean("trigger", false) ? 1u : 0u;
                     col->layer = layer;
                     bool fitted = false;
-                    if (args.boolean("fitToModel", true))
+                    if (args.boolean("fitToModel", true) && !usesModel(*col))
                         if (const Model* model = world.get<Model>(e)) fitted = fitToModel(*model, *col);
                     if (body != "none") {
                         RigidBody* rb = world.add<RigidBody>(e);
@@ -616,7 +836,9 @@ public:
                     }
                     context_->markSceneChanged();
                     nlohmann::json out{{"id", e}, {"collider", shape}, {"fittedToModel", fitted}, {"body", body}, {"trigger", col->trigger != 0}};
-                    if (!fitted) out["note"] = "Not fitted to a model (no Model, or its mesh is not loaded): default size 1 m.";
+                    if (usesModel(*col)) {
+                        if (!col->mesh && !world.get<Model>(e)) out["note"] = "The entity has no Model to collide as: a 1 m box until it has one (or Collider.mesh names one).";
+                    } else if (!fitted) out["note"] = "Not fitted to a model (no Model, or its mesh is not loaded): default size 1 m.";
                     return ToolResult::json(out);
                 },
         });
@@ -634,7 +856,66 @@ public:
                     return ToolResult::text(args.boolean("show", true) ? "Colliders are shown." : "Colliders are hidden.");
                 },
         });
+        registerColliderTool(tools);
         registerJointTool(tools);
+        splines_.registerTools(tools);
+    }
+
+    static const std::vector<std::string>& shapeNames() {  // in the order of ColliderShape
+        static const std::vector<std::string> names{"box", "sphere", "capsule", "mesh", "cylinder", "convex_hull", "tapered_capsule", "tapered_cylinder", "plane"};
+        return names;
+    }
+    static uint32_t shapeNamed(const std::string& name) {
+        const auto it = std::find(shapeNames().begin(), shapeNames().end(), name);
+        if (it == shapeNames().end()) throw ToolError("Unknown collider shape '" + name + "'.");
+        return static_cast<uint32_t>(it - shapeNames().begin());
+    }
+
+    void registerColliderTool(ToolRegistry& tools) {
+        tools.add({
+            .name = "physics_add_collider",
+            .title = "Add one more collider to a body",
+            .description =
+                "Gives a body of the edited scene one more shape (a table: a top and four legs; a car: a hull and a cabin). The shape is a new "
+                "entity attached to the body, whose Collider.body names it; center and rotation place it in the body's space. The body needs no "
+                "Collider of its own, only a RigidBody (or nothing, for something static); its layer, mass and friction count for every shape. "
+                "One undo step. Change the shape later with scene_update_entity on the new entity.",
+            .input = ToolSchema()
+                         .integer("body", "Entity id of the body", true)
+                         .choice("shape", "Collider shape (default box)", shapeNames())
+                         .vec3("center", "Where the shape's center is, in the body's space (default 0, 0, 0)")
+                         .vec3("rotation", "Degrees about X, Y and Z (round shapes stand along Y: a wheel is 0, 0, 90)")
+                         .vec3("size", "Box: full size in meters; plane: how far it reaches along x and z")
+                         .number("radius", "Round shapes: radius in meters (tapered ones: at the bottom)")
+                         .number("topRadius", "Tapered shapes: radius at the top (0: a cone)")
+                         .number("height", "Capsule, cylinder, tapered shapes: total height in meters")
+                         .string("mesh", "Mesh, convex hull: asset id of the model to collide as"),
+            .handler =
+                [this](const ToolArgs& args, ToolCall&) {
+                    if (context_->playSession()) throw ToolError("Stop play mode first (play_stop).");
+                    World& world = context_->editWorld();
+                    const auto body = static_cast<EntityId>(args.integer("body"));
+                    if (!world.alive(body)) throw ToolError("No entity " + std::to_string(body) + " in the edited scene.");
+                    Collider c;
+                    c.shape = shapeNamed(args.string("shape", "box"));
+                    c.center = args.vec3("center", {});
+                    const Vec3 degrees = args.vec3("rotation", {}) * (3.14159265f / 180.0f);
+                    c.rotation = normalize(axisAngle({0, 1, 0}, degrees.y) * axisAngle({1, 0, 0}, degrees.x) * axisAngle({0, 0, 1}, degrees.z));
+                    c.size = args.vec3("size", c.size);
+                    c.radius = static_cast<float>(args.number("radius", c.radius));
+                    c.topRadius = static_cast<float>(args.number("topRadius", c.topRadius));
+                    c.height = static_cast<float>(args.number("height", c.height));
+                    if (args.has("mesh")) {
+                        c.mesh = AssetDatabase::idFromString(args.string("mesh"));
+                        if (!c.mesh) throw ToolError("'" + args.string("mesh") + "' is not an asset id.");
+                    } else if (usesModel(c)) {
+                        throw ToolError("This shape needs `mesh`: the asset id of the model to collide as.");
+                    }
+                    const EntityId e = addCollider(body, c);
+                    if (e == kInvalidEntity) throw ToolError("The entity could not be created.");
+                    return ToolResult::json({{"id", e}, {"body", body}, {"shapes", shapesOfBody(world, body)}});
+                },
+        });
     }
 
     void registerJointTool(ToolRegistry& tools) {
@@ -650,16 +931,23 @@ public:
                 "angularMin/Max or freeAxes (scene_update_entity) open it, 'gear' makes two hinged bodies turn together (each needs a "
                 "hinge of its own: give the gear an empty entity and body), 'pulley' runs a rope from anchor over pulleyPoint and "
                 "connectedPulleyPoint (world) to connectedAnchor, 'rack' makes a hinged and a sliding body move together (ratio = the "
-                "gear's radius; an empty entity and body, like a gear). Several joints on one body: put each extra joint on an entity of its "
+                "gear's radius; an empty entity and body, like a gear), 'path' keeps anchor on the curve of spline (physics_set_spline makes one): "
+                "mine carts, lifts, cable cars; pathTurn says how the body turns on the way, limits and a position motor's target are meters from the "
+                "curve's first point, and with normal the body is turned to have axis along the curve and normal up. Several joints on one body: put each extra joint on an entity of its "
                 "own (scene_create_entity) and pass body. The pose in the scene is angle / position 0. Limits: radians for hinges and cone "
                 "twist (min -pi..0, max 0..pi), meters otherwise. One undo step; set other Joint fields (spring, friction, breakForce) "
                 "with scene_update_entity.",
             .input = ToolSchema()
                          .integer("id", "Entity id of the joined body", true)
-                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack"}, true)
+                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack", "path"}, true)
                          .integer("connected", "Entity id of the other body (default: the world)")
                          .integer("body", "Entity id of the body the joint moves, when it is not the entity itself (one more joint on that body)")
-                         .vec3("normal", "Cone: the direction coneAngle swings towards; sixdof: the Y axis (default: any)")
+                         .integer("spline", "Path: entity id of the Spline")
+                         .choice("pathTurn", "Path: the body turns with the curve (follow, default), freely, not at all (keep: lifts), or with the curve "
+                                             "but swinging sideways (roll), around its up (yaw), forward and back (pitch: cable cars)",
+                                 {"follow", "free", "keep", "roll", "yaw", "pitch"})
+                         .number("motorSpeed", "Hinge, slider, path with a position motor: goes to its target at most this fast (rad/s, m/s; default 0: as fast as it can)")
+                         .vec3("normal", "Path: the body's up (then axis goes along the curve). Cone: the direction coneAngle swings towards; sixdof: the Y axis (default: any)")
                          .number("coneAngle", "Cone: radians the axis may swing towards normal (default 0.5)")
                          .number("coneAngle2", "Cone: radians across normal (default 0.5)")
                          .number("ratio", "Gear: how far the connected body turns per turn of this one (default 1); pulley: the connected side's share; rack: meters per radian, the gear's radius")
@@ -670,8 +958,8 @@ public:
                          .vec3("connectedAnchor", "Distance: the point on the connected body (its space), or in world space without one")
                          .number("limitMin", "Lower limit (sets limits on together with limitMax)")
                          .number("limitMax", "Upper limit")
-                         .choice("motor", "Motor of a hinge, slider, cone or sixdof (default off)", {"off", "velocity", "position"})
-                         .number("motorTarget", "Hinge, slider: rad/s or m/s (velocity), rad or m (position)")
+                         .choice("motor", "Motor of a hinge, slider, path, cone or sixdof (default off)", {"off", "velocity", "position"})
+                         .number("motorTarget", "Hinge, slider, path: rad/s or m/s (velocity), rad or m (position)")
                          .vec3("motorAngles", "Cone, sixdof with a position motor: the pose to hold, radians about the body's own x, y and z from the start pose")
                          .vec3("motorPosition", "Sixdof with a position motor: where to hold the body, meters along the frame's axes from the start pose")
                          .vec3("motorAngularVelocity", "Cone, sixdof: rad/s around the frame's axes")
@@ -689,7 +977,7 @@ public:
                     if (!world.alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
                     Joint joint;
                     const std::string type = args.string("type", "hinge");
-                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack"};
+                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack", "path"};
                     joint.type = static_cast<uint32_t>(std::find(types.begin(), types.end(), type) - types.begin());
                     if (joint.type >= types.size()) throw ToolError("Unknown joint type '" + type + "'.");
                     if (args.has("connected")) {
@@ -709,8 +997,19 @@ public:
                         throw ToolError("A gear needs a connected body (both bodies need a hinge of their own).");
                     if (joint.type == static_cast<uint32_t>(JointKind::RackAndPinion) && joint.connected == kInvalidEntity)
                         throw ToolError("A rack and pinion needs a connected body (one body with a hinge, the other with a slider).");
+                    const bool path = joint.type == static_cast<uint32_t>(JointKind::Path);
+                    if (path) {
+                        joint.spline = static_cast<EntityId>(args.integer("spline"));
+                        if (!world.alive(joint.spline) || !world.get<Spline>(joint.spline))
+                            throw ToolError("Entity " + std::to_string(joint.spline) + " has no Spline (physics_set_spline makes one).");
+                        const std::vector<std::string> turns{"follow", "free", "keep", "roll", "yaw", "pitch"};
+                        const auto turn = std::find(turns.begin(), turns.end(), args.string("pathTurn", "follow"));
+                        if (turn == turns.end()) throw ToolError("Unknown pathTurn '" + args.string("pathTurn", "") + "'.");
+                        joint.pathTurn = static_cast<uint32_t>(turn - turns.begin());
+                    }
+                    joint.motorSpeed = static_cast<float>(std::max(0.0, args.number("motorSpeed", 0.0)));
                     joint.anchor = args.vec3("anchor", {});
-                    joint.axis = args.vec3("axis", {0, 1, 0});
+                    joint.axis = args.vec3("axis", path ? Vec3{0, 0, -1} : Vec3{0, 1, 0});
                     joint.connectedAnchor = args.vec3("connectedAnchor", {});
                     joint.normal = args.vec3("normal", {});
                     joint.coneAngle = static_cast<float>(args.number("coneAngle", 0.5));
@@ -737,7 +1036,7 @@ public:
                     joint.motorDamping = static_cast<float>(args.number("motorDamping", 1.0));
                     joint.breakForce = static_cast<float>(std::max(0.0, args.number("breakForce", 0.0)));
                     nlohmann::json out{{"id", e}, {"type", type}, {"connected", joint.connected}, {"body", body}};
-                    if (!world.get<Collider>(body)) {
+                    if (shapesOfBody(world, body).empty()) {
                         *world.add<Collider>(body) = Collider{};
                         out["addedCollider"] = true;
                     }
@@ -746,7 +1045,7 @@ public:
                         out["addedRigidBody"] = "dynamic";
                     }
                     *world.add<Joint>(e) = joint;
-                    if (joint.connected != kInvalidEntity && !world.get<Collider>(joint.connected))
+                    if (joint.connected != kInvalidEntity && shapesOfBody(world, joint.connected).empty())
                         out["note"] = "The connected entity has no Collider: the joint waits until it has one (physics_make_physical).";
                     context_->markSceneChanged();
                     return ToolResult::json(out);
@@ -755,6 +1054,11 @@ public:
     }
 
     void drawMenu(Menu menu) override {
+        if (menu == Menu::Entity) {
+            if (ImGui::MenuItem(tr("Spline"), nullptr, false, context_->playSession() == nullptr)) splines_.createSpline();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A curve for bodies to ride on (a Path joint): rails, a cable, a lift's shaft."));
+            return;
+        }
         if (menu != Menu::Gizmos) return;
         bool all = showAll();
         if (ImGui::MenuItem(tr("Show all colliders"), nullptr, &all)) {
@@ -899,43 +1203,10 @@ public:
     }
 
 private:
-    // Edges of a mesh collider's triangles (pairs of points), for the wireframe; read again when
-    // the collision file changes.
-    struct CollisionEdges {
-        std::filesystem::file_time_type stamp{};
-        std::vector<Vec3> points;
-    };
-    const CollisionEdges& collisionEdges(uint64_t asset) {
-        static const CollisionEdges none;
-        if (!asset) return none;
-        const std::filesystem::path file = context_->assets().importedPath(asset, ".col");
-        std::error_code ec;
-        const auto stamp = std::filesystem::last_write_time(file, ec);
-        if (ec) return none;
-        CollisionEdges& edges = edges_[asset];
-        if (edges.stamp == stamp && !edges.points.empty()) return edges;
-        edges = {stamp, {}};
-        CollisionMesh mesh;
-        if (!readCollisionMesh(file, mesh)) return edges;
-        // only edges where the surface bends (or ends): no diagonals across flat quads
-        std::map<std::pair<uint32_t, uint32_t>, std::vector<Vec3>> normals;
-        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-            const Vec3 p0 = mesh.vertices[mesh.indices[i]], p1 = mesh.vertices[mesh.indices[i + 1]], p2 = mesh.vertices[mesh.indices[i + 2]];
-            const Vec3 n = render::normalize(render::cross(p1 - p0, p2 - p0));
-            for (int k = 0; k < 3; ++k) {
-                uint32_t a = mesh.indices[i + k], b = mesh.indices[i + (k + 1) % 3];
-                if (a > b) std::swap(a, b);
-                if (a != b) normals[{a, b}].push_back(n);
-            }
-        }
-        for (const auto& [edge, ns] : normals) {
-            if (ns.size() == 2 && render::dot(ns[0], ns[1]) > 0.999f) continue;
-            edges.points.push_back(mesh.vertices[edge.first]);
-            edges.points.push_back(mesh.vertices[edge.second]);
-        }
-        return edges;
-    }
-    std::unordered_map<uint64_t, CollisionEdges> edges_;
+    SplineEditor splines_;
+    std::optional<ColliderOutlines> outlines_;
+    std::optional<ColliderTool> tool_;
+    EntityId addTo_ = kInvalidEntity, select_ = kInvalidEntity;  // done in update(): the inspector holds pointers into the world
     std::vector<std::string> layerNames_;  // what the layer fields' options point into
 
     bool showAll() const {
@@ -957,58 +1228,55 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     ClientHost* viewer = view.playing ? context_->viewedClient() : nullptr;
     const ComponentId modelId = reg.idOf(kModelName);
 
-    auto drawEntity = [&](EntityId e) {
-        Transform t = *static_cast<const Transform*>(world->get(transformId, e));
+    const bool selected = view.selected != kInvalidEntity && world->alive(view.selected);
+    const auto isCharacter = [&](EntityId e) { return characterId != kInvalidComponent && world->has(characterId, e); };
+    // the selected entity's body in full strength: one shape of it, or all of them when the body itself is selected
+    const std::vector<EntityId> chosen = selected && !isCharacter(view.selected) ? shapesOfBody(*world, view.selected) : std::vector<EntityId>{};
+    const auto isChosen = [&](EntityId e) { return e == view.selected || std::find(chosen.begin(), chosen.end(), e) != chosen.end(); };
+    auto drawCharacter = [&](EntityId e) {
+        const auto* cc = static_cast<const CharacterController*>(world->get(characterId, e));
+        const auto* at = static_cast<const Transform*>(world->get(transformId, e));
+        if (!cc || !at) return;
+        Transform t = *at;
         if (viewer) viewer->sampleTransform(e, t);
-        float r[3][3];
-        render::rotationMatrix(t.rotation, r);
-        auto toWorld = [&](Vec3 v) {  // v: local, already scaled
-            return Vec3{t.position.x + r[0][0] * v.x + r[0][1] * v.y + r[0][2] * v.z, t.position.y + r[1][0] * v.x + r[1][1] * v.y + r[1][2] * v.z,
-                        t.position.z + r[2][0] * v.x + r[2][1] * v.y + r[2][2] * v.z};
-        };
-        auto line = [&](Vec3 a, Vec3 b, ImU32 color) { view.line(toWorld(a), toWorld(b), color); };
-        // circle around `c` in the plane spanned by u and v
-        auto circle = [&](Vec3 c, Vec3 u, Vec3 v, float radius, ImU32 color, float from = 0.0f, float to = 6.2831853f) {
+        ColliderPose pose;
+        pose.position = t.position;
+        pose.rotation = normalize(t.rotation);
+        Collider capsule;
+        capsule.shape = static_cast<uint32_t>(ColliderShape::Capsule);
+        capsule.radius = cc->radius;
+        capsule.height = std::max(cc->height, 2.0f * cc->radius);
+        capsule.center = {0, 0.5f * capsule.height, 0};
+        const ImU32 color = ui::overlayColor(ui::Hue::Cyan, e == view.selected ? 1.0f : 0.6f);
+        outlines_->draw(*world, e, capsule, pose, [&](Vec3 a, Vec3 b) { view.line(a, b, color); });
+    };
+    auto drawEntity = [&](EntityId e, bool strong) {
+        const auto* c = static_cast<const Collider*>(world->get(colliderId, e));
+        ColliderPose pose;
+        if (!c || !colliderPose(*world, e, viewer, pose)) return;
+        const auto* own = static_cast<const Collider*>(world->get(colliderId, pose.body));
+        const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world->get(bodyId, pose.body)) : nullptr;
+        ImU32 color = ui::overlayColor(ui::Hue::Green);                                                                   // static
+        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = ui::overlayColor(ui::Hue::Blue);      // dynamic
+        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = ui::overlayColor(ui::Hue::Orange);  // kinematic
+        if (c->trigger || (own && own->trigger)) color = ui::overlayColor(ui::Hue::Magenta);                              // zone
+        if (!strong) color = (color & 0x00FFFFFFu) | (150u << 24);
+        outlines_->draw(*world, e, *c, pose, [&](Vec3 a, Vec3 b) { view.line(a, b, color); });
+        const ColliderMeasures size = measureCollider(*c, pose.scale);
+        const Vec3 s = pose.scale, center = usesModel(*c) ? Vec3{} : size.center;
+        auto toWorld = [&](Vec3 v) { return pose.position + rotate(pose.rotation, v); };  // v: local, already scaled
+        auto circle = [&](Vec3 at, Vec3 u, Vec3 v, float radius, ImU32 mark, float from = 0.0f, float to = 6.2831853f) {
             const int n = 24;
-            Vec3 prev{};
+            Vec3 previous{};
             for (int i = 0; i <= n; ++i) {
-                float a = from + (to - from) * static_cast<float>(i) / n;
-                Vec3 p = c + u * (std::cos(a) * radius) + v * (std::sin(a) * radius);
-                if (i) line(prev, p, color);
-                prev = p;
+                const float a = from + (to - from) * static_cast<float>(i) / n;
+                const Vec3 p = at + u * (std::cos(a) * radius) + v * (std::sin(a) * radius);
+                if (i) view.line(toWorld(previous), toWorld(p), mark);
+                previous = p;
             }
         };
-        auto capsule = [&](Vec3 center, float radius, float height, ImU32 color) {
-            float half = std::max(0.0f, 0.5f * height - radius);
-            Vec3 top = center + Vec3{0, half, 0}, bottom = center - Vec3{0, half, 0};
-            const Vec3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
-            circle(top, X, Z, radius, color);
-            circle(bottom, X, Z, radius, color);
-            for (Vec3 d : {X, Z, X * -1.0f, Z * -1.0f}) line(top + d * radius, bottom + d * radius, color);
-            circle(top, X, Y, radius, color, 0.0f, 3.1415927f);
-            circle(top, Z, Y, radius, color, 0.0f, 3.1415927f);
-            circle(bottom, X, Y, radius, color, 3.1415927f, 6.2831853f);
-            circle(bottom, Z, Y, radius, color, 3.1415927f, 6.2831853f);
-        };
-
-        const bool selectedOne = e == view.selected;
-        if (const auto* cc = characterId != kInvalidComponent ? static_cast<const CharacterController*>(world->get(characterId, e)) : nullptr) {
-            capsule({0, 0.5f * std::max(cc->height, 2.0f * cc->radius), 0}, cc->radius, std::max(cc->height, 2.0f * cc->radius),
-                    ui::overlayColor(ui::Hue::Cyan, selectedOne ? 1.0f : 0.6f));
-            return;
-        }
-        const auto* c = static_cast<const Collider*>(world->get(colliderId, e));
-        if (!c) return;
-        const auto* rb = bodyId != kInvalidComponent ? static_cast<const RigidBody*>(world->get(bodyId, e)) : nullptr;
-        ImU32 color = ui::overlayColor(ui::Hue::Green);                                                                // static
-        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic)) color = ui::overlayColor(ui::Hue::Blue);    // dynamic
-        if (rb && rb->motion == static_cast<uint32_t>(BodyMotion::Kinematic)) color = ui::overlayColor(ui::Hue::Orange);   // kinematic
-        if (c->trigger) color = ui::overlayColor(ui::Hue::Magenta);                                                         // zone
-        if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
-        const Vec3 s = t.scale;
-        const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
         // where a moved center of mass is (of the shapes whose own one the editor knows)
-        if (rb && selectedOne && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic) && lengthSq(rb->centerOfMass) > 0.0f && c->shape != static_cast<uint32_t>(ColliderShape::Mesh)) {
+        if (rb && e == view.selected && pose.body == e && chosen.size() == 1 && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic) && lengthSq(rb->centerOfMass) > 0.0f && !usesModel(*c)) {
             const Vec3 com = center + Vec3{rb->centerOfMass.x * s.x, rb->centerOfMass.y * s.y, rb->centerOfMass.z * s.z};
             const ImU32 mark = ui::overlayColor(ui::Hue::Yellow);
             for (Vec3 d : {Vec3{0.12f, 0, 0}, Vec3{0, 0.12f, 0}, Vec3{0, 0, 0.12f}}) view.line(toWorld(com - d), toWorld(com + d), mark, 2.0f);
@@ -1033,41 +1301,9 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
                 arrow(v * -radius - u * 0.2f, u, 0.35f, ui::overlayColor(ui::Hue::Yellow));
             }
         }
-        switch (static_cast<ColliderShape>(c->shape)) {
-            case ColliderShape::Mesh: {
-                uint64_t asset = c->mesh;
-                if (!asset && modelId != kInvalidComponent)
-                    if (const auto* model = static_cast<const Model*>(world->get(modelId, e))) asset = model->mesh;
-                const CollisionEdges& edges = collisionEdges(asset);
-                for (size_t i = 0; i + 1 < edges.points.size(); i += 2) {
-                    const Vec3 a = edges.points[i], b = edges.points[i + 1];
-                    line({a.x * s.x, a.y * s.y, a.z * s.z}, {b.x * s.x, b.y * s.y, b.z * s.z}, color);
-                }
-                break;
-            }
-            case ColliderShape::Sphere: {
-                float radius = c->radius * std::max({std::abs(s.x), std::abs(s.y), std::abs(s.z)});
-                circle(center, {1, 0, 0}, {0, 0, 1}, radius, color);
-                circle(center, {1, 0, 0}, {0, 1, 0}, radius, color);
-                circle(center, {0, 0, 1}, {0, 1, 0}, radius, color);
-                break;
-            }
-            case ColliderShape::Capsule: {
-                float radius = c->radius * std::max(std::abs(s.x), std::abs(s.z));
-                capsule(center, radius, std::max(c->height * std::abs(s.y), 2.0f * radius), color);
-                break;
-            }
-            default: {
-                Vec3 h{0.5f * c->size.x * s.x, 0.5f * c->size.y * s.y, 0.5f * c->size.z * s.z};
-                Vec3 p[8];
-                for (int i = 0; i < 8; ++i) p[i] = center + Vec3{(i & 1) ? h.x : -h.x, (i & 2) ? h.y : -h.y, (i & 4) ? h.z : -h.z};
-                const int edges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-                for (const auto& edge : edges) line(p[edge[0]], p[edge[1]], color);
-                break;
-            }
-        }
     };
 
+    splines_.drawCurves(view, showAll());
     // joints: the selected entity's, and every joint while all colliders are shown
     if (const ComponentId jointId = reg.idOf(kJointName); jointId != kInvalidComponent) {
         if (showAll()) {
@@ -1081,16 +1317,22 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     }
 
     if (showAll()) {
-        for (EntityId e : world->entitiesWith(colliderId)) drawEntity(e);
+        for (EntityId e : world->entitiesWith(colliderId))
+            if (!isCharacter(e)) drawEntity(e, isChosen(e));
         if (characterId != kInvalidComponent)
-            for (EntityId e : world->entitiesWith(characterId))
-                if (!world->has(colliderId, e)) drawEntity(e);
+            for (EntityId e : world->entitiesWith(characterId)) drawCharacter(e);
         return;
     }
     // Collision-only entities (no model) are invisible otherwise: always show their outline.
     for (EntityId e : world->entitiesWith(colliderId))
-        if (e != view.selected && (modelId == kInvalidComponent || !world->has(modelId, e))) drawEntity(e);
-    if (view.selected != kInvalidEntity && world->alive(view.selected) && world->has(transformId, view.selected)) drawEntity(view.selected);
+        if (!isChosen(e) && !isCharacter(e) && (modelId == kInvalidComponent || !world->has(modelId, e))) drawEntity(e, false);
+    if (!selected) return;
+    if (isCharacter(view.selected)) {
+        drawCharacter(view.selected);
+        return;
+    }
+    if (chosen.empty()) drawEntity(view.selected, true);  // a part of another body
+    for (EntityId e : chosen) drawEntity(e, true);
 }
 
 // A joint in the scene view: its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a
@@ -1174,6 +1416,8 @@ void PhysicsEditor::drawJoint(const SceneOverlay& view, World& world, EntityId e
         view.line(anchor, anchor + axis * 0.4f, color, 2.0f);
         view.line(anchor, anchor + u * 0.3f, color, 2.0f);
         view.line(anchor, anchor + v * 0.2f, color);
+    } else if (type == JointKind::Path) {
+        splines_.drawPath(view, world, *joint, anchor, color);
     } else if (type == JointKind::Pulley) {
         // the rope: up from the anchor over the two pulleys and down to the connected anchor
         view.line(anchor, joint->pulleyPoint, color, 2.0f);

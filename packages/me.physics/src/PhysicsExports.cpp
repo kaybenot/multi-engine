@@ -4,16 +4,18 @@
 #include <vector>
 
 #include "me/core/Export.h"
+#include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
+#include "me/world/Builtins.h"
 
 using namespace me;
 
 // host: MapInstance* (a server world, isServer != 0) or ClientHost*. layerMask: bit n = layer n.
-// outHit7 = point xyz, normal xyz, distance. 1 = hit.
+// outHit7 = point xyz, normal xyz, distance; outEntity2 = whose body, whose collider. 1 = hit.
 extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
-                                               uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity) {
+                                               uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity2) {
     if (!host) return 0;
     PhysicsWorld* physics = isServer ? static_cast<MapInstance*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
     RaycastHit hit;
@@ -21,7 +23,8 @@ extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, cons
         return 0;
     const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
     std::memcpy(outHit7, values, sizeof(values));
-    *outEntity = hit.entity;
+    outEntity2[0] = hit.entity;
+    outEntity2[1] = hit.part;
     return 1;
 }
 
@@ -58,15 +61,57 @@ extern "C" ME_EXPORT int32_t mePhysicsOverlapBox(void* host, int32_t isServer, c
 
 // Like mePhysicsRaycast, with a sphere of `radius` moving along the ray. 1 = hit.
 extern "C" ME_EXPORT int32_t mePhysicsSphereCast(void* host, int32_t isServer, const float* origin3, float radius, const float* direction3, float maxDistance,
-                                                  uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity) {
+                                                  uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity2) {
     PhysicsWorld* physics = physicsOf(host, isServer);
     RaycastHit hit;
     if (!physics || !physics->sphereCast({origin3[0], origin3[1], origin3[2]}, radius, {direction3[0], direction3[1], direction3[2]}, maxDistance, hit, ignore, layerMask))
         return 0;
     const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
     std::memcpy(outHit7, values, sizeof(values));
-    *outEntity = hit.entity;
+    outEntity2[0] = hit.entity;
+    outEntity2[1] = hit.part;
     return 1;
+}
+
+// ---- curves (Spline components): Splines in C#
+
+namespace {
+// The curve of an entity's spline and where that entity is; null when it has none.
+std::shared_ptr<const SplineCurve> splineOf(void* host, int32_t isServer, uint32_t entity, Transform& at) {
+    if (!host) return nullptr;
+    const World& world = isServer ? static_cast<MapInstance*>(host)->world() : static_cast<ClientHost*>(host)->world();
+    if (const auto* transform = world.get<Transform>(entity)) at = *transform;
+    at.rotation = normalize(at.rotation);
+    auto* physics = dynamic_cast<JoltPhysicsWorld*>(physicsOf(host, isServer));
+    return physics ? physics->splineCurve(world, entity) : splineCurve(world, entity);
+}
+}  // namespace
+
+// Its length in meters; 0 = the entity has no curve.
+extern "C" ME_EXPORT float mePhysicsSplineLength(void* host, int32_t isServer, uint32_t entity) {
+    Transform at;
+    const auto curve = splineOf(host, isServer, entity, at);
+    return curve ? curve->length() : 0.0f;
+}
+
+// The place `distance` meters along it, in world space: outPlace10 = position xyz, rotation xyzw (looking along the curve), tangent xyz. 1 = found.
+extern "C" ME_EXPORT int32_t mePhysicsSplinePlace(void* host, int32_t isServer, uint32_t entity, float distance, float* outPlace10) {
+    Transform at;
+    const auto curve = splineOf(host, isServer, entity, at);
+    if (!curve) return 0;
+    const SplinePlace place = curve->at(distance);
+    const Vec3 position = at.position + rotate(at.rotation, place.position), tangent = rotate(at.rotation, place.tangent);
+    const Quat rotation = normalize(at.rotation * place.rotation());
+    const float values[10] = {position.x, position.y, position.z, rotation.x, rotation.y, rotation.z, rotation.w, tangent.x, tangent.y, tangent.z};
+    std::memcpy(outPlace10, values, sizeof(values));
+    return 1;
+}
+
+// Meters along it to the place nearest to a point in world space; 0 without a curve.
+extern "C" ME_EXPORT float mePhysicsSplineClosest(void* host, int32_t isServer, uint32_t entity, const float* point3) {
+    Transform at;
+    const auto curve = splineOf(host, isServer, entity, at);
+    return curve ? curve->closest(rotate(conjugate(at.rotation), Vec3{point3[0], point3[1], point3[2]} - at.position)) : 0.0f;
 }
 
 namespace {
@@ -77,7 +122,8 @@ int32_t writeHits(const std::vector<RaycastHit>& found, size_t n, float* hits, u
         const RaycastHit& h = found[i];
         const float values[kHitFloats] = {h.point.x, h.point.y, h.point.z, h.normal.x, h.normal.y, h.normal.z, h.distance};
         std::memcpy(hits + i * kHitFloats, values, sizeof(values));
-        entities[i] = h.entity;
+        entities[2 * i] = h.entity;  // whose body, whose collider
+        entities[2 * i + 1] = h.part;
     }
     return static_cast<int32_t>(n);
 }

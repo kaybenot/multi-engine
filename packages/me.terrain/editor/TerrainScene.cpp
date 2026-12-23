@@ -208,91 +208,43 @@ void TerrainEditor::endBrush() {
     rampDragging_ = false;
 }
 
-void TerrainEditor::endSpline() {
-    if (dragPoint_ < 0) return;
-    dragPoint_ = -1;
-    context_->holdUndoStep(false);
-    context_->markSceneChanged();
-}
+void TerrainEditor::endSpline() { points_.end(*context_); }
 
 // ---- the points of a selected road / river (the Points tool)
 
 void TerrainEditor::sceneSpline(SceneToolInput& view) {
-    if (view.playing || !view.world) return endSpline();
-    World& world = *view.world;
-    ImGuiIO& io = ImGui::GetIO();
-    if (TerrainVolume* v = volumeComponent(world, view.selected)) {
-        const Transform* t = transformOf(world, view.selected);
-        const auto shape = static_cast<TerrainShape>(v->shape);
-        if (t && (shape == TerrainShape::Road || shape == TerrainShape::River)) {
-            const uint32_t count = std::min(v->pointCount, kVolumeMaxPoints);
-            int hovered = -1, hoveredMid = -1;
-            for (uint32_t i = 0; i < count; ++i) {
-                ImVec2 s;
-                if (!view.project(t->position + v->points[i], s)) continue;
-                const float dx = s.x - view.mouse.x, dy = s.y - view.mouse.y;
-                const bool over = dx * dx + dy * dy < 9.0f * 9.0f;
-                if (over) hovered = static_cast<int>(i);
-                const ImU32 c = static_cast<int>(i) == dragPoint_ || over ? ui::color(ui::Role::PictureMark) : ui::accentColor();
-                view.draw->AddCircleFilled(s, 6.0f, c);
-                view.draw->AddCircle(s, 6.0f, ui::color(ui::Role::PictureBack, 0.63f), 0, 1.5f);
-                if (i + 1 < count) {
-                    ImVec2 mid;
-                    if (view.project(t->position + (v->points[i] + v->points[i + 1]) * 0.5f, mid)) {
-                        const float mx = mid.x - view.mouse.x, my = mid.y - view.mouse.y;
-                        const bool overMid = mx * mx + my * my < 7.0f * 7.0f && hovered < 0;
-                        if (overMid) hoveredMid = static_cast<int>(i);
-                        const float r = 4.0f;
-                        view.draw->AddQuadFilled(ImVec2(mid.x, mid.y - r), ImVec2(mid.x + r, mid.y), ImVec2(mid.x, mid.y + r), ImVec2(mid.x - r, mid.y),
-                                                 overMid ? ui::color(ui::Role::PictureMark, 0.9f) : ui::color(ui::Role::PictureMark, 0.47f));
-                    }
-                }
-            }
-            float hitT = 0.0f;
-            uint32_t hitE = 0;
-            const bool onGround = raycastTerrain(world, view.rayOrigin, view.rayDirection, 100000.0f, hitT, hitE);
-            const Vec3 ground = view.rayOrigin + view.rayDirection * hitT;
-            if (hovered >= 0 || hoveredMid >= 0 || dragPoint_ >= 0 || (io.KeyCtrl && onGround && view.hovered)) {
-                view.captureMouse = true;
-                view.hideGizmo = true;
-            }
-            if (view.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                if (hovered >= 0 && io.KeyAlt) {
-                    if (count > 2) {
-                        for (uint32_t i = static_cast<uint32_t>(hovered); i + 1 < count; ++i) v->points[i] = v->points[i + 1];
-                        --v->pointCount;
-                        context_->markSceneChanged();
-                    }
-                } else if (hovered >= 0) {
-                    dragPoint_ = hovered;
-                    dragVolume_ = view.selected;
-                    context_->holdUndoStep(true);
-                } else if (hoveredMid >= 0 && count < kVolumeMaxPoints) {
-                    for (uint32_t i = count; i > static_cast<uint32_t>(hoveredMid) + 1; --i) v->points[i] = v->points[i - 1];
-                    v->points[hoveredMid + 1] = (v->points[hoveredMid] + v->points[hoveredMid + 2]) * 0.5f;
-                    ++v->pointCount;
-                    dragPoint_ = hoveredMid + 1;
-                    dragVolume_ = view.selected;
-                    context_->holdUndoStep(true);
-                } else if (io.KeyCtrl && onGround && count < kVolumeMaxPoints) {
-                    v->points[count] = ground - t->position;
-                    ++v->pointCount;
-                    context_->markSceneChanged();
-                }
-            }
-            if (dragPoint_ >= 0 && dragVolume_ == view.selected) {
-                if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-                    if (onGround && static_cast<uint32_t>(dragPoint_) < count) v->points[dragPoint_] = ground - t->position;
-                } else {
-                    dragPoint_ = -1;
-                    context_->holdUndoStep(false);
-                    context_->markSceneChanged();
-                }
-            }
-            return;
-        }
+    TerrainVolume* v = view.playing || !view.world ? nullptr : volumeComponent(*view.world, view.selected);
+    const Transform* t = v ? transformOf(*view.world, view.selected) : nullptr;
+    const auto shape = v ? static_cast<TerrainShape>(v->shape) : TerrainShape::Plateau;
+    if (!t || (shape != TerrainShape::Road && shape != TerrainShape::River) || (points_ && dragVolume_ != view.selected)) return endSpline();
+    dragVolume_ = view.selected;
+    const uint32_t count = std::min(v->pointCount, kVolumeMaxPoints);
+    std::vector<Vec3> placed(v->points, v->points + count);
+    for (Vec3& p : placed) p = p + t->position;
+    ScenePointsOptions options;
+    options.maxPoints = kVolumeMaxPoints;
+    options.ground = [&](Vec3& hit) {
+        float along = 0.0f;
+        uint32_t terrain = 0;
+        if (!raycastTerrain(*view.world, view.rayOrigin, view.rayDirection, 100000.0f, along, terrain)) return false;
+        hit = view.rayOrigin + view.rayDirection * along;
+        return true;
+    };
+    const ScenePointsEdit edit = points_.update(*context_, view, placed, options);
+    const auto i = static_cast<uint32_t>(edit.index);
+    switch (edit.kind) {
+        case ScenePointsEdit::Kind::None: break;
+        case ScenePointsEdit::Kind::Move: v->points[i] = edit.position - t->position; break;
+        case ScenePointsEdit::Kind::Insert:
+            for (uint32_t k = count; k > i; --k) v->points[k] = v->points[k - 1];
+            v->points[i] = edit.position - t->position;
+            v->pointCount = count + 1;
+            break;
+        case ScenePointsEdit::Kind::Remove:
+            for (uint32_t k = i; k + 1 < count; ++k) v->points[k] = v->points[k + 1];
+            v->pointCount = count - 1;
+            break;
     }
-    endSpline();
 }
 
 // ---- brushes (the Sculpt, Paint and Holes tools): on every terrain under the brush

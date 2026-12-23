@@ -8,6 +8,7 @@
 *.fbx binary
 *.glb binary
 *.blend binary
+*.ttf binary
 *.png binary
 *.jpg binary
 *.jpeg binary

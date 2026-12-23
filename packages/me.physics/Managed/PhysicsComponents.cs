@@ -17,9 +17,22 @@ public enum ColliderShape : uint
     Capsule = 2,
     /// <summary>
     /// The triangles of a model (<see cref="Collider.Mesh"/>, or the entity's Model): stairs, ramps,
-    /// level geometry. Exact for static colliders; dynamic bodies collide with its convex hull.
+    /// level geometry. Exact for static and kinematic bodies; dynamic ones collide with its convex hull.
     /// </summary>
     Mesh = 3,
+    /// <summary>An upright cylinder of <see cref="Collider.Radius"/> and <see cref="Collider.Height"/>: barrels, wheels, pillars, coins.</summary>
+    Cylinder = 4,
+    /// <summary>The convex hull of a model (<see cref="Collider.Mesh"/>, or the entity's Model): rocks, props. Cheaper than its triangles.</summary>
+    ConvexHull = 5,
+    /// <summary>A capsule with <see cref="Collider.Radius"/> at the bottom and <see cref="Collider.TopRadius"/> at the top: limbs, bottles.</summary>
+    TaperedCapsule = 6,
+    /// <summary>A cylinder with <see cref="Collider.Radius"/> at the bottom and <see cref="Collider.TopRadius"/> at the top (0 = a cone): buckets, traffic cones.</summary>
+    TaperedCylinder = 7,
+    /// <summary>
+    /// Flat ground, <see cref="Collider.Size"/> X by Z: everything below it is solid, so nothing falls through however fast it is.
+    /// For static bodies and zones (everything under a height); a body that moves gets a thin box instead.
+    /// </summary>
+    Plane = 8,
 }
 
 /// <summary>How a <see cref="RigidBody"/> moves.</summary>
@@ -36,21 +49,23 @@ public enum BodyMotion : uint
 /// <summary>
 /// Collision shape. Without a RigidBody the entity is static. Sizes are multiplied by
 /// Transform.Scale. Replicated: clients collide against the same shapes when they predict.
+/// A body made of several shapes (a car, a table) has more colliders on entities of their own that name it in
+/// <see cref="Body"/>: see <see cref="Physics.AddCollider"/>.
 /// </summary>
 [Component("MultiEngine.Collider")]
 public partial struct Collider : IComponent
 {
     /// <summary>The shape.</summary>
     [Sync(SyncMode.Reliable)] public ColliderShape Shape;
-    /// <summary>Box: full size along X, Y and Z, in meters (before Transform.Scale).</summary>
+    /// <summary>Box: full size along X, Y and Z, in meters (before Transform.Scale). Plane: X and Z, how far it reaches.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Size;
-    /// <summary>Sphere and capsule: radius in meters.</summary>
+    /// <summary>Every round shape: radius in meters (the tapered ones: at the bottom).</summary>
     [Sync(SyncMode.Reliable)] public float Radius;
-    /// <summary>Capsule: total height in meters, including both rounded ends.</summary>
+    /// <summary>Capsule, cylinder and the tapered ones: total height in meters, including rounded ends.</summary>
     [Sync(SyncMode.Reliable)] public float Height;
-    /// <summary>Offset of the shape's center from the entity's origin (the defaults put the shape on the ground). Not used by meshes.</summary>
+    /// <summary>Offset of the shape's center from the entity's origin (the defaults put the shape on the ground). Not used by Mesh and ConvexHull.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Center;
-    /// <summary>Mesh: the model whose triangles collide; none = the entity's Model.</summary>
+    /// <summary>Mesh, ConvexHull: the model that collides; none = the entity's Model.</summary>
     [Sync(SyncMode.Reliable)] public AssetRef Mesh;
     /// <summary>
     /// 1 = a zone (trigger): nothing collides with it, and dynamic / kinematic bodies and characters
@@ -74,6 +89,21 @@ public partial struct Collider : IComponent
     /// zone finds it: the animated body that a limp arm lies against.
     /// </summary>
     [Sync(SyncMode.Reliable)] public uint Internal;
+    /// <summary>
+    /// The shape turned about its center: round shapes stand along Y, a wheel lies on its side (<see cref="Turned"/>).
+    /// Not used by Mesh and ConvexHull.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public Quaternion Rotation;
+    /// <summary>TaperedCapsule, TaperedCylinder: the radius at the top, in meters (0 = a cone).</summary>
+    [Sync(SyncMode.Reliable)] public float TopRadius;
+    /// <summary>
+    /// The entity whose body this shape belongs to: one more shape of that body. None (default) = its own body. Where it sits: at the
+    /// place its <see cref="Attachment"/> to the body gives it, else in the body's space (<see cref="Center"/>, <see cref="Rotation"/>).
+    /// The body's layer, mass, <see cref="Trigger"/> and <see cref="Ignore"/> count, not the part's; its friction too, unless the part
+    /// has a <see cref="PhysicsSurface"/> of its own (tires on a car). Set it to none to break
+    /// the part off. See <see cref="OnBody"/>, <see cref="Physics.AddCollider"/>.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public EntityId Body;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -91,6 +121,9 @@ public partial struct Collider : IComponent
         Layer = 0;
         Ignore = default;
         Internal = 0;
+        Rotation = Quaternion.Identity;
+        TopRadius = 0.25f;
+        Body = default;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>
@@ -133,6 +166,60 @@ public partial struct Collider : IComponent
     /// <param name="height">Total height in meters, including the rounded ends.</param>
     public static Collider Capsule(float radius, float height) =>
         new() { Shape = ColliderShape.Capsule, Radius = radius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>An upright cylinder standing on the entity's origin (barrels, pillars); <see cref="Turned"/> lays it down (wheels).</summary>
+    /// <param name="radius">Radius in meters.</param>
+    /// <param name="height">Height in meters.</param>
+    /// <example>
+    /// <code>
+    /// World.Add(barrel, Collider.Cylinder(0.4f, 1f));
+    /// // a wheel that rolls forward: its axle along X
+    /// World.Add(wheel, Collider.Cylinder(0.35f, 0.2f).Turned(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2)) with { Center = Vector3.Zero });
+    /// </code>
+    /// </example>
+    public static Collider Cylinder(float radius, float height) =>
+        new() { Shape = ColliderShape.Cylinder, Radius = radius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>A cone standing on the entity's origin, its tip up.</summary>
+    /// <param name="radius">Radius at the bottom, in meters.</param>
+    /// <param name="height">Height in meters.</param>
+    public static Collider Cone(float radius, float height) => TaperedCylinder(radius, 0f, height);
+
+    /// <summary>A cylinder with another radius at the top, standing on the entity's origin (buckets, lampshades).</summary>
+    /// <param name="radius">Radius at the bottom, in meters.</param>
+    /// <param name="topRadius">Radius at the top, in meters (0 = a cone).</param>
+    /// <param name="height">Height in meters.</param>
+    public static Collider TaperedCylinder(float radius, float topRadius, float height) =>
+        new() { Shape = ColliderShape.TaperedCylinder, Radius = radius, TopRadius = topRadius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>A capsule with another radius at the top, standing on the entity's origin (limbs, bottles).</summary>
+    /// <param name="radius">Radius of the lower end, in meters.</param>
+    /// <param name="topRadius">Radius of the upper end, in meters.</param>
+    /// <param name="height">Total height in meters, including the rounded ends.</param>
+    public static Collider TaperedCapsule(float radius, float topRadius, float height) =>
+        new() { Shape = ColliderShape.TaperedCapsule, Radius = radius, TopRadius = topRadius, Height = height, Center = new Vector3(0, height * 0.5f, 0) };
+
+    /// <summary>The convex hull of a model: rocks and props that need no exact triangles, static or moving.</summary>
+    /// <param name="mesh">The model; none = the entity's own Model.</param>
+    public static Collider ConvexHull(AssetRef mesh = default) => new() { Shape = ColliderShape.ConvexHull, Mesh = mesh, Center = Vector3.Zero };
+
+    /// <summary>Flat ground through the entity's origin: solid below, so nothing falls through it (static bodies only).</summary>
+    /// <param name="size">How far it reaches along X and Z, in meters.</param>
+    /// <example>
+    /// <code>
+    /// World.Add(ground, Collider.Plane(2000f));
+    /// World.Add(abyss, Collider.Plane(2000f) with { Trigger = 1 });   // a zone: whatever fell below this height
+    /// </code>
+    /// </example>
+    public static Collider Plane(float size) => new() { Shape = ColliderShape.Plane, Size = new Vector3(size, 1f, size), Center = Vector3.Zero };
+
+    /// <summary>The same shape turned about its center (<see cref="Rotation"/>).</summary>
+    /// <param name="rotation">The turn, on top of the one it has.</param>
+    public readonly Collider Turned(Quaternion rotation) => this with { Rotation = Quaternion.Normalize(rotation * (Rotation == default ? Quaternion.Identity : Rotation)) };
+
+    /// <summary>The same shape as one more shape of another entity's body (<see cref="Body"/>).</summary>
+    /// <param name="body">The entity whose body it belongs to.</param>
+    public readonly Collider OnBody(EntityId body) => this with { Body = body };
 }
 
 /// <summary>Makes a Collider move: kinematic (driven by code) or dynamic (simulated on the server).</summary>
@@ -468,6 +555,28 @@ public enum JointType : uint
     /// needs a <see cref="Hinge"/>, the other a <see cref="Slider"/> joint of its own. Steering, sliding gates, lifts.
     /// </summary>
     RackAndPinion = 9,
+    /// <summary>
+    /// <see cref="Joint.Anchor"/> stays on the curve of a <see cref="MultiEngine.Spline"/> (<see cref="Joint.Spline"/>): mine carts, lifts,
+    /// cable cars, roller coasters. <see cref="Joint.PathTurn"/> says how the body turns on the way.
+    /// </summary>
+    Path = 10,
+}
+
+/// <summary>How a body on a <see cref="JointType.Path"/> joint turns while it moves along the curve.</summary>
+public enum PathTurn : uint
+{
+    /// <summary>With the curve, as if on rails: it keeps the way it stands to the curve (mine carts, trains, roller coasters).</summary>
+    Follow = 0,
+    /// <summary>Freely: the joint only holds the anchor on the curve (a bead on a wire, something hanging from a zip line).</summary>
+    Free = 1,
+    /// <summary>Not at all: it keeps the rotation it started with (lifts, moving platforms).</summary>
+    Keep = 2,
+    /// <summary>With the curve, but it swings freely from side to side around it (a cabin or a chair under a cable).</summary>
+    Roll = 3,
+    /// <summary>It turns freely around the curve's up (a turntable on rails).</summary>
+    Yaw = 4,
+    /// <summary>With the curve to the sides, but it swings freely forward and back: a cable car's cabin stays level on a slope.</summary>
+    Pitch = 5,
 }
 
 /// <summary>Axes a body moves along and turns around: of the world (<see cref="RigidBody.LockAxes"/>), or of a <see cref="JointType.SixDof"/> joint's frame (X = <see cref="Joint.Axis"/>, Y = <see cref="Joint.Normal"/>, Z across both).</summary>
@@ -494,19 +603,19 @@ public enum JointAxes : uint
     Turn = TurnX | TurnY | TurnZ,
 }
 
-/// <summary>How the motor of a hinge, slider, cone or six-degrees-of-freedom <see cref="Joint"/> drives it.</summary>
+/// <summary>How the motor of a hinge, slider, path, cone or six-degrees-of-freedom <see cref="Joint"/> drives it.</summary>
 public enum JointMotor : uint
 {
     /// <summary>No motor: the joint moves only when something pushes it.</summary>
     Off = 0,
     /// <summary>
-    /// Keeps turning / sliding at <see cref="Joint.MotorTarget"/>: rad/s for a hinge, m/s for a slider. Cone, SixDof: at
+    /// Keeps turning / sliding at <see cref="Joint.MotorTarget"/>: rad/s for a hinge, m/s for a slider and along a path. Cone, SixDof: at
     /// <see cref="Joint.MotorAngularVelocity"/> and <see cref="Joint.MotorVelocity"/>.
     /// </summary>
     Velocity = 1,
     /// <summary>
     /// Goes to <see cref="Joint.MotorTarget"/> and holds it there: an angle in radians (hinge) or a position in meters (slider),
-    /// from the start pose. Cone, SixDof: to <see cref="Joint.MotorRotation"/> and <see cref="Joint.MotorPosition"/>.
+    /// from the start pose, or a distance along a path in meters from its start. Cone, SixDof: to <see cref="Joint.MotorRotation"/> and <see cref="Joint.MotorPosition"/>.
     /// </summary>
     Position = 2,
 }
@@ -541,25 +650,25 @@ public partial struct Joint : IComponent
     public EntityId Connected;
     /// <summary>Where the bodies are joined, in this entity's space (scaled by Transform.Scale).</summary>
     public Vector3 Anchor;
-    /// <summary>Hinge: the axis it turns around. Slider: the direction it moves along. Cone: the twist axis (along the bone). SixDof: the X axis. In this entity's space.</summary>
+    /// <summary>Hinge: the axis it turns around. Slider: the direction it moves along. Cone: the twist axis (along the bone). SixDof: the X axis. Path: see <see cref="Normal"/>. In this entity's space.</summary>
     public Vector3 Axis;
     /// <summary>Distance, Pulley: the point on the connected body (in its space), or in world space when connected to the world.</summary>
     public Vector3 ConnectedAnchor;
     /// <summary>1 = <see cref="LimitMin"/> .. <see cref="LimitMax"/> apply; see <see cref="WithLimits"/>.</summary>
     public uint Limits;
-    /// <summary>Hinge, Cone (twist): radians (-π .. 0). Slider: meters (≤ 0). Distance, Pulley: the shortest length in meters.</summary>
+    /// <summary>Hinge, Cone (twist): radians (-π .. 0). Slider: meters (≤ 0). Distance, Pulley: the shortest length in meters. Path: meters from the start of the curve.</summary>
     public float LimitMin;
-    /// <summary>Hinge, Cone (twist): radians (0 .. π). Slider: meters (≥ 0). Distance, Pulley: the longest length in meters.</summary>
+    /// <summary>Hinge, Cone (twist): radians (0 .. π). Slider: meters (≥ 0). Distance, Pulley: the longest length in meters. Path: meters from the start of the curve (closed curves: also across the start, -5 .. 5).</summary>
     public float LimitMax;
     /// <summary>Hz. 0 = hard limits; above 0 the limits (Distance: the length) are a spring of that frequency.</summary>
     public float Spring;
     /// <summary>Damping of the spring: 0 = keeps bouncing, 1 = comes to rest without overshooting.</summary>
     public float Damping;
-    /// <summary>The motor of a hinge, slider, cone or six-degrees-of-freedom joint.</summary>
+    /// <summary>The motor of a hinge, slider, path, cone or six-degrees-of-freedom joint.</summary>
     public JointMotor Motor;
-    /// <summary>Hinge, Slider: what the motor aims for, a velocity or a position, see <see cref="JointMotor"/>.</summary>
+    /// <summary>Hinge, Slider, Path: what the motor aims for, a velocity or a position, see <see cref="JointMotor"/>.</summary>
     public float MotorTarget;
-    /// <summary>The motor's maximum torque (N·m: hinge, cone) or force (N: slider, the moves of a SixDof). A weak motor can be pushed back by the player.</summary>
+    /// <summary>The motor's maximum torque (N·m: hinge, cone) or force (N: slider, path, the moves of a SixDof). A weak motor can be pushed back by the player.</summary>
     public float MotorStrength;
     /// <summary>Torque (N·m) or force (N) that resists turning / sliding while the motor is off: a stiff door.</summary>
     public float Friction;
@@ -571,14 +680,14 @@ public partial struct Joint : IComponent
     public uint CollideConnected;
     /// <summary>1 once the joint broke (set by the server, with a <see cref="JointBroken"/> event). Set it back to 0 to join the bodies again where they are.</summary>
     public uint Broken;
-    /// <summary>Written by the server: the hinge's angle (radians), the slider's position (meters) or the distance's or pulley's length (meters).</summary>
+    /// <summary>Written by the server: the hinge's angle (radians), the slider's position (meters), the distance's or pulley's length (meters) or how far along its path the body is (meters from the start).</summary>
     public float Position;
     /// <summary>
     /// The body the joint moves. None (default) = this entity's own. Another entity = one more joint on that body:
     /// <see cref="Anchor"/>, <see cref="Axis"/> and <see cref="Normal"/> are then in that entity's space.
     /// </summary>
     public EntityId Body;
-    /// <summary>A direction across <see cref="Axis"/> that turns the frame around it (zero = any). Cone: what <see cref="ConeAngle"/> swings towards. SixDof: the Y axis.</summary>
+    /// <summary>A direction across <see cref="Axis"/> that turns the frame around it (zero = any). Cone: what <see cref="ConeAngle"/> swings towards. SixDof: the Y axis. Path: when given, <see cref="Axis"/> is turned along the curve and this one up, however the body stands at the start (see <see cref="WithFrame"/>).</summary>
     public Vector3 Normal;
     /// <summary>Cone: how far the axis may swing towards <see cref="Normal"/>, in radians (0 .. π).</summary>
     public float ConeAngle;
@@ -633,6 +742,31 @@ public partial struct Joint : IComponent
     /// with strong motors need more (20 for a ragdoll) or they shake.
     /// </summary>
     public uint Iterations;
+    /// <summary>
+    /// Path: the entity with the <see cref="MultiEngine.Spline"/>. The curve stands in the world where that entity is, or moves with the
+    /// <see cref="Connected"/> body (which may be the same entity: rails on a ship).
+    /// </summary>
+    public EntityId Spline;
+    /// <summary>Path: how the body turns on the way.</summary>
+    public PathTurn PathTurn;
+    /// <summary>
+    /// A position motor of a hinge, slider or path goes to its target at most this fast (rad/s, m/s): a lift at walking speed.
+    /// 0 (default) = as fast as its strength allows. See <see cref="WithMotorSpeed"/>.
+    /// </summary>
+    public float MotorSpeed;
+    /// <summary>1 = the joint holds nothing for now. Back at 0 it joins the bodies again as they were at the start (a clutch, a magnet, a cart lifted off its track).</summary>
+    public uint Disabled;
+    /// <summary>Joints with a higher priority are solved last, so they give way least when joints disagree. 0 = like every other.</summary>
+    public uint Priority;
+    /// <summary>
+    /// Like <see cref="Iterations"/>, for the pass that pulls drifted bodies together again: long bridges and chains sag less with
+    /// more. 0 (default) = as on every other joint (at least 8 on a path).
+    /// </summary>
+    public uint PositionIterations;
+    /// <summary>Written by the server: how many newtons the joint holds now. Compare it with <see cref="BreakForce"/> to creak before it breaks.</summary>
+    public float Force;
+    /// <summary>Written by the server: the torque the joint holds now, in N·m.</summary>
+    public float Torque;
 
     /// <summary>True once the joint broke.</summary>
     public readonly bool IsBroken => Broken != 0;
@@ -677,6 +811,11 @@ public partial struct Joint : IComponent
         HasReference = 0;
         Reference = Quaternion.Identity;
         Iterations = 0;
+        Spline = default;
+        PathTurn = PathTurn.Follow;
+        MotorSpeed = 0;
+        Disabled = Priority = PositionIterations = 0;
+        Force = Torque = 0;
     }
 
     /// <summary>Welds the body to another one (or to the world) where they are now.</summary>
@@ -807,6 +946,39 @@ public partial struct Joint : IComponent
             Connected = connected, Ratio = ratio,
         };
 
+    /// <summary>
+    /// Keeps the body on the curve of a <see cref="MultiEngine.Spline"/>: a mine cart, a lift, a cable car. The body starts at the place on the
+    /// curve nearest to it. <see cref="WithVelocityMotor"/> drives it (m/s; negative = back), <see cref="WithPositionMotor"/> takes it
+    /// to a place (meters from the start), <see cref="WithLimits"/> keeps it on a stretch, and without a motor it rolls downhill.
+    /// </summary>
+    /// <param name="spline">The entity with the <see cref="MultiEngine.Spline"/> (<see cref="Splines.Create(ReadOnlySpan{Vector3}, bool, bool)"/> makes one).</param>
+    /// <param name="anchor">The point of this body that stays on the curve, in its space (its wheels, the hook above a cabin).</param>
+    /// <param name="turn">How the body turns on the way.</param>
+    /// <param name="connected">The body the curve moves with (a ship with rails on it); none = the world.</param>
+    /// <example>
+    /// <code>
+    /// // a mine cart driven around a closed track at 6 m/s, turned to look along it
+    /// var track = Splines.Create([new(0, 1, 0), new(20, 1, 0), new(20, 3, 20), new(0, 1, 20)], closed: true);
+    /// World.Add(cart, Joint.Path(track, anchor: new Vector3(0, -0.5f, 0))
+    ///     .WithFrame(-Vector3.UnitZ, Vector3.UnitY)
+    ///     .WithVelocityMotor(6f, strength: 5000f));
+    /// </code>
+    /// </example>
+    public static Joint Path(EntityId spline, Vector3 anchor = default, PathTurn turn = PathTurn.Follow, EntityId connected = default) =>
+        new() { Type = JointType.Path, Spline = spline, Anchor = anchor, PathTurn = turn, Connected = connected };
+
+    /// <summary>The same joint with its frame given: a cone's, a six-degrees-of-freedom joint's, or on a path what goes along the curve and what is up.</summary>
+    /// <param name="axis">Path: the direction in this entity's space that looks along the curve (-Z for most models).</param>
+    /// <param name="normal">Path: the one that is up (Y for most models).</param>
+    public readonly Joint WithFrame(Vector3 axis, Vector3 normal) => this with { Axis = axis, Normal = normal };
+
+    /// <summary>
+    /// The same joint whose position motor goes to its target at a steady speed instead of as fast as it can: a lift, a gate, a crane.
+    /// While something holds the body up, the motor waits for it.
+    /// </summary>
+    /// <param name="speed">rad/s (hinge) or m/s (slider, path).</param>
+    public readonly Joint WithMotorSpeed(float speed) => this with { MotorSpeed = speed };
+
     /// <summary>The same joint on another entity's body: one more joint on that body (put this one on an entity of its own).</summary>
     /// <param name="body">The body the joint moves.</param>
     public readonly Joint OnBody(EntityId body) => this with { Body = body };
@@ -825,19 +997,19 @@ public partial struct Joint : IComponent
     /// <param name="axes">The free axes.</param>
     public readonly Joint WithFreeAxes(JointAxes axes) => this with { FreeAxes = axes };
 
-    /// <summary>The same joint with limits: radians for a hinge and a cone's twist, meters for a slider (from the start pose), a distance and a pulley.</summary>
+    /// <summary>The same joint with limits: radians for a hinge and a cone's twist, meters for a slider (from the start pose), a distance and a pulley, meters from the start of a path.</summary>
     /// <param name="min">Hinge, Cone: -π .. 0. Slider: ≤ 0. Distance, Pulley: the shortest length.</param>
     /// <param name="max">Hinge, Cone: 0 .. π. Slider: ≥ 0. Distance, Pulley: the longest length.</param>
     public readonly Joint WithLimits(float min, float max) => this with { Limits = 1, LimitMin = min, LimitMax = max };
 
-    /// <summary>The same joint with a motor that keeps it turning (rad/s) or sliding (m/s).</summary>
-    /// <param name="velocity">rad/s (hinge) or m/s (slider).</param>
+    /// <summary>The same joint with a motor that keeps it turning (rad/s), sliding or going along a path (m/s).</summary>
+    /// <param name="velocity">rad/s (hinge) or m/s (slider, path).</param>
     /// <param name="strength">Maximum torque (N·m) or force (N).</param>
     public readonly Joint WithVelocityMotor(float velocity, float strength = 1000f) =>
         this with { Motor = JointMotor.Velocity, MotorTarget = velocity, MotorStrength = strength };
 
     /// <summary>The same joint with a motor that takes it to an angle (radians) or a position (meters) and holds it there.</summary>
-    /// <param name="target">Radians (hinge) or meters (slider), from the start pose.</param>
+    /// <param name="target">Radians (hinge) or meters (slider) from the start pose, or meters from the start of a path.</param>
     /// <param name="strength">Maximum torque (N·m) or force (N).</param>
     public readonly Joint WithPositionMotor(float target, float strength = 1000f) =>
         this with { Motor = JointMotor.Position, MotorTarget = target, MotorStrength = strength };

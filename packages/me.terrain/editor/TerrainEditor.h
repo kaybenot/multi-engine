@@ -28,6 +28,7 @@
 
 #include "me/editor/EditorContext.h"
 #include "me/editor/EditorPackage.h"
+#include "me/editor/ScenePoints.h"
 #include "me/editor/SceneTools.h"
 #include "me/terrain/TerrainBrushes.h"
 #include "me/terrain/TerrainGenerator.h"
@@ -163,8 +164,8 @@ public:
     Vec3 rampStart_;
     Vec3 lastDab_;
     bool hasLastDab_ = false;
-    int dragPoint_ = -1;            // spline point being dragged
-    EntityId dragVolume_ = kInvalidEntity;
+    ScenePoints points_;            // the handles of a road's or river's points
+    EntityId dragVolume_ = kInvalidEntity;  // whose they are
     Vec3 brushPoint_;
     bool brushOnTerrain_ = false;
     std::chrono::steady_clock::time_point lastFrame_ = std::chrono::steady_clock::now();
