@@ -124,7 +124,7 @@ World.Add(crate, Joint.Fixed(connected: cart, breakForce: 2000f));
 
 - **Start pose.** The joint is made the first time both bodies exist, from where they stand then. That pose is angle 0 (hinge) and position 0 (slider), and a `Distance` joint keeps the length it had (unless `Limits` give a range). Place the bodies in the scene the way the joint should start. `Anchor` and `Axis` are in the entity's own space (scaled by `Transform.Scale`).
 - **Limits.** `WithLimits(min, max)`: radians for a hinge (`min` -π..0, `max` 0..π: a door opening one way has `max` = 0), meters for a slider (`min` ≤ 0 ≤ `max`), the shortest and longest length for a distance joint. `Spring` (Hz) and `Damping` make the limits soft; for a distance joint they make it a spring.
-- **Motor.** Hinges and sliders: `WithVelocityMotor` keeps them turning (rad/s) or sliding (m/s), `WithPositionMotor` takes them to an angle or position and holds it there. `MotorStrength` is the motor's maximum torque (N·m) or force (N), 1000 by default: a weaker motor can be pushed back by players and crates. `Friction` makes a joint without a motor stiff. Change `Motor`, `MotorTarget`, the limits or the spring at any time: the joint follows without being made again.
+- **Motor.** Cones and six-degrees-of-freedom joints hold a whole pose, see [below](#motors-that-hold-a-pose). Hinges and sliders: `WithVelocityMotor` keeps them turning (rad/s) or sliding (m/s), `WithPositionMotor` takes them to an angle or position and holds it there. `MotorStrength` is the motor's maximum torque (N·m) or force (N), 1000 by default: a weaker motor can be pushed back by players and crates. `Friction` makes a joint without a motor stiff. `MotorFrequency` (2 Hz) and `MotorDamping` say how stiffly a position motor goes to its target. Change `Motor`, `MotorTarget`, the limits or the spring at any time: the joint follows without being made again.
 - **Breaking.** With `BreakForce` (N) or `BreakTorque` (N·m), a joint that has to hold more breaks: `Broken` becomes 1 and the server emits [JointBroken](api:JointBroken). Set `Broken` back to 0 to join the bodies again where they are then.
 - **Collisions.** Joined bodies pass through each other (a door and its frame, the links of a chain), unless `CollideConnected` = 1.
 - **Reading it.** The server writes `Position`: the hinge's angle, the slider's position or the distance's length. Read it to know whether a door is open.
@@ -133,7 +133,7 @@ World.Add(crate, Joint.Fixed(connected: cart, breakForce: 2000f));
 
 ### Ragdolls: cone and six degrees of freedom
 
-A ragdoll is one body per bone (a capsule along it), each joined to its parent bone, all with `Connected` = the parent: the chest to the pelvis, the upper arm to the chest, the forearm to the upper arm. Knees and elbows are hinges; shoulders, hips, the neck and the spine are cones:
+A character with a skinned model does not need any of this by hand: `Animation.StartRagdoll` makes its bodies and joints from the skeleton and its rig ([package me.animation](package:me.animation)). This is what it is made of, and how to build one from boxes. A ragdoll is one body per bone (a capsule along it), each joined to its parent bone, all with `Connected` = the parent: the chest to the pelvis, the upper arm to the chest, the forearm to the upper arm. Knees and elbows are hinges; shoulders, hips, the neck and the spine are cones:
 
 ```csharp
 // an upper arm hanging from the chest: its bone points down (-Y); it swings 80 degrees forward and back
@@ -147,7 +147,28 @@ World.Add(forearm, Joint.Hinge(anchor: new Vector3(0, 0.13f, 0), axis: Vector3.U
 
 - `Axis` points along the bone, away from the pivot, in the start pose. `ConeAngle` is how far it may swing towards `Normal`, `ConeAngle2` across it (an elliptical cone: a hip swings further forward than sideways). With `Limits` = 1, `LimitMin` .. `LimitMax` limit the twist around the bone; otherwise it twists freely. `Friction` makes the limb stiff.
 - `SixDof` is the general joint: its frame is `Axis` (X), `Normal` (Y) and the axis across both (Z). Each of the six (`Move X/Y/Z`, `Turn X/Y/Z`) is locked (`LinearMin` = `LinearMax`, `AngularMin` = `AngularMax`, the default), limited to the range between them (meters, radians from the start pose; turns around Y and Z may be uneven) or free (`FreeAxes`, `WithFreeAxes(JointAxes.MoveY | JointAxes.TurnX)`). `Spring` makes the move limits soft, `Friction` resists every axis.
-- Cones and six-degrees-of-freedom joints have no motor yet: a ragdoll falls, it does not pose itself.
+
+### Motors that hold a pose
+
+A position motor on a cone or six-degrees-of-freedom joint is a muscle: it turns the body to a pose and holds it as far as its strength allows. Without one, a ragdoll only falls.
+
+```csharp
+// the upper arm raised 60 degrees sideways; a hit pushes it down and it comes back up
+World.Get<Joint>(upperArm) = World.Get<Joint>(upperArm)
+    .WithPoseMotor(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 3), torque: 80f, frequency: 6f);
+
+// a crate that hovers 2 m above where it stands: every axis free, the motor carries it
+World.Add(crate, Joint.SixDof(anchor: Vector3.Zero, axis: Vector3.UnitX, normal: Vector3.UnitY)
+    .WithFreeAxes(JointAxes.Move | JointAxes.Turn)
+    .WithPlaceMotor(new Vector3(0, 2, 0), force: 2000f));
+```
+
+- `MotorRotation` is the turn from the start pose about the body's own axes, `MotorPosition` (`SixDof`) the place along the frame's axes. Change them every tick to follow an animation. `Motor` = `Velocity` turns and moves at `MotorAngularVelocity` and `MotorVelocity` instead.
+- A cone's `MotorStrength` is a torque. A `SixDof` has both: `MotorStrength` (N) for its moves, `MotorTorque` (N·m) for its turns, and `MotorAxes` to drive only some of the axes.
+- `MotorFrequency` is measured on the two joined bodies. A joint that carries more (a spine with the chest and arms on it) needs a higher one.
+- Long chains of strong motors can shake. Give the joints more solver passes (`Iterations` = 20) and thin bodies a `RigidBody.MinInertia`.
+- `WithReference` gives the pose at which the angles are 0, when the bodies do not start in it.
+- `Collider.Ignore` names an entity that a collider passes through, and queries that ignore that entity skip the collider too: the limbs of a character, its shield.
 
 ### Gears and pulleys
 
@@ -165,7 +186,7 @@ World.Add(cabin, Joint.Pulley(anchor: new Vector3(0, 2, 0), pulley: new Vector3(
 - **Gear.** `Body` and `Connected` must each have a `Hinge` of their own (to the world or to a frame); the gear turns with those hinges and waits until both exist. The connected body turns `-Ratio` times as far (meshing gears turn opposite ways; a negative ratio turns them the same way, like a belt). Gears pass through each other, so their colliders may overlap where the teeth would mesh.
 - **Pulley.** The rope runs from `Anchor` up to `PulleyPoint`, across to `ConnectedPulleyPoint` and down to `ConnectedAnchor` (both pulley points in world space). Its length, `|anchor - pulley| + Ratio * |connected anchor - connected pulley|`, stays at most what it was at the start: the rope can go slack but not stretch. `Ratio` 2 makes a block and tackle (the connected side moves half as far, with twice the force); `Limits` set the shortest and longest rope. `Position` is the rope's length.
 
-In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
+In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
 
 ## Queries: ray, overlap, sphere cast
 

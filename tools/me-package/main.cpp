@@ -5,7 +5,8 @@
 //                                                  variable ME_PACKAGE_SIGNING_KEY with the 64 hex digits)
 //   me-package verify <package folder> [<public key>]
 //   me-package pack <package folder> [<output folder>] [--url <release download URL>] [--engine <range>]
-//                                                  a .tar.gz of the package and its entry for the registry's index.json
+//                                                  a .tar.gz of the package and its entry for the registry's index.json,
+//                                                  without the repository's own files (.git, .github, .gitignore, *.key, ...)
 //   me-package check-index <index.json>            the registry's rules (the same as its pull request check)
 //   me-package hash <file>                         SHA-256
 #include <cstdio>
@@ -96,6 +97,11 @@ int sign(const std::vector<std::string>& args) {
     me::PackageSigningKey key;
     std::string error;
     if (!readKey(args, 2, key, error)) return fail(error);
+    if (args.size() > 2) {  // *.key files are never packed; a key with another name would be published with the package
+        std::error_code ec;
+        for (const auto& [path, file] : me::packageSignedFiles(args[1]))
+            if (fs::equivalent(file, args[2], ec)) return fail("the secret key " + args[2] + " is inside the package and would be published with it: move it out");
+    }
     if (!me::signPackage(args[1], key, &error)) return fail(error);
     const auto files = me::packageSignedFiles(args[1]);
     std::printf("Signed %zu files of %s with %s\n", files.size(), args[1].c_str(), me::packagePublicKeyText(key.publicKey).c_str());
@@ -113,34 +119,90 @@ int verify(const std::vector<std::string>& args) {
     return 1;
 }
 
+bool isInside(const fs::path& path, const fs::path& folder) {
+    std::error_code ec;
+    const fs::path rel = fs::weakly_canonical(path, ec).lexically_relative(fs::weakly_canonical(folder, ec));
+    return !rel.empty() && *rel.begin() != "..";
+}
+
+// Copies the package without its repository's files; the problem when it cannot be published
+std::string copyPackage(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        const fs::path rel = it->path().lexically_relative(from);
+        const std::u8string text = rel.generic_u8string();
+        const std::string name(text.begin(), text.end());
+        if (me::packageRepositoryFile(name)) {
+            if (it->is_directory()) it.disable_recursion_pending();
+            else if (name.ends_with(".key")) std::fprintf(stderr, "note: %s stays out of the archive (*.key: secret keys)\n", name.c_str());
+            continue;
+        }
+        if (it->is_symlink()) return name + " is a link: the editor refuses packages with links";
+        if (it->is_directory()) continue;
+        if (it->path().filename() == ".DS_Store" || it->path().filename() == "Thumbs.db") continue;
+        std::error_code copyError;
+        fs::create_directories((to / rel).parent_path(), copyError);
+        fs::copy_file(it->path(), to / rel, copyError);
+        if (copyError) return "cannot copy " + name + ": " + copyError.message();
+    }
+    return ec ? "cannot read " + from.string() + ": " + ec.message() : std::string();
+}
+
+// Compiled code (C++, ready assemblies) fits one 0.x version of the engine; C# scripts compile with the game, so they
+// stay available in newer engines until the registry's entry says otherwise.
+std::string engineRange(const json& manifest) {
+    const std::string engine = manifest.value("engine", "").empty() ? "0.5.0" : manifest.value("engine", "");
+    const auto lists = [&](const char* key) { return manifest.contains(key) && !manifest[key].empty(); };
+    return (lists("native") || lists("managed") ? "^" : ">=") + engine;
+}
+
 int pack(const std::vector<std::string>& args) {
     if (args.size() < 2) return usage();
-    const fs::path folder = fs::absolute(args[1]);
+    const fs::path folder = fs::canonical(args[1]);  // "." has no parent folder
     fs::path outDir = fs::current_path();
     std::string url, engine;
+    bool outGiven = false;
     for (size_t i = 2; i < args.size(); ++i) {
         if (args[i] == "--url" && i + 1 < args.size()) url = args[++i];
         else if (args[i] == "--engine" && i + 1 < args.size()) engine = args[++i];
-        else outDir = fs::absolute(args[i]);
+        else {
+            outDir = fs::absolute(args[i]);
+            outGiven = true;
+        }
     }
     const json manifest = json::parse(readText(folder / "package.json"), nullptr, false, true);
     if (!manifest.is_object() || !manifest.contains("id")) return fail("no package.json with an \"id\" in " + folder.string());
     const std::string id = manifest.value("id", ""), version = manifest.value("version", "0.0.0");
     if (!me::isValidPackageId(id)) return fail("\"" + id + "\" is not a valid package id");
-    const me::PackageSignatureCheck check = me::verifyPackageSignature(folder);
-    if (check.status == me::PackageSignatureStatus::Invalid) return fail("the signature is invalid (" + check.error + "): sign the package again");
-    if (check.status == me::PackageSignatureStatus::Unsigned) std::fprintf(stderr, "warning: the package is not signed (me-package sign)\n");
     std::error_code ec;
+    if (!outGiven && isInside(outDir, folder)) outDir = folder.parent_path();
+    if (isInside(outDir, folder)) return fail("the output folder " + outDir.string() + " is inside the package: the archive would become a part of it");
     fs::create_directories(outDir, ec);
     const std::string name = id + "-" + version + ".tar.gz";
     const fs::path archive = outDir / name;
     fs::remove(archive, ec);
-    // tar ships with Windows 10+, Linux and macOS; the package's files are at the archive's root
-    const std::string command = "tar -czf \"" + archive.string() + "\" --exclude=.git -C \"" + folder.string() + "\" .";
-    if (std::system(command.c_str()) != 0 || !fs::exists(archive, ec)) return fail("tar failed: " + command);
+
+    // The package alone, in a folder of its own: what an installed package looks like
+    const fs::path staged = outDir / (name + ".tmp");
+    fs::remove_all(staged, ec);
+    const std::string problem = copyPackage(folder, staged);
+    const me::PackageSignatureCheck check = problem.empty() ? me::verifyPackageSignature(staged) : me::PackageSignatureCheck{};
+    std::string command;
+    int status = 1;
+    if (problem.empty() && check.status != me::PackageSignatureStatus::Invalid) {
+        // tar ships with Windows 10+, Linux and macOS; the package's files are at the archive's root
+        command = "tar -czf \"" + archive.string() + "\" -C \"" + staged.string() + "\" .";
+        status = std::system(command.c_str());
+    }
+    fs::remove_all(staged, ec);
+    if (!problem.empty()) return fail(problem);
+    if (check.status == me::PackageSignatureStatus::Invalid) return fail("the signature is invalid (" + check.error + "): sign the package again");
+    if (check.status == me::PackageSignatureStatus::Unsigned) std::fprintf(stderr, "warning: the package is not signed (me-package sign)\n");
+    if (status != 0 || !fs::exists(archive, ec)) return fail("tar failed: " + command);
     const std::string sha = me::sha256File(archive);
+    if (engine.empty()) engine = engineRange(manifest);
     json entry{{"version", version},
-               {"engine", engine.empty() ? (manifest.value("engine", "").empty() ? std::string("^0.5.0") : "^" + manifest.value("engine", "")) : engine},
+               {"engine", engine},
                {"url", url.empty() ? "https://github.com/<owner>/<repo>/releases/download/v" + version + "/" + name : (url.ends_with(".tar.gz") ? url : url + "/" + name)},
                {"sha256", sha}};
     std::printf("Archive: %s\nSHA-256: %s\n", archive.string().c_str(), sha.c_str());

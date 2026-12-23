@@ -25,9 +25,12 @@ jobs:
           version=$(python -c "import json; print(json.load(open('package.json'))['version'])")
           engine=$(python -c "import json; print(json.load(open('package.json')).get('engine', '0.5.0'))")
           if [ "v$version" != "$TAG" ]; then echo "ERROR: the tag $TAG is not v$version (package.json)"; exit 1; fi
-          # the package without the repository's own files
+          # compiled code (C++, ready assemblies) fits one 0.x version of the engine; C# scripts compile with the game
+          range=$(python -c "import json; p = json.load(open('package.json')); print('^' if p.get('native') or p.get('managed') else '>=')")
+          # the package without the repository's own files (a .gitignore would keep signature.json out of a game's repository)
           mkdir -p "$RUNNER_TEMP/pkg" out
-          tar --exclude=.git --exclude=.github --exclude=out --exclude='*.key' -cf - . | tar -xf - -C "$RUNNER_TEMP/pkg"
+          tar --exclude=./.git --exclude=./.github --exclude=./.gitignore --exclude=./.gitattributes --exclude=./out --exclude='*.key' -cf - . \
+            | tar -xf - -C "$RUNNER_TEMP/pkg"
           curl -fsSL -o "$RUNNER_TEMP/package_signature.py" \
             https://raw.githubusercontent.com/kaybenot/multi-engine-packages/main/scripts/package_signature.py
           python "$RUNNER_TEMP/package_signature.py" sign "$RUNNER_TEMP/pkg"
@@ -39,7 +42,7 @@ jobs:
           {
             echo "Add this to the package's \"versions\" in the registry's index.json:"
             echo '```json'
-            printf '{ "version": "%s", "engine": "^%s", "url": "%s", "sha256": "%s" }\n' "$version" "$engine" "$url" "$sha"
+            printf '{ "version": "%s", "engine": "%s", "url": "%s", "sha256": "%s" }\n' "$version" "$range$engine" "$url" "$sha"
             echo '```'
           } > out/notes.md
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"

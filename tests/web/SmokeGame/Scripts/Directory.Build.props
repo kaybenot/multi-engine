@@ -15,5 +15,6 @@
     <Reference Include="Engine.Managed"><HintPath>$(MultiEngineDir)bin\managed\Engine.Managed.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="MultiEngine.Rendering"><HintPath>$(MultiEngineDir)bin\managed\MultiEngine.Rendering.dll</HintPath><Private>false</Private></Reference>
     <Analyzer Include="$(MultiEngineDir)bin\generators\Engine.Generators.dll" />
+    <Reference Include="MultiEngine.Audio"><HintPath>$(MultiEngineDir)bin\managed\MultiEngine.Audio.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

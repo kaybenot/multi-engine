@@ -38,6 +38,7 @@
 #include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
+#include "me/core/JobSystem.h"  // kThreads
 #include "ModProgram.h"
 #include "me/testing/Check.h"
 

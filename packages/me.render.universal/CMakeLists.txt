@@ -69,8 +69,9 @@ me_add_shaders(me_shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders
     debugview:csViewArray:compute debugview:csViewArrayUint:compute debugview:csView3D:compute debugview:csViewMS:compute debugview:csDiffArray:compute)
 add_dependencies(me_render me_shaders)
 
-# CPU parts of the renderer that need no GPU (shadow planning)
-if(ME_BUILD_TESTS)
+# CPU parts of the renderer that need no GPU (shadow planning). Not on the web: they need the desktop's packages
+# (me.shadergraph) and slangc at run time.
+if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     add_executable(render_tests tests/RenderTests.cpp)
     target_include_directories(render_tests PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
                                                      ${PROJECT_SOURCE_DIR}/packages/me.vfx/render)

@@ -87,6 +87,9 @@ installs a package and before it loads its native libraries:
 - A package installed signed from the registry remembers its key: an update signed with another key is refused.
 - Project Settings → Packages → **Only signed packages may load C++ code** extends that to every project package.
 
+Installing from the registry adds `Packages/.gitattributes` to the project, if there is none: it keeps git from changing
+line endings, which would break the signatures on the next computer. Commit it with the packages.
+
 The Package Manager shows each project package's signature. Signing covers the files of a package, not what its code
 does: install packages you trust.
 
@@ -96,8 +99,9 @@ does: install packages you trust.
    (`templates/package` in the engine is a starting point, with a release workflow).
 2. Make a key once: `me-package keygen my.key` (`me-package` is in the engine's `bin` folder). Keep the secret key
    private (a repository secret); the public key goes into the registry.
-3. For every version: `me-package sign <folder> my.key`, `me-package pack <folder> out --url <release download URL>`
-   and attach the `.tar.gz` to a GitHub Release (the template's workflow does both on a `v*` tag).
+3. For every version: `me-package sign <folder> my.key`, `me-package pack <folder> <output folder> --url <release download URL>`
+   and attach the `.tar.gz` to a GitHub Release (the template's workflow does both on a `v*` tag). The key and the output
+   folder belong outside the package; `.git`, `.github`, `.gitignore`, `.gitattributes` and `*.key` are never packed.
 4. Open a pull request in the registry that adds the package (or a version) to `index.json`; its check downloads the
    archive and verifies the hash and the signature. `me-package check-index index.json` runs the same rules locally.
 

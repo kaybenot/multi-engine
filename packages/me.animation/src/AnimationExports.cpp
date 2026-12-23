@@ -213,3 +213,29 @@ extern "C" ME_EXPORT int32_t meAnimationBoneName(void* host, int32_t isServer, u
     }
     return static_cast<int32_t>(name.size());
 }
+
+// ---- ragdolls (server; Ragdoll.h). bone: nameHash of the bone's name.
+
+namespace {
+RagdollSimulation* ragdollsOf(void* server) {
+    AnimationServerSystem* s = server ? static_cast<MapInstance*>(server)->findSystem<AnimationServerSystem>() : nullptr;
+    return s ? &s->ragdolls() : nullptr;
+}
+}  // namespace
+
+// Makes the bodies of an entity whose Ragdoll was just switched on (instead of at the end of the tick). 1 = it is a ragdoll.
+extern "C" ME_EXPORT int32_t meAnimationRagdollMake(void* server, uint32_t entity) {
+    RagdollSimulation* r = ragdollsOf(server);
+    return r && r->make(entity) ? 1 : 0;
+}
+
+// The entity of the body that moves a bone (or the nearest one above it); 0: no ragdoll.
+extern "C" ME_EXPORT uint32_t meAnimationRagdollPart(void* server, uint32_t entity, uint32_t bone) {
+    RagdollSimulation* r = ragdollsOf(server);
+    return r ? r->part(entity, bone) : kInvalidEntity;
+}
+
+extern "C" ME_EXPORT int32_t meAnimationRagdollPush(void* server, uint32_t entity, uint32_t bone, const float* impulse3) {
+    RagdollSimulation* r = ragdollsOf(server);
+    return r && r->push(entity, bone, {impulse3[0], impulse3[1], impulse3[2]}) ? 1 : 0;
+}

@@ -1,0 +1,8 @@
+# The context is a whole engine; the server needs only this
+*
+!bin/GameServer
+!bin/lib*.so*
+!bin/managed/Database
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!licenses

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <atomic>
 #include <cmath>
+#include <csignal>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -2305,7 +2306,7 @@ static void testEnetSendsEverything() {
 
 // stop() while clients connect, talk and hang up: a client's own thread closes its socket at the same moment stop() shuts
 // it down (ThreadSanitizer checks that, scripts/sanitize.sh; without it: nothing hangs, every answer is whole).
-void testHttpServerStop() {
+static void testHttpServerStop() {
     std::atomic<int> wrong{0};
     int answers = 0;
     for (int round = 0; round < 10; ++round) {
@@ -2341,6 +2342,26 @@ void testHttpServerStop() {
     }
     CHECK(answers >= 80 && wrong.load() == 0);
 }
+
+#ifndef _WIN32
+// A program the editor starts and leaves behind (MSBuild's reused nodes) must not keep the editor's port.
+static void testHttpServerChildProcess() {
+    const auto handler = [](const HttpRequest&, HttpConnection& conn) { conn.respond({}); };
+    std::string error;
+    HttpServer first;
+    CHECK(first.start(0, handler, &error));
+    const uint16_t port = first.port();
+    FILE* child = popen("exec sleep 30 & echo $!", "r");
+    int pid = 0;
+    CHECK(child && std::fscanf(child, "%d", &pid) == 1 && pid > 0);
+    first.stop();
+    HttpServer second;
+    CHECK(second.start(port, handler, &error));
+    second.stop();
+    if (pid > 0) ::kill(pid, SIGKILL);
+    if (child) pclose(child);
+}
+#endif
 
 static void testPortMapping() {
     // NAT-PMP packets
@@ -3027,6 +3048,7 @@ static void testLocalServerLoops() {
         CHECK(play.client(0).connected() && same > 0);
     }
 
+    if (!kThreads) return;  // the web build ticks in the frame instead
     // Thread: the server ticks by the clock, not by update(); the session's calls take its lock.
     demo::NativeDemoModule module({.npcCount = 40, .areaSize = 120.0f});
     ComponentRegistry components;
@@ -4134,6 +4156,147 @@ static void testPhysicsJointsMore() {
     for (int i = 0; i < 5; ++i) target.create();
     const std::vector<EntityId> created = scene::loadPrefabEntities(target, prefab);
     CHECK(created.size() == 2 && target.get<Joint>(created[0]) && target.get<Joint>(created[0])->body == created[1]);
+}
+
+// Motors of cones and six degrees of freedom: a limb raised against gravity and back after a push, a weak motor that
+// gives way, turning at a velocity, a body held in the air by a six-degrees-of-freedom motor, the start pose given by a
+// reference, and Collider.ignore (bodies, a character and queries).
+static void testPhysicsJointMotors() {
+    ComponentRegistry reg;
+    registerBuiltins(reg);
+    registerPhysicsComponents(reg);
+    reg.finalize();
+    const float dt = 1.0f / 30;
+    World world(reg);
+    JoltPhysicsWorld physics(PhysicsWorld::Role::Server);
+    auto run = [&](int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            physics.sync(world, dt);
+            physics.step(world, dt);
+            world.events().endFrame();
+        }
+    };
+    auto angle = [](Quat a, Quat b) { return 2.0f * std::acos(std::min(1.0f, std::fabs(dot(normalize(a), normalize(b))))); };
+    auto rotationOf = [&](EntityId e) { return world.get<Transform>(e)->rotation; };
+    addBox(world, {0, -1, 0}, {200, 1, 200}, BodyMotion::Static, false);
+
+    // a 1 m, 2 kg bone hanging from the world; its motor holds it 1 rad to the side about its own Z and 0.4 rad of twist
+    auto limb = [&](float x, float strength) {
+        const EntityId e = addBox(world, {x, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+        world.get<RigidBody>(e)->mass = 2;
+        Joint cone;
+        cone.type = static_cast<uint32_t>(JointKind::Cone);
+        cone.anchor = {0, 1, 0};
+        cone.axis = {0, -1, 0};
+        cone.normal = {1, 0, 0};
+        cone.coneAngle = cone.coneAngle2 = 1.5f;
+        cone.motor = static_cast<uint32_t>(JointMotor::Position);
+        cone.motorRotation = axisAngle({0, 0, 1}, 1.0f) * axisAngle({0, 1, 0}, 0.4f);
+        cone.motorStrength = strength;
+        cone.motorFrequency = 10;  // stiff enough that its weight bends it by a degree at most
+        *world.add<Joint>(e) = cone;
+        return e;
+    };
+    const EntityId strong = limb(0, 200), weak = limb(4, 1);
+    const Quat target = world.get<Joint>(strong)->motorRotation;
+    run(60);
+    CHECK(angle(rotationOf(strong), target) < 0.03f);
+    CHECK(angle(rotationOf(weak), target) > 0.6f);  // 1 N·m does not lift 2 kg half a meter out
+    physics.addImpulse(strong, {0, -16, 12});
+    run(1);
+    CHECK(angle(rotationOf(strong), target) > 0.05f);  // staggers...
+    run(60);
+    CHECK(angle(rotationOf(strong), target) < 0.03f);  // ...and holds the pose again
+    // the target changes in place; beyond the limits it is brought to them; the motor off: it falls
+    world.get<Joint>(strong)->motorRotation = axisAngle({0, 0, 1}, -0.5f);
+    run(60);
+    CHECK(angle(rotationOf(strong), axisAngle({0, 0, 1}, -0.5f)) < 0.03f);
+    world.get<Joint>(strong)->motorRotation = axisAngle({0, 0, 1}, 2.5f);
+    run(60);
+    CHECK(std::fabs(angle(rotationOf(strong), Quat{}) - 1.5f) < 0.06f);
+    world.get<Joint>(strong)->motor = 0;
+    world.get<RigidBody>(strong)->angularDamping = 0;
+    run(10);
+    CHECK(angle(rotationOf(strong), Quat{}) < 1.4f);
+    // Velocity: 2 rad/s of twist about the bone (the axis points down: against its own +Y)
+    Joint* spin = world.get<Joint>(weak);
+    spin->motor = static_cast<uint32_t>(JointMotor::Velocity);
+    spin->motorAngularVelocity = {2, 0, 0};
+    spin->motorStrength = 500;
+    run(30);
+    const Quat before = rotationOf(weak);
+    run(15);
+    CHECK(std::fabs(angle(before, rotationOf(weak)) - 1.0f) < 0.1f);
+
+    // a crate free in all six axes, carried by a motor to 2 m up and 1 m along X, turned 90 degrees about Y
+    const EntityId crate = addBox(world, {10, 3, 0}, {1, 1, 1}, BodyMotion::Dynamic, true);
+    world.get<RigidBody>(crate)->mass = 10;
+    Joint hold;
+    hold.type = static_cast<uint32_t>(JointKind::SixDof);
+    hold.axis = {1, 0, 0};
+    hold.normal = {0, 1, 0};
+    hold.freeAxes = 0x3F;
+    hold.motor = static_cast<uint32_t>(JointMotor::Position);
+    hold.motorPosition = {1, 2, 0};
+    hold.motorRotation = axisAngle({0, 1, 0}, 1.5707963f);
+    hold.motorFrequency = 5;
+    *world.add<Joint>(crate) = hold;
+    run(60);
+    CHECK(std::sqrt(distanceSq(world.get<Transform>(crate)->position, {11, 5, 0})) < 0.03f && angle(rotationOf(crate), hold.motorRotation) < 0.03f);
+    world.get<Joint>(crate)->motorStrength = 50;  // half its weight: it sinks, still turned
+    run(60);
+    CHECK(world.get<Transform>(crate)->position.y < 1.0f);
+    world.get<Joint>(crate)->motorStrength = 1000;
+    world.get<Joint>(crate)->motorAxes = 0x38;  // turns only: lies on the ground
+    run(60);
+    CHECK(world.get<Transform>(crate)->position.y < 0.1f && angle(rotationOf(crate), hold.motorRotation) < 0.05f);
+
+    // a reference: the body starts turned 0.8 rad away from the joint's zero; limits of +-0.3 around that zero pull it in,
+    // and the motor's target is measured from it too
+    const EntityId turned = addBox(world, {20, 4, 0}, {0.2f, 1, 0.2f}, BodyMotion::Dynamic, true);
+    world.get<Transform>(turned)->rotation = axisAngle({0, 0, 1}, 0.8f);
+    Joint hinge;
+    hinge.type = static_cast<uint32_t>(JointKind::Hinge);
+    hinge.axis = {0, 0, 1};
+    hinge.hasReference = 1;
+    hinge.limits = 1;
+    hinge.limitMin = -0.3f;
+    hinge.limitMax = 0.3f;
+    hinge.motor = static_cast<uint32_t>(JointMotor::Position);
+    hinge.motorTarget = -0.2f;
+    hinge.motorFrequency = 10;  // it stands on its end: a softer motor lets it tip over
+    *world.add<Joint>(turned) = hinge;
+    run(60);
+    CHECK(std::fabs(world.get<Joint>(turned)->position + 0.2f) < 0.03f && angle(rotationOf(turned), axisAngle({0, 0, 1}, -0.2f)) < 0.03f);
+
+    // ignore: of two crates over a third, the one that ignores it falls through; a query ignoring the third skips both
+    const EntityId base = addBox(world, {30, 0, 0}, {1, 1, 1}, BodyMotion::Static, false);
+    const EntityId through = addBox(world, {30, 3, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    world.get<Collider>(through)->ignore = base;
+    const EntityId other = addBox(world, {34, 0, 0}, {1, 1, 1}, BodyMotion::Static, false);
+    const EntityId lands = addBox(world, {34, 3, 0}, {0.5f, 0.5f, 0.5f}, BodyMotion::Dynamic, true);
+    run(60);
+    CHECK(std::fabs(world.get<Transform>(through)->position.y) < 0.05f && std::fabs(world.get<Transform>(lands)->position.y - 1) < 0.05f);
+    RaycastHit hit;
+    CHECK(physics.raycast({30, 5, 0}, {0, -1, 0}, 20, hit, base) && hit.entity != through && hit.entity != base);
+    CHECK(physics.raycast({34, 5, 0}, {0, -1, 0}, 20, hit, other) && hit.entity == lands);
+    // a character walks through a wall that ignores it, and not through another
+    for (const bool ignores : {true, false}) {
+        const float z = ignores ? 40.0f : 50.0f;
+        const EntityId walker = world.create();
+        world.add<Transform>(walker)->position = {0, 0, z};
+        *world.add<CharacterController>(walker) = CharacterController{};
+        const EntityId wall = addBox(world, {2, 0, z}, {0.5f, 3, 3}, BodyMotion::Static, false);
+        if (ignores) world.get<Collider>(wall)->ignore = walker;
+        for (int i = 0; i < 30; ++i) {
+            physics.sync(world, dt);
+            MoveIntent intent;
+            intent.x = 1;
+            physics.writeCharacter(world, walker, physics.moveCharacter(walker, *world.get<CharacterController>(walker), intent, dt), {});
+            physics.step(world, dt);
+        }
+        CHECK((world.get<Transform>(walker)->position.x > 3.0f) == ignores);
+    }
 }
 
 // Root motion of an action moving a character (MoveDrive): a dash faster than MoveSpeed covers exactly its curve,
@@ -7128,6 +7291,9 @@ int main(int argc, char** argv) {
         {"unreliable messages are all sent (ENet)", testEnetSendsEverything},
         {"HTTP server: stopping with clients connected", testHttpServerStop},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
+#ifndef _WIN32
+        {"HTTP server: a child process does not keep the port", testHttpServerChildProcess},
+#endif
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
         {"IPv4 and IPv6 on one port, connections per address (ENet)", testEnetAddresses},
 #endif
@@ -7152,6 +7318,7 @@ int main(int argc, char** argv) {
         {"physics queries (overlaps, sphere cast)", testPhysicsQueries},
         {"physics joints (hinge, slider, distance, breaking welds)", testPhysicsJoints},
         {"physics joints (cone, six degrees of freedom, gears, pulleys, several on one body)", testPhysicsJointsMore},
+        {"physics joint motors (cone, six degrees of freedom), reference pose, ignored entities", testPhysicsJointMotors},
         {"character prediction and correction", testCharacterPrediction},
         {"modules and project settings", testModulesAndSettings},
         {"profiler", testProfiler},

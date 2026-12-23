@@ -46,6 +46,16 @@ void closeSocket(SocketHandle s) {
 #endif
 }
 
+// Programs started from this process (dotnet, git, a game) must not get the socket: one that outlives the editor, like
+// MSBuild's reused nodes, would keep the port taken without ever answering on it. Windows does not hand them down.
+void keepFromChildren(SocketHandle s) {
+#ifdef _WIN32
+    (void)s;
+#else
+    if (s != kNoSocket) fcntl(s, F_SETFD, FD_CLOEXEC);
+#endif
+}
+
 void shutdownSocket(SocketHandle s) {
     if (s == kNoSocket) return;
 #ifdef _WIN32
@@ -313,6 +323,7 @@ bool HttpServer::start(uint16_t port, Handler handler, std::string* error, const
         return false;
     }
     SocketHandle s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    keepFromChildren(s);
     if (s == kNoSocket) {
         if (error) *error = "cannot create a socket";
         return false;
@@ -403,6 +414,7 @@ void HttpServer::acceptLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
+        keepFromChildren(s);
         int noDelay = 1;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&noDelay), sizeof(noDelay));
         auto client = std::make_shared<Client>();
@@ -464,6 +476,7 @@ bool httpRequest(const std::string& host, uint16_t port, const HttpRequest& requ
     sockaddr_in address = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
     freeaddrinfo(found);
     const SocketHandle s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    keepFromChildren(s);
     if (s == kNoSocket) return fail("cannot create a socket");
     struct Closer {
         SocketHandle s;

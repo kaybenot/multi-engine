@@ -346,6 +346,16 @@ Walls, floors and obstacles are entities with the [AcousticGeometry](api:Acousti
 
 In play mode only the client shown in the Game view (the *Client N* switch) is heard. Editor previews are always heard. Leaving play mode silences the clients' sounds.
 
+## In a browser
+
+Web builds (Build Settings → Web) play the same events, mixer and effects. What is different:
+
+- **The page is silent until the player presses a key, clicks or taps**: browsers require it. The game's sounds go on in the meantime, unheard, so music is not at its beginning when the player first hears it. A gamepad button does not count. A game that wants its music from the first note shows a "Click to start" screen and starts the music after it.
+- **A hidden tab stops** the game and its sound; both go on when the tab is shown again.
+- **Delay.** The game mixes a little more than one of its frames ahead, so sounds come later in a game with a low frame rate. A frame longer than *Web builds: sound mixed ahead (ms, at most)* (Project Settings → Audio, 250) breaks the sound off for a moment, for example while a map loads.
+- **Mark music as streamed.** There are no threads in the page: a sound that is not streamed is decoded a few milliseconds per frame before it is first heard, which takes long for a whole song. *Preload* helps for shorter sounds.
+- **3D sound** uses the built-in panner: Steam Audio (HRTF, occlusion, acoustics) does not run in a browser. The output is the browser's default device.
+
 ## Limits of this version
 
 - Tempo changes are steps at markers (no gradual
