@@ -1,8 +1,10 @@
 #include "SoundCache.h"
 
 #include <algorithm>
+#include <chrono>
 
 #include "Stretch.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::audio {
 namespace fs = std::filesystem;
@@ -25,6 +27,7 @@ void SoundCache::stop() {
         for (const JobSystem::Handle& job : pending_) JobSystem::instance().wait(job);
     }
     pending_.clear();
+    slices_.clear();
     inbox_.reset();
     entries_.clear();
     bytes_ = 0;
@@ -63,6 +66,11 @@ void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
         return;
     }
     ++loading_;
+    if constexpr (!kThreads) {
+        const auto opened = vfs::open(file);
+        slices_.push_back({id, e.generation, stretch, opened ? opened->size() : 0, file, nullptr});
+        return;
+    }
     // Decoded by a Background job: on a worker that has nothing else to do, several sounds side by side.
     std::erase_if(pending_, [](const JobSystem::Handle& job) { return job.done(); });
     pending_.push_back(JobSystem::instance().run(
@@ -73,6 +81,25 @@ void SoundCache::queue(AssetId id, const fs::path& file, Entry& e) {
             inbox->results.push_back({id, generation, std::move(data)});
         },
         JobSystem::Priority::Background));
+}
+
+void SoundCache::work(double seconds) {
+    if (slices_.empty() || !inbox_) return;
+    using Clock = std::chrono::steady_clock;
+    const auto until = Clock::now() + std::chrono::duration<double>(seconds);
+    do {
+        const auto next = std::min_element(slices_.begin(), slices_.end(), [](const Slice& a, const Slice& b) { return a.fileBytes < b.fileBytes; });
+        const auto it = entries_.find(next->id);
+        const bool wanted = it != entries_.end() && it->second.generation == next->generation;
+        if (wanted) {
+            if (!next->decoder) next->decoder = std::make_unique<SoundDecoder>(next->file, rate_);
+            if (next->decoder->step(4096)) continue;  // (on to the loop's condition)
+            std::shared_ptr<SoundData> data = next->decoder->take();
+            if (data && next->stretch != 1.0f) data = stretchSound(*data, next->stretch);
+            inbox_->results.push_back({next->id, next->generation, std::move(data)});  // ready() takes it
+        }
+        slices_.erase(next);
+    } while (!slices_.empty() && Clock::now() < until);
 }
 
 std::shared_ptr<const SoundData> SoundCache::get(AssetId id, const fs::path& file, float stretch) {

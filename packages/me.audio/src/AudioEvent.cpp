@@ -1114,6 +1114,7 @@ json AudioProjectSettings::toJson() const {
            {"virtualBelowDb", virtualBelowDb},
            {"cacheMb", cacheMb},
            {"device", device},
+           {"webMaxAheadMs", webMaxAheadMs},
            {"compressInBuilds", compressInBuilds},
            {"bakeInBuilds", bakeInBuilds},
            {"bakeQuality", bakeQuality}};
@@ -1131,6 +1132,8 @@ AudioProjectSettings AudioProjectSettings::fromJson(const json& j) {
     jsonRead(j, "virtualBelowDb", s.virtualBelowDb);
     jsonRead(j, "cacheMb", s.cacheMb);
     jsonRead(j, "device", s.device);
+    jsonRead(j, "webMaxAheadMs", s.webMaxAheadMs);
+    s.webMaxAheadMs = std::max(s.webMaxAheadMs, 0);
     jsonRead(j, "compressInBuilds", s.compressInBuilds);
     jsonRead(j, "bakeInBuilds", s.bakeInBuilds);
     jsonRead(j, "bakeQuality", s.bakeQuality);

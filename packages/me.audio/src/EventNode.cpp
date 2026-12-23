@@ -1,5 +1,7 @@
 #include "EventNode.h"
 
+#include "me/core/JobSystem.h"  // kThreads
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -935,6 +937,9 @@ ma_result readEngine(ma_engine* engine, float* out, ma_uint64 frames, ma_uint64*
     while (total < frames) {
         const ma_uint64 want = std::min(kEngineChunk, frames - total);
         ma_uint64 got = 0;
+        // without threads (the web build) streamed sounds read their files here, a little before they need it
+        if constexpr (!kThreads)
+            for (int jobs = 0; jobs < 64 && ma_resource_manager_process_next_job(ma_engine_get_resource_manager(engine)) == MA_SUCCESS; ++jobs) {}
         result = ma_engine_read_pcm_frames(engine, out + total * channels, want, &got);
         total += got;
         if (result != MA_SUCCESS || got == 0) break;

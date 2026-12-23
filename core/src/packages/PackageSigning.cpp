@@ -25,6 +25,9 @@ extern "C" {
 #elif defined(__linux__)
 #include <sys/random.h>
 #include <cerrno>
+#elif defined(__EMSCRIPTEN__)
+#include <unistd.h>  // getentropy: the browser's crypto.getRandomValues
+#include <algorithm>
 #else
 #include <cstdlib>
 #endif
@@ -50,6 +53,10 @@ bool secureRandom(uint8_t* out, size_t size) {
         }
         done += static_cast<size_t>(n);
     }
+    return true;
+#elif defined(__EMSCRIPTEN__)
+    for (size_t done = 0; done < size; done += 256)  // at most 256 bytes a call
+        if (getentropy(out + done, std::min<size_t>(256, size - done)) != 0) return false;
     return true;
 #else
     arc4random_buf(out, size);

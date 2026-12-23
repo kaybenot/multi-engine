@@ -1,0 +1,11 @@
+{
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Beep",
+      "clips": [
+        { "id": "c1", "start": 0.0, "length": 0.0, "sounds": [ { "source": "3eb50c0000000001" } ] }
+      ]
+    }
+  ]
+}

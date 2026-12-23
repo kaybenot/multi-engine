@@ -1,0 +1,12 @@
+{
+  "stream": true,
+  "tracks": [
+    {
+      "id": "t1",
+      "name": "Music",
+      "clips": [
+        { "id": "c1", "start": 0.0, "length": 0.0, "loop": true, "sounds": [ { "source": "3eb50c0000000002" } ] }
+      ]
+    }
+  ]
+}

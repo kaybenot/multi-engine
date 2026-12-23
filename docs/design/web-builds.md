@@ -92,6 +92,11 @@ The desktop backend waited on WebGPU futures in a few places. In a browser:
 - `wwwroot/main.js` downloads `game/files.json` and the files it lists, starts .NET, writes the files to
   `/game` in its file system, then runs `Main`. `?cpu` adds `--webgpu-cpu`, `?arg=X` adds a client argument.
 
+- **The packages' C#** calls its package's C functions with `[DllImport("me.audio")]` and the like. In a browser there
+  are no such libraries, so the .NET build has to know that they are in the module: CMake links every package whole
+  (`--whole-archive`; nothing in C++ refers to those functions) and lists the packages in `MultiEngineWeb.packages`,
+  which `WebRuntime.targets` adds to the libraries the runtime's P/Invoke table is generated for.
+
 ### 3.4. The editor's Web build
 
 Build Settings → Web (and the MCP tool `game_build` with `platform: "Web"`): the client folder is assembled as for
@@ -114,6 +119,30 @@ client gets `client.json` as usual.
 - Limits: connections per address, message size, allowed pages (`Origin`), handshake (10 s) and idle (30 s)
   timeouts; unreliable messages to a connection with more than 256 KB waiting are dropped, past 8 MB it is closed.
 
+### 3.6. Sound (`me.audio`, `src/WebOutput.*`)
+
+Without shared memory the engine cannot mix on the browser's audio thread. The options were:
+
+| Option | For and against |
+|---|---|
+| miniaudio's Web Audio backend | Nothing to write. It mixes in a `ScriptProcessorNode` (deprecated) on the page's thread with a fixed buffer: 512 frames (11 ms) break up at every frame of the game that is longer, a buffer for slow games delays every game |
+| miniaudio with an `AudioWorklet` | Mixes on the audio thread; needs shared memory (COOP / COEP headers), Wasm workers and Asyncify, none of which the build has (§1) |
+| **An `AudioWorklet` that plays what the page mixed ahead** (chosen) | Works on any page with WebGPU. How far ahead can follow the game's frame rate |
+
+- The engine runs without a device (miniaudio only decodes and mixes). `AudioEngine::feedWeb` mixes blocks with a tick
+  before each, so timelines keep the precision they have with the desktop's control thread, and `WebOutput` sends them
+  to the worklet. It is called from the game's frame and from a 10 ms timer, which runs between frames when the GPU is
+  what keeps the game waiting.
+- **The lead** (how much is mixed ahead) is two blocks plus what the browser takes at once plus 1.25 times the longest
+  recent time between two feeds. It grows at once, also when the worklet ran out of sound, and shrinks slowly. Its
+  bound is a project setting (`webMaxAheadMs`, 250 ms); longer gaps (loading) are not counted, since no lead covers them.
+- **Before the first key or click** a browser keeps the page silent. The engine then mixes into nothing in real time;
+  otherwise every sound the game asked for would wait and play at once.
+- A hidden page and a paused engine suspend the browser's audio, and the engine's time with it.
+- **Decoding without threads**: `SoundCache::work` decodes queued sounds for 4 ms at a time, the shortest files first.
+  Streamed sounds are read by miniaudio's jobs, which run right before each block is mixed (`readEngine`), 250 ms of
+  sound a job.
+
 ## 4. Stages
 
 | Stage | What | State |
@@ -124,11 +153,12 @@ client gets `client.json` as usual.
 | 4 | C# (.NET 10) with the engine in one module; a singleplayer game runs in Chromium | done |
 | 5 | `build.bat web` / `./build.sh web`, the editor's Web platform, the smoke test | done |
 | 6 | WebSocket transport, dedicated servers take browsers | done |
-| 7 | Smaller downloads (trimming with the engine's reflection rooted, AOT), content packages and fetching maps on demand, audio | open |
+| 7 | Smaller downloads (trimming with the engine's reflection rooted, AOT), content packages and fetching maps on demand | open |
+| 8 | Sound in the browser, the packages' C# API | done |
 
 ## 5. Measurements (the smoke game, Release)
 
-- `MultiEngineWeb.o`: 41 MB; `dotnet.native.wasm` (runtime + engine): 13.6 MB, 3.2 MB with brotli.
+- `MultiEngineWeb.o`: 47 MB; `dotnet.native.wasm` (runtime + engine): 14.1 MB, 3.3 MB with brotli.
 - The whole site: 35 MB uncompressed, 9.7 MB with the brotli files the publish writes (most of it the untrimmed .NET
   framework assemblies), plus the game's files.
 - Headless Chromium with SwiftShader (CPU WebGPU, 4 cores): about 0.6 s a frame for the probe's scene. Not measured on
@@ -136,10 +166,11 @@ client gets `client.json` as usual.
 
 ## 6. Testing
 
-- `./build.sh web test` / `build.bat web test`: the engine tests in Node.js.
+- `./build.sh web test` / `build.bat web test`: the engine tests and `audio_tests` (without a device) in Node.js.
 - `tests/web/run-smoke.sh`: builds `tests/web/SmokeGame` (a C# server system that turns a replicated value, a C#
   client system that shows it) as the editor's Web build would, and plays it in headless Chromium (`smoke.cjs`,
-  Playwright, a software WebGPU adapter). With `ME_NATIVE_BUILD=<bin with GameServer>` it also runs the game as
+  Playwright, a software WebGPU adapter). It also records what the page plays: silence before the first key, then the
+  game's streamed music without a gap and its short sounds, each at its time. With `ME_NATIVE_BUILD=<bin with GameServer>` it also runs the game as
   multiplayer: the dedicated server with C# and the page joining over encrypted WebSocket with the server's key pinned.
 - `websocket_tests` (package me.net.websocket): RFC examples, plaintext and encrypted connections, a pinned key,
   refusals, limits.
@@ -153,7 +184,8 @@ client gets `client.json` as usual.
   per-map downloads are next). Large games need per-map fetching and a cache (OPFS / IndexedDB).
 - **No threads**: physics, animation and audio run on the page's thread. Threads need `SharedArrayBuffer` (COOP /
   COEP headers) and a threaded .NET runtime.
-- **Audio** (miniaudio's Web Audio backend) builds but has not been checked in the browser yet.
+- **Sound** was checked in Chromium only, not in Firefox or Safari yet. A frame longer than the lead (loading a map)
+  breaks it off; mixing on the audio thread needs the threads above.
 - **Host co-op** cannot run in a page (it cannot listen); joining a friend by code needs UDP. A browser can play
   singleplayer or on a dedicated server.
 - **An installed engine** (from the hub) has no `build/web`: Web builds need the engine's sources or a future release
