@@ -50,7 +50,4 @@ uint64_t placeKey(const ColliderPlace& place);
 // Capsule standing on the entity origin (feet at y = 0).
 JoltShape characterShape(float radius, float height);
 
-// A terrain's height field. `version` changes when the shape was made again (a body made from the old one is replaced).
-JoltShape heightFieldShape(uint64_t asset, uint64_t& version);
-
 }  // namespace me

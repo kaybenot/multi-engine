@@ -59,6 +59,7 @@ struct AssetManager::Impl {
     std::atomic<uint64_t> loads{0}, reloads{0};
     std::atomic<uint64_t> trimClock{1};
     std::atomic<uint64_t> useTick{1};
+    std::atomic<bool> overBudget{false};  // a type takes more than its budget: what was in use is looked at again
     std::mutex pollMutex;
     double lastPoll = 0.0;
     // fileChanged(): when each file was last looked at
@@ -119,7 +120,7 @@ struct AssetManager::Impl {
         };
         for (const auto& [id, slot] : t.byId) look(slot);
         for (const auto& [file, slot] : t.byFile) look(slot);
-        if (bytes <= t.budget || unused.empty()) return;
+        if (bytes <= t.budget) return;
         std::sort(unused.begin(), unused.end(), [](const detail::AssetSlot* a, const detail::AssetSlot* b) {
             return a->lastTick.load(std::memory_order_relaxed) < b->lastTick.load(std::memory_order_relaxed);
         });
@@ -130,6 +131,7 @@ struct AssetManager::Impl {
             if (slot->byFile) t.byFile.erase(fileKey(slot->file));
             else t.byId.erase(slot->id);
         }
+        if (bytes > t.budget) overBudget.store(true, std::memory_order_relaxed);
     }
 };
 
@@ -403,7 +405,12 @@ bool AssetManager::isPinned(std::type_index type, AssetId id) const {
 void AssetManager::setHotReload(bool enabled) { hotReload_.store(enabled, std::memory_order_relaxed); }
 
 void AssetManager::pollChanges() {
-    impl_->useTick.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t tick = impl_->useTick.fetch_add(1, std::memory_order_relaxed);
+    // (not only when something loads: what was needed until the last load may not be anymore)
+    if (tick % 16 == 0 && impl_->overBudget.exchange(false, std::memory_order_relaxed)) {
+        std::unique_lock lock(impl_->mutex);
+        for (auto& [type, t] : impl_->types) impl_->enforceBudget(*t);
+    }
     if (!hotReload()) return;
     {
         const double t = nowSeconds();

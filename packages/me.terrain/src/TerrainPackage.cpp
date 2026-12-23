@@ -1,6 +1,7 @@
 // Runtime object of package me.terrain: the Terrain and TerrainVolume components. Terrains need
 // no systems: the renderer draws them, physics makes their colliders, queries read the store.
 #include "me/packages/Package.h"
+#include "me/runtime/ProjectSettings.h"
 #include "me/terrain/TerrainComponents.h"
 #include "me/terrain/TerrainStore.h"
 #ifdef ME_TERRAIN_RENDERING
@@ -24,6 +25,7 @@ public:
 #endif
         TerrainStore::unregisterLoaders();
     }
+    void configure(const ProjectSettings& settings) override { TerrainStore::instance().configure(settings.get<TerrainSettings>()); }
     void registerComponents(ComponentRegistry& registry) override { registerTerrainComponents(registry); }
 };
 

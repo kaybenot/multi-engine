@@ -372,9 +372,10 @@ bool TerrainEditor::drawLayers(uint64_t asset, TerrainMaterial& material, bool e
                     {
                         // the masks of the scene's terrains, to pick from
                         std::vector<std::string> names;
-                        for (const TerrainInstance& ti : terrainsIn(context_->editWorld()))
-                            for (const TerrainMask& mk : ti.data->masks())
-                                if (std::find(names.begin(), names.end(), mk.name) == names.end()) names.push_back(mk.name);
+                        for (const TerrainTile& tile : terrainTiles(context_->editWorld()))
+                            if (const auto d = TerrainStore::instance().loaded(tile.terrain.data))  // (those near the camera)
+                                for (const TerrainMask& mk : d->masks())
+                                    if (std::find(names.begin(), names.end(), mk.name) == names.end()) names.push_back(mk.name);
                         if (ImGui::BeginCombo("##mask", r.mask.empty() ? tr("None") : r.mask.c_str())) {
                             if (ImGui::Selectable(tr("None"), r.mask.empty())) r.mask.clear(), changed = true;
                             for (const std::string& n : names)
@@ -723,8 +724,7 @@ bool TerrainEditor::drawVolumeInspector(World& world, EntityId entity) {
     }
     if (ui::button(tr("Bake Into Terrain"), ui::Icon::Check, tr("Makes the shape part of the sculpted ground and removes the volume (undo brings it back)"),
                    false, -1.0f)) {
-        for (const TerrainInstance& ti : terrainsIn(world)) {
-            if (ti.data->runtimeOnly()) continue;
+        for (const TerrainInstance& ti : editableTerrains(world, volumeBounds(pv, pv.position.y - 10000.0f, pv.position.y + 10000.0f))) {
             shadowOf(ti.terrain.data, *ti.data);
             const TerrainRect r = stampVolume(*ti.data, ti.origin, pv, 1.0f);
             if (r.empty()) continue;

@@ -29,6 +29,9 @@ struct PhysicsSettings {
     float bounceSpeed = 1.0f;              // m/s: slower impacts do not bounce (things come to rest)
     float defaultFriction = 0.2f;          // of colliders with neither a RigidBody nor a PhysicsSurface
     float defaultRestitution = 0.0f;
+    // MB of terrain collision, per map: terrains that need more are loaded around what moves and what is asked
+    // about, and the ones not needed lately are dropped. 0 = no limit: every terrain is loaded with the map.
+    uint32_t terrainCollisionMemory = 256;
 
     // Collision layers: names by number (empty = unused; layer 0 is "Default" unless renamed) and
     // which layers collide with which (row `a`, bit `b`; always symmetric). Everything collides
