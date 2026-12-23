@@ -93,6 +93,7 @@ private:
         std::vector<WheelRec> wheels;
         std::vector<VehicleControls> controls;  // of the steps to come; empty: the component's
         size_t step = 0;
+        Vec3 air;  // N: resistance and downforce in the forces of the simulation's current update
         VehicleControls used;    // of the last step
         float steer = 0.0f;      // -1..1, follows the controls in steerTime
         float safeBrake = 1.0f;  // a motorcycle: how much of the brakes keeps its rear wheel down
@@ -138,7 +139,7 @@ private:
     void drop(Rec& rec);
     static float spinning(const JPH::VehicleConstraint& constraint, const Rec& rec, float forward, float steer);
     static void driveTracks(Rec& rec, JPH::VehicleConstraint& constraint, float throttle, float brake, float speed);
-    void applyControls(Rec& rec, JPH::VehicleConstraint& c, float dt);
+    void applyControls(Rec& rec, JPH::VehicleConstraint& c, float dt, bool firstStep);
     void writeWheels(World& world, const Ids& ids, Rec& rec);
     void place(World& world, const Ids& ids, const WheelRec& wheel, EntityId vehicle, float lift, float steer, float spin,
                const PhysicsWorld::PoseSource& pose);
