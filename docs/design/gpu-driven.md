@@ -170,21 +170,31 @@ mode of the materials) covers a tile or a cascade.
 
 - `occlusion_test.inl` (`--occlusion-only` runs only these): a walk past house walls with 1200 boxes behind them, a turn, a
   wall that disappears and a jump without a camera cut, 12 frames in each of 7 setups (forward and deferred, with and without the
-  prepass, TAA, MSAA): every frame has the same pixels as without occlusion culling. Lamps over 16,000 boxes: tiles culled on
+  prepass, TAA, MSAA): every frame has the same pixels as without occlusion culling (on a software renderer). Lamps over 16,000 boxes: tiles culled on
   the GPU have the same pixels as those culled on the CPU (in several chunks), and kept tiles are drawn again exactly when a
   box in them moves, goes or comes back. On the Full and the Compat tier, with Vulkan validation.
 - Instances of one draw are appended in no fixed order. Two surfaces at exactly the same depth may therefore swap a pixel
   (`testGpuDriven` on Compat with a software renderer: 4 edge pixels in some runs, none with one thread).
 
-**First measurements** (`render_bench --scene city`: 144 houses full of furniture seen from a street, 24,649 objects, 40 lamps
-of which 16 have shadows at a time, people walking under some of them; 1920 x 1080). On a software renderer (llvmpipe, 4 cores,
-3-4 frames), so only the proportions mean anything:
+**Measurements** (RTX 3070, Vulkan, Full tier, Release, 1920 x 1080, another program running, so the CPU times are noisy).
+`render_bench --scene city`: 144 houses full of furniture seen from a street, 24,649 objects of which about 17,130 are hidden, 40
+lamps of which 16 have shadows at a time, people walking under some of them.
 
-| | frame on the "GPU" | shadow draw calls | hidden objects |
-|---|---|---|---|
-| before (GPU culling, no occlusion culling, tiles on the CPU) | 4267 ms | 138 | - |
-| tiles on the GPU, `--occlusion-culling off` | 4171 ms | 19 | - |
-| tiles on the GPU, occlusion culling | 2030 ms | 19 | 17,125 |
+| ms, median (10th percentile) | GPU | CPU |
+|---|---|---|
+| `--gpu-culling off` | 10.03 (9.21) | 10.22 (9.26) |
+| `--occlusion-culling off` | 10.26 (9.14) | 10.34 (9.27) |
+| occlusion culling (Auto) | 4.98 (4.94) | 9.89 (8.69) |
+| deferred, occlusion culling off / on | 9.35 / 5.55 | |
+
+- Per pass, off and on: Depth Prepass 2.342 and 0.050 ms, Opaque 2.635 and 0.317, G-Buffer (deferred) 1.963 and 0.072. Occlusion
+  culling itself: the pyramid 0.019, the second test 0.020, the second prepass 0.004 ms.
+- Shadow draw calls: 454 with culling on the CPU, 21 on the GPU. The shadow pass still takes about 3.7 ms, 75% of the frame: its
+  casters are not tested for occlusion.
+- Where little is hidden it costs a nearly fixed 0.03 to 0.05 ms (10th percentile, off and on: outdoor 2.985 and 3.035, crowd
+  2.335 and 2.365, interior 1.264 and 1.303), and larger scenes gain (forest 1.510 and 1.427, many 5.236 and 5.074). Nothing between
+  300 and 6000 objects was measured, so the 1024 of Auto is an estimate.
+- The GPU tests pass on this card too. With MSAA one pixel differs in one frame (12 / 255).
 
 "Shadow triangles" in the statistics are the submitted ones: higher with tiles on the GPU, as the CPU does not know what was culled.
 
