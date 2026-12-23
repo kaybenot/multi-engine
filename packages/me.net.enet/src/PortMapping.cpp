@@ -381,41 +381,91 @@ bool PortMapping::tryNatPmp(PortMappingResult& out) {
     return true;
 }
 
-bool PortMapping::tryUpnp(PortMappingResult& out) {
-    std::string location = options_.upnpLocation ? *options_.upnpLocation : std::string();
-    if (location.empty()) {
-        // SSDP: ask the LAN for an internet gateway device
-        Socket s(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
-        sockaddr_in group{};
-        if (!s.ok() || !resolveIPv4("239.255.255.250", 1900, group)) {
-            out.error = "no UDP socket";
-            return false;
+// SSDP: asks for an internet gateway device on every interface (left to itself the system sends multicast to one of
+// them, with a VPN often the wrong one). Returns the description URLs, the default gateway's first: other devices
+// answer too, such as a second router used as an access point.
+std::vector<std::string> PortMapping::findRouters() {
+    std::vector<std::unique_ptr<Socket>> open;
+    sockaddr_in to{};
+    if (!resolveIPv4(options_.ssdpAddress, options_.ssdpPort, to)) return {};
+    const bool multicast = (ntohl(to.sin_addr.s_addr) >> 28) == 14;  // 224.0.0.0/4
+    const auto search = [&](const in_addr* from) {
+        auto s = std::make_unique<Socket>(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+        if (!s->ok()) return;
+        if (from) {
+            sockaddr_in local{};
+            local.sin_family = AF_INET;
+            local.sin_addr = *from;
+            if (::bind(s->s, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0 ||
+                ::setsockopt(s->s, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(from), sizeof(*from)) != 0)
+                return;
         }
         for (const char* target : {"urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2"}) {
-            const std::string search = std::string("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ") +
-                                       target + "\r\n\r\n";
-            ::sendto(s.s, search.data(), static_cast<int>(search.size()), 0, reinterpret_cast<const sockaddr*>(&group), sizeof(group));
+            const std::string text = std::string("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ") +
+                                     target + "\r\n\r\n";
+            ::sendto(s->s, text.data(), static_cast<int>(text.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
         }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.timeoutMs);
-        while (location.empty() && std::chrono::steady_clock::now() < deadline) {
-            const int left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
-            if (!waitReadable(s.s, std::max(1, left))) break;
+        open.push_back(std::move(s));
+    };
+    if (multicast)
+        for (const in_addr& address : interfaceAddresses()) search(&address);
+    if (open.empty()) search(nullptr);
+
+    const std::string gateway = options_.gateway ? *options_.gateway : defaultGatewayIPv4();
+    std::vector<std::string> locations;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.timeoutMs);
+    while (!stop_) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        const int left = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        std::vector<PollEntry> entries;
+        for (const auto& s : open) entries.push_back({s->s, kPollRead, 0});
+        if (pollSockets(entries, std::clamp(left, 1, 100)) <= 0) continue;
+        for (const PollEntry& entry : entries) {
+            if (entry.revents == 0) continue;
             char buffer[2048];
-            const auto n = ::recv(s.s, buffer, sizeof(buffer) - 1, 0);
-            if (n > 0) location = ssdpLocation(std::string_view(buffer, static_cast<size_t>(n)));
-        }
-        if (location.empty()) {
-            out.error = "no router answered the search (UPnP off?)";
-            return false;
+            sockaddr_in from{};
+            socklen_t fromSize = sizeof(from);
+            const auto n = ::recvfrom(entry.fd, buffer, sizeof(buffer), 0, reinterpret_cast<sockaddr*>(&from), &fromSize);
+            const std::string location = n > 0 ? ssdpLocation(std::string_view(buffer, static_cast<size_t>(n))) : std::string();
+            if (location.empty()) continue;
+            const bool known = std::find(locations.begin(), locations.end(), location) != locations.end();
+            if (ipv4Text(from.sin_addr) == gateway) {  // the router this machine uses: no need to wait for others
+                std::erase(locations, location);
+                locations.insert(locations.begin(), location);
+                return locations;
+            }
+            if (!known) locations.push_back(location);
+            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(1000));  // the gateway may still answer
         }
     }
+    return locations;
+}
+
+bool PortMapping::tryUpnp(PortMappingResult& out) {
+    const std::vector<std::string> locations = options_.upnpLocation ? std::vector<std::string>{*options_.upnpLocation} : findRouters();
+    if (locations.empty()) {
+        out.error = "no router answered the search (UPnP off?)";
+        return false;
+    }
+    std::string errors;
+    for (const std::string& location : locations) {
+        if (stop_) break;
+        if (mapThrough(location, out)) return true;
+        errors += (errors.empty() ? "" : ", ") + out.error;
+    }
+    out.error = errors;
+    return false;
+}
+
+bool PortMapping::mapThrough(const std::string& location, PortMappingResult& out) {
     std::string description;
     if (httpRequest(location, "GET", "", "", description, options_.timeoutMs) != 200) {
         out.error = "cannot read the router's description at " + location;
         return false;
     }
     if (!findWanService(description, location, upnpControl_, upnpService_)) {
-        out.error = "the router has no WAN connection service";
+        out.error = "the device at " + location + " has no WAN connection service";
         return false;
     }
     Url control;
