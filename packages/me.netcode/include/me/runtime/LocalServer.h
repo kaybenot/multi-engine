@@ -109,7 +109,8 @@ public:
     int update(float dt);
 
     // The server ticks on a thread of its own at its tick rate (real time) until stopThread() or stop().
-    // Call after start() and after restoring a saved game. False when it is not running.
+    // Call after start() and after restoring a saved game. False when it is not running,
+    // and in the web build, which has no threads: update() ticks it then.
     bool startThread();
     void stopThread();
     bool threaded() const { return thread_.joinable(); }

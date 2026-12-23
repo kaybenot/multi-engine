@@ -26,7 +26,7 @@ The local server is the same `ServerHost` a dedicated server runs: maps, instanc
 
 - *In the frame*, a command reaches the server in the next frame and other entities are drawn 1.5 ticks (about 25 ms) behind the server. *Right after the player's commands* removes both: the frame shows the tick that handled this frame's input. Other entities then move in steps of the tick rate (60 Hz by default); raise **Local tick rate** for smoother motion. **Local interpolation** is not used in this mode.
 - With *Own thread* the client's and the server's code run at the same time. Server and client systems never share a world, but static fields in `Scripts/Shared` (caches, counters) are then reached from two threads: keep them out of shared code or make them thread-safe. Saving on leaving and opening the game to friends wait for the server's thread by themselves.
-- Play mode in the editor ticks *right after the player's commands* like the build when that loop is chosen (a single-player game), and *in the frame* for *Own thread* (its test clients share one thread), so check a game that relies on its own thread in a build.
+- Play mode in the editor ticks *right after the player's commands* like the build when that loop is chosen (a single-player game), and *in the frame* for *Own thread* (its test clients share one thread), so check a game that relies on its own thread in a build. Web builds have no threads and tick *in the frame* too.
 
 ## Game type
 

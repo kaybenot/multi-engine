@@ -9,6 +9,7 @@
 #include <random>
 
 #include "me/assets/Scene.h"
+#include "me/core/JobSystem.h"  // kThreads
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/netcode/NetComponents.h"
@@ -279,7 +280,7 @@ int LocalServer::step(float dt) {
 }
 
 bool LocalServer::startThread() {
-    if (!server_) return false;
+    if (!server_ || !kThreads) return false;  // (a page has no threads: update() goes on ticking it)
     if (threaded()) return true;
     {
         auto guard = lock();

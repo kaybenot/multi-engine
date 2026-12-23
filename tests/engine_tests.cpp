@@ -2988,6 +2988,7 @@ static void testLocalServerLoops() {
         CHECK(play.client(0).connected() && same > 0);
     }
 
+    if (!kThreads) return;  // the web build ticks in the frame instead
     // Thread: the server ticks by the clock, not by update(); the session's calls take its lock.
     demo::NativeDemoModule module({.npcCount = 40, .areaSize = 120.0f});
     ComponentRegistry components;
