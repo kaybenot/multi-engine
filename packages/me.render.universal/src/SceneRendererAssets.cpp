@@ -23,6 +23,42 @@ void GpuResources::destroyBufferLater(Buffer& buffer) {
     buffer = Buffer{};
 }
 
+bool GpuResources::useArena() const {
+    // (no gain without multi-draw: WebGPU's meshes keep their own buffers)
+    return arenaMegabytes_ > 0 && ctx_ && ctx_->caps().indirectFirstInstance && ctx_->caps().multiDrawIndirect;
+}
+
+void GpuResources::setMeshArena(uint32_t megabytes) {
+    if (megabytes == arenaMegabytes_) return;
+    const bool toggled = (megabytes == 0) != (arenaMegabytes_ == 0);
+    arenaMegabytes_ = megabytes;
+    if (toggled) invalidateAllMeshes();  // (meshes made by hand stay where they are: both kinds are drawn)
+}
+
+GpuResources::MeshArenaStats GpuResources::meshArenaStats() const {
+    if (!arena_) return {};
+    const MeshArena::Stats s = arena_->stats();
+    return {s.pages, s.usedBytes, s.bytes, s.grown};
+}
+
+rhi::Buffer GpuResources::meshVertices(const GpuMesh& mesh) const {
+    return mesh.arenaPage != kNoArenaPage ? arena_->vertices(mesh.arenaPage) : mesh.vertices.buffer;
+}
+
+rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
+    return mesh.arenaPage != kNoArenaPage ? arena_->indices(mesh.arenaPage) : mesh.indices.buffer;
+}
+
+void GpuResources::releaseMeshBuffers(GpuMesh& mesh) {
+    if (mesh.arenaPage != kNoArenaPage && arena_)
+        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
+    mesh.arenaPage = kNoArenaPage;
+    mesh.firstVertex = mesh.firstIndex = 0;
+    destroyBufferLater(mesh.vertices);
+    destroyBufferLater(mesh.indices);
+    destroyBufferLater(mesh.skin);
+}
+
 MeshHandle GpuResources::upload(const MeshData& mesh) {
     GpuMesh gpu;
     const bool skinned = mesh.skinned() && skinPipeline_;
@@ -38,14 +74,29 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
-    if (vbytes == 0 || ibytes == 0 || !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false) ||
-        !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false) ||
+    // static meshes share buffers (one multi-draw covers many of them); skinned ones are drawn one by one, and the
+    // skinning pass binds their vertices as a buffer of their own
+    if (!skinned && vbytes && ibytes && useArena()) {
+        if (!arena_) arena_ = std::make_unique<MeshArena>(*ctx_);
+        uint64_t pageBytes = uint64_t{arenaMegabytes_} << 20;
+        if (compat) pageBytes = std::min<uint64_t>(pageBytes, 128u << 20);  // effects bind a page as one storage buffer: every device can do 128 MB
+        arena_->setPageBytes(pageBytes);
+        MeshArena::Range range;
+        if (arena_->allocate(static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
+            gpu.arenaPage = range.page;
+            gpu.firstVertex = range.firstVertex;
+            gpu.firstIndex = range.firstIndex;
+            gpu.vertexCount = range.vertexCount;
+            gpu.indexCount = range.indexCount;
+        }
+    }
+    const bool own = gpu.arenaPage == kNoArenaPage;
+    if (vbytes == 0 || ibytes == 0 || (own && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
+        (own && !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false)) ||
         (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
         !createBuffer(staging, "Upload staging", vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
         logError("mesh upload failed ({} vertices)", mesh.vertices.size());
-        destroyBufferLater(gpu.vertices);
-        destroyBufferLater(gpu.indices);
-        destroyBufferLater(gpu.skin);
+        releaseMeshBuffers(gpu);
         destroyBufferLater(staging);
         return 0;
     }
@@ -53,16 +104,17 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes, mesh.indices.data(), ibytes);
     if (skinned) std::memcpy(static_cast<uint8_t*>(staging.mapped) + vbytes + ibytes, mesh.skin.data(), sbytes);
     ctx_->flush(staging.buffer, 0, vbytes + ibytes + sbytes);
-    rhi::Buffer src = staging.buffer, vb = gpu.vertices.buffer, ib = gpu.indices.buffer, sb = gpu.skin.buffer;
+    rhi::Buffer src = staging.buffer, vb = meshVertices(gpu), ib = meshIndices(gpu), sb = gpu.skin.buffer;
     ctx_->immediate([&](rhi::CommandList& cmd) {
-        rhi::BufferCopy v{0, 0, vbytes};
-        rhi::BufferCopy i{vbytes, 0, ibytes};
+        rhi::BufferCopy v{0, uint64_t{gpu.firstVertex} * sizeof(MeshVertex), vbytes};
+        rhi::BufferCopy i{vbytes, uint64_t{gpu.firstIndex} * sizeof(uint32_t), ibytes};
         cmd.copyBuffer(src, vb, std::span<const rhi::BufferCopy>(&v, 1));
         cmd.copyBuffer(src, ib, std::span<const rhi::BufferCopy>(&i, 1));
         if (sbytes) {
             rhi::BufferCopy w{vbytes + ibytes, 0, sbytes};
             cmd.copyBuffer(src, sb, std::span<const rhi::BufferCopy>(&w, 1));
         }
+        MeshArena::uploadBarrier(cmd);
     });
     destroyBufferLater(staging);
     gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
@@ -132,6 +184,7 @@ size_t GpuResources::loadingAssets() const {
 
 void GpuResources::uploadLoaded(bool& meshes, bool& textures) {
     ME_PROFILE_SCOPE("Assets: upload loaded");
+    if (arena_) arena_->trim();
     static const perf::MetricId uploads = perf::metric("Assets: time uploading", perf::Unit::Milliseconds, perf::Kind::Time, "Assets");
     perf::Measure measure(uploads);
     const bool queued = async_ && !(async_->meshTickets.empty() && async_->textureTickets.empty());
@@ -266,9 +319,7 @@ void GpuResources::invalidateMesh(uint64_t assetId) {
     if (it == byAsset_.end()) return;
     if (it->second != 0 && it->second != errorMesh_) {
         GpuMesh& m = meshes_[it->second];
-        destroyBufferLater(m.vertices);
-        destroyBufferLater(m.indices);
-        destroyBufferLater(m.skin);
+        releaseMeshBuffers(m);
         if (m.skinSet) {
             std::shared_ptr<std::vector<rhi::ResourceSetPool>> pools = skinMeshPools_;
             const rhi::ResourceSetPool pool = m.skinPool;
@@ -299,7 +350,7 @@ const std::vector<SubMesh>& GpuResources::submeshes(MeshHandle mesh) const {
 bool GpuResources::meshBuffers(MeshHandle mesh, MeshBuffers& out) const {
     if (mesh >= meshes_.size()) return false;
     const GpuMesh& m = meshes_[mesh];
-    out = {m.vertices.buffer, m.indices.buffer, m.vertexCount, m.indexCount};
+    out = {meshVertices(m), meshIndices(m), m.vertexCount, m.indexCount, m.firstVertex, m.firstIndex};
     return true;
 }
 

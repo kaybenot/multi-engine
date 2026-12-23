@@ -30,6 +30,14 @@ if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
 
+# Sanitizers (docs/design/sanitizers.md): the whole build, third-party sources included, checks itself while the tests
+# run. "address" = memory errors, leaks and undefined behaviour; "thread" = data races. ./build.sh sanitize ... uses it.
+set(ME_SANITIZE "" CACHE STRING "Sanitizers for the whole build: address (with undefined behaviour), thread or empty")
+set_property(CACHE ME_SANITIZE PROPERTY STRINGS "" address thread)
+if(ME_SANITIZE)
+    include(cmake/Sanitizers.cmake)
+endif()
+
 # The platform of this build: windows, linux, macos or web (Emscripten: the game client in a browser,
 # docs/design/web-builds.md). package.json "platforms" names where a package runs.
 if(EMSCRIPTEN)
@@ -145,6 +153,11 @@ endif()
 include(cmake/DependenciesCore.cmake)
 include(cmake/Packages.cmake)
 
+# Before the first add_subdirectory: ctest only sees the tests of folders added after it.
+if(ME_BUILD_TESTS)
+    enable_testing()
+endif()
+
 # core/      the core (always built)
 # packages/  everything else: networking, physics, rendering, scripting, editor tools, ...
 # editor/    the editor (library for editor packages + executable)
@@ -175,7 +188,6 @@ endif()
 add_subdirectory(runtime)
 
 if(ME_BUILD_TESTS)
-    enable_testing()
     add_subdirectory(tests)
 endif()
 
