@@ -16,6 +16,10 @@ if(ME_PLATFORM_WEB)
 -sGROWABLE_ARRAYBUFFERS=0
 -sSUPPORT_LONGJMP=wasm
 ")
+    # the packages in the object: the libraries the packages' C# names in [DllImport] (WebRuntime.targets)
+    get_property(_package_ids GLOBAL PROPERTY ME_PACKAGE_IDS)
+    list(JOIN _package_ids "\n" _package_ids)
+    file(GENERATE OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/MultiEngineWeb.packages CONTENT "${_package_ids}\n")
     return()
 endif()
 

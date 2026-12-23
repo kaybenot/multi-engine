@@ -427,6 +427,8 @@
     "Max": "Maks.",
     "Max distance (m)": "Maks. odległość (m)",
     "Max instances": "Maks. instancji",
+    "Web builds: sound mixed ahead (ms, at most)": "Buildy Web: dźwięk miksowany z wyprzedzeniem (ms, najwyżej)",
+    "A browser plays what the game mixed ahead: a little more than one frame. A frame longer than this breaks the sound off; more also delays the sounds of a game that slow.": "Przeglądarka odtwarza to, co gra zmiksowała z wyprzedzeniem: trochę więcej niż jedną klatkę. Klatka dłuższa od tej wartości przerywa dźwięk; większa wartość opóźnia też dźwięki w tak wolnej grze.",
     "Max voices": "Maks. głosów",
     "Metal": "Metal",
     "Metallic": "Metaliczny",
