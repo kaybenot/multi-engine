@@ -237,6 +237,14 @@ ModTarget resolveModTarget(const AudioEventDesc& event, std::string_view address
         else param(track.elements(), rest, static_cast<int>(k));
         return t;
     }
+    // a clip's own effects: "c1.fx1.<parameter>"
+    for (size_t k = 0; k < event.tracks.size(); ++k)
+        for (size_t c = 0; c < event.tracks[k].clips.size(); ++c) {
+            const AudioClip& clip = event.tracks[k].clips[c];
+            if (clip.id != head || clip.chain.empty() || clip.event) continue;
+            param(clip.chain, rest, event.stripOf(static_cast<int>(k), static_cast<int>(c)));
+            return t;
+        }
     param(event.chain, address, -1);
     return t;
 }

@@ -28,6 +28,7 @@
 #include "me/audio/AudioEvent.h"
 #include "me/audio/AudioSystem.h"
 #include "me/audio/Bake.h"
+#include "me/audio/ChainGraph.h"
 #ifdef ME_AUDIO_BAKE
 #include "AudioBake.h"
 #endif
@@ -677,6 +678,7 @@ void testAcoustics(AssetId toneId) {
 #include "LegacyRender.inl"
 #include "ClipTests.inl"
 #include "ChainTests.inl"
+#include "GraphTests.inl"
 #include "EffectTests.inl"
 #include "ModTests.inl"
 #include "MusicTests.inl"
@@ -1067,6 +1069,7 @@ int main(int argc, char** argv) {
     testLegacyRender(false);
     testClips();
     testChains();
+    testGraphs();
     testEffects();
     testModulation();
     testMusic();

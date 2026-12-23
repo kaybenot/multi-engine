@@ -5,6 +5,7 @@
 #include <set>
 
 #include "me/assets/AssetDatabase.h"
+#include "me/audio/ChainGraph.h"
 #include "me/audio/Plugin.h"
 #include "me/core/Hash.h"
 
@@ -14,7 +15,21 @@ namespace {
 
 bool contains(const std::vector<int>& list, size_t i) { return std::find(list.begin(), list.end(), static_cast<int>(i)) != list.end(); }
 
-bool targetsTrack(const Modulation& m, const std::string& trackId) { return m.target.size() > trackId.size() && m.target.compare(0, trackId.size() + 1, trackId + ".") == 0; }
+// Whether a modulation moves something of a track: its volume, pitch and effects, or the effects of one of its clips.
+bool targetsTrack(const Modulation& m, const AudioTrack& t) {
+    const std::string owner = m.target.substr(0, m.target.find('.'));
+    return owner.size() < m.target.size() && (owner == t.id || std::any_of(t.clips.begin(), t.clips.end(), [&](const AudioClip& c) { return c.id == owner; }));
+}
+
+// The places on the editor's canvas are no part of the sound.
+void forgetPlaces(std::vector<EffectElement>& chain) {
+    for (EffectElement& e : chain) e.x = e.y = 0.0f;
+}
+
+// Whether a chain does something to the sound.
+bool hasEffects(const std::vector<EffectElement>& chain) {
+    return std::any_of(chain.begin(), chain.end(), [](const EffectElement& e) { return !e.bypass && !isChainEnd(e); }) || (!chainPlain(chain) && chainWired(chain));
+}
 
 // The track ids that something of the event listens to: sidechain keys of every chain, followers.
 std::set<std::string> listenedTo(const AudioEventDesc& d) {
@@ -24,7 +39,10 @@ std::set<std::string> listenedTo(const AudioEventDesc& d) {
             if (!e.sidechain.empty()) out.insert(e.sidechain);
     };
     chain(d.chain);
-    for (const AudioTrack& t : d.tracks) chain(t.chain);
+    for (const AudioTrack& t : d.tracks) {
+        chain(t.chain);
+        for (const AudioClip& c : t.clips) chain(c.chain);
+    }
     for (const Modulation& m : d.modulations)
         if (m.enabled && m.source == ModSource::Follower && !m.follow.empty()) out.insert(m.follow);
     return out;
@@ -49,11 +67,14 @@ std::string trackLiveReason(const AudioEventDesc& d, size_t track) {
     for (const AutomationCurve& a : t.automation)
         if (!a.points.empty()) return "its volume or pitch follows " + a.parameter;
     if (t.isInstrument() && !findPlugin(t.instrument.plugin)) return "its instrument " + t.instrument.plugin + " is missing";
-    for (const EffectElement& e : t.chain) {
-        if (e.bypass) continue;
-        if (!findPlugin(e.plugin)) return "its effect " + e.plugin + " is missing";
-        if (!e.sidechain.empty()) return "a sidechain keyed by " + e.sidechain;
-    }
+    std::vector<const std::vector<EffectElement>*> chains{&t.chain};
+    for (const AudioClip& c : t.clips) chains.push_back(&c.chain);
+    for (const auto* chain : chains)
+        for (const EffectElement& e : *chain) {
+            if (e.bypass || isChainEnd(e)) continue;
+            if (!findPlugin(e.plugin)) return "its effect " + e.plugin + " is missing";
+            if (!e.sidechain.empty()) return "a sidechain keyed by " + e.sidechain;
+        }
     if (listenedTo(d).count(t.id)) return "another part listens to it (sidechain, follower)";
     for (const AudioClip& c : t.clips) {
         if (c.event) return "it nests another event";  // an instance of its own, not a sound of this track
@@ -65,7 +86,7 @@ std::string trackLiveReason(const AudioEventDesc& d, size_t track) {
         if (!c.pattern.empty() && !d.findPattern(c.pattern)) return "a clip whose pattern is missing";
     }
     for (const Modulation& m : d.modulations) {
-        if (!m.enabled || !targetsTrack(m, t.id)) continue;
+        if (!m.enabled || !targetsTrack(m, t)) continue;
         switch (m.source) {
             case ModSource::Parameter: return "modulated by " + m.parameter;
             case ModSource::Random: return "modulated by a random value";
@@ -78,7 +99,7 @@ std::string trackLiveReason(const AudioEventDesc& d, size_t track) {
         }
     }
     // a track of sounds without effects costs a voice per clip either way: baking it saves nothing
-    const bool effects = std::any_of(t.chain.begin(), t.chain.end(), [](const EffectElement& e) { return !e.bypass; });
+    const bool effects = std::any_of(chains.begin(), chains.end(), [](const auto* chain) { return hasEffects(*chain); });
     if (!t.isInstrument() && !effects) return "nothing to save: it plays its sounds as they are";
     return {};
 }
@@ -106,7 +127,6 @@ std::vector<int> tracksToBake(const AudioEventDesc& d) {
 AudioEventDesc stemEvent(const AudioEventDesc& d, const std::vector<int>& tracks) {
     AudioEventDesc s = d;
     s.tracks.clear();
-    std::set<std::string> kept;
     for (size_t t = 0; t < d.tracks.size(); ++t) {
         if (!contains(tracks, t)) continue;
         AudioTrack track = d.tracks[t];
@@ -116,7 +136,8 @@ AudioEventDesc stemEvent(const AudioEventDesc& d, const std::vector<int>& tracks
         track.layer = LayerCondition{};
         track.name.clear();
         track.latency = 0.0f;  // (a frozen track is rendered from what it was made of)
-        kept.insert(track.id);
+        forgetPlaces(track.chain);
+        for (AudioClip& c : track.clips) forgetPlaces(c.chain);
         s.tracks.push_back(std::move(track));
     }
     // what stays live around the render
@@ -139,8 +160,8 @@ AudioEventDesc stemEvent(const AudioEventDesc& d, const std::vector<int>& tracks
     s.modulations.erase(std::remove_if(s.modulations.begin(), s.modulations.end(),
                                        [&](const Modulation& m) {
                                            if (m.target == "event.pitch") return false;
-                                           for (const std::string& id : kept)
-                                               if (targetsTrack(m, id)) return false;
+                                           for (const AudioTrack& t : s.tracks)
+                                               if (targetsTrack(m, t)) return false;
                                            return true;
                                        }),
                         s.modulations.end());
@@ -176,6 +197,7 @@ uint64_t stemHash(const AudioEventDesc& d, const std::vector<int>& tracks, const
 void freezeTrack(AudioEventDesc& d, size_t track, AssetId sound, float seconds, float latency) {
     if (track >= d.tracks.size()) return;
     AudioTrack& t = d.tracks[track];
+    std::erase_if(d.modulations, [&](const Modulation& m) { return targetsTrack(m, t); });
     AudioClip clip;
     clip.id = "frozen";
     clip.start = 0.0f;
@@ -188,24 +210,14 @@ void freezeTrack(AudioEventDesc& d, size_t track, AssetId sound, float seconds, 
     t.automation.clear();
     t.volumeDb = 0.0f;
     t.latency = latency;
-    const std::string id = t.id;
-    d.modulations.erase(std::remove_if(d.modulations.begin(), d.modulations.end(), [&](const Modulation& m) { return targetsTrack(m, id); }), d.modulations.end());
 }
 
 void replaceWithBaked(AudioEventDesc& d, const std::vector<int>& tracks, AssetId sound, float seconds, float latency) {
-    std::set<std::string> removed;
     for (int t = static_cast<int>(d.tracks.size()) - 1; t >= 0; --t)
         if (contains(tracks, static_cast<size_t>(t))) {
-            removed.insert(d.tracks[static_cast<size_t>(t)].id);
+            std::erase_if(d.modulations, [&](const Modulation& m) { return targetsTrack(m, d.tracks[static_cast<size_t>(t)]); });
             d.tracks.erase(d.tracks.begin() + t);
         }
-    d.modulations.erase(std::remove_if(d.modulations.begin(), d.modulations.end(),
-                                       [&](const Modulation& m) {
-                                           for (const std::string& id : removed)
-                                               if (targetsTrack(m, id)) return true;
-                                           return false;
-                                       }),
-                        d.modulations.end());
     AudioTrack baked;
     baked.id = "baked";
     baked.name = "Baked";

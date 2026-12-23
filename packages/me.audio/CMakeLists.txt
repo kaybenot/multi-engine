@@ -74,6 +74,7 @@ me_add_package(
         src/AudioEngine.cpp
         src/EventNode.cpp
         src/EffectChain.cpp
+        src/ChainGraph.cpp
         src/BuiltinEffects.cpp
         src/EffectsLibrary.cpp
         src/Modulation.cpp

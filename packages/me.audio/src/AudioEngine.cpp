@@ -30,6 +30,7 @@
 // game's frames and from a timer between them.
 #include "me/assets/AssetManager.h"
 #include "me/audio/AudioEngine.h"
+#include "me/audio/ChainGraph.h"
 
 #include <algorithm>
 #include <atomic>
@@ -212,6 +213,7 @@ struct Param {
 // One clip playing: logic always, a slot of its instance's EventNode (streamed: a ma_sound) while it is real.
 struct Voice {
     int track = 0;
+    int strip = 0;  // what it plays into in its instance's node: its track, or its clip's lane (AudioEventDesc::lanes)
     int instrument = 0;
     int pass = 0;
     AssetId source = 0;
@@ -288,7 +290,8 @@ struct Instance {
     bool wantSpatial = false;
     std::unique_ptr<EventNode> node;
     uint32_t trackLatency = 0;  // frames its tracks are delayed by (the latest of their chains)
-    std::vector<float> sentTrackGain;  // instrument tracks: the gain the node was told (volume, mute, layer)
+    std::vector<uint32_t> directDelays;  // per track: frames its own sounds wait for its lanes
+    std::vector<float> sentTrackGain;  // instrument tracks and lanes: the gain the node was told (volume, mute, layer)
     float appliedGain = -1.0f, appliedPitch = -1.0f;
     bool faded = false;  // the event's fade-in was applied
     bool metering = false;  // per-track meters (setTrackMetering)
@@ -1019,6 +1022,7 @@ struct AudioEngine::Impl {
     Realized realizeVoice(Instance& inst, Voice& v, Frame nowFrame) {
         if (v.real()) return Realized::Yes;
         if (!inst.node) return Realized::NoRoom;
+        v.strip = inst.desc->stripOf(v.track, v.instrument);
         if (v.stopFrame && v.stopFrame <= nowFrame) return Realized::Over;
         const Frame elapsed = std::max<Frame>(0, nowFrame - v.startFrame);
         const double played = static_cast<double>(elapsed) * playRate(inst, v);  // source frames at the engine's rate
@@ -1037,7 +1041,7 @@ struct AudioEngine::Impl {
             // the file opens on miniaudio's job thread unless the engine loads synchronously (tests)
             sc.flags = flags | static_cast<ma_uint32>(MA_SOUND_FLAG_STREAM) | (cache.async() ? static_cast<ma_uint32>(MA_SOUND_FLAG_ASYNC) : 0u);
             sc.pInitialAttachment = inst.node->node();
-            sc.initialAttachmentInputBusIndex = static_cast<ma_uint32>(v.track);
+            sc.initialAttachmentInputBusIndex = static_cast<ma_uint32>(v.strip);
             const ma_result r = ma_sound_init_ex(&engine, &sc, sound.get());
             if (r != MA_SUCCESS) {
                 if (warnedMissing.insert(v.source).second) logWarn("audio: cannot play {}: {}", toUtf8(*v.file), ma_result_description(r));
@@ -1095,8 +1099,12 @@ struct AudioEngine::Impl {
             if (c.target == AutomationTarget::Volume) db += y;
             else semitones += y;
         }
-        gain = track.mute ? 0.0f : dbToGain(db) * v.gain;
-        if (static_cast<size_t>(v.track) < inst.layerGain.size()) gain *= inst.layerGain[static_cast<size_t>(v.track)];
+        if (v.strip != v.track) {  // a lane: the track's volume comes after its effects (stripGains)
+            gain = v.gain;
+        } else {
+            gain = track.mute ? 0.0f : dbToGain(db) * v.gain;
+            if (static_cast<size_t>(v.track) < inst.layerGain.size()) gain *= inst.layerGain[static_cast<size_t>(v.track)];
+        }
         speed = static_cast<double>(semitonesToPitch(semitones) * v.pitch * inst.basePitch * inst.userPitch);
     }
 
@@ -1119,7 +1127,7 @@ struct AudioEngine::Impl {
         if (slot < 0) return Realized::NoRoom;  // every slot of the node is in use: the next tick tries again
         EventNode::VoiceStart s;
         s.slot = slot;
-        s.track = v.track;
+        s.track = v.strip;
         s.source.samples = data->samples.data();
         s.source.frames = data->frames;
         s.source.channels = data->channels;
@@ -1242,6 +1250,17 @@ struct AudioEngine::Impl {
         for (auto& t : inst.node->mods()->targets()) t.control.store(modControl(inst, t), std::memory_order_relaxed);
     }
 
+    // The event's chain as an instance runs it: a 2D play of a 3D event (at the listener) leaves its spatializer out.
+    static std::vector<EffectElement> eventElements(const Instance& inst) {
+        std::vector<EffectElement> chain = inst.desc->chain;
+        if (inst.positioned) return chain;
+        std::vector<std::string> spatial;
+        for (const EffectElement& e : chain)
+            if (const PluginFactory* f = findPlugin(e.plugin); f && (f->info->flags & kPluginSpatial)) spatial.push_back(e.id);
+        for (const std::string& id : spatial) removeFromChain(chain, id);
+        return chain;
+    }
+
     std::unique_ptr<EffectChain> makeEventChain(const Instance& inst, uint32_t channels) const {
         const AudioEventDesc& d = *inst.desc;
         if (d.chain.empty() && !inst.positioned) return nullptr;
@@ -1255,13 +1274,7 @@ struct AudioEngine::Impl {
         cs.spatialOverride = plugin;
         cs.trackOf = &trackIndexOf;
         cs.trackUser = &d;
-        std::vector<EffectElement> chain = d.chain;
-        if (!inst.positioned)  // a 2D play of a 3D event (at the listener): its spatializer element is left out
-            std::erase_if(chain, [](const EffectElement& e) {
-                const PluginFactory* f = findPlugin(e.plugin);
-                return f && (f->info->flags & kPluginSpatial);
-            });
-        return std::make_unique<EffectChain>(chain, cs);
+        return std::make_unique<EffectChain>(eventElements(inst), cs);
     }
 
     // The index of the track with this id in an event (a sidechain of a chain of the event), or -1.
@@ -1272,16 +1285,20 @@ struct AudioEngine::Impl {
         return -1;
     }
 
-    std::unique_ptr<EffectChain> makeTrackChain(const AudioEventDesc& d, const AudioTrack& track, uint32_t channels) const {
+    // The chain of a strip: a track's instrument and effects, a lane's (AudioEventDesc::lanes). Null when it has none.
+    std::unique_ptr<EffectChain> makeStripChain(const AudioEventDesc& d, int strip, uint32_t channels) const {
+        const std::vector<EffectElement> elements = d.stripElements(strip);
+        if (elements.empty()) return nullptr;
         EffectChain::Setup cs;
         cs.sampleRate = rate;
         cs.maxFrames = 512;
         cs.channels = channels;
         cs.trackOf = &trackIndexOf;
         cs.trackUser = &d;
+        cs.outChannels = channels;
         // a track's chain hands the mix on in the mix's channels (a stereo-only effect on a mono 3D event's track
         // is fed the mono signal twice and mixed down after)
-        return std::make_unique<EffectChain>(track.elements(), cs);
+        return std::make_unique<EffectChain>(elements, cs);
     }
 
     // Whether a 3D instance can go through a mono graph: every sound of its voices is known and mono.
@@ -1323,7 +1340,10 @@ struct AudioEngine::Impl {
         setup.graph = ma_engine_get_node_graph(&engine);
         setup.channels = inst.positioned ? channels : 2u;
         setup.tracks = static_cast<uint32_t>(std::max<size_t>(1, d.tracks.size()));
-        setup.streamInputs = d.stream ? setup.tracks : 0u;
+        const std::vector<std::pair<int, int>> lanes = d.lanes();
+        for (const auto& [track, clip] : lanes) setup.lanes.push_back(track);
+        const size_t strips = setup.tracks + lanes.size();
+        setup.streamInputs = d.stream ? static_cast<uint32_t>(strips) : 0u;
         setup.sampleRate = rate;
         setup.maxFrames = 512;
         size_t clips = 0;
@@ -1331,19 +1351,28 @@ struct AudioEngine::Impl {
         setup.maxVoices = static_cast<uint32_t>(std::max<size_t>(clips * 2 + 4, 8));
         setup.chain = makeEventChain(inst, setup.channels);
         inst.spatialized = inst.positioned && setup.chain && spatialPlugin(inst) != std::string("me.panner");
-        setup.trackChains.resize(setup.tracks);
-        for (size_t t = 0; t < d.tracks.size(); ++t)
-            if (!d.tracks[t].chain.empty() || d.tracks[t].isInstrument()) setup.trackChains[t] = makeTrackChain(d, d.tracks[t], setup.channels);
+        setup.trackChains.resize(strips);
+        if (!d.tracks.empty())
+            for (size_t t = 0; t < strips; ++t) setup.trackChains[t] = makeStripChain(d, static_cast<int>(t), setup.channels);
         // tracks line up for the latency of their chains (look-ahead limiters, pitch shifters, convolution)
         uint32_t latest = 0;
-        // (a frozen or baked track's render is late by the latency it was rendered with)
-        std::vector<uint32_t> latency(setup.trackChains.size(), 0u);
+        // (lanes line up among themselves first, and the sounds that play straight into the track with them; a frozen or baked track's render is late by the latency it was rendered with)
+        std::vector<uint32_t> latency(setup.tracks, 0u);
+        setup.trackDelays.assign(strips, 0);
+        setup.directDelays.assign(setup.tracks, 0);
+        auto chainLatency = [&](size_t strip) { return setup.trackChains[strip] ? setup.trackChains[strip]->latencyFrames() : 0u; };
+        for (size_t l = 0; l < lanes.size(); ++l) {
+            uint32_t& direct = setup.directDelays[static_cast<size_t>(lanes[l].first)];
+            direct = std::max(direct, chainLatency(setup.tracks + l));
+        }
+        for (size_t l = 0; l < lanes.size(); ++l)
+            setup.trackDelays[setup.tracks + l] = setup.directDelays[static_cast<size_t>(lanes[l].first)] - chainLatency(setup.tracks + l);
+        inst.directDelays = setup.directDelays;
         for (size_t t = 0; t < latency.size(); ++t) {
-            latency[t] = setup.trackChains[t] ? setup.trackChains[t]->latencyFrames() : 0u;
+            latency[t] = setup.directDelays[t] + chainLatency(t);
             if (t < d.tracks.size() && d.tracks[t].latency > 0.0f) latency[t] += static_cast<uint32_t>(std::lround(d.tracks[t].latency * static_cast<float>(setup.sampleRate)));
             latest = std::max(latest, latency[t]);
         }
-        setup.trackDelays.assign(setup.tracks, 0);
         for (size_t t = 0; t < latency.size(); ++t) setup.trackDelays[t] = latest - latency[t];
         inst.trackLatency = latest;
         // sends: one output per bus a track sends to
@@ -1387,6 +1416,7 @@ struct AudioEngine::Impl {
         ma_node_attach_output_bus(inst.node->node(), 0, busNode, 0);
         for (size_t k = 0; k < sendBuses.size(); ++k)
             ma_node_attach_output_bus(inst.node->node(), static_cast<ma_uint32>(k + 1), reinterpret_cast<ma_node*>(sendBuses[k]->group.get()), 0);
+        stripGains(inst);
         inst.real = true;
         inst.appliedGain = inst.appliedPitch = -1.0f;
         applyInstance(inst);
@@ -1612,7 +1642,7 @@ struct AudioEngine::Impl {
             if (c.target == AutomationTarget::Volume) db += y;
             else semitones += y;
         }
-        ma_sound_set_volume(v.sound.get(), track.mute ? 0.0f : dbToGain(db) * v.gain);
+        ma_sound_set_volume(v.sound.get(), v.strip != v.track ? v.gain : track.mute ? 0.0f : dbToGain(db) * v.gain);
         // the instance's pitch is applied here, on each voice: groups do not resample (a group's resampler would
         // keep the last sample of what played into it and let it out, as a click, when the next sound starts)
         ma_sound_set_pitch(v.sound.get(), semitonesToPitch(semitones) * v.pitch * inst.basePitch * inst.userPitch);
@@ -1897,7 +1927,7 @@ struct AudioEngine::Impl {
         std::erase_if(inst.voices, [](const std::unique_ptr<Voice>& v) { return v->instrument < 0; });
         if (kind != TransitionKind::Ring && inst.node)  // notes the jump cuts get their note-off there
             for (size_t t = 0; t < inst.desc->tracks.size(); ++t)
-                if (inst.desc->tracks[t].isInstrument()) inst.node->note(static_cast<int>(t), kind == TransitionKind::Cut ? at : at + fade, 255, 0);
+                if (inst.desc->tracks[t].isInstrument()) notesOff(inst, static_cast<int>(t), kind == TransitionKind::Cut ? at : at + fade);
         inst.previous = {true, at, inst.baseFrame, inst.loop, inst.releasedPass};
         const AudioEventDesc& d = *inst.desc;
         inst.baseFrame = at - frames(inst.jump.to);
@@ -2032,28 +2062,44 @@ struct AudioEngine::Impl {
         return end;
     }
 
-    // The notes of instrument tracks for the next lookahead: walks the timeline as the clock does, and sends each
-    // note that starts in it with its frame and the frame of its end (clipped to its clip).
-    // Instrument tracks: their volume, volume automation, mute and layer gain, as clip voices get them (voiceLevels).
-    void instrumentGains(Instance& inst) {
+    // A note for a strip's instrument (velocity 0: its end; key 255: the end of all). A track's own instrument waits for
+    // the track's lanes, as its sounds do.
+    void sendNote(Instance& inst, int strip, Frame frame, int key, int velocity) {
+        if (static_cast<size_t>(strip) < inst.directDelays.size()) frame += inst.directDelays[static_cast<size_t>(strip)];
+        inst.node->note(strip, frame, key, velocity);
+    }
+    void notesOff(Instance& inst, int track, Frame frame) {
+        sendNote(inst, track, frame, 255, 0);
+        const auto lanes = inst.desc->lanes();
+        for (size_t l = 0; l < lanes.size(); ++l)
+            if (lanes[l].first == track) sendNote(inst, static_cast<int>(inst.desc->tracks.size() + l), frame, 255, 0);
+    }
+
+    // Instrument tracks and lanes: the track's volume, volume automation, mute and layer gain, as clip voices get them (voiceLevels).
+    void stripGains(Instance& inst) {
         if (!inst.node) return;
         const AudioEventDesc& d = *inst.desc;
-        if (inst.sentTrackGain.size() != d.tracks.size()) inst.sentTrackGain.assign(d.tracks.size(), -1.0f);
-        for (size_t t = 0; t < d.tracks.size(); ++t) {
+        const std::vector<std::pair<int, int>> lanes = d.lanes();
+        const size_t strips = d.tracks.size() + lanes.size();
+        if (inst.sentTrackGain.size() != strips) inst.sentTrackGain.assign(strips, -1.0f);
+        for (size_t s = 0; s < strips; ++s) {
+            const size_t t = s < d.tracks.size() ? s : static_cast<size_t>(lanes[s - d.tracks.size()].first);
             const AudioTrack& track = d.tracks[t];
-            if (!track.isInstrument()) continue;
+            if (s == t && !track.isInstrument()) continue;
             float db = track.volumeDb;
             for (const AutomationCurve& c : track.automation)
                 if (c.target == AutomationTarget::Volume) db += c.evaluate(paramValue(inst, c.parameter));
             float gain = track.mute ? 0.0f : dbToGain(db);
             if (t < inst.layerGain.size()) gain *= inst.layerGain[t];
-            if (gain != inst.sentTrackGain[t]) {
-                inst.node->setTrackGain(static_cast<int>(t), gain);
-                inst.sentTrackGain[t] = gain;
+            if (gain != inst.sentTrackGain[s]) {
+                inst.node->setTrackGain(static_cast<int>(s), gain);
+                inst.sentTrackGain[s] = gain;
             }
         }
     }
 
+    // The notes of instrument tracks for the next lookahead: walks the timeline as the clock does, and sends each
+    // note that starts in it with its frame and the frame of its end (clipped to its clip).
     void scheduleNotes(Instance& inst, Frame nowFrame) {
         const AudioEventDesc& d = *inst.desc;
         const Frame upTo = nowFrame + frames(kLookahead);
@@ -2067,11 +2113,13 @@ struct AudioEngine::Impl {
             for (size_t t = 0; t < d.tracks.size(); ++t) {
                 const AudioTrack& track = d.tracks[t];
                 if (!track.isInstrument() || track.mute) continue;
-                for (const AudioClip& clip : track.clips) {
+                for (size_t c = 0; c < track.clips.size(); ++c) {
+                    const AudioClip& clip = track.clips[c];
                     const AudioPattern* pattern = clip.pattern.empty() ? nullptr : d.findPattern(clip.pattern);
                     if (!pattern || pattern->notes.empty()) continue;
                     const double clipEnd = clip.length > 0.0f ? clip.end() : clip.start + map.timeOfBeat(map.beatAt(clip.start) + pattern->length) - clip.start;
                     if (clip.start >= b || clipEnd <= a) continue;
+                    const int strip = d.stripOf(static_cast<int>(t), static_cast<int>(c));
                     const double beat0 = map.beatAt(clip.start);
                     const double len = std::max(0.25f, pattern->length);
                     // the pattern's passes that reach into [a, b)
@@ -2085,8 +2133,8 @@ struct AudioEngine::Impl {
                             if (at < a - 1e-9 || at >= b - 1e-9 || at < clip.start - 1e-9 || at >= clipEnd - 1e-9) continue;
                             const double end = std::min(map.timeOfBeat(passBeat + n.start + n.length), clipEnd);
                             const Frame on = f0 + frames(at - a);
-                            inst.node->note(static_cast<int>(t), on, n.key, n.velocity);
-                            inst.node->note(static_cast<int>(t), on + std::max<Frame>(1, frames(end - at)), n.key, 0);
+                            sendNote(inst, strip, on, n.key, n.velocity);
+                            sendNote(inst, strip, on + std::max<Frame>(1, frames(end - at)), n.key, 0);
                         }
                     }
                 }
@@ -2209,8 +2257,8 @@ struct AudioEngine::Impl {
         for (auto& [name, p] : inst.params) p.step(dt);
         if (inst.music || inst.metronome || !inst.desc->transitions.empty()) tickMusic(inst, nowFrame, dt);
         inst.pending = schedule(inst, nowFrame);
+        if (inst.real) stripGains(inst);  // (before the notes: the node takes the first gain at once)
         if (inst.real && !inst.desc->patterns.empty()) {
-            instrumentGains(inst);  // (before the notes: the node takes the first gain at once)
             scheduleNotes(inst, instanceNow(inst, nowFrame));
             // an event of notes plays on while its timeline has notes to come (or loops)
             if (!inst.pending) inst.pending = inst.loop.on ? inst.releasedPass == INT_MAX : timelineAtFrame(inst, instanceNow(inst, nowFrame)).second < notesEnd(*inst.desc);
@@ -3453,6 +3501,14 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
     if (!inst.node) return;
     // the node: values change in place, a new shape of a chain crossfades, other changes make it again
     bool remake = d.tracks.size() != old->tracks.size() || d.stream != old->stream || d.bus != old->bus || d.spatial != old->spatial;
+    const std::vector<std::pair<int, int>> lanes = d.lanes();
+    if (lanes != old->lanes()) remake = true;
+    for (size_t l = 0; l < lanes.size() && !remake; ++l) {  // the same clips, still with (or without) the track's instrument
+        const auto [t, c] = lanes[l];
+        const AudioClip& a = d.tracks[static_cast<size_t>(t)].clips[static_cast<size_t>(c)];
+        const AudioClip& b = old->tracks[static_cast<size_t>(t)].clips[static_cast<size_t>(c)];
+        remake = a.id != b.id || a.pattern.empty() != b.pattern.empty();
+    }
     for (size_t t = 0; t < d.tracks.size() && !remake; ++t) {
         const auto& a = d.tracks[t].sends;
         const auto& b = old->tracks[t].sends;
@@ -3467,31 +3523,33 @@ void AudioEngine::updateEvent(InstanceId id, std::shared_ptr<const AudioEventDes
     }
     const uint32_t channels = inst.node->channels();
     if (EffectChain* c = inst.node->chain()) {
-        std::vector<EffectElement> chain = d.chain;
+        const std::vector<EffectElement> chain = Impl::eventElements(inst);
         if (c->sameShape(chain)) c->setValues(chain);
         else inst.node->swapChain(-1, m.makeEventChain(inst, channels));
     }
-    for (size_t t = 0; t < d.tracks.size(); ++t) {
-        const AudioTrack& track = d.tracks[t];
+    const size_t strips = d.tracks.size() + lanes.size();
+    for (size_t t = 0; t < strips; ++t) {
         if (EffectChain* c = inst.node->trackChain(static_cast<int>(t))) {
-            if (const std::vector<EffectElement> elements = track.elements(); c->sameShape(elements)) {
+            if (const std::vector<EffectElement> elements = d.stripElements(static_cast<int>(t)); c->sameShape(elements)) {
                 c->setValues(elements);
             } else {
-                auto next = m.makeTrackChain(d, track, channels);
-                if (next->latencyFrames() != c->latencyFrames()) {  // the tracks' alignment changes: the node is made again
+                auto next = m.makeStripChain(d, static_cast<int>(t), channels);
+                if (!next || next->latencyFrames() != c->latencyFrames()) {  // the tracks' alignment changes: the node is made again
                     m.unrealize(inst);
                     return;
                 }
                 inst.node->swapChain(static_cast<int>(t), std::move(next));
             }
         }
+        if (t >= d.tracks.size()) continue;
+        const AudioTrack& track = d.tracks[t];
         for (size_t s = 0; s < track.sends.size(); ++s)
             if (track.sends[s].levelDb != old->tracks[t].sends[s].levelDb) inst.node->setSendGain(static_cast<int>(t), static_cast<int>(s), dbToGain(track.sends[s].levelDb));
     }
     // modulations: made again against the chains as they are now (sources keep their state)
     {
         std::vector<EffectChain*> tracks;
-        for (size_t t = 0; t < d.tracks.size(); ++t) tracks.push_back(inst.node->trackChain(static_cast<int>(t)));
+        for (size_t t = 0; t < strips; ++t) tracks.push_back(inst.node->trackChain(static_cast<int>(t)));
         inst.node->swapMods(m.makeMods(inst, inst.node->chain(), tracks, inst.node->mods()));
         inst.sentBase = INT64_MIN;  // the new program learns the timeline at the next tick
         inst.sentPass = -2;
@@ -3546,7 +3604,7 @@ std::vector<std::array<float, 2>> AudioEngine::takeTrackPeaks(InstanceId id) {
     std::vector<std::array<float, 2>> out;
     auto it = impl_->instances.find(id);
     if (it == impl_->instances.end() || !it->second->node) return out;
-    const size_t tracks = std::max<size_t>(1, it->second->desc->tracks.size());
+    const size_t tracks = std::max<size_t>(1, it->second->desc->tracks.size()) + it->second->desc->lanes().size();
     for (size_t t = 0; t < tracks; ++t)
         out.push_back({it->second->node->takeTrackPeak(static_cast<int>(t), 0), it->second->node->takeTrackPeak(static_cast<int>(t), 1)});
     return out;
@@ -3921,6 +3979,18 @@ std::vector<CostInfo> AudioEngine::costs() {
             if (d.tracks[t].isInstrument() && chain && chain->instrument()) track.voices = static_cast<int>(std::lround(chain->readout(0, 0)));
             elements(chain, blocks, track.elements);
             c.tracks.push_back(std::move(track));
+        }
+        const auto lanes = d.lanes();  // a clip's own effects count to its track
+        for (size_t l = 0; l < lanes.size(); ++l) {
+            const int strip = static_cast<int>(d.tracks.size() + l);
+            CostInfo::Track& track = c.tracks[static_cast<size_t>(lanes[l].first)];
+            track.ms += blocks ? static_cast<float>(static_cast<double>(node.takeTrackCost(strip)) / 1e6 / blocks) : 0.0f;
+            EffectChain* chain = node.trackChain(strip);
+            if (chain && chain->instrument()) track.voices = std::max(0, track.voices) + static_cast<int>(std::lround(chain->readout(0, 0)));
+            const size_t first = track.elements.size();
+            elements(chain, blocks, track.elements);
+            const AudioClip& clip = d.tracks[static_cast<size_t>(lanes[l].first)].clips[static_cast<size_t>(lanes[l].second)];
+            for (size_t e = first; e < track.elements.size(); ++e) track.elements[e].id = clip.id + "." + track.elements[e].id;
         }
         elements(node.chain(), blocks, c.chain);
         out.push_back(std::move(c));

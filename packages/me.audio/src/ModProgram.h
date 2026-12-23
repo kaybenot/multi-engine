@@ -20,7 +20,7 @@ class ModProgram {
 public:
     struct Target {
         ModTargetKind kind = ModTargetKind::None;
-        int track = -1;    // TrackVolume / TrackPitch, or the chain of a Param (-1: the event's)
+        int track = -1;    // TrackVolume / TrackPitch, or the chain of a Param (-1: the event's; a clip's: its strip, AudioEventDesc::stripOf)
         int element = -1;  // Param: the element's index in its chain (as EffectChain::find gives it)
         int param = -1;    // Param: the parameter's index
         ModUnit unit = ModUnit::Range;

@@ -318,7 +318,8 @@ public:
     // stunned): until the mixer is loaded again. An active snapshot that moves the same parameter wins. False when
     // the bus, the element or the parameter is not there.
     bool setBusEffectParameter(std::string_view bus, const std::string& elementId, const std::string& paramId, float value);
-    // The same for an effect of a playing instance: of a track's chain (track >= 0) or of the event's (-1).
+    // The same for an effect of a playing instance: of a track's chain (track >= 0; a clip's own effects by its strip,
+    // AudioEventDesc::stripOf) or of the event's (-1).
     float readout(InstanceId id, int track, const std::string& elementId, int index);
     // A plugin is unregistered: every chain that has it is made again without it (PluginRegistry calls it).
     void pluginRemoved(const char* id);
@@ -326,7 +327,8 @@ public:
     // ---- meters of an instance's tracks (the editor's preview; off by default, they cost a little in the mix)
     void setTrackMetering(InstanceId id, bool on);
     // The highest sample of each track's two channels since the last call (linear, 1 = full scale), after the
-    // track's volume and before the event's. Empty while the instance is not mixed.
+    // track's volume and before the event's; then of each clip with effects of its own (AudioEventDesc::lanes). Empty
+    // while the instance is not mixed.
     std::vector<std::array<float, 2>> takeTrackPeaks(InstanceId id);
 
     // ---- snapshots of Mixer.json: blend in / out with their fades
