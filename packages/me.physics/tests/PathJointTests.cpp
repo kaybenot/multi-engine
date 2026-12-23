@@ -88,7 +88,6 @@ struct Scene {
         j.type = static_cast<uint32_t>(JointKind::Path);
         j.spline = on;
         j.pathTurn = static_cast<uint32_t>(turn);
-j.positionIterations = getenv("PI") ? atoi(getenv("PI")) : 0;
         *world->add<Joint>(e) = j;
         return *world->get<Joint>(e);
     }
@@ -471,6 +470,49 @@ void testMovingCurve() {
 }
 
 // Too fast through a bend: it derails (JointBroken), and can be put back.
+// Another collider while it rides: the body lives on with a new shape and center of mass, the joint is made again on it.
+void testNewShape() {
+    std::printf("a cart that gets another shape on the way\n");
+    Scene s;
+    const EntityId track = s.spline(circle(10, 12), true);
+    const EntityId cart = s.body({10, 0, 0}, {1, 1, 2});
+    Joint& j = s.ride(cart, track);
+    j.anchor = {0, -0.5f, 0};
+    j.axis = {0, 0, -1};
+    j.normal = {0, 1, 0};
+    j.motor = static_cast<uint32_t>(JointMotor::Velocity);
+    j.motorTarget = 5.0f;
+    j.motorStrength = 1e6f;
+    s.run(3.0f);
+    const auto curve = splineCurve(*s.world, track);
+    float worstOff = 0.0f, worstTurn = 0.0f, worstStep = 0.0f, last = s.joint(cart).position;
+    for (int i = 0; i < 120; ++i) {
+        if (i == 30) {  // a tall load on one side
+            Collider& c = *s.world->get<Collider>(cart);
+            c.size = {1, 3, 2};
+            c.center = {0.4f, 1.0f, 0.3f};
+        }
+        if (i == 60) {  // and one more shape (Collider.body)
+            const EntityId part = s.world->create();
+            *s.world->add<Transform>(part) = s.at(cart);
+            Collider c;
+            c.size = {1, 1, 1};
+            c.center = {0, 0, 1.5f};
+            c.body = cart;
+            *s.world->add<Collider>(part) = c;
+        }
+        s.tick();
+        const float now = s.joint(cart).position;
+        worstStep = std::max(worstStep, std::abs(std::remainder(now - last, curve->length()) - 5.0f * s.dt));
+        last = now;
+        const SplinePlace place = curve->at(now);
+        worstOff = std::max(worstOff, length(s.at(cart).position + rotate(s.at(cart).rotation, {0, -0.5f, 0}) - place.position));
+        worstTurn = std::max(worstTurn, degrees(s.at(cart).rotation, place.rotation()));
+    }
+    std::printf("  at most %.1f mm off, %.2f degrees behind, %.1f mm more or less a tick\n", worstOff * 1000, worstTurn, worstStep * 1000);
+    CHECK(worstOff < 0.02f && worstTurn < 2.0f && worstStep < 0.03f);
+}
+
 void testDerail() {
     std::printf("path joint: derailing\n");
     for (const float speed : {6.0f, 14.0f}) {
@@ -681,6 +723,7 @@ int main() {
     testLift();
     testTurns();
     testMovingCurve();
+    testNewShape();
     testDerail();
     testEveryJoint();
     testClients();

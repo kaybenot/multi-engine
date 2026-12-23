@@ -4,11 +4,18 @@ using System.Runtime.InteropServices;
 namespace MultiEngine;
 
 /// <summary>Where a ray (<see cref="Physics.Raycast"/>) or a moving sphere (<see cref="Physics.SphereCast"/>) hit a collider.</summary>
-/// <param name="Entity">The entity whose collider was hit.</param>
+/// <param name="Entity">The entity whose body was hit.</param>
 /// <param name="Point">The hit point in world space.</param>
 /// <param name="Normal">The surface normal at the hit point (unit length, pointing out of the collider).</param>
 /// <param name="Distance">Raycast: from the origin to <paramref name="Point"/>. SphereCast: how far the sphere's center moved. In meters.</param>
-public readonly record struct RaycastHit(EntityId Entity, Vector3 Point, Vector3 Normal, float Distance);
+public readonly record struct RaycastHit(EntityId Entity, Vector3 Point, Vector3 Normal, float Distance)
+{
+    /// <summary>
+    /// The entity whose <see cref="Collider"/> was hit. The same as <see cref="Entity"/>, or one of the parts of a body with
+    /// several shapes (<see cref="Collider.Body"/>): a car's door, a boss's weak spot.
+    /// </summary>
+    public EntityId Part { get; init; }
+}
 
 /// <summary>
 /// Physics queries and forces for game code: <c>Physics.Raycast(...)</c> in any system. Acts on the
@@ -43,13 +50,13 @@ public static unsafe class Physics
         float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         float* r = stackalloc float[7];
-        uint entity = 0;
-        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value, (layers ?? LayerMask.All).Bits, r, &entity) == 0)
+        uint* entity = stackalloc uint[2];
+        if (NativeRaycast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value, (layers ?? LayerMask.All).Bits, r, entity) == 0)
         {
             hit = default;
             return false;
         }
-        hit = new RaycastHit(new EntityId(entity), new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), r[6]);
+        hit = new RaycastHit(new EntityId(entity[0]), new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), r[6]) { Part = new EntityId(entity[1]) };
         return true;
     }
 
@@ -144,15 +151,42 @@ public static unsafe class Physics
         float* o = stackalloc float[3] { origin.X, origin.Y, origin.Z };
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         float* r = stackalloc float[7];
-        uint entity = 0;
+        uint* entity = stackalloc uint[2];
         if (NativeSphereCast((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, radius, d, maxDistance, ignore.Value,
-                             (layers ?? LayerMask.All).Bits, r, &entity) == 0)
+                             (layers ?? LayerMask.All).Bits, r, entity) == 0)
         {
             hit = default;
             return false;
         }
-        hit = new RaycastHit(new EntityId(entity), new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), r[6]);
+        hit = new RaycastHit(new EntityId(entity[0]), new Vector3(r[0], r[1], r[2]), new Vector3(r[3], r[4], r[5]), r[6]) { Part = new EntityId(entity[1]) };
         return true;
+    }
+
+    /// <summary>
+    /// Gives a body one more shape: a new entity with <paramref name="collider"/>, whose <see cref="Collider.Body"/> is the body.
+    /// <see cref="Collider.Center"/> and <see cref="Collider.Rotation"/> say where it sits in the body's space. The entity has no
+    /// Transform, so a body on the move costs nothing more on the network. A part made from a model (Mesh, ConvexHull) sits at the
+    /// body's origin: to place one, give its entity a Transform and an <see cref="Attachment"/> to the body.
+    /// </summary>
+    /// <param name="world">The server's world.</param>
+    /// <param name="body">The entity whose body gets the shape: one with a <see cref="RigidBody"/> or a <see cref="Collider"/>.</param>
+    /// <param name="collider">The shape.</param>
+    /// <returns>The new entity: change its Collider to change the shape, destroy it to take the shape away. Destroy it with the body.</returns>
+    /// <example>
+    /// <code>
+    /// var table = World.Create();
+    /// World.Add(table, new Transform { Position = position, Scale = Vector3.One, Rotation = Quaternion.Identity });
+    /// World.Add(table, new RigidBody { Mass = 20 });
+    /// World.AddCollider(table, Collider.Box(new Vector3(2, 0.1f, 1)) with { Center = new Vector3(0, 0.95f, 0) });
+    /// foreach (float x in (ReadOnlySpan&lt;float&gt;)[-0.9f, 0.9f])
+    ///     World.AddCollider(table, Collider.Box(new Vector3(0.1f, 0.9f, 1)) with { Center = new Vector3(x, 0.45f, 0) });
+    /// </code>
+    /// </example>
+    public static EntityId AddCollider(this World world, EntityId body, in Collider collider)
+    {
+        var part = world.Create();
+        world.Add(part, collider.OnBody(body));
+        return part;
     }
 
     [DllImport("me.physics", EntryPoint = "mePhysicsRaycastAll")]
@@ -182,13 +216,13 @@ public static unsafe class Physics
     private const int HitFloats = 7;    // point, normal, distance
     private const int StackHits = 32;   // queries with more room than this allocate
 
-    // The hits a query wrote (7 floats and an entity each) as results.
+    // The hits a query wrote (7 floats, whose body and whose collider each) as results.
     private static int CollectHits(Span<RaycastHit> results, float* hits, uint* entities, int count)
     {
         for (int i = 0; i < count; i++)
         {
             float* h = hits + i * HitFloats;
-            results[i] = new RaycastHit(new EntityId(entities[i]), new Vector3(h[0], h[1], h[2]), new Vector3(h[3], h[4], h[5]), h[6]);
+            results[i] = new RaycastHit(new EntityId(entities[2 * i]), new Vector3(h[0], h[1], h[2]), new Vector3(h[3], h[4], h[5]), h[6]) { Part = new EntityId(entities[2 * i + 1]) };
         }
         return count;
     }
@@ -223,7 +257,7 @@ public static unsafe class Physics
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         int room = results.Length;
         Span<float> hits = room <= StackHits ? stackalloc float[StackHits * HitFloats] : new float[room * HitFloats];
-        Span<uint> entities = room <= StackHits ? stackalloc uint[StackHits] : new uint[room];
+        Span<uint> entities = room <= StackHits ? stackalloc uint[StackHits * 2] : new uint[room * 2];
         fixed (float* h = hits)
         fixed (uint* e = entities)
             return CollectHits(results, h, e, NativeRaycastAll((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, o, d, maxDistance, ignore.Value,
@@ -277,7 +311,7 @@ public static unsafe class Physics
         float* d = stackalloc float[3] { direction.X, direction.Y, direction.Z };
         int room = results.Length;
         Span<float> hits = room <= StackHits ? stackalloc float[StackHits * HitFloats] : new float[room * HitFloats];
-        Span<uint> entities = room <= StackHits ? stackalloc uint[StackHits] : new uint[room];
+        Span<uint> entities = room <= StackHits ? stackalloc uint[StackHits * 2] : new uint[room * 2];
         fixed (float* h = hits)
         fixed (uint* e = entities)
             return CollectHits(results, h, e, NativeCastCollider((void*)CurrentWorld.NativeHost, CurrentWorld.IsServer ? 1 : 0, &shape, sizeof(Collider), p, q, d,

@@ -13,9 +13,9 @@
 using namespace me;
 
 // host: MapInstance* (a server world, isServer != 0) or ClientHost*. layerMask: bit n = layer n.
-// outHit7 = point xyz, normal xyz, distance. 1 = hit.
+// outHit7 = point xyz, normal xyz, distance; outEntity2 = whose body, whose collider. 1 = hit.
 extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
-                                               uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity) {
+                                               uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity2) {
     if (!host) return 0;
     PhysicsWorld* physics = isServer ? static_cast<MapInstance*>(host)->physics() : static_cast<ClientHost*>(host)->physics();
     RaycastHit hit;
@@ -23,7 +23,8 @@ extern "C" ME_EXPORT int32_t mePhysicsRaycast(void* host, int32_t isServer, cons
         return 0;
     const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
     std::memcpy(outHit7, values, sizeof(values));
-    *outEntity = hit.entity;
+    outEntity2[0] = hit.entity;
+    outEntity2[1] = hit.part;
     return 1;
 }
 
@@ -60,14 +61,15 @@ extern "C" ME_EXPORT int32_t mePhysicsOverlapBox(void* host, int32_t isServer, c
 
 // Like mePhysicsRaycast, with a sphere of `radius` moving along the ray. 1 = hit.
 extern "C" ME_EXPORT int32_t mePhysicsSphereCast(void* host, int32_t isServer, const float* origin3, float radius, const float* direction3, float maxDistance,
-                                                  uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity) {
+                                                  uint32_t ignore, uint32_t layerMask, float* outHit7, uint32_t* outEntity2) {
     PhysicsWorld* physics = physicsOf(host, isServer);
     RaycastHit hit;
     if (!physics || !physics->sphereCast({origin3[0], origin3[1], origin3[2]}, radius, {direction3[0], direction3[1], direction3[2]}, maxDistance, hit, ignore, layerMask))
         return 0;
     const float values[7] = {hit.point.x, hit.point.y, hit.point.z, hit.normal.x, hit.normal.y, hit.normal.z, hit.distance};
     std::memcpy(outHit7, values, sizeof(values));
-    *outEntity = hit.entity;
+    outEntity2[0] = hit.entity;
+    outEntity2[1] = hit.part;
     return 1;
 }
 
@@ -120,7 +122,8 @@ int32_t writeHits(const std::vector<RaycastHit>& found, size_t n, float* hits, u
         const RaycastHit& h = found[i];
         const float values[kHitFloats] = {h.point.x, h.point.y, h.point.z, h.normal.x, h.normal.y, h.normal.z, h.distance};
         std::memcpy(hits + i * kHitFloats, values, sizeof(values));
-        entities[i] = h.entity;
+        entities[2 * i] = h.entity;  // whose body, whose collider
+        entities[2 * i + 1] = h.part;
     }
     return static_cast<int32_t>(n);
 }

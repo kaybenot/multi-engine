@@ -1,5 +1,7 @@
 #include "me/animation/WheelBones.h"
 
+#include "me/animation/AnimationClip.h"
+
 namespace me::anim {
 
 void applyWheelBones(const Skeleton& skeleton, const std::vector<WheelBonePose>& wheels, std::vector<BoneTransform>& local, std::vector<Mat34>& model) {

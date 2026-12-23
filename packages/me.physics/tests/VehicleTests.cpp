@@ -328,6 +328,43 @@ static void testKinds() {
     CHECK(gone.physics->vehicleCount() == 0);
 }
 
+// The body's colliders change while it drives (a load on the back, then it falls off): it goes on at its speed and in
+// its gear, and stands on its wheels with the new weight distribution.
+static void testLoad() {
+    std::printf("vehicles: a load on and off\n");
+    Sim s;
+    const Car car = addCar(*s.world, {0, 0, 0});
+    s.run(0.5f);
+    s.drive(car).throttle = 1.0f;
+    s.run(5.0f);
+    const float speed = s.state(car).speed, rpm = s.state(car).rpm, spin = s.wheel(car, 2).spin;
+    const int gear = s.state(car).gear;
+    CHECK(speed > 10.0f && gear > 1);
+    const EntityId load = s.world->create();
+    *s.world->add<Transform>(load) = Transform{};
+    Attachment a;
+    a.parent = car.body;
+    a.localPosition = {0, 1.1f, 1.4f};
+    *s.world->add<Attachment>(load) = a;
+    Collider c;
+    c.size = {1.6f, 0.6f, 1.0f};
+    c.body = car.body;
+    *s.world->add<Collider>(load) = c;
+    s.run(kTick);
+    CHECK(s.physics->vehicleCount() == 1);
+    CHECK(std::abs(s.state(car).speed - speed) < 1.0f && s.state(car).gear == gear && std::abs(s.state(car).rpm - rpm) < 0.15f);
+    CHECK(s.wheel(car, 2).spin != spin);
+    s.run(1.0f);
+    CHECK(s.state(car).speed > speed && std::abs(s.at(car.body).position.y) < 0.15f);
+    s.world->destroy(load);
+    s.run(kTick);
+    CHECK(s.state(car).speed > speed && s.state(car).gear >= gear);
+    s.drive(car).throttle = 0.0f;
+    s.drive(car).brake = 1.0f;
+    s.run(8.0f);
+    CHECK(std::abs(s.state(car).speed) < 0.05f && std::abs(s.at(car.body).position.y) < 0.02f);
+}
+
 static void testPedestrian() {
     // A person in the way does not stop a car, and wheels do not climb people.
     Sim s;
@@ -661,7 +698,7 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Test tests[] = {
-        {"rest", testRest},           {"driving", testDriving},       {"kinds", testKinds},   {"pedestrian", testPedestrian}, {"snapshot", testSnapshot},
+        {"rest", testRest},           {"driving", testDriving},       {"kinds", testKinds},   {"load", testLoad}, {"pedestrian", testPedestrian}, {"snapshot", testSnapshot},
         {"prediction", testPrediction}, {"crates", testCrates}, {"rates", testRates}, {"traffic", testTraffic},
     };
     for (const Test& t : tests) {

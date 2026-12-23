@@ -18,12 +18,20 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
+#include "ColliderShapes.h"
 #include "me/physics/PhysicsComponents.h"
 
 namespace me::physics {
 
-// The entity whose collider a part of a body is.
-inline EntityId entityOf(const JPH::Body& body, const JPH::SubShapeID& /*part*/) { return static_cast<EntityId>(body.GetUserData()); }
+// A body's user data: the entity it belongs to, and whose collider its shape is while it has only one (above: a body may have no
+// collider of its own, Collider.body).
+inline uint64_t bodyUserData(EntityId body, EntityId onlyPart) { return static_cast<uint64_t>(onlyPart) << 32 | body; }
+inline EntityId entityOf(const JPH::Body& body) { return static_cast<EntityId>(body.GetUserData()); }
+// The entity whose collider a hit is on: the body's own, or the one of a part.
+inline EntityId partOf(const JPH::Body& body, const JPH::SubShapeID& id) {
+    const auto only = static_cast<EntityId>(body.GetUserData() >> 32);
+    return partAt(body.GetShape(), id, only != kInvalidEntity ? only : entityOf(body));
+}
 
 class ContactRules final : public JPH::ContactListener, public JPH::CharacterContactListener {
 public:
@@ -35,7 +43,9 @@ public:
     // Surfaces for the next step: beginSurfaces, then one call for each PhysicsSurface, then endSurfaces, which returns the
     // entities whose surface came, went or changed (what lies on them has to wake up).
     void beginSurfaces();
-    void setSurface(EntityId e, const PhysicsSurface& surface, Vec3 position, const Quat& rotation);
+    // `partOf`: e is one shape of that entity's body (Collider.body): its surface counts there in place of the body's.
+    void setSurface(EntityId e, const PhysicsSurface& surface, Vec3 position, const Quat& rotation, EntityId partOf = kInvalidEntity);
+    // Entities of bodies.
     const std::vector<EntityId>& endSurfaces();
 
     void setReporting(EntityId e, bool on);  // RigidBody.reportContacts
@@ -63,6 +73,8 @@ private:
         JPH::Vec3 velocity = JPH::Vec3::sZero(), spin = JPH::Vec3::sZero();  // world space
         JPH::Vec3 oneWay = JPH::Vec3::sZero();                               // unit length, or zero: solid
         SurfaceCombine friction = SurfaceCombine::Default, restitution = SurfaceCombine::Default;
+        EntityId body = kInvalidEntity;                // a part's: the friction and bounce below are used, not the body's
+        float ownFriction = 0.0f, ownRestitution = 0.0f;
         uint64_t key = 0;
     };
     struct Touch {  // seen during a step; a < b
@@ -81,6 +93,12 @@ private:
         const auto it = surfaces_.find(e);
         return it != surfaces_.end() ? &it->second : nullptr;
     }
+    // Of the part that is touched, or of its body.
+    const Surface* surfaceOf(const JPH::Body& body, const JPH::SubShapeID& id) const {
+        if (anyPart_)
+            if (const Surface* s = surfaceOf(partOf(body, id))) return s;
+        return surfaceOf(entityOf(body));
+    }
     void applySurfaces(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) const;
     void record(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, const JPH::ContactSettings& settings);
     void collect(std::vector<CollisionStarted>& started, std::vector<CollisionEnded>& ended);
@@ -89,7 +107,7 @@ private:
     JPH::ContactListener& pairs_;
     float stepDt_ = 1.0f / 60.0f;
     std::unordered_map<EntityId, Surface> surfaces_, before_;
-    bool anyOneWay_ = false;
+    bool anyOneWay_ = false, anyPart_ = false;
     std::vector<EntityId> changed_;
     std::unordered_set<EntityId> reporting_;
     std::map<Pair, Touching> touching_;

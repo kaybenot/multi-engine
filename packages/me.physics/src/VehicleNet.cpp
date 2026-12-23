@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "Vehicles.h"
 #include "me/core/Hash.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"

@@ -49,6 +49,52 @@ public sealed class CrateSystem : ServerSystem
 
 Colliders can also be added in the editor: select an entity, Add Component → Collider, and **Fit to model** sizes the shape to its mesh. Scene view → Gizmos → *Show all colliders* draws them.
 
+In the Scene view the **Edit collider** tool (tool palette, group Physics) shows dots on the outline of the selected collider: drag one to resize the shape on that side (Shift: both sides at once). Its gizmo moves the shape or turns it; the entity and its model stay where they are.
+
+## Shapes
+
+| Shape | C# | For |
+|---|---|---|
+| Box, Sphere, Capsule | `Collider.Box`, `Collider.Sphere`, `Collider.Capsule` | most things; the cheapest ones |
+| Cylinder | `Collider.Cylinder(radius, height)` | barrels, pillars, coins, wheels (`.Turned(...)` lays it down) |
+| Tapered cylinder | `Collider.TaperedCylinder(radius, topRadius, height)`, `Collider.Cone` | buckets, traffic cones |
+| Tapered capsule | `Collider.TaperedCapsule(radius, topRadius, height)` | limbs, bottles |
+| Convex hull | `Collider.ConvexHull()` | rocks and props: the model without its hollows, also for bodies that move |
+| Mesh | `Collider.FromMesh()` | level geometry, exactly as it looks ([below](#colliding-as-the-model-looks-mesh)) |
+| Plane | `Collider.Plane(size)` | flat ground nothing can fall through, however fast; a zone for everything below a height |
+
+- Round shapes stand along Y. `Rotation` turns a shape about its center, without turning the entity.
+- `Transform.Scale` scales the shape. A round shape stays round: its radius takes the larger scale of the two (three for a ball) axes.
+- A plane is solid below as far as it reaches (`Size` X or Z, the larger one both ways). Only bodies that never move can have one: a moving body gets a thin box.
+- Change a shape whenever you like, in the editor or from code (a crouching boss, a growing snowball): the body keeps its speed and its joints. Its mass follows the shape's volume unless `RigidBody.Mass` is set.
+
+## Several colliders on one body
+
+A table is a top and four legs, a car is a hull and a cabin. Such a body has one entity with the `RigidBody`, and one more entity for each shape, whose [Collider.Body](api:Collider.Body) names it. The body itself needs no Collider.
+
+```csharp
+var table = World.Create();
+World.Add(table, new Transform { Position = position });
+World.Add(table, new Model { Mesh = tableModel });
+World.Add(table, new RigidBody { Mass = 20 });
+World.AddCollider(table, Collider.Box(new Vector3(2, 0.1f, 1)) with { Center = new Vector3(0, 0.95f, 0) });
+foreach (float x in new[] { -0.9f, 0.9f })
+    World.AddCollider(table, Collider.Box(new Vector3(0.1f, 0.9f, 1)) with { Center = new Vector3(x, 0.45f, 0) });
+```
+
+In the editor press **Add collider** below the body's Collider or RigidBody: it adds an entity attached to the body and starts the Edit collider tool on it. The tool also shows a ring in the middle of the body's other shapes; a click goes on with that one.
+
+- **Where a shape sits.** If its entity is attached to the body ([Attachment](api:Attachment)), at the place the attachment gives it: a tank's turret with its own model and collider turns with its `Attachment.LocalRotation`. Otherwise `Center` and `Rotation` are in the body's space, and the entity needs no Transform. Without a Transform it also costs nothing on the network while the body moves.
+- **What counts for the body.** `Layer`, `Ignore`, `Trigger` and the mass are the body's. A shape's own friction and bounce count when its entity has a [PhysicsSurface](api:PhysicsSurface): rubber tires on a steel car. (A walking character is carried only by a belt that is the body's own surface.)
+- **What was hit.** [RaycastHit.Entity](api:RaycastHit.Entity) is the body and [RaycastHit.Part](api:RaycastHit.Part) the entity whose collider it was: a boss's weak spot, a car's door.
+- **Breaking off.** Set `Body` to none and give the entity a Transform and a RigidBody: it goes on as a body of its own. The rest of the body keeps its speed.
+- **Destroying.** Destroy the shapes together with the body. A shape whose body is gone collides with nothing on the server.
+- **Zones.** A shape with `Trigger` = 1 stays a zone of its own that moves with the body (a guard's field of view). Shapes of a body that is a zone itself add to that zone.
+- **Navigation.** The navigation mesh sees the shapes of a body that is Static and does not move.
+- A character ([CharacterController](api:CharacterController)) always collides as its capsule; other shapes on it do nothing.
+
+AI assistants use the MCP tool `physics_add_collider`. The **Several Colliders** sample has a table that loses a leg, a tank with a turning turret, and barrels.
+
 ## Colliding as the model looks (Mesh)
 
 The `Mesh` shape collides with the model's own triangles instead of a box around it. A character then walks up stairs, ramps and arches exactly as they look. The triangles are in a collision file, `Library/Imported/<id>.col`, which the importers write: the [Modeler](package:me.modeler) for every graybox shape (new shapes get such a collider by themselves) and model import for models without a skeleton. The dedicated server gets it too, even though it has no `.mesh` files.

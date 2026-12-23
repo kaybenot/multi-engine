@@ -25,10 +25,10 @@ void testPose() {
     localToModel(s, rest, still);
     const Vec3 center = still[1].translation();
     const Vec3 arm = still[2].translation() - center;
-    const auto near = [](Vec3 a, Vec3 b) { return length(a - b) < 1e-4f; };
+    const auto near = [](Vec3 a, Vec3 b) { return std::sqrt(lengthSq(a - b)) < 1e-4f; };
     local = rest;
     applyWheelBones(s, {}, local, model);
-    CHECK(near(local[1].position, rest[1].position));
+    CHECK(near(local[1].translation, rest[1].translation));
     // rolled a quarter forwards: what is up goes to the front (-Z)
     applyWheelBones(s, {{1, 0.0f, 0.0f, 90 * kDeg}}, local, model);
     localToModel(s, local, model);
