@@ -745,8 +745,16 @@ void propertyRow(const char* label, const char* tooltip) {
     ImGui::AlignTextToFramePadding();
     const std::string text = visibleLabel(label);
     const float avail = ImGui::GetContentRegionAvail().x;
-    const bool cut = ImGui::CalcTextSize(text.c_str()).x > avail;
-    ImGui::TextUnformatted(text.c_str());
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    const bool cut = size.x > avail;
+    if (cut) {  // shortened with "...": the tooltip has the whole name
+        const ImVec2 at(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset);
+        ImGui::Dummy(ImVec2(std::max(avail, 1.0f), size.y));
+        logItemText(text.c_str());
+        ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, ImVec2(at.x + avail, at.y + size.y), at.x + avail, text.c_str(), nullptr, &size);
+    } else {
+        ImGui::TextUnformatted(text.c_str());
+    }
     if ((tooltip || cut) && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
         if (tooltip && cut) ImGui::SetTooltip("%s\n\n%s", text.c_str(), tooltip);
         else ImGui::SetTooltip("%s", tooltip ? tooltip : text.c_str());

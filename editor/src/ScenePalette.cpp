@@ -277,6 +277,7 @@ float EditorScenePalette::draw(ImVec2 origin, ImVec2 size) {
     const float width = ImGui::GetWindowSize().x + 6.0f;
     endPanel();
 
+    optionsWidth_ = 0.0f;
     if (Entry* e = find(active_); e && e->tool->options) drawOptions(*e, origin, size);
     ImGui::PopID();
     if (!clicked.empty()) {
@@ -291,6 +292,7 @@ void EditorScenePalette::drawOptions(Entry& e, ImVec2 origin, ImVec2 size) {
     const std::string owner = e.owner;
     const float fs = ImGui::GetFontSize();
     const float width = std::floor(std::clamp(fs * 19.0f, std::min(fs * 12.0f, size.x * 0.5f), std::max(fs * 12.0f, size.x * 0.45f)));
+    optionsWidth_ = width + 6.0f;
     bool open = std::find(collapsedOptions_.begin(), collapsedOptions_.end(), tool->id) == collapsedOptions_.end();
     ImGui::SetCursorScreenPos(ImVec2(std::floor(origin.x + size.x - width - 6.0f), std::floor(origin.y + 6.0f)));
     ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_PopupBg);

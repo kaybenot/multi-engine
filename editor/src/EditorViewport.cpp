@@ -725,6 +725,7 @@ void EditorApp::drawViewport() {
         tool.snapAngle = snapAngle_;
         tool.snapScale = snapScale_;
         tool.paletteWidth = paletteWidth;
+        tool.optionsWidth = palette_.optionsWidth();
         palette_.runScene(tool);
         forEachPackage("sceneTool", [&](EditorPackage& m) { m.sceneTool(tool); });
     }

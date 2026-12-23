@@ -136,6 +136,7 @@ private:
         float time = 0.0f;      // the playhead: seconds from the start, the delay included
         bool scrubbing = false; // the playhead is being dragged
         bool playing = false;
+        int drawnFrame = -1;    // the ImGui frame the lanes were last drawn in: a key nobody sees is not deleted
         bool showing = false;   // the preview shows the animation at the playhead (on the selected element)
     };
     Timeline timeline_;
