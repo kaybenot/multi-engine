@@ -38,6 +38,7 @@
 #include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
 #include "me/audio/Spatializer.h"
+#include "me/core/JobSystem.h"  // kThreads
 #include "ModProgram.h"
 #include "me/testing/Check.h"
 
@@ -669,6 +670,95 @@ void testAcoustics(AssetId toneId) {
 #include "BakeTests.inl"
 #endif
 
+// Several people on one screen (AudioEngine::setFocus): each world has its own listener, and what happens at one place in
+// all of them is heard once, from the listener that hears it best.
+void testSharedScreen(AssetId toneId) {
+    AudioEngine& engine = AudioEngine::instance();
+    const int first = 0, second = 0, elsewhere = 0;
+    for (const int* world : {&first, &second, &elsewhere}) engine.addWorld(world);
+    Listener at;
+    engine.setListener(&first, at);
+    at.position = {20, 0, 0};
+    engine.setListener(&second, at);
+    engine.setListener(&elsewhere, Listener{});
+    engine.setFocus(std::vector<Owner>{&first, &second});
+    CHECK(engine.focus() == &first);
+
+    auto d = std::make_shared<AudioEventDesc>();
+    d->simpleInstrument().sounds = {{toneId, 1.0f}};
+    d->simpleInstrument().loop = true;
+    d->spatial = true;
+    auto play = [&](Owner owner, Vec3 position, uint64_t event = 0x9001) {
+        PlayParams p;
+        p.owner = owner;
+        p.positioned = true;
+        p.position = position;
+        return engine.play(event, d, p);
+    };
+    double l = 0, r = 0;
+    auto heard = [&] {
+        engine.update();
+        mix(4800, l, r);
+        return l + r;
+    };
+    // one loop near the first player, in both worlds: as loud as in one, on the first player's side
+    const InstanceId a = play(&first, {-3, 0, 0});
+    CHECK(a && !engine.echo(a));
+    heard();
+    const double alone = heard();
+    const InstanceId b = play(&second, {-3, 0, 0});
+    CHECK(b && engine.echo(b) && !engine.echo(a));
+    heard();
+    CHECK(std::fabs(heard() - alone) < alone * 0.02 && l > r);
+    // it moves to the second player: that copy is the one heard, on the side it is on for them
+    engine.setPosition(a, {23, 0, 0}, {0, 0, -1});
+    engine.setPosition(b, {23, 0, 0}, {0, 0, -1});
+    heard();
+    CHECK(engine.echo(a) && !engine.echo(b));
+    CHECK(heard() > alone * 0.5 && r > l);
+    // halfway, a little nearer to the first: it stays where it is instead of jumping back and forth
+    engine.setPosition(a, {9.8f, 0, 0}, {0, 0, -1});
+    engine.setPosition(b, {9.8f, 0, 0}, {0, 0, -1});
+    heard();
+    CHECK(engine.echo(a) && !engine.echo(b));
+    // two different sounds of the same event: both are heard
+    engine.setPosition(a, {-3, 0, 0}, {0, 0, -1});
+    engine.setPosition(b, {23, 0, 0}, {0, 0, -1});
+    heard();
+    CHECK(!engine.echo(a) && !engine.echo(b));
+    // the one that is heard stops: the other takes over
+    engine.setPosition(b, {-3, 0, 0}, {0, 0, -1});
+    heard();
+    CHECK(engine.echo(b));
+    engine.stop(a, true);
+    heard();
+    CHECK(!engine.echo(b));
+    engine.stop(b, true);
+
+    // music (no place): once, whoever plays it; another client's window is not heard at all
+    PlayParams flat;
+    flat.owner = &first;
+    const InstanceId music = engine.play(0x9002, d, flat);
+    flat.owner = &second;
+    const InstanceId same = engine.play(0x9002, d, flat);
+    CHECK(!engine.echo(music) && engine.echo(same));
+    engine.stopOwner(&first, true);
+    engine.stopOwner(&second, true);
+    play(&elsewhere, {-3, 0, 0});
+    heard();
+    CHECK(heard() < 1e-6);
+    // without a focus every world is heard (a game client: all of its worlds are on its screen)
+    engine.setFocus(nullptr);
+    const InstanceId c = play(&first, {-3, 0, 0});
+    CHECK(engine.echo(c));
+    engine.removeWorld(&elsewhere);
+    engine.update();
+    CHECK(!engine.echo(c));
+    // alone again: nothing is compared
+    engine.removeWorld(&second);
+    engine.removeWorld(&first);
+}
+
 void testEngine() {
     const fs::path root = fs::temp_directory_path() / "me_audio_tests";
     std::error_code ec;
@@ -776,6 +866,7 @@ void testEngine() {
     engine.removeWorld(&owner);
 
     engine.stopOwner(&owner, true);
+    testSharedScreen(toneId);
     CHECK(!engine.playing(b));
     CHECK(engine.play(0x1234, flat) == 0);  // not an event
     CHECK(near(engine.soundLength(shortId), 1.0f, 0.01f) && near(engine.soundLength(toneId), 2.0f, 0.01f));

@@ -11,7 +11,7 @@
     "me.netcode": "^0.4.1"
   },
   "optionalDependencies": {
-    "me.animation": "^0.11.0"
+    "me.animation": "^0.12.0"
   },
   "contexts": [
     "server",

@@ -3,11 +3,14 @@ the WGSL shaders for the browser's client folder, or the executable and librarie
 
     make_game.py <engine> <game> <web build> <client|server> <singleplayer|multiplayer> <out> [<native bin>]
 """
+import array
 import glob
 import json
+import math
 import os
 import shutil
 import sys
+import wave
 
 engine, game, web, side, gametype, out = sys.argv[1:7]
 native = sys.argv[7] if len(sys.argv) > 7 else ''
@@ -22,6 +25,20 @@ settings = {'Player': {'gameType': gametype, 'startMode': 'auto', 'productName':
 json.dump({'name': 'WebSmoke', 'startupScene': 'Assets/Scenes/Main.scene', 'settings': settings, 'packages': packages},
           open(os.path.join(out, 'game.json'), 'w'), indent=1)
 shutil.copytree(os.path.join(game, 'Assets'), os.path.join(out, 'Content', 'Assets'))
+
+
+def tone(name, hz, seconds):  # a sine a quarter of full scale (a whole number of periods: it loops without a click)
+    rate = 48000
+    samples = array.array('h', (round(8192 * math.sin(2 * math.pi * hz * i / rate)) for i in range(int(rate * seconds))))
+    with wave.open(os.path.join(out, 'Content', 'Audio', 'Sources', name), 'wb') as f:
+        f.setparams((1, 2, rate, len(samples), 'NONE', ''))
+        f.writeframes(samples.tobytes())
+
+
+# the sounds of the game's two audio events: smoke.cjs listens for these frequencies
+shutil.copytree(os.path.join(game, 'Audio'), os.path.join(out, 'Content', 'Audio'))
+tone('beep.wav', 440, 0.25)
+tone('music.wav', 1000, 5)
 
 if side == 'client':
     os.makedirs(os.path.join(out, 'shaders'))

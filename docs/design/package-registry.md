@@ -81,7 +81,8 @@ version <version>
 ```
 
 A package is valid when the signature matches the key, every listed file has its hash and every file in the folder
-is listed, except `signature.json`, `.git/` and the `.meta` files the editor writes next to assets. Links are never
+is listed, except `signature.json`, the `.meta` files the editor writes next to assets and the files of the repository the
+package is developed in (`.git/`, `.github/`, `.gitignore`, `.gitattributes`, `*.key`). Links are never
 followed. Ed25519 is RFC 8032 (SHA-512), from Monocypher's optional `monocypher-ed25519.c`, linked into me.core;
 `package_registry_tests` checks a signature against one made by Python's `cryptography` for the same files and key.
 
@@ -111,7 +112,7 @@ shows signatures.
 ### Publishing
 
 - `me-package` (tools/me-package, installed into `bin/` and the SDK): `keygen`, `sign`, `verify`, `pack` (a `.tar.gz`
-  without `.git` plus the version's index entry), `check-index`, `hash`. The secret key is a 64-hex-digit file or the
+  without the repository's files plus the version's index entry), `check-index`, `hash`. The secret key is a 64-hex-digit file or the
   `ME_PACKAGE_SIGNING_KEY` environment variable.
 - `templates/package`: a package repository whose `v*` tags are signed, packed and released by a workflow (Python, so
   it needs no engine build).
@@ -148,9 +149,19 @@ editor, which knows the project.
 - Archives are `.tar.gz`, not `.zip`: the system `tar` reads them on Windows 10+, Linux and macOS, so neither the
   editor nor the hub needs an unzip library.
 
+- Trying the whole path with a first package (*Day and Night*, engine 0.6.0, a registry on localhost) found:
+  - `me-package pack . out` with the key in the package folder, as the registry's README said, packed the **secret key**.
+    Keys are never packed now, a key under another name stops `sign`, and an output folder inside the package is refused;
+  - the template's `.gitignore` went into the package and kept `signature.json` out of the repository of the game that
+    installed it: on the next computer the package was unsigned and its C++ refused;
+  - git on Windows (`autocrlf`) changed line endings and so broke signatures: installing writes `Packages/.gitattributes`;
+  - `^0.6.0` for every package hid C# packages from engine 0.7: packages without compiled code get `>=`;
+  - `packages_registry` and `packages_install` failed without their optional arguments;
+  - on Linux and macOS, MSBuild's background processes inherited the port of the editor's MCP server and kept it
+    after the editor was closed.
+
 ## Open
 
-- The registry repository does not exist yet: `tools/package-registry` holds its files until it is created.
 - Signing covers what a package is, not what it does: review in the registry stays a human's job.
 - Native libraries in `Plugins/` must match the engine's ABI (`kPackageAbiVersion`); a registry version's `engine`
   range should be narrow (`^0.5.0`) for packages with C++.

@@ -385,6 +385,10 @@ void EditorApp::updateRegistryInstall() {
             }
         }
         fs::create_directories(project_.packagesDir(), ec);
+        // git must keep the signed files byte for byte: other line endings (autocrlf on Windows) would break the signature
+        if (const fs::path attributes = project_.packagesDir() / ".gitattributes"; !fs::exists(attributes, ec))
+            std::ofstream(attributes, std::ios::binary) << "# Packages are signed: git must not change their line endings\n* -text\n";
+        ec.clear();
         fs::rename(job.folder, target, ec);
         if (ec) {  // another volume
             ec.clear();

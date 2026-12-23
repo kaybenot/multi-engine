@@ -54,7 +54,7 @@ internal abstract unsafe class WorldContext
     public WorldSyncContext Sync { get; private set; } = new();
 
     private Prefs? _prefs;
-    public Prefs Prefs => _prefs ??= new Prefs(PrefsLocation.For(this));
+    public Prefs Prefs => _prefs ??= PrefsLocation.Open(this);
 
     protected WorldContext(void* world)
     {

@@ -58,6 +58,6 @@ doors, drawers, ropes and welds. This stage adds what ragdolls and simple machin
    ropes, `body` in a prefab). Done.
 2. Editor inspector, gizmos, MCP tool, documentation, the **Ragdoll and Machines** sample. Done (the editor was
    syntax-checked in a container, not yet tried by hand).
-3. Next: motors on cone and six degrees of freedom joints (powered ragdolls holding a pose, Jolt's swing-twist and
-   per-axis motors with a target orientation), a ragdoll made from a model's rig in one step (the rig already has
-   swing cones and twist ranges per bone), rack and pinion (a gear on a slider: `RackAndPinionConstraint`).
+3. Motors on cone and six degrees of freedom joints (a target orientation and place, Jolt's swing-twist and per-axis
+   motors), and a ragdoll made from a model's rig in one step: [ragdolls](ragdolls.md). Done.
+4. Next: rack and pinion (a gear on a slider: `RackAndPinionConstraint`).

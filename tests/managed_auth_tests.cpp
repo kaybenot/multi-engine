@@ -93,6 +93,19 @@ int main() {
         }
         CHECK(again.client(0).connected() && again.client(0).account().provider == "dev");
         CHECK(again.client(1).connected() && again.client(1).account().provider == "dev");
+        // another person on the first client's screen (C#: LocalPlayers) signs in with an account of their own
+        std::string joinError;
+        CHECK(again.addLocalPlayer(again.client(0), LocalPlayer::kNoGamepad, false, &joinError) == 1);
+        for (int i = 0; i < 200 && (again.clientCount() < 3 || !again.client(2).connected()); ++i) {
+            again.update(1.0f / 60.0f);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(again.clientCount() == 3 && again.screenOf(2) == 0);
+        if (again.clientCount() == 3) {
+            CHECK(again.client(2).connected() && again.client(2).account().provider == "dev");
+            CHECK(again.client(2).account().accountId != again.client(0).account().accountId);
+            CHECK(again.client(2).account().accountId != again.client(1).account().accountId);
+        }
         again.stop();
     }
     module.reset();

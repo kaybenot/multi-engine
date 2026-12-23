@@ -187,6 +187,7 @@ function(me_add_package)
         endif()
         # Shared libraries export one mePackageEntry each. Linked statically (ME_STATIC_PACKAGES, the web build) every
         # package has its own name for it, and me_link_packages registers them all (me::native::registerStatic).
+        set_property(GLOBAL APPEND PROPERTY ME_PACKAGE_IDS ${id})
         set(entry_name mePackageEntry)
         if(ME_STATIC_PACKAGES)
             string(MAKE_C_IDENTIFIER "mePackageEntry_${id}" entry_name)
@@ -351,7 +352,7 @@ function(me_add_shaders name source_dir)
         if(ME_PLATFORM_WEB)
             # the browser has WebGPU only: the WGSL variant alone
             set(_wgsl ${ME_SHADER_OUTPUT_DIR}/${_file}.${_entry}.wgsl)
-            _me_slangc(${_wgsl} ${_src} "slangc ${_file}.slang (${_entry}, WGSL)"
+            _me_slangc(${_wgsl} ${_src} "slangc ${_file}.slang (${_entry}, WGSL)" "${_lib}"
                 -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1 -entry ${_entry} -stage ${_stage})
             list(APPEND _spv_outputs ${_wgsl})
             continue()
@@ -477,5 +478,10 @@ ${_calls}    }
         add_library(me_static_packages OBJECT ${CMAKE_BINARY_DIR}/generated/StaticPackages.cpp)
         target_link_libraries(me_static_packages PUBLIC me_core ${_targets})
     endif()
+    # whole libraries: C# calls a package's C functions by name ([DllImport("me.audio")]), nothing in C++ does
+    get_property(_targets GLOBAL PROPERTY ME_PACKAGE_TARGETS)
+    foreach(t IN LISTS _targets)
+        target_link_options(${target} PRIVATE "SHELL:-Wl,--whole-archive $<TARGET_FILE:${t}> -Wl,--no-whole-archive")
+    endforeach()
     target_link_libraries(${target} PRIVATE me_static_packages)
 endfunction()

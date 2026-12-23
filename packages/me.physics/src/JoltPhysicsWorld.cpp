@@ -130,14 +130,30 @@ private:
     uint32_t mask_;
 };
 
-// Ignores bodies that belong to one entity (raycast "ignore").
+// Which entity an entity never collides with (Collider.ignore; only the ones that name one). Read by the
+// simulation's threads; changed only between steps.
+using IgnoredEntities = std::unordered_map<EntityId, EntityId>;
+bool ignoresEntity(const IgnoredEntities& ignored, EntityId e, EntityId other) {
+    const auto it = ignored.find(e);
+    return it != ignored.end() && it->second == other;
+}
+
+// Ignores bodies that belong to one entity, and those of entities that ignore it (raycast "ignore", a character
+// walking: its ragdoll, what it holds).
 class IgnoreEntityFilter final : public JPH::BodyFilter {
 public:
-    explicit IgnoreEntityFilter(EntityId e) : entity_(e) {}
-    bool ShouldCollideLocked(const JPH::Body& body) const override { return body.GetUserData() != entity_; }
+    // `both`: also what the entity itself ignores (it moves, not only looks)
+    IgnoreEntityFilter(EntityId e, const IgnoredEntities& ignored, bool both = false) : entity_(e), ignored_(ignored), both_(both) {}
+    bool ShouldCollideLocked(const JPH::Body& body) const override {
+        const auto other = static_cast<EntityId>(body.GetUserData());
+        if (other == entity_) return false;
+        return ignored_.empty() || (!ignoresEntity(ignored_, other, entity_) && !(both_ && ignoresEntity(ignored_, entity_, other)));
+    }
 
 private:
     EntityId entity_;
+    const IgnoredEntities& ignored_;
+    bool both_;
 };
 
 // Zones see only what moves (dynamic and kinematic bodies, characters): static level geometry
@@ -164,11 +180,15 @@ public:
 };
 
 // Bodies joined by a Joint without collideConnected pass through each other (a door and its frame,
-// the links of a chain). Read by the simulation's threads; changed only between steps.
+// the links of a chain), and so do entities one of which ignores the other (Collider.ignore). Read by the simulation's threads; changed only between steps.
 class JointContactFilter final : public JPH::ContactListener {
 public:
     JPH::ValidateResult OnContactValidate(const JPH::Body& a, const JPH::Body& b, JPH::RVec3Arg, const JPH::CollideShapeResult&) override {
         if (!pairs.empty() && pairs.count(key(a.GetID(), b.GetID()))) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+        if (!ignored.empty()) {
+            const auto ea = static_cast<EntityId>(a.GetUserData()), eb = static_cast<EntityId>(b.GetUserData());
+            if (ignoresEntity(ignored, ea, eb) || ignoresEntity(ignored, eb, ea)) return JPH::ValidateResult::RejectAllContactsForThisBodyPair;
+        }
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
     }
     static uint64_t key(JPH::BodyID x, JPH::BodyID y) {
@@ -177,6 +197,7 @@ public:
         return a << 32 | b;
     }
     std::unordered_set<uint64_t> pairs;
+    IgnoredEntities ignored;
 };
 
 // ---------------------------------------------------------------- process-wide Jolt setup
@@ -470,7 +491,7 @@ uint64_t hashBytes(const void* data, size_t size) {
 }
 
 uint64_t colliderKey(const Collider& c, Vec3 scale, uint32_t motion) {
-    uint64_t h = hashBytes(&c, sizeof(c));
+    uint64_t h = hashBytes(&c, offsetof(Collider, ignore));  // (who it ignores changes in place)
     h = hashCombine(h, hashBytes(&scale, sizeof(scale)));
     return hashCombine(h, motion);
 }
@@ -591,6 +612,7 @@ struct JoltPhysicsWorld::Impl {
         uint64_t key = characterProxy ? hashCombine(hashCombine(hashBytes(cc, 2 * sizeof(float)), cc->layer), 0xC4A2u)
                                       : colliderKey(collider, t.scale, static_cast<uint32_t>(motion));
         key = hashCombine(key, rb ? rb->lockRotation : 0u);
+        if (rb && rb->minInertia > 0.0f) key = hashCombine(key, hashBytes(&rb->minInertia, sizeof(float)));
         auto it = bodies.find(e);
         if (it != bodies.end() && it->second.key != key) {  // shape / motion edited: rebuild
             removeBody(it->second);
@@ -624,6 +646,10 @@ struct JoltPhysicsWorld::Impl {
             if (!body) {
                 logError("physics: body limit reached, entity {} has no collision", e);
                 return;
+            }
+            if (rb && !characterProxy && motion == JPH::EMotionType::Dynamic && std::isfinite(rb->minInertia) && rb->minInertia > 0.0f) {
+                JPH::MotionProperties& mp = *body->GetMotionProperties();
+                mp.SetInverseInertia(JPH::Vec3::sMin(mp.GetInverseInertiaDiagonal(), JPH::Vec3::sReplicate(1.0f / rb->minInertia)), mp.GetInertiaRotation());
             }
             bi().AddBody(body->GetID(), motion == JPH::EMotionType::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
             ++addedSinceOptimize;
@@ -788,14 +814,18 @@ struct JoltPhysicsWorld::Impl {
         for (const Vec3* v : {&joint.anchor, &joint.axis, &joint.connectedAnchor, &joint.normal, &joint.pulleyPoint, &joint.connectedPulleyPoint})
             h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
         h = hashCombine(h, hashBytes(&joint.ratio, sizeof(float)));
+        if (joint.hasReference) h = hashCombine(h, hashBytes(&joint.reference, sizeof(Quat)));
         return hashCombine(h, joint.collideConnected);
     }
     static uint64_t tuningKey(const Joint& joint) {
         const float values[] = {joint.limitMin, joint.limitMax, joint.spring, joint.damping, joint.motorTarget, joint.motorStrength, joint.friction,
-                                joint.coneAngle, joint.coneAngle2};
+                                joint.coneAngle, joint.coneAngle2, joint.motorTorque, joint.motorFrequency, joint.motorDamping};
         uint64_t h = hashCombine(hashCombine(hashBytes(values, sizeof(values)), joint.limits), joint.motor);
-        for (const Vec3* v : {&joint.linearMin, &joint.linearMax, &joint.angularMin, &joint.angularMax}) h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
-        return hashCombine(h, joint.freeAxes);
+        for (const Vec3* v : {&joint.linearMin, &joint.linearMax, &joint.angularMin, &joint.angularMax, &joint.motorAngularVelocity, &joint.motorPosition,
+                              &joint.motorVelocity})
+            h = hashCombine(h, hashBytes(v, sizeof(Vec3)));
+        h = hashCombine(h, hashBytes(&joint.motorRotation, sizeof(Quat)));
+        return hashCombine(hashCombine(hashCombine(h, joint.freeAxes), joint.motorAxes), joint.iterations);
     }
 
     // Any vector at right angles to a unit vector.
@@ -805,7 +835,8 @@ struct JoltPhysicsWorld::Impl {
     }
     static Vec3 scaled(Vec3 v, Vec3 s) { return {v.x * s.x, v.y * s.y, v.z * s.z}; }
 
-    // The joint's frames in both bodies' spaces, from where the bodies stand now (once per joint).
+    // The joint's frames in both bodies' spaces, from where the bodies stand now (once per joint). With a reference
+    // rotation (Joint.reference) the connected body's frame is turned to where this body would stand at angle 0.
     void frameJoint(JointRec& j, const Joint& joint, const Transform& ta, const Transform* tb) {
         const Vec3 axis = lengthSq(joint.axis) > 1e-12f ? me::normalize(joint.axis) : Vec3{0, 1, 0};
         const Quat ra = me::normalize(ta.rotation);
@@ -816,7 +847,8 @@ struct JoltPhysicsWorld::Impl {
         j.normalA = lengthSq(across) > 1e-8f ? me::normalize(across) : perpendicular(axis);
         const bool toPoint = j.type == JointKind::Distance || j.type == JointKind::Pulley;  // connectedAnchor given
         const Vec3 point = ta.position + rotate(ra, j.pointA);
-        const Vec3 axisW = rotate(ra, j.axisA), normalW = rotate(ra, j.normalA);
+        const Quat zero = !joint.hasReference ? ra : tb ? me::normalize(me::normalize(tb->rotation) * me::normalize(joint.reference)) : me::normalize(joint.reference);
+        const Vec3 axisW = rotate(zero, j.axisA), normalW = rotate(zero, j.normalA);
         Vec3 pointB;
         if (tb) {
             const Quat inv = conjugate(me::normalize(tb->rotation));
@@ -953,7 +985,21 @@ struct JoltPhysicsWorld::Impl {
                                 : static_cast<JointMotor>(joint.motor) == JointMotor::Position ? JPH::EMotorState::Position
                                                                                                : JPH::EMotorState::Off;
         const float target = finite(joint.motorTarget);
+        j.constraint->SetNumVelocityStepsOverride(std::min(joint.iterations, 255u));  // (Jolt keeps 8 bits)
         const float friction = std::max(0.0f, finite(joint.friction));
+        // a position motor is a spring to its target: at least a very soft one (Jolt: no stiffness, no motor)
+        const JPH::SpringSettings drive(JPH::ESpringMode::FrequencyAndDamping, std::max(1.0e-3f, finite(joint.motorFrequency, 2.0f)),
+                                        std::max(0.0f, finite(joint.motorDamping, 1.0f)));
+        const auto finite3 = [&](Vec3 v) { return JPH::Vec3(finite(v.x), finite(v.y), finite(v.z)); };
+        // Cone, SixDof: the target pose may move (its velocity is 0 unless given)
+        const auto state3 = motorState == JPH::EMotorState::Position ? JPH::EMotorState::PositionAndVelocity : motorState;
+        // The target as a turn of the constraint's own frame. The frames meet at angle 0 (R1 C1 = R1 S C2, with S this
+        // body's start rotation seen from body 1), so R2 = R1 S turn means a constraint rotation of C2^-1 turn C2.
+        const auto targetRotation = [&](JPH::QuatArg c2) {
+            const Quat& q = joint.motorRotation;
+            const bool usable = std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w);
+            return (c2.Conjugated() * (usable ? toJ(q) : JPH::Quat::sIdentity()) * c2).Normalized();
+        };
         switch (j.type) {
             case JointKind::Hinge: {
                 auto& c = static_cast<JPH::HingeConstraint&>(*j.constraint);
@@ -966,6 +1012,7 @@ struct JoltPhysicsWorld::Impl {
                 c.SetLimitsSpringSettings(spring);
                 c.SetMaxFrictionTorque(friction);
                 c.GetMotorSettings().SetTorqueLimit(strength);
+                c.GetMotorSettings().mSpringSettings = drive;
                 c.SetMotorState(motorState);
                 if (motorState == JPH::EMotorState::Velocity) c.SetTargetAngularVelocity(target);
                 if (motorState == JPH::EMotorState::Position) c.SetTargetAngle(target);
@@ -978,6 +1025,7 @@ struct JoltPhysicsWorld::Impl {
                 c.SetLimitsSpringSettings(spring);
                 c.SetMaxFrictionForce(friction);
                 c.GetMotorSettings().SetForceLimit(strength);
+                c.GetMotorSettings().mSpringSettings = drive;
                 c.SetMotorState(motorState);
                 if (motorState == JPH::EMotorState::Velocity) c.SetTargetVelocity(target);
                 if (motorState == JPH::EMotorState::Position) c.SetTargetPosition(target);
@@ -1012,6 +1060,14 @@ struct JoltPhysicsWorld::Impl {
                 c.SetTwistMinAngle(joint.limits ? std::clamp(finite(joint.limitMin), -JPH::JPH_PI, 0.0f) : -JPH::JPH_PI);
                 c.SetTwistMaxAngle(joint.limits ? std::clamp(finite(joint.limitMax), 0.0f, JPH::JPH_PI) : JPH::JPH_PI);
                 c.SetMaxFrictionTorque(friction);
+                for (JPH::MotorSettings* m : {&c.GetSwingMotorSettings(), &c.GetTwistMotorSettings()}) {
+                    m->SetTorqueLimit(strength);
+                    m->mSpringSettings = drive;
+                }
+                c.SetSwingMotorState(state3);
+                c.SetTwistMotorState(state3);
+                c.SetTargetAngularVelocityCS(finite3(joint.motorAngularVelocity));
+                c.SetTargetOrientationCS(targetRotation(c.GetConstraintToBody2Matrix().GetQuaternion()));  // (brought within the limits)
                 break;
             }
             case JointKind::SixDof: {
@@ -1034,6 +1090,18 @@ struct JoltPhysicsWorld::Impl {
                 c.SetRotationLimits(JPH::Vec3(lo[3], lo[4], lo[5]), JPH::Vec3(hi[3], hi[4], hi[5]));
                 for (int i = 0; i < 3; ++i) c.SetLimitsSpringSettings(static_cast<Axis>(i), spring);
                 for (int i = 0; i < 6; ++i) c.SetMaxFriction(static_cast<Axis>(i), friction);
+                const float torque = std::clamp(finite(joint.motorTorque), 0.0f, 1.0e9f);
+                for (int i = 0; i < 6; ++i) {
+                    JPH::MotorSettings& m = c.GetMotorSettings(static_cast<Axis>(i));
+                    m.SetForceLimit(strength);
+                    m.SetTorqueLimit(torque);
+                    m.mSpringSettings = drive;
+                    c.SetMotorState(static_cast<Axis>(i), joint.motorAxes & (1u << i) ? state3 : JPH::EMotorState::Off);
+                }
+                c.SetTargetPositionCS(finite3(joint.motorPosition));
+                c.SetTargetVelocityCS(finite3(joint.motorVelocity));
+                c.SetTargetAngularVelocityCS(finite3(joint.motorAngularVelocity));
+                c.SetTargetOrientationCS(targetRotation(c.GetConstraintToBody2Matrix().GetQuaternion()));
                 break;
             }
             default: break;
@@ -1384,7 +1452,9 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
         for (const FieldDesc& f : reg.get(modelId).fields)
             if (f.name == "mesh" && f.kind == FieldKind::Asset && f.size == sizeof(uint64_t)) modelMeshOffset = f.offset;
 
+    im.jointContacts.ignored.clear();
     for (EntityId e : world.entitiesWith(colliderId)) {
+        if (const EntityId ignore = static_cast<const Collider*>(world.get(colliderId, e))->ignore; ignore != kInvalidEntity) im.jointContacts.ignored[e] = ignore;
         if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
         if (!t) continue;
@@ -1570,7 +1640,7 @@ CharacterState JoltPhysicsWorld::moveCharacter(EntityId e, const CharacterContro
     const JoltGlobals& g = jolt();
     const JPH::ObjectLayer layer = Layers::encode(it->second.layer, true);  // collides with what its layer collides with
     ch.ExtendedUpdate(dt, gravity, update, JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, layer),
-                      JPH::DefaultObjectLayerFilter(im.pairs, layer), {}, {}, im.temp);
+                      JPH::DefaultObjectLayerFilter(im.pairs, layer), IgnoreEntityFilter(e, im.jointContacts.ignored, true), {}, im.temp);
 
     // The engine's forward is -Z (Transform forward = (-sin yaw, 0, -cos yaw); imported characters
     // are turned to face it), so the yaw that faces the walking direction (x, z) is atan2(-x, -z).
@@ -1604,7 +1674,7 @@ void JoltPhysicsWorld::setCharacterState(EntityId e, const CharacterState& state
     const JoltGlobals& g = jolt();
     const JPH::ObjectLayer layer = Layers::encode(it->second.layer, true);
     ch.RefreshContacts(JPH::DefaultBroadPhaseLayerFilter(g.objectVsBroadPhase, layer),
-                       JPH::DefaultObjectLayerFilter(impl_->pairs, layer), {}, {}, impl_->temp);
+                       JPH::DefaultObjectLayerFilter(impl_->pairs, layer), IgnoreEntityFilter(e, impl_->jointContacts.ignored, true), {}, impl_->temp);
 }
 
 void JoltPhysicsWorld::writeCharacter(World& world, EntityId e, const CharacterState& state, Vec3 move) {
@@ -1630,7 +1700,7 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     JPH::Vec3 dir = toJ(direction) / len;
     JPH::RRayCast ray{toJR(origin), dir * maxDistance};
     JPH::RayCastResult result;
-    IgnoreEntityFilter filter(ignore);
+    const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
     const JPH::BodyFilter defaultFilter;
     const LayerMaskFilter layers(layerMask);
     if (!impl_->system.GetNarrowPhaseQuery().CastRay(ray, result, {}, layers, ignore != kInvalidEntity ? filter : defaultFilter)) return false;
@@ -1649,7 +1719,7 @@ namespace {
 
 // Entities whose bodies overlap a shape placed at `com` (its center of mass in world space), each
 // once, by entity id. Zones have no bodies, so they are never found.
-size_t overlapShape(const JPH::PhysicsSystem& system, const JPH::Shape& shape, JPH::RMat44Arg com, EntityId* out, size_t capacity,
+size_t overlapShape(const JPH::PhysicsSystem& system, const IgnoredEntities& ignored, const JPH::Shape& shape, JPH::RMat44Arg com, EntityId* out, size_t capacity,
                     EntityId ignore, uint32_t layerMask) {
     thread_local BodyCollector hits;  // no allocation per query once it has grown
     thread_local std::vector<EntityId> found;
@@ -1659,7 +1729,7 @@ size_t overlapShape(const JPH::PhysicsSystem& system, const JPH::Shape& shape, J
     JPH::CollideShapeSettings settings;
     settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
     const LayerMaskFilter layers(layerMask);
-    const IgnoreEntityFilter filter(ignore);
+    const IgnoreEntityFilter filter(ignore, ignored);
     const JPH::BodyFilter all;
     system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), com, settings, JPH::RVec3::sZero(), hits, {}, layers,
                                               ignore != kInvalidEntity ? static_cast<const JPH::BodyFilter&>(filter) : all);
@@ -1681,7 +1751,7 @@ size_t JoltPhysicsWorld::overlapSphere(Vec3 center, float radius, EntityId* out,
     if (!(radius > 0.0f) || !std::isfinite(radius)) return 0;
     JPH::SphereShape sphere(radius);
     sphere.SetEmbedded();  // on the stack: Jolt must not free it
-    return overlapShape(impl_->system, sphere, JPH::RMat44::sTranslation(toJR(center)), out, capacity, ignore, layerMask);
+    return overlapShape(impl_->system, impl_->jointContacts.ignored, sphere, JPH::RMat44::sTranslation(toJR(center)), out, capacity, ignore, layerMask);
 }
 
 size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
@@ -1689,7 +1759,7 @@ size_t JoltPhysicsWorld::overlapBox(Vec3 center, Vec3 halfExtents, Quat rotation
     const JPH::Vec3 half(std::max(std::abs(halfExtents.x), 1e-3f), std::max(std::abs(halfExtents.y), 1e-3f), std::max(std::abs(halfExtents.z), 1e-3f));
     JPH::BoxShape box(half, std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin()));
     box.SetEmbedded();
-    return overlapShape(impl_->system, box, JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(center)), out, capacity, ignore, layerMask);
+    return overlapShape(impl_->system, impl_->jointContacts.ignored, box, JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(center)), out, capacity, ignore, layerMask);
 }
 
 bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore,
@@ -1704,7 +1774,7 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     settings.mReturnDeepestPoint = true;  // started inside something: where it is deepest
     JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> closest;
     const LayerMaskFilter layers(layerMask);
-    const IgnoreEntityFilter filter(ignore);
+    const IgnoreEntityFilter filter(ignore, impl_->jointContacts.ignored);
     const JPH::BodyFilter all;
     impl_->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), closest, {}, layers,
                                                   ignore != kInvalidEntity ? static_cast<const JPH::BodyFilter&>(filter) : all);

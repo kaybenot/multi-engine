@@ -63,6 +63,7 @@ inline bool setNonBlocking(SocketHandle s) {
     u_long on = 1;
     return ioctlsocket(s, FIONBIO, &on) == 0;
 #else
+    fcntl(s, F_SETFD, FD_CLOEXEC);  // not for programs this process starts: they would keep the port taken
     const int flags = fcntl(s, F_GETFL, 0);
     return flags >= 0 && fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0;
 #endif

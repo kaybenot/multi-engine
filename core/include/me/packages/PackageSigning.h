@@ -14,8 +14,8 @@
 // "<sha256> <path>\n" line per file, paths relative with '/', sorted by their UTF-8 bytes.
 //
 // A package is valid when the signature matches the key, every listed file has its hash, and
-// every file in the folder is listed - except signature.json itself, .git/ and the .meta files
-// the editor writes next to assets. The registry lists each publisher's public key
+// every file in the folder is listed - except signature.json itself, the .meta files the editor
+// writes next to assets and what belongs to the package's repository (packageRepositoryFile). The registry lists each publisher's public key
 // (me/packages/PackageRegistry.h); a package installed from it remembers the key in the project
 // (PackageRef::publicKey), so an update signed with another key is refused.
 #include <array>
@@ -46,6 +46,11 @@ bool parsePackagePublicKey(std::string_view text, std::array<uint8_t, 32>& out);
 
 // The text that is signed (see above). `files`: relative path -> lowercase sha256 hex.
 std::string packageSignatureMessage(std::string_view id, std::string_view version, const std::map<std::string, std::string>& files);
+
+// Belongs to the repository a package is developed in, not to the package: .git/, .github/, .gitignore,
+// .gitattributes and *.key (signing keys). Never signed and never packed: a .gitignore that names signature.json would
+// also keep the signature out of the repository of a game that installs the package. `path`: relative, with '/'.
+bool packageRepositoryFile(std::string_view path);
 
 // Files of a package that a signature covers (relative paths with '/'), sorted.
 std::map<std::string, std::filesystem::path> packageSignedFiles(const std::filesystem::path& folder);

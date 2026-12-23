@@ -70,33 +70,57 @@ int16_t toInt16(float v) { return static_cast<int16_t>(std::lround(std::clamp(v,
 
 }  // namespace
 
-std::shared_ptr<SoundData> decodeSoundFile(const fs::path& file, uint32_t sampleRate) {
+struct SoundDecoder::Impl {
     ma_decoder decoder;
+    std::shared_ptr<SoundData> data;  // null: the file cannot be read
+    std::vector<float> buffer;
+};
+
+SoundDecoder::SoundDecoder(const fs::path& file, uint32_t sampleRate) : impl_(std::make_unique<Impl>()) {
+    Impl& m = *impl_;
     const ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, sampleRate);
-    if (initDecoder(file, config, decoder) != MA_SUCCESS) return nullptr;  // loose, or in a game build's content package
-    auto data = std::make_shared<SoundData>();
-    data->channels = decoder.outputChannels;
-    data->sampleRate = decoder.outputSampleRate;
-    if (data->channels == 0 || data->sampleRate == 0) {
-        ma_decoder_uninit(&decoder);
-        return nullptr;
+    if (initDecoder(file, config, m.decoder) != MA_SUCCESS) return;  // loose, or in a game build's content package
+    if (m.decoder.outputChannels == 0 || m.decoder.outputSampleRate == 0) {
+        ma_decoder_uninit(&m.decoder);
+        return;
     }
+    m.data = std::make_shared<SoundData>();
+    m.data->channels = m.decoder.outputChannels;
+    m.data->sampleRate = m.decoder.outputSampleRate;
     ma_uint64 expected = 0;
-    if (ma_decoder_get_length_in_pcm_frames(&decoder, &expected) == MA_SUCCESS && expected > 0)
-        data->samples.reserve(static_cast<size_t>(expected) * data->channels);
-    const ma_uint64 chunk = 16384;
-    std::vector<float> buffer(static_cast<size_t>(chunk) * data->channels);
-    for (;;) {
-        ma_uint64 read = 0;
-        const ma_result r = ma_decoder_read_pcm_frames(&decoder, buffer.data(), chunk, &read);
-        if (read > 0) data->samples.insert(data->samples.end(), buffer.begin(), buffer.begin() + static_cast<size_t>(read) * data->channels);
-        if (r != MA_SUCCESS || read == 0) break;
-    }
-    ma_decoder_uninit(&decoder);
+    if (ma_decoder_get_length_in_pcm_frames(&m.decoder, &expected) == MA_SUCCESS && expected > 0)
+        m.data->samples.reserve(static_cast<size_t>(expected) * m.data->channels);
+}
+
+SoundDecoder::~SoundDecoder() {
+    if (impl_->data) ma_decoder_uninit(&impl_->decoder);
+}
+
+bool SoundDecoder::step(uint32_t frames) {
+    Impl& m = *impl_;
+    if (!m.data) return false;
+    m.buffer.resize(static_cast<size_t>(frames) * m.data->channels);
+    ma_uint64 read = 0;
+    const ma_result r = ma_decoder_read_pcm_frames(&m.decoder, m.buffer.data(), frames, &read);
+    if (read > 0) m.data->samples.insert(m.data->samples.end(), m.buffer.begin(), m.buffer.begin() + static_cast<size_t>(read) * m.data->channels);
+    return r == MA_SUCCESS && read > 0;
+}
+
+std::shared_ptr<SoundData> SoundDecoder::take() {
+    Impl& m = *impl_;
+    if (!m.data) return nullptr;
+    ma_decoder_uninit(&m.decoder);
+    std::shared_ptr<SoundData> data = std::move(m.data);
     data->frames = data->samples.size() / data->channels;
     data->samples.shrink_to_fit();
     if (data->frames == 0) return nullptr;
     return data;
+}
+
+std::shared_ptr<SoundData> decodeSoundFile(const fs::path& file, uint32_t sampleRate) {
+    SoundDecoder decoder(file, sampleRate);
+    while (decoder.step(16384)) {}
+    return decoder.take();
 }
 
 bool readSoundFileInfo(const fs::path& file, SoundFileInfo& out) {

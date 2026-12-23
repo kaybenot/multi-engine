@@ -21,7 +21,7 @@ internal unsafe struct NativeFieldDesc
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeApi
 {
-    public const uint CurrentVersion = 28;
+    public const uint CurrentVersion = 29;
 
     public uint StructSize;
     public uint Version;
@@ -183,6 +183,24 @@ internal unsafe struct NativeApi
     public delegate* unmanaged<void*, int, byte*, uint, uint> SessionNetworkReach;
     // v27: the host of a local game (Net.IsHost)
     public delegate* unmanaged<void*, uint, int> ProcessIsHost;
+    // v29: several people on one screen (LocalPlayers)
+    public delegate* unmanaged<void*, NativeLocalPlayer*, int, int> LocalPlayers;
+    public delegate* unmanaged<void*, int> LocalPlayerNumber;
+    public delegate* unmanaged<void*, int> LocalPlayerFirstIndex;
+    public delegate* unmanaged<void*, int, int, byte*, uint, int> LocalPlayerAdd;
+    public delegate* unmanaged<void*, int, int> LocalPlayerRemove;
+    public delegate* unmanaged<void*, NativeLocalPlayer*, int> LocalPlayerSet;
+    public delegate* unmanaged<void*, int, int> LocalPlayerLayout;
+}
+
+/// <summary>Mirrors me::abi::LocalPlayerInfo.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeLocalPlayer
+{
+    public int Number, Gamepad, KeyboardAndMouse, CustomView;
+    public float X, Y, Width, Height;
+    public int State;
+    public uint Client;
 }
 
 /// <summary>Mirrors me::perf::SpikeZone.</summary>

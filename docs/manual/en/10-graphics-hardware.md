@@ -72,4 +72,4 @@ Both give the same picture as the CPU. The Profiler shows them as the passes "Li
 
 ## Browsers and mobile devices
 
-Not yet. The C++ renderer already runs in a browser on WebGPU (a probe in `packages/me.graphics.webgpu/web`, `build.bat web`), but a game also needs C# in WebAssembly, networking through WebTransport or WebSocket and assets loaded over HTTP. The details and an estimate of the work, also for Android and iOS: `docs/design/rhi.md`, chapter "Platformy".
+A game runs in browsers with WebGPU: Build Settings → **Web** makes a site with the whole game (`docs/design/web-builds.md`). Android and iOS: not yet; an estimate of the work is in `docs/design/rhi.md`, chapter "Platformy".

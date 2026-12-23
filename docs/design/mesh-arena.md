@@ -34,7 +34,7 @@ nothing, so meshes there have their own buffers.
 
 `GpuResources::meshBuffers()` returns shared buffers with `firstVertex` / `firstIndex` (`vertexOffset()` / `indexOffset()`
 in bytes). Ask every frame: a buffer that grows is replaced, and the old one is destroyed after the frames that use it.
-This changed the package ABI (19).
+This changed the package ABI (20).
 
 ## Approaches considered
 

@@ -7,6 +7,8 @@
 //   pointer {action, x, y, pixels, button, toX, toY, steps, dy}   the simulated mouse (like play_pointer)
 //   screenshot {maxWidth}        the last frame as PNG (base64), drawn offscreen (--background)
 //   ...and the operations of packages (ClientAutomation.h; me.ui: ui_status, ui_interact, ui_events).
+// "player": N in a request: that one of the people on this screen (LocalPlayers; 0, the first, without it). A pointer's
+// place is then in that player's part of the screen.
 // They run on the client's main thread between frames; the connection waits for the answer. Without --automation
 // nothing of this exists: no socket, no thread.
 #include <condition_variable>
@@ -25,6 +27,7 @@
 namespace me {
 
 class ClientHost;
+class GameSession;
 namespace render {
 class AppWindow;
 }
@@ -42,7 +45,7 @@ public:
     bool running() const { return http_.running(); }
 
     // Main thread, before the frame: runs the waiting requests (view: the game view's size in pointer pixels).
-    void pump(ClientHost* client, float viewWidth, float viewHeight, double fps);
+    void pump(GameSession& session, float viewWidth, float viewHeight, double fps);
     // Main thread, after the frame was submitted: screenshots read it.
     void afterFrame(render::AppWindow& app);
 
@@ -54,7 +57,7 @@ private:
         bool done = false;
     };
     void handle(const HttpRequest& req, HttpConnection& conn);
-    nlohmann::json run(const nlohmann::json& body, ClientHost* client, float viewWidth, float viewHeight, double fps, bool& later);
+    nlohmann::json run(const nlohmann::json& body, GameSession& session, float viewWidth, float viewHeight, double fps, bool& later);
 
     HttpServer http_;
     std::string token_;
