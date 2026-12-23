@@ -725,6 +725,7 @@ void EditorApp::drawViewport() {
         tool.snapAngle = snapAngle_;
         tool.snapScale = snapScale_;
         tool.paletteWidth = paletteWidth;
+        tool.optionsWidth = palette_.optionsWidth();
         palette_.runScene(tool);
         forEachPackage("sceneTool", [&](EditorPackage& m) { m.sceneTool(tool); });
     }
@@ -823,6 +824,7 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     scene_->setMaxLights(project_.settings.get<RenderingSettings>().maxLights);
     scene_->setLightAssignment(project_.settings.get<RenderingSettings>().lightAssignment);
     scene_->setGpuCulling(project_.settings.get<RenderingSettings>().gpuCulling);
+    scene_->setMeshArena(project_.settings.get<RenderingSettings>().meshArenaMB);
     scene_->setShadowSettings(project_.settings.get<RenderingSettings>().shadows);
     scene_->setFeatures(project_.settings.get<RenderingSettings>().features);  // Renderer Features
     {

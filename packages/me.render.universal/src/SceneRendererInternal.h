@@ -37,6 +37,7 @@
 #include "me/assets/AssetDatabase.h"
 #include "me/assets/AssetManager.h"
 #include "me/rendering/RenderingAssets.h"
+#include "MeshArena.h"
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"

@@ -334,7 +334,7 @@ void VfxGraphEditor::drawToolbar() {
         uint32_t id = 1;
         for (const shadergraph::Note& o : graph().notes) id = std::max(id, o.id + 1);
         n.id = id;
-        const ImVec2 at = canvas_.toGraph(view(), ImVec2(canvas_.canvasMin().x + 60, canvas_.canvasMin().y + 60));
+        const ImVec2 at = freeSpot(n.w, n.h);
         n.x = at.x;
         n.y = at.y;
         n.text = tr("Double-click to edit.");
@@ -356,7 +356,7 @@ void VfxGraphEditor::drawToolbar() {
         size_t outputs = 0;
         for (const vfx::EffectSystem& s : result_.effect.systems) outputs += s.outputs.size();
         ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Good), "%s",
-                           trf("OK: {} systems, {} outputs, {} properties", result_.effect.systems.size(), outputs, result_.effect.properties.size()).c_str());
+                           trf("OK: {} systems, {} outputs, {} properties", result_.effect.systems.size(), outputs, graph().properties.size()).c_str());
     } else if (resultValid_) {
         const size_t count = nodeErrors_.size() + graphErrors_.size();
         ImGui::TextColored(::me::editor::ui::colorVec(::me::editor::ui::Role::Bad), "%s", trf("{} errors", count).c_str());
@@ -510,13 +510,32 @@ void VfxGraphEditor::drawInspector() {
     ImGui::EndChild();
 }
 
+ImVec2 VfxGraphEditor::freeSpot(float w, float h) const {
+    const float z = view().zoom, step = 40.0f;
+    const ImVec2 lo = canvas_.canvasMin(), hi = canvas_.canvasMax();
+    const auto taken = [&](ImVec2 at) {
+        for (const Node& n : graph().nodes)
+            if (const editor::CanvasNodeLayout* l = canvas_.layout(n.id))
+                if (at.x < l->max.x && at.x + w * z > l->min.x && at.y < l->max.y && at.y + h * z > l->min.y) return true;
+        for (const shadergraph::Note& o : graph().notes) {
+            const ImVec2 p = canvas_.toScreen(view(), o.x, o.y);
+            if (at.x < p.x + o.w * z && at.x + w * z > p.x && at.y < p.y + o.h * z && at.y + h * z > p.y) return true;
+        }
+        return false;
+    };
+    for (float y = lo.y + step; y + h * z < hi.y; y += step)
+        for (float x = lo.x + step; x + w * z < hi.x; x += step)
+            if (!taken(ImVec2(x, y))) return canvas_.toGraph(view(), ImVec2(x, y));
+    return canvas_.toGraph(view(), ImVec2(lo.x + step, lo.y + step));
+}
+
 void VfxGraphEditor::drawEffectSettings() {
     if (resultValid_ && result_.ok) {
         ImGui::SeparatorText(tr("Systems"));
         for (const vfx::EffectSystem& s : result_.effect.systems) {
             ImGui::BulletText("%s", s.name.c_str());
             ImGui::Indent();
-            ImGui::TextDisabled("%s", trf("capacity {}, {} B per particle, {}", s.capacity, s.stride * 16, s.worldSpace ? tr("world space") : tr("local space")).c_str());
+            me::editor::ui::hint(trf("capacity {}, {} B per particle, {}", s.capacity, s.stride * 16, s.worldSpace ? tr("world space") : tr("local space")).c_str());
             for (const vfx::EffectOutput& o : s.outputs) {
                 const char* kind = o.kind == vfx::OutputKind::Quad ? "Quad" : o.kind == vfx::OutputKind::Mesh ? "Mesh" : "Light";
                 ImGui::TextDisabled("%s", trf("{} output{}{}", kind, o.sort ? tr(", sorted") : "", o.sceneDepth ? tr(", soft") : "").c_str());

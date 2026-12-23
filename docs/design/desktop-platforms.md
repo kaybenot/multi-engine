@@ -62,8 +62,8 @@ or when the team gets a Mac (a used Mac mini, or a rented one such as AWS EC2 Ma
   `scripts/ci/verify-test-log.sh` checks the log the way the Windows job's PowerShell does.
 - `release.yml`: a `macos` job builds `MultiEngine-<version>-macos-arm64.tar.gz`; `engine-release.json` lists it
   with the others (the manifest is per platform already, so older hubs simply do not offer it on a Mac).
-- The CI structure as a whole (sanitizers, which jobs on which events, caching) is to be designed once all three
-  platforms are green, as Kamil asked.
+- The CI structure as a whole (which jobs on which events, caching) is still to be designed. Sanitizers run on
+  Linux ([sanitizers.md](sanitizers.md)).
 
 ## 5. Signing
 

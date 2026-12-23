@@ -92,6 +92,7 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
     cmd.bindPipeline(rhi::BindPoint::Graphics, motionPipeline_);
     const uint32_t dynamicOffsets[2] = {static_cast<uint32_t>(build_.frameOffset), 0};
     cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(&build_.frameSet, 1), std::span<const uint32_t>(dynamicOffsets, 2));
+    BoundMesh boundMesh;
     for (size_t k = 0; k < movingItems_.size(); ++k) {
         const uint32_t i = movingItems_[k];
         const DrawItem& item = sorted_[i];
@@ -103,9 +104,8 @@ void SceneRenderer::drawObjectMotion(RGContext& c) {
         const uint64_t previous = prevInstanceOffset_ + uint64_t{k} * sizeof(SceneInstance);
         cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&current, 1));
         cmd.bindVertexBuffers(3, std::span<const rhi::Buffer>(&build_.ringBuffer, 1), std::span<const uint64_t>(&previous, 1));
-        bindMeshVertices(cmd, i, mesh);
-        cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
-        cmd.drawIndexed(indexCount, 1, firstIndex, 0, 0);
+        bindMesh(cmd, i, mesh, boundMesh);
+        cmd.drawIndexed(indexCount, 1, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), 0);
     }
 }
 
@@ -186,16 +186,18 @@ void SceneRenderer::planSkinning(uint32_t frameIndex) {
     skinPaletteBytes_ = size_t{rows} * 16;
 }
 
-void SceneRenderer::tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items) {
+void SceneRenderer::tagDraw(rhi::CommandList& cmd, MeshHandle mesh, MaterialHandle material, size_t first, size_t last, const uint32_t* items,
+                            uint32_t meshCount) {
     if (!cmd.capturing()) return;
     tagEntities_.clear();
     for (size_t i = first; i < last; ++i) {
         const DrawItem& d = sorted_[items ? items[i] : i];
         if (d.entity) tagEntities_.push_back(d.entity);
     }
-    const uint64_t meshAsset = mesh < meshes_.size() ? meshes_[mesh].asset : 0;
+    const uint64_t meshAsset = meshCount == 1 && mesh < meshes_.size() ? meshes_[mesh].asset : 0;
     const uint64_t materialAsset = material < materials_.size() ? materials_[material].asset : 0;
-    cmd.objectTag(meshAsset, materialAsset, tagEntities_);
+    // (a multi-draw of several meshes names none of them)
+    cmd.objectTag(meshAsset, materialAsset, tagEntities_, meshCount > 1 ? std::to_string(meshCount) + " meshes" : std::string());
 }
 
 void SceneRenderer::recordSkinning(rhi::CommandList& cmd) {
@@ -225,15 +227,19 @@ bool SceneRenderer::sameDraw(size_t a, size_t b) const {
            x.indexCount == y.indexCount;
 }
 
-void SceneRenderer::bindMeshVertices(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh) const {
+void SceneRenderer::bindMesh(rhi::CommandList& cmd, size_t item, const GpuMesh& mesh, BoundMesh& bound) const {
     const uint64_t zero = 0;
-    if (skinnedItem(item) && build_.skinnedBuffer) {
-        const uint64_t offset = skinnedOffset_[item];
-        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&build_.skinnedBuffer, 1), std::span<const uint64_t>(&offset, 1));
-    } else {
-        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&mesh.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));
-    }
-    cmd.bindVertexBuffers(2, std::span<const rhi::Buffer>(&mesh.vertices.buffer, 1), std::span<const uint64_t>(&zero, 1));  // the bind pose
+    const rhi::Buffer vertices = meshVertices(mesh), indices = meshIndices(mesh);
+    // (a skinned item's mesh has buffers of its own: its draws start at vertex 0 of the posed copy too)
+    const bool posed = skinnedItem(item) && build_.skinnedBuffer;
+    const rhi::Buffer drawn = posed ? build_.skinnedBuffer : vertices;
+    const uint64_t offset = posed ? skinnedOffset_[item] : 0;
+    if (drawn != bound.drawn || offset != bound.offset)
+        cmd.bindVertexBuffers(0, std::span<const rhi::Buffer>(&drawn, 1), std::span<const uint64_t>(&offset, 1));
+    if (vertices != bound.vertices)
+        cmd.bindVertexBuffers(2, std::span<const rhi::Buffer>(&vertices, 1), std::span<const uint64_t>(&zero, 1));  // the bind pose
+    if (indices != bound.indices) cmd.bindIndexBuffer(indices, 0, rhi::IndexType::Uint32);
+    bound = {drawn, offset, vertices, indices};
 }
 
 void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool transparentPass) {
@@ -249,6 +255,7 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
     const uint64_t instanceOffset = build_.instanceOffset;
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMesh boundMesh;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     size_t first = begin;
     while (first < end) {
@@ -280,10 +287,9 @@ void SceneRenderer::drawRange(RGContext& c, size_t begin, size_t end, bool trans
                     cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
                     boundMaterial = mat;
                 }
-                bindMeshVertices(cmd, first, mesh);
-                cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+                bindMesh(cmd, first, mesh, boundMesh);
                 if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
-                cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+                cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
                 stats_.instances += count;
                 stats_.triangles += uint64_t{indexCount / 3} * count;
             }
@@ -342,6 +348,7 @@ void SceneRenderer::drawGBuffer(RGContext& c) {
     const uint64_t instanceOffset = build_.instanceOffset;
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMesh boundMesh;
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     size_t first = 0;
     while (first < end) {
@@ -371,10 +378,9 @@ void SceneRenderer::drawGBuffer(RGContext& c) {
                 cmd.bindSets(rhi::BindPoint::Graphics, layout_, 0, std::span<const rhi::ResourceSet>(sets, 2), std::span<const uint32_t>(dynamicOffsets, 2));
                 boundMaterial = mat;
             }
-            bindMeshVertices(cmd, first, mesh);
-            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
+            bindMesh(cmd, first, mesh, boundMesh);
             if (cmd.capturing()) tagDraw(cmd, h, mat, first, last);
-            cmd.drawIndexed(indexCount, count, firstIndex, 0, static_cast<uint32_t>(first));
+            cmd.drawIndexed(indexCount, count, mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
             stats_.instances += count;
             stats_.triangles += uint64_t{indexCount / 3} * count;
         }
@@ -508,6 +514,7 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
     cmd.bindVertexBuffers(1, std::span<const rhi::Buffer>(&instanceBuffer, 1), std::span<const uint64_t>(&instanceOffset, 1));
     rhi::Pipeline boundPipeline = {};
     MaterialHandle boundMaterial = UINT32_MAX;
+    BoundMesh boundMesh;
     auto passes = [&](const DrawItem& d) { return (d.layers & settings.layerMask) != 0; };
     size_t first = begin;
     while (first < end) {
@@ -541,9 +548,8 @@ void SceneRenderer::recordDrawRenderers(RGContext& c, const DrawRenderersSetting
             const DrawItem& head = sorted_[first];
             const bool part = h == head.mesh && head.indexCount > 0 && uint64_t{head.firstIndex} + head.indexCount <= mesh.indexCount;
             const uint32_t indexCount = part ? head.indexCount : mesh.indexCount, firstIndex = part ? head.firstIndex : 0;
-            bindMeshVertices(cmd, first, mesh);
-            cmd.bindIndexBuffer(mesh.indices.buffer, 0, rhi::IndexType::Uint32);
-            cmd.drawIndexed(indexCount, static_cast<uint32_t>(last - first), firstIndex, 0, static_cast<uint32_t>(first));
+            bindMesh(cmd, first, mesh, boundMesh);
+            cmd.drawIndexed(indexCount, static_cast<uint32_t>(last - first), mesh.firstIndex + firstIndex, static_cast<int32_t>(mesh.firstVertex), static_cast<uint32_t>(first));
             ++stats_.drawCalls;
             stats_.instances += static_cast<uint32_t>(last - first);
             stats_.triangles += uint64_t{indexCount / 3} * (last - first);

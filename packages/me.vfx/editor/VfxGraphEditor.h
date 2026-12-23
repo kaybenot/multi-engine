@@ -75,6 +75,7 @@ private:
     NodeId addNode(const std::string& type, ImVec2 graphPos);
     NodeId addBlock(NodeId context, const std::string& type, int at = -1);
     void frameNodes(bool selectedOnly);
+    ImVec2 freeSpot(float w, float h) const;  // graph coordinates: room for a w x h note in view, clear of the nodes when there is any
     void choicesChanged(Node& node, const std::vector<PortDef>& before);
     editor::CanvasView view() const { return {graph().viewX, graph().viewY, graph().zoom}; }
     void setView(const editor::CanvasView& v) { graph().viewX = v.x, graph().viewY = v.y, graph().zoom = v.zoom; }

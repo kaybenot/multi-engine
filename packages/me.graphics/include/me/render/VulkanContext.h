@@ -260,6 +260,7 @@ private:
     VkExtent2D targetExtent_{};
 
     FrameData frames_[kFramesInFlight];
+    std::vector<std::function<void()>> pendingDeletions_;  // deferred since the last beginFrame(): the next frame may still draw what they free
     uint32_t frameIndex_ = 0;
     uint32_t imageIndex_ = 0;
     uint64_t frameNumber_ = 0;
@@ -303,6 +304,7 @@ private:
     std::vector<VkImageMemoryBarrier2> imageBarriers_;
     std::vector<VkBufferMemoryBarrier2> bufferBarriers_;
     std::vector<VkMemoryBarrier2> memoryBarriers_;
+    uint32_t maxIndirectDraws_ = 1;  // records per native call (maxDrawIndirectCount); longer multi-draws are split
     std::vector<VkBuffer> vertexBuffers_;
     std::vector<VkDeviceSize> vertexOffsets_;
     std::vector<VkDescriptorSet> sets_;
