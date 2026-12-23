@@ -761,9 +761,16 @@ private:
     // ---- the package registry (PackageManager.cpp, docs/design/package-registry.md)
     std::string registryUrl() const;  // the project's, or the engine's public registry
     void fetchRegistry();
+    // Signing keys the registry revoked: a copy in the user's folder (revoked-keys.json, by registry) is used from the
+    // moment a project opens, and is refreshed in the background when the project has signed packages.
+    void useRevokedKeys();       // the copy for this project's registry -> PackageCatalog
+    void checkRevokedKeys();     // asks for the registry's current list (the answer: updateRevokedKeys)
+    void updateRevokedKeys();    // every frame: takes over a list that was just loaded
+    void warnRevokedPackages();  // project packages signed with a revoked key that load no native library anyway
     // Downloads a version's archive from the package's Releases, checks its SHA-256 and signature (in the background),
     // then installs it into Packages/<id> (replacing an older version). False when it cannot start (`error` says why).
     bool installFromRegistry(const std::string& id, const std::string& version, std::string* error = nullptr);
+    void clearPackageBuild(const std::string& folder);  // PackageBuild.cpp: forgets what was compiled from Packages/<folder>
     void updateRegistryInstall();  // every frame: finishes a download on the main thread
     void drawRegistryDetails(const std::string& id);
 
@@ -1086,6 +1093,8 @@ private:
         std::filesystem::path work, folder;  // Library/PackageDownloads/<id>-<version>, the checked package folder in it
         std::vector<std::function<void(bool ok, const std::string& status)>> waiters;  // packages_install (MCP)
     } registryInstall_;
+    bool revokedKeysWanted_ = false;                // checkRevokedKeys waits for a load that is running
+    std::atomic<bool> revokedKeysLoaded_{false};    // registryIndex_ is new: updateRevokedKeys looks at its list
     std::vector<std::function<void()>> registryWaiters_;  // packages_registry (MCP): called once the index is loaded
     std::string registryVersionChoice_;  // the version picked in the details of a registry package
     std::string languageCode_;  // Preferences: new translation file

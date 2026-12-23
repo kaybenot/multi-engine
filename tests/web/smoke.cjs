@@ -105,8 +105,14 @@ async function listen(page, errors) {
 async function main() {
   await new Promise((r) => server.listen(0, r));
   const port = server.address().port;
-  const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--use-angle=vulkan',
-    '--enable-features=Vulkan', '--disable-gpu-sandbox', '--no-sandbox', '--autoplay-policy=document-user-activation-required'] });
+  // SwiftShader for the browser's own Vulkan and ANGLE too, not only for the page's WebGPU. Chromium 161 needs both flags:
+  // without either it cannot create the canvas's image ("Could not find SharedImageBackingFactory" with DEBUG=pw:browser)
+  // and the page loses its GPU device.
+  // ME_CHROMIUM: another browser than the one Playwright installed.
+  const browser = await chromium.launch({ executablePath: process.env.ME_CHROMIUM || undefined, args: ['--enable-unsafe-webgpu',
+    '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--use-vulkan=swiftshader', '--enable-features=Vulkan',
+    '--disable-gpu-sandbox', '--no-sandbox', '--autoplay-policy=document-user-activation-required'] });
+  console.log(`Chromium ${browser.version()}`);
   const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
   await page.addInitScript(tapSpeakers);
   const errors = [];
@@ -119,10 +125,16 @@ async function main() {
       const spin = /web smoke: client frame \d+, spin (-?[\d.]+)/.exec(text);
       if (spin && Number(spin[1]) > 0) { passed = true; resolve(); }
     });
-    page.on('pageerror', (e) => { errors.push(e.message); resolve(); });
+    page.on('pageerror', (e) => {
+      if (!errors.length) console.log(`the page's first error: ${e.stack || e.message}`);
+      errors.push(e.message);
+      setTimeout(resolve, 1000);  // what the page logs next often says why (a lost GPU device, say)
+    });
   });
   await page.goto(`http://localhost:${port}/index.html?cpu`);
-  await Promise.race([done, new Promise((r) => setTimeout(r, 180000))]);
+  let timer;
+  await Promise.race([done, new Promise((r) => { timer = setTimeout(r, 180000); })]);
+  clearTimeout(timer);  // it would keep Node.js running for the rest of the three minutes
   if (passed && !errors.length) await listen(page, errors);
   await browser.close();
   server.close();

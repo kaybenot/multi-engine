@@ -87,6 +87,24 @@ installs a package and before it loads its native libraries:
 - A package installed signed from the registry remembers its key: an update signed with another key is refused.
 - Project Settings → Packages → **Only signed packages may load C++ code** extends that to every project package.
 
+### Revoked keys
+
+When a publisher's secret key leaks, the registry **revokes** it: from then on nothing signed with that key is trusted,
+whichever package it is and whoever signed it.
+
+- The Package Manager installs no package signed with a revoked key, and shows the date and the reason.
+- An installed package signed with it no longer loads its C++ libraries, and the console says so. Its C# scripts still
+  compile with your game, so that the project keeps opening: update or remove the package.
+- When the author has released a version with a new key, **Update** takes the new key over. (Without a revoked key,
+  another key is refused.)
+
+The editor reads the list from the project's registry when a project with signed packages opens, and when the Package
+Manager loads the registry. It keeps a copy, so revoked keys stay revoked offline. Games you have built are not
+affected.
+
+If you checked the files yourself and want to keep an installed package, make it your own: delete its `signature.json` and
+its `"publicKey"` in `ProjectSettings/Packages.json`.
+
 Installing from the registry adds `Packages/.gitattributes` to the project, if there is none: it keeps git from changing
 line endings, which would break the signatures on the next computer. Commit it with the packages.
 
@@ -104,6 +122,10 @@ does: install packages you trust.
    folder belong outside the package; `.git`, `.github`, `.gitignore`, `.gitattributes` and `*.key` are never packed.
 4. Open a pull request in the registry that adds the package (or a version) to `index.json`; its check downloads the
    archive and verifies the hash and the signature. `me-package check-index index.json` runs the same rules locally.
+
+If your secret key leaks, have it revoked at once: the registry's
+[README](https://github.com/kaybenot/multi-engine-packages#a-leaked-or-lost-key) lists the steps. `me-package verify <folder> --index index.json`
+says whether a package is signed with a revoked key.
 
 ## Documentation and samples of a package
 

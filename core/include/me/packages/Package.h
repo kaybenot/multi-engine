@@ -211,7 +211,11 @@ public:
     // signature always stops them, a missing one when the trust says so.
     void setTrust(PackageTrust trust);
     const PackageTrust& trust() const { return trust_; }
-    // The signature check of a project package (cached until the next scanProject or setTrust;
+    // Signing keys the project's registry revoked: a project package signed with one never loads its native libraries.
+    // Set before PackageSet::load; it stays until the next call.
+    void setRevokedKeys(RevokedPackageKeys keys);
+    const RevokedPackageKeys& revokedKeys() const { return revokedKeys_; }
+    // The signature check of a project package (cached until the next scanProject, setTrust or setRevokedKeys;
     // Unsigned for engine packages and game builds).
     const PackageSignatureCheck& signature(const PackageManifest& m);
     // Forgets cached signature checks (after a package's files changed).
@@ -222,9 +226,11 @@ private:
         std::string file;  // full path
         void* handle = nullptr;
         const PackageEntry* entry = nullptr;
+        bool distrusted = false;  // its key was revoked while it was loaded: never used again in this process
     };
     void addFound(PackageManifest m, const std::filesystem::path& binaryDir);
     void* loadLibrary(const PackageManifest& m, const std::string& base, std::string* error);
+    std::string untrusted(const PackageManifest& m);  // why its native libraries may not load (empty: they may)
 
     std::vector<PackageManifest> packages_;
     std::vector<std::filesystem::path> binaryDirs_;  // per package (parallel to packages_)
@@ -232,6 +238,7 @@ private:
     std::vector<std::pair<std::string, Library>> libraries_;  // by library base name
     PackageTrust trust_;
     std::map<std::string, PackageSignatureCheck> signatures_;  // by package id
+    RevokedPackageKeys revokedKeys_;
 };
 
 // Which packages a project uses: required ones, the ones it switched on, the ones on by default

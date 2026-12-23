@@ -10,7 +10,7 @@ Requirements
 
 - Windows 10 or 11, 64-bit.
 - A GPU with Vulkan 1.1 or newer and up-to-date drivers. The full renderer (the Full tier) needs Vulkan 1.3 (or 1.2 with the VK_KHR_dynamic_rendering and VK_KHR_synchronization2 extensions): NVIDIA, AMD, Intel from recent years. Older GPUs get the Compat tier (the same scenes, simpler clouds, water and fog, no GTAO and SSR).
-- .NET SDK 8 or newer (the SDK, not just the runtime): https://dotnet.microsoft.com/download/dotnet/8.0
+- .NET SDK 11 or newer (the SDK, not just the runtime): https://dotnet.microsoft.com/download/dotnet/11.0
   The editor compiles the game's C# scripts with it. MultiEngine.bat checks for it at startup.
 
 Optional:
@@ -37,7 +37,7 @@ What this package does not do
 
 - It does not rebuild the editor from source (that item is not in the Tools menu).
 - It does not build games for Linux (that needs the engine's sources and WSL). Windows builds work.
-- Game builds (Builds/...) run on another computer only with the .NET 8 runtime and the
+- Game builds (Builds/...) run on another computer only with the .NET 11 runtime and the
   Visual C++ Redistributable x64 there (https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 
