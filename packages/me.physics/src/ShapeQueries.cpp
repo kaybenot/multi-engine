@@ -62,7 +62,7 @@ size_t rayHits(const JPH::PhysicsSystem& system, Vec3 origin, Vec3 direction, fl
         if (!lock.Succeeded()) continue;
         const JPH::Body& body = lock.GetBody();
         const JPH::RVec3 point = ray.GetPointOnRay(r.mFraction);
-        hits.push_back({entityOf(body, r.mSubShapeID2), fromJolt(point), fromJolt(body.GetWorldSpaceSurfaceNormal(r.mSubShapeID2, point)), r.mFraction * maxDistance});
+        hits.push_back({entityOf(body), fromJolt(point), fromJolt(body.GetWorldSpaceSurfaceNormal(r.mSubShapeID2, point)), r.mFraction * maxDistance, partOf(body, r.mSubShapeID2)});
     }
     return keepNearest(hits, out, capacity);
 }
@@ -78,8 +78,8 @@ size_t castHits(const JPH::PhysicsSystem& system, const JPH::Shape& shape, JPH::
     const auto add = [&](const JPH::ShapeCastResult& r) {
         JPH::BodyLockRead lock(system.GetBodyLockInterface(), r.mBodyID2);
         if (!lock.Succeeded()) return;
-        hits.push_back({entityOf(lock.GetBody(), r.mSubShapeID2), fromJolt(r.mContactPointOn2), fromJolt((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY())),
-                        r.mFraction * maxDistance});
+        hits.push_back({entityOf(lock.GetBody()), fromJolt(r.mContactPointOn2), fromJolt((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY())),
+                        r.mFraction * maxDistance, partOf(lock.GetBody(), r.mSubShapeID2)});
     };
     if (capacity == 1) {  // only the first: Jolt stops looking further than that
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> closest;

@@ -28,10 +28,11 @@ namespace me {
 class World;
 
 struct RaycastHit {
-    EntityId entity = kInvalidEntity;
+    EntityId entity = kInvalidEntity;  // whose body it is
     Vec3 point;
     Vec3 normal;
     float distance = 0.0f;
+    EntityId part = kInvalidEntity;  // whose collider it is: another entity's when the body has several shapes (Collider.body)
 };
 
 // Movement a step takes from something other than the player's stick: the root motion of an action (package

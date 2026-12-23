@@ -111,6 +111,6 @@ first entity leaves it.
 ## Checked
 
 `path_joint_tests`: the curve, coasting, laps at 5 and 20 m/s, a stretch across the start of a closed curve, a lift with
-a load and an obstacle, every way to turn, curves that move, derailing at 14 m/s where 6 m/s holds, the new options on other joints, and a
+a load and an obstacle, every way to turn, curves that move, a cart whose collider changes on the way, derailing at 14 m/s where 6 m/s holds, the new options on other joints, and a
 client. Editor: tried in a running editor in a container (dragging, adding and removing points, undo, 80 points saved and
 loaded, play mode with the **Rides** sample). Not tried on Windows or macOS by hand.

@@ -24,6 +24,7 @@
 #include "me/navigation/NavigationSystem.h"
 #include "me/replication/SimulationCells.h"
 #include "me/replication/WorkerPool.h"
+#include "me/physics/ConvexHull.h"
 #include "me/physics/JoltPhysics.h"
 #include "me/physics/PhysicsComponents.h"
 #include "me/world/Builtins.h"
@@ -906,6 +907,82 @@ int main() {
         nav::BakeInput in = nav::gatherBakeInput(world, settings, nullptr);
         CHECK(in.meshes.size() == 1 && in.skippedNotStatic == 1 && in.links.size() == 1);
         CHECK(std::abs(in.bounds.max[0] - 15.0f) < 0.01f && std::abs(in.bounds.max[1]) < 0.01f);
+    }
+
+    std::printf("colliders of every shape, and bodies made of several\n");
+    {
+        ComponentRegistry reg;
+        registerBuiltins(reg);
+        registerPhysicsComponents(reg);
+        registerNavigationComponents(reg);
+        struct StaticTag {
+            uint8_t unused = 0;
+        };
+        reg.add<StaticTag>("MultiEngine.Static", {});
+        reg.finalize();
+        World world(reg);
+        NavigationSettings settings;
+        const auto gather = [&] { return nav::gatherBakeInput(world, settings, nullptr); };
+        const auto close = [](const nav::Bounds& b, Vec3 lo, Vec3 hi) {
+            return std::abs(b.min[0] - lo.x) < 0.03f && std::abs(b.min[1] - lo.y) < 0.03f && std::abs(b.min[2] - lo.z) < 0.03f && std::abs(b.max[0] - hi.x) < 0.03f &&
+                   std::abs(b.max[1] - hi.y) < 0.03f && std::abs(b.max[2] - hi.z) < 0.03f;
+        };
+        const EntityId body = world.create();  // no collider of its own; turned a quarter about y: its x is the world's -z
+        world.add<Transform>(body)->position = {10, 0, 0};
+        world.get<Transform>(body)->rotation = axisAngle({0, 1, 0}, 1.5707963f);
+        world.add(reg.idOf("MultiEngine.Static"), body);
+        const auto part = [&](ColliderShape shape, Vec3 center) {
+            const EntityId e = world.create();
+            Collider c;
+            c.shape = static_cast<uint32_t>(shape);
+            c.center = center;
+            c.radius = 0.5f, c.topRadius = 0.25f, c.height = 2.0f;
+            c.body = body;
+            *world.add<Collider>(e) = c;
+            return e;
+        };
+        const EntityId drum = part(ColliderShape::Cylinder, {3, 1, 0});
+        nav::BakeInput in = gather();
+        CHECK(in.meshes.size() == 1 && in.meshes[0].solid && close(in.meshes[0].bounds, {9.5f, 0, -3.5f}, {10.5f, 2, -2.5f}));
+        const uint64_t stamp = nav::bakeInputStamp(world, settings, nullptr);
+        world.get<Collider>(drum)->rotation = axisAngle({0, 0, 1}, 1.5707963f);  // lies along the body's x
+        CHECK(stamp != nav::bakeInputStamp(world, settings, nullptr));
+        in = gather();
+        CHECK(in.meshes.size() == 1 && close(in.meshes[0].bounds, {9.5f, 0.5f, -4.0f}, {10.5f, 1.5f, -2.0f}));
+        const uint64_t turned = nav::bakeInputStamp(world, settings, nullptr);
+        world.get<Transform>(body)->position.x = 11;  // the part has no Transform: its body's counts
+        CHECK(turned != nav::bakeInputStamp(world, settings, nullptr));
+        world.get<Transform>(body)->position.x = 10;
+        world.destroy(drum);
+        part(ColliderShape::TaperedCapsule, {0, 1, 0});
+        part(ColliderShape::TaperedCylinder, {0, 1, 0});
+        part(ColliderShape::Plane, {0, 0, 0});
+        in = gather();
+        CHECK(in.meshes.size() == 3 && in.meshes[0].solid && in.meshes[1].solid && !in.meshes[2].solid);
+        for (size_t i = 0; i < 2 && in.meshes.size() == 3; ++i) CHECK(close(in.meshes[i].bounds, {9.5f, 0, -0.5f}, {10.5f, 2, 0.5f}));
+        // a body that moves, or is a zone, takes its parts with it
+        world.add<RigidBody>(body)->motion = static_cast<uint32_t>(BodyMotion::Kinematic);
+        CHECK(gather().meshes.empty());
+        world.get<RigidBody>(body)->motion = static_cast<uint32_t>(BodyMotion::Static);
+        CHECK(gather().meshes.size() == 3);
+        world.add<Collider>(body)->trigger = 1;
+        CHECK(gather().meshes.empty());
+    }
+    {   // the convex hull behind the ConvexHull shape: a cube's corners, whatever lies inside and on its faces
+        std::vector<Vec3> points;
+        for (int i = 0; i <= 4; ++i)
+            for (int j = 0; j <= 4; ++j)
+                for (int k = 0; k <= 4; ++k) points.push_back({i * 0.5f - 1.0f, j * 0.5f - 1.0f, k * 0.5f - 1.0f});
+        const std::vector<uint32_t> hull = convexHull(points);
+        CHECK(hull.size() >= 36 && hull.size() % 3 == 0);
+        float volume = 0.0f;
+        for (size_t i = 0; i + 2 < hull.size(); i += 3) {
+            const Vec3 a = points[hull[i]], b = points[hull[i + 1]], c = points[hull[i + 2]];
+            volume += (a.x * (b.y * c.z - b.z * c.y) + a.y * (b.z * c.x - b.x * c.z) + a.z * (b.x * c.y - b.y * c.x)) / 6.0f;
+        }
+        CHECK(std::abs(volume - 8.0f) < 1e-3f);  // closed, turned outwards
+        points.assign(20, Vec3{1, 2, 3});
+        CHECK(convexHull(points).empty());
     }
 
     std::printf("water\n");
