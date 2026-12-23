@@ -105,6 +105,7 @@ private:
         Vec3 position;  // of the vehicle, a frame ago
         Quat rotation;
         float steer = 0.0f;
+        float speed = 0.0f;  // smoothed
         float quiet = 0.0f;  // seconds without any change
         bool placed = false;
         std::unordered_map<EntityId, float> lift;

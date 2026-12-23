@@ -786,7 +786,12 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
         const float wheelTurn = ids.state != kInvalidComponent && world.has(ids.state, e) ? static_cast<const VehicleState*>(world.get(ids.state, e))->steer : 0.0f;
         if (before.placed && std::memcmp(&before.position, &at.position, sizeof(Vec3)) == 0 && std::memcmp(&before.rotation, &rotation, sizeof(Quat)) == 0 &&
             before.steer == wheelTurn && std::none_of(wheels->second.begin(), wheels->second.end(), [](const WheelRec& w) { return w.config.slip != 0.0f; })) {
-            if ((before.quiet += dt) > 1.0f) continue;  // parked: its wheels are where they stay
+            if ((before.quiet += dt) > 1.0f) {  // parked: its wheels are where they stay
+                if (before.speed != 0.0f && ids.state != kInvalidComponent)
+                    if (auto* still = static_cast<VehicleState*>(world.get(ids.state, e))) still->speed = 0.0f;
+                before.speed = 0.0f;
+                continue;
+            }
         } else {
             before.quiet = 0.0f;
         }
@@ -804,7 +809,10 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
         const bool jumped = lengthSq(velocity) > 300.0f * 300.0f;  // placed somewhere else
         const auto* v = static_cast<const Vehicle*>(world.get(ids.vehicle, e));
         auto* state = ids.state != kInvalidComponent ? static_cast<VehicleState*>(world.get(ids.state, e)) : nullptr;
-        const float speed = jumped ? 0.0f : dot(velocity, rotate(rotation, kForward));
+        // The steps between two frames are uneven: a speedometer (and the steering, which depends on it) would jump with them.
+        const float now = dot(velocity, rotate(rotation, kForward));
+        before.speed = jumped ? 0.0f : before.speed + (now - before.speed) * std::min(1.0f, dt * 8.0f);
+        const float speed = before.speed;
         if (state) state->speed = speed;
         const float lock = v->steerHalfSpeed > 0.0f ? 1.0f / (1.0f + std::abs(speed) / v->steerHalfSpeed) : 1.0f;
         for (const WheelRec& w : wheels->second) {

@@ -566,6 +566,7 @@ static void testPrediction() {
     const float moved = std::sqrt(distanceSq(at, g.seen(1, car)));
     std::printf("  seen by the other player: moved %.2f m, its wheel rolled %.2f m (whole turns not counted), turned %.2f rad\n", moved, rolled, wheel.steerAngle);
     CHECK(moved > 0.3f);
+    CHECK(std::abs(other.get<VehicleState>(car)->speed - moved / 0.1f) < 1.5f);
     CHECK(std::abs(std::remainder((rolled - moved) / wheel.radius, 2.0f * kPi)) * wheel.radius < 0.35f || std::abs(rolled + moved - 2.0f * kPi * wheel.radius) < 0.35f);
     CHECK(wheel.steerAngle > 0.05f && wheel.grounded);
     CHECK(other.get<VehicleWheel>(g.car(0).wheels[2])->steerAngle == 0.0f);
