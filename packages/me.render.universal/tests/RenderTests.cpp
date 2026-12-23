@@ -486,6 +486,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 }
 
 #include "ssgi_test.inl"
+#include "compile_graph.inl"
 #include "deferred_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
@@ -1282,6 +1283,335 @@ void testMaterialValues(AppWindow& app, SceneRenderer& scene, const std::string&
     scene.destroyShader(sh);
 }
 
+// Material batching (docs/design/draw-call-batching.md): many materials of one lit shader graph, each with a color and a
+// texture of its own, some without a texture, some entities with MaterialValues. The picture is the one of a draw per
+// material on every path, also with a feature that draws the objects again, with their materials and with another one.
+void testMaterialBatching(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("material batching\n");
+    using namespace me::shadergraph;
+    Graph g = makeDefaultGraph(MaterialModel::Lit);
+    auto property = [&](const char* name, const char* reference, ShaderPropertyType type) {
+        Property p;
+        p.id = g.newPropertyId();
+        p.name = name;
+        p.reference = reference;
+        p.type = type;
+        p.value = {1, 1, 1, 1};
+        g.properties.push_back(p);
+        const NodeId n = g.add("property", 0, 0);
+        g.find(n)->texts["Property"] = p.id;
+        return n;
+    };
+    const NodeId color = property("Color", "_Color", ShaderPropertyType::Color), texture = property("Texture", "_Texture", ShaderPropertyType::Texture2D);
+    const NodeId sample = g.add("texture.sample", 0, 0), multiply = g.add("math.multiply", 0, 0);
+    CHECK(g.connect(texture, 0, sample, 0));
+    CHECK(g.connect(sample, 0, multiply, 0));
+    CHECK(g.connect(color, 0, multiply, 1));
+    CHECK(g.connect(multiply, 0, g.master(false), 0));
+    const CompiledShader shader = compileGraph(app.device().caps(), g, "material_batching");
+    std::string error;
+    const ShaderHandle sh = shader.vertexSpirv.empty() ? 0 : scene.createShader(shader, &error);
+    CHECK(sh != 0);
+    if (!sh) {
+        std::printf("  no shader: %s\n", error.c_str());
+        return;
+    }
+    const bool table = app.device().caps().resourceTables > 0;
+    CHECK(shader.tableVertexSpirv.empty() != table);
+    CHECK(shader.state.instancedMaterials);
+
+    // textures by asset id (1 + n): 8 x 8 with a pattern and a color of their own
+    constexpr uint64_t kFirstTexture = 0x7465'7874'0000ull;
+    constexpr int kTextures = 40, kMaterials = 60;
+    AssetLoader loader;
+    loader.texture = [&](uint64_t id, TextureData& out) {
+        if (id < kFirstTexture || id >= kFirstTexture + kTextures) return false;
+        const uint32_t n = static_cast<uint32_t>(id - kFirstTexture);
+        out.width = out.height = 8;
+        out.mips.assign(1, std::vector<uint8_t>(8 * 8 * 4, 255));
+        for (uint32_t i = 0; i < 64; ++i) {
+            const bool on = ((i % 8) / (1 + n % 4) + (i / 8) / (1 + n / 10)) % 2 == 0;
+            out.mips[0][i * 4] = on ? static_cast<uint8_t>(80 + n * 4) : 30;
+            out.mips[0][i * 4 + 1] = on ? static_cast<uint8_t>(240 - n * 5) : 60;
+            out.mips[0][i * 4 + 2] = on ? static_cast<uint8_t>(60 + (n * 37) % 180) : 90;
+        }
+        generateMips(out);
+        return true;
+    };
+    constexpr uint64_t kOverride = 0x7465'7874'1000ull, kShader = kOverride + 1;
+    loader.material = [&](uint64_t id, MaterialFile& out) {
+        if (id != kOverride) return false;
+        out.shader = kShader;
+        out.values["_Color"] = {0.2f, 0.9f, 1.0f, 1};
+        out.textures["_Texture"] = kFirstTexture + 3;
+        return true;
+    };
+    loader.shader = [&](uint64_t id, CompiledShader& out) {
+        if (id != kShader) return false;
+        out = shader;
+        return true;
+    };
+    scene.setAssetLoader(loader);
+    std::vector<MaterialHandle> materials;
+    for (int i = 0; i < kMaterials; ++i) {
+        MaterialFile file;
+        file.values["_Color"] = {0.4f + 0.6f * static_cast<float>(i % 3 == 0), 0.4f + 0.6f * static_cast<float>(i % 4 == 1), 0.4f + 0.6f * static_cast<float>(i % 5 == 2), 1};
+        if (i % 6 != 5) file.textures["_Texture"] = kFirstTexture + static_cast<uint64_t>(i % kTextures);
+        materials.push_back(scene.createMaterial(sh, file));
+    }
+
+    const uint32_t W = 480, H = 270;
+    const SceneRenderer::TargetHandle target = scene.createTarget();
+    scene.setTarget(target);
+    scene.ensureTarget(W, H);
+    SceneView view;
+    view.cameraPosition = {0, 10, 16};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 200.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 80000.0f;
+    view.lighting.ambientIntensity = 20000.0f;
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+
+    MaterialValues own;
+    std::strcpy(own.property0, "_Color");
+    own.value0[0] = 1.0f, own.value0[1] = 0.1f, own.value0[2] = 0.1f, own.value0[3] = 1.0f;
+    const MeshHandle sphere = scene.addMesh(makeSphereMesh(0.6f, 24, 12));
+    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.8f, 0.8f, 0.8f)};
+    for (int i = 0; i < 20 * 12; ++i) {
+        DrawItem item = box({(static_cast<float>(i % 20) - 9.5f) * 1.3f, 0.0f, (static_cast<float>(i / 20) - 5.5f) * 1.5f}, {0.4f, 0.5f, 0.4f}, 1, 1, 1);
+        if (i % 3 == 0) {
+            item.mesh = sphere;
+            item.instance.position[1] = 0.6f;
+        }
+        item.material = materials[static_cast<size_t>(i * 7) % materials.size()];
+        if (i % 11 == 0) item.values = &own;
+        items.push_back(item);
+    }
+    auto frame = [&](bool batching, GpuWork culling) {
+        scene.setMaterialBatching(batching);
+        scene.setGpuCulling(culling);
+        app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        return readback(app.device(), scene.colorImage(), W, H);
+    };
+    const bool culls = app.device().caps().indirectFirstInstance;
+    auto compare = [&](const char* what) {
+        for (int i = 0; i < 2; ++i) frame(false, GpuWork::Off);  // (the target's first frame, textures and pipelines)
+        const Image reference = frame(false, GpuWork::Off);
+        const RenderStats separate = scene.stats();
+        const Image batched = frame(true, GpuWork::Off);
+        const RenderStats merged = scene.stats();
+        const Image culled = frame(true, GpuWork::On);
+        const RenderStats gpu = scene.stats();
+        const Image culledSeparate = frame(false, GpuWork::On);
+        const RenderStats gpuSeparate = scene.stats();
+        reference.writePpm(outPrefix + "_batching_off_" + what + ".ppm");
+        culled.writePpm(outPrefix + "_batching_on_" + what + ".ppm");
+        int maxDiff = 0;
+        const uint32_t offCpu = differingPixels(reference, batched, maxDiff), offGpu = differingPixels(reference, culled, maxDiff);
+        const uint32_t offGpuSeparate = differingPixels(reference, culledSeparate, maxDiff);
+        std::printf("  %s: %u / %u / %u pixels differ (CPU / GPU culling / GPU culling, separate); draw calls + shadow: CPU %u + %u, batched %u + %u; "
+                    "GPU culling %u + %u, batched %u + %u\n",
+                    what, offCpu, offGpu, offGpuSeparate, separate.drawCalls, separate.shadowDrawCalls, merged.drawCalls, merged.shadowDrawCalls,
+                    gpuSeparate.drawCalls, gpuSeparate.shadowDrawCalls, gpu.drawCalls, gpu.shadowDrawCalls);
+        CHECK(offCpu == 0);
+        CHECK(offGpu < W * H / 500);
+        CHECK(offGpuSeparate < W * H / 500);
+        CHECK(merged.instances == separate.instances && merged.triangles == separate.triangles);
+        CHECK(merged.drawCalls < separate.drawCalls);
+        if (table) CHECK(merged.drawCalls * 10 < separate.drawCalls);
+        if (table && culls) CHECK(gpu.drawCalls * 10 < gpuSeparate.drawCalls);
+    };
+    compare("opaque");
+
+    // objects drawn again by a feature: with their own materials, and all with one of them (which its values must win)
+    RendererFeatureEntry again;
+    again.type = "RenderObjects";
+    again.name = "Again";
+    again.settings = {{"depthTest", 1}};
+    scene.setFeatures({again});
+    compare("objects");
+    const Image drawnAgain = frame(true, GpuWork::On);
+    again.settings = {{"depthTest", 1}, {"overrideMaterial", kOverride}};
+    scene.setFeatures({again});
+    compare("override");
+    const Image overridden = frame(true, GpuWork::On);
+    int maxDiff = 0;
+    CHECK(differingPixels(drawnAgain, overridden, maxDiff) > W * H / 20);
+    scene.setFeatures({});
+
+    // textures that go and come back: their places in the table are used again
+    for (int round = 0; round < 3; ++round) {
+        for (int i = 0; i < kTextures; i += 2) scene.invalidateAsset(kFirstTexture + static_cast<uint64_t>(i));
+        for (int i = 0; i < kMaterials; i += 3) {
+            scene.destroyMaterial(materials[static_cast<size_t>(i)]);
+            MaterialFile file;
+            file.textures["_Texture"] = kFirstTexture + static_cast<uint64_t>((i + round) % kTextures);
+            const MaterialHandle fresh = scene.createMaterial(sh, file);
+            for (DrawItem& item : items)
+                if (item.material == materials[static_cast<size_t>(i)]) item.material = fresh;
+            materials[static_cast<size_t>(i)] = fresh;
+        }
+        frame(true, GpuWork::On);
+        app.device().flushDeferred();
+    }
+    compare("changed");
+
+    scene.setMaterialBatching(true);
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    scene.setTarget(0);
+    scene.destroyTarget(target);
+    for (MaterialHandle m : materials) scene.destroyMaterial(m);
+    scene.destroyShader(sh);
+    scene.setAssetLoader({});
+}
+
+// Animated characters (docs/design/draw-call-batching.md): posed by one dispatch per mesh and drawn with one multi-draw
+// when the GPU culls. The same picture as a draw per character, for two meshes, several materials (one reads the bind
+// pose), meshes in parts, characters that move (motion vectors) and one of the meshes without a pose.
+void testAnimatedBatching(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("animated batching\n");
+    using namespace me::shadergraph;
+    auto rigged = [](MeshData mesh) {  // three bones by height
+        mesh.boneCount = 3;
+        mesh.skin.clear();
+        for (const MeshVertex& v : mesh.vertices) {
+            const float t = std::clamp((v.position[1] - mesh.boundsMin.y) / std::max(mesh.boundsMax.y - mesh.boundsMin.y, 0.01f), 0.0f, 1.0f) * 2.0f;
+            const uint16_t bone = t < 1.0f ? 0 : 1;
+            SkinVertex s{};
+            s.joints[0] = bone;
+            s.joints[1] = static_cast<uint16_t>(bone + 1);
+            s.weights[1] = static_cast<uint16_t>((t - static_cast<float>(bone)) * 65535.0f);
+            s.weights[0] = static_cast<uint16_t>(65535 - s.weights[1]);
+            mesh.skin.push_back(s);
+        }
+        return mesh;
+    };
+    MeshData capsule;
+    builtinMesh(static_cast<uint64_t>(BuiltinMesh::Capsule), capsule);
+    const uint32_t half = static_cast<uint32_t>(capsule.indices.size() / 6 * 3), whole = static_cast<uint32_t>(capsule.indices.size());
+    const MeshHandle meshes[2] = {scene.addMesh(rigged(capsule)), scene.addMesh(rigged(makeSphereMesh(0.9f, 20, 14)))};
+
+    std::string error;
+    std::vector<ShaderHandle> shaders;
+    std::vector<MaterialHandle> materials = {0};
+    for (const bool bindPose : {false, true}) {
+        Graph g = makeDefaultGraph(MaterialModel::Lit);
+        const NodeId node = g.add(bindPose ? "input.bindposition" : "input.object", 0, 0);
+        CHECK(g.connect(node, bindPose ? 0 : 3, g.master(false), 0));
+        const CompiledShader shader = compileGraph(app.device().caps(), g, bindPose ? "animated_bind" : "animated_plain");
+        CHECK(shader.state.bindPose == bindPose);
+        shaders.push_back(shader.vertexSpirv.empty() ? 0 : scene.createShader(shader, &error));
+        CHECK(shaders.back() != 0);
+        if (!shaders.back()) return;
+        for (int i = 0; i < 2; ++i) materials.push_back(scene.createMaterial(shaders.back(), MaterialFile{}));
+    }
+
+    constexpr int kCharacters = 120;
+    std::vector<float> palettes(kCharacters * 36);
+    auto itemsAt = [&](float time) {
+        std::vector<DrawItem> items = {box({0, -0.1f, 0}, {40, 0.1f, 40}, 0.8f, 0.8f, 0.8f)};
+        for (int i = 0; i < kCharacters; ++i) {
+            const float phase = static_cast<float>(i) * 0.7f;
+            DrawItem item = box({(static_cast<float>(i % 15) - 7.0f) * 1.5f + 0.2f * time, 0, (static_cast<float>(i / 15) - 3.5f) * 1.8f}, {0.5f, 0.7f, 0.5f},
+                                0.3f + 0.7f * static_cast<float>(i % 3 == 0), 0.3f + 0.7f * static_cast<float>(i % 3 == 1), 0.6f);
+            item.mesh = meshes[i % 2];
+            item.entity = static_cast<uint32_t>(100 + i);
+            item.material = materials[static_cast<size_t>(i / 2) % materials.size()];
+            item.boundsMin = {-2, -1, -2};
+            item.boundsMax = {2, 3, 2};
+            if (i % 2) item.instance.position[1] = 0.7f;
+            if (i % 14 != 13) {  // (the others are drawn as stored)
+                float* p = &palettes[static_cast<size_t>(i) * 36];
+                for (int b = 0; b < 3; ++b) {
+                    float* m = p + b * 12;
+                    std::fill(m, m + 12, 0.0f);
+                    m[0] = m[5] = m[10] = 1.0f;
+                    m[3] = 0.35f * static_cast<float>(b) * std::sin(phase + time);
+                    m[11] = 0.25f * static_cast<float>(b) * std::cos(phase * 1.3f + time);
+                }
+                item.bones = p;
+                item.boneCount = 3;
+            }
+            if (i % 2 == 0 && i % 5 == 0) {  // in two parts, with a material each
+                DrawItem part = item;
+                item.indexCount = half;
+                part.firstIndex = half;
+                part.indexCount = whole - half;
+                part.material = materials[1];
+                items.push_back(part);
+            }
+            items.push_back(item);
+        }
+        return items;
+    };
+
+    const uint32_t W = 480, H = 270;
+    SceneView view;
+    view.cameraPosition = {0, 9, 13};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 200.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 80000.0f;
+    view.lighting.ambientIntensity = 20000.0f;
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+    QualityLevel quality;
+    const QualityLevel before = quality;
+    auto run = [&](GpuWork culling, AntiAliasing aa, RenderStats& stats) {
+        quality.antiAliasing = aa;
+        scene.setQuality(quality);
+        scene.setGpuCulling(culling);
+        const SceneRenderer::TargetHandle target = scene.createTarget();
+        scene.setTarget(target);
+        scene.ensureTarget(W, H);
+        for (int f = 0; f < 16; ++f) {  // (the same jitter in every run)
+            const std::vector<DrawItem> items = itemsAt(static_cast<float>(f) * 0.1f);
+            app.device().immediate([&](rhi::CommandList& cmd) { scene.render(cmd, 0, view, items); });
+        }
+        stats = scene.stats();
+        const Image image = readback(app.device(), scene.colorImage(), W, H);
+        app.device().waitIdle();
+        scene.setTarget(0);
+        scene.destroyTarget(target);
+        return image;
+    };
+    const rhi::Caps& caps = app.device().caps();
+    for (const AntiAliasing aa : {AntiAliasing::None, AntiAliasing::TAA}) {
+        RenderStats cpu, gpu;
+        run(GpuWork::Off, aa, cpu);  // (pipelines)
+        const Image separate = run(GpuWork::Off, aa, cpu), batched = run(GpuWork::On, aa, gpu);
+        const char* name = aa == AntiAliasing::TAA ? "taa" : "plain";
+        separate.writePpm(outPrefix + "_animated_off_" + name + ".ppm");
+        batched.writePpm(outPrefix + "_animated_on_" + name + ".ppm");
+        int maxDiff = 0;
+        const uint32_t off = differingPixels(separate, batched, maxDiff);
+        std::printf("  %s: %u skinned meshes; %u pixels differ (max %d); draw calls + shadow: %u + %u, GPU culling %u + %u\n", name, gpu.skinnedMeshes, off, maxDiff,
+                    cpu.drawCalls, cpu.shadowDrawCalls, gpu.drawCalls, gpu.shadowDrawCalls);
+        CHECK(off < W * H / 500);
+        CHECK(cpu.skinnedMeshes == gpu.skinnedMeshes && gpu.skinnedMeshes > 100);
+        CHECK(cpu.triangles == gpu.triangles && cpu.instances == gpu.instances);
+        if (caps.indirectFirstInstance && caps.multiDrawIndirect) CHECK(gpu.drawCalls * 2 < cpu.drawCalls);  // (the bind pose material's stay separate)
+    }
+    scene.setQuality(before);
+    scene.setGpuCulling(GpuWork::Auto);
+    app.device().waitIdle();
+    for (size_t i = 1; i < materials.size(); ++i) scene.destroyMaterial(materials[i]);
+    for (const ShaderHandle s : shaders) scene.destroyShader(s);
+}
+
 int testGpu(const std::string& outPrefix, bool validation) {
     std::printf("gpu\n");
     setLogSink(countingSink);
@@ -1324,6 +1654,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testGpuDriven(app, scene, outPrefix);
             testMeshArena(app, scene, outPrefix);
             testMaterialValues(app, scene, outPrefix);
+            testMaterialBatching(app, scene, outPrefix);
+            testAnimatedBatching(app, scene, outPrefix);
         }
         if (g_occlusionOnly) {
             testOcclusionCulling(app, scene, outPrefix);
@@ -2441,6 +2773,8 @@ int testGpu(const std::string& outPrefix, bool validation) {
             testGpuDriven(app, fresh, outPrefix);
             testMeshArena(app, fresh, outPrefix);
             testMaterialValues(app, fresh, outPrefix);
+            testMaterialBatching(app, fresh, outPrefix);
+            testAnimatedBatching(app, fresh, outPrefix);
             testDeferred(app, fresh, outPrefix);
             testOcclusionCulling(app, fresh, outPrefix);
             testLocalLightShadows(app, fresh, outPrefix);

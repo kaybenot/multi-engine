@@ -40,16 +40,20 @@ bool compile(const std::string& name, const std::string& source) {
     // graphs also psGBuffer (the G-buffer stage of deferred lighting, shaders/lib/me_gbuffer.slang).
     const bool gbuffer = source.find("#define ME_UNLIT 0") != std::string::npos && source.find("#define ME_TRANSPARENT 0") != std::string::npos &&
                          source.find("#define ME_FULLSCREEN 1") == std::string::npos;
-    for (int compat = 0; compat < 3; ++compat)  // 2: WebGPU (WGSL)
+    // Graphs with textures also the variant that reads them from the renderer's table (3).
+    const int variants = source.find("ME_TEXTURE_TABLE") != std::string::npos ? 4 : 3;
+    for (int compat = 0; compat < variants; ++compat)  // 2: WebGPU (WGSL)
     for (const char* entryName : {"vsMain", "psMain", "psShadow", "psGBuffer"}) {
         const std::string entry = entryName;
         if (entry == "psGBuffer" && !gbuffer) continue;
         const char* stage = entry == "vsMain" ? "vertex" : "fragment";
-        const std::string suffix = compat == 2 ? ".webgpu" : compat ? ".compat" : "";
+        const std::string suffix = compat == 3 ? ".table" : compat == 2 ? ".webgpu" : compat ? ".compat" : "";
         const fs::path spv = g_work / (name + "." + entry + suffix + (compat == 2 ? ".wgsl" : ".spv"));
         const fs::path log = g_work / (name + "." + entry + suffix + ".log");
         std::string cmd = quote(g_slangc) + " " + quote(src.string()) + " -I " + quote(g_lib) + (compat == 2 ? " -target wgsl" : " -target spirv") +
-                          (compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1" : compat ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
+                          (compat == 3   ? " -D ME_TEXTURE_TABLE=1"
+                           : compat == 2 ? " -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
+                           : compat      ? " -profile spirv_1_3 -D ME_TIER_COMPAT=1" : "") + " -fvk-use-entrypoint-name -entry " + entry +
                           " -stage " + stage + " -o " + quote(spv.string()) + " > " + quote(log.string()) + " 2>&1";
 #ifdef _WIN32
         cmd = "\"" + cmd + "\"";  // cmd.exe /c strips the outer quotes
@@ -242,9 +246,11 @@ int main(int argc, char** argv) {
         g.find(normalTex)->choices["Type"] = 1;
         g.connect(normalTex, 5, g.master(false), 1);
         CodeGenResult r = generate(g, {"properties"});
-        check(r.ok() && r.shader.textureCount == 2 && r.shader.properties.size() == 10 &&
+        check(r.ok() && r.shader.textureCount == 2 && r.shader.properties.size() == 11 &&
+                  r.shader.properties[9].reference == std::string(kTextureIndicesReference) + "0" &&
                   r.shader.properties.back().reference == kMaterialIdReference,
-              "property layout (8 properties + 1 inline texture + the material id)");
+              "property layout (8 properties + 1 inline texture + the textures' places + the material id)");
+        check(r.shader.state.instancedMaterials, "instances can bring the material");
         check(generateAndCompile(g, "properties"), "properties");
         for (int space = 0; space < 3; ++space) {
             g.settings.normalSpace = static_cast<NormalSpace>(space);

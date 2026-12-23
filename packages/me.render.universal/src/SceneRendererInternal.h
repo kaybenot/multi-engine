@@ -38,6 +38,8 @@
 #include "me/assets/AssetManager.h"
 #include "me/rendering/RenderingAssets.h"
 #include "MeshArena.h"
+#include "TextureTable.h"
+#include "me/core/Hash.h"
 #include "me/core/JobSystem.h"
 #include "me/core/Log.h"
 #include "me/core/Performance.h"

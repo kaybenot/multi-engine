@@ -18,6 +18,7 @@ constexpr uint32_t kShaderMagic = 0x4453454D;  // "MESD"
 constexpr uint32_t kShaderVersion = 1;
 constexpr uint32_t kCompatTag = 0x54504D43;   // "CMPT": the Compat tier's stages follow
 constexpr uint32_t kWgslTag = 0x4C534757;     // "WGSL": the WebGPU stages follow
+constexpr uint32_t kTableTag = 0x4C425454;    // "TTBL": the Full tier's stages that read the texture table follow
 constexpr uint32_t kGBufferTag = 0x46554247;  // "GBUF": the G-buffer stages follow (Full, Compat, WebGPU)
 constexpr uint32_t kTextureMagic = 0x5845544D;  // "MTEX"
 constexpr uint32_t kTextureVersion = 1;
@@ -113,7 +114,8 @@ std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
                      {"cull", enumName(s.cull, kCulls)},       {"depthWrite", s.depthWrite},
                      {"depthTest", enumName(s.depthTest, kDepthTests)}, {"alphaClip", s.alphaClip},
                      {"queue", s.queue},                       {"vertexOffset", s.vertexOffset},
-                     {"fullScreen", s.fullScreen},             {"vertexSource", s.vertexSource}};
+                     {"fullScreen", s.fullScreen},             {"vertexSource", s.vertexSource},
+                     {"instancedMaterials", s.instancedMaterials}, {"bindPose", s.bindPose}};
     json props = json::array();
     for (const ShaderProperty& p : shader.properties) {
         json j = {{"name", p.name},       {"reference", p.reference}, {"type", enumName(p.type, kPropertyTypes)},
@@ -167,6 +169,14 @@ std::vector<uint8_t> serializeCompiledShader(const CompiledShader& shader) {
             out.insert(out.end(), p, p + code->size() * 4);
         }
     }
+    if (!shader.tableVertexSpirv.empty()) {
+        appendU32(out, kTableTag);
+        for (const auto* code : {&shader.tableVertexSpirv, &shader.tableFragmentSpirv, &shader.tableShadowSpirv, &shader.tableGBufferSpirv}) {
+            appendU32(out, static_cast<uint32_t>(code->size()));
+            const auto* p = reinterpret_cast<const uint8_t*>(code->data());
+            out.insert(out.end(), p, p + code->size() * 4);
+        }
+    }
     return out;
 }
 
@@ -211,15 +221,23 @@ bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader&
     shader.gbufferSpirv.clear();
     shader.compatGBufferSpirv.clear();
     shader.wgslGBuffer.clear();
-    // tagged sections in any order after the stages: CMPT (Compat SPIR-V), WGSL (WebGPU), GBUF (G-buffer stages)
+    shader.tableVertexSpirv.clear();
+    shader.tableFragmentSpirv.clear();
+    shader.tableShadowSpirv.clear();
+    shader.tableGBufferSpirv.clear();
+    // tagged sections in any order after the stages: CMPT (Compat SPIR-V), WGSL (WebGPU), GBUF (G-buffer stages),
+    // TTBL (stages that read the texture table)
     while (r.ok && r.at + 4 <= bytes.size()) {
         const uint32_t tag = r.u32();
-        std::vector<uint32_t>* codes[3] = {};
+        std::vector<uint32_t>* codes[4] = {};
         if (tag == kCompatTag) codes[0] = &shader.compatVertexSpirv, codes[1] = &shader.compatFragmentSpirv, codes[2] = &shader.compatShadowSpirv;
         else if (tag == kWgslTag) codes[0] = &shader.wgslVertex, codes[1] = &shader.wgslFragment, codes[2] = &shader.wgslShadow;
         else if (tag == kGBufferTag) codes[0] = &shader.gbufferSpirv, codes[1] = &shader.compatGBufferSpirv, codes[2] = &shader.wgslGBuffer;
+        else if (tag == kTableTag)
+            codes[0] = &shader.tableVertexSpirv, codes[1] = &shader.tableFragmentSpirv, codes[2] = &shader.tableShadowSpirv, codes[3] = &shader.tableGBufferSpirv;
         else break;
         for (auto* code : codes) {
+            if (!code) continue;
             code->resize(r.u32());
             r.read(code->data(), code->size() * 4);
         }
@@ -248,6 +266,8 @@ bool deserializeCompiledShader(const uint8_t* data, size_t size, CompiledShader&
     s.vertexOffset = state.value("vertexOffset", false);
     s.fullScreen = state.value("fullScreen", false);
     s.vertexSource = state.value("vertexSource", static_cast<uint8_t>(0));
+    s.instancedMaterials = state.value("instancedMaterials", false);
+    s.bindPose = state.value("bindPose", true);
     shader.properties.clear();
     for (const json& j : meta.value("properties", json::array())) {
         ShaderProperty p;

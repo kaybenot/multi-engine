@@ -42,7 +42,7 @@ GpuResources::MeshArenaStats GpuResources::meshArenaStats() const {
 }
 
 rhi::Buffer GpuResources::meshVertices(const GpuMesh& mesh) const {
-    return mesh.arenaPage != kNoArenaPage ? arena_->vertices(mesh.arenaPage) : mesh.vertices.buffer;
+    return mesh.vertices.buffer ? mesh.vertices.buffer : mesh.arenaPage != kNoArenaPage ? arena_->vertices(mesh.arenaPage) : rhi::Buffer{};
 }
 
 rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
@@ -51,7 +51,7 @@ rhi::Buffer GpuResources::meshIndices(const GpuMesh& mesh) const {
 
 void GpuResources::releaseMeshBuffers(GpuMesh& mesh) {
     if (mesh.arenaPage != kNoArenaPage && arena_)
-        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
+        arena_->release({mesh.arenaPage, mesh.firstVertex, mesh.vertices.buffer ? 0u : mesh.vertexCount, mesh.firstIndex, mesh.indexCount});
     mesh.arenaPage = kNoArenaPage;
     mesh.firstVertex = mesh.firstIndex = 0;
     destroyBufferLater(mesh.vertices);
@@ -74,24 +74,24 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
     const rhi::BufferUsage indexUsage = rhi::buffer_usage::Index | rhi::buffer_usage::TransferDst | rhi::buffer_usage::DeviceAddress |
                                           (compat ? rhi::buffer_usage::Storage : 0u);
     Buffer staging;
-    // static meshes share buffers (one multi-draw covers many of them); skinned ones are drawn one by one, and the
-    // skinning pass binds their vertices as a buffer of their own
-    if (!skinned && vbytes && ibytes && useArena()) {
+    // meshes share buffers (one multi-draw covers many of them); of skinned ones only the indices: they are drawn from the
+    // skinning pass's output, and that pass binds their vertices as a buffer of their own
+    if (vbytes && ibytes && useArena()) {
         if (!arena_) arena_ = std::make_unique<MeshArena>(*ctx_);
         uint64_t pageBytes = uint64_t{arenaMegabytes_} << 20;
         if (compat) pageBytes = std::min<uint64_t>(pageBytes, 128u << 20);  // effects bind a page as one storage buffer: every device can do 128 MB
         arena_->setPageBytes(pageBytes);
         MeshArena::Range range;
-        if (arena_->allocate(static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
+        if (arena_->allocate(skinned ? 0u : static_cast<uint32_t>(mesh.vertices.size()), static_cast<uint32_t>(mesh.indices.size()), range)) {
             gpu.arenaPage = range.page;
             gpu.firstVertex = range.firstVertex;
             gpu.firstIndex = range.firstIndex;
-            gpu.vertexCount = range.vertexCount;
-            gpu.indexCount = range.indexCount;
         }
     }
     const bool own = gpu.arenaPage == kNoArenaPage;
-    if (vbytes == 0 || ibytes == 0 || (own && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
+    gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+    gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
+    if (vbytes == 0 || ibytes == 0 || ((own || skinned) && !createBuffer(gpu.vertices, "Mesh vertices", vbytes, vertexUsage, false)) ||
         (own && !createBuffer(gpu.indices, "Mesh indices", ibytes, indexUsage, false)) ||
         (skinned && !createBuffer(gpu.skin, "Mesh skin weights", sbytes, rhi::buffer_usage::Storage | rhi::buffer_usage::TransferDst, false)) ||
         !createBuffer(staging, "Upload staging", vbytes + ibytes + sbytes, rhi::buffer_usage::TransferSrc, true)) {
@@ -117,8 +117,6 @@ MeshHandle GpuResources::upload(const MeshData& mesh) {
         MeshArena::uploadBarrier(cmd);
     });
     destroyBufferLater(staging);
-    gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
-    gpu.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
     gpu.submeshes = mesh.submeshes;
     if (skinned) {
         gpu.skinSet = allocateSkinSet(gpu.skinPool);
@@ -367,6 +365,7 @@ TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asse
     tex.width = data.width;
     tex.height = data.height;
     tex.asset = asset;
+    tex.serial = ++textureSerial_;
     const uint32_t mips = static_cast<uint32_t>(data.mips.size());
     const rhi::Format format = data.srgb ? rhi::Format::RGBA8Srgb : rhi::Format::RGBA8Unorm;
     size_t total = 0;
@@ -424,6 +423,7 @@ TextureHandle GpuResources::uploadTexture(const TextureData& data, uint64_t asse
 }
 
 void GpuResources::destroyTexture(GpuTexture& texture) {
+    if (textureTable_ && texture.serial) textureTable_->forget(texture.serial);
     destroyImageLater(texture.image);
     texture = GpuTexture{};
 }
@@ -467,6 +467,7 @@ TextureHandle GpuResources::createRenderTexture(uint64_t assetId, uint32_t width
     tex.height = height;
     tex.asset = assetId;
     tex.renderTexture = true;
+    tex.serial = ++textureSerial_;
     // sRGB: the cameras' pictures are sRGB-encoded RGBA8 (the copy keeps the bytes), materials read linear colors
     if (!createImage(tex.image, "Render Texture", rhi::Format::RGBA8Srgb, rhi::texture_usage::Sampled | rhi::texture_usage::TransferDst | rhi::texture_usage::TransferSrc, rhi::aspect::Color,
                      width, height)) {
@@ -557,7 +558,7 @@ ShaderHandle PipelineCache::shaderFor(uint64_t assetId, std::string* error, bool
         if (error) *error = "the shader graph was compiled without its WebGPU stages (reimport it)";
     } else if (ctx_->caps().backend != rhi::Backend::WebGPU && ctx_->caps().tier == rhi::Tier::Compat && !meta->useCompatStages()) {
         if (error) *error = "the shader graph was compiled without the Compat tier's stages (reimport it)";
-    } else if (rhi::Pipeline pipeline = createShaderPipeline(*meta, error, kNoShader, assetId, background)) {
+    } else if (static_cast<void>(textureTable_ && meta->useTextureTable()); rhi::Pipeline pipeline = createShaderPipeline(*meta, error, kNoShader, assetId, background)) {
         GpuShader s;
         s.meta = meta;
         s.pipeline = pipeline;
@@ -585,6 +586,7 @@ ShaderHandle PipelineCache::createShader(const CompiledShader& source, std::stri
     } else if (ctx_->caps().tier == rhi::Tier::Compat && !meta->compatVertexSpirv.empty()) {
         meta->useCompatStages();
     }
+    if (textureTable_) meta->useTextureTable();
     rhi::Pipeline pipeline = createShaderPipeline(*meta, error);
     if (!pipeline) return 0;
     GpuShader s;
@@ -709,6 +711,26 @@ void MaterialSystem::freeSetLater(rhi::ResourceSet set) {
     });
 }
 
+rhi::ResourceSet MaterialSystem::textureTable() const { return textureTable_ ? textureTable_->set() : rhi::ResourceSet{}; }
+
+void MaterialSystem::releaseTextures(GpuMaterial& m) {
+    if (textureTable_)
+        for (const uint32_t place : m.places) textureTable_->release(place);
+    m.places.clear();
+    if (const auto it = textureSets_.find(m.textureKey); m.textures && it != textureSets_.end() && --it->second.uses == 0) {
+        freeSetLater(it->second.set);
+        textureSets_.erase(it);
+    }
+    m.textures = {};
+    m.textureKey = 0;
+}
+
+uint64_t MaterialSystem::batchKey(MaterialHandle material) const {
+    const GpuMaterial& m = materials_[material];
+    if (!m.textures || !shaders_[m.shader].meta->state.instancedMaterials) return 0;
+    return hashCombine(hashCombine(uint64_t{m.shader} + 1, m.textureKey), skipsMissing(material) ? 1 : 0) | 1;
+}
+
 MaterialHandle MaterialSystem::createMaterialFrom(uint64_t assetId) {
     const MaterialHandle shared = materialFor(assetId);
     if (shared == 0 && assetId != 0) return 0;
@@ -752,7 +774,7 @@ bool MaterialSystem::appendValueBlock(MaterialHandle handle, const MaterialValue
 void MaterialSystem::destroyMaterial(MaterialHandle handle) {
     if (handle == 0 || handle >= materials_.size() || !materials_[handle].alive) return;
     GpuMaterial& m = materials_[handle];
-    freeSetLater(m.textures);
+    releaseTextures(m);
     m = GpuMaterial{};
 }
 
@@ -824,21 +846,19 @@ void MaterialSystem::prepareMaterial(GpuMaterial& m) {
     std::vector<AssetId> ids;
     materialTextures(shader, &m.values, ids);
 
-    rhi::ResourceWrite images[kMaxMaterialTextures];
-    for (uint32_t i = 0; i < kMaxMaterialTextures; ++i) {
-        images[i].binding = i;
-        images[i].type = rhi::ResourceType::CombinedTextureSampler;
-        images[i].sampler = samplers_[1][0];
-        images[i].view = textures_[0].image.view;
-    }
+    // what the shader samples in each slot (the renderer's white texture where it has none)
+    TextureTable::Entry images[kMaxMaterialTextures];
+    images[0] = {textures_[0].serial, textures_[0].image.view, samplers_[1][0]};
+    std::fill(images + 1, images + kMaxMaterialTextures, images[0]);
+    uint32_t used = 0;
     for (const ShaderProperty& p : shader.properties) {
         if (p.type != ShaderPropertyType::Texture2D || p.slot < 0 || p.slot >= static_cast<int32_t>(kMaxMaterialTextures)) continue;
         const AssetId id = static_cast<size_t>(p.slot) < ids.size() ? ids[static_cast<size_t>(p.slot)] : 0;
         TextureHandle t = textureFor(id);
         if (t == 0 || !textures_[t].image.view) t = static_cast<TextureHandle>(p.textureDefault);  // built-in 0..3
         const GpuTexture& tex = textures_[t];
-        images[p.slot].sampler = samplerFor(p.filter, p.wrap);
-        images[p.slot].view = tex.image.view;
+        images[p.slot] = {tex.serial, tex.image.view, samplerFor(p.filter, p.wrap)};
+        used = std::max(used, static_cast<uint32_t>(p.slot) + 1);
         if (p.offset + 16 <= m.block.size()) {
             const float texel[4] = {1.0f / static_cast<float>(tex.width), 1.0f / static_cast<float>(tex.height), static_cast<float>(tex.width),
                                     static_cast<float>(tex.height)};
@@ -846,14 +866,49 @@ void MaterialSystem::prepareMaterial(GpuMaterial& m) {
         }
     }
 
-    // A set in use by a frame in flight must not change: always write a fresh one.
-    freeSetLater(m.textures);
-    m.textures = ctx_->allocateSet(descriptorPool_, textureSetLayout_);
-    if (!m.textures) {
+    // what it had is released after the new ones are taken: textures that stay keep their places
+    GpuMaterial before;
+    before.textures = m.textures;
+    before.textureKey = m.textureKey;
+    before.places.swap(m.places);
+    if (shader.textureTable) {
+        // the places of the textures in the table, four to a property; set 1 is there but not read
+        std::vector<float> places((kMaxMaterialTextures + 3) / 4 * 4, 0.0f);
+        for (uint32_t i = 0; i < used; ++i) {
+            m.places.push_back(textureTable_->acquire(images[i]));
+            places[i] = static_cast<float>(m.places.back());
+        }
+        for (const ShaderProperty& p : shader.properties)
+            if (p.reference.starts_with(kTextureIndicesReference) && p.offset + 16 <= m.block.size()) {
+                const size_t group = static_cast<size_t>(std::atoi(p.reference.c_str() + std::strlen(kTextureIndicesReference)));
+                if (group * 4 + 4 <= places.size()) std::memcpy(m.block.data() + p.offset, places.data() + group * 4, 16);
+            }
+        std::fill(images, images + used, TextureTable::Entry{textures_[0].serial, textures_[0].image.view, samplers_[1][0]});
+    }
+
+    // Set 1 is shared by the materials with these textures. One in use by a frame in flight must not change: other textures
+    // are another set.
+    uint64_t key = 0x5445ull;
+    for (const TextureTable::Entry& e : images) key = hashCombine(hashCombine(key, e.serial), e.sampler.value);
+    TextureSet& shared = textureSets_[key];
+    if (!shared.set) shared.set = ctx_->allocateSet(descriptorPool_, textureSetLayout_);
+    if (!shared.set) {
         logError("out of material descriptor sets");
+        textureSets_.erase(key);
+        m.textures = {};
+        m.textureKey = 0;
+        releaseTextures(before);
         return;
     }
-    ctx_->updateSet(m.textures, images);
+    if (shared.uses++ == 0) {
+        rhi::ResourceWrite writes[kMaxMaterialTextures];
+        for (uint32_t i = 0; i < kMaxMaterialTextures; ++i)
+            writes[i] = rhi::textureWrite(i, rhi::ResourceType::CombinedTextureSampler, images[i].view, rhi::Layout::ShaderReadOnly, images[i].sampler);
+        ctx_->updateSet(shared.set, writes);
+    }
+    m.textures = shared.set;
+    m.textureKey = key;
+    releaseTextures(before);
 }
 
 }  // namespace me::render

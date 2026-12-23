@@ -429,6 +429,7 @@ json RenderingSettings::write() const {
             {"gpuCulling", gpuWorkName(s.gpuCulling)},
             {"occlusionCulling", gpuWorkName(s.occlusionCulling)},
             {"meshArenaMB", s.meshArenaMB},
+            {"materialBatching", s.materialBatching},
             {"shadows", s.shadows.write()},
             {"features", featuresJson(s.features)},
             {"defaultVolumeProfile", s.defaultVolumeProfile ? AssetDatabase::idToString(s.defaultVolumeProfile) : std::string()},
@@ -455,6 +456,7 @@ void RenderingSettings::read(const json& j) {
     jsonRead(j, "occlusionCulling", gpuWork);
     if (!gpuWorkFromName(gpuWork, s.occlusionCulling)) s.occlusionCulling = GpuWork::Auto;
     jsonRead(j, "meshArenaMB", s.meshArenaMB);
+    jsonRead(j, "materialBatching", s.materialBatching);
     if (j.is_object() && j.contains("shadows")) s.shadows.read(j["shadows"]);
     s.features.clear();
     if (j.is_object() && j.contains("features") && j["features"].is_array())

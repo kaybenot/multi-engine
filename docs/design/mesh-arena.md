@@ -24,8 +24,8 @@ material and page become one `drawIndexedIndirect` with several records, whateve
   them, so their records draw nothing.
 - **The CPU path** draws the same ranges with one call per mesh, as before, but binds the buffers only when they change.
 
-Skinned meshes keep buffers of their own. Their draws read this frame's posed copy, one call per character, and the
-skinning pass binds the mesh as a storage buffer from offset 0.
+Skinned meshes keep a vertex buffer of their own, which the skinning pass binds as a storage buffer from offset 0. Their
+indices are in the arena, and their draws read this frame's posed copy ([draw call batching](draw-call-batching.md)).
 
 The arena is used where multi-draw exists (`Caps::indirectFirstInstance` and `multiDrawIndirect`). On WebGPU it would gain
 nothing, so meshes there have their own buffers.
@@ -46,7 +46,7 @@ This changed the package ABI (20).
 
 ## Limits
 
-- A material still ends a multi-draw: its textures are in its own descriptor set. Bindless textures would remove that.
+- (Done) Materials of one shader share a multi-draw: [draw-call-batching.md](draw-call-batching.md).
 - The Frame Debugger cannot replay a pass captured before a page grew: the buffer is gone, as after a re-import. It says
   so; capture the frame again. A merged draw is listed as "N meshes" with all its entities.
 - While a page grows, the old and the new buffer exist together for a few frames.
