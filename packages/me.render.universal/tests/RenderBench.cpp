@@ -1,8 +1,8 @@
 // Renderer benchmark: fixed scenes and a fixed camera at 1920x1080, measured over many frames.
 //
-//   render_bench [--scene simple|many|outdoor|vfx|meshes|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
+//   render_bench [--scene simple|many|outdoor|vfx|meshes|materials|city|characters|all] [--frames N] [--warmup N] [--vfx <dir of .vfxc>]
 //                [--out <folder>] [--validation] [--runs N] [--shaders <dir>] [--compare <folder>]
-//                [--mesh-arena <MB>] (0: every mesh in buffers of its own)
+//                [--mesh-arena <MB>] (0: every mesh in buffers of its own) [--material-batching off] (a draw per material)
 //                [--render-path forward|deferred] [--gpu-culling auto|off|on] [--occlusion-culling auto|off|on] [--light-assignment auto|off|on] [--no-prepass]
 //                [--debug-markers] [--frame-capture] (the editor's device settings: cost of labels and copyable textures)
 //
@@ -52,6 +52,8 @@
 #include "me/render/SceneRenderer.h"
 #include "me/terrain/TerrainStore.h"
 #include "me/rendering/VfxEffect.h"
+#include "me/shadergraph/CodeGen.h"
+#include "me/shadergraph/Graph.h"
 
 using namespace me;
 using namespace me::render;
@@ -72,6 +74,85 @@ void sink(LogLevel level, std::string_view message) {
 }
 
 #include "BenchScenes.inl"
+
+#define CHECK(condition) \
+    do { \
+        if (!(condition)) std::printf("failed: %s\n", #condition); \
+    } while (false)
+#include "compile_graph.inl"
+#undef CHECK
+
+// 4000 objects with 500 materials of one lit shader graph, each with a color and a texture of its own: what material
+// batching (docs/design/draw-call-batching.md) is for. Compare with --material-batching off. Only by name (--scene materials).
+Scene materialsScene(SceneRenderer& renderer, const rhi::Caps& caps) {
+    using namespace me::shadergraph;
+    Scene s;
+    s.name = "materials";
+    camera(s.view, {0, 30, 75}, {0, 0, 0});
+    s.items.push_back(box({0, -0.1f, 0}, {200, 0.1f, 200}, 0.7f, 0.7f, 0.7f));
+    Graph g = makeDefaultGraph(MaterialModel::Lit);
+    auto property = [&](const char* reference, ShaderPropertyType type) {
+        Property p;
+        p.id = g.newPropertyId();
+        p.name = p.reference = reference;
+        p.type = type;
+        p.value = {1, 1, 1, 1};
+        g.properties.push_back(p);
+        const NodeId n = g.add("property", 0, 0);
+        g.find(n)->texts["Property"] = p.id;
+        return n;
+    };
+    const NodeId sample = g.add("texture.sample", 0, 0), multiply = g.add("math.multiply", 0, 0);
+    g.connect(property("_Texture", ShaderPropertyType::Texture2D), 0, sample, 0);
+    g.connect(sample, 0, multiply, 0);
+    g.connect(property("_Color", ShaderPropertyType::Color), 0, multiply, 1);
+    g.connect(multiply, 0, g.master(false), 0);
+    std::string error;
+    const ShaderHandle shader = renderer.createShader(compileGraph(caps, g, "bench_materials"), &error);
+    if (!shader) {
+        std::printf("materials: no shader (%s)\n", error.c_str());
+        return s;
+    }
+    AssetLoader loader = renderer.assetLoader();
+    loader.texture = [](uint64_t id, TextureData& out) {
+        out.width = out.height = 64;
+        out.mips.assign(1, std::vector<uint8_t>(64 * 64 * 4, 255));
+        for (uint32_t i = 0; i < 64 * 64; ++i) {
+            const bool on = (i % 64 / (4 + id % 13) + i / 64 / (4 + id % 7)) % 2 == 0;
+            for (uint32_t c = 0; c < 3; ++c) out.mips[0][i * 4 + c] = static_cast<uint8_t>(on ? 90 + (id * (37 + c * 24)) % 160 : 50);
+        }
+        generateMips(out);
+        return true;
+    };
+    renderer.setAssetLoader(loader);
+    Rng rng;
+    std::vector<MaterialHandle> materials;
+    for (int i = 0; i < 500; ++i) {
+        MaterialFile file;
+        file.values["_Color"] = {rng.range(0.4f, 1), rng.range(0.4f, 1), rng.range(0.4f, 1), 1};
+        file.textures["_Texture"] = 0x62656e63680000ull + static_cast<uint64_t>(i);
+        materials.push_back(renderer.createMaterial(shader, file));
+    }
+    const MeshHandle sphere = renderer.addMesh(makeSphereMesh(0.5f, 24, 16));
+    for (int i = 0; i < 4000; ++i) {
+        const float size = rng.range(0.6f, 1.6f);
+        DrawItem it = box({rng.range(-60, 60), i % 2 ? size * 0.5f : 0.0f, rng.range(-60, 60)}, {size, size, size}, 1, 1, 1);
+        if (i % 2) it.mesh = sphere;
+        it.material = materials[static_cast<size_t>(i) % materials.size()];
+        it.entity = static_cast<uint32_t>(i + 1);
+        s.items.push_back(it);
+    }
+    s.shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    return s;
+}
+
+// The crowd with a thousand characters instead of 200 (--scene characters): one dispatch poses them, one call draws them
+// where the GPU culls. Compare with --gpu-culling off.
+Scene charactersScene(SceneRenderer& renderer) {
+    Scene s = crowdScene(renderer, 1000);
+    s.name = "characters";
+    return s;
+}
 
 // 4000 objects, every one a mesh of its own (small ones: what counts is the number of draws): what the mesh arena
 // (docs/design/mesh-arena.md) is for. Compare with --mesh-arena 0. Only by name (--scene meshes).
@@ -497,6 +578,8 @@ int main(int argc, char** argv) {
     if (want("forest", true)) scenes.push_back(forestScene(renderer, clipMaterial));
     if (want("crowd", true)) scenes.push_back(crowdScene(renderer));
     if (which == "meshes") scenes.push_back(meshesScene(renderer));
+    if (which == "materials") scenes.push_back(materialsScene(renderer, app.device().caps()));
+    if (which == "characters") scenes.push_back(charactersScene(renderer));
     if (which == "city") scenes.push_back(cityScene(renderer));
     if (which == "layers") scenes.push_back(layersScene());  // (by name only: the reference figures of "all" stay comparable)
     if (cascadeOverride > 0)

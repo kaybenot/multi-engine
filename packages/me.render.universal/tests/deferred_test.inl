@@ -2,61 +2,6 @@
 // of surface the two paths treat differently, rendered with both. Both light with meShadeLit(), so the pictures may
 // differ only by what the G-buffer rounds. Included by RenderTests.cpp, inside its anonymous namespace.
 
-// Compiles a graph's generated source with slangc for this device; empty stages when slangc fails.
-CompiledShader compileGraph(const rhi::Caps& caps, const me::shadergraph::Graph& graph, const std::string& name) {
-    using namespace me::shadergraph;
-    namespace fs = std::filesystem;
-    CodeGenOptions options;
-    options.name = name;
-    const CodeGenResult gen = generate(graph, options);
-    CHECK(gen.ok());
-    const fs::path dir = fs::temp_directory_path() / "me_render_tests";
-    fs::create_directories(dir);
-    const fs::path source = dir / (name + ".slang");
-    std::ofstream(source) << gen.source;
-    auto compile = [&](const char* entry, const char* stage, bool table = false) {
-        const fs::path out = dir / (name + "." + entry + (table ? ".table" : "") + rhi::shaderFileSuffix(caps));
-        std::error_code ec;
-        fs::remove(out, ec);  // never a file of an earlier run
-        const char* target = caps.backend == rhi::Backend::WebGPU ? " -target wgsl -D ME_TIER_COMPAT=1 -D ME_BACKEND_WEBGPU=1"
-                             : caps.tier == rhi::Tier::Compat     ? " -target spirv -profile spirv_1_3 -D ME_TIER_COMPAT=1"
-                             : table                              ? " -target spirv -D ME_TEXTURE_TABLE=1"
-                                                                  : " -target spirv";
-        std::string cmd = std::string("\"") + ME_TEST_SLANGC + "\" \"" + source.string() + "\" -I \"" + ME_TEST_SHADER_LIB + "\"" + target +
-                          " -fvk-use-entrypoint-name -entry " + entry + " -stage " + stage + " -o \"" + out.string() + "\"";
-#ifdef _WIN32
-        cmd = "\"" + cmd + "\"";  // cmd.exe /c strips the outer quotes
-#endif
-        if (std::system(cmd.c_str()) != 0) return std::vector<uint32_t>{};
-        std::ifstream f(out, std::ios::binary);
-        const std::string bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        std::vector<uint32_t> w((bytes.size() + 3) / 4, 0u);
-        if (!bytes.empty()) std::memcpy(w.data(), bytes.data(), bytes.size());
-        return w;
-    };
-    CompiledShader shader = gen.shader;
-    shader.vertexSpirv = compile("vsMain", "vertex");
-    shader.fragmentSpirv = compile("psMain", "fragment");
-    if (graph.settings.alphaClip) shader.shadowSpirv = compile("psShadow", "fragment");
-    if (graph.settings.model == MaterialModel::Lit && !graph.settings.transparent) {
-        shader.gbufferSpirv = compile("psGBuffer", "fragment");
-        CHECK(!shader.gbufferSpirv.empty());
-    }
-    CHECK(!shader.vertexSpirv.empty() && !shader.fragmentSpirv.empty());
-    if (shader.find(std::string(kTextureIndicesReference) + "0") && caps.resourceTables > 0) {  // the textures of all materials in one table
-        shader.tableVertexSpirv = compile("vsMain", "vertex", true);
-        shader.tableFragmentSpirv = compile("psMain", "fragment", true);
-        if (!shader.shadowSpirv.empty()) shader.tableShadowSpirv = compile("psShadow", "fragment", true);
-        if (!shader.gbufferSpirv.empty()) shader.tableGBufferSpirv = compile("psGBuffer", "fragment", true);
-        CHECK(!shader.tableVertexSpirv.empty() && !shader.tableFragmentSpirv.empty());
-    }
-    shader.compatVertexSpirv = shader.wgslVertex = shader.vertexSpirv;
-    shader.compatFragmentSpirv = shader.wgslFragment = shader.fragmentSpirv;
-    shader.compatShadowSpirv = shader.wgslShadow = shader.shadowSpirv;
-    shader.compatGBufferSpirv = shader.wgslGBuffer = shader.gbufferSpirv;
-    return shader;
-}
-
 void testDeferred(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
     std::printf("deferred against forward\n");
     using namespace me::shadergraph;

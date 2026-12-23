@@ -462,6 +462,7 @@ DrawItem box(Vec3 position, Vec3 scale, float r, float g, float b) {
 }
 
 #include "ssgi_test.inl"
+#include "compile_graph.inl"
 #include "deferred_test.inl"
 
 // Cameras that draw into render textures and parts of the screen, through render::ClientFrame (what a built client
