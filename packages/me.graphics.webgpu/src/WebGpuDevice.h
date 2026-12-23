@@ -364,6 +364,7 @@ private:
 
     // ---- frames
     std::array<FrameData, kFramesInFlight> frames_;
+    std::vector<std::function<void()>> pendingDeletions_;  // deferred since the last beginFrame(): the next frame may still draw what they free
     uint32_t frameIndex_ = 0;
     uint64_t frameNumber_ = 0;
     uint64_t submits_ = 0;          // submits made so far

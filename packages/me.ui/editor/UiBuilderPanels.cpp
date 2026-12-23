@@ -1298,6 +1298,12 @@ struct BuilderPanels {
                 if (tl.time > total) tl.time = std::fmod(tl.time, total);
             }
             tl.time = std::clamp(tl.time, 0.0f, total);
+            tl.drawnFrame = ImGui::GetFrameCount();
+            if (tl.key >= 0 && b.focused_ && !b.interactive_ && !ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+                a.keys.erase(a.keys.begin() + tl.key);
+                tl.key = -1;
+                c = true;
+            }
         }
         auto activate = [&] {
             if (active) return;
@@ -1387,7 +1393,9 @@ struct BuilderPanels {
             if (major) {
                 char label[16];
                 std::snprintf(label, sizeof label, "%.1f", t);
-                d->AddText(ImVec2(x + 2, origin.y), ui::color(ui::Role::TextDim), label);
+                // right of its tick; left of it at the end of the ruler
+                const float textW = ImGui::CalcTextSize(label).x;
+                d->AddText(ImVec2(x + 2 + textW > origin.x + width ? x - 2 - textW : x + 2, origin.y), ui::color(ui::Role::TextDim), label);
             }
         }
         if (delay > 0.0f)  // the delay: the first key shows meanwhile

@@ -782,7 +782,8 @@ public:
     virtual bool timestamps(QueryPool pool, uint32_t first, uint32_t count, uint64_t* out) = 0;
 
     // ---- work
-    // Runs `fn` once the GPU is done with everything submitted so far (deferred destruction).
+    // Runs `fn` once the GPU is done with everything submitted so far and with the frame that is being built:
+    // what the UI already drew this frame stays valid (deferred destruction).
     virtual void defer(std::function<void()> fn) = 0;
     // Waits for the GPU and runs every deferred destruction now.
     virtual void flushDeferred() = 0;

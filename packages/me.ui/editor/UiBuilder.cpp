@@ -509,6 +509,8 @@ void UiBuilder::handleShortcuts() {
     const bool ctrl = ImGui::GetIO().KeyCtrl, shift = ImGui::GetIO().KeyShift;
     // (Ctrl+S, Ctrl+Z / Ctrl+Y: the document's, AssetDocument::handleShortcuts)
     if (mode_ != Mode::Document || interactive_) return;
+    // a key picked on the timeline has Delete to itself (timelineEditor), and the arrows do not move the element behind it
+    if (documentTab_ && timeline_.key >= 0 && timeline_.drawnFrame >= ImGui::GetFrameCount() - 1) return;
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelected();
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_D, false)) duplicateSelected();
     // arrows nudge the selection (Shift: 10 units)
@@ -893,11 +895,13 @@ void UiBuilder::drawSelectionOverlay(ImDrawList* d, ImVec2 origin, float unit) {
                 d->AddRect(h - ImVec2(4, 4), h + ImVec2(4, 4), accent);
             }
         const std::string tag = e->name.empty() ? std::string(elementTypeName(e->type)) : e->name;
-        d->AddText(scr(r.x, r.y) + ImVec2(0, -ImGui::GetFontSize() - 2), accent, tag.c_str());
+        // (the root's name goes inside: the frame's size is written above it)
+        d->AddText(scr(r.x, r.y) + (selection_.empty() ? ImVec2(5, 3) : ImVec2(0, -ImGui::GetFontSize() - 2)), accent, tag.c_str());
     }
     if (dragHandle_ == 9) return;
     // --- start a drag: a handle, the selection (move), or select something else
     if (canvasHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !dragging_) {
+        timeline_.key = -1;  // Delete and the arrows are the element's again
         int handle = -1;
         if (node >= 0 && !selection_.empty())
             for (int k = 0; k < 8; ++k)
