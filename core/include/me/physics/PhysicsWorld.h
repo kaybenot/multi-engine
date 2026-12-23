@@ -86,7 +86,8 @@ struct VehicleSnapshot {
     float rpm = 0.0f;
     int32_t gear = 0;
     float shifting[4] = {};   // the gear box: clutch 0..1, seconds left of shifting, of gripping, of waiting
-    std::vector<float> wheelSpeed;  // rad/s, wheels in entity order
+    std::vector<float> wheelSpeed;  // rad/s, wheels in entity order; a tracked vehicle: its left and right track
+    Vec3 lean;                // a motorcycle: the up it leans to now (world space); else 0
     // The solver's memory of the last step (local to one process, never sent): with it the next step is exactly the
     // one that followed. Empty: what the vehicle has now is kept.
     std::vector<uint8_t> solver;

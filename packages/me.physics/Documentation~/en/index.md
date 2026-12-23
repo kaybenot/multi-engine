@@ -9,7 +9,7 @@ Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](htt
 | Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
 | [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
 | Collider + RigidBody + [Joint](api:Joint) | hang on another body or on the world: a door on a hinge, a drawer on a slider, a rope, a weld, ragdoll limbs, gears, pulleys |
-| Collider + RigidBody + [Vehicle](api:Vehicle), with [VehicleWheel](api:VehicleWheel)s | a car or truck that a player drives, predicted on their client |
+| Collider + RigidBody + [Vehicle](api:Vehicle), with [VehicleWheel](api:VehicleWheel)s | a car, motorcycle or tank that a player drives, predicted on their client |
 | Collider + [PhysicsSurface](api:PhysicsSurface) | slippery, bouncy, a conveyor belt, or a platform open from below |
 | Collider with `Trigger` = 1 | a zone: nothing collides with it, and bodies and characters coming in and going out are events (portals, traps, checkpoints) |
 
@@ -381,7 +381,7 @@ Add Component → Physics → Joint. The inspector shows only the fields the typ
 
 A vehicle is a dynamic body (`Collider` + `RigidBody`) with a [Vehicle](api:Vehicle): engine, gears, steering and brakes. Its wheels are entities with a [VehicleWheel](api:VehicleWheel), attached to it. Forward is -Z. Any number of wheels works; two opposite each other make an axle.
 
-In the editor: put the `Vehicle` on the car's body and press **Add wheels**. Attached entities whose name has "wheel" in it become its wheels (with the radius of their model); without any, four are added at the corners. The front ones steer, the rear ones drive. The scene view shows each wheel and how far its spring lets it move. Make a prefab of it all. The **Test Drive** sample has cars to get into, ice, a ramp and a car the server drives.
+In the editor: put the `Vehicle` on the car's body and press **Add wheels**. Attached entities whose name has "wheel" in it become its wheels (with the radius of their model); without any, four are added at the corners. The front ones steer, the rear ones drive. The scene view shows each wheel and how far its spring lets it move. Make a prefab of it all. The **Test Drive** sample has cars, a motorcycle and a tank to get into, ice, a ramp and a car the server drives.
 
 Whoever owns the vehicle drives it:
 
@@ -421,6 +421,13 @@ public sealed class DriveSystem : ClientSystem
 | Shifting by hand | `ManualGears` = 1, then `SetGear(gear, clutch)` |
 
 A wheel stands where it was modeled, whatever the vehicle weighs: `SpringFrequency` and `SpringDamping` say how it moves around that place, so changing the mass does not mean tuning the springs again.
+
+### Motorcycles and tracks
+
+`Vehicle.Type` says what it runs on. Everything above works the same for all of them, with the same `SetControls`; `Vehicle.Motorcycle()` and `Vehicle.Tracked()` in C#, and **Usual values for this type** in the Inspector, give engines and gears that suit them.
+
+- **Motorcycle**: two wheels in line. It leans as far as the bend needs, at most `MaxLean`, and at speed it steers no further than that lean carries. `LeanFrequency` is how quickly it leans. It is held upright while its wheels touch the ground, also when it stands; `Balance` = 0 lets it fall over, for a crash or without a rider. `TractionControl` also eases off when the front wheel lifts under gas or the rear one would under braking: 0 allows wheelies, and falling off.
+- **Tracked**: wheels on both sides that turn together, without `MaxSteer`; all of them are driven. It steers by running the inner track slower (`TrackTurn`) and turns on the spot when you steer without gas (`PivotSpeed`). `FinalDrive` counts from the gear box to the wheel with a `Drive` (or the first one on each side); the hand brake works like the foot brake. For a moving belt, shift its texture by `VehicleWheel.Spin * Radius` of a wheel on that side. Give it a mass of a few tons, not 60: very heavy bodies on light ones make the simulation shake.
 
 ### Wheels that are bones
 

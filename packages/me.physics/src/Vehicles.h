@@ -87,6 +87,7 @@ private:
         JPH::Ref<JPH::VehicleConstraint> constraint;
         std::unique_ptr<Tester> tester;
         JPH::BodyID body;
+        VehicleKind kind = VehicleKind::Wheeled;  // what the constraint was made as
         uint64_t key = 0;
         Vehicle config;
         std::vector<WheelRec> wheels;
@@ -94,6 +95,7 @@ private:
         size_t step = 0;
         VehicleControls used;    // of the last step
         float steer = 0.0f;      // -1..1, follows the controls in steerTime
+        float safeBrake = 1.0f;  // a motorcycle: how much of the brakes keeps its rear wheel down
         float traction = 1.0f;   // how much of the gas the traction control lets through
         float clutch = 1.0f;     // manual gears: how far it grips after a change
         bool hasSaved = false;   // what it was doing when its constraint went (see bodyRemoved)
@@ -135,6 +137,7 @@ private:
     void build(Rec& rec, const RigidBody* rb);
     void drop(Rec& rec);
     static float spinning(const JPH::VehicleConstraint& constraint, const Rec& rec, float forward, float steer);
+    static void driveTracks(Rec& rec, JPH::VehicleConstraint& constraint, float throttle, float brake, float speed);
     void applyControls(Rec& rec, JPH::VehicleConstraint& c, float dt);
     void writeWheels(World& world, const Ids& ids, Rec& rec);
     void place(World& world, const Ids& ids, const WheelRec& wheel, EntityId vehicle, float lift, float steer, float spin,

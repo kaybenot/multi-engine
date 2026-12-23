@@ -3,6 +3,8 @@
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/StateRecorder.h>
+#include <Jolt/Physics/Vehicle/MotorcycleController.h>
+#include <Jolt/Physics/Vehicle/TrackedVehicleController.h>
 #include <Jolt/Physics/Vehicle/VehicleCollisionTester.h>
 #include <Jolt/Physics/Vehicle/WheeledVehicleController.h>
 
@@ -161,6 +163,73 @@ std::vector<Axle> findAxles(const std::vector<Vec3>& at, const std::vector<Vehic
     }
     return out;
 }
+
+VehicleKind kindOf(const Vehicle& v) { return v.type <= static_cast<uint32_t>(VehicleKind::Tracked) ? static_cast<VehicleKind>(v.type) : VehicleKind::Wheeled; }
+
+// How far (radians) a motorcycle can turn its wheel at a speed without leaning more than maxLean, as Jolt limits it.
+float leanSteer(float wheelBase, float maxLean, float gravity, float speed) {
+    const float v2 = speed * speed;
+    return v2 > 1.0e-6f ? std::asin(std::min(1.0f, wheelBase * std::tan(maxLean) * gravity / v2)) : kPi;
+}
+float leanLimit(const Vehicle& v) { return sane(v.maxLean, 0.0f, 1.5f, 0.785f); }
+
+// The rider asks for a bend, the motorcycle leans as far as that bend needs, and its wheel turns only as far as the lean
+// it has carries: going from one bend into the other it comes up first. Jolt's own lean follows the forces on the tires,
+// which hold a lean that is there: it would come out of a bend, or stop, still leaning for seconds. It remembers which way
+// it leans: a client that goes back in time has to put that back too.
+class Bike final : public JPH::MotorcycleController {
+public:
+    using MotorcycleController::MotorcycleController;
+    float rate = 2.4f;  // rad/s: thrown from side to side any faster it would lift itself off the ground
+    JPH::Vec3 lean() const { return mTargetLean; }
+    void setLean(JPH::Vec3 up) { mTargetLean = up; }
+
+protected:
+    void PreCollide(float dt, JPH::PhysicsSystem& system) override {
+        const JPH::Vec3 before = mTargetLean;
+        MotorcycleController::PreCollide(dt, system);  // (turns the wheel as far as maxLean allows)
+        if (!mEnableLeanController) return;
+        const JPH::Body& body = *mConstraint.GetVehicleBody();
+        const JPH::Vec3 up = mConstraint.GetWorldUp(), ahead = body.GetRotation() * mConstraint.GetLocalForward();
+        const JPH::Vec3 flat = (ahead - up * ahead.Dot(up)).NormalizedOr(JPH::Vec3::sZero()), left = up.Cross(flat);
+        const JPH::Vec3 own = body.GetRotation() * mConstraint.GetLocalUp();
+        const float leans = std::atan2(own.Dot(left), own.Dot(up));  // to the left
+        const float speed = body.GetLinearVelocity().Dot(ahead);
+        const float gravity = std::max(system.GetGravity().Length() * std::abs(body.GetMotionProperties()->GetGravityFactor()), 0.1f);
+        const float carries = GetWheelBase() * gravity / std::max(speed * speed, 1.0e-3f);  // sin(steer) = carries * tan(lean)
+        constexpr float kAhead = 0.15f;                                                     // radians the bend may be ahead of the lean
+        float most = 0.0f;
+        for (JPH::Wheel* wheel : mConstraint.GetWheels()) {
+            const float angle = wheel->GetSteerAngle();
+            const float needs = std::atan(std::sin(angle) / carries);
+            if (std::abs(needs) > std::abs(most)) most = needs;
+            const float now = std::clamp(needs, leans - kAhead, leans + kAhead);
+            if (angle != 0.0f && now != needs) {
+                const float full = static_cast<const JPH::WheelSettingsWV*>(wheel->GetSettings())->mMaxSteerAngle;
+                wheel->SetSteerAngle(std::clamp(std::asin(std::clamp(carries * std::tan(std::clamp(now, -1.5f, 1.5f)), -1.0f, 1.0f)), -full, full));
+            }
+        }
+        const float last = std::atan2(before.Dot(left), before.Dot(up));  // (0 when it has just been made)
+        const float next = last + std::clamp(most - last, -rate * dt, rate * dt);
+        mTargetLean = up * std::cos(next) + left * std::sin(next);
+        mTargetLean = (mTargetLean - ahead * mTargetLean.Dot(ahead)).NormalizedOr(up);
+    }
+};
+class BikeSettings final : public JPH::MotorcycleControllerSettings {
+public:
+    JPH::VehicleController* ConstructController(JPH::VehicleConstraint& constraint) const override { return new Bike(*this, constraint); }
+};
+
+// The parts that wheels and tracks have in common.
+JPH::VehicleEngine& engineOf(JPH::VehicleConstraint& c, VehicleKind kind) {
+    return kind == VehicleKind::Tracked ? static_cast<JPH::TrackedVehicleController*>(c.GetController())->GetEngine()
+                                        : static_cast<JPH::WheeledVehicleController*>(c.GetController())->GetEngine();
+}
+JPH::VehicleTransmission& gearsOf(JPH::VehicleConstraint& c, VehicleKind kind) {
+    return kind == VehicleKind::Tracked ? static_cast<JPH::TrackedVehicleController*>(c.GetController())->GetTransmission()
+                                        : static_cast<JPH::WheeledVehicleController*>(c.GetController())->GetTransmission();
+}
+JPH::VehicleTracks& tracksOf(JPH::VehicleConstraint& c) { return static_cast<JPH::TrackedVehicleController*>(c.GetController())->GetTracks(); }
 
 float slipLimit(float ratio) { return std::isfinite(ratio) && ratio > 1.0f ? ratio : ratio > 0.0f ? 1.001f : FLT_MAX; }
 
@@ -341,6 +410,7 @@ void VehicleSet::sync(World& world, const BodyOf& bodyOf) {
             VehicleSnapshot now;
             snapshot(e, now);
             now.steer = rec.saved.steer;
+            now.lean = rec.saved.lean;
             now.rpm = rec.saved.rpm;
             now.gear = rec.saved.gear;
             std::copy(std::begin(rec.saved.shifting), std::end(rec.saved.shifting), std::begin(now.shifting));
@@ -362,6 +432,8 @@ void VehicleSet::sync(World& world, const BodyOf& bodyOf) {
 
 void VehicleSet::build(Rec& rec, const RigidBody* rb) {
     const Vehicle& v = rec.config;
+    rec.kind = kindOf(v);
+    const bool tracked = rec.kind == VehicleKind::Tracked;
     JPH::BodyLockWrite lock(system_.GetBodyLockInterfaceNoLock(), rec.body);
     if (!lock.Succeeded()) return;
     JPH::Body& body = lock.GetBody();
@@ -381,7 +453,8 @@ void VehicleSet::build(Rec& rec, const RigidBody* rb) {
     float driven = 0.0f;
     for (size_t i = 0; i < wheels.size(); ++i) {
         const VehicleWheel& w = wheels[i];
-        JPH::Ref<JPH::WheelSettingsWV> ws = new JPH::WheelSettingsWV();
+        JPH::Ref<JPH::WheelSettings> made = tracked ? static_cast<JPH::WheelSettings*>(new JPH::WheelSettingsTV()) : new JPH::WheelSettingsWV();
+        JPH::WheelSettings* ws = made.GetPtr();
         const float radius = atLeast(w.radius, 0.01f, 0.35f);
         const float up = atLeast(w.travelUp, 0.0f, 0.15f);
         // Springs strong enough for what the wheel carries, and pressed together by just that when it stands still: at
@@ -401,51 +474,105 @@ void VehicleSet::build(Rec& rec, const RigidBody* rb) {
                                                     2.0f * atLeast(w.springDamping, 0.0f, 0.5f) * loads[i] * omega);
         ws->mRadius = radius;
         ws->mWidth = atLeast(w.width, 0.01f, 0.22f);
-        ws->mInertia = w.inertia > 0.0f && std::isfinite(w.inertia) ? w.inertia : 10.0f * radius * radius;  // a road wheel: 20 kg at 0.3 m
-        ws->mMaxSteerAngle = sane(w.maxSteer, -kPi, kPi, 0.0f);
-        ws->mMaxBrakeTorque = atLeast(w.brakeTorque, 0.0f, 1500.0f);
-        ws->mMaxHandBrakeTorque = atLeast(w.handbrakeTorque, 0.0f, 0.0f);
+        s.mWheels.push_back(made);
+        if (tracked) {
+            auto* on = static_cast<JPH::WheelSettingsTV*>(ws);
+            on->mLongitudinalFriction = 1.2f * atLeast(w.grip, 0.0f, 1.0f);
+            on->mLateralFriction = 0.7f * atLeast(w.sideGrip, 0.0f, 1.0f);
+            continue;
+        }
+        auto* tire = static_cast<JPH::WheelSettingsWV*>(ws);
+        tire->mInertia = w.inertia > 0.0f && std::isfinite(w.inertia) ? w.inertia : 10.0f * radius * radius;  // a road wheel: 20 kg at 0.3 m
+        tire->mMaxSteerAngle = sane(w.maxSteer, -kPi, kPi, 0.0f);
+        tire->mMaxBrakeTorque = atLeast(w.brakeTorque, 0.0f, 1500.0f);
+        tire->mMaxHandBrakeTorque = atLeast(w.handbrakeTorque, 0.0f, 0.0f);
         // How much a tire holds by how far it slips (a share) and by the angle it slides at (degrees). Jolt's curves start
         // at 0: a wheel that rolls has no grip in the next step, spins, has grip again in the one after, and so on.
         const auto curve = [](JPH::LinearCurve& c, float scale, std::initializer_list<std::pair<float, float>> points) {
             c.Clear();
             for (const auto& [slip, hold] : points) c.AddPoint(slip, hold * scale);
         };
-        curve(ws->mLongitudinalFriction, atLeast(w.grip, 0.0f, 1.0f), {{0.0f, 1.2f}, {0.06f, 1.2f}, {0.2f, 1.0f}});
-        curve(ws->mLateralFriction, atLeast(w.sideGrip, 0.0f, 1.0f), {{0.0f, 0.6f}, {3.0f, 1.2f}, {20.0f, 1.0f}});
-        s.mWheels.push_back(ws.GetPtr());
+        curve(tire->mLongitudinalFriction, atLeast(w.grip, 0.0f, 1.0f), {{0.0f, 1.2f}, {0.06f, 1.2f}, {0.2f, 1.0f}});
+        curve(tire->mLateralFriction, atLeast(w.sideGrip, 0.0f, 1.0f), {{0.0f, 0.6f}, {3.0f, 1.2f}, {20.0f, 1.0f}});
         driven += atLeast(w.drive, 0.0f, 0.0f);
     }
 
-    JPH::Ref<JPH::WheeledVehicleControllerSettings> c = new JPH::WheeledVehicleControllerSettings();
-    c->mEngine.mMaxTorque = atLeast(v.maxTorque, 0.0f, 300.0f);
-    c->mEngine.mMinRPM = atLeast(v.minRpm, 1.0f, 1000.0f);
-    c->mEngine.mMaxRPM = std::max(c->mEngine.mMinRPM + 1.0f, atLeast(v.maxRpm, 1.0f, 6000.0f));
-    c->mEngine.mInertia = atLeast(v.engineInertia, 1.0e-3f, 0.5f);
-    c->mEngine.mAngularDamping = atLeast(v.engineDamping, 0.0f, 0.2f);
-    const float peak = sane(v.peakRpm / c->mEngine.mMaxRPM, 0.01f, 0.99f, 0.66f);
-    c->mEngine.mNormalizedTorque.Clear();
-    c->mEngine.mNormalizedTorque.Reserve(3);
-    c->mEngine.mNormalizedTorque.AddPoint(0.0f, atLeast(v.torqueAtMin, 0.0f, 0.8f));
-    c->mEngine.mNormalizedTorque.AddPoint(peak, 1.0f);
-    c->mEngine.mNormalizedTorque.AddPoint(1.0f, atLeast(v.torqueAtMax, 0.0f, 0.8f));
-    c->mTransmission.mMode = v.manualGears || driven <= 0.0f ? JPH::ETransmissionMode::Manual : JPH::ETransmissionMode::Auto;
-    c->mTransmission.mGearRatios.clear();
-    for (float ratio : forwardGears(v)) c->mTransmission.mGearRatios.push_back(ratio);
-    c->mTransmission.mReverseGearRatios = {-atLeast(v.reverseGear, 1.0e-3f, 2.9f)};
-    c->mTransmission.mSwitchTime = atLeast(v.shiftTime, 0.0f, 0.5f);
-    c->mTransmission.mClutchReleaseTime = atLeast(v.clutchTime, 1.0e-3f, 0.3f);
-    c->mTransmission.mSwitchLatency = atLeast(v.shiftDelay, 0.0f, 0.5f);
-    c->mTransmission.mShiftUpRPM = std::min(atLeast(v.shiftUpRpm, 2.0f, 4000.0f), c->mEngine.mMaxRPM * 0.999f);
-    c->mTransmission.mShiftDownRPM = std::min(atLeast(v.shiftDownRpm, 1.0f, 2000.0f), c->mTransmission.mShiftUpRPM * 0.999f);
-    c->mTransmission.mClutchStrength = atLeast(v.clutchStrength, 1.0e-3f, 10.0f);
-    c->mDifferentialLimitedSlipRatio = slipLimit(v.axleSlipRatio);
+    JPH::VehicleEngineSettings engine;
+    JPH::VehicleTransmissionSettings gears;
+    engine.mMaxTorque = atLeast(v.maxTorque, 0.0f, 300.0f);
+    engine.mMinRPM = atLeast(v.minRpm, 1.0f, 1000.0f);
+    engine.mMaxRPM = std::max(engine.mMinRPM + 1.0f, atLeast(v.maxRpm, 1.0f, 6000.0f));
+    engine.mInertia = atLeast(v.engineInertia, 1.0e-3f, 0.5f);
+    engine.mAngularDamping = atLeast(v.engineDamping, 0.0f, 0.2f);
+    const float peak = sane(v.peakRpm / engine.mMaxRPM, 0.01f, 0.99f, 0.66f);
+    engine.mNormalizedTorque.Clear();
+    engine.mNormalizedTorque.Reserve(3);
+    engine.mNormalizedTorque.AddPoint(0.0f, atLeast(v.torqueAtMin, 0.0f, 0.8f));
+    engine.mNormalizedTorque.AddPoint(peak, 1.0f);
+    engine.mNormalizedTorque.AddPoint(1.0f, atLeast(v.torqueAtMax, 0.0f, 0.8f));
+    gears.mMode = v.manualGears || (driven <= 0.0f && !tracked) ? JPH::ETransmissionMode::Manual : JPH::ETransmissionMode::Auto;
+    gears.mGearRatios.clear();
+    for (float ratio : forwardGears(v)) gears.mGearRatios.push_back(ratio);
+    gears.mReverseGearRatios = {-atLeast(v.reverseGear, 1.0e-3f, 2.9f)};
+    gears.mSwitchTime = atLeast(v.shiftTime, 0.0f, 0.5f);
+    gears.mClutchReleaseTime = atLeast(v.clutchTime, 1.0e-3f, 0.3f);
+    gears.mSwitchLatency = atLeast(v.shiftDelay, 0.0f, 0.5f);
+    gears.mShiftUpRPM = std::min(atLeast(v.shiftUpRpm, 2.0f, 4000.0f), engine.mMaxRPM * 0.999f);
+    gears.mShiftDownRPM = std::min(atLeast(v.shiftDownRpm, 1.0f, 2000.0f), gears.mShiftUpRPM * 0.999f);
+    gears.mClutchStrength = atLeast(v.clutchStrength, 1.0e-3f, 10.0f);
+
+    JPH::Ref<JPH::WheeledVehicleControllerSettings> c;
+    if (tracked) {
+        JPH::Ref<JPH::TrackedVehicleControllerSettings> t = new JPH::TrackedVehicleControllerSettings();
+        t->mEngine = engine;
+        t->mTransmission = gears;
+        for (int side = 0; side < 2; ++side) {
+            JPH::VehicleTrackSettings& track = t->mTracks[side];
+            track.mInertia = atLeast(v.trackInertia, 1.0e-2f, 10.0f);
+            track.mAngularDamping = atLeast(v.trackDamping, 0.0f, 0.5f);
+            track.mDifferentialRatio = atLeast(v.finalDrive, 1.0e-3f, 3.42f);
+            track.mMaxBrakeTorque = 0.0f;
+            track.mDrivenWheel = 0;
+            bool found = false;  // the wheel the engine turns: the first one that is driven, else the first
+            for (size_t i = 0; i < wheels.size(); ++i) {
+                if ((at[i].x < 0.0f) != (side == 0)) continue;
+                const auto index = static_cast<JPH::uint>(i);
+                if (track.mWheels.empty() || (!found && wheels[i].drive > 0.0f)) track.mDrivenWheel = index;
+                found = found || wheels[i].drive > 0.0f;
+                track.mWheels.push_back(index);
+                track.mMaxBrakeTorque += atLeast(wheels[i].brakeTorque, 0.0f, 1500.0f);
+            }
+        }
+        s.mController = t;
+    } else if (rec.kind == VehicleKind::Motorcycle) {
+        JPH::Ref<BikeSettings> bike = new BikeSettings();
+        bike->mMaxLeanAngle = leanLimit(v);
+        // Braking puts the weight on the front wheel: at `most` the rear one hangs in the air and the motorcycle swings round.
+        const Vec3 center = fromJ(body.GetShape()->GetCenterOfMass());
+        float front = 0.0f, ground = FLT_MAX, force = 0.0f;
+        for (size_t i = 0; i < wheels.size(); ++i) {
+            const float radius = atLeast(wheels[i].radius, 0.01f, 0.35f);
+            front = std::max(front, center.z - at[i].z);
+            ground = std::min(ground, at[i].y - radius);
+            force += atLeast(wheels[i].brakeTorque, 0.0f, 1500.0f) / radius;
+        }
+        const float most = mass * gravity * front / std::max(center.y - ground, 0.05f);
+        rec.safeBrake = force > 0.0f ? std::min(1.0f, 0.7f * most / force) : 1.0f;
+        c = bike.GetPtr();
+    } else {
+        c = new JPH::WheeledVehicleControllerSettings();
+    }
+    if (c) {
+        c->mEngine = engine;
+        c->mTransmission = gears;
+        c->mDifferentialLimitedSlipRatio = slipLimit(v.axleSlipRatio);
+    }
 
     const float finalDrive = atLeast(v.finalDrive, 1.0e-3f, 3.42f);
     float left = 1.0f;  // of the engine's torque: the shares add up to exactly 1
     for (const Axle& axle : findAxles(at, wheels)) {
         const auto drive = [&](int i) { return i >= 0 ? atLeast(wheels[static_cast<size_t>(i)].drive, 0.0f, 0.0f) : 0.0f; };
-        if (axle.left >= 0 && axle.right >= 0) {
+        if (axle.left >= 0 && axle.right >= 0 && rec.kind != VehicleKind::Motorcycle) {
             const float stiffness = 0.5f * (atLeast(wheels[static_cast<size_t>(axle.left)].antiRoll, 0.0f, 0.0f) +
                                             atLeast(wheels[static_cast<size_t>(axle.right)].antiRoll, 0.0f, 0.0f));
             if (stiffness > 0.0f) {
@@ -457,7 +584,7 @@ void VehicleSet::build(Rec& rec, const RigidBody* rb) {
             }
         }
         const float l = drive(axle.left), r = drive(axle.right);
-        if (l + r <= 0.0f) continue;
+        if (l + r <= 0.0f || !c) continue;
         JPH::VehicleDifferentialSettings d;
         d.mLeftWheel = l > 0.0f ? axle.left : -1;
         d.mRightWheel = r > 0.0f ? axle.right : -1;
@@ -468,14 +595,16 @@ void VehicleSet::build(Rec& rec, const RigidBody* rb) {
         left -= d.mEngineTorqueRatio;
         c->mDifferentials.push_back(d);
     }
-    if (c->mDifferentials.empty()) {  // nothing is driven (a trailer): in neutral, on a wheel Jolt can ask about
+    if (!c) {
+        // (tracks have no differentials)
+    } else if (c->mDifferentials.empty()) {  // nothing is driven (a trailer): in neutral, on a wheel Jolt can ask about
         JPH::VehicleDifferentialSettings d;
         d.mLeftWheel = 0;
         c->mDifferentials.push_back(d);
     } else {
         c->mDifferentials.back().mEngineTorqueRatio += left;
     }
-    s.mController = c;
+    if (c) s.mController = c;
 
     rec.constraint = new JPH::VehicleConstraint(body, s);
     rec.tester = std::make_unique<Tester>();
@@ -510,7 +639,7 @@ void VehicleSet::beforeStep() {
         rec.step = 0;
         const auto wants = [&](const VehicleControls& raw) {
             const VehicleControls c = clean(raw);
-            return (c.throttle != 0.0f && rec.config.engineOn) || c.steer != rec.steer;
+            return ((c.throttle != 0.0f || (c.steer != 0.0f && rec.kind == VehicleKind::Tracked)) && rec.config.engineOn) || c.steer != rec.steer;
         };
         const bool wanted = rec.controls.empty() ? wants(controlsOf(rec.config)) : std::any_of(rec.controls.begin(), rec.controls.end(), wants);
         if (wanted) system_.GetBodyInterfaceNoLock().ActivateBody(rec.body);  // a parked car sleeps until somebody touches the pedals
@@ -523,6 +652,12 @@ float VehicleSet::spinning(const JPH::VehicleConstraint& constraint, const Rec& 
     constexpr float kSlip = 0.08f, kSlowest = 0.4f;  // (m/s: at walking pace shares mean nothing)
     const JPH::Body& body = *constraint.GetVehicleBody();
     float most = 0.0f;
+    if (rec.kind == VehicleKind::Motorcycle) {  // too much gas lifts the front wheel, and then throws the rider off
+        bool pushes = false, hangs = false;
+        for (size_t i = 0; i < rec.wheels.size(); ++i)
+            (rec.wheels[i].config.drive > 0.0f ? pushes : hangs) |= constraint.GetWheel(static_cast<JPH::uint>(i))->HasContact() == (rec.wheels[i].config.drive > 0.0f);
+        if (pushes && hangs) return 1.0f;
+    }
     for (size_t i = 0; i < rec.wheels.size(); ++i) {
         const JPH::Wheel& wheel = *constraint.GetWheel(static_cast<JPH::uint>(i));
         if (!wheel.HasContact() || !(rec.wheels[i].config.drive > 0.0f)) continue;
@@ -559,13 +694,14 @@ void VehicleSet::applyControls(Rec& rec, JPH::VehicleConstraint& constraint, flo
     }
     if (!v.engineOn) throttle = 0.0f;
     // Traction control eases off while a driven wheel spins and comes back when it holds.
-    const float spins = throttle != 0.0f ? spinning(constraint, rec, throttle < 0.0f ? -1.0f : 1.0f, rec.steer * lock) : 0.0f;
+    const float spins = throttle != 0.0f && rec.kind != VehicleKind::Tracked ? spinning(constraint, rec, throttle < 0.0f ? -1.0f : 1.0f, rec.steer * lock) : 0.0f;
     if (spins > 0.0f) rec.traction = std::max(0.05f, rec.traction * (1.0f - std::min(1.0f, 6.0f * dt) * spins));
     else rec.traction = std::min(1.0f, rec.traction + dt);
-    throttle *= 1.0f - sane(v.tractionControl, 0.0f, 1.0f, 0.0f) * (1.0f - rec.traction);
+    const float aid = sane(v.tractionControl, 0.0f, 1.0f, 0.0f);
+    throttle *= 1.0f - aid * (1.0f - rec.traction);
+    if (rec.kind == VehicleKind::Motorcycle) brake *= 1.0f - aid * (1.0f - rec.safeBrake);
 
-    auto& controller = static_cast<JPH::WheeledVehicleController&>(*constraint.GetController());
-    JPH::VehicleTransmission& gears = controller.GetTransmission();
+    JPH::VehicleTransmission& gears = gearsOf(constraint, rec.kind);
     if (gears.mMode == JPH::ETransmissionMode::Manual) {
         const int32_t top = static_cast<int32_t>(gears.mGearRatios.size());
         const int32_t gear = v.manualGears ? std::clamp(in.gear, -1, top) : 0;
@@ -574,7 +710,22 @@ void VehicleSet::applyControls(Rec& rec, JPH::VehicleConstraint& constraint, flo
         gears.Set(gear, gear == 0 ? 0.0f : rec.clutch * (1.0f - in.clutch));
         throttle = std::max(throttle, 0.0f);
     }
-    controller.SetDriverInput(throttle, rec.steer * lock, brake, in.handbrake);
+    if (rec.kind == VehicleKind::Tracked) {
+        driveTracks(rec, constraint, throttle, std::max(brake, in.handbrake), speed);
+    } else {
+        static_cast<JPH::WheeledVehicleController&>(*constraint.GetController()).SetDriverInput(throttle, rec.steer * lock, brake, in.handbrake);
+        if (rec.kind == VehicleKind::Motorcycle) {
+            auto& bike = static_cast<Bike&>(*constraint.GetController());
+            // A spring for the inertia it has about its length. (Stronger than one step can follow it would shake.)
+            const float inverse = body.GetMotionProperties()->GetLocalSpaceInverseInertia()(2, 2);
+            const float inertia = inverse > 0.0f ? 1.0f / inverse : 0.0f, omega = 2.0f * kPi * atLeast(v.leanFrequency, 0.0f, 3.0f);
+            const float firm = std::min(2.0f * atLeast(v.leanDamping, 0.0f, 1.0f) * omega, 0.8f / dt);
+            bike.EnableLeanController(v.balance != 0);
+            bike.SetLeanSpringConstant(inertia * std::min(omega * omega, 0.5f / (dt * dt)));
+            bike.SetLeanSpringDamping(inertia * firm);
+            bike.rate = 0.8f * atLeast(v.leanFrequency, 0.0f, 3.0f);
+        }
+    }
 
     // Air: resistance against the direction of travel, downforce towards the vehicle's own underside.
     const JPH::Vec3 velocity = body.GetLinearVelocity();
@@ -586,6 +737,25 @@ void VehicleSet::applyControls(Rec& rec, JPH::VehicleConstraint& constraint, flo
     if (change != JPH::Vec3::sZero()) body.SetLinearVelocityClamped(velocity + change);
 }
 
+// Tracks steer by running at different speeds; without gas a vehicle that stands turns on the spot, one track against
+// the other.
+void VehicleSet::driveTracks(Rec& rec, JPH::VehicleConstraint& constraint, float throttle, float brake, float speed) {
+    const Vehicle& v = rec.config;
+    auto& controller = static_cast<JPH::TrackedVehicleController&>(*constraint.GetController());
+    float left = 1.0f, right = 1.0f;
+    const float turn = std::abs(rec.steer), pivot = atLeast(v.pivotSpeed, 0.0f, 2.0f);
+    float& inner = rec.steer > 0.0f ? right : left;
+    if (std::abs(throttle) < 0.01f && brake == 0.0f && turn > 0.0f && pivot > 0.0f && v.engineOn && std::abs(speed) < 1.5f) {
+        const JPH::VehicleTrack& track = controller.GetTracks()[0];
+        const float runs = std::abs(track.mAngularVelocity) * constraint.GetWheel(track.mDrivenWheel)->GetSettings()->mRadius;
+        throttle = std::clamp((pivot * turn - runs) / (0.25f * pivot), 0.0f, 1.0f);
+        inner = -1.0f;
+    } else {
+        inner = std::max(0.05f, 1.0f - turn * (1.0f - sane(v.trackTurn, 0.0f, 1.0f, 0.6f)));
+    }
+    controller.SetDriverInput(throttle, left, right, brake);
+}
+
 void VehicleSet::afterStep(World& world) {
     const Ids& ids = resolvedComponents<Ids>(world.registry());
     for (auto& [e, rec] : vehicles_) {
@@ -594,14 +764,16 @@ void VehicleSet::afterStep(World& world) {
         writeWheels(world, ids, rec);
         auto* state = ids.state != kInvalidComponent ? static_cast<VehicleState*>(world.get(ids.state, e)) : nullptr;
         if (!state) continue;
-        const auto& controller = static_cast<const JPH::WheeledVehicleController&>(*rec.constraint->GetController());
+        const JPH::VehicleEngine& engine = engineOf(*rec.constraint, rec.kind);
+        const float brake = rec.kind == VehicleKind::Tracked ? static_cast<const JPH::TrackedVehicleController*>(rec.constraint->GetController())->GetBrakeInput()
+                                                             : static_cast<const JPH::WheeledVehicleController*>(rec.constraint->GetController())->GetBrakeInput();
         const bool active = rec.constraint->GetVehicleBody()->IsActive();
         state->steer = steps(rec.steer, 127.0f);
         state->throttle = steps(rec.used.throttle, 7.0f);
-        state->brake = steps(std::max(rec.used.brake, controller.GetBrakeInput()), 15.0f);
+        state->brake = steps(std::max(rec.used.brake, brake), 15.0f);
         state->handbrake = steps(rec.used.handbrake, 15.0f);
-        state->rpm = rec.config.engineOn ? steps(controller.GetEngine().GetCurrentRPM() / controller.GetEngine().mMaxRPM, 255.0f) : 0.0f;
-        state->gear = controller.GetTransmission().GetCurrentGear();
+        state->rpm = rec.config.engineOn ? steps(engine.GetCurrentRPM() / engine.mMaxRPM, 255.0f) : 0.0f;
+        state->gear = gearsOf(*rec.constraint, rec.kind).GetCurrentGear();
         state->speed = active ? forwardSpeed(*rec.constraint->GetVehicleBody()) : 0.0f;
     }
 }
@@ -660,19 +832,23 @@ bool VehicleSet::snapshot(EntityId e, VehicleSnapshot& out) const {
     out.angularVelocity = fromJ(body.GetAngularVelocity());
     out.steer = rec->steer;
     out.traction = rec->traction;
-    const auto& controller = static_cast<const JPH::WheeledVehicleController&>(*rec->constraint->GetController());
-    out.rpm = controller.GetEngine().GetCurrentRPM();
+    const JPH::VehicleTransmission& gears = gearsOf(*rec->constraint, rec->kind);
+    out.rpm = engineOf(*rec->constraint, rec->kind).GetCurrentRPM();
+    out.lean = rec->kind == VehicleKind::Motorcycle ? fromJ(static_cast<const Bike*>(rec->constraint->GetController())->lean()) : Vec3{};
     std::vector<uint8_t> bytes;
     Bytes stream(bytes);
-    controller.GetTransmission().SaveState(stream);
+    gears.SaveState(stream);
     GearBox box;
     static_assert(sizeof(GearBox) == 20);
     if (bytes.size() == sizeof(box)) std::memcpy(&box, bytes.data(), sizeof(box));
     out.gear = box.gear;
     std::copy(std::begin(box.state), std::end(box.state), std::begin(out.shifting));
-    if (controller.GetTransmission().mMode == JPH::ETransmissionMode::Manual) out.shifting[0] = rec->clutch;
+    if (gears.mMode == JPH::ETransmissionMode::Manual) out.shifting[0] = rec->clutch;
     out.wheelSpeed.clear();
-    for (const JPH::Wheel* w : rec->constraint->GetWheels()) out.wheelSpeed.push_back(w->GetAngularVelocity());
+    if (rec->kind == VehicleKind::Tracked)
+        for (const JPH::VehicleTrack& t : tracksOf(*rec->constraint)) out.wheelSpeed.push_back(t.mAngularVelocity);
+    else
+        for (const JPH::Wheel* w : rec->constraint->GetWheels()) out.wheelSpeed.push_back(w->GetAngularVelocity());
     out.solver.clear();
     Bytes solver(out.solver);
     rec->constraint->SaveState(solver);
@@ -690,9 +866,9 @@ void VehicleSet::restore(EntityId e, const VehicleSnapshot& s) {
         Bytes solver(copy);
         rec->constraint->RestoreState(solver);
     }
-    auto& controller = static_cast<JPH::WheeledVehicleController&>(*rec->constraint->GetController());
-    controller.GetEngine().SetCurrentRPM(s.rpm);
-    JPH::VehicleTransmission& gears = controller.GetTransmission();
+    engineOf(*rec->constraint, rec->kind).SetCurrentRPM(s.rpm);
+    JPH::VehicleTransmission& gears = gearsOf(*rec->constraint, rec->kind);
+    if (rec->kind == VehicleKind::Motorcycle) static_cast<Bike*>(rec->constraint->GetController())->setLean(toJ(s.lean));
     GearBox box;
     box.gear = std::clamp(s.gear, -static_cast<int32_t>(gears.mReverseGearRatios.size()), static_cast<int32_t>(gears.mGearRatios.size()));
     std::copy(std::begin(s.shifting), std::end(s.shifting), std::begin(box.state));
@@ -703,6 +879,15 @@ void VehicleSet::restore(EntityId e, const VehicleSnapshot& s) {
     rec->clutch = s.shifting[0];
     rec->steer = s.steer;
     rec->traction = s.traction;
+    if (rec->kind == VehicleKind::Tracked) {
+        JPH::VehicleTracks& tracks = tracksOf(*rec->constraint);
+        for (size_t i = 0; i < s.wheelSpeed.size() && i < 2; ++i) {
+            tracks[i].mAngularVelocity = s.wheelSpeed[i];
+            const float over = s.wheelSpeed[i] * rec->constraint->GetWheel(tracks[i].mDrivenWheel)->GetSettings()->mRadius;
+            for (JPH::uint w : tracks[i].mWheels) rec->constraint->GetWheel(w)->SetAngularVelocity(over / rec->constraint->GetWheel(w)->GetSettings()->mRadius);
+        }
+        return;
+    }
     for (size_t i = 0; i < s.wheelSpeed.size() && i < rec->constraint->GetWheels().size(); ++i)
         rec->constraint->GetWheel(static_cast<JPH::uint>(i))->SetAngularVelocity(s.wheelSpeed[i]);
 }
@@ -815,10 +1000,18 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
         const float speed = before.speed;
         if (state) state->speed = speed;
         const float lock = v->steerHalfSpeed > 0.0f ? 1.0f / (1.0f + std::abs(speed) / v->steerHalfSpeed) : 1.0f;
+        const VehicleKind kind = kindOf(*v);
+        float most = kPi;  // how far its wheels turn
+        if (kind == VehicleKind::Tracked) most = 0.0f;
+        if (kind == VehicleKind::Motorcycle) {
+            float front = FLT_MAX, back = -FLT_MAX;
+            for (const WheelRec& w : wheels->second) front = std::min(front, w.rest.z), back = std::max(back, w.rest.z);
+            most = leanSteer(back - front, leanLimit(*v), 9.81f, speed);
+        }
         for (const WheelRec& w : wheels->second) {
             auto* c = static_cast<VehicleWheel*>(world.get(ids.wheel, w.entity));
             if (!c) continue;
-            const float steer = state ? state->steer * c->maxSteer * lock : 0.0f;
+            const float steer = state ? std::clamp(state->steer * c->maxSteer * lock, -most, most) : 0.0f;
             // the ground under it: what this client has there
             const float radius = std::max(c->radius, 0.01f), up = std::max(c->travelUp, 0.0f);
             const float omega = 2.0f * kPi * std::max(c->springFrequency, 0.05f);
@@ -841,6 +1034,8 @@ void VehicleSet::show(World& world, float dt, const PhysicsWorld::PoseSource& po
             float turns = rolls;
             if (c->slip < 0.0f) {
                 turns = rolls * std::max(0.0f, 1.0f + c->slip);
+            } else if (c->slip > 0.0f && kind == VehicleKind::Tracked) {
+                turns = rolls * (1.0f + c->slip);
             } else if (c->slip > 0.0f && state && state->gear != 0) {  // spun by the engine
                 const std::vector<float> ratios = forwardGears(*v);
                 const float ratio = state->gear < 0 ? -v->reverseGear : ratios[static_cast<size_t>(std::min<int32_t>(state->gear, static_cast<int32_t>(ratios.size())) - 1)];

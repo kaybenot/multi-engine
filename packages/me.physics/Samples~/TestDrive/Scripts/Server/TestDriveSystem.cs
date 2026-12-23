@@ -9,12 +9,14 @@ namespace Samples.TestDrive;
 // Press Play: walk to a car (WASD) and press E to get in, E again to get out. W / S is gas and brake (then reverse),
 // A / D steers, Space is the hand brake. The car is Car.prefab: select it in the Project window and change the engine,
 // gears and grip in the Inspector (Vehicle on the car, VehicleWheel on each wheel), then press Play again.
+// The motorcycle leans into bends, the tank turns on the spot when you steer without gas.
 // The blue patch is ice, the grey car drives itself. Try it with two clients and a simulated bad network
 // (Play Settings): the own car reacts at once, and everyone sees the wheels of the others turn and steer.
 public sealed class TestDriveSystem : ServerSystem
 {
     static readonly AssetRef CarPrefab = new(0x1a7e5a0d00000020UL);  // Car.prefab (its .meta file)
-    static readonly Vector3 Seat = new(-0.35f, 0.35f, 0.2f);         // in the car's space
+    static readonly AssetRef MotorcyclePrefab = new(0x1a7e5a0d00000021UL);
+    static readonly AssetRef TankPrefab = new(0x1a7e5a0d00000022UL);
     const float Reach = 4f;
 
     public override void OnStart()
@@ -37,6 +39,8 @@ public sealed class TestDriveSystem : ServerSystem
         }
 
         for (int i = 0; i < 3; i++) World.Instantiate(CarPrefab, new Vector3(-4 + i * 4, 0.05f, -8));
+        World.Instantiate(MotorcyclePrefab, new Vector3(8, 0.05f, -8));
+        World.Instantiate(TankPrefab, new Vector3(-10, 0.05f, -8));
         var driven = World.Instantiate(CarPrefab, new Vector3(45, 0.05f, 30));
         World.Add(driven, new ComputerDriver { Speed = 9f, Steer = -0.35f });
     }
@@ -104,12 +108,20 @@ public sealed class TestDriveSystem : ServerSystem
         if (!nearest.IsValid) return;
 
         World.Remove<CharacterController>(hero);          // it does not walk now
-        World.Add(hero, new Attachment(nearest, Seat));   // the car carries it
+        World.Add(hero, new Attachment(nearest, SeatOf(nearest)));   // the car carries it
         World.Get<Transform>(hero).Scale = new Vector3(0.5f, 0.9f, 0.4f);
         World.Add(hero, new InCar { Car = nearest });
         World.SetOwner(nearest, player);                  // whoever owns a vehicle drives it
         World.Get<Vehicle>(nearest).Handbrake = 0;
     }
+
+    // in the vehicle's space
+    Vector3 SeatOf(EntityId vehicle) => World.Get<Vehicle>(vehicle).Type switch
+    {
+        VehicleType.Motorcycle => new Vector3(0, 0.85f, 0.2f),
+        VehicleType.Tracked => new Vector3(0, 1.6f, 0.6f),  // the commander looks out of the turret
+        _ => new Vector3(-0.35f, 0.35f, 0.2f),
+    };
 
     void GetOut(EntityId hero)
     {
@@ -123,7 +135,7 @@ public sealed class TestDriveSystem : ServerSystem
             World.SetOwner(car, Player.None);
             World.Get<Vehicle>(car).SetControls(0, 0, handbrake: 1);
             var at = World.Get<Transform>(car);
-            t.Position = at.Position - Vector3.Transform(Vector3.UnitX, at.Rotation) * 1.8f + new Vector3(0, 0.3f, 0);  // next to its left door
+            t.Position = at.Position - Vector3.Transform(Vector3.UnitX, at.Rotation) * 2.2f + new Vector3(0, 0.3f, 0);  // next to its left door
             t.Rotation = Transform.FromYawPitchRoll(at.Yaw);
         }
         World.Add(hero, new CharacterController());

@@ -103,6 +103,47 @@ static Car addCar(World& w, Vec3 at, float mass = 1400.0f, const std::function<v
     return car;
 }
 
+// A motorcycle (240 kg) or a tracked vehicle (4 t, five wheels a side): the first four wheels are in `wheels`.
+static Car addOther(World& w, Vec3 at, VehicleKind kind, const std::function<void(Vehicle&)>& edit = {}) {
+    const bool bike = kind == VehicleKind::Motorcycle;
+    Car out;
+    out.body = w.create();
+    w.add<Transform>(out.body)->position = at;
+    Collider c;
+    c.size = bike ? Vec3{0.4f, 0.6f, 0.8f} : Vec3{2.4f, 0.8f, 5.0f};
+    c.center = {0, bike ? 0.6f : 0.9f, 0};
+    *w.add<Collider>(out.body) = c;
+    RigidBody rb;
+    rb.motion = static_cast<uint32_t>(BodyMotion::Dynamic);
+    rb.mass = bike ? 240.0f : 4000.0f;
+    *w.add<RigidBody>(out.body) = rb;
+    Vehicle v = vehicleOf(kind);
+    if (edit) edit(v);
+    *w.add<Vehicle>(out.body) = v;
+    const int count = bike ? 2 : 10;
+    for (int i = 0; i < count; ++i) {
+        const EntityId e = w.create();
+        if (i < 4) out.wheels[i] = e;
+        *w.add<Transform>(e) = Transform{};
+        Attachment a;
+        a.parent = out.body;
+        VehicleWheel wheel;
+        if (bike) {
+            a.localPosition = {0, 0.31f, i == 0 ? -0.7f : 0.7f};
+            wheel.radius = 0.31f, wheel.width = 0.1f, wheel.springFrequency = 2.0f;
+            wheel.maxSteer = i == 0 ? 0.52f : 0.0f;
+            wheel.drive = i == 0 ? 0.0f : 1.0f;
+            wheel.brakeTorque = i == 0 ? 500.0f : 250.0f;
+        } else {
+            a.localPosition = {i % 2 == 0 ? -1.2f : 1.2f, 0.35f, -2.0f + static_cast<float>(i / 2)};
+            wheel.width = 0.4f, wheel.antiRoll = 0.0f;
+        }
+        *w.add<Attachment>(e) = a;
+        *w.add<VehicleWheel>(e) = wheel;
+    }
+    return out;
+}
+
 // A world with a server's physics and a large ground.
 struct Sim {
     ComponentRegistry registry;
@@ -365,6 +406,80 @@ static void testLoad() {
     CHECK(std::abs(s.state(car).speed) < 0.05f && std::abs(s.at(car.body).position.y) < 0.02f);
 }
 
+static float leanOf(Sim& s, EntityId e) {  // to the right, radians
+    const Quat q = s.at(e).rotation;
+    return std::asin(std::clamp(-rotate(q, Vec3{1, 0, 0}).y, -1.0f, 1.0f));
+}
+
+static void testMotorcycle() {
+    Sim s;
+    const Car bike = addOther(*s.world, {0, 0, 0}, VehicleKind::Motorcycle);
+    s.run(3.0f);  // it stands by itself
+    CHECK(std::abs(leanOf(s, bike.body)) < 0.02f && std::abs(s.at(bike.body).position.y) < 0.03f);
+    s.drive(bike).throttle = 1.0f;
+    s.run(4.0f);
+    const float fast = s.state(bike).speed;
+    std::printf("  motorcycle after 4 s: %.1f m/s, gear %d, leans %.3f rad, %.2f m to the side\n", fast, s.state(bike).gear, leanOf(s, bike.body), s.at(bike.body).position.x);
+    CHECK(fast > 10.0f && std::abs(leanOf(s, bike.body)) < 0.05f && std::abs(s.at(bike.body).position.x) < 0.5f);
+    s.drive(bike).throttle = 0.2f;
+    for (const float side : {1.0f, -1.0f}) {  // it leans into the bend, and goes there
+        s.drive(bike).steer = 0.6f * side;
+        s.run(1.5f);
+        const float lean = leanOf(s, bike.body), turned = -s.world->get<RigidBody>(bike.body)->angularVelocity.y;
+        std::printf("  bend: leans %.2f rad, turns %.2f rad/s, wheel at %.3f rad\n", lean, turned, s.wheel(bike, 0).steerAngle);
+        CHECK(lean * side > 0.2f && lean * side < 0.95f);
+        CHECK(turned * side > 0.1f && s.wheel(bike, 0).steerAngle * side > 0.01f);
+    }
+    s.drive(bike).steer = 0.0f;
+    s.drive(bike).throttle = 0.0f;
+    s.drive(bike).brake = 1.0f;
+    s.run(5.0f);
+    CHECK(std::abs(s.state(bike).speed) < 0.1f && std::abs(leanOf(s, bike.body)) < 0.05f);
+    s.drive(bike).balance = 0;  // nobody holds it: a nudge and it falls over
+    s.physics->push(bike.body, BodyPush::AngularImpulse, {0, 0, 30.0f});
+    s.run(3.0f);
+    CHECK(std::abs(leanOf(s, bike.body)) > 0.6f);
+}
+
+static void testTracks() {
+    Sim s;
+    const Car tank = addOther(*s.world, {0, 0, 0}, VehicleKind::Tracked);
+    s.run(1.0f);
+    CHECK(std::abs(s.at(tank.body).position.y) < 0.03f && s.physics->vehicleCount() == 1);
+    // on the spot: to the right, without going anywhere, the tracks against each other
+    s.drive(tank).steer = 1.0f;
+    s.run(2.0f);
+    const float turning = -s.world->get<RigidBody>(tank.body)->angularVelocity.y;
+    const float left = s.wheel(tank, 0).spin, right = s.wheel(tank, 1).spin;
+    s.run(0.1f);
+    std::printf("  tracks on the spot: %.2f rad/s, moved %.2f m\n", turning, std::sqrt(distanceSq(s.at(tank.body).position, Vec3{})));
+    CHECK(turning > 0.4f && turning < 2.5f && distanceSq(s.at(tank.body).position, Vec3{}) < 1.0f);
+    CHECK((s.wheel(tank, 0).spin - left) * (s.wheel(tank, 1).spin - right) < 0.0f);
+    s.drive(tank).steer = 0.0f;
+    s.run(1.5f);
+    CHECK(std::abs(s.world->get<RigidBody>(tank.body)->angularVelocity.y) < 0.05f);
+    // straight on, then a bend to the left
+    s.drive(tank).throttle = 1.0f;
+    s.run(6.0f);
+    const float fast = s.state(tank).speed;
+    std::printf("  tracks after 6 s: %.1f m/s, gear %d\n", fast, s.state(tank).gear);
+    CHECK(fast > 5.0f && s.state(tank).gear > 1);
+    s.drive(tank).steer = -1.0f;
+    s.run(1.0f);
+    CHECK(s.world->get<RigidBody>(tank.body)->angularVelocity.y > 0.2f && s.state(tank).speed > 2.0f);
+    CHECK(s.wheel(tank, 0).steerAngle == 0.0f);
+    // brake, then backwards
+    s.drive(tank).steer = 0.0f;
+    s.drive(tank).throttle = 0.0f;
+    s.drive(tank).handbrake = 1.0f;
+    s.run(5.0f);
+    CHECK(std::abs(s.state(tank).speed) < 0.1f);
+    s.drive(tank).handbrake = 0.0f;
+    s.drive(tank).throttle = -1.0f;
+    s.run(3.0f);
+    CHECK(s.state(tank).speed < -1.0f && s.state(tank).gear == -1);
+}
+
 static void testPedestrian() {
     // A person in the way does not stop a car, and wheels do not climb people.
     Sim s;
@@ -441,6 +556,7 @@ class DriveModule final : public IGameModule {
 public:
     int parked = 0;
     int crates = 0;
+    VehicleKind kind = VehicleKind::Wheeled;
     const char* name() const override { return "vehicle-test"; }
     bool registerTypes(ComponentRegistry&, RpcRegistry&) override { return true; }
     class Server final : public IServerListener {
@@ -454,7 +570,8 @@ public:
         }
         void onClientConnected(ClientId c) override {
             World& w = s_.world();
-            const Car car = addCar(w, {-10.0f * static_cast<float>(cars.size()), 0, 0});
+            const Vec3 at{-10.0f * static_cast<float>(cars.size()), 0, 0};
+            const Car car = m_.kind == VehicleKind::Wheeled ? addCar(w, at) : addOther(w, at, m_.kind);
             w.setOwner(car.body, c);
             s_.setViewer(c, car.body);
             cars[c] = car;
@@ -480,7 +597,8 @@ struct Game {
     DriveModule module;
     PackageSet packages;
     std::unique_ptr<PlaySession> session;
-    explicit Game(int clients, NetConditions network, int parked = 0, int crates = 0, const std::function<void(PlaySettings&)>& edit = {}) {
+    explicit Game(int clients, NetConditions network, int parked = 0, int crates = 0, const std::function<void(PlaySettings&)>& edit = {}, VehicleKind kind = VehicleKind::Wheeled) {
+        module.kind = kind;
         module.parked = parked;
         module.crates = crates;
         PlaySettings ps;
@@ -606,6 +724,40 @@ static void testPrediction() {
     CHECK(g.client(1).world().get<VehicleState>(car)->speed < -1.0f);
 }
 
+// The other kinds are predicted as well: turning on the spot, leaning, bends, braking.
+static void testKindsOnline() {
+    for (const VehicleKind kind : {VehicleKind::Motorcycle, VehicleKind::Tracked}) {
+        Game g(2, {.latencyMs = 80, .jitterMs = 15, .lossPercent = 5}, 0, 0, {}, kind);
+        g.run(2.0f);
+        const EntityId car = g.car(0).body;
+        CHECK(g.driving(0).predicts(car));
+        g.pedals(0).steer = kind == VehicleKind::Tracked ? 1.0f : 0.0f;
+        g.run(1.0f);
+        g.pedals(0).throttle = 1.0f;  // (the other player sees 120 m)
+        g.pedals(0).steer = 0.0f;
+        g.run(1.5f);
+        g.pedals(0).throttle = 0.2f;
+        for (const float steer : {0.5f, -0.5f, 0.0f}) {
+            g.pedals(0).steer = steer;
+            g.run(1.5f);
+        }
+        const auto& stats = g.driving(0).stats();
+        std::printf("  %s: %llu answers agreed, %llu corrections (the largest %.3f m)\n", kind == VehicleKind::Tracked ? "tracks" : "motorcycle",
+                    static_cast<unsigned long long>(stats.confirmed), static_cast<unsigned long long>(stats.corrections), stats.largestError);
+        CHECK(stats.confirmed > 100 && stats.corrections < 25 && stats.largestError < 0.3f);
+        g.pedals(0).steer = 0.5f;
+        g.run(1.0f);
+        const float turned = g.client(1).world().get<VehicleWheel>(g.car(0).wheels[0])->steerAngle, there = g.server().get<VehicleWheel>(g.car(0).wheels[0])->steerAngle;
+        std::printf("  the other player sees its wheel at %.3f rad, the server %.3f\n", turned, there);
+        CHECK(std::abs(turned - there) < 0.05f);
+        g.pedals(0).throttle = g.pedals(0).steer = 0.0f;
+        g.pedals(0).brake = 1.0f;
+        g.run(6.0f);
+        const Vec3 truth = g.server().get<Transform>(car)->position;
+        CHECK(distanceSq(g.seen(0, car), truth) < 0.02f * 0.02f && distanceSq(g.seen(1, car), truth) < 0.02f * 0.02f);
+    }
+}
+
 static void testCrates() {
     // Into a stack of crates at speed: they fly on the server; the driver goes through without being thrown back.
     Game g(1, {.latencyMs = 60, .jitterMs = 10, .lossPercent = 2}, 0, 5);
@@ -699,7 +851,7 @@ int main(int argc, char** argv) {
         void (*run)();
     };
     const Test tests[] = {
-        {"rest", testRest},           {"driving", testDriving},       {"kinds", testKinds},   {"load", testLoad}, {"pedestrian", testPedestrian}, {"snapshot", testSnapshot},
+        {"rest", testRest},           {"driving", testDriving},       {"kinds", testKinds},   {"load", testLoad}, {"motorcycle", testMotorcycle}, {"tracks", testTracks}, {"online", testKindsOnline}, {"pedestrian", testPedestrian}, {"snapshot", testSnapshot},
         {"prediction", testPrediction}, {"crates", testCrates}, {"rates", testRates}, {"traffic", testTraffic},
     };
     for (const Test& t : tests) {

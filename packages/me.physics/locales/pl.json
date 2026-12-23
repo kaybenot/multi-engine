@@ -281,7 +281,6 @@
     "{} wheels": "Koła: {}",
     "It has no wheels yet.": "Nie ma jeszcze kół.",
     "Add wheels": "Dodaj koła",
-    "Makes wheels of the attached entities whose name has \"wheel\" in it; without any, adds four at the corners. The front ones steer, the rear ones drive.": "Robi koła z podczepionych encji, które mają \"wheel\" w nazwie; gdy ich nie ma, dodaje cztery w rogach. Przednie skręcają, tylne napędzają.",
     "What it is attached to": "To, do czego jest podczepione",
     "Vehicle": "Pojazd",
     "Belongs to no Vehicle: attach it to one, or pick one.": "Nie należy do żadnego pojazdu: podczep je do pojazdu albo wybierz go tutaj.",
@@ -320,6 +319,22 @@
     "A table made of a top and four legs that loses a leg and tips over, a tank with a turning turret (a ray names the part it hits), and barrels that roll. Press Play after importing.": "Stół z blatu i czterech nóg, który traci nogę i się przewraca, czołg z obracającą się wieżą (promień podaje, w którą część trafił) i toczące się beczki. Po imporcie naciśnij Play.",
     "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider (boxes, spheres, capsules, cylinders, cones, convex hulls, meshes, planes; several on one body), RigidBody (continuous collision detection, locked axes, forces and torques), PhysicsSurface (friction, conveyor belts, one-way platforms), vehicles that players drive with prediction (Vehicle, VehicleWheel), CharacterController, Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths) and Spline components, zones (trigger events), collision events, collision layers, queries (raycast, overlaps, casts of any shape; the first hit or all) and client-side prediction of the player's character.": "Bryły sztywne, kolizje i ruch postaci na Jolt Physics. Dodaje komponenty Collider (pudełka, kule, kapsuły, walce, stożki, otoczki wypukłe, siatki, płaszczyzny; kilka na jednej bryle), RigidBody (ciągłe wykrywanie kolizji, blokowanie osi, siły i momenty), PhysicsSurface (tarcie, taśmociągi, platformy jednostronne), pojazdy, którymi gracze jeżdżą z przewidywaniem (Vehicle, VehicleWheel), CharacterController, Joint (zawiasy, suwaki, liny, spawy, stożki ragdolli, sześć stopni swobody, koła zębate, zębatki, bloczki, ścieżki) i Spline (krzywe), strefy, zdarzenia zderzeń, warstwy kolizji, zapytania (promień, nakładanie, przesuwanie dowolnego kształtu; pierwsze trafienie albo wszystkie) i predykcję postaci gracza po stronie klienta.",
     "Test Drive": "Jazda próbna",
-    "Cars to get into and drive (E, then W A S D and Space) over the network: suspension, ice, a ramp, crates to run into and a car the server drives. The car is a prefab whose engine, gears and wheels you tune in the Inspector. Press Play after importing, best with two clients.": "Samochody, do których się wsiada i którymi się jeździ (E, potem W A S D i spacja) przez sieć: zawieszenie, lód, rampa, skrzynie do staranowania i auto, które prowadzi serwer. Samochód to prefab, którego silnik, biegi i koła stroi się w Inspectorze. Po imporcie naciśnij Play, najlepiej z dwoma klientami."
+    "Cars, a motorcycle and a tank to get into and drive (E, then W A S D and Space) over the network: suspension, ice, a ramp, crates to run into and a car the server drives. They are prefabs whose engine, gears and wheels you tune in the Inspector. Press Play after importing, best with two clients.": "Samochody, motocykl i czołg, do których się wsiada i którymi się jeździ (E, potem W A S D i spacja) przez sieć: zawieszenie, lód, rampa, skrzynie do staranowania i auto, które prowadzi serwer. To prefaby, których silnik, biegi i koła stroi się w Inspectorze. Po imporcie naciśnij Play, najlepiej z dwoma klientami.",
+    "Wheels: cars and trucks. Motorcycle: leans into bends. Tracks: tanks, steer by the difference between the two sides.": "Koła: samochody i ciężarówki. Motocykl: pochyla się w zakrętach. Gąsienice: czołgi, skręcają różnicą prędkości obu stron.",
+    "Held upright while its wheels are on the ground. Off: it falls over (no rider, a crash).": "Trzyma się pionowo, dopóki koła są na ziemi. Wyłączone: przewraca się (brak kierowcy, wypadek).",
+    "In a bend; it steers no further than that lean carries.": "W zakręcie; skręca najwyżej tak, jak pozwala to pochylenie.",
+    "Hz: how quickly it leans, whatever it weighs.": "Hz: jak szybko się pochyla, niezależnie od wagi.",
+    "0: sways, 1: leans without overshooting.": "0: buja się, 1: pochyla się bez przebujania.",
+    "kg·m² of a track with its wheels: how slowly it speeds up.": "kg·m² gąsienicy z kołami: jak wolno się rozpędza.",
+    "How much a track slows down by itself.": "Jak bardzo gąsienica zwalnia sama.",
+    "Speed of the inner track at full lock, as a share of the outer one's. Less: tighter bends.": "Prędkość wewnętrznej gąsienicy przy pełnym skręcie, jako część prędkości zewnętrznej. Mniej: ciaśniejsze zakręty.",
+    "m/s of the tracks when it turns on the spot (steering without gas). 0: it cannot.": "m/s gąsienic przy obrocie w miejscu (skręt bez gazu). 0: nie potrafi.",
+    "Wheels": "Koła",
+    "Motorcycle": "Motocykl",
+    "Tracks": "Gąsienice",
+    "Leaning": "Pochylanie",
+    "Usual values for this type": "Typowe wartości dla tego rodzaju",
+    "Engine, gears and steering of a motorcycle of about 240 kg or a tracked vehicle of about 4000 kg, to start from. The values above are replaced.": "Silnik, biegi i skręt motocykla o masie około 240 kg albo pojazdu gąsienicowego o masie około 4000 kg, na początek. Zastępuje wartości powyżej.",
+    "Makes wheels of the attached entities whose name has \"wheel\" in it; without any, adds new ones: four at the corners, two in line for a motorcycle, five on each side for tracks. The front ones steer, the rear ones drive.": "Robi koła z podczepionych encji, które mają \"wheel\" w nazwie; gdy ich nie ma, dodaje nowe: cztery w rogach, dwa w linii dla motocykla, po pięć z każdej strony dla gąsienic. Przednie skręcają, tylne napędzają."
   }
 }
