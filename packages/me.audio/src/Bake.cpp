@@ -165,6 +165,7 @@ AudioEventDesc stemEvent(const AudioEventDesc& d, const std::vector<int>& tracks
                                            return true;
                                        }),
                         s.modulations.end());
+    for (Modulation& m : s.modulations) m.x = m.y = 0.0f;  // (the editor's canvas)
     // patterns no rendered clip plays
     std::set<std::string> used;
     for (const AudioTrack& t : s.tracks)

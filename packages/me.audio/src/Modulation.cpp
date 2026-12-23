@@ -82,6 +82,7 @@ json Modulation::toJson() const {
             j["floorDb"] = floorDb;
             break;
     }
+    if (x != 0.0f || y != 0.0f) j["pos"] = {x, y};
     return j;
 }
 
@@ -127,6 +128,7 @@ Modulation Modulation::fromJson(const json& j) {
     jsonRead(j, "follow", m.follow);
     jsonRead(j, "floorDb", m.floorDb);
     m.floorDb = std::clamp(m.floorDb, -120.0f, -1.0f);
+    if (const auto it = j.find("pos"); it != j.end() && it->is_array() && it->size() == 2 && (*it)[0].is_number() && (*it)[1].is_number()) m.x = (*it)[0].get<float>(), m.y = (*it)[1].get<float>();
     return m;
 }
 

@@ -23,7 +23,7 @@ const PluginInfo* infoOf(const EffectElement& e) {
     return f ? f->info : nullptr;
 }
 
-ui::ValueSpec specOf(const ParamInfo& p) {
+ui::ValueSpec specOfParam(const ParamInfo& p) {
     ui::ValueSpec s;
     s.min = p.min;
     s.max = p.max;
@@ -289,7 +289,7 @@ void registerBuiltinPanels() {
 }
 
 // An element's panel and controls, the same in the rack and the mixer's popup.
-bool elementBody(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) {
+bool elementPanelImpl(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) {
     registerBuiltinPanels();
     bool changed = false, full = true;
     if (auto it = panels().find(info.id); it != panels().end() && it->second) changed |= it->second(e, info, ctx, full);
@@ -298,6 +298,9 @@ bool elementBody(EffectElement& e, const PluginInfo& info, const ChainContext& c
 }
 
 }  // namespace
+
+ui::ValueSpec valueSpec(const ParamInfo& p) { return specOfParam(p); }
+bool elementPanel(EffectElement& e, const PluginInfo& info, const ChainContext& ctx, bool wide) { return elementPanelImpl(e, info, ctx, wide); }
 
 void registerEffectPanel(const char* pluginId, EffectPanel panel) {
     registerBuiltinPanels();
@@ -372,7 +375,7 @@ bool instrumentDevice(EffectElement& e, const ChainContext& ctx) {
         ui::helpBox(trf("The instrument {} is not here (a package that is off?). The track is silent; its settings stay in the file.", e.plugin).c_str(), 1);
     } else {
         ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
-        changed |= elementBody(e, *info, ctx, true);
+        changed |= elementPanelImpl(e, *info, ctx, true);
         ImGui::PopItemWidth();
     }
     ImGui::PopID();
@@ -442,7 +445,7 @@ bool effectControls(EffectElement& e, const PluginInfo& info, const ChainContext
         } else {
             if (inRow > 0 && inRow < perRow) ImGui::SameLine();
             if (inRow >= perRow) inRow = 0;
-            if (ui::knob(tr(p.name), &value, specOf(p))) {
+            if (ui::knob(tr(p.name), &value, specOfParam(p))) {
                 e.setParam(p.id, value);
                 changed = true;
             }
@@ -509,7 +512,7 @@ bool chainList(const char* id, std::vector<EffectElement>& chain, const ChainCon
                 changed |= ImGui::Checkbox(tr("Bypass"), &e.bypass);
             }
             ImGui::PushItemWidth(ImGui::GetFontSize() * 16);
-            changed |= elementBody(e, *info, ctx, false);
+            changed |= elementPanelImpl(e, *info, ctx, false);
             ImGui::PopItemWidth();
             ImGui::EndPopup();
         }
@@ -593,7 +596,7 @@ bool chainRack(const char* id, std::vector<EffectElement>& chain, const ChainCon
                     ui::helpBox(trf("The plugin {} is not here (a package that is off?). The sound goes past it; its settings stay in the file.", e.plugin).c_str(), 1);
                 } else {
                     if (e.bypass) ImGui::BeginDisabled();
-                    changed |= elementBody(e, *info, ctx, false);
+                    changed |= elementPanelImpl(e, *info, ctx, false);
                     if (e.bypass) ImGui::EndDisabled();
                 }
             }

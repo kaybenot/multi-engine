@@ -25,6 +25,7 @@
 #include "AudioDesigner.h"
 #include "AudioMixerWindow.h"
 #include "AudioProfilerWindow.h"
+#include "SoundGraphEditor.h"
 #include "AudioUi.h"
 #include "me/assets/Scene.h"
 #include "me/audio/AcousticTiles.h"
@@ -34,6 +35,7 @@
 #include "me/audio/AudioSystem.h"
 #include "me/audio/SoundBanks.h"
 #include "me/audio/SoundFile.h"
+#include "me/audio/SoundGraph.h"
 #include "me/maps/MapCells.h"
 #include "me/maps/Maps.h"
 #include "me/core/Log.h"
@@ -69,6 +71,7 @@ public:
     void attach(EditorContext& context) override {
         EditorPackage::attach(context);
         setAudioEditorContext(&context);
+        designer_.openSoundGraph = [this](const fs::path& file) { openSoundGraph(file); };
         // events and sounds edited outside (or by the editor's own windows) are heard at the next play
         AudioEngine::instance().setHotReload(true);
         // The sound project of the game: Audio/ next to Assets/.
@@ -86,7 +89,8 @@ public:
         }
         setAudioEditorContext(nullptr);
         AudioEngine::instance().stopOwner(previewOwner(), true);
-        designer_.stopPreview();
+        designer_.silence();
+        soundGraph_.stopPreview();
         mixerWindow_.close();
         AudioEngine::instance().setFocus(nullptr);
     }
@@ -106,7 +110,8 @@ public:
         engine.setFocus(std::move(heard));
         engine.setListener(previewOwner(), Listener{});
         if (preview_ && engine.playing(preview_) && previewIn3d_) engine.setPosition(preview_, previewPosition(), {0, 0, -1});
-        if (!context_->windowOpen("AudioDesigner")) designer_.stopPreview();
+        if (!context_->windowOpen("AudioDesigner")) designer_.silence();
+        if (!context_->windowOpen("SoundGraph")) soundGraph_.stopPreview();
         finishProbeBake();
         if (!engine.frameDriven()) engine.update();  // (the editor's frame does it once: the package's FrameHooks)
     }
@@ -217,6 +222,8 @@ public:
     void onEvent(EditorEvent event) override {
         if (event != EditorEvent::FilesChanged) return;
         AudioEngine::instance().reloadProject();
+        shareSoundPaths(context_->assets());  // what sample nodes of sound graphs and the sampler read, off the main thread
+        soundGraph_.filesChanged();
         designer_.reloadIfChanged(*context_, designer_.file());
         designer_.filesChanged();
         mixerWindow_.filesChanged(*context_);
@@ -227,6 +234,8 @@ public:
     void drawCreateMenu(const fs::path& folder) override {
         ImGui::Separator();
         if (ImGui::MenuItem(tr("Audio Event"))) createEvent(folder, {});
+        if (ImGui::MenuItem(tr("Sound Graph"))) createSoundGraph(folder);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A sound made from nodes: oscillators, noise, envelopes, filters. It is used like any sound file."));
     }
 
     void drawFileContextMenu(const AssetInfo& asset) override {
@@ -241,6 +250,10 @@ public:
         }
         if (asset.type != AssetType::Audio) return false;
         context_->selectFile(asset.path);
+        if (asset.path.extension() == ".soundgraph") {  // a generated sound: the graph that makes it
+            openSoundGraph(asset.path);
+            return true;
+        }
         playPreview(asset);
         return true;
     }
@@ -345,6 +358,7 @@ public:
 
     void windows(std::vector<WindowEntry>& out) const override {
         out.push_back({"AudioDesigner", tr("Audio"), tr("Audio Designer")});
+        out.push_back({"SoundGraph", tr("Audio"), tr("Sound Graph")});
         out.push_back({"AudioMixer", tr("Audio"), tr("Audio Mixer")});
         out.push_back({"AudioProfiler", tr("Audio"), tr("Audio Profiler")});
     }
@@ -370,6 +384,10 @@ public:
         if (bool& open = context_->windowOpen("AudioDesigner"); open) {
             designer_.drawWindow(*context_, open, focusDesigner_);
             focusDesigner_ = false;
+        }
+        if (bool& open = context_->windowOpen("SoundGraph"); open) {
+            soundGraph_.drawWindow(*context_, open, focusSoundGraph_);
+            focusSoundGraph_ = false;
         }
         if (bool& open = context_->windowOpen("AudioMixer"); open) mixerWindow_.drawWindow(*context_, open);
         if (bool& open = context_->windowOpen("AudioProfiler"); open) profiler_.drawWindow(*context_, open);
@@ -659,6 +677,23 @@ private:
         context_->windowOpen("AudioDesigner") = true;
         focusDesigner_ = true;
         designer_.open(*context_, file);
+    }
+
+    void openSoundGraph(const fs::path& file) {
+        context_->windowOpen("SoundGraph") = true;
+        focusSoundGraph_ = true;
+        soundGraph_.open(*context_, file);
+    }
+
+    void createSoundGraph(const fs::path& folder) {
+        const fs::path file = uniqueFile(isUnder(folder, context_->project().audioDir()) ? folder : context_->project().audioDir() / "Sources", "New Sound", ".soundgraph");
+        std::string error;
+        if (!writeSoundGraph(file, SoundGraphDesc::starter(), &error)) {
+            logError("{}", error);
+            return;
+        }
+        context_->refreshAssets();
+        openSoundGraph(file);
     }
 
     // Steam Audio's acoustics: occlusion / transmission and reverb from AcousticGeometry.
@@ -1408,6 +1443,8 @@ private:
     // the Audio Designer window
     AudioDesigner designer_;
     bool focusDesigner_ = false;
+    SoundGraphEditor soundGraph_;
+    bool focusSoundGraph_ = false;
     // settings
     std::string newGlobal_;
     AudioProjectSettings settings_;

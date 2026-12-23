@@ -61,6 +61,7 @@ struct Modulation {
     std::string follow;
     float floorDb = -60.0f;
     // (attack and release above are the follower's times too)
+    float x = 0.0f, y = 0.0f;  // its place on the canvas of an effect graph (0, 0: none yet)
 
     nlohmann::json toJson() const;
     static Modulation fromJson(const nlohmann::json& j);

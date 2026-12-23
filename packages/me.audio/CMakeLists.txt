@@ -108,6 +108,11 @@ me_add_package(
         editor/AudioEditorApi.cpp
         editor/AudioUi.cpp
         editor/EffectsUi.cpp
+        editor/AudioDesignerWindows.cpp
+        editor/ChainGraphUi.cpp
+        editor/KeyboardUi.cpp
+        editor/LiveKeys.cpp
+        editor/SoundGraphEditor.cpp
         editor/ModulationUi.cpp
         editor/NotesUi.cpp
         editor/AudioDesigner.cpp

@@ -34,6 +34,7 @@
 #include "me/audio/SoundGraph.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <climits>
@@ -292,6 +293,7 @@ struct Instance {
     std::unique_ptr<EventNode> node;
     uint32_t trackLatency = 0;  // frames its tracks are delayed by (the latest of their chains)
     std::vector<uint32_t> directDelays;  // per track: frames its own sounds wait for its lanes
+    std::vector<std::array<int, 3>> keys;  // held on the editor's keyboard (strip, key, velocity): pressed again when the node is made again
     std::vector<float> sentTrackGain;  // instrument tracks and lanes: the gain the node was told (volume, mute, layer)
     float appliedGain = -1.0f, appliedPitch = -1.0f;
     bool faded = false;  // the event's fade-in was applied
@@ -1418,6 +1420,7 @@ struct AudioEngine::Impl {
         for (size_t k = 0; k < sendBuses.size(); ++k)
             ma_node_attach_output_bus(inst.node->node(), static_cast<ma_uint32>(k + 1), reinterpret_cast<ma_node*>(sendBuses[k]->group.get()), 0);
         stripGains(inst);
+        for (const auto& k : inst.keys) sendNote(inst, k[0], nowFrame, k[1], k[2]);
         inst.real = true;
         inst.appliedGain = inst.appliedPitch = -1.0f;
         applyInstance(inst);
@@ -3287,6 +3290,17 @@ void AudioEngine::seek(InstanceId id, float seconds) {
     inst.pending = true;
     if (!inst.paused) inst.pending = m.schedule(inst, nowFrame);  // what the playhead is inside of starts, from the right place
     m.startNested();
+}
+
+void AudioEngine::note(InstanceId id, int strip, int key, int velocity) {
+    Impl& m = *impl_;
+    std::lock_guard lock(m.mutex);
+    const auto it = m.instances.find(id);
+    if (it == m.instances.end() || strip < 0) return;
+    Instance& inst = *it->second;
+    std::erase_if(inst.keys, [&](const std::array<int, 3>& k) { return k[0] == strip && (k[1] == key || (key == 255 && velocity == 0)); });
+    if (velocity > 0) inst.keys.push_back({strip, key, velocity});
+    if (inst.node) m.sendNote(inst, strip, m.engineTime(), key, velocity);
 }
 
 void AudioEngine::setParameter(InstanceId id, std::string_view name, float value, bool immediate) {

@@ -254,6 +254,10 @@ public:
     void setPosition(InstanceId id, Vec3 position, Vec3 forward);
     void setVolume(InstanceId id, float volume);
     void setPitch(InstanceId id, float pitch);
+    // A key of an instrument pressed (velocity 1..127) or let go (0) now, heard with the next block: the editor's
+    // keyboard. `strip`: a track, or a note clip with effects of its own (AudioEventDesc::stripOf). Key 255 with
+    // velocity 0 lets every key go.
+    void note(InstanceId id, int strip, int key, int velocity);
     // Lets an event play to its end: its loop region stops looping, looping instruments end after
     // their current round.
     void release(InstanceId id);

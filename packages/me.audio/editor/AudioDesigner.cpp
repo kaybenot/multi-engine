@@ -67,7 +67,9 @@ AudioDesigner::AudioDesigner() {
         .snapshot = [this] { return event_.toJson(); },
         .restore = [this](const nlohmann::json& j) {
             event_ = AudioEventDesc::fromJson(j);
+            ++revision_;
             fixSelection();
+            if (preview_ && AudioEngine::instance().playing(preview_)) AudioEngine::instance().updateEvent(preview_, previewDesc());
         },
         .save = [this](std::string* error) {
             if (!loaded_ || !writeAudioEvent(path_, event_, error)) return false;
@@ -85,6 +87,7 @@ void AudioDesigner::drawWindow(EditorContext& context, bool& open, bool focus) {
         draw(context);
     }
     ImGui::End();
+    if (open && loaded_) drawPanels(context);
     if (!open && doc_.dirty()) {  // closing with unsaved changes: ask first
         open = true;
         doc_.guard([&open] { open = false; });
@@ -100,6 +103,9 @@ void AudioDesigner::open(EditorContext& context, const fs::path& file) {
 
 void AudioDesigner::load(EditorContext& context, const fs::path& file) {
     stopPreview();
+    panels_.clear();
+    recordTo_ = 0.0f;
+    ++revision_;
     path_ = file;
     const AssetInfo* info = context.assets().findByPath(file);
     asset_ = info ? info->id : 0;
@@ -127,6 +133,7 @@ void AudioDesigner::reloadIfChanged(EditorContext& context, const fs::path& file
     if (loaded_ && disk.toJson() == event_.toJson()) return;  // our own save
     // changed by someone else (a tool, a text editor): take it, keep the selection where it still fits
     event_ = std::move(disk);
+    ++revision_;
     loaded_ = true;
     error_.clear();
     fixSelection();
@@ -142,6 +149,7 @@ void AudioDesigner::filesChanged() {
 
 void AudioDesigner::save(EditorContext& context) {
     event_.assignIds();  // new tracks and clips get theirs
+    ++revision_;
     if (loaded_) doc_.changed();
     // what plays hears the edit at once: effect values in place, a new shape of a chain crossfades
     if (preview_ && AudioEngine::instance().playing(preview_)) AudioEngine::instance().updateEvent(preview_, previewDesc());
@@ -341,6 +349,13 @@ std::shared_ptr<AudioEventDesc> AudioDesigner::previewDesc() const {
     if (!solo_.empty())  // solo is for listening: the preview's copy mutes the other tracks
         for (size_t t = 0; t < desc->tracks.size(); ++t)
             if (!solo_.count(static_cast<int>(t))) desc->tracks[t].mute = true;
+    if (recordTo_ > recordFrom_) {  // recording notes: the clip goes round until it is stopped
+        desc->sections.clear();
+        desc->transitions.clear();
+        desc->loopRegion = true;
+        desc->loopStart = recordFrom_;
+        desc->loopEnd = recordTo_;
+    }
     // frozen tracks whose render is up to date play it
     for (size_t t = 0; t < desc->tracks.size(); ++t) {
         if (!desc->tracks[t].frozen) continue;
@@ -627,6 +642,7 @@ void AudioDesigner::draw(EditorContext& context) {
         view_.music = {};
     }
     if (preview_ && !AudioEngine::instance().playing(preview_)) preview_ = 0;
+    if (!preview_) recordTo_ = 0.0f;
     drawTransport(context);
     if (ImGui::BeginChild("browser", ImVec2(fs * 15, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) drawBrowser(context);
     ImGui::EndChild();
@@ -642,37 +658,7 @@ void AudioDesigner::draw(EditorContext& context) {
             ui::emptyState(tr("Open an audio event"), tr("Pick one on the left, or make one with New event (one-shot, loop, music)."), ui::Icon::Audio);
         } else {
             drawParameters(context);
-            const float timelineH = std::max(fs * 9, ImGui::GetContentRegionAvail().y * 0.62f);
-            if (ImGui::BeginChild("timeline", ImVec2(0, timelineH), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
-                drawTimeline(context);
-            ImGui::EndChild();
-            if (ImGui::BeginChild("bottom", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar)) {
-                if (ImGui::BeginTabBar("bottomTabs")) {
-                    if (ImGui::BeginTabItem(tr("Clip"))) {
-                        drawClipEditor(context);
-                        ImGui::EndTabItem();
-                    }
-                    if (ImGui::BeginTabItem(tr("Effects"))) {
-                        drawEffectsPanel(context);
-                        ImGui::EndTabItem();
-                    }
-                    if (ImGui::BeginTabItem(tr("Notes"))) {
-                        drawNotesPanel(context);
-                        ImGui::EndTabItem();
-                    }
-                    if (ImGui::BeginTabItem(event_.transitions.empty() ? tr("Transitions") : trf("Transitions ({})", event_.transitions.size()).c_str())) {
-                        drawTransitionsPanel(context);
-                        ImGui::EndTabItem();
-                    }
-                    const std::string modTab = event_.modulations.empty() ? std::string(tr("Modulation")) : trf("Modulation ({})", event_.modulations.size());
-                    if (ImGui::BeginTabItem((modTab + "###modulation").c_str())) {
-                        drawModulationPanel(context);
-                        ImGui::EndTabItem();
-                    }
-                    ImGui::EndTabBar();
-                }
-            }
+            if (ImGui::BeginChild("timeline", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) drawTimeline(context);
             ImGui::EndChild();
         }
     }
@@ -1125,6 +1111,18 @@ void AudioDesigner::drawTransport(EditorContext& context) {
     }
     if (event_.loopRegion && ui::toolbarButton("playLoop", ui::Icon::Play, nullptr, tr("Play the loop region"))) play(context, event_.loopStart);
     ui::toolbarSeparator();
+    // the windows of the whole event
+    if (ui::toolbarButton("eventGraph", ui::Icon::Link, event_.chain.empty() ? tr("Event effects") : trf("Event effects ({})", event_.chain.size()).c_str(),
+                          tr("The graph the whole event goes through: effects on all tracks together, its place in space, its bus. Double-click a clip for the graph of one sound.")))
+        openPanel(Panel::Event);
+    if (ui::toolbarButton("modulation", ui::Icon::Animation, event_.modulations.empty() ? tr("Modulation") : trf("Modulation ({})", event_.modulations.size()).c_str(),
+                          tr("Everything that moves by itself or follows a game parameter: LFOs, envelopes, curves")))
+        openPanel(Panel::Modulation);
+    if ((!event_.sections.empty() || !event_.markers.empty()) &&
+        ui::toolbarButton("transitions", ui::Icon::ChevronRight, event_.transitions.empty() ? tr("Transitions") : trf("Transitions ({})", event_.transitions.size()).c_str(),
+                          tr("How the music moves between its sections")))
+        openPanel(Panel::Transitions);
+    ui::toolbarSeparator();
     if (ui::toolbarDropdown("render", ui::Icon::File, tr("Export"), tr("Writes the sound of the event, a part of it or its tracks to files")))
         ImGui::OpenPopup("renderMenu");
     if (ImGui::BeginPopup("renderMenu")) {
@@ -1277,7 +1275,7 @@ void AudioDesigner::drawParameters(EditorContext& context) {
 void AudioDesigner::drawTimeline(EditorContext& context) {
     AudioEngine& engine = AudioEngine::instance();
     const float fs = ImGui::GetFontSize();
-    const float headerW = fs * 13.0f;
+    const float headerW = fs * 14.0f;
     const double length = timelineEnd();
     const bool playing = preview_ && engine.playing(preview_);
     const double playhead = playing ? engine.timelinePosition(preview_) : cursor_;
@@ -1310,18 +1308,14 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Clips of sounds."));
         if (ImGui::BeginMenu(tr("Instrument track"))) {
-            const std::string chosen = audioui::instrumentMenu();
-            if (!chosen.empty())
-                if (const PluginFactory* f = findPlugin(chosen)) {
-                    AudioTrack t;
-                    t.name = std::string(tr(f->info->name)) + " " + std::to_string(event_.tracks.size() + 1);
-                    t.instrument = audioui::newElement({}, *f->info);
-                    t.instrument.id = "inst";
-                    event_.tracks.push_back(t);
-                    selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
-                    if (event_.tempo <= 0.0f) event_.tempo = 120.0f;  // notes count in beats
-                    changed = true;
-                }
+            AudioTrack t;
+            if (instrumentChoices(context, t.instrument)) {
+                t.name = instrumentName(context, t.instrument) + " " + std::to_string(event_.tracks.size() + 1);
+                event_.tracks.push_back(t);
+                selectOnly(static_cast<int>(event_.tracks.size()) - 1, -1);
+                if (event_.tempo <= 0.0f) event_.tempo = 120.0f;  // notes count in beats
+                changed = true;
+            }
             ImGui::EndMenu();
         }
         ImGui::EndPopup();
@@ -1403,7 +1397,21 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
         const ImVec2 childOrigin = ImGui::GetCursorScreenPos();
         view_.drawGrid(lanes, ImGui::GetWindowPos().y, ImGui::GetWindowPos().y + ImGui::GetWindowHeight());
         for (int t = 0; t < static_cast<int>(event_.tracks.size()); ++t) drawTrackRow(context, t, ImVec2(childOrigin.x, ImGui::GetCursorScreenPos().y), headerW, laneW, changed);
-        if (event_.tracks.empty()) ImGui::TextDisabled("%s", tr("No tracks: Add track adds one."));
+        if (event_.tracks.empty()) ui::hint(tr("Empty: double-click here to add a sound, notes or a generated sound."));
+        // double-click under the tracks: something new, on a track of its own
+        if (tool_ == Tool::Select && ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && ImGui::GetIO().MousePos.y > ImGui::GetCursorScreenPos().y &&
+            ImGui::GetIO().MousePos.x > childOrigin.x + headerW && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            menuTime_ = std::max(0.0, view_.snap(view_.time(ImGui::GetIO().MousePos.x)));
+            addTrack_ = -1;
+            addOpen_ = true;
+        }
+        if (addOpen_) ImGui::OpenPopup("addHere"), addFilter_.clear();
+        const bool opened = addOpen_;
+        addOpen_ = false;
+        if (ImGui::BeginPopup("addHere")) {
+            changed |= drawAddMenu(context, opened);
+            ImGui::EndPopup();
+        }
         // a box dragged over empty space selects what it touches
         ImVec2 a, b;
         if (box_.update(lanes, &a, &b)) {
@@ -1437,6 +1445,7 @@ void AudioDesigner::drawTimeline(EditorContext& context) {
             cursor_ = 0.0;
             if (playing) engine.seek(preview_, 0.0f);
         }
+        if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) && primary()) openClip(context, track_, instrument_);
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false)) splitAtPlayhead(), changed = true;
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false)) tool_ = Tool::Knife;
         if (!io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false)) tool_ = Tool::Select;
@@ -1458,9 +1467,20 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     const bool current = track_ == ti;
     dl->AddRectFilled(origin, ImVec2(origin.x + 4, origin.y + rowH - 4), ui::seriesColor(ti, current ? 1.0f : 0.6f));
     ImGui::SetCursorScreenPos(ImVec2(origin.x + 8, origin.y));
-    ImGui::SetNextItemWidth(headerW - 14);
+    const bool notes = track.isInstrument();
+    const float buttons = fs * 1.9f + (notes ? fs * 1.6f : 0.0f);
+    ImGui::SetNextItemWidth(headerW - 24 - buttons);
     if (audioui::inputText("##name", track.name)) changed = true;
     if (ImGui::IsItemActivated()) track_ = ti;
+    if (notes) {
+        ImGui::SameLine(0, 3);
+        if (ui::iconButton("instrument", ui::Icon::Audio, trf("Its instrument: {}. Click: its knobs and a keyboard to play it.", instrumentName(context, track.instrument)).c_str(), false, fs * 1.4f))
+            track_ = ti, openPanel(Panel::Instrument, ti);
+    }
+    ImGui::SameLine(0, 3);
+    if (!track.chain.empty()) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Accent, 0.75f));
+    if (ui::smallButton("FX", tr("The effects of the whole track, as a graph"))) track_ = ti, openPanel(Panel::Track, ti);
+    if (!track.chain.empty()) ImGui::PopStyleColor();
     ImGui::SetCursorScreenPos(ImVec2(origin.x + 8, origin.y + ImGui::GetFrameHeightWithSpacing()));
     const bool muted = track.mute;
     if (muted) ImGui::PushStyleColor(ImGuiCol_Button, ui::colorVec(ui::Role::Bad, 0.75f));
@@ -1712,6 +1732,9 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && zone == Zone::Gain && hovered >= 0 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
         track.clips[static_cast<size_t>(hovered)].volumeDb = 0.0f;
         changed = true;
+    } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && hovered >= 0 && !io.KeyCtrl && !io.KeyShift && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        selectOnly(ti, hovered);
+        openClip(context, ti, hovered);
     } else if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) {
         if (hovered >= 0) {
             const Clip clip{ti, hovered};
@@ -1828,18 +1851,11 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
         drag_ = Drag::None;
         origins_.clear();
     }
-    // double-click on empty space: a new clip
+    // double-click on empty space: what to put there
     if (laneHovered && hovered < 0 && tool_ == Tool::Select && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        AudioClip in;
-        in.start = static_cast<float>(view_.snap(mouseTime));
-        if (track.isInstrument()) {  // a bar of a new pattern
-            in.pattern = newPattern(static_cast<float>(event_.meterBeats));
-            const TempoMap map = event_.noteMap();
-            in.length = static_cast<float>(map.timeOfBeat(map.beatAt(in.start) + event_.meterBeats) - in.start);
-        }
-        track.clips.push_back(in);
-        selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
-        changed = true;
+        menuTime_ = view_.snap(mouseTime);
+        addTrack_ = ti;
+        addOpen_ = true;
     }
     // a sound file dropped: a new clip with it
     if (ImGui::BeginDragDropTarget()) {
@@ -1869,6 +1885,12 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
     }
     if (ImGui::BeginPopup("laneMenu")) {
         if (!selection_.empty()) {
+            if (const AudioClip* in = primary()) {
+                const char* what = !in->pattern.empty() ? tr("Edit the notes") : in->event ? tr("Open the event") : tr("Edit the sound and its effects");
+                if (ImGui::MenuItem(what, tr("double-click"))) openClip(context, track_, instrument_);
+                if (!in->pattern.empty() && ImGui::MenuItem(tr("Effects of this clip"))) openPanel(Panel::Clip, track_, instrument_);
+                ImGui::Separator();
+            }
             if (ImGui::MenuItem(tr("Copy"), "Ctrl+C")) copySelection();
             if (ImGui::MenuItem(tr("Duplicate"), "Ctrl+D")) duplicateSelection(), changed = true;
             if (AudioClip* in = primary(); in && ImGui::MenuItem(tr("Length of the sound"), nullptr, false, in->length > 0.0f)) {
@@ -1921,13 +1943,7 @@ void AudioDesigner::drawTrackRow(EditorContext& context, int ti, ImVec2 origin, 
             ImGui::Separator();
         }
         if (ImGui::MenuItem(tr("Paste here"), "Ctrl+V", false, !g_clipboard.empty())) paste(view_.snap(menuTime_), ti), changed = true;
-        if (ImGui::MenuItem(tr("New clip here"))) {
-            AudioClip in;
-            in.start = static_cast<float>(view_.snap(menuTime_));
-            track.clips.push_back(in);
-            selectOnly(ti, static_cast<int>(track.clips.size()) - 1);
-            changed = true;
-        }
+        if (ImGui::MenuItem(tr("Add here..."), tr("double-click"))) menuTime_ = view_.snap(menuTime_), addTrack_ = ti, addOpen_ = true;
         ImGui::EndPopup();
     }
 
@@ -2048,7 +2064,9 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
         changed |= ui::dragFloat(tr("Start (s)"), &in->start, 0.01f, 0.0f, 3600.0f, "%.2f");
         changed |= ui::dragFloat(tr("Length (s)"), &in->length, 0.01f, 0.0f, 3600.0f, in->length > 0.0f ? "%.2f" : tr("one round"));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("The pattern repeats over the clip's length."));
-        ui::hint(tr("Its notes are in the Notes tab under the arrangement."));
+        if (ui::button(tr("Edit the notes"), ui::Icon::Audio, tr("The piano roll and a keyboard to play (double-click the clip)"))) openPanel(Panel::Notes, track_, instrument_);
+        ImGui::SameLine();
+        if (ui::button(in->chain.empty() ? tr("Effects") : trf("Effects ({})", in->chain.size()).c_str(), ui::Icon::Link, tr("The effects of this clip alone, as a graph"))) openPanel(Panel::Clip, track_, instrument_);
         ImGui::PopID();
         in = nullptr;  // (not an audio clip)
     }
@@ -2060,13 +2078,10 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
             if (const AssetInfo* nested = context.assets().find(in->event); nested && ui::smallButton(tr("Open"), tr("Opens the nested event in the Audio Designer")))
                 openNested_ = nested->path;
         } else {
-            changed |= audioui::soundsList(context, *in, [](void* self, AssetId id) {
-                auto* d = static_cast<AudioDesigner*>(self);
-                d->stopPreview();
-                PlayParams p;
-                p.owner = d;
-                d->preview_ = AudioEngine::instance().playSound(id, p);
-            }, this);
+            if (ui::button(in->chain.empty() ? tr("Edit and effects") : trf("Edit and effects ({})", in->chain.size()).c_str(), ui::Icon::Link,
+                           tr("Trims the sound and puts effects on it alone, as a graph (double-click the clip)")))
+                openPanel(Panel::Clip, track_, instrument_);
+            changed |= audioui::soundsList(context, *in, &AudioDesigner::playSoundAlone, this);
         }
         changed |= audioui::instrumentSettings(context, event_, *in);
         ImGui::PopID();
@@ -2093,6 +2108,12 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
             if (audioui::combo("##crossfadeCurve", curve, kCurves, 4)) track.crossfadeCurve = static_cast<FadeCurve>(curve), changed = true;
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Crossfade curve"));
         }
+        if (track.isInstrument()) {
+            changed |= instrumentPicker(context, "##instrument", track.instrument, ImGui::GetContentRegionAvail().x);
+            if (ui::button(tr("Instrument"), ui::Icon::Audio, tr("Its knobs, and a keyboard to play it"))) openPanel(Panel::Instrument, track_);
+            ImGui::SameLine();
+        }
+        if (ui::button(track.chain.empty() ? tr("Effects") : trf("Effects ({})", track.chain.size()).c_str(), ui::Icon::Link, tr("The effects of the whole track, as a graph"))) openPanel(Panel::Track, track_);
         // freezing
         if (!track.frozen) {
             if (ui::button(tr("Freeze"), ui::Icon::None, tr("The track plays from a render of it while you work on the rest: its instrument and effects cost nothing. Editing it plays it live until it is frozen again.")))
@@ -2159,39 +2180,18 @@ void AudioDesigner::drawInspectorPanel(EditorContext& context) {
 
 // ------------------------------------------------------------------------------------ the clip editor
 
-// The selected clip's whole sound across the panel, the part the clip plays bright, the rest dimmed; handles for
+// A clip's whole sound across the panel, the part the clip plays bright, the rest dimmed; handles for
 // its offset (the left edge: trims), its end (its length), its fades; marks where a looping clip begins again.
-void AudioDesigner::drawClipEditor(EditorContext& context) {
-    AudioClip* in = primary();
-    if (!in) {
-        ui::emptyState(tr("No clip selected"), tr("Click a clip in the arrangement to see its sound here: drag the edges of the bright part to trim it."), ui::Icon::Audio);
-        return;
-    }
-    if (!in->pattern.empty()) {
-        ui::emptyState(tr("A note clip"), tr("It plays notes, not a sound: they are in the Notes tab."), ui::Icon::Audio);
-        return;
-    }
-    if (in->event) {
-        ui::emptyState(tr("A nested event"), tr("It plays another event: open it from the inspector to edit what it plays."), ui::Icon::Audio);
-        return;
-    }
+void AudioDesigner::drawClipEditor(EditorContext& context, AudioClip* in) {
     const float fs = ImGui::GetFontSize();
     bool changed = false;
-    // the strip above the sound
-    std::string name = in->name;
-    if (name.empty() && !in->sounds.empty())
-        if (const AssetInfo* s = context.assets().find(in->sounds.front().source)) name = pathToUtf8(s->path.stem());
-    ImGui::TextUnformatted(name.empty() ? tr("(no sound)") : name.c_str());
-    ImGui::SameLine();
-    if (ui::smallButton(tr("Play clip"), tr("Plays this clip alone, from its start"))) playClip(context, track_, instrument_);
-    ImGui::SameLine();
     const float ratio = semitonesToPitch(in->pitchSemitones);
     const float content = contentLength(*in);
     const float len = instrumentLength(*in);
     ImGui::TextDisabled("%s", trf("offset {:.3f} s   length {:.3f} s   gain {:+.1f} dB{}{}", in->offset, len, in->volumeDb, in->loop ? tr("   loops") : "",
                                   in->reverse ? tr("   reversed") : "").c_str());
     if (in->sounds.empty() || content <= 0.0f) {
-        ui::hint(tr("Drop a sound on the clip (or pick one in the inspector) to see it here."));
+        ui::hint(tr("It has no sound yet: drop one here, or choose it in the panel of the first node."));
         return;
     }
     const Waveform* wave = waves_.get(context, in->sounds.front().source);
@@ -2273,8 +2273,6 @@ void AudioDesigner::drawClipEditor(EditorContext& context) {
     if (ImGui::IsItemDeactivated()) grabbed = -1;
     if (changed) save(context);
 }
-
-// ------------------------------------------------------------------------------------ the effects panel
 
 // Markers (named points, which may change the tempo or meter) and sections (named ranges with their own loops) in a
 // lane under the ruler: drag them, right-click to add, rename, loop or remove; double-click a section to put the
@@ -2584,130 +2582,10 @@ void AudioDesigner::makeUnique(int track, int clip) {
     t.clips[static_cast<size_t>(clip)].pattern = event_.patterns.back().id;
 }
 
-// The notes of the selected note clip's pattern: the piano roll or the step sequencer, and MIDI in and out.
-void AudioDesigner::drawNotesPanel(EditorContext& context) {
-    AudioEngine& engine = AudioEngine::instance();
-    const float fs = ImGui::GetFontSize();
-    AudioClip* clip = primary();
-    const bool instrumentTrack = track_ >= 0 && track_ < static_cast<int>(event_.tracks.size()) && event_.tracks[static_cast<size_t>(track_)].isInstrument();
-    // MIDI files of the project (put a .mid anywhere in Audio/: import makes patterns of it)
-    std::vector<fs::path> midis;
-    {
-        std::error_code ec;
-        const fs::path audio = context.project().audioDir();
-        for (fs::recursive_directory_iterator it(audio, fs::directory_options::skip_permission_denied, ec), end; it != end && !ec; it.increment(ec)) {
-            const std::string ext = pathToUtf8(it->path().extension());
-            if (ext == ".mid" || ext == ".midi" || ext == ".MID") midis.push_back(it->path());
-        }
-    }
-    auto midiMenu = [&](bool newTracks) {
-        if (midis.empty()) ImGui::TextDisabled("%s", tr("No .mid files in Audio/ (put one there)."));
-        for (const fs::path& m : midis)
-            if (ImGui::MenuItem(pathToUtf8(m.lexically_relative(context.project().audioDir())).c_str())) importMidi(context, m, newTracks);
-    };
-    if (!clip || clip->pattern.empty()) {
-        if (!instrumentTrack) {
-            ui::emptyState(tr("No note clip selected"),
-                           tr("Add an instrument track (Add track > Instrument track), double-click its lane for a clip of a new pattern, and draw its notes here."),
-                           ui::Icon::Audio);
-        } else {
-            ui::emptyState(tr("No note clip selected"), tr("Double-click the instrument track's lane: a clip of a new pattern."), ui::Icon::Audio);
-        }
-        if (ui::button(tr("New tracks from a MIDI file"))) ImGui::OpenPopup("midiTracks");
-        if (ImGui::BeginPopup("midiTracks")) {
-            midiMenu(true);
-            ImGui::EndPopup();
-        }
-        return;
-    }
-    AudioPattern* pattern = nullptr;
-    for (AudioPattern& p : event_.patterns)
-        if (p.id == clip->pattern) pattern = &p;
-    if (!pattern) {
-        ImGui::TextColored(ui::colorVec(ui::Role::Bad), "%s", trf("The clip's pattern {} is missing.", clip->pattern).c_str());
-        if (ui::button(tr("Give it a new pattern"))) {
-            clip->pattern = newPattern(static_cast<float>(event_.meterBeats));
-            save(context);
-        }
-        return;
-    }
-    if (notesPattern_ != pattern->id) {  // another pattern: fit its view again
-        notesPattern_ = pattern->id;
-        notesView_.fitted = false;
-        notesView_.selected.clear();
-    }
-    bool changed = false;
-    // the pattern: its name, who else plays it, MIDI
-    ImGui::SetNextItemWidth(fs * 9);
-    changed |= audioui::inputText("##patternName", pattern->name);
-    int uses = 0;
-    for (const AudioTrack& t : event_.tracks)
-        for (const AudioClip& c : t.clips) uses += c.pattern == pattern->id ? 1 : 0;
-    if (uses > 1) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", trf("played by {} clips: editing changes all of them", uses).c_str());
-        ImGui::SameLine();
-        if (ui::button(tr("Make unique"))) {
-            makeUnique(track_, instrument_);
-            changed = true;
-        }
-    }
-    ImGui::SameLine();
-    if (ui::button(tr("MIDI"), ui::Icon::None, tr("Import the notes of a .mid file of Audio/, or export this pattern"))) ImGui::OpenPopup("midi");
-    if (ImGui::BeginPopup("midi")) {
-        if (ImGui::BeginMenu(tr("Import into this pattern"))) {
-            midiMenu(false);
-            ImGui::EndMenu();
-        }
-        if (ImGui::BeginMenu(tr("New tracks from a MIDI file"))) {
-            midiMenu(true);
-            ImGui::EndMenu();
-        }
-        if (ImGui::MenuItem(tr("Export this pattern as MIDI"))) {
-            const fs::path file = audioui::uniqueFile(context.project().audioDir(), pattern->name.empty() ? std::string("Pattern") : pattern->name, ".mid");
-            std::string error;
-            if (writeMidi(file, *pattern, event_.tempo > 0.0f ? event_.tempo : 120.0f, event_.meterBeats, event_.meterNote, 0, &error))
-                logInfo("{}", trf("Wrote {}", pathToUtf8(file.lexically_relative(context.project().root))));
-            else
-                logError("{}", error);
-        }
-        ImGui::EndPopup();
-    }
-    // where the preview's playhead is in the pattern
-    audioui::NotesContext nctx;
-    nctx.beatsPerBar = event_.meterBeats;
-    if (preview_ && engine.playing(preview_)) {
-        const TempoMap map = event_.noteMap();
-        const double t = engine.timelinePosition(preview_);
-        const float len = instrumentLength(*clip);
-        if (t >= clip->start && t < clip->start + len) nctx.playhead = static_cast<float>(std::fmod(map.beatAt(t) - map.beatAt(clip->start), static_cast<double>(pattern->length)));
-    }
-    // a drum kit (the sampler): its keys and their sounds' names
-    const AudioTrack& track = event_.tracks[static_cast<size_t>(track_)];
-    if (track.instrument.state.is_object() && track.instrument.state.value("drumKit", false)) {
-        std::map<int, std::string> names;
-        if (auto it = track.instrument.state.find("zones"); it != track.instrument.state.end() && it->is_array())
-            for (const auto& z : *it) {
-                const int key = z.value("keyLow", 0);
-                const AssetId sound = AssetDatabase::idFromString(z.value("sound", std::string()));
-                if (const AssetInfo* info = context.assets().find(sound)) names[key] = pathToUtf8(info->path.stem());
-                nctx.stepKeys.push_back(key);
-            }
-        std::sort(nctx.stepKeys.begin(), nctx.stepKeys.end(), std::greater<int>());
-        nctx.stepKeys.erase(std::unique(nctx.stepKeys.begin(), nctx.stepKeys.end()), nctx.stepKeys.end());
-        nctx.keyName = [names](int key) {
-            auto it = names.find(key);
-            return it != names.end() ? it->second : std::string();
-        };
-    }
-    changed |= audioui::notesEditor(*pattern, notesView_, nctx);
-    if (changed) save(context);
-}
-
-// A .mid file of the project: into the selected clip's pattern (its first track with notes), or as new instrument
+// A .mid file of the project: into the pattern `into` (its first track with notes), or as new instrument
 // tracks (one per MIDI track, a synthesizer each, drums with the sampler as a drum kit), with the file's tempo when
 // the event has none.
-void AudioDesigner::importMidi(EditorContext& context, const fs::path& file, bool newTracks) {
+void AudioDesigner::importMidi(EditorContext& context, const fs::path& file, const std::string& into) {
     MidiSong song;
     std::string error;
     if (!readMidi(file, song, &error)) {
@@ -2725,15 +2603,12 @@ void AudioDesigner::importMidi(EditorContext& context, const fs::path& file, boo
     }
     const float bars = std::max(1.0f, std::ceil(song.length / std::max(1, event_.meterBeats)));
     const float beats = bars * static_cast<float>(event_.meterBeats);
-    if (!newTracks) {
-        AudioClip* clip = primary();
-        if (!clip || clip->pattern.empty()) return;
+    if (!into.empty()) {
         for (AudioPattern& p : event_.patterns)
-            if (p.id == clip->pattern) {
+            if (p.id == into) {
                 p.notes = song.tracks.front().notes;
                 p.length = beats;
             }
-        notesView_.fitted = false;
         save(context);
         return;
     }
@@ -2765,136 +2640,6 @@ void AudioDesigner::importMidi(EditorContext& context, const fs::path& file, boo
     event_.assignIds();
     logInfo("{}", trf("{}: {} tracks, {:.0f} bpm", pathToUtf8(file.filename()), song.tracks.size(), song.tempo));
     save(context);
-}
-
-// The event's modulations: the list and the editor of the selected one (ModulationUi.h).
-void AudioDesigner::drawModulationPanel(EditorContext& context) {
-    AudioEngine& engine = AudioEngine::instance();
-    audioui::ModulationContext ctx;
-    ctx.parameters = audioui::parametersOf(context, event_);
-    for (const std::string& b : audioui::busNames(context)) ctx.buses.push_back(b);
-    const bool playing = preview_ && engine.playing(preview_);
-    ctx.timeline = playing ? engine.timelinePosition(preview_) : NAN;
-    const audio::InstanceId id = preview_;
-    ctx.parameterValue = [this, playing, id](const std::string& name) {
-        if (playing) return AudioEngine::instance().parameter(id, name);
-        auto it = previewParams_.find(name);
-        return it != previewParams_.end() ? it->second : NAN;
-    };
-    ctx.timelineLength = std::max(1.0f, event_.timelineLength(1.0f));
-    ctx.maxDistance = event_.maxDistance;
-    if (audioui::modulationPanel(event_, modSelected_, ctx)) save(context);
-}
-
-// The chain of the selected track (or of another one, or of the event: the sum of the tracks) as a rack of
-// devices, and the track's sends to buses of the mixer.
-void AudioDesigner::drawEffectsPanel(EditorContext& context) {
-    const float fs = ImGui::GetFontSize();
-    int target = effectsTarget_ == -2 ? (track_ >= 0 ? track_ : -1) : effectsTarget_;
-    if (target >= static_cast<int>(event_.tracks.size())) target = -1;
-    auto label = [&](int t) {
-        return t < 0 ? std::string(tr("Event (after all tracks)")) : trf("Track: {}", event_.tracks[static_cast<size_t>(t)].name);
-    };
-    ImGui::SetNextItemWidth(fs * 14);
-    if (ImGui::BeginCombo("##effectsOf", label(target).c_str())) {
-        ::me::editor::UndoService::Ignore view;
-        if (ImGui::Selectable(tr("The selected track"), effectsTarget_ == -2)) effectsTarget_ = -2;
-        if (ImGui::Selectable(label(-1).c_str(), effectsTarget_ == -1)) effectsTarget_ = -1;
-        for (int t = 0; t < static_cast<int>(event_.tracks.size()); ++t)
-            if (ImGui::Selectable(label(t).c_str(), effectsTarget_ == t)) effectsTarget_ = t;
-        ImGui::EndCombo();
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s", target < 0 ? tr("Effects on the sum of the tracks. A 3D event ends with its spatializer; add it here to put effects after it.")
-                                         : tr("Effects on this track's sound, after its volume."));
-    audioui::ChainContext ctx;
-    ctx.allowSpatial = target < 0;
-    ctx.sounds = audioui::soundChoices(context);
-    ctx.audioDir = context.project().audioDir();
-    ctx.soundOf = [&context](const fs::path& file) -> uint64_t {
-        context.refreshAssets();
-        const AssetInfo* info = context.assets().findByPath(file);
-        return info ? info->id : 0;
-    };
-    {
-        AudioEngine& engine = AudioEngine::instance();
-        if (const uint32_t rate = engine.stats().sampleRate) ctx.sampleRate = static_cast<float>(rate);
-        // the effects' live numbers (gain reduction, spectrum, loudness) while the preview plays
-        if (preview_ && engine.playing(preview_)) {
-            const audio::InstanceId id = preview_;
-            ctx.readout = [id, target](const std::string& element, int index) { return AudioEngine::instance().readout(id, target, element, index); };
-        }
-    }
-    for (const std::string& bus : audioui::busNames(context)) {
-        ctx.sidechainValues.push_back(bus);
-        ctx.sidechainLabels.push_back(bus);
-    }
-    bool changed = false;
-    ImGui::SameLine();
-    changed |= audioui::chainPresets(context, target < 0 ? event_.chain : event_.tracks[static_cast<size_t>(target)].chain);
-    if (target < 0) {
-        changed |= audioui::chainRack("eventChain", event_.chain, ctx);
-    } else {
-        AudioTrack& track = event_.tracks[static_cast<size_t>(target)];
-        if (track.isInstrument()) {  // the instrument, then its effects
-            if (ImGui::BeginChild("instrumentDevice", ImVec2(0, ImGui::GetContentRegionAvail().y * 0.5f), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY)) {
-                changed |= audioui::instrumentPresets(context, track.instrument);
-                changed |= audioui::instrumentDevice(track.instrument, ctx);
-            }
-            ImGui::EndChild();
-        }
-        const float sendsW = fs * 15;
-        if (ImGui::BeginChild("trackChain", ImVec2(std::max(fs * 10, ImGui::GetContentRegionAvail().x - sendsW), 0))) changed |= audioui::chainRack("trackChain", track.chain, ctx);
-        ImGui::EndChild();
-        ImGui::SameLine();
-        if (ImGui::BeginChild("sends", ImVec2(0, 0), ImGuiChildFlags_Borders)) {
-            ImGui::TextUnformatted(tr("Sends"));
-            ui::hint(tr("Copies of the track's sound to buses of the mixer (a shared reverb). They are not spatialized."));
-            int remove = -1;
-            const std::vector<std::string> buses = audioui::busNames(context);
-            for (int s = 0; s < static_cast<int>(track.sends.size()); ++s) {
-                SendDesc& send = track.sends[static_cast<size_t>(s)];
-                ImGui::PushID(s);
-                ImGui::SetNextItemWidth(fs * 7);
-                if (ImGui::BeginCombo("##bus", send.bus.c_str())) {
-                    for (const std::string& b : buses)
-                        if (b != "Master" && ImGui::Selectable(b.c_str(), b == send.bus)) send.bus = b, changed = true;
-                    ImGui::EndCombo();
-                }
-                ImGui::SameLine();
-                ui::ValueSpec level;
-                level.min = -60.0f;
-                level.max = 6.0f;
-                level.defaultValue = 0.0f;
-                level.scale = ui::ValueScale::Decibel;
-                level.unit = "dB";
-                if (ui::valueSlider("##level", &send.levelDb, level, std::max(fs * 4, ImGui::GetContentRegionAvail().x - fs * 1.8f))) changed = true;
-                ImGui::SameLine();
-                if (ui::iconButton("remove", ui::Icon::Close, tr("Remove the send"))) remove = s;
-                ImGui::PopID();
-            }
-            if (remove >= 0) {
-                track.sends.erase(track.sends.begin() + remove);
-                changed = true;
-            }
-            if (ui::button(tr("+ Send"), ui::Icon::None, tr("Send this track to a bus (make one in the Audio Mixer, e.g. \"Reverb\")"))) ImGui::OpenPopup("addSend");
-            if (ImGui::BeginPopup("addSend")) {
-                bool any = false;
-                for (const std::string& b : buses) {
-                    if (b == "Master") continue;
-                    any = true;
-                    if (ImGui::MenuItem(b.c_str())) {
-                        track.sends.push_back({b, -12.0f});
-                        changed = true;
-                    }
-                }
-                if (!any) ImGui::TextDisabled("%s", tr("No bus to send to (make one, e.g. \"Reverb\")."));
-                ImGui::EndPopup();
-            }
-        }
-        ImGui::EndChild();
-    }
-    if (changed) save(context);
 }
 
 // ------------------------------------------------------------------------------------ clip edits
@@ -3099,7 +2844,9 @@ void AudioDesigner::drawShortcuts() {
         {TR_NOOP("Alt + drag a clip"), TR_NOOP("Slip its content inside it")},
         {TR_NOOP("Drag the bar at its top"), TR_NOOP("Its gain (double-click: 0 dB)")},
         {TR_NOOP("Drag a corner handle"), TR_NOOP("Its fade in / out (right-click the clip for the curve)")},
-        {TR_NOOP("Double-click empty space"), TR_NOOP("A new clip")},
+        {TR_NOOP("Double-click a clip"), TR_NOOP("Opens it: notes with a keyboard to play, a sound with its effects, a nested event")},
+        {TR_NOOP("Double-click empty space"), TR_NOOP("Adds a sound, notes, a generated sound or an event there")},
+        {"Z S X D C ... / Q 2 W 3 E ...", TR_NOOP("Two octaves of the keyboard, in the windows that have one")},
         {TR_NOOP("Drop a sound on a track"), TR_NOOP("A new clip with it")},
         {TR_NOOP("Knobs and sliders"), TR_NOOP("Drag, Shift: finer, wheel, double-click: default, Ctrl+click: type")},
     };
@@ -3155,13 +2902,7 @@ bool AudioDesigner::drawInspector(EditorContext& context, const AssetInfo& info,
     ImGui::SeparatorText(tr("Sounds"));
     if (event_.isSimple()) {
         AudioClip& in = event_.simpleInstrument();
-        changed |= audioui::soundsList(context, in, [](void* self, AssetId id) {
-            auto* d = static_cast<AudioDesigner*>(self);
-            d->stopPreview();
-            PlayParams p;
-            p.owner = d;
-            d->preview_ = AudioEngine::instance().playSound(id, p);
-        }, this);
+        changed |= audioui::soundsList(context, in, &AudioDesigner::playSoundAlone, this);
         changed |= ImGui::Checkbox(tr("Loop"), &in.loop);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Plays again and again until stopped (Audio.Stop, the entity goes away)."));
     } else {
