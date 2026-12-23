@@ -1,0 +1,30 @@
+# News on Discord (docs/design/discord.md): published releases and failed runs on main. Started by hand it posts a test message.
+# The webhook URLs are the repository secrets DISCORD_WEBHOOK_NEWS and DISCORD_WEBHOOK_CI.
+# Follows the runs of the other workflows: a release published with GITHUB_TOKEN starts no "release" event.
+name: Discord
+
+on:
+  workflow_run:
+    workflows: [CI, Release, Server image]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  post:
+    # "main" is also the name of a fork's branch: runs of pull requests are left out
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/actions/discord
+      - uses: ./.github/actions/discord
+        with:
+          news-webhook: ${{ secrets.DISCORD_WEBHOOK_NEWS }}
+          ci-webhook: ${{ secrets.DISCORD_WEBHOOK_CI }}

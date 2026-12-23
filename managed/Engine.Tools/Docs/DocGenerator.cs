@@ -373,6 +373,7 @@ internal sealed partial class DocGenerator
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>{Enc(title)} · Multi Engine</title>
+            <link rel="icon" type="image/svg+xml" href="{root}assets/icon.svg">
             <link rel="stylesheet" href="{root}assets/style.css">
             <script>window.ME_BASE="{up}";window.ME_PAGE="{pageId}";</script>
             <script src="{root}assets/search-{lang}.js" defer></script>
@@ -905,6 +906,7 @@ internal sealed partial class DocGenerator
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Multi Engine · Docs</title>
+            <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
             <link rel="stylesheet" href="assets/style.css">
             <meta http-equiv="refresh" content="0; url=en/index.html">
             </head>

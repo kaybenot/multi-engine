@@ -65,6 +65,7 @@ private:
 
     rhi::Device* ctx_ = nullptr;
     std::unique_ptr<render::SceneRenderer> renderer_;
+    render::MeshHandle sphere_ = 0;  // the preview mesh of materials and shader graphs
     const AssetDatabase* assets_ = nullptr;
     rhi::Texture atlas_ = {};
     rhi::TextureView atlasView_ = {};

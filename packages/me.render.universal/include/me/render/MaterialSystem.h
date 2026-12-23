@@ -49,6 +49,9 @@ public:
     ShaderHandle builtinEffectShader(BuiltinEffect effect) const { return builtinShaders_[static_cast<size_t>(effect)]; }
     bool isFullScreen(MaterialHandle material) const;   // a Full Screen shader (renderer features only)
     bool isTransparent(MaterialHandle material) const;  // blends with what is behind it
+    // Whether one of the material's texture slots has this texture (its own value or its shader's default).
+    // `twoSided`: it also draws the back of triangles.
+    bool materialShows(MaterialHandle material, uint64_t textureAsset, bool* twoSided = nullptr) const;
     // Pipeline of a material for the given targets (cached). For full-screen materials `depth` is
     // ignored. depthTest / depthWrite / cull: -1 = the material's. samples: of the targets (MSAA).
     rhi::Pipeline pipelineFor(MaterialHandle material, rhi::Format color, rhi::Format depth, int depthTest = -1, int depthWrite = -1, int cull = -1,

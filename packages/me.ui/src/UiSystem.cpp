@@ -887,15 +887,28 @@ void UiWorld::processInput(InputState& in, float dt) {
 
     bool overUi = false, captured = false, keyboard = false, wantsText = false, modal = false;
 
+    // documents in render textures: only the surface in front gets the pointer (whatever their order)
+    const Doc* front = nullptr;
+    Vec2 frontPoint;
+    float nearest = 0.0f;
+    for (const Doc& d : docs_) {
+        Vec2 point;
+        float distance = 0.0f;
+        if (!pointerFree || !d.visible() || !d.drawn || !surfacePoint(d.surface, px, py, point, &distance)) continue;
+        if (front && distance >= nearest) continue;
+        front = &d;
+        frontPoint = point;
+        nearest = distance;
+    }
+
     // top first: the last document is drawn on top
     for (auto it = docs_.rbegin(); it != docs_.rend(); ++it) {
         Doc& d = *it;
         if (!d.visible()) continue;
         UiInputFrame f = base;
-        if (d.surface.valid) {  // in a render texture: where the pointer's ray hits the entity's plane
-            Vec2 local{-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
-            f.hasPointer = pointerFree && d.drawn && surfacePoint(d.surface, px, py, local);
-            f.pointer = local;
+        if (d.surface.valid) {  // in a render texture: where the pointer's ray hits a mesh that shows it
+            f.hasPointer = pointerFree && front == &d;
+            f.pointer = front == &d ? frontPoint : Vec2{-1e6f, -1e6f};  // (a drag that leaves the surface goes on far outside it)
         } else {
             const Vec2 local{(px - d.origin.x) / d.scale, (py - d.origin.y) / d.scale};
             f.hasPointer = pointerFree && d.drawn && local.x >= 0 && local.y >= 0 && local.x < d.drawnSize.x && local.y < d.drawnSize.y;
@@ -929,6 +942,10 @@ void UiWorld::processInput(InputState& in, float dt) {
         keyboard |= r.keyboardCaptured;
         if (r.navigationUsed) navigation_.used(d.player);
         wantsText |= r.wantsText;
+        // in use: its texture is drawn every frame, and a moment longer for the transitions back
+        constexpr float kUsedSeconds = 0.5f;
+        if (!passThrough && (f.hasPointer || r.pointerCaptured || r.keyboardCaptured || r.wantsText || r.navigationUsed)) d.used = kUsedSeconds;
+        else d.used = std::max(d.used - dt, 0.0f);
         if (d.flags & kUiModal) modal = true;
     }
     pointerOverUi_ = overUi || captured;
@@ -965,6 +982,18 @@ void UiWorld::processInput(InputState& in, float dt) {
     in.text[0] = 0;
     in.textLength = 0;
     in.textInput = wantsText ? 1 : 0;
+}
+
+bool UiWorld::pointerAt(const Doc& doc, Vec2 point, float& x, float& y) const {
+    if (doc.surface.valid) {
+        if (!surfaceToView(doc.surface, point, x, y)) return false;
+    } else {
+        x = doc.origin.x + point.x * doc.scale;
+        y = doc.origin.y + point.y * doc.scale;
+    }
+    x *= inputScale_;
+    y *= inputScale_;
+    return true;
 }
 
 void UiWorld::update(float dt) {

@@ -14,6 +14,7 @@
 // Each queued draw is rasterized into an RGBA8 picture of the texture's size (alpha blended over a clear color, like the
 // UI over the screen: the same bytes), then copied into the render texture, as cameras do (docs/design/render-targets.md):
 // materials sample linear colors and a screen never samples itself. Design: docs/design/game-ui-stage3.md.
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -54,6 +55,43 @@ struct UiTextureDraw {
     std::vector<UiImage> images;
     float clear[4] = {0, 0, 0, 0};  // sRGB-encoded, straight alpha
     std::string label = "UI";       // in the Frame Debugger and the profiler's GPU track (the document's name)
+};
+
+// ---- layers: parts of a UI drawn on their own and put into it as a picture (soft-edged and image masks)
+//
+// A UI (over the screen or in a render texture) queues a masked part while it is built and gets back the texture and
+// UVs to draw in its place, one quad on the same pixels:
+//
+//   UiLayer layer;
+//   if (renderer.queueUiLayer(std::move(draw), ImGui::GetFrameCount(), layer))
+//       list->AddImage(ImTextureID(layer.texture), topLeft, bottomRight, {layer.uv[0], layer.uv[1]}, {layer.uv[2], layer.uv[3]});
+//
+// drawUiTextures() draws the layers before everything that samples them, several of a frame in one picture (a page). A
+// layer may show other layers queued before it (masks inside masks).
+
+enum class UiMaskKind : uint8_t { Rounded, Ellipse, Polygon, Image };
+
+struct UiMask {
+    UiMaskKind kind = UiMaskKind::Rounded;
+    float rect[4] = {0, 0, 0, 0};    // the masked element: x, y, width, height
+    float radius = 0.0f;             // Rounded: of its corners
+    float feather = 0.0f;            // width of the soft edge, inwards from the shape's outline (at least one pixel)
+    std::vector<std::array<float, 2>> points;  // Polygon: its corners
+    uint64_t image = 0;              // Image: a texture asset (or render texture)
+    float imageUv[4] = {0, 0, 1, 1}; // Image: its UV at the element's top left and bottom right corners
+    bool luminance = false;          // Image: its brightness (times its alpha) instead of its alpha
+    bool invert = false;             // Image: shows where the image is not
+};
+
+struct UiLayerDraw {
+    UiTextureDraw content;           // renderTexture and clear are not used
+    uint32_t width = 0, height = 0;  // pixels; the content's vertices, clip rects and the mask are in them from the top left
+    UiMask mask;
+};
+
+struct UiLayer {
+    uint64_t texture = 0;            // an ImTextureID (uiAddTexture)
+    float uv[4] = {0, 0, 1, 1};      // top left, bottom right
 };
 
 }  // namespace me::render

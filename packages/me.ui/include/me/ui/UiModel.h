@@ -304,6 +304,7 @@ enum class MaskShape : uint8_t {
     Rounded,  // the element's rect with its style's radius (corners cut round, also for images and children)
     Ellipse,  // the ellipse inside the rect (a circle when it is square)
     Polygon,  // `points`: any outline whose edges do not cross (concave too), 0..1 of the rect from its top-left corner
+    Image,    // `image`: shows as much as the picture's alpha (or brightness) says, over the rect
     Count
 };
 const char* maskShapeName(MaskShape shape);  // "ellipse"
@@ -312,6 +313,13 @@ bool parseMaskShape(std::string_view name, MaskShape& out);
 struct MaskDesc {
     MaskShape shape = MaskShape::None;
     std::vector<Vec2> points;  // Polygon
+    float feather = 0.0f;      // shapes: the width of a soft edge inwards from the outline, document units (0: a sharp edge)
+    AssetId image = 0;         // Image: a texture (or render texture)
+    ImageMode imageMode = ImageMode::Stretch;  // Image: how it fills the rect (Stretch, Fit, Fill)
+    bool luminance = false;    // Image: its brightness instead of its alpha (pictures without transparency)
+    bool invert = false;       // Image: shows where the picture is not
+    // Drawn as a picture through the mask on the GPU (UiRender.cpp); otherwise triangles are cut on the CPU (UiMask.h).
+    bool soft() const { return shape == MaskShape::Image || (shape != MaskShape::None && feather > 0.0f); }
     bool operator==(const MaskDesc&) const = default;
 };
 

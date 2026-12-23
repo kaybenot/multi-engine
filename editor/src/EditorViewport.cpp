@@ -900,6 +900,8 @@ void EditorApp::renderScene(rhi::CommandList& cmd, uint32_t frameIndex) {
     lastViewProj_ = view.viewProj();
     // module previews (shader graph, materials) render into their own targets first
     forEachPackage("renderOffscreen", [&](EditorPackage& m) { m.renderOffscreen(cmd, frameIndex); });
+    // game UI: soft masks (also of the UI Builder's preview) and documents in render textures, before what shows them
+    scene_->drawUiTextures(cmd, frameIndex);
     if (thumbnails_) thumbnails_->render(cmd, frameIndex);  // content browser pictures (a few per frame)
     // Scene view (target 0), then the Game view (its own target): only the ones on screen.
     if (sceneVisible_) {

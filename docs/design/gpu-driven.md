@@ -176,6 +176,18 @@ mode of the materials) covers a tile or a cascade.
 - Instances of one draw are appended in no fixed order. Two surfaces at exactly the same depth may therefore swap a pixel
   (`testGpuDriven` on Compat with a software renderer: 4 edge pixels in some runs, none with one thread).
 
+**First measurements** (`render_bench --scene city`: 144 houses full of furniture seen from a street, 24,649 objects, 40 lamps
+of which 16 have shadows at a time, people walking under some of them; 1920 x 1080). On a software renderer (llvmpipe, 4 cores,
+3-4 frames), so only the proportions mean anything:
+
+| | frame on the "GPU" | shadow draw calls | hidden objects |
+|---|---|---|---|
+| before (GPU culling, no occlusion culling, tiles on the CPU) | 4267 ms | 138 | - |
+| tiles on the GPU, `--occlusion-culling off` | 4171 ms | 19 | - |
+| tiles on the GPU, occlusion culling | 2030 ms | 19 | 17,125 |
+
+"Shadow triangles" in the statistics are the submitted ones: higher with tiles on the GPU, as the CPU does not know what was culled.
+
 ## 8. Follow-ups
 
 - (Done) A shared mesh arena, so that multi-draw covers different meshes: [mesh-arena.md](mesh-arena.md).

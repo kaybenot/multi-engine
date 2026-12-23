@@ -673,6 +673,18 @@ std::string MaterialSystem::materialError(uint64_t assetId) const {
     return it == materialErrors_.end() ? std::string() : it->second;
 }
 
+bool MaterialSystem::materialShows(MaterialHandle handle, uint64_t textureAsset, bool* twoSided) const {
+    if (!textureAsset || handle >= materials_.size() || !materials_[handle].alive) return false;
+    const GpuMaterial& m = materials_[handle];
+    const CompiledShader* shader = m.shader < shaders_.size() ? shaders_[m.shader].meta.get() : nullptr;
+    if (!shader) return false;
+    std::vector<AssetId> slots;
+    materialTextures(*shader, &m.values, slots);
+    if (std::find(slots.begin(), slots.end(), textureAsset) == slots.end()) return false;
+    if (twoSided) *twoSided = shader->state.cull != CullMode::Back;
+    return true;
+}
+
 MaterialHandle MaterialSystem::createMaterial(ShaderHandle shader, const MaterialFile& values) {
     MaterialHandle handle = allocMaterial();
     GpuMaterial& m = materials_[handle];

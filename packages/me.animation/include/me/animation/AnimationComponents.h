@@ -215,6 +215,14 @@ static_assert(sizeof(FootPlacement) == 36, "C# MultiEngine.FootPlacement has thi
 enum RagdollFlags : uint32_t {
     kRagdollFollow = 1u << 0,    // the entity's position follows its fallen body (only while balance is 0)
     kRagdollAllBones = 1u << 1,  // a humanoid too: a body for every bone that is large enough, not only for the named ones
+    // Thrown off balance (pushed harder than its feet can hold), it takes steps to catch itself instead of being held in
+    // place, or falls when that is too late: StepBalance.h. For a humanoid that balances; the entity goes where it steps.
+    kRagdollStep = 1u << 2,
+};
+enum class RagdollState : uint32_t {
+    Held = 0,      // as strength and balance say
+    Stepping = 1,  // catching itself; the entity's position is the ragdoll's until it stands
+    Fallen = 2,    // it could not: balance counts as 0 and strength is weakened (fallStrength) until this is set back to 0
 };
 struct Ragdoll {
     uint32_t active = 0;       // 1: a ragdoll now
@@ -237,14 +245,33 @@ struct Ragdoll {
     // this many times per step (0: as on others).
     float inertia = 2.0f;
     uint32_t iterations = 20;
+    // kRagdollStep
+    float stepLength = 0.0f;   // m from under the hips a foot reaches; 0: 0.65 of a leg
+    float stepTime = 0.3f;     // s of one step: quicker steps catch harder pushes
+    float stepHeight = 0.0f;   // m a foot rises; 0: a tenth of a leg
+    float fallStrength = 0.25f;  // times strength once it has fallen
+    uint32_t state = 0;        // RagdollState, written by the server
 };
-static_assert(sizeof(Ragdoll) == 68, "C# MultiEngine.Ragdoll has this layout");
+static_assert(sizeof(Ragdoll) == 88, "C# MultiEngine.Ragdoll has this layout");
+
+// A single limb of a skinned character as a ragdoll while the rest of it stays animated (a hit arm that hangs, a tail): the
+// bodies of the bone and of everything below it, hanging on the animated body. One per limb: on the character itself, or on
+// an entity of its own that names the character (Animation.StartRagdollLimb makes those). While the whole character is a
+// ragdoll it gives the limb a strength of its own (a broken arm). The settings are those of the character's Ragdoll, if it has one.
+// C#: MultiEngine.RagdollLimb.
+struct RagdollLimb {
+    EntityId owner = kInvalidEntity;  // the character; kInvalidEntity: this entity
+    uint32_t bone = 0;                // nameHash of the bone the limb begins with
+    float strength = 0.0f;            // like Ragdoll::strength
+};
+static_assert(sizeof(RagdollLimb) == 12, "C# MultiEngine.RagdollLimb has this layout");
 
 // A body of an entity's ragdoll, made and removed by the server with it. `bone` 0: a helper (a joint without a body).
 struct RagdollPart {
     EntityId owner = kInvalidEntity;  // the entity with the Ragdoll
     uint32_t bone = 0;                // nameHash of the bone it moves
     uint32_t axis = 0;                // the bone's axis the body's +Y runs along: 0 x, 1 y, 2 z
+    uint32_t limb = 0;                // 1: of a limb on an animated body: it turns the bone, the skeleton says where it is
 };
 
 inline constexpr const char* kAnimatorName = "MultiEngine.Animator";
@@ -257,6 +284,7 @@ inline constexpr const char* kAnimationIkName = "MultiEngine.AnimationIk";
 inline constexpr const char* kAnimationAimName = "MultiEngine.AnimationAim";
 inline constexpr const char* kFootPlacementName = "MultiEngine.FootPlacement";
 inline constexpr const char* kRagdollName = "MultiEngine.Ragdoll";
+inline constexpr const char* kRagdollLimbName = "MultiEngine.RagdollLimb";
 inline constexpr const char* kRagdollPartName = "MultiEngine.RagdollPart";
 
 void registerAnimationComponents(ComponentRegistry& registry);
