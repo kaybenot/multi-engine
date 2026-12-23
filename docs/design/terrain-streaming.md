@@ -55,6 +55,9 @@ Per frame `TerrainRenderer::prepare` lists the terrains in view (or in a shadow 
 3. If there is none, the coarsest one is loaded at once (about 1 ms): a hole in the world is worse than a long frame. After
    100 ms of that in one frame the farthest terrains wait for the next.
 
+Heights are rounded to 1/65535 of the range of their own file, so the edges of neighbors can be a millimeter apart, and now and then a
+single pixel showed what is behind. The vertex shader lets the edge of a terrain reach half a pixel over its neighbor.
+
 Terrains around the camera that are not in view stay ready, and the coarsest copies of the others are kept in memory, for when it
 turns. Only the painted planes that are used go to the GPU (4 layers each); before, all four did. What was not drawn for 600 frames is
 freed. What a brush changes still goes up in the same frame.
@@ -102,5 +105,3 @@ Not measured: a real GPU, and frame times while flying.
 
 - The depth buffer: with a far clip of tens of kilometers distant surfaces flicker (standard depth). Reversed depth comes next.
 - The navigation mesh is baked for the whole map and loaded whole on the server.
-- Edges of neighboring terrains can be apart by the rounding of their files (1/65535 of their height range): now and then a
-  single pixel shows what is behind. It was so before.

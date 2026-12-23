@@ -151,9 +151,7 @@ void testTerrainStreaming(AppWindow& app, SceneRenderer& scene, const std::strin
         waited += stats.terrainsLoading > 0;
     }
     std::printf("  flight: %d pixels of holes, loading in %d of 60 frames\n", flightHoles, waited);
-    // (heights of a file are rounded to 1/65535 of its range, so the edges of neighbors are millimeters apart: now and
-    // then a pixel between them shows what is behind, with all of the data just the same)
-    CHECK(flightHoles <= 10);
+    CHECK(flightHoles == 0);
 
     // ---- everything in full: the same picture
     settings.fullDetailDistance = 0.0f;

@@ -159,6 +159,11 @@ TerrainVaryings vsTerrain([[vk::location(0)]] float2 grid, [[vk::location(1)]] f
     TerrainVaryings o;
     o.local = morphed;
     o.positionWS = terrain.origin.xyz + float3(morphed.x, height, morphed.y);
+    // The edge of a terrain reaches a hair (half a pixel) over the next one: their heights are rounded in their own
+    // files, and what is behind would shine through the seam.
+    float size = terrain.origin.w;
+    float2 outward = select(morphed <= 0.0, float2(-1.0, -1.0), select(morphed >= size * 0.99999, float2(1.0, 1.0), float2(0.0, 0.0)));
+    o.positionWS.xz += outward * (0.005 + 0.0005 * distance(world, terrain.camera.xyz));
     o.position = meWorldToClip(meIsShadowPass() ? meShadowCasterPosition(o.positionWS) : o.positionWS);
     o.grid = grid;
     o.level = patch.w + k + terrain.morph[0].z;
