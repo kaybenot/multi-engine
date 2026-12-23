@@ -1,0 +1,103 @@
+# The dedicated server image (docs/design/server-image.md): ghcr.io/<owner>/multi-engine-server:<version>, made from the
+# Linux archive of a published release, so it holds exactly the server the release has.
+#
+# Runs after every finished run of the "Release" workflow (release.yml; a release published with GITHUB_TOKEN starts no
+# "release" event) and publishes the image of the latest release when there is none yet. By hand: any released version,
+# also to build it again (security updates of the base images). In pull requests that change the image: builds it from the
+# latest release and tries it, publishes nothing.
+name: Server image
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released engine version, e.g. 0.7.0 (empty: the latest)"
+        type: string
+        default: ""
+  pull_request:
+    paths:
+      - scripts/docker/**
+      - tests/web/SmokeGame/**
+      - tests/web/make_game.py
+      - .github/workflows/server-image.yml
+
+concurrency:
+  group: server-image-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/multi-engine-server
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Sign in to the registry
+        if: github.event_name != 'pull_request'
+        run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+      - name: Which version
+        id: plan
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          latest=$(gh release view --json tagName --jq .tagName)
+          latest=${latest#v}
+          version=${WANTED:-$latest}
+          version=${version#v}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $version"; exit 1; }
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && docker manifest inspect "$IMAGE:$version" > /dev/null 2>&1; then
+            echo "$IMAGE:$version is published already"
+            build=false
+          fi
+          { echo "version=$version"; echo "latest=$latest"; echo "build=$build"; } | tee -a "$GITHUB_OUTPUT"
+      - name: The release's Linux archive
+        if: steps.plan.outputs.build == 'true'
+        id: engine
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          gh release download "v$VERSION" --pattern "MultiEngine-$VERSION-linux-x64.tar.gz" --dir "$RUNNER_TEMP"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/MultiEngine-$VERSION-linux-x64.tar.gz"
+          engine="$RUNNER_TEMP/MultiEngine-$VERSION-linux-x64"
+          echo "folder=$engine" >> "$GITHUB_OUTPUT"
+          jq -r '"dotnet=" + (.runtimeOptions.framework.version | split(".")[:2] | join(".")) + ".x"' \
+            "$engine/bin/managed/Engine.Managed.runtimeconfig.json" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-dotnet@v5
+        if: steps.plan.outputs.build == 'true'
+        with:
+          dotnet-version: ${{ steps.engine.outputs.dotnet }}
+      - name: Build
+        if: steps.plan.outputs.build == 'true'
+        run: scripts/docker/build.sh "${{ steps.engine.outputs.folder }}" "$IMAGE:${{ steps.plan.outputs.version }}" --pull
+      - name: Try it with a game and a client
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb mesa-vulkan-drivers
+          scripts/docker/smoke.sh "${{ steps.engine.outputs.folder }}" "$IMAGE:${{ steps.plan.outputs.version }}" --client
+      - name: Publish
+        if: steps.plan.outputs.build == 'true' && github.event_name != 'pull_request'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          LATEST: ${{ steps.plan.outputs.latest }}
+        run: |
+          docker push "$IMAGE:$VERSION"
+          if [ "$VERSION" = "$LATEST" ]; then
+            docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+          echo "Published \`$IMAGE:$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
