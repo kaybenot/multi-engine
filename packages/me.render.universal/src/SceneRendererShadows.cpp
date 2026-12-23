@@ -224,7 +224,7 @@ void SceneRenderer::recordShadows(rhi::CommandList& cmd, rhi::ResourceSet caster
     // The casters of one view, instanced like the camera pass: one draw per (material, mesh) run.
     auto drawCasters = [&](const ShadowDraw& d) {
         if (d.cullView >= 0) {  // culled on the GPU: the cascade's indirect draws
-            drawCulled(cmd, static_cast<uint32_t>(d.cullView), CulledPass::Shadow, rhi::Format::Undefined, shadowMaps_.format, 1, casterSet, d.frameOffset);
+            drawCulled(cmd, static_cast<uint32_t>(d.cullView), CulledPass::Shadow, 0, build_.opaqueCount, {}, shadowMaps_.format, 1, casterSet, d.frameOffset);
             return;
         }
         if (d.count == 0) return;

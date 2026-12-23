@@ -91,9 +91,15 @@ public:
         AudioEngine& engine = AudioEngine::instance();
         // the editor in the background (an AI assistant working while the user does something else) is silent
         engine.setMuted(context_->audioMuted());
-        // In play mode only the client in the Game view is heard; previews always are.
-        ClientHost* client = context_->playSession() ? context_->viewedClient() : nullptr;
-        engine.setFocus(client ? static_cast<Owner>(&client->world()) : nullptr);
+        // In play mode only the client in the Game view is heard, with the other people on its screen (C#: LocalPlayers);
+        // previews always are.
+        std::vector<Owner> heard;
+        if (PlaySession* session = context_->playSession())
+            if (ClientHost* client = context_->viewedClient())
+                for (int i = 0; i < session->clientCount(); ++i)
+                    if (&session->client(i) == client)
+                        for (int k : session->screenClients(i)) heard.push_back(&session->client(k).world());
+        engine.setFocus(std::move(heard));
         engine.setListener(previewOwner(), Listener{});
         if (preview_ && engine.playing(preview_) && previewIn3d_) engine.setPosition(preview_, previewPosition(), {0, 0, -1});
         if (!context_->windowOpen("AudioDesigner")) designer_.stopPreview();

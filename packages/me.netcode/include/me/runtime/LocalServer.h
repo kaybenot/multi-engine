@@ -51,8 +51,8 @@ public:
         ServerSettings server;
         NetConditions network;  // simulated lag / jitter / loss (play mode); none in a local game
         uint64_t seed = 1;      // of the simulated network
-        // Players get the account "local" when the game has no authenticator (no package me.auth):
-        // a local game always has the same player, so a saved game finds them again.
+        // Players get the account "local" when the game has no authenticator (no package me.auth): a local game always
+        // has the same player, so a saved game finds them again (more people on the screen: localPlayerAccount).
         bool localAccount = false;
         // The default map runs from the start (play mode shows its world before anyone joins; a
         // local game starts it before its player connects anyway).
@@ -151,8 +151,9 @@ private:
     std::atomic<uint64_t> ticks_{0};
 };
 
-// The account players of a local game get without package me.auth.
-PlayerAccount localPlayerAccount();
+// The account players of a local game get without package me.auth. number: which of the people on the host's screen
+// (LocalPlayers.h): 0 "local", then "local:2", "local:3", ...
+PlayerAccount localPlayerAccount(int32_t number = 0);
 // The account of a friend who joined a local game over the network (host co-op) without package me.auth.
 // guestId: the id the friend's client keeps (guestCredentials): the account is "guest:<20 hex digits of its hash>",
 // the same every time. Without one the account is new for every connection ("guest-<client>").

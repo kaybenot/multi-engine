@@ -33,6 +33,7 @@ internal static class AuthMessages
         ["invalid_link"] = ("The link has expired or was used already.", "Link wygasł albo został już użyty."),
         ["steam_not_running"] = ("Start Steam and sign in to it.", "Uruchom Steam i zaloguj się w nim."),
         ["steam_unavailable"] = ("Steam is not available for this game.", "Steam nie jest dostępny dla tej gry."),
+        ["steam_first_player_only"] = ("Only the first player can sign in with Steam.", "Przez Steam może się zalogować tylko pierwszy gracz."),
         ["already_signed_in"] = ("You are already signed in.", "Jesteś już zalogowany."),
         ["cancelled"] = ("Signing in was cancelled.", "Logowanie przerwane."),
     };

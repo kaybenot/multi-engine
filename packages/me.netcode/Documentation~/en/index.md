@@ -7,6 +7,8 @@ The multiplayer core of the engine. The **server is authoritative**: it runs the
 - **Prediction** of the player's own character: the client moves it at once, the server confirms or corrects (with smoothing).
 - **Play mode**: the editor runs a server and several clients in one process over an in-memory network with simulated latency, jitter and packet loss (Play settings panel).
 
+- **Several people on one screen**: each has a client, and so a connection, an account and a world, of their own ([LocalPlayers](api:LocalPlayers); [the manual](single-and-multiplayer.md#several-people-on-one-screen)). To the server they are players like any others.
+
 The transport is separate: [UDP transport (ENet)](package:me.net.enet) in game builds, the in-memory one in the editor.
 
 ## Usage example
