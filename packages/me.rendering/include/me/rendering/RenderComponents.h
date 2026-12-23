@@ -141,6 +141,28 @@ enum class CameraProjection : uint32_t { Perspective = 0, Orthographic = 1 };
 // - viewport: the part of the screen (0..1 of its width and height, from the top-left corner). The screen shows
 //   the highest-priority camera whose viewport is the whole screen, and over it every camera with a smaller
 //   viewport, lower priority first: split screen (two cameras with half the screen each), picture in picture.
+// What a camera draws besides the objects, their materials, the lights and the sky (Camera::effects, C#: CameraEffects).
+// Leaving something out makes the camera cheaper (mirrors, monitors, minimaps); a set bit never turns on what the game's
+// quality level or the map has off.
+enum CameraEffectBits : uint32_t {
+    kCameraSunShadows = 1u << 0,         // the main light's cascades, and contact shadows
+    kCameraLocalShadows = 1u << 1,       // shadows of point, spot and area lights
+    kCameraAmbientOcclusion = 1u << 2,   // GTAO
+    kCameraGlobalIllumination = 1u << 3, // screen-space global illumination
+    kCameraReflections = 1u << 4,        // screen-space reflections
+    kCameraVolumetricFog = 1u << 5,      // without: the analytic height fog
+    kCameraVolumetricClouds = 1u << 6,   // without: the 2D cloud layer
+    kCameraPostProcessing = 1u << 7,     // bloom, color grading, lens effects (exposure and tonemapping always run)
+    kCameraDepthOfField = 1u << 8,
+    kCameraMotionBlur = 1u << 9,
+    kCameraAntiAliasing = 1u << 10,      // the quality level's TAA or MSAA; without: FXAA instead of them
+};
+// Every bit, also those of effects added later.
+inline constexpr uint32_t kCameraEffectsAll = 0xFFFFFFFFu;
+// Ready-made levels (C#: CameraEffects.Medium, CameraEffects.Low).
+inline constexpr uint32_t kCameraEffectsMedium = kCameraSunShadows | kCameraVolumetricClouds | kCameraPostProcessing;
+inline constexpr uint32_t kCameraEffectsLow = 0;
+
 struct Camera {
     uint32_t projection = 0;          // CameraProjection
     float fieldOfView = 60.0f;        // degrees, vertical (perspective)
@@ -159,6 +181,8 @@ struct Camera {
     uint64_t targetTexture = 0;       // AssetId of a .rendertexture it draws into instead of the screen (0: the screen)
     uint32_t renderInterval = 1;      // with a targetTexture: draws every Nth frame (1: every frame; 0: only when asked)
     uint32_t renderRequest = 0;       // with a targetTexture: a change draws it in the next frame (C#: Camera.RequestRender)
+    uint32_t effects = kCameraEffectsAll;  // CameraEffectBits: what it draws of what the game's quality level allows
+    float renderScale = 1.0f;         // times the quality level's render scale (0.5: half the pixels each way, scaled up)
 };
 
 // Whether a camera that draws into a render texture draws this frame (renderInterval, renderRequest): `frame` counts
