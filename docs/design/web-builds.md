@@ -11,9 +11,8 @@ how it works and what is still open. The renderer part started as the browser pr
   The engine's C++ is compiled with Emscripten into one object (`MultiEngineWeb.o`), and the game's .NET WebAssembly
   project (`templates/web`) links it as a native library: C# and C++ share one memory and call each other directly,
   the way `NativeApi.h` does on the desktop (function pointers), with no JavaScript in between.
-- **.NET 10, not .NET 11.** The .NET 10 workload (`wasm-tools`) ships Emscripten 3.1.56, which cannot link the
-  engine (emdawnwebgpu, the browser's WebGPU, needs Emscripten 4+). Instead of waiting for .NET 11, the game's
-  project links with the engine's Emscripten (6.0.2) and a patched copy of the runtime's JavaScript glue (§3.3).
+- **.NET 11.** Its workload (`wasm-tools`) has the engine's Emscripten, 6.0.2, so the runtime links with the engine as it
+  is. Web builds started on .NET 10 (Emscripten 3.1.56) with a patched copy of the runtime's JavaScript glue (§8).
 - **Nothing waits.** A browser page must return to the browser every frame; the engine never blocks and the build
   has no Asyncify (which also breaks Mono's stack scanning). The client's main loop is a coroutine resumed once per
   animation frame, and the WebGPU backend answers readbacks later instead of waiting (§3.2).
@@ -26,7 +25,7 @@ how it works and what is still open. The renderer part started as the browser pr
 
 | Question | Options | Chosen, why |
 |---|---|---|
-| C# | (a) wait for .NET 11 (newer Emscripten in the workload); (b) .NET 10 + the engine's Emscripten + a glue patch; (c) NativeAOT-LLVM (experimental, no supported workload); (d) C# compiled to JavaScript | (b): works today, the patch is four small changes made at build time from the installed runtime pack (§3.3), and it goes away with .NET 11 |
+| C# | (a) wait for .NET 11 (newer Emscripten in the workload); (b) .NET 10 + the engine's Emscripten + a glue patch; (c) NativeAOT-LLVM (experimental, no supported workload); (d) C# compiled to JavaScript | (b) at first, (a) since .NET 11 is out: the same Emscripten on both sides and no patch |
 | Waiting for the GPU | (a) `-sASYNCIFY` (the probe's first version); (b) JSPI; (c) never wait | (c): Asyncify costs size and time on every wait and unwinds the stack under Mono's feet; JSPI is not in every browser. The backend only had a few waits (§3.2) |
 | The main loop | (a) a callback per frame with the client's state in a struct; (b) a C++20 coroutine | (b): `runClient` keeps its locals and its order; `co_await NextFrame{}` is the only difference, the desktop resumes it in a loop |
 | Networking | (a) WebSocket (TCP); (b) WebTransport (HTTP/3 datagrams) | (a): every browser, any proxy or host, a small server in the engine. Head-of-line blocking under loss is the price; the server drops unreliable messages to a connection that falls behind. (b) needs HTTP/3 and QUIC on the server: a later transport behind the same interface |
@@ -68,21 +67,14 @@ The desktop backend waited on WebGPU futures in a few places. In a browser:
 
 ### 3.3. C# in the module (`templates/web`)
 
-- `Game.Web.csproj`: `Microsoft.NET.Sdk.WebAssembly`, net10.0, `WasmBuildNative`, SIMD and wasm exceptions (as the
+- `Game.Web.csproj`: `Microsoft.NET.Sdk.WebAssembly`, net11.0, `WasmBuildNative`, SIMD and wasm exceptions (as the
   engine), `InvariantGlobalization`, not trimmed (the engine's assemblies find components by reflection), no native
   debug symbols and no `wasm-opt` (its DWARF and `trunc_sat` handling fails on the engine's object), and
   `NativeFileReference` `MultiEngineWeb.o` with `EmccExtraLDFlags @MultiEngineWeb.rsp`. The game's `Managed/*.dll`
   are references; `GameAssemblies.g.cs` lists them for the engine.
-- `WebRuntime.targets` makes the .NET 10 workload link with the engine's Emscripten: it points
+- `WebRuntime.targets` makes the .NET workload link with the active emsdk, whose cache has the WebGPU port: it points
   `EmscriptenSdkToolsPath`, `EmscriptenUpstreamBinPath`, `EmscriptenUpstreamEmscriptenPath`, `EmscriptenNodeToolsPath`,
-  `EmscriptenPrependPATH` and `WasmCachePath` at the active emsdk, exports `HEAP8`..`HEAPF64`, and copies the runtime
-  pack's `native/src` with `es6/dotnet.es6.lib.js` patched for Emscripten 4+:
-  1. no `_scriptDir =` assignment (Emscripten 4 declares it differently);
-  2. the runtime methods the glue expects on `Module` (`FS`, `cwrap`, `addRunDependency`, ...) copied onto it, since
-     Emscripten 4 adds them only after `preInit`;
-  3. a lazy `Module.cwrap` (exports are bound only after instantiation);
-  4. a `Module.ready` promise (removed in Emscripten 4).
-  The patch is applied at build time to whatever runtime pack is installed and checks its own marker.
+  `EmscriptenPrependPATH` and `WasmCachePath` at it.
 - `Program.cs` calls `WebHost.Run("/game", args, assemblies)`: C# calls `me_web_main` (`DllImport("MultiEngineWeb")`)
   with the address of `Bootstrap.Init`; the engine registers it with `DotNetHost::registerFunction` (there is no
   hostfxr in a browser), changes to `/game`, and starts the client coroutine from `emscripten_set_main_loop`. `Main`
@@ -99,7 +91,7 @@ any platform in `Library/WebBuild/game` (C# of the packages that run in a browse
 build, content not packed into `.mepak` yet), then `templates/web` is published with `dotnet publish` against
 `build/web/bin`, which the editor makes with `build.bat web` the first time. The result is a static site in
 `Builds/Web/<Game>/` (`index.html`, `_framework/`, `game/`) to put on any web server. The toolchain check looks for
-emsdk (`EMSDK`) and the .NET 10 SDK with `wasm-tools`. A multiplayer game's Web build has no server folder; its
+emsdk (`EMSDK`) and the .NET 11 SDK with `wasm-tools`. A multiplayer game's Web build has no server folder; its
 client gets `client.json` as usual.
 
 ### 3.5. Networking (`me.net.websocket`)
@@ -121,7 +113,7 @@ client gets `client.json` as usual.
 | 1 | The renderer probe with Asyncify (rhi.md §13.1) | done earlier |
 | 2 | The whole engine builds with Emscripten; engine tests in Node.js | done |
 | 3 | WebGPU without waiting; the probe without Asyncify | done |
-| 4 | C# (.NET 10) with the engine in one module; a singleplayer game runs in Chromium | done |
+| 4 | C# with the engine in one module; a singleplayer game runs in Chromium | done |
 | 5 | `build.bat web` / `./build.sh web`, the editor's Web platform, the smoke test | done |
 | 6 | WebSocket transport, dedicated servers take browsers | done |
 | 7 | Smaller downloads (trimming with the engine's reflection rooted, AOT), content packages and fetching maps on demand, audio | open |
@@ -143,7 +135,7 @@ client gets `client.json` as usual.
   multiplayer: the dedicated server with C# and the page joining over encrypted WebSocket with the server's key pinned.
 - `websocket_tests` (package me.net.websocket): RFC examples, plaintext and encrypted connections, a pinned key,
   refusals, limits.
-- Not in CI yet: the CI machines have no emsdk or .NET `wasm-tools`; a web job is a follow-up.
+- CI runs the smoke test (singleplayer) in its `web` job, which installs emsdk and `wasm-tools`.
 
 ## 7. Limits and open issues
 
@@ -166,6 +158,7 @@ client gets `client.json` as usual.
 ## 8. Changed during implementation
 
 - The probe's Asyncify was removed (it broke Mono and cost size); the backend changes were smaller than expected.
-- `.NET 11` turned out not to be needed (§2).
+- .NET 11 was not needed at first: .NET 10 linked with the engine's Emscripten and four small patches to the runtime's
+  glue for Emscripten 4+. With the engine's move to .NET 11 the patches were removed.
 - `SecureChannel` moved to `me.netcode` so that both transports share it.
 - The client's loop became a coroutine instead of a per-frame callback, so the desktop and the browser share all of it.

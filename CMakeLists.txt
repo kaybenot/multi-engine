@@ -63,7 +63,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(ME_BUILD_TESTS "Build engine tests" ON)
 option(ME_BUILD_GRAPHICS "Build the Vulkan renderer, the editor and the game client (downloads SDL3, Vulkan headers, volk, VMA, Dear ImGui, assimp, Slang)" ON)
-option(ME_WITH_DOTNET "Build the C# scripting package (needs the .NET 8+ runtime at run time, nothing at build time)" ON)
+option(ME_WITH_DOTNET "Build the C# scripting package (needs the .NET 11+ runtime at run time, nothing at build time)" ON)
 option(ME_WITH_WEBGPU "Build package me.graphics.webgpu: the WebGPU backend through Dawn (downloads the prebuilt Dawn release, Windows)" ON)
 # Precompiled headers (cmake/Precompiled.h: the standard library and nlohmann/json) for the engine's own targets. On by
 # default for local MSVC builds, where parsing those headers is a large part of compiling a file. Off by default with

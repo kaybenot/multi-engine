@@ -15,8 +15,7 @@
 #    C# reads components straight from the engine's memory), and every object file of a module must come from the
 #    same compiler and use the same exception and setjmp model.
 
-# The .NET wasm workload of .NET 11 (wasm-tools) is built with this Emscripten; .NET 10 has 3.1.56, too old for
-# emdawnwebgpu. Another version builds, but its objects cannot be linked with the .NET runtime.
+# The .NET wasm workload of .NET 11 (wasm-tools) is built with this Emscripten. Another version builds, but its objects cannot be linked with the .NET runtime.
 set(ME_EMSCRIPTEN_VERSION 6.0.2)
 if(NOT EMSCRIPTEN_VERSION AND DEFINED ENV{EMSDK})
     file(READ "$ENV{EMSDK}/upstream/emscripten/emscripten-version.txt" _em_version_text)

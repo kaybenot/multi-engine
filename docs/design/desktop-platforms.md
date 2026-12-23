@@ -102,6 +102,5 @@ on Apple Silicon). What that means:
 - The standard random distributions are implementation-defined: libc++ gives other numbers than libstdc++ and MSVC.
   The test demo maps `mt19937`'s output itself, so the replication fingerprint is the same on every platform. Game
   code that must agree between platforms should do the same.
-- .NET 8 allocates in one query the zero-allocation test checks; .NET 10 (used through `RollForward`) does not, so
-  CI installs both.
+- .NET 8 allocated in one query the zero-allocation test checks; newer versions do not. The engine is on .NET 11 now.
 - Known: the pipeline cache GPU test fails one check on Mesa's lavapipe (software Vulkan); CI does not run GPU tests.

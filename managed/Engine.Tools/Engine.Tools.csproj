@@ -33,6 +33,6 @@
   </ItemGroup>
 
   <Target Name="MultiEngineRoslynCheck" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(RoslynDir)Microsoft.CodeAnalysis.CSharp.Features.dll')">
-    <Error Text="Engine.Tools needs the Roslyn copy of the .NET SDK, expected in $(RoslynDir). Install the .NET 8 (or newer) SDK." />
+    <Error Text="Engine.Tools needs the Roslyn copy of the .NET SDK, expected in $(RoslynDir). Install the .NET 11 (or newer) SDK." />
   </Target>
 </Project>

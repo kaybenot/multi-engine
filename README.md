@@ -1,6 +1,6 @@
 # Multi Engine
 
-A client-server game engine for multiplayer games, all the way up to MMOs, and for single-player games. The server is authoritative, the core is C++20, and gameplay is written in C# (.NET 8) on both sides. A single-player game is a client that runs the server inside its own process, so the game code is the same either way.
+A client-server game engine for multiplayer games, all the way up to MMOs, and for single-player games. The server is authoritative, the core is C++20, and gameplay is written in C# (.NET 11) on both sides. A single-player game is a client that runs the server inside its own process, so the game code is the same either way.
 
 This repository holds the engine and its editor. Every game is a separate project with its own folder and Git repository.
 
@@ -30,7 +30,7 @@ This repository holds the engine and its editor. Every game is a separate projec
 
 ## Quick start
 
-**Windows.** Install the .NET 8+ SDK, CMake 3.20+ and the free "Build Tools for Visual Studio 2026" with the C++ component (no IDE needed; Visual Studio 2022 also works, but without the WebGPU backend), then:
+**Windows.** Install the .NET 11+ SDK, CMake 3.20+ and the free "Build Tools for Visual Studio 2026" with the C++ component (no IDE needed; Visual Studio 2022 also works, but without the WebGPU backend), then:
 
 ```bat
 build.bat                  :: engine, editor, server and client (Release)
@@ -38,7 +38,7 @@ build.bat editor           :: build and start the editor
 build.bat test             :: build and run the tests
 ```
 
-**Linux and macOS.** Linux: gcc 13+ or clang 17+, CMake, Ninja, the .NET 8 SDK. macOS (Apple Silicon, experimental): the Xcode command line tools, `brew install cmake ninja`, the .NET 8 SDK. Then:
+**Linux and macOS.** Linux: gcc 13+ or clang 17+, CMake, Ninja, the .NET 11 SDK. macOS (Apple Silicon, experimental): the Xcode command line tools, `brew install cmake ninja`, the .NET 11 SDK. Then:
 
 ```sh
 ./build.sh                 # engine, editor, server and client (Release)

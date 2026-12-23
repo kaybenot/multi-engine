@@ -6,7 +6,7 @@
 namespace me::editor {
 
 // The oldest major version that builds the scripts (TargetFramework in templates/project/Scripts/Directory.Build.props).
-inline constexpr int kDotNetSdkMajor = 8;
+inline constexpr int kDotNetSdkMajor = 11;
 
 struct DotNetSdks {
     int newestMajor = 0;  // 0: no SDK (or no dotnet at all)

@@ -344,7 +344,7 @@ def build_manifest(version: str, files: list[Path], commit: str, date: str, abi:
         "commit": commit,
         "date": date,
         "packageAbi": abi,
-        "requirements": {"dotnet": "8.0", "vulkan": "1.3"},
+        "requirements": {"dotnet": "11.0", "vulkan": "1.3"},
         "assets": assets,
     }
 

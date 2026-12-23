@@ -4,6 +4,7 @@
 #   linux:   ./build.sh test (the engine, the editor and the tests, Debug) with the editor's self-tests on Xvfb and
 #            Mesa's CPU Vulkan driver, without the GPU tests; and the dedicated server alone, without the graphics
 #            libraries (./build.sh release server: what a server machine builds).
+#   web:     ./build.sh web and tests/web/run-smoke.sh: a C# game in headless Chromium (docs/design/web-builds.md).
 #   macos:   ./build.sh test on Apple Silicon (Vulkan through MoltenVK), without the GPU and desktop parts.
 name: CI
 
@@ -37,7 +38,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x  # the engine's .NET (global.json)
       # Third-party sources and prebuilt libraries CMake downloads (cmake/Dependencies*.cmake pin the versions).
       - uses: actions/cache@v5
         with:
@@ -104,11 +105,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
-          # 10 as on the Windows runner, where it is preinstalled: the C# tests run on the newest runtime (RollForward
-          # LatestMajor), and .NET 8 allocates in places .NET 10 does not (QueryTests: foreach over a query)
-          dotnet-version: |
-            8.0.x
-            10.0.x
+          dotnet-version: 11.0.x  # the engine's .NET (global.json)
       - name: Tools and libraries
         run: |
           sudo apt-get update
@@ -163,11 +160,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-dotnet@v5
         with:
-          # 10 as on the Windows runner, where it is preinstalled: the C# tests run on the newest runtime (RollForward
-          # LatestMajor), and .NET 8 allocates in places .NET 10 does not (QueryTests: foreach over a query)
-          dotnet-version: |
-            8.0.x
-            10.0.x
+          dotnet-version: 11.0.x  # the engine's .NET (global.json)
       - name: Tools
         run: |
           brew install ninja ccache
@@ -239,3 +232,51 @@ jobs:
         with:
           path: .ccache
           key: ccache-linux-server-${{ github.run_id }}
+
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 11.0.x  # the engine's .NET (global.json)
+      - name: Tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build ccache
+          dotnet workload install wasm-tools
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install 6.0.2
+          "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.2
+          mkdir -p "$RUNNER_TEMP/playwright" && cd "$RUNNER_TEMP/playwright"
+          npm init -y > /dev/null && npm install playwright && npx playwright install --with-deps chromium
+      - uses: actions/cache@v5
+        with:
+          path: build/web/_deps
+          key: deps-web-${{ hashFiles('cmake/Dependencies*.cmake', 'cmake/Web.cmake', 'packages/*/CMakeLists.txt') }}
+      - uses: actions/cache/restore@v5
+        with:
+          path: .ccache
+          key: ccache-web-${{ github.run_id }}
+          restore-keys: ccache-web-
+      - name: Build the engine for the browser
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          bash ./build.sh web
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-web-${{ github.run_id }}
+      - name: A C# game in Chromium
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          dotnet build managed/MultiEngine.sln -c Release -nologo -v:minimal
+          NODE_PATH="$RUNNER_TEMP/playwright/node_modules" bash tests/web/run-smoke.sh

@@ -2,12 +2,9 @@
   <!--
     What makes the .NET WebAssembly build link a Multi Engine game (docs/design/web-builds.md, "C# in the module"):
 
-    1. Emscripten: the engine's, not the workload's. The engine is compiled with Emscripten 6.0.2 (emdawnwebgpu, the
-       WebGPU of the browser, needs it) and its objects cannot be linked by an older one, so the runtime's link runs
-       with the emsdk that is active (EMSDK, EMSDK_NODE from emsdk_env).
-    2. The runtime's JavaScript glue (dotnet.es6.lib.js of the runtime pack) was written for the workload's Emscripten
-       3.1.56: a patched copy adapts it to Emscripten 4 and newer (four small changes, below).
-    3. The game: its assembly names for Program.cs, its files next to the page (game/ + game/files.json).
+    1. Emscripten: the emsdk that is active (EMSDK, EMSDK_NODE from emsdk_env), not the workload's copy. Both are 6.0.2,
+       but the engine's objects were compiled with the active one, and its cache has the WebGPU port they need.
+    2. The game: its assembly names for Program.cs, its files next to the page (game/ + game/files.json).
   -->
 
   <PropertyGroup>
@@ -38,41 +35,7 @@
     </ItemGroup>
   </Target>
 
-  <!-- 2. the runtime's glue, patched for Emscripten 4+ -->
-  <Target Name="MePatchRuntimeGlue" BeforeTargets="_PrepareForBrowserWasmBuildNative" DependsOnTargets="_InitializeCommonProperties">
-    <PropertyGroup>
-      <_MeRuntimeSrc>$([MSBuild]::NormalizeDirectory($(IntermediateOutputPath), 'me-runtime-src'))</_MeRuntimeSrc>
-      <_MeLib>$(_MeRuntimeSrc)es6/dotnet.es6.lib.js</_MeLib>
-    </PropertyGroup>
-    <ItemGroup>
-      <_MeRuntimeSrcFile Include="$(_WasmRuntimePackSrcDir)**/*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(_MeRuntimeSrcFile)" DestinationFiles="@(_MeRuntimeSrcFile->'$(_MeRuntimeSrc)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
-    <PropertyGroup>
-      <_MeGlue>$([System.IO.File]::ReadAllText('$(_MeLib)'))</_MeGlue>
-      <_MeGlueOld>    Module.__dotnet_runtime.configureEmscriptenStartup(Module);</_MeGlueOld>
-      <_MeGlueNew>
-        // Multi Engine patch, templates/web/WebRuntime.targets: Emscripten 4+ puts the runtime methods on Module only after
-        // preInit, binds wasm exports only after instantiation and has no Module.ready; the runtime needs all three earlier
-        for (const [k, v] of Object.entries({ FS, out, err, ccall, cwrap, setValue, getValue, UTF8ToString, UTF8ArrayToString,
-            lengthBytesUTF8, stringToUTF8Array, FS_createPath, FS_createDataFile, removeRunDependency, addRunDependency,
-            addFunction, safeSetTimeout, runtimeKeepalivePush, runtimeKeepalivePop, maybeExit, abort })) if (!Module[k]) Module[k] = v%3B
-        const emCwrap = cwrap%3B
-        Module.cwrap = (name, ret, args, opts) => { let f%3B return (...a) => (f ??= emCwrap(name, ret, args, opts))(...a)%3B }%3B
-        if (!Module.ready) Module.ready = Promise.resolve(Module)%3B
-        Module.__dotnet_runtime.configureEmscriptenStartup(Module)%3B</_MeGlueNew>
-      <!-- Emscripten 4+ has no _scriptDir (assigning it fails in strict mode) -->
-      <_MeGlue>$(_MeGlue.Replace('    _scriptDir = __dirname = scriptDirectory = ', '    __dirname = scriptDirectory = '))</_MeGlue>
-      <_MeGlue Condition="!$(_MeGlue.Contains('Multi Engine patch'))">$(_MeGlue.Replace('$(_MeGlueOld)', '$(_MeGlueNew)'))</_MeGlue>
-    </PropertyGroup>
-    <Error Condition="!$(_MeGlue.Contains('Multi Engine patch'))" Text="$(_MeLib): the runtime's glue has changed, the Multi Engine patch does not fit this runtime pack" />
-    <WriteLinesToFile File="$(_MeLib)" Lines="$([MSBuild]::Escape($(_MeGlue)))" Overwrite="true" WriteOnlyWhenDifferent="true" />
-    <PropertyGroup>
-      <_WasmRuntimePackSrcDir>$(_MeRuntimeSrc)</_WasmRuntimePackSrcDir>
-    </PropertyGroup>
-  </Target>
-
-  <!-- 3. the game's assembly names (Program.cs: GeneratedGame.Assemblies) -->
+  <!-- 2. the game's assembly names (Program.cs: GeneratedGame.Assemblies) -->
   <Target Name="MeGameAssemblies" BeforeTargets="CoreCompile">
     <ItemGroup>
       <_MeGameAssembly Include="$(MeGame)/Managed/Game.*.dll" />

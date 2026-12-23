@@ -1219,6 +1219,29 @@ static void testScenePalette() {
     CHECK(!palette.activate("bad.tool"));
 }
 
+// A project from an older engine: only the target framework of its scripts changes
+void testScriptsFramework() {
+    namespace fs = std::filesystem;
+    const fs::path file = fs::temp_directory_path() / "me_scripts_framework.props";
+    const auto write = [&](const std::string& text) { std::ofstream(file, std::ios::binary) << text; };
+    const auto read = [&] {
+        std::ifstream in(file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    std::string from;
+    write("<Project>\r\n  <TargetFramework>net8.0</TargetFramework> <!-- net8.0 -->\r\n</Project>\r\n");
+    CHECK(updateScriptsFramework(file, 11, &from) && from == "net8.0");
+    CHECK(read() == "<Project>\r\n  <TargetFramework>net11.0</TargetFramework> <!-- net8.0 -->\r\n</Project>\r\n");
+    CHECK(!updateScriptsFramework(file, 11));  // done already
+    for (const char* text : {"<TargetFramework>net12.0</TargetFramework>", "<TargetFramework>$(MyTarget)</TargetFramework>", "<Project />"}) {
+        write(text);
+        CHECK(!updateScriptsFramework(file, 11) && read() == text);
+    }
+    std::error_code ec;
+    fs::remove(file, ec);
+    CHECK(!updateScriptsFramework(file, 11));
+}
+
 // `dotnet --list-sdks`: the newest SDK decides, errors of dotnet are no SDK
 void testDotNetSdks() {
     DotNetSdks none;
@@ -1233,8 +1256,8 @@ void testDotNetSdks() {
     CHECK(dotNetSdkProblem(old).find("7.0.120") != std::string::npos);
 
     DotNetSdks enough = old;
-    for (const char* line : {"9.0.100 [/usr/share/dotnet/sdk]", "9.0.321 [/usr/share/dotnet/sdk]", "10.0.100-rc.1 [/usr/share/dotnet/sdk]"}) addSdkLine(enough, line);
-    CHECK(enough.newest == "10.0.100-rc.1" && enough.enough());
+    for (const char* line : {"9.0.100 [/usr/share/dotnet/sdk]", "9.0.321 [/usr/share/dotnet/sdk]", "11.0.100-rc.1 [/usr/share/dotnet/sdk]"}) addSdkLine(enough, line);
+    CHECK(enough.newest == "11.0.100-rc.1" && enough.enough());
 }
 
 int main() {
@@ -1261,7 +1284,8 @@ int main() {
                           {"game build content packages", testGamePackaging},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
-                          {".NET SDKs on this computer", testDotNetSdks}};
+                          {".NET SDKs on this computer", testDotNetSdks},
+                          {"scripts of a project from an older engine", testScriptsFramework}};
     for (const Test& t : tests) {
         const int before = g_failures;
         t.fn();
