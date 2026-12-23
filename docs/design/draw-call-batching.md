@@ -100,4 +100,20 @@ draw per material or character: 0 pixels differ on lavapipe, on both tiers and w
 |---|---|---|
 | `city`: 24649 objects | 24.6 ms | 7.3 ms |
 
-Not measured on a real GPU yet.
+On a GeForce RTX 3070 (Vulkan, Full tier, Release, Windows, 1920x1080). Another program was running, so the runs alternated
+and the times are median / 10th percentile in ms; the second is the more reliable one:
+
+| Scene | | CPU | GPU | Camera draws | Shadow draws |
+|---|---|---|---|---|---|
+| `city` | before | 11.04 / 10.20 | 5.88 / 5.44 | | |
+| | after | 2.69 / 2.23 | 5.81 / 5.23 | | |
+| `many`: 6001 objects | before | 2.64 / 2.24 | 6.49 / 5.62 | | |
+| | after | 1.04 / 0.89 | 6.51 / 5.63 | | |
+| `materials` | batching off | 0.87 / 0.79 | 2.32 / 1.88 | 1002 | |
+| | batching on | 0.75 / 0.68 | 2.11 / 1.90 | 4 | |
+| `characters`: 1041 objects | GPU culling off | 1.79 / 1.66 | 6.85 / 6.44 | 1001 | 6682 |
+| | GPU culling on | 0.98 / 0.87 | 6.98 / 6.49 | 2 | 96 |
+
+The gain is CPU time, and most of it comes from the cheaper sorting and search for moved objects, not from fewer draws: a
+thousand draws cost this processor about 0.1 ms. The GPU time stays the same. The pictures are the same, and
+`render_tests --driven-only` passes there on both tiers. Not tried yet: WebGPU.

@@ -74,7 +74,7 @@ std::vector<DrawItem>::iterator SceneRenderer::sortItems(std::span<const DrawIte
         if (state.transparent) {
             const float dx = item.instance.position[0] - eye.x, dy = item.instance.position[1] - eye.y, dz = item.instance.position[2] - eye.z;
             k.words[0] = UINT64_MAX;
-            k.words[1] = queue << 32 | ~std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz);
+            k.words[1] = queue << 32 | uint64_t{~std::bit_cast<uint32_t>(dx * dx + dy * dy + dz * dz)};
             k.words[2] = 0;
         } else {
             // meshes in the same shared buffers next to each other: one multi-draw covers them (skinned ones last)
