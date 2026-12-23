@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string_view>
+#include <unordered_map>
 
 #include <nlohmann/json.hpp>
 
@@ -267,6 +269,35 @@ public:
         if (component.name == kAnimationTargetName && field.name == "id") {
             out.readOnly = true;
             out.tooltip = "Given by the Animation window: clips name this part by it.";
+            return true;
+        }
+        if (component.name == kRagdollPartName) {  // made and removed by the server
+            out.readOnly = true;
+            return true;
+        }
+        if (component.name == kRagdollName) {
+            static const std::unordered_map<std::string_view, const char*> tooltips{
+                {"active", TR_NOOP("The model is a ragdoll: physics moves its bones. Usually switched on by game code (Animation.StartRagdoll).")},
+                {"strength", TR_NOOP("Of the motors that hold the animated pose. 0: limp, 1: a person's strength, more: stiffer.")},
+                {"balance", TR_NOOP("Of what holds the hips where the animation has them. 0: it falls, 1: it stands.")},
+                {"mass", TR_NOOP("kg of all bodies together.")},
+                {"torque", TR_NOOP("N·m of a joint's motor at strength 1. 0: from the mass and the model's size.")},
+                {"force", TR_NOOP("N that hold the hips at balance 1. 0: four times the weight.")},
+                {"frequency", TR_NOOP("Hz: how stiffly the motors go to the pose.")},
+                {"damping", TR_NOOP("Of the motors. 1: no overshoot, less: keeps swinging.")},
+                {"friction", TR_NOOP("N·m that resist the turning of a limp joint.")},
+                {"swing", TR_NOOP("How far a bone without a limit in the rig swings to each side.")},
+                {"twist", TR_NOOP("How far a bone without a limit in the rig twists each way.")},
+                {"minSize", TR_NOOP("Bones smaller than this part of the model get no body.")},
+                {"fade", TR_NOOP("Seconds back to the animation when it is switched off.")},
+                {"layer", TR_NOOP("Collision layer (number) of the bodies. One that ignores itself: limbs do not collide with each other.")},
+                {"flags", TR_NOOP("1: the entity follows its fallen body. 2: a humanoid gets a body for every bone that is large enough.")},
+                {"inertia", TR_NOOP("The bodies are at least this many times as hard to turn as across their length. Keeps strong motors from shaking.")},
+                {"iterations", TR_NOOP("How many times per step the solver works on the joints. 0: as on others. Strong motors need about 20.")},
+            };
+            if (const auto it = tooltips.find(field.name); it != tooltips.end()) out.tooltip = it->second;
+            if (field.name == "active") out.kind = FieldWidget::Kind::Checkbox;
+            if (field.name == "swing" || field.name == "twist") out.kind = FieldWidget::Kind::Degrees;
             return true;
         }
         return false;

@@ -416,6 +416,23 @@
     "Meters from the nearest camera. 0 switches a step off.": "Metry od najbliższej kamery. 0 wyłącza próg.",
     "Hit capsules": "Kapsuły trafień",
     "Thinnest bone": "Najcieńsza kość",
-    "Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none.": "Kości poruszające wierzchołki dostają kapsułę ze swojego prostopadłościanu (Animation.RaycastBones); cieńsze (końce palców, kości pomocnicze) nie dostają żadnej."
+    "Bones that move vertices get a capsule from their box (Animation.RaycastBones); thinner ones (finger tips, helper bones) get none.": "Kości poruszające wierzchołki dostają kapsułę ze swojego prostopadłościanu (Animation.RaycastBones); cieńsze (końce palców, kości pomocnicze) nie dostają żadnej.",
+    "The model is a ragdoll: physics moves its bones. Usually switched on by game code (Animation.StartRagdoll).": "Model jest ragdollem: kośćmi porusza fizyka. Zwykle włącza to kod gry (Animation.StartRagdoll).",
+    "Of the motors that hold the animated pose. 0: limp, 1: a person's strength, more: stiffer.": "Siła silników trzymających pozę z animacji. 0: bezwładny, 1: siła człowieka, więcej: sztywniej.",
+    "Of what holds the hips where the animation has them. 0: it falls, 1: it stands.": "Siła trzymająca biodra tam, gdzie ma je animacja. 0: upada, 1: stoi.",
+    "kg of all bodies together.": "Masa wszystkich ciał razem w kg.",
+    "N·m of a joint's motor at strength 1. 0: from the mass and the model's size.": "Moment silnika jointa (N·m) przy sile 1. 0: z masy i rozmiaru modelu.",
+    "N that hold the hips at balance 1. 0: four times the weight.": "Siła (N) trzymająca biodra przy równowadze 1. 0: czterokrotność ciężaru.",
+    "Hz: how stiffly the motors go to the pose.": "Hz: jak sztywno silniki dążą do pozy.",
+    "Of the motors. 1: no overshoot, less: keeps swinging.": "Tłumienie silników. 1: bez przeregulowania, mniej: kołysze się.",
+    "N·m that resist the turning of a limp joint.": "Moment (N·m) stawiający opór obrotowi bezwładnego jointa.",
+    "How far a bone without a limit in the rig swings to each side.": "Jak daleko wychyla się w każdą stronę kość bez limitu w rigu.",
+    "How far a bone without a limit in the rig twists each way.": "Jak daleko skręca się w każdą stronę kość bez limitu w rigu.",
+    "Bones smaller than this part of the model get no body.": "Kości mniejsze niż ta część modelu nie dostają ciała.",
+    "Seconds back to the animation when it is switched off.": "Sekundy powrotu do animacji po wyłączeniu.",
+    "Collision layer (number) of the bodies. One that ignores itself: limbs do not collide with each other.": "Warstwa kolizji (numer) ciał. Taka, która ignoruje samą siebie: kończyny nie zderzają się ze sobą.",
+    "1: the entity follows its fallen body. 2: a humanoid gets a body for every bone that is large enough.": "1: encja podąża za leżącym ciałem. 2: humanoid dostaje ciało dla każdej dość dużej kości.",
+    "The bodies are at least this many times as hard to turn as across their length. Keeps strong motors from shaking.": "Ciała obraca się co najmniej tyle razy trudniej niż w poprzek ich długości. Dzięki temu silne silniki nie drżą.",
+    "How many times per step the solver works on the joints. 0: as on others. Strong motors need about 20.": "Ile razy na krok solver pracuje nad jointami. 0: jak nad innymi. Silne silniki potrzebują około 20."
   }
 }

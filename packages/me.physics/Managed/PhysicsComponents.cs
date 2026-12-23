@@ -64,6 +64,11 @@ public partial struct Collider : IComponent
     /// only reports the layers that collide with it.
     /// </summary>
     [Sync(SyncMode.Reliable)] public uint Layer;
+    /// <summary>
+    /// An entity this one never collides with; queries that ignore that entity skip this one too. For what belongs to a
+    /// character: the parts of its ragdoll, a shield, a held weapon. None (default) = collides with everyone its layer does.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public EntityId Ignore;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -79,6 +84,7 @@ public partial struct Collider : IComponent
         Mesh = default;
         Trigger = 0;
         Layer = 0;
+        Ignore = default;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>
@@ -145,6 +151,11 @@ public partial struct RigidBody : IComponent
     public uint LockRotation;
     /// <summary>m/s. Kept up to date by the server; assign it to throw / push the body.</summary>
     public Vector3 Velocity;
+    /// <summary>
+    /// kg·m²; above 0, the body is at least this hard to turn about every axis. Thin bodies in a chain (the links of a rope,
+    /// the limbs of a ragdoll) spin about their own line with almost no resistance, which makes stiff joints shake; this calms them.
+    /// </summary>
+    public float MinInertia;
 
     /// <summary>A dynamic body with default friction and damping, mass from its shape.</summary>
     public RigidBody()
@@ -158,6 +169,7 @@ public partial struct RigidBody : IComponent
         GravityScale = 1;
         LockRotation = 0;
         Velocity = default;
+        MinInertia = 0;
     }
 }
 
@@ -312,14 +324,20 @@ public enum JointAxes : uint
     Turn = TurnX | TurnY | TurnZ,
 }
 
-/// <summary>How the motor of a hinge or slider <see cref="Joint"/> drives it.</summary>
+/// <summary>How the motor of a hinge, slider, cone or six-degrees-of-freedom <see cref="Joint"/> drives it.</summary>
 public enum JointMotor : uint
 {
     /// <summary>No motor: the joint moves only when something pushes it.</summary>
     Off = 0,
-    /// <summary>Keeps turning / sliding at <see cref="Joint.MotorTarget"/>: rad/s for a hinge, m/s for a slider.</summary>
+    /// <summary>
+    /// Keeps turning / sliding at <see cref="Joint.MotorTarget"/>: rad/s for a hinge, m/s for a slider. Cone, SixDof: at
+    /// <see cref="Joint.MotorAngularVelocity"/> and <see cref="Joint.MotorVelocity"/>.
+    /// </summary>
     Velocity = 1,
-    /// <summary>Goes to <see cref="Joint.MotorTarget"/> and holds it there: an angle in radians (hinge) or a position in meters (slider), from the start pose.</summary>
+    /// <summary>
+    /// Goes to <see cref="Joint.MotorTarget"/> and holds it there: an angle in radians (hinge) or a position in meters (slider),
+    /// from the start pose. Cone, SixDof: to <see cref="Joint.MotorRotation"/> and <see cref="Joint.MotorPosition"/>.
+    /// </summary>
     Position = 2,
 }
 
@@ -367,11 +385,11 @@ public partial struct Joint : IComponent
     public float Spring;
     /// <summary>Damping of the spring: 0 = keeps bouncing, 1 = comes to rest without overshooting.</summary>
     public float Damping;
-    /// <summary>The motor of a hinge or slider.</summary>
+    /// <summary>The motor of a hinge, slider, cone or six-degrees-of-freedom joint.</summary>
     public JointMotor Motor;
-    /// <summary>What the motor aims for: a velocity or a position, see <see cref="JointMotor"/>.</summary>
+    /// <summary>Hinge, Slider: what the motor aims for, a velocity or a position, see <see cref="JointMotor"/>.</summary>
     public float MotorTarget;
-    /// <summary>The motor's maximum torque (N·m, hinge) or force (N, slider). A weak motor can be pushed back by the player.</summary>
+    /// <summary>The motor's maximum torque (N·m: hinge, cone) or force (N: slider, the moves of a SixDof). A weak motor can be pushed back by the player.</summary>
     public float MotorStrength;
     /// <summary>Torque (N·m) or force (N) that resists turning / sliding while the motor is off: a stiff door.</summary>
     public float Friction;
@@ -416,6 +434,34 @@ public partial struct Joint : IComponent
     public Vector3 AngularMax;
     /// <summary>SixDof: the axes without limits, see <see cref="JointAxes"/>.</summary>
     public JointAxes FreeAxes;
+    /// <summary>Cone, SixDof with a <see cref="JointMotor.Position"/> motor: the turn from the start pose to hold, about this entity's own axes (identity = the start pose).</summary>
+    public Quaternion MotorRotation;
+    /// <summary>
+    /// Cone, SixDof: rad/s around the frame's axes (<see cref="Axis"/>, <see cref="Normal"/>, the one across both). With a
+    /// position motor: how fast the target itself turns (zero = it stands still).
+    /// </summary>
+    public Vector3 MotorAngularVelocity;
+    /// <summary>SixDof with a position motor: where to hold the body along X, Y and Z, in meters from the start pose.</summary>
+    public Vector3 MotorPosition;
+    /// <summary>SixDof: m/s along X, Y and Z. With a position motor: how fast the target itself moves (zero = it stands still).</summary>
+    public Vector3 MotorVelocity;
+    /// <summary>SixDof: the maximum torque (N·m) of the motor's turns; <see cref="MotorStrength"/> is the force of its moves.</summary>
+    public float MotorTorque;
+    /// <summary>SixDof: the axes the motor drives (all by default).</summary>
+    public JointAxes MotorAxes;
+    /// <summary>Position motors: how stiffly the motor goes to its target, in Hz (2 = softly, 10 = snaps to it).</summary>
+    public float MotorFrequency;
+    /// <summary>Position motors: 0 = keeps swinging around the target, 1 = no overshoot.</summary>
+    public float MotorDamping;
+    /// <summary>1 = <see cref="Reference"/> says what the start pose is; see <see cref="WithReference"/>.</summary>
+    public uint HasReference;
+    /// <summary>This body's rotation as seen from the connected body (from the world without one) at which the joint's angles are 0.</summary>
+    public Quaternion Reference;
+    /// <summary>
+    /// How many times per step the physics solver works on this joint; 0 (default) = as on every other. Long chains of joints
+    /// with strong motors need more (20 for a ragdoll) or they shake.
+    /// </summary>
+    public uint Iterations;
 
     /// <summary>True once the joint broke.</summary>
     public readonly bool IsBroken => Broken != 0;
@@ -451,6 +497,15 @@ public partial struct Joint : IComponent
         ConnectedPulleyPoint = Vector3.Zero;
         LinearMin = LinearMax = AngularMin = AngularMax = Vector3.Zero;
         FreeAxes = JointAxes.None;
+        MotorRotation = Quaternion.Identity;
+        MotorAngularVelocity = MotorPosition = MotorVelocity = Vector3.Zero;
+        MotorTorque = 1000f;
+        MotorAxes = JointAxes.Move | JointAxes.Turn;
+        MotorFrequency = 2f;
+        MotorDamping = 1f;
+        HasReference = 0;
+        Reference = Quaternion.Identity;
+        Iterations = 0;
     }
 
     /// <summary>Welds the body to another one (or to the world) where they are now.</summary>
@@ -597,6 +652,48 @@ public partial struct Joint : IComponent
     /// <param name="strength">Maximum torque (N·m) or force (N).</param>
     public readonly Joint WithPositionMotor(float target, float strength = 1000f) =>
         this with { Motor = JointMotor.Position, MotorTarget = target, MotorStrength = strength };
+
+    /// <summary>
+    /// The same cone or six-degrees-of-freedom joint with a motor that turns the body to a pose and holds it there, like a
+    /// muscle: pushed away, it comes back as far as its strength allows. Change <see cref="MotorRotation"/> at any time.
+    /// A six-degrees-of-freedom joint is also held in place (<see cref="MotorPosition"/>) where its axes can move; set
+    /// <see cref="MotorAxes"/> to <see cref="JointAxes.Turn"/> to leave the moves alone.
+    /// </summary>
+    /// <param name="rotation">The turn from the start pose, about this entity's own axes (identity = the start pose).</param>
+    /// <param name="torque">Maximum torque (N·m).</param>
+    /// <param name="frequency">How stiffly it goes there, in Hz.</param>
+    /// <param name="damping">0 = keeps swinging, 1 = no overshoot.</param>
+    /// <example>
+    /// <code>
+    /// // an upper arm raised 60 degrees to the side; a hit pushes it down and it comes back up
+    /// World.Add(upperArm, Joint.Cone(new Vector3(0, 0.15f, 0), -Vector3.UnitY, Vector3.UnitZ, 1.4f, 1.2f, chest)
+    ///     .WithPoseMotor(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 3), torque: 80f, frequency: 6f));
+    /// </code>
+    /// </example>
+    public readonly Joint WithPoseMotor(Quaternion rotation, float torque = 1000f, float frequency = 2f, float damping = 1f) =>
+        this with
+        {
+            Motor = JointMotor.Position, MotorRotation = rotation, MotorTorque = torque, MotorFrequency = frequency, MotorDamping = damping,
+            MotorStrength = Type == JointType.SixDof ? MotorStrength : torque,
+        };
+
+    /// <summary>The same six-degrees-of-freedom joint with a motor that moves the body to a place and holds it there (a carried crate, a hovering drone). Also turns it to <see cref="MotorRotation"/> with <see cref="MotorTorque"/>.</summary>
+    /// <param name="position">Meters along X, Y and Z from the start pose. The axes must be free or limited to move.</param>
+    /// <param name="force">Maximum force (N).</param>
+    /// <param name="frequency">How stiffly it goes there, in Hz.</param>
+    /// <param name="damping">0 = keeps swinging, 1 = no overshoot.</param>
+    public readonly Joint WithPlaceMotor(Vector3 position, float force = 1000f, float frequency = 2f, float damping = 1f) =>
+        this with
+        {
+            Motor = JointMotor.Position, MotorPosition = position, MotorStrength = force, MotorFrequency = frequency, MotorDamping = damping,
+        };
+
+    /// <summary>
+    /// The same joint with its zero pose given instead of taken from where the bodies stand when the joint is made: limits
+    /// and motor targets are then measured from it. For a ragdoll that starts in the middle of an animation.
+    /// </summary>
+    /// <param name="rotation">This body's rotation as seen from the connected body (<c>Inverse(connected) * own</c>; from the world without one).</param>
+    public readonly Joint WithReference(Quaternion rotation) => this with { HasReference = 1, Reference = rotation };
 }
 
 /// <summary>

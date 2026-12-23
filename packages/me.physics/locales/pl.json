@@ -102,6 +102,27 @@
     "Turn Z": "Obrót Z",
     "Where the bodies are joined, in the body's space.": "Gdzie ciała są połączone, w przestrzeni ciała.",
     "Where the rope is tied to the body, in the body's space.": "Gdzie lina jest przywiązana do ciała, w przestrzeni ciała.",
-    "A ragdoll of boxes on cone and hinge joints that is pushed around, a motor-driven gear wheel turning a smaller one (a Gear joint on an entity of its own) and a lift with a counterweight on a pulley. Press Play after importing.": "Ragdoll ze skrzynek na przegubach stożkowych i zawiasach, popychany co kilka sekund, koło zębate napędzane silnikiem, które obraca mniejsze (połączenie Gear na osobnej encji), i winda z przeciwwagą na bloczku. Po imporcie naciśnij Play."
+    "A ragdoll of boxes on cone and hinge joints that is pushed around, a motor-driven gear wheel turning a smaller one (a Gear joint on an entity of its own) and a lift with a counterweight on a pulley. Press Play after importing.": "Ragdoll ze skrzynek na przegubach stożkowych i zawiasach, popychany co kilka sekund, koło zębate napędzane silnikiem, które obraca mniejsze (połączenie Gear na osobnej encji), i winda z przeciwwagą na bloczku. Po imporcie naciśnij Play.",
+    "An entity this one never collides with; queries that ignore it skip this one too (a shield and who holds it).": "Encja, z którą ta nigdy się nie zderza; zapytania, które ją pomijają, pomijają też tę (tarcza i ten, kto ją trzyma).",
+    "kg·m². Above 0: at least this hard to turn about every axis. Calms thin bodies in chains of stiff joints (ropes, ragdolls).": "kg·m². Powyżej 0: co najmniej tak trudno obrócić ciało wokół każdej osi. Uspokaja cienkie ciała w łańcuchach sztywnych jointów (liny, ragdolle).",
+    "Velocity: keeps turning (rad/s) or moving (m/s). Position: turns and moves to a pose and holds it, like a muscle.": "Prędkość: stale obraca (rad/s) lub przesuwa (m/s). Pozycja: obraca i przesuwa do pozy i ją trzyma, jak mięsień.",
+    "Maximum force (N) of the motor's moves. A weak motor can be pushed back.": "Maksymalna siła (N) przesuwania przez silnik. Słaby silnik można przepchnąć.",
+    "Maximum torque (N·m) of the motor's turns. A weak motor can be pushed back.": "Maksymalny moment (N·m) obrotów silnika. Słaby silnik można przepchnąć.",
+    "The turn from the start pose to hold, about the body's own axes.": "Obrót względem pozy początkowej, który silnik trzyma, wokół własnych osi ciała.",
+    "Where to hold the body along X (the axis), Y (the normal) and Z: meters from the start pose.": "Gdzie trzymać ciało wzdłuż X (oś), Y (normalna) i Z: w metrach od pozy początkowej.",
+    "How fast the target turns by itself, rad/s around X (the axis), Y (the normal) and Z. Zero: it stands still.": "Jak szybko sam cel się obraca, rad/s wokół X (oś), Y (normalna) i Z. Zero: stoi w miejscu.",
+    "rad/s around X (the axis), Y (the normal) and Z.": "rad/s wokół X (oś), Y (normalna) i Z.",
+    "How fast the target moves by itself, m/s along X (the axis), Y (the normal) and Z. Zero: it stands still.": "Jak szybko sam cel się przesuwa, m/s wzdłuż X (oś), Y (normalna) i Z. Zero: stoi w miejscu.",
+    "m/s along X (the axis), Y (the normal) and Z.": "m/s wzdłuż X (oś), Y (normalna) i Z.",
+    "Hz: how stiffly the motor goes to its target (2: softly, 10: snaps to it).": "Hz: jak sztywno silnik dąży do celu (2: miękko, 10: natychmiast).",
+    "0: keeps swinging around the target. 1: no overshoot.": "0: kołysze się wokół celu. 1: bez przeregulowania.",
+    "Given start pose": "Podana poza początkowa",
+    "Limits and motor targets count from the rotation below instead of from where the bodies stand when the joint is made.": "Limity i cele silnika liczą się od obrotu poniżej, a nie od ustawienia ciał w chwili utworzenia jointa.",
+    "The body's rotation as seen from the connected body (from the world without one) at which the angles are 0.": "Obrót ciała widziany z połączonego ciała (ze świata, gdy go nie ma), przy którym kąty wynoszą 0.",
+    "How many times per step the solver works on this joint. 0: as on others. Long chains with strong motors need more (20) or they shake.": "Ile razy na krok solver pracuje nad tym jointem. 0: jak nad innymi. Długie łańcuchy z silnymi silnikami potrzebują więcej (20), inaczej drżą.",
+    "Driven by the motor": "Napędzane silnikiem",
+    "Axes the motor moves or turns. The others are left to whatever pushes the body.": "Osie, które silnik przesuwa lub obraca. Na pozostałych ciało porusza się od tego, co je pchnie.",
+    "Nothing": "Nic",
+    "Passes through": "Przenika przez"
   }
 }

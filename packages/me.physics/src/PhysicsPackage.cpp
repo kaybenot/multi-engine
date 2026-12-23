@@ -22,6 +22,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                               ME_FIELD_ASSET(Collider, mesh, Reliable, ME_ASSET_TYPE(Model)),
                                               ME_FIELD(Collider, trigger, UInt, Reliable),
                                               ME_FIELD(Collider, layer, UInt, Reliable),
+                                              ME_FIELD_ENTITY(Collider, ignore, Reliable),
                                           });
     registry.add<RigidBody>(kRigidBodyName, {
                                                 ME_FIELD(RigidBody, motion, UInt, Reliable),
@@ -33,6 +34,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(RigidBody, gravityScale, Float, None),
                                                 ME_FIELD(RigidBody, lockRotation, UInt, None),
                                                 ME_FIELD(RigidBody, velocity, Vec3, None),
+                                                ME_FIELD(RigidBody, minInertia, Float, None),
                                             });
     registry.add<CharacterController>(kCharacterControllerName,
                                       {
@@ -82,6 +84,17 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                         ME_FIELD(Joint, angularMin, Vec3, None),
                                         ME_FIELD(Joint, angularMax, Vec3, None),
                                         ME_FIELD(Joint, freeAxes, UInt, None),
+                                        ME_FIELD(Joint, motorRotation, Quat, None),
+                                        ME_FIELD(Joint, motorAngularVelocity, Vec3, None),
+                                        ME_FIELD(Joint, motorPosition, Vec3, None),
+                                        ME_FIELD(Joint, motorVelocity, Vec3, None),
+                                        ME_FIELD(Joint, motorTorque, Float, None),
+                                        ME_FIELD(Joint, motorAxes, UInt, None),
+                                        ME_FIELD(Joint, motorFrequency, Float, None),
+                                        ME_FIELD(Joint, motorDamping, Float, None),
+                                        ME_FIELD(Joint, hasReference, UInt, None),
+                                        ME_FIELD(Joint, reference, Quat, None),
+                                        ME_FIELD(Joint, iterations, UInt, None),
                                     });
     // Static level geometry with a Collider is loaded by the server too (it collides with it).
     registry.setServerStatic(kColliderName);

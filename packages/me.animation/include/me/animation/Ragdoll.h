@@ -1,0 +1,123 @@
+#pragma once
+// A ragdoll made from a model's skeleton (docs/design/ragdolls.md): one capsule body per bone that matters, joints with the
+// limits of the model's rig (or of the humanoid template), motors that hold the animated pose. The server makes the
+// bodies when a Ragdoll component is switched on and simulates them with package me.physics; they are ordinary
+// entities (Transform, Collider, RigidBody, Joint, RagdollPart), so clients get them like everything else and put the
+// bones of the model where they are (AnimationSystem). Planning and posing are pure functions (tests, tools).
+#include <functional>
+#include <memory>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "me/animation/AnimMath.h"
+#include "me/animation/AnimationComponents.h"
+#include "me/animation/Skeleton.h"
+#include "me/netcode/NetTime.h"
+#include "me/world/Builtins.h"
+#include "me/world/World.h"
+
+namespace me {
+class MapInstance;
+}
+
+namespace me::anim {
+
+struct RagdollOptions {
+    float minSize = 0.05f;   // bones smaller than this part of the model get no body (not a humanoid's named bones)
+    float swing = 0.7853982f;  // joints of bones without a limit: half angle of the cone, radians
+    float twist = 0.5235988f;  // ... and twist each way
+    bool allBones = false;   // humanoids too: every bone that is large enough instead of the named ones
+};
+
+// A body of a ragdoll. Its entity stands at the bone's origin, turned so that its +Y runs along the capsule:
+// entity rotation = bone rotation * ragdollAlign(axis).
+struct RagdollBody {
+    int bone = -1;
+    int parent = -1;     // index into the ragdoll's bodies (always smaller); -1: the root
+    uint32_t axis = 1;   // the bone's axis the capsule runs along (0 x, 1 y, 2 z)
+    Vec3 center;         // the capsule's middle from the bone's origin, in the bone's axes (meters of the model at scale 1)
+    float half = 0.0f;   // half the length of its segment (0: a ball)
+    float radius = 0.0f;
+    JointLimit limit;    // how it turns against its parent, from the rest pose (Hinge or Ball)
+    Quat rest;           // the bone's rotation in the rest pose as seen from the parent body's bone
+    float volume() const;
+};
+
+// The turn that takes +Y to the bone's x (0), y (1) or z (2) axis.
+Quat ragdollAlign(uint32_t axis);
+
+// The bodies of a skeleton, parents first. A humanoid (Skeleton::humanoid) gets the usual ones: hips, spine, chest, head,
+// upper and lower arms and legs, hands, feet; other skeletons every bone whose vertices span at least minSize of the
+// model. Limits come from the skeleton (its rig), else a humanoid's from the rig template, else swing and twist.
+// `size`: the model's largest side in the rest pose. Empty: a skeleton without bones.
+std::vector<RagdollBody> ragdollBodies(const Skeleton& skeleton, const RagdollOptions& options, float* size = nullptr);
+
+// Pairs of bodies, not joined to each other, whose capsules touch in a pose (model-space bones, localToModel).
+std::vector<std::pair<int, int>> ragdollTouching(const std::vector<RagdollBody>& bodies, const std::vector<Mat34>& model);
+
+// A bone placed by a ragdoll's body, in the model's space.
+struct RagdollBonePose {
+    int bone = -1;
+    Vec3 position;
+    Quat rotation;
+};
+// Puts the bones of `poses` where they say (their scale stays); the bones between and below keep their place relative to
+// their parents. `poses` in any order; `model` as localToModel makes it.
+void applyRagdollPose(const Skeleton& skeleton, const std::vector<RagdollBonePose>& poses, std::vector<Mat34>& model);
+// A part's Transform as a bone in the model's space of an entity that stands at `placement`.
+RagdollBonePose ragdollBonePose(int bone, uint32_t axis, const Transform& part, const Transform& placement);
+
+// The ragdolls of a server world: makes and removes their bodies, drives their motors. Owned by AnimationServerSystem,
+// which runs it after the clips (before physics).
+class RagdollSimulation {
+public:
+    // The pose an entity's animation has at a time (0: now), without its ragdoll.
+    using PoseSource = std::function<bool(EntityId entity, NetTime time, std::vector<Mat34>& model, Transform& placement)>;
+    RagdollSimulation(World& world, MapInstance* instance, PoseSource animated);
+
+    void update(float dt);
+    // Makes the bodies of an entity whose Ragdoll is active now instead of at the end of the tick. False: it has none (no
+    // active Ragdoll, no skinned model, no physics package).
+    bool make(EntityId owner);
+    // The body of a bone, by nameHash; a bone without one: the nearest bone above it that has (kInvalidEntity: no ragdoll).
+    EntityId part(EntityId owner, uint32_t bone);
+    // An impulse (N·s) on the body of a bone, as a change of its velocity: works in the tick the ragdoll starts.
+    bool push(EntityId owner, uint32_t bone, Vec3 impulse);
+    // The bones where the bodies are (`model`: the animated pose). False: no ragdoll.
+    bool pose(EntityId owner, NetTime time, const Transform& placement, std::vector<Mat34>& model);
+
+private:
+    struct Record {
+        std::shared_ptr<const Skeleton> skeleton;
+        std::vector<RagdollBody> bodies;
+        std::vector<EntityId> parts;  // per body
+        std::vector<float> loads;     // per body: how much stiffer its motor is for what hangs on it
+        EntityId hold = kInvalidEntity;  // the joint that holds the root body up (Ragdoll::balance)
+        float size = 1.0f;   // of the model, in the world
+        float scale = 1.0f;
+        Vec3 lastRoot;       // where the animation had the root body a tick ago
+        bool hasLast = false;
+        bool failed = false;
+    };
+    std::shared_ptr<const Skeleton> skeletonOf(EntityId owner) const;
+    Record* build(EntityId owner);
+    bool adopt(EntityId owner, Record& record);
+    void create(EntityId owner, const Ragdoll& settings, Record& record, const Transform& at, const std::vector<Mat34>& model);
+    void drive(EntityId owner, const Ragdoll& settings, Record& record, float dt);
+    void follow(EntityId owner, Record& record);
+    template <class T>
+    T* get(ComponentId c, EntityId e) const {
+        return c == kInvalidComponent ? nullptr : static_cast<T*>(world_.get(c, e));
+    }
+
+    World& world_;
+    MapInstance* instance_;
+    PoseSource animated_;
+    std::unordered_map<EntityId, Record> records_;
+    std::vector<Mat34> model_, before_;
+    ComponentId ragdoll_, part_, transform_, model3d_, collider_, rigidBody_, joint_, character_, serverOnly_, name_, attachment_;
+    bool warned_ = false;
+};
+
+}  // namespace me::anim

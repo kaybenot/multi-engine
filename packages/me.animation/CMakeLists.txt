@@ -19,6 +19,7 @@ me_add_package(
         src/RuntimeIk.cpp
         src/FootPlacement.cpp
         src/HitCapsules.cpp
+        src/Ragdoll.cpp
         src/Retarget.cpp src/PoseTools.cpp
         src/Bvh.cpp
         src/PropertyAnimation.cpp
@@ -42,7 +43,7 @@ endif()
 if(ME_BUILD_TESTS)
     add_executable(animation_tests tests/AnimationTests.cpp)
     target_include_directories(animation_tests PRIVATE src)
-    target_link_libraries(animation_tests PRIVATE me_animation me_netcode me_rendering)
+    target_link_libraries(animation_tests PRIVATE me_animation me_netcode me_rendering me_physics)  # (ragdolls in a real physics world)
     me_warnings(animation_tests)
     add_test(NAME animation_tests COMMAND animation_tests)
     # what animation costs per frame / tick (docs/design/animation-editing-benchmark.md); run it in Release
