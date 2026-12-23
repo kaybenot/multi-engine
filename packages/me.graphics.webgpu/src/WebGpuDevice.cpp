@@ -1774,7 +1774,7 @@ bool WebGpuDevice::timestamps(rhi::QueryPool pool, uint32_t first, uint32_t coun
 
 // ================================================================================ work
 
-void WebGpuDevice::defer(std::function<void()> fn) { frames_[frameIndex_].deletions.push_back(std::move(fn)); }
+void WebGpuDevice::defer(std::function<void()> fn) { pendingDeletions_.push_back(std::move(fn)); }
 
 void WebGpuDevice::waitIdle() {
     if (!queue_) return;
@@ -1790,13 +1790,17 @@ void WebGpuDevice::waitIdle() {
 
 void WebGpuDevice::flushDeferred() {
     waitIdle();
+    std::vector<std::function<void()>> run;
     for (FrameData& f : frames_) {
-        // deletions may defer more (e.g. a pool freeing its sets): run until none are left
-        while (!f.deletions.empty()) {
-            std::vector<std::function<void()>> run;
-            run.swap(f.deletions);
-            for (auto& fn : run) fn();
-        }
+        run.swap(f.deletions);
+        for (auto& fn : run) fn();
+        run.clear();
+    }
+    // deletions may defer more (e.g. a pool freeing its sets): run until none are left
+    while (!pendingDeletions_.empty()) {
+        run.swap(pendingDeletions_);
+        for (auto& fn : run) fn();
+        run.clear();
     }
 }
 
@@ -2018,11 +2022,12 @@ bool WebGpuDevice::beginFrame(rhi::CommandList*& commands, uint32_t& frameIndex)
         f.submitted = false;
     }
     if (!kCanWait) finishMaps();  // the readbacks the browser has answered since the last frame
-    while (!f.deletions.empty()) {
-        std::vector<std::function<void()>> run;
-        run.swap(f.deletions);
-        for (auto& fn : run) fn();
-    }
+    std::vector<std::function<void()>> run;
+    run.swap(f.deletions);
+    for (auto& fn : run) fn();
+    // what was deferred since the last beginFrame() waits for this frame: its UI was built before it began and may
+    // draw a texture released meanwhile (a preview whose window was just closed)
+    f.deletions.swap(pendingDeletions_);
     for (StagingChunk& c : staging_[frameIndex_]) c.used = 0;
     pushUsed_[frameIndex_] = 0;
     // the swapchain: made again after a resize
