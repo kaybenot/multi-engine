@@ -224,3 +224,78 @@ void testLocalLightShadows(AppWindow& app, SceneRenderer& scene, const std::stri
     scene.setTarget(0);
     scene.destroyTarget(target);
 }
+
+// Many surfaces at exactly the same depth, where only the order of drawing decides which one shows: culling on the GPU keeps
+// the CPU's order (of the draws of a call, and of the instances of a draw), so the picture is the CPU's in every frame.
+void testCullingOrder(AppWindow& app, SceneRenderer& scene, const std::string& outPrefix) {
+    std::printf("order of what the GPU culled\n");
+    const uint32_t W = 480, H = 270;
+    QualityLevel quality;
+    quality.antiAliasing = AntiAliasing::None;
+    scene.setQuality(quality);
+    ShadowSettings shadows;
+    shadows.cascadeUpdate = CascadeUpdate::EveryFrame;
+    shadows.fitToDepth = false;
+    scene.setShadowSettings(shadows);
+    SceneView view;
+    view.cameraPosition = {0, 12, 20};
+    view.view = lookAt(view.cameraPosition, {0, 0, 0}, {0, 1, 0});
+    view.fovY = 1.0472f;
+    view.nearPlane = 0.1f;
+    view.farPlane = 200.0f;
+    view.projection = perspective(view.fovY, static_cast<float>(W) / static_cast<float>(H), view.nearPlane, view.farPlane);
+    view.drawGrid = false;
+    view.lighting.sunIntensity = 60000.0f;
+    view.lighting.ambientIntensity = 20000.0f;
+    // every place has six boxes of other colors: instances of one draw, and the cube's parts, each part a draw of its own
+    std::vector<DrawItem> items = {box({0, -0.1f, 0}, {80, 0.1f, 80}, 0.7f, 0.7f, 0.7f)};
+    for (int k = 0; k < 6; ++k)
+        for (int i = 0; i < 40 * 30; ++i) {
+            DrawItem item = box({(static_cast<float>(i % 40) - 19.5f) * 1.1f, 0, (static_cast<float>(i / 40) - 20.0f) * 1.1f}, {0.8f, 0.8f, 0.8f},
+                                k % 3 == 0 ? 0.9f : 0.15f, k % 3 == 1 ? 0.9f : 0.15f, k % 2 == 0 ? 0.9f : 0.15f);
+            if ((i + k) % 3 != 0) {
+                item.firstIndex = static_cast<uint32_t>((i * 5 + k) % 6) * 6;
+                item.indexCount = 36 - item.firstIndex;
+            }
+            items.push_back(item);
+        }
+    for (const bool prepass : {false, true}) {
+        view.environment.ambientOcclusion.intensity = prepass ? 1.0f : 0.0f;
+        const SceneRenderer::TargetHandle targets[2] = {scene.createTarget(), scene.createTarget()};
+        uint32_t worst = 0;
+        for (int f = 0; f < 12; ++f) {
+            view.cut = f == 0;
+            view.time = static_cast<float>(f) / 60.0f;
+            view.deltaTime = 1.0f / 60.0f;
+            Image pictures[2];
+            windowFrame(app, [&](rhi::CommandList& cmd, uint32_t frameIndex) {
+                for (int t = 0; t < 2; ++t) {
+                    scene.setTarget(targets[t]);
+                    scene.ensureTarget(W, H);
+                    scene.setGpuCulling(t == 0 ? GpuWork::Off : GpuWork::On);
+                    scene.setOcclusionCulling(f % 2 == 0 ? GpuWork::Off : GpuWork::On);
+                    scene.render(cmd, frameIndex, view, items);
+                }
+            });
+            for (int t = 0; t < 2; ++t) {
+                scene.setTarget(targets[t]);
+                pictures[t] = readback(app.device(), scene.colorImage(), W, H);
+            }
+            int maxDiff = 0;
+            worst = std::max(worst, differingPixels(pictures[0], pictures[1], maxDiff));
+            if (f == 11) {
+                pictures[0].writePpm(outPrefix + "_order_cpu.ppm");
+                pictures[1].writePpm(outPrefix + "_order_gpu.ppm");
+            }
+        }
+        std::printf("  %s: %u pixels differ from the CPU at most\n", prepass ? "with a prepass" : "without a prepass", worst);
+        CHECK(worst == 0);
+        app.device().waitIdle();
+        scene.setTarget(0);
+        for (const SceneRenderer::TargetHandle t : targets) scene.destroyTarget(t);
+    }
+    scene.setOcclusionCulling(GpuWork::Auto);
+    scene.setGpuCulling(GpuWork::Auto);
+    scene.setQuality(QualityLevel{});
+    scene.setShadowSettings(ShadowSettings{});
+}
