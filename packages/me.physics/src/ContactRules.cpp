@@ -49,11 +49,12 @@ void ContactRules::beginSurfaces() {
     before_.swap(surfaces_);
     surfaces_.clear();
     changed_.clear();
-    anyOneWay_ = false;
+    anyOneWay_ = anyPart_ = false;
 }
 
-void ContactRules::setSurface(EntityId e, const PhysicsSurface& s, Vec3 position, const Quat& rotation) {
+void ContactRules::setSurface(EntityId e, const PhysicsSurface& s, Vec3 position, const Quat& rotation, EntityId partOf) {
     Surface out;
+    out.body = partOf;
     out.friction = combineOf(s.frictionCombine);
     out.restitution = combineOf(s.restitutionCombine);
     const Quat q = me::normalize(rotation);
@@ -63,21 +64,30 @@ void ContactRules::setSurface(EntityId e, const PhysicsSurface& s, Vec3 position
     out.oneWay = (turn * finite(s.oneWay)).NormalizedOr(JPH::Vec3::sZero());
     out.origin = JPH::RVec3(position.x, position.y, position.z);
     const bool oneWay = out.oneWay != JPH::Vec3::sZero();
-    if (!oneWay && out.velocity == JPH::Vec3::sZero() && out.spin == JPH::Vec3::sZero() && out.friction == SurfaceCombine::Default &&
+    if (partOf == kInvalidEntity && !oneWay && out.velocity == JPH::Vec3::sZero() && out.spin == JPH::Vec3::sZero() && out.friction == SurfaceCombine::Default &&
         out.restitution == SurfaceCombine::Default)
         return;
     anyOneWay_ |= oneWay;
+    if (partOf != kInvalidEntity) {
+        anyPart_ = true;
+        out.ownFriction = std::isfinite(s.friction) ? std::max(0.0f, s.friction) : 0.0f;
+        out.ownRestitution = std::isfinite(s.restitution) ? std::max(0.0f, s.restitution) : 0.0f;
+    }
     // what a change of wakes up whatever lies there: the component's own values (a platform that only moves wakes nobody by itself)
     const Vec3 values[] = {s.velocity, s.spin, s.oneWay};
     out.key = hashCombine(fnv1a64(std::string_view(reinterpret_cast<const char*>(values), sizeof(values))), s.frictionCombine * 8u + s.restitutionCombine);
+    if (partOf != kInvalidEntity) {
+        const float own[] = {out.ownFriction, out.ownRestitution};
+        out.key = hashCombine(hashCombine(out.key, fnv1a64(std::string_view(reinterpret_cast<const char*>(own), sizeof(own)))), partOf);
+    }
     surfaces_.insert_or_assign(e, out);
 }
 
 const std::vector<EntityId>& ContactRules::endSurfaces() {
     for (const auto& [e, s] : surfaces_)
-        if (const auto it = before_.find(e); it == before_.end() || it->second.key != s.key) changed_.push_back(e);
+        if (const auto it = before_.find(e); it == before_.end() || it->second.key != s.key) changed_.push_back(s.body != kInvalidEntity ? s.body : e);
     for (const auto& [e, s] : before_)
-        if (!surfaces_.count(e)) changed_.push_back(e);
+        if (!surfaces_.count(e)) changed_.push_back(s.body != kInvalidEntity ? s.body : e);
     std::sort(changed_.begin(), changed_.end());  // (bodies wake up in the same order on every run)
     return changed_;
 }
@@ -85,13 +95,19 @@ const std::vector<EntityId>& ContactRules::endSurfaces() {
 // Friction and restitution are those of the two bodies already, combined Jolt's way; `a` has the lower body id.
 void ContactRules::applySurfaces(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, JPH::ContactSettings& settings) const {
     if (surfaces_.empty()) return;
-    const Surface* sa = surfaceOf(entityOf(a, manifold.mSubShapeID1));
-    const Surface* sb = surfaceOf(entityOf(b, manifold.mSubShapeID2));
+    const Surface* sa = surfaceOf(a, manifold.mSubShapeID1);
+    const Surface* sb = surfaceOf(b, manifold.mSubShapeID2);
     if (!sa && !sb) return;
     const SurfaceCombine none = SurfaceCombine::Default;
-    settings.mCombinedFriction = combine(std::max(sa ? sa->friction : none, sb ? sb->friction : none), a.GetFriction(), b.GetFriction(), settings.mCombinedFriction);
-    settings.mCombinedRestitution =
-        combine(std::max(sa ? sa->restitution : none, sb ? sb->restitution : none), a.GetRestitution(), b.GetRestitution(), settings.mCombinedRestitution);
+    const bool partA = sa && sa->body != kInvalidEntity, partB = sb && sb->body != kInvalidEntity;
+    const float frictionA = partA ? sa->ownFriction : a.GetFriction(), frictionB = partB ? sb->ownFriction : b.GetFriction();
+    const float bounceA = partA ? sa->ownRestitution : a.GetRestitution(), bounceB = partB ? sb->ownRestitution : b.GetRestitution();
+    if (partA || partB) {  // (Jolt combined the values of the bodies)
+        settings.mCombinedFriction = std::sqrt(frictionA * frictionB);
+        settings.mCombinedRestitution = std::max(bounceA, bounceB);
+    }
+    settings.mCombinedFriction = combine(std::max(sa ? sa->friction : none, sb ? sb->friction : none), frictionA, frictionB, settings.mCombinedFriction);
+    settings.mCombinedRestitution = combine(std::max(sa ? sa->restitution : none, sb ? sb->restitution : none), bounceA, bounceB, settings.mCombinedRestitution);
     // Jolt wants the speed of b's surface over a's, turning measured around a's center of mass
     const JPH::RVec3 center = a.GetCenterOfMassPosition();
     JPH::Vec3 linear = JPH::Vec3::sZero(), angular = JPH::Vec3::sZero();
@@ -109,7 +125,7 @@ void ContactRules::applySurfaces(const JPH::Body& a, const JPH::Body& b, const J
 
 void ContactRules::OnAdjustBodyVelocity(const JPH::CharacterVirtual*, const JPH::Body& body, JPH::Vec3& linear, JPH::Vec3& angular) {
     if (surfaces_.empty()) return;
-    const Surface* s = surfaceOf(entityOf(body, {}));
+    const Surface* s = surfaceOf(entityOf(body));
     if (!s) return;
     linear += s->velocity + s->spin.Cross(JPH::Vec3(body.GetCenterOfMassPosition() - s->origin));
     angular += s->spin;
@@ -120,8 +136,8 @@ void ContactRules::OnAdjustBodyVelocity(const JPH::CharacterVirtual*, const JPH:
 JPH::ValidateResult ContactRules::OnContactValidate(const JPH::Body& a, const JPH::Body& b, JPH::RVec3Arg base, const JPH::CollideShapeResult& hit) {
     const JPH::ValidateResult result = pairs_.OnContactValidate(a, b, base, hit);
     if (!anyOneWay_ || result == JPH::ValidateResult::RejectAllContactsForThisBodyPair) return result;
-    const Surface* sa = surfaceOf(entityOf(a, hit.mSubShapeID1));
-    const Surface* sb = surfaceOf(entityOf(b, hit.mSubShapeID2));
+    const Surface* sa = surfaceOf(a, hit.mSubShapeID1);
+    const Surface* sb = surfaceOf(b, hit.mSubShapeID2);
     const bool oneWayA = sa && sa->oneWay != JPH::Vec3::sZero(), oneWayB = sb && sb->oneWay != JPH::Vec3::sZero();
     if (!oneWayA && !oneWayB) return result;
     if (system_.WereBodiesInContact(a.GetID(), b.GetID())) return JPH::ValidateResult::AcceptContact;  // it landed before, and stays
@@ -140,7 +156,8 @@ JPH::ValidateResult ContactRules::OnContactValidate(const JPH::Body& a, const JP
 
 bool ContactRules::OnContactValidate(const JPH::CharacterVirtual*, const JPH::CharacterContact& contact) {
     if (!anyOneWay_) return true;
-    const Surface* s = surfaceOf(static_cast<EntityId>(contact.mUserData));
+    const JPH::Body* body = anyPart_ ? system_.GetBodyLockInterfaceNoLock().TryGetBody(contact.mBodyB) : nullptr;
+    const Surface* s = body ? surfaceOf(*body, contact.mSubShapeIDB) : surfaceOf(static_cast<EntityId>(contact.mUserData));
     if (!s || s->oneWay == JPH::Vec3::sZero()) return true;
     // a character is swept along its path, so it is never deep in what it lands on
     return contact.mContactNormal.Dot(s->oneWay) >= kOneWayCos && contact.mDistance >= -kOneWayDepth;
@@ -163,7 +180,7 @@ void ContactRules::OnContactPersisted(const JPH::Body& a, const JPH::Body& b, co
 }
 
 void ContactRules::record(const JPH::Body& a, const JPH::Body& b, const JPH::ContactManifold& manifold, const JPH::ContactSettings& settings) {
-    const EntityId ea = entityOf(a, manifold.mSubShapeID1), eb = entityOf(b, manifold.mSubShapeID2);
+    const EntityId ea = entityOf(a), eb = entityOf(b);
     if (ea == eb || (!reporting_.count(ea) && !reporting_.count(eb))) return;
     if (touching_.count(ea < eb ? Pair{ea, eb} : Pair{eb, ea})) return;  // known already
     const JPH::RVec3 point = manifold.GetWorldSpaceContactPointOn1(0);

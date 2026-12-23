@@ -1,4 +1,5 @@
 #include "me/physics/JoltPhysics.h"
+#include "ColliderShapes.h"
 #include "me/core/Performance.h"
 #include "me/core/Profiler.h"
 
@@ -19,12 +20,6 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
-#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
-#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
-#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
-#include <Jolt/Physics/Collision/Shape/MeshShape.h>
-#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
-#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
@@ -57,12 +52,8 @@
 #include <unordered_set>
 #include <vector>
 
-#include "me/assets/AssetDatabase.h"
-#include "me/assets/AssetManager.h"
 #include "me/core/Hash.h"
 #include "me/core/Log.h"
-#include "me/physics/CollisionMesh.h"
-#include "me/physics/HeightFieldCollision.h"
 #include "me/world/World.h"
 
 #include "BodySettings.h"
@@ -274,7 +265,6 @@ bool nearlyEqual(Vec3 a, Vec3 b, float eps = 1e-5f) {
     return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
 }
 
-float maxAbs(float a, float b) { return std::max(std::abs(a), std::abs(b)); }
 
 // The components a physics world reads when it follows the game's world (me/world/ComponentRegistry.h:
 // resolved once per registry). Model and Terrain belong to packages physics does not link: by name.
@@ -282,249 +272,29 @@ struct PhysicsComponents {
     PhysicsComponents() = default;
     explicit PhysicsComponents(const ComponentRegistry& r)
         : transform(r, kTransformName), collider(r, kColliderName), rigidBody(r, kRigidBodyName), character(r, kCharacterControllerName),
-          joint(r, kJointName), surface(r, kPhysicsSurfaceName), model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")) {}
+          joint(r, kJointName), surface(r, kPhysicsSurfaceName), parts(r), model(r.idOf("MultiEngine.Model")), terrain(r.idOf("MultiEngine.Terrain")), fixed(r.idOf("MultiEngine.Static")) {
+        if (model != kInvalidComponent)
+            for (const FieldDesc& f : r.get(model).fields)
+                if (f.name == "mesh" && f.kind == FieldKind::Asset && f.size == sizeof(uint64_t)) modelMesh = f.offset;
+    }
     ComponentHandle<Transform> transform;
     ComponentHandle<Collider> collider;
     ComponentHandle<RigidBody> rigidBody;
     ComponentHandle<CharacterController> character;
     ComponentHandle<Joint> joint{};
     ComponentHandle<PhysicsSurface> surface{};
-    ComponentId model = kInvalidComponent, terrain = kInvalidComponent;
+    ColliderComponents parts;
+    ComponentId model = kInvalidComponent, terrain = kInvalidComponent, fixed = kInvalidComponent;
+    uint32_t modelMesh = UINT32_MAX;  // where Model keeps its mesh
 };
-
-// Mesh colliders: the shapes made from a model's collision file (Library/Imported/<id>.col),
-// shared by every body using that model and every physics world of the process; made again when
-// the file changes (the model was edited or reimported). They are assets of the AssetManager
-// (me/assets/AssetManager.h): the triangle mesh and the convex hull of a file are two of them, each made
-// when a body first needs it.
-struct MeshShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-struct HullShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-// Terrains (package me.terrain): static height fields made from their collision files
-// (Library/Imported/<id>.hcol, written by the editor), shared like mesh shapes and made again
-// when the file changes (the terrain was sculpted and saved).
-struct HeightFieldShapeAsset {
-    JPH::RefConst<JPH::Shape> shape;
-};
-
-// The triangles of a collision file (hull: their convex hull, for dynamic bodies).
-JPH::RefConst<JPH::Shape> buildMeshShape(const std::filesystem::path& file, bool hull, std::string* error) {
-    jolt();  // (a job thread may be the first to make a shape after a file changed)
-    CollisionMesh mesh;
-    if (!readCollisionMesh(file, mesh, error)) return nullptr;
-    if (mesh.indices.empty()) {
-        if (error) *error = file.filename().string() + " has no triangles";
-        return nullptr;
-    }
-    JPH::ShapeSettings::ShapeResult result;
-    if (hull) {
-        JPH::Array<JPH::Vec3> points;
-        points.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) points.push_back(JPH::Vec3(v.x, v.y, v.z));
-        result = JPH::ConvexHullShapeSettings(points).Create();
-    } else {
-        JPH::VertexList vertices;
-        vertices.reserve(mesh.vertices.size());
-        for (const Vec3& v : mesh.vertices) vertices.push_back(JPH::Float3(v.x, v.y, v.z));
-        JPH::IndexedTriangleList triangles;
-        triangles.reserve(mesh.indices.size() / 3);
-        for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-            const uint32_t a = mesh.indices[i], b = mesh.indices[i + 1], c = mesh.indices[i + 2];
-            if (a == b || b == c || a == c) continue;
-            triangles.push_back(JPH::IndexedTriangle(a, b, c));
-        }
-        if (triangles.empty()) {
-            if (error) *error = file.filename().string() + " has no triangles";
-            return nullptr;
-        }
-        result = JPH::MeshShapeSettings(std::move(vertices), std::move(triangles)).Create();
-    }
-    if (result.HasError()) {
-        if (error) *error = "mesh collider of " + file.filename().string() + ": " + result.GetError().c_str();
-        return nullptr;
-    }
-    return result.Get();
-}
-
-JPH::RefConst<JPH::Shape> buildHeightField(const std::filesystem::path& file, std::string* error) {
-    jolt();
-    HeightFieldCollision hf;
-    if (!readHeightFieldCollision(file, hf, error)) return nullptr;
-    JPH::HeightFieldShapeSettings settings(hf.heights.data(), JPH::Vec3::sZero(), JPH::Vec3(hf.cellSize, 1.0f, hf.cellSize), hf.samples);
-    settings.mBlockSize = 4;
-    settings.mBitsPerSample = settings.CalculateBitsPerSampleForError(0.01f);
-    JPH::ShapeSettings::ShapeResult result = settings.Create();
-    if (result.HasError()) {
-        if (error) *error = "terrain collider of " + file.filename().string() + ": " + result.GetError().c_str();
-        return nullptr;
-    }
-    return result.Get();
-}
-
-template <class T>
-size_t shapeBytes(const T& asset) {
-    return sizeof(T) + (asset.shape ? asset.shape->GetStats().mSizeBytes : 0);
-}
-
-AssetLoaderSet& shapeLoaders() {
-    static AssetLoaderSet set(
-        [](AssetManager& manager) {
-            AssetLoaderOptions options;
-            options.importedExtension = ".col";
-            options.optional = true;  // not imported yet: no shape (the body is made when the file appears)
-            options.label = "physics";
-            manager.registerLoader<MeshShapeAsset>(
-                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<MeshShapeAsset> {
-                    auto asset = std::make_shared<MeshShapeAsset>();
-                    asset->shape = buildMeshShape(file, false, error);
-                    return asset->shape ? asset : nullptr;
-                },
-                shapeBytes<MeshShapeAsset>, options);
-            manager.registerLoader<HullShapeAsset>(
-                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HullShapeAsset> {
-                    auto asset = std::make_shared<HullShapeAsset>();
-                    asset->shape = buildMeshShape(file, true, error);
-                    return asset->shape ? asset : nullptr;
-                },
-                shapeBytes<HullShapeAsset>, options);
-            options.importedExtension = ".hcol";
-            manager.registerLoader<HeightFieldShapeAsset>(
-                [](const std::filesystem::path& file, std::string* error) -> std::shared_ptr<HeightFieldShapeAsset> {
-                    auto asset = std::make_shared<HeightFieldShapeAsset>();
-                    asset->shape = buildHeightField(file, error);
-                    return asset->shape ? asset : nullptr;
-                },
-                shapeBytes<HeightFieldShapeAsset>, options);
-        },
-        [](AssetManager& manager) {
-            manager.unregisterLoader<MeshShapeAsset>();
-            manager.unregisterLoader<HullShapeAsset>();
-            manager.unregisterLoader<HeightFieldShapeAsset>();
-        });
-    return set;
-}
-
-// The triangles of a model (hull: their convex hull, for dynamic bodies). Null when there is no
-// collision file (not imported yet, or no asset database in this process). While a project is worked on
-// the file is looked at whenever a shape is asked for (AssetManager::loadFresh); a built game looks once.
-JPH::RefConst<JPH::Shape> meshShape(uint64_t asset, bool hull) {
-    if (!asset) return nullptr;
-    shapeLoaders().ensure();
-    AssetManager& manager = AssetManager::instance();
-    if (hull) {
-        const auto loaded = manager.loadFresh<HullShapeAsset>(asset).get();
-        return loaded ? loaded->shape : nullptr;
-    }
-    const auto loaded = manager.loadFresh<MeshShapeAsset>(asset).get();
-    return loaded ? loaded->shape : nullptr;
-}
-
-// `version` changes when the shape was made again (a body made from the old one is replaced).
-JPH::RefConst<JPH::Shape> heightFieldShape(uint64_t asset, uint64_t& version) {
-    if (!asset) return nullptr;
-    shapeLoaders().ensure();
-    const AssetRef<HeightFieldShapeAsset> ref = AssetManager::instance().loadFresh<HeightFieldShapeAsset>(asset);
-    version = ref.version();
-    const auto loaded = ref.get();
-    return loaded ? loaded->shape : nullptr;
-}
-
-// Shape of a Collider at a given scale; the shape's local origin is the entity origin.
-// `dynamic`: a mesh collider collides as its convex hull (Jolt simulates no concave meshes).
-JPH::RefConst<JPH::Shape> makeShape(const Collider& c, Vec3 scale, bool dynamic = false) {
-    const float minSize = 0.01f;
-    if (static_cast<ColliderShape>(c.shape) == ColliderShape::Mesh) {
-        JPH::RefConst<JPH::Shape> shape = meshShape(c.mesh, dynamic);
-        if (shape) {
-            auto safe = [](float s) { return std::abs(s) < 1e-4f ? 1e-4f : s; };
-            const Vec3 s{safe(scale.x), safe(scale.y), safe(scale.z)};
-            if (nearlyEqual(s, Vec3{1, 1, 1}, 1e-6f)) return shape;
-            auto scaled = JPH::ScaledShapeSettings(shape, JPH::Vec3(s.x, s.y, s.z)).Create();
-            if (!scaled.HasError()) return scaled.Get();
-            return shape;
-        }
-        // no collision file (yet): a 1 m box, like a missing mesh draws a cube
-        Collider box = c;
-        box.shape = static_cast<uint32_t>(ColliderShape::Box);
-        box.size = {1, 1, 1};
-        box.center = {0, 0.5f, 0};
-        return makeShape(box, scale);
-    }
-    JPH::ShapeSettings::ShapeResult inner;
-    switch (static_cast<ColliderShape>(c.shape)) {
-        case ColliderShape::Sphere: {
-            float r = std::max(minSize, c.radius * std::max({std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)}));
-            inner = JPH::SphereShapeSettings(r).Create();
-            break;
-        }
-        case ColliderShape::Capsule: {
-            float r = std::max(minSize, c.radius * maxAbs(scale.x, scale.z));
-            float h = std::max(2.0f * r, c.height * std::abs(scale.y));
-            float halfCylinder = 0.5f * h - r;
-            if (halfCylinder < 1e-3f) inner = JPH::SphereShapeSettings(r).Create();
-            else inner = JPH::CapsuleShapeSettings(halfCylinder, r).Create();
-            break;
-        }
-        default: {
-            JPH::Vec3 half(std::max(minSize, 0.5f * std::abs(c.size.x * scale.x)), std::max(minSize, 0.5f * std::abs(c.size.y * scale.y)),
-                           std::max(minSize, 0.5f * std::abs(c.size.z * scale.z)));
-            float convex = std::min(JPH::cDefaultConvexRadius, 0.5f * half.ReduceMin());
-            inner = JPH::BoxShapeSettings(half, convex).Create();
-            break;
-        }
-    }
-    if (inner.HasError()) {
-        logError("physics: bad collider: {}", inner.GetError().c_str());
-        inner = JPH::BoxShapeSettings(JPH::Vec3::sReplicate(0.5f)).Create();
-    }
-    Vec3 offset{c.center.x * scale.x, c.center.y * scale.y, c.center.z * scale.z};
-    if (nearlyEqual(offset, Vec3{}, 1e-6f)) return inner.Get();
-    auto shifted = JPH::RotatedTranslatedShapeSettings(toJ(offset), JPH::Quat::sIdentity(), inner.Get()).Create();
-    return shifted.HasError() ? inner.Get() : shifted.Get();
-}
-
-// Box, sphere and capsule colliders: one shape per size, shared by every body and every physics
-// world of the process (instances of a map have the same static colliders). Shapes are immutable.
-std::mutex g_primitiveShapesMutex;
-std::unordered_map<std::string, JPH::RefConst<JPH::Shape>> g_primitiveShapes;
-
-JPH::RefConst<JPH::Shape> sharedShape(const Collider& c, Vec3 scale, bool dynamic) {
-    if (static_cast<ColliderShape>(c.shape) == ColliderShape::Mesh) return makeShape(c, scale, dynamic);  // (cached by file)
-    const float key[] = {static_cast<float>(c.shape), c.size.x, c.size.y, c.size.z, c.radius, c.height,
-                         c.center.x, c.center.y, c.center.z, scale.x, scale.y, scale.z};
-    std::string bytes(reinterpret_cast<const char*>(key), sizeof(key));
-    std::lock_guard lock(g_primitiveShapesMutex);
-    if (auto it = g_primitiveShapes.find(bytes); it != g_primitiveShapes.end()) return it->second;
-    if (g_primitiveShapes.size() >= 4096) g_primitiveShapes.clear();  // many sizes (scaled at runtime): start over
-    JPH::RefConst<JPH::Shape> shape = makeShape(c, scale, dynamic);
-    g_primitiveShapes.emplace(std::move(bytes), shape);
-    return shape;
-}
-
-// Capsule standing on the entity origin (feet at y = 0).
-JPH::RefConst<JPH::Shape> makeCharacterShape(float radius, float height) {
-    radius = std::max(0.05f, radius);
-    height = std::max(2.0f * radius, height);
-    float halfCylinder = 0.5f * height - radius;
-    JPH::ShapeSettings::ShapeResult inner =
-        halfCylinder < 1e-3f ? JPH::SphereShapeSettings(radius).Create() : JPH::CapsuleShapeSettings(halfCylinder, radius).Create();
-    return JPH::RotatedTranslatedShapeSettings(JPH::Vec3(0, 0.5f * height, 0), JPH::Quat::sIdentity(), inner.Get()).Create().Get();
-}
 
 uint64_t hashBytes(const void* data, size_t size) {
     return fnv1a64(std::string_view(static_cast<const char*>(data), size));
 }
 
-uint64_t colliderKey(const Collider& c, Vec3 scale, uint32_t motion) {
-    uint64_t h = hashBytes(&c, offsetof(Collider, ignore));  // (who it ignores changes in place)
-    h = hashCombine(h, hashBytes(&scale, sizeof(scale)));
-    return hashCombine(h, motion);
-}
-
 }  // namespace
+
+void ensureJolt() { jolt(); }
 
 // ============================================================================ Impl
 
@@ -532,6 +302,9 @@ struct JoltPhysicsWorld::Impl {
     struct BodyRec {
         JPH::BodyID id;
         uint64_t key = 0;
+        // its shape: what it is made from and where its parts sit (Collider.body); changed in place, the body stays
+        uint64_t shapeKey = 0, placeKey = 0;
+        JPH::Ref<JPH::MutableCompoundShape> movable;  // once its parts moved
         JPH::EMotionType motion = JPH::EMotionType::Static;
         bool lockRotation = false;
         Vec3 position;  // what physics last wrote / was told, to notice changes made by game code
@@ -602,6 +375,9 @@ struct JoltPhysicsWorld::Impl {
     std::vector<Push> pushes;
     std::unordered_map<EntityId, BodyRec> bodies;
     std::unordered_map<EntityId, CharRec> characters;
+    std::unordered_map<EntityId, std::vector<ColliderPart>> parts;  // the shapes other entities add to a body (collectParts)
+    std::unordered_set<EntityId> partEntities;                      // colliders without a body of their own
+    std::vector<ColliderPart> shapes;                               // of the body being synced (kept: no allocation per body)
     std::map<EntityId, TriggerRec> triggers;  // ordered: events come out in entity order
     std::map<EntityId, JointRec> joints;      // ordered: JointBroken comes out in entity order
     bool jointPairsDirty = false;
@@ -655,7 +431,55 @@ struct JoltPhysicsWorld::Impl {
         bi().DestroyBody(rec.id);
     }
 
+    // ---- the shapes of a body
+
+    // A collider as one shape of a body. One that collides as a model without naming it takes the entity's Model (package
+    // me.rendering: found by name, physics does not link the renderer).
+    ColliderPart partOf(const World& world, const PhysicsComponents& ids, EntityId e, const Collider& c, Vec3 scale, const ColliderPlace& place) const {
+        ColliderPart part{e, c, scale, place};
+        if (usesModel(c) && c.mesh == 0 && ids.modelMesh != UINT32_MAX)
+            if (const auto* model = static_cast<const uint8_t*>(world.get(ids.model, e))) std::memcpy(&part.collider.mesh, model + ids.modelMesh, sizeof(uint64_t));
+        return part;
+    }
+
+    // The colliders that add a shape to another entity's body (Collider.body, me/physics/ColliderParts.h), by body and in
+    // entity order: the same on the server and on clients, whatever order they came in.
+    void collectParts(const World& world, const PhysicsComponents& ids) {
+        parts.clear();
+        partEntities.clear();
+        const ColliderComponents& c = ids.parts;
+        world.forEachWith(ids.collider.id, [&](EntityId e, const void* data) {
+            const auto* collider = static_cast<const Collider*>(data);
+            if (collider->body == kInvalidEntity || collider->body == e || world.has(ids.character, e)) return;
+            const EntityId body = colliderBody(world, c, e);
+            // A part without its body collides with nothing until it comes. A client may not know a body the server has (it is
+            // in another cell of a streaming map, or fixed geometry with an id of its own there): the part stands where it is.
+            if (body == kInvalidEntity || !world.alive(body)) {
+                if (role == Role::Server && (ids.fixed == kInvalidComponent || !world.has(ids.fixed, e))) partEntities.insert(e);
+                return;
+            }
+            const Collider* own = world.get(c.collider, body);
+            if (collider->trigger && !(own && own->trigger)) return;  // a zone of its own
+            partEntities.insert(e);
+            if (world.has(ids.character, body)) return;  // a character is its own capsule
+            const Transform* t = world.get(c.transform, e);
+            parts[body].push_back(partOf(world, ids, e, *collider, t ? t->scale : Vec3{1.0f, 1.0f, 1.0f}, colliderPlace(world, c, e)));
+        });
+        for (auto& [body, list] : parts)
+            std::sort(list.begin(), list.end(), [](const ColliderPart& a, const ColliderPart& b) { return a.entity < b.entity; });
+    }
+
     // ---- bodies
+
+    static bool identity(const ColliderPlace& p) { return lengthSq(p.position) == 0.0f && p.rotation.w == 1.0f; }
+    static void shapeKeys(const std::vector<ColliderPart>& shapes, ShapeUse use, uint64_t& shape, uint64_t& place) {
+        shape = static_cast<uint64_t>(use);
+        place = 0;
+        for (const ColliderPart& p : shapes) {
+            shape = hashCombine(hashCombine(shape, colliderKey(p.collider, p.scale)), p.entity);
+            if (shapes.size() > 1 || !identity(p.place)) place = hashCombine(place, placeKey(p.place));
+        }
+    }
 
     // Wakes up the bodies that touch this one (server: clients simulate nothing).
     void wakeAround(JPH::BodyID id) {
@@ -670,7 +494,41 @@ struct JoltPhysicsWorld::Impl {
         bi().ActivateBodiesInAABox(box, MovingOnlyBroadPhase(), {});
     }
 
-    void syncBody(EntityId e, const Collider& collider, const Transform& t, RigidBody* rb, bool characterProxy,
+    // The shape of a living body follows its colliders: the body, its speed and its joints stay. Parts that only move (a
+    // turret on a tank) are moved in place, without shifting the body's center of mass.
+    void syncShape(BodyRec& rec, const std::vector<ColliderPart>& shapes, ShapeUse use, const RigidBody* rb, Vec3 scale) {
+        uint64_t shapeKey = 0, placeKey = 0;
+        shapeKeys(shapes, use, shapeKey, placeKey);
+        if (rec.shapeKey == shapeKey && rec.placeKey == placeKey) return;
+        const bool dynamic = rec.motion == JPH::EMotionType::Dynamic;
+        const JPH::EActivation wake = dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate;
+        const bool onlyMoved = rec.shapeKey == shapeKey && shapes.size() > 1;
+        rec.shapeKey = shapeKey;
+        rec.placeKey = placeKey;
+        if (!dynamic) wakeAround(rec.id);  // (what lay on the old shape)
+        if (onlyMoved && rec.movable) {
+            const JPH::Vec3 center = bi().GetShape(rec.id)->GetCenterOfMass();  // (it stays where it was)
+            movePartsTo(*rec.movable, shapes);
+            bi().NotifyShapeChanged(rec.id, center, false, wake);
+            if (!dynamic) wakeAround(rec.id);
+            return;
+        }
+        rec.movable = onlyMoved ? movableCompoundShape(shapes, use) : nullptr;
+        JoltShape shape = rec.movable ? JoltShape(rec.movable.GetPtr()) : compoundShape(shapes, use);
+        if (dynamic && rb) shape = physics::withCenterOfMass(shape, *rb, scale);
+        dropJointsOf(rec.id);  // their frames count from the center of mass, which moves: made again from where they were first joined
+        bi().SetShape(rec.id, shape, false, wake);
+        bi().SetUserData(rec.id, physics::bodyUserData(static_cast<EntityId>(bi().GetUserData(rec.id)), shapes[0].entity));
+        if (dynamic && rb) {
+            JPH::BodyLockWrite lock(system.GetBodyLockInterface(), rec.id);
+            if (lock.Succeeded()) physics::applyMass(lock.GetBody(), *rb);
+        } else {
+            wakeAround(rec.id);
+        }
+    }
+
+    // `shapes`: every shape of the body (a character's proxy has its capsule instead).
+    void syncBody(EntityId e, const std::vector<ColliderPart>& shapes, uint32_t layer, const Transform& t, RigidBody* rb, bool characterProxy,
                   const CharacterController* cc, float dt, const PhysicsSurface* surface = nullptr) {
         JPH::EMotionType motion = JPH::EMotionType::Static;
         if (characterProxy) motion = JPH::EMotionType::Kinematic;
@@ -682,15 +540,22 @@ struct JoltPhysicsWorld::Impl {
         // Clients simulate nothing: whatever moves on the server is a kinematic proxy here.
         if (role == Role::Client && motion == JPH::EMotionType::Dynamic) motion = JPH::EMotionType::Kinematic;
 
+        // Clients collide with what the server simulates: the hull of a dynamic body's mesh.
+        const ShapeUse use = characterProxy || !rb || motion == JPH::EMotionType::Static            ? (characterProxy ? ShapeUse::Kinematic : ShapeUse::Fixed)
+                             : static_cast<BodyMotion>(rb->motion) == BodyMotion::Dynamic ? ShapeUse::Dynamic
+                                                                                          : ShapeUse::Kinematic;
         uint64_t key = characterProxy ? hashCombine(hashCombine(hashBytes(cc, 2 * sizeof(float)), cc->layer), 0xC4A2u)
-                                      : colliderKey(collider, t.scale, static_cast<uint32_t>(motion));
+                                      : hashCombine(layer, static_cast<uint64_t>(motion));
         const bool dynamic = motion == JPH::EMotionType::Dynamic;
-        if (dynamic && lengthSq(rb->centerOfMass) > 0.0f) key = hashCombine(key, hashBytes(&rb->centerOfMass, sizeof(Vec3)));
+        if (dynamic && lengthSq(rb->centerOfMass) > 0.0f) {
+            const Vec3 com{rb->centerOfMass.x * t.scale.x, rb->centerOfMass.y * t.scale.y, rb->centerOfMass.z * t.scale.z};
+            key = hashCombine(key, hashBytes(&com, sizeof(Vec3)));
+        }
         const physics::SurfaceValues values = physics::surfaceOf(rb, surface, settings);
         const uint64_t mass = dynamic ? physics::massKey(*rb) : 0, tuning = physics::tuningKey(rb, values);
         if (rb && role == Role::Server) contacts.setReporting(e, rb->reportContacts != 0);
         auto it = bodies.find(e);
-        if (it != bodies.end() && it->second.key != key) {  // shape / motion edited: rebuild
+        if (it != bodies.end() && it->second.key != key) {  // motion, layer, ... edited: rebuild
             if (rb && it->second.motion == JPH::EMotionType::Dynamic && !dynamic) rb->angularVelocity = {};  // (not to spin on when it is let go)
             removeBody(it->second);
             bodies.erase(it);
@@ -699,12 +564,11 @@ struct JoltPhysicsWorld::Impl {
 
         const JPH::Quat rotation = toJ(t.rotation);
         if (it == bodies.end()) {
-            JPH::RefConst<JPH::Shape> shape = characterProxy ? makeCharacterShape(cc->radius, cc->height)
-                                                             : sharedShape(collider, t.scale, motion == JPH::EMotionType::Dynamic);
+            JoltShape shape = characterProxy ? characterShape(cc->radius, cc->height) : compoundShape(shapes, use);
             if (dynamic) shape = physics::withCenterOfMass(shape, *rb, t.scale);
             JPH::BodyCreationSettings s(shape, toJR(t.position), rotation, motion,
-                                        Layers::encode(characterProxy ? cc->layer : collider.layer, motion != JPH::EMotionType::Static));
-            s.mUserData = e;
+                                        Layers::encode(characterProxy ? cc->layer : layer, motion != JPH::EMotionType::Static));
+            s.mUserData = physics::bodyUserData(e, characterProxy ? e : shapes[0].entity);
             // the mass comes from applyMass below; of what is not simulated it does not matter (a mesh has none)
             s.mOverrideMassProperties = JPH::EOverrideMassProperties::MassAndInertiaProvided;
             s.mMassPropertiesOverride.mMass = 1.0f;
@@ -725,6 +589,7 @@ struct JoltPhysicsWorld::Impl {
             BodyRec rec;
             rec.id = body->GetID();
             rec.key = key;
+            if (!characterProxy) shapeKeys(shapes, use, rec.shapeKey, rec.placeKey);
             rec.motion = motion;
             rec.lockRotation = rb && rb->lockRotation;
             rec.position = t.position;
@@ -740,6 +605,7 @@ struct JoltPhysicsWorld::Impl {
 
         BodyRec& rec = it->second;
         rec.seen = true;
+        if (!characterProxy) syncShape(rec, shapes, use, rb, t.scale);
         if (rec.mass != mass || rec.tuning != tuning) {  // edited: it goes on with the new values
             if (rec.mass != mass) {
                 JPH::BodyLockWrite lock(system.GetBodyLockInterface(), rec.id);
@@ -829,11 +695,19 @@ struct JoltPhysicsWorld::Impl {
         if (!ids.surface) return;
         contacts.beginSurfaces();
         for (EntityId e : world.entitiesWith(ids.surface.id)) {
-            const auto* t = static_cast<const Transform*>(world.get(ids.transform.id, e));
+            const bool part = partEntities.count(e) != 0;  // a shape of another entity's body with a surface of its own
+            const EntityId body = part ? colliderBody(world, ids.parts, e) : e;
+            const auto* t = world.alive(body) ? static_cast<const Transform*>(world.get(ids.transform.id, body)) : nullptr;
             if (!t) continue;
             Transform shown = *t;
-            if (role == Role::Client && pose && *pose) (*pose)(e, shown);
-            contacts.setSurface(e, *static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)), shown.position, shown.rotation);
+            if (role == Role::Client && pose && *pose) (*pose)(body, shown);
+            if (part) {
+                const ColliderPlace place = colliderPlace(world, ids.parts, e);
+                const Quat turn = me::normalize(shown.rotation);
+                shown.position = shown.position + rotate(turn, place.position);
+                shown.rotation = turn * place.rotation;
+            }
+            contacts.setSurface(e, *static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)), shown.position, shown.rotation, part ? body : kInvalidEntity);
         }
         for (EntityId e : contacts.endSurfaces())
             if (const auto it = bodies.find(e); it != bodies.end()) {
@@ -886,7 +760,7 @@ struct JoltPhysicsWorld::Impl {
     // ---- characters
 
     CharRec* createCharacter(EntityId e, const CharacterController& cc, const Transform& t) {
-        auto shape = makeCharacterShape(cc.radius, cc.height);
+        auto shape = characterShape(cc.radius, cc.height);
         JPH::Ref<JPH::CharacterVirtualSettings> s = new JPH::CharacterVirtualSettings();
         s->mShape = shape;
         s->mMaxSlopeAngle = cc.maxSlope;
@@ -1548,16 +1422,18 @@ struct JoltPhysicsWorld::Impl {
         rec.inside.clear();
     }
 
-    void syncTrigger(EntityId e, const Collider& collider, const Transform& t) {
-        const uint64_t key = colliderKey(collider, t.scale, 0xF00Du);
+    void syncTrigger(EntityId e, const std::vector<ColliderPart>& shapes, uint32_t layer, const Transform& t) {
+        uint64_t key = 0, places = 0;
+        shapeKeys(shapes, ShapeUse::Fixed, key, places);
+        key = hashCombine(key, places);
         TriggerRec& rec = triggers[e];
         if (!rec.shape || rec.key != key) {
-            rec.shape = sharedShape(collider, t.scale, false);
+            rec.shape = compoundShape(shapes, ShapeUse::Fixed);
             rec.key = key;
         }
         rec.position = t.position;
         rec.rotation = t.rotation;
-        rec.layer = collider.layer;
+        rec.layer = layer;
         rec.seen = true;
     }
 
@@ -1653,46 +1529,42 @@ void JoltPhysicsWorld::sync(World& world, float dt, const PoseSource* pose, Enti
             } else {
                 Transform shown = *t;
                 if (pose && *pose) (*pose)(e, shown);
-                im.syncBody(e, Collider{}, shown, nullptr, true, cc, dt);
+                im.syncBody(e, {}, 0, shown, nullptr, true, cc, dt);
             }
         }
     }
 
-    // Mesh colliders without a mesh of their own collide with the entity's Model (package
-    // me.rendering: found by name, physics does not link the renderer).
-    const ComponentId modelId = ids.model;
-    uint32_t modelMeshOffset = UINT32_MAX;
-    if (modelId != kInvalidComponent)
-        for (const FieldDesc& f : reg.get(modelId).fields)
-            if (f.name == "mesh" && f.kind == FieldKind::Asset && f.size == sizeof(uint64_t)) modelMeshOffset = f.offset;
-
+    im.collectParts(world, ids);
     im.jointContacts.ignored.clear();
-    for (EntityId e : world.entitiesWith(colliderId)) {
-        if (const auto* c = static_cast<const Collider*>(world.get(colliderId, e)); c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
-        if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
+    // `own`: the entity's own Collider (null: a body made of parts only).
+    auto sync = [&](EntityId e, const Collider* own) {
         const auto* t = static_cast<const Transform*>(world.get(transformId, e));
-        if (!t) continue;
-        const auto* collider = static_cast<const Collider*>(world.get(colliderId, e));
-        if (collider->trigger) {  // a zone: no body (nothing collides with it), only its shape where the entity is
-            Transform shown = *t;
+        if (!t) return;
+        im.shapes.clear();
+        if (own) im.shapes.push_back(im.partOf(world, ids, e, *own, t->scale, {}));
+        if (!im.parts.empty())
+            if (const auto it = im.parts.find(e); it != im.parts.end()) im.shapes.insert(im.shapes.end(), it->second.begin(), it->second.end());
+        if (im.shapes.empty()) return;
+        const uint32_t layer = im.shapes[0].collider.layer;
+        Transform shown = *t;
+        if (own && own->trigger) {  // a zone: no body (nothing collides with it), only its shape where the entity is
             if (im.role == Role::Client && pose && *pose) (*pose)(e, shown);  // zones may move (attached to something)
-            Collider resolved = *collider;
-            if (resolved.shape == static_cast<uint32_t>(ColliderShape::Mesh) && resolved.mesh == 0 && modelMeshOffset != UINT32_MAX)
-                if (const auto* model = static_cast<const uint8_t*>(world.get(modelId, e))) std::memcpy(&resolved.mesh, model + modelMeshOffset, sizeof(uint64_t));
-            im.syncTrigger(e, resolved, shown);
-            continue;
-        }
-        Collider resolved;
-        if (collider->shape == static_cast<uint32_t>(ColliderShape::Mesh) && collider->mesh == 0 && modelMeshOffset != UINT32_MAX) {
-            resolved = *collider;
-            if (const auto* model = static_cast<const uint8_t*>(world.get(modelId, e))) std::memcpy(&resolved.mesh, model + modelMeshOffset, sizeof(uint64_t));
-            collider = &resolved;
+            im.syncTrigger(e, im.shapes, layer, shown);
+            return;
         }
         auto* rb = rigidBodyId != kInvalidComponent ? static_cast<RigidBody*>(world.get(rigidBodyId, e)) : nullptr;
-        Transform shown = *t;
         if (im.role == Role::Client && rb && rb->motion != static_cast<uint32_t>(BodyMotion::Static) && pose && *pose) (*pose)(e, shown);
-        im.syncBody(e, *collider, shown, rb, false, nullptr, dt, ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr);
+        im.syncBody(e, im.shapes, layer, shown, rb, false, nullptr, dt, ids.surface ? static_cast<const PhysicsSurface*>(world.get(ids.surface.id, e)) : nullptr);
+    };
+    for (EntityId e : world.entitiesWith(colliderId)) {
+        const auto* c = static_cast<const Collider*>(world.get(colliderId, e));
+        if (c->body != kInvalidEntity && im.partEntities.count(e)) continue;  // a shape of another entity's body
+        if (c->ignore != kInvalidEntity) im.jointContacts.ignored[e] = {c->ignore, c->internal != 0};
+        if (characterId != kInvalidComponent && world.has(characterId, e)) continue;  // the character is its collision
+        sync(e, c);
     }
+    for (const auto& [body, list] : im.parts)
+        if (!world.has(colliderId, body)) sync(body, nullptr);
 
     // Terrains (package me.terrain: found by name, physics does not link it): a height field each,
     // unless the entity has a Collider of its own.
@@ -1945,6 +1817,7 @@ bool JoltPhysicsWorld::raycast(Vec3 origin, Vec3 direction, float maxDistance, R
     hit.point = fromJ(point);
     hit.normal = fromJ(body.GetWorldSpaceSurfaceNormal(result.mSubShapeID2, point));
     hit.distance = result.mFraction * maxDistance;
+    hit.part = physics::partOf(body, result.mSubShapeID2);
     return true;
 }
 
@@ -2016,6 +1889,7 @@ bool JoltPhysicsWorld::sphereCast(Vec3 origin, float radius, Vec3 direction, flo
     hit.point = fromJ(r.mContactPointOn2);
     hit.normal = fromJ((-r.mPenetrationAxis).NormalizedOr(JPH::Vec3::sAxisY()));
     hit.distance = r.mFraction * maxDistance;
+    hit.part = physics::partOf(lock.GetBody(), r.mSubShapeID2);
     return true;
 }
 
@@ -2027,7 +1901,7 @@ size_t JoltPhysicsWorld::raycastAll(Vec3 origin, Vec3 direction, float maxDistan
 
 size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out,
                                       size_t capacity, EntityId ignore, uint32_t layerMask) const {
-    const JPH::RefConst<JPH::Shape> shape = sharedShape(collider, {1, 1, 1}, true);
+    const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     return physics::castHits(impl_->system, *shape, start, direction, maxDistance, LayerMaskFilter(layerMask),
                              IgnoreEntityFilter(ignore, impl_->jointContacts.ignored), out, capacity);
@@ -2035,7 +1909,7 @@ size_t JoltPhysicsWorld::castCollider(const Collider& collider, Vec3 position, Q
 
 size_t JoltPhysicsWorld::overlapCollider(const Collider& collider, Vec3 position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore,
                                          uint32_t layerMask) const {
-    const JPH::RefConst<JPH::Shape> shape = sharedShape(collider, {1, 1, 1}, true);
+    const JPH::RefConst<JPH::Shape> shape = colliderShape(collider, {1, 1, 1}, ShapeUse::Dynamic);
     const JPH::RMat44 com = JPH::RMat44::sRotationTranslation(toJ(rotation), toJR(position)).PreTranslated(shape->GetCenterOfMass());
     return overlapShape(impl_->system, impl_->jointContacts.ignored, *shape, com, out, capacity, ignore, layerMask);
 }
@@ -2099,8 +1973,5 @@ bool JoltPhysicsWorld::bodyState(EntityId e, BodyState& out) const {
     out.sleeping = !body.IsActive();
     return true;
 }
-
-void registerPhysicsAssetLoaders() { shapeLoaders().ensure(); }
-void unregisterPhysicsAssetLoaders() { shapeLoaders().remove(); }
 
 }  // namespace me

@@ -691,6 +691,95 @@ void testQueries() {
     CHECK(s.physics.overlapCollider(person, {0, -0.2f, 0}, {}, found, 8) == 1 && found[0] == ground);
 }
 
+// Bodies of several colliders (Collider.body, docs/design/collider-shapes.md) with what a RigidBody and a PhysicsSurface say.
+void testParts() {
+    const auto part = [](Scene& s, EntityId body, Vec3 center, Vec3 size) {
+        const EntityId e = s.world.create();
+        Collider c;
+        c.size = size;
+        c.center = center;
+        c.body = body;
+        *s.world.add<Collider>(e) = c;
+        return e;
+    };
+    {  // two pads of one floor, one of them ice: the same box stops on one and slides on the other
+        Scene s;
+        const EntityId floor = s.world.create();
+        s.world.add<Transform>(floor);
+        const EntityId rough = part(s, floor, {0, -0.5f, 0}, {40, 1, 10}), ice = part(s, floor, {0, -0.5f, 20}, {40, 1, 10});
+        s.surface(rough).friction = 1.0f;
+        PhysicsSurface& slippery = s.surface(ice);
+        slippery.friction = 0.0f;
+        slippery.frictionCombine = static_cast<uint32_t>(SurfaceCombine::Minimum);
+        const EntityId a = s.box({0, 0.5f, 0}, {1, 1, 1}), b = s.box({0, 0.5f, 20}, {1, 1, 1});
+        for (EntityId e : {a, b}) {
+            s.body(e, 10.0f).friction = 0.6f;
+            s.at<RigidBody>(e).velocity = {4, 0, 0};
+        }
+        s.run(2.0f);
+        CHECK(s.position(a).x < 2.0f);
+        CHECK_NEAR(s.position(b).x, 8.0f, 0.5f);
+        // a belt under one part only
+        s.surface(rough).velocity = {0, 0, 1};
+        s.run(1.0f);
+        CHECK(s.position(a).z > 0.5f);
+        CHECK_NEAR(s.position(b).z, 20.0f, 0.05f);
+        // every hit names the body and the part, also for a body without a collider of its own
+        RaycastHit hits[4];
+        const size_t n = s.physics.raycastAll({12, 5, 20}, {0, -1, 0}, 20.0f, hits, 4);
+        CHECK(n == 1 && hits[0].entity == floor && hits[0].part == ice);
+        Collider probe;
+        probe.shape = static_cast<uint32_t>(ColliderShape::Cylinder);
+        probe.radius = 0.5f, probe.height = 0.2f, probe.center = {};
+        CHECK(s.physics.castCollider(probe, {12, 5, 0}, {}, {0, -1, 0}, 20.0f, hits, 4) == 1 && hits[0].entity == floor && hits[0].part == rough);
+        CHECK_NEAR(hits[0].distance, 4.9f, 0.02f);
+        // the last part left still answers for itself
+        s.world.destroy(rough);
+        s.tick();
+        CHECK(s.physics.raycastAll({12, 5, 20}, {0, -1, 0}, 20.0f, hits, 4) == 1 && hits[0].entity == floor && hits[0].part == ice);
+        CHECK(s.physics.raycastAll({12, 5, 0}, {0, -1, 0}, 20.0f, hits, 4) == 0);
+    }
+    {  // center of mass and mass follow the shapes; centerOfMass comes on top, and stays when a part is added or moved
+        Scene s;
+        const EntityId e = s.world.create();
+        s.world.add<Transform>(e)->position = {0, 10, 0};
+        RigidBody& rb = s.body(e, 8.0f);
+        rb.gravityScale = 0.0f;
+        rb.centerOfMass = {0, -1, 0};
+        const EntityId left = part(s, e, {-1, 0, 0}, {1, 1, 1});
+        part(s, e, {1, 0, 0}, {1, 1, 1});
+        s.tick();
+        BodyState state = s.state(e);
+        CHECK_NEAR(state.mass, 8.0f, 1e-3f);
+        CHECK_NEAR(length(state.centerOfMass - Vec3{0, 9, 0}), 0.0f, 1e-3f);
+        s.at<RigidBody>(e).velocity = {0, 0, 3};
+        s.tick();
+        part(s, e, {4, 0, 0}, {1, 1, 1});  // a third of the volume at x = 4
+        s.tick();
+        state = s.state(e);
+        CHECK_NEAR(state.mass, 8.0f, 1e-3f);
+        CHECK_NEAR(state.centerOfMass.x, 4.0f / 3.0f, 1e-3f);
+        CHECK_NEAR(state.centerOfMass.y, 9.0f, 1e-3f);
+        CHECK_NEAR(state.velocity.z, 3.0f, 0.02f);
+        s.at<Collider>(left).size = {2, 1, 1};  // resized in place
+        s.tick();
+        CHECK_NEAR(s.state(e).centerOfMass.x, (-2.0f + 1.0f + 4.0f) / 4.0f, 1e-3f);
+        CHECK_NEAR(s.state(e).velocity.z, 3.0f, 0.02f);
+    }
+    {  // what slept on a static body wakes up when the part under it goes
+        Scene s;
+        const EntityId floor = s.floor(-5.0f);
+        const EntityId shelf = part(s, floor, {0, 5.0f, 0}, {4, 1, 4});
+        const EntityId e = s.box({0, 0.55f, 0}, {1, 1, 1});
+        s.body(e, 5.0f);
+        s.run(3.0f);
+        CHECK(s.state(e).sleeping && s.position(e).y > -0.2f);
+        s.world.destroy(shelf);
+        s.run(2.0f);
+        CHECK(s.position(e).y < -3.0f);
+    }
+}
+
 void testSettings() {
     PhysicsSettings p;
     p.solverIterations = 20;
@@ -735,6 +824,7 @@ int main(int argc, char** argv) {
         {"one-way platforms", testOneWay},
         {"collision events", testCollisionEvents},
         {"queries that return every hit", testQueries},
+        {"bodies of several colliders", testParts},
         {"settings", testSettings},
     };
     for (const Test& test : tests) {

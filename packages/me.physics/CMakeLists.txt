@@ -2,11 +2,11 @@
 # client prediction support; collider tools in the editor.
 me_add_package(
     TARGET me_physics
-    SOURCES src/JoltPhysicsWorld.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
+    SOURCES src/JoltPhysicsWorld.cpp src/ColliderShapes.cpp src/BodySettings.cpp src/ContactRules.cpp src/ShapeQueries.cpp src/PhysicsSettings.cpp src/PhysicsPackage.cpp src/PhysicsExports.cpp
     PRIVATE_LINK Jolt
     RUNTIME_FACTORY createPhysicsPackage
     EDITOR_TARGET me_physics_editor
-    EDITOR_SOURCES editor/PhysicsEditor.cpp
+    EDITOR_SOURCES editor/PhysicsEditor.cpp editor/ColliderEditor.cpp
     EDITOR_FACTORY createPhysicsEditor)
 
 if(ME_BUILD_TESTS)
