@@ -443,6 +443,23 @@ public:
         }
         const std::string fragmentBody = stageBody() + "    // #node " + std::to_string(preview ? originOf(previewNode) : sm ? sm : fm) + " Fragment\n" + surface;
 
+        // --- where the material's textures are in the renderer's texture table (ME_TEXTURE_TABLE=1: one draw then covers
+        // materials with different textures); left out when the block has no room, the shader then has no such stages
+        int textureIndices = -1;
+        const size_t textures = static_cast<size_t>(
+            std::count_if(properties.begin(), properties.end(), [](const ShaderProperty& p) { return p.type == ShaderPropertyType::Texture2D; }));
+        if (!fullScreen && textures > 0 && textures <= kMaxMaterialTextures && (properties.size() + (textures + 3) / 4 + 1) * 16 <= kMaxMaterialBytes) {
+            textureIndices = static_cast<int>(properties.size());
+            for (size_t i = 0; i < (textures + 3) / 4; ++i) {
+                ShaderProperty sp;
+                sp.name = "Texture indices " + std::to_string(i);
+                sp.reference = kTextureIndicesReference + std::to_string(i);
+                sp.type = ShaderPropertyType::Vector4;
+                sp.exposed = false;
+                properties.push_back(std::move(sp));
+            }
+        }
+
         // --- per-entity values (MaterialValues component): the renderer writes the material's handle
         // into a hidden property, which tells the values of the material apart from another material's
         int materialId = -1;
@@ -475,24 +492,36 @@ public:
         src << "struct MEMaterial\n{\n    float4 p[" << std::max<size_t>(1, properties.size()) << "];\n};\n";
         src << "[[vk::binding(1, 0)]] ConstantBuffer<MEMaterial> meMaterial;\n";
         if (materialId >= 0) {
-            // Property reads go through meProperty(): an entity's own values (component MaterialValues) are a
-            // copy of the block in meMaterialOverrides, selected per instance by me_graph_main.slang.
+            // Property reads go through meProperty(): the block of the instance's material, or an entity's own copy of it
+            // (component MaterialValues), is in meMaterialOverrides, selected per instance by me_graph_main.slang.
             src << "#define ME_MATERIAL_OVERRIDES 1\n#define ME_MATERIAL_ID " << materialId
                 << "u\n"
                    "[[vk::binding(25, 0)]] StructuredBuffer<float4> meMaterialOverrides;\n"
-                   "static uint meMaterialOverride = 0u;  // first float4 of this instance's values + 1 (0: the material's)\n"
+                   "static uint meMaterialOverride = 0u;  // first float4 of this instance's values + 1 (0: meMaterial)\n"
                    "void meSelectMaterialOverride(float first)\n{\n"
                    "    uint o = uint(first);\n"
-                   "    // only values made for this material (a renderer feature may draw the entity with another one)\n"
+                   "    // only values of the material being drawn (a renderer feature may draw the entity with another one);\n"
+                   "    // a draw of several materials says so with an id below 0\n"
                    "    float4 id = meMaterialOverrides[max(o, 1u) - 1u + ME_MATERIAL_ID];\n"
-                   "    meMaterialOverride = o != 0u && id.x == meMaterial.p[ME_MATERIAL_ID].x ? o : 0u;\n}\n"
+                   "    float drawn = meMaterial.p[ME_MATERIAL_ID].x;\n"
+                   "    meMaterialOverride = o != 0u && (drawn < 0.0 || id.x == drawn) ? o : 0u;\n}\n"
                    "float4 meProperty(uint k)\n{\n"
                    "    float4 own = meMaterialOverrides[max(meMaterialOverride, 1u) - 1u + k];\n"
                    "    return meMaterialOverride != 0u ? own : meMaterial.p[k];\n}\n";
         }
+        if (textureIndices >= 0) {
+            src << "#ifdef ME_TEXTURE_TABLE  // the textures of every material in one table (Full tier)\n"
+                   "[[vk::binding(0, 3)]] Sampler2D meTextures[];\n";
+            for (const ShaderProperty& p : properties)
+                if (p.type == ShaderPropertyType::Texture2D)
+                    src << "#define meTexture" << p.slot << " meTextures[NonUniformResourceIndex(uint(meProperty(" << textureIndices + p.slot / 4 << "u)."
+                        << "xyzw"[p.slot % 4] << "))]\n";
+            src << "#else\n";
+        }
         for (const ShaderProperty& p : properties)
             if (p.type == ShaderPropertyType::Texture2D)
                 src << "[[vk::binding(" << p.slot << ", 1)]] Sampler2D meTexture" << p.slot << ";  // " << p.reference << "\n";
+        if (textureIndices >= 0) src << "#endif\n";
         src << "\n";
         for (const std::string& key : globalOrder) src << globals[key] << "\n";
         src << "struct SGVertexOut\n{\n    float3 position;\n    float3 normal;\n    float3 tangent;\n};\n\n";
@@ -792,6 +821,8 @@ CodeGenResult generate(const Graph& graph, const CodeGenOptions& options) {
         sh.state.alphaClip = false;
         sh.state.vertexOffset = false;
     }
+    sh.state.instancedMaterials = !sh.state.fullScreen;
+    sh.state.bindPose = r.source.find("IN.bindPositionOS") != std::string::npos || r.source.find("IN.bindNormalOS") != std::string::npos;
     sh.properties = gen.properties;
     sh.uniformBytes = static_cast<uint32_t>(std::max<size_t>(1, gen.properties.size()) * 16);
     sh.textureCount = 0;

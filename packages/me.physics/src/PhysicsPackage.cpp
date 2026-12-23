@@ -36,7 +36,30 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
                                                 ME_FIELD(RigidBody, lockRotation, UInt, None),
                                                 ME_FIELD(RigidBody, velocity, Vec3, None),
                                                 ME_FIELD(RigidBody, minInertia, Float, None),
+                                                ME_FIELD(RigidBody, angularVelocity, Vec3, None),
+                                                ME_FIELD(RigidBody, lockAxes, UInt, None),
+                                                ME_FIELD(RigidBody, continuous, UInt, None),
+                                                ME_FIELD(RigidBody, centerOfMass, Vec3, None),
+                                                ME_FIELD(RigidBody, inertiaScale, Float, None),
+                                                ME_FIELD(RigidBody, maxSpeed, Float, None),
+                                                ME_FIELD(RigidBody, maxAngularSpeed, Float, None),
+                                                ME_FIELD(RigidBody, allowSleep, UInt, None),
+                                                ME_FIELD(RigidBody, gyroscopic, UInt, None),
+                                                ME_FIELD(RigidBody, smoothContacts, UInt, None),
+                                                ME_FIELD(RigidBody, iterations, UInt, None),
+                                                ME_FIELD(RigidBody, positionIterations, UInt, None),
+                                                ME_FIELD(RigidBody, reportContacts, UInt, None),
                                             });
+    // How things slide and bounce is simulated on the server; what carries or lets through a character is predicted.
+    registry.add<PhysicsSurface>(kPhysicsSurfaceName, {
+                                                          ME_FIELD(PhysicsSurface, friction, Float, None),
+                                                          ME_FIELD(PhysicsSurface, restitution, Float, None),
+                                                          ME_FIELD(PhysicsSurface, frictionCombine, UInt, None),
+                                                          ME_FIELD(PhysicsSurface, restitutionCombine, UInt, None),
+                                                          ME_FIELD(PhysicsSurface, velocity, Vec3, Reliable),
+                                                          ME_FIELD(PhysicsSurface, spin, Vec3, Reliable),
+                                                          ME_FIELD(PhysicsSurface, oneWay, Vec3, Reliable),
+                                                      });
     registry.add<CharacterController>(kCharacterControllerName,
                                       {
                                           ME_FIELD(CharacterController, radius, Float, Reliable),
@@ -119,6 +142,7 @@ void registerPhysicsComponents(ComponentRegistry& registry) {
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kColliderName, "Physics");
     registry.setCategory(kRigidBodyName, "Physics");
+    registry.setCategory(kPhysicsSurfaceName, "Physics");
     registry.setCategory(kCharacterControllerName, "Physics");
     registry.setCategory(kJointName, "Physics");
     registry.setCategory(kSplineName, "Physics");

@@ -61,9 +61,18 @@ public:
         return material < materials_.size() ? shadowPipelineFor(materials_[material].shader) : rhi::Pipeline{};
     }
     /// Set 1 of a material: its textures ({} until a frame that uses the material has prepared it: useMaterial).
+    /// Materials with the same textures share one. Shader graphs' mesh materials read their textures from textureTable()
+    /// instead, where there is one.
     rhi::ResourceSet materialTextureSet(MaterialHandle material) const {
         return material < materials_.size() ? materials_[material].textures : rhi::ResourceSet{};
     }
+    /// Whether the pipelines of a material read textureTable(): bind it as set 3 with them.
+    bool usesTextureTable(MaterialHandle material) const {
+        return material < materials_.size() && shaders_[materials_[material].shader].meta->textureTable;
+    }
+    /// Set 3 of pipelineLayout(): the textures of all materials in one array (docs/design/draw-call-batching.md). {} without
+    /// rhi::Caps::resourceTables. Another one after it grew: ask while recording.
+    rhi::ResourceSet textureTable() const;
 
 protected:
     MaterialSystem() = default;
@@ -74,7 +83,9 @@ protected:
         uint8_t missingPipeline = 0;      // MaterialFile::missingPipeline (0: the renderer's policy)
         MaterialFile values;
         std::vector<uint8_t> block;       // property values (texel sizes filled in)
-        rhi::ResourceSet textures = {};
+        rhi::ResourceSet textures = {};   // set 1: shared by the materials with these textures (textureSets_)
+        uint64_t textureKey = 0;          // of textures
+        std::vector<uint32_t> places;     // its textures in the texture table
         uint64_t asset = 0;               // 0: default or transient
         bool alive = false;
         bool dirty = true;                // descriptor set / block to (re)build
@@ -83,6 +94,10 @@ protected:
     void prepareMaterial(GpuMaterial& material);
     void dropAssetMaterials();
     void freeSetLater(rhi::ResourceSet set);
+    void releaseTextures(GpuMaterial& material);
+    // One draw can cover several materials when they have the same key: the same shader, reading its values per instance,
+    // and the same resource sets (docs/design/draw-call-batching.md). 0: only itself.
+    uint64_t batchKey(MaterialHandle material) const;
     // Material pipelines: skipped while compiling (MissingPipelinePolicy::SkipUntilReady)?
     bool skipsMissing(MaterialHandle material) const {
         const uint8_t m = materials_[material].missingPipeline;
@@ -91,6 +106,12 @@ protected:
     // A material pipeline is about to be made during gameplay: compiled in the background (skip policy)?
     bool backgroundFor(MaterialHandle material) const;
 
+    struct TextureSet {
+        rhi::ResourceSet set;
+        uint32_t uses = 0;
+    };
+    std::unordered_map<uint64_t, TextureSet> textureSets_;  // by their textures and samplers
+    rhi::ResourceSetLayout textureTableLayout_ = {};
     rhi::ResourceSetPool descriptorPool_ = {};
     std::shared_ptr<rhi::ResourceSetPool> poolRef_;  // shared with deferred frees
     MaterialHandle errorMaterial_ = 0;

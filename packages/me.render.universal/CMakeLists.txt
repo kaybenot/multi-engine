@@ -35,6 +35,7 @@ me_add_package(
         src/TexturePreview.cpp
         src/GpuDriven.cpp
         src/MeshArena.cpp
+        src/TextureTable.cpp
         src/UiTexturePass.cpp)
 
 # --- shaders -> one SPIR-V file per entry point: the grid (scene.slang) and the default
@@ -91,8 +92,9 @@ if(ME_BUILD_TESTS AND NOT ME_PLATFORM_WEB)
     add_executable(render_bench tests/RenderBench.cpp)
     target_include_directories(render_bench PRIVATE src ${PROJECT_SOURCE_DIR}/packages/me.terrain/render ${PROJECT_SOURCE_DIR}/packages/me.water/render
                                                      ${PROJECT_SOURCE_DIR}/packages/me.vfx/render ${PROJECT_SOURCE_DIR}/packages/me.render.deferred/src)
-    target_link_libraries(render_bench PRIVATE me_render me_render_deferred me_terrain me_water me_vfx me_profiler)
-    target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}")
+    target_link_libraries(render_bench PRIVATE me_render me_render_deferred me_terrain me_water me_vfx me_profiler me_shadergraph_core)
+    target_compile_definitions(render_bench PRIVATE ME_SHADER_DIR="${ME_SHADER_OUTPUT_DIR}" ME_TEST_SLANGC="${ME_SLANGC}"
+                                                    ME_TEST_SHADER_LIB="${ME_SHADER_LIB_DIR}")
     add_dependencies(render_bench me_shaders)
     me_warnings(render_bench)
     # Frame Debugger coverage (docs/design/profiler-frame-debugger.md §5.8): every pass, resource and

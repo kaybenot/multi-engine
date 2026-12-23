@@ -14,6 +14,7 @@
 namespace me::render {
 
 class MeshArena;
+class TextureTable;
 
 class GpuResources {
 public:
@@ -157,6 +158,7 @@ protected:
         uint32_t width = 1, height = 1;
         uint64_t asset = 0;
         bool renderTexture = false;  // what cameras draw into (a copy destination), not a file
+        uint64_t serial = 0;         // which image this is (handles of views are used again, serials are not)
     };
     void destroyBufferLater(Buffer& buffer);
     bool createBuffer(Buffer& out, const char* name, size_t bytes, rhi::BufferUsage usage, bool hostVisible);
@@ -175,6 +177,8 @@ protected:
     TextureHandle createRenderTexture(uint64_t assetId, uint32_t width, uint32_t height, TextureHandle slot = 0);
     std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> definedRenderTextures_;
     void destroyTexture(GpuTexture& texture);
+    uint64_t textureSerial_ = 0;  // the last one given to a texture
+    std::unique_ptr<TextureTable> textureTable_;  // the textures of all materials (null: the device has no resource tables)
 
     rhi::Device* ctx_ = nullptr;
     MeshLoader loader_;

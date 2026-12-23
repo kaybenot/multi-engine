@@ -162,6 +162,46 @@ public partial struct RigidBody : IComponent
     /// the limbs of a ragdoll) spin about their own line with almost no resistance, which makes stiff joints shake; this calms them.
     /// </summary>
     public float MinInertia;
+    /// <summary>rad/s around the world's axes. Kept up to date by the server; assign it to spin the body.</summary>
+    public Vector3 AngularVelocity;
+    /// <summary>
+    /// Axes of the world the body does not move along or turn around: a side view (<c>JointAxes.MoveZ | JointAxes.TurnX | JointAxes.TurnY</c>),
+    /// a crate on a rail. With all six it stands still like a kinematic body.
+    /// </summary>
+    /// <example>
+    /// <code>
+    /// World.Add(crate, new RigidBody { LockAxes = JointAxes.MoveZ | JointAxes.TurnX | JointAxes.TurnY });   // a 2D game
+    /// </code>
+    /// </example>
+    public JointAxes LockAxes;
+    /// <summary>
+    /// 1 = continuous collision detection: the body is swept along its path, so it does not pass through a wall thinner than
+    /// what it flies in one step. For bullets, balls and everything else that is small and fast; it costs more, but only while the
+    /// body moves far in a step. Dynamic bodies.
+    /// </summary>
+    public uint Continuous;
+    /// <summary>
+    /// Moves the center of mass from where the shape has it, in the entity's space (scaled by Transform.Scale). A low one keeps vehicles and boats upright.
+    /// </summary>
+    public Vector3 CenterOfMass;
+    /// <summary>Times the shape's moment of inertia: above 1 the body is harder to turn, below 1 easier.</summary>
+    public float InertiaScale;
+    /// <summary>The highest speed in m/s, which keeps a badly set up body from exploding; 0 = no limit.</summary>
+    public float MaxSpeed;
+    /// <summary>The highest turning speed in rad/s (47.12 = 7.5 turns a second); 0 = no limit. Raise it for fast wheels and propellers.</summary>
+    public float MaxAngularSpeed;
+    /// <summary>1 = the body falls asleep when it comes to rest and costs nothing until something touches it; 0 = always simulated.</summary>
+    public uint AllowSleep;
+    /// <summary>1 = long and flat bodies tumble in flight as real ones do (a thrown hammer, a spinning top).</summary>
+    public uint Gyroscopic;
+    /// <summary>1 = no bumps at the inner edges of a mesh floor, for rolling balls and sliding pucks. Costs more.</summary>
+    public uint SmoothContacts;
+    /// <summary>Solver passes over the speeds of this body and what it touches; 0 = Project Settings > Physics. More for high stacks and heavy things on light ones.</summary>
+    public uint Iterations;
+    /// <summary>Solver passes that push it apart from what it sank into; 0 = Project Settings > Physics.</summary>
+    public uint PositionIterations;
+    /// <summary>1 = the server emits <see cref="CollisionStarted"/> and <see cref="CollisionEnded"/> for what this body touches.</summary>
+    public uint ReportContacts;
 
     /// <summary>A dynamic body with default friction and damping, mass from its shape.</summary>
     public RigidBody()
@@ -176,7 +216,126 @@ public partial struct RigidBody : IComponent
         LockRotation = 0;
         Velocity = default;
         MinInertia = 0;
+        AngularVelocity = default;
+        LockAxes = JointAxes.None;
+        Continuous = 0;
+        CenterOfMass = default;
+        InertiaScale = 1;
+        MaxSpeed = 500f;
+        MaxAngularSpeed = 47.12f;
+        AllowSleep = 1;
+        Gyroscopic = 0;
+        SmoothContacts = 0;
+        Iterations = 0;
+        PositionIterations = 0;
+        ReportContacts = 0;
     }
+}
+
+/// <summary>How the values of two touching surfaces make one (<see cref="PhysicsSurface"/>). When the two differ, the higher mode is used.</summary>
+public enum SurfaceCombine : uint
+{
+    /// <summary>Friction: the square root of a × b. Restitution: the larger one.</summary>
+    Default = 0,
+    /// <summary>The average of both.</summary>
+    Average = 1,
+    /// <summary>The smaller one: ice, slippery whatever lies on it.</summary>
+    Minimum = 2,
+    /// <summary>a × b.</summary>
+    Multiply = 3,
+    /// <summary>The larger one: rubber, which grips (or bounces) whatever touches it.</summary>
+    Maximum = 4,
+}
+
+/// <summary>
+/// What a <see cref="Collider"/>'s surface is like: friction and bounce (also of static colliders, which have no
+/// <see cref="RigidBody"/>), a surface that moves (conveyor belts, turntables), and a platform open from one side. Belts and
+/// one-way platforms carry and let through characters too, predicted on the player's client.
+/// </summary>
+/// <example>
+/// <code>
+/// World.Add(belt, new PhysicsSurface { Velocity = new Vector3(2, 0, 0) });    // carries things along its own X at 2 m/s
+/// World.Add(ledge, new PhysicsSurface { OneWay = Vector3.UnitY });            // jump up through it, stand on it
+/// World.Add(ice, new PhysicsSurface { Friction = 0.02f, FrictionCombine = SurfaceCombine.Minimum });
+/// </code>
+/// </example>
+[Component("MultiEngine.PhysicsSurface")]
+public partial struct PhysicsSurface : IComponent
+{
+    /// <summary>Friction coefficient (0 = ice, 0.5 = default, 1 = rubber), in place of <see cref="RigidBody.Friction"/>.</summary>
+    public float Friction;
+    /// <summary>Bounciness, 0 (none) to 1 (keeps all its speed), in place of <see cref="RigidBody.Restitution"/>.</summary>
+    public float Restitution;
+    /// <summary>How its friction and that of what touches it make one.</summary>
+    public SurfaceCombine FrictionCombine;
+    /// <summary>The same for its bounciness.</summary>
+    public SurfaceCombine RestitutionCombine;
+    /// <summary>m/s in the entity's own space (not scaled): the surface moves, the entity does not. What lies on it is carried along.</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 Velocity;
+    /// <summary>rad/s around the entity's origin, in its own space: what lies on it is carried around (a turntable: Y).</summary>
+    [Sync(SyncMode.Reliable)] public Vector3 Spin;
+    /// <summary>
+    /// The direction (in the entity's own space) in which things pass through; from the other side they land on it. Y: a
+    /// platform to jump up through. Zero = solid.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public Vector3 OneWay;
+
+    /// <summary>A solid surface with friction 0.5 and no bounce.</summary>
+    public PhysicsSurface()
+    {
+        Friction = 0.5f;
+        Restitution = 0;
+        FrictionCombine = SurfaceCombine.Default;
+        RestitutionCombine = SurfaceCombine.Default;
+        Velocity = default;
+        Spin = default;
+        OneWay = default;
+    }
+}
+
+/// <summary>
+/// A body with <see cref="RigidBody.ReportContacts"/> = 1 touched something: impact sounds, damage, things that break. Emitted on the
+/// server after the physics step, once for a pair of bodies however many points they touch at; when both bodies ask, each gets its
+/// own. It ends with one <see cref="CollisionEnded"/>; falling asleep does not end it. Characters are found as what hit or was
+/// hit by the body.
+/// </summary>
+/// <example>
+/// <code>
+/// [Handler]
+/// void OnCollision(in CollisionStarted e)
+/// {
+///     if (e.Impulse > 200f &amp;&amp; World.Has&lt;Vase&gt;(e.Entity))   // N·s: how hard it hit
+///         World.Destroy(e.Entity);
+/// }
+/// </code>
+/// </example>
+[Event("MultiEngine.CollisionStarted")]
+public partial struct CollisionStarted : IEvent
+{
+    /// <summary>The body that reports its contacts.</summary>
+    public EntityId Entity;
+    /// <summary>What it touched.</summary>
+    public EntityId Other;
+    /// <summary>Where, in world space.</summary>
+    public Vector3 Point;
+    /// <summary>The surface normal of <see cref="Other"/> there, pointing towards <see cref="Entity"/>.</summary>
+    public Vector3 Normal;
+    /// <summary>How fast they came together along the normal, in m/s.</summary>
+    public float Speed;
+    /// <summary>How hard they hit, in N·s (an estimate for the two bodies alone; 0 when neither is dynamic).</summary>
+    public float Impulse;
+}
+
+/// <summary>Two bodies no longer touch (see <see cref="CollisionStarted"/>), or the other one was removed. A reporting body that is destroyed itself gets none.</summary>
+[Event("MultiEngine.CollisionEnded")]
+public partial struct CollisionEnded : IEvent
+{
+    /// <summary>The body that reports its contacts.</summary>
+    public EntityId Entity;
+    /// <summary>What it touched.</summary>
+    public EntityId Other;
+    /// <summary>True when <see cref="Other"/> no longer exists here: do not read its components.</summary>
+    public bool Gone;
 }
 
 /// <summary>
@@ -333,7 +492,7 @@ public enum PathTurn : uint
     Pitch = 5,
 }
 
-/// <summary>Axes of a <see cref="JointType.SixDof"/> joint's frame (X = <see cref="Joint.Axis"/>, Y = <see cref="Joint.Normal"/>, Z across both).</summary>
+/// <summary>Axes a body moves along and turns around: of the world (<see cref="RigidBody.LockAxes"/>), or of a <see cref="JointType.SixDof"/> joint's frame (X = <see cref="Joint.Axis"/>, Y = <see cref="Joint.Normal"/>, Z across both).</summary>
 [System.Flags]
 public enum JointAxes : uint
 {

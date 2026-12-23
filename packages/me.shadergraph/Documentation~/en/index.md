@@ -38,7 +38,7 @@ Create → **Full Screen Shader Graph**. The default graph connects *Blit Source
 
 ## Skinned models
 
-Animated models ([Animation](package:me.animation)) are deformed before the graph runs, so *Position* and *Normal Vector* are the skinned pose, and the Vertex inputs can move them further. **Bind Pose Position** and **Bind Pose Normal** give the mesh before skinning (object or world space): a procedural or triplanar texture placed with them sticks to the skin instead of sliding over it while the model moves. For static meshes they equal Position / Normal Vector.
+Animated models ([Animation](package:me.animation)) are deformed before the graph runs, so *Position* and *Normal Vector* are the skinned pose, and the Vertex inputs can move them further. **Bind Pose Position** and **Bind Pose Normal** give the mesh before skinning (object or world space): a procedural or triplanar texture placed with them sticks to the skin instead of sliding over it while the model moves. For static meshes they equal Position / Normal Vector. Animated characters with such a graph are drawn one by one, so use these nodes where they are needed.
 
 ## Subgraphs
 

@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Simulation",
-  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody, CharacterController and Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths) and Spline components, zones (trigger events), collision layers, queries (raycast, overlaps, sphere cast) and client-side prediction of the player's character.",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider, RigidBody (continuous collision detection, locked axes, forces and torques), PhysicsSurface (friction, conveyor belts, one-way platforms), CharacterController, Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths) and Spline components, zones (trigger events), collision events, collision layers, queries (raycast, overlaps, casts of any shape; the first hit or all) and client-side prediction of the player's character.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://github.com/jrouwe/JoltPhysics",
@@ -53,6 +53,11 @@
       "displayName": "Rides",
       "description": "Bodies on curves (Path joints and Splines): a mine cart that a motor drives around a hilly closed track with sleepers along it, a lift that visits its floors at a steady speed with a crate on it, and a cable car whose cabin swings under its cable. Press Play after importing.",
       "path": "Samples~/Rides"
+    },
+    {
+      "displayName": "Fast Bodies and Surfaces",
+      "description": "A conveyor belt, a ledge to jump up through and a gun whose 200 m/s balls stop at a thin wall (RigidBody.Continuous); CollisionStarted logs how hard they hit, and every fourth shot explodes (Physics.Explode). Press Play after importing.",
+      "path": "Samples~/FastBodiesAndSurfaces"
     }
   ]
 }

@@ -1,6 +1,7 @@
 // The C functions the package's C# assembly (MultiEngine.Physics) calls with [DllImport("me.physics")].
 // A package exposes its native code to C# this way: plain C entry points, plain data.
 #include <cstring>
+#include <vector>
 
 #include "me/core/Export.h"
 #include "me/physics/JoltPhysics.h"
@@ -109,4 +110,82 @@ extern "C" ME_EXPORT float mePhysicsSplineClosest(void* host, int32_t isServer, 
     Transform at;
     const auto curve = splineOf(host, isServer, entity, at);
     return curve ? curve->closest(rotate(conjugate(at.rotation), Vec3{point3[0], point3[1], point3[2]} - at.position)) : 0.0f;
+}
+
+namespace {
+constexpr int32_t kHitFloats = 7;  // point xyz, normal xyz, distance
+// The hits of a query into the arrays C# gives (hits: kHitFloats each).
+int32_t writeHits(const std::vector<RaycastHit>& found, size_t n, float* hits, uint32_t* entities) {
+    for (size_t i = 0; i < n; ++i) {
+        const RaycastHit& h = found[i];
+        const float values[kHitFloats] = {h.point.x, h.point.y, h.point.z, h.normal.x, h.normal.y, h.normal.z, h.distance};
+        std::memcpy(hits + i * kHitFloats, values, sizeof(values));
+        entities[i] = h.entity;
+    }
+    return static_cast<int32_t>(n);
+}
+std::vector<RaycastHit>& hitBuffer(int32_t capacity) {
+    thread_local std::vector<RaycastHit> buffer;  // no allocation per query once it has grown
+    if (buffer.size() < static_cast<size_t>(capacity)) buffer.resize(static_cast<size_t>(capacity));
+    return buffer;
+}
+Vec3 vec3(const float* v) { return {v[0], v[1], v[2]}; }
+}  // namespace
+
+// Every collider along a ray, nearest first: outHits7 and outEntities have room for `capacity` hits. Returns how many.
+extern "C" ME_EXPORT int32_t mePhysicsRaycastAll(void* host, int32_t isServer, const float* origin3, const float* direction3, float maxDistance,
+                                                  uint32_t ignore, uint32_t layerMask, float* outHits7, uint32_t* outEntities, int32_t capacity) {
+    PhysicsWorld* physics = physicsOf(host, isServer);
+    if (!physics || capacity <= 0) return 0;
+    std::vector<RaycastHit>& found = hitBuffer(capacity);
+    const size_t n = physics->raycastAll(vec3(origin3), vec3(direction3), maxDistance, found.data(), static_cast<size_t>(capacity), ignore, layerMask);
+    return writeHits(found, n, outHits7, outEntities);
+}
+
+// A collider's shape moved along a ray. collider: MultiEngine.Collider, the same layout as me::Collider (colliderSize: checked).
+extern "C" ME_EXPORT int32_t mePhysicsCastCollider(void* host, int32_t isServer, const void* collider, int32_t colliderSize, const float* position3,
+                                                    const float* rotation4, const float* direction3, float maxDistance, uint32_t ignore, uint32_t layerMask,
+                                                    float* outHits7, uint32_t* outEntities, int32_t capacity) {
+    PhysicsWorld* physics = physicsOf(host, isServer);
+    if (!physics || capacity <= 0 || colliderSize != static_cast<int32_t>(sizeof(Collider))) return 0;
+    std::vector<RaycastHit>& found = hitBuffer(capacity);
+    const size_t n = physics->castCollider(*static_cast<const Collider*>(collider), vec3(position3), Quat{rotation4[0], rotation4[1], rotation4[2], rotation4[3]},
+                                           vec3(direction3), maxDistance, found.data(), static_cast<size_t>(capacity), ignore, layerMask);
+    return writeHits(found, n, outHits7, outEntities);
+}
+
+extern "C" ME_EXPORT int32_t mePhysicsOverlapCollider(void* host, int32_t isServer, const void* collider, int32_t colliderSize, const float* position3,
+                                                       const float* rotation4, uint32_t ignore, uint32_t layerMask, uint32_t* out, int32_t capacity) {
+    PhysicsWorld* physics = physicsOf(host, isServer);
+    if (!physics || capacity <= 0 || colliderSize != static_cast<int32_t>(sizeof(Collider))) return 0;
+    return static_cast<int32_t>(physics->overlapCollider(*static_cast<const Collider*>(collider), vec3(position3),
+                                                         Quat{rotation4[0], rotation4[1], rotation4[2], rotation4[3]}, out, static_cast<size_t>(capacity),
+                                                         ignore, layerMask));
+}
+
+// Server only, like the rest below. kind: me::BodyPush. point3: null = the center of mass.
+extern "C" ME_EXPORT void mePhysicsPush(void* server, uint32_t entity, uint32_t kind, const float* value3, const float* point3) {
+    PhysicsWorld* physics = physicsOf(server, 1);
+    if (!physics || kind > static_cast<uint32_t>(BodyPush::AngularImpulse)) return;
+    const Vec3 point = point3 ? vec3(point3) : Vec3{};
+    physics->push(entity, static_cast<BodyPush>(kind), vec3(value3), point3 ? &point : nullptr);
+}
+
+extern "C" ME_EXPORT void mePhysicsExplode(void* server, const float* center3, float radius, float impulse, float lift, uint32_t ignore, uint32_t layerMask) {
+    if (PhysicsWorld* physics = physicsOf(server, 1)) physics->explode(vec3(center3), radius, impulse, lift, ignore, layerMask);
+}
+
+extern "C" ME_EXPORT void mePhysicsSetSleeping(void* server, uint32_t entity, int32_t sleeping) {
+    if (PhysicsWorld* physics = physicsOf(server, 1)) physics->setSleeping(entity, sleeping != 0);
+}
+
+// out11: mass, center of mass xyz, velocity xyz, angular velocity xyz, 1 = sleeping. 0: not a dynamic body (yet).
+extern "C" ME_EXPORT int32_t mePhysicsBodyState(void* server, uint32_t entity, float* out11) {
+    PhysicsWorld* physics = physicsOf(server, 1);
+    BodyState s;
+    if (!physics || !physics->bodyState(entity, s)) return 0;
+    const float values[11] = {s.mass,       s.centerOfMass.x,    s.centerOfMass.y,    s.centerOfMass.z,    s.velocity.x, s.velocity.y,
+                              s.velocity.z, s.angularVelocity.x, s.angularVelocity.y, s.angularVelocity.z, s.sleeping ? 1.0f : 0.0f};
+    std::memcpy(out11, values, sizeof(values));
+    return 1;
 }
