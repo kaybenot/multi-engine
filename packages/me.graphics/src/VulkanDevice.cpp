@@ -56,10 +56,14 @@ VkImageSubresourceLayers layers(const rhi::TextureRegion& r) { return {r.aspect,
 
 }  // namespace
 
-void VulkanContext::fillCaps(bool shaderInt64) {
+void VulkanContext::fillCaps(bool shaderInt64, bool resourceTables) {
     VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 props2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-    if (apiVersion_ >= VK_API_VERSION_1_2) props2.pNext = &driver;  // core in 1.2
+    VkPhysicalDeviceDescriptorIndexingProperties indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
+    if (apiVersion_ >= VK_API_VERSION_1_2) {  // core in 1.2
+        props2.pNext = &driver;
+        driver.pNext = &indexing;
+    }
     vkGetPhysicalDeviceProperties2(gpu_, &props2);
     const VkPhysicalDeviceProperties& props = props2.properties;
     caps_.driver = std::string(driver.driverName) + " " + driver.driverInfo;
@@ -76,6 +80,15 @@ void VulkanContext::fillCaps(bool shaderInt64) {
     caps_.maxAnisotropy = props.limits.maxSamplerAnisotropy;
     maxIndirectDraws_ = std::max(props.limits.maxDrawIndirectCount, 1u);
     caps_.maxIndirectDraws = maxIndirectDraws_;
+    if (resourceTables) {
+        // the limits count every resource of a pipeline's layout: some are kept for its other sets. Devices with room for
+        // few samplers (Metal's argument buffers: about a thousand) do without tables: a game would run out of them.
+        constexpr uint32_t kOthers = 1024, kLeast = 16384;
+        const uint32_t most = std::min({indexing.maxDescriptorSetUpdateAfterBindSampledImages, indexing.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                                        indexing.maxDescriptorSetUpdateAfterBindSamplers, indexing.maxPerStageDescriptorUpdateAfterBindSamplers,
+                                        indexing.maxPerStageUpdateAfterBindResources, indexing.maxUpdateAfterBindDescriptorsInAllPools});
+        caps_.resourceTables = most >= kLeast ? most - kOthers : 0;
+    }
     caps_.msaaSampleCounts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts &
                              props.limits.sampledImageColorSampleCounts & props.limits.sampledImageDepthSampleCounts;
 }
@@ -294,6 +307,8 @@ void VulkanContext::destroyShaderImpl(rhi::ShaderModule module) {
 rhi::ResourceSetLayout VulkanContext::createSetLayoutImpl(std::span<const rhi::ResourceBinding> bindings) {
     std::vector<VkDescriptorSetLayoutBinding> b(bindings.size());
     std::vector<VkSampler> samplers(bindings.size());
+    std::vector<VkDescriptorBindingFlags> flags(bindings.size(), 0);
+    bool table = false;
     for (size_t i = 0; i < bindings.size(); ++i) {
         const rhi::ResourceBinding& in = bindings[i];
         b[i].binding = in.binding;
@@ -304,8 +319,21 @@ rhi::ResourceSetLayout VulkanContext::createSetLayoutImpl(std::span<const rhi::R
             samplers[i] = vk(in.immutableSampler);
             b[i].pImmutableSamplers = &samplers[i];
         }
+        if (in.table) {
+            if (in.count > caps_.resourceTables) return {};
+            table = true;
+            flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+                       VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
+        }
     }
+    VkDescriptorSetLayoutBindingFlagsCreateInfo flagInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+    flagInfo.bindingCount = static_cast<uint32_t>(flags.size());
+    flagInfo.pBindingFlags = flags.data();
     VkDescriptorSetLayoutCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    if (table) {
+        ci.pNext = &flagInfo;
+        ci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    }
     ci.bindingCount = static_cast<uint32_t>(b.size());
     ci.pBindings = b.data();
     VkDescriptorSetLayout layout = VK_NULL_HANDLE;
@@ -717,6 +745,42 @@ void VulkanContext::updateSetImpl(rhi::ResourceSet set, std::span<const rhi::Res
         }
         vkUpdateDescriptorSets(device_, static_cast<uint32_t>(n), w, 0, nullptr);
     }
+}
+
+rhi::ResourceSet VulkanContext::createTableImpl(rhi::ResourceSetLayout layout, uint32_t size) {
+    if (!layout || size == 0 || size > caps_.resourceTables) return {};
+    const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, size};
+    VkDescriptorPoolCreateInfo ci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    ci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    ci.maxSets = 1;
+    ci.poolSizeCount = 1;
+    ci.pPoolSizes = &poolSize;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(device_, &ci, nullptr, &pool) != VK_SUCCESS) return {};
+    VkDescriptorSetVariableDescriptorCountAllocateInfo count{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO};
+    count.descriptorSetCount = 1;
+    count.pDescriptorCounts = &size;
+    VkDescriptorSetLayout l = vk(layout);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.pNext = &count;
+    ai.descriptorPool = pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &l;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(device_, &ai, &set) != VK_SUCCESS) {
+        vkDestroyDescriptorPool(device_, pool, nullptr);
+        return {};
+    }
+    const rhi::ResourceSet out = handle<rhi::ResourceSet>(set);
+    tablePools_[out.value] = pool;
+    return out;
+}
+
+void VulkanContext::destroyTableImpl(rhi::ResourceSet table) {
+    auto it = tablePools_.find(table.value);
+    if (it == tablePools_.end()) return;
+    destroySetPoolImpl(handle<rhi::ResourceSetPool>(it->second));
+    tablePools_.erase(it);
 }
 
 // ================================================================================ queries

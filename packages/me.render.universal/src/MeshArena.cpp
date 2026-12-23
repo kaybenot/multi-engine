@@ -13,12 +13,14 @@ constexpr uint64_t kFirstBytes = 1u << 20;  // what a page starts with: previews
 }  // namespace
 
 bool MeshArena::fits(const Side& side, uint64_t count, uint32_t stride) const {
+    if (count == 0) return true;
     const uint64_t needed = side.ranges.capacityFor(count);
     // an empty side takes a mesh of any size (a page of its own)
     return needed <= side.ranges.capacity() || needed * stride <= pageBytes_ || side.ranges.capacity() == 0;
 }
 
 bool MeshArena::reserve(Side& side, uint64_t count, uint32_t stride, const char* name, rhi::BufferUsage usage) {
+    if (count == 0) return true;
     const uint64_t needed = side.ranges.capacityFor(count), old = side.ranges.capacity();
     if (needed <= old) return true;
     uint64_t capacity = std::max(old * 2, kFirstBytes / stride);
@@ -57,7 +59,7 @@ bool MeshArena::allocateIn(uint32_t page, uint32_t vertexCount, uint32_t indexCo
         !reserve(p.indices, indexCount, kIndexStride, "Mesh arena indices", usage | rhi::buffer_usage::Index))
         return false;
     out.page = page;
-    out.firstVertex = static_cast<uint32_t>(p.vertices.ranges.allocate(vertexCount));
+    out.firstVertex = vertexCount ? static_cast<uint32_t>(p.vertices.ranges.allocate(vertexCount)) : 0;
     out.firstIndex = static_cast<uint32_t>(p.indices.ranges.allocate(indexCount));
     out.vertexCount = vertexCount;
     out.indexCount = indexCount;
@@ -65,7 +67,7 @@ bool MeshArena::allocateIn(uint32_t page, uint32_t vertexCount, uint32_t indexCo
 }
 
 bool MeshArena::allocate(uint32_t vertexCount, uint32_t indexCount, Range& out) {
-    if (vertexCount == 0 || indexCount == 0) return false;
+    if (indexCount == 0) return false;
     for (uint32_t page = 0; page < pages_->size(); ++page)
         if (allocateIn(page, vertexCount, indexCount, out)) return true;
     pages_->emplace_back();
@@ -107,7 +109,7 @@ MeshArena::Stats MeshArena::stats() const {
     Stats s;
     s.grown = grown_;
     for (const Page& p : *pages_) {
-        if (p.vertices.buffer) ++s.pages;
+        if (p.vertices.buffer || p.indices.buffer) ++s.pages;
         s.usedBytes += p.vertices.ranges.used() * kVertexStride + p.indices.ranges.used() * kIndexStride;
         s.bytes += p.vertices.ranges.capacity() * kVertexStride + p.indices.ranges.capacity() * kIndexStride;
     }

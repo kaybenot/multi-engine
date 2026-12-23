@@ -71,6 +71,7 @@ uint64_t setLayoutContentHash(std::span<const ResourceBinding> bindings) {
         h = hashValue(h, b.count);
         h = hashValue(h, b.stages);
         h = hashValue(h, b.immutableSampler ? 1 : 0);  // which sampler does not change the compiled code
+        h = hashValue(h, b.table ? 1 : 0);
     }
     return h;
 }

@@ -70,6 +70,11 @@ struct ShaderRenderState {
     // Where the vertices come from (ShaderVertexSource): meshes, or particles of a visual effect
     // (package me.vfx: the VFX Graph compiles its outputs into shaders like this one).
     uint8_t vertexSource = 0;
+    // The shader takes its property values from the material block its instance points to, so one draw can cover
+    // several materials of it (docs/design/draw-call-batching.md). False in files compiled before that.
+    bool instancedMaterials = false;
+    // The shader reads the vertex before skinning (the Position and Normal nodes in bind pose). True when not known.
+    bool bindPose = true;
 };
 
 // ShaderRenderState::vertexSource
@@ -100,8 +105,27 @@ struct CompiledShader {
     /// lit forward. Per tier and backend like the stages above; files compiled before it have none (reimport them).
     std::vector<uint32_t> gbufferSpirv, compatGBufferSpirv, wgslGBuffer;
 
-    /// Makes the Compat stages the ones the renderer uses (on a Compat device). False when there are
-    /// none (the shader then cannot be drawn there).
+    /// The Full tier's stages with the textures taken from the renderer's table of all materials' textures instead of
+    /// a set per material (compiled with ME_TEXTURE_TABLE=1; mesh graphs with textures only). What a device with
+    /// rhi::Caps::resourceTables draws with: materials with different textures then share a draw.
+    std::vector<uint32_t> tableVertexSpirv, tableFragmentSpirv, tableShadowSpirv, tableGBufferSpirv;
+    bool textureTable = false;  ///< useTextureTable() was called: the stages in use read the table (not stored)
+
+    /// Makes the stages that read the texture table the ones the renderer uses. False when there are none.
+    bool useTextureTable() {
+        if (tableVertexSpirv.empty() || tableFragmentSpirv.empty()) return false;
+        vertexSpirv = std::move(tableVertexSpirv);
+        fragmentSpirv = std::move(tableFragmentSpirv);
+        shadowSpirv = std::move(tableShadowSpirv);
+        gbufferSpirv = std::move(tableGBufferSpirv);
+        tableVertexSpirv.clear();
+        tableFragmentSpirv.clear();
+        tableShadowSpirv.clear();
+        tableGBufferSpirv.clear();
+        textureTable = true;
+        return true;
+    }
+
     /// Makes the WebGPU stages the ones the renderer uses (on a WebGPU device). False when there are none.
     bool useWebGpuStages() {
         if (wgslVertex.empty() || wgslFragment.empty()) return false;
@@ -116,6 +140,8 @@ struct CompiledShader {
         return true;
     }
 
+    /// Makes the Compat stages the ones the renderer uses (on a Compat device). False when there are
+    /// none (the shader then cannot be drawn there).
     bool useCompatStages() {
         if (compatVertexSpirv.empty() || compatFragmentSpirv.empty()) return false;
         vertexSpirv = std::move(compatVertexSpirv);
@@ -141,6 +167,9 @@ inline constexpr uint32_t kMaxMaterialBytes = 2048;  // 128 properties
 // Hidden property of shader graphs (not full-screen ones) that the renderer fills with the material's
 // handle: per-entity values (component MaterialValues) are used only by the material they were made for.
 inline constexpr const char* kMaterialIdReference = "_MEMaterialId";
+// Hidden properties of shader graphs with textures: where the textures of slots 0-3, 4-7, ... are in the renderer's
+// texture table (CompiledShader::tableVertexSpirv; the reference is this + the number of the group of four).
+inline constexpr const char* kTextureIndicesReference = "_METextures";
 
 bool writeCompiledShader(const std::filesystem::path& path, const CompiledShader& shader, std::string* error = nullptr);
 bool readCompiledShader(const std::filesystem::path& path, CompiledShader& shader, std::string* error = nullptr);
