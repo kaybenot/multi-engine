@@ -283,6 +283,8 @@ jobs:
         run: |
           python3 scripts/release/test_release.py
           python3 scripts/release/release.py check
+      - name: Discord news
+        run: python3 .github/actions/discord/test_discord.py
       - uses: actions/cache@v5
         with:
           path: build/linux-release/_deps
