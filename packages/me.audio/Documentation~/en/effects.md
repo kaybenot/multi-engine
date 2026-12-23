@@ -383,6 +383,7 @@ Presets: Slapback, Echo, Ping-pong (1/8 dotted), Tape.
 | Air absorption | `airAbsorption` | off / on | on |
 | Occlusion | `occlusion` | off / on | on |
 | Reverb from the geometry | `reverb` | off / on | on |
+| Own reflections | `reflections` | 0 .. 4 (0 .. 400 %) | 0 (0 %) |
 
 ## Utility
 

@@ -13,7 +13,7 @@
 //   world->events() -> me::EventBus (events are addressed by the world)
 namespace me::abi {
 
-inline constexpr uint32_t kApiVersion = 29;
+inline constexpr uint32_t kApiVersion = 30;  // v30: InputState with rumble, on-screen controls and the device used last
 
 struct NativeFieldDesc {
     const char* name;  // UTF-8

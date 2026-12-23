@@ -281,6 +281,10 @@ struct AudioEventDesc {
     bool airAbsorption = true;  // spatializer: far sounds lose their highs
     bool occlusion = true;      // spatializer: walls between the sound and the listener muffle it
     bool reverb = true;         // spatializer: the room's reverb (AcousticGeometry around the listener)
+    // spatializer: the level of the sound's own reflections (0: off). The echoes of the place the sound is in (a shot in
+    // a canyon, steps in the hall next door), traced from where it is, in place of the shared reverb of the listener's room.
+    // For the few sounds that need it: the project's "reflectionsMaxSounds" loudest have them at once.
+    float reflections = 0.0f;
     // voices
     // 0..100: who keeps playing when more sounds want to play than the project's maxVoices. The engine ranks
     // sounds by how loud they are heard (volume x distance attenuation), weighted by priority (50 = neutral,

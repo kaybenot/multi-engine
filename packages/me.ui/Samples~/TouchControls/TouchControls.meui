@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "classes": {
+    "round": {
+      "background": "#00000059", "borderColor": "#ffffff40", "borderWidth": 2, "radius": 90, "fontSize": 26, "color": "#ffffffd9",
+      "pressed": {"background": "#ffffff59"}
+    }
+  },
+  "root": {
+    "type": "Panel",
+    "name": "Root",
+    "layout": {"anchorMin": [0, 0], "anchorMax": [1, 1], "size": [0, 0]},
+    "ignorePointer": true,
+    "children": [
+      {
+        "type": "Joystick",
+        "name": "MoveStick",
+        "action": "Player/Move",
+        "joystick": {"mode": "floating", "size": 260},
+        "layout": {"anchorMin": [0, 0.35], "anchorMax": [0.4, 1], "size": [0, 0]}
+      },
+      {
+        "type": "Button",
+        "name": "JumpButton",
+        "action": "Player/Jump",
+        "text": "Jump",
+        "classes": ["round"],
+        "layout": {"anchorMin": [1, 1], "anchorMax": [1, 1], "pivot": [1, 1], "position": [-60, -60], "size": [180, 180]}
+      },
+      {
+        "type": "Button",
+        "name": "FireButton",
+        "action": "Player/Fire",
+        "text": "Fire",
+        "classes": ["round"],
+        "layout": {"anchorMin": [1, 1], "anchorMax": [1, 1], "pivot": [1, 1], "position": [-280, -60], "size": [140, 140]}
+      },
+      {
+        "type": "Text",
+        "name": "Values",
+        "layout": {"anchorMin": [0.5, 0], "anchorMax": [0.5, 0], "pivot": [0.5, 0], "position": [0, 24], "size": ["auto", "auto"]},
+        "style": {"fontSize": 22, "color": "#dfe5ee"}
+      }
+    ]
+  }
+}

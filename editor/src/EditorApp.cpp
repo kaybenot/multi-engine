@@ -1291,6 +1291,7 @@ void EditorApp::stopPlay() {
     gameReleased_ = false;
     applyGameCursor();  // the mouse is the editor's again
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);  // ImGui's own text fields keep theirs
+    gameInput_.applyRumble(playInput_);  // (cleared: the motors stop)
     eventsSeen_.clear();
     eventsSelectedRecord_ = 0;
     play_.stop();
@@ -1398,6 +1399,7 @@ void EditorApp::update(float dt) {
     applyGameCursor();
     // a text field of the game's UI has focus (package me.ui); the editor's own fields manage text input themselves
     if (!ImGui::GetIO().WantTextInput) gameInput_.applyTextInput(window_, playInput_);
+    gameInput_.applyRumble(playInput_);  // what the game asked for (Input.Rumble)
     playInput_.endFrame();
     network_.sample(dt);
 }

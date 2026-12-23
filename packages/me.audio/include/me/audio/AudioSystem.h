@@ -22,6 +22,7 @@
 
 #include "me/audio/AudioComponents.h"
 #include "me/audio/AudioEngine.h"
+#include "me/audio/AcousticTiles.h"
 #include "me/core/JobSystem.h"
 #include "me/runtime/WorldHost.h"
 #include "me/world/Builtins.h"
@@ -50,7 +51,7 @@ AcousticProbeVolume acousticProbeVolumeOf(const AcousticProbes& p, const Transfo
 int collectAcousticGeometry(const World& world, const AssetDatabase& assets, const std::function<bool(EntityId, Transform&)>& worldTransform,
                             std::vector<AcousticBox>& boxes, std::vector<AcousticMesh>& meshes);
 
-// Baked probe files (AcousticProbes::data) are read once and kept: after baking one again, the editor calls this
+// The tiles of baked probe files (AcousticProbes::data) are read once and kept while the listener is near: after baking one again, the editor calls this
 // so that every world reads them again.
 void acousticProbesChanged();
 
@@ -125,11 +126,13 @@ private:
     const FieldDesc* listenerPriority_ = nullptr;
     const FieldDesc* cameraPriority_ = nullptr;
     const FieldDesc* cameraTexture_ = nullptr;  // Camera.targetTexture: such cameras draw into a texture, nobody hears from them
-    // baked probes: the files of the world's AcousticProbes (read once; acousticProbesChanged() reads them again)
+    // baked probes: the files of the world's AcousticProbes, their tiles around the listener (read on background jobs;
+    // acousticProbesChanged() reads them again)
     ComponentId probesId_ = kInvalidComponent;
-    std::unordered_map<AssetId, std::shared_ptr<const std::vector<uint8_t>>> probeFiles_;
-    std::vector<AssetId> probeIds_;
+    struct ProbeFile;
+    std::unordered_map<AssetId, std::unique_ptr<ProbeFile>> probeFiles_;
     uint64_t probeGeneration_ = 0;
+    uint64_t probePass_ = 0;
     // the sound bank of the map the client is in (SoundBanks.h): loaded when it gets there, let go of when it leaves
     std::string bankMap_;
     bool bankLoaded_ = false;

@@ -673,6 +673,7 @@ ClientRun runClient(int argc, char** argv) {
             if (!background) {  // never the user's cursor or IME from the background
                 inputCollector.applyCursor(app.window(), input);  // what the game asked for (Input.CursorMode: mouse look, confined)
                 inputCollector.applyTextInput(app.window(), input);  // a text field of the game's UI has focus
+                inputCollector.applyRumble(input);  // what the game asked for (Input.Rumble)
             }
             input.endFrame();
         }

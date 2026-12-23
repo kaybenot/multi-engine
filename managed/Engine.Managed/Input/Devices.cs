@@ -197,6 +197,17 @@ public enum GamepadType
     Nintendo = 4,
 }
 
+/// <summary>What a player plays with (<see cref="Input.LastDevice"/>): which button prompts and controls to show.</summary>
+public enum InputDeviceKind
+{
+    /// <summary>The keyboard and mouse.</summary>
+    KeyboardAndMouse = 0,
+    /// <summary>A gamepad.</summary>
+    Gamepad = 1,
+    /// <summary>A touch screen.</summary>
+    Touch = 2,
+}
+
 /// <summary>Where a finger is in its touch (<see cref="Touch.Phase"/>).</summary>
 public enum TouchPhase
 {
@@ -231,11 +242,15 @@ public readonly unsafe struct GamepadState
 {
     private readonly NativeGamepad* _pad;
     private readonly bool _focused;
+    private readonly Input? _input;
+    private readonly int _slot;
 
-    internal GamepadState(NativeGamepad* pad, bool focused)
+    internal GamepadState(NativeGamepad* pad, bool focused, Input? input = null, int slot = -1)
     {
         _pad = pad;
         _focused = focused;
+        _input = input;
+        _slot = slot;
     }
 
     /// <summary>True while a gamepad is in this slot.</summary>
@@ -271,6 +286,27 @@ public readonly unsafe struct GamepadState
     /// <summary>True when any button went down this frame ("press any button to join").</summary>
     public bool AnyPressed => _focused && _pad != null && _pad->Pressed != 0;
 
+    /// <summary>True when the gamepad has motors to rumble with (<see cref="Rumble"/>).</summary>
+    public bool HasRumble => _pad != null && (_pad->Features & NativeGamepad.HasRumble) != 0;
+
+    /// <summary>True when its triggers have motors of their own (Xbox One and later, <see cref="RumbleTriggers"/>).</summary>
+    public bool HasTriggerRumble => _pad != null && (_pad->Features & NativeGamepad.HasTriggerRumble) != 0;
+
+    /// <summary>Rumbles this gamepad (<see cref="Input.Rumble"/> picks the player's).</summary>
+    /// <param name="low">The heavy motor, a deep shake: 0..1.</param>
+    /// <param name="high">The light motor, a fine buzz: 0..1.</param>
+    /// <param name="seconds">How long.</param>
+    public void Rumble(float low, float high, float seconds = Input.DefaultRumbleSeconds) => _input?.RumbleSlot(_slot, low, high, 0, 0, seconds);
+
+    /// <summary>Rumbles in the triggers (<see cref="HasTriggerRumble"/>); other gamepads ignore it.</summary>
+    /// <param name="left">The left trigger's motor, 0..1.</param>
+    /// <param name="right">The right trigger's motor, 0..1.</param>
+    /// <param name="seconds">How long.</param>
+    public void RumbleTriggers(float left, float right, float seconds = Input.DefaultRumbleSeconds) => _input?.RumbleSlot(_slot, 0, 0, left, right, seconds);
+
+    /// <summary>Stops every rumble of this gamepad.</summary>
+    public void StopRumble() => _input?.StopRumbleSlot(_slot);
+
     private Vector2 Axes(int x, int y) => _focused && _pad != null ? new Vector2(_pad->Axes[x], _pad->Axes[y]) : default;
 }
 
@@ -278,7 +314,9 @@ public readonly unsafe struct GamepadState
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeGamepad
 {
-    public const int Size = 48;
+    public const int Size = 68;
+    public const int Motors = 4;  // InputRumbleMotor: low, high, left trigger, right trigger
+    public const uint HasRumble = 1, HasTriggerRumble = 2;  // InputGamepadFeature bits
     public uint Buttons;
     public uint Pressed;
     public uint Released;
@@ -286,6 +324,18 @@ internal unsafe struct NativeGamepad
     public int Connected;
     public int Type;    // a GamepadType
     public uint Id;
+    public uint Features;
+    public fixed float Rumble[Motors];  // written by Input: the motors this frame
+}
+
+/// <summary>Mirrors me::InputState::OnScreenControl: an action held by a control of the game's UI.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeOnScreenControl
+{
+    public const int Size = 16;
+    public uint Action;  // InputAction.Hash of "Map/Action" or "Action"
+    public int Player;   // -1: whoever has the touch screen
+    public float X, Y;
 }
 
 /// <summary>Mirrors me::InputState::Touch.</summary>
@@ -310,9 +360,10 @@ internal struct NativeTouch
 internal unsafe struct NativeInput
 {
     public const int KeyCount = 512;
-    public const int Size = 2240 + MaxGamepads * NativeGamepad.Size + MaxTouches * NativeTouch.Size + 4;  // sizeof(me::InputState)
+    public const int Size = 2240 + MaxGamepads * NativeGamepad.Size + MaxTouches * NativeTouch.Size + 4 + MaxOnScreen * NativeOnScreenControl.Size + 12;  // sizeof(me::InputState)
     public const int MaxGamepads = 16;
     public const int MaxTouches = 32;
+    public const int MaxOnScreen = MaxTouches + 1;
     public const int SimulatedSlots = 8;
     public const int SimulatedNameSize = 56;
     public const int SimulatedSlotSize = SimulatedNameSize + 8;  // name, x, y
@@ -356,6 +407,14 @@ internal unsafe struct NativeInput
         Touch12, Touch13, Touch14, Touch15, Touch16, Touch17, Touch18, Touch19, Touch20, Touch21,
         Touch22, Touch23, Touch24, Touch25, Touch26, Touch27, Touch28, Touch29, Touch30, Touch31;
     public uint TouchCount;
+    // Actions held by controls of the game's UI this frame: MaxOnScreen slots of NativeOnScreenControl.
+    public fixed uint OnScreenSlots[MaxOnScreen * NativeOnScreenControl.Size / 4];
+    public uint OnScreenCount;
+    // What the player used last (an InputDeviceKind), and the slot of the gamepad used last.
+    public int LastDevice;
+    public int LastGamepad;
+
+    public static NativeOnScreenControl* OnScreen(NativeInput* s, int index) => (NativeOnScreenControl*)s->OnScreenSlots + index;
 
     public static NativeGamepad* Gamepad(NativeInput* s, int slot) => (uint)slot < MaxGamepads ? &s->Gamepad0 + slot : null;
 

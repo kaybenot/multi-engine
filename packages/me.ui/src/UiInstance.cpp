@@ -20,7 +20,7 @@ constexpr float kWheelStep = 60.0f;  // document units per wheel notch
 
 bool isInteractive(ElementType t) {
     return t == ElementType::Button || t == ElementType::Toggle || t == ElementType::Slider || t == ElementType::InputField ||
-           t == ElementType::Dropdown;
+           t == ElementType::Dropdown || t == ElementType::Joystick;
 }
 
 bool scrolls(ElementType t) { return t == ElementType::ScrollView || t == ElementType::ListView; }
@@ -54,6 +54,9 @@ ElementDesc shallowCopy(const ElementDesc& e) {
     c.scrollHorizontal = e.scrollHorizontal;
     c.scrollVertical = e.scrollVertical;
     c.templateDocument = e.templateDocument;
+    c.action = e.action;
+    c.actionValue = e.actionValue;
+    c.joystick = e.joystick;
     c.visible = e.visible;
     c.interactable = e.interactable;
     c.ignorePointer = e.ignorePointer;
@@ -1714,8 +1717,15 @@ void UiInstance::releaseInside(int i) {
             hovered_ = -1;
         }
         if (pressed_ >= 0 && inside(pressed_)) {
-            nodes_[static_cast<size_t>(pressed_)].state &= ~kStatePressed;
+            const int p = pressed_;
             pressed_ = -1;
+            letGo(p);
+        }
+        for (size_t k = holds_.size(); k-- > 0;) {
+            const int node = holds_[k].node;
+            if (!inside(node)) continue;
+            holds_.erase(holds_.begin() + static_cast<ptrdiff_t>(k));
+            letGo(node);
         }
         if (dropdown_ >= 0 && inside(dropdown_)) setDropdown(-1);
     }
@@ -1727,6 +1737,11 @@ void UiInstance::setEnabled(int i, bool enabled) {
     if (n.enabled == enabled) return;
     n.enabled = enabled;
     if (!enabled && focused_ == i) focus(-1);
+    if (!enabled) {
+        const size_t before = holds_.size();
+        std::erase_if(holds_, [&](const Hold& h) { return h.node == i; });
+        if (holds_.size() != before) letGo(i);
+    }
     touched();
 }
 
@@ -1812,6 +1827,8 @@ void UiInstance::destroy(int i) {
         if (focused_ == k) focused_ = -1;
         if (hovered_ == k) hovered_ = -1;
         if (pressed_ == k) pressed_ = -1;
+        if (tapped_ == k) tapped_ = -1;
+        std::erase_if(holds_, [&](const Hold& h) { return h.node == k; });
         if (dropdown_ == k) dropdown_ = -1;
         if (scrollDrag_ == k) scrollDrag_ = -1;
         if (linkNode_ == k) linkNode_ = link_ = -1;
@@ -1959,7 +1976,7 @@ int UiInstance::scrollAncestor(int i) const {
 bool UiInstance::focusable(int i) const {
     if (!isAlive(i)) return false;
     const Node& n = nodes_[static_cast<size_t>(i)];
-    if (!isInteractive(n.desc.type) || !isShown(i) || !enabledChain(i)) return false;
+    if (!isInteractive(n.desc.type) || n.desc.type == ElementType::Joystick || !isShown(i) || !enabledChain(i)) return false;
     for (int k = i; k >= 0; k = nodes_[static_cast<size_t>(k)].parent)
         if (nodes_[static_cast<size_t>(k)].hiding) return false;
     return true;
@@ -2004,8 +2021,10 @@ void UiInstance::focus(int i) {
 
 void UiInstance::resetPointer() {
     if (hovered_ >= 0 && isAlive(hovered_)) nodes_[static_cast<size_t>(hovered_)].state &= ~kStateHover;
-    if (pressed_ >= 0 && isAlive(pressed_)) nodes_[static_cast<size_t>(pressed_)].state &= ~kStatePressed;
-    hovered_ = pressed_ = scrollDrag_ = -1;
+    const int held = pressed_;
+    hovered_ = pressed_ = scrollDrag_ = tapped_ = -1;
+    letGo(held);
+    releaseControls();
     dropdownHover_ = -1;
     // pointer events: the element it was over is left; presses that began here are forgotten (no release follows)
     const int over = pointerNode_;
@@ -2037,6 +2056,137 @@ void UiInstance::sliderFromPointer(int i, Vec2 p) {
     const float span = std::max(1.0f, n.rect.w - 2.0f * handle);
     const float t = std::clamp((p.x - n.rect.x - handle) / span, 0.0f, 1.0f);
     setValue(i, n.desc.min + t * (n.desc.max - n.desc.min), true);
+}
+
+// ---------------------------------------------------------------- controls that play input actions
+
+bool UiInstance::playsAction(int i) const {
+    if (!isAlive(i)) return false;
+    const ElementDesc& d = nodes_[static_cast<size_t>(i)].desc;
+    return d.type == ElementType::Joystick || (d.type == ElementType::Button && !d.action.empty());
+}
+
+int UiInstance::controlAt(Vec2 p) const {
+    if (dropdown_ >= 0 && dropdownRect_.contains(p)) return -1;
+    const int hit = hitTest(p);
+    const int i = hit >= 0 ? interactiveAncestor(hit) : -1;
+    return playsAction(i) ? i : -1;
+}
+
+bool UiInstance::takesPointer(Vec2 p) {
+    if ((dropdown_ >= 0 && dropdownRect_.contains(p)) || hitTest(p) >= 0) return true;
+    const int hovered = link_;  // (linkUnder writes it)
+    const bool link = !nodes_.empty() && linkUnder(0, p) >= 0;
+    link_ = hovered;
+    return link;
+}
+
+float UiInstance::joystickRadius(int i) const {
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    const float size = n.desc.joystick.size > 0.0f ? n.desc.joystick.size : std::min(n.rect.w, n.rect.h);
+    return std::max(1.0f, size * 0.5f);
+}
+
+Vec2 UiInstance::joystickCenter(int i) const {
+    const Node& n = nodes_[static_cast<size_t>(i)];
+    return n.stickHeld && n.desc.joystick.mode != JoystickMode::Fixed ? n.stickCenter : n.rect.center();
+}
+
+void UiInstance::stickFromPointer(int i, Vec2 p, bool start) {
+    p = toLocal(i, p);
+    Node& n = nodes_[static_cast<size_t>(i)];
+    if (start) {
+        n.stickCenter = p;
+        n.stickHeld = true;
+    }
+    const float radius = joystickRadius(i);
+    const Vec2 center = joystickCenter(i);
+    Vec2 d{p.x - center.x, p.y - center.y};
+    const float length = std::sqrt(d.x * d.x + d.y * d.y);
+    if (length > radius) {
+        const float in = radius / length;
+        if (n.desc.joystick.mode == JoystickMode::Following) n.stickCenter = {center.x + d.x * (1.0f - in), center.y + d.y * (1.0f - in)};
+        d = {d.x * in, d.y * in};
+    }
+    n.stickHandle = d;
+    // the dead zone taken out, so the value still starts at 0 past it
+    const float push = std::min(length / radius, 1.0f), dead = n.desc.joystick.deadZone;
+    const float value = push <= dead ? 0.0f : (push - dead) / (1.0f - dead);
+    n.stick = push > 0.0f ? Vec2{d.x / (radius * push) * value, -d.y / (radius * push) * value} : Vec2{};
+    touched();
+}
+
+void UiInstance::letGo(int i) {
+    if (!isAlive(i) || i == pressed_) return;
+    for (const Hold& h : holds_)
+        if (h.node == i) return;
+    Node& n = nodes_[static_cast<size_t>(i)];
+    n.state &= ~kStatePressed;
+    n.stick = n.stickHandle = {};
+    n.stickHeld = false;
+    touched();
+}
+
+void UiInstance::holdControl(int i, uint32_t finger, Vec2 p) {
+    if (!playsAction(i)) return;
+    const bool first = !nodes_[static_cast<size_t>(i)].stickHeld;
+    holds_.push_back({finger, i, true, false});
+    nodes_[static_cast<size_t>(i)].state |= kStatePressed;
+    if (nodes_[static_cast<size_t>(i)].desc.type == ElementType::Joystick && first) stickFromPointer(i, p, true);
+    touched();
+}
+
+void UiInstance::moveControl(uint32_t finger, Vec2 p) {
+    for (const Hold& h : holds_) {
+        if (h.finger != finger || !isAlive(h.node) || nodes_[static_cast<size_t>(h.node)].desc.type != ElementType::Joystick) continue;
+        // a second finger on the same stick does not fight with the first
+        const auto one = std::find_if(holds_.begin(), holds_.end(), [&](const Hold& o) { return o.node == h.node; });
+        if (one->finger == finger) stickFromPointer(h.node, p, false);
+        return;
+    }
+}
+
+void UiInstance::releaseControl(uint32_t finger, Vec2 p, bool canceled) {
+    const auto h = std::find_if(holds_.begin(), holds_.end(), [&](const Hold& o) { return o.finger == finger && !o.lifted; });
+    if (h == holds_.end()) return;  // (it was hidden, disabled or destroyed meanwhile)
+    const int node = h->node;
+    const bool click = !canceled && controlAt(p) == node && nodes_[static_cast<size_t>(node)].desc.type == ElementType::Button;
+    if (h->fresh && !canceled) {
+        h->lifted = true;  // a tap within one frame: the action still gets it
+    } else {
+        holds_.erase(h);
+        letGo(node);
+    }
+    if (click) this->click(node);
+}
+
+void UiInstance::releaseControls() {
+    const std::vector<Hold> holds = std::move(holds_);
+    holds_.clear();
+    for (const Hold& h : holds) letGo(h.node);
+}
+
+void UiInstance::controlValues(std::vector<ControlValue>& out) {
+    out.clear();
+    auto add = [&](int i) {
+        if (!playsAction(i) || !isShown(i) || !enabledChain(i)) return;
+        for (const ControlValue& v : out)
+            if (v.node == i) return;  // held twice
+        const Node& n = nodes_[static_cast<size_t>(i)];
+        if (n.desc.action.empty()) return;
+        out.push_back({i, n.desc.type == ElementType::Joystick ? n.stick : n.desc.actionValue});
+    };
+    for (const Hold& h : holds_) add(h.node);
+    add(pressed_);
+    add(tapped_);
+    tapped_ = -1;
+    for (size_t k = holds_.size(); k-- > 0;) {
+        holds_[k].fresh = false;
+        if (!holds_[k].lifted) continue;
+        const int node = holds_[k].node;
+        holds_.erase(holds_.begin() + static_cast<ptrdiff_t>(k));
+        letGo(node);
+    }
 }
 
 int UiInstance::navigate(int from, int dx, int dy) const {
@@ -2318,6 +2468,8 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
             if (t == ElementType::InputField || t == ElementType::Slider) focus(target);
             else if (focused_ >= 0 && nodes_[static_cast<size_t>(focused_)].desc.type == ElementType::InputField) focus(-1);
             if (t == ElementType::Slider) sliderFromPointer(target, in.pointer);
+            if (t == ElementType::Joystick) stickFromPointer(target, in.pointer, true);
+            if (playsAction(target)) tapped_ = target;
             if (t == ElementType::InputField) {  // the caret where it was clicked (Shift: the selection grows); a double click selects a word
                 Node& f = nodes_[static_cast<size_t>(target)];
                 f.caret = caretFromPointer(target, in.pointer);
@@ -2346,6 +2498,8 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
     }
     if (in.down && pressed_ >= 0 && isAlive(pressed_) && nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::Slider && in.hasPointer)
         sliderFromPointer(pressed_, in.pointer);
+    if (in.down && !in.pressed && pressed_ >= 0 && isAlive(pressed_) && nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::Joystick)
+        stickFromPointer(pressed_, in.pointer, false);  // (also past the document's edge)
     if (in.down && !in.pressed && pressed_ >= 0 && isAlive(pressed_) && pressed_ == focused_ && in.hasPointer &&
         nodes_[static_cast<size_t>(pressed_)].desc.type == ElementType::InputField) {  // dragging selects
         Node& f = nodes_[static_cast<size_t>(pressed_)];
@@ -2370,9 +2524,8 @@ UiInputResult UiInstance::processInput(const UiInputFrame& in) {
     if (in.released || !in.down) {
         if (pressed_ >= 0 && isAlive(pressed_)) {
             const int p = pressed_;
-            nodes_[static_cast<size_t>(p)].state &= ~kStatePressed;
             pressed_ = -1;
-            touched();
+            letGo(p);
             if (in.released && target == p) click(p);
         }
         pressed_ = -1;
