@@ -260,6 +260,7 @@ private:
     VkExtent2D targetExtent_{};
 
     FrameData frames_[kFramesInFlight];
+    std::vector<std::function<void()>> pendingDeletions_;  // deferred since the last beginFrame(): the next frame may still draw what they free
     uint32_t frameIndex_ = 0;
     uint32_t imageIndex_ = 0;
     uint64_t frameNumber_ = 0;

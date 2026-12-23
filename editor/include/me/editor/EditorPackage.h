@@ -139,6 +139,7 @@ struct SceneToolInput {
     std::string activeTool;      // id of the palette's active tool ("editor.move", "me.terrain.sculpt", ...)
     float paletteWidth = 0.0f;   // the palette's strip on the left of the view: panels a tool draws start right of it
     bool escapeHandled = false;  // set by the tool: Esc cancelled something of its own (a shape being drawn); the tool stays active
+    float optionsWidth = 0.0f;   // the strip on the right with the active tool's options (0: it has none): panels a tool draws end left of it
 };
 
 // How the inspector shows one field of a component (customizeField()).

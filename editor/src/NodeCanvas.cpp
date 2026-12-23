@@ -48,6 +48,12 @@ void linkCurve(ImVec2 a, ImVec2 b, float zoom, ImVec2& c1, ImVec2& c2) {
 // pins): flow ports leave downwards and arrive from above. Left-to-right links keep linkCurve.
 void linkCurve(ImVec2 a, ImVec2 da, ImVec2 b, ImVec2 db, float zoom, ImVec2& c1, ImVec2& c2) {
     if (da.x == 1.0f && da.y == 0.0f && db.x == -1.0f && db.y == 0.0f) return linkCurve(a, b, zoom, c1, c2);
+    if (da.x == 1.0f && db.y == -1.0f && b.x > a.x && b.y < a.y) {
+        // from the side up to the top of a node on the right: climbs beside that node, not behind it
+        c1 = ImVec2(a.x + std::min(40.0f * zoom, (b.x - a.x) * 0.5f), b.y - 60.0f * zoom);
+        c2 = ImVec2(b.x, b.y - 60.0f * zoom);
+        return;
+    }
     const float d = std::max(40.0f * zoom, std::sqrt(dist2(a, b)) * 0.4f);
     c1 = ImVec2(a.x + da.x * d, a.y + da.y * d);
     c2 = ImVec2(b.x + db.x * d, b.y + db.y * d);
@@ -474,12 +480,13 @@ void NodeCanvas::draw(NodeCanvasHost& host, CanvasView& view, bool focused) {
     }
 
     // text and widgets at the zoomed size
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * z);
+    const float baseFont = ImGui::GetStyle().FontSizeBase;  // (PushFont changes it)
+    ImGui::PushFont(nullptr, baseFont * z);
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(3 * z, 1 * z));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, ImVec2(3 * z, 2 * z));
     ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ui::rounding(ui::Shape::Frame) * z);
     // sizes are measured at zoom 1 (graph units)
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
+    ImGui::PushFont(nullptr, baseFont);
     layoutNodes(view);
     ImGui::PopFont();
     host.drawBackground(min_, max_, z);

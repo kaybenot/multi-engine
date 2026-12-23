@@ -216,7 +216,7 @@ bool importEffect(AssetDatabase& assets, const AssetInfo& info, std::vector<Code
     size_t outputs = 0;
     for (const vfx::EffectSystem& s : r.effect.systems) outputs += s.outputs.size();
     logInfo("visual effect: {} ({} systems, {} outputs, {} properties)", info.relative, r.effect.systems.size(), outputs,
-            r.effect.properties.size());
+            doc.graph.properties.size());
     return true;
 }
 

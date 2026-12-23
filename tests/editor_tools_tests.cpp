@@ -961,6 +961,64 @@ static void testCanvasRowDrop() {
     CHECK(canvasRowDropIndex(middles, 20.0f, 1) == 1);          // the same for a row in the middle
 }
 
+// A node canvas measures its nodes at zoom 1 whatever the zoom is: values typed on a node must not slide over the names
+// of its inputs when the graph is zoomed out.
+static void testCanvasZoomLayout() {
+    struct Host : NodeCanvasHost {
+        void canvasNodes(std::vector<CanvasNode>& nodes) override {
+            CanvasNode n;
+            n.id = 1;
+            n.title = "Random Range with a long title";
+            CanvasPort in;
+            in.name = "A long input name";
+            in.inlineWidth = 60.0f;
+            n.ins.push_back(in);
+            nodes.push_back(n);
+        }
+        void canvasLinks(std::vector<CanvasLink>&) override {}
+        void moveNodes(const std::set<CanvasNodeId>&, float, float) override {}
+        void bringToFront(CanvasNodeId) override {}
+        bool connect(CanvasPin, CanvasPin) override { return false; }
+        CanvasPin detachInput(CanvasPin) override { return {}; }
+        void deleteLink(const CanvasLink&) override {}
+        void disconnectNodes(const std::set<CanvasNodeId>&) override {}
+        void deleteNodes(const std::set<CanvasNodeId>&) override {}
+        void copyNodes(const std::set<CanvasNodeId>&) override {}
+        std::set<CanvasNodeId> paste(float, float) override { return {}; }
+        void requestUndo() override {}
+        void requestRedo() override {}
+        void requestSave() override {}
+        void openSearch(float, float, CanvasPin) override {}
+    } host;
+    ImGuiContext* before = ImGui::GetCurrentContext();
+    ImGuiContext* context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(1280, 720);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;  // (nothing is drawn: no texture is ever made)
+    NodeCanvas canvas;
+    float width[2] = {}, value[2] = {};  // graph units at zoom 1 and 0.5
+    for (int k = 0; k < 2; ++k) {
+        CanvasView view;
+        view.zoom = k == 0 ? 1.0f : 0.5f;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(1000, 600));
+        ImGui::Begin("graph");
+        canvas.draw(host, view, false);
+        if (const CanvasNodeLayout* l = canvas.layout(1)) {
+            width[k] = (l->max.x - l->min.x) / view.zoom;
+            value[k] = (l->inValues[0].x - l->min.x) / view.zoom;
+        }
+        ImGui::End();
+        ImGui::EndFrame();
+    }
+    CHECK(width[0] > 0.0f && std::abs(width[1] - width[0]) < 1.0f);
+    CHECK(value[0] > 0.0f && std::abs(value[1] - value[0]) < 1.0f);
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(before);
+}
+
 // Inspector > Add Component and the Component menu list the component types as a tree: "Game (C#)" with the game's
 // groups ([Component(Category = "Combat/Weapons")]), then the engine's groups; no category = "Other". A search
 // flattens the tree (name, type name or group path). The category is the editor's only: the schema hash ignores it.
@@ -1261,6 +1319,7 @@ int main() {
                           {"game build content packages", testGamePackaging},
                           {"scene tool palette", testScenePalette},
                           {"node canvas: dropping a row into a container", testCanvasRowDrop},
+                          {"node canvas: the layout does not depend on the zoom", testCanvasZoomLayout},
                           {".NET SDKs on this computer", testDotNetSdks}};
     for (const Test& t : tests) {
         const int before = g_failures;
