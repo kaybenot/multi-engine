@@ -86,6 +86,18 @@ FetchContent_Declare(jolt
     URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.6.0.tar.gz
     SOURCE_SUBDIR Build)
 FetchContent_MakeAvailable(jolt)
+# Jolt's gear leaves the ratio out of the impulse on its second body: the wheels exchange the same torque whatever their
+# sizes, and with a negative ratio (a belt) they speed each other up until they spin wildly. (engine_tests: gears)
+set(_gear "${jolt_SOURCE_DIR}/Jolt/Physics/Constraints/ConstraintPart/GearConstraintPart.h")
+file(READ "${_gear}" _gear_code)
+string(REPLACE "mInvI2_B = inBody2." "mInvI2_B = inRatio * inBody2." _gear_fixed "${_gear_code}")
+string(REPLACE "Dot(mInvI2_B) * Square(inRatio)" "Dot(mInvI2_B) * inRatio" _gear_fixed "${_gear_fixed}")
+if(NOT _gear_fixed MATCHES "inRatio \\* inBody2" OR _gear_fixed MATCHES "Square\\(inRatio\\)\\);")
+    message(FATAL_ERROR "Jolt's GearConstraintPart.h changed: check whether it still needs the fix in cmake/DependenciesCore.cmake")
+endif()
+if(NOT _gear_fixed STREQUAL _gear_code)  # (once: written again, everything that includes it would build again)
+    file(WRITE "${_gear}" "${_gear_fixed}")
+endif()
 
 # --- Recast & Detour: navigation meshes (package me.navigation; server, client and editor) -------
 # zlib license. Recast builds the meshes (the editor's bake, tile rebuilds of dynamic obstacles),

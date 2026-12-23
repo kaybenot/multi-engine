@@ -79,6 +79,6 @@ The defaults are 2 and 20: both `Ragdoll.inertia` and `Ragdoll.iterations` can b
 
 ## Not done
 
-- Balancing by stepping: a character on its motors is held up by `balance`, not by its feet.
-- Only some limbs simulated (a hit arm while the rest stays animated): every body of the skeleton is part of it.
+Ragdolls of single limbs and balance by stepping came later: [ragdoll limbs and steps](ragdoll-limbs-and-steps.md). Open:
+
 - Drawing the planned bodies in the scene view before play.
