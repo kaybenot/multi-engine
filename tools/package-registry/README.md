@@ -76,4 +76,6 @@ Nothing here costs anything: GitHub hosts the list, the page, the checks and eve
   `validatePackageRegistry`); `--download --base <old index.json>` also checks new releases.
 - `python scripts/package_signature.py verify <folder> [ed25519:<key>]` checks a package folder.
 - The page is `site/index.html`, published with `index.json` by the **Page** workflow (Settings > Pages > Source: GitHub Actions).
+- The **Discord** workflow posts new packages and versions, and failed runs on `main`, to the project's Discord server
+  ([setup](https://github.com/kaybenot/multi-engine/blob/main/docs/design/discord.md)).
 - These files come from the engine repository (`tools/package-registry`); change them there first.

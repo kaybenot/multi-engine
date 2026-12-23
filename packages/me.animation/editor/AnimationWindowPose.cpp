@@ -324,11 +324,8 @@ void AnimationWindow::insertPose(const LibraryPose& libraryPose, float weight, b
 
 // ============================================================================ the panel
 
-void AnimationWindow::drawPosePanel() {
-    if (!canPose()) return;
+void AnimationWindow::drawPoseSettings() {
     const Skeleton* s = preview_.skeleton();
-    if (!ImGui::CollapsingHeader(tr("Pose"), ImGuiTreeNodeFlags_DefaultOpen)) return;
-    const bool layered = clip_.base.valid();
     const std::string boneName = selectedBone_ >= 0 && static_cast<size_t>(selectedBone_) < s->bones.size() ? s->bones[static_cast<size_t>(selectedBone_)].name : std::string();
     ImGui::TextDisabled("%s: %s", tr("Bone"), boneName.empty() ? tr("(click a joint in the Scene view)") : boneName.c_str());
     {
@@ -361,6 +358,32 @@ void AnimationWindow::drawPosePanel() {
     } else if (selectedBone_ >= 0) {
         ImGui::NewLine();
     }
+}
+
+void AnimationWindow::drawBoneToolOptions() {
+    if (!canPose()) return;
+    struct Operation {
+        const char* label;
+        ui::Icon icon;
+    };
+    static const Operation kOperations[] = {{TR_NOOP("Move"), ui::Icon::Move}, {TR_NOOP("Rotate"), ui::Icon::Rotate}, {TR_NOOP("Scale"), ui::Icon::Scale}};
+    static const char* const kKeys[] = {"W", "E", "R"};
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) ImGui::SameLine();
+        ImGui::PushID(i);
+        if (ui::iconButton("##operation", kOperations[i].icon, (std::string(tr(kOperations[i].label)) + "  (" + kKeys[i] + ")").c_str(), boneOperation_ == i))
+            boneOperation_ = i;
+        ImGui::PopID();
+    }
+    drawPoseSettings();
+}
+
+void AnimationWindow::drawPosePanel() {
+    if (!canPose()) return;
+    const Skeleton* s = preview_.skeleton();
+    if (!ImGui::CollapsingHeader(tr("Pose"), ImGuiTreeNodeFlags_DefaultOpen)) return;
+    const bool layered = clip_.base.valid();
+    drawPoseSettings();
     // copy / paste / mirror
     if (ui::button(tr("Copy Pose"))) poseClipboard_ = capturePose("Clipboard", *s, preview_.pose());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Every bone as shown at the cursor (by bone name: it pastes into other clips and models with the same names)."));

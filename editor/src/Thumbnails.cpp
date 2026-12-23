@@ -55,7 +55,7 @@ bool Thumbnails::init(rhi::Device& context, const std::string& shaderDirectory, 
     }
     renderer_->setLabel("Thumbnails");
 
-    renderer_->addMesh(makeSphereMesh(0.5f, 48, 24));  // handle 1: materials and shader graphs
+    sphere_ = renderer_->addMesh(makeSphereMesh(0.5f, 48, 24));  // materials and shader graphs
     renderer_->ensureTarget(kTile, kTile);
 
     rhi::TextureDesc ii;
@@ -327,7 +327,7 @@ void Thumbnails::render(rhi::CommandList& cmd, uint32_t frameIndex) {
 
 bool Thumbnails::renderModel(rhi::CommandList& cmd, uint32_t frameIndex, const Source& source, int tile) {
     render::DrawItem item;
-    item.mesh = source.mesh ? renderer_->meshFor(source.mesh) : 1;  // 1: sphere (materials)
+    item.mesh = source.mesh ? renderer_->meshFor(source.mesh) : sphere_;
     if (source.mesh && renderer_->isErrorMesh(item.mesh)) return false;  // not imported (yet)
     item.material = renderer_->materialFor(source.material);
     render::SceneInstance& in = item.instance;

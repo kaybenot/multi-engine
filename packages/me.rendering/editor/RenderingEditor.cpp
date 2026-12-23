@@ -117,7 +117,8 @@ public:
 
     void onEvent(EditorEvent event) override {
         if (event == EditorEvent::FilesChanged) {
-            edits_.clear();  // re-read what is on disk (git, external editors)
+            // re-read what is on disk (git, external editors); a profile being edited right now keeps the edit
+            std::erase_if(edits_, [](const auto& edit) { return !edit.second.dirty; });
             VolumeProfileCache::instance().clear();
         }
     }

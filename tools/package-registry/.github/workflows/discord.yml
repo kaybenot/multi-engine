@@ -1,0 +1,30 @@
+# News on Discord: new packages and versions in index.json, and failed runs on main, posted by the engine's action
+# (docs/design/discord.md in the engine repository). Started by hand it posts a test message.
+# The webhook URLs are the repository secrets DISCORD_WEBHOOK_NEWS and DISCORD_WEBHOOK_CI.
+name: Discord
+
+on:
+  workflow_run:
+    workflows: [Check, Page]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+    paths: [index.json]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  post:
+    # "main" is also the name of a fork's branch: runs of pull requests are left out
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: kaybenot/multi-engine/.github/actions/discord@main
+        with:
+          news-webhook: ${{ secrets.DISCORD_WEBHOOK_NEWS }}
+          ci-webhook: ${{ secrets.DISCORD_WEBHOOK_CI }}

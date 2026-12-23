@@ -81,6 +81,9 @@ to duplicate or delete keys and remove one property from a key. Scrubbing and pa
 
 ## Open questions
 
+Soft edges, image masks, the pointer on any mesh, split screen and drawing less often followed in
+[game-ui-stage4.md](game-ui-stage4.md).
+
 - Masks have hard edges (no feathering). Nested masks work (each level cuts what the inner one produced), at a CPU
   cost that grows with the triangles inside them; large masked lists may want a stencil path later.
 - UI in a render texture is tested on the GPU in `render_tests --gpu` (not run in CI) and by checks of the pointer
