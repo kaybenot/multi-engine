@@ -32,6 +32,7 @@
 #include "me/animation/HitCapsules.h"
 #include "me/animation/Inertialization.h"
 #include "me/animation/PropertyAnimation.h"
+#include "me/animation/Ragdoll.h"
 #include "me/animation/RuntimeIk.h"
 #include "me/animation/StateMachine.h"
 #include "me/animation/Skeleton.h"
@@ -295,6 +296,10 @@ private:
         const Skeleton* footSkeleton = nullptr;
         bool footLegs = false;
         float footWeight = 0.0f;  // reached at the component's speed
+        // A ragdoll's bodies as this client shows them, in the model's space: they place the bones instead of IK and
+        // foot placement (gatherRagdoll() reads them on the main thread).
+        std::vector<RagdollBonePose> ragdoll;
+        float ragdollFade = 0.3f;  // back to the animation once it is gone
         // Pose update LOD: frames until the next pose, and the time step piled up since the last one.
         uint32_t lodWait = 0;
         float lodDt = 0.0f;      // real seconds (IK and foot placement fades)
@@ -330,6 +335,9 @@ private:
     void gatherIk(World& world, Instance& inst, float dt);
     void gatherFeet(World& world, Instance& inst, const ::me::Transform& placement, bool placed, float dt);
     void solveIk(Instance& inst);  // (any thread, like poseInstance)
+    // The parts of every ragdoll this client sees, by entity; what they do to an instance this frame.
+    void findRagdolls(World& world);
+    void gatherRagdoll(World& world, Instance& inst, float dt);
     // Whether an instance gets new bones this frame (pose update LOD); adds dt to what its next pose steps over.
     bool lodDue(World& world, Instance& inst, float dt);
     bool placement(World& world, EntityId e, ::me::Transform& out) const;
@@ -348,11 +356,16 @@ private:
     int32_t eventType_ = -1;
     ComponentId modelId_ = kInvalidComponent, playerId_ = kInvalidComponent, animatorId_ = kInvalidComponent, paramsId_ = kInvalidComponent,
                 transformId_ = kInvalidComponent, layersId_ = kInvalidComponent, ikId_ = kInvalidComponent, aimId_ = kInvalidComponent,
-                footId_ = kInvalidComponent, cameraId_ = kInvalidComponent;
+                footId_ = kInvalidComponent, cameraId_ = kInvalidComponent, ragdollId_ = kInvalidComponent, ragdollPartId_ = kInvalidComponent;
     AttachmentIndex tree_;
     EntityProperties::DrivenChanged driven_;
     std::vector<std::pair<Motion*, float>> mix_;  // property tracks of the layers this frame
     AnimationSettings settings_;
+    struct ShownPart {
+        uint32_t bone = 0, axis = 0;
+        Transform at;
+    };
+    std::unordered_map<EntityId, std::vector<ShownPart>> ragdolls_;  // this frame's
     std::vector<Vec3> cameras_;  // where this frame's cameras are (pose update LOD)
     size_t posedLast_ = 0;
     std::unordered_map<uint64_t, BoneShape> shapes_;  // per model (hit capsules)
@@ -381,7 +394,12 @@ public:
     // clip over the machine count; additive layers, run-time IK and foot placement (cosmetic, clients only) do not.
     // `model` gets the bones in the model's space, `placement` the entity's Transform at that time (its history when
     // it has one). False: no skinned model.
+    // An entity that is a ragdoll has its bones where the bodies are.
     bool bonePose(EntityId entity, NetTime time, std::vector<Mat34>& model, ::me::Transform& placement);
+    // The same pose without the ragdoll: what the animation plays (and a ragdoll's motors hold).
+    bool animatedPose(EntityId entity, NetTime time, std::vector<Mat34>& model, ::me::Transform& placement);
+    // The ragdolls of this world (Ragdoll.h).
+    RagdollSimulation& ragdolls() { return *ragdolls_; }
     // The hit capsules of the entity's bones at `time`, in world space (HitCapsules.h).
     bool hitCapsules(EntityId entity, NetTime time, std::vector<PlacedCapsule>& out);
     // The nearest bone a ray (radius > 0: a sphere) hits at `time`. False: none within maxDistance.
@@ -453,6 +471,7 @@ private:
     std::vector<BoneTransform> poseLocal_, poseScratch_, poseLayer_;  // bonePose's buffers
     std::vector<Mat34> poseModel_;
     std::vector<PlacedCapsule> placed_;
+    std::unique_ptr<RagdollSimulation> ragdolls_;
 };
 using AnimatorServerSystem = AnimationServerSystem;  // the name before property tracks (C++ API of 0.4)
 

@@ -90,6 +90,31 @@ void registerAnimationComponents(ComponentRegistry& registry) {
                                                         ME_FIELD(FootPlacement, layers, UInt, Reliable),
                                                         ME_FIELD(FootPlacement, flags, UInt, Reliable),
                                                     });
+    // the server simulates it; clients see the parts
+    registry.add<Ragdoll>(kRagdollName, {
+                                            ME_FIELD(Ragdoll, active, UInt, Reliable),
+                                            ME_FIELD(Ragdoll, strength, Float, None),
+                                            ME_FIELD(Ragdoll, balance, Float, None),
+                                            ME_FIELD(Ragdoll, mass, Float, None),
+                                            ME_FIELD(Ragdoll, torque, Float, None),
+                                            ME_FIELD(Ragdoll, force, Float, None),
+                                            ME_FIELD(Ragdoll, frequency, Float, None),
+                                            ME_FIELD(Ragdoll, damping, Float, None),
+                                            ME_FIELD(Ragdoll, friction, Float, None),
+                                            ME_FIELD(Ragdoll, swing, Float, None),
+                                            ME_FIELD(Ragdoll, twist, Float, None),
+                                            ME_FIELD(Ragdoll, minSize, Float, None),
+                                            ME_FIELD(Ragdoll, fade, Float, Reliable),
+                                            ME_FIELD(Ragdoll, layer, UInt, None),
+                                            ME_FIELD(Ragdoll, flags, UInt, None),
+                                            ME_FIELD(Ragdoll, inertia, Float, None),
+                                            ME_FIELD(Ragdoll, iterations, UInt, None),
+                                        });
+    registry.add<RagdollPart>(kRagdollPartName, {
+                                                    ME_FIELD_ENTITY(RagdollPart, owner, Reliable),
+                                                    ME_FIELD(RagdollPart, bone, UInt, Reliable),
+                                                    ME_FIELD(RagdollPart, axis, UInt, Reliable),
+                                                });
     // where the editor lists them (Add Component, the Component menu); editor metadata only
     registry.setCategory(kAnimationPlayerName, "Animation");
     registry.setCategory(kAnimationParametersName, "Animation");
@@ -99,6 +124,8 @@ void registerAnimationComponents(ComponentRegistry& registry) {
     registry.setCategory(kAnimationIkName, "Animation");
     registry.setCategory(kAnimationAimName, "Animation");
     registry.setCategory(kFootPlacementName, "Animation");
+    registry.setCategory(kRagdollName, "Animation");
+    registry.setCategory(kRagdollPartName, "Animation");
 }
 
 }  // namespace me

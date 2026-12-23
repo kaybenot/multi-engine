@@ -66,6 +66,10 @@ public:
                 out.tooltip = TR_NOOP("The model whose triangles collide. Empty: the entity's Model.");
                 return true;
             }
+            if (f.name == "ignore") {
+                out.kind = FieldWidget::Kind::Hidden;  // drawn below the fields
+                return true;
+            }
             if (f.name == "trigger") {
                 out.kind = FieldWidget::Kind::Checkbox;
                 out.tooltip = TR_NOOP(
@@ -82,6 +86,10 @@ public:
             }
             if (f.name == "lockRotation") {
                 out.kind = FieldWidget::Kind::Checkbox;
+                return true;
+            }
+            if (f.name == "minInertia") {
+                out.tooltip = TR_NOOP("kg·m². Above 0: at least this hard to turn about every axis. Calms thin bodies in chains of stiff joints (ropes, ragdolls).");
                 return true;
             }
         } else if (c.name == kJointName) {
@@ -105,7 +113,9 @@ public:
         const bool hinge = type == JointKind::Hinge, slider = type == JointKind::Slider, distance = type == JointKind::Distance;
         const bool cone = type == JointKind::Cone, six = type == JointKind::SixDof, gear = type == JointKind::Gear, pulley = type == JointKind::Pulley;
         const bool limited = hinge || slider || distance || cone || pulley;
-        const bool motorized = hinge || slider;
+        const bool posed = cone || six;  // the motor turns it to a pose instead of an angle
+        const bool motorized = hinge || slider || posed;
+        const bool driven = motorized && joint.motor != static_cast<uint32_t>(JointMotor::Off), holds = driven && joint.motor == static_cast<uint32_t>(JointMotor::Position);
         if (f.name == "type") {
             out.kind = FieldWidget::Kind::Enum;
             out.options = {TR_NOOP("Fixed"), TR_NOOP("Hinge"),  TR_NOOP("Slider"), TR_NOOP("Point"), TR_NOOP("Distance"),
@@ -118,7 +128,7 @@ public:
                 "Gear: two hinged bodies turn together (gears, belts). Pulley: a rope over two fixed points (lifts, counterweights).");
             return true;
         }
-        if (f.name == "connected" || f.name == "body" || f.name == "freeAxes") {  // drawn below the fields
+        if (f.name == "connected" || f.name == "body" || f.name == "freeAxes" || f.name == "motorAxes") {  // drawn below the fields
             out.kind = FieldWidget::Kind::Hidden;
             return true;
         }
@@ -126,8 +136,12 @@ public:
             (f.name == "connectedAnchor" && !(distance || pulley)) || (f.name == "limits" && !limited) ||
             ((f.name == "limitMin" || f.name == "limitMax") && (!limited || !joint.limits)) ||
             ((f.name == "spring" || f.name == "damping") && !(hinge || slider || distance || six)) ||
-            (f.name == "friction" && !(motorized || cone || six)) || (f.name == "motor" && !motorized) ||
-            ((f.name == "motorTarget" || f.name == "motorStrength") && (!motorized || joint.motor == static_cast<uint32_t>(JointMotor::Off))) ||
+            (f.name == "friction" && !motorized) || (f.name == "motor" && !motorized) ||
+            (f.name == "motorTarget" && !(driven && !posed)) || (f.name == "motorStrength" && !driven) || (f.name == "motorTorque" && !(driven && six)) ||
+            (f.name == "motorRotation" && !(holds && posed)) || (f.name == "motorPosition" && !(holds && six)) ||
+            (f.name == "motorAngularVelocity" && !(driven && posed)) || (f.name == "motorVelocity" && !(driven && six)) ||
+            ((f.name == "motorFrequency" || f.name == "motorDamping") && !holds) || (f.name == "hasReference" && type == JointKind::Point) ||
+            ((f.name == "hasReference" || f.name == "reference") && (distance || gear || pulley)) || (f.name == "reference" && !joint.hasReference) ||
             (f.name == "breakForce" && gear) || (f.name == "breakTorque" && (type == JointKind::Point || distance || pulley)) ||
             ((f.name == "coneAngle" || f.name == "coneAngle2") && !cone) || (f.name == "ratio" && !(gear || pulley)) ||
             ((f.name == "pulleyPoint" || f.name == "connectedPulleyPoint") && !pulley) ||
@@ -205,11 +219,57 @@ public:
         if (f.name == "motor") {
             out.kind = FieldWidget::Kind::Enum;
             out.options = {TR_NOOP("Off"), TR_NOOP("Velocity"), TR_NOOP("Position")};
-            out.tooltip = TR_NOOP("Velocity: keeps turning (rad/s) or sliding (m/s). Position: goes to an angle (rad) or position (m) and holds it.");
+            out.tooltip = posed ? TR_NOOP("Velocity: keeps turning (rad/s) or moving (m/s). Position: turns and moves to a pose and holds it, like a muscle.")
+                                : TR_NOOP("Velocity: keeps turning (rad/s) or sliding (m/s). Position: goes to an angle (rad) or position (m) and holds it.");
             return true;
         }
         if (f.name == "motorStrength") {
-            out.tooltip = TR_NOOP("Maximum torque (N·m) or force (N). A weak motor can be pushed back.");
+            out.tooltip = six ? TR_NOOP("Maximum force (N) of the motor's moves. A weak motor can be pushed back.")
+                              : TR_NOOP("Maximum torque (N·m) or force (N). A weak motor can be pushed back.");
+            return true;
+        }
+        if (f.name == "motorTorque") {
+            out.tooltip = TR_NOOP("Maximum torque (N·m) of the motor's turns. A weak motor can be pushed back.");
+            return true;
+        }
+        if (f.name == "motorRotation") {
+            out.tooltip = TR_NOOP("The turn from the start pose to hold, about the body's own axes.");
+            return true;
+        }
+        if (f.name == "motorPosition") {
+            out.tooltip = TR_NOOP("Where to hold the body along X (the axis), Y (the normal) and Z: meters from the start pose.");
+            return true;
+        }
+        if (f.name == "motorAngularVelocity") {
+            out.tooltip = holds ? TR_NOOP("How fast the target turns by itself, rad/s around X (the axis), Y (the normal) and Z. Zero: it stands still.")
+                                : TR_NOOP("rad/s around X (the axis), Y (the normal) and Z.");
+            return true;
+        }
+        if (f.name == "motorVelocity") {
+            out.tooltip = holds ? TR_NOOP("How fast the target moves by itself, m/s along X (the axis), Y (the normal) and Z. Zero: it stands still.")
+                                : TR_NOOP("m/s along X (the axis), Y (the normal) and Z.");
+            return true;
+        }
+        if (f.name == "motorFrequency") {
+            out.tooltip = TR_NOOP("Hz: how stiffly the motor goes to its target (2: softly, 10: snaps to it).");
+            return true;
+        }
+        if (f.name == "motorDamping") {
+            out.tooltip = TR_NOOP("0: keeps swinging around the target. 1: no overshoot.");
+            return true;
+        }
+        if (f.name == "hasReference") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.label = tr("Given start pose");
+            out.tooltip = TR_NOOP("Limits and motor targets count from the rotation below instead of from where the bodies stand when the joint is made.");
+            return true;
+        }
+        if (f.name == "reference") {
+            out.tooltip = TR_NOOP("The body's rotation as seen from the connected body (from the world without one) at which the angles are 0.");
+            return true;
+        }
+        if (f.name == "iterations") {
+            out.tooltip = TR_NOOP("How many times per step the solver works on this joint. 0: as on others. Long chains with strong motors need more (20) or they shake.");
             return true;
         }
         if (f.name == "breakForce" || f.name == "breakTorque") {
@@ -229,8 +289,27 @@ public:
         return trf("Entity {}", e);
     }
 
+    // Six checkboxes for the axes of a six degrees of freedom joint (bits of JointAxes).
+    static bool drawAxes(const char* title, const char* tooltip, uint32_t& axes) {
+        ImGui::PushID(title);
+        ImGui::TextUnformatted(title);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+        const char* names[6] = {TR_NOOP("Move X"), TR_NOOP("Move Y"), TR_NOOP("Move Z"), TR_NOOP("Turn X"), TR_NOOP("Turn Y"), TR_NOOP("Turn Z")};
+        bool changed = false;
+        for (uint32_t i = 0; i < 6; ++i) {
+            bool on = (axes & (1u << i)) != 0;
+            if (i % 3) ImGui::SameLine();
+            if (ImGui::Checkbox(tr(names[i]), &on)) {
+                axes = on ? axes | (1u << i) : axes & ~(1u << i);
+                changed = true;
+            }
+        }
+        ImGui::PopID();
+        return changed;
+    }
+
     // Which body the joint moves, what it connects to (the world or another body of the scene), a six degrees of
-    // freedom joint's free axes.
+    // freedom joint's free and driven axes.
     bool drawJointExtras(World& world, EntityId e) {
         Joint* joint = world.get<Joint>(e);
         if (!joint) return false;
@@ -287,17 +366,9 @@ public:
         if (type == JointKind::Gear && toWorld)
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("A gear needs a connected body."));
         if (type == JointKind::SixDof) {
-            ImGui::TextUnformatted(tr("Free (no limits)"));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("Axes that move or turn freely. The others stay within their minimum and maximum."));
-            const char* names[6] = {TR_NOOP("Move X"), TR_NOOP("Move Y"), TR_NOOP("Move Z"), TR_NOOP("Turn X"), TR_NOOP("Turn Y"), TR_NOOP("Turn Z")};
-            for (uint32_t i = 0; i < 6; ++i) {
-                bool on = (joint->freeAxes & (1u << i)) != 0;
-                if (i % 3) ImGui::SameLine();
-                if (ImGui::Checkbox(tr(names[i]), &on)) {
-                    joint->freeAxes = on ? joint->freeAxes | (1u << i) : joint->freeAxes & ~(1u << i);
-                    changed = true;
-                }
-            }
+            changed |= drawAxes(tr("Free (no limits)"), tr("Axes that move or turn freely. The others stay within their minimum and maximum."), joint->freeAxes);
+            if (joint->motor != static_cast<uint32_t>(JointMotor::Off))
+                changed |= drawAxes(tr("Driven by the motor"), tr("Axes the motor moves or turns. The others are left to whatever pushes the body."), joint->motorAxes);
         }
         return changed;
     }
@@ -309,6 +380,40 @@ public:
             return false;
         }
         if (c.name != kColliderName) return false;
+        const bool changed = drawIgnored(world, e);
+        return drawColliderSource(world, e) || changed;
+    }
+
+    // The entity a collider passes through.
+    bool drawIgnored(World& world, EntityId e) {
+        Collider* collider = world.get<Collider>(e);
+        if (!collider || collider->trigger) return false;
+        bool changed = false;
+        const bool none = collider->ignore == kInvalidEntity;
+        const std::string current = none ? std::string(tr("Nothing")) : world.alive(collider->ignore) ? entityLabel(world, collider->ignore)
+                                                                                                     : trf("Entity {} (missing)", collider->ignore);
+        if (ImGui::BeginCombo(tr("Passes through"), current.c_str(), ImGuiComboFlags_HeightLarge)) {
+            auto offer = [&](EntityId other, const std::string& label) {
+                ImGui::PushID(static_cast<int>(other));
+                if (ImGui::Selectable(label.c_str(), other == collider->ignore)) {
+                    collider->ignore = other;
+                    changed = true;
+                }
+                ImGui::PopID();
+            };
+            offer(kInvalidEntity, tr("Nothing"));
+            for (const char* name : {kCharacterControllerName, kColliderName})
+                for (EntityId other : world.entitiesWith(world.registry().idOf(name)))
+                    if (other != e && (name == kCharacterControllerName || !world.get<CharacterController>(other))) offer(other, entityLabel(world, other));
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tr("An entity this one never collides with; queries that ignore it skip this one too (a shield and who holds it)."));
+        return changed;
+    }
+
+    // Where a mesh collider's triangles come from; a button that fits other shapes to the model.
+    bool drawColliderSource(World& world, EntityId e) {
         if (const Collider* col = world.get<Collider>(e); col && col->shape == static_cast<uint32_t>(ColliderShape::Mesh)) {
             const Model* model = world.get<Model>(e);
             const uint64_t asset = col->mesh ? col->mesh : model ? model->mesh : 0;
@@ -457,9 +562,16 @@ public:
                          .vec3("connectedAnchor", "Distance: the point on the connected body (its space), or in world space without one")
                          .number("limitMin", "Lower limit (sets limits on together with limitMax)")
                          .number("limitMax", "Upper limit")
-                         .choice("motor", "Motor of a hinge or slider (default off)", {"off", "velocity", "position"})
-                         .number("motorTarget", "rad/s or m/s (velocity), rad or m (position)")
-                         .number("motorStrength", "Max torque (N·m) / force (N) of the motor (default 1000)")
+                         .choice("motor", "Motor of a hinge, slider, cone or sixdof (default off)", {"off", "velocity", "position"})
+                         .number("motorTarget", "Hinge, slider: rad/s or m/s (velocity), rad or m (position)")
+                         .vec3("motorAngles", "Cone, sixdof with a position motor: the pose to hold, radians about the body's own x, y and z from the start pose")
+                         .vec3("motorPosition", "Sixdof with a position motor: where to hold the body, meters along the frame's axes from the start pose")
+                         .vec3("motorAngularVelocity", "Cone, sixdof: rad/s around the frame's axes")
+                         .vec3("motorVelocity", "Sixdof: m/s along the frame's axes")
+                         .number("motorStrength", "Max torque (N·m: hinge, cone) / force (N: slider, moves of a sixdof) of the motor (default 1000)")
+                         .number("motorTorque", "Sixdof: max torque (N·m) of the motor's turns (default 1000)")
+                         .number("motorFrequency", "Position motors: stiffness in Hz (default 2; 10 snaps to the target)")
+                         .number("motorDamping", "Position motors: 0 keeps swinging, 1 no overshoot (default 1)")
                          .number("breakForce", "Newtons above which it breaks (default 0: never)"),
             .handler =
                 [this](const ToolArgs& args, ToolCall&) {
@@ -505,6 +617,14 @@ public:
                     joint.motor = static_cast<uint32_t>(motor == "velocity" ? JointMotor::Velocity : motor == "position" ? JointMotor::Position : JointMotor::Off);
                     joint.motorTarget = static_cast<float>(args.number("motorTarget", 0.0));
                     joint.motorStrength = static_cast<float>(args.number("motorStrength", 1000.0));
+                    const Vec3 angles = args.vec3("motorAngles", {});
+                    joint.motorRotation = normalize(axisAngle({0, 0, 1}, angles.z) * axisAngle({0, 1, 0}, angles.y) * axisAngle({1, 0, 0}, angles.x));
+                    joint.motorPosition = args.vec3("motorPosition", {});
+                    joint.motorAngularVelocity = args.vec3("motorAngularVelocity", {});
+                    joint.motorVelocity = args.vec3("motorVelocity", {});
+                    joint.motorTorque = static_cast<float>(args.number("motorTorque", 1000.0));
+                    joint.motorFrequency = static_cast<float>(args.number("motorFrequency", 2.0));
+                    joint.motorDamping = static_cast<float>(args.number("motorDamping", 1.0));
                     joint.breakForce = static_cast<float>(std::max(0.0, args.number("breakForce", 0.0)));
                     nlohmann::json out{{"id", e}, {"type", type}, {"connected", joint.connected}, {"body", body}};
                     if (!world.get<Collider>(body)) {
