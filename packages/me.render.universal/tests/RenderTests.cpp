@@ -3093,6 +3093,18 @@ void testCameras() {
     cam.clearColor = 0xFF0080FF;
     v = cameraView(t, cam, 1.0f);
     CHECK(std::abs(v.clearColor[0] - 1.0f) < 1e-6f && std::abs(v.clearColor[1] - 128.0f / 255.0f) < 1e-6f && v.clearColor[2] == 0.0f);
+
+    // The game's clock and the frame's length are in the view the renderer gets, with a camera and without one.
+    GameViewParams params;
+    params.world = &world;
+    params.time = 12.5f;
+    params.deltaTime = 0.02f;
+    SceneView game;
+    CHECK(buildGameView(params, game) && game.time == 12.5f && game.deltaTime == 0.02f);
+    const World empty(reg);
+    params.world = &empty;
+    params.time = 13.0f;
+    CHECK(!buildGameView(params, game) && game.time == 13.0f && game.deltaTime == 0.02f);
 }
 
 // What a camera leaves out (Camera::effects, renderScale) of the game's quality level, and nothing more than the level has.
