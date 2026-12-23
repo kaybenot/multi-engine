@@ -408,7 +408,7 @@ public:
             return true;
         }
         if (f.name == "positionIterations") {
-            out.tooltip = TR_NOOP("How many times per step the solver pulls drifted bodies together again. 0: as on others (8 on a path). Long bridges sag less with more.");
+            out.tooltip = TR_NOOP("How many times per step the solver pulls drifted bodies together again. 0: as on others (at least 8 on a path). Long bridges sag less with more.");
             return true;
         }
         if (f.name == "force" || f.name == "torque") {

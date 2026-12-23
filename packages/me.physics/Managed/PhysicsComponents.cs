@@ -673,7 +673,7 @@ public partial struct Joint : IComponent
     public uint Priority;
     /// <summary>
     /// Like <see cref="Iterations"/>, for the pass that pulls drifted bodies together again: long bridges and chains sag less with
-    /// more. 0 (default) = as on every other joint (8 on a path).
+    /// more. 0 (default) = as on every other joint (at least 8 on a path).
     /// </summary>
     public uint PositionIterations;
     /// <summary>Written by the server: how many newtons the joint holds now. Compare it with <see cref="BreakForce"/> to creak before it breaks.</summary>

@@ -219,7 +219,7 @@ struct Joint {
     float motorSpeed = 0.0f;
     uint32_t disabled = 0;              // 1 = holds nothing for now; back to 0: joins again with the same start pose (a clutch, a magnet)
     uint32_t priority = 0;              // joints with a higher one are solved last, so they give way least when joints disagree
-    uint32_t positionIterations = 0;    // like `iterations`, for the pass that pulls drifted bodies together again (long bridges); 0 = as on every other (Path: 8)
+    uint32_t positionIterations = 0;    // like `iterations`, for the pass that pulls drifted bodies together again (long bridges); 0 = as on every other (Path: at least 8)
     float force = 0.0f;                 // written by the server: N the joint holds now (compare with breakForce: creaking before it breaks)
     float torque = 0.0f;                // written by the server: N·m
 };
