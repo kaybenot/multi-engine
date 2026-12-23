@@ -65,7 +65,7 @@ void testKeys() {
 }
 
 // The signature of a fixed package with a fixed key, made by the registry's Python check
-// (templates/registry/scripts/package_signature.py, the `cryptography` library): both sides sign the same text.
+// (tools/package-registry/scripts/package_signature.py, the `cryptography` library): both sides sign the same text.
 void testSameAsPython(const fs::path& root) {
     const fs::path folder = root / "python";
     writeFile(folder / "package.json", "{\"id\": \"com.example.signed\", \"version\": \"1.0.0\"}\n");
@@ -116,6 +116,19 @@ void testSignAndVerify(const fs::path& root) {
     writeFile(folder / "Documentation~" / "en" / "index.md.meta", "{}");
     writeFile(folder / ".git" / "index", "x");
     CHECK(verifyPackageSignature(folder).status == PackageSignatureStatus::Valid);
+
+    // nor do the files of the repository it is developed in: not signed, and present or not
+    writeFile(folder / ".gitignore", "signature.json\n");
+    writeFile(folder / ".github" / "workflows" / "release.yml", "name: Release\n");
+    writeFile(folder / "my.key", packageSigningKeyHex(key));
+    CHECK(verifyPackageSignature(folder).status == PackageSignatureStatus::Valid);
+    CHECK(signPackage(folder, key));
+    CHECK(packageSignedFiles(folder).size() == 4);
+    fs::remove(folder / "my.key");
+    CHECK(verifyPackageSignature(folder).status == PackageSignatureStatus::Valid);
+    writeFile(folder / "Scripts" / ".github.cs", "class NotARepositoryFile {}\n");
+    CHECK(verifyPackageSignature(folder).status == PackageSignatureStatus::Invalid);
+    fs::remove(folder / "Scripts" / ".github.cs");
 
     // a changed library
     writeFile(folder / "Plugins" / "windows-x64" / "com.example.inventory.dll", "MZ evil");

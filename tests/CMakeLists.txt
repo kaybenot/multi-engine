@@ -76,6 +76,9 @@ add_executable(package_registry_tests package_registry_tests.cpp)
 target_link_libraries(package_registry_tests PRIVATE me_core)
 me_warnings(package_registry_tests)
 add_test(NAME package_registry_tests COMMAND package_registry_tests)
+# A package repository from a key to the archive for a release, with the tool publishers use
+add_test(NAME package_tool_tests COMMAND ${CMAKE_COMMAND} -DME_PACKAGE=$<TARGET_FILE:me-package>
+    -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/package_tool -P ${CMAKE_CURRENT_SOURCE_DIR}/package_tool_tests.cmake)
 
 # Fast networked interactions (docs/design/realtime-interactions.md): scenario tests with a simulated network
 # per client, and the benchmark (run it in Release).
