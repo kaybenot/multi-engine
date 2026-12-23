@@ -42,7 +42,8 @@ cmake/Sdk.cmake      installs the SDK (build/<Config>/sdk) for packages built ou
 cmake/Dependencies*.cmake  pinned third-party versions (fetched with FetchContent)
 tools/               me-package (signing keys, signing and packing packages, registry entries), package-registry/
                      (the files of the package registry repository: index.json, its checks, its page)
-scripts/             build-package.bat/.sh (a project's native package against the SDK), deploy/ (files for deploy.bat)
+scripts/             build-package.bat/.sh (a project's native package against the SDK), deploy/ (files for deploy.bat),
+                     docker/ (the dedicated server image: build.sh, smoke.sh)
 runtime/common/      GameRuntime: loading a built game (game.json, settings, packages)
 runtime/server/      GameServer: the dedicated server (<Game>Server.exe in a game build)
 runtime/client/      GameClient: the game client with a window (<Game>.exe in a game build)
