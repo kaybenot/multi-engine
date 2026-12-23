@@ -287,7 +287,7 @@ void ModelerEditor::drawShapeOptions() {
         ImGui::TextUnformatted(tr(info->name));
         ui::hint(tr(info->hint));
     }
-    ImGui::TextDisabled("%s", tr("Shape settings (and the size of a single click):"));
+    ui::hint(tr("Shape settings (and the size of a single click):"));
     drawShapeParams(shapeDefaults(kindOfTool(shapeTool)), false);
 }
 
@@ -390,11 +390,15 @@ void ModelerEditor::drawViewportPanels(const SceneToolInput& view) {
                    {ModelerIcon::Fill, TR_NOOP("Fill hole"), "F", [this] { opFill(); }, !sel_.points.empty()},
                    {ModelerIcon::Delete, TR_NOOP("Delete"), "Del", [this] { opDelete(); }, !sel_.points.empty()}};
         }
-        if (beginPanel("##modelerOps", ImVec2(view.origin.x + view.size.x * 0.5f, view.origin.y + 8), ImVec2(0.5f, 0))) {
-            const float w = std::floor(fs * 4.2f), h = std::floor(fs * 2.9f);
+        // centered between the selection's panel and the tool's options; in a narrow view the buttons wrap
+        const float left = view.origin.x + view.paletteWidth + g_panelSizes["##modelerSelection"].x + 16;
+        const float right = std::max(left, view.origin.x + view.size.x - view.optionsWidth - 8);
+        const float w = std::floor(fs * 4.2f), h = std::floor(fs * 2.9f);
+        const size_t perRow = static_cast<size_t>(std::max(1.0f, std::floor((right - left - 7.0f) / (w + 3.0f))));  // (7: the panel's padding, less a gap)
+        if (beginPanel("##modelerOps", ImVec2((left + right) * 0.5f, view.origin.y + 8), ImVec2(0.5f, 0))) {
             for (size_t i = 0; i < ops.size(); ++i) {
                 const Op& op = ops[i];
-                if (i) ImGui::SameLine();
+                if (i % perRow) ImGui::SameLine();
                 ImGui::PushID(static_cast<int>(i));
                 ImGui::BeginDisabled(!op.enabled);
                 const ImVec2 p = ImGui::GetCursorScreenPos();

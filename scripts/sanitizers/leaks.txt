@@ -1,0 +1,10 @@
+# LeakSanitizer suppressions (scripts/sanitize.sh): only code that is not the engine's.
+
+# The .NET runtime keeps what it allocated until the process ends, and so does ICU, which it uses for cultures.
+leak:libcoreclr.so
+leak:libclrjit.so
+leak:libhostfxr.so
+leak:libhostpolicy.so
+leak:libSystem.Native.so
+leak:libicuuc.so
+leak:libicui18n.so

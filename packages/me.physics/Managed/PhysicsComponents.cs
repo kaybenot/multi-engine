@@ -69,6 +69,11 @@ public partial struct Collider : IComponent
     /// character: the parts of its ragdoll, a shield, a held weapon. None (default) = collides with everyone its layer does.
     /// </summary>
     [Sync(SyncMode.Reliable)] public EntityId Ignore;
+    /// <summary>
+    /// 1 (together with <see cref="Ignore"/>) = collides only with the colliders that ignore the same entity, and no query or
+    /// zone finds it: the animated body that a limp arm lies against.
+    /// </summary>
+    [Sync(SyncMode.Reliable)] public uint Internal;
 
     /// <summary>True for a zone (<see cref="Trigger"/> = 1).</summary>
     public readonly bool IsTrigger => Trigger != 0;
@@ -85,6 +90,7 @@ public partial struct Collider : IComponent
         Trigger = 0;
         Layer = 0;
         Ignore = default;
+        Internal = 0;
     }
 
     /// <summary>A box zone standing on the entity's origin: reports what comes in and goes out, collides with nothing.</summary>
@@ -298,6 +304,11 @@ public enum JointType : uint
     Gear = 7,
     /// <summary>A rope over two fixed points (<see cref="Joint.PulleyPoint"/>, <see cref="Joint.ConnectedPulleyPoint"/>): one side gets longer as the other gets shorter (lifts, counterweights).</summary>
     Pulley = 8,
+    /// <summary>
+    /// Couples the turning of a hinged body (the pinion, a gear) with the sliding of another (the rack, a toothed bar): one body
+    /// needs a <see cref="Hinge"/>, the other a <see cref="Slider"/> joint of its own. Steering, sliding gates, lifts.
+    /// </summary>
+    RackAndPinion = 9,
 }
 
 /// <summary>Axes of a <see cref="JointType.SixDof"/> joint's frame (X = <see cref="Joint.Axis"/>, Y = <see cref="Joint.Normal"/>, Z across both).</summary>
@@ -395,7 +406,7 @@ public partial struct Joint : IComponent
     public float Friction;
     /// <summary>The joint breaks when it has to hold more than this many newtons; 0 = never.</summary>
     public float BreakForce;
-    /// <summary>The joint breaks when it has to hold more than this torque (N·m: fixed, hinge, slider); 0 = never.</summary>
+    /// <summary>The joint breaks when it has to hold more than this torque (N·m; not for point, distance and pulley joints); 0 = never.</summary>
     public float BreakTorque;
     /// <summary>1 = the two joined bodies still collide with each other (by default they pass through each other).</summary>
     public uint CollideConnected;
@@ -418,6 +429,7 @@ public partial struct Joint : IComponent
     /// Gear: the connected body turns <c>-Ratio</c> times as far as this one (2 = a gear with twice the teeth on this
     /// body; negative = the same way, like a belt). Pulley: the rope's length is
     /// <c>|Anchor - PulleyPoint| + Ratio * |ConnectedAnchor - ConnectedPulleyPoint|</c> (2 = a block and tackle).
+    /// RackAndPinion: how many meters the slider moves per radian of the hinge, which is the pinion's radius (negative = the other way).
     /// </summary>
     public float Ratio;
     /// <summary>Pulley: the fixed point in the world that the rope from <see cref="Anchor"/> runs over.</summary>
@@ -599,6 +611,24 @@ public partial struct Joint : IComponent
     /// </example>
     public static Joint Gear(EntityId body, EntityId connected, float ratio = 1f) =>
         new() { Type = JointType.Gear, Body = body, Connected = connected, Ratio = ratio };
+
+    /// <summary>
+    /// A rack and pinion between a body on a hinge (the pinion) and one on a slider (the rack): turning one moves the other. The
+    /// slider's <see cref="Position"/> is <c>radius</c> times the hinge's. Put it on an entity of its own (it is a second joint on the body).
+    /// </summary>
+    /// <param name="pinion">The gear: a body with a hinge.</param>
+    /// <param name="rack">The toothed bar: a body with a slider.</param>
+    /// <param name="radius">The pinion's radius: meters the rack moves per radian. Negative: the other way.</param>
+    /// <example>
+    /// <code>
+    /// // a gate that a hand wheel opens: 2π * 0.2 m, about 1.26 m, per turn
+    /// World.Add(wheel, Joint.Hinge(Vector3.Zero, Vector3.UnitZ));
+    /// World.Add(gate, Joint.Slider(Vector3.Zero, Vector3.UnitX).WithLimits(0f, 3f));
+    /// World.Add(World.Create(), Joint.RackAndPinion(wheel, gate, radius: 0.2f));
+    /// </code>
+    /// </example>
+    public static Joint RackAndPinion(EntityId pinion, EntityId rack, float radius) =>
+        new() { Type = JointType.RackAndPinion, Body = pinion, Connected = rack, Ratio = radius };
 
     /// <summary>
     /// A rope from <paramref name="anchor"/> up over <paramref name="pulley"/>, across to <paramref name="connectedPulley"/> and

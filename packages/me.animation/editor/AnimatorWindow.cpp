@@ -339,8 +339,10 @@ bool AnimatorWindow::drawMotionPicker(EditorContext& context, AnimatorStateDef& 
     if (ImGui::BeginCombo(tr("Motion"), label.c_str())) {
         std::vector<const AssetInfo*> list;
         for (const AssetInfo* info : assets.all())
-            if (info->type == AssetType::Model || (info->type == AssetType::Animation && info->path.extension() == ".blendtree")) list.push_back(info);
+            if (info->type == AssetType::Model || (info->type == AssetType::Animation && (info->path.extension() == ".blendtree" || info->path.extension() == ".clip")))
+                list.push_back(info);
         std::sort(list.begin(), list.end(), [](auto* a, auto* b) { return a->relative < b->relative; });
+        if (ImGui::Selectable(tr("(none: bind pose)"), !s.motion)) s.motion = {}, s.clip.clear(), changed = true;
         for (const AssetInfo* info : list) {
             if (info->type == AssetType::Model) {
                 auto set = AnimationAssets::instance().clips(info->id, true);
@@ -349,7 +351,8 @@ bool AnimatorWindow::drawMotionPicker(EditorContext& context, AnimatorStateDef& 
                     const std::string row = info->relative + "  :  " + clip.name;
                     if (ImGui::Selectable(row.c_str(), s.motion == info->id && s.clip == clip.name)) s.motion = info->id, s.clip = clip.name, changed = true;
                 }
-            } else if (ImGui::Selectable((info->relative + "  [" + tr("blend tree") + "]").c_str(), s.motion == info->id)) {
+            } else if (const std::string row = info->path.extension() == ".clip" ? info->relative : info->relative + "  [" + tr("blend tree") + "]";
+                       ImGui::Selectable(row.c_str(), s.motion == info->id)) {
                 s.motion = info->id;
                 s.clip.clear();
                 changed = true;
@@ -469,7 +472,11 @@ void AnimatorWindow::drawSelection(EditorContext& context) {
             t.conditions.push_back(cond);
             changed = true;
         }
-        if (t.conditions.empty() && t.exitTime < 0.0f) ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("No condition and no exit time: it is never taken."));
+        if (t.conditions.empty() && t.exitTime < 0.0f) {
+            ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Warn));
+            ImGui::TextWrapped("%s", tr("No condition and no exit time: it is never taken."));
+            ImGui::PopStyleColor();
+        }
         ImGui::Spacing();
         if (ui::button(tr("Delete transition"))) {
             m().transitions.erase(m().transitions.begin() + selectedTransition);

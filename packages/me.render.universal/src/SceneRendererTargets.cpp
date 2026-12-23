@@ -256,23 +256,41 @@ void SceneRenderer::queueUiTexture(UiTextureDraw draw) {
     uiQueue_.push_back(std::move(draw));
 }
 
-void SceneRenderer::drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex) {
-    if (!ctx_) return;
-    if (uiQueueFrame_ != ctx_->frameNumber()) uiQueue_.clear();
-    if (uiQueue_.empty()) {
-        if (uiPass_) uiPass_->endFrame();
-        return;
-    }
-    if (!uiPass_ && !uiPassFailed_) {
+UiTexturePass* SceneRenderer::uiPass() {
+    if (!uiPass_ && !uiPassFailed_ && ctx_) {
         uiPass_ = std::make_unique<UiTexturePass>();
         std::string error;
         if (!uiPass_->init(*ctx_, shaderDirectory_, &error)) {
-            logError("UI in render textures: {}", error);
+            logError("UI in render textures and soft masks: {}", error);
             uiPass_.reset();
             uiPassFailed_ = true;  // said once
         }
     }
-    if (uiPass_) {
+    return uiPass_.get();
+}
+
+bool SceneRenderer::queueUiLayer(UiLayerDraw draw, uint64_t uiFrame, UiLayer& out) {
+    UiTexturePass* pass = uiPass();
+    if (!pass || draw.width == 0 || draw.height == 0) return false;
+    rhi::TextureView image;
+    bool srgb = false;
+    if (draw.mask.kind == UiMaskKind::Image) {
+        image = textureView(draw.mask.image);
+        if (!image) return false;
+        const rhi::Texture texture = textureImage(draw.mask.image);
+        srgb = texture && ctx_->textureDesc(texture).format == rhi::Format::RGBA8Srgb;
+    }
+    return pass->queueLayer(std::move(draw), image, srgb, uiFrame, out);
+}
+
+rhi::TextureView SceneRenderer::uiLayerView(uint64_t texture) const { return uiPass_ ? uiPass_->layerView(texture) : rhi::TextureView{}; }
+
+void SceneRenderer::drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex) {
+    if (!ctx_) return;
+    if (uiQueueFrame_ != ctx_->frameNumber()) uiQueue_.clear();
+    ++uiTexturesDrawn_;
+    if (uiPass_) uiPass_->drawLayers(cmd, frameIndex);  // first: the documents below show them
+    if (!uiQueue_.empty() && uiPass()) {
         rhi::ScopedLabel label(cmd, "UI in textures");
         for (const UiTextureDraw& draw : uiQueue_) {
             uint32_t width = 0, height = 0;
@@ -280,8 +298,8 @@ void SceneRenderer::drawUiTextures(rhi::CommandList& cmd, uint32_t frameIndex) {
             if (const rhi::Texture picture = uiPass_->record(cmd, frameIndex, draw, width, height))
                 copyIntoRenderTexture(cmd, draw.renderTexture, picture, width, height);
         }
-        uiPass_->endFrame();
     }
+    if (uiPass_) uiPass_->endFrame();
     uiQueue_.clear();
 }
 

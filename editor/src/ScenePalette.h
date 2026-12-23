@@ -35,6 +35,8 @@ public:
     // Draws the strip of tools on the left of the view and the active tool's options at its top right; returns the
     // strip's width. Inside the Scene window, after the scene image.
     float draw(ImVec2 origin, ImVec2 size);
+    // The width the options panel took on the right in the last draw() (0: the active tool has no options).
+    float optionsWidth() const { return optionsWidth_; }
     // The active tool's `scene` call.
     void runScene(SceneToolInput& view);
     // Tool keys, Esc and Q (the view has the keyboard, nothing is typed, the camera is not flying). After runScene().
@@ -59,6 +61,7 @@ private:
     void switchTo(const std::string& id);
     void finishCalls();  // pending switches and faults, after the last callback returned
     void drawOptions(Entry& e, ImVec2 origin, ImVec2 size);
+    float optionsWidth_ = 0.0f;
 
     std::vector<Entry> tools_;
     std::string owner_ = "editor";

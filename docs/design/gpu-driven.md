@@ -37,7 +37,7 @@ are counted in place. Draws then use `drawIndexedIndirect` with several records 
 - Batches (`CullBatch`) are planned on the CPU exactly like the instanced batches before (same sort), so the result is
   the same set of instances in the same order per batch: the picture is identical (pixel-for-pixel in the tests).
 - Consecutive batches with the same mesh and material are merged into one multi-draw call (stride 20). Different
-  meshes cannot be merged yet: every mesh has its own vertex and index buffers (a shared mesh arena is follow-up work).
+  meshes are merged too since the [mesh arena](mesh-arena.md).
 - Items whose material moves vertices (a connected Vertex position: wind, waves) or skinned items with posed bounds
   are never culled on the GPU (flag 2): their bounds are not known there.
 - Local light shadow tiles are still chosen on the CPU: their caching (redraw only when something in range moved)
@@ -109,7 +109,7 @@ color would be its own batch and its own descriptor set.
 
 ## 6. Follow-ups
 
-- A shared mesh arena (one vertex and index buffer) so that multi-draw covers different meshes.
+- (Done) A shared mesh arena, so that multi-draw covers different meshes: [mesh-arena.md](mesh-arena.md).
 - Local light shadow tiles culled on the GPU (with their cache).
 - Occlusion culling (a depth pyramid from the prepass).
 - WebGPU: culling via per-batch indirect draws without first-instance (instance data through a storage buffer).

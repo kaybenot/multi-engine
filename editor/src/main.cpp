@@ -44,6 +44,9 @@
 using namespace me;
 
 namespace {
+#ifndef _WIN32
+#include "EditorIcon.inc"  // kEditorIcon: branding/generated/editor.png (editor/CMakeLists.txt)
+#endif
 // A project name becomes a folder name: no path separators or characters Windows refuses in file names.
 bool validProjectName(const std::string& name) {
     if (name.empty() || name == "." || name == ".." || name.back() == '.' || name.back() == ' ') return false;
@@ -62,6 +65,9 @@ int main(int argc, char** argv) {
     settings.title = "Multi Engine";
     settings.maximized = true;
     settings.docking = true;
+#ifndef _WIN32
+    settings.icon = kEditorIcon;  // on Windows the window takes the icon of editor.exe (editor.rc)
+#endif
     settings.shaderDirectory = ME_SHADER_DIR;
 
     editor::EditorOptions options;

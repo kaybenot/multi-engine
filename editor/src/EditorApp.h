@@ -31,6 +31,7 @@
 #include "PrefsPanel.h"
 #include "PlayService.h"
 #include "ProjectLayout.h"
+#include "ProjectScan.h"
 #include "ProjectTools.h"
 #include "SceneService.h"
 #include "SelectionService.h"
@@ -185,7 +186,7 @@ public:
     void requestQuit();  // asks to save first (scripts, then the scene)
     bool wantsQuit() const { return quit_; }
     int exitCode() const { return exitCode_; }
-    void onFocusGained();
+    void onFocusGained();  // looks for files changed outside the editor, on a worker (pollProjectScan)
     void onFileDropped(const char* path);
     std::string title() const;
     // "Debug" or "Release": how this editor was compiled. Shown where the user and tools look (the window's title for
@@ -264,6 +265,8 @@ public:
     ClientHost* viewedClient() override { return play_.viewedClient(); }
     AssetDatabase& assets() override { return assets_; }
     void refreshAssets() override;
+    void assetsRescanned();     // the index was read again: importers convert what changed
+    void pollProjectScan();     // once a frame: takes over what the worker found
     void selectFile(const std::filesystem::path& file) override { selectAsset(file); }
     void openFile(const std::filesystem::path& file) override { openPath(file); }
     render::SceneRenderer& renderer() override { return *scene_; }
@@ -1023,6 +1026,9 @@ private:
     int contentKind_ = -1;  // AssetType shown (search), -1 = all
     std::vector<LayoutIssue> layoutIssues_;
     double layoutCheckedAt_ = -10.0;
+    std::future<ProjectScan> projectScan_;  // files changed outside the editor, looked for on a worker
+    bool projectScanWanted_ = false;        // the window got focus back since the last one started
+    uint64_t projectFilesStamp_ = 0;        // of the files the editor last took over (0: not yet)
     std::future<std::vector<LayoutIssue>> layoutCheck_;  // the periodic check, on a worker
     std::string assetFilter_;  // asset / component picker popups
     bool assetPickerGrid_ = true;

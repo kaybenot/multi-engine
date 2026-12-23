@@ -29,7 +29,7 @@ struct SsgiParams
     float4 light;     // x = bounce (screen light multiplier), y = fallback multiplier, z = full / low pixels (2, 4), w = depth pyramid mips
     float4 temporal;  // x = max history (frames), y = 1: no history (reset), z = anti-lag (times the noise), w = debug (2: raw)
     float4 filter;    // filter passes: x = a-trous step (low-res pixels), y = luminance tolerance (times its noise), z = debug (1, 2: no filter);
-                      // trace / temporal: x = far samples' reach (full-resolution pixels), w = this frame's pre-exposure over the history's
+                      // trace / temporal: w = this frame's pre-exposure over the history's
 };
 [[vk::binding(0, 1)]] ConstantBuffer<SsgiParams> sp;
 [[vk::binding(1, 1)]] Texture2D<float4> tex0;
@@ -141,16 +141,19 @@ float ssgiAcos(float x)
 // normals (world, full resolution), tex2 = last frame's color history (rgb pre-exposed, a = its view depth; mips).
 // outA = luminance SH, outB = (Co, Cg, visibility, view depth).
 //
-// Per slice and side: `steps` samples within the radius (denser near the pixel), then 2 far ones up to the far
-// reach (stratified in the logarithm of the distance), every distance jittered per pixel and frame, so the
+// Per slice and side: `steps` samples within the radius (denser near the pixel), then 2 far ones (in the
+// logarithm of the distance): one anywhere up to near the screen's edge, one always near the edge, so that how a side
+// ends does not change from frame to frame. Every distance jittered per pixel and frame, so the
 // accumulation covers the whole range evenly. A sample covers its own thickness; when it lies on the same surface
 // as the previous sample of its side (a wall, a ceiling, terrain: depths within the thickness plus 5%), it covers
 // everything between the two as well, so a big surface seen through sparse samples closes the hemisphere without
 // gaps for the sky to leak through (and without the noise of those gaps). Sectors nothing covers take the fallback in
-// their direction (the sky / AmbientLight; one function, where world-space GI would plug in). Where the march left
-// the screen before its reach, the sectors past the last thing it saw are not known: they take the fallback times
-// the openness of the directions that are known (a closed room stays dark at the screen's edges, open terrain
-// gets the sky), a smooth measure that changes slowly with the camera.
+// their direction (the sky / AmbientLight; one function, where world-space GI would plug in).
+// Rays between the direction to the camera and the last thing a side saw leave the screen
+// before they get anywhere: what they hit is not known (the ceiling above the camera, seen from the floor). Those
+// sectors take the fallback times the openness of the pixel: the known directions, and each side's unknown ones judged
+// by how the side ended (on a surface that rises above the pixel's plane: it goes on, closed; on the ground or
+// the sky: open). A closed room stays dark, open terrain gets the sky, and a character on open ground does not close it.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void csSsgiTrace(uint3 id : SV_DispatchThreadID)
@@ -187,22 +190,20 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float pyramidMip = sp.light.w - 1.0;
     float bounce = sp.light.x;
     float fallbackScale = sp.light.y;
-    float farPx = max(sp.filter.x, radiusPx * 2.0);
-    float farLog = log2(farPx / max(radiusPx, 1.0));
     float noiseSlice = ssgiNoise(float2(id.xy), sp.trace2.y);
     float noiseStep = ssgiHash(id.xy, sp.trace2.y);
 
     SsgiSH sh;
     sh.y = 0;
     sh.cocg = 0;
-    SsgiSH offSh;  // fallback of the directions past the screen's edge (times the openness at the end)
+    SsgiSH offSh;  // fallback of the directions the screen cannot show (times the openness at the end)
     offSh.y = 0;
     offSh.cocg = 0;
     float dynamicWeight = 0.0;  // measure of the sectors covered by moving objects
     float3 knownLight = 0;  // light of the covered sectors whose history is valid, and their measure
     float knownWeight = 0.0;
     float4 holeBasis = 0;   // the harmonics basis of covered sectors without a valid history (a hole, the first frame), weighted
-    float visOpen = 0.0, visClosed = 0.0, visOff = 0.0;  // cosine-weighted measures (the visibility)
+    float visOpen = 0.0, visClosed = 0.0, visOff = 0.0, visOffOpen = 0.0;  // cosine-weighted measures (the visibility)
     float sliceMeasure = SSGI_PI / float(slices);  // dphi of one slice (both sides of it)
     const float sectorAngle = SSGI_PI / 32.0;
 
@@ -236,13 +237,16 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
         float u0 = ssgiSector(-n);  // the view direction
 
         uint occluded = 0u;
-        uint offscreen = 0u;
+        uint unknown[2] = { 0u, 0u };
+        float unknownOpen[2] = { 1.0, 1.0 };  // how open the side's unknown directions are taken to be
         for (int side = 0; side < 2; ++side)
         {
             float2 d = side == 0 ? dir : -dir;
             float sign = side == 0 ? 1.0 : -1.0;
+            // the far samples reach the screen's edge in this direction, whatever the pixel's place on the screen
+            float2 toEdge = (select(d > 0.0, 1.0 - uv, uv) * sp.full.xy) / max(abs(d), 1e-4);
+            float farLog = max(log2(min(toEdge.x, toEdge.y) / max(radiusPx, 1.0)), 0.0);
             float uLast = u0;  // the last direction the march saw (nothing yet: the view direction)
-            bool left = false;
             bool havePrev = false;
             float prevDepth = 0.0, prevU = 0.0, prevPx = 0.0;
             for (int i = 0; i < steps + 2; ++i)
@@ -256,17 +260,14 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 }
                 else
                 {
-                    px = radiusPx * exp2(farLog * (float(i - steps) + jitter) * 0.5);
+                    px = radiusPx * exp2(farLog * (i == steps ? jitter * 0.8 : 0.9 + 0.1 * jitter));
                 }
                 if (px <= prevPx + 0.5)
                     continue;
                 prevPx = px;
                 float2 suv = uv + d * px * sp.full.zw;
                 if (any(suv < 0.0) || any(suv >= 1.0))
-                {
-                    left = true;
                     break;
-                }
                 float mip = clamp(floor(log2(px)) - 3.0, 0.0, pyramidMip);
                 int2 mipSize = max(int2(sp.full.xy) >> int(mip), int2(1, 1));
                 int2 texel = min(int2(suv * sp.full.xy) >> int(mip), mipSize - 1);
@@ -277,6 +278,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 {
                     // the sky: rays toward it escape, up to the direction of that pixel's camera ray
                     uLast = ssgiSector(sign * ssgiAcos(dot(normalize(meScreenViewRay(tuv, sp.uvToView)), V)) - n);
+                    unknownOpen[side] = 1.0;
                     havePrev = false;
                     continue;
                 }
@@ -294,6 +296,7 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 prevDepth = sd;
                 prevU = uFront;
                 uLast = uFront;
+                unknownOpen[side] = 1.0 - smoothstep(0.05, 0.3, dot(front, N));
                 if (!joined && dot(delta, N) < 0.01 * len)  // in this pixel's tangent plane (or below), alone: no occluder
                     continue;
                 float3 back = normalize(S + normalize(S) * (thickness + 0.05 * len) - P);
@@ -358,23 +361,25 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
                 knownWeight += weight * valid;
                 holeBasis += (weight * (1.0 - valid)) * float4(SSGI_Y0, SSGI_Y1 * dirWS);
             }
-            // the march left the screen before its reach: past the last thing it saw (toward this side's horizon)
-            // the screen cannot say what is there
-            if (left)
-                offscreen |= side == 0 ? ssgiSectors(uLast, 1.0) : ssgiSectors(0.0, uLast);
+            // between the direction to the camera and the last thing seen: the screen cannot say what is there
+            unknown[side] = side == 0 ? ssgiSectors(u0, uLast) : ssgiSectors(uLast, u0);
         }
         // sectors nothing covered: the fallback in their direction (4 groups of 8), and the visibility
-        offscreen &= ~occluded;
+        unknown[0] &= ~occluded;
+        unknown[1] &= ~(occluded | unknown[0]);
         for (int g = 0; g < 4; ++g)
         {
             uint shift = uint(g * 8);
             float closed = float(countbits((occluded >> shift) & 0xFFu));
-            float off = float(countbits((offscreen >> shift) & 0xFFu));
+            float off0 = float(countbits((unknown[0] >> shift) & 0xFFu));
+            float off1 = float(countbits((unknown[1] >> shift) & 0xFFu));
+            float off = off0 + off1;
             float open = 8.0 - closed - off;
             float measure = groupSin[g] * groupCos[g] * projLen;
             visClosed += closed * measure;
             visOpen += open * measure;
             visOff += off * measure;
+            visOffOpen += (off0 * unknownOpen[0] + off1 * unknownOpen[1]) * measure;
             if (open + off > 0.0)
             {
                 float theta = (float(g) + 0.5) / 4.0 * SSGI_PI - SSGI_PI * 0.5 + n;
@@ -387,8 +392,9 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
             }
         }
     }
-    // the openness of the known directions: the unknown ones are assumed as open (closed room: dark, terrain: sky)
-    float openness = visOpen + visClosed > 1e-4 ? visOpen / (visOpen + visClosed) : 1.0;
+    // the openness of the pixel: the known directions and the guess for the unknown ones (closed room: dark, terrain: sky)
+    float total = visOpen + visClosed + visOff;
+    float openness = total > 1e-4 ? (visOpen + visOffOpen) / total : 1.0;
     sh.y += offSh.y * openness;
     sh.cocg += offSh.cocg * openness;
     // covered sectors without a valid history: the average light of the covered ones with it, or (little known)
@@ -398,7 +404,6 @@ void csSsgiTrace(uint3 id : SV_DispatchThreadID)
     float3 ycc = meRgbToYCoCg(holeLight);
     sh.y += ycc.x * holeBasis;
     sh.cocg += ycc.yz * holeBasis.x;
-    float total = visOpen + visClosed + visOff;
     float visibility = total > 0.0 ? saturate((visOpen + visOff * openness) / total) : 1.0;
     outA.Store(id.xy, sh.y);
     // a moving object covered more than 1% of the hemisphere (2 pi): the depth's sign tells the accumulation
