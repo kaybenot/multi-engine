@@ -248,7 +248,9 @@ private:
     std::string serverState_ = "off";
     std::string serverMessage_;
     double restartAt_ = 0;
-    int restarts_ = 0;
+    int restarts_ = 0;  // since the server last loaded the project
+    // This many failed starts in a row are shown as an error (with the server's own message), not as a restart.
+    static constexpr int kRestartsBeforeError = 3;
     std::vector<std::string> semanticLegend_;
     std::unordered_map<std::string, std::filesystem::file_time_type> watched_;
     double watchTimer_ = 0;
