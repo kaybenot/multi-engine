@@ -9,6 +9,8 @@ Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](htt
 | Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
 | [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
 | Collider + RigidBody + [Joint](api:Joint) | hang on another body or on the world: a door on a hinge, a drawer on a slider, a rope, a weld, ragdoll limbs, gears, pulleys |
+| Collider + RigidBody + [Vehicle](api:Vehicle), with [VehicleWheel](api:VehicleWheel)s | a car or truck that a player drives, predicted on their client |
+| Collider + [PhysicsSurface](api:PhysicsSurface) | slippery, bouncy, a conveyor belt, or a platform open from below |
 | Collider with `Trigger` = 1 | a zone: nothing collides with it, and bodies and characters coming in and going out are events (portals, traps, checkpoints) |
 
 Clients also get a physics world, built from the colliders they can see: the player's own character is predicted against it, and client code can cast rays (aiming, ground checks).
@@ -60,6 +62,96 @@ World.Add(rock, Collider.FromMesh(rockModel));   // the triangles of another mod
 - `Transform.Scale` scales the mesh, and `Center` is not used.
 - A model without a collision file (imported before this version) collides as a 1 m cube until you reimport it. The Inspector then says what to do.
 
+## Bodies
+
+A [RigidBody](api:RigidBody) works without any setup. These fields are for the bodies that need more:
+
+| Field | For |
+|---|---|
+| `Continuous` = 1 | small and fast things (bullets, balls): the body is swept along its path, so it cannot pass through a thin wall between two steps |
+| `LockAxes` | axes of the world it does not move along or turn around: `JointAxes.MoveZ \| JointAxes.TurnX \| JointAxes.TurnY` makes a side view |
+| `CenterOfMass` | a low one keeps a car or a boat upright. It is an offset from where the shape has it |
+| `InertiaScale` | how hard it is to turn, times what the shape gives |
+| `MaxSpeed`, `MaxAngularSpeed` | safety limits (500 m/s, 47 rad/s); 0 = none. Raise the second one for wheels and propellers |
+| `AllowSleep` | a resting body falls asleep and costs nothing; 0 keeps it simulated |
+| `Gyroscopic` = 1 | thrown hammers and spinning tops tumble as real ones do |
+| `SmoothContacts` = 1 | balls and pucks that must not hop on the edges inside a mesh floor |
+| `Iterations`, `PositionIterations` | more solver work for this body (high stacks, heavy things on light ones); 0 = the project's |
+
+All of them can be changed at any time. `Continuous` sweeps dynamic bodies; a kinematic one that game code moves far in one tick still jumps.
+
+### Pushing
+
+```csharp
+// Scripts/Server/RocketSystem.cs: an engine that pushes along the rocket's own Y, from its tail
+[Component]
+public partial struct Rocket : IComponent { public float Thrust; }
+
+public sealed class RocketSystem : ServerSystem
+{
+    public override void OnTick(float dt)
+    {
+        foreach (var rocket in World.Query<Rocket, RigidBody>())
+        {
+            var t = World.Get<Transform>(rocket);
+            Physics.AddForce(rocket, Vector3.Transform(Vector3.UnitY, t.Rotation) * World.Get<Rocket>(rocket).Thrust, at: t.Position);
+        }
+    }
+}
+```
+
+| Call | Unit | |
+|---|---|---|
+| [Physics.AddForce](api:Physics.AddForce), [AddTorque](api:Physics.AddTorque) | N, N·m | for the next tick: call it every tick while it acts |
+| [Physics.AddImpulse](api:Physics.AddImpulse), [AddAngularImpulse](api:Physics.AddAngularImpulse) | N·s, N·m·s | once: a hit, a jump |
+| [Physics.Explode](api:Physics.Explode) | N·s | pushes every dynamic body within a radius away, less with the distance |
+
+`at` is a point in the world: a push off the center of mass turns the body too. `Velocity` and `AngularVelocity` can be read and set directly. [GetMass](api:Physics.GetMass), [GetCenterOfMass](api:Physics.GetCenterOfMass) and [GetVelocityAt](api:Physics.GetVelocityAt) say what the body really has (`Mass` = 0 means "from the volume"); [WakeUp](api:Physics.WakeUp), [Sleep](api:Physics.Sleep) and [IsSleeping](api:Physics.IsSleeping) are there for the rare case in which the engine does not get sleeping right by itself. All of this is server code. Characters are not bodies: push them through `CharacterController.Velocity`.
+
+## Surfaces: ice, conveyor belts, one-way platforms
+
+[PhysicsSurface](api:PhysicsSurface) describes the surface of the entity's `Collider`, also of a static one without a `RigidBody`:
+
+```csharp
+World.Add(belt, new PhysicsSurface { Velocity = new Vector3(2, 0, 0) });     // carries things along its own X at 2 m/s
+World.Add(turntable, new PhysicsSurface { Spin = new Vector3(0, 1, 0) });    // 1 rad/s around its origin
+World.Add(ledge, new PhysicsSurface { OneWay = Vector3.UnitY });             // jump up through it, land on it
+World.Add(ice, new PhysicsSurface { Friction = 0.02f, FrictionCombine = SurfaceCombine.Minimum });
+```
+
+- **Friction and bounce.** Two surfaces that touch give one value: the square root of a × b for friction, the larger one for restitution. `FrictionCombine` and `RestitutionCombine` change that: `Minimum` for ice (slippery whatever lies on it), `Maximum` for rubber. When the two surfaces differ, the later mode in the list wins.
+- **Moving surfaces.** The entity stands still and only its surface moves: `Velocity` and `Spin` are in the entity's own space. Bodies are pulled along by friction, so a heavy belt with little friction slips. Characters are carried exactly.
+- **One-way platforms.** `OneWay` is the direction in which things pass through. From the other side they land on it, also fast ones, and what lies on it stays on it. To let a player drop down through a ledge, move the character 10 cm down into it, or give the ledge a layer that the character stops colliding with for a moment.
+- Clients get the whole component, so the player's own character is predicted on belts and ledges, and their vehicle on ice.
+- A `Mesh` or box has one surface for all its sides.
+
+## Collision events
+
+With `ReportContacts` = 1 a body tells what it touches: [CollisionStarted](api:CollisionStarted) and [CollisionEnded](api:CollisionEnded) on the server's EventBus.
+
+```csharp
+// Scripts/Server/VaseSystem.cs: breaks when something hits it hard, or when it falls
+[Component]
+public partial struct Vase : IComponent { public float Strength; }
+
+public sealed class VaseSystem : ServerSystem
+{
+    [Handler]
+    void OnCollision(in CollisionStarted e)
+    {
+        if (World.Has<Vase>(e.Entity) && e.Impulse > World.Get<Vase>(e.Entity).Strength)   // N·s
+            World.Destroy(e.Entity);
+    }
+}
+```
+
+- One start and one end for a pair, however many points touch. Falling asleep on something does not end it.
+- `Point`, `Normal` (of the other's surface, towards the body), `Speed` (m/s along the normal) and `Impulse` (N·s, an estimate) say where and how hard. A light touch is reported too: compare `Speed` or `Impulse`.
+- `Entity` is always the body that reports. When both do, each gets its own event. A character that is touched is the `Other`; what a character walks into is not reported.
+- Only bodies that ask cost anything. Order: ends first, then starts, by entity (deterministic).
+- `Gone` = true: the other entity no longer exists.
+- For effects on clients, send your own networked event from the handler, so the server decides what everybody hears.
+
 ## Zones (triggers)
 
 A zone is an ordinary [Collider](api:Collider) with `Trigger` = 1 (in the inspector: *Trigger*; a pink outline in the scene view). Nothing collides with it and rays pass through, but the engine keeps track of what is inside and emits [TriggerEntered](api:TriggerEntered) and [TriggerExited](api:TriggerExited) on the world's EventBus (the zone's entity and the entity that came in or went out).
@@ -108,6 +200,7 @@ A [Joint](api:Joint) connects the body of its entity (a `Collider` with a `Rigid
 | `Gear` | turn together with another hinged body | gears, belts, linked levers |
 | `RackAndPinion` | slide while another body turns (or the other way round) | steering, sliding gates, jacks, lifts |
 | `Pulley` | hang on a rope over two fixed points, against the other body | lifts, counterweights, block and tackle |
+| `Path` | move along the curve of a `Spline` | mine carts, trains, lifts, cable cars, roller coasters |
 
 ```csharp
 // a door hinged at its left edge, opening up to 100 degrees, pushed open by a motor a player can push back
@@ -125,10 +218,12 @@ World.Add(crate, Joint.Fixed(connected: cart, breakForce: 2000f));
 
 - **Start pose.** The joint is made the first time both bodies exist, from where they stand then. That pose is angle 0 (hinge) and position 0 (slider), and a `Distance` joint keeps the length it had (unless `Limits` give a range). Place the bodies in the scene the way the joint should start. `Anchor` and `Axis` are in the entity's own space (scaled by `Transform.Scale`).
 - **Limits.** `WithLimits(min, max)`: radians for a hinge (`min` -π..0, `max` 0..π: a door opening one way has `max` = 0), meters for a slider (`min` ≤ 0 ≤ `max`), the shortest and longest length for a distance joint. `Spring` (Hz) and `Damping` make the limits soft; for a distance joint they make it a spring.
-- **Motor.** Cones and six-degrees-of-freedom joints hold a whole pose, see [below](#motors-that-hold-a-pose). Hinges and sliders: `WithVelocityMotor` keeps them turning (rad/s) or sliding (m/s), `WithPositionMotor` takes them to an angle or position and holds it there. `MotorStrength` is the motor's maximum torque (N·m) or force (N), 1000 by default: a weaker motor can be pushed back by players and crates. `Friction` makes a joint without a motor stiff. `MotorFrequency` (2 Hz) and `MotorDamping` say how stiffly a position motor goes to its target. Change `Motor`, `MotorTarget`, the limits or the spring at any time: the joint follows without being made again.
+- **Motor.** Cones and six-degrees-of-freedom joints hold a whole pose, see [below](#motors-that-hold-a-pose). Hinges and sliders: `WithVelocityMotor` keeps them turning (rad/s) or sliding (m/s), `WithPositionMotor` takes them to an angle or position and holds it there. `MotorStrength` is the motor's maximum torque (N·m) or force (N), 1000 by default: a weaker motor can be pushed back by players and crates. `Friction` makes a joint without a motor stiff. `MotorFrequency` (2 Hz) and `MotorDamping` say how stiffly a position motor goes to its target. `WithMotorSpeed` makes a position motor go there at a steady speed (a lift, a gate) and wait while something is in the way; 0, the default, is as fast as its strength allows. Change `Motor`, `MotorTarget`, the limits or the spring at any time: the joint follows without being made again.
 - **Breaking.** With `BreakForce` (N) or `BreakTorque` (N·m), a joint that has to hold more breaks: `Broken` becomes 1 and the server emits [JointBroken](api:JointBroken). Set `Broken` back to 0 to join the bodies again where they are then.
 - **Collisions.** Joined bodies pass through each other (a door and its frame, the links of a chain), unless `CollideConnected` = 1.
-- **Reading it.** The server writes `Position`: the hinge's angle, the slider's position or the distance's length. Read it to know whether a door is open.
+- **Reading it.** The server writes `Position`: the hinge's angle, the slider's position, the distance's length or the place along a path. Read it to know whether a door is open. It also writes `Force` (N) and `Torque` (N·m), what the joint holds now: compare them with `BreakForce` to let a bridge creak before it breaks, or weigh what hangs on a crane.
+- **Switching off.** `Disabled` = 1 lets go for a while (a clutch, a magnet, a cart lifted off its track). Back at 0 the bodies are joined again as they were at the start.
+- **Bridges and heavy chains.** Many joints in a row sag and stretch. `Iterations` gives the solver more passes for the forces, `PositionIterations` for pulling drifted bodies back together (a bridge of 16 planks sags a third less with 20). Joints with a higher `Priority` give way least when joints disagree.
 - **Several joints on one body.** An entity has one `Joint`; a chain is one joint per link, each connected to the link before. When a body needs more (a plank hung from two ropes, a wheel on an axle that also drives a gear), put each extra joint on an entity of its own (an empty child is handy) and set `Body` to the body it moves (`OnBody(plank)` in C#): `Anchor`, `Axis` and `Normal` are then in that body's space. A body made again (its collider edited during play) keeps its joints and their start pose.
 - **Prefabs.** `Connected` and `Body` pointing to another entity of the same prefab are pointed to the new entity when the prefab is placed or spawned.
 
@@ -193,17 +288,126 @@ World.Add(cabin, Joint.Pulley(anchor: new Vector3(0, 2, 0), pulley: new Vector3(
 - **Rack and pinion.** One of `Body` and `Connected` has a `Hinge` (the pinion), the other a `Slider` (the rack); which is which does not matter. The slider's `Position` is `Ratio` times the hinge's, so `Ratio` is the pinion's radius, and a negative one reverses it. It works both ways: a motor on the hinge moves the rack, a push on the rack turns the pinion, and a limit of the slider stops both. `BreakForce` is the force on the teeth, `BreakTorque` the torque on the pinion. Like a gear it waits until both joints exist.
 - **Pulley.** The rope runs from `Anchor` up to `PulleyPoint`, across to `ConnectedPulleyPoint` and down to `ConnectedAnchor` (both pulley points in world space). Its length, `|anchor - pulley| + Ratio * |connected anchor - connected pulley|`, stays at most what it was at the start: the rope can go slack but not stretch. `Ratio` 2 makes a block and tackle (the connected side moves half as far, with twice the force); `Limits` set the shortest and longest rope. `Position` is the rope's length.
 
-In the editor: Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
+### On a path: carts, lifts, cable cars
 
-## Queries: ray, overlap, sphere cast
+A `Path` joint keeps `Anchor` on the curve of a [Spline](api:Spline): a component on an entity of its own whose points are edited in the scene view.
+
+```csharp
+// a mine cart driven around a closed track, turned to look along it
+var track = Splines.Create([new(0, 1, 0), new(20, 1, 0), new(20, 3, 20), new(0, 1, 20)], closed: true);
+World.Add(cart, Joint.Path(track, anchor: new Vector3(0, -0.5f, 0))      // the wheels stay on the curve
+    .WithFrame(axis: -Vector3.UnitZ, normal: Vector3.UnitY)              // its front along the track, its top up
+    .WithVelocityMotor(6f, strength: 5000f));
+
+// a lift: straight up, 2 m/s, without turning
+var shaft = Splines.Create([new(5, 0, 5), new(5, 30, 5)]);
+World.Add(cabin, Joint.Path(shaft, turn: PathTurn.Keep).WithPositionMotor(0f, strength: 50000f).WithMotorSpeed(2f));
+World.Get<Joint>(cabin).MotorTarget = 12f;   // to the floor 12 m up
+```
+
+- **The body** starts at the place on the curve nearest to its anchor and is pulled onto it. `PathTurn` says how it turns on the way:
+
+| PathTurn | The body | For |
+|---|---|---|
+| `Follow` | turns with the curve | mine carts, trains, roller coasters |
+| `Keep` | does not turn at all | lifts, moving platforms |
+| `Free` | hangs or tumbles freely from its anchor | a zip line, a bead on a wire |
+| `Roll` | turns with the curve, swings sideways | a chair or a cabin under a cable |
+| `Pitch` | turns with the curve, swings forward and back | a cabin that stays level on a slope |
+| `Yaw` | turns freely around the curve's up | a turntable on rails |
+
+- **Which way it faces.** By default the body keeps the way it stands to the curve at the start. `WithFrame(axis, normal)` turns it instead: `axis` goes along the curve and `normal` up.
+- **Motor and limits** are in meters from the curve's first point, and `Position` says where the body is. `WithVelocityMotor` drives it at a speed (negative: back), `WithPositionMotor` takes it to a place, on a closed curve the shorter way round. Without a motor it rolls downhill; `Friction` slows it down. The ends of an open curve stop it, `WithLimits` keeps it on a stretch (a closed curve: also across its start, `WithLimits(-5, 5)`).
+- **Derailing.** With a `BreakForce` a cart that takes a bend too fast leaves the track: the rails push with about `mass * speed² / radius`.
+- **Moving tracks.** The curve stands where its entity is, or moves with the `Connected` body: rails on the deck of a ship are a `Spline` on the ship and `connected: ship`. Points and entity may change during play (`Splines.SetPoints`): what rides on the curve stays on it.
+- **The curve** goes through every point (a centripetal Catmull-Rom curve). `Closed` joins the last point to the first. Its up is as close to the entity's Y as the curve allows, and `Roll` banks it at a point. For loops set `CarryUp`: up is then carried along the curve and is upside down at the top. A loop that ends beside where it began may leave the curve leaning a little; the `Roll` of the points behind it straightens it.
+- **Any number of points.** One component holds 32; [Splines](api:Splines) and the editor put more on further entities linked by `Next`. A copy of such an entity made by hand shares them with the original. `Splines.Destroy` removes them all.
+- **Along the curve.** `Splines.Length`, `Splines.Place` (position and rotation some meters along) and `Splines.Closest` work on the server and on clients: put sleepers and pylons along a track, run a camera on a dolly, measure how far a cart is from the station.
+- **Network.** The joint runs on the server, and clients see the body move through its Transform like any other body, so a cart costs no more than a crate that rolls. The curve itself is sent once to a client that comes near its entity (about half a kilobyte per 32 points), and not at all when the entity is `Static`: then clients load it with the scene. Clients that draw something along a long track from far away need `AlwaysRelevant` on its entity.
+
+In the editor: Entity → Spline makes a curve. With it selected, the **Curve points** tool of the scene view's palette drags its points (Shift: up and down), the diamonds between them make new ones, Ctrl+click adds a point at the end and Alt+click removes one; the inspector lists the points with their position and roll. The inspector of a Path joint picks the curve, slides the body along it (*Place*) and turns it to look along it. The scene view shows the stretch between its limits and where a position motor takes it. AI assistants use the MCP tools `physics_set_spline` and `physics_add_joint`. The **Rides** sample has a mine cart, a lift and a cable car.
+
+### Joints in the editor
+
+Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
+
+## Vehicles
+
+A vehicle is a dynamic body (`Collider` + `RigidBody`) with a [Vehicle](api:Vehicle): engine, gears, steering and brakes. Its wheels are entities with a [VehicleWheel](api:VehicleWheel), attached to it. Forward is -Z. Any number of wheels works; two opposite each other make an axle.
+
+In the editor: put the `Vehicle` on the car's body and press **Add wheels**. Attached entities whose name has "wheel" in it become its wheels (with the radius of their model); without any, four are added at the corners. The front ones steer, the rear ones drive. The scene view shows each wheel and how far its spring lets it move. Make a prefab of it all. The **Test Drive** sample has cars to get into, ice, a ramp and a car the server drives.
+
+Whoever owns the vehicle drives it:
+
+```csharp
+// Scripts/Server: the player gets into the car
+World.SetOwner(car, player);
+
+// Scripts/Client/DriveSystem.cs
+public sealed class DriveSystem : ClientSystem
+{
+    public override void OnTick(float dt)
+    {
+        var move = Input.Action("Player/Move").Vector;
+        foreach (var car in World.Query<Vehicle>())
+            if (Net.IsMine(car))
+                World.Get<Vehicle>(car).SetControls(throttle: move.Y, steer: move.X, handbrake: Input.IsDown(Key.Space) ? 1 : 0);
+    }
+}
+```
+
+- **It reacts at once.** The driver's client simulates its own vehicle from the controls and sends them; the server simulates the same and corrects the client when it was wrong (another player rammed it). No other message is needed, and the server never takes a position from a client.
+- **Without an owner** the server's code drives it, with the same `SetControls`: computer drivers, a convoy. When the owner leaves the car (`SetOwner(car, Player.None)`), nobody is on the pedals.
+- **Everyone else** sees the body move. Each client turns, steers and springs the wheels by itself, so a wheel costs no traffic. The same goes for everything attached to the vehicle.
+- **Who sits in it.** Take the `CharacterController` off the character while it drives and attach it to the car, as the sample does.
+
+### Tuning
+
+| | Fields |
+|---|---|
+| How fast | `MaxTorque`, `FinalDrive` (larger: more pull, less speed), `Gears`, `FirstGear` and `TopGear`, or every gear in `GearRatios`; `Drag` sets the top speed |
+| Which wheels pull | `VehicleWheel.Drive`: 1 on two wheels, or on all four for all-wheel drive; different values split the torque |
+| Off-road, rally | `WheelSlipRatio` and `AxleSlipRatio` just above 1 lock the differentials; more `TravelUp` / `TravelDown`, a lower `SpringFrequency` |
+| Drifting | less `SideGrip` on the rear wheels, `TractionControl` 0, a strong `HandbrakeTorque` |
+| Leaning in bends | `AntiRoll`; `RigidBody.CenterOfMass` with a Y below 0 |
+| Never rolling over | `MaxTilt` |
+| Steering at speed | `SteerHalfSpeed`; `SteerTime` for keys |
+| Shifting by hand | `ManualGears` = 1, then `SetGear(gear, clutch)` |
+
+A wheel stands where it was modeled, whatever the vehicle weighs: `SpringFrequency` and `SpringDamping` say how it moves around that place, so changing the mass does not mean tuning the springs again.
+
+### Wheels that are bones
+
+A car whose wheels are bones of one skinned model needs no wheel models: give each wheel an entity with a `VehicleWheel` that names the `Vehicle`, the `Bone` and its `Position` in the vehicle. With [me.animation](package:me.animation) the bone then turns, steers and springs, over whatever animation plays.
+
+### Dashboards, sound, smoke
+
+The server adds a [VehicleState](api:VehicleState) to every vehicle, for everyone: speed, turns, gear, brakes. The wheels say how much they `Slip` (locked, spinning) and `Skid` (sideways) and where they touch the ground (`Contact`): emit smoke and leave marks from there.
+
+```csharp
+ref var state = ref World.Get<VehicleState>(car);
+float kmh = MathF.Abs(state.Speed) * 3.6f, rpm = state.Rpm * World.Get<Vehicle>(car).MaxRpm;
+```
+
+### Good to know
+
+- The ground's friction counts for tires only when it is slippery (below 0.2: ice, oil). Asphalt, concrete and grass that you made with frictions above that all give the tires' own `Grip`.
+- Cars that hit each other or a crate: the driver sees the crash at once, as their client guesses it, and the server's result a moment later. The difference is blended.
+- A `Joint` on the vehicle (a trailer) is simulated on the server only: the driver feels it a moment late, as small corrections.
+- The surface speed of a `PhysicsSurface` (a conveyor belt) does not carry wheels.
+
+## Queries: ray, overlap, casts
 
 All of them work on the world whose code is running (server: the real simulation; client: what it sees), take `ignore` (e.g. one's own character) and a layer mask (`null` = all), and skip zones.
 
 | Query | For |
 |---|---|
 | [Physics.Raycast](api:Physics.Raycast) | aiming, ground checks, line of sight |
+| [Physics.RaycastAll](api:Physics.RaycastAll) | everything on the ray, nearest first: bullets that pierce |
 | [Physics.SphereCast](api:Physics.SphereCast) | a sphere moved along a ray: a camera that does not go into walls, thick projectiles, sword hits |
 | [Physics.OverlapSphere](api:Physics.OverlapSphere) / [OverlapBox](api:Physics.OverlapBox) | "who is here": area attacks, explosions, the area in front of a character |
+| [Physics.Cast](api:Physics.Cast) / [CastAll](api:Physics.CastAll) | any [Collider](api:Collider) moved along a ray: is the way free for this capsule; everything a sword swings through |
+| [Physics.Overlap](api:Physics.Overlap) | any Collider standing somewhere: does this building fit, is there room to stand up |
 
 ```csharp
 // the boss's area attack: no allocation, results into a buffer on the stack, entities in order (deterministic)
@@ -217,6 +421,8 @@ if (Physics.SphereCast(head, 0.3f, back, distance, out var hit, ignore: player))
     distance = hit.Distance;   // how far the sphere's center got
 ```
 
+- `RaycastAll` and `CastAll` give each entity once. With more hits than room you get the nearest ones.
+- `Cast`, `CastAll` and `Overlap` take a `Collider` as you would put it on an entity, so `Collider.Capsule(...)` stands on `position`. A `Mesh` moves as its convex hull.
 - `OverlapSphere` / `OverlapBox` return how many entities were written into the buffer. If that equals its length, there may have been more.
 - Characters are found on the server (they have a body there). On a client, queries do not see its own predicted character.
 - A `SphereCast` that starts inside something returns a hit with `Distance = 0`.
@@ -244,15 +450,20 @@ if (Physics.Raycast(eye, forward, 30f, out var hit, ignore: self, layers: solid)
 
 Project Settings → **Physics**: gravity, simulation rate (collision steps per second, independent of the tick rate), the maximum number of bodies, how hard characters push dynamic bodies, and the collision layers (above).
 
+- **Surfaces.** The friction and restitution of colliders with neither a `RigidBody` nor a `PhysicsSurface`, and the impact speed below which nothing bounces.
+- **Sleeping.** How long and how slowly a body has to lie before it falls asleep. 0 s: bodies never sleep.
+- **Solver.** Speed and position iterations: more make high stacks and long chains firmer and cost CPU. *Max body pairs* and *Max contacts* follow the number of bodies when 0; raise them for a pile in which everything touches everything.
+
 ## Notes
 
 - A body's `Velocity` is written back every tick: read it for effects, set it to throw something.
 - `Transform.Scale` scales the collider too (a `Mesh` one as well).
-- `LockRotation` keeps a dynamic body upright (e.g. a pushed barrel that must not tip over).
+- `LockRotation` keeps a dynamic body upright (e.g. a pushed barrel that must not tip over). `LockAxes` locks any axes.
+- The Inspector shows the fields of dynamic bodies only for `Dynamic`, and the scene view draws a moved center of mass, the way a surface carries, and the open side of a one-way platform. The **Fast Bodies and Surfaces** sample shows all of it.
 - [Physics.Raycast](api:Physics.Raycast) on the server queries the real simulation; on a client, the colliders that client sees.
 
 ## In C++
 
-Joints are the `me::Joint` component (`me/physics/PhysicsComponents.h`); `JoltPhysicsWorld::jointCount()` says how many are simulated now. Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` returns the world's physics (or null with this package off), with raycasts, impulses and the character movement step used by prediction.
+Joints are the `me::Joint` component (`me/physics/PhysicsComponents.h`); `JoltPhysicsWorld::jointCount()` says how many are simulated now. Other native packages reach the simulation through `me::PhysicsWorld` (`me/physics/PhysicsWorld.h`): `MapInstance::physics()` returns the world's physics (or null with this package off), with queries, pushes, the state of a body and the character movement step used by prediction.
 
 The step's `MoveIntent` may carry a `MoveDrive`: movement that replaces walking (`Horizontal`, a velocity in x/z plus `control` × the walking wish) or falling (`Vertical`: no gravity), an impulse (`Impulse`: the velocity is set or gets it added; half a step of gravity follows it, so a launch of v reaches exactly v²/2g), a gravity scale and `NoJump`. [Actions](package:me.actions) fills it from an action's root motion (`rootMotion.drive`), the same on the server and in the owner's prediction.

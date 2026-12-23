@@ -193,6 +193,9 @@ if /i "%ACTION%"=="test" (
     rem shader warm-up and the pipeline cache ^(docs\design\pipeline-cache.md^): the cache file always; with a GPU the cache
     rem between runs and the coverage test: after the warm-up no pipeline is made while render_bench's scenes are drawn
     "%BIN%\pipeline_cache_tests.exe" || ( echo ERROR: shader warm-up ^(pipeline_cache_tests^) & exit /b 1 )
+    rem physics: bodies, surfaces, collision events, queries
+    "%BIN%\physics_tests.exe" || exit /b 1
+    "%BIN%\path_joint_tests.exe" || exit /b 1
     rem skeletal animation: pose math, .skel / .anim / skinned .mesh files
     "%BIN%\animation_tests.exe" || exit /b 1
     rem vehicles: driving, suspension, prediction over a simulated network

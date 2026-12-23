@@ -7,12 +7,13 @@
 #include "me/packages/Package.h"
 #include "me/physics/PhysicsWorld.h"
 #include "me/physics/PhysicsSettings.h"
+#include "me/physics/SplineCurve.h"
 #include "me/runtime/ProjectSettings.h"
 #include "me/world/ComponentRegistry.h"
 
 namespace me {
 
-// Collider, RigidBody, CharacterController, Joint (and their replication rules).
+// Collider, RigidBody, PhysicsSurface, CharacterController, Joint (and their replication rules).
 void registerPhysicsComponents(ComponentRegistry& registry);
 // Vehicle, VehicleWheel, VehicleState (called by the one above).
 void registerVehicleComponents(ComponentRegistry& registry);
@@ -40,7 +41,17 @@ public:
                       uint32_t layerMask = ~0u) const override;
     bool sphereCast(Vec3 origin, float radius, Vec3 direction, float maxDistance, RaycastHit& hit, EntityId ignore = kInvalidEntity,
                     uint32_t layerMask = ~0u) const override;
+    size_t raycastAll(Vec3 origin, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                      uint32_t layerMask = ~0u) const override;
+    size_t castCollider(const Collider& shape, Vec3 position, Quat rotation, Vec3 direction, float maxDistance, RaycastHit* out, size_t capacity,
+                        EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) const override;
+    size_t overlapCollider(const Collider& shape, Vec3 position, Quat rotation, EntityId* out, size_t capacity, EntityId ignore = kInvalidEntity,
+                           uint32_t layerMask = ~0u) const override;
     void addImpulse(EntityId e, Vec3 impulse) override;
+    void push(EntityId e, BodyPush kind, Vec3 value, const Vec3* point = nullptr) override;
+    void explode(Vec3 center, float radius, float impulse, float lift = 0.0f, EntityId ignore = kInvalidEntity, uint32_t layerMask = ~0u) override;
+    void setSleeping(EntityId e, bool sleeping) override;
+    bool bodyState(EntityId e, BodyState& out) const override;
     bool hasVehicle(EntityId e) const override;
     int simulationSteps(float dt) const override;
     void setVehicleControls(EntityId e, std::span<const VehicleControls> steps) override;
@@ -55,6 +66,8 @@ public:
     size_t characterCount() const override;
     size_t vehicleCount() const;  // vehicles that are simulated here
     size_t jointCount() const;  // joints that are simulated now (both bodies exist, not broken)
+    // The curve of an entity's Spline in a world of this physics (kept until it changes); null: none. Any thread.
+    std::shared_ptr<const SplineCurve> splineCurve(const World& world, EntityId spline);
 
 private:
     struct Impl;

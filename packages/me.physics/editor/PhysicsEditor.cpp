@@ -27,6 +27,8 @@
 #include "me/world/Builtins.h"
 #include "me/world/World.h"
 
+#include "SplineEditor.h"
+
 namespace me::editor {
 
 namespace {
@@ -35,6 +37,14 @@ constexpr const char* kModuleId = "me.physics";
 
 class PhysicsEditor final : public EditorPackage {
 public:
+    void attach(EditorContext& context) override {
+        EditorPackage::attach(context);
+        splines_.attach(context);
+    }
+    void registerPaletteTools(ScenePalette& palette) override { splines_.registerPaletteTool(palette); }
+    void sceneTool(SceneToolInput& view) override { splines_.sceneTool(view); }
+    void onPlayStarted() override { splines_.end(); }
+
     bool customizeField(const ComponentDesc& c, const FieldDesc& f, const uint8_t* data, FieldWidget& out) override {
         if (f.name == "layer" && (c.name == kColliderName || c.name == kCharacterControllerName)) {
             // the project's layer names (Project Settings > Physics)
@@ -48,6 +58,7 @@ public:
             out.tooltip = TR_NOOP("Collision layer (Project Settings > Physics > Collision layers): which other layers it collides with, and which queries find it.");
             return true;
         }
+        if (c.name == kSplineName) return splines_.customizeSplineField(f, out);
         if (c.name == kColliderName) {
             const auto shape = static_cast<ColliderShape>(reinterpret_cast<const Collider*>(data)->shape);
             if (f.name == "shape") {
@@ -99,6 +110,9 @@ public:
                 out.tooltip = TR_NOOP("kg·m². Above 0: at least this hard to turn about every axis. Calms thin bodies in chains of stiff joints (ropes, ragdolls).");
                 return true;
             }
+            return customizeBodyField(f, *reinterpret_cast<const RigidBody*>(data), out);
+        } else if (c.name == kPhysicsSurfaceName) {
+            return customizeSurfaceField(f, out);
         } else if (c.name == kJointName) {
             return customizeJointField(f, *reinterpret_cast<const Joint*>(data), out);
         } else if (customizeVehicleField(c, f, data, out)) {
@@ -116,34 +130,115 @@ public:
         return false;
     }
 
+    // How a body moves and what the solver spends on it: only what dynamic bodies use is shown for them alone.
+    bool customizeBodyField(const FieldDesc& f, const RigidBody& body, FieldWidget& out) {
+        if (f.name == "reportContacts") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.tooltip = TR_NOOP("The server raises CollisionStarted / CollisionEnded for what this body touches: impact sounds, damage, things that break.");
+            return true;
+        }
+        if (f.name == "lockAxes") {
+            out.kind = FieldWidget::Kind::Hidden;  // six checkboxes below the fields
+            return true;
+        }
+        struct Dynamic {
+            const char* field;
+            FieldWidget::Kind kind;
+            const char* tooltip;
+            const char* header;
+        };
+        static constexpr FieldWidget::Kind kNumber = FieldWidget::Kind::Default, kTick = FieldWidget::Kind::Checkbox;
+        static const Dynamic fields[] = {
+            {"angularVelocity", kNumber, TR_NOOP("rad/s around the world's axes: how it spins when the scene starts."), nullptr},
+            {"continuous", kTick,
+             TR_NOOP("Continuous collision detection: swept along its path, so it does not fly through thin walls. For small, fast things (bullets, balls); costs more."), TR_NOOP("Simulation")},
+            {"centerOfMass", kNumber, TR_NOOP("Moves the center of mass from where the shape has it, in the entity's space. A low one keeps vehicles and boats upright."), nullptr},
+            {"inertiaScale", kNumber, TR_NOOP("Times the shape's moment of inertia: above 1 harder to turn, below 1 easier."), nullptr},
+            {"maxSpeed", kNumber, TR_NOOP("The highest speed (m/s). 0: no limit."), nullptr},
+            {"maxAngularSpeed", kNumber, TR_NOOP("The highest turning speed (rad/s). 0: no limit. Raise it for fast wheels and propellers."), nullptr},
+            {"allowSleep", kTick, TR_NOOP("Falls asleep when it comes to rest and costs nothing until something touches it."), nullptr},
+            {"gyroscopic", kTick, TR_NOOP("Long and flat bodies tumble in flight as real ones do (a thrown hammer, a spinning top)."), nullptr},
+            {"smoothContacts", kTick, TR_NOOP("No bumps at the inner edges of a mesh floor, for rolling balls and sliding pucks. Costs more."), nullptr},
+            {"iterations", kNumber, TR_NOOP("Solver passes over the speeds of this body and what it touches. 0: Project Settings > Physics. More for high stacks and heavy things on light ones."), nullptr},
+            {"positionIterations", kNumber, TR_NOOP("Solver passes that push it apart from what it sank into. 0: Project Settings > Physics."), nullptr},
+        };
+        for (const Dynamic& d : fields) {
+            if (f.name != d.field) continue;
+            if (body.motion != static_cast<uint32_t>(BodyMotion::Dynamic)) {
+                out.kind = FieldWidget::Kind::Hidden;
+                return true;
+            }
+            out.kind = d.kind;
+            out.tooltip = d.tooltip;
+            if (d.header) out.header = d.header;
+            return true;
+        }
+        return false;
+    }
+
+    static bool customizeSurfaceField(const FieldDesc& f, FieldWidget& out) {
+        if (f.name == "friction") {
+            out.tooltip = TR_NOOP("0: ice, 0.5: default, 1: rubber. In place of the RigidBody's friction.");
+            return true;
+        }
+        if (f.name == "restitution") {
+            out.tooltip = TR_NOOP("Bounciness: 0 none, 1 keeps all its speed. In place of the RigidBody's restitution.");
+            return true;
+        }
+        if (f.name == "frictionCombine" || f.name == "restitutionCombine") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("Default"), TR_NOOP("Average"), TR_NOOP("Minimum"), TR_NOOP("Multiply"), TR_NOOP("Maximum")};
+            out.tooltip = TR_NOOP("How the values of two touching surfaces make one. Ice: Minimum (slippery whatever lies on it), rubber: Maximum. When the two differ, the later one in this list is used.");
+            return true;
+        }
+        if (f.name == "velocity") {
+            out.header = TR_NOOP("Moving surface");
+            out.tooltip = TR_NOOP("m/s in the entity's own space: the surface carries along what lies on it while the entity stands still (a conveyor belt).");
+            return true;
+        }
+        if (f.name == "spin") {
+            out.tooltip = TR_NOOP("rad/s around the entity's origin: carries what lies on it around (a turntable: Y).");
+            return true;
+        }
+        if (f.name == "oneWay") {
+            out.header = TR_NOOP("One-way platform");
+            out.tooltip = TR_NOOP("The direction, in the entity's own space, in which things pass through it; from the other side they land on it. Y: a platform to jump up through. Zero: solid.");
+            return true;
+        }
+        return false;
+    }
+
     // Only the fields the joint's type uses; angles in degrees.
     bool customizeJointField(const FieldDesc& f, const Joint& joint, FieldWidget& out) {
         const auto type = static_cast<JointKind>(joint.type);
         const bool hinge = type == JointKind::Hinge, slider = type == JointKind::Slider, distance = type == JointKind::Distance;
         const bool cone = type == JointKind::Cone, six = type == JointKind::SixDof, gear = type == JointKind::Gear, pulley = type == JointKind::Pulley;
         const bool rack = type == JointKind::RackAndPinion, couples = gear || rack;  // of two other joints
-        const bool limited = hinge || slider || distance || cone || pulley;
+        const bool path = type == JointKind::Path;
+        const bool limited = hinge || slider || distance || cone || pulley || path;
         const bool posed = cone || six;  // the motor turns it to a pose instead of an angle
-        const bool motorized = hinge || slider || posed;
+        const bool motorized = hinge || slider || path || posed;
         const bool driven = motorized && joint.motor != static_cast<uint32_t>(JointMotor::Off), holds = driven && joint.motor == static_cast<uint32_t>(JointMotor::Position);
         if (f.name == "type") {
             out.kind = FieldWidget::Kind::Enum;
             out.options = {TR_NOOP("Fixed"), TR_NOOP("Hinge"),  TR_NOOP("Slider"), TR_NOOP("Point"), TR_NOOP("Distance"),
-                           TR_NOOP("Cone"),  TR_NOOP("Six degrees of freedom"), TR_NOOP("Gear"), TR_NOOP("Pulley"), TR_NOOP("Rack and pinion")};
+                           TR_NOOP("Cone"),  TR_NOOP("Six degrees of freedom"), TR_NOOP("Gear"), TR_NOOP("Pulley"), TR_NOOP("Rack and pinion"),
+                           TR_NOOP("Path")};
             out.tooltip = TR_NOOP(
                 "Fixed: welded. Hinge: turns around the axis (doors, wheels). Slider: moves along the axis (drawers, lifts).\n"
                 "Point: a ball and socket (hanging lamps). Distance: keeps two points apart (ropes, chains, springs).\n"
                 "Cone: a ball and socket within a cone, with limited twist (ragdoll shoulders, hips, necks).\n"
                 "Six degrees of freedom: every move and turn locked, limited or free.\n"
                 "Gear: two hinged bodies turn together (gears, belts). Pulley: a rope over two fixed points (lifts, counterweights).\n"
-                "Rack and pinion: a hinged body turns and a sliding one moves together (steering, gates).");
+                "Rack and pinion: a hinged body turns and a sliding one moves together (steering, gates).\n"
+                "Path: stays on the curve of a Spline (mine carts, lifts, cable cars).");
             return true;
         }
-        if (f.name == "connected" || f.name == "body" || f.name == "freeAxes" || f.name == "motorAxes") {  // drawn below the fields
+        if (f.name == "connected" || f.name == "body" || f.name == "spline" || f.name == "freeAxes" || f.name == "motorAxes") {  // drawn below the fields
             out.kind = FieldWidget::Kind::Hidden;
             return true;
         }
-        if ((f.name == "anchor" && couples) || (f.name == "axis" && !(hinge || slider || cone || six)) || (f.name == "normal" && !(cone || six)) ||
+        if ((f.name == "anchor" && couples) || (f.name == "axis" && !(hinge || slider || cone || six || path)) || (f.name == "normal" && !(cone || six || path)) ||
             (f.name == "connectedAnchor" && !(distance || pulley)) || (f.name == "limits" && !limited) ||
             ((f.name == "limitMin" || f.name == "limitMax") && (!limited || !joint.limits)) ||
             ((f.name == "spring" || f.name == "damping") && !(hinge || slider || distance || six)) ||
@@ -152,8 +247,9 @@ public:
             (f.name == "motorRotation" && !(holds && posed)) || (f.name == "motorPosition" && !(holds && six)) ||
             (f.name == "motorAngularVelocity" && !(driven && posed)) || (f.name == "motorVelocity" && !(driven && six)) ||
             ((f.name == "motorFrequency" || f.name == "motorDamping") && !holds) || (f.name == "hasReference" && type == JointKind::Point) ||
-            ((f.name == "hasReference" || f.name == "reference") && (distance || couples || pulley)) || (f.name == "reference" && !joint.hasReference) ||
+            ((f.name == "hasReference" || f.name == "reference") && (distance || couples || pulley || path)) || (f.name == "reference" && !joint.hasReference) ||
             (f.name == "breakForce" && gear) || (f.name == "breakTorque" && (type == JointKind::Point || distance || pulley)) ||
+            (f.name == "pathTurn" && !path) || (f.name == "motorSpeed" && !(holds && !posed)) ||
             ((f.name == "coneAngle" || f.name == "coneAngle2") && !cone) || (f.name == "ratio" && !(couples || pulley)) ||
             ((f.name == "pulleyPoint" || f.name == "connectedPulleyPoint") && !pulley) ||
             ((f.name == "linearMin" || f.name == "linearMax" || f.name == "angularMin" || f.name == "angularMax") && !six)) {
@@ -161,18 +257,22 @@ public:
             return true;
         }
         if (f.name == "anchor") {
-            out.tooltip = pulley ? TR_NOOP("Where the rope is tied to the body, in the body's space.") : TR_NOOP("Where the bodies are joined, in the body's space.");
+            out.tooltip = pulley ? TR_NOOP("Where the rope is tied to the body, in the body's space.")
+                          : path ? TR_NOOP("The point of the body that stays on the curve (its wheels, the hook above a cabin), in the body's space.")
+                                 : TR_NOOP("Where the bodies are joined, in the body's space.");
             return true;
         }
         if (f.name == "axis") {
             out.tooltip = hinge    ? TR_NOOP("The axis it turns around, in the body's space.")
                           : cone   ? TR_NOOP("Along the bone (away from the pivot), in the body's space: it swings within the cone and twists around it.")
+                          : path   ? TR_NOOP("With a normal: the direction of the body that looks along the curve, in its space.")
                           : six    ? TR_NOOP("The joint's X axis, in the body's space.")
                                    : TR_NOOP("The direction it moves along, in the body's space.");
             return true;
         }
         if (f.name == "normal") {
-            out.tooltip = cone ? TR_NOOP("A direction across the axis: the first cone angle is towards it, the second across it. Zero: any.")
+            out.tooltip = path ? TR_NOOP("The body's up: when given, the body is turned so that its axis goes along the curve and this up. Zero: it stays as it stands to the curve now.")
+                        : cone ? TR_NOOP("A direction across the axis: the first cone angle is towards it, the second across it. Zero: any.")
                                : TR_NOOP("The joint's Y axis (made square to the axis). Zero: any.");
             return true;
         }
@@ -183,7 +283,8 @@ public:
         if (f.name == "limits" || f.name == "collideConnected" || f.name == "broken") {
             out.kind = FieldWidget::Kind::Checkbox;
             if (f.name == "limits")
-                out.tooltip = cone ? TR_NOOP("Limit how far it twists around the axis (free otherwise).")
+                out.tooltip = path ? TR_NOOP("Keep it on a stretch of the curve (the ends stop it anyway, unless the curve is closed).")
+                            : cone ? TR_NOOP("Limit how far it twists around the axis (free otherwise).")
                                    : TR_NOOP("Limit how far it turns or slides (Distance, Pulley: how short and long it gets), from where it starts.");
             if (f.name == "collideConnected") out.tooltip = TR_NOOP("The two joined bodies collide with each other (otherwise they pass through each other).");
             if (f.name == "broken") out.tooltip = TR_NOOP("Set when the joint broke during play. Untick to join the bodies again where they are.");
@@ -195,7 +296,8 @@ public:
             return true;
         }
         if (f.name == "limitMin" || f.name == "limitMax") {
-            out.tooltip = slider ? TR_NOOP("Meters from the start position (minimum <= 0 <= maximum).") : TR_NOOP("Length in meters.");
+            out.tooltip = path     ? TR_NOOP("Meters from the first point of the curve. On a closed one also across the start (-5 .. 5).")
+                          : slider ? TR_NOOP("Meters from the start position (minimum <= 0 <= maximum).") : TR_NOOP("Length in meters.");
             return true;
         }
         if (f.name == "coneAngle" || f.name == "coneAngle2") {
@@ -233,6 +335,7 @@ public:
             out.options = {TR_NOOP("Off"), TR_NOOP("Velocity"), TR_NOOP("Position")};
             out.tooltip = posed ? TR_NOOP("Velocity: keeps turning (rad/s) or moving (m/s). Position: turns and moves to a pose and holds it, like a muscle.")
                                 : TR_NOOP("Velocity: keeps turning (rad/s) or sliding (m/s). Position: goes to an angle (rad) or position (m) and holds it.");
+            if (path) out.tooltip = TR_NOOP("Velocity: keeps going along the curve (m/s, negative: back). Position: goes to a place on it (meters from the first point) and holds it.");
             return true;
         }
         if (f.name == "motorStrength") {
@@ -284,13 +387,45 @@ public:
             out.tooltip = TR_NOOP("How many times per step the solver works on this joint. 0: as on others. Long chains with strong motors need more (20) or they shake.");
             return true;
         }
+        if (f.name == "pathTurn") {
+            out.kind = FieldWidget::Kind::Enum;
+            out.options = {TR_NOOP("With the curve"), TR_NOOP("Freely"), TR_NOOP("Not at all"), TR_NOOP("With the curve, swings sideways"),
+                           TR_NOOP("Freely around the curve's up"), TR_NOOP("With the curve, swings forward and back")};
+            out.label = tr("Turns");
+            out.tooltip = TR_NOOP(
+                "How the body turns on the way. With the curve: carts, trains, roller coasters. Freely: something hanging from a zip line. Not at all: lifts, platforms.\n"
+                "Swings sideways: a chair under a cable. Swings forward and back: a cable car's cabin that stays level on a slope.");
+            return true;
+        }
+        if (f.name == "motorSpeed") {
+            out.tooltip = TR_NOOP("The motor goes to its target at most this fast (rad/s, m/s), and waits while something holds the body up. 0: as fast as its strength allows.");
+            return true;
+        }
+        if (f.name == "disabled") {
+            out.kind = FieldWidget::Kind::Checkbox;
+            out.tooltip = TR_NOOP("The joint holds nothing for now; unticked, it joins the bodies again as they were at the start (a clutch, a magnet).");
+            return true;
+        }
+        if (f.name == "priority") {
+            out.tooltip = TR_NOOP("Joints with a higher priority give way least when joints disagree. 0: like every other.");
+            return true;
+        }
+        if (f.name == "positionIterations") {
+            out.tooltip = TR_NOOP("How many times per step the solver pulls drifted bodies together again. 0: as on others (at least 8 on a path). Long bridges sag less with more.");
+            return true;
+        }
+        if (f.name == "force" || f.name == "torque") {
+            out.readOnly = true;
+            out.tooltip = TR_NOOP("During play: how much the joint holds now, in N (force) and N·m (torque).");
+            return true;
+        }
         if (f.name == "breakForce" || f.name == "breakTorque") {
             out.tooltip = TR_NOOP("The joint breaks above this force (N) / torque (N·m), with a JointBroken event. 0: never.");
             return true;
         }
         if (f.name == "position") {
             out.readOnly = true;
-            out.tooltip = TR_NOOP("During play: the hinge's angle (rad), the slider's position or the distance's or pulley's length (m).");
+            out.tooltip = TR_NOOP("During play: the hinge's angle (rad), the slider's position, the distance's or pulley's length, or how far along its path the body is (m).");
             return true;
         }
         return false;
@@ -301,7 +436,7 @@ public:
         return trf("Entity {}", e);
     }
 
-    // Six checkboxes for the axes of a six degrees of freedom joint (bits of JointAxes).
+    // Six checkboxes for the axes of a six degrees of freedom joint or of a body (bits of JointAxes).
     static bool drawAxes(const char* title, const char* tooltip, uint32_t& axes) {
         ImGui::PushID(title);
         ImGui::TextUnformatted(title);
@@ -355,6 +490,7 @@ public:
             ImGui::TextWrapped("%s", tr("Both bodies need a Hinge joint of their own: the gear turns with them."));
         if (type == JointKind::RackAndPinion)
             ImGui::TextWrapped("%s", tr("One body needs a Hinge joint of its own, the other a Slider: turning one moves the other."));
+        if (type == JointKind::Path) changed |= splines_.drawPathExtras(world, e, *joint);
         const bool toWorld = joint->connected == kInvalidEntity;
         const std::string current = toWorld ? std::string(tr("The world")) : world.alive(joint->connected) ? entityLabel(world, joint->connected)
                                                                                                              : trf("Entity {} (missing)", joint->connected);
@@ -392,8 +528,20 @@ public:
     bool drawComponentExtras(World& world, EntityId e, const ComponentDesc& c) override {
         if (c.name == kJointName) return drawJointExtras(world, e);
         if (c.name == kVehicleName || c.name == kVehicleWheelName) return drawVehicleExtras(*context_, world, e, c);
+        if (c.name == kSplineName) return splines_.drawInspector(world, e);
         if (c.name == kRigidBodyName && !world.get<Collider>(e)) {
             ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a Collider (the shape that collides)."));
+            return false;
+        }
+        if (c.name == kRigidBodyName) {
+            RigidBody* body = world.get<RigidBody>(e);
+            if (body->motion != static_cast<uint32_t>(BodyMotion::Dynamic)) return false;
+            return drawAxes(tr("Locked axes"), tr("Axes of the world it does not move along or turn around. A side view: Move Z, Turn X, Turn Y."), body->lockAxes);
+        }
+        if (c.name == kPhysicsSurfaceName) {
+            const Collider* collider = world.get<Collider>(e);
+            if (!collider || collider->trigger)
+                ImGui::TextColored(ui::colorVec(ui::Role::Warn), "%s", tr("Needs a solid Collider (the surface it describes)."));
             return false;
         }
         if (c.name != kColliderName) return false;
@@ -490,6 +638,7 @@ public:
                          .choice("shape", "Collider shape (default box)", {"box", "sphere", "capsule"})
                          .choice("body", "Rigid body (default: none, which collides like static)", {"none", "static", "kinematic", "dynamic"})
                          .number("mass", "kg for dynamic bodies (default: from the volume)")
+                         .boolean("continuous", "Dynamic bodies: continuous collision detection, for small fast things that must not fly through walls (default false)")
                          .boolean("fitToModel", "Size the collider from the model (default true)")
                          .boolean("trigger", "A zone instead of a solid collider: nothing collides with it, entries and exits raise TriggerEntered / TriggerExited (default false)")
                          .string("layer", "Collision layer by name (Project Settings > Physics > Collision layers; default: Default)"),
@@ -520,6 +669,7 @@ public:
                     if (body != "none") {
                         RigidBody* rb = world.add<RigidBody>(e);
                         rb->motion = static_cast<uint32_t>(body == "static" ? BodyMotion::Static : body == "kinematic" ? BodyMotion::Kinematic : BodyMotion::Dynamic);
+                        rb->continuous = args.boolean("continuous", false) ? 1u : 0u;
                         if (args.has("mass")) rb->mass = static_cast<float>(std::max(0.0, args.number("mass")));
                     } else {
                         world.remove(context_->registry().idOf(kRigidBodyName), e);
@@ -546,6 +696,7 @@ public:
         });
         registerJointTool(tools);
         registerVehicleTool(*context_, tools);
+        splines_.registerTools(tools);
     }
 
     void registerJointTool(ToolRegistry& tools) {
@@ -561,16 +712,23 @@ public:
                 "angularMin/Max or freeAxes (scene_update_entity) open it, 'gear' makes two hinged bodies turn together (each needs a "
                 "hinge of its own: give the gear an empty entity and body), 'pulley' runs a rope from anchor over pulleyPoint and "
                 "connectedPulleyPoint (world) to connectedAnchor, 'rack' makes a hinged and a sliding body move together (ratio = the "
-                "gear's radius; an empty entity and body, like a gear). Several joints on one body: put each extra joint on an entity of its "
+                "gear's radius; an empty entity and body, like a gear), 'path' keeps anchor on the curve of spline (physics_set_spline makes one): "
+                "mine carts, lifts, cable cars; pathTurn says how the body turns on the way, limits and a position motor's target are meters from the "
+                "curve's first point, and with normal the body is turned to have axis along the curve and normal up. Several joints on one body: put each extra joint on an entity of its "
                 "own (scene_create_entity) and pass body. The pose in the scene is angle / position 0. Limits: radians for hinges and cone "
                 "twist (min -pi..0, max 0..pi), meters otherwise. One undo step; set other Joint fields (spring, friction, breakForce) "
                 "with scene_update_entity.",
             .input = ToolSchema()
                          .integer("id", "Entity id of the joined body", true)
-                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack"}, true)
+                         .choice("type", "Joint type", {"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack", "path"}, true)
                          .integer("connected", "Entity id of the other body (default: the world)")
                          .integer("body", "Entity id of the body the joint moves, when it is not the entity itself (one more joint on that body)")
-                         .vec3("normal", "Cone: the direction coneAngle swings towards; sixdof: the Y axis (default: any)")
+                         .integer("spline", "Path: entity id of the Spline")
+                         .choice("pathTurn", "Path: the body turns with the curve (follow, default), freely, not at all (keep: lifts), or with the curve "
+                                             "but swinging sideways (roll), around its up (yaw), forward and back (pitch: cable cars)",
+                                 {"follow", "free", "keep", "roll", "yaw", "pitch"})
+                         .number("motorSpeed", "Hinge, slider, path with a position motor: goes to its target at most this fast (rad/s, m/s; default 0: as fast as it can)")
+                         .vec3("normal", "Path: the body's up (then axis goes along the curve). Cone: the direction coneAngle swings towards; sixdof: the Y axis (default: any)")
                          .number("coneAngle", "Cone: radians the axis may swing towards normal (default 0.5)")
                          .number("coneAngle2", "Cone: radians across normal (default 0.5)")
                          .number("ratio", "Gear: how far the connected body turns per turn of this one (default 1); pulley: the connected side's share; rack: meters per radian, the gear's radius")
@@ -581,8 +739,8 @@ public:
                          .vec3("connectedAnchor", "Distance: the point on the connected body (its space), or in world space without one")
                          .number("limitMin", "Lower limit (sets limits on together with limitMax)")
                          .number("limitMax", "Upper limit")
-                         .choice("motor", "Motor of a hinge, slider, cone or sixdof (default off)", {"off", "velocity", "position"})
-                         .number("motorTarget", "Hinge, slider: rad/s or m/s (velocity), rad or m (position)")
+                         .choice("motor", "Motor of a hinge, slider, path, cone or sixdof (default off)", {"off", "velocity", "position"})
+                         .number("motorTarget", "Hinge, slider, path: rad/s or m/s (velocity), rad or m (position)")
                          .vec3("motorAngles", "Cone, sixdof with a position motor: the pose to hold, radians about the body's own x, y and z from the start pose")
                          .vec3("motorPosition", "Sixdof with a position motor: where to hold the body, meters along the frame's axes from the start pose")
                          .vec3("motorAngularVelocity", "Cone, sixdof: rad/s around the frame's axes")
@@ -600,7 +758,7 @@ public:
                     if (!world.alive(e)) throw ToolError("No entity " + std::to_string(e) + " in the edited scene.");
                     Joint joint;
                     const std::string type = args.string("type", "hinge");
-                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack"};
+                    const std::vector<std::string> types{"fixed", "hinge", "slider", "point", "distance", "cone", "sixdof", "gear", "pulley", "rack", "path"};
                     joint.type = static_cast<uint32_t>(std::find(types.begin(), types.end(), type) - types.begin());
                     if (joint.type >= types.size()) throw ToolError("Unknown joint type '" + type + "'.");
                     if (args.has("connected")) {
@@ -620,8 +778,19 @@ public:
                         throw ToolError("A gear needs a connected body (both bodies need a hinge of their own).");
                     if (joint.type == static_cast<uint32_t>(JointKind::RackAndPinion) && joint.connected == kInvalidEntity)
                         throw ToolError("A rack and pinion needs a connected body (one body with a hinge, the other with a slider).");
+                    const bool path = joint.type == static_cast<uint32_t>(JointKind::Path);
+                    if (path) {
+                        joint.spline = static_cast<EntityId>(args.integer("spline"));
+                        if (!world.alive(joint.spline) || !world.get<Spline>(joint.spline))
+                            throw ToolError("Entity " + std::to_string(joint.spline) + " has no Spline (physics_set_spline makes one).");
+                        const std::vector<std::string> turns{"follow", "free", "keep", "roll", "yaw", "pitch"};
+                        const auto turn = std::find(turns.begin(), turns.end(), args.string("pathTurn", "follow"));
+                        if (turn == turns.end()) throw ToolError("Unknown pathTurn '" + args.string("pathTurn", "") + "'.");
+                        joint.pathTurn = static_cast<uint32_t>(turn - turns.begin());
+                    }
+                    joint.motorSpeed = static_cast<float>(std::max(0.0, args.number("motorSpeed", 0.0)));
                     joint.anchor = args.vec3("anchor", {});
-                    joint.axis = args.vec3("axis", {0, 1, 0});
+                    joint.axis = args.vec3("axis", path ? Vec3{0, 0, -1} : Vec3{0, 1, 0});
                     joint.connectedAnchor = args.vec3("connectedAnchor", {});
                     joint.normal = args.vec3("normal", {});
                     joint.coneAngle = static_cast<float>(args.number("coneAngle", 0.5));
@@ -666,6 +835,11 @@ public:
     }
 
     void drawMenu(Menu menu) override {
+        if (menu == Menu::Entity) {
+            if (ImGui::MenuItem(tr("Spline"), nullptr, false, context_->playSession() == nullptr)) splines_.createSpline();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("A curve for bodies to ride on (a Path joint): rails, a cable, a lift's shaft."));
+            return;
+        }
         if (menu != Menu::Gizmos) return;
         bool all = showAll();
         if (ImGui::MenuItem(tr("Show all colliders"), nullptr, &all)) {
@@ -695,6 +869,7 @@ public:
         }
         changed |= ui::dragFloat(tr("Character push strength (N)"), &p.characterPushStrength, 5.0f, 0.0f, 1.0e9f, "%.1f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tr("How hard characters push dynamic bodies (crates, barrels)."));
+        changed |= drawSolver(p);
         changed |= drawLayers(p);
         ImGui::Spacing();
         if (ui::button(tr("Reset to defaults"))) {
@@ -702,6 +877,36 @@ public:
             changed = true;
         }
         if (changed) settings.set(p);
+        return changed;
+    }
+
+    // What every body starts from: surfaces, sleeping, how hard the solver works.
+    static bool drawSolver(PhysicsSettings& p) {
+        bool changed = false;
+        auto number = [&](const char* label, uint32_t& value, float speed, int min, int max, const char* tooltip) {
+            int v = static_cast<int>(value);
+            if (ImGui::DragInt(label, &v, speed, min, max, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+                value = static_cast<uint32_t>(std::clamp(v, min, max));
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+        };
+        auto real = [&](const char* label, float& value, float speed, float max, const char* tooltip) {
+            changed |= ui::dragFloat(label, &value, speed, 0.0f, max, "%.3f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tooltip);
+        };
+        ImGui::SeparatorText(tr("Surfaces"));
+        real(tr("Default friction"), p.defaultFriction, 0.01f, 1000.0f, tr("Of colliders with neither a RigidBody nor a PhysicsSurface."));
+        real(tr("Default restitution"), p.defaultRestitution, 0.01f, 1000.0f, tr("Of colliders with neither a RigidBody nor a PhysicsSurface."));
+        real(tr("Bounce above (m/s)"), p.bounceSpeed, 0.01f, 1.0e6f, tr("Slower impacts do not bounce, so that things come to rest."));
+        ImGui::SeparatorText(tr("Sleeping"));
+        real(tr("Fall asleep after (s)"), p.sleepTime, 0.01f, 1.0e6f, tr("How long a body lies still before it falls asleep. 0: bodies never sleep."));
+        real(tr("Still below (m/s)"), p.sleepSpeed, 0.001f, 1.0e6f, tr("Slower than this counts as lying still."));
+        ImGui::SeparatorText(tr("Solver"));
+        number(tr("Speed iterations"), p.solverIterations, 0.1f, 1, 255, tr("Passes over the speeds of touching and joined bodies. More: firmer stacks and joints, more CPU. One body can ask for its own (RigidBody.Iterations)."));
+        number(tr("Position iterations"), p.positionIterations, 0.1f, 0, 255, tr("Passes that push apart bodies that sank into each other."));
+        number(tr("Max body pairs (server)"), p.maxBodyPairs, 64.0f, 0, 1 << 26, tr("Bodies near each other at once. 0: as many as the bodies."));
+        number(tr("Max contacts (server)"), p.maxContacts, 64.0f, 0, 1 << 26, tr("Pairs of bodies that touch at once; more than this and some fall through each other. 0: half of the bodies."));
         return changed;
     }
 
@@ -814,6 +1019,7 @@ private:
         return edges;
     }
     std::unordered_map<uint64_t, CollisionEdges> edges_;
+    SplineEditor splines_;
     std::vector<std::string> layerNames_;  // what the layer fields' options point into
 
     bool showAll() const {
@@ -830,6 +1036,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     const ComponentId colliderId = reg.idOf(kColliderName);
     const ComponentId bodyId = reg.idOf(kRigidBodyName);
     const ComponentId characterId = reg.idOf(kCharacterControllerName);
+    const ComponentId surfaceId = reg.idOf(kPhysicsSurfaceName);
     if (transformId == kInvalidComponent || colliderId == kInvalidComponent) return;
     ClientHost* viewer = view.playing ? context_->viewedClient() : nullptr;
     const ComponentId modelId = reg.idOf(kModelName);
@@ -884,6 +1091,32 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
         if (!selectedOne) color = (color & 0x00FFFFFFu) | (150u << 24);
         const Vec3 s = t.scale;
         const Vec3 center{c->center.x * s.x, c->center.y * s.y, c->center.z * s.z};
+        // where a moved center of mass is (of the shapes whose own one the editor knows)
+        if (rb && selectedOne && rb->motion == static_cast<uint32_t>(BodyMotion::Dynamic) && lengthSq(rb->centerOfMass) > 0.0f && c->shape != static_cast<uint32_t>(ColliderShape::Mesh)) {
+            const Vec3 com = center + Vec3{rb->centerOfMass.x * s.x, rb->centerOfMass.y * s.y, rb->centerOfMass.z * s.z};
+            const ImU32 mark = ui::overlayColor(ui::Hue::Yellow);
+            for (Vec3 d : {Vec3{0.12f, 0, 0}, Vec3{0, 0.12f, 0}, Vec3{0, 0, 0.12f}}) view.line(toWorld(com - d), toWorld(com + d), mark, 2.0f);
+            circle(com, {1, 0, 0}, {0, 0, 1}, 0.08f, mark);
+            circle(com, {1, 0, 0}, {0, 1, 0}, 0.08f, mark);
+        }
+        // which way a moving surface carries, and which way a one-way platform lets through
+        if (const auto* surface = surfaceId != kInvalidComponent && !c->trigger ? static_cast<const PhysicsSurface*>(world->get(surfaceId, e)) : nullptr) {
+            const Vec3 up{0, 1, 0}, side{1, 0, 0};
+            auto arrow = [&](Vec3 from, Vec3 along, float length, ImU32 mark) {
+                const Vec3 d = normalize(along), across = normalize(cross(d, std::abs(d.y) < 0.9f ? up : side)), tip = from + d * length;
+                view.line(toWorld(from), toWorld(tip), mark, 2.0f);
+                for (float k : {-1.0f, 1.0f}) view.line(toWorld(tip), toWorld(tip - d * 0.15f + across * (0.1f * k)), mark, 2.0f);
+            };
+            if (lengthSq(surface->velocity) > 0.0f)
+                arrow(center, surface->velocity, std::clamp(std::sqrt(lengthSq(surface->velocity)), 0.3f, 5.0f), ui::overlayColor(ui::Hue::Yellow));
+            if (lengthSq(surface->oneWay) > 0.0f) arrow(center, surface->oneWay, 1.0f, ui::overlayColor(ui::Hue::Cyan));
+            if (lengthSq(surface->spin) > 0.0f) {
+                const Vec3 n = normalize(surface->spin), u = normalize(cross(n, std::abs(n.y) < 0.9f ? up : side)), v = cross(n, u);
+                const float radius = 0.5f, end = 4.712389f;  // three quarters of a turn, then the head
+                circle({}, u, v, radius, ui::overlayColor(ui::Hue::Yellow), 0.0f, end);
+                arrow(v * -radius - u * 0.2f, u, 0.35f, ui::overlayColor(ui::Hue::Yellow));
+            }
+        }
         switch (static_cast<ColliderShape>(c->shape)) {
             case ColliderShape::Mesh: {
                 uint64_t asset = c->mesh;
@@ -920,7 +1153,7 @@ void PhysicsEditor::drawSceneOverlay(const SceneOverlay& view) {
     };
 
     drawVehicles(view, viewer, showAll());
-
+    splines_.drawCurves(view, showAll());
     // joints: the selected entity's, and every joint while all colliders are shown
     if (const ComponentId jointId = reg.idOf(kJointName); jointId != kInvalidComponent) {
         if (showAll()) {
@@ -1027,6 +1260,8 @@ void PhysicsEditor::drawJoint(const SceneOverlay& view, World& world, EntityId e
         view.line(anchor, anchor + axis * 0.4f, color, 2.0f);
         view.line(anchor, anchor + u * 0.3f, color, 2.0f);
         view.line(anchor, anchor + v * 0.2f, color);
+    } else if (type == JointKind::Path) {
+        splines_.drawPath(view, world, *joint, anchor, color);
     } else if (type == JointKind::Pulley) {
         // the rope: up from the anchor over the two pulleys and down to the connected anchor
         view.line(anchor, joint->pulleyPoint, color, 2.0f);
