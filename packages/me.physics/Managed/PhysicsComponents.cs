@@ -99,7 +99,8 @@ public partial struct Collider : IComponent
     /// <summary>
     /// The entity whose body this shape belongs to: one more shape of that body. None (default) = its own body. Where it sits: at the
     /// place its <see cref="Attachment"/> to the body gives it, else in the body's space (<see cref="Center"/>, <see cref="Rotation"/>).
-    /// The body's layer, mass, friction, <see cref="Trigger"/> and <see cref="Ignore"/> count, not the part's. Set it to none to break
+    /// The body's layer, mass, <see cref="Trigger"/> and <see cref="Ignore"/> count, not the part's; its friction too, unless the part
+    /// has a <see cref="PhysicsSurface"/> of its own (tires on a car). Set it to none to break
     /// the part off. See <see cref="OnBody"/>, <see cref="Physics.AddCollider"/>.
     /// </summary>
     [Sync(SyncMode.Reliable)] public EntityId Body;

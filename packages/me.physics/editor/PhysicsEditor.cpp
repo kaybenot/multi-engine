@@ -552,7 +552,7 @@ public:
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", tr("Whose body the shape belongs to. Another entity's: one more shape of that body, whose layer, mass and friction count."));
+            ImGui::SetTooltip("%s", tr("Whose body the shape belongs to. Another entity's: one more shape of that body, whose layer and mass count (friction too, unless this entity has a PhysicsSurface)."));
         const auto warn = [](const char* text) {
             ImGui::PushStyleColor(ImGuiCol_Text, ui::colorVec(ui::Role::Warn));
             ImGui::TextWrapped("%s", text);

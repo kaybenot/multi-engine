@@ -3,8 +3,9 @@
 // whose Collider.body names it (like Joint.body). Physics, the navigation bake and the editor all read them here.
 //
 // Which body: Collider.body, followed to the end (a part of a part belongs to the same body). A body needs no Collider
-// of its own: a RigidBody, or only a Transform for something static, is enough. Its layer, `trigger`, `ignore`, mass and
-// friction count for every shape; those of a part do not (a body without a Collider takes the layer of its first part).
+// of its own: a RigidBody, or only a Transform for something static, is enough. Its layer, `trigger`, `ignore` and mass
+// count for every shape; those of a part do not (a body without a Collider takes the layer of its first part). So does its
+// friction, except where a part has a PhysicsSurface of its own.
 // A part that is a zone itself (`trigger`) stays a zone of its own, unless its body is a zone: then it adds to that one.
 //
 // Where a part sits: when its entity is attached (Attachment, also through others) to the entity it names, where that puts
