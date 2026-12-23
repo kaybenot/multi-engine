@@ -3,6 +3,7 @@
 #include <chrono>
 #include <atomic>
 #include <cmath>
+#include <csignal>
 #include <future>
 #include <cstdio>
 #include <cstring>
@@ -2302,6 +2303,26 @@ static void testEnetSendsEverything() {
     CHECK(there == sent && back == sent);
     if (there != sent || back != sent) std::printf("  sent %d, arrived %d, came back %d\n", sent, there, back);
 }
+
+#ifndef _WIN32
+// A program the editor starts and leaves behind (MSBuild's reused nodes) must not keep the editor's port.
+static void testHttpServerChildProcess() {
+    const auto handler = [](const HttpRequest&, HttpConnection& conn) { conn.respond({}); };
+    std::string error;
+    HttpServer first;
+    CHECK(first.start(0, handler, &error));
+    const uint16_t port = first.port();
+    FILE* child = popen("exec sleep 30 & echo $!", "r");
+    int pid = 0;
+    CHECK(child && std::fscanf(child, "%d", &pid) == 1 && pid > 0);
+    first.stop();
+    HttpServer second;
+    CHECK(second.start(port, handler, &error));
+    second.stop();
+    if (pid > 0) ::kill(pid, SIGKILL);
+    if (child) pclose(child);
+}
+#endif
 
 static void testPortMapping() {
     // NAT-PMP packets
@@ -7088,6 +7109,9 @@ int main(int argc, char** argv) {
         {"encrypted connections over ENet", testEnetEncryption},
         {"unreliable messages are all sent (ENet)", testEnetSendsEverything},
         {"port mapping (NAT-PMP, UPnP) for host co-op", testPortMapping},
+#ifndef _WIN32
+        {"HTTP server: a child process does not keep the port", testHttpServerChildProcess},
+#endif
         {"rendezvous, hole punching and relay for host co-op", testRendezvous},
         {"IPv4 and IPv6 on one port, connections per address (ENet)", testEnetAddresses},
 #endif
