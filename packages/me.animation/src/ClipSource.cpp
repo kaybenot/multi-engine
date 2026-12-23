@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <mutex>
 #include <unordered_map>
 
 #include <nlohmann/json.hpp>
@@ -15,6 +16,7 @@
 #include "me/animation/ClipConversion.h"
 #include "me/animation/ClipTools.h"
 #include "me/core/Log.h"
+#include "me/core/VirtualFiles.h"
 
 namespace me::anim {
 
@@ -784,6 +786,44 @@ bool compileClipFile(const std::filesystem::path& source, const std::filesystem:
     return writeClips(anim, set, error);
 }
 
+namespace {
+// The imported files a .clip is compiled from besides itself: a correction layer's base and an additive clip's
+// reference (0: none). Most clips have neither, and a clip's keys make its JSON large, so a file that names neither
+// is not parsed, and what was found is kept until the file changes: importOutdatedClips asks for every clip of the
+// project each time the assets are refreshed.
+struct ClipInputs {
+    uint64_t base = 0, reference = 0;
+};
+
+ClipInputs clipInputs(const std::filesystem::path& path) {
+    struct Known {
+        FileStamp stamp = 0;
+        ClipInputs inputs;
+    };
+    static std::mutex mutex;
+    static std::unordered_map<std::string, Known> known;
+    const std::string key = path.generic_string();
+    const FileStamp stamp = AssetManager::instance().fileStamp(path);
+    {
+        std::lock_guard lock(mutex);
+        if (const auto it = known.find(key); it != known.end() && it->second.stamp == stamp) return it->second.inputs;
+    }
+    ClipInputs inputs;
+    std::string text;
+    if (!vfs::read(path, text)) return inputs;
+    if (text.find("\"base\"") != std::string::npos || text.find("\"additiveReference\"") != std::string::npos) {
+        ClipSource source;
+        if (readClipSource(path, source)) {
+            if (source.base.valid()) inputs.base = source.base.model;
+            if (source.additive && source.additiveReference.valid()) inputs.reference = source.additiveReference.model;
+        }
+    }
+    std::lock_guard lock(mutex);
+    known[key] = {stamp, inputs};
+    return inputs;
+}
+}  // namespace
+
 std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
     std::vector<uint64_t> changed;
     for (const AssetInfo* info : assets.all()) {
@@ -793,13 +833,11 @@ std::vector<uint64_t> importOutdatedClips(AssetDatabase& assets, bool force) {
         bool outdated = force || !std::filesystem::exists(anim, ec) || clipFileVersion(anim) < kClipFileVersion;
         if (!outdated) outdated = AssetManager::instance().fileStamp(info->path) > AssetManager::instance().fileStamp(anim);
         if (!outdated) {  // a correction layer's base or an additive clip's reference was imported again
-            ClipSource source;
-            if (readClipSource(info->path, source)) {
-                for (const ClipBase& from : {source.base, source.additive ? source.additiveReference : ClipBase{}}) {
-                    if (!from.valid() || outdated) continue;
-                    const std::filesystem::path other = assets.importedPath(from.model, ".anim");
-                    outdated = AssetManager::instance().fileStamp(other) > AssetManager::instance().fileStamp(anim);  // (0: no such file)
-                }
+            const ClipInputs inputs = clipInputs(info->path);
+            for (const uint64_t from : {inputs.base, inputs.reference}) {
+                if (!from || outdated) continue;
+                const std::filesystem::path other = assets.importedPath(from, ".anim");
+                outdated = AssetManager::instance().fileStamp(other) > AssetManager::instance().fileStamp(anim);  // (0: no such file)
             }
         }
         if (!outdated) continue;

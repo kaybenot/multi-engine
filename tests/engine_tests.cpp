@@ -422,6 +422,56 @@ static void testAssetListing() {
     fs::remove_all(root);
 }
 
+// A refresh in two parts (the editor reads the folders on a worker): reading writes nothing, taking it over gives new
+// files their .meta and removes orphaned ones, ids stay.
+static void testAssetScan() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_test_asset_scan";
+    fs::remove_all(root);
+    fs::create_directories(root / "Assets" / "Items");
+    auto write = [](const fs::path& file) { std::ofstream(file) << "x"; };
+    const fs::path kept = root / "Assets" / "Items" / "kept.txt", deleted = root / "Assets" / "deleted.txt";
+    const fs::path added = root / "Assets" / "Items" / "added.txt", brief = root / "Assets" / "brief.txt";
+    write(kept);
+    write(deleted);
+    AssetDatabase db;
+    CHECK(db.open(root));
+    const AssetInfo* before = db.findByPath(kept);
+    CHECK(before && db.findByPath(deleted));
+    const AssetId id = before ? before->id : 0;
+
+    write(added);
+    write(brief);
+    fs::remove(deleted);
+    const uint64_t revision = db.revision();
+    AssetDatabase::Scan scan = AssetDatabase::scan(db.root());
+    CHECK(db.revision() == revision && db.findByPath(deleted) && !db.findByPath(added));  // the index is as it was
+    CHECK(!fs::exists(added.string() + ".meta") && fs::exists(deleted.string() + ".meta"));
+    CHECK(scan.orphans.size() == 1);
+    fs::remove(brief);  // gone again before the scan is taken over
+    db.apply(std::move(scan));
+    CHECK(db.revision() != revision);
+    CHECK(db.findByPath(kept) && db.findByPath(kept)->id == id);
+    CHECK(db.findByPath(added) && fs::exists(added.string() + ".meta"));
+    CHECK(!db.findByPath(deleted) && !fs::exists(deleted.string() + ".meta"));
+    CHECK(!db.findByPath(brief) && !fs::exists(brief.string() + ".meta"));
+
+    // a file copied together with its .meta: the copy gets an id of its own
+    const fs::path copy = root / "Assets" / "Items" / "zcopy.txt";
+    fs::copy_file(kept, copy);
+    fs::copy_file(kept.string() + ".meta", copy.string() + ".meta");
+    db.apply(AssetDatabase::scan(db.root()));
+    CHECK(db.findByPath(kept) && db.findByPath(kept)->id == id);
+    CHECK(db.findByPath(copy) && db.findByPath(copy)->id != id);
+
+    // a file the editor registers meanwhile: the revision says that a scan started before is old
+    const uint64_t started = db.revision();
+    write(root / "Assets" / "registered.txt");
+    CHECK(db.ensure(root / "Assets" / "registered.txt") != 0 && db.revision() != started);
+    db.close();
+    fs::remove_all(root);
+}
+
 // Assets are loaded once, shared, loaded in the background, read again when their file changes (hot reload
 // on) and never looked at again when it is off (a built game).
 static void testAssetManager() {
@@ -7626,6 +7676,7 @@ int main(int argc, char** argv) {
         {"job system (jobs, parallelFor, worker pool)", testJobSystem},
         {"asset manager (loading, hot reload, memory)", testAssetManager},
         {"assets by type and folder, text assets", testAssetListing},
+        {"asset index read apart from taking it over", testAssetScan},
         {"package built against the SDK", [&] {
              if (sdkProject.empty()) std::printf("  skipped (no --sdk-project: build.bat test builds one)\n");
              else testSdkPackage(sdkProject);

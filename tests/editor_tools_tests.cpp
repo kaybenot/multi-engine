@@ -23,6 +23,7 @@
 #include "GameBuild.h"
 #include "me/world/Builtins.h"
 #include "ProjectLayout.h"
+#include "ProjectScan.h"
 #include "ProjectTools.h"
 #include "ScenePalette.h"
 #include "ToolRegistryImpl.h"
@@ -720,6 +721,58 @@ static void testProjectLastChange() {
     fs::remove_all(root, ec);
 }
 
+// The window got focus back: files changed outside the editor are noticed (added, edited, removed, moved, their .meta),
+// what the engine or the game writes is not, and without a change nothing more is read.
+static void testProjectScan() {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "me_editor_tests_project_scan";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    for (const char* dir : {"game/Assets/Library", "game/Scripts/Shared/obj", "game/Library", "game/Saved", "game/Builds", "game/.git", "shaders/lib"})
+        fs::create_directories(root / dir, ec);
+    const fs::path game = root / "game";
+    auto write = [](const fs::path& file, const char* text) { std::ofstream(file, std::ios::binary) << text; };
+    write(game / "Assets" / "a.txt", "one");
+    write(game / "Scripts" / "Shared" / "Hero.cs", "class Hero {}");
+    write(root / "shaders" / "lib" / "light.slang", "x");
+    uint64_t known = 0;
+    // whether the files differ from the last look
+    auto changed = [&] {
+        const ProjectScan scan = scanProject(game, {root / "shaders", root / "missing"}, known, 7);
+        CHECK(scan.assetsRevision == 7 && scan.stamp != 0);
+        const bool different = scan.stamp != known;
+        CHECK(scan.assets.entries.empty() == !different);  // the asset index is read only after a change
+        known = scan.stamp;
+        return different;
+    };
+    CHECK(changed());   // the first look
+    CHECK(!changed());
+    write(game / "Library" / "x.mesh", "x");
+    write(game / "Saved" / "save.json", "x");
+    write(game / "Builds" / "Game.exe", "x");
+    write(game / ".git" / "index", "x");
+    write(game / "Scripts" / "Shared" / "obj" / "Hero.g.cs", "x");
+    CHECK(!changed());  // the engine's, the game's and the tools' own files
+    write(game / "Assets" / "Library" / "b.txt", "x");  // (a folder of the game's that is only called so)
+    CHECK(changed());
+    write(game / "Assets" / "a.txt", "longer");
+    CHECK(changed());
+    fs::last_write_time(game / "Assets" / "a.txt", fs::file_time_type::clock::now() - std::chrono::hours(3), ec);  // same size
+    CHECK(changed());
+    write(game / "Assets" / "a.txt.meta", "{}");  // import settings
+    CHECK(changed());
+    fs::rename(game / "Assets" / "a.txt", game / "Assets" / "c.txt", ec);
+    CHECK(changed());
+    fs::remove(game / "Assets" / "c.txt", ec);
+    CHECK(changed());
+    write(game / "Scripts" / "Shared" / "Hero.cs", "class Hero { int hp; }");
+    CHECK(changed());
+    write(root / "shaders" / "lib" / "light.slang", "xy");
+    CHECK(changed());
+    CHECK(!changed());
+    fs::remove_all(root, ec);
+}
+
 // EditorTask (me/editor/EditorTask.h): main-thread slices, worker steps, waiting a frame, failing, cancelling,
 // progress and timings; then opening a new project the way the editor does it, without a window: the steps
 // that do not draw (project file, asset scan on a worker, import refresh, the startup scene read on a worker
@@ -1312,6 +1365,7 @@ int main() {
                           {"engine tools for AI assistants (no editor)", testEngineToolsForAi},
                           {"generated part of AGENTS.md", testAiGuideSection},
                           {"project last change (hub)", testProjectLastChange},
+                          {"files changed outside the editor", testProjectScan},
                           {"editor tasks, opening a project without a window", testEditorTask},
                           {"rounding comes from the theme", testRoundingFromTheme},
                           {"component groups (Add Component)", testComponentTree},
