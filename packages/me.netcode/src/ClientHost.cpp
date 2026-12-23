@@ -990,7 +990,25 @@ bool ClientHost::sampleTransformAt(EntityId e, NetTime time, Transform& out) con
     return true;
 }
 
+void ClientHost::showEntityAt(EntityId e, const Transform& pose) {
+    shownPoses_[e] = pose;
+    showPose(e, pose);
+}
+
+void ClientHost::showPose(EntityId e, const Transform& pose) {
+    auto* t = world_.alive(e) ? static_cast<Transform*>(world_.get(transformId_, e)) : nullptr;
+    if (!t) return;
+    t->position = pose.position;
+    t->rotation = pose.rotation;
+}
+
 bool ClientHost::sampleTransform(EntityId e, Transform& out, int depth) const {
+    if (!shownPoses_.empty()) {
+        if (const auto it = shownPoses_.find(e); it != shownPoses_.end()) {
+            out = it->second;
+            return true;
+        }
+    }
     if (e == predicted_ && hasPredictedPose_) {  // own character: predicted, not interpolated
         out = predictedPose_;
         return true;
@@ -1061,6 +1079,7 @@ void ClientHost::forgetEntity(EntityId e) {
     rates_.erase(e);
     // deltas_ stay: a snapshot after a re-spawn may have come before the reliable Despawn / Spawn (they age out)
     drivenTransform_.erase(e);
+    shownPoses_.erase(e);
     for (ComponentId c = 0; c < components_.count(); ++c) {
         baseline_.erase(key(e, c));
         pending_.erase(key(e, c));

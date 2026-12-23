@@ -4,7 +4,7 @@
   "version": "0.4.0",
   "engine": "0.4.0",
   "category": "Simulation",
-  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider (boxes, spheres, capsules, cylinders, cones, convex hulls, meshes, planes; several on one body), RigidBody (continuous collision detection, locked axes, forces and torques), PhysicsSurface (friction, conveyor belts, one-way platforms), CharacterController, Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths) and Spline components, zones (trigger events), collision events, collision layers, queries (raycast, overlaps, casts of any shape; the first hit or all) and client-side prediction of the player's character.",
+  "description": "Rigid bodies, collisions and character movement on top of Jolt Physics. Adds the Collider (boxes, spheres, capsules, cylinders, cones, convex hulls, meshes, planes; several on one body), RigidBody (continuous collision detection, locked axes, forces and torques), PhysicsSurface (friction, conveyor belts, one-way platforms), vehicles that players drive with prediction (Vehicle, VehicleWheel), CharacterController, Joint (hinges, sliders, ropes, welds, ragdoll cones, six degrees of freedom, gears, racks, pulleys, paths) and Spline components, zones (trigger events), collision events, collision layers, queries (raycast, overlaps, casts of any shape; the first hit or all) and client-side prediction of the player's character.",
   "author": "Multi Engine",
   "license": "MIT",
   "url": "https://github.com/jrouwe/JoltPhysics",
@@ -58,6 +58,11 @@
       "displayName": "Fast Bodies and Surfaces",
       "description": "A conveyor belt, a ledge to jump up through and a gun whose 200 m/s balls stop at a thin wall (RigidBody.Continuous); CollisionStarted logs how hard they hit, and every fourth shot explodes (Physics.Explode). Press Play after importing.",
       "path": "Samples~/FastBodiesAndSurfaces"
+    },
+    {
+      "displayName": "Test Drive",
+      "description": "Cars to get into and drive (E, then W A S D and Space) over the network: suspension, ice, a ramp, crates to run into and a car the server drives. The car is a prefab whose engine, gears and wheels you tune in the Inspector. Press Play after importing, best with two clients.",
+      "path": "Samples~/TestDrive"
     },
     {
       "displayName": "Several Colliders",

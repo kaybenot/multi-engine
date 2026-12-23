@@ -229,26 +229,26 @@ public partial struct RigidBody : IComponent
     /// <summary>How the body moves.</summary>
     [Sync(SyncMode.Reliable)] public BodyMotion Motion;
     /// <summary>Mass in kg; 0 = computed from the shape's volume.</summary>
-    public float Mass;
+    [Sync(SyncMode.Reliable)] public float Mass;
     /// <summary>Friction coefficient (0 = ice, 0.5 = default, 1 = rubber).</summary>
-    public float Friction;
+    [Sync(SyncMode.Reliable)] public float Friction;
     /// <summary>Bounciness, 0 (none) to 1 (keeps all its speed).</summary>
-    public float Restitution;
+    [Sync(SyncMode.Reliable)] public float Restitution;
     /// <summary>How quickly the body slows down on its own (air resistance), per second.</summary>
-    public float LinearDamping;
+    [Sync(SyncMode.Reliable)] public float LinearDamping;
     /// <summary>How quickly the body stops spinning on its own, per second.</summary>
-    public float AngularDamping;
+    [Sync(SyncMode.Reliable)] public float AngularDamping;
     /// <summary>Multiplier of the world's gravity (0 = floats, 1 = normal).</summary>
-    public float GravityScale;
+    [Sync(SyncMode.Reliable)] public float GravityScale;
     /// <summary>1 = the body never tips over (keeps standing upright), 0 = it rotates freely.</summary>
-    public uint LockRotation;
+    [Sync(SyncMode.Reliable)] public uint LockRotation;
     /// <summary>m/s. Kept up to date by the server; assign it to throw / push the body.</summary>
     public Vector3 Velocity;
     /// <summary>
     /// kg·m²; above 0, the body is at least this hard to turn about every axis. Thin bodies in a chain (the links of a rope,
     /// the limbs of a ragdoll) spin about their own line with almost no resistance, which makes stiff joints shake; this calms them.
     /// </summary>
-    public float MinInertia;
+    [Sync(SyncMode.Reliable)] public float MinInertia;
     /// <summary>rad/s around the world's axes. Kept up to date by the server; assign it to spin the body.</summary>
     public Vector3 AngularVelocity;
     /// <summary>
@@ -260,35 +260,35 @@ public partial struct RigidBody : IComponent
     /// World.Add(crate, new RigidBody { LockAxes = JointAxes.MoveZ | JointAxes.TurnX | JointAxes.TurnY });   // a 2D game
     /// </code>
     /// </example>
-    public JointAxes LockAxes;
+    [Sync(SyncMode.Reliable)] public JointAxes LockAxes;
     /// <summary>
     /// 1 = continuous collision detection: the body is swept along its path, so it does not pass through a wall thinner than
     /// what it flies in one step. For bullets, balls and everything else that is small and fast; it costs more, but only while the
     /// body moves far in a step. Dynamic bodies.
     /// </summary>
-    public uint Continuous;
+    [Sync(SyncMode.Reliable)] public uint Continuous;
     /// <summary>
     /// Moves the center of mass from where the shape has it, in the entity's space (scaled by Transform.Scale). A low one keeps vehicles and boats upright.
     /// </summary>
-    public Vector3 CenterOfMass;
+    [Sync(SyncMode.Reliable)] public Vector3 CenterOfMass;
     /// <summary>Times the shape's moment of inertia: above 1 the body is harder to turn, below 1 easier.</summary>
-    public float InertiaScale;
+    [Sync(SyncMode.Reliable)] public float InertiaScale;
     /// <summary>The highest speed in m/s, which keeps a badly set up body from exploding; 0 = no limit.</summary>
-    public float MaxSpeed;
+    [Sync(SyncMode.Reliable)] public float MaxSpeed;
     /// <summary>The highest turning speed in rad/s (47.12 = 7.5 turns a second); 0 = no limit. Raise it for fast wheels and propellers.</summary>
-    public float MaxAngularSpeed;
+    [Sync(SyncMode.Reliable)] public float MaxAngularSpeed;
     /// <summary>1 = the body falls asleep when it comes to rest and costs nothing until something touches it; 0 = always simulated.</summary>
-    public uint AllowSleep;
+    [Sync(SyncMode.Reliable)] public uint AllowSleep;
     /// <summary>1 = long and flat bodies tumble in flight as real ones do (a thrown hammer, a spinning top).</summary>
-    public uint Gyroscopic;
+    [Sync(SyncMode.Reliable)] public uint Gyroscopic;
     /// <summary>1 = no bumps at the inner edges of a mesh floor, for rolling balls and sliding pucks. Costs more.</summary>
-    public uint SmoothContacts;
+    [Sync(SyncMode.Reliable)] public uint SmoothContacts;
     /// <summary>Solver passes over the speeds of this body and what it touches; 0 = Project Settings > Physics. More for high stacks and heavy things on light ones.</summary>
-    public uint Iterations;
+    [Sync(SyncMode.Reliable)] public uint Iterations;
     /// <summary>Solver passes that push it apart from what it sank into; 0 = Project Settings > Physics.</summary>
-    public uint PositionIterations;
+    [Sync(SyncMode.Reliable)] public uint PositionIterations;
     /// <summary>1 = the server emits <see cref="CollisionStarted"/> and <see cref="CollisionEnded"/> for what this body touches.</summary>
-    public uint ReportContacts;
+    [Sync(SyncMode.Reliable)] public uint ReportContacts;
 
     /// <summary>A dynamic body with default friction and damping, mass from its shape.</summary>
     public RigidBody()
@@ -350,13 +350,13 @@ public enum SurfaceCombine : uint
 public partial struct PhysicsSurface : IComponent
 {
     /// <summary>Friction coefficient (0 = ice, 0.5 = default, 1 = rubber), in place of <see cref="RigidBody.Friction"/>.</summary>
-    public float Friction;
+    [Sync(SyncMode.Reliable)] public float Friction;
     /// <summary>Bounciness, 0 (none) to 1 (keeps all its speed), in place of <see cref="RigidBody.Restitution"/>.</summary>
-    public float Restitution;
+    [Sync(SyncMode.Reliable)] public float Restitution;
     /// <summary>How its friction and that of what touches it make one.</summary>
-    public SurfaceCombine FrictionCombine;
+    [Sync(SyncMode.Reliable)] public SurfaceCombine FrictionCombine;
     /// <summary>The same for its bounciness.</summary>
-    public SurfaceCombine RestitutionCombine;
+    [Sync(SyncMode.Reliable)] public SurfaceCombine RestitutionCombine;
     /// <summary>m/s in the entity's own space (not scaled): the surface moves, the entity does not. What lies on it is carried along.</summary>
     [Sync(SyncMode.Reliable)] public Vector3 Velocity;
     /// <summary>rad/s around the entity's origin, in its own space: what lies on it is carried around (a turntable: Y).</summary>

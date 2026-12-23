@@ -43,6 +43,8 @@ public:
     virtual void update(World& world, float dt) = 0;
     // Clients only: every frame before the game's C# systems (after the network was received).
     virtual void preUpdate(World& /*world*/, float /*dt*/) {}
+    // Servers only: every tick after the physics step, before the state goes to the clients.
+    virtual void afterSimulation(World& /*world*/, float /*dt*/) {}
     // Servers: statistics for the status of the server (the editor's Instances window, the admin protocol). A system
     // adds one entry to `out` (a JSON object), e.g.
     //   out["navigation"] = {{"title", "Navigation"}, {"values", {{"agents", 120}, {"ms per tick", 0.31}}}};

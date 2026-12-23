@@ -9,6 +9,7 @@ Rigid bodies, collisions and walking characters, simulated by [Jolt Physics](htt
 | Collider + RigidBody `Kinematic` | move only when game code moves its Transform, pushing dynamic bodies (doors, platforms) |
 | [CharacterController](api:CharacterController) | walk: slopes, steps, gravity, jumping; a player's character is predicted on its client |
 | Collider + RigidBody + [Joint](api:Joint) | hang on another body or on the world: a door on a hinge, a drawer on a slider, a rope, a weld, ragdoll limbs, gears, pulleys |
+| Collider + RigidBody + [Vehicle](api:Vehicle), with [VehicleWheel](api:VehicleWheel)s | a car or truck that a player drives, predicted on their client |
 | Collider + [PhysicsSurface](api:PhysicsSurface) | slippery, bouncy, a conveyor belt, or a platform open from below |
 | Collider with `Trigger` = 1 | a zone: nothing collides with it, and bodies and characters coming in and going out are events (portals, traps, checkpoints) |
 
@@ -167,7 +168,7 @@ World.Add(ice, new PhysicsSurface { Friction = 0.02f, FrictionCombine = SurfaceC
 - **Friction and bounce.** Two surfaces that touch give one value: the square root of a × b for friction, the larger one for restitution. `FrictionCombine` and `RestitutionCombine` change that: `Minimum` for ice (slippery whatever lies on it), `Maximum` for rubber. When the two surfaces differ, the later mode in the list wins.
 - **Moving surfaces.** The entity stands still and only its surface moves: `Velocity` and `Spin` are in the entity's own space. Bodies are pulled along by friction, so a heavy belt with little friction slips. Characters are carried exactly.
 - **One-way platforms.** `OneWay` is the direction in which things pass through. From the other side they land on it, also fast ones, and what lies on it stays on it. To let a player drop down through a ledge, move the character 10 cm down into it, or give the ledge a layer that the character stops colliding with for a moment.
-- Clients get `Velocity`, `Spin` and `OneWay`, so the player's own character is predicted on belts and ledges.
+- Clients get the whole component, so the player's own character is predicted on belts and ledges, and their vehicle on ice.
 - A `Mesh` or box has one surface for all its sides.
 
 ## Collision events
@@ -375,6 +376,71 @@ In the editor: Entity → Spline makes a curve. With it selected, the **Curve po
 ### Joints in the editor
 
 Add Component → Physics → Joint. The inspector shows only the fields the type uses (angles in degrees), lists the scene's bodies under *Body* (this entity's own by default) and *Connected to*, and shows the free and the motor-driven axes of a six-degrees-of-freedom joint as checkboxes. The scene view draws a selected joint, and the joints on a selected body (all joints while *Show all colliders* is on): its anchor, its axis with the range the limits allow (an arc for a hinge, a bar for a slider, the cone of a cone joint, the frame of a six-degrees-of-freedom joint), a pulley's rope and a line to what it is connected to. AI assistants use the MCP tool `physics_add_joint`. The **Joints** sample has a door, a drawer, a chain and a breaking weld.
+
+## Vehicles
+
+A vehicle is a dynamic body (`Collider` + `RigidBody`) with a [Vehicle](api:Vehicle): engine, gears, steering and brakes. Its wheels are entities with a [VehicleWheel](api:VehicleWheel), attached to it. Forward is -Z. Any number of wheels works; two opposite each other make an axle.
+
+In the editor: put the `Vehicle` on the car's body and press **Add wheels**. Attached entities whose name has "wheel" in it become its wheels (with the radius of their model); without any, four are added at the corners. The front ones steer, the rear ones drive. The scene view shows each wheel and how far its spring lets it move. Make a prefab of it all. The **Test Drive** sample has cars to get into, ice, a ramp and a car the server drives.
+
+Whoever owns the vehicle drives it:
+
+```csharp
+// Scripts/Server: the player gets into the car
+World.SetOwner(car, player);
+
+// Scripts/Client/DriveSystem.cs
+public sealed class DriveSystem : ClientSystem
+{
+    public override void OnTick(float dt)
+    {
+        var move = Input.Action("Player/Move").Vector;
+        foreach (var car in World.Query<Vehicle>())
+            if (Net.IsMine(car))
+                World.Get<Vehicle>(car).SetControls(throttle: move.Y, steer: move.X, handbrake: Input.IsDown(Key.Space) ? 1 : 0);
+    }
+}
+```
+
+- **It reacts at once.** The driver's client simulates its own vehicle from the controls and sends them; the server simulates the same and corrects the client when it was wrong (another player rammed it). No other message is needed, and the server never takes a position from a client.
+- **Without an owner** the server's code drives it, with the same `SetControls`: computer drivers, a convoy. When the owner leaves the car (`SetOwner(car, Player.None)`), nobody is on the pedals.
+- **Everyone else** sees the body move. Each client turns, steers and springs the wheels by itself, so a wheel costs no traffic. The same goes for everything attached to the vehicle.
+- **Who sits in it.** Take the `CharacterController` off the character while it drives and attach it to the car, as the sample does.
+
+### Tuning
+
+| | Fields |
+|---|---|
+| How fast | `MaxTorque`, `FinalDrive` (larger: more pull, less speed), `Gears`, `FirstGear` and `TopGear`, or every gear in `GearRatios`; `Drag` sets the top speed |
+| Which wheels pull | `VehicleWheel.Drive`: 1 on two wheels, or on all four for all-wheel drive; different values split the torque |
+| Off-road, rally | `WheelSlipRatio` and `AxleSlipRatio` just above 1 lock the differentials; more `TravelUp` / `TravelDown`, a lower `SpringFrequency` |
+| Drifting | less `SideGrip` on the rear wheels, `TractionControl` 0, a strong `HandbrakeTorque` |
+| Leaning in bends | `AntiRoll`; `RigidBody.CenterOfMass` with a Y below 0 |
+| Never rolling over | `MaxTilt` |
+| Steering at speed | `SteerHalfSpeed`; `SteerTime` for keys |
+| Shifting by hand | `ManualGears` = 1, then `SetGear(gear, clutch)` |
+
+A wheel stands where it was modeled, whatever the vehicle weighs: `SpringFrequency` and `SpringDamping` say how it moves around that place, so changing the mass does not mean tuning the springs again.
+
+### Wheels that are bones
+
+A car whose wheels are bones of one skinned model needs no wheel models: give each wheel an entity with a `VehicleWheel` that names the `Vehicle`, the `Bone` and its `Position` in the vehicle. With [me.animation](package:me.animation) the bone then turns, steers and springs, over whatever animation plays.
+
+### Dashboards, sound, smoke
+
+The server adds a [VehicleState](api:VehicleState) to every vehicle, for everyone: speed, turns, gear, brakes. The wheels say how much they `Slip` (locked, spinning) and `Skid` (sideways) and where they touch the ground (`Contact`): emit smoke and leave marks from there.
+
+```csharp
+ref var state = ref World.Get<VehicleState>(car);
+float kmh = MathF.Abs(state.Speed) * 3.6f, rpm = state.Rpm * World.Get<Vehicle>(car).MaxRpm;
+```
+
+### Good to know
+
+- The ground's friction counts for tires only when it is slippery (below 0.2: ice, oil). Asphalt, concrete and grass that you made with frictions above that all give the tires' own `Grip`.
+- Cars that hit each other or a crate: the driver sees the crash at once, as their client guesses it, and the server's result a moment later. The difference is blended.
+- A `Joint` on the vehicle (a trailer) is simulated on the server only: the driver feels it a moment late, as small corrections.
+- The surface speed of a `PhysicsSurface` (a conveyor belt) does not carry wheels.
 
 ## Queries: ray, overlap, casts
 

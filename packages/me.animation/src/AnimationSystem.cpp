@@ -15,6 +15,7 @@
 #include "me/core/Log.h"
 #include "me/core/Profiler.h"
 #include "me/physics/PhysicsWorld.h"
+#include "me/physics/VehicleComponents.h"
 #include "me/rendering/RenderComponents.h"
 #include "me/replication/ClientHost.h"
 #include "me/replication/MapInstance.h"
@@ -551,6 +552,8 @@ AnimationSystem::AnimationSystem(World& world, ClientHost* client) : world_(worl
     cameraId_ = reg.idOf(kCameraName);
     ragdollId_ = reg.idOf(kRagdollName);
     ragdollPartId_ = reg.idOf(kRagdollPartName);
+    wheelId_ = reg.idOf(kVehicleWheelName);  // (package me.physics)
+    attachmentId_ = reg.idOf(kAttachmentName);
     // parts of Transform a clip drives here are taken from the component, not interpolated
     if (client_)
         driven_ = [client = client_, transform = transformId_](EntityId e, ComponentId c, uint64_t mask) {
@@ -924,6 +927,7 @@ void AnimationSystem::poseInstance(Instance& inst) {
             inst.local[b] = decompose(parent < 0 ? inst.model[b] : inverse(inst.model[static_cast<size_t>(parent)]) * inst.model[b]);
         }
         inertialize(inst);
+        applyWheelBones(skeleton, inst.wheels, inst.local, inst.model);
         if (inst.ragdollLimbs) {  // the rest of it stands and reaches as ever; what physics turns, IK does not
             const auto simulated = [&](int bone) {
                 for (; bone >= 0; bone = skeleton.bones[static_cast<size_t>(bone)].parent)
@@ -941,6 +945,7 @@ void AnimationSystem::poseInstance(Instance& inst) {
         return;
     }
     inertialize(inst);
+    applyWheelBones(*inst.skeleton, inst.wheels, inst.local, inst.model);
     if (inst.foot.weight > 0.0f) applyFootPlacement(*inst.skeleton, inst.local, inst.ikScratch, inst.model, inst.foot);
     solveIk(inst);
     finishPose(inst);
@@ -1038,6 +1043,39 @@ void AnimationSystem::findRagdolls(World& world) {
         ShownPart shown{part->bone, part->axis, part->limb != 0, {}};
         if (part->bone && placement(world, e, shown.at)) ragdolls_[part->owner].push_back(shown);
     }
+}
+
+void AnimationSystem::findWheels(World& world) {
+    wheels_.clear();
+    if (wheelId_ == kInvalidComponent) return;
+    for (EntityId e : world.entitiesWith(wheelId_)) {
+        const auto* wheel = static_cast<const VehicleWheel*>(world.get(wheelId_, e));
+        if (!wheel->bone[0]) continue;
+        EntityId vehicle = wheel->vehicle;
+        if (vehicle == kInvalidEntity && attachmentId_ != kInvalidComponent)
+            if (const auto* attached = static_cast<const Attachment*>(world.get(attachmentId_, e))) vehicle = attached->parent;
+        if (vehicle == kInvalidEntity) continue;
+        auto it = wheels_.empty() || wheels_.back().vehicle != vehicle
+                      ? std::find_if(wheels_.begin(), wheels_.end(), [&](const WheelBones& w) { return w.vehicle == vehicle; })
+                      : std::prev(wheels_.end());  // (the wheels of a vehicle are mostly side by side)
+        if (it == wheels_.end()) it = wheels_.insert(wheels_.end(), WheelBones{vehicle, {}});
+        it->wheels.push_back({nameHash(std::string_view(wheel->bone, strnlen(wheel->bone, sizeof(wheel->bone)))), {-1, wheel->lift, wheel->steerAngle, wheel->spin}});
+    }
+}
+
+bool AnimationSystem::gatherWheels(World& world, Instance& inst) {
+    static thread_local std::vector<WheelBonePose> before;
+    before.swap(inst.wheels);
+    inst.wheels.clear();
+    if (wheels_.empty() || !inst.skeleton) return !before.empty();
+    const auto it = std::find_if(wheels_.begin(), wheels_.end(), [&](const WheelBones& w) { return w.vehicle == inst.entity; });
+    if (it == wheels_.end()) return !before.empty();
+    Transform at;
+    const float scale = placement(world, inst.entity, at) && at.scale.y != 0.0f ? at.scale.y : 1.0f;
+    for (const auto& [hash, pose] : it->wheels)
+        if (const int bone = inst.skeleton->findHash(hash); bone >= 0) inst.wheels.push_back({bone, pose.lift / scale, pose.steer, pose.spin});
+    if (!inst.wheels.empty() && inst.pose == Instance::Pose::None) inst.pose = Instance::Pose::Player, inst.poseWeight = 1.0f;  // nothing plays
+    return inst.wheels != before;
 }
 
 // An instance whose entity is a ragdoll now: posed from the bodies, also when nothing plays. A short blend into it (the
@@ -1195,6 +1233,7 @@ void AnimationSystem::update(World& world, float dt) {
         }
 
     findRagdolls(world);
+    findWheels(world);
 
     if (playerId_ != kInvalidComponent) {
         const std::vector<EntityId>& players = world.entitiesWith(playerId_);
@@ -1213,6 +1252,7 @@ void AnimationSystem::update(World& world, float dt) {
             inst.pose = Instance::Pose::None;
             updatePlayer(world, inst, *player, dt);
             gatherRagdoll(world, inst, dt);
+            gatherWheels(world, inst);
             if (inst.pose != Instance::Pose::None) {
                 const float stepped = dt + inst.lodDt;
                 if (!lodDue(world, inst, dt)) continue;
@@ -1236,6 +1276,7 @@ void AnimationSystem::update(World& world, float dt) {
             if (inst.posed && inst.skeleton) {
                 inst.pose = Instance::Pose::Animator;
                 gatherRagdoll(world, inst, dt);
+                gatherWheels(world, inst);
                 const float stepped = dt + inst.lodDt;
                 if (!lodDue(world, inst, dt)) continue;
                 gatherIk(world, inst, stepped);
@@ -1244,6 +1285,25 @@ void AnimationSystem::update(World& world, float dt) {
                 inst.posed = false;
             }
         }
+    }
+    // Vehicles that play nothing: the rest pose with their wheels, made again only when these move.
+    wheelSlots_.resize(wheels_.size(), kNoSlot);
+    for (size_t i = 0; i < wheels_.size(); ++i) {
+        const EntityId e = wheels_[i].vehicle;
+        if (!world.alive(e)) continue;
+        Instance& inst = instanceAt(wheelSlots_, i, e);
+        if (inst.seen == frame_) continue;  // it plays something (above)
+        inst.seen = frame_;
+        const bool fresh = inst.generation != generation_ || inst.pose != Instance::Pose::Player || !inst.posed;
+        if (!refreshModel(world, inst)) {
+            inst.pose = Instance::Pose::None;
+            continue;
+        }
+        inst.generation = generation_;
+        inst.pose = Instance::Pose::Player;
+        inst.poseDt = dt;
+        inst.wheelsMoved |= gatherWheels(world, inst) || fresh;
+        if (inst.wheelsMoved && lodDue(world, inst, dt)) inst.wheelsMoved = false, poseQueue_.push_back(static_cast<uint32_t>(&inst - instances_.data()));
     }
     // The pose pass: an entity's bones depend on nothing but the entity, so all of them are made side by side
     // (fixed chunks: the result does not depend on how many threads there are).
